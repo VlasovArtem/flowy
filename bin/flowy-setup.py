@@ -22,11 +22,13 @@ DEFAULT_AGENTS = {
     "reviewer_heavy": ("claude", "claude-opus-5-5"),
     "second_reviewer": ("codex", ""),
     "tester": ("claude", "claude-sonnet-5-5"),
+    "judge": ("claude", "claude-haiku-5-5"),
 }
 ROLE_NOTES = {
     "orchestrator": "the session you start /flowy-feature in",
     "escalation": "fixer after ESCALATE",
     "second_reviewer": "standard and heavy review; none to skip",
+    "judge": "flowy-judge yes/no checks; jev = TypeSafe Jev (sends context to TypeSafe)",
 }
 
 
@@ -240,7 +242,8 @@ def render_yaml(a):
     L.append("agents:              # role -> provider (claude | codex | openai | none), model, effort")
     for role, (prov, model) in a["agents"].items():
         note = f"   # {ROLE_NOTES[role]}" if role in ROLE_NOTES else ""
-        L.append(f"  {role}: {{provider: {prov}, model: {q(model)}}}{note}")
+        extra = ", yes: 0.7, no: 0.3" + (", fallback: claude, fallback_model: claude-haiku-5-5" if prov == "jev" else "") if role == "judge" else ""
+        L.append(f"  {role}: {{provider: {prov}, model: {q(model)}{extra}}}{note}")
     L += ["", "review:", "  default: standard", "budget:", f"  default_usd: {a['budget']}", "  stop_factor: 1.5",
           "read_guard:", "  max_lines: 300       # 0 turns the hook off", "  models: [opus]", ""]
     return "\n".join(L)
@@ -375,6 +378,11 @@ def cmd_workspace_add(o):
         f"Model for the second reviewer ({second}; empty = provider default)",
         {"claude": "claude-opus-5-5", "openai": "gpt-5.5"}.get(second, ""), o.yes or second == "none")
     agents["second_reviewer"] = (second, smodel)
+    judge = o.judge or ask("Judge for yes/no checks (claude | jev)", "claude", o.yes)
+    if judge not in ("claude", "jev"):
+        sys.exit("flowy: --judge claude | jev")
+    if judge == "jev":
+        agents["judge"] = ("jev", "jev-1.14.0")
     if o.implementer:
         prov, _, model = o.implementer.partition(":")
         agents["implementer"] = agents["fixer"] = (prov, model)
@@ -428,6 +436,8 @@ def cmd_doctor(o):
         provs = {(v or {}).get("provider") for v in (cfg.get("agents") or {}).values()}
         if "codex" in provs:
             check(f"[{n}] codex CLI", shutil.which("codex"), "install Codex CLI, or change the provider")
+        if "jev" in provs:
+            check(f"[{n}] TYPESAFE_API_KEY", os.environ.get("TYPESAFE_API_KEY"), "export TYPESAFE_API_KEY (console.typesafe.ai/keys), or use judge provider claude")
         if "openai" in provs:
             check(f"[{n}] OPENAI_API_KEY", os.environ.get("OPENAI_API_KEY"), "export OPENAI_API_KEY, or change the provider")
         for t in cfg.get("trackers") or []:
@@ -450,6 +460,7 @@ def main():
     w.add_argument("--second-reviewer"); w.add_argument("--second-model")
     w.add_argument("--implementer", help="provider:model for implementer and fixer, e.g. codex:gpt-5.5")
     w.add_argument("--budget")
+    w.add_argument("--judge", help="claude | jev (TypeSafe Jev; needs TYPESAFE_API_KEY)")
     w.add_argument("--print", dest="print_only", action="store_true", help="show the config, write nothing")
     sp.add_parser("doctor")
     o = ap.parse_args()

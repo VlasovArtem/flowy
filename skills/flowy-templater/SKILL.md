@@ -10,7 +10,8 @@ Templates: `<ws>/templates/*.md`, where `<ws>` is the `FLOWY_WS_DIR` printed by 
 
 ## match
 1. Read `<feature-dir>/0_specs.md` (acceptance criteria and scope).
-2. Compare with each template's `when` and `not_when`. Match only when the change is clearly and only that kind of change; anything extra (new endpoint, behaviour change, other tables, business logic) means `none`.
+2. Prefilter each template: `~/git/flowy/bin/flowy-judge "Is this change only the kind described by 'when', with none of 'not_when'?" --context <feature-dir>/0_specs.md --true "<the template's when>" --false "<its not_when>"`. `no` → skip that template; `yes` or `unsure` → compare it yourself (below). The judge only removes candidates; a MATCH is always your decision and the user confirms the parameters.
+   Compare with each remaining template's `when` and `not_when`. Match only when the change is clearly and only that kind of change; anything extra (new endpoint, behaviour change, other tables, business logic) means `none`.
 3. Return: `MATCH <name>` with each parameter's value from the spec, marking the ones the spec does not answer as `ask`, or `NONE <one-line reason>`.
 
 ## apply

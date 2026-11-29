@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""flowy-judge : a cheap yes/no (or pick-one) judgement for scripts and skills.
+
+  flowy-judge "<question>" [--context FILE]... [--text TEXT] [--true DESC --false DESC]
+  flowy-judge --choice a,b,c "<question>" [--context FILE]... [--criteria a="..." ...]
+  options: --json (machine output), --provider P / --model M (override the workspace's agents.judge)
+
+Prints `yes <p>`, `no <p>` or `unsure <p>` (p = probability of yes); with --choice, `<option> <confidence>`
+or `unsure <confidence>`. Exit: 0 yes (or a confident choice), 1 no, 2 unsure or error. An `unsure`
+always means: decide as you would without the judge.
+
+Config (flowy.yaml): agents.judge = {provider: jev | claude, model, yes: 0.7, no: 0.3, fallback: claude,
+fallback_model, key_env: TYPESAFE_API_KEY}. Providers:
+  jev     TypeSafe Jev (POST https://api.typesafe.ai/v1/systemone, Noul / Choice). Sends the context to TypeSafe.
+  claude  `claude -p` on a small model (default claude-haiku-5-5).
+Each judgement is appended to $FLOWY_TASK_DIR/judge.log when FLOWY_TASK_DIR is set."""
+import argparse, datetime, json, os, pathlib, re, subprocess, sys, urllib.error, urllib.request
+
+FL = pathlib.Path(__file__).resolve().parent.parent
+MAX_CHARS = 100_000          # ~25k tokens: inside Jev's 32k-tokens-per-question limit
+JEV_URL = "https://api.typesafe.ai/v1/systemone"
+
+
+def ws(key):
+    r = subprocess.run([str(FL / "bin/flowy"), "ws", key], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def config():
+    y = ws("dir")
+    cfg = {}
+    if y:
+        r = subprocess.run(["yq", "-o=json", ".agents.judge // {}", f"{y}/flowy.yaml"], capture_output=True, text=True)
+        cfg = json.loads(r.stdout or "{}") or {}
+    cfg.setdefault("provider", "claude")
+    cfg.setdefault("yes", 0.7)
+    cfg.setdefault("no", 0.3)
+    return cfg
+
+
+def build_state(files, text):
+    parts = [f"===== {f} =====\n{pathlib.Path(f).read_text(errors='replace')}" for f in files]
+    if text:
+        parts.append(text)
+    s = "\n\n".join(parts)
+    cut = len(s) > MAX_CHARS
+    return (s[:MAX_CHARS] + "\n[... truncated]" if cut else s), cut
+
+
+# ---------------------------------------------------------------- providers
+def jev(model, state, q, choices, crit, key_env):
+    key = os.environ.get(key_env or "TYPESAFE_API_KEY")
+    if not key:
+        raise RuntimeError(f"{key_env or 'TYPESAFE_API_KEY'} is not set")
+    question = {"type": "choice" if choices else "noul", "instructions": q}
+    if crit:
+        question["criteria"] = crit
+    body = {"model": model or "jev-1.14.0", "state": state, "questions": {"q": question}}
+    req = urllib.request.Request(JEV_URL, data=json.dumps(body).encode(), method="POST",
+                                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            resp = json.load(r)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"jev HTTP {e.code}: {e.read()[:300].decode(errors='replace')}")
+    a = resp["answers"]["q"]
+    tokens = (resp.get("usage") or {}).get("input_tokens")
+    if choices:
+        return {"choice": a.get("choice"), "p": float(a.get("confidence") or 0), "probabilities": a.get("probabilities"), "tokens": tokens}
+    return {"p": float(a["noul"]), "tokens": tokens}
+
+
+def claude(model, state, q, choices, crit, key_env):
+    if choices:
+        opts = "\n".join(f"- {c}: {crit.get(c, '')}" for c in choices)
+        ask = (f"{q}\nOptions:\n{opts}\nAnswer with one line: <option> <confidence 0-1>. Nothing else.")
+    else:
+        hints = f"\nYes means: {crit['true']}\nNo means: {crit['false']}" if crit else ""
+        ask = f"{q}{hints}\nAnswer with one number: the probability (0-1) that the answer is yes. Nothing else."
+    prompt = f"{state}\n\n===== QUESTION =====\n{ask}"
+    r = subprocess.run([os.environ.get("FLOWY_CLAUDE_BIN", "claude"), "-p", "--model", model or "claude-haiku-5-5",
+                        "--tools", ""], input=prompt, capture_output=True, text=True, timeout=180)
+    out = r.stdout.strip()
+    if r.returncode:
+        raise RuntimeError(f"claude exit {r.returncode}: {(r.stderr or out)[:300]}")
+    if choices:
+        m = re.search(r"([\w.-]+)\s+([01](?:\.\d+)?)", out)
+        if not m or m.group(1) not in choices:
+            raise RuntimeError(f"unparsable answer: {out[:120]!r}")
+        return {"choice": m.group(1), "p": float(m.group(2))}
+    m = re.search(r"\b(0(?:\.\d+)?|1(?:\.0+)?)\b", out)
+    if not m:
+        raise RuntimeError(f"unparsable answer: {out[:120]!r}")
+    return {"p": float(m.group(1))}
+
+
+PROVIDERS = {"jev": jev, "claude": claude}
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="flowy-judge", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("question")
+    ap.add_argument("--context", action="append", default=[])
+    ap.add_argument("--text")
+    ap.add_argument("--true", dest="t"); ap.add_argument("--false", dest="f")
+    ap.add_argument("--choice"); ap.add_argument("--criteria", action="append", default=[])
+    ap.add_argument("--provider"); ap.add_argument("--model"); ap.add_argument("--json", action="store_true")
+    o = ap.parse_args()
+
+    cfg = config()
+    choices = [c.strip() for c in o.choice.split(",")] if o.choice else []
+    crit = None
+    if choices:
+        crit = {c: "" for c in choices}
+        for kv in o.criteria:
+            k, _, v = kv.partition("=")
+            if k in crit:
+                crit[k] = v
+        crit = {k: v or k for k, v in crit.items()}
+    elif o.t or o.f:
+        crit = {"true": o.t or "yes", "false": o.f or "no"}
+    state, cut = build_state(o.context, o.text)
+    if not state.strip():
+        sys.exit("flowy-judge: give --context or --text")
+
+    tries = [(o.provider or cfg["provider"], o.model or (cfg.get("model") if not o.provider else None))]
+    if cfg.get("fallback") and cfg["fallback"] != tries[0][0]:
+        tries.append((cfg["fallback"], cfg.get("fallback_model")))
+    res, errors, used = None, [], None
+    for prov, model in tries:
+        if prov not in PROVIDERS:
+            errors.append(f"unknown provider {prov}"); continue
+        try:
+            res = PROVIDERS[prov](model, state, o.question, choices, crit, cfg.get("key_env")); used = prov
+            break
+        except Exception as e:  # noqa: BLE001 - any failure means "unsure", never a guess
+            errors.append(f"{prov}: {e}")
+
+    yes_t, no_t = float(cfg["yes"]), float(cfg["no"])
+    if res is None:
+        verdict, p, code = "unsure", None, 2
+    elif choices:
+        p = res["p"]; verdict = res["choice"] if p >= yes_t else "unsure"; code = 0 if p >= yes_t else 2
+    else:
+        p = res["p"]
+        verdict, code = ("yes", 0) if p >= yes_t else ("no", 1) if p <= no_t else ("unsure", 2)
+    if cut and code != 1:
+        errors.append("context truncated")
+    out = {"verdict": verdict, "p": p, "provider": used, "question": o.question, "errors": errors}
+    if res and res.get("probabilities"):
+        out["probabilities"] = res["probabilities"]
+    if res and res.get("tokens") is not None:
+        out["tokens"] = res["tokens"]
+
+    td = os.environ.get("FLOWY_TASK_DIR")
+    if td and pathlib.Path(td).is_dir():
+        with open(pathlib.Path(td) / "judge.log", "a") as fh:
+            fh.write(json.dumps({"at": datetime.datetime.now().isoformat(timespec="seconds"), "step": os.environ.get("FLOWY_STEP"),
+                                 "context": o.context, **out}) + "\n")
+    if o.json:
+        print(json.dumps(out))
+    else:
+        print(f"{verdict} {'' if p is None else round(p, 3)}".rstrip() + (f"  ({'; '.join(errors)})" if errors else ""))
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

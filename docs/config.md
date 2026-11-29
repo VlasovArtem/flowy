@@ -66,6 +66,8 @@ agents:                             # role -> provider, model, effort (optional)
   reviewer_heavy:  {provider: claude, model: claude-opus-5-5}   # heavy review
   second_reviewer: {provider: codex, model: "", effort: high}   # standard and heavy; none to skip
   tester:          {provider: claude, model: claude-sonnet-5-5} # for workspace dev-test skills
+  judge:           {provider: jev, model: jev-1.14.0, yes: 0.7, no: 0.3, fallback: claude, fallback_model: claude-haiku-5-5}
+                                   # flowy-judge; key_env: TYPESAFE_API_KEY (default)
 
 review:
   default: standard                 # fast | standard | heavy (the plan's risk tier can raise it)
@@ -88,6 +90,26 @@ read_guard:
 
 A new provider is one executable in `adapters/agents/<name>`: it gets `<brief> <model> <effort> [allowed tools...]`
 and prints the shell line that starts the agent.
+
+## Judge (`bin/flowy-judge`)
+
+Cheap yes/no or pick-one checks for scripts and skills:
+
+```sh
+flowy-judge "<question>" --context <file>... [--true "<what yes means>" --false "<what no means>"]
+flowy-judge --choice low,medium,high --criteria high="auth, money" "<question>" --text "<text>"
+```
+
+It prints `yes <p>`, `no <p>` or `unsure <p>` and exits 0, 1 or 2 (`yes`/`no` at the `yes` / `no`
+thresholds; in between is `unsure`). On any error it answers `unsure`, after trying `fallback`.
+Every judgement goes to `<task>/judge.log`. Used today by the test-first check (flowy-task) and the
+template prefilter (flowy-templater); in both, only `yes` saves work and `no`/`unsure` fall back to
+the normal decision. The judge never unlocks an outward action.
+
+| Provider | Calls | Notes |
+|---|---|---|
+| `jev` | TypeSafe Jev, `POST https://api.typesafe.ai/v1/systemone` (Noul for yes/no, Choice for pick-one) | Needs `TYPESAFE_API_KEY`; sends the context to TypeSafe; 32k tokens per question (context is cut at ~100k characters). |
+| `claude` | `claude -p` on a small model, no tools | Default. |
 
 ## Workspace skills
 

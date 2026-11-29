@@ -24,6 +24,7 @@ CLAUDE.md, {{TASK_DIR}}/0_plan.md, the AC section of {{FEATURE_DIR}}/0_specs.md.
 1. `WRITE-TESTS` → wait for `TESTS-WRITTEN files=...`.
 2. Check against the plan's "Tests first" table: every row present, names match, no implementation beyond stubs. Wrong → `FIX-TESTS <what>`.
 3. `~/git/flowy/bin/flowy-run unit <touched pkgs>` (and `flowy-run integration <pkgs>` for integration rows). RED is valid only when it compiles, every new test fails on an assertion or "not implemented", and the old tests still pass. Otherwise send the details back.
+   Cheap first check on the FAIL log it names: `~/git/flowy/bin/flowy-judge "Do the new tests fail on an assertion or 'not implemented', with no compile error, setup error or panic?" --context <log>`. `yes` → RED valid unless the PASS/FAIL line shows old tests failing; `no` or `unsure` → read the log slice yourself and decide as above (the judge never sends FIX-TESTS on its own).
 4. `git add -A && git commit -m "test(<scope>): <KEY> | failing tests for task {{N}}"`.
 
 ## 4. GREEN

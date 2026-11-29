@@ -30,7 +30,7 @@ that summary to the user and run `flowy init --yes` only after they agree. Then 
 Edit `agents:` / `trackers:` in the workspace's `flowy.yaml` (see docs/config.md) and commit in the
 workspace. Providers: `claude` (Claude Code session, any role), `codex` (Codex CLI session; best for
 reviewers and implementers, answers through files), `openai` (one-shot API call, reviewers only,
-needs `OPENAI_API_KEY`), `none` (role off; only `second_reviewer`).
+needs `OPENAI_API_KEY`), `none` (role off; only `second_reviewer`). The `judge` role (`flowy-judge`) takes `jev` (TypeSafe Jev, needs `TYPESAFE_API_KEY`, sends context to TypeSafe: ask before enabling it on employer code) or `claude`.
 
 ## Which skill
 | Goal | Skill |
