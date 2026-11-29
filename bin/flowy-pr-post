@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""flowy-pr-post <pr> <task-dir> : post the approved replies from <task-dir>/pr/replies.json
+([{"id": "...", "kind": "thread|review|comment", "reply_to": 123, "body": "...", "approved": true}])
+and add the item ids plus the new comment ids to handled.json. Never resolves threads."""
+import json, subprocess, sys, pathlib
+pr, task = sys.argv[1], pathlib.Path(sys.argv[2])
+out = task / "pr"
+replies = json.loads((out / "replies.json").read_text())
+hf = out / "handled.json"
+handled = set(json.loads(hf.read_text())) if hf.exists() else set()
+repo = subprocess.run(["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"], capture_output=True, text=True, check=True).stdout.strip()
+posted = 0
+for r in replies:
+    if not r.get("approved") or r["id"] in handled:
+        continue
+    if not r.get("body"):
+        handled.add(r["id"])
+        continue
+    if r["kind"] == "thread":
+        url = f"repos/{repo}/pulls/{pr}/comments/{r['reply_to']}/replies"
+    else:
+        url = f"repos/{repo}/issues/{pr}/comments"
+    res = subprocess.run(["gh", "api", url, "-f", "body=" + r["body"]], capture_output=True, text=True, check=True)
+    handled.update([r["id"], str(json.loads(res.stdout)["id"])])
+    posted += 1
+hf.write_text(json.dumps(sorted(handled)))
+print(f"posted {posted} replies")

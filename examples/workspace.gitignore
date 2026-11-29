@@ -1,0 +1,17 @@
+.idea/
+.DS_Store
+# per-session runtime files: filled briefs, launch scripts, Codex findings
+**/.run/
+# raw cost snapshots (cost.md is the rendered summary)
+**/cost/*.json
+# raw check logs and dev responses (may hold dev data)
+**/validate/logs/
+**/devtest/*/DT-*/
+# credentials
+.env.*
+!.env.example
+# created test data (holds test user passwords)
+**/testdata/
+.venv/
+**/.state.lock
+__pycache__/

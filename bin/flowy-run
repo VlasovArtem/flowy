@@ -1,0 +1,65 @@
+#!/bin/zsh
+# flowy-run <check> [packages...]  - run one validation check from the workspace's flowy.yaml
+# `commands`, keep the full log, print a compact result: one PASS line, or FAIL + at most 60 relevant lines.
+# Checks: lint | unit [pkgs] | integration [pkgs] | <name of a commands.generate step> [pkgs]
+# A command is a string, or {run: <all>, pkgs: <with {pkgs}>}; {pkgs} gets the packages, shell-quoted.
+set -u
+FL=${${(%):-%x}:A:h:h}
+check=${1:?usage: flowy-run <check> [pkgs...]}; shift
+pkgs=("$@")
+logdir="${FLOWY_TASK_DIR:-${TMPDIR:-/tmp}/flowy-validate}/validate/logs"
+mkdir -p "$logdir"
+log="$logdir/$check-$(date +%H%M%S).log"
+y="$("$FL/bin/flowy" ws dir 2>/dev/null)/flowy.yaml"
+[[ -f $y ]] || { echo "FAIL: $check (no flowy workspace for this repo)"; exit 2; }
+cmd=$(yq -o=json '.commands' "$y" | python3 -I -c '
+import json, shlex, sys
+c, pk = sys.argv[1], sys.argv[2:]
+cmds = json.load(sys.stdin) or {}
+e = cmds.get(c) if c != "generate" else None
+if e is None:
+    e = next((g for g in cmds.get("generate") or [] if g.get("name") == c), None)
+if e is None:
+    sys.exit(1)
+if isinstance(e, str):
+    e = {"run": e}
+if pk and e.get("pkgs"):
+    print(e["pkgs"].replace("{pkgs}", " ".join(map(shlex.quote, pk))))
+elif e.get("run"):
+    print(e["run"])
+else:
+    sys.exit(1)
+' "$check" "${pkgs[@]}") || { echo "FAIL: unknown check $check (not in commands of $y)"; exit 2; }
+cd "$(git rev-parse --show-toplevel)"
+start=$SECONDS
+print -r -- "\$ $cmd" >"$log"; zsh -c "$cmd" >>"$log" 2>&1; rc=$?
+dur=$((SECONDS - start))
+python3 -I - "$check" "$rc" "$dur" "$log" <<'EOF'
+import re, sys, subprocess
+check, rc, dur, log = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+text = open(log, errors="replace").read().splitlines()
+if rc == 0:
+    extra = ""
+    if check in ("unit", "integration"):
+        extra = f", {sum(1 for l in text if l.startswith('ok '))} pkgs ok"
+        n = sum(1 for l in text if l.lstrip().startswith('--- PASS'))
+        if n: extra += f", {n} tests"
+    if check not in ("lint", "unit", "integration"):
+        st = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True).stdout.splitlines()
+        extra = f", {len(st)} files dirty after generate"
+    print(f"PASS: {check} ({dur}s{extra})")
+    sys.exit(0)
+pat = re.compile(r"(--- FAIL|^FAIL|panic:|_test\.go:\d+|\.\w+:\d+:\d+|\bFAILED\b|\bError:|AssertionError|Traceback|✗|✘|^\s+Error( Trace)?:|^\s+(expected|actual)\b|^\s+Messages:|^\s+Test:|level=error|^make: \*\*\*|undefined:|cannot use|^# |not found|cannot find|no such file)")
+keep, seen = [], set()
+for l in text:
+    if pat.search(l) and l not in seen:
+        seen.add(l); keep.append(l.rstrip()[:240])
+if not keep:
+    keep = [l.rstrip()[:240] for l in text[-40:]]
+more = len(keep) - 60
+print(f"FAIL: {check} (exit {rc}, {dur}s) full log: {log}")
+print("\n".join(keep[:60]))
+if more > 0:
+    print(f"... {more} more matching lines in the log")
+EOF
+exit $rc

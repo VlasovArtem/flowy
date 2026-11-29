@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""flowy-pr-comments <pr> <task-dir> : collect the PR feedback that still needs an answer.
+Writes <task-dir>/pr/comments.json and comments.md: unresolved review threads,
+review bodies and top-level comments, minus everything listed in
+<task-dir>/pr/handled.json. Prints a one-line summary."""
+import json, subprocess, sys, pathlib
+
+pr, task = sys.argv[1], pathlib.Path(sys.argv[2])
+out = task / "pr"; out.mkdir(parents=True, exist_ok=True)
+handled = set(json.loads((out / "handled.json").read_text())) if (out / "handled.json").exists() else set()
+repo = subprocess.run(["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"], capture_output=True, text=True, check=True).stdout.strip()
+owner, name = repo.split("/")
+q = """query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){
+ url headRefName author{login}
+ reviewThreads(first:100){nodes{id isResolved isOutdated path line originalLine
+   comments(first:50){nodes{databaseId author{login} body createdAt url diffHunk}}}}
+ reviews(first:50){nodes{databaseId author{login} state body submittedAt url}}
+ comments(first:100){nodes{databaseId author{login} body createdAt url}}}}}"""
+r = subprocess.run(["gh", "api", "graphql", "-f", "query=" + q, "-F", f"o={owner}", "-F", f"n={name}", "-F", f"p={pr}"], capture_output=True, text=True, check=True)
+p = json.loads(r.stdout)["data"]["repository"]["pullRequest"]
+
+def who(c):
+    return c["author"]["login"] if c.get("author") else "?"
+
+items = []
+for t in p["reviewThreads"]["nodes"]:
+    cs = t["comments"]["nodes"]
+    if t["isResolved"] or not cs:
+        continue
+    if str(cs[-1]["databaseId"]) in handled:
+        continue  # we answered last; nothing new in the thread
+    items.append({"kind": "thread", "id": str(cs[0]["databaseId"]), "reply_to": cs[0]["databaseId"], "thread_id": t["id"],
+                  "path": t["path"], "line": t["line"] or t["originalLine"], "outdated": t["isOutdated"],
+                  "hunk": (cs[0].get("diffHunk") or "")[-800:], "url": cs[0]["url"],
+                  "comments": [{"author": who(c), "body": c["body"], "at": c["createdAt"]} for c in cs]})
+owner_login = who(p)
+
+def from_owner(c):  # the developer's own notes are not feedback, unless they ask the fixer
+    return who(c) == owner_login and not c["body"].lstrip().startswith("/fix")
+
+for rv in p["reviews"]["nodes"]:
+    if rv["state"] == "APPROVED":
+        continue  # approvals (with or without a summary) need no answer
+    if rv["body"].strip() and str(rv["databaseId"]) not in handled and not from_owner(rv):
+        items.append({"kind": "review", "id": str(rv["databaseId"]), "state": rv["state"], "url": rv["url"],
+                      "comments": [{"author": who(rv), "body": rv["body"], "at": rv["submittedAt"]}]})
+for c in p["comments"]["nodes"]:
+    if str(c["databaseId"]) not in handled and not from_owner(c):
+        items.append({"kind": "comment", "id": str(c["databaseId"]), "url": c["url"],
+                      "comments": [{"author": who(c), "body": c["body"], "at": c["createdAt"]}]})
+(out / "comments.json").write_text(json.dumps({"pr": pr, "url": p["url"], "branch": p["headRefName"], "owner": who(p), "items": items}, indent=1))
+md = [f"# Open PR feedback: #{pr} ({p['headRefName']})", ""]
+for i, it in enumerate(items, 1):
+    where = ""
+    if it["kind"] == "thread":
+        where = " `" + f"{it['path']}:{it['line']}" + "`" + (" (outdated)" if it["outdated"] else "")
+    md.append(f"## C{i} · {it['kind']} · id {it['id']}{where}")
+    if it["kind"] == "thread" and it["hunk"]:
+        md += ["```diff", it["hunk"], "```"]
+    for c in it["comments"]:
+        md.append(f"**{c['author']}** ({c['at'][:16]}): " + c["body"].strip().replace("\n", "\n> "))
+    md.append("")
+(out / "comments.md").write_text("\n".join(md))
+print(f"{len(items)} open items ({sum(i['kind'] == 'thread' for i in items)} threads) -> {out / 'comments.md'}")

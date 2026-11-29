@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# flowy <command> : the flowy engine CLI.
+#   ws [key]     the workspace of the current repo (by flowy.yaml `repo`); with no key prints
+#                FLOWY_WS, FLOWY_WS_DIR, FLOWY_FEATURES, FLOWY_REPO lines; with a key prints one value
+#                (name, dir, features, repo, or a flowy.yaml path such as github.repo).
+#                FLOWY_WS=<name> in the environment picks the workspace instead of the cwd.
+#   list         workspaces with their repos
+#   board        the board TUI over all workspaces
+#   init [--yes]                 link skills and agents into ~/.claude, add the hooks to settings.json
+#   workspace add [flags]        create a workspace for the current repo (asks; --help for flags)
+#   doctor                       check tools, hooks and workspaces
+set -euo pipefail
+FLOWY_HOME=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+WSROOT=$FLOWY_HOME/workspaces
+die() { echo "flowy: $*" >&2; exit 2; }
+expand() { local p=$1; [[ $p == "~"* ]] && p=$HOME${p:1}; (cd "$p" 2>/dev/null && pwd -P) || echo "$p"; }
+
+find_ws() {
+  if [ -n "${FLOWY_WS:-}" ]; then
+    [ -f "$WSROOT/$FLOWY_WS/flowy.yaml" ] || die "no workspace $FLOWY_WS"; echo "$FLOWY_WS"; return
+  fi
+  local common top
+  common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || die "not in a git repo (or set FLOWY_WS)"
+  top=$(cd "$common/.." && pwd -P)                    # the main repo, also from a worktree
+  for y in "$WSROOT"/*/flowy.yaml; do
+    [ -f "$y" ] || continue
+    [ "$(expand "$(yq -r .repo "$y")")" = "$top" ] && { basename "$(dirname "$y")"; return; }
+  done
+  die "no workspace for $top (flowy list)"
+}
+
+case ${1:-} in
+  ws)
+    w=$(find_ws); d=$WSROOT/$w; repo=$(expand "$(yq -r .repo "$d/flowy.yaml")")
+    case ${2:-} in
+      "") printf 'FLOWY_WS=%s\nFLOWY_WS_DIR=%s\nFLOWY_FEATURES=%s\nFLOWY_REPO=%s\n' "$w" "$d" "$d/features" "$repo" ;;
+      name) echo "$w" ;; dir) echo "$d" ;; features) echo "$d/features" ;; repo) echo "$repo" ;;
+      *) v=$(yq -r ".$2" "$d/flowy.yaml"); [ "$v" != null ] || die "$2 not set in $d/flowy.yaml"; echo "$v" ;;
+    esac ;;
+  list)
+    for y in "$WSROOT"/*/flowy.yaml; do [ -f "$y" ] && printf '%-20s %s\n' "$(basename "$(dirname "$y")")" "$(yq -r .repo "$y")"; done ;;
+  board) shift; exec "$FLOWY_HOME/tui/board" "$@" ;;
+  init) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" init "$@" ;;
+  workspace) [ "${2:-}" = add ] || die "flowy workspace add [flags]"; shift 2; exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" workspace-add "$@" ;;
+  doctor) exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" doctor ;;
+  *) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

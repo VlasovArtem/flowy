@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""flowy-state <feature-dir> <command> ... : the machine-readable state of a feature (state.json),
+read by the flowy board TUI. Agents write it only through this script (locked, atomic).
+
+  init --title T [--ticket K] [--budget USD]   create state.json (keeps it if present); records repo
+  orchestrator [session-id [pane-id]]          record the feature's orchestrator (default: this agterm session)
+  stage <stage>                                feature stage: todo planning decomposition in-progress
+                                               release-ready released
+  task <n> key=value ...                       set task fields: stage title pr branch base session note
+                                               task stages: todo implementation ai-review pr-review
+                                               testing release-ready released
+  need <id> <text> [--task n]                  something waits on the developer (shown as ● in the board)
+  done <id>                                    that thing is resolved
+  show                                         print state.json
+"""
+import datetime, fcntl, json, os, pathlib, subprocess, sys
+
+FEATURE_STAGES = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released"]
+TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "release-ready", "released"]
+TASK_FIELDS = {"stage", "title", "pr", "branch", "base", "session", "note"}
+
+
+def now():
+    return datetime.datetime.now().isoformat(timespec="seconds")
+
+
+def die(msg):
+    print(f"flowy-state: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+
+def main():
+    if len(sys.argv) < 3:
+        print(__doc__, file=sys.stderr)
+        sys.exit(2)
+    fdir = pathlib.Path(sys.argv[1]).expanduser().resolve()
+    cmd, args = sys.argv[2], sys.argv[3:]
+    if not fdir.is_dir():
+        die(f"no feature folder {fdir}")
+    path = fdir / "state.json"
+    with open(fdir / ".state.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        st = json.loads(path.read_text()) if path.exists() else None
+        if cmd == "show":
+            print(json.dumps(st, indent=1) if st else "{}")
+            return
+        if st is None and cmd != "init":
+            die("no state.json: run init first")
+        if cmd == "init":
+            opts = dict(zip(args[::2], args[1::2]))
+            if st is None:
+                repo = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
+                st = {"feature": fdir.name, "title": opts.get("--title", fdir.name), "ticket": opts.get("--ticket"),
+                      "stage": "planning", "repo": repo or None, "budget_usd": None,
+                      "orchestrator": None, "needs": [], "tasks": {}, "created": now()}
+            if "--budget" in opts:
+                st["budget_usd"] = float(opts["--budget"])
+            if "--title" in opts:
+                st["title"] = opts["--title"]
+        elif cmd == "orchestrator":
+            st["orchestrator"] = {"session": args[0] if args else os.environ.get("AGTERM_SESSION_ID"),
+                                  "pane": args[1] if len(args) > 1 else (None if args else os.environ.get("AGTERM_PANE_ID"))}
+        elif cmd == "stage":
+            if not args or args[0] not in FEATURE_STAGES:
+                die(f"feature stage must be one of {' '.join(FEATURE_STAGES)}")
+            st["stage"] = args[0]
+        elif cmd == "task":
+            if not args:
+                die("task <n> key=value ...")
+            t = st["tasks"].setdefault(str(args[0]), {"stage": "todo"})
+            for kv in args[1:]:
+                k, _, v = kv.partition("=")
+                if k not in TASK_FIELDS:
+                    die(f"unknown task field {k} ({' '.join(sorted(TASK_FIELDS))})")
+                if k == "stage" and v not in TASK_STAGES:
+                    die(f"task stage must be one of {' '.join(TASK_STAGES)}")
+                t[k] = int(v) if k == "pr" and v.isdigit() else v
+            t["updated"] = now()
+        elif cmd == "need":
+            if len(args) < 2:
+                die("need <id> <text> [--task n]")
+            task = args[args.index("--task") + 1] if "--task" in args else None
+            st["needs"] = [n for n in st["needs"] if n["id"] != args[0]]
+            st["needs"].append({"id": args[0], "text": args[1], "task": task, "since": now()})
+        elif cmd == "done":
+            if not args:
+                die("done <id>")
+            st["needs"] = [n for n in st["needs"] if n["id"] != args[0]]
+        else:
+            die(f"unknown command {cmd}")
+        st["updated"] = now()
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(st, indent=1) + "\n")
+        tmp.replace(path)
+    print("ok")
+
+
+if __name__ == "__main__":
+    main()

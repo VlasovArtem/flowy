@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# openai <brief> <model> <effort> [ignored]... : print the launch line for a one-shot OpenAI API call.
+# No tools: the brief, the repo guide, the task plan, the specs and the diff go in one request, and the
+# answer is written to the file the brief names on its "OUTPUT: <path>" line. Reviewer roles only.
+# Needs OPENAI_API_KEY (or the variable named by FLOWY_OPENAI_KEY_ENV).
+set -euo pipefail
+brief=$1 model=$2 effort=$3
+q() { printf '%q' "$1"; }
+d=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+echo "exec python3 -I $(q "$d/openai-run.py") --brief $(q "$brief") --model $(q "$model") ${effort:+--effort $(q "$effort")}"

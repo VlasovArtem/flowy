@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# codex <brief> <model> <effort> [ignored]... : print the launch line for a Codex CLI companion.
+# Codex runs in its own sandbox and cannot always reach the agterm socket: give it briefs that
+# answer through a file (the reviewer briefs do), not through agtermctl msg.
+set -euo pipefail
+brief=$1 model=$2 effort=$3
+q() { printf '%q' "$1"; }
+line="exec ${FLOWY_CODEX_BIN:-codex} --approve-for-me"
+[ -n "$model" ] && line+=" -m $(q "$model")"
+[ -n "$effort" ] && line+=" -c model_reasoning_effort=$(q "$effort")"
+echo "$line \"\$(cat $(q "$brief"))\""

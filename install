@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# install : set up flowy (links skills and agents into ~/.claude, adds the hooks). Same as `bin/flowy init`.
+exec "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/bin/flowy" init "$@"

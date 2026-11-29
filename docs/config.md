@@ -1,0 +1,96 @@
+# flowy.yaml reference
+
+One file per workspace: `~/git/flowy/workspaces/<name>/flowy.yaml`. `flowy workspace add` writes it;
+edit it by hand afterwards and commit in the workspace. Skills read values with
+`~/git/flowy/bin/flowy ws <dotted.key>` from inside the service repo.
+
+It holds workflow facts only. Code style and conventions stay in the repo's CLAUDE.md / AGENTS.md;
+secret values stay in `.env.*` files next to it (gitignored).
+
+```yaml
+version: 1
+name: my-service                    # folder name under workspaces/
+repo: ~/code/my-service             # the service repo; worktrees of it resolve to it too
+
+github:
+  repo: owner/my-service
+  token_cmd: gh auth token -u me    # optional: when another gh account is active
+
+trackers:                           # in order; the first whose `match` fits the ticket key wins
+  - type: jira                      # adapter: trackers/jira.md (needs the Atlassian MCP server)
+    project: PROJ
+    site: example.atlassian.net     # optional
+    match: '^PROJ-\d+$'
+  - type: github                    # adapter: trackers/github.md
+    repo: owner/my-service          # default: github.repo
+    match: '^#?\d+$'
+                                    # [] = ideas only (trackers/none.md)
+git:
+  base: main                        # PR target
+  integration: develop              # optional; never pushed to by the flow
+  branch: feature/{ticket}/{slug}
+  commit: "{type}({scope}): {ticket} | {summary}"   # optional
+
+commands:                           # everything the flow runs; nothing else is run
+  generate:                         # in order; flowy-validate runs the steps whose `when` globs match a changed file
+    - name: openapi
+      run: make generate.openapi
+      when: ["api/*.yaml"]
+      note: free text the fixer reads
+    - name: gogen
+      pkgs: go generate {pkgs}      # a step with only `pkgs` runs on the changed packages
+  lint: make lint                   # a string ...
+  unit:                             # ... or {run, pkgs, note}
+    run: make test                  # the whole suite
+    pkgs: go test {pkgs} -race      # scoped runs; {pkgs} gets the packages, shell-quoted
+  integration:                      # optional
+    run: make test.integration
+    pkgs: go test -v {pkgs} -count=1 -p 1
+  build: go build ./... && go vet ./...   # fast check before a rerun
+  test_one: go test {pkgs} -run {name}    # one test while implementing
+  packages: Go packages, e.g. ./internal/foo/...   # how to name a package (text for the agents)
+
+permissions:                        # added to the allowlists of Claude companions (flowy-spawn --profile)
+  implementer: ["Bash(go build *)", "Bash(go test *)"]
+  fixer: ["Bash(go build *)"]
+  coordinator: []
+  reviewer: []
+
+agents:                             # role -> provider, model, effort (optional)
+  orchestrator:    {provider: claude, model: claude-opus-5-5}   # documents the model for /flowy-feature
+  coordinator:     {provider: claude, model: claude-sonnet-5-5}
+  implementer:     {provider: claude, model: claude-sonnet-5-5}
+  fixer:           {provider: claude, model: claude-sonnet-5-5}
+  escalation:      {provider: claude, model: claude-opus-5-5}   # fixer after ESCALATE / --model opus
+  reviewer:        {provider: claude, model: claude-sonnet-5-5} # fast and standard review
+  reviewer_heavy:  {provider: claude, model: claude-opus-5-5}   # heavy review
+  second_reviewer: {provider: codex, model: "", effort: high}   # standard and heavy; none to skip
+  tester:          {provider: claude, model: claude-sonnet-5-5} # for workspace dev-test skills
+
+review:
+  default: standard                 # fast | standard | heavy (the plan's risk tier can raise it)
+budget:
+  default_usd: 15                   # per feature; the orchestrator stops at default_usd x stop_factor
+  stop_factor: 1.5
+read_guard:
+  max_lines: 300                    # 0 turns the hook off
+  models: [opus]                    # sessions whose model name contains one of these
+```
+
+## Providers (`adapters/agents/`)
+
+| Provider | What runs | Roles | Notes |
+|---|---|---|---|
+| `claude` | a Claude Code session (`claude --model ... --permission-mode auto --allowedTools ...`) | all | Cost is tracked in `cost.md`. |
+| `codex` | a Codex CLI session (`codex --approve-for-me -m ...`) | reviewers; implementer/fixer possible | Its sandbox may not reach the agterm socket, so it answers through files (the reviewer briefs do). Cost not tracked yet. |
+| `openai` | one Responses API call with the brief, CLAUDE.md/AGENTS.md, plan, specs and diff | reviewers only | Needs `OPENAI_API_KEY` (or `FLOWY_OPENAI_KEY_ENV`); writes the file named on the brief's `OUTPUT:` line. No peer-labeling round. |
+| `none` | nothing | `second_reviewer` | The review skips the second reviewer. |
+
+A new provider is one executable in `adapters/agents/<name>`: it gets `<brief> <model> <effort> [allowed tools...]`
+and prints the shell line that starts the agent.
+
+## Workspace skills
+
+`workspaces/<name>/skills/<skill>/SKILL.md` is linked into `~/.claude/skills` by `flowy init`, for
+service-specific steps such as dev testing against the service's API and DB. Its scripts go in
+`workspaces/<name>/bin/`; add that folder to the skill's `--allow` list when it spawns companions.

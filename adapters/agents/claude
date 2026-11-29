@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# claude <brief> <model> <effort> [allowed tool]... : print the launch line for a Claude Code companion.
+# Auto permission mode plus an allowlist (rtk-style command rewriting stalls plain allowlists).
+set -euo pipefail
+brief=$1 model=$2 effort=$3; shift 3
+q() { printf '%q' "$1"; }
+line="exec ${FLOWY_CLAUDE_BIN:-claude} \"\$(cat $(q "$brief"))\" --model $(q "$model") --permission-mode auto"
+[ -n "$effort" ] && line+=" --effort $(q "$effort")"
+if [ $# -gt 0 ]; then line+=" --allowedTools"; for a in "$@"; do line+=" $(q "$a")"; done; fi
+echo "$line"

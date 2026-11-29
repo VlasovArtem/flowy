@@ -1,0 +1,41 @@
+---
+name: flowy-pr-fixer
+description: Handles review feedback on a PR made by flowy-task (or any PR in a repo with a flowy workspace) - collects unresolved review threads and comments, starts a fixer companion (role fixer, escalation role when escalated) that fixes code or drafts replies, validates with flowy-validate, pushes, and posts the replies only after the developer approves them. Use when asked to address, fix or answer PR comments or review feedback.
+---
+
+# flowy-pr-fixer
+
+Arguments: PR number (default: the PR of the current branch), optional `--model opus` (start with the escalation role), `--only C1,C3` (subset). Needs agterm. This session coordinates only: it never reads code or comments in full; the fixer does.
+
+## 1. Locate
+0. Task folders are in the flowy workspace, outside the repo. Run `~/git/flowy/bin/flowy ws` in the repo first. It prints the workspace (`FLOWY_WS_DIR`) and `FLOWY_FEATURES=<absolute path>`; `<features>` below means that path. Write it out literally in every command (shell variables do not persist between commands). If `flowy ws` fails, stop and tell the user the repo has no flowy workspace (`flowy list`).
+1. `gh pr view <pr> --json number,headRefName,baseRefName,isDraft,state`. Closed/merged → stop.
+2. Task folder: the `tasks/<n>` whose `0_plan.md` frontmatter has `branch: <headRefName>` (`grep -l "branch: <head>" <features>/*/tasks/*/0_plan.md`). None (PR not from flowy-task) → create `<features>/pr-<n>/tasks/1/` with a two-line `0_plan.md` (PR title and link) and say so.
+3. `git fetch origin && git switch <head> && git pull --ff-only`. Tracked changes in the working tree → stop and ask.
+4. `~/git/flowy/bin/flowy-pr-comments <pr> <task-dir>` (skips resolved threads, already handled items and the PR owner's own comments; an owner comment starting with `/fix` is kept as an instruction). 0 items → report "nothing open" and stop.
+5. Update `state.md` (phase `fixing`), log the item count. Board: a new `pr-<n>` folder first gets `~/git/flowy/bin/flowy-state <feature-dir> init --title "<PR title>"` and `task 1 branch=<head> base=<base> pr=<pr>`; then `~/git/flowy/bin/flowy-state <feature-dir> task <n> stage=pr-review note="fixing round <k>: <count> items"`.
+
+## 2. Fixer companion
+```sh
+export FLOWY_TASK_DIR=<absolute task dir>; k=<round: 1 + number of existing pr/round-*.md>
+mkdir -p $FLOWY_TASK_DIR/.run
+~/.claude/skills/flowy-task/scripts/fill.sh ~/.claude/skills/flowy-pr-fixer/fixer.md $FLOWY_TASK_DIR/.run/pr-fixer.md \
+  TASK_DIR=$FLOWY_TASK_DIR PR=<pr> ROUND=$k ONLY="<ids or all>" MAIN="$AGTERM_SESSION_ID:$AGTERM_PANE_ID"
+FX=$(~/git/flowy/bin/flowy-spawn --name pr-fixer --role fixer --step pr-fix --profile implementer --brief $FLOWY_TASK_DIR/.run/pr-fixer.md)
+```
+`--model opus` or escalation → `--role escalation --step pr-fix-escalated`.
+Wait (`agtermctl msg read --ack --wait --timeout 580`, loop):
+- `PR-FIXED <round file>` → 3.
+- `ESCALATE <reason>` → close it, restart this step with the escalation role and the same round (it continues from the round file). Already escalated → show the reason to the user and stop.
+- `ASK C<i>: <text>` → a question only the developer can answer (intent, product, scope): ask the user, reply `ANSWER <text>`.
+
+## 3. Validate and push
+1. If the round changed code: load `flowy-validate` with `--task-dir <task-dir> --scope touched`, then once more with `--scope full` when the fixes touched shared code (repositories, `pkg/customer`, migrations, `api/`). `FAILED` → stop, report.
+2. Send `DONE` to the fixer and close it. `git add -A && git commit -m "fix(<scope>): <KEY> | address review comments (round <k>)"`, `git push` (never force).
+
+## 4. Replies (the developer approves first)
+Show the round file's table (C-id, decision, one-line summary) and the draft replies; `~/git/flowy/bin/flowy-state <feature-dir> need replies-<pr> "approve PR #<pr> replies" --task <n>` (`done` after the answer); ask in one AskUserQuestion: post all / let me edit (`<task-dir>/pr/replies.json`, set `approved`) / post none. "Post all" → set `approved: true` on every entry. Then `~/git/flowy/bin/flowy-pr-post <pr> <task-dir>`. Never resolve threads, request reviewers or mark ready-for-review unless the user says so.
+
+## 5. Record
+`log.md`: round, items by decision, commits, validation, replies posted. `state.md`: review column `round <k>: <fixed>/<replied>/<asked>`, Next: "wait for review". `python3 -I ~/git/flowy/bin/flowy-cost.py render <task-dir>`. Report: commits, replies posted, follow-ups, cost of the round.
+Recurring review themes (the same kind of comment twice across PRs) → suggest `flowy-templater save --update` or a pitfall in `flowy-task/review.md`.

@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# board : the flowy board (Textual TUI) over all workspaces. Creates ../.venv with Textual on first run.
+# Best run in its own agterm session:  agtermctl session new --name flowy board --command "$PWD/scripts/board"
+set -euo pipefail
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+if [ ! -x "$root/.venv/bin/python" ]; then
+  python3 -m venv "$root/.venv" && "$root/.venv/bin/pip" install -q textual
+fi
+exec "$root/.venv/bin/python" "$root/scripts/board.py" "$@"

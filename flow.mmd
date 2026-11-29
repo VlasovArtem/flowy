@@ -1,0 +1,102 @@
+%% Example: PROJ-123 "add a boolean setting to a domain config"
+%% Both template outcomes are shown (alt); the rest assumes medium risk, 1 task, standard review.
+sequenceDiagram
+    autonumber
+    actor Dev as Developer
+    participant O as flowy-feature<br/>(Opus orchestrator)
+    participant H as jira-reader / locator<br/>(agents)
+    participant TP as flowy-templater
+    participant C as flowy-task coordinator<br/>(Sonnet, top-level)
+    participant I as implementer<br/>(Sonnet companion)
+    participant VF as flowy-validate fixer<br/>(Sonnet)
+    participant RN as runners<br/>(gen / lint / unit / integration, scripts)
+    participant RV as reviewers<br/>(Claude Sonnet + Codex)
+    participant GH as GitHub
+    participant DT as flowy-devtest tester<br/>(Sonnet)
+
+    Dev->>O: /flowy-feature PROJ-123
+    O->>O: create features/PROJ-123_setting/ in the workspace, state.md, FLOWY-BIND
+    O->>H: read ticket, locate code areas
+    H-->>O: brief + file:line pointers
+    O->>O: write 0_specs.md (AC-1..AC-n)
+
+    O->>TP: match features/PROJ-123_setting
+    alt MATCH config-field
+        TP-->>O: MATCH + parameters (some "ask")
+        O->>Dev: confirm parameters
+        Dev-->>O: OK
+        O->>TP: apply → 1_plan.md, tasks/1/*
+    else NONE
+        TP-->>O: NONE <reason>
+        O->>O: write 1_plan.md (risk tier, tasks)
+        O->>RV: reviewer (spec mode) + caller-trace
+        RV-->>O: findings → plan fixed
+        O->>Dev: approve-plan dialog
+        Dev-->>O: approved
+        O->>O: tasks/n/0_plan.md + 0_testing.md
+    end
+
+    O->>C: flowy-spawn --top (coordinator brief)
+    C->>C: git switch -c feature/PROJ-123/... origin/main
+    C->>I: flowy-spawn implementer
+    I-->>C: READY
+    C->>I: WRITE-TESTS
+    I-->>C: TESTS-WRITTEN files=...
+    C->>RN: flowy-run unit (RED check)
+    RN-->>C: FAIL on assertions only ✓
+    C->>C: commit "test(...): failing tests"
+    C-->>O: PROGRESS 1: red
+    C->>I: IMPLEMENT
+    I-->>C: IMPLEMENTED files=...
+    C->>I: close
+
+    rect rgba(120,160,255,0.12)
+    note over C,RN: flowy-validate --scope full
+    C->>VF: flowy-spawn fixer
+    C->>RN: flowy-spawn runners (--exec flowy-runner)
+    C->>VF: RUNNERS gen=… lint=… unit=… integration=…
+    VF->>RN: START
+    RN-->>VF: [gen] PASS, [lint] FAIL (2 issues), [unit] PASS, [integration] PASS
+    VF->>VF: fix lint batch
+    VF->>RN: RERUN
+    RN-->>VF: all PASS
+    VF-->>C: VALIDATED rounds=2
+    end
+    C->>C: commit "feat(...): PROJ-123 | ..."
+
+    rect rgba(255,180,120,0.12)
+    note over C,RV: review (standard): independent → exchange → labels
+    C->>RV: reviewer-claude + reviewer-codex on diff + blast radius
+    RV-->>C: findings (1 major DISPUTED, 2 minor)
+    C->>VF: fixer round: write test reproducing the major
+    VF-->>C: test fails → ACCEPTED, fixed test-first
+    C->>C: commit "review fixes", write review.md
+    end
+
+    C->>GH: push, gh pr create --draft --assignee @me
+    C->>C: result.md, flowy-cost render
+    C-->>O: TASK-RESULT 1 DONE pr=#812
+    O->>GH: gh pr checks #812 (CI green)
+    O->>O: verify diff stat + AC → test mapping
+    O->>C: CLOSE 1
+    O->>Dev: report: PR, validation, review, cost vs budget
+
+    Dev->>GH: review comments on #812
+    Dev->>O: /flowy-pr-fixer 812
+    O->>GH: flowy-pr-comments (unresolved only)
+    O->>VF: pr-fixer companion → fixes + draft replies
+    O->>RN: flowy-validate --scope touched
+    O->>GH: commit + push (never force)
+    O->>Dev: approve replies?
+    Dev-->>O: post all
+    O->>GH: flowy-pr-post (approved replies only)
+
+    Dev->>O: sync-develop, then /flowy-devtest 812 --env dev
+    O->>O: flowy-login dev, flowy-deployed dev → OK
+    O->>Dev: approve DB-writing scenarios (DT-03)?
+    Dev-->>O: approve
+    O->>DT: tester (FLOWY_DEVTEST_WRITE_OK)
+    DT->>DT: DT-01..DT-04 via flowy-api / flowy-sql, cleanup
+    DT-->>O: DEVTEST-DONE (all P0/P1 pass)
+    O->>Dev: dev ✓ — mark PR ready (developer does it)
+    O-->>Dev: offer flowy-templater save (reusable task)

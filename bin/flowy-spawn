@@ -1,0 +1,70 @@
+#!/bin/zsh
+# flowy-spawn --name N --step S (--role R | --model M) --brief FILE [--top] [--profile P] [--allow TOOL]...
+# flowy-spawn --name N --step S --exec "CMD" [--top]
+# Starts an agterm companion, tagged for cost tracking (FLOWY_TASK_DIR, FLOWY_STEP), and prints its
+# session id (the address is <id>:left).
+#   --role R    provider, model and effort from the workspace's flowy.yaml `agents.R`
+#               (provider: claude | codex | openai; see adapters/agents/)
+#   --model M   a Claude model, no role lookup
+#   --profile   allowlist for Claude companions: coordinator | implementer | fixer | reviewer | custom;
+#               the workspace adds its own entries from `permissions.<profile>` (build and test tools)
+#   --exec      a plain script session, no model
+#   --top       a top-level session after this one (its companions nest under it), not a companion
+#   --dry-run   print the launch script instead of starting the session
+set -eu
+FL=${${(%):-%x}:A:h:h}
+name= model= role= provider= effort= step= brief= cmd= top=0 dry=0 profile=custom; allow=()
+while (( $# )); do
+  case $1 in
+    --name) name=$2; shift 2 ;; --model) model=$2; shift 2 ;; --role) role=$2; shift 2 ;;
+    --step) step=$2; shift 2 ;; --brief) brief=$2; shift 2 ;;
+    --exec) cmd=$2; shift 2 ;; --top) top=1; shift ;; --dry-run) dry=1; shift ;;
+    --profile) profile=$2; shift 2 ;; --allow) allow+=("$2"); shift 2 ;;
+    *) echo "flowy-spawn: unknown arg $1" >&2; exit 2 ;;
+  esac
+done
+: ${name:?--name} ${step:?--step} ${FLOWY_TASK_DIR:?FLOWY_TASK_DIR must be set}
+repo=$(git rev-parse --show-toplevel)
+task=$(cd "$repo" && cd "$FLOWY_TASK_DIR" && pwd)
+ws() { "$FL/bin/flowy" ws "$@" 2>/dev/null || true; }
+if [[ -n $role ]]; then
+  provider=$(ws "agents.$role.provider"); model=$(ws "agents.$role.model"); effort=$(ws "agents.$role.effort")
+  [[ -n $provider ]] || { echo "flowy-spawn: agents.$role is not set in flowy.yaml" >&2; exit 2; }
+  [[ $provider == none ]] && { echo "flowy-spawn: role $role is disabled (provider none)" >&2; exit 3; }
+else
+  provider=claude
+fi
+base=("Bash(agtermctl msg *)" "Bash(agtermctl tree *)" "Bash(rtk *)" "Bash($FL/bin/*)")
+case $profile in
+  coordinator) allow+=(Read Grep Glob Edit Write "Bash(agtermctl *)" "Bash(git *)" "Bash(gh *)" "Bash(ls *)" "Bash(cat *)" "Bash(wc *)" "Bash(mkdir *)" "Bash(date *)" "Bash(python3 *)") ;;
+  implementer) allow+=(Read Grep Glob Edit Write "Bash(git status*)" "Bash(git diff*)" "Bash(git log*)" "Bash(git show*)" "Bash(ls *)" "Bash(wc *)") ;;
+  fixer)       allow+=(Read Grep Glob Edit Write "Bash(git status*)" "Bash(git diff*)" "Bash(ls *)" "Bash(wc *)") ;;
+  reviewer)    allow+=(Read Grep Glob "Bash(git diff*)" "Bash(git log*)" "Bash(git show*)" "Bash(gh pr view*)" "Bash(gh api*)" "Bash(wc *)" "Bash(ls *)") ;;
+  custom) ;;
+  *) echo "flowy-spawn: unknown profile $profile" >&2; exit 2 ;;
+esac
+if [[ $profile != custom ]]; then
+  y="$(ws dir)/flowy.yaml"
+  [[ -f $y ]] && allow+=("${(@f)$(yq -r ".permissions.$profile // [] | .[]" "$y")}")
+  allow=(${allow:#})
+fi
+dir=$task/.run; mkdir -p "$dir"
+launch=$dir/launch-$name.sh
+{
+  print -r -- "#!/bin/zsh -l"
+  print -r -- "cd ${(q)repo}"
+  print -r -- "export FLOWY_TASK_DIR=${(q)task} FLOWY_STEP=${(q)step}"
+  if [[ -n $cmd ]]; then
+    print -r -- "$cmd"
+  else
+    : ${brief:?--brief}
+    [[ -n $model || $provider != claude ]] || { echo "flowy-spawn: --model or --role (with a model) is needed for claude" >&2; exit 2; }
+    [[ -x $FL/adapters/agents/$provider ]] || { echo "flowy-spawn: no adapter $provider" >&2; exit 2; }
+    "$FL/adapters/agents/$provider" "${brief:A}" "$model" "$effort" "${base[@]}" "${allow[@]}"
+  fi
+} > "$launch"
+chmod +x "$launch"
+if (( dry )); then cat "$launch"; exit 0; fi
+if (( top )); then place=(--after "$AGTERM_SESSION_ID"); else place=(--parent "$AGTERM_SESSION_ID"); fi
+out=$(agtermctl session new "${place[@]}" --no-select --wait --name "$name" --cwd "$repo" --json --command "$launch")
+print -r -- "$out" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print((d.get("result") or {}).get("id") or d)'
