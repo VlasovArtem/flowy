@@ -4,7 +4,6 @@ type: feature | fix | bugfix
 approach: template <name> | planned
 risk: low | medium | high
 review: fast | standard | heavy
-devtest: P0 | P0-P1 | P0-P2   (env: local | dev | both)
 budget_usd: <expected total; stop and ask when exceeded by 50%>
 status: draft | approved
 approved_at:
@@ -26,9 +25,6 @@ One PR per task. Each task is testable and reviewable on its own and ideally sta
 | 1 | <summary> | - | <git.base> | fast | <git.branch pattern> |
 
 ## AC coverage
-| AC | Task | Tests | Dev scenario |
-|---|---|---|---|
-| AC-1 | 1 | <test names> | DT-01 |
-
-## Dev testing cut
-Tier <risk> → priorities <P0...>. Out of scope on dev and why: ...
+| AC | Task | Tests |
+|---|---|---|
+| AC-1 | 1 | <test names> |

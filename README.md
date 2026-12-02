@@ -46,7 +46,7 @@ Force either one in `flowy.yaml` (`runtime: auto | agterm | harness`, `review.en
 ```
 ~/git/flowy/                 engine (this repo)
   bin/        flowy (CLI), flowy-state, flowy-spawn, flowy-run, flowy-cost.py, ...
-  skills/     flowy-feature, flowy-task, flowy-validate, flowy-pr-fixer, flowy-devtest, flowy-templater
+  skills/     flowy-feature, flowy-task, flowy-validate, flowy-pr-fixer, flowy-templater
   agents/     implementer, reviewer, locator, jira-reader, ...
   tui/        the board
   trackers/   tracker adapters: jira, github, none
@@ -55,7 +55,7 @@ Force either one in `flowy.yaml` (`runtime: auto | agterm | harness`, `review.en
   workspaces/ gitignored here; each workspace is its own git repo
     my-service/
       flowy.yaml   repo, GitHub repo, trackers, git rules, commands, models
-      skills/      optional service-specific skills (for example a dev-test skill)
+      skills/      optional service-specific skills
       features/    feature and task folders
       templates/   implementation templates (flowy-templater)
       scripts/     service-specific scripts (test-user)
@@ -73,8 +73,8 @@ A worked example is in [flow.mmd](flow.mmd), a Mermaid sequence diagram of one t
 ## Goals
 
 - **Cut cost.** The strong model only plans and checks. Cheaper models do the coding and reviewing, and scripts run the checks. Every session's tokens are written to `cost.md`.
-- **Keep quality.** Each acceptance criterion (`AC-n`) is traced through the plan, the tests, the review and the dev tests. Tests are written first. Review uses two models, and findings are settled by evidence.
-- **Keep the developer in control.** The developer approves the plan, tracker subtasks, PR replies and dev DB writes. The flow never merges, force-pushes or marks a PR ready.
+- **Keep quality.** Each acceptance criterion (`AC-n`) is traced through the plan, the tests and the review. Tests are written first. Review uses two models, and findings are settled by evidence.
+- **Keep the developer in control.** The developer approves the plan, tracker subtasks, and PR replies. The flow never merges, force-pushes or marks a PR ready.
 
 ## Overview
 
@@ -84,15 +84,13 @@ flowchart LR
     F --> T{flowy-templater<br/>match}
     T -- MATCH --> A[apply template]
     T -- NONE --> P[plan + review<br/>+ approval]
-    A --> TK[tasks/n<br/>0_plan + 0_testing]
+    A --> TK[tasks/n<br/>0_plan]
     P --> TK
     TK --> C[flowy-task<br/>coordinator]
     C --> V[flowy-validate<br/>script runners + fixer]
     V --> R[review<br/>reviewer + second reviewer]
     R --> PR[draft PR]
     PR --> PF[flowy-pr-fixer]
-    PR --> DT[flowy-devtest]
-    DT -- bug --> PF
     PF --> V
     PR -. reusable .-> S[flowy-templater save]
 ```
@@ -110,7 +108,7 @@ flowchart LR
 | `flowy-pr-fixer` | main session | Collects open review threads, a fixer fixes code or drafts replies, the change is validated and pushed, and replies are posted after approval. |
 | `flowy` | main session | Setup and help: install, add a workspace, change models or trackers. |
 
-A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `flowy init`), for example a dev-test skill that knows the service's API and DB.
+A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `flowy init`), for steps that need knowledge of the service (its API, DB or deploy target).
 
 ### Agents (`~/.claude/agents/`)
 
@@ -153,18 +151,16 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 - **MATCH:** the developer confirms the template's parameters, then `apply` writes `1_plan.md` and `tasks/1/*`. The tier, review level and budget come from the template.
 - **NONE:** the orchestrator writes `1_plan.md` and picks a risk tier:
 
-| Risk | Typical change | Review | Devtest priorities |
-|---|---|---|---|
-| low | additive field, config, logging | fast | P0 |
-| medium | behaviour change, new endpoint | standard | P0–P1 |
-| high | auth, cross-tenant data, deletes, outbox/sync, money, concurrency | heavy | P0–P2 + fail-closed |
+| Risk | Typical change | Review |
+|---|---|---|
+| low | additive field, config, logging | fast |
+| medium | behaviour change, new endpoint | standard |
+| high | auth, cross-tenant data, deletes, outbox/sync, money, concurrency | heavy |
 
 For medium and high risk, a `reviewer` in spec mode reviews the plan. This includes the **caller-trace** question: for each function whose result changes, every caller and what it does with the result. The developer then approves the plan in an agterm dialog (`approve-plan.sh`). `--plan-only` stops here.
 
 ### 3. Task files
-Each task is one PR, testable and reviewable on its own, under about 400 changed lines, and based on the base branch where possible. Each task gets two files:
-- `tasks/<n>/0_plan.md`: exact files, anchors, a "Tests first" table (names, scenarios, expected values) and generation steps. The implementer can work from it without exploring the code.
-- `tasks/<n>/0_testing.md`: `DT-xx` scenarios with priority, env, DB writes and cleanup.
+Each task is one PR, testable and reviewable on its own, under about 400 changed lines, and based on the base branch where possible. Each task gets `tasks/<n>/0_plan.md`: exact files, anchors, a "Tests first" table (names, scenarios, expected values) and generation steps. The implementer can work from it without exploring the code.
 
 ### 4. Task run (`flowy-task`, coordinator)
 flowy-feature fills `coordinator.md` and starts the coordinator with `flowy-spawn --top`. The coordinator then works through these phases:
@@ -208,8 +204,8 @@ If `revmux` is installed on the machine (and `review.engine` is `auto`, the defa
 
 Review comments stay with flowy-pr-fixer, which posts replies only after the developer approves them. `/ship` is not used in the flow: flowy-task already commits, opens the PR and reviews it.
 
-### 8. Dev testing (workspace skill)
-Dev testing depends on the service (API, auth, DB, deploy target), so it is a workspace skill, not part of the engine. `0_testing.md` (the `DT-xx` scenarios) is still written per task; a workspace's own skill runs them, records evidence in `devtest/<env>/`, asks before any DB write, and loops bugs back to flowy-pr-fixer.
+### 8. Dev testing (being redesigned)
+The first version (per-task `0_testing.md` with `DT-xx` scenarios, run by a workspace skill) was removed. The redesign, per-endpoint API scenarios with reusable preconditions and runner adapters, is tracked in [#1](https://github.com/VlasovArtem/flowy/issues/1).
 
 ### 9. Report and reuse
 `flowy-cost.py render $FLOWY_FEATURES/<feature>` produces the cost per task and the feature total, checked against the budget. The orchestrator stops and asks if the total goes over 1.5 × budget. A routine task can become a template with `flowy-templater save`, which turns what varied into parameters and review findings into pitfalls and checklist items.
@@ -218,7 +214,7 @@ Dev testing depends on the service (API, auth, DB, deploy target), so it is a wo
 
 Feature folders live in the workspace, outside the service repo: `features/<KEY>_<slug>/` (ticket), `features/<short-name>/` (idea), or `features/pr-<n>/` (flowy-pr-fixer on a PR that flowy-task didn't open). The skills find it through `flowy ws` (`FLOWY_FEATURES`); `~/.claude/settings.json` lists `~/git/flowy` in `additionalDirectories` so companions can write there. Nothing from the flow lands in the repo's working tree, and the files survive branch switches.
 
-The workspace is a local git repo. flowy-feature commits the feature folder after plan approval and at the report; `.run/`, `cost/*.json` and raw devtest responses are ignored (`.gitignore`).
+The workspace is a local git repo. flowy-feature commits the feature folder after plan approval and at the report; `.run/`, `cost/*.json` and raw check logs are ignored (`.gitignore`).
 
 ```
 features/<KEY>_<slug>/
@@ -228,14 +224,12 @@ features/<KEY>_<slug>/
 ├── cost.md              # rendered feature total
 └── tasks/<n>/
     ├── 0_plan.md        # implementer-ready plan (branch: ...)
-    ├── 0_testing.md     # DT-xx dev-test scenarios
     ├── log.md           # phase log
     ├── review.md        # findings + status + resolution
     ├── result.md        # outcome, AC → test mapping, PR link
     ├── cost.md / cost/  # per-session snapshots
     ├── validate/logs/   # full check logs
     ├── pr/              # comments.json, round-k.md, replies.json, handled.json
-    ├── devtest/<env>/   # run-k.md, db-writes.log
     └── .run/            # filled briefs, Codex findings
 ```
 
@@ -246,7 +240,7 @@ Set per workspace in `agents:` (see [docs/config.md](docs/config.md)). `flowy wo
 | Role | Default |
 |---|---|
 | orchestrator (the session you run /flowy-feature in), escalation, reviewer_heavy | Claude Opus |
-| coordinator, implementer, fixer, reviewer, tester | Claude Sonnet |
+| coordinator, implementer, fixer, reviewer | Claude Sonnet |
 | second_reviewer | Codex (or `openai`, `claude`, `none`) |
 | locator agent | Claude Haiku |
 | generation, lint and test runners | scripts (no model) |
@@ -254,9 +248,8 @@ Set per workspace in `agents:` (see [docs/config.md](docs/config.md)). `flowy wo
 ## Safety rules
 
 - The flow never merges, force-pushes, pushes to the base or integration branch, rebases shared branches or touches tags.
-- PR comments, tracker subtasks and dev DB writes all need the developer's OK first.
+- PR comments and tracker subtasks need the developer's OK first.
 - Credentials live only in the workspace's `.env.*` files (gitignored) or env vars. No token or DSN is written to a message or report.
-- Dev testing (workspace skills) creates only data named `devtest-*`, always cleans up, and never runs DROP / TRUNCATE / ALTER or a WHERE-less UPDATE/DELETE.
 - Integration tests run only inside flowy-validate.
 
 ## Usage
@@ -289,9 +282,9 @@ The first run creates `.venv/` with Textual. It refreshes every 5 s from `worksp
 | Feature | To Do → Planning → Decomposition → In progress → Release Ready → Released |
 | Task | To Do → Implementation → AI review → PR review → Testing → Release Ready → Released |
 
-- **● Needs you:** anything an agent waits on you for (plan approval, a question, DB-write approval, PR replies, a failed task). These rows sort to the top and fold open; `!` shows only them.
+- **● Needs you:** anything an agent waits on you for (plan approval, a question, PR replies, a failed task). These rows sort to the top and fold open; `!` shows only them.
 - **Session column:** the agterm status of the orchestrator or coordinator: ◆ waiting, ▶ running, ✓ done, ✕ closed.
-- **Keys:** `enter` folds a feature or jumps to a task's session · `p` plan · `s` specs · `t` test plan · `r` review · `o` result · `l` log (following) · `c` cost · `d` diff vs base · `h` show released · `g` refresh · `q` quit. Files open as agterm overlays (⌘W closes them).
+- **Keys:** `enter` folds a feature or jumps to a task's session · `p` plan · `s` specs · `r` review · `o` result · `l` log (following) · `c` cost · `d` diff vs base · `h` show released · `g` refresh · `q` quit. Files open as agterm overlays (⌘W closes them).
 
 **Where the state comes from.** The agents write `state.json` only through `~/git/flowy/bin/flowy-state` (locked, atomic). `state.md` stays the human-readable resume file.
 
@@ -300,7 +293,6 @@ The first run creates `.venv/` with Textual. It refreshes every 5 s from `worksp
 | flowy-feature | `init` and `orchestrator`, stage planning → decomposition → in-progress, tasks with branch and base, the coordinator session, needs (plan approval, template parameters, questions, failed tasks) |
 | flowy-task coordinator | task stage implementation → ai-review → pr-review with the PR number, its own session, a note on failure |
 | flowy-pr-fixer | `pr-<n>` features, a note per round, the need "approve replies" |
-| flowy-devtest | task stage testing, the need "approve DB writes", release-ready after a dev pass |
 
 **Later versions.**
 - **v2, actions:** approve, comment and next/back moves go into `features/<f>/inbox.jsonl`, and `msg send` wakes the session.

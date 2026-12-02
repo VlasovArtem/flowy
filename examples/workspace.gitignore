@@ -4,9 +4,8 @@
 **/.run/
 # raw cost snapshots (cost.md is the rendered summary)
 **/cost/*.json
-# raw check logs and dev responses (may hold dev data)
+# raw check logs
 **/validate/logs/
-**/devtest/*/DT-*/
 # credentials
 .env.*
 !.env.example

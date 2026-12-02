@@ -117,7 +117,6 @@ class Board(App):
         Binding("f", "jump_feature", "Feature session", show=True),
         Binding("p", "view('plan')", "Plan"),
         Binding("s", "view('specs')", "Specs"),
-        Binding("t", "view('testing')", "Test plan"),
         Binding("r", "view('review')", "Review"),
         Binding("o", "view('result')", "Result"),
         Binding("l", "view('log')", "Log"),
@@ -338,11 +337,11 @@ class Board(App):
             return
         st, n = cur
         d = self.task_dir(st, n)
-        files = {"plan": "0_plan.md" if n else "1_plan.md", "specs": "0_specs.md", "testing": "0_testing.md",
+        files = {"plan": "0_plan.md" if n else "1_plan.md", "specs": "0_specs.md",
                  "review": "review.md", "result": "result.md", "log": "log.md", "cost": "cost.md"}
         if what == "specs":
             d = st["_dir"]
-        if what in ("testing", "review", "result", "log") and n is None:
+        if what in ("review", "result", "log") and n is None:
             self.notify("select a task for this view", severity="warning")
             return
         self.overlay(d / files[what], "text" if what == "log" else "markdown")

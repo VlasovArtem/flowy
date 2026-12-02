@@ -16,15 +16,14 @@ Templates: `<ws>/templates/*.md`, where `<ws>` is the `FLOWY_WS_DIR` printed by 
 
 ## apply
 Input: the template name and the confirmed parameters (flowy-feature asked the user).
-1. `1_plan.md` from `../flowy-feature/forms/1_plan.md`: approach = "template <name>" + parameters, one task, risk tier and review level from the template frontmatter, devtest priority cut from the template.
+1. `1_plan.md` from `../flowy-feature/forms/1_plan.md`: approach = "template <name>" + parameters, one task, risk tier and review level from the template frontmatter.
 2. `tasks/1/0_plan.md` from `../flowy-feature/forms/task_plan.md`: copy the template's **Steps** and **Tests** with the parameters substituted (derived names written out: snake_case, GoName, camelCase); **Review checklist** goes into the plan's review section; **Pitfalls** into risks.
-3. `tasks/1/0_testing.md` from `../flowy-feature/forms/task_testing.md`: the template's **Dev testing** scenarios with parameters substituted.
-4. Write the template's expected cost (`cost:` frontmatter) into `1_plan.md` as the budget.
+3. Write the template's expected cost (`cost:` frontmatter) into `1_plan.md` as the budget.
 
 ## save
 Input: a finished task folder (merged or at least approved PR). Ask the user before writing.
 1. Read `0_plan.md`, `log.md`, `review.md`, `cost.md` of the task and the PR diff stat (`gh pr view <n> --json files`). Use the `locator` agent for files over 300 lines; do not read big diffs yourself.
-2. Generalise: what varies becomes a **Parameter** (with values and default, "ask" when it must be confirmed); what stays is **Steps**; tests become **Tests**; review findings and fixer fixes become **Pitfalls** and **Review checklist** items; `0_testing.md` becomes **Dev testing**.
+2. Generalise: what varies becomes a **Parameter** (with values and default, "ask" when it must be confirmed); what stays is **Steps**; tests become **Tests**; review findings and fixer fixes become **Pitfalls** and **Review checklist** items.
 3. Anchor steps on code structure ("after the current last sibling"), never on line numbers.
 4. `--update <template>`: only append pitfalls/checklist items and refresh `cost`; show the diff to the user first.
 5. `cost` in the frontmatter: running average of the tasks that used the template (`uses` counts them).

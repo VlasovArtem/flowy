@@ -21,7 +21,6 @@ DEFAULT_AGENTS = {
     "reviewer": ("claude", "claude-sonnet-5-5"),
     "reviewer_heavy": ("claude", "claude-opus-5-5"),
     "second_reviewer": ("codex", ""),
-    "tester": ("claude", "claude-sonnet-5-5"),
     "judge": ("claude", "claude-haiku-5-5"),
 }
 ROLE_NOTES = {

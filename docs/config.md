@@ -65,7 +65,6 @@ agents:                             # role -> provider, model, effort (optional)
   reviewer:        {provider: claude, model: claude-sonnet-5-5} # fast and standard review
   reviewer_heavy:  {provider: claude, model: claude-opus-5-5}   # heavy review
   second_reviewer: {provider: codex, model: "", effort: high}   # standard and heavy; none to skip
-  tester:          {provider: claude, model: claude-sonnet-5-5} # for workspace dev-test skills
   judge:           {provider: jev, model: jev-1.14.0, yes: 0.7, no: 0.3, fallback: claude, fallback_model: claude-haiku-5-5}
                                    # flowy-judge; key_env: TYPESAFE_API_KEY (default)
 
@@ -125,5 +124,5 @@ the normal decision. The judge never unlocks an outward action.
 ## Workspace skills
 
 `workspaces/<name>/skills/<skill>/SKILL.md` is linked into `~/.claude/skills` by `flowy init`, for
-service-specific steps such as dev testing against the service's API and DB. Its scripts go in
+service-specific steps (for example calls against the service's API or DB). Its scripts go in
 `workspaces/<name>/bin/`; add that folder to the skill's `--allow` list when it spawns companions.

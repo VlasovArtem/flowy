@@ -1,6 +1,6 @@
 ---
 name: flowy-validate
-description: Validate a change in a repo with a flowy workspace, with agterm companions - run the workspace's generate steps first, then lint, unit and integration tests in parallel on plain-script runners, with one fixer that fixes all failures in a batch and reruns until green. Use after implementing a task, after PR-review fixes, or after a devtest fix. Uses agterm companions when available, else harness subagents.
+description: Validate a change in a repo with a flowy workspace, with agterm companions - run the workspace's generate steps first, then lint, unit and integration tests in parallel on plain-script runners, with one fixer that fixes all failures in a batch and reruns until green. Use after implementing a task, or after PR-review fixes. Uses agterm companions when available, else harness subagents.
 ---
 
 # flowy-validate

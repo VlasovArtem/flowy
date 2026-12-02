@@ -12,7 +12,6 @@ sequenceDiagram
     participant RN as runners<br/>(gen / lint / unit / integration, scripts)
     participant RV as reviewers<br/>(Claude Sonnet + Codex)
     participant GH as GitHub
-    participant DT as flowy-devtest tester<br/>(Sonnet)
 
     Dev->>O: /flowy-feature PROJ-123
     O->>O: create features/PROJ-123_setting/ in the workspace, state.md, FLOWY-BIND
@@ -33,7 +32,7 @@ sequenceDiagram
         RV-->>O: findings → plan fixed
         O->>Dev: approve-plan dialog
         Dev-->>O: approved
-        O->>O: tasks/n/0_plan.md + 0_testing.md
+        O->>O: tasks/n/0_plan.md
     end
 
     O->>C: flowy-spawn --top (coordinator brief)
@@ -91,12 +90,4 @@ sequenceDiagram
     Dev-->>O: post all
     O->>GH: flowy-pr-post (approved replies only)
 
-    Dev->>O: sync-develop, then /flowy-devtest 812 --env dev
-    O->>O: flowy-login dev, flowy-deployed dev → OK
-    O->>Dev: approve DB-writing scenarios (DT-03)?
-    Dev-->>O: approve
-    O->>DT: tester (FLOWY_DEVTEST_WRITE_OK)
-    DT->>DT: DT-01..DT-04 via flowy-api / flowy-sql, cleanup
-    DT-->>O: DEVTEST-DONE (all P0/P1 pass)
-    O->>Dev: dev ✓ — mark PR ready (developer does it)
     O-->>Dev: offer flowy-templater save (reusable task)

@@ -1,6 +1,6 @@
 ---
 name: flowy-feature
-description: Orchestrates a feature or fix in a repo with a flowy workspace, from a ticket (Jira key, GitHub issue) or an idea - specs, template match or planning with approval, split into tasks (one PR each) with an implementation plan and a dev-testing plan per task, then runs each task through flowy-task (Sonnet coordinator, test-first, flowy-validate, review, draft PR). Resumable from <features>/<feature>/state.md (the workspace's features folder, ~/git/flowy/workspaces/<ws>/features). Use when asked to implement, fix, plan or continue a ticket or feature in such a repo.
+description: Orchestrates a feature or fix in a repo with a flowy workspace, from a ticket (Jira key, GitHub issue) or an idea - specs, template match or planning with approval, split into tasks (one PR each) with an implementation plan per task, then runs each task through flowy-task (Sonnet coordinator, test-first, flowy-validate, review, draft PR). Resumable from <features>/<feature>/state.md (the workspace's features folder, ~/git/flowy/workspaces/<ws>/features). Use when asked to implement, fix, plan or continue a ticket or feature in such a repo.
 ---
 
 # flowy-feature (orchestrator)
@@ -28,23 +28,23 @@ Cost tracking for this session: right after creating the feature folder run `ech
 
 ## 2. Template or plan
 Load the `flowy-templater` skill and run `match <feature-dir>`.
-- **MATCH**: (`need params "confirm template parameters"`, `done params` after) confirm the `ask` parameters in one AskUserQuestion (recommended option first), then `apply`. The template's tier, review level and devtest cut are the defaults. Go to 4 (no plan review needed; show the plan for a quick OK).
+- **MATCH**: (`need params "confirm template parameters"`, `done params` after) confirm the `ask` parameters in one AskUserQuestion (recommended option first), then `apply`. The template's tier and review level are the defaults. Go to 4 (no plan review needed; show the plan for a quick OK).
 - **NONE**: plan (3).
 
 ## 3. Plan (stop for approval)
-1. Write `1_plan.md` from [forms/1_plan.md](forms/1_plan.md). Risk tier → review level and devtest cut:
-   | Risk | Typical change | Review | Devtest |
-   |---|---|---|---|
-   | low | additive field, config, logging | fast | P0 |
-   | medium | behaviour or logic change, new endpoint | standard | P0-P1 |
-   | high | auth, cross-tenant data, deletes, outbox/sync, money, concurrency | heavy | P0-P2 + fail-closed |
+1. Write `1_plan.md` from [forms/1_plan.md](forms/1_plan.md). Risk tier → review level:
+   | Risk | Typical change | Review |
+   |---|---|---|
+   | low | additive field, config, logging | fast |
+   | medium | behaviour or logic change, new endpoint | standard |
+   | high | auth, cross-tenant data, deletes, outbox/sync, money, concurrency | heavy |
 2. Tasks: one PR each, testable and reviewable alone, under ~400 changed lines, ideally from the base branch (`git.base`). Mark dependencies; a dependent task stacks on its dependency's branch only when it cannot wait for the merge.
 3. Plan review (medium/high): `reviewer` agent in spec mode on `0_specs.md` + `1_plan.md` (model sonnet for medium, opus for high), including the caller-trace question: for each function whose result changes, all callers and what they do with it. Fix the plan, note rejected findings.
 4. Approval (`~/git/flowy/bin/flowy-state $F init --budget <budget_usd>`, `need approve-plan "approve 1_plan.md"`; on approval `done approve-plan` and `stage decomposition`): `~/.claude/skills/tdd-step/scripts/approve-plan.sh open <features>/<feature>/1_plan.md <feature>` then `... wait <ask-id>` (repeat on exit 124); `changes` → apply and reopen. If dialogs fail, ask in chat. Set `status: approved`. Commit the folder: `git -C <features> add <feature> && git -C <features> commit -qm "<feature>: plan approved"`.
 5. `--plan-only` → stop after 4 (and the task files, below).
 
 ## 4. Task files
-For each task write `tasks/<n>/0_plan.md` ([forms/task_plan.md](forms/task_plan.md)) and `tasks/<n>/0_testing.md` ([forms/task_testing.md](forms/task_testing.md)), each under 300 lines. `0_plan.md` must let the implementer work without exploring: exact files, anchors, test names with scenarios and expected values, generation steps. Fill pointers from the locator, not from memory.
+For each task write `tasks/<n>/0_plan.md` ([forms/task_plan.md](forms/task_plan.md)), under 300 lines. `0_plan.md` must let the implementer work without exploring: exact files, anchors, test names with scenarios and expected values, generation steps. Fill pointers from the locator, not from memory.
 Register each task: `~/git/flowy/bin/flowy-state $F task <n> stage=todo title="<summary>" branch=<branch> base=<base>`. A templated feature also moves to `stage decomposition` here.
 Tracker subtasks: only for a ticket, not templated, more than one task, and after the user agrees (how: the tracker adapter).
 
@@ -68,5 +68,5 @@ Verify a DONE: read `result.md`; `git diff --stat <base>...<branch>` matches the
 FAILED/BLOCKED: leave the session open, `need task-<n> "<FAILED|BLOCKED>: <what is needed>" --task <n>`, tell the user what is needed.
 
 ## 6. Report
-`python3 -I ~/git/flowy/bin/flowy-cost.py render <features>/<feature>`. Report per task: draft PR link, validation (rounds, fixes), review outcome, deviations, cost; then the feature total vs budget. Set `state.md` → `waiting-review`, Next: "review the PRs; then /flowy-pr-fixer <pr>, sync-develop, flowy-devtest". In the report, also suggest per PR: optionally type `/steward` in that task's coordinator session (only the user can start it) with "fix CI failures and merge conflicts only; leave review comments for /flowy-pr-fixer". Commit the folder (`git -C <features> add <feature> && git -C <features> commit -qm "<feature>: <state>"`); the other skills commit the same way when they finish.
+`python3 -I ~/git/flowy/bin/flowy-cost.py render <features>/<feature>`. Report per task: draft PR link, validation (rounds, fixes), review outcome, deviations, cost; then the feature total vs budget. Set `state.md` → `waiting-review`, Next: "review the PRs; then /flowy-pr-fixer <pr>". In the report, also suggest per PR: optionally type `/steward` in that task's coordinator session (only the user can start it) with "fix CI failures and merge conflicts only; leave review comments for /flowy-pr-fixer". Commit the folder (`git -C <features> add <feature> && git -C <features> commit -qm "<feature>: <state>"`); the other skills commit the same way when they finish.
 Offer `flowy-templater save` when a task looks reusable (routine plumbing, done twice).
