@@ -9,6 +9,9 @@
 #   init [--yes]                 link skills and agents into ~/.claude, add the hooks to settings.json
 #   workspace add [flags]        create a workspace for the current repo (asks; --help for flags)
 #   doctor                       check tools, hooks and workspaces
+#   runtime      agterm | harness: where companions run. FLOWY_RUNTIME, then flowy.yaml `runtime`
+#                (auto | agterm | harness, default auto); auto = agterm when agtermctl is on PATH
+#                and this shell is inside agterm (AGTERM_ENABLED=1), else harness (docs/harness-mode.md)
 set -euo pipefail
 FLOWY_HOME=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 WSROOT=$FLOWY_HOME/workspaces
@@ -43,5 +46,19 @@ case ${1:-} in
   init) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" init "$@" ;;
   workspace) [ "${2:-}" = add ] || die "flowy workspace add [flags]"; shift 2; exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" workspace-add "$@" ;;
   doctor) exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" doctor ;;
-  *) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  runtime)
+    want=${FLOWY_RUNTIME:-}
+    if [ -z "$want" ]; then
+      w=$( (find_ws) 2>/dev/null) || w=""
+      [ -n "$w" ] && want=$(yq -r '.runtime // "auto"' "$WSROOT/$w/flowy.yaml")
+    fi
+    has_agterm=no
+    command -v agtermctl >/dev/null 2>&1 && [ "${AGTERM_ENABLED:-}" = 1 ] && has_agterm=yes
+    case ${want:-auto} in
+      harness) echo harness ;;
+      agterm) [ $has_agterm = yes ] || die "runtime is agterm but agtermctl is missing or this shell is not inside agterm"; echo agterm ;;
+      auto) [ $has_agterm = yes ] && echo agterm || echo harness ;;
+      *) die "invalid runtime '$want' (auto | agterm | harness)" ;;
+    esac ;;
+  *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

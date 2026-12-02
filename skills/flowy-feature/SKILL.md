@@ -5,7 +5,9 @@ description: Orchestrates a feature or fix in a repo with a flowy workspace, fro
 
 # flowy-feature (orchestrator)
 
-Arguments: a ticket (a key matching one of the workspace's `trackers`, or its URL) or a short idea text; optional `--type feature|fix|bugfix` (default from the ticket), `--name <short-name>` (without a ticket), `--review fast|standard|heavy` (override), `--plan-only`. Needs agterm (`AGTERM_ENABLED=1`).
+Arguments: a ticket (a key matching one of the workspace's `trackers`, or its URL) or a short idea text; optional `--type feature|fix|bugfix` (default from the ticket), `--name <short-name>` (without a ticket), `--review fast|standard|heavy` (override), `--plan-only`.
+
+**Runtime:** run `~/git/flowy/bin/flowy runtime` first. `agterm` → follow this file as written. `harness` (agterm not installed or not inside agterm) → same phases, but run the coordinator brief yourself and use subagents and AskUserQuestion instead of companions, messages and dialogs, as mapped in `~/git/flowy/docs/harness-mode.md`.
 
 ## Rules for this session
 - **Feature folders live outside the repo** in the flowy workspace. Run `~/git/flowy/bin/flowy ws` in the repo first. It prints the workspace (`FLOWY_WS_DIR`) and `FLOWY_FEATURES=<absolute path>`; `<features>` below means that path. Write it out literally in every command (shell variables do not persist between commands). If `flowy ws` fails, stop and tell the user the repo has no flowy workspace (`flowy list`). Never write flow files into the repo.

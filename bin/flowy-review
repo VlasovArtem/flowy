@@ -1,0 +1,405 @@
+#!/usr/bin/env python3
+"""flowy-review: review engine selection, effort conversion, and revmux runner.
+
+Subcommands:
+  engine                        print the active review engine (revmux | builtin)
+  profile <level>               convert a flowy review level (fast | standard | heavy) to a revmux profile
+  level <profile>               convert a revmux profile back to a flowy review level
+  run [options]                 prepare revmux context under <task-dir>/.run/revmux and run revmux
+
+Config in flowy.yaml (all optional):
+  review:
+    default: standard           # fast | standard | heavy
+    engine: auto                # auto | revmux | builtin
+    revmux:
+      profiles:
+        fast: focused
+        standard: comprehensive
+        heavy: expert
+      auto_exit: 3s             # TUI auto-exit delay when running in a TTY
+      no_tui: false             # always pass --no-tui
+      args: []                  # extra revmux CLI flags
+"""
+import argparse
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+
+FL = pathlib.Path(__file__).resolve().parent.parent
+
+DEFAULT_PROFILES = {
+    "fast": "focused",
+    "standard": "comprehensive",
+    "heavy": "expert",
+}
+
+LEVELS = tuple(DEFAULT_PROFILES.keys())
+
+CALLER_TRACE_NOTE = (
+    "## Caller-trace (required)\n"
+    "For every function whose result or behaviour changes: trace all callers "
+    "(repository and service, including transactional/locking variants) and what each "
+    "does with the data (re-sync/cleanup sets, diffs against old state, outbox/event "
+    "enqueues, API responses). Check whether a filter or semantic change makes a caller "
+    "under-report, and what happens with concurrent writers. Name each caller you checked.\n"
+)
+
+
+def run_capture(*cmd, cwd=None):
+    try:
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+        return r.returncode, r.stdout.strip(), r.stderr.strip()
+    except FileNotFoundError as exc:
+        return 127, "", str(exc)
+
+
+def load_review_config(cwd=None):
+    """Read the `review` block from the active workspace's flowy.yaml, or {}."""
+    rc, ws_dir, _ = run_capture(str(FL / "bin" / "flowy"), "ws", "dir", cwd=cwd)
+    if rc != 0 or not ws_dir:
+        return {}
+    yaml_path = pathlib.Path(ws_dir) / "flowy.yaml"
+    if not yaml_path.is_file():
+        return {}
+    rc, out, _ = run_capture("yq", "-o=json", ".review // {}", str(yaml_path))
+    if rc != 0 or not out:
+        return {}
+    try:
+        data = json.loads(out)
+        return data if isinstance(data, dict) else {}
+    except json.JSONDecodeError:
+        return {}
+
+
+def load_git_base(cwd=None):
+    rc, base, _ = run_capture(str(FL / "bin" / "flowy"), "ws", "git.base", cwd=cwd)
+    return base if rc == 0 and base else "main"
+
+
+def revmux_bin():
+    return os.environ.get("FLOWY_REVMUX_BIN") or shutil.which("revmux")
+
+
+def resolve_engine(cfg):
+    wanted = str(cfg.get("engine") or "auto").strip().lower()
+    if wanted not in ("auto", "revmux", "builtin"):
+        sys.exit(f"flowy-review: invalid review.engine '{wanted}' (expected auto | revmux | builtin)")
+    has_revmux = bool(revmux_bin())
+    if wanted == "builtin":
+        return "builtin"
+    if wanted == "revmux":
+        if not has_revmux:
+            sys.exit("flowy-review: review.engine is 'revmux' but revmux is not on PATH")
+        return "revmux"
+    return "revmux" if has_revmux else "builtin"
+
+
+def profile_map(cfg):
+    mapping = dict(DEFAULT_PROFILES)
+    rm = cfg.get("revmux")
+    if isinstance(rm, dict) and isinstance(rm.get("profiles"), dict):
+        for k, v in rm["profiles"].items():
+            if k in DEFAULT_PROFILES and v:
+                mapping[k] = str(v)
+    return mapping
+
+
+def level_to_profile(level, cfg):
+    lvl = level.strip().lower()
+    mapping = profile_map(cfg)
+    if lvl not in mapping:
+        sys.exit(f"flowy-review: unknown review level '{level}' (expected {' | '.join(LEVELS)})")
+    return mapping[lvl]
+
+
+def profile_to_level(profile, cfg):
+    prof = profile.strip().lower()
+    mapping = profile_map(cfg)
+    for lvl in LEVELS:
+        if mapping[lvl].lower() == prof:
+            return lvl
+    # Fallback heuristics for other built-in revmux profiles
+    fallback = {
+        "focused": "fast",
+        "final": "fast",
+        "comprehensive": "standard",
+        "claude-only": "standard",
+        "codex-only": "standard",
+        "comprehensive-plus": "heavy",
+        "grill-me": "heavy",
+        "expert": "heavy",
+    }
+    if prof in fallback:
+        return fallback[prof]
+    sys.exit(f"flowy-review: cannot map revmux profile '{profile}' to a flowy review level")
+
+
+def slugify(text):
+    s = re.sub(r"[^a-zA-Z0-9._-]+", "-", text.strip()).strip("-")
+    return s or "task"
+
+
+def read_text(path):
+    try:
+        return pathlib.Path(path).read_text(errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def next_round_name(task_revmux_dir):
+    n = 1
+    while (task_revmux_dir / f"r{n}").exists():
+        n += 1
+    return f"r{n}"
+
+
+def notify_agterm(addr, message):
+    if not addr:
+        return
+    if not shutil.which("agtermctl"):
+        return
+    subprocess.run(
+        ["agtermctl", "msg", "send", "--to", addr, message],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def cmd_engine(args):
+    cfg = load_review_config()
+    print(resolve_engine(cfg))
+    return 0
+
+
+def cmd_profile(args):
+    cfg = load_review_config()
+    print(level_to_profile(args.level, cfg))
+    return 0
+
+
+def cmd_level(args):
+    cfg = load_review_config()
+    print(profile_to_level(args.profile, cfg))
+    return 0
+
+
+def cmd_run(args):
+    rb = revmux_bin()
+    if not rb:
+        sys.exit("flowy-review: revmux is not installed (not found on PATH)")
+
+    rc, repo_out, _ = run_capture("git", "rev-parse", "--show-toplevel")
+    repo = pathlib.Path(args.workdir).resolve() if args.workdir else (
+        pathlib.Path(repo_out).resolve() if rc == 0 and repo_out else pathlib.Path.cwd().resolve()
+    )
+
+    cfg = load_review_config(cwd=repo)
+    level = (args.level or cfg.get("default") or "standard").strip().lower()
+    profile = args.profile or level_to_profile(level, cfg)
+
+    task_dir_arg = args.task_dir or os.environ.get("FLOWY_TASK_DIR")
+    if not task_dir_arg:
+        sys.exit("flowy-review: --task-dir or FLOWY_TASK_DIR is required")
+    task_dir = pathlib.Path(task_dir_arg).resolve()
+    feature_dir = pathlib.Path(args.feature_dir).resolve() if args.feature_dir else task_dir.parent.parent
+    base = args.base or load_git_base(cwd=repo)
+
+    tasks_dir = task_dir / ".run" / "revmux"
+    tasks_dir.mkdir(parents=True, exist_ok=True)
+
+    task_name = args.task_name or slugify(f"{feature_dir.name}-task-{task_dir.name}")
+    round_name = args.round or next_round_name(tasks_dir / task_name)
+
+    # Create revmux task/round skeleton via `revmux new`
+    new_cmd = [
+        rb,
+        "--tasks-dir", str(tasks_dir),
+        "--task", task_name,
+        "--run", round_name,
+        "new",
+    ]
+    r = subprocess.run(new_cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f"flowy-review: revmux new failed ({r.returncode}): {r.stderr.strip() or r.stdout.strip()}")
+    paths = json.loads(r.stdout)
+
+    round_dir = pathlib.Path(paths["round_dir"])
+    context_dir = pathlib.Path(paths["context"])
+    context_dir.mkdir(parents=True, exist_ok=True)
+
+    diff_spec = args.range if args.range else f"origin/{base}...HEAD"
+    diff_cmd = f"git diff {diff_spec}"
+    _, diff_stat, _ = run_capture("git", "diff", "--stat", diff_spec, cwd=repo)
+    _, branch, _ = run_capture("git", "branch", "--show-current", cwd=repo)
+
+    # 1. task.md
+    task_md = (
+        f"# Review: {task_name}\n\n"
+        f"- Feature: `{feature_dir.name}`\n"
+        f"- Task dir: `{task_dir}`\n"
+        f"- Branch: `{branch or 'HEAD'}` (base: `{base}`)\n"
+        f"- Flowy review level: `{level}` -> revmux profile: `{profile}`\n"
+    )
+    pathlib.Path(paths["task_file"]).write_text(task_md)
+
+    # 2. scope.md
+    scope_parts = [
+        "# Scope\n",
+        f"Diff command (run from workdir `{repo}`):\n\n```sh\n{diff_cmd}\n```\n",
+        "Review the diff plus its blast radius (callers, sibling code paths, tests). "
+        "Do not review unrelated parts of the repository.\n",
+    ]
+    if diff_stat:
+        scope_parts.append(f"## Diff stat\n\n```\n{diff_stat}\n```\n")
+    scope_parts.append(CALLER_TRACE_NOTE)
+    pathlib.Path(paths["scope"]).write_text("\n".join(scope_parts))
+
+    # 3. goal.md
+    plan_file = task_dir / "0_plan.md"
+    specs_file = feature_dir / "0_specs.md"
+    goal_parts = [
+        "# Goal\n",
+        "Verify that every acceptance criterion (AC) for this task is implemented correctly "
+        "and covered by meaningful tests (assertions beyond 'no error', failure paths, edge cases).\n",
+    ]
+    plan_text = read_text(plan_file)
+    if plan_text:
+        goal_parts.append(f"## Task plan (`{plan_file.name}`)\n\n{plan_text}\n")
+    specs_text = read_text(specs_file)
+    if specs_text:
+        goal_parts.append(f"## Feature specs (`{specs_file.name}`)\n\n{specs_text}\n")
+    pathlib.Path(paths["goal"]).write_text("\n".join(goal_parts))
+
+    # 4. profile.md (repo conventions)
+    profile_parts = []
+    for guide in ("CLAUDE.md", "AGENTS.md"):
+        guide_path = repo / guide
+        text = read_text(guide_path)
+        if text:
+            profile_parts.append(f"# {guide}\n\n{text}\n")
+    if profile_parts:
+        pathlib.Path(paths["profile"]).write_text("\n".join(profile_parts))
+    else:
+        pathlib.Path(paths["profile"]).write_text("none provided\n")
+
+    # 5. context/ (copies for direct file access)
+    for src, dest_name in ((plan_file, "0_plan.md"), (specs_file, "0_specs.md")):
+        if src.is_file():
+            shutil.copy2(src, context_dir / dest_name)
+
+    # Build revmux invocation
+    rm_cfg = cfg.get("revmux") if isinstance(cfg.get("revmux"), dict) else {}
+    use_no_tui = bool(args.no_tui or rm_cfg.get("no_tui") or not sys.stdout.isatty())
+    auto_exit = args.auto_exit or str(rm_cfg.get("auto_exit") or "3s")
+
+    cmd = [
+        rb,
+        "--tasks-dir", str(tasks_dir),
+        "--task", task_name,
+        "--run", round_name,
+        "--workdir", str(repo),
+        "--profile", profile,
+        "--markdown",
+    ]
+    if use_no_tui:
+        cmd.append("--no-tui")
+    else:
+        cmd.extend(["--auto-exit", auto_exit])
+
+    extra_args = rm_cfg.get("args")
+    if isinstance(extra_args, list):
+        cmd.extend(str(a) for a in extra_args if a)
+    if args.extra:
+        cmd.extend(args.extra)
+
+    report_md = round_dir / "report.md"
+    findings_json = round_dir / "findings.json"
+    summary_file = task_dir / ".run" / f"revmux-{round_name}.json"
+
+    if args.dry_run:
+        out = {
+            "engine": "revmux",
+            "level": level,
+            "profile": profile,
+            "task": task_name,
+            "round": round_name,
+            "round_dir": str(round_dir),
+            "report_md": str(report_md),
+            "findings_json": str(findings_json),
+            "command": cmd,
+        }
+        print(json.dumps(out, indent=2))
+        return 0
+
+    proc = subprocess.run(cmd, cwd=repo)
+    summary = {
+        "engine": "revmux",
+        "level": level,
+        "profile": profile,
+        "task": task_name,
+        "round": round_name,
+        "rc": proc.returncode,
+        "round_dir": str(round_dir),
+        "report_md": str(report_md) if report_md.is_file() else "",
+        "findings_json": str(findings_json) if findings_json.is_file() else "",
+    }
+    summary_file.write_text(json.dumps(summary, indent=2) + "\n")
+
+    if proc.returncode == 0:
+        notify_agterm(
+            args.notify,
+            f"REVMUX-DONE round={round_name} level={level} profile={profile} "
+            f"report={report_md} findings={findings_json}",
+        )
+    else:
+        notify_agterm(
+            args.notify,
+            f"REVMUX-FAILED round={round_name} level={level} profile={profile} rc={proc.returncode}",
+        )
+    return proc.returncode
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="flowy-review")
+    sp = ap.add_subparsers(dest="cmd", required=True)
+
+    sp.add_parser("engine", help="print active review engine (revmux | builtin)")
+
+    p_prof = sp.add_parser("profile", help="convert flowy review level to revmux profile")
+    p_prof.add_argument("level", help="fast | standard | heavy")
+
+    p_lvl = sp.add_parser("level", help="convert revmux profile to flowy review level")
+    p_lvl.add_argument("profile", help="revmux profile name")
+
+    p_run = sp.add_parser("run", help="prepare context and run revmux for a task round")
+    p_run.add_argument("--level", help="flowy review level (fast | standard | heavy)")
+    p_run.add_argument("--profile", help="override revmux profile directly")
+    p_run.add_argument("--task-dir", help="task directory (default: $FLOWY_TASK_DIR)")
+    p_run.add_argument("--feature-dir", help="feature directory (default: <task-dir>/../..)")
+    p_run.add_argument("--workdir", help="git repository working directory")
+    p_run.add_argument("--base", help="git base branch (default: flowy.yaml git.base)")
+    p_run.add_argument("--range", help="explicit git diff range (e.g. for fix rounds)")
+    p_run.add_argument("--task-name", help="revmux --task name")
+    p_run.add_argument("--round", help="revmux --run round name (default: next rN)")
+    p_run.add_argument("--no-tui", action="store_true", help="disable revmux TUI")
+    p_run.add_argument("--auto-exit", help="TUI auto-exit duration (default: 3s)")
+    p_run.add_argument("--notify", help="agterm address to notify with REVMUX-DONE/REVMUX-FAILED")
+    p_run.add_argument("--dry-run", action="store_true", help="prepare context and print command without running")
+    p_run.add_argument("extra", nargs="*", help="extra flags passed through to revmux (after --)")
+
+    args = ap.parse_args()
+    handlers = {
+        "engine": cmd_engine,
+        "profile": cmd_profile,
+        "level": cmd_level,
+        "run": cmd_run,
+    }
+    sys.exit(handlers[args.cmd](args))
+
+
+if __name__ == "__main__":
+    main()

@@ -13,6 +13,9 @@ Engine: `~/git/flowy` (skills, agents, `bin/`, `adapters/`, `trackers/`, board).
 `~/git/flowy/bin/flowy init` shows what it will do (link skills and agents into ~/.claude, add the
 read-guard and cost hooks and the engine folder to `~/.claude/settings.json`, with a backup). Show
 that summary to the user and run `flowy init --yes` only after they agree. Then `flowy doctor`.
+agterm and revmux are optional: `flowy runtime` (agterm | harness) and `flowy-review engine`
+(revmux | builtin) show what is used; without them flowy uses the harness subagents and the builtin
+review (`~/git/flowy/docs/harness-mode.md`).
 
 ## Add a workspace
 1. In the service repo, preview: `~/git/flowy/bin/flowy workspace add --yes --print`. It detects the

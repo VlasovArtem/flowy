@@ -69,8 +69,19 @@ agents:                             # role -> provider, model, effort (optional)
   judge:           {provider: jev, model: jev-1.14.0, yes: 0.7, no: 0.3, fallback: claude, fallback_model: claude-haiku-5-5}
                                    # flowy-judge; key_env: TYPESAFE_API_KEY (default)
 
+runtime: auto                       # auto (agterm companions when inside agterm, else harness subagents) | agterm | harness
+                                    # FLOWY_RUNTIME overrides it per shell; see docs/harness-mode.md
 review:
   default: standard                 # fast | standard | heavy (the plan's risk tier can raise it)
+  engine: auto                      # auto (use revmux if on PATH, else builtin) | revmux | builtin
+  revmux:                           # optional overrides when engine resolves to revmux
+    profiles:                       # flowy review level -> revmux --profile
+      fast: focused
+      standard: comprehensive
+      heavy: expert
+    auto_exit: 3s                   # TUI auto-exit delay when running in a TTY
+    no_tui: false                   # true to always pass --no-tui
+    args: []                        # extra CLI flags passed to revmux
 budget:
   default_usd: 15                   # per feature; the orchestrator stops at default_usd x stop_factor
   stop_factor: 1.5

@@ -3,7 +3,8 @@
 read by the flowy board TUI. Agents write it only through this script (locked, atomic).
 
   init --title T [--ticket K] [--budget USD]   create state.json (keeps it if present); records repo
-  orchestrator [session-id [pane-id]]          record the feature's orchestrator (default: this agterm session)
+  orchestrator [session-id [pane-id]]          record the feature's orchestrator/coordinator session
+                                               (aliases: coordinator, session; default: this agterm session)
   stage <stage>                                feature stage: todo planning decomposition in-progress
                                                release-ready released
   task <n> key=value ...                       set task fields: stage title pr branch base session note
@@ -57,7 +58,7 @@ def main():
                 st["budget_usd"] = float(opts["--budget"])
             if "--title" in opts:
                 st["title"] = opts["--title"]
-        elif cmd == "orchestrator":
+        elif cmd in ("orchestrator", "coordinator", "session"):
             st["orchestrator"] = {"session": args[0] if args else os.environ.get("AGTERM_SESSION_ID"),
                                   "pane": args[1] if len(args) > 1 else (None if args else os.environ.get("AGTERM_PANE_ID"))}
         elif cmd == "stage":

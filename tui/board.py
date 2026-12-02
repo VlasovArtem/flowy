@@ -2,7 +2,8 @@
 
 Reads features/*/state.json (written by the agents through ~/git/flowy/bin/flowy-state),
 the cost snapshots, and the live agterm tree. Enter on a feature folds its tasks; Enter on
-a task jumps to its session. File views open as agterm overlays on this session.
+a task jumps to its session; j jumps to the selected feature's or task's session; f jumps
+to the feature's coordinator/orchestrator session. File views open as agterm overlays on this session.
 """
 from __future__ import annotations
 
@@ -44,7 +45,7 @@ def agterm(*args: str) -> dict | None:
 
 
 def live_sessions() -> dict[str, dict]:
-    """session id -> {status, window} across all open windows."""
+    """session id (agterm or claude --resume/--session-id) -> {id, status, window} across all open windows."""
     found: dict[str, dict] = {}
     wl = agterm("window", "list") or {}
     windows = [w["id"] for w in (wl.get("result") or {}).get("windows", []) if w.get("open")] or [None]
@@ -52,7 +53,12 @@ def live_sessions() -> dict[str, dict]:
         t = agterm("tree", *(["--window", wid] if wid else [])) or {}
         for ws in ((t.get("result") or {}).get("tree") or {}).get("workspaces", []):
             for s in ws.get("sessions", []):
-                found[s["id"].upper()] = {"status": s.get("status"), "window": wid}
+                info = {"id": s["id"], "status": s.get("status"), "window": wid}
+                found[s["id"].upper()] = info
+                fg = s.get("foreground") or []
+                for i, tok in enumerate(fg):
+                    if tok in ("--resume", "-r", "--session-id") and i + 1 < len(fg):
+                        found[fg[i + 1].upper()] = info
     return found
 
 
@@ -107,6 +113,8 @@ class Board(App):
     """
     BINDINGS = [
         Binding("enter", "open", "Open/jump", show=True),
+        Binding("j", "jump_session", "Session", show=True),
+        Binding("f", "jump_feature", "Feature session", show=True),
         Binding("p", "view('plan')", "Plan"),
         Binding("s", "view('specs')", "Specs"),
         Binding("t", "view('testing')", "Test plan"),
@@ -190,7 +198,7 @@ class Board(App):
             if st.get("legacy"):
                 label += "  [dim](state.md only)[/]"
             mark = "[b red]●[/]" if st.get("needs") else " "
-            orch = (st.get("orchestrator") or {}).get("session")
+            orch = self.feature_session(st)
             t.add_row(mark, label, LABEL.get(st.get("stage"), st.get("stage") or "?"),
                       f"{done}/{len(tasks)} tasks" if tasks else "-", self.session_cell(orch), cost,
                       "; ".join(n["text"] for n in fneeds) or "", key=f"f:{name}")
@@ -231,7 +239,8 @@ class Board(App):
             return
         st, n = cur
         if n is None:
-            lines = [f"[b]{st['feature']}[/]  ticket: {st.get('ticket') or '-'}  updated: {st.get('updated', '-')}",
+            orch = self.feature_session(st)
+            lines = [f"[b]{st['feature']}[/]  ticket: {st.get('ticket') or '-'}  session: {orch or '-'}  updated: {st.get('updated', '-')}",
                      f"folder: {st['_dir']}"]
             lines += [f"[red]●[/] {x['text']}" + (f" (task {x['task']})" if x.get("task") else "") for x in st.get("needs", [])]
         else:
@@ -267,6 +276,29 @@ class Board(App):
         sid = st["tasks"][n].get("session")
         self.jump(sid, f"task #{n}")
 
+    def feature_session(self, st: dict) -> str | None:
+        orch = st.get("orchestrator")
+        if isinstance(orch, dict) and orch.get("session"):
+            return orch["session"]
+        return st.get("session")
+
+    def action_jump_session(self) -> None:
+        cur = self.current()
+        if not cur:
+            return
+        st, n = cur
+        if n is None:
+            self.jump(self.feature_session(st), f"feature {st['feature']}")
+        else:
+            self.jump(st["tasks"][n].get("session"), f"task #{n}")
+
+    def action_jump_feature(self) -> None:
+        cur = self.current()
+        if not cur:
+            return
+        st, _ = cur
+        self.jump(self.feature_session(st), f"feature {st['feature']}")
+
     def jump(self, sid: str | None, what: str) -> None:
         if not sid:
             self.notify(f"{what} has no session yet", severity="warning")
@@ -275,7 +307,8 @@ class Board(App):
         if s is None:
             self.notify(f"{what}: session {sid[:8]} is closed (resume from the feature's orchestrator)", severity="warning")
             return
-        args = ["session", "select", "--target", sid] + (["--window", s["window"]] if s.get("window") else [])
+        target = s.get("id") or sid
+        args = ["session", "select", "--target", target] + (["--window", s["window"]] if s.get("window") else [])
         if agterm(*args) is None:
             self.notify(f"could not select session {sid[:8]}", severity="error")
 

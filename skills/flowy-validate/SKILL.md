@@ -1,6 +1,6 @@
 ---
 name: flowy-validate
-description: Validate a change in a repo with a flowy workspace, with agterm companions - run the workspace's generate steps first, then lint, unit and integration tests in parallel on plain-script runners, with one fixer that fixes all failures in a batch and reruns until green. Use after implementing a task, after PR-review fixes, or after a devtest fix. Needs agterm (AGTERM_ENABLED=1).
+description: Validate a change in a repo with a flowy workspace, with agterm companions - run the workspace's generate steps first, then lint, unit and integration tests in parallel on plain-script runners, with one fixer that fixes all failures in a batch and reruns until green. Use after implementing a task, after PR-review fixes, or after a devtest fix. Uses agterm companions when available, else harness subagents.
 ---
 
 # flowy-validate
@@ -8,6 +8,8 @@ description: Validate a change in a repo with a flowy workspace, with agterm com
 Arguments: `--task-dir <features>/<feature>/tasks/<n>` (required, absolute; cost and logs go there), optional `--scope full|touched` (default `full` before a PR, `touched` for fix rounds), `--checks lint,unit,integration` (default all three), `--fixer-model default|opus` (`opus` uses the `escalation` role), `--rounds N` (default 3).
 
 Runners are plain scripts (no model, no cost): they wait for `START`, `RERUN [pkgs]` or `DONE` from the fixer. Tools live in `~/git/flowy/bin`: `flowy-run` (runs one check, prints one PASS line or FAIL + max 60 lines, full log under `<task-dir>/validate/logs/`) and `flowy-spawn` (starts a tagged companion and prints its session id; address is `<id>:left`). Do not run checks in this session: everything runs in companions.
+
+**Runtime:** `~/git/flowy/bin/flowy runtime`. On `harness`, skip steps 3-4: run each check with `flowy-run` in Bash (independent checks in parallel, generate steps first), give all failures in one batch to an `implementer` subagent with the filled `fixer.md` as its prompt (`model: opus` for `--fixer-model opus`), rerun the failed checks, and stop after `--rounds` (see `~/git/flowy/docs/harness-mode.md`). Step 1, 2, 5 and the rules stay the same.
 
 ## 1. Decide what to run (main agent, cheap)
 `git diff --name-only origin/<git.base>...HEAD` plus `git status --porcelain`, against `~/git/flowy/bin/flowy ws commands`:
@@ -23,11 +25,11 @@ Copy `briefs/fixer.md` to `<task-dir>/validate/fixer.md`, filling the `{{...}}` 
 export FLOWY_TASK_DIR=<task-dir>
 B=~/git/flowy/bin
 FIX=$($B/flowy-spawn --name fixer --role fixer --step validate-fixer --profile fixer --brief <task-dir>/validate/fixer.md)
-GEN=$($B/flowy-spawn --name run-gen --step validate-runner --exec "$B/flowy-runner --check gen --fixer $FIX:left <generate step names, in order>")   # only if needed
-LINT=$($B/flowy-spawn --name run-lint --step validate-runner --exec "$B/flowy-runner --check lint --fixer $FIX:left lint")
-UNIT=$($B/flowy-spawn --name run-unit --step validate-runner --exec "$B/flowy-runner --check unit --fixer $FIX:left 'unit <pkgs or nothing for full>'")
-INT=$($B/flowy-spawn --name run-integration --step validate-runner --exec "$B/flowy-runner --check integration --fixer $FIX:left 'integration <pkgs or nothing>'")
-agtermctl msg send --to $FIX:left "RUNNERS gen=$GEN:left lint=$LINT:left unit=$UNIT:left integration=$INT:left"   # omit absent ones
+GEN=$($B/flowy-spawn --name run-gen --step validate-runner --exec "$B/flowy-runner --check gen --fixer ${FIX}:left <generate step names, in order>")   # only if needed
+LINT=$($B/flowy-spawn --name run-lint --step validate-runner --exec "$B/flowy-runner --check lint --fixer ${FIX}:left lint")
+UNIT=$($B/flowy-spawn --name run-unit --step validate-runner --exec "$B/flowy-runner --check unit --fixer ${FIX}:left 'unit <pkgs or nothing for full>'")
+INT=$($B/flowy-spawn --name run-integration --step validate-runner --exec "$B/flowy-runner --check integration --fixer ${FIX}:left 'integration <pkgs or nothing>'")
+agtermctl msg send --to ${FIX}:left "RUNNERS gen=${GEN}:left lint=${LINT}:left unit=${UNIT}:left integration=${INT}:left"   # omit absent ones
 ```
 `--fixer-model opus` → `--role escalation --step validate-fixer-escalated`.
 

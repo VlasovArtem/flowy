@@ -244,7 +244,9 @@ def render_yaml(a):
         note = f"   # {ROLE_NOTES[role]}" if role in ROLE_NOTES else ""
         extra = ", yes: 0.7, no: 0.3" + (", fallback: claude, fallback_model: claude-haiku-5-5" if prov == "jev" else "") if role == "judge" else ""
         L.append(f"  {role}: {{provider: {prov}, model: {q(model)}{extra}}}{note}")
-    L += ["", "review:", "  default: standard", "budget:", f"  default_usd: {a['budget']}", "  stop_factor: 1.5",
+    L += ["", "runtime: auto          # auto (agterm companions if inside agterm, else harness subagents) | agterm | harness",
+          "review:", "  default: standard", "  engine: auto         # auto (revmux if installed, else builtin) | revmux | builtin",
+          "budget:", f"  default_usd: {a['budget']}", "  stop_factor: 1.5",
           "read_guard:", "  max_lines: 300       # 0 turns the hook off", "  models: [opus]", ""]
     return "\n".join(L)
 
@@ -418,10 +420,15 @@ def cmd_doctor(o):
         print(f"{'ok  ' if good else 'FAIL'} {name}" + ("" if good else f"  - {hint}"))
     check("python >= 3.11", sys.version_info >= (3, 11), "install a newer python3")
     for b, hint in (("git", ""), ("yq", "brew install yq (mikefarah)"), ("jq", "brew install jq"),
-                    ("gh", "brew install gh; gh auth login"), ("claude", "install Claude Code"),
-                    ("agtermctl", "agterm: Help > Install Command Line Tool")):
+                    ("gh", "brew install gh; gh auth login"), ("claude", "install Claude Code")):
         check(b, shutil.which(b), hint)
-    check("inside agterm (AGTERM_ENABLED=1)", os.environ.get("AGTERM_ENABLED") == "1", "run flowy sessions in agterm")
+    has_agterm = bool(shutil.which("agtermctl")) and os.environ.get("AGTERM_ENABLED") == "1"
+    forced = (os.environ.get("FLOWY_RUNTIME") or "").lower()
+    if forced == "agterm":
+        check("agtermctl on PATH", shutil.which("agtermctl"), "agterm: Help > Install Command Line Tool")
+        check("inside agterm (AGTERM_ENABLED=1)", os.environ.get("AGTERM_ENABLED") == "1", "run flowy sessions in agterm")
+    else:
+        print(f"note runtime: {'agterm companions' if has_agterm and forced != 'harness' else 'harness subagents (agterm not installed or not inside agterm); see docs/harness-mode.md'}")
     st = json.loads(SETTINGS.read_text()) if SETTINGS.exists() else {}
     cmds = json.dumps(st.get("hooks", {}))
     check("cost hook", "flowy-cost.py record" in cmds, "flowy init")
@@ -440,6 +447,17 @@ def cmd_doctor(o):
             check(f"[{n}] TYPESAFE_API_KEY", os.environ.get("TYPESAFE_API_KEY"), "export TYPESAFE_API_KEY (console.typesafe.ai/keys), or use judge provider claude")
         if "openai" in provs:
             check(f"[{n}] OPENAI_API_KEY", os.environ.get("OPENAI_API_KEY"), "export OPENAI_API_KEY, or change the provider")
+        rt = str(cfg.get("runtime") or "auto").lower()
+        if rt == "agterm" and not forced:
+            check(f"[{n}] runtime agterm: agtermctl + inside agterm", has_agterm, "run in agterm, or set runtime: auto|harness")
+        elif rt == "harness" and provs & {"codex", "openai"}:
+            print(f"note [{n}] runtime harness: codex/openai roles run as Claude subagents (sessions need agterm)")
+        rev_engine = ((cfg.get("review") or {}).get("engine") or "auto").lower()
+        has_revmux = bool(shutil.which("revmux"))
+        if rev_engine == "revmux":
+            check(f"[{n}] revmux CLI", has_revmux, "install revmux, or set review.engine: auto|builtin")
+        elif rev_engine == "auto":
+            print(f"note [{n}] review engine: {'revmux (installed)' if has_revmux else 'builtin (revmux not on PATH)'}")
         for t in cfg.get("trackers") or []:
             if t.get("type") == "jira":
                 print(f"note [{n}] jira {t.get('project')}: needs the Atlassian MCP server in Claude Code (/mcp)")

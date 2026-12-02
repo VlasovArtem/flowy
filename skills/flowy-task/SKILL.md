@@ -7,6 +7,8 @@ description: Runs one task of a flowy-feature plan (<features>/<feature>/tasks/<
 
 Normally flowy-feature starts it (its step 5). To run one task by hand, do exactly that step for the task: fill [coordinator.md](coordinator.md) with `scripts/fill.sh` and start a top-level session with `flowy-spawn --top --role coordinator --profile coordinator --step task-coordinator`, then wait for `TASK-RESULT`.
 
+Without agterm (`~/git/flowy/bin/flowy runtime` prints `harness`), the current session follows coordinator.md itself, with the `implementer` subagent for the implementer and fixer and the review from [review.md](review.md); see `~/git/flowy/docs/harness-mode.md`.
+
 Files:
 - [coordinator.md](coordinator.md) - the coordinator's brief (phases, messages, ship rules).
 - [implementer.md](implementer.md) - the implementer companion's brief.

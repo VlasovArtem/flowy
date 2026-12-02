@@ -2,11 +2,12 @@
 
 flowy takes a change from a ticket (or a short idea) to reviewed, validated draft PRs. After the PRs are open, it handles review comments and tests the change on local or dev.
 
-It is made of Claude Code skills, agents, small scripts and hooks. One strong model (default Opus) plans and checks the work; cheaper sessions (default Sonnet, optionally Codex or the OpenAI API) write and review the code. Plain scripts run generation, lint and tests at no model cost. Each session runs in its own agterm pane ("companion"), and the sessions talk to each other with `agtermctl msg`.
+It is made of Claude Code skills, agents, small scripts and hooks. One strong model (default Opus) plans and checks the work; cheaper sessions (default Sonnet, optionally Codex or the OpenAI API) write and review the code. Plain scripts run generation, lint and tests at no model cost. With agterm, each session runs in its own agterm pane ("companion"), and the sessions talk to each other with `agtermctl msg`. Without agterm, flowy runs the same steps with the subagents of the Claude Code harness (see [Optional tools](#optional-tools-agterm-and-revmux)).
 
 ## Install
 
-Requirements: macOS with agterm (every agent runs in an agterm pane), Claude Code, `git`, `gh` (logged in), `yq` (mikefarah), `jq`, Python 3.11+. Optional: Codex CLI, `OPENAI_API_KEY`, the Atlassian MCP server for Jira.
+Requirements: Claude Code, `git`, `gh` (logged in), `yq` (mikefarah), `jq`, Python 3.11+.
+Optional: [agterm](#optional-tools-agterm-and-revmux) (macOS; companion panes), [revmux](#optional-tools-agterm-and-revmux) (multi-agent review), Codex CLI, `OPENAI_API_KEY`, the Atlassian MCP server for Jira.
 
 ```sh
 git clone <this repo> ~/git/flowy
@@ -23,6 +24,22 @@ Or let Claude do it: run `/flowy` in the service repo; it previews the detected 
 `flowy workspace add` detects the GitHub repo, the base branch and the stack (Go, Flutter, Node, Python, Rust; first-level folders for a monorepo) and writes `workspaces/<name>/flowy.yaml` as a new git repo. Every question has a flag (`flowy workspace add --help`), and `--print` shows the config without writing it. All keys are described in [docs/config.md](docs/config.md).
 
 Then start a feature in the service repo: `/flowy-feature PROJ-123` (or a GitHub issue number, or `"idea text" --name foo`), and watch it with `flowy board`.
+
+### Optional tools: agterm and revmux
+
+flowy uses these tools when they are installed and falls back to the harness when they are not. Nothing has to be configured; `flowy doctor` prints which path is active.
+
+| | Installed | Not installed (fallback) |
+|---|---|---|
+| **agterm** (`agtermctl` on PATH, session inside agterm) | every role in its own pane; messages via `agtermctl msg`; plan approval in a dialog; the board can jump to sessions | **harness mode:** the Claude Code session runs the orchestrator and coordinator steps itself and delegates to subagents (`implementer`, `reviewer`, `security-reviewer`) through the Agent tool; checks run with `flowy-run` in Bash; approvals via AskUserQuestion |
+| **revmux** (`revmux` on PATH) | `bin/flowy-review run` does the review: the flowy level maps to a revmux profile (fast → `focused`, standard → `comprehensive`, heavy → `expert`) | builtin review: two independent reviewers with the debate and burden-of-proof steps |
+
+```sh
+flowy runtime                     # agterm | harness
+~/git/flowy/bin/flowy-review engine   # revmux | builtin
+```
+
+Force either one in `flowy.yaml` (`runtime: auto | agterm | harness`, `review.engine: auto | revmux | builtin`) or for one shell with `FLOWY_RUNTIME=harness`. The step-by-step mapping is in [docs/harness-mode.md](docs/harness-mode.md).
 
 ## Layout and workspaces
 
@@ -170,10 +187,13 @@ Messages to the orchestrator are `PROGRESS`, `QUESTION`/`ANSWER`, `ESCALATE` and
 
 ### 6. Review levels
 
+If `revmux` is installed on the machine (and `review.engine` is `auto`, the default), `bin/flowy-review` runs `revmux` using the mapped profile: in a companion pane with agterm, or with `--no-tui` in the session in harness mode. revmux tasks are stored under `<task>/.run/revmux`, so the service repo stays untouched. Otherwise flowy falls back to the built-in reviewers and debate loop (reviewer sessions with agterm, `reviewer` subagents without). Set `review.engine: builtin` or `review.revmux.profiles` in `flowy.yaml` to override.
+
 | | fast | standard | heavy |
 |---|---|---|---|
-| Reviewers | `reviewer` | `reviewer` + `second_reviewer` | `reviewer_heavy` + `second_reviewer` (high effort) + `security-reviewer` when auth, SQL or API code changes |
-| Debate | none | exchange of findings | exchange; every critical finding proved by a test |
+| Built-in reviewers | `reviewer` | `reviewer` + `second_reviewer` | `reviewer_heavy` + `second_reviewer` (high effort) + `security-reviewer` when auth, SQL or API code changes |
+| `revmux` profile | `focused` | `comprehensive` | `expert` |
+| Debate / synthesis | none (built-in) / revmux synthesis+verify | exchange (built-in) / revmux synthesis+verify | exchange + every critical proved by a test |
 | Rounds | 1 | 1 | up to 3 |
 
 - **Debate:** the two reviewers review independently, then label each other's findings CONFIRM, REFUTE or UNSURE. Each finding ends up ACCEPTED, DROPPED or DISPUTED.
