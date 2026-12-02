@@ -205,7 +205,7 @@ If `revmux` is installed on the machine (and `review.engine` is `auto`, the defa
 Review comments stay with flowy-pr-fixer, which posts replies only after the developer approves them. `/ship` is not used in the flow: flowy-task already commits, opens the PR and reviews it.
 
 ### 8. Dev testing (being redesigned)
-The first version (per-task `0_testing.md` with `DT-xx` scenarios, run by a workspace skill) was removed. The redesign, per-endpoint API scenarios with reusable preconditions and runner adapters, is tracked in [#1](https://github.com/VlasovArtem/flowy/issues/1).
+The first version (per-task `0_testing.md` with `DT-xx` scenarios, run by a workspace skill) was removed. The redesign, per-endpoint Hurl scenarios with reusable preconditions, is tracked in [#1](https://github.com/VlasovArtem/flowy/issues/1).
 
 ### 9. Report and reuse
 `flowy-cost.py render $FLOWY_FEATURES/<feature>` produces the cost per task and the feature total, checked against the budget. The orchestrator stops and asks if the total goes over 1.5 × budget. A routine task can become a template with `flowy-templater save`, which turns what varied into parameters and review findings into pitfalls and checklist items.
