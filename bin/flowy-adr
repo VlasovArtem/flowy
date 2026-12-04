@@ -70,7 +70,7 @@ def parse(path):
 def records(root, rel):
     out = []
     for p in sorted((root / rel).glob("*.md")):
-        if p.name.lower() in ("readme.md", "index.md", "template.md") or "template" in p.name.lower():
+        if p.name.lower() in ("readme.md", "index.md") or re.fullmatch(r"(\d+-)?(adr-)?template", p.stem.lower()):
             continue
         out.append((*parse(p), str(p.relative_to(root))))
     return out
