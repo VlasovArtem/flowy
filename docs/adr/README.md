@@ -26,6 +26,6 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | Templates more often | 0010 | skips planning, plan review and analysts for routine changes | small |
 | Verifier instead of debate, delta rounds | 0008 | fewer review turns; rounds 2-3 review only the fixes | medium |
 | Scripted coordinator steps | 0006 | fewer coordinator turns; RED check without a model | medium |
-| Measure per stage | 0007 | no direct saving; tells which stages to cut | medium |
+| Measure per stage, every provider | 0007 | no direct saving; no silent $0 for Codex/OpenAI; tells which stages to cut | medium |
 
 Suggested order: 0011 and 0010 (small), 0007 (so the rest can be measured), then 0005, 0008, 0006. 0002 and 0003 are a direction and decide how 0005 is built.
