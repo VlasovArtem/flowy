@@ -29,12 +29,12 @@ GEN=$($B/flowy-spawn --name run-gen --step validate-runner --exec "$B/flowy-runn
 LINT=$($B/flowy-spawn --name run-lint --step validate-runner --exec "$B/flowy-runner --check lint --fixer ${FIX}:left lint")
 UNIT=$($B/flowy-spawn --name run-unit --step validate-runner --exec "$B/flowy-runner --check unit --fixer ${FIX}:left 'unit <pkgs or nothing for full>'")
 INT=$($B/flowy-spawn --name run-integration --step validate-runner --exec "$B/flowy-runner --check integration --fixer ${FIX}:left 'integration <pkgs or nothing>'")
-agtermctl msg send --to ${FIX}:left "RUNNERS gen=${GEN}:left lint=${LINT}:left unit=${UNIT}:left integration=${INT}:left"   # omit absent ones
+~/git/flowy/bin/flowy-msg send ${FIX}:left "RUNNERS gen=${GEN}:left lint=${LINT}:left unit=${UNIT}:left integration=${INT}:left"   # omit absent ones
 ```
 `--fixer-model opus` → `--role escalation --step validate-fixer-escalated`.
 
 ## 4. Wait
-`agtermctl msg read --ack --wait --timeout 580` (Bash timeout 595000), loop. The fixer replies with exactly one of:
+`~/git/flowy/bin/flowy-msg read` (Bash timeout 285000), loop. The fixer replies with exactly one of:
 - `VALIDATED rounds=<n>` + diff stat + one line per fix → done.
 - `ESCALATE <reason>` (same failure twice, or a fix needs a design change) → close all companions and restart from step 3 with `--fixer-model opus`, or stop and ask the user if it already was the escalation role.
 - `FAILED` + remaining failures after the last round → do not ship; report to the user.

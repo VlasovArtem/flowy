@@ -1,0 +1,31 @@
+# Architecture decisions
+
+New ones use the form in `skills/flowy-feature/forms/adr.md`.
+
+| # | Decision | Status | Area |
+|---|---|---|---|
+| [0001](0001-bounded-plan-review-and-analyze.md) | Bounded plan-review loop and an analyze step before tasks run | Accepted | quality |
+| [0002](0002-claude-code-harness-with-cookbooks.md) | flowy is a Claude Code feature harness; agterm, revmux and webrev are optional cookbooks | Proposed | structure |
+| [0003](0003-commands-provided-or-discovered.md) | Build, lint and test commands come from the service, not from stack presets | Proposed | structure |
+| [0004](0004-waits-inside-prompt-cache-window.md) | Model sessions wait inside the prompt-cache window | Accepted | cost |
+| [0005](0005-harness-mode-keeps-cost-split.md) | Harness mode keeps the cost split: the coordinator runs as its own Sonnet session | Proposed | cost |
+| [0006](0006-deterministic-coordinator-steps.md) | Deterministic coordinator steps run as scripts | Proposed | cost |
+| [0007](0007-measure-cost-and-finding-yield.md) | Measure cost and finding yield per stage | Proposed | cost, quality |
+| [0008](0008-review-independent-reviewers-and-verifier.md) | Code review: independent reviewers plus a verifier, delta review after fixes | Proposed | cost, quality |
+| [0009](0009-spec-lint-before-planning.md) | A cheap spec check before planning | Proposed | quality |
+| [0010](0010-templates-earlier-and-more-often.md) | Offer templates earlier and more often | Proposed | cost |
+| [0011](0011-short-orchestrator-context.md) | Keep the orchestrator's context short | Proposed | cost |
+
+## Cost levers, by expected effect
+
+| Lever | ADR | Effect | Effort |
+|---|---|---|---|
+| Waits inside the cache window | 0004 | ~10× cheaper waiting for every model session | done |
+| Coordinator off Opus in harness mode | 0005 | whole task at Sonnet instead of Opus rates (about half) | medium |
+| Short orchestrator context | 0011 | later tasks no longer pay for earlier ones | small |
+| Templates more often | 0010 | skips planning, plan review and analysts for routine changes | small |
+| Verifier instead of debate, delta rounds | 0008 | fewer review turns; rounds 2-3 review only the fixes | medium |
+| Scripted coordinator steps | 0006 | fewer coordinator turns; RED check without a model | medium |
+| Measure per stage | 0007 | no direct saving; tells which stages to cut | medium |
+
+Suggested order: 0011 and 0010 (small), 0007 (so the rest can be measured), then 0005, 0008, 0006. 0002 and 0003 are a direction and decide how 0005 is built.

@@ -6,6 +6,7 @@ risk: low | medium | high
 review: fast | standard | heavy
 budget_usd: <expected total; stop and ask when exceeded by 50%>
 status: draft | approved
+plan_review: <rounds run>/<max>, <open findings handed to the developer>
 approved_at:
 ---
 
@@ -13,6 +14,12 @@ approved_at:
 
 ## Approach
 <root cause (fix) or design (feature); the change in 5-15 lines; alternatives rejected in one line each>
+
+## Decisions
+One line per design choice this change makes. Mark a choice `ADR` when it needs a record (see the flowy-feature skill, step 3): a draft goes to `adr/<NNNN>-<slug>.md` in this feature folder and is reviewed with the plan.
+| # | Decision | Why | ADR |
+|---|---|---|---|
+| D1 | <choice> | <reason; rejected alternatives> | - or adr/<NNNN>-<slug>.md |
 
 ## Risks
 - <risk> → <how a task or test closes it>
@@ -28,3 +35,7 @@ One PR per task. Each task is testable and reviewable on its own and ideally sta
 | AC | Task | Tests |
 |---|---|---|
 | AC-1 | 1 | <test names> |
+
+## Plan review
+| Round | Reviewer (lens) | Finding | Severity | Resolution |
+|---|---|---|---|---|

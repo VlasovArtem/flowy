@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""flowy-adr: find and list the architecture decision records (ADRs) of the service repo.
+
+Run in the service repo (or a worktree of it). No model, no network.
+
+  flowy-adr dir            the ADR folder, relative to the repo root (exit 1 when there is none)
+  flowy-adr list [--all]   one line per ADR: number | status | title | path
+                           (default: accepted ones only; --all adds proposed, superseded, ...)
+  flowy-adr next           the next free number, zero-padded like the existing files (default 4 digits)
+
+The folder is `adr.dir` from the workspace's flowy.yaml when set, else the first of the usual places
+that exists (docs/adr, docs/adrs, docs/decisions, docs/architecture/decisions, doc/adr, adr,
+documentation/adr). Status comes from frontmatter `status:`, a `Status: X` line (Nygard, MADR 2) or the
+first line under a `## Status` heading; an ADR without one is listed as `unknown` and counts as accepted.
+"""
+import pathlib
+import re
+import subprocess
+import sys
+
+FL = pathlib.Path(__file__).resolve().parent.parent
+CANDIDATES = ("docs/adr", "docs/adrs", "docs/decisions", "docs/architecture/decisions",
+              "doc/adr", "adr", "documentation/adr")
+ACCEPTED = {"accepted", "approved", "unknown"}
+
+
+def sh(*cmd):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def repo_root():
+    top = sh("git", "rev-parse", "--show-toplevel")
+    if not top:
+        sys.exit("flowy-adr: not in a git repo")
+    return pathlib.Path(top)
+
+
+def adr_dir(root):
+    configured = sh(str(FL / "bin" / "flowy"), "ws", "adr.dir")
+    for rel in ([configured] if configured else []) + list(CANDIDATES):
+        if (root / rel).is_dir():
+            return rel
+    return None
+
+
+def parse(path):
+    text = path.read_text(errors="replace")
+    lines = text.splitlines()
+    title, status = path.stem, "unknown"
+    fm = re.match(r"^---\n(.*?)\n---\n", text, re.S)
+    if fm:
+        m = re.search(r"^status:\s*(.+)$", fm.group(1), re.M | re.I)
+        if m:
+            status = m.group(1)
+    for i, line in enumerate(lines):
+        if title == path.stem and line.startswith("# "):
+            title = line[2:].strip()
+        if status == "unknown":
+            m = re.match(r"^[*\-\s]*status\s*:\s*(.+)$", line, re.I)
+            if m:
+                status = m.group(1)
+            elif re.match(r"^#{2,3}\s*status\s*$", line, re.I):
+                status = next((x for x in lines[i + 1:] if x.strip()), "unknown")
+    status = re.sub(r"[*_`\[\]]", "", status).strip().split()[0].lower().rstrip(".,;") if status.strip() else "unknown"
+    num = re.match(r"^(?:adr[-_]?)?(\d+)", path.name, re.I)
+    return (num.group(1) if num else "-"), status, title
+
+
+def records(root, rel):
+    out = []
+    for p in sorted((root / rel).glob("*.md")):
+        if p.name.lower() in ("readme.md", "index.md") or re.fullmatch(r"(\d+-)?(adr-)?template", p.stem.lower()):
+            continue
+        out.append((*parse(p), str(p.relative_to(root))))
+    return out
+
+
+def main():
+    args = sys.argv[1:]
+    cmd = args[0] if args else ""
+    root = repo_root()
+    rel = adr_dir(root)
+    if cmd == "dir":
+        if not rel:
+            print("none in repo")
+            return 1
+        print(rel)
+        return 0
+    if cmd == "list":
+        if not rel:
+            print("none in repo")
+            return 0
+        rows = [r for r in records(root, rel) if "--all" in args or r[1] in ACCEPTED]
+        for num, status, title, path in rows:
+            print(f"{num} | {status} | {title} | {path}")
+        if not rows:
+            print(f"no {'ADRs' if '--all' in args else 'accepted ADRs'} in {rel}")
+        return 0
+    if cmd == "next":
+        nums = [r[0] for r in records(root, rel)] if rel else []
+        nums = [n for n in nums if n.isdigit()]
+        width = max((len(n) for n in nums), default=4)
+        print(str(max((int(n) for n in nums), default=0) + 1).zfill(width))
+        return 0
+    print(__doc__.strip())
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
