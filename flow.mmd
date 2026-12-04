@@ -32,7 +32,7 @@ sequenceDiagram
         O->>RV: reviewer(s) (spec mode, one lens each) + caller-trace
         RV-->>O: findings + APPROVE / REVISE / REJECT-APPROACH → plan revised
         end
-        O->>Dev: plan (+ ADR drafts) in webrev, or AskUserQuestion
+        O->>Dev: plan (+ ADR drafts) in annotate-document, or AskUserQuestion
         Dev-->>O: approved
         O->>O: tasks/n/0_plan.md
         O->>O: flowy-analyze (script) + analyst(s) on the task plans

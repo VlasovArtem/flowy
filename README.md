@@ -7,13 +7,13 @@ It is made of Claude Code skills, agents, small scripts and hooks. One strong mo
 ## Install
 
 Requirements: Claude Code, `git`, `gh` (logged in), `yq` (mikefarah), `jq`, Python 3.11+.
-Optional: [agterm](#optional-tools-agterm-and-revmux) (macOS; companion panes), [revmux](#optional-tools-agterm-and-revmux) (multi-agent review), [webrev](#optional-tools-agterm-and-revmux) (plan review in a page, with agterm), Codex CLI, `OPENAI_API_KEY`, the Atlassian MCP server for Jira.
+Optional: [agterm](#optional-tools-agterm-and-revmux) (macOS; companion panes), [revmux](#optional-tools-agterm-and-revmux) (multi-agent review), [annotate-document](#optional-tools-agterm-and-revmux) (plan review in a page, with agterm), Codex CLI, `OPENAI_API_KEY`, the Atlassian MCP server for Jira.
 
-webrev is the agterm cookbook recipe `annotate-document`. Install it where its own Setup says, as the `webrev` skill (the three parts must stay together):
+annotate-document is an agterm cookbook recipe. Copy its three parts together (the script finds `assets/` next to itself). flowy reads `SKILL.md` from that folder and runs `scripts/webrev.py`; it also finds the recipe in `~/.claude/skills/webrev`, where the recipe's own Setup puts it, or in `FLOWY_ANNOTATE=<dir>`:
 
 ```sh
-mkdir -p ~/.claude/skills/webrev
-cp -R ~/git/agterm/cookbook/annotate-document/{SKILL.md,scripts,assets} ~/.claude/skills/webrev/
+mkdir -p ~/.claude/skills/annotate-document
+cp -R ~/git/agterm/cookbook/annotate-document/{SKILL.md,scripts,assets} ~/.claude/skills/annotate-document/
 ```
 
 ```sh
@@ -39,7 +39,7 @@ flowy uses these tools when they are installed and falls back to the harness whe
 | | Installed | Not installed (fallback) |
 |---|---|---|
 | **agterm** (`agtermctl` on PATH, session inside agterm) | every role in its own pane; messages via `bin/flowy-msg` (`agtermctl msg`); the board can jump to sessions | **harness mode:** the Claude Code session runs the orchestrator and coordinator steps itself and delegates to subagents (`implementer`, `reviewer`, `security-reviewer`) through the Agent tool; checks run with `flowy-run` in Bash; approvals via AskUserQuestion |
-| **webrev** (agterm cookbook recipe [annotate-document](https://github.com/umputun/agterm/tree/master/cookbook/annotate-document), installed as `~/.claude/skills/webrev`; needs agterm) | the plan and ADR drafts open as a page: notes on any line, the orchestrator's open questions and review findings as cards; a clean submit approves | AskUserQuestion: approve / request changes / I edited the file |
+| **annotate-document** (agterm cookbook recipe [annotate-document](https://github.com/umputun/agterm/tree/master/cookbook/annotate-document), installed in `~/.claude/skills/annotate-document`; needs agterm) | the plan and ADR drafts open as a page: notes on any line, the orchestrator's open questions and review findings as cards; a clean submit approves | AskUserQuestion: approve / request changes / I edited the file |
 | **revmux** (`revmux` on PATH) | `bin/flowy-review run` does the review: the flowy level maps to a revmux profile (fast → `focused`, standard → `comprehensive`, heavy → `expert`) | builtin review: two independent reviewers with the debate and burden-of-proof steps |
 
 ```sh
@@ -182,7 +182,7 @@ The plan lists its **decisions**. One that adds a dependency, changes a data mod
 
 Change it per workspace with `planning:` in flowy.yaml. The caller-trace question: for each function whose result changes, every caller and what it does with the result.
 
-**Approval:** with webrev the plan and the ADR drafts open as pages (see [Optional tools](#optional-tools-agterm-and-revmux)); otherwise AskUserQuestion. `--plan-only` stops after the task files and analyze.
+**Approval:** with annotate-document the plan and the ADR drafts open as pages (see [Optional tools](#optional-tools-agterm-and-revmux)); otherwise AskUserQuestion. `--plan-only` stops after the task files and analyze.
 
 ### 3. Task files
 Each task is one PR, testable and reviewable on its own, under about 400 changed lines, and based on the base branch where possible. Each task gets `tasks/<n>/0_plan.md`: exact files, anchors, a "Tests first" table (names, scenarios, expected values) and generation steps. The implementer can work from it without exploring the code.
