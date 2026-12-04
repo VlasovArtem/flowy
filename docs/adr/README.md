@@ -5,7 +5,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | # | Decision | Status | Area |
 |---|---|---|---|
 | [0001](0001-bounded-plan-review-and-analyze.md) | Bounded plan-review loop and an analyze step before tasks run | Accepted | quality |
-| [0002](0002-claude-code-core-agterm-cookbook.md) | Claude Code as the core runtime, agterm features as an optional cookbook | Proposed | structure |
+| [0002](0002-claude-code-harness-with-cookbooks.md) | flowy is a Claude Code feature harness; agterm, revmux and webrev are optional cookbooks | Proposed | structure |
 | [0003](0003-commands-provided-or-discovered.md) | Build, lint and test commands come from the service, not from stack presets | Proposed | structure |
 | [0004](0004-waits-inside-prompt-cache-window.md) | Model sessions wait inside the prompt-cache window | Accepted | cost |
 | [0005](0005-harness-mode-keeps-cost-split.md) | Harness mode keeps the cost split: the coordinator runs as its own Sonnet session | Proposed | cost |

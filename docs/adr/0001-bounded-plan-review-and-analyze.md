@@ -4,7 +4,7 @@ Status: Accepted
 Date: 2026-12-04
 
 ## Context
-Plans were reviewed once (one `reviewer`, medium/high risk only), and the task plans (`tasks/<n>/0_plan.md`), the files implementers actually follow, were written after approval and never checked. A plan error found in code review costs a RED/GREEN/validate/review cycle; found in the plan it costs one reviewer call. In FlowForge runs on the same services, the pre-implementation gap analysis found at least one verified critical gap in 35% of features (324 of 934 reports; 39% on the fast lane, 17% on express). More review rounds help less each time: after two or three, reviewers drift into nitpicks or send the plan back and forth, and same-model reviewers share blind spots.
+Plans were reviewed once (one `reviewer`, medium/high risk only), and the task plans (`tasks/<n>/0_plan.md`), the files implementers actually follow, were written after approval and never checked. A plan error found in code review costs a RED/GREEN/validate/review cycle; found in the plan it costs one reviewer call. More review rounds help less each time: after two or three, reviewers drift into nitpicks or send the plan back and forth, and same-model reviewers share blind spots.
 
 ## Decision
 We will review the plan in a bounded loop and analyze the task plans before any task runs.

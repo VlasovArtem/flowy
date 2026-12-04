@@ -4,7 +4,7 @@ Status: Proposed
 Date: 2026-12-04
 
 ## Context
-`cost.md` sums tokens per session and step, for Claude sessions only. Codex sessions are not parsed (README "Status"), so a feature with a Codex second reviewer reports less than it cost, and the 1.5× budget stop can come too late. Nothing records what a stage found: how many plan-review, analyze or code-review findings were accepted and how severe they were. Without that, the agent counts in `planning:` (0001) and the review levels are set by opinion. FlowForge on the same services shows how wide the spread is: median $3.72 per feature, p90 $44.61, max $195.57 (96 features) - a few features drive most of the spend, and only per-stage numbers say why.
+`cost.md` sums tokens per session and step, for Claude sessions only. Codex sessions are not parsed (README "Status"), so a feature with a Codex second reviewer reports less than it cost, and the 1.5× budget stop can come too late. Nothing records what a stage found: how many plan-review, analyze or code-review findings were accepted and how severe they were. Without that, the agent counts in `planning:` (0001) and the review levels are set by opinion. Feature costs are usually long-tailed: a few features drive most of the spend, and only per-stage numbers say why.
 
 ## Decision
 - **Codex cost:** `flowy-cost.py record` also reads Codex session logs (`~/.codex/sessions/**/rollout-*.jsonl`, token counts per turn) for sessions started by `flowy-spawn` (it records the Codex session id in `<task>/.run/`), priced from `pricing.json` (OpenAI models added).

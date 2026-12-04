@@ -1,9 +1,8 @@
 # Tracker adapter: jira
 
 Config: `{type: jira, project: PROJ, site: <name>.atlassian.net (optional), match: '^PROJ-\d+$'}`.
-Needs an Atlassian MCP server in Claude Code: mcp-atlassian (`mcp__mcp-atlassian__*`, set up with
-`/flowforge.jira-setup`; register it with `--scope user` or in each service repo) or the claude.ai
-Atlassian connector (`/mcp`).
+Needs an Atlassian MCP server in Claude Code: mcp-atlassian (`mcp__mcp-atlassian__*`; register it
+with `claude mcp add --scope user` or in each service repo) or the claude.ai Atlassian connector (`/mcp`).
 
 - **Read** a ticket: spawn the `jira-reader` agent with the key or URL. It returns the brief
   (summary, acceptance criteria, comments that change scope, links) for `0_specs.md`.
