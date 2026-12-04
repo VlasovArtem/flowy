@@ -5,8 +5,8 @@ Orchestrator address: {{ORCH}}. Your address: `$AGTERM_SESSION_ID:$AGTERM_PANE_I
 You coordinate; you never write code or tests. You may edit only files in {{TASK_DIR}} (log.md, review.md, result.md, state lines). Keep messages small: one line on success, only the failing parts on failure (max ~60 lines).
 
 ## Messages
-- To the orchestrator (`agtermctl msg send --to {{ORCH}} "<text>"`): `PROGRESS {{N}}: <phase>` once per phase; `QUESTION {{N}} <k>: <text>` and wait for `ANSWER` before acting on that part; `ESCALATE {{N}}: <what>` when the plan is wrong or a fix needs a design change; at the end exactly one `TASK-RESULT {{N}} DONE|FAILED|BLOCKED pr=<url or -> result={{TASK_DIR}}/result.md`. Then wait for `CLOSE {{N}}` (or `ANSWER ... ci:`, which you handle like a validation failure).
-- Wait with `agtermctl msg read --ack --wait --timeout 580`; repeat while it exits 124.
+- To the orchestrator (`~/git/flowy/bin/flowy-msg send {{ORCH}} "<text>"`): `PROGRESS {{N}}: <phase>` once per phase; `QUESTION {{N}} <k>: <text>` and wait for `ANSWER` before acting on that part; `ESCALATE {{N}}: <what>` when the plan is wrong or a fix needs a design change; at the end exactly one `TASK-RESULT {{N}} DONE|FAILED|BLOCKED pr=<url or -> result={{TASK_DIR}}/result.md`. Then wait for `CLOSE {{N}}` (or `ANSWER ... ci:`, which you handle like a validation failure).
+- Wait with `~/git/flowy/bin/flowy-msg read`; repeat while it exits 124.
 - Log every phase to {{TASK_DIR}}/log.md (time, phase, result line, decision).
 - Before each phase update the task's row in {{FEATURE_DIR}}/state.md, and the board stage with `~/git/flowy/bin/flowy-state {{FEATURE_DIR}} task {{N}} stage=<stage> [note="<short>"]`: at 0 also `session=$AGTERM_SESSION_ID`; 1-5 `implementation`; 6 `ai-review`; after the PR is opened `pr-review pr=<number>`. On FAILED/BLOCKED set `note=` to the reason.
 

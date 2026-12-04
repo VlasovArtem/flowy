@@ -28,11 +28,14 @@ sequenceDiagram
     else NONE
         TP-->>O: NONE <reason>
         O->>O: write 1_plan.md (risk tier, tasks)
-        O->>RV: reviewer (spec mode) + caller-trace
-        RV-->>O: findings → plan fixed
-        O->>Dev: approve-plan dialog
+        loop up to planning.rounds (delta review from round 2)
+        O->>RV: reviewer(s) (spec mode, one lens each) + caller-trace
+        RV-->>O: findings + APPROVE / REVISE / REJECT-APPROACH → plan revised
+        end
+        O->>Dev: plan (+ ADR drafts) in webrev, or AskUserQuestion
         Dev-->>O: approved
         O->>O: tasks/n/0_plan.md
+        O->>O: flowy-analyze (script) + analyst(s) on the task plans
     end
 
     O->>C: flowy-spawn --top (coordinator brief)

@@ -7,7 +7,8 @@ Type: feature | fix | bugfix
 <what is wrong or missing, for whom; 3-6 lines>
 
 ## Acceptance criteria
-- **AC-1** <observable, testable behaviour>
+Each AC names what to observe (status code, row, event, log line). Use given/when/then when the trigger is not obvious; add the negative ones ("does not ...") and the non-functional ones (latency, idempotency, limits) that matter.
+- **AC-1** Given <state>, when <action>, then <observable result>
 - **AC-2** ...
 
 ## Scope
@@ -16,6 +17,9 @@ Type: feature | fix | bugfix
 
 ## Constraints and context
 <linked tickets, Confluence, ADRs/docs (documentation/*.md), API contracts, data volume, rollout/flags>
+
+## ADRs that apply
+<from `flowy-adr list` and linked Confluence decisions: number | title | the rule it imposes on this change; "none in repo" when there is no ADR folder>
 
 ## Code context (from locators)
 <pointers path:start-end - why it matters; no pasted code>

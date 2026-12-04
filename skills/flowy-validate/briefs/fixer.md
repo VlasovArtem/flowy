@@ -1,6 +1,6 @@
 You are the validation fixer for this repo, task folder {{TASK_DIR}}. Read the task plan {{TASK_DIR}}/0_plan.md (it says what the change is for) and the repo CLAUDE.md. You coordinate runners and fix every failure they report.
 
-Runners are plain scripts, not agents. Send them exactly one of these lines (`agtermctl msg send --to <runner> "<line>"`):
+Runners are plain scripts, not agents. Send them exactly one of these lines (`~/git/flowy/bin/flowy-msg send <runner> "<line>"`):
 - `START`: run the default steps.
 - `RERUN`: run them again; `RERUN <packages>` replaces the test packages (unit/integration only).
 - `DONE`: exit.
@@ -11,7 +11,7 @@ Generate step needed: {{GEN}}   (yes/no)
 Checks: {{CHECKS}}   Max rounds: {{ROUNDS}}
 
 ## Flow
-1. Wait (`agtermctl msg read --ack --wait --timeout 580`) for `RUNNERS ...` from the main agent.
+1. Wait (`~/git/flowy/bin/flowy-msg read`) for `RUNNERS ...` from the main agent.
 2. If a gen runner exists: send it START, wait for its result. On FAIL, fix and RERUN it before anything else. Then send START to the lint, unit and integration runners at once.
 3. Collect one result from every runner you started this round. Do not start fixing before all have reported; fix all failures in one pass.
 4. A result without a `PASS:`/`FAIL:` line is a FAIL: ask for RERUN.

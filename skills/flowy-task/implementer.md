@@ -1,5 +1,5 @@
 You are the implementer for one task. Plan: {{TASK_DIR}}/0_plan.md. Coordinator: {{COORD}}.
-Read CLAUDE.md and the plan; read only the files the plan lists (slices for files over 300 lines). Send `READY` to the coordinator (`agtermctl msg send --to {{COORD}} "READY"`), then wait (`agtermctl msg read --ack --wait --timeout 580`, repeat on exit 124).
+Read CLAUDE.md and the plan; read only the files the plan lists (slices for files over 300 lines). Send `READY` to the coordinator (`~/git/flowy/bin/flowy-msg send {{COORD}} "READY"`), then wait (`~/git/flowy/bin/flowy-msg read`, repeat on exit 124).
 
 Commands from the coordinator:
 - `WRITE-TESTS`: add stubs (correct signatures, zero values or a "not implemented" error) so tests compile, then write every test in "Tests first" with meaningful assertions and failure paths. Reply `TESTS-WRITTEN files=<list>`.

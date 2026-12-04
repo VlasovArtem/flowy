@@ -24,6 +24,10 @@ while (( $# )); do
   esac
 done
 : ${name:?--name} ${step:?--step} ${FLOWY_TASK_DIR:?FLOWY_TASK_DIR must be set}
+if (( ! dry )); then
+  rt=$("$FL/bin/flowy" runtime 2>&1) || { echo "flowy-spawn: $rt" >&2; exit 3; }
+  [[ $rt == agterm ]] || { echo "flowy-spawn: runtime is $rt: companions need agterm; use a subagent (docs/harness-mode.md)" >&2; exit 3; }
+fi
 repo=$(git rev-parse --show-toplevel)
 task=$(cd "$repo" && cd "$FLOWY_TASK_DIR" && pwd)
 ws() { "$FL/bin/flowy" ws "$@" 2>/dev/null || true; }
@@ -34,7 +38,7 @@ if [[ -n $role ]]; then
 else
   provider=claude
 fi
-base=("Bash(agtermctl msg *)" "Bash(agtermctl tree *)" "Bash(rtk *)" "Bash($FL/bin/*)")
+base=("Bash(agtermctl msg *)" "Bash(agtermctl tree *)" "Bash($FL/bin/flowy-msg *)" "Bash(rtk *)" "Bash($FL/bin/*)")
 case $profile in
   coordinator) allow+=(Read Grep Glob Edit Write "Bash(agtermctl *)" "Bash(git *)" "Bash(gh *)" "Bash(ls *)" "Bash(cat *)" "Bash(wc *)" "Bash(mkdir *)" "Bash(date *)" "Bash(python3 *)") ;;
   implementer) allow+=(Read Grep Glob Edit Write "Bash(git status*)" "Bash(git diff*)" "Bash(git log*)" "Bash(git show*)" "Bash(ls *)" "Bash(wc *)") ;;

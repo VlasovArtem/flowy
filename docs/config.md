@@ -81,6 +81,13 @@ review:
     auto_exit: 3s                   # TUI auto-exit delay when running in a TTY
     no_tui: false                   # true to always pass --no-tui
     args: []                        # extra CLI flags passed to revmux
+planning:                           # optional; flowy-feature steps 3.4 and 4b (defaults shown)
+  rounds:    {low: 0, medium: 2, high: 3}   # plan review -> revise rounds; delta review from round 2
+  reviewers: {low: 0, medium: 1, high: 2}   # parallel plan reviewers, one lens each
+  analysts:  {low: 0, medium: 1, high: 2}   # task-plan analysts after flowy-analyze (script, always runs)
+adr:
+  dir: docs/adr                     # optional; default: the first of docs/adr, docs/adrs, docs/decisions,
+                                    # docs/architecture/decisions, doc/adr, adr, documentation/adr (bin/flowy-adr)
 budget:
   default_usd: 15                   # per feature; the orchestrator stops at default_usd x stop_factor
   stop_factor: 1.5
