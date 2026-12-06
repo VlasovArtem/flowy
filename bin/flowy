@@ -12,6 +12,10 @@
 #   runtime      agterm | harness: where companions run. FLOWY_RUNTIME, then flowy.yaml `runtime`
 #                (auto | agterm | harness, default auto); auto = agterm when agtermctl is on PATH
 #                and this shell is inside agterm (AGTERM_ENABLED=1), else harness (docs/harness-mode.md)
+#   doc-review   how the developer reviews a plan or ADR: `annotate-document <skill dir>` when the runtime
+#                is agterm and the agterm cookbook recipe annotate-document is installed (FLOWY_ANNOTATE=<dir>,
+#                else ~/.claude/skills/annotate-document, else ~/.claude/skills/webrev), else `claude`
+#                (AskUserQuestion in the session)
 set -euo pipefail
 FLOWY_HOME=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 WSROOT=$FLOWY_HOME/workspaces
@@ -60,5 +64,11 @@ case ${1:-} in
       auto) [ $has_agterm = yes ] && echo agterm || echo harness ;;
       *) die "invalid runtime '$want' (auto | agterm | harness)" ;;
     esac ;;
-  *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  doc-review)
+    ad=""
+    for d in ${FLOWY_ANNOTATE:+"$FLOWY_ANNOTATE"} "$HOME/.claude/skills/annotate-document" "$HOME/.claude/skills/webrev"; do
+      [ -x "$d/scripts/webrev.py" ] && { ad=$d; break; }
+    done
+    if [ -n "$ad" ] && [ "$("$0" runtime 2>/dev/null)" = agterm ]; then echo "annotate-document $ad"; else echo claude; fi ;;
+  *) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

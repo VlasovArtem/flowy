@@ -24,7 +24,7 @@ mkdir -p $FLOWY_TASK_DIR/.run
 FX=$(~/git/flowy/bin/flowy-spawn --name pr-fixer --role fixer --step pr-fix --profile implementer --brief $FLOWY_TASK_DIR/.run/pr-fixer.md)
 ```
 `--model opus` or escalation → `--role escalation --step pr-fix-escalated`.
-Wait (`agtermctl msg read --ack --wait --timeout 580`, loop):
+Wait (`~/git/flowy/bin/flowy-msg read`, loop):
 - `PR-FIXED <round file>` → 3.
 - `ESCALATE <reason>` → close it, restart this step with the escalation role and the same round (it continues from the round file). Already escalated → show the reason to the user and stop.
 - `ASK C<i>: <text>` → a question only the developer can answer (intent, product, scope): ask the user, reply `ANSWER <text>`.

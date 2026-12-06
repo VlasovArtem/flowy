@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""flowy-analyze <feature-dir>: deterministic checks of the plan and task files before any task runs.
+
+Run in the service repo (file checks are relative to its root). No model, no cost.
+Prints one line per finding (FAIL or WARN), then a summary line; exit 1 when anything FAILs.
+
+Checks:
+  - every AC-n of 0_specs.md is in the AC coverage table of 1_plan.md and in at least one task plan
+  - every task in the Tasks table of 1_plan.md has tasks/<n>/0_plan.md, and the other way round
+  - "Depends on" names existing tasks and has no cycle
+  - each tasks/<n>/0_plan.md: frontmatter (task, branch, base, review), ACs covered in Goal,
+    every covered AC has a row in "Tests first", at most 300 lines
+  - each row of "Files": `changed` files exist in the repo, `new` files do not exist yet
+"""
+import pathlib
+import re
+import subprocess
+import sys
+
+AC = re.compile(r"\bAC-\d+\b")
+
+
+def section(text, heading):
+    """Lines of a `## heading` section (up to the next `## `)."""
+    m = re.search(rf"^##\s+{re.escape(heading)}[^\n]*\n(.*?)(?=^##\s|\Z)", text, re.M | re.S | re.I)
+    return m.group(1) if m else ""
+
+
+def table(body):
+    """Rows of the first markdown table in body, as lists of cells (header and rule skipped)."""
+    rows = []
+    for line in body.splitlines():
+        line = line.strip()
+        if not line.startswith("|"):
+            if rows:
+                break
+            continue
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        if all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c):
+            continue
+        rows.append(cells)
+    return rows[1:] if rows else []
+
+
+def frontmatter(text):
+    m = re.match(r"^---\n(.*?)\n---\n", text, re.S)
+    out = {}
+    for line in (m.group(1).splitlines() if m else []):
+        k, _, v = line.partition(":")
+        out[k.strip()] = v.strip()
+    return out
+
+
+def main():
+    if len(sys.argv) != 2:
+        print(__doc__.strip())
+        return 2
+    feat = pathlib.Path(sys.argv[1]).expanduser().resolve()
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
+    root = pathlib.Path(top) if top else None
+    fails, warns = [], []
+    fail, warn = fails.append, warns.append
+
+    specs_p, plan_p = feat / "0_specs.md", feat / "1_plan.md"
+    if not specs_p.is_file() or not plan_p.is_file():
+        print(f"FAIL missing {'0_specs.md' if not specs_p.is_file() else '1_plan.md'} in {feat}")
+        return 1
+    specs, plan = specs_p.read_text(), plan_p.read_text()
+    spec_acs = sorted(set(AC.findall(section(specs, "Acceptance criteria"))), key=lambda a: int(a[3:]))
+    if not spec_acs:
+        fail("0_specs.md: no AC-n under '## Acceptance criteria'")
+
+    cov = {AC.search(r[0]).group(0) for r in table(section(plan, "AC coverage")) if r and AC.search(r[0])}
+    for a in spec_acs:
+        if a not in cov:
+            fail(f"1_plan.md: {a} missing from the AC coverage table")
+
+    tasks = {}
+    for r in table(section(plan, "Tasks")):
+        if r and r[0].isdigit():
+            tasks[r[0]] = re.findall(r"\d+", r[2]) if len(r) > 2 else []
+    if not tasks:
+        fail("1_plan.md: no rows in the Tasks table")
+    on_disk = {p.parent.name for p in feat.glob("tasks/*/0_plan.md")}
+    for n in sorted(set(tasks) - on_disk, key=int):
+        fail(f"task {n}: in 1_plan.md but tasks/{n}/0_plan.md is missing")
+    for n in sorted(on_disk - set(tasks), key=lambda x: int(x) if x.isdigit() else 0):
+        warn(f"task {n}: tasks/{n}/0_plan.md exists but is not in the Tasks table")
+    for n, deps in tasks.items():
+        for d in deps:
+            if d not in tasks:
+                fail(f"task {n}: depends on unknown task {d}")
+    state = {}
+
+    def cyclic(n):
+        if state.get(n) == 1:
+            return True
+        if state.get(n) == 2:
+            return False
+        state[n] = 1
+        hit = any(cyclic(d) for d in tasks.get(n, []) if d in tasks)
+        state[n] = 2
+        return hit
+    if any(cyclic(n) for n in tasks):
+        fail("1_plan.md: the 'Depends on' column has a cycle")
+
+    covered = set()
+    for p in sorted(feat.glob("tasks/*/0_plan.md")):
+        n, text = p.parent.name, p.read_text()
+        fm = frontmatter(text)
+        for k in ("task", "branch", "base", "review"):
+            if not fm.get(k):
+                fail(f"task {n}: frontmatter '{k}' is empty")
+        if len(text.splitlines()) > 300:
+            warn(f"task {n}: 0_plan.md has {len(text.splitlines())} lines (limit 300)")
+        goal_acs = set(AC.findall(section(text, "Goal")))
+        if not goal_acs:
+            fail(f"task {n}: Goal names no AC-n")
+        covered |= goal_acs
+        for a in sorted(goal_acs - set(spec_acs)):
+            fail(f"task {n}: {a} is not an AC of 0_specs.md")
+        tested = set(AC.findall(section(text, "Tests first")))
+        for a in sorted(goal_acs - tested, key=lambda a: int(a[3:])):
+            fail(f"task {n}: {a} has no row in 'Tests first'")
+        if not table(section(text, "Tests first")):
+            fail(f"task {n}: 'Tests first' table is empty")
+        for r in table(section(text, "Files")):
+            if len(r) < 2 or not r[0]:
+                continue
+            f, kind = r[0].strip("`").strip(), r[1].lower()
+            if root is None or not f or " " in f:
+                continue
+            exists = (root / f).exists()
+            if "new" in kind and exists:
+                warn(f"task {n}: {f} is marked new but already exists")
+            elif "change" in kind and not exists:
+                fail(f"task {n}: {f} is marked changed but does not exist in the repo")
+    for a in spec_acs:
+        if a not in covered:
+            fail(f"{a}: covered by no task plan (Goal)")
+
+    for x in fails:
+        print(f"FAIL {x}")
+    for x in warns:
+        print(f"WARN {x}")
+    print(f"{'FAIL' if fails else 'PASS'} analyze: {len(spec_acs)} ACs, {len(tasks)} tasks, "
+          f"{len(fails)} fail, {len(warns)} warn")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

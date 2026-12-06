@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# flowy-msg send <to> <text> | send --stdin <to> | read [--timeout S]
+# The only way flowy sessions message each other. It works only when `flowy runtime` is agterm;
+# in harness mode it refuses (exit 3): there are no companions to message, a subagent's answer is
+# its tool result, and a question for the user goes through AskUserQuestion.
+#   read   waits for one message, acks it and prints it; exit 124 on timeout (loop on it).
+#          Default timeout 270 s: a model session waiting longer than the 5-minute prompt cache
+#          pays for its whole context again on every wake-up. Plain scripts may pass more.
+set -euo pipefail
+FL=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+rt=$("$FL/bin/flowy" runtime 2>&1) || { echo "flowy-msg: $rt" >&2; exit 3; }
+if [ "$rt" != agterm ]; then
+  echo "flowy-msg: runtime is $rt, not agterm: no session messaging. Run this step as a subagent (docs/harness-mode.md) and ask the user with AskUserQuestion." >&2
+  exit 3
+fi
+case ${1:-} in
+  send)
+    shift
+    if [ "${1:-}" = --stdin ]; then
+      [ $# -ge 2 ] || { echo "flowy-msg: send --stdin <to>" >&2; exit 2; }
+      exec agtermctl msg send --stdin --to "$2"
+    fi
+    [ $# -ge 2 ] || { echo "flowy-msg: send <to> <text>" >&2; exit 2; }
+    to=$1; shift
+    exec agtermctl msg send --to "$to" "$*" ;;
+  read)
+    shift; t=270
+    [ "${1:-}" = --timeout ] && { t=$2; shift 2; }
+    exec agtermctl msg read --ack --wait --timeout "$t" ;;
+  *) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

@@ -7,7 +7,14 @@ It is made of Claude Code skills, agents, small scripts and hooks. One strong mo
 ## Install
 
 Requirements: Claude Code, `git`, `gh` (logged in), `yq` (mikefarah), `jq`, Python 3.11+.
-Optional: [agterm](#optional-tools-agterm-and-revmux) (macOS; companion panes), [revmux](#optional-tools-agterm-and-revmux) (multi-agent review), Codex CLI, `OPENAI_API_KEY`, the Atlassian MCP server for Jira.
+Optional: [agterm](#optional-tools-agterm-and-revmux) (macOS; companion panes), [revmux](#optional-tools-agterm-and-revmux) (multi-agent review), [annotate-document](#optional-tools-agterm-and-revmux) (plan review in a page, with agterm), Codex CLI, `OPENAI_API_KEY`, the Atlassian MCP server for Jira.
+
+annotate-document is an agterm cookbook recipe. Copy its three parts together (the script finds `assets/` next to itself). flowy reads `SKILL.md` from that folder and runs `scripts/webrev.py`; it also finds the recipe in `~/.claude/skills/webrev`, where the recipe's own Setup puts it, or in `FLOWY_ANNOTATE=<dir>`:
+
+```sh
+mkdir -p ~/.claude/skills/annotate-document
+cp -R ~/git/agterm/cookbook/annotate-document/{SKILL.md,scripts,assets} ~/.claude/skills/annotate-document/
+```
 
 ```sh
 git clone <this repo> ~/git/flowy
@@ -31,7 +38,8 @@ flowy uses these tools when they are installed and falls back to the harness whe
 
 | | Installed | Not installed (fallback) |
 |---|---|---|
-| **agterm** (`agtermctl` on PATH, session inside agterm) | every role in its own pane; messages via `agtermctl msg`; plan approval in a dialog; the board can jump to sessions | **harness mode:** the Claude Code session runs the orchestrator and coordinator steps itself and delegates to subagents (`implementer`, `reviewer`, `security-reviewer`) through the Agent tool; checks run with `flowy-run` in Bash; approvals via AskUserQuestion |
+| **agterm** (`agtermctl` on PATH, session inside agterm) | every role in its own pane; messages via `bin/flowy-msg` (`agtermctl msg`); the board can jump to sessions | **harness mode:** the Claude Code session runs the orchestrator and coordinator steps itself and delegates to subagents (`implementer`, `reviewer`, `security-reviewer`) through the Agent tool; checks run with `flowy-run` in Bash; approvals via AskUserQuestion |
+| **annotate-document** (agterm cookbook recipe [annotate-document](https://github.com/umputun/agterm/tree/master/cookbook/annotate-document), installed in `~/.claude/skills/annotate-document`; needs agterm) | the plan and ADR drafts open as a page: notes on any line, the orchestrator's open questions and review findings as cards; a clean submit approves | AskUserQuestion: approve / request changes / I edited the file |
 | **revmux** (`revmux` on PATH) | `bin/flowy-review run` does the review: the flowy level maps to a revmux profile (fast → `focused`, standard → `comprehensive`, heavy → `expert`) | builtin review: two independent reviewers with the debate and burden-of-proof steps |
 
 ```sh
@@ -49,6 +57,7 @@ Force either one in `flowy.yaml` (`runtime: auto | agterm | harness`, `review.en
   skills/     flowy-feature, flowy-task, flowy-validate, flowy-pr-fixer, flowy-templater
   agents/     implementer, reviewer, locator, jira-reader, ...
   tui/        the board
+  docs/adr/   flowy's own architecture decisions
   trackers/   tracker adapters: jira, github, none
   adapters/   agent providers: claude, codex, openai
   install     links skills/ and agents/ into ~/.claude
@@ -126,6 +135,9 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 |---|---|
 | `flowy-spawn` | Starts a tagged companion: an agent session for a role (`--role`, provider and model from `agents:` in flowy.yaml, launched by `adapters/agents/<provider>`) or `--exec` for a plain script. `--top` starts a top-level session. Prints the session id; the address is `<id>:left`. |
 | `flowy-run` | Runs one check from `commands:` in flowy.yaml (`lint`, `unit`, `integration`, or a `generate` step). Prints one PASS line, or FAIL plus at most 60 lines. The full log goes to `<task>/validate/logs/`. |
+| `flowy-msg` | `send` / `read` between sessions; works only when `flowy runtime` is `agterm` (exit 3 otherwise). `read` waits 270 s so a waiting model session keeps its prompt cache. |
+| `flowy-analyze` | Checks the plan and task files before any task runs (AC coverage, tasks, dependencies, files). No model. |
+| `flowy-adr` | `dir`, `list [--all]`, `next`: the repo's ADR folder, its accepted ADRs and the next number. No model. |
 | `flowy-runner` | Script runner with no model. Waits for `START` / `RERUN [pkgs]` / `DONE` from the fixer and sends back the `flowy-run` output. |
 | `flowy-cost.py` | `record` is the Stop/SessionEnd hook that snapshots token usage per session. `render` builds `cost.md` for a task or a feature. Prices are in `pricing.json`. |
 | `flowy-read-guard.py` | PreToolUse hook: in a workspace repo, sessions on `read_guard.models` read at most `read_guard.max_lines` lines at once. |
@@ -144,7 +156,8 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 1. Creates the feature folder `$FLOWY_FEATURES/<KEY>_<slug>/` and `state.md` (see [Files per feature](#files-per-feature)).
 2. `jira-reader` summarises the ticket. For an idea, it asks at most 4 questions.
 3. Asks `locator` once per code area that matters.
-4. Writes `0_specs.md` with numbered acceptance criteria `AC-n`, scope, constraints and code pointers.
+4. `bin/flowy-adr list` lists the repo's accepted ADRs (no model); the ones that apply, plus decisions on Confluence pages linked from the ticket, go into the specs.
+5. Writes `0_specs.md` with numbered acceptance criteria `AC-n` (each says what to observe), scope, constraints, ADRs that apply and code pointers.
 
 ### 2. Template or plan
 - `flowy-templater match` compares the specs with each template's `when` / `not_when`. It matches only when the change is purely that kind of change.
@@ -157,10 +170,24 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 | medium | behaviour change, new endpoint | standard |
 | high | auth, cross-tenant data, deletes, outbox/sync, money, concurrency | heavy |
 
-For medium and high risk, a `reviewer` in spec mode reviews the plan. This includes the **caller-trace** question: for each function whose result changes, every caller and what it does with the result. The developer then approves the plan in an agterm dialog (`approve-plan.sh`). `--plan-only` stops here.
+The plan lists its **decisions**. One that adds a dependency, changes a data model or contract others rely on, introduces a cross-cutting pattern, or departs from an accepted ADR gets an ADR draft (`adr/<NNNN>-<slug>.md` in the feature folder, numbered by `flowy-adr next`). The task that introduces the decision copies it into the repo's ADR folder, so the ADR ships and is reviewed with the code.
+
+**Plan review loop** (medium and high risk): reviewers in spec mode run in parallel, one lens each, and end with `APPROVE`, `REVISE` or `REJECT-APPROACH`. The plan is revised in place and reviewed again, from round 2 as a delta review (previous findings + the plan diff). It stops when no critical/major finding is open, when a resolved finding comes back (no progress), or at the max rounds. Only `REJECT-APPROACH` rewrites the approach. Open findings go to the developer with the plan.
+
+| Risk | Max rounds | Plan reviewers (lenses) | Task-plan analysts |
+|---|---|---|---|
+| low | 0 | - | script only |
+| medium | 2 | 1: technical + caller-trace | 1 |
+| high | 3 | 2: technical + caller-trace; spec alignment + security | 2 |
+
+Change it per workspace with `planning:` in flowy.yaml. The caller-trace question: for each function whose result changes, every caller and what it does with the result.
+
+**Approval:** with annotate-document the plan and the ADR drafts open as pages (see [Optional tools](#optional-tools-agterm-and-revmux)); otherwise AskUserQuestion. `--plan-only` stops after the task files and analyze.
 
 ### 3. Task files
 Each task is one PR, testable and reviewable on its own, under about 400 changed lines, and based on the base branch where possible. Each task gets `tasks/<n>/0_plan.md`: exact files, anchors, a "Tests first" table (names, scenarios, expected values) and generation steps. The implementer can work from it without exploring the code.
+
+**Analyze** (before any task runs): `bin/flowy-analyze` checks AC coverage from the specs to the plan, the task plans and their test rows, the task list against the task folders, dependencies (no cycles), and that `changed` files exist in the repo. It is a script with no model and always runs. For medium and high risk, analyst `reviewer` agents in tasks mode then check the task plans against the code: anchors and callers, two tasks changing the same file, order of migrations and contracts. A finding that changes the approach goes back to approval.
 
 ### 4. Task run (`flowy-task`, coordinator)
 flowy-feature fills `coordinator.md` and starts the coordinator with `flowy-spawn --top`. The coordinator then works through these phases:
@@ -219,7 +246,8 @@ The workspace is a local git repo. flowy-feature commits the feature folder afte
 ```
 features/<KEY>_<slug>/
 ├── 0_specs.md           # AC-n, scope, constraints, pointers
-├── 1_plan.md            # approach, risk tier, tasks, budget
+├── 1_plan.md            # approach, decisions, risk tier, tasks, budget, plan review log
+├── adr/<NNNN>-*.md      # ADR drafts; the task that introduces each copies it into the repo
 ├── state.md             # phase, per-task status, Next (resume point)
 ├── cost.md              # rendered feature total
 └── tasks/<n>/

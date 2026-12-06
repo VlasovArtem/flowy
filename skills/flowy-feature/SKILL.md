@@ -24,11 +24,12 @@ Cost tracking for this session: right after creating the feature folder run `ech
 1. Feature folder: `<features>/<KEY>_<slug>/` (ticket) or `<features>/<short-name>/` (idea). Create `state.md`, then `~/git/flowy/bin/flowy-state $F init --title "<one-line summary>" [--ticket <KEY>]` and `~/git/flowy/bin/flowy-state $F orchestrator` (also on every resume: the session changes).
 2. Ticket: find the tracker whose `match` fits the key (`flowy ws trackers`) and read it as its adapter says (`~/git/flowy/trackers/<type>.md`: jira → the `jira-reader` agent, github → `gh issue view`). Idea: use the user's text; ask what is missing (max 4 questions in one AskUserQuestion).
 3. Code context: one `locator` call per area in question ("where is X decided, which callers, which tests cover it").
-4. Write `0_specs.md` from [forms/0_specs.md](forms/0_specs.md): numbered acceptance criteria (AC-n), scope, constraints, pointers.
+4. ADRs: `~/git/flowy/bin/flowy-adr list` in the repo (accepted ADRs, no model). Read only the ones whose title touches the change (slices). Decisions on Confluence pages linked from the ticket come from the `jira-reader` brief. Record each that applies as number | title | the rule it imposes.
+5. Write `0_specs.md` from [forms/0_specs.md](forms/0_specs.md): numbered acceptance criteria (AC-n, each with what to observe), scope, constraints, ADRs that apply, pointers.
 
 ## 2. Template or plan
 Load the `flowy-templater` skill and run `match <feature-dir>`.
-- **MATCH**: (`need params "confirm template parameters"`, `done params` after) confirm the `ask` parameters in one AskUserQuestion (recommended option first), then `apply`. The template's tier and review level are the defaults. Go to 4 (no plan review needed; show the plan for a quick OK).
+- **MATCH**: (`need params "confirm template parameters"`, `done params` after) confirm the `ask` parameters in one AskUserQuestion (recommended option first), then `apply`. The template's tier and review level are the defaults. Go to 4 (no plan review needed; get a quick OK on the plan as in 3.5).
 - **NONE**: plan (3).
 
 ## 3. Plan (stop for approval)
@@ -39,14 +40,34 @@ Load the `flowy-templater` skill and run `match <feature-dir>`.
    | medium | behaviour or logic change, new endpoint | standard |
    | high | auth, cross-tenant data, deletes, outbox/sync, money, concurrency | heavy |
 2. Tasks: one PR each, testable and reviewable alone, under ~400 changed lines, ideally from the base branch (`git.base`). Mark dependencies; a dependent task stacks on its dependency's branch only when it cannot wait for the merge.
-3. Plan review (medium/high): `reviewer` agent in spec mode on `0_specs.md` + `1_plan.md` (model sonnet for medium, opus for high), including the caller-trace question: for each function whose result changes, all callers and what they do with it. Fix the plan, note rejected findings.
-4. Approval (`~/git/flowy/bin/flowy-state $F init --budget <budget_usd>`, `need approve-plan "approve 1_plan.md"`; on approval `done approve-plan` and `stage decomposition`): `~/.claude/skills/tdd-step/scripts/approve-plan.sh open <features>/<feature>/1_plan.md <feature>` then `... wait <ask-id>` (repeat on exit 124); `changes` → apply and reopen. If dialogs fail, ask in chat. Set `status: approved`. Commit the folder: `git -C <features> add <feature> && git -C <features> commit -qm "<feature>: plan approved"`.
-5. `--plan-only` → stop after 4 (and the task files, below).
+3. Decisions and ADRs: list every design choice in `## Decisions`. A choice needs an ADR when it adds a dependency, framework or infrastructure; changes a data model, API or event contract that other code or services rely on; introduces a cross-cutting pattern (retries, outbox, caching, auth, tenancy); or departs from or supersedes an accepted ADR. Naming, local refactors and anything the plan alone explains do not. For each one write `<features>/<feature>/adr/<NNNN>-<slug>.md` from [forms/adr.md](forms/adr.md) (`Status: Proposed`; `NNNN` from `~/git/flowy/bin/flowy-adr next`, counting up for several) and add it to the task that introduces the decision: a `Files` row `<flowy-adr dir>/<NNNN>-<slug>.md | new` and a step "copy the ADR from the feature folder, set Status: Accepted". The ADR then ships and is reviewed with the code. No ADR folder in the repo (`flowy-adr dir` prints `none in repo`) → ask once whether to create `docs/adr/` or keep the ADR in the feature folder only.
+4. Plan review loop (medium/high; low skips it). Rounds and reviewers come from `planning` in flowy.yaml (`~/git/flowy/bin/flowy ws planning`; not set → these defaults):
+   | Risk | Max rounds | Reviewers (lens, model) | Analysts (4b) |
+   |---|---|---|---|
+   | low | 0 | - | 0 (script only) |
+   | medium | 2 | 1: technical + caller-trace (sonnet) | 1 |
+   | high | 3 | 2: technical + caller-trace (opus); spec alignment + security (sonnet) | 2 |
+   - Round 1: the `reviewer` agents in spec mode, in parallel, one lens each, on `0_specs.md`, `1_plan.md` and the ADR drafts. The caller-trace lens answers: for each function whose result changes, all callers and what they do with it. Each ends with a verdict `APPROVE`, `REVISE` or `REJECT-APPROACH`.
+   - Merge the findings (one row per issue, the higher severity wins) into `## Plan review`. Revise the plan for the accepted ones; reject the others with a reason.
+   - Commit the folder after each round (`git -C <features> commit -qm "<feature>: plan round <k>"`). Round k ≥ 2 is a delta review: give the reviewers the previous table and `git -C <features> diff HEAD~1 -- <feature>`; they check the resolutions and the changed parts only.
+   - Stop when every reviewer says `APPROVE` or no critical/major finding is open; when a finding comes back after it was resolved (no progress); or at the max rounds. Only `REJECT-APPROACH` rewrites `## Approach` from scratch (it counts as a round); everything else is revised in place.
+   - Open findings are not blockers: they go to the developer at approval. Set `plan_review:` in the frontmatter.
+5. Approval (`~/git/flowy/bin/flowy-state $F init --budget <budget_usd>`, `need approve-plan "approve 1_plan.md"`; on approval `done approve-plan` and `stage decomposition`). `~/git/flowy/bin/flowy doc-review` picks how:
+   - `annotate-document <dir>` (agterm, and the agterm cookbook recipe annotate-document is installed in `<dir>`): read `<dir>/SKILL.md` and follow its Launch and Process for `1_plan.md`, then for each ADR draft, with `<dir>` for `${CLAUDE_SKILL_DIR}` (the script is `<dir>/scripts/webrev.py`). Pass `--notes` with the open questions as `question` cards (options, the recommended one first) and the open or rejected review findings as `remark` cards. A clean submit approves; notes → apply them and relaunch with `change` cards until a review comes back clean; a cancel (exit 2) → not approved, ask in chat what to do.
+   - `claude`: show a summary (approach, decisions, tasks, open findings, file paths) and ask in one AskUserQuestion: Approve / Request changes (described in chat) / I edited the file (re-read it). Loop until Approve.
+   Then set `status: approved` and commit the folder: `git -C <features> add <feature> && git -C <features> commit -qm "<feature>: plan approved"`.
+6. `--plan-only` → stop after 5 (and the task files and analyze, below).
 
 ## 4. Task files
-For each task write `tasks/<n>/0_plan.md` ([forms/task_plan.md](forms/task_plan.md)), under 300 lines. `0_plan.md` must let the implementer work without exploring: exact files, anchors, test names with scenarios and expected values, generation steps. Fill pointers from the locator, not from memory.
+For each task write `tasks/<n>/0_plan.md` ([forms/task_plan.md](forms/task_plan.md)), under 300 lines. `0_plan.md` must let the implementer work without exploring: exact files, anchors, test names with scenarios and expected values (one row per AC at least), generation steps. Fill pointers from the locator, not from memory.
 Register each task: `~/git/flowy/bin/flowy-state $F task <n> stage=todo title="<summary>" branch=<branch> base=<base>`. A templated feature also moves to `stage decomposition` here.
 Tracker subtasks: only for a ticket, not templated, more than one task, and after the user agrees (how: the tracker adapter).
+
+## 4b. Analyze (before any task runs)
+The task plans are what the implementers follow, so check them before code exists.
+1. `~/git/flowy/bin/flowy-analyze <features>/<feature>` in the repo (no model): AC coverage spec → plan → task plans → test rows, the Tasks table against the task folders, dependencies, `Files` rows against the repo. Fix every FAIL in the task files and rerun until PASS. Always, also for templates.
+2. Medium/high and not templated: run `planning.analysts` `reviewer` agents in tasks mode, in parallel, on `1_plan.md` and every `tasks/*/0_plan.md`. Lenses: (a) integration: anchors and callers exist as described, caller-trace across tasks, generation steps, two tasks changing the same file; (b) order and dependencies: stacked branches, a task that cannot be tested alone, migrations and contracts before their users. A single analyst covers both lenses. One round. Fix the task plans for accepted findings and rerun step 1; log the findings in `## Plan review` with round `analyze`.
+3. A finding that changes the approach, the tasks or a decision goes back to 3.5 for approval; everything else does not.
 
 ## 5. Run the tasks (one at a time, in dependency order)
 ```sh
@@ -56,7 +77,7 @@ F=<features>/<feature>; T=$F/tasks/<n>; export FLOWY_TASK_DIR=$T; mkdir -p $T/.r
 C=$(~/git/flowy/bin/flowy-spawn --top --name "<feature>#<n>" --role coordinator --step task-coordinator --profile coordinator --brief $T/.run/coordinator.md)
 ~/git/flowy/bin/flowy-state $F stage in-progress; ~/git/flowy/bin/flowy-state $F task <n> session=$C
 ```
-Wait: `agtermctl msg read --ack --wait --timeout 580` (Bash timeout 595000), loop. Messages:
+Wait: `~/git/flowy/bin/flowy-msg read` (Bash timeout 285000; it waits 270 s so the prompt cache stays warm), loop while it exits 124. Reply with `~/git/flowy/bin/flowy-msg send <address> "<text>"`. Messages:
 | From coordinator | You do |
 |---|---|
 | `PROGRESS <n>: <phase>` | update state.md (the coordinator updates the task's stage in state.json itself); keep waiting |
@@ -64,7 +85,7 @@ Wait: `agtermctl msg read --ack --wait --timeout 580` (Bash timeout 595000), loo
 | `ESCALATE <n>: <what>` | a design problem: decide (update 0_plan.md) or ask the user, then reply |
 | `TASK-RESULT <n> DONE\|FAILED\|BLOCKED pr=<url>` | verify (below) |
 
-Verify a DONE: read `result.md`; `git diff --stat <base>...<branch>` matches the plan's files; `gh pr checks <pr>` (wait for CI; a red check → `ANSWER <n> ci: <failing step + error>`); every AC of the task has a named test in result.md. Then `CLOSE <n>` to the coordinator and `agtermctl session close --target $C`.
+Verify a DONE: read `result.md`; `git diff --stat <base>...<branch>` matches the plan's files; `gh pr checks <pr>` (wait for CI; a red check → `ANSWER <n> ci: <failing step + error>`); every AC of the task has a named test in result.md. Then `CLOSE <n>` to the coordinator (`flowy-msg send`) and `agtermctl session close --target $C`.
 FAILED/BLOCKED: leave the session open, `need task-<n> "<FAILED|BLOCKED>: <what is needed>" --task <n>`, tell the user what is needed.
 
 ## 6. Report

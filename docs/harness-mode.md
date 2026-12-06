@@ -21,8 +21,9 @@ The workflow, the files per feature, `state.md`/`state.json`, the forms and the 
 | Validation runners | `flowy-runner` companions | `flowy-run <check>` in Bash, the independent checks in parallel (background Bash); failures go to one `implementer` subagent as a batch, then rerun, up to `--rounds` |
 | Review (revmux installed) | `flowy-review run` in a companion, `REVMUX-DONE` message | `flowy-review run --no-tui ...` in Bash (Bash timeout 600000, `run_in_background` for long profiles); read `.run/revmux-<round>.json` |
 | Review (builtin) | `reviewer-claude` + `reviewer-second` sessions with the debate | `reviewer` subagent (`model: opus` for heavy) and, for standard/heavy, a second independent `reviewer` subagent; `security-reviewer` when auth, SQL or API code changes. Debate: send each the other's critical/major findings with SendMessage (CONFIRM / REFUTE / UNSURE) |
-| Plan approval | `approve-plan.sh` dialog | AskUserQuestion (approve / changes) |
-| Waiting | `agtermctl msg read --wait` | none; subagent results come back as tool results |
+| Plan analyze (4b) | `flowy-analyze` + `reviewer` agents in tasks mode | the same: both are a script and subagents |
+| Plan and ADR approval | annotate-document page (agterm cookbook recipe, when installed; else AskUserQuestion) | AskUserQuestion (approve / request changes / I edited the file) |
+| Messages | `bin/flowy-msg send` / `read` (270 s wait, keeps the prompt cache warm) | none: `flowy-msg` and `flowy-spawn` refuse with exit 3; subagent results come back as tool results |
 | Board | full (jumps, overlays) | read-only table; jumps and file overlays need agterm |
 
 ## Limits

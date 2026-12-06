@@ -1,0 +1,29 @@
+# 7. Measure cost and finding yield per stage
+
+Status: Proposed
+Date: 2026-12-04
+
+## Context
+`cost.md` sums tokens per session and step, for Claude Code sessions only. Any role can run on `claude`, `codex` or `openai` (`agents:` in flowy.yaml), but Codex sessions and OpenAI calls are not read (README "Status"): they count as $0. That is worse than a gap that shows, because the report looks complete, and the 1.5× budget stop can come too late. A comparison such as "is Codex worth it as second reviewer" cannot be made either. Dollars are also not always what is paid: Claude Code on a Max plan or Codex on a ChatGPT plan is not billed per token. Nothing records what a stage found: how many plan-review, analyze or code-review findings were accepted and how severe they were. Without that, the agent counts in `planning:` (0001) and the review levels are set by opinion. Feature costs are usually long-tailed: a few features drive most of the spend, and only per-stage numbers say why.
+
+## Decision
+- **Every provider, one snapshot format.** The per-session snapshot (`<task>/cost/<session>.json`: step, models, token fields, usd) stays as it is for all providers; only the reader differs, one per adapter:
+  1. **No session is dropped silently.** `flowy-spawn` (and the harness equivalents) append each session it starts to `<task>/.run/sessions.jsonl`: name, step, role, provider, model, start time. `render` lists every spawned session that has no snapshot as `untracked (<provider>)`, and the feature total says "N sessions not counted"; the budget check then warns instead of trusting a low total.
+  2. **OpenAI:** `adapters/agents/openai-run.py` writes the snapshot from the Responses API `usage` (input, cached input → `cache_read`, output) right after the call.
+  3. **Codex:** a reader for the Codex session logs (`~/.codex/sessions/**/rollout-*.jsonl`, token-count events), matched to the spawn by working directory and start time. Built when Codex is in use, since the log format has to be checked against a real install; it fails soft, like the hook.
+- **Prices:** `pricing.json` gets the non-Claude models with their source and date. A model without a price is shown as `unpriced` with its tokens, never as $0, and counts as not counted in the budget check.
+- **Wording:** `cost.md` says "API-equivalent cost" and always shows tokens next to dollars, since subscriptions are not billed per token.
+- **Findings ledger:** every stage that produces findings appends to `<feature>/findings.jsonl`: stage (`plan-r1`, `analyze`, `review-r1`, `pr-round-2`), reviewer and lens, model, severity, status (`accepted`/`rejected`/`dropped`), and whether a test proved it.
+- **Report:** `flowy-cost.py render` adds a table per stage: cost, findings accepted by severity, cost per accepted critical/major. `flowy report --since 30d` (new) aggregates across features of a workspace.
+- **Tuning rule:** a lens or stage that finds no accepted critical/major in 20 consecutive features of a risk tier is a candidate to drop for that tier; one that finds them in >30% stays.
+
+## Alternatives considered
+- Keep estimating - the review counts would stay a guess.
+- Use revmux's own run archive only - covers code review, not planning or analyze.
+- A billing integration per provider (usage APIs, invoices) - exact, but needs accounts and keys per provider and still cannot split cost by step.
+- Claude only, documented as such - simplest, but the budget stop stays blind to any role moved to another provider.
+
+## Consequences
+- Good: the budget stop sees the full cost; agent counts and review levels can be tuned from data.
+- Bad / cost: one JSON line per finding and per spawned session; a Codex log format change breaks its reader (it fails soft and the session shows as untracked).
+- Order: sessions ledger and OpenAI reader first (small, fix the silent $0), then the findings ledger and report, the Codex reader when Codex is used.

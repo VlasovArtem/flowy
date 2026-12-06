@@ -428,6 +428,14 @@ def cmd_doctor(o):
         check("inside agterm (AGTERM_ENABLED=1)", os.environ.get("AGTERM_ENABLED") == "1", "run flowy sessions in agterm")
     else:
         print(f"note runtime: {'agterm companions' if has_agterm and forced != 'harness' else 'harness subagents (agterm not installed or not inside agterm); see docs/harness-mode.md'}")
+    dirs = [os.environ.get("FLOWY_ANNOTATE")] if os.environ.get("FLOWY_ANNOTATE") else []
+    dirs += [HOME / ".claude/skills/annotate-document", HOME / ".claude/skills/webrev"]
+    ad = next((pathlib.Path(d) for d in dirs if (pathlib.Path(d) / "scripts/webrev.py").is_file()), None)
+    if ad:
+        print(f"note plan review: annotate-document ({tilde(ad)}){'' if has_agterm else ', used only inside agterm'}")
+    else:
+        print("note plan review: AskUserQuestion (install the agterm cookbook recipe annotate-document in"
+              " ~/.claude/skills/annotate-document to annotate plans in a page)")
     st = json.loads(SETTINGS.read_text()) if SETTINGS.exists() else {}
     cmds = json.dumps(st.get("hooks", {}))
     check("cost hook", "flowy-cost.py record" in cmds, "flowy init")
