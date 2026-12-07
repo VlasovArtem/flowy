@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# flowy-msg send <to> <text> | send --stdin <to> | read [--timeout S]
+# flowy-msg send <to> <text> | send --stdin <to> | read [--timeout S] [--all]
 # The only way flowy sessions message each other. It works only when `flowy runtime` is agterm;
 # in harness mode it refuses (exit 3): there are no companions to message, a subagent's answer is
 # its tool result, and a question for the user goes through AskUserQuestion.
 #   read   waits for one message, acks it and prints it; exit 124 on timeout (loop on it).
 #          Default timeout 270 s: a model session waiting longer than the 5-minute prompt cache
 #          pays for its whole context again on every wake-up. Plain scripts may pass more.
+#          PROGRESS messages are acked and skipped (each would wake a model for nothing; the
+#          coordinator writes the stage to state.json itself). The call returns only for other
+#          messages, or exit 124 at the timeout. --all returns them too.
 set -euo pipefail
 FL=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 rt=$("$FL/bin/flowy" runtime 2>&1) || { echo "flowy-msg: $rt" >&2; exit 3; }
@@ -24,8 +27,27 @@ case ${1:-} in
     to=$1; shift
     exec agtermctl msg send --to "$to" "$*" ;;
   read)
-    shift; t=270
-    [ "${1:-}" = --timeout ] && { t=$2; shift 2; }
-    exec agtermctl msg read --ack --wait --timeout "$t" ;;
-  *) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    shift; t=270; all=0
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --timeout) t=$2; shift 2 ;;
+        --all) all=1; shift ;;
+        *) echo "flowy-msg: read [--timeout S] [--all]" >&2; exit 2 ;;
+      esac
+    done
+    [ "$all" = 1 ] && exec agtermctl msg read --ack --wait --timeout "$t"
+    end=$(( $(date +%s) + t ))
+    while :; do
+      left=$(( end - $(date +%s) )); [ "$left" -ge 1 ] || exit 124
+      rc=0; out=$(agtermctl msg read --ack --wait --timeout "$left") || rc=$?
+      [ "$rc" = 0 ] || exit "$rc"
+      # a message is a header line "ID from SENDER" plus its body; drop those whose body starts with PROGRESS
+      kept=$(printf '%s\n' "$out" | awk '
+        function flush() { if (n && !skip) printf "%s", buf; buf = ""; n = 0; skip = 0 }
+        /^[^ ]+ from [^ ]+$/ { flush(); n = 1; buf = $0 "\n"; first = 1; next }
+        { buf = buf $0 "\n"; if (first && $0 ~ /^PROGRESS /) skip = 1; if ($0 != "") first = 0 }
+        END { flush() }')
+      [ -n "$kept" ] && { printf '%s\n' "$kept"; exit 0; }
+    done ;;
+  *) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

@@ -16,10 +16,11 @@ Arguments: a ticket (a key matching one of the workspace's `trackers`, or its UR
 - Every phase updates `state.md` (form: [forms/state.md](forms/state.md)). On start, if `<features>/<feature>/state.md` exists, read it and resume from `Next`.
 - Things others see (tracker subtasks or comments, PR comments) need the user's OK first.
 - **Board state** (read by `flowy/tui/board`): besides `state.md`, keep `state.json` current through `~/git/flowy/bin/flowy-state $F ...` (`F=<features>/<feature>`), never by hand. Whenever you wait for the user, add a need (`need <id> "<text>" [--task n]`); when answered, `done <id>`.
-- **Short context** (ADR 0011): end this session at two points and continue in a fresh one from `state.md`: after 4b (before the first task) and after each task is verified and closed. First write to `state.md` everything the next session needs (`Next`, the AC → task map, the per-task checklist), commit the folder, then hand over: agterm → `~/git/flowy/bin/flowy-spawn --top --role orchestrator --step orchestrator --brief <file with "resume <feature>">` and end this session; harness → tell the developer to run `/flowy-feature <feature>` again (or, if they prefer one session, run `/compact` and continue).
-- Check `cost.md` of the feature after each task; over `budget_usd` × 1.5 → stop and ask.
+- Check `cost.md` of the feature after each task; over `budget_usd` × 1.5 → stop and ask. `budget_usd` covers the tasks plus this feature's orchestration (the report shows the orchestrator separately).
+- **Two sessions (cost):** planning (Opus) and running (Sonnet) should not share one context. After plan approval, task files and analyze, set `state.md` Next to "run the tasks" and tell the user to end this session and start a fresh one with `/flowy-feature <feature>` (on a Sonnet model); it resumes from `state.md` at section 5. Skip this only when the user asks to continue in the same session.
+- **Short context** (ADR 0011): end this session at two points and continue in a fresh one from `state.md`: after 4b (before the first task; this is the Two sessions rule above) and after each task is verified and closed. First write to `state.md` everything the next session needs (`Next`, the AC → task map, the per-task checklist), commit the folder, then hand over: agterm → `~/git/flowy/bin/flowy-spawn --top --role orchestrator --step orchestrator --brief <file with "resume <feature>">` and end this session; harness → tell the developer to run `/flowy-feature <feature>` again (or, if they prefer one session, run `/compact` and continue).
 
-Cost tracking for this session: right after creating the feature folder run `echo "FLOWY-BIND=<features>/<feature> step=orchestrator"` (exactly that line, real folder name; it prints the absolute path). The cost hook finds it in the transcript and records this session under the feature.
+Cost tracking for this session: right after creating the feature folder run `echo "FLOWY-BIND=<features>/<feature> step=orchestrator"` (exactly that line, real folder name; it prints the absolute path). The cost hook finds it in the transcript and records this session under the feature, counting only usage after that line. Best start `/flowy-feature` in a fresh session so the bind comes early; earlier chat is never billed to the feature.
 
 ## 1. Folder and specs
 1. Feature folder: `<features>/<KEY>_<slug>/` (ticket) or `<features>/<short-name>/` (idea). Create `state.md`, then `~/git/flowy/bin/flowy-state $F init --title "<one-line summary>" [--ticket <KEY>]` and `~/git/flowy/bin/flowy-state $F orchestrator` (also on every resume: the session changes).
@@ -81,10 +82,9 @@ F=<features>/<feature>; T=$F/tasks/<n>; export FLOWY_TASK_DIR=$T; mkdir -p $T/.r
 C=$(~/git/flowy/bin/flowy-spawn --top --name "<feature>#<n>" --role coordinator --step task-coordinator --profile coordinator --brief $T/.run/coordinator.md)
 ~/git/flowy/bin/flowy-state $F stage in-progress; ~/git/flowy/bin/flowy-state $F task <n> session=$C
 ```
-Wait: `~/git/flowy/bin/flowy-msg read` (Bash timeout 285000; it waits 270 s so the prompt cache stays warm), loop while it exits 124. Reply with `~/git/flowy/bin/flowy-msg send <address> "<text>"`. Messages:
+Wait: `~/git/flowy/bin/flowy-msg read` (Bash timeout 285000; it waits 270 s so the prompt cache stays warm), loop while it exits 124. It skips `PROGRESS` messages (they would wake you for nothing; the coordinator writes the stage to `state.json`), so you only wake for the rows below. Reply with `~/git/flowy/bin/flowy-msg send <address> "<text>"`. Messages:
 | From coordinator | You do |
 |---|---|
-| `PROGRESS <n>: <phase>` | update state.md (the coordinator updates the task's stage in state.json itself); keep waiting |
 | `QUESTION <n> <k>: <text>` | answer from specs/plan; product or scope questions go to the user (`need q-<n>-<k> "<text>" --task <n>`, `done` after). Reply `ANSWER <n> <k>: <text>` to its address |
 | `ESCALATE <n>: <what>` | a design problem: decide (update 0_plan.md) or ask the user, then reply |
 | `TASK-RESULT <n> DONE\|FAILED\|BLOCKED pr=<url>` | verify (below) |
@@ -95,4 +95,4 @@ FAILED/BLOCKED: leave the session open, `need task-<n> "<FAILED|BLOCKED>: <what 
 
 ## 6. Report
 `python3 -I ~/git/flowy/bin/flowy-cost.py render <features>/<feature>`. Report per task: draft PR link, validation (rounds, fixes), review outcome, deviations, cost; then the feature total vs budget. Set `state.md` → `waiting-review`, Next: "review the PRs; then /flowy-pr-fixer <pr>". In the report, also suggest per PR: optionally type `/steward` in that task's coordinator session (only the user can start it) with "fix CI failures and merge conflicts only; leave review comments for /flowy-pr-fixer". Commit the folder (`git -C <features> add <feature> && git -C <features> commit -qm "<feature>: <state>"`); the other skills commit the same way when they finish.
-Offer `flowy-templater save` when a task looks reusable (routine plumbing, done twice).
+Run `~/git/flowy/bin/flowy-templates offer <features>/<feature>` (no model). `SAVE <n>` → offer `flowy-templater save` for that task; `UPDATE-CANDIDATE <template>: <reason>` → offer `flowy-templater save --update <template>` only when the reason is a parameter the template could take, otherwise ignore it; `NONE` → nothing. Always ask the developer before saving.

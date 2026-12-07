@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""flowy-templates : template bookkeeping for the workspace's templates folder (ADR 0010). No model.
+
+  flowy-templates miss <template> --feature F --verdict yes|unsure --reason R [--templates DIR]
+  flowy-templates list [--templates DIR]
+  flowy-templates offer <feature-dir> [--templates DIR]
+
+miss appends a near miss to <templates>/.misses.jsonl; list prints one line per template;
+offer prints SAVE <task>, UPDATE-CANDIDATE <template>: <reason> lines, or NONE <reason>.
+Exit: 0 ok, 2 error (one ERROR line on stderr)."""
+import argparse, datetime, json, os, pathlib, re, subprocess, sys
+
+FL = pathlib.Path(__file__).resolve().parent.parent
+MISSES = ".misses.jsonl"
+
+
+class Fail(Exception):
+    pass
+
+
+def fail(msg):
+    raise Fail(msg)
+
+
+def ws(key):
+    r = subprocess.run([str(FL / "bin/flowy"), "ws", key], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def templates_dir(opt, feature_dir=None):
+    if opt:
+        return pathlib.Path(opt)
+    if os.environ.get("FLOWY_TEMPLATES_DIR"):
+        return pathlib.Path(os.environ["FLOWY_TEMPLATES_DIR"])
+    if feature_dir is not None and feature_dir.parent.name == "features":
+        return feature_dir.parent.parent / "templates"
+    d = ws("dir")
+    if d:
+        return pathlib.Path(d) / "templates"
+    fail("cannot find the templates folder")
+
+
+def frontmatter(path):
+    lines = path.read_text().splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None
+    out = {}
+    for l in lines[1:]:
+        if l.strip() == "---":
+            return out
+        if ":" in l:
+            k, v = l.split(":", 1)
+            out[k.strip()] = v.strip()
+    return None
+
+
+def misses(T):
+    out = []
+    p = T / MISSES
+    if not p.is_file():
+        return out
+    for l in p.read_text().splitlines():
+        try:
+            o = json.loads(l)
+        except ValueError:
+            continue
+        if isinstance(o, dict):
+            out.append(o)
+    return out
+
+
+def cmd_miss(a):
+    T = templates_dir(a.templates)
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", a.template):
+        fail(f"bad template name {a.template!r}")
+    if not (T / f"{a.template}.md").is_file():
+        fail(f"unknown template {a.template}")
+    if a.verdict not in ("yes", "unsure"):
+        fail("verdict must be yes or unsure")
+    if not a.feature.strip() or not a.reason.strip():
+        fail("feature and reason must not be blank")
+    rec = {"at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+           "template": a.template, "feature": a.feature, "verdict": a.verdict, "reason": a.reason}
+    with open(T / MISSES, "a+b") as f:
+        size = f.seek(0, 2)
+        if size:
+            f.seek(size - 1)
+            if f.read(1) != b"\n":
+                f.write(b"\n")
+        f.write((json.dumps(rec) + "\n").encode())
+    print("recorded")
+
+
+def cmd_list(a):
+    T = templates_dir(a.templates)
+    files = sorted(p for p in T.glob("*.md") if not p.name.startswith(".")) if T.is_dir() else []
+    if not files:
+        print("no templates")
+        return
+    ms = misses(T)
+    for p in files:
+        fm = frontmatter(p)
+        name = p.stem
+        when = "unreadable frontmatter" if fm is None else (fm.get("when") or "-")
+        fm = fm or {}
+        try:
+            uses = int(fm.get("uses", 0))
+        except ValueError:
+            uses = 0
+        try:
+            c = float(fm["cost"])
+            cost = f"${c:.2f}" if c >= 0 else "$unknown"
+        except (KeyError, ValueError):
+            cost = "$unknown"
+        n = sum(1 for m in ms if m.get("template") == name)
+        print(f"{name} | {when} | uses {uses} | avg {cost} | misses {n}")
+
+
+def cmd_offer(a):
+    fd = pathlib.Path(a.feature_dir).resolve()
+    plan = fd / "1_plan.md"
+    if not plan.is_file():
+        fail(f"no 1_plan.md in {fd}")
+    fm = frontmatter(plan)
+    if fm is None:
+        fail("1_plan.md has no frontmatter")
+    approach = fm.get("approach", "")
+    if not (approach.startswith("planned") or approach.startswith("template")):
+        fail("approach must start with planned or template")
+    risk = fm.get("risk", "")
+    if risk not in ("low", "medium", "high"):
+        fail("risk must be low, medium or high")
+    rows, in_tasks, found = [], False, False
+    for l in plan.read_text().splitlines():
+        if re.match(r"##\s+Tasks\s*$", l):
+            in_tasks = found = True
+        elif l.startswith("## "):
+            in_tasks = False
+        elif in_tasks and l.startswith("|"):
+            cells = [c.strip() for c in l.strip().strip("|").split("|")]
+            if cells[0] == "#" or set(cells[0]) <= set("-: "):
+                continue
+            rows.append(cells)
+    if not found:
+        fail("1_plan.md has no ## Tasks heading")
+    blocked = False
+    rv = fd / "tasks" / "1" / "review.md"
+    if rv.is_file():
+        for l in rv.read_text().splitlines():
+            if l.startswith("|"):
+                c = [x.strip() for x in l.strip().strip("|").split("|")]
+                if len(c) > 3 and c[3] == "ACCEPTED" and c[0] in ("critical", "major"):
+                    blocked = True
+    if approach.startswith("template"):
+        reason = f"templated ({approach})"
+    elif risk == "high":
+        reason = "risk high"
+    elif not rows:
+        reason = "no task rows"
+    elif len(rows) > 1:
+        reason = "more than one task"
+    elif blocked:
+        reason = "accepted critical/major finding"
+    else:
+        reason = None
+    out = []
+    if reason is None:
+        out.append(f"SAVE {rows[0][0]}")
+    if approach.startswith("planned"):
+        T = templates_dir(a.templates, fd)
+        last = {}
+        for i, m in enumerate(misses(T)):
+            t = m.get("template")
+            if m.get("feature") == fd.name and isinstance(t, str) and re.fullmatch(r"[A-Za-z0-9._-]+", t) \
+                    and (T / f"{t}.md").is_file():
+                last[t] = (i, m.get("reason", ""))
+        for t, (_, r) in sorted(last.items(), key=lambda kv: -kv[1][0])[:3]:
+            out.append(f"UPDATE-CANDIDATE {t}: {r}")
+    print("\n".join(out) if out else f"NONE {reason}")
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="flowy-templates")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    m = sub.add_parser("miss")
+    m.add_argument("template")
+    m.add_argument("--feature", required=True)
+    m.add_argument("--verdict", required=True)
+    m.add_argument("--reason", required=True)
+    l = sub.add_parser("list")
+    o = sub.add_parser("offer")
+    o.add_argument("feature_dir")
+    for p in (m, l, o):
+        p.add_argument("--templates")
+    a = ap.parse_args()
+    try:
+        {"miss": cmd_miss, "list": cmd_list, "offer": cmd_offer}[a.cmd](a)
+    except Exception as e:
+        print("ERROR " + " ".join(str(e).split())[:300], file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()
