@@ -26,6 +26,12 @@ class FlowyCommitMsgTest(unittest.TestCase):
         code, out, _ = self.go("--type", "docs", "--summary", "notes")
         self.assertEqual((code, out), (0, ["docs: notes"]))
 
+    def test_empty_ticket_drops_brackets(self):
+        code, out, _ = self.go("--template", "[{ticket}] {summary}", "--type", "x", "--summary", "s")
+        self.assertEqual((code, out), (0, ["s"]))
+        code, out, _ = self.go("--template", "[{ticket}] {summary}", "--type", "x", "--ticket", "K-1", "--summary", "s")
+        self.assertEqual((code, out), (0, ["[K-1] s"]))
+
     def test_unknown_placeholder_errors(self):
         code, out, err = self.go("--template", "{type} {oops}", "--type", "x", "--summary", "s")
         self.assertEqual(code, 2)

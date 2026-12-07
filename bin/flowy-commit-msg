@@ -29,6 +29,7 @@ def render(tpl, v):
     if not v["scope"]:
         tpl = re.sub(r"\s*[(\[]\{scope\}[)\]]", "", tpl).replace("{scope}", "")
     if not v["ticket"]:
+        tpl = re.sub(r"[(\[]\{ticket\}[)\]][ ]*[|:\-–]?[ ]*", "", tpl)
         tpl = re.sub(r"\{ticket\}[ ]*[|:\-–]?[ ]*", "", tpl)
     for f in FIELDS:
         tpl = tpl.replace("{%s}" % f, v[f])
