@@ -137,6 +137,7 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 | `flowy-run` | Runs one check from `commands:` in flowy.yaml (`lint`, `unit`, `integration`, or a `generate` step). Prints one PASS line, or FAIL plus at most 60 lines. The full log goes to `<task>/validate/logs/`. |
 | `flowy-msg` | `send` / `read` between sessions; works only when `flowy runtime` is `agterm` (exit 3 otherwise). `read` waits 270 s so a waiting model session keeps its prompt cache. |
 | `flowy-analyze` | Checks the plan and task files before any task runs (AC coverage, tasks, dependencies, files). No model. |
+| `flowy-commit-msg` | Renders the commit subject from `git.commit` in flowy.yaml (`{type} {scope} {ticket} {summary}`; empty scope or ticket is dropped). Used by the coordinator and the PR fixer. No model. |
 | `flowy-adr` | `dir`, `list [--all]`, `next`: the repo's ADR folder, its accepted ADRs and the next number. No model. |
 | `flowy-runner` | Script runner with no model. Waits for `START` / `RERUN [pkgs]` / `DONE` from the fixer and sends back the `flowy-run` output. |
 | `flowy-cost.py` | `record` is the Stop/SessionEnd hook that snapshots token usage per session. `render` builds `cost.md` for a task or a feature. Prices are in `pricing.json`. |

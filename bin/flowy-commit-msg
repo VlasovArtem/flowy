@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""flowy-commit-msg : render the commit subject from the workspace's git.commit template (no model).
+
+  flowy-commit-msg --type T --summary S [--scope SC] [--ticket K] [--template TPL]
+
+Template (flowy.yaml `git.commit`, default "{type}({scope}): {ticket} | {summary}") placeholders:
+{type} {scope} {ticket} {summary}. An empty scope drops "({scope})"; an empty ticket drops "{ticket}" and the
+separator after it. --template overrides the workspace value (tests, one-off use). Prints one line.
+Exit 0 ok, 2 error (unknown placeholder, missing type or summary), never a traceback."""
+import argparse, pathlib, re, subprocess, sys
+
+FL = pathlib.Path(__file__).resolve().parent.parent
+DEFAULT = "{type}({scope}): {ticket} | {summary}"
+FIELDS = ("type", "scope", "ticket", "summary")
+
+
+def workspace_template():
+    try:
+        r = subprocess.run([str(FL / "bin/flowy"), "ws", "git.commit"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def render(tpl, v):
+    unknown = sorted(set(re.findall(r"\{(\w*)\}", tpl)) - set(FIELDS))
+    if unknown:
+        raise ValueError("unknown placeholder {" + unknown[0] + "} in git.commit (use " + ", ".join("{%s}" % f for f in FIELDS) + ")")
+    if not v["scope"]:
+        tpl = re.sub(r"\s*[(\[]\{scope\}[)\]]", "", tpl).replace("{scope}", "")
+    if not v["ticket"]:
+        tpl = re.sub(r"\{ticket\}[ ]*[|:\-–]?[ ]*", "", tpl)
+    for f in FIELDS:
+        tpl = tpl.replace("{%s}" % f, v[f])
+    return " ".join(tpl.split())
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--type", required=True)
+    ap.add_argument("--summary", required=True)
+    ap.add_argument("--scope", default="")
+    ap.add_argument("--ticket", default="")
+    ap.add_argument("--template")
+    o = ap.parse_args()
+    v = {"type": o.type.strip(), "scope": o.scope.strip(), "ticket": o.ticket.strip(), "summary": " ".join(o.summary.split())}
+    if not v["type"] or not v["summary"]:
+        raise ValueError("--type and --summary must not be empty")
+    print(render(o.template or workspace_template() or DEFAULT, v))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit as e:
+        sys.exit(2 if e.code not in (0, None) else 0)
+    except Exception as e:
+        print(f"ERROR {e}", file=sys.stderr)
+        sys.exit(2)
