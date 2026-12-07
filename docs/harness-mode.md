@@ -16,6 +16,7 @@ The workflow, the files per feature, `state.md`/`state.json`, the forms and the 
 | Step | agterm | harness |
 |---|---|---|
 | Orchestrator (`flowy-feature`) | top-level session | the current session |
+| Spec lint | `flowy-spec-lint` in Bash (a script calling `claude -p` on Haiku) | the same |
 | Coordinator (`flowy-task`) | `flowy-spawn --top` session, `TASK-RESULT` by message | the orchestrator runs the coordinator brief itself, phase by phase |
 | Implementer / fixer | companion (`--role implementer`/`fixer`) | `implementer` subagent with the filled brief as its prompt; `escalation` → the same with `model: opus` |
 | Validation runners | `flowy-runner` companions | `flowy-run <check>` in Bash, the independent checks in parallel (background Bash); failures go to one `implementer` subagent as a batch, then rerun, up to `--rounds` |

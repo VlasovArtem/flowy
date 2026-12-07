@@ -18,6 +18,7 @@ sequenceDiagram
     O->>H: read ticket, locate code areas
     H-->>O: brief + file:line pointers
     O->>O: write 0_specs.md (AC-1..AC-n)
+    O->>O: flowy-spec-lint (Haiku): fix the spec or ask ≤ 4 questions
 
     O->>TP: match features/PROJ-123_setting
     alt MATCH config-field

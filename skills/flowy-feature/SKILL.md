@@ -27,6 +27,8 @@ Cost tracking for this session: right after creating the feature folder run `ech
 4. ADRs: `~/git/flowy/bin/flowy-adr list` in the repo (accepted ADRs, no model). Read only the ones whose title touches the change (slices). Decisions on Confluence pages linked from the ticket come from the `jira-reader` brief. Record each that applies as number | title | the rule it imposes.
 5. Write `0_specs.md` from [forms/0_specs.md](forms/0_specs.md): numbered acceptance criteria (AC-n, each with what to observe), scope, constraints, ADRs that apply, pointers.
 
+6. Spec lint (every risk level, also before a template match): `~/git/flowy/bin/flowy-spec-lint <features>/<feature>` in the repo (Haiku, `agents.spec_lint`, reads only `0_specs.md`). Exit 1 → for each finding fix the spec or turn it into an open question; ask the open ones in one AskUserQuestion (at most 4; `need spec-lint "answer spec questions"`, `done spec-lint` after). Record every finding with its resolution (`fixed`, `Qn`, or `rejected: <reason>`) in `## Spec lint` of `0_specs.md`; rerun once after larger edits if useful. Exit 0 (`PASS`/`SKIP`) → go on. Exit 2 → note `spec lint failed: <line>` in `state.md` and go on.
+
 ## 2. Template or plan
 Load the `flowy-templater` skill and run `match <feature-dir>`.
 - **MATCH**: (`need params "confirm template parameters"`, `done params` after) confirm the `ask` parameters in one AskUserQuestion (recommended option first), then `apply`. The template's tier and review level are the defaults. Go to 4 (no plan review needed; get a quick OK on the plan as in 3.5).
