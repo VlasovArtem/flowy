@@ -314,6 +314,7 @@ def cmd_init(o):
         groups.append(g)
     fl = "$HOME/" + str(FL.relative_to(HOME)) if str(FL).startswith(str(HOME)) else str(FL)
     add_hook("PreToolUse", "Read", f"python3 -I {fl}/bin/flowy-read-guard.py", 5)
+    add_hook("UserPromptSubmit", None, f"python3 -I {fl}/bin/flowy-fresh-guard.py", 5)
     add_hook("Stop", None, f"python3 -I {fl}/bin/flowy-cost.py record", 10)
     add_hook("SessionEnd", None, f"python3 -I {fl}/bin/flowy-cost.py record", 10)
     dirs = new.setdefault("permissions", {}).setdefault("additionalDirectories", [])
@@ -322,7 +323,7 @@ def cmd_init(o):
     changed = new != st
 
     print(f"- links to create: {len(todo)}" + (f" ({len(clash)} blocked by real files: " + ", ".join(map(str, clash)) + ")" if clash else ""))
-    print(f"- {SETTINGS}: " + ("add the flowy hooks (read guard, cost) and the engine to additionalDirectories" if changed else "already set up"))
+    print(f"- {SETTINGS}: " + ("add the flowy hooks (read guard, fresh guard, cost) and the engine to additionalDirectories" if changed else "already set up"))
     rc = completion_pending()
     want_comp = False
     if rc:
@@ -484,6 +485,7 @@ def cmd_doctor(o):
     cmds = json.dumps(st.get("hooks", {}))
     check("cost hook", "flowy-cost.py record" in cmds, "flowy init")
     check("read-guard hook", "flowy-read-guard.py" in cmds, "flowy init")
+    check("fresh-guard hook", "flowy-fresh-guard.py" in cmds, "flowy init")
     check("skills linked", (HOME / ".claude/skills/flowy-feature").exists(), "flowy init")
     wss = sorted(WSROOT.glob("*/flowy.yaml"))
     check("at least one workspace", wss, "flowy workspace add (in a service repo)")
