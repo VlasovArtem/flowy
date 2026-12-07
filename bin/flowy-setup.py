@@ -22,12 +22,14 @@ DEFAULT_AGENTS = {
     "reviewer_heavy": ("claude", "claude-opus-5-5"),
     "second_reviewer": ("codex", ""),
     "judge": ("claude", "claude-haiku-5-5"),
+    "spec_lint": ("claude", "claude-haiku-5-5"),
 }
 ROLE_NOTES = {
     "orchestrator": "the session you start /flowy-feature in",
     "escalation": "fixer after ESCALATE",
     "second_reviewer": "standard and heavy review; none to skip",
     "judge": "flowy-judge yes/no checks; jev = TypeSafe Jev (sends context to TypeSafe)",
+    "spec_lint": "flowy-spec-lint: Haiku check of 0_specs.md before planning; none to skip",
 }
 
 

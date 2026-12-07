@@ -67,6 +67,7 @@ agents:                             # role -> provider, model, effort (optional)
   second_reviewer: {provider: codex, model: "", effort: high}   # standard and heavy; none to skip
   judge:           {provider: jev, model: jev-1.14.0, yes: 0.7, no: 0.3, fallback: claude, fallback_model: claude-haiku-5-5}
                                    # flowy-judge; key_env: TYPESAFE_API_KEY (default)
+  spec_lint:       {provider: claude, model: claude-haiku-5-5}   # flowy-spec-lint (claude | none)
 
 runtime: auto                       # auto (agterm companions when inside agterm, else harness subagents) | agterm | harness
                                     # FLOWY_RUNTIME overrides it per shell; see docs/harness-mode.md
@@ -127,6 +128,14 @@ the normal decision. The judge never unlocks an outward action.
 |---|---|---|
 | `jev` | TypeSafe Jev, `POST https://api.typesafe.ai/v1/systemone` (Noul for yes/no, Choice for pick-one) | Needs `TYPESAFE_API_KEY`; sends the context to TypeSafe; 32k tokens per question (context is cut at ~100k characters). |
 | `claude` | `claude -p` on a small model, no tools | Default. |
+
+## Spec lint (`bin/flowy-spec-lint`)
+
+`flowy-spec-lint <feature-dir> [--provider P] [--model M]` asks a cheap model (default Haiku, no tools) to check
+`<feature-dir>/0_specs.md` (without its `## Spec lint` section) for vague ACs, missing cases and conflicting ACs,
+at most 10 findings (ADR 0009). It prints one line per finding (`kind ref: text | fix: ...`) and writes
+`spec-lint.json` on success. Exit 0 no findings (or `SKIP`), 1 findings, 2 error. Config is
+`agents.spec_lint` in `<feature-dir>/../../flowy.yaml`, else in the current workspace; providers are `claude` and `none`.
 
 ## Workspace skills
 

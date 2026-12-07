@@ -20,6 +20,12 @@ def run(script, *args, cwd):
     return r.returncode, r.stdout.splitlines()
 
 
+def run_env(script, *args, cwd, env):
+    """Run a bin/ script with an explicit environment; returns (exit code, stdout lines, stderr)."""
+    r = subprocess.run([str(BIN / script), *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=60)
+    return r.returncode, r.stdout.splitlines(), r.stderr
+
+
 def write(base, rel, text):
     p = pathlib.Path(base) / rel
     p.parent.mkdir(parents=True, exist_ok=True)
