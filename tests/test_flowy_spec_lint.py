@@ -1,3 +1,5 @@
+import importlib.machinery
+import importlib.util
 import json
 import os
 import pathlib
@@ -201,6 +203,56 @@ class FlowySpecLintTest(unittest.TestCase):
     def test_script_is_executable(self):
         from tests.helpers import BIN
         self.assertTrue((BIN / "flowy-spec-lint").stat().st_mode & stat.S_IXUSR)
+
+    def test_all_invalid_reports_dropped(self):
+        self.answer([finding(kind="style"), "junk"])
+        code, out, err = self.run_lint()
+        self.assertEqual((code, out), (0, ["PASS no valid findings (2 dropped)"]), err)
+        self.assertEqual(self.result()["dropped"], 2)
+
+    def test_null_fix_kept_as_empty(self):
+        self.answer([{"kind": "vague", "ref": "AC-1", "text": "t", "fix": None}])
+        code, out, err = self.run_lint()
+        self.assertEqual((code, out), (1, ["vague AC-1: t | fix:"]), err)
+        self.assertEqual(self.result()["findings"][0]["fix"], "")
+        self.assertEqual(self.result()["dropped"], 0)
+
+    def test_failed_write_leaves_no_tmp(self):
+        (self.feat / "spec-lint.json").mkdir()  # os.replace onto a directory fails
+        code, out, err = self.run_lint()
+        self.assertEqual(code, 2)
+        self.assertTrue(err.startswith("ERROR"), err)
+        self.assertFalse((self.feat / "spec-lint.json.tmp").exists())
+
+    def test_bad_timeout_falls_back_to_default(self):
+        for bad in ("abc", "0", "-5", "nan"):
+            with self.subTest(bad=bad):
+                code, out, err = self.run_lint(env={"FLOWY_SPEC_LINT_TIMEOUT": bad})
+                self.assertEqual((code, out), (0, ["PASS no findings"]), err)
+
+
+class YamlPathFallbackTest(unittest.TestCase):
+    """flowy.yaml is found through `flowy ws dir` when the feature folder is not under <ws>/features."""
+
+    def test_workspace_fallback(self):
+        loader = importlib.machinery.SourceFileLoader("flowy_spec_lint", str(pathlib.Path(__file__).resolve().parent.parent / "bin/flowy-spec-lint"))
+        spec = importlib.util.spec_from_loader("flowy_spec_lint", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as t:
+            root = pathlib.Path(t).resolve()
+            ws = root / "ws"
+            ws.mkdir()
+            (ws / "flowy.yaml").write_text("agents:\n  spec_lint: {provider: claude, model: m-ws}\n")
+            loose = root / "elsewhere" / "feat"
+            loose.mkdir(parents=True)
+            mod.ws = lambda key: str(ws) if key == "dir" else ""
+            path = mod.yaml_path(loose)
+            self.assertEqual(path, ws / "flowy.yaml")
+            self.assertEqual(mod.role_config(path)["model"], "m-ws")
+            mod.ws = lambda key: ""
+            self.assertIsNone(mod.yaml_path(loose))
+
 
 
 if __name__ == "__main__":

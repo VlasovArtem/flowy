@@ -136,6 +136,7 @@ the normal decision. The judge never unlocks an outward action.
 at most 10 findings (ADR 0009). It prints one line per finding (`kind ref: text | fix: ...`) and writes
 `spec-lint.json` on success. Exit 0 no findings (or `SKIP`), 1 findings, 2 error. Config is
 `agents.spec_lint` in `<feature-dir>/../../flowy.yaml`, else in the current workspace; providers are `claude` and `none`.
+When the model answered but every finding was invalid, the line is `PASS no valid findings (N dropped)`. `FLOWY_SPEC_LINT_TIMEOUT` (seconds, default 180) falls back to 180 when it is not a positive number.
 
 ## Commit subject (`bin/flowy-commit-msg`)
 

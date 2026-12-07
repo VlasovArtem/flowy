@@ -81,14 +81,24 @@ def validate(items, acs):
     for it in items:
         if not isinstance(it, dict) or it.get("kind") not in KINDS:
             continue
-        ref, text, fix = it.get("ref"), it.get("text"), it.get("fix", "")
+        ref, text, fix = it.get("ref"), it.get("text"), it.get("fix")
         if not isinstance(ref, str) or not (ref == "-" or ref in acs):
             continue
-        if not isinstance(text, str) or not text.strip() or not isinstance(fix, str):
+        if not isinstance(text, str) or not text.strip():
             continue
+        if not isinstance(fix, str):
+            fix = ""
         kept.append({"kind": it["kind"], "ref": ref, "text": text, "fix": fix})
     kept = kept[:MAX]
     return kept, len(items) - len(kept)
+
+
+def timeout():
+    try:
+        v = float(os.environ.get("FLOWY_SPEC_LINT_TIMEOUT", ""))
+    except ValueError:
+        return 180.0
+    return v if 0 < v < float("inf") else 180.0
 
 
 def one(s, n):
@@ -124,7 +134,7 @@ def main():
     try:
         r = subprocess.run([os.environ.get("FLOWY_CLAUDE_BIN", "claude"), "-p", "--model", model, "--tools", ""],
                            input=prompt, capture_output=True, text=True,
-                           timeout=float(os.environ.get("FLOWY_SPEC_LINT_TIMEOUT", 180)),
+                           timeout=timeout(),
                            env={**os.environ, "FLOWY_TASK_DIR": str(d.resolve()), "FLOWY_STEP": "spec-lint"})
     except subprocess.TimeoutExpired:
         fail("model call timed out")
@@ -138,14 +148,18 @@ def main():
         fail(str(e))
     out = d / "spec-lint.json"
     tmp = d / "spec-lint.json.tmp"
-    tmp.write_text(json.dumps({"model": model, "at": datetime.datetime.now().isoformat(timespec="seconds"),
-                               "findings": findings, "dropped": dropped}, indent=2))
-    os.replace(tmp, out)
+    try:
+        tmp.write_text(json.dumps({"model": model, "at": datetime.datetime.now().isoformat(timespec="seconds"),
+                                   "findings": findings, "dropped": dropped}, indent=2))
+        os.replace(tmp, out)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     if not findings:
-        print("PASS no findings")
+        print("PASS no valid findings (%d dropped)" % dropped if dropped else "PASS no findings")
         return 0
     for f in findings:
-        print(f"{f['kind']} {f['ref']}: {one(f['text'], 200)} | fix: {one(f['fix'], 120)}")
+        print(f"{f['kind']} {f['ref']}: {one(f['text'], 200)} | fix: {one(f['fix'], 120)}".rstrip())
     return 1
 
 
