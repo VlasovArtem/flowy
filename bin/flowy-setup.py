@@ -252,6 +252,38 @@ def render_yaml(a):
     return "\n".join(L)
 
 
+COMPLETION_MARK = "# flowy completion"
+
+
+def zshrc_path():
+    return pathlib.Path(os.environ.get("ZDOTDIR") or HOME) / ".zshrc"
+
+
+def completion_block():
+    d = FL / "completions"
+    ds = "$HOME/" + str(d.relative_to(HOME)) if str(d).startswith(str(HOME) + os.sep) else str(d)
+    return "\n".join([COMPLETION_MARK, f"fpath=({ds} $fpath)", "autoload -Uz _flowy",
+                      "(( $+functions[compdef] )) && compdef _flowy flowy", ""])
+
+
+def completion_pending():
+    """The .zshrc to edit when zsh is installed and the completion is not set up yet, else None."""
+    if not shutil.which("zsh") or not (FL / "completions" / "_flowy").exists():
+        return None
+    rc = zshrc_path()
+    return None if rc.exists() and COMPLETION_MARK in rc.read_text() else rc
+
+
+def install_completion(rc):
+    old = rc.read_text() if rc.exists() else ""
+    if old:
+        bak = rc.with_name(f"{rc.name}.bak-flowy-{datetime.datetime.now():%Y%m%d%H%M%S}")
+        shutil.copy2(rc, bak)
+        print(f"  backup {tilde(bak)}")
+    rc.write_text(old + ("" if not old or old.endswith("\n") else "\n") + "\n" + completion_block())
+    print(f"  updated {tilde(rc)} (open a new shell to use it)")
+
+
 # ---------------------------------------------------------------- commands
 def cmd_init(o):
     print(f"flowy engine: {FL}")
@@ -289,11 +321,17 @@ def cmd_init(o):
 
     print(f"- links to create: {len(todo)}" + (f" ({len(clash)} blocked by real files: " + ", ".join(map(str, clash)) + ")" if clash else ""))
     print(f"- {SETTINGS}: " + ("add the flowy hooks (read guard, cost) and the engine to additionalDirectories" if changed else "already set up"))
-    if not todo and not changed:
+    rc = completion_pending()
+    want_comp = False
+    if rc:
+        print(f"- {rc}: zsh completion for flowy is not set up (optional)")
+    if not todo and not changed and not rc:
         print("Nothing to do.")
         return 0
-    if not confirm("Apply?", o.yes):
+    if (todo or changed) and not confirm("Apply?", o.yes):
         return 1
+    if rc:
+        want_comp = o.zsh_completion or confirm(f"Add zsh completion to {tilde(rc)}?", o.yes, default=False)
     for s, t in todo:
         if t.exists() and not t.is_symlink():
             continue
@@ -310,6 +348,8 @@ def cmd_init(o):
         SETTINGS.parent.mkdir(parents=True, exist_ok=True)
         SETTINGS.write_text(json.dumps(new, indent=2) + "\n")
         print(f"  updated {tilde(SETTINGS)}")
+    if want_comp:
+        install_completion(rc)
     print(f"Done. Optional: add {FL / 'bin'} to PATH. Next: `flowy workspace add` in a service repo.")
     return 0
 
@@ -479,6 +519,7 @@ def main():
     ap = argparse.ArgumentParser(prog="flowy")
     sp = ap.add_subparsers(dest="cmd", required=True)
     p = sp.add_parser("init"); p.add_argument("--yes", action="store_true")
+    p.add_argument("--zsh-completion", action="store_true", help="add zsh completion to .zshrc without asking")
     w = sp.add_parser("workspace-add")
     w.add_argument("--yes", action="store_true"); w.add_argument("--repo"); w.add_argument("--name")
     w.add_argument("--github"); w.add_argument("--gh-account")

@@ -1,0 +1,53 @@
+#compdef flowy
+# zsh completion for flowy. Put this directory on fpath before compinit:
+#   fpath=(~/git/flowy/completions $fpath)
+
+_flowy_workspaces() {
+  local -a ws
+  ws=(${(f)"$(command flowy list 2>/dev/null | awk '{print $1}')"})
+  _describe -t workspaces 'workspace' ws
+}
+
+_flowy() {
+  local -a cmds
+  cmds=(
+    'ws:the workspace of the current repo'
+    'list:workspaces with their repos'
+    'board:the board TUI over all workspaces'
+    'init:link skills and agents into ~/.claude, add the hooks'
+    'workspace:create a workspace for the current repo'
+    'doctor:check tools, hooks and workspaces'
+    'runtime:agterm or harness'
+    'report:findings per stage and lens across features'
+    'doc-review:how the developer reviews a plan or ADR'
+  )
+
+  if (( CURRENT == 2 )); then
+    _describe -t commands 'flowy command' cmds
+    return
+  fi
+
+  case $words[2] in
+    ws)
+      if (( CURRENT == 3 )); then
+        local -a keys
+        keys=(name dir features repo)
+        _describe -t keys 'key (or a flowy.yaml path)' keys
+      fi ;;
+    workspace)
+      if (( CURRENT == 3 )); then
+        _values 'subcommand' add
+      else
+        _message 'flags: see flowy workspace add --help'
+      fi ;;
+    init)
+      _arguments '--yes[do not ask]' ;;
+    report)
+      _arguments '--since[only findings from this period]:period:(7d 30d 90d)' ;;
+  esac
+}
+
+# FLOWY_WS=<name> flowy ...
+if [[ $service == flowy ]]; then
+  _flowy "$@"
+fi

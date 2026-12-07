@@ -21,6 +21,33 @@ class FlowySetupTest(unittest.TestCase):
         self.assertIn("claude-haiku-5-5", lines[sl])
         self.assertGreater(sl, judge)
 
+    def _load(self):
+        loader = SourceFileLoader("flowy_setup2", str(BIN / "flowy-setup.py"))
+        m = importlib.util.module_from_spec(importlib.util.spec_from_loader("flowy_setup2", loader))
+        loader.exec_module(m)
+        return m
+
+    def test_zsh_completion_block_and_idempotence(self):
+        import tempfile, pathlib, os
+        m = self._load()
+        with tempfile.TemporaryDirectory() as d:
+            os.environ["ZDOTDIR"] = d
+            try:
+                rc = pathlib.Path(d) / ".zshrc"
+                rc.write_text("export A=1")
+                if m.shutil.which("zsh"):
+                    self.assertEqual(m.completion_pending(), rc)
+                m.install_completion(rc)
+                text = rc.read_text()
+                self.assertTrue(text.startswith("export A=1\n"))
+                self.assertIn("fpath=(", text)
+                self.assertIn("compdef _flowy flowy", text)
+                self.assertEqual(text.count(m.COMPLETION_MARK), 1)
+                self.assertIsNone(m.completion_pending())
+                self.assertTrue(list(pathlib.Path(d).glob(".zshrc.bak-flowy-*")))
+            finally:
+                del os.environ["ZDOTDIR"]
+
 
 if __name__ == "__main__":
     unittest.main()
