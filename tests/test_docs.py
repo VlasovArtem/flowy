@@ -104,6 +104,10 @@ class VersionDocsTest(unittest.TestCase):
         for s in ("CHANGELOG.md", "flowy upgrade-notes", "flowy doctor"):
             self.assertIn(s, readme)
 
+    def test_fresh_guard_documented(self):
+        self.assertIn("flowy-fresh-guard", SKILL.read_text())
+        self.assertIn("flowy-fresh-guard", (ROOT / "README.md").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()
