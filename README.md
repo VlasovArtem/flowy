@@ -343,7 +343,7 @@ The first run creates `.venv/` with Textual. It refreshes every 5 s from `worksp
 
 ## Status
 
-Status: early; built and used on one Go service. Codex and OpenAI adapters are new and lightly tested; OpenAI cost is recorded as tokens (unpriced until `pricing.json` has the model); Codex cost is not yet parsed, and its sessions show as `untracked` in `cost.md`.
+Status: early; built and used on one Go service. Codex and OpenAI adapters are new and lightly tested; OpenAI cost is recorded as tokens (unpriced until `pricing.json` has the model, [#18](https://github.com/VlasovArtem/flowy/issues/18)); Codex cost is not yet parsed, and its sessions show as `untracked` in `cost.md` ([#17](https://github.com/VlasovArtem/flowy/issues/17)).
 
 ## License
 
