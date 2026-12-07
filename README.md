@@ -51,6 +51,16 @@ flowy runtime                     # agterm | harness
 
 Force either one in `flowy.yaml` (`runtime: auto | agterm | harness`, `review.engine: auto | revmux | builtin`) or for one shell with `FLOWY_RUNTIME=harness`. The step-by-step mapping is in [docs/harness-mode.md](docs/harness-mode.md).
 
+## Versions and upgrading
+
+flowy is versioned with SemVer ([ADR 0012](docs/adr/0012-semver-releases-with-upgrade-steps.md)). The `VERSION` file is the source of truth and a release is the git tag `vX.Y.Z`. Before 1.0.0 a minor bump may be breaking; a patch never needs a step. Every release has a section in `CHANGELOG.md` with an `### Upgrade` list (the single item `none` when nothing is needed).
+
+- `flowy version` prints the installed version (with `+<sha>` when the checkout is not on the release tag).
+- `flowy upgrade-notes [--from A] [--to B]` prints the Upgrade steps of the releases after A up to B, oldest first. Default: from the acknowledged version to the installed one.
+- `flowy doctor` compares the installed version with the one it acknowledged last time (`~/.config/flowy/state.json`, key `acked`). After an upgrade it prints `note upgraded A -> B` and the pending steps, and records B only when all checks pass, so the steps repeat until doctor is green. The first run prints no steps and just records the version.
+
+After `git pull`, run `flowy doctor` and do the listed steps.
+
 ## Layout and workspaces
 
 ```

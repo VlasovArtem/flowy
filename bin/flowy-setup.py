@@ -9,6 +9,8 @@ import argparse, datetime, json, os, pathlib, re, shutil, subprocess, sys
 HOME = pathlib.Path.home()
 FL = pathlib.Path(__file__).resolve().parent.parent
 WSROOT = FL / "workspaces"
+sys.path.insert(0, str(FL / "bin"))
+import flowy_version  # noqa: E402
 SETTINGS = HOME / ".claude" / "settings.json"
 TTY = sys.stdin.isatty()
 
@@ -512,6 +514,10 @@ def cmd_doctor(o):
                 print(f"note [{n}] jira {t.get('project')}: needs the Atlassian MCP server in Claude Code (/mcp)")
         todo = "TODO" in y.read_text()
         check(f"[{n}] no TODO left in flowy.yaml", not todo, f"edit {y}")
+    root = flowy_version.ROOT()
+    check("changelog", flowy_version.read_changelog_ok(root), "restore CHANGELOG.md")
+    for line in flowy_version.doctor_notes(ok, root, flowy_version.state_path()):
+        print(line)
     return 0 if ok else 1
 
 

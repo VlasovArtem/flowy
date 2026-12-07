@@ -105,20 +105,68 @@ def acked():
     return v if isinstance(v, str) and VER.match(v) else None
 
 
+def _entries(root):
+    """Parsed CHANGELOG entries, or None when it is missing, unreadable or malformed."""
+    try:
+        return parse_changelog((pathlib.Path(root) / "CHANGELOG.md").read_text())
+    except (OSError, ValueError):
+        return None
+
+
 def read_changelog_ok(root):
-    raise NotImplementedError("not implemented")
+    return _entries(root) is not None
 
 
 def load_state(path):
-    raise NotImplementedError("not implemented")
+    """The state dict; {} for a missing, unreadable, corrupt or non-object file."""
+    try:
+        data = json.loads(pathlib.Path(path).read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def save_state(path, data):
-    raise NotImplementedError("not implemented")
+    """Atomic write (temp file in the same dir, then rename). False on failure, nothing left behind."""
+    path = pathlib.Path(path)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(data, indent=2) + "\n")
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return False
 
 
 def doctor_notes(ok, root, state_path):
-    raise NotImplementedError("not implemented")
+    """Output lines for `flowy doctor`; records the installed version as acknowledged only when ok."""
+    entries = _entries(root)
+    if entries is None:
+        return []
+    installed = read_version(root)
+    state = load_state(state_path)
+    old = state.get("acked")
+    if not (isinstance(old, str) and VER.match(old)):
+        old = None
+    lines = []
+    if old is not None and old != installed:
+        if old not in {v for v, _, _ in entries}:
+            lines.append(f"warn acknowledged {old} is not in CHANGELOG.md; upgrade steps skipped")
+        elif key(old) < key(installed):
+            lines.append(f"note upgraded {old} -> {installed}")
+            for v, steps in notes(entries, old, installed):
+                lines.append(f"{v}:")
+                lines += [f"  - {s}" for s in steps]
+    if ok and old != installed:
+        state["acked"] = installed
+        if not save_state(state_path, state):
+            lines.append(f"warn cannot write {state_path}; the upgrade note will repeat")
+    return lines
 
 
 def cmd_version(args):
