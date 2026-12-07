@@ -48,6 +48,11 @@ class FlowySetupTest(unittest.TestCase):
             finally:
                 del os.environ["ZDOTDIR"]
 
+    def test_fresh_guard_hook_registered(self):
+        src = (BIN / "flowy-setup.py").read_text()
+        self.assertEqual(src.count('add_hook("UserPromptSubmit", None, f"python3 -I {fl}/bin/flowy-fresh-guard.py"'), 1)
+        self.assertIn('check("fresh-guard hook", "flowy-fresh-guard.py" in cmds', src)
+
 
 if __name__ == "__main__":
     unittest.main()
