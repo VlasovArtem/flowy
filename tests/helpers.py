@@ -1,7 +1,9 @@
 """Shared helpers for the tests of the bin/ scripts (stdlib only)."""
+import importlib.util
 import pathlib
 import subprocess
 import tempfile
+from importlib.machinery import SourceFileLoader
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BIN = ROOT / "bin"
@@ -31,3 +33,12 @@ def write(base, rel, text):
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(text)
     return p
+
+
+def load_version_module():
+    """bin/flowy_version.py loaded by path (it is not a package)."""
+    loader = SourceFileLoader("flowy_version", str(BIN / "flowy_version.py"))
+    spec = importlib.util.spec_from_loader("flowy_version", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod

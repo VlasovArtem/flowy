@@ -1,7 +1,7 @@
 """Doc/skill wiring checks for ADR 0009 (spec lint step)."""
 import unittest
 
-from tests.helpers import ROOT, run
+from tests.helpers import ROOT, load_version_module, run
 
 SKILL = ROOT / "skills" / "flowy-feature" / "SKILL.md"
 FORM = ROOT / "skills" / "flowy-feature" / "forms" / "0_specs.md"
@@ -65,6 +65,27 @@ class DocsTest(unittest.TestCase):
         self.assertTrue(rows)
         self.assertIn("| Accepted |", rows[0])
         self.assertIn("flowy-templates", (ROOT / "README.md").read_text())
+
+
+
+class VersionDocsTest(unittest.TestCase):
+    def test_version_matches_changelog(self):
+        mod = load_version_module()
+        version = mod.read_version(ROOT)
+        entries = mod.parse_changelog((ROOT / "CHANGELOG.md").read_text())  # raises on a missing Upgrade list, bad order or duplicates
+        self.assertTrue(entries)
+        self.assertEqual(version, entries[0][0])
+        keys = [mod.key(v) for v, _, _ in entries]
+        self.assertEqual(keys, sorted(set(keys), reverse=True))
+        self.assertIn("0.1.0", [v for v, _, _ in entries])
+
+    def test_completion_and_readme(self):
+        comp = (ROOT / "completions" / "_flowy").read_text()
+        readme = (ROOT / "README.md").read_text()
+        for needle in ("'version:", "'upgrade-notes:"):
+            self.assertIn(needle, comp)
+        for needle in ("flowy version", "flowy upgrade-notes"):
+            self.assertIn(needle, readme)
 
 
 if __name__ == "__main__":
