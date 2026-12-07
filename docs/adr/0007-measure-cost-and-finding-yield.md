@@ -1,6 +1,6 @@
 # 7. Measure cost and finding yield per stage
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-04
 
 ## Context
@@ -27,3 +27,9 @@ Date: 2026-12-04
 - Good: the budget stop sees the full cost; agent counts and review levels can be tuned from data.
 - Bad / cost: one JSON line per finding and per spawned session; a Codex log format change breaks its reader (it fails soft and the session shows as untracked).
 - Order: sessions ledger and OpenAI reader first (small, fix the silent $0), then the findings ledger and report, the Codex reader when Codex is used.
+
+## Implementation status
+- Done: sessions ledger and `untracked`/`unpriced` reporting, OpenAI snapshot, "API-equivalent" wording, findings ledger (`flowy-findings`), by-stage table in `render`, `flowy report`.
+- Open: the Codex session-log reader. Build it on a machine with Codex installed and check the log format first; until then Codex sessions show as `untracked`.
+- Open: prices for non-Claude models in `pricing.json`, each with source and date. Until added they show as `unpriced`.
+- The tuning rule is applied by hand from `flowy report`; nothing drops a lens automatically.
