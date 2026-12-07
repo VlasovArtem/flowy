@@ -7,6 +7,8 @@ SKILL = ROOT / "skills" / "flowy-feature" / "SKILL.md"
 FORM = ROOT / "skills" / "flowy-feature" / "forms" / "0_specs.md"
 ADR = ROOT / "docs" / "adr" / "0009-spec-lint-before-planning.md"
 ADR_README = ROOT / "docs" / "adr" / "README.md"
+TEMPLATER = ROOT / "skills" / "flowy-templater" / "SKILL.md"
+ADR10 = ROOT / "docs" / "adr" / "0010-templates-earlier-and-more-often.md"
 
 
 class DocsTest(unittest.TestCase):
@@ -37,6 +39,32 @@ class DocsTest(unittest.TestCase):
         rows = [l for l in ADR_README.read_text().splitlines() if "[0009]" in l]
         self.assertTrue(rows)
         self.assertIn("| Accepted |", rows[0])
+
+    def test_templater_records_misses(self):
+        text = TEMPLATER.read_text()
+        match = text[text.index("## match"):text.index("## apply")]
+        for s in ("flowy-templates miss", "--verdict", "NONE"):
+            self.assertIn(s, match)
+        self.assertIn("flowy-templates list", text[text.index("## list"):])
+
+    def test_report_runs_offer(self):
+        text = SKILL.read_text()
+        report = text[text.index("## 6. Report"):]
+        for s in ("flowy-templates offer", "UPDATE-CANDIDATE", "save --update"):
+            self.assertIn(s, report)
+        self.assertNotIn("looks reusable", report)
+
+    def test_adr_0010_accepted(self):
+        code, out = run("flowy-adr", "list", cwd=ROOT)
+        self.assertEqual(code, 0)
+        self.assertTrue(any(l.startswith("0010 | accepted") for l in out), out)
+        adr = ADR10.read_text()
+        self.assertIn("Status: Accepted", adr)
+        self.assertIn("flowy-templates", adr)
+        rows = [l for l in ADR_README.read_text().splitlines() if "[0010]" in l]
+        self.assertTrue(rows)
+        self.assertIn("| Accepted |", rows[0])
+        self.assertIn("flowy-templates", (ROOT / "README.md").read_text())
 
 
 if __name__ == "__main__":

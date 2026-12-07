@@ -139,6 +139,7 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 | `flowy-analyze` | Checks the plan and task files before any task runs (AC coverage, tasks, dependencies, files). No model. |
 | `flowy-commit-msg` | Renders the commit subject from `git.commit` in flowy.yaml (`{type} {scope} {ticket} {summary}`; empty scope or ticket is dropped). Used by the coordinator and the PR fixer. No model. |
 | `flowy-adr` | `dir`, `list [--all]`, `next`: the repo's ADR folder, its accepted ADRs and the next number. No model. |
+| `flowy-templates` | `miss` records a template near miss in `<ws>/templates/.misses.jsonl`, `list` shows uses, average cost and near misses per template, `offer <feature>` says at the report whether to `save` or `save --update` a template. No model. |
 | `flowy-runner` | Script runner with no model. Waits for `START` / `RERUN [pkgs]` / `DONE` from the fixer and sends back the `flowy-run` output. |
 | `flowy-cost.py` | `record` is the Stop/SessionEnd hook that snapshots token usage per session. `render` builds `cost.md` for a task or a feature. Prices are in `pricing.json`. |
 | `flowy-read-guard.py` | PreToolUse hook: in a workspace repo, sessions on `read_guard.models` read at most `read_guard.max_lines` lines at once. |
@@ -238,7 +239,7 @@ Review comments stay with flowy-pr-fixer, which posts replies only after the dev
 The first version (per-task `0_testing.md` with `DT-xx` scenarios, run by a workspace skill) was removed. The redesign, per-endpoint Hurl scenarios with reusable preconditions, is tracked in [#1](https://github.com/VlasovArtem/flowy/issues/1).
 
 ### 9. Report and reuse
-`flowy-cost.py render $FLOWY_FEATURES/<feature>` produces the cost per task and the feature total, checked against the budget. The orchestrator stops and asks if the total goes over 1.5 × budget. A routine task can become a template with `flowy-templater save`, which turns what varied into parameters and review findings into pitfalls and checklist items.
+`flowy-cost.py render $FLOWY_FEATURES/<feature>` produces the cost per task and the feature total, checked against the budget. The orchestrator stops and asks if the total goes over 1.5 × budget. `flowy-templates offer` suggests `flowy-templater save` for a finished low/medium-risk single-task feature without an accepted critical/major finding, and `save --update` when a near miss of a template was planned; `save` turns what varied into parameters and review findings into pitfalls and checklist items.
 
 ## Files per feature
 

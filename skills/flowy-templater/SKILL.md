@@ -12,7 +12,7 @@ Templates: `<ws>/templates/*.md`, where `<ws>` is the `FLOWY_WS_DIR` printed by 
 1. Read `<feature-dir>/0_specs.md` (acceptance criteria and scope).
 2. Prefilter each template: `~/git/flowy/bin/flowy-judge "Is this change only the kind described by 'when', with none of 'not_when'?" --context <feature-dir>/0_specs.md --true "<the template's when>" --false "<its not_when>"`. `no` → skip that template; `yes` or `unsure` → compare it yourself (below). The judge only removes candidates; a MATCH is always your decision and the user confirms the parameters.
    Compare with each remaining template's `when` and `not_when`. Match only when the change is clearly and only that kind of change; anything extra (new endpoint, behaviour change, other tables, business logic) means `none`.
-3. Return: `MATCH <name>` with each parameter's value from the spec, marking the ones the spec does not answer as `ask`, or `NONE <one-line reason>`.
+3. Return: `MATCH <name>` with each parameter's value from the spec, marking the ones the spec does not answer as `ask`, or `NONE <one-line reason>`. On `NONE`, record each template whose prefilter verdict was `yes` or `unsure` as a near miss: `~/git/flowy/bin/flowy-templates miss <template> --feature <feature folder name> --verdict <yes|unsure> --reason "<the NONE reason>"` (it appends to `<ws>/templates/.misses.jsonl`).
 
 ## apply
 Input: the template name and the confirmed parameters (flowy-feature asked the user).
@@ -31,4 +31,4 @@ Input: a finished task folder (merged or at least approved PR). Ask the user bef
 7. The workspace is a git repo. After writing, commit only that file: `git -C <ws> add templates/<name>.md && git -C <ws> commit -m "template <name>: <new|update from <feature>/<task>>" -- templates/<name>.md`.
 
 ## list
-One line per template: name, when, uses, average cost.
+Run `~/git/flowy/bin/flowy-templates list` (name, when, uses, average cost, near misses) and show its output.
