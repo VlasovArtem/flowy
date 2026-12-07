@@ -67,7 +67,6 @@ class DocsTest(unittest.TestCase):
         self.assertIn("flowy-templates", (ROOT / "README.md").read_text())
 
 
-
 class VersionDocsTest(unittest.TestCase):
     def test_version_matches_changelog(self):
         mod = load_version_module()

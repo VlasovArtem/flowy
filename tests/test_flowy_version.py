@@ -143,6 +143,7 @@ class NotesTest(Base):
             "duplicate": (CL(sec("0.3.0", ["a"]), sec("0.3.0", ["b"]), sec("0.1.0", ["c"])), ["--from", "0.1.0"], "duplicate"),
             "no upgrade list": (CL("## 0.3.0 - 2026-03-01\n\nsummary only\n\n", sec("0.1.0", ["c"])), ["--from", "0.1.0"], "Upgrade"),
             "empty upgrade list": (CL("## 0.3.0 - 2026-03-01\n\n### Upgrade\n\n", sec("0.1.0", ["c"])), ["--from", "0.1.0"], "Upgrade"),
+            "none mixed with items": (CL("## 0.3.0 - 2026-03-01\n\n### Upgrade\n- none\n- x\n\n", sec("0.1.0", ["c"])), ["--from", "0.1.0"], "none"),
         }
         for name, (text, args, keyword) in cases.items():
             with self.subTest(name):

@@ -76,6 +76,8 @@ def parse_changelog(text):
     for e in entries:
         if not e["has_upgrade"] or not e["steps"]:
             raise ValueError(f"CHANGELOG.md: section {e['v']} has no '### Upgrade' list (use '- none')")
+        if "none" in e["steps"] and len(e["steps"]) > 1:
+            raise ValueError(f"CHANGELOG.md: section {e['v']} mixes 'none' with other Upgrade items")
         out.append((e["v"], e["date"], [] if e["steps"] == ["none"] else e["steps"]))
     for (a, _, _), (b, _, _) in zip(out, out[1:]):
         if a == b:
