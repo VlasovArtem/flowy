@@ -58,6 +58,7 @@ permissions:                        # added to the allowlists of Claude companio
 
 agents:                             # role -> provider, model, effort (optional)
   orchestrator:    {provider: claude, model: claude-opus-5-5}   # documents the model for /flowy-feature
+  runner:          {provider: claude, model: claude-sonnet-5-5}  # optional: the fresh session /flowy-feature hands over to after planning (falls back to `coordinator`)
   coordinator:     {provider: claude, model: claude-sonnet-5-5}
   implementer:     {provider: claude, model: claude-sonnet-5-5}
   fixer:           {provider: claude, model: claude-sonnet-5-5}
