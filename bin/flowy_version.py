@@ -105,6 +105,22 @@ def acked():
     return v if isinstance(v, str) and VER.match(v) else None
 
 
+def read_changelog_ok(root):
+    raise NotImplementedError("not implemented")
+
+
+def load_state(path):
+    raise NotImplementedError("not implemented")
+
+
+def save_state(path, data):
+    raise NotImplementedError("not implemented")
+
+
+def doctor_notes(ok, root, state_path):
+    raise NotImplementedError("not implemented")
+
+
 def cmd_version(args):
     root = ROOT()
     v = read_version(root)
