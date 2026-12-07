@@ -15,6 +15,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0009](0009-spec-lint-before-planning.md) | A cheap spec check before planning | Accepted | quality |
 | [0010](0010-templates-earlier-and-more-often.md) | Offer templates earlier and more often | Accepted | cost |
 | [0011](0011-short-orchestrator-context.md) | Keep the orchestrator's context short | Accepted | cost |
+| [0012](0012-semver-releases-with-upgrade-steps.md) | Release flowy with SemVer tags, upgrade steps and an update notice | Accepted | structure |
 
 ## Cost levers, by expected effect
 

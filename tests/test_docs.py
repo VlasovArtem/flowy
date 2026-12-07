@@ -8,6 +8,7 @@ FORM = ROOT / "skills" / "flowy-feature" / "forms" / "0_specs.md"
 ADR = ROOT / "docs" / "adr" / "0009-spec-lint-before-planning.md"
 ADR_README = ROOT / "docs" / "adr" / "README.md"
 TEMPLATER = ROOT / "skills" / "flowy-templater" / "SKILL.md"
+ADR12 = ROOT / "docs" / "adr" / "0012-semver-releases-with-upgrade-steps.md"
 ADR10 = ROOT / "docs" / "adr" / "0010-templates-earlier-and-more-often.md"
 
 
@@ -85,6 +86,23 @@ class VersionDocsTest(unittest.TestCase):
             self.assertIn(needle, comp)
         for needle in ("flowy version", "flowy upgrade-notes"):
             self.assertIn(needle, readme)
+
+    def test_adr_0012_accepted(self):
+        code, out = run("flowy-adr", "list", cwd=ROOT)
+        self.assertEqual(code, 0)
+        self.assertTrue(any(l.startswith("0012 | accepted") for l in out), out)
+        adr = ADR12.read_text()
+        for s in ("Status: Accepted", "SemVer", "VERSION", "Upgrade", "update check"):
+            self.assertIn(s, adr)
+        rows = [l for l in ADR_README.read_text().splitlines() if "[0012]" in l]
+        self.assertTrue(rows)
+        self.assertIn("| Accepted |", rows[0])
+
+    def test_readme_versions_section(self):
+        readme = (ROOT / "README.md").read_text()
+        self.assertIn("## Versions and upgrading", readme)
+        for s in ("CHANGELOG.md", "flowy upgrade-notes", "flowy doctor"):
+            self.assertIn(s, readme)
 
 
 if __name__ == "__main__":
