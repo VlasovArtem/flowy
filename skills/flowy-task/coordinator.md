@@ -25,17 +25,17 @@ CLAUDE.md, {{TASK_DIR}}/0_plan.md, the AC section of {{FEATURE_DIR}}/0_specs.md.
 2. Check against the plan's "Tests first" table: every row present, names match, no implementation beyond stubs. Wrong → `FIX-TESTS <what>`.
 3. `~/git/flowy/bin/flowy-run unit <touched pkgs>` (and `flowy-run integration <pkgs>` for integration rows). RED is valid only when it compiles, every new test fails on an assertion or "not implemented", and the old tests still pass. Otherwise send the details back.
    Cheap first check on the FAIL log it names: `~/git/flowy/bin/flowy-judge "Do the new tests fail on an assertion or 'not implemented', with no compile error, setup error or panic?" --context <log>`. `yes` → RED valid unless the PASS/FAIL line shows old tests failing; `no` or `unsure` → read the log slice yourself and decide as above (the judge never sends FIX-TESTS on its own).
-4. `git add -A && git commit -m "test(<scope>): <KEY> | failing tests for task {{N}}"`.
+4. `git add -A && git commit -m "$(~/git/flowy/bin/flowy-commit-msg --type test --scope <scope> --ticket <KEY> --summary 'failing tests for task {{N}}')"` (the subject comes from `git.commit` in flowy.yaml; never write it by hand).
 
 ## 4. GREEN
 `IMPLEMENT` → `IMPLEMENTED files=...`. The implementer may not change a test's expectations without your OK (`TEST-CHANGE?`): allow only when the test contradicts the plan/ACs, and log why. Close the implementer when validation starts (`agtermctl session close --target <id>`).
 
 ## 5. Validate
 Load the `flowy-validate` skill and follow it with `--task-dir {{TASK_DIR}} --scope full`. `ESCALATE` from its fixer twice → `ESCALATE {{N}}` to the orchestrator. `FAILED` → `TASK-RESULT {{N}} FAILED`.
-Commit: `git add -A && git commit -m "<type>(<scope>): <KEY> | <task summary>"`.
+Commit: `git add -A && git commit -m "$(~/git/flowy/bin/flowy-commit-msg --type <type> --scope <scope> --ticket <KEY> --summary '<task summary>')"`.
 
 ## 6. Review ({{REVIEW}})
-Follow ~/.claude/skills/flowy-task/review.md. Fixes go through a fixer round (flowy-validate with `--scope touched`, one full run at the end), committed as `<type>(<scope>): <KEY> | review fixes`. Write {{TASK_DIR}}/review.md.
+Follow ~/.claude/skills/flowy-task/review.md. Fixes go through a fixer round (flowy-validate with `--scope touched`, one full run at the end), committed with `~/git/flowy/bin/flowy-commit-msg --type <type> --scope <scope> --ticket <KEY> --summary 'review fixes'` as the subject. Write {{TASK_DIR}}/review.md.
 
 ## 7. Ship
 1. `git push -u origin HEAD`.

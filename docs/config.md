@@ -29,7 +29,7 @@ git:
   base: main                        # PR target
   integration: develop              # optional; never pushed to by the flow
   branch: feature/{ticket}/{slug}
-  commit: "{type}({scope}): {ticket} | {summary}"   # optional
+  commit: "{type}({scope}): {ticket} | {summary}"   # optional commit subject; this is the default (see below)
 
 commands:                           # everything the flow runs; nothing else is run
   generate:                         # in order; flowy-validate runs the steps whose `when` globs match a changed file
@@ -136,6 +136,10 @@ the normal decision. The judge never unlocks an outward action.
 at most 10 findings (ADR 0009). It prints one line per finding (`kind ref: text | fix: ...`) and writes
 `spec-lint.json` on success. Exit 0 no findings (or `SKIP`), 1 findings, 2 error. Config is
 `agents.spec_lint` in `<feature-dir>/../../flowy.yaml`, else in the current workspace; providers are `claude` and `none`.
+
+## Commit subject (`bin/flowy-commit-msg`)
+
+`git.commit` is the template of every commit subject the flow makes (test commit, task commit, review fixes, PR-review fixes). Placeholders: `{type}` (`test`, `feat`, `fix`, ...), `{scope}`, `{ticket}` (the key, or the feature's short name without a ticket) and `{summary}`. Default: `{type}({scope}): {ticket} | {summary}`. An empty scope drops `({scope})`, an empty ticket drops `{ticket}` and the separator after it. An unknown placeholder is an error (exit 2). The skills call `flowy-commit-msg --type T --scope S --ticket K --summary X` and never compose the subject themselves; the script is the single place that applies the template. Example for a Jira repo that wants no scope: `commit: "{ticket} {type}: {summary}"`.
 
 ## Workspace skills
 
