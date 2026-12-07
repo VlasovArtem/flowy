@@ -55,9 +55,22 @@ class FreshGuardTest(unittest.TestCase):
                 self.assertAllowed(run(p, t))
 
     def test_errors_fail_open(self):
-        self.assertAllowed(run("", "", raw="not json"))
-        self.assertAllowed(run("/flowy-feature x", self.dir / "missing.jsonl"))
-        self.assertAllowed(run("/flowy-feature x", self.dir))  # a directory: unreadable as a file
+        for r in (run("", "", raw="not json"),
+                  run("/flowy-feature x", self.dir / "missing.jsonl"),
+                  run("/flowy-feature x", self.dir)):  # a directory: unreadable as a file
+            self.assertAllowed(r)
+            self.assertNotEqual(r.stderr.strip(), "")
+            self.assertEqual(len(r.stderr.strip().splitlines()), 1)
+            self.assertTrue(r.stderr.startswith("flowy-fresh-guard:"))
+
+    def test_missing_transcript_path_key_allowed(self):
+        r = run(None, None, raw=json.dumps({"prompt": "/flowy-feature x"}))
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, "")
+
+    def test_non_dict_json_lines_skipped(self):
+        t = self.transcript("[1]", '"x"', "null", {"type": "assistant"})
+        self.assertBlocked(run("/flowy-feature x", t))
 
     def test_marker_line_2_blocked(self):
         t = self.transcript("garbage {", {"type": "assistant"})

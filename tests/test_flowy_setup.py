@@ -53,6 +53,48 @@ class FlowySetupTest(unittest.TestCase):
         self.assertEqual(src.count('add_hook("UserPromptSubmit", None, f"python3 -I {fl}/bin/flowy-fresh-guard.py"'), 1)
         self.assertIn('check("fresh-guard hook", "flowy-fresh-guard.py" in cmds', src)
 
+    def test_fresh_guard_hook_init_idempotent_and_doctor(self):
+        import contextlib, io, json, os, pathlib, tempfile, types
+        m = self._load()
+        other = {"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "python3 /x/other-hook.py", "timeout": 5}]}]}}
+        with tempfile.TemporaryDirectory() as d:
+            home = pathlib.Path(d)
+            old_zdot = os.environ.get("ZDOTDIR")
+            os.environ["ZDOTDIR"] = d
+            m.HOME = home
+            m.SETTINGS = home / ".claude" / "settings.json"
+            args = types.SimpleNamespace(yes=True, zsh_completion=False)
+            def init():
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(m.cmd_init(args), 0)
+            def doctor_line():
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    m.cmd_doctor(args)
+                return next(l for l in buf.getvalue().splitlines() if "fresh-guard hook" in l)
+            try:
+                # missing settings file: doctor fails, init creates it
+                self.assertFalse(m.SETTINGS.exists())
+                self.assertTrue(doctor_line().startswith("FAIL"))
+                init()
+                self.assertTrue(m.SETTINGS.exists())
+                self.assertTrue(doctor_line().startswith("ok"))
+                # pre-existing other hook is kept; two inits add the guard once
+                m.SETTINGS.write_text(json.dumps(other))
+                self.assertTrue(doctor_line().startswith("FAIL"))
+                init()
+                init()
+                st = json.loads(m.SETTINGS.read_text())
+                cmds = [h["command"] for g in st["hooks"]["UserPromptSubmit"] for h in g["hooks"]]
+                self.assertEqual(sum("flowy-fresh-guard.py" in c for c in cmds), 1)
+                self.assertIn("python3 /x/other-hook.py", cmds)
+                self.assertTrue(doctor_line().startswith("ok"))
+            finally:
+                if old_zdot is None:
+                    del os.environ["ZDOTDIR"]
+                else:
+                    os.environ["ZDOTDIR"] = old_zdot
+
 
 if __name__ == "__main__":
     unittest.main()

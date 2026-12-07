@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """UserPromptSubmit hook: blocks `/flowy-feature` in a session that already has conversation
 (an assistant message or a compact summary in the transcript). Run /clear and submit again.
-Never fails on its own errors."""
+On its own errors it prints one line to stderr and still exits 0 with empty stdout."""
 import json, re, sys
 
 try:
@@ -20,6 +20,6 @@ try:
         if dirty:
             print(json.dumps({"decision": "block", "reason":
                 "flowy-feature must start in a clean session. Run /clear, then submit /flowy-feature again."}))
-except Exception:
-    pass
+except Exception as e:
+    print(f"flowy-fresh-guard: {e}", file=sys.stderr)
 sys.exit(0)
