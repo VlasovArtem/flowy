@@ -333,7 +333,7 @@ The first run creates `.venv/` with Textual. It refreshes every 5 s from `worksp
 
 ## Status
 
-Status: early; built and used on one Go service. Codex and OpenAI adapters are new and lightly tested; Codex cost is not yet parsed into `cost.md`.
+Status: early; built and used on one Go service. Codex and OpenAI adapters are new and lightly tested; OpenAI cost is recorded as tokens (unpriced until `pricing.json` has the model); Codex cost is not yet parsed, and its sessions show as `untracked` in `cost.md`.
 
 ## License
 

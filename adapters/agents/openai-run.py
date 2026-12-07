@@ -10,6 +10,21 @@ def read(p):
     except OSError:
         return ""
 
+def snapshot(task, model, u):
+    """Cost snapshot in the format flowy-cost.py renders (ADR 0007). A model without a price in
+    pricing.json stays unpriced: its tokens are shown, never $0."""
+    spawn = os.environ.get("FLOWY_SPAWN") or f"openai-{os.getpid()}"
+    cached = (u.get("input_tokens_details") or {}).get("cached_tokens", 0) or 0
+    fields = {"input": max((u.get("input_tokens", 0) or 0) - cached, 0), "output": u.get("output_tokens", 0) or 0,
+              "cache_read": cached, "cache_write_5m": 0, "cache_write_1h": 0, "messages": 1}
+    price = json.loads((pathlib.Path(__file__).resolve().parents[2] / "pricing.json").read_text())["models"].get(model)
+    usd = round(sum(fields[k] * price[k] for k in ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")) / 1e6, 4) if price else None
+    snap = {"session_id": spawn, "spawn": os.environ.get("FLOWY_SPAWN"), "step": os.environ.get("FLOWY_STEP", "unknown"),
+            "event": "openai-run", "models": {model: fields | {"usd": usd}}, "usd": usd or 0.0}
+    (task / "cost").mkdir(parents=True, exist_ok=True)
+    (task / "cost" / f"{spawn}.json").write_text(json.dumps(snap, indent=1))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--brief", required=True); ap.add_argument("--model", required=True); ap.add_argument("--effort")
@@ -47,6 +62,7 @@ def main():
         c.get("text", "") for item in resp.get("output", []) for c in item.get("content") or [] if c.get("type") == "output_text")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(answer.rstrip() + "\n")
+    snapshot(task, a.model, resp.get("usage") or {})
     print(f"openai-run: wrote {out} ({len(answer)} chars)")
 
 if __name__ == "__main__":

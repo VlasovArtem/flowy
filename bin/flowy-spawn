@@ -53,11 +53,12 @@ if [[ $profile != custom ]]; then
   allow=(${allow:#})
 fi
 dir=$task/.run; mkdir -p "$dir"
+spawn_id="$name-$(date +%s)"
 launch=$dir/launch-$name.sh
 {
   print -r -- "#!/bin/zsh -l"
   print -r -- "cd ${(q)repo}"
-  print -r -- "export FLOWY_TASK_DIR=${(q)task} FLOWY_STEP=${(q)step}"
+  print -r -- "export FLOWY_TASK_DIR=${(q)task} FLOWY_STEP=${(q)step} FLOWY_SPAWN=${(q)spawn_id}"
   if [[ -n $cmd ]]; then
     print -r -- "$cmd"
   else
@@ -69,6 +70,9 @@ launch=$dir/launch-$name.sh
 } > "$launch"
 chmod +x "$launch"
 if (( dry )); then cat "$launch"; exit 0; fi
+# Ledger of every session started here (ADR 0007): flowy-cost.py render lists the ones without a cost snapshot.
+python3 -I -c 'import json,sys,time; print(json.dumps(dict(zip(("spawn","name","step","role","provider","model","started"), sys.argv[1:7] + [int(time.time())]))))' \
+  "$spawn_id" "$name" "$step" "$role" "${${cmd:+exec}:-$provider}" "$model" >> "$dir/sessions.jsonl"
 if (( top )); then place=(--after "$AGTERM_SESSION_ID"); else place=(--parent "$AGTERM_SESSION_ID"); fi
 out=$(agtermctl session new "${place[@]}" --no-select --wait --name "$name" --cwd "$repo" --json --command "$launch")
 print -r -- "$out" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print((d.get("result") or {}).get("id") or d)'
