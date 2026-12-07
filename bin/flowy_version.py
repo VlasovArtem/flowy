@@ -143,12 +143,23 @@ def save_state(path, data):
         return False
 
 
+def read_version_ok(root):
+    try:
+        read_version(root)
+        return True
+    except ValueError:
+        return False
+
+
 def doctor_notes(ok, root, state_path):
     """Output lines for `flowy doctor`; records the installed version as acknowledged only when ok."""
     entries = _entries(root)
     if entries is None:
         return []
-    installed = read_version(root)
+    try:
+        installed = read_version(root)
+    except ValueError:
+        return []
     state = load_state(state_path)
     old = state.get("acked")
     if not (isinstance(old, str) and VER.match(old)):

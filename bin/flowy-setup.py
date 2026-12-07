@@ -515,6 +515,7 @@ def cmd_doctor(o):
         todo = "TODO" in y.read_text()
         check(f"[{n}] no TODO left in flowy.yaml", not todo, f"edit {y}")
     root = flowy_version.ROOT()
+    check("version", flowy_version.read_version_ok(root), "restore VERSION (MAJOR.MINOR.PATCH)")
     check("changelog", flowy_version.read_changelog_ok(root), "restore CHANGELOG.md")
     for line in flowy_version.doctor_notes(ok, root, flowy_version.state_path()):
         print(line)

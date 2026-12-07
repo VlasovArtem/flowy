@@ -135,6 +135,30 @@ class AckTest(unittest.TestCase):
         r = subprocess.run(["bash", str(BIN / "flowy"), "doctor"], env=env, capture_output=True, text=True, timeout=120)
         self.assertIn("note upgraded 0.1.0 -> 0.3.0", r.stdout.splitlines(), (r.stdout, r.stderr))
 
+    def test_missing_version_records_nothing(self):
+        (self.root / "VERSION").unlink()
+        self.set_state('{"acked": "0.1.0"}')
+        self.assertEqual(self.notes(), [])
+        self.assertEqual(self.acked(), "0.1.0")
+        write(self.root, "VERSION", "not-semver\n")
+        self.assertEqual(self.notes(), [])
+        self.assertEqual(self.acked(), "0.1.0")
+
+    def test_downgrade_prints_no_steps_and_records(self):
+        write(self.root, "VERSION", "0.2.0\n")
+        self.set_state('{"acked": "0.3.0"}')
+        self.assertEqual(self.notes(), [])
+        self.assertEqual(self.acked(), "0.2.0")
+
+    def test_bin_flowy_doctor_without_version(self):
+        (self.root / "VERSION").unlink()
+        cfg = pathlib.Path(self.tmp.name) / "cfg3"
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.home), "XDG_CONFIG_HOME": str(cfg), "FLOWY_VERSION_ROOT": str(self.root)}
+        r = subprocess.run(["bash", str(BIN / "flowy"), "doctor"], env=env, capture_output=True, text=True, timeout=120)
+        self.assertNotIn("Traceback", r.stderr + r.stdout)
+        self.assertEqual(r.returncode, 1, (r.stdout, r.stderr))
+        self.assertTrue(any(l.startswith("FAIL version") for l in r.stdout.splitlines()), r.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
