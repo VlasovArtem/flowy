@@ -20,6 +20,7 @@ cp -R ~/git/agterm/cookbook/annotate-document/{SKILL.md,scripts,assets} ~/.claud
 git clone <this repo> ~/git/flowy
 ~/git/flowy/install          # links skills and agents into ~/.claude, adds hooks to ~/.claude/settings.json (asks first, keeps a backup)
 export PATH="$HOME/git/flowy/bin:$PATH"   # optional, for the `flowy` command
+fpath=(~/git/flowy/completions $fpath)   # optional, zsh completion; put it before compinit in ~/.zshrc
 
 cd ~/code/my-service
 flowy workspace add          # asks: name, GitHub repo, trackers, branches, commands, AI models
@@ -60,6 +61,7 @@ Force either one in `flowy.yaml` (`runtime: auto | agterm | harness`, `review.en
   docs/adr/   flowy's own architecture decisions
   trackers/   tracker adapters: jira, github, none
   adapters/   agent providers: claude, codex, openai
+  completions/ zsh completion (_flowy)
   install     links skills/ and agents/ into ~/.claude
   workspaces/ gitignored here; each workspace is its own git repo
     my-service/
