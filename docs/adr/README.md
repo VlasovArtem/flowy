@@ -13,7 +13,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0007](0007-measure-cost-and-finding-yield.md) | Measure cost and finding yield per stage | Proposed | cost, quality |
 | [0008](0008-review-independent-reviewers-and-verifier.md) | Code review: independent reviewers plus a verifier, delta review after fixes | Proposed | cost, quality |
 | [0009](0009-spec-lint-before-planning.md) | A cheap spec check before planning | Accepted | quality |
-| [0010](0010-templates-earlier-and-more-often.md) | Offer templates earlier and more often | Proposed | cost |
+| [0010](0010-templates-earlier-and-more-often.md) | Offer templates earlier and more often | Accepted | cost |
 | [0011](0011-short-orchestrator-context.md) | Keep the orchestrator's context short | Proposed | cost |
 
 ## Cost levers, by expected effect
