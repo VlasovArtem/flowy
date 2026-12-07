@@ -43,4 +43,4 @@ For every function whose result changes: all callers (repository and service, in
 - Still open after the last round → `TASK-RESULT <n> BLOCKED` with the evidence.
 
 ## review.md
-Each finding: severity, file:line, reviewer, status, resolution (commit or reason). Close the reviewers.
+Each finding: severity, file:line, reviewer, status, resolution (commit or reason). Also append each to the feature's ledger (ADR 0007): `~/git/flowy/bin/flowy-findings {{FEATURE_DIR}} add --stage review-r<k> --task {{N}} --reviewer <reviewer> --lens <lens> --model <model> --severity <s> --status <accepted|rejected|dropped> [--proven]` (`--proven` when a test reproduced it). Close the reviewers.
