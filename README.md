@@ -18,9 +18,8 @@ cp -R ~/git/agterm/cookbook/annotate-document/{SKILL.md,scripts,assets} ~/.claud
 
 ```sh
 git clone <this repo> ~/git/flowy
-~/git/flowy/install          # links skills and agents into ~/.claude, adds hooks to ~/.claude/settings.json (asks first, keeps a backup)
+~/git/flowy/install          # links skills and agents into ~/.claude, adds hooks to ~/.claude/settings.json (asks first, keeps a backup); if zsh is installed it also offers to add completion to ~/.zshrc (default no; `--zsh-completion` says yes)
 export PATH="$HOME/git/flowy/bin:$PATH"   # optional, for the `flowy` command
-fpath=(~/git/flowy/completions $fpath)   # optional, zsh completion; put it before compinit in ~/.zshrc
 
 cd ~/code/my-service
 flowy workspace add          # asks: name, GitHub repo, trackers, branches, commands, AI models
