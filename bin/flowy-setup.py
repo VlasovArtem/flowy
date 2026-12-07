@@ -248,7 +248,7 @@ def render_yaml(a):
     L += ["", "runtime: auto          # auto (agterm companions if inside agterm, else harness subagents) | agterm | harness",
           "review:", "  default: standard", "  engine: auto         # auto (revmux if installed, else builtin) | revmux | builtin",
           "budget:", f"  default_usd: {a['budget']}", "  stop_factor: 1.5",
-          "read_guard:", "  max_lines: 300       # 0 turns the hook off", "  models: [opus]", ""]
+          "read_guard:", "  max_lines: 300       # 0 turns the hook off", "  models: [opus, sonnet]", ""]
     return "\n".join(L)
 
 
