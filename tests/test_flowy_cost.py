@@ -51,6 +51,32 @@ class FlowyCostTest(unittest.TestCase):
         self.assertNotIn("not counted", md)
         self.assertIn("API-equivalent total", md)
 
+    def test_by_stage_table_from_findings_ledger(self):
+        write(self.d, "tasks/1/cost/s1.json", snap("s1", None, 4.0))
+        for sev, st in (("critical", "accepted"), ("major", "accepted"), ("minor", "rejected")):
+            subprocess.run([str(BIN / "flowy-findings"), "add", str(self.d), "--stage", "review-r1", "--reviewer", "r",
+                            "--severity", sev, "--status", st], check=True)
+        md = render(self.d / "tasks" / "1")
+        self.assertIn("| review | 3 | 1 | 1 | 0 | 1 | 4.00 | 2.00 |", md)
+
+    def test_report_flags_drop_candidates_and_keeps(self):
+        feats = Path(self.tmp.name) / "features"
+        for i in range(20):
+            d = feats / f"f{i}"
+            d.mkdir(parents=True)
+            for lens, sev in (("security", "minor"), ("technical", "major")):
+                subprocess.run([str(BIN / "flowy-findings"), "add", str(d), "--stage", "plan-r1", "--reviewer", "x",
+                                "--lens", lens, "--severity", sev, "--status", "accepted", "--risk", "medium"], check=True)
+        out = subprocess.run([str(BIN / "flowy-findings"), "report", str(feats)], capture_output=True, text=True, check=True).stdout
+        self.assertRegex(out, r"\| medium \| plan \| security \| 20 \| 20 \| 20 \| 0 \| drop candidate \|")
+        self.assertRegex(out, r"\| medium \| plan \| technical \| 20 \| 20 \| 20 \| 20 \| keep \|")
+
+    def test_add_rejects_bad_severity(self):
+        self.d.mkdir(parents=True)
+        r = subprocess.run([str(BIN / "flowy-findings"), "add", str(self.d), "--stage", "x", "--reviewer", "r",
+                            "--severity", "huge", "--status", "accepted"], capture_output=True)
+        self.assertNotEqual(r.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

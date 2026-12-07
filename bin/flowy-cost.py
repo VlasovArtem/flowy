@@ -151,6 +151,44 @@ def fmt(n):
     return f"{n/1e6:.2f}M" if n >= 1e6 else f"{n/1e3:.0f}k" if n >= 1e3 else str(n)
 
 
+# cost steps that belong to a findings stage family; plan and analyze run in the orchestrator, so their cost
+# cannot be told apart from the rest of its session
+STAGE_STEPS = {"review": ("review",), "pr-round": ("pr-fix",)}
+
+
+def by_stage(d, rows):
+    """Findings per stage from <feature>/findings.jsonl (ADR 0007), with the cost of the stage where its steps are separate."""
+    f = d / "findings.jsonl"
+    if not f.exists():
+        f = d.parent.parent / "findings.jsonl"
+    stages = {}
+    for line in f.read_text().splitlines() if f.exists() else []:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        s = stages.setdefault(r["stage"].rsplit("-", 1)[0] if r["stage"].rsplit("-", 1)[-1].lstrip("r").isdigit() else r["stage"],
+                              {"n": 0, "crit": 0, "major": 0, "minor": 0, "rej": 0})
+        s["n"] += 1
+        if r.get("status") == "accepted":
+            s[{"critical": "crit", "major": "major", "minor": "minor"}[r["severity"]]] += 1
+        else:
+            s["rej"] += 1
+    if not stages:
+        return []
+    out = ["", "By stage (findings accepted; cost where the stage has its own sessions):", "",
+           f"| Stage | Findings | Critical | Major | Minor | Rejected/dropped | {USD} | {USD} per accepted critical/major |",
+           "|---|---|---|---|---|---|---|---|"]
+    for fam, s in sorted(stages.items()):
+        steps = STAGE_STEPS.get(fam)
+        usd = sum(r["usd"] for (st, _), r in rows.items() if steps and st.startswith(steps)) if steps else None
+        serious = s["crit"] + s["major"]
+        per = "-" if usd is None else (f"{usd / serious:.2f}" if serious else "none accepted")
+        out.append(f"| {fam} | {s['n']} | {s['crit']} | {s['major']} | {s['minor']} | {s['rej']} | "
+                   f"{'-' if usd is None else format(usd, '.2f')} | {per} |")
+    return out
+
+
 def render(d):
     d = pathlib.Path(d).resolve()
     snaps = [json.loads(p.read_text()) for p in sorted(d.glob("**/cost/*.json"))]
@@ -204,6 +242,7 @@ def render(d):
     if rows:
         top = max(rows.items(), key=lambda kv: kv[1]["usd"])[0]
         lines += ["", f"Most expensive: {top[0]} ({short(top[1])})."]
+    lines += by_stage(d, rows)
     if untracked:
         lines += ["", "Untracked (started, no cost snapshot; a Claude session gets one when it ends):", "",
                   "| Session | Step | Provider | Model |", "|---|---|---|---|"]

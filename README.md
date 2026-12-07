@@ -143,6 +143,7 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 | `flowy-runner` | Script runner with no model. Waits for `START` / `RERUN [pkgs]` / `DONE` from the fixer and sends back the `flowy-run` output. |
 | `flowy-cost.py` | `record` is the Stop/SessionEnd hook that snapshots token usage per session. `render` builds `cost.md` for a task or a feature. Prices are in `pricing.json`. |
 | `flowy-read-guard.py` | PreToolUse hook: in a workspace repo, sessions on `read_guard.models` read at most `read_guard.max_lines` lines at once. |
+| `flowy-findings` | `add` appends a finding (stage, reviewer, lens, severity, status) to `<feature>/findings.jsonl`; `report` (or `flowy report --since 30d`) aggregates per stage and lens across features and flags drop candidates. `cost.md` gets a by-stage table from it. |
 | `flowy-judge` | Cheap yes/no or pick-one check (TypeSafe Jev or Claude Haiku); exit 0/1/2 for yes/no/unsure. See docs/config.md. |
 | `flowy-spec-lint` | Haiku check of a feature's `0_specs.md` before planning (vague, missing, conflicting ACs; at most 10). Writes `spec-lint.json`; exit 0/1/2 for none/findings/error. See docs/config.md. |
 | `flowy`, `flowy-setup.py` | `ws` (workspace of the current repo), `list`, `board`, `init`, `workspace add`, `doctor`. |
