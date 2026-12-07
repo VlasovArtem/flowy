@@ -1,6 +1,6 @@
 # 11. Keep the orchestrator's context short
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-04
 
 ## Context

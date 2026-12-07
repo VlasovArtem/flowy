@@ -16,6 +16,7 @@ Arguments: a ticket (a key matching one of the workspace's `trackers`, or its UR
 - Every phase updates `state.md` (form: [forms/state.md](forms/state.md)). On start, if `<features>/<feature>/state.md` exists, read it and resume from `Next`.
 - Things others see (tracker subtasks or comments, PR comments) need the user's OK first.
 - **Board state** (read by `flowy/tui/board`): besides `state.md`, keep `state.json` current through `~/git/flowy/bin/flowy-state $F ...` (`F=<features>/<feature>`), never by hand. Whenever you wait for the user, add a need (`need <id> "<text>" [--task n]`); when answered, `done <id>`.
+- **Short context** (ADR 0011): end this session at two points and continue in a fresh one from `state.md`: after 4b (before the first task) and after each task is verified and closed. First write to `state.md` everything the next session needs (`Next`, the AC → task map, the per-task checklist), commit the folder, then hand over: agterm → `~/git/flowy/bin/flowy-spawn --top --role orchestrator --step orchestrator --brief <file with "resume <feature>">` and end this session; harness → tell the developer to run `/flowy-feature <feature>` again (or, if they prefer one session, run `/compact` and continue).
 - Check `cost.md` of the feature after each task; over `budget_usd` × 1.5 → stop and ask.
 
 Cost tracking for this session: right after creating the feature folder run `echo "FLOWY-BIND=<features>/<feature> step=orchestrator"` (exactly that line, real folder name; it prints the absolute path). The cost hook finds it in the transcript and records this session under the feature.
@@ -70,6 +71,7 @@ The task plans are what the implementers follow, so check them before code exist
 1. `~/git/flowy/bin/flowy-analyze <features>/<feature>` in the repo (no model): AC coverage spec → plan → task plans → test rows, the Tasks table against the task folders, dependencies, `Files` rows against the repo. Fix every FAIL in the task files and rerun until PASS. Always, also for templates.
 2. Medium/high and not templated: run `planning.analysts` `reviewer` agents in tasks mode, in parallel, on `1_plan.md` and every `tasks/*/0_plan.md`. Lenses: (a) integration: anchors and callers exist as described, caller-trace across tasks, generation steps, two tasks changing the same file; (b) order and dependencies: stacked branches, a task that cannot be tested alone, migrations and contracts before their users. A single analyst covers both lenses. One round. Fix the task plans for accepted findings and rerun step 1; log the findings in `## Plan review` with round `analyze`.
 3. A finding that changes the approach, the tasks or a decision goes back to 3.5 for approval; everything else does not.
+4. Hand over: fill `## AC → task` and the verify checklist in `state.md` from `0_specs.md` and the task plans, set `Next: run task 1`, and continue in a fresh session (Short context).
 
 ## 5. Run the tasks (one at a time, in dependency order)
 ```sh
@@ -88,6 +90,7 @@ Wait: `~/git/flowy/bin/flowy-msg read` (Bash timeout 285000; it waits 270 s so t
 | `TASK-RESULT <n> DONE\|FAILED\|BLOCKED pr=<url>` | verify (below) |
 
 Verify a DONE: read `result.md`; `git diff --stat <base>...<branch>` matches the plan's files; `gh pr checks <pr>` (wait for CI; a red check → `ANSWER <n> ci: <failing step + error>`); every AC of the task has a named test in result.md. Then `CLOSE <n>` to the coordinator (`flowy-msg send`) and `agtermctl session close --target $C`.
+Then hand over to a fresh orchestrator session (Short context, above) with `Next` = the next task, or step 6 after the last one.
 FAILED/BLOCKED: leave the session open, `need task-<n> "<FAILED|BLOCKED>: <what is needed>" --task <n>`, tell the user what is needed.
 
 ## 6. Report

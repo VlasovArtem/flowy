@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """PreToolUse hook on Read: in a repo with a flowy workspace, a session on one of the
-`read_guard.models` (default: opus) may not read more than `read_guard.max_lines` (default 300)
+`read_guard.models` (default: opus, sonnet) may not read more than `read_guard.max_lines` (default 300)
 lines of a file in one call. It must read a slice or ask the locator agent.
 Never blocks on its own errors."""
 import json, sys, os, pathlib, subprocess
@@ -16,7 +16,7 @@ def guard_config(cwd):
     y = pathlib.Path(r.stdout.strip()) / "flowy.yaml"
     q = subprocess.run(["yq", "-o=json", ".read_guard // {}", str(y)], capture_output=True, text=True, timeout=3)
     cfg = json.loads(q.stdout or "{}") or {}
-    return int(cfg.get("max_lines", 300)), [m.lower() for m in cfg.get("models", ["opus"])]
+    return int(cfg.get("max_lines", 300)), [m.lower() for m in cfg.get("models", ["opus", "sonnet"])]
 
 def model_of(transcript):
     try:

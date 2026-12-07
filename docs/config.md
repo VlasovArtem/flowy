@@ -94,7 +94,7 @@ budget:
   stop_factor: 1.5
 read_guard:
   max_lines: 300                    # 0 turns the hook off
-  models: [opus]                    # sessions whose model name contains one of these
+  models: [opus, sonnet]            # sessions whose model name contains one of these
 ```
 
 ## Providers (`adapters/agents/`)
