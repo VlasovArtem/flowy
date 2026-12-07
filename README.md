@@ -133,7 +133,7 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 
 | Script | Purpose |
 |---|---|
-| `flowy-spawn` | Starts a tagged companion: an agent session for a role (`--role`, provider and model from `agents:` in flowy.yaml, launched by `adapters/agents/<provider>`) or `--exec` for a plain script. `--top` starts a top-level session. Prints the session id; the address is `<id>:left`. |
+| `flowy-spawn` | Starts a tagged companion: an agent session for a role (`--role`, provider and model from `agents:` in flowy.yaml, launched by `adapters/agents/<provider>`) or `--exec` for a plain script. `--top` starts a top-level session. Prints the session id; the address is `<id>:left`. Logs every session to `<task>/.run/sessions.jsonl` and sets `FLOWY_SPAWN` so its cost snapshot can be matched. |
 | `flowy-run` | Runs one check from `commands:` in flowy.yaml (`lint`, `unit`, `integration`, or a `generate` step). Prints one PASS line, or FAIL plus at most 60 lines. The full log goes to `<task>/validate/logs/`. |
 | `flowy-msg` | `send` / `read` between sessions; works only when `flowy runtime` is `agterm` (exit 3 otherwise). `read` waits 270 s so a waiting model session keeps its prompt cache. |
 | `flowy-analyze` | Checks the plan and task files before any task runs (AC coverage, tasks, dependencies, files). No model. |
@@ -141,12 +141,14 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 | `flowy-adr` | `dir`, `list [--all]`, `next`: the repo's ADR folder, its accepted ADRs and the next number. No model. |
 | `flowy-templates` | `miss` records a template near miss in `<ws>/templates/.misses.jsonl`, `list` shows uses, average cost and near misses per template, `offer <feature>` says at the report whether to `save` or `save --update` a template. No model. |
 | `flowy-runner` | Script runner with no model. Waits for `START` / `RERUN [pkgs]` / `DONE` from the fixer and sends back the `flowy-run` output. |
-| `flowy-cost.py` | `record` is the Stop/SessionEnd hook that snapshots token usage per session. `render` builds `cost.md` for a task or a feature. Prices are in `pricing.json`. |
-| `flowy-read-guard.py` | PreToolUse hook: in a workspace repo, sessions on `read_guard.models` read at most `read_guard.max_lines` lines at once. |
+| `flowy-cost.py` | `record` is the Stop/SessionEnd hook that snapshots token usage per session. `render` builds `cost.md` for a task or a feature: API-equivalent dollars with tokens, sessions spawned but without a snapshot as `untracked (<provider>)`, models without a price in `pricing.json` as `unpriced` (never $0), and a by-stage findings table. The total says when it is a lower bound. |
+| `flowy-read-guard.py` | PreToolUse hook: in a workspace repo, sessions on `read_guard.models` (default opus and sonnet) read at most `read_guard.max_lines` lines at once. |
 | `flowy-findings` | `add` appends a finding (stage, reviewer, lens, severity, status) to `<feature>/findings.jsonl`; `report` (or `flowy report --since 30d`) aggregates per stage and lens across features and flags drop candidates. `cost.md` gets a by-stage table from it. |
 | `flowy-judge` | Cheap yes/no or pick-one check (TypeSafe Jev or Claude Haiku); exit 0/1/2 for yes/no/unsure. See docs/config.md. |
 | `flowy-spec-lint` | Haiku check of a feature's `0_specs.md` before planning (vague, missing, conflicting ACs; at most 10). Writes `spec-lint.json`; exit 0/1/2 for none/findings/error. See docs/config.md. |
-| `flowy`, `flowy-setup.py` | `ws` (workspace of the current repo), `list`, `board`, `init`, `workspace add`, `doctor`. |
+| `flowy-review` | Runs the code review: `revmux` when installed, else the builtin engine (`engine` prints which). |
+| `flowy-state` | Writes `state.json`, the machine-readable state the board reads (locked, atomic). |
+| `flowy`, `flowy-setup.py` | `ws` (workspace of the current repo), `list`, `board`, `init`, `workspace add`, `doctor`, `runtime`, `doc-review`, `report [--since 30d]` (findings per stage and lens across the workspace). |
 | `flowy-pr-comments`, `flowy-pr-post` | Collect unresolved PR feedback, skipping items already handled. Post only the replies marked approved, and never resolve threads. |
 
 ### Hooks (`~/.claude/settings.json`)
@@ -195,7 +197,11 @@ Each task is one PR, testable and reviewable on its own, under about 400 changed
 **Analyze** (before any task runs): `bin/flowy-analyze` checks AC coverage from the specs to the plan, the task plans and their test rows, the task list against the task folders, dependencies (no cycles), and that `changed` files exist in the repo. It is a script with no model and always runs. For medium and high risk, analyst `reviewer` agents in tasks mode then check the task plans against the code: anchors and callers, two tasks changing the same file, order of migrations and contracts. A finding that changes the approach goes back to approval.
 
 ### 4. Task run (`flowy-task`, coordinator)
-flowy-feature fills `coordinator.md` and starts the coordinator with `flowy-spawn --top`. The coordinator then works through these phases:
+flowy-feature fills `coordinator.md` and starts the coordinator with `flowy-spawn --top`.
+
+**Short orchestrator context.** The orchestrator ends its session after plan approval and analyze, and again after each task is verified, and continues in a fresh one from `state.md` (it holds the next step, the AC → task map and the per-task checklist). In agterm it starts the next session itself; in harness mode it tells you to run `/flowy-feature <feature>` again (or continue after `/compact`). Later tasks then cost no more than the first ([ADR 0011](docs/adr/0011-short-orchestrator-context.md)).
+
+The coordinator works through these phases:
 
 1. **Branch** from `origin/<base>`.
 2. **Implementer** companion (role `implementer`).
@@ -240,7 +246,7 @@ Review comments stay with flowy-pr-fixer, which posts replies only after the dev
 The first version (per-task `0_testing.md` with `DT-xx` scenarios, run by a workspace skill) was removed. The redesign, per-endpoint Hurl scenarios with reusable preconditions, is tracked in [#1](https://github.com/VlasovArtem/flowy/issues/1).
 
 ### 9. Report and reuse
-`flowy-cost.py render $FLOWY_FEATURES/<feature>` produces the cost per task and the feature total, checked against the budget. The orchestrator stops and asks if the total goes over 1.5 × budget. `flowy-templates offer` suggests `flowy-templater save` for a finished low/medium-risk single-task feature without an accepted critical/major finding, and `save --update` when a near miss of a template was planned; `save` turns what varied into parameters and review findings into pitfalls and checklist items.
+`flowy-cost.py render $FLOWY_FEATURES/<feature>` produces the cost per task and the feature total, checked against the budget. Sessions that were spawned but not counted (Codex, unpriced models) are listed, and the total is then a lower bound. `flowy report --since 30d` shows findings per stage and lens across features and flags lenses that never found an accepted critical/major. The orchestrator stops and asks if the total goes over 1.5 × budget. `flowy-templates offer` suggests `flowy-templater save` for a finished low/medium-risk single-task feature without an accepted critical/major finding, and `save --update` when a near miss of a template was planned; `save` turns what varied into parameters and review findings into pitfalls and checklist items.
 
 ## Files per feature
 
@@ -253,8 +259,11 @@ features/<KEY>_<slug>/
 ├── 0_specs.md           # AC-n, scope, constraints, pointers
 ├── 1_plan.md            # approach, decisions, risk tier, tasks, budget, plan review log
 ├── adr/<NNNN>-*.md      # ADR drafts; the task that introduces each copies it into the repo
-├── state.md             # phase, per-task status, Next (resume point)
-├── cost.md              # rendered feature total
+├── state.md             # phase, per-task status, AC → task map, verify checklist, Next (resume point)
+├── state.json           # same state for the board (written by flowy-state)
+├── spec-lint.json       # findings of flowy-spec-lint
+├── findings.jsonl       # findings ledger: one line per finding (flowy-findings)
+├── cost.md              # rendered feature total, by step and by stage
 └── tasks/<n>/
     ├── 0_plan.md        # implementer-ready plan (branch: ...)
     ├── log.md           # phase log
@@ -263,7 +272,7 @@ features/<KEY>_<slug>/
     ├── cost.md / cost/  # per-session snapshots
     ├── validate/logs/   # full check logs
     ├── pr/              # comments.json, round-k.md, replies.json, handled.json
-    └── .run/            # filled briefs, Codex findings
+    └── .run/            # filled briefs, Codex findings, sessions.jsonl
 ```
 
 ## Models and cost
