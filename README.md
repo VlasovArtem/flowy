@@ -159,6 +159,7 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 3. Asks `locator` once per code area that matters.
 4. `bin/flowy-adr list` lists the repo's accepted ADRs (no model); the ones that apply, plus decisions on Confluence pages linked from the ticket, go into the specs.
 5. Writes `0_specs.md` with numbered acceptance criteria `AC-n` (each says what to observe), scope, constraints, ADRs that apply and code pointers.
+6. `bin/flowy-spec-lint` (Haiku, `agents.spec_lint`) checks the ACs for vague, missing and conflicting cases (at most 10 findings, at every risk level). The orchestrator fixes the spec or asks at most 4 questions, and logs the resolutions in `## Spec lint`.
 
 ### 2. Template or plan
 - `flowy-templater match` compares the specs with each template's `when` / `not_when`. It matches only when the change is purely that kind of change.
