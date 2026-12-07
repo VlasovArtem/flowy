@@ -24,6 +24,8 @@ export PATH="$HOME/git/flowy/bin:$PATH"   # optional, for the `flowy` command
 cd ~/code/my-service
 flowy workspace add          # asks: name, GitHub repo, trackers, branches, commands, AI models
 flowy doctor                 # checks tools, hooks and workspaces
+flowy version                # the installed version (VERSION); history in CHANGELOG.md
+flowy upgrade-notes          # the `### Upgrade` steps of CHANGELOG.md between two versions, oldest first (`--from`, `--to`)
 ```
 
 Or let Claude do it: run `/flowy` in the service repo; it previews the detected config, asks the rest and runs the same commands.

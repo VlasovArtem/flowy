@@ -20,6 +20,8 @@ _flowy() {
     'runtime:agterm or harness'
     'report:findings per stage and lens across features'
     'doc-review:how the developer reviews a plan or ADR'
+    'version:print the installed flowy version'
+    'upgrade-notes:upgrade steps from CHANGELOG.md since the acknowledged version'
   )
 
   if (( CURRENT == 2 )); then
@@ -42,6 +44,8 @@ _flowy() {
       fi ;;
     init)
       _arguments '--yes[do not ask]' ;;
+    upgrade-notes)
+      _arguments '--from[start version (exclusive)]:version:' '--to[end version (inclusive)]:version:' ;;
     report)
       _arguments '--since[only findings from this period]:period:(7d 30d 90d)' ;;
   esac
