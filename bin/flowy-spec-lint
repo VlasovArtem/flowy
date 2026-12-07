@@ -1,2 +1,159 @@
 #!/usr/bin/env python3
-raise SystemExit(0)
+"""flowy-spec-lint : a cheap Haiku check of a feature's 0_specs.md before planning (ADR 0009).
+
+  flowy-spec-lint <feature-dir> [--provider P] [--model M]
+
+Reads <feature-dir>/0_specs.md (without its `## Spec lint` section) and reports at most 10 findings of
+kind vague (an AC with no observable result), missing (an expected negative, limit, error or
+non-functional case not covered) or conflict (two ACs, or an AC and the scope, disagree).
+Prints one line per finding and writes <feature-dir>/spec-lint.json (only on success).
+Exit: 0 no findings (or SKIP), 1 findings, 2 error.
+
+Config (flowy.yaml): agents.spec_lint = {provider: claude | none, model}. It is read from
+<feature-dir>/../../flowy.yaml when the feature sits in a `features/` folder, else from the workspace.
+Env: FLOWY_CLAUDE_BIN (default claude), FLOWY_SPEC_LINT_TIMEOUT (seconds, default 180)."""
+import argparse, datetime, json, os, pathlib, re, subprocess, sys
+
+FL = pathlib.Path(__file__).resolve().parent.parent
+KINDS = ("vague", "missing", "conflict")
+MAX = 10
+DEFAULT_MODEL = "claude-haiku-5-5"
+AC = re.compile(r"\bAC-\d+\b")
+
+PROMPT = """Review only the spec below. Report at most 10 findings of these kinds:
+- vague: an acceptance criterion with no observable result
+- missing: an expected negative, limit, error or non-functional case that no AC covers
+- conflict: two ACs, or an AC and the scope, disagree
+"ref" is the AC id (e.g. AC-2) or "-" when no single AC applies.
+Answer with only a JSON array of {"kind", "ref", "text", "fix"} objects; answer [] when the spec is fine.
+
+===== SPEC =====
+"""
+
+
+def ws(key):
+    r = subprocess.run([str(FL / "bin/flowy"), "ws", key], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def yaml_path(d):
+    if d.parent.name == "features" and (d.parent.parent / "flowy.yaml").exists():
+        return d.parent.parent / "flowy.yaml"
+    w = ws("dir")
+    p = pathlib.Path(w) / "flowy.yaml" if w else None
+    return p if p and p.exists() else None
+
+
+def role_config(path):
+    if not path:
+        return {}
+    try:
+        r = subprocess.run(["yq", "-o=json", ".agents.spec_lint // {}", str(path)], capture_output=True, text=True)
+        cfg = json.loads(r.stdout) if r.returncode == 0 else {}
+    except (OSError, ValueError):
+        return {}
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def section(text, title):
+    m = re.search(rf"^##\s+{re.escape(title)}[^\n]*\n(.*?)(?=^##\s|\Z)", text, re.M | re.S | re.I)
+    return m.group(1) if m else ""
+
+
+def strip_section(text, title):
+    return re.sub(rf"^##\s+{re.escape(title)}[^\n]*\n.*?(?=^##\s|\Z)", "", text, flags=re.M | re.S | re.I)
+
+
+def extract(out):
+    dec = json.JSONDecoder()
+    for m in re.finditer(r"\[", out):
+        try:
+            val, _ = dec.raw_decode(out, m.start())
+        except ValueError:
+            continue
+        if isinstance(val, list):
+            return val
+    raise ValueError("no JSON list in answer")
+
+
+def validate(items, acs):
+    kept = []
+    for it in items:
+        if not isinstance(it, dict) or it.get("kind") not in KINDS:
+            continue
+        ref, text, fix = it.get("ref"), it.get("text"), it.get("fix", "")
+        if not isinstance(ref, str) or not (ref == "-" or ref in acs):
+            continue
+        if not isinstance(text, str) or not text.strip() or not isinstance(fix, str):
+            continue
+        kept.append({"kind": it["kind"], "ref": ref, "text": text, "fix": fix})
+    kept = kept[:MAX]
+    return kept, len(items) - len(kept)
+
+
+def one(s, n):
+    return " ".join(str(s).split())[:n]
+
+
+def fail(msg):
+    print(one(f"ERROR {msg}", 300), file=sys.stderr)
+    sys.exit(2)
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="flowy-spec-lint")
+    ap.add_argument("dir")
+    ap.add_argument("--provider")
+    ap.add_argument("--model")
+    a = ap.parse_args()
+    d = pathlib.Path(a.dir)
+    cfg = role_config(yaml_path(d.resolve()))
+    provider = a.provider or cfg.get("provider") or "claude"
+    model = a.model or cfg.get("model") or DEFAULT_MODEL
+    if provider == "none":
+        print("SKIP agents.spec_lint.provider is none")
+        return 0
+    if provider != "claude":
+        fail(f"provider {provider} not supported (claude | none)")
+    try:
+        spec = (d / "0_specs.md").read_text()
+    except OSError as e:
+        fail(f"cannot read 0_specs.md: {e}")
+    acs = set(AC.findall(section(spec, "Acceptance criteria")))
+    prompt = PROMPT + strip_section(spec, "Spec lint")
+    try:
+        r = subprocess.run([os.environ.get("FLOWY_CLAUDE_BIN", "claude"), "-p", "--model", model, "--tools", ""],
+                           input=prompt, capture_output=True, text=True,
+                           timeout=float(os.environ.get("FLOWY_SPEC_LINT_TIMEOUT", 180)),
+                           env={**os.environ, "FLOWY_TASK_DIR": str(d.resolve()), "FLOWY_STEP": "spec-lint"})
+    except subprocess.TimeoutExpired:
+        fail("model call timed out")
+    except OSError as e:
+        fail(f"cannot run model: {e}")
+    if r.returncode != 0:
+        fail(f"model exited {r.returncode}: {r.stderr[:200]}")
+    try:
+        findings, dropped = validate(extract(r.stdout), acs)
+    except ValueError as e:
+        fail(str(e))
+    out = d / "spec-lint.json"
+    tmp = d / "spec-lint.json.tmp"
+    tmp.write_text(json.dumps({"model": model, "at": datetime.datetime.now().isoformat(timespec="seconds"),
+                               "findings": findings, "dropped": dropped}, indent=2))
+    os.replace(tmp, out)
+    if not findings:
+        print("PASS no findings")
+        return 0
+    for f in findings:
+        print(f"{f['kind']} {f['ref']}: {one(f['text'], 200)} | fix: {one(f['fix'], 120)}")
+    return 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except Exception as e:
+        print(one(f"ERROR {e}", 300), file=sys.stderr)
+        sys.exit(2)

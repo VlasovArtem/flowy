@@ -10,6 +10,7 @@ class FlowySetupTest(unittest.TestCase):
         loader = SourceFileLoader("flowy_setup", str(BIN / "flowy-setup.py"))
         m = importlib.util.module_from_spec(importlib.util.spec_from_loader("flowy_setup", loader))
         loader.exec_module(m)
+        self.assertIn("spec_lint", m.DEFAULT_AGENTS)
         self.assertEqual(m.DEFAULT_AGENTS["spec_lint"], ("claude", "claude-haiku-5-5"))
         self.assertIn("spec_lint", m.ROLE_NOTES)
         a = {"name": "t", "repo": "~/r", "trackers": [], "base": "main", "branch": "feature/{slug}",
