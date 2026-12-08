@@ -1,0 +1,31 @@
+# Runtime: core and cookbooks
+
+flowy's core runs on Claude Code alone: subagents through the Agent tool, checks in Bash, approvals through AskUserQuestion. Optional cookbooks (agterm, revmux, webrev) replace single steps when their tool is installed. Each choice is made per run by one extension point:
+
+| Extension point | Prints | Decided by |
+|---|---|---|
+| `flowy runtime` | `agterm` or `harness` | `FLOWY_RUNTIME`, then `flowy.yaml` `runtime: auto \| agterm \| harness`; `auto` picks `agterm` when `agtermctl` is on PATH and `AGTERM_ENABLED=1` |
+| `flowy-review engine` | `revmux` or `builtin` | `flowy.yaml` `review.engine: auto \| revmux \| builtin`; `auto` picks `revmux` when `revmux` (or `FLOWY_REVMUX_BIN`) is available |
+| `flowy doc-review` | `annotate-document <dir>` or `claude` | the webrev cookbook is found (`FLOWY_ANNOTATE`, `~/.claude/skills/annotate-document`, `~/.claude/skills/webrev`) and the runtime is `agterm` |
+
+The workflow, the files per feature, `state.md`/`state.json`, the forms and the rules stay the same. Only *who runs a step* changes.
+
+Cookbooks: [agterm](../cookbook/agterm/README.md), [revmux](../cookbook/revmux/README.md), [webrev](../cookbook/webrev/README.md).
+
+## Mapping
+
+| Step | core (Claude Code) | extension point | cookbook behaviour |
+|---|---|---|---|
+| Specs review (spec lint, analyze) | `flowy-spec-lint` in Bash (a script calling `claude -p` on Haiku); `flowy-analyze` script plus `reviewer` subagents in tasks mode | none | the same: both are a script and subagents |
+| Plan approval (plan and ADR drafts) | AskUserQuestion (approve / request changes / I edited the file) | `flowy doc-review` | webrev: the draft opens as an annotate-document page; a clean submit approves |
+| Coordinator (`flowy-feature`, `flowy-task`) | the current session runs the coordinator brief itself, phase by phase; the implementer/fixer is an `implementer` subagent with the filled brief as its prompt (`escalation`: the same with `model: opus`) | `flowy runtime` | agterm: `flowy-spawn --top` session per task, `TASK-RESULT` by message; implementer/fixer as companions (`--role implementer`/`fixer`) |
+| Task validation | `flowy-run <check>` in Bash, the independent checks in parallel (background Bash); failures go to one `implementer` subagent as a batch, then rerun, up to `--rounds` | `flowy runtime` | agterm: `flowy-runner` companions |
+| Code review | builtin: `reviewer` subagent (`model: opus` for heavy) and, for standard/heavy, a second independent `reviewer`; `security-reviewer` when auth, SQL or API code changes. Debate: each gets the other's critical/major findings through SendMessage (CONFIRM / REFUTE / UNSURE) | `flowy-review engine` | revmux: `flowy-review run` (`--no-tui` in Bash in the core runtime, Bash timeout 600000, `run_in_background` for long profiles; read `.run/revmux-<round>.json`; in agterm a companion and a `REVMUX-DONE` message). Builtin with agterm: `reviewer-claude` + `reviewer-second` sessions with the debate |
+| PR-fix (review feedback on a PR) | an `implementer` subagent fixes code or drafts replies; replies are posted after the developer approves | `flowy runtime` | agterm: a fixer companion (role `fixer`, escalation role when escalated) |
+| Wait/messages | none: `flowy-msg` and `flowy-spawn` refuse with exit 3; subagent results come back as tool results | `flowy runtime` | agterm: `bin/flowy-msg send` / `read` (270 s wait, keeps the prompt cache warm) |
+| Board | read-only table; jumps and file overlays need agterm | `flowy runtime` | agterm: full board (jumps to sessions, overlays) |
+
+## Limits
+- External `second_reviewer` providers (Codex, Agy, OpenAI) run as companion sessions with agterm. In the core runtime, builtin review uses its own reviewer subagents. Install revmux to get a multi-provider review without agterm.
+- There are no per-role companion sessions in the core runtime, so cost is recorded against the session that runs the feature.
+- Keep the role boundaries anyway: only the implementer/fixer edits code, reviewers never edit, the orchestrator never fixes during validation.
