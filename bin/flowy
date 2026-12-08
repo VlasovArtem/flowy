@@ -42,6 +42,8 @@ find_ws() {
   die "no workspace for $top (flowy list)"
 }
 
+case ${1:-} in board|doctor|list|init|workspace) python3 -I "$FLOWY_HOME/bin/flowy_version.py" notice >&2 || true ;; esac
+
 case ${1:-} in
   ws)
     w=$(find_ws); d=$WSROOT/$w; repo=$(expand "$(yq -r .repo "$d/flowy.yaml")")
