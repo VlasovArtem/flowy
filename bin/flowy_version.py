@@ -347,7 +347,11 @@ def refresh(root, state_path):
                     os.killpg(p.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-                p.communicate()
+                try:
+                    p.communicate(timeout=1)
+                except subprocess.TimeoutExpired:
+                    if p.stdout:
+                        p.stdout.close()
                 raise TimeoutError("git ls-remote timed out")
             if p.returncode != 0:
                 raise OSError("git ls-remote failed")

@@ -8,6 +8,8 @@ import io
 import json
 import os
 import pathlib
+import pty
+import select
 import shutil
 import stat
 import subprocess
@@ -26,6 +28,7 @@ FAKE_GIT = """#!/bin/sh
 case "$*" in
   *ls-remote*)
     [ -n "$FAKE_GIT_LOG" ] && printf '%s\\n' "$*" >> "$FAKE_GIT_LOG"
+    [ -n "$FAKE_GIT_LOG" ] && printf '%s|%s|%s\\n' "$GIT_TERMINAL_PROMPT" "$GIT_ASKPASS" "$GIT_SSH_COMMAND" >> "$FAKE_GIT_LOG.env"
     case "$FAKE_GIT" in
       tags)
         printf 'aaa\\trefs/tags/v0.2.0\\nbbb\\trefs/tags/v0.10.0\\nccc\\trefs/tags/v0.2.0-rc1\\nddd\\trefs/tags/junk\\n'
@@ -91,6 +94,12 @@ class Base(unittest.TestCase):
                 mod.refresh(self.root, self.state)
         return out.getvalue()
 
+    def make_lock(self):
+        lock = self.state.parent / "refresh.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text("1")
+        return lock
+
     def git_log(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
 
@@ -98,7 +107,9 @@ class Base(unittest.TestCase):
 class UpdateTest(Base):
     def test_refresh_writes_highest_tag(self):
         before = time.time()
+        lock = self.make_lock()
         self.refresh(FAKE_GIT="tags")
+        self.assertFalse(lock.exists())
         u = self.get_update()
         self.assertEqual(u["latest"], "0.10.0")  # numeric, not lexical; rc, junk and ^{} ignored
         self.assertGreaterEqual(u["checked_at"], before - 1)
@@ -195,7 +206,9 @@ class UpdateTest(Base):
     def test_refresh_failure_sets_retry(self):
         checked = time.time() - 2 * DAY
         self.put_state(latest="0.2.0", checked_at=checked)
+        lock = self.make_lock()
         self.assertEqual(self.refresh(FAKE_GIT="fail"), "")
+        self.assertFalse(lock.exists())
         u = self.get_update()
         self.assertAlmostEqual(u["retry_at"], time.time() + HOUR, delta=5)
         self.assertEqual(u["checked_at"], checked)
@@ -203,11 +216,12 @@ class UpdateTest(Base):
         self.put_state(latest="0.2.0", checked_at=checked)
         empty = self.fakebin.parent / "empty"
         empty.mkdir()
+        lock = self.make_lock()
         self.assertEqual(self.refresh(PATH=str(empty)), "")  # no git at all
         u = self.get_update()
         self.assertAlmostEqual(u["retry_at"], time.time() + HOUR, delta=5)
         self.assertEqual(u["checked_at"], checked)
-        self.assertFalse((self.state.parent / "refresh.lock").exists())
+        self.assertFalse(lock.exists())
 
     def test_refresh_timeout_kills_group(self):
         marker = f"flowy-test-{uuid.uuid4().hex}"
@@ -217,6 +231,7 @@ class UpdateTest(Base):
         (root / "VERSION").write_text("0.1.0\n")
         env = {**self.env, "FAKE_GIT": "slow", "FLOWY_VERSION_ROOT": str(root)}
         self.addCleanup(subprocess.run, ["pkill", "-f", marker], capture_output=True)
+        lock = self.make_lock()
         start = time.time()
         r = subprocess.run(["python3", "-I", str(BIN / "flowy_version.py"), "refresh"], env=env,
                            capture_output=True, text=True, timeout=10)
@@ -226,29 +241,70 @@ class UpdateTest(Base):
         time.sleep(0.3)
         pg = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True)
         self.assertEqual(pg.stdout.strip(), "")
-        self.assertFalse((self.state.parent / "refresh.lock").exists())
+        self.assertFalse(lock.exists())
+        self.assertIn("retry_at", self.get_update())
 
-    def test_bin_flowy_ws_runtime_unchanged(self):
+    def run_flowy_pty(self, args, env):
+        """Run bin/flowy with stdin and stderr on a pty (stdout piped); returns (code, stdout, stderr)."""
         repo = pathlib.Path(self.tmp.name) / "repo"
-        repo.mkdir()
-        subprocess.run(["git", "init", "-q", str(repo)], check=True, env=self.env)
-        self.put_state(latest="0.10.0", checked_at=time.time() - 25 * HOUR)
-        base = {**self.env, "FAKE_GIT": "slow", "CI": ""}
-        base.pop("FLOWY_VERSION_ROOT")
-        base["FLOWY_RUNTIME"] = "harness"
-        for args in (["runtime"], ["ws"]):
+        if not repo.exists():
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q", str(repo)], check=True, env=self.env)
+        master, slave = pty.openpty()
+        try:
+            p = subprocess.Popen([str(BIN / "flowy"), *args], cwd=repo, env=env, stdin=slave, stderr=slave,
+                                 stdout=subprocess.PIPE, text=True)
+            chunks = []
+            deadline = time.time() + 30
+            out = None
+            while out is None and time.time() < deadline:
+                if select.select([master], [], [], 0.1)[0]:
+                    chunks.append(os.read(master, 4096))
+                try:
+                    out, _ = p.communicate(timeout=0.05)
+                except subprocess.TimeoutExpired:
+                    pass
+            if out is None:
+                p.kill()
+                self.fail("bin/flowy timed out")
+            while select.select([master], [], [], 0.1)[0]:
+                chunks.append(os.read(master, 4096))
+            return p.returncode, out, b"".join(chunks).decode(errors="replace")
+        finally:
+            os.close(slave)
+            os.close(master)
+
+    def flowy_env(self):
+        env = {**self.env, "CI": "", "FLOWY_RUNTIME": "harness"}
+        env.pop("FLOWY_VERSION_ROOT")
+        return env
+
+    def test_bin_flowy_notice_only_for_listed_commands(self):
+        lock = self.state.parent / "refresh.lock"
+        for args in (["list"],):
             with self.subTest(args=args):
-                outs = []
-                for extra in ({"FLOWY_NO_UPDATE_CHECK": "1"}, {}):
-                    r = subprocess.run([str(BIN / "flowy"), *args], cwd=repo, env={**base, **extra},
-                                       capture_output=True, text=True, timeout=20)
-                    outs.append((r.returncode, r.stdout))
-                self.assertEqual(outs[0], outs[1])
-        self.assertEqual([l for l in self.git_log() if "ls-remote" in l], [])
+                self.put_state(latest="99.0.0", checked_at=time.time())
+                _, _, err = self.run_flowy_pty(args, self.flowy_env())
+                self.assertIn("flowy 99.0.0 is available", err)
+        for args in (["ws"], ["runtime"], ["version"], ["upgrade-notes"], ["report"], ["doc-review"]):
+            with self.subTest(args=args):
+                lock.unlink(missing_ok=True)
+                self.put_state(latest="99.0.0", checked_at=time.time() - 25 * HOUR)
+                _, _, err = self.run_flowy_pty(args, {**self.flowy_env(), "FAKE_GIT": "fail"})
+                self.assertNotIn("is available", err)
+                self.assertFalse(lock.exists())
+                self.assertEqual([l for l in self.git_log() if "ls-remote" in l], [])
+
+    def test_bin_flowy_notice_case_line(self):
+        lines = [l for l in (ROOT / "bin" / "flowy").read_text().splitlines() if "flowy_version.py\" notice" in l]
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("case ${1:-} in board|doctor|list|init|workspace) "), lines[0])
 
     def test_only_ls_remote_tags(self):
         self.refresh(FAKE_GIT="tags")
         self.assertEqual(self.git_log(), [f"-C {self.root} ls-remote --tags origin"])
+        env_log = pathlib.Path(str(self.log) + ".env")
+        self.assertEqual(env_log.read_text().splitlines(), ["0|true|ssh -o BatchMode=yes"])
 
     def test_unwritable_state_no_crash(self):
         self.put_state(latest="0.10.0", checked_at=time.time() - 25 * HOUR)
@@ -262,7 +318,7 @@ class UpdateTest(Base):
         self.assertNotIn("Traceback", out)
         self.assertEqual(self.refresh(FAKE_GIT="tags"), "")
         self.assertEqual(self.get_update()["latest"], "0.10.0")  # unchanged: write failed silently
-        self.assertEqual(self.get_update()["checked_at"] < time.time() - 24 * HOUR, True)
+        self.assertLess(self.get_update()["checked_at"], time.time() - 24 * HOUR)
 
 
 class CliTest(Base):
