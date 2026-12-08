@@ -1579,6 +1579,11 @@ def cmd_workspace_role(o):
     return 0
 
 
+def cookbook_lines():
+    """One `cookbook <name>: active|inactive: <reason>` line per cookbook."""
+    return []
+
+
 def cmd_doctor(o):
     pretty = sys.stdout.isatty()
     ok = True
