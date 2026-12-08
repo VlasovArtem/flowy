@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.0 - 2026-12-08
+
+- Discover local Claude, Codex, and Agy profiles in `flowy init`. Use the arrow keys to select a primary, Space to check backups, and `-` or `+` to adjust their order.
+- Set a separate account order with `flowy workspace add` or `flowy workspace update <name>`. Any workspace account selection replaces the whole global order. `flowy doctor` verifies the effective selections, and `flowy ws effective_agent_accounts` prints them.
+- Install a fresh-session guard for `/flowy-feature` so planning starts without prior conversation in context.
+- Show pending upgrade steps in `flowy doctor` and provide an annotated-tag workflow for maintainers through `bin/flowy-release`.
+- Fix agterm companion launch filenames derived from session names that contain shell characters.
+
+Automatic switching on quota exhaustion remains a separate runtime feature.
+
+### Upgrade
+- Run `bin/flowy init` from the updated Flowy checkout to install the fresh-session hook and review the global agent account order.
+- To give a workspace its own accounts, run `bin/flowy workspace update <name>`. Skip this step for workspaces that should inherit the global order.
+- Run `bin/flowy doctor` to verify the hooks and effective account sign-ins.
+
 ## 0.1.0 - 2026-12-07
 
 First versioned release: `flowy version` and `flowy upgrade-notes`.
