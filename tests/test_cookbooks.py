@@ -31,7 +31,6 @@ class CookbookTest(unittest.TestCase):
                 self.assertTrue(any(l.strip() for l in secs[h]), f"{name}: section '{h}' is empty")
 
 
-EXCLUDED = ("skills/flowy-validate/", "skills/flowy-pr-fixer/")
 ALLOWED = ("flowy runtime", "flowy-spawn", "flowy-msg", "runtime.md")
 DUAL = re.compile(r"agterm\W*(→|->).*harness[^→]*(→|->)")
 
@@ -39,8 +38,6 @@ DUAL = re.compile(r"agterm\W*(→|->).*harness[^→]*(→|->)")
 def skill_lines():
     for path in sorted((ROOT / "skills").rglob("*.md")):
         rel = path.relative_to(ROOT).as_posix()
-        if rel.startswith(EXCLUDED):
-            continue
         for n, line in enumerate(path.read_text().splitlines(), 1):
             yield rel, n, line
 
@@ -57,6 +54,26 @@ class SkillsSinglePathTest(unittest.TestCase):
         self.assertRegex(old, DUAL)
         bad = [f"{r}:{n}" for r, n, l in skill_lines() if DUAL.search(l)]
         self.assertEqual(bad, [], "dual agterm/harness branches remain")
+
+    def test_pr_fixer_has_core_path(self):
+        text = (ROOT / "skills/flowy-pr-fixer/SKILL.md").read_text()
+        self.assertNotIn("Needs agterm", text)
+        self.assertIn("docs/runtime.md", text)
+
+    def test_bin_agterm_refs_documented(self):
+        readme = (ROOT / "cookbook/agterm/README.md").read_text()
+        found = []
+        for path in sorted((ROOT / "bin").iterdir()):
+            if not path.is_file():
+                continue
+            try:
+                text = path.read_text()
+            except UnicodeDecodeError:
+                continue
+            if "agterm" in text.lower():
+                found.append(path.name)
+                self.assertIn(f"`{path.name}`", readme, f"{path.name} not documented")
+        self.assertTrue(found, "no bin/ file mentions agterm")
 
     def test_msg_wait_text_unchanged(self):
         text = (ROOT / "skills/flowy-feature/SKILL.md").read_text()
