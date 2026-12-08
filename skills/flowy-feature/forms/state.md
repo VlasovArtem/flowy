@@ -3,9 +3,9 @@
 Updated: <date time> by <skill/session>
 Phase: specs | plan | approved | running | waiting-review | fixing | merged | synced | done
 
-| Task | Phase | Branch | PR | Validation | Review | Cost |
-|---|---|---|---|---|---|---|
-| 1 | planned | - | - | - | - | - |
+| Task | Phase | Branch | PR | Validation | Review | Cost | Note |
+|---|---|---|---|---|---|---|---|
+| 1 | planned | - | - | - | - | - | - |
 
 ## AC → task
 | AC | Task | Test named in result.md |

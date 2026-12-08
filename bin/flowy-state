@@ -9,15 +9,23 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                release-ready released
   task <n> key=value ...                       set task fields: stage title pr branch base session note
                                                task stages: todo implementation ai-review pr-review
-                                               testing release-ready released
+                                               testing release-ready released failed blocked stalled
+  phase <name>                                 feature phase: specs plan approved running waiting-review
+                                               fixing merged synced done (shown as Phase: in state.md)
   need <id> <text> [--task n]                  something waits on the developer (shown as ● in the board)
   done <id>                                    that thing is resolved
   show                                         print state.json
+
+Every write also regenerates the Phase: line and the task table of state.md (when present) from
+state.json; all other text of state.md is left alone. Lock wait: FLOWY_STATE_LOCK_TIMEOUT seconds (5).
 """
-import datetime, fcntl, json, os, pathlib, subprocess, sys
+import datetime, fcntl, json, os, pathlib, re, subprocess, sys, time
 
 FEATURE_STAGES = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released"]
-TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "release-ready", "released"]
+TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "release-ready", "released",
+              "failed", "blocked", "stalled"]
+PHASES = ["specs", "plan", "approved", "running", "waiting-review", "fixing", "merged", "synced", "done"]
+MD_COLUMNS = ["Task", "Phase", "Branch", "PR", "Validation", "Review", "Cost"]
 TASK_FIELDS = {"stage", "title", "pr", "branch", "base", "session", "note"}
 
 
@@ -30,6 +38,70 @@ def die(msg):
     sys.exit(2)
 
 
+def cells(line):
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+def render_md(st, text):
+    """state.md text with the Phase: line and the task table under it regenerated from st (pure)."""
+    lines = text.splitlines(keepends=True)
+    pi = next((i for i, l in enumerate(lines) if l.startswith("Phase:")), None)
+    if pi is None:
+        return text
+    hi = pi + 1
+    while hi < len(lines) and not lines[hi].strip():
+        hi += 1
+    if hi >= len(lines) or not lines[hi].lstrip().startswith("|"):
+        return text
+    head = cells(lines[hi])
+    if head not in (MD_COLUMNS, MD_COLUMNS + ["Note"]):
+        print("flowy-state: state.md table header not recognised, left unchanged", file=sys.stderr)
+        return text
+    end = hi + 1
+    while end < len(lines) and lines[end].lstrip().startswith("|"):
+        end += 1
+    old = {}
+    for l in lines[hi + 2:end]:
+        c = cells(l)
+        if c and c[0]:
+            old[c[0]] = c + ["-"] * (8 - len(c))
+    tasks = st.get("tasks", {})
+    ids = sorted(set(old) | set(tasks), key=lambda k: (not k.isdigit(), int(k) if k.isdigit() else 0, k))
+    rows = []
+    for n in ids:
+        o = old.get(n, [n] + ["-"] * 7)
+        t = tasks.get(n)
+        if t is None:
+            row = o[:7] + [o[7]]
+        else:
+            pr = t.get("pr")
+            pr_cell = o[3] if pr is not None and re.search(rf"(?<!\d){pr}(?!\d)", o[3]) else (str(pr) if pr is not None else "-")
+            row = [n, t.get("stage") or "-", t.get("branch") or "-", pr_cell, o[4], o[5], o[6], t.get("note") or "-"]
+        rows.append("| " + " | ".join(c.replace("|", "/") for c in row) + " |\n")
+    new_head = "| " + " | ".join(MD_COLUMNS + ["Note"]) + " |\n"
+    new_sep = "|" + "---|" * 8 + "\n"
+    out = lines[:hi] + [new_head, new_sep] + rows + lines[end:]
+    if st.get("phase"):
+        out[pi] = f"Phase: {st['phase']}\n"
+    return "".join(out)
+
+
+def lock_exclusive(lock):
+    try:
+        timeout = float(os.environ.get("FLOWY_STATE_LOCK_TIMEOUT", "5"))
+    except ValueError:
+        timeout = 5.0
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except OSError:
+            if time.monotonic() >= deadline:
+                die("lock busy")
+            time.sleep(0.05)
+
+
 def main():
     if len(sys.argv) < 3:
         print(__doc__, file=sys.stderr)
@@ -40,7 +112,7 @@ def main():
         die(f"no feature folder {fdir}")
     path = fdir / "state.json"
     with open(fdir / ".state.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock_exclusive(lock)
         st = json.loads(path.read_text()) if path.exists() else None
         if cmd == "show":
             print(json.dumps(st, indent=1) if st else "{}")
@@ -77,6 +149,10 @@ def main():
                     die(f"task stage must be one of {' '.join(TASK_STAGES)}")
                 t[k] = int(v) if k == "pr" and v.isdigit() else v
             t["updated"] = now()
+        elif cmd == "phase":
+            if not args or args[0] not in PHASES:
+                die(f"phase must be one of {' '.join(PHASES)}")
+            st["phase"] = args[0]
         elif cmd == "need":
             if len(args) < 2:
                 die("need <id> <text> [--task n]")
@@ -90,9 +166,20 @@ def main():
         else:
             die(f"unknown command {cmd}")
         st["updated"] = now()
+        md = fdir / "state.md"
+        new_md = None
+        if md.exists():
+            old_md = md.read_text()
+            new_md = render_md(st, old_md)
+            if new_md == old_md:
+                new_md = None
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(st, indent=1) + "\n")
         tmp.replace(path)
+        if new_md is not None:
+            mtmp = md.with_suffix(".md.tmp")
+            mtmp.write_text(new_md)
+            mtmp.replace(md)
     print("ok")
 
 

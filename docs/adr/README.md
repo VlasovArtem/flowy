@@ -16,6 +16,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0010](0010-templates-earlier-and-more-often.md) | Offer templates earlier and more often | Accepted | cost |
 | [0011](0011-short-orchestrator-context.md) | Keep the orchestrator's context short | Accepted | cost |
 | [0012](0012-semver-releases-with-upgrade-steps.md) | Release flowy with SemVer tags, upgrade steps and an update notice | Accepted | structure |
+| [0013](0013-state-json-is-the-source-of-truth.md) | state.json is the source of truth; state.md is regenerated from it | Accepted | structure |
 
 ## Cost levers, by expected effect
 
