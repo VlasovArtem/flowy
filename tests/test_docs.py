@@ -123,10 +123,16 @@ class VersionDocsTest(unittest.TestCase):
         path = ROOT / "docs" / "runtime.md"
         self.assertTrue(path.is_file(), "docs/runtime.md missing")
         text = path.read_text()
-        rows = [l for l in text.splitlines() if l.startswith("|")]
+        lines = text.splitlines()
+        start = next(i for i, l in enumerate(lines) if l.lower().startswith("| step"))
+        firsts = []
+        for l in lines[start + 2:]:
+            if not l.startswith("|"):
+                break
+            firsts.append(l.split("|")[1].strip().lower())
         for step in ("specs review", "plan approval", "coordinator", "task validation", "code review",
                      "PR-fix", "wait/messages", "board"):
-            self.assertTrue(any(step.lower() in r.lower() for r in rows), step)
+            self.assertTrue(any(step.lower() in c for c in firsts), step)
         for s in ("flowy runtime", "flowy-review engine", "flowy doc-review"):
             self.assertIn(s, text)
 
