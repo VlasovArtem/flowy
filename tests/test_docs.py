@@ -87,6 +87,11 @@ class VersionDocsTest(unittest.TestCase):
         for needle in ("flowy version", "flowy upgrade-notes"):
             self.assertIn(needle, readme)
 
+    def test_readme_release(self):
+        readme = (ROOT / "README.md").read_text()
+        for needle in ("bin/flowy-release", "--push", "--dry-run"):
+            self.assertIn(needle, readme)
+
     def test_adr_0012_accepted(self):
         code, out = run("flowy-adr", "list", cwd=ROOT)
         self.assertEqual(code, 0)

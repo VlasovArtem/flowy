@@ -7,7 +7,9 @@ import pathlib
 import re
 import subprocess
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 from tests.helpers import BIN, load_version_module, write
 
@@ -185,6 +187,44 @@ class ParseTest(unittest.TestCase):
     def test_parse(self):
         entries = mod.parse_changelog(CL(sec("0.2.0", ["a", "b"], "2026-02-02"), sec("0.1.0", ["none"], "2026-01-01")))
         self.assertEqual(entries, [("0.2.0", "2026-02-02", ["a", "b"]), ("0.1.0", "2026-01-01", [])])
+
+
+class ChangelogBodyTest(unittest.TestCase):
+    def test_changelog_body(self):
+        text = CL(sec("1.2.0", ["run flowy init"]), sec("1.1.0", ["none"]))
+        self.assertEqual(mod.changelog_body(text, "1.2.0"), "summary\n\n### Upgrade\n- run flowy init")
+        empty = CL("## 1.3.0 - 2026-04-01\n\n\n", sec("1.2.0", ["a"]))
+        self.assertEqual(mod.changelog_body(empty, "1.3.0"), "")
+        with self.assertRaises(ValueError):
+            mod.changelog_body(text, "9.9.9")
+
+
+class RunGitBoundedTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = pathlib.Path(tmp.name)
+
+    def test_run_git_bounded_kills_group(self):
+        pidfile = self.tmp / "child.pid"
+        write(self.tmp, "fake/git", f"#!/bin/sh\nsleep 30 &\necho $! > '{pidfile}'\nwait\n").chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{self.tmp / 'fake'}:/usr/bin:/bin"}):
+            start = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                mod.run_git_bounded(self.tmp, ["ls-remote"], 0.5)
+        self.assertLess(time.monotonic() - start, 3)
+        child = int(pidfile.read_text())
+        deadline = time.monotonic() + 1
+        with self.assertRaises(ProcessLookupError):
+            while time.monotonic() < deadline:
+                os.kill(child, 0)
+                time.sleep(0.05)
+
+    def test_run_git_bounded_ok_and_error(self):
+        git(self.tmp, "init")
+        self.assertEqual(mod.run_git_bounded(self.tmp, ["rev-parse", "--is-inside-work-tree"], 10), "true")
+        with self.assertRaises(OSError):
+            mod.run_git_bounded(self.tmp, ["rev-parse", "nope"], 10)
 
 
 if __name__ == "__main__":

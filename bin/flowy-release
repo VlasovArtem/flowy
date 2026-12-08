@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""Create the annotated release tag vX.Y.Z from VERSION.
+
+Usage: flowy-release [--dry-run | --push]
+"""
+import sys
+
+
+def tag_message(version, body):
+    return ""
+
+
+def main(argv):
+    print("flowy-release: not implemented", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

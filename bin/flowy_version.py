@@ -143,6 +143,14 @@ def save_state(path, data):
         return False
 
 
+def changelog_body(text, version):
+    return ""
+
+
+def run_git_bounded(root, args, timeout, env=None):
+    raise NotImplementedError
+
+
 def read_version_ok(root):
     try:
         read_version(root)
