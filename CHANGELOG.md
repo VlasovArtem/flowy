@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0 - 2026-12-08
+
+- Add global and per-workspace multi-provider workflow role configuration (`agents:` in `~/.config/flowy/agents.json` and `flowy.yaml`, plus `--agent-role`) supporting Claude, Codex, and Agy, with a keyboard-driven setup and `flowy doctor` UI.
+- Add Agy provider adapter (`adapters/agents/agy`) and multi-provider skill linking (`flowy init --skills-for`).
+- Add `flowy resume <feature>` and `flowy features`: save a handoff checkpoint, probe configured accounts in fallback order, and resume in a fresh session using the workspace's configured `agents` role models (`orchestrator` for planning, `runner`/`coordinator` for execution, or provider defaults).
+- Add Flowy icon and GitHub social preview assets and refresh README/configuration documentation.
+
+### Upgrade
+- Run `flowy init` from the updated Flowy checkout to link new skills (including `flowy-resume`) for your enabled providers and review global workflow roles.
+- Optional: run `flowy workspace update <name>` on workspaces where you want to customize workflow role providers/models or add the `runner` role.
+- Run `flowy doctor` to verify linked skills, role settings, and effective account sign-ins.
+
 ## 0.2.0 - 2026-12-08
 
 - Discover local Claude, Codex, and Agy profiles in `flowy init`. Use the arrow keys to select a primary, Space to check backups, and `-` or `+` to adjust their order.

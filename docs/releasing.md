@@ -1,0 +1,68 @@
+# Releasing flowy
+
+flowy uses SemVer tags (`vX.Y.Z`) backed by `VERSION`, `CHANGELOG.md`, and `bin/flowy-release` (see [ADR 0012](adr/0012-semver-releases-with-upgrade-steps.md)).
+
+## 1. Choose the version
+
+- **Patch (`0.X.Y+1`)**: bug fixes only; must require no manual upgrade steps (`### Upgrade` is `- none`).
+- **Minor (`0.X+1.0`)**: new features, config changes, or pre-1.0 breaking changes; document every required user action under `### Upgrade`.
+- **Major (`1.0.0+`)**: breaking changes after 1.0.0.
+
+## 2. Review what changed
+
+From an up-to-date `main` branch, inspect commits since the last tag:
+
+```sh
+git checkout main
+git pull --ff-only origin main
+git log --oneline $(git describe --tags --abbrev=0)..HEAD
+```
+
+## 3. Update `VERSION` and `CHANGELOG.md`
+
+1. Set `VERSION` to `X.Y.Z` (no `v` prefix).
+2. Add a new section at the top of `CHANGELOG.md`:
+
+```markdown
+## X.Y.Z - YYYY-MM-DD
+
+- Summary of user-visible changes (what was added, changed, or fixed).
+
+### Upgrade
+- Exact commands users should run after `git pull` (e.g. `flowy init`, `flowy workspace update <name>`, `flowy doctor`), or `- none` if no action is required.
+```
+
+`flowy upgrade-notes` and `flowy doctor` display the `### Upgrade` list automatically after a user runs `git pull`, so keep those items concrete and actionable.
+
+## 4. Verify before tagging
+
+Run the test suite (including `tests/test_docs.py`, which checks that `VERSION` matches the newest `CHANGELOG.md` entry and that `### Upgrade` is present):
+
+```sh
+python3 -m unittest discover -s tests
+```
+
+## 5. Commit, push, and tag
+
+1. Commit the release files on `main` and push:
+
+```sh
+git add VERSION CHANGELOG.md
+git commit -m "chore(release): prepare vX.Y.Z"
+git push origin main
+```
+
+2. Run `bin/flowy-release --dry-run` to verify the tree, branch, `VERSION`, and `CHANGELOG.md`, then create and push the annotated tag:
+
+```sh
+bin/flowy-release --dry-run
+bin/flowy-release --push
+```
+
+`bin/flowy-release` creates an annotated tag `vX.Y.Z` whose message is the `CHANGELOG.md` section body.
+
+## 6. Publish a GitHub Release (optional)
+
+```sh
+gh release create vX.Y.Z --title "flowy X.Y.Z" --notes-from-tag
+```
