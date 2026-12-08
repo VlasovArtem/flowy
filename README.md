@@ -6,12 +6,12 @@
 
 flowy takes a change from a ticket (or a short idea) to reviewed, validated draft PRs. After the PRs are open, it handles review comments and tests the change on local or dev.
 
-It is made of Claude Code skills, agents, small scripts and hooks. One strong model (default Opus) plans and checks the work; cheaper sessions (default Sonnet, optionally Codex or the OpenAI API) write and review the code. Plain scripts run generation, lint and tests at no model cost. With agterm, each session runs in its own agterm pane ("companion"), and the sessions talk to each other with `agtermctl msg`. Without agterm, flowy runs the same steps with the subagents of the Claude Code harness (see [Optional tools](#optional-tools-agterm-and-revmux)).
+It is made of Claude Code skills, agents, small scripts and hooks. One strong model (default Opus) plans and checks the work; cheaper sessions (default Sonnet, optionally Codex or the OpenAI API) write and review the code. Plain scripts run generation, lint and tests at no model cost. With agterm, each session runs in its own agterm pane ("companion"), and the sessions talk to each other with `agtermctl msg`. Without agterm, flowy runs the same steps with the subagents of the Claude Code harness (see [Optional tools](#optional-tools-agterm-and-revmux) and [docs/runtime.md](docs/runtime.md)).
 
 ## Install
 
 Requirements: Claude Code, `git`, `gh` (logged in), `yq` (mikefarah), `jq`, Python 3.11+.
-Optional: [agterm](#optional-tools-agterm-and-revmux) (macOS; companion panes), [revmux](#optional-tools-agterm-and-revmux) (multi-agent review), [annotate-document](#optional-tools-agterm-and-revmux) (plan review in a page, with agterm), Codex CLI, `OPENAI_API_KEY`, the Atlassian MCP server for Jira.
+Optional: [agterm](cookbook/agterm/README.md) (macOS; companion panes), [revmux](cookbook/revmux/README.md) (multi-agent review), [webrev / annotate-document](cookbook/webrev/README.md) (plan review in a page, with agterm); see [docs/runtime.md](docs/runtime.md), Codex CLI, `OPENAI_API_KEY`, the Atlassian MCP server for Jira.
 
 annotate-document is an agterm cookbook recipe. Copy its three parts together (the script finds `assets/` next to itself). flowy reads `SKILL.md` from that folder and runs `scripts/webrev.py`; it also finds the recipe in `~/.claude/skills/webrev`, where the recipe's own Setup puts it, or in `FLOWY_ANNOTATE=<dir>`:
 
@@ -58,7 +58,7 @@ flowy runtime                     # agterm | harness
 ~/git/flowy/bin/flowy-review engine   # revmux | builtin
 ```
 
-Force either one in `flowy.yaml` (`runtime: auto | agterm | harness`, `review.engine: auto | revmux | builtin`) or for one shell with `FLOWY_RUNTIME=harness`. The step-by-step mapping is in [docs/harness-mode.md](docs/harness-mode.md).
+Force either one in `flowy.yaml` (`runtime: auto | agterm | harness`, `review.engine: auto | revmux | builtin`) or for one shell with `FLOWY_RUNTIME=harness`. The step-by-step mapping is in [docs/runtime.md](docs/runtime.md). Setup per tool: [cookbook/agterm](cookbook/agterm/README.md), [cookbook/revmux](cookbook/revmux/README.md), [cookbook/webrev](cookbook/webrev/README.md).
 
 ## Versions and upgrading
 

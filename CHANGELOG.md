@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0 - 2026-12-08
+
+- Add cookbooks for the optional tools: `cookbook/agterm`, `cookbook/revmux` and `cookbook/webrev`.
+- Add `docs/runtime.md`: the core runtime (Claude Code alone), the extension points and the step-by-step mapping.
+- Add cookbook lines to `flowy doctor`.
+- Change the skills to a single Claude Code path with agterm extension points. `flowy-validate` and `flowy-pr-fixer` now have a core path.
+
+### Upgrade
+- none
+
 ## 0.4.0 - 2026-12-08
 
 - Show a one-line "flowy X is available" notice from a cache in `flowy board|doctor|list|init|workspace`. The cache is refreshed by a detached, time-bounded `git ls-remote --tags origin` at most once a day; the notice appears one run after a new tag is published.

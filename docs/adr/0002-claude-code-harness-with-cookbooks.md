@@ -1,6 +1,6 @@
 # 2. flowy is a Claude Code feature harness; agterm, revmux and webrev are optional cookbooks
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-04
 
 ## Context

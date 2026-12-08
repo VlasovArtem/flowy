@@ -72,7 +72,7 @@ agents:                             # role -> provider, model, effort (optional)
   spec_lint:       {provider: claude, model: claude-haiku-5-5}   # flowy-spec-lint (claude | none)
 
 runtime: auto                       # auto (agterm companions when inside agterm, else harness subagents) | agterm | harness
-                                    # FLOWY_RUNTIME overrides it per shell; see docs/harness-mode.md
+                                    # FLOWY_RUNTIME overrides it per shell; see docs/runtime.md
 review:
   default: standard                 # fast | standard | heavy (the plan's risk tier can raise it)
   engine: auto                      # auto (use revmux if on PATH, else builtin) | revmux | builtin
