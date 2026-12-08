@@ -76,7 +76,7 @@ class FlowyAccountsTest(unittest.TestCase):
                 self.assertIn("Claude (~/.claude-new): signed in", output.getvalue())
                 self.assertEqual(config.read_text(), saved)
 
-    def test_picker_keeps_current_values_and_toggles_backups_in_order(self):
+    def test_account_picker_keeps_current_values_and_maps_backup_order(self):
         setup = test_flowy_setup.FlowySetupTest()._load()
         home = Path("/home/example")
         current = {"claude": ["default", "/home/example/.claude-old"]}
@@ -88,16 +88,30 @@ class FlowyAccountsTest(unittest.TestCase):
             ("agy", "default"): "CLI not installed",
         }
         with (patch.object(setup, "HOME", home),
-              patch("builtins.input", side_effect=["", "2 1", ""]) as prompt,
+              patch.object(setup.flowy_picker, "pick", side_effect=[1, [1, 0]]) as picker,
               contextlib.redirect_stdout(io.StringIO()) as output):
             self.assertEqual(setup.pick_accounts(current, {}, statuses), {
-                "claude": ["default", "/home/example/.claude-new"],
+                "claude": ["default", "/home/example/.claude-new", "/home/example/.claude-old"],
             })
-            self.assertEqual(prompt.call_args_list[0].args, ("Primary Claude (~/.claude): ",))
-            self.assertIn("Additional Claude accounts (~/.claude-old)", output.getvalue())
-            self.assertIn("[x] ~/.claude-new", output.getvalue())
-            self.assertNotIn("Codex accounts", output.getvalue())
-            self.assertNotIn("Agy accounts", output.getvalue())
+            self.assertEqual(picker.call_count, 2)
+            self.assertEqual(picker.call_args_list[0].args[0], "Primary Claude (~/.claude)")
+            self.assertEqual(picker.call_args_list[0].kwargs, {"cursor": 1})
+            self.assertEqual(picker.call_args_list[1].kwargs, {"checked": [0]})
+            self.assertIn("Additional Claude accounts (~/.claude-old): ~/.claude-new, ~/.claude-old", output.getvalue())
+
+    def test_keyboard_checklist_numbers_backups_and_supports_reordering(self):
+        picker = test_flowy_setup.FlowySetupTest()._load().flowy_picker
+        keys = ["toggle", "down", "down", "toggle", "up", "toggle", "down", "down", "toggle", "earlier", "enter"]
+        with (patch.object(picker.sys, "stdin", types.SimpleNamespace(fileno=lambda: 0)),
+              patch.object(picker.termios, "tcgetattr", return_value="original"),
+              patch.object(picker.termios, "tcsetattr") as restore,
+              patch.object(picker.tty, "setcbreak"),
+              patch.object(picker, "read_key", side_effect=keys),
+              contextlib.redirect_stdout(io.StringIO()) as output):
+            self.assertEqual(picker.pick("Backups", ["a", "b", "c", "d"], checked=[]), [0, 2, 3, 1])
+            self.assertIn("[x] 2. c", output.getvalue())
+            self.assertIn("[x] 3. d", output.getvalue())
+            restore.assert_called_once_with(0, picker.termios.TCSANOW, "original")
 
     @unittest.skipUnless(shutil.which("yq"), "workspace updates require yq")
     def test_workspace_update_preserves_other_settings_and_can_restore_inheritance(self):

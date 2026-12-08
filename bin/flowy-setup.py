@@ -12,6 +12,7 @@ WSROOT = FL / "workspaces"
 sys.path.insert(0, str(FL / "bin"))
 import flowy_version  # noqa: E402
 import flowy_accounts  # noqa: E402
+import flowy_picker  # noqa: E402
 SETTINGS = HOME / ".claude" / "settings.json"
 TTY = sys.stdin.isatty()
 
@@ -334,42 +335,22 @@ def pick_accounts(current, overrides, statuses):
 
         primary = previous[0] if previous else None
         default = paths.index(primary) + 1 if primary else 0
-        print(f"\n{label} accounts")
-        print("  0. None")
-        for i, path in enumerate(paths, 1):
-            print(f"  {i}. {option(path)}")
-        while True:
-            answer = input(f"Primary {label} ({display(primary) if primary else 'none'}): ").strip()
-            choice = answer or str(default)
-            if choice in {str(i) for i in range(len(paths) + 1)}:
-                break
-            print("  Enter an account number.")
-        if choice == "0":
+        prompt = f"Primary {label} ({display(primary) if primary else 'none'})"
+        choice = flowy_picker.pick(prompt, ["None", *map(option, paths)], cursor=default)
+        if choice == 0:
+            print(f"{prompt}: none")
             selected.pop(provider, None)
             continue
-        primary = paths[int(choice) - 1]
-        paths.remove(primary)
+        primary = paths.pop(choice - 1)
+        print(f"{prompt}: {display(primary)}")
         backups = [path for path in previous[1:] if path != primary]
         if paths:
             saved = ", ".join(map(display, backups)) or "none"
-            print(f"Additional {label} accounts ({saved})")
-            while True:
-                for i, path in enumerate(paths, 1):
-                    mark = "x" if path in backups else " "
-                    print(f"  {i}. [{mark}] {option(path)}")
-                answer = input("Toggle by number (space-separated), or press Enter to keep the checked accounts: ").split()
-                if not answer:
-                    break
-                indices = {str(i): path for i, path in enumerate(paths, 1)}
-                if not all(number in indices for number in answer):
-                    print("  Enter account numbers from the list.")
-                    continue
-                for number in dict.fromkeys(answer):
-                    path = indices[number]
-                    if path in backups:
-                        backups.remove(path)
-                    else:
-                        backups.append(path)
+            prompt = f"Additional {label} accounts ({saved})"
+            checked = flowy_picker.pick(prompt, list(map(option, paths)),
+                                       checked=[paths.index(path) for path in backups])
+            backups = [paths[index] for index in checked]
+            print(f"{prompt}: {', '.join(map(display, backups)) or 'none'}")
         selected[provider] = [primary, *backups]
     return {provider: paths for provider, paths in selected.items() if paths}
 

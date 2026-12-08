@@ -101,7 +101,7 @@ read_guard:
 
 ## Agent accounts
 
-`flowy init` checks the default Claude, Codex and Agy logins, the active `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, folders named `~/.claude-*` and `~/.codex-*`, alternate homes named `~/.agy-*` containing `.gemini/antigravity-cli`, and profiles already named in Flowy configuration. Each provider with a signed-in or saved profile has a numbered primary selector and checkboxes for backups. Enter numbers to toggle the backups, then press Enter to keep the checked accounts. Saved selections appear in parentheses.
+`flowy init` checks the default Claude, Codex and Agy logins, the active `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, folders named `~/.claude-*` and `~/.codex-*`, alternate homes named `~/.agy-*` containing `.gemini/antigravity-cli`, and profiles already named in Flowy configuration. Use ↑ and ↓ to move the pointer and Enter to confirm the primary. In the backup checklist, Space toggles the highlighted account. Backups are numbered in the order they'll be tried. Press `-` or `+` to move a checked backup earlier or later, then Enter to confirm. Saved selections appear in parentheses.
 
 Init saves the global order in `~/.config/flowy/accounts.json` (or `$XDG_CONFIG_HOME/flowy/accounts.json`). It applies to every existing and future workspace that has no account selections of its own. Existing saved entries are shown as the current global choices. In non-interactive mode, existing selections and explicit flags determine the order.
 
