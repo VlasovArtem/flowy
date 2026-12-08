@@ -20,6 +20,16 @@ agtermctl session new --name flowy-board --command "$HOME/git/flowy/bin/flowy bo
 ## How it works
 `flowy runtime` is the extension point. When it prints `agterm`, the skills spawn companions with `flowy-spawn`, wait for results with `flowy-msg read` (a 270 s wait that keeps the model's prompt cache warm) and receive messages such as `TASK-RESULT` and `REVMUX-DONE`. The step-by-step mapping is in [docs/runtime.md](../../docs/runtime.md).
 
+## Scripts
+Every file in `bin/` that refers to agterm:
+- `flowy`: detects the runtime (`flowy runtime`) and opens the board; jumps to sessions through agtermctl.
+- `flowy-msg`: sends and waits for messages between sessions (`agtermctl msg`).
+- `flowy-spawn`: starts a tagged companion session and prints its id.
+- `flowy-review`: `notify_agterm` posts a notification when a review finishes.
+- `flowy-state`: records the orchestrator's agterm session and pane for the board.
+- `flowy-runner`: the plain-script validation runner that runs in a companion.
+- `flowy-setup.py`: the `runtime` setting in `flowy.yaml` and the agterm availability check in `flowy setup`.
+
 ## Limits
 - External `second_reviewer` providers (Codex, Agy, OpenAI) run as companion sessions, and their sandboxes may not reach the agterm socket, so they answer through files.
 - Without agterm, `flowy-msg` and `flowy-spawn` refuse with exit 3 and the core runtime uses subagents instead.

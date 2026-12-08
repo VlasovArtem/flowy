@@ -1,15 +1,19 @@
 ---
 name: flowy-validate
-description: Validate a change in a repo with a flowy workspace, with agterm companions - run the workspace's generate steps first, then lint, unit and integration tests in parallel on plain-script runners, with one fixer that fixes all failures in a batch and reruns until green. Use after implementing a task, or after PR-review fixes. Uses agterm companions when available, else harness subagents.
+description: Validate a change in a repo with a flowy workspace, run the workspace's generate steps first, then lint, unit and integration tests in parallel with `flowy-run` in background Bash, with one `implementer` subagent that fixes all failures in a batch, reruns until green. Use after implementing a task, or after PR-review fixes. In agterm, the runners and the fixer are companions (extension point, see `flowy runtime`).
 ---
 
 # flowy-validate
 
 Arguments: `--task-dir <features>/<feature>/tasks/<n>` (required, absolute; cost and logs go there), optional `--scope full|touched` (default `full` before a PR, `touched` for fix rounds), `--checks lint,unit,integration` (default all three), `--fixer-model default|opus` (`opus` uses the `escalation` role), `--rounds N` (default 3).
 
-Runners are plain scripts (no model, no cost): they wait for `START`, `RERUN [pkgs]` or `DONE` from the fixer. Tools live in `~/git/flowy/bin`: `flowy-run` (runs one check, prints one PASS line or FAIL + max 60 lines, full log under `<task-dir>/validate/logs/`) and `flowy-spawn` (starts a tagged companion and prints its session id; address is `<id>:left`). Do not run checks in this session: everything runs in companions.
+Tools live in `~/git/flowy/bin`: `flowy-run` (runs one check, prints one PASS line or FAIL + max 60 lines, full log under `<task-dir>/validate/logs/`). Do not fix in this session: failures go to the fixer.
 
-**Runtime:** `~/git/flowy/bin/flowy runtime`. On `harness`, skip steps 3-4: run each check with `flowy-run` in Bash (independent checks in parallel, generate steps first), give all failures in one batch to an `implementer` subagent with the filled `fixer.md` as its prompt (`model: opus` for `--fixer-model opus`), rerun the failed checks, and stop after `--rounds` (see `~/git/flowy/docs/harness-mode.md`). Step 1, 2, 5 and the rules stay the same.
+## Core path
+Run each check with `flowy-run` in background Bash (independent checks in parallel, generate steps first). Give all failures in one batch to an `implementer` subagent with the filled `fixer.md` as its prompt (`model: opus` for `--fixer-model opus`), rerun the failed checks, and stop after `--rounds` (see `~/git/flowy/docs/runtime.md`). Steps 1, 2 and 5 and the rules apply as written.
+
+## Extension point: `flowy runtime` agterm
+When `~/git/flowy/bin/flowy runtime` prints `agterm`, replace the core path by steps 3-4 below: runners are plain scripts (`flowy-runner`, no model) that wait for `START`, `RERUN [pkgs]` or `DONE` from the fixer companion, started with `flowy-spawn` (prints a session id; address is `<id>:left`), and the fixer talks to them with `flowy-msg`.
 
 ## 1. Decide what to run (main agent, cheap)
 `git diff --name-only origin/<git.base>...HEAD` plus `git status --porcelain`, against `~/git/flowy/bin/flowy ws commands`:
@@ -20,7 +24,7 @@ Runners are plain scripts (no model, no cost): they wait for `START`, `RERUN [pk
 ## 2. Write the fixer brief
 Copy `briefs/fixer.md` to `<task-dir>/validate/fixer.md`, filling the `{{...}}` fields. Runners need no brief: they are plain scripts (`flowy-runner`), no model.
 
-## 3. Spawn (fixer first, the runners need its address)
+## 3. Spawn with `flowy-spawn`, agterm only (fixer first, the runners need its address)
 ```sh
 export FLOWY_TASK_DIR=<task-dir>
 B=~/git/flowy/bin
@@ -33,14 +37,14 @@ INT=$($B/flowy-spawn --name run-integration --step validate-runner --exec "$B/fl
 ```
 `--fixer-model opus` → `--role escalation --step validate-fixer-escalated`.
 
-## 4. Wait
+## 4. Wait with `flowy-msg`, agterm only
 `~/git/flowy/bin/flowy-msg read` (Bash timeout 285000), loop. The fixer replies with exactly one of:
 - `VALIDATED rounds=<n>` + diff stat + one line per fix → done.
 - `ESCALATE <reason>` (same failure twice, or a fix needs a design change) → close all companions and restart from step 3 with `--fixer-model opus`, or stop and ask the user if it already was the escalation role.
 - `FAILED` + remaining failures after the last round → do not ship; report to the user.
 
 ## 5. Close and record
-`agtermctl session close --target <id>` for every companion. Append the result to `<task-dir>/log.md` (date, scope, rounds, result, fixes) and set the validation line in `state.md`. `python3 -I ~/git/flowy/bin/flowy-cost.py render <task-dir>` refreshes `cost.md`.
+On `flowy runtime` agterm: `agtermctl session close --target <id>` for every companion (the core path has none). Append the result to `<task-dir>/log.md` (date, scope, rounds, result, fixes) and set the validation line in `state.md`. `python3 -I ~/git/flowy/bin/flowy-cost.py render <task-dir>` refreshes `cost.md`.
 
 ## Rules
 - Only the fixer edits files. Runners never edit; the main agent does not fix during validation.
