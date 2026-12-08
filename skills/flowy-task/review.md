@@ -1,6 +1,6 @@
 # Review (task coordinator)
 
-Check the active review engine first: `~/git/flowy/bin/flowy-review engine` (prints `revmux` when `revmux` is on `PATH` and `review.engine` is `auto`/`revmux`, or `builtin` otherwise). Then `~/git/flowy/bin/flowy runtime`: on `harness` (no agterm), run revmux directly in Bash with `--no-tui` and without `--notify`, then read `{{TASK_DIR}}/.run/revmux-<round>.json`. Builtin reviewers become `reviewer` subagents (and `security-reviewer`), with the debate done via SendMessage (`~/git/flowy/docs/harness-mode.md`).
+Check the active review engine first: `~/git/flowy/bin/flowy-review engine` (prints `revmux` or `builtin`; see `~/git/flowy/docs/runtime.md`). Core path: with `revmux`, run it directly in Bash with `--no-tui` and without `--notify`, then read `{{TASK_DIR}}/.run/revmux-<round>.json`; builtin reviewers are `reviewer` subagents (and `security-reviewer`), with the debate done via SendMessage. The agterm steps below apply only when `~/git/flowy/bin/flowy runtime` prints `agterm` (extension point).
 
 | | fast | standard | heavy |
 |---|---|---|---|

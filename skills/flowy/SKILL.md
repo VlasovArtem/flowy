@@ -13,9 +13,7 @@ Engine: `~/git/flowy` (skills, agents, `bin/`, `adapters/`, `trackers/`, board).
 `~/git/flowy/bin/flowy init` shows what it will do (link skills and agents into ~/.claude, add the
 read-guard and cost hooks and the engine folder to `~/.claude/settings.json`, with a backup). Show
 that summary to the user and run `flowy init --yes` only after they agree. Then `flowy doctor`.
-agterm and revmux are optional: `flowy runtime` (agterm | harness) and `flowy-review engine`
-(revmux | builtin) show what is used; without them flowy uses the harness subagents and the builtin
-review (`~/git/flowy/docs/harness-mode.md`).
+Optional tools (agterm, revmux, webrev) are cookbooks: `flowy runtime` and `flowy-review engine` show what is used, and without them flowy runs on Claude Code alone. See `~/git/flowy/docs/runtime.md` and `~/git/flowy/cookbook/*/README.md`.
 
 ## Add a workspace
 1. In the service repo, preview: `~/git/flowy/bin/flowy workspace add --yes --print`. It detects the
@@ -51,7 +49,7 @@ to verify the selections.
 | Lint + tests with a fixer | `/flowy-validate --task-dir <dir>` |
 | Review comments on a PR | `/flowy-pr-fixer <pr>` |
 | Templates: list, save a finished task | `/flowy-templater list`, `save <task-dir>` |
-| Board of all features | `~/git/flowy/bin/flowy board` (in its own agterm session) |
+| Board of all features | `~/git/flowy/bin/flowy board` (in its own session; see `~/git/flowy/docs/runtime.md`) |
 
 `<features>` is the path from `~/git/flowy/bin/flowy ws features`, run in the service repo.
 
