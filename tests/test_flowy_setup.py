@@ -107,6 +107,9 @@ class FlowySetupTest(unittest.TestCase):
             home = pathlib.Path(d).resolve()
             bindir = home / "stubbin"
             bindir.mkdir()
+            real_yq = m.shutil.which("yq")
+            if real_yq:  # `flowy runtime` reads the cwd workspace with yq
+                (bindir / "yq").symlink_to(real_yq)
             if with_agtermctl:
                 ctl = bindir / "agtermctl"
                 ctl.write_text("#!/bin/sh\nexit 0\n")
