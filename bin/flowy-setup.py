@@ -1579,6 +1579,71 @@ def cmd_workspace_role(o):
     return 0
 
 
+def cookbook_lines():
+    """One `cookbook <name>: active|inactive: <reason>` line per cookbook."""
+    env = dict(os.environ)
+    env["HOME"] = str(HOME)
+    env["PATH"] = env.get("PATH") or "/usr/bin:/bin"
+
+    def ask(*cmd):
+        """(exit code, stdout, stderr text without the flowy prefix) or (None, "", reason)."""
+        try:
+            r = subprocess.run(list(cmd), cwd=os.getcwd(), env=env, capture_output=True, text=True, timeout=20)
+        except subprocess.TimeoutExpired:
+            return None, "", f"{pathlib.Path(cmd[0]).name} timed out"
+        except Exception as err:  # noqa: BLE001 - doctor must never raise from cookbook probes
+            return None, "", f"{pathlib.Path(cmd[0]).name} failed: {err}"
+        err = (r.stderr or "").strip().splitlines()
+        text = err[-1].strip() if err else ""
+        for prefix in ("flowy-review:", "flowy:"):
+            if text.startswith(prefix):
+                text = text[len(prefix):].strip()
+        return r.returncode, (r.stdout or "").strip(), text
+
+    flowy, review = str(FL / "bin" / "flowy"), str(FL / "bin" / "flowy-review")
+    out = []
+    try:
+        rc, runtime, err = ask(flowy, "runtime")
+        forced = (env.get("FLOWY_RUNTIME") or "").lower()
+        if rc == 0 and runtime == "agterm":
+            agterm = None
+        elif rc != 0:
+            agterm = err or "flowy runtime failed"
+        elif not shutil.which("agtermctl", path=env["PATH"]):
+            agterm = "agtermctl not on PATH"
+        elif env.get("AGTERM_ENABLED") != "1":
+            agterm = "AGTERM_ENABLED=1 not set"
+        elif forced == "harness":
+            agterm = "overridden by FLOWY_RUNTIME"
+        else:
+            agterm = "overridden by flowy.yaml runtime"
+        out.append(("agterm", agterm))
+
+        rc, engine, err = ask(review, "engine")
+        if rc == 0 and engine == "revmux":
+            revmux = None
+        elif rc != 0:
+            revmux = err or "flowy-review engine failed"
+        elif not (env.get("FLOWY_REVMUX_BIN") or shutil.which("revmux", path=env["PATH"])):
+            revmux = "revmux not on PATH"
+        else:
+            revmux = "overridden by review.engine: builtin"
+        out.append(("revmux", revmux))
+
+        rc, doc, err = ask(flowy, "doc-review")
+        if rc == 0 and doc.startswith("annotate-document"):
+            webrev = None
+        elif agterm:
+            webrev = "agterm inactive"
+        else:
+            webrev = err if rc != 0 and err else "annotate-document recipe not found"
+        out.append(("webrev", webrev))
+    except Exception as err:  # noqa: BLE001
+        known = {n for n, _ in out}
+        out += [(n, f"probe failed: {err}") for n in ("agterm", "revmux", "webrev") if n not in known]
+    return [f"cookbook {n}: active" if why is None else f"cookbook {n}: inactive: {why}" for n, why in out]
+
+
 def cmd_doctor(o):
     pretty = sys.stdout.isatty()
     ok = True
@@ -1647,6 +1712,8 @@ def cmd_doctor(o):
     else:
         note("plan review: AskUserQuestion (install the agterm cookbook recipe annotate-document in"
              " ~/.claude/skills/annotate-document to annotate plans in a page)")
+    for line in cookbook_lines():
+        note(line)
 
     if pretty:
         print(flowy_picker.dim("│"))

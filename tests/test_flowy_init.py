@@ -312,6 +312,8 @@ class FlowyInlinePickerAndWizardTest(unittest.TestCase):
                 self.assertIn("◆  Version", out)
                 self.assertIn("✓", out)
                 self.assertIn("└", out)
+                for name in ("agterm", "revmux", "webrev"):
+                    self.assertIn(f"cookbook {name}: inactive", out)
 
     def test_global_three_providers_workspace_one_provider_and_partial_override(self):
         setup = test_flowy_setup.FlowySetupTest()._load()

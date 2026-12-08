@@ -28,7 +28,7 @@ CLAUDE.md, {{TASK_DIR}}/0_plan.md, the AC section of {{FEATURE_DIR}}/0_specs.md.
 4. `git add -A && git commit -m "$(~/git/flowy/bin/flowy-commit-msg --type test --scope <scope> --ticket <KEY> --summary 'failing tests for task {{N}}')"` (the subject comes from `git.commit` in flowy.yaml; never write it by hand).
 
 ## 4. GREEN
-`IMPLEMENT` → `IMPLEMENTED files=...`. The implementer may not change a test's expectations without your OK (`TEST-CHANGE?`): allow only when the test contradicts the plan/ACs, and log why. Close the implementer when validation starts (`agtermctl session close --target <id>`).
+`IMPLEMENT` → `IMPLEMENTED files=...`. The implementer may not change a test's expectations without your OK (`TEST-CHANGE?`): allow only when the test contradicts the plan/ACs, and log why. Close the implementer when validation starts (when the implementer is an agterm companion, per `~/git/flowy/docs/runtime.md`: `flowy-msg` extension point, close it with `agtermctl session close --target <id>`).
 
 ## 5. Validate
 Load the `flowy-validate` skill and follow it with `--task-dir {{TASK_DIR}} --scope full`. `ESCALATE` from its fixer twice → `ESCALATE {{N}}` to the orchestrator. `FAILED` → `TASK-RESULT {{N}} FAILED`.

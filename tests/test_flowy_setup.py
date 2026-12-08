@@ -99,6 +99,113 @@ class FlowySetupTest(unittest.TestCase):
                 else:
                     os.environ["ZDOTDIR"] = old_zdot
 
+    def _doctor_cookbooks(self, env, with_agtermctl=False, extra_path=None, _baseline=False):
+        import contextlib, io, os, pathlib, stat, tempfile, types
+        from unittest.mock import patch
+        m = self._load()
+        with tempfile.TemporaryDirectory() as d:
+            home = pathlib.Path(d).resolve()
+            bindir = home / "stubbin"
+            bindir.mkdir()
+            real_yq = m.shutil.which("yq")
+            if real_yq:  # `flowy runtime` reads the cwd workspace with yq
+                (bindir / "yq").symlink_to(real_yq)
+            if with_agtermctl:
+                ctl = bindir / "agtermctl"
+                ctl.write_text("#!/bin/sh\nexit 0\n")
+                ctl.chmod(ctl.stat().st_mode | stat.S_IXUSR)
+            full_env = {"HOME": str(home), "PATH": f"{bindir}:/usr/bin:/bin"}
+            full_env.update(env(home) if callable(env) else env)
+            (home / "workspaces").mkdir()
+            buf = io.StringIO()
+            with (
+                patch.dict(os.environ, full_env, clear=True),
+                patch.object(m, "HOME", home),
+                patch.object(m, "WSROOT", home / "workspaces"),
+                patch.object(m, "SETTINGS", home / ".claude" / "settings.json"),
+                patch.object(m.flowy_accounts, "probe", return_value="CLI not installed"),
+                contextlib.redirect_stdout(buf),
+            ):
+                if _baseline:
+                    with patch.object(m, "cookbook_lines", return_value=[]):
+                        rc = m.cmd_doctor(types.SimpleNamespace(yes=True))
+                else:
+                    rc = m.cmd_doctor(types.SimpleNamespace(yes=True))
+            self.last_rc = rc
+            if not _baseline:
+                self._doctor_cookbooks(env, with_agtermctl, extra_path, _baseline=True)
+                self.assertEqual(rc, self.last_rc)
+                self.last_rc = rc
+            return [l for l in buf.getvalue().splitlines() if l.startswith("note cookbook ")], buf.getvalue()
+
+    def _active_env(self, home):
+        import stat
+        rv = home / "revmux-stub"
+        rv.write_text("#!/bin/sh\nexit 0\n")
+        rv.chmod(rv.stat().st_mode | stat.S_IXUSR)
+        ann = home / "annotate"
+        (ann / "scripts").mkdir(parents=True)
+        wr = ann / "scripts" / "webrev.py"
+        wr.write_text("#!/bin/sh\nexit 0\n")
+        wr.chmod(wr.stat().st_mode | stat.S_IXUSR)
+        return {"AGTERM_ENABLED": "1", "FLOWY_REVMUX_BIN": str(rv), "FLOWY_ANNOTATE": str(ann)}
+
+    def test_doctor_cookbooks_inactive(self):
+        lines, out = self._doctor_cookbooks({})
+        self.assertEqual(lines, [
+            "note cookbook agterm: inactive: agtermctl not on PATH",
+            "note cookbook revmux: inactive: revmux not on PATH",
+            "note cookbook webrev: inactive: agterm inactive",
+        ])
+
+    def test_doctor_cookbooks_partial(self):
+        lines, out = self._doctor_cookbooks({}, with_agtermctl=True)
+        self.assertIn("note cookbook agterm: inactive: AGTERM_ENABLED=1 not set", lines)
+
+    def test_doctor_cookbooks_active(self):
+        lines, out = self._doctor_cookbooks(self._active_env, with_agtermctl=True)
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[0].startswith("note cookbook agterm: active"), lines)
+        self.assertTrue(lines[1].startswith("note cookbook revmux: active"), lines)
+        self.assertTrue(lines[2].startswith("note cookbook webrev: active"), lines)
+        self.assertNotIn("inactive", "\n".join(lines))
+
+    def test_doctor_overridden(self):
+        def env(home):
+            e = self._active_env(home)
+            e["FLOWY_RUNTIME"] = "harness"
+            return e
+        lines, out = self._doctor_cookbooks(env, with_agtermctl=True)
+        self.assertIn("note cookbook agterm: inactive: overridden by FLOWY_RUNTIME", lines)
+        self.assertTrue(any(l.startswith("note cookbook webrev: inactive") for l in lines), lines)
+        self.assertTrue(any(l.startswith("note cookbook revmux: active") for l in lines), lines)
+
+    def test_doctor_invalid_config_exit(self):
+        import subprocess
+        from unittest.mock import patch
+        real = subprocess.run
+        msg = "review.engine is 'revmux' but revmux is not on PATH"
+
+        def fake(cmd, *a, **kw):
+            if cmd and str(cmd[0]).endswith("flowy-review"):
+                return subprocess.CompletedProcess(cmd, 1, "", f"flowy-review: {msg}\n")
+            return real(cmd, *a, **kw)
+        with patch("subprocess.run", side_effect=fake):
+            lines, out = self._doctor_cookbooks({})
+        self.assertIn(f"note cookbook revmux: inactive: {msg}", lines)
+        # no new failing check is added by the cookbook lines
+        self.assertNotIn("FAIL cookbook", out)
+
+    def test_doctor_forced_agterm_missing(self):
+        lines, out = self._doctor_cookbooks({"FLOWY_RUNTIME": "agterm"})
+        self.assertIn("note cookbook agterm: inactive: runtime is agterm but agtermctl is missing"
+                      " or this shell is not inside agterm", lines)
+
+    def test_doctor_cookbook_exit_code_unchanged(self):
+        # cookbook lines never add ok/FAIL checks
+        _, out = self._doctor_cookbooks({})
+        self.assertFalse([l for l in out.splitlines() if l.startswith(("ok   cookbook", "FAIL cookbook"))])
+
 
 if __name__ == "__main__":
     unittest.main()

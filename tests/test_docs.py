@@ -119,5 +119,29 @@ class VersionDocsTest(unittest.TestCase):
         self.assertIn("flowy-fresh-guard", (ROOT / "README.md").read_text())
 
 
+    def test_runtime_mapping_rows(self):
+        path = ROOT / "docs" / "runtime.md"
+        self.assertTrue(path.is_file(), "docs/runtime.md missing")
+        text = path.read_text()
+        lines = text.splitlines()
+        start = next(i for i, l in enumerate(lines) if l.lower().startswith("| step"))
+        firsts = []
+        for l in lines[start + 2:]:
+            if not l.startswith("|"):
+                break
+            firsts.append(l.split("|")[1].strip().lower())
+        for step in ("specs review", "plan approval", "coordinator", "task validation", "code review",
+                     "PR-fix", "wait/messages", "board"):
+            self.assertTrue(any(step.lower() in c for c in firsts), step)
+        for s in ("flowy runtime", "flowy-review engine", "flowy doc-review"):
+            self.assertIn(s, text)
+
+    def test_harness_mode_pointer(self):
+        text = (ROOT / "docs" / "harness-mode.md").read_text()
+        lines = [l for l in text.splitlines() if l.strip()]
+        self.assertLessEqual(len(lines), 3)
+        self.assertIn("runtime.md", text)
+
+
 if __name__ == "__main__":
     unittest.main()

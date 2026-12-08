@@ -1,11 +1,11 @@
 ---
 name: flowy-pr-fixer
-description: Handles review feedback on a PR made by flowy-task (or any PR in a repo with a flowy workspace) - collects unresolved review threads and comments, starts a fixer companion (role fixer, escalation role when escalated) that fixes code or drafts replies, validates with flowy-validate, pushes, and posts the replies only after the developer approves them. Use when asked to address, fix or answer PR comments or review feedback.
+description: Handles review feedback on a PR made by flowy-task (or any PR in a repo with a flowy workspace) - collects unresolved review threads and comments, starts a fixer (an `implementer` subagent; a `flowy-spawn` companion in agterm) that fixes code or drafts replies, validates with flowy-validate, pushes, and posts the replies only after the developer approves them. Use when asked to address, fix or answer PR comments or review feedback.
 ---
 
 # flowy-pr-fixer
 
-Arguments: PR number (default: the PR of the current branch), optional `--model opus` (start with the escalation role), `--only C1,C3` (subset). Needs agterm. This session coordinates only: it never reads code or comments in full; the fixer does.
+Arguments: PR number (default: the PR of the current branch), optional `--model opus` (start with the escalation role), `--only C1,C3` (subset). Runtime: `~/git/flowy/bin/flowy runtime` (see `~/git/flowy/docs/runtime.md`). This session coordinates only: it never reads code or comments in full; the fixer does.
 
 ## 1. Locate
 0. Task folders are in the flowy workspace, outside the repo. Run `~/git/flowy/bin/flowy ws` in the repo first. It prints the workspace (`FLOWY_WS_DIR`) and `FLOWY_FEATURES=<absolute path>`; `<features>` below means that path. Write it out literally in every command (shell variables do not persist between commands). If `flowy ws` fails, stop and tell the user the repo has no flowy workspace (`flowy list`).
@@ -15,23 +15,29 @@ Arguments: PR number (default: the PR of the current branch), optional `--model 
 4. `~/git/flowy/bin/flowy-pr-comments <pr> <task-dir>` (skips resolved threads, already handled items and the PR owner's own comments; an owner comment starting with `/fix` is kept as an instruction). 0 items → report "nothing open" and stop.
 5. Update `state.md` (phase `fixing`), log the item count. Board: a new `pr-<n>` folder first gets `~/git/flowy/bin/flowy-state <feature-dir> init --title "<PR title>"` and `task 1 branch=<head> base=<base> pr=<pr>`; then `~/git/flowy/bin/flowy-state <feature-dir> task <n> stage=pr-review note="fixing round <k>: <count> items"`.
 
-## 2. Fixer companion
+## 2. Fixer
+Fill the brief (the `fill.sh` call below), then:
 ```sh
 export FLOWY_TASK_DIR=<absolute task dir>; k=<round: 1 + number of existing pr/round-*.md>
 mkdir -p $FLOWY_TASK_DIR/.run
 ~/.claude/skills/flowy-task/scripts/fill.sh ~/.claude/skills/flowy-pr-fixer/fixer.md $FLOWY_TASK_DIR/.run/pr-fixer.md \
-  TASK_DIR=$FLOWY_TASK_DIR PR=<pr> ROUND=$k ONLY="<ids or all>" MAIN="$AGTERM_SESSION_ID:$AGTERM_PANE_ID"
+  TASK_DIR=$FLOWY_TASK_DIR PR=<pr> ROUND=$k ONLY="<ids or all>" MAIN="none"
+```
+**Core path:** start an `implementer` subagent with `$FLOWY_TASK_DIR/.run/pr-fixer.md` as its prompt (`model: opus` for `--model opus` or escalation). Its final reply is the result; there is no `flowy-msg` wait.
+- `PR-FIXED <round file>` → 3.
+- `ESCALATE <reason>` → rerun this step with `model: opus` and the same round (it continues from the round file). Already escalated → show the reason to the user and stop.
+- `ASK C<i>: <text>` → a question only the developer can answer (intent, product, scope): ask the user, then rerun the subagent with the answer appended to the brief.
+
+**Extension point: agterm.** When `flowy runtime` prints `agterm`, fill `MAIN="$AGTERM_SESSION_ID:$AGTERM_PANE_ID"` and start the companion instead:
+```sh
 FX=$(~/git/flowy/bin/flowy-spawn --name pr-fixer --role fixer --step pr-fix --profile implementer --brief $FLOWY_TASK_DIR/.run/pr-fixer.md)
 ```
-`--model opus` or escalation → `--role escalation --step pr-fix-escalated`.
-Wait (`~/git/flowy/bin/flowy-msg read`, loop):
-- `PR-FIXED <round file>` → 3.
-- `ESCALATE <reason>` → close it, restart this step with the escalation role and the same round (it continues from the round file). Already escalated → show the reason to the user and stop.
-- `ASK C<i>: <text>` → a question only the developer can answer (intent, product, scope): ask the user, reply `ANSWER <text>`.
+`--model opus` or escalation → `--role escalation --step pr-fix-escalated`. Wait with `~/git/flowy/bin/flowy-msg read` (loop) for the same three messages; reply to `ASK` with `ANSWER <text>` and close the companion when escalating.
 
 ## 3. Validate and push
 1. If the round changed code: load `flowy-validate` with `--task-dir <task-dir> --scope touched`, then once more with `--scope full` when the fixes touched shared code (repositories, `pkg/customer`, migrations, `api/`). `FAILED` → stop, report.
-2. Send `DONE` to the fixer and close it. `git add -A && git commit -m "$(~/git/flowy/bin/flowy-commit-msg --type fix --scope <scope> --ticket <KEY> --summary 'address review comments (round <k>)')"`, `git push` (never force).
+2. Agterm only: send `DONE` to the fixer and close it.
+3. Both paths: `git add -A && git commit -m "$(~/git/flowy/bin/flowy-commit-msg --type fix --scope <scope> --ticket <KEY> --summary 'address review comments (round <k>)')"`, `git push` (never force).
 
 ## 4. Replies (the developer approves first)
 Show the round file's table (C-id, decision, one-line summary) and the draft replies; `~/git/flowy/bin/flowy-state <feature-dir> need replies-<pr> "approve PR #<pr> replies" --task <n>` (`done` after the answer); ask in one AskUserQuestion: post all / let me edit (`<task-dir>/pr/replies.json`, set `approved`) / post none. "Post all" → set `approved: true` on every entry. Then `~/git/flowy/bin/flowy-pr-post <pr> <task-dir>`. Never resolve threads, request reviewers or mark ready-for-review unless the user says so.

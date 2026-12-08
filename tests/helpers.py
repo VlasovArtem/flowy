@@ -35,6 +35,17 @@ def write(base, rel, text):
     return p
 
 
+def stub_bin(tmp, names):
+    """Create executable no-op scripts named `names` in `tmp`; returns the directory."""
+    d = pathlib.Path(tmp)
+    d.mkdir(parents=True, exist_ok=True)
+    for n in names:
+        p = d / n
+        p.write_text("#!/bin/sh\nexit 0\n")
+        p.chmod(0o755)
+    return d
+
+
 def load_version_module():
     """bin/flowy_version.py loaded by path (it is not a package)."""
     loader = SourceFileLoader("flowy_version", str(BIN / "flowy_version.py"))
