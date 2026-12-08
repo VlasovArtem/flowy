@@ -45,14 +45,22 @@ def yaml_path(d):
 
 
 def role_config(path):
-    if not path:
-        return {}
-    try:
-        r = subprocess.run(["yq", "-o=json", ".agents.spec_lint // {}", str(path)], capture_output=True, text=True)
-        cfg = json.loads(r.stdout) if r.returncode == 0 else {}
-    except (OSError, ValueError):
-        return {}
-    return cfg if isinstance(cfg, dict) else {}
+    cfg = {}
+    if path:
+        try:
+            r = subprocess.run(["yq", "-o=json", ".agents.spec_lint // {}", str(path)], capture_output=True, text=True)
+            parsed = json.loads(r.stdout) if r.returncode == 0 else {}
+            cfg = parsed if isinstance(parsed, dict) else {}
+        except (OSError, ValueError):
+            cfg = {}
+    if not cfg:
+        sys.path.insert(0, str(FL / "bin"))
+        import flowy_agents
+        try:
+            cfg = dict(flowy_agents.load_agents(flowy_agents.agents_path(pathlib.Path.home())).get("spec_lint") or {})
+        except (OSError, ValueError):
+            cfg = {}
+    return cfg
 
 
 def section(text, title):

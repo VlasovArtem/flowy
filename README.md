@@ -35,7 +35,9 @@ flowy upgrade-notes          # the `### Upgrade` steps of CHANGELOG.md between t
 
 Or let Claude do it: run `/flowy` in the service repo; it previews the detected config, asks the rest and runs the same commands.
 
-`flowy init` scans for local Claude, Codex and Agy accounts and lets you choose global primaries and backups. Any workspace can replace the whole global order with its own selection. Use `flowy doctor` to recheck the effective selections. [Agent account setup](docs/config.md#agent-accounts)
+`flowy init` links skills for Claude Code, Codex, and Agy and lets you choose global primaries and backups. Any workspace can replace the whole global order with its own selection. Use `flowy doctor` to recheck the effective selections. [Agent account setup](docs/config.md#agent-accounts)
+
+If an agent runs out of quota, pause its session and run `flowy resume <feature>` from the service repo. Flowy saves a handoff, checks the configured accounts in order, and starts a fresh session with the first ready account using the workspace's configured `agents` models (`orchestrator` for planning, `runner`/`coordinator` for execution, or provider defaults). Use `--agent=codex` to choose primary Codex or `--agent=codex_1` to choose its first backup. Tab completion offers active features from the current workspace. [Resume details](docs/config.md#resume-a-feature)
 
 `flowy workspace add` detects the GitHub repo, the base branch and the stack (Go, Flutter, Node, Python, Rust; first-level folders for a monorepo) and writes `workspaces/<name>/flowy.yaml` as a new git repo. Every question has a flag (`flowy workspace add --help`), and `--print` shows the config without writing it. All keys are described in [docs/config.md](docs/config.md).
 
@@ -128,7 +130,7 @@ flowchart LR
 
 ## Components
 
-### Skills (`~/.claude/skills/`)
+### Skills
 
 | Skill | Runs as | What it does |
 |---|---|---|
@@ -172,6 +174,7 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 | `flowy-review` | Runs the code review: `revmux` when installed, else the builtin engine (`engine` prints which). |
 | `flowy-state` | Writes `state.json`, the machine-readable state the board reads (locked, atomic). |
 | `flowy`, `flowy-setup.py` | `ws` (workspace of the current repo), `list`, `board`, `init`, `workspace add`, `workspace update <name>`, `doctor`, `runtime`, `doc-review`, `report [--since 30d]` (findings per stage and lens across the workspace). |
+| `flowy resume`, `flowy features` | Resume a saved feature on an available account and list active features in the current workspace. |
 | `flowy-pr-comments`, `flowy-pr-post` | Collect unresolved PR feedback, skipping items already handled. Post only the replies marked approved, and never resolve threads. |
 
 ### Hooks (`~/.claude/settings.json`)
@@ -301,12 +304,12 @@ features/<KEY>_<slug>/
 
 ## Models and cost
 
-Set per workspace in `agents:` (see [docs/config.md](docs/config.md)). `flowy workspace add` writes these defaults:
+Set per workspace in `agents:` (see [docs/config.md](docs/config.md)). The same role settings are also used by `flowy resume` (`orchestrator` for planning, `runner`/`coordinator` for execution, with provider defaults as fallback). `flowy workspace add` writes these defaults:
 
 | Role | Default |
 |---|---|
 | orchestrator (the session you run /flowy-feature in), escalation, reviewer_heavy | Claude Opus |
-| coordinator, implementer, fixer, reviewer | Claude Sonnet |
+| runner, coordinator, implementer, fixer, reviewer | Claude Sonnet |
 | second_reviewer | Codex (or `openai`, `claude`, `none`) |
 | locator agent | Claude Haiku |
 | spec_lint (flowy-spec-lint), judge | Claude Haiku (judge may be jev) |

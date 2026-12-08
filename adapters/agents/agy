@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# agy <brief> <model> <effort> [ignored]... : print an Agy companion launch command.
+# The second-reviewer brief returns findings through a file in the task directory.
+set -euo pipefail
+brief=$1 model=$2 effort=$3
+q() { printf '%q' "$1"; }
+line="exec $(q "${FLOWY_AGY_BIN:-agy}") --sandbox --add-dir $(q "$(dirname "$brief")/..")"
+if [ -n "$model" ]; then line+=" --model $(q "$model")"; fi
+if [ -n "$effort" ]; then line+=" --effort $(q "$effort")"; fi
+echo "$line --prompt-interactive \"\$(cat $(q "$brief"))\""

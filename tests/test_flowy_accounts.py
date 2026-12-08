@@ -69,7 +69,14 @@ class FlowyAccountsTest(unittest.TestCase):
                 self.assertNotIn("[personal] Primary Codex", output.getvalue())
                 self.assertNotIn("[personal] Backup Claude", output.getvalue())
                 self.assertNotIn("Primary Agy", output.getvalue())
-                (home / ".claude-work").rmdir()
+                personal = workspaces / "personal" / "flowy.yaml"
+                data = json.loads(personal.read_text())
+                data["agents"] = {"orchestrator": {"provider": "claude", "model": "\x1b[C" * 3}}
+                personal.write_text(json.dumps(data))
+                self.assertEqual(setup.cmd_doctor(args), 1)
+                self.assertIn("FAIL [personal] agents.orchestrator.model", output.getvalue())
+                self.assertNotIn("\x1b[C", output.getvalue())
+                (home / ".claude-work").rename(home / "removed-claude-profile")
                 (home / ".claude-new").mkdir()
                 self.assertEqual(setup.cmd_doctor(args), 1)
                 self.assertIn("FAIL [work] Primary Claude (~/.claude-work): profile directory missing", output.getvalue())
@@ -176,9 +183,51 @@ class FlowyAccountsTest(unittest.TestCase):
                 self.assertEqual(setup.cmd_workspace_add(args), 0)
                 self.assertIn('  claude: ["~/.claude-work", "default"]', output.getvalue())
                 self.assertIn('  agy: ["~/.agy-work"]', output.getvalue())
+                self.assertNotIn("resume_models:", output.getvalue())
+                for role in setup.DEFAULT_AGENTS:
+                    self.assertIn(f"\n  {role}: {{provider:", output.getvalue())
                 self.assertNotIn("\n  codex: ", output.getvalue())
                 self.assertFalse(setup.WSROOT.exists())
                 scan.assert_not_called()
+
+    def test_role_picker_keeps_existing_runner_fallback_and_custom_roles(self):
+        setup = test_flowy_setup.FlowySetupTest()._load()
+        current = {
+            "coordinator": {"provider": "claude", "model": "sonnet", "effort": "low"},
+            "second_reviewer": {"provider": "codex", "model": "gpt-6-luna", "effort": "high"},
+            "tester": {"provider": "claude", "model": "custom"},
+        }
+        args = types.SimpleNamespace(yes=False, second_reviewer=None, second_model=None,
+                                     implementer=None, judge=None, agent_role=["second_reviewer:agy"])
+        with patch.object(setup, "TTY", True), patch.object(setup.flowy_picker, "pick", return_value=0) as picker:
+            roles = setup.workspace_roles(args, current)
+        self.assertEqual(roles["runner"], current["coordinator"])
+        self.assertEqual(roles["tester"], current["tester"])
+        self.assertEqual(roles["second_reviewer"], {"provider": "agy", "model": "gemini-4-hydrogen-medium"})
+        self.assertIn("spec_lint", roles)
+        self.assertTrue(any("second_reviewer — agy" in line for line in picker.call_args.args[1]))
+        args.agent_role = ["coordinator:openai"]
+        with self.assertRaisesRegex(ValueError, "coordinator: choose one of claude, codex, agy"):
+            setup.workspace_roles(args, current)
+
+    def test_role_model_picker_rejects_arrow_keys_and_recovers_with_suggestion(self):
+        setup = test_flowy_setup.FlowySetupTest()._load()
+        args = types.SimpleNamespace(yes=False, second_reviewer=None, second_model=None,
+                                     implementer=None, judge=None)
+        current = {"orchestrator": {"provider": "claude", "model": "\x1b[C" * 3}}
+        with (patch.object(setup, "TTY", True),
+              patch.object(setup.flowy_picker, "pick", side_effect=[1, 0, 4, 2, 0, 0]) as picker,
+              patch.object(setup, "ask", return_value=r"\e[C"),
+              contextlib.redirect_stdout(io.StringIO()) as output):
+            roles = setup.workspace_roles(args, current, accounts={"claude": ["default"]})
+        self.assertEqual(roles["orchestrator"]["model"], "sonnet")
+        self.assertIn("Opus for complex plans; Sonnet for routine changes", output.getvalue())
+        self.assertEqual(output.getvalue().count("terminal key sequences"), 2)
+        self.assertIn("sonnet — Everyday implementation", picker.call_args_list[2].args[1][2])
+        args.yes = True
+        args.agent_role = ["orchestrator:claude:\x1b[C"]
+        with self.assertRaisesRegex(ValueError, "agents.orchestrator.model"):
+            setup.workspace_roles(args, {})
 
     def test_probes_use_profile_environment_and_hide_raw_output(self):
         accounts = test_flowy_setup.FlowySetupTest()._load().flowy_accounts
@@ -195,7 +244,7 @@ class FlowyAccountsTest(unittest.TestCase):
                                          "GEMINI_API_KEY": "test-key"}, clear=True),
                   patch.object(accounts.shutil, "which", side_effect=lambda command: command),
                   patch.object(accounts.subprocess, "run",
-                               side_effect=lambda command, **_: responses[command[0]]) as run):
+                               side_effect=lambda command, **_: responses[Path(command[0]).name]) as run):
                 for provider, variable, key in (
                     ("claude", "CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY"),
                     ("codex", "CODEX_HOME", "OPENAI_API_KEY"),
