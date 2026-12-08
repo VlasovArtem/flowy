@@ -19,7 +19,7 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
 Every write also regenerates the Phase: line and the task table of state.md (when present) from
 state.json; all other text of state.md is left alone. Lock wait: FLOWY_STATE_LOCK_TIMEOUT seconds (5).
 """
-import datetime, fcntl, json, os, pathlib, re, subprocess, sys, time
+import datetime, fcntl, json, math, os, pathlib, re, subprocess, sys, time
 
 FEATURE_STAGES = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released"]
 TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "release-ready", "released",
@@ -42,26 +42,39 @@ def cells(line):
     return [c.strip() for c in line.strip().strip("|").split("|")]
 
 
+SEPARATOR = re.compile(r"^\|[\s:|-]+\|?$")
+
+
+def cell(c):
+    return re.sub(r"[\r\n]+", " ", str(c)).replace("|", "/")
+
+
 def render_md(st, text):
-    """state.md text with the Phase: line and the task table under it regenerated from st (pure)."""
+    """state.md text with the Phase: line and the task table under it regenerated from st (pure).
+    Line endings of the file (LF or CRLF) are kept; an unrecognised table header leaves the text untouched."""
+    eol = "\r\n" if "\r\n" in text else "\n"
     lines = text.splitlines(keepends=True)
     pi = next((i for i, l in enumerate(lines) if l.startswith("Phase:")), None)
     if pi is None:
         return text
+    phase_line = f"Phase: {st['phase']}{eol}" if st.get("phase") else None
     hi = pi + 1
     while hi < len(lines) and not lines[hi].strip():
         hi += 1
     if hi >= len(lines) or not lines[hi].lstrip().startswith("|"):
-        return text
+        if phase_line:
+            lines[pi] = phase_line
+        return "".join(lines)
     head = cells(lines[hi])
     if head not in (MD_COLUMNS, MD_COLUMNS + ["Note"]):
         print("flowy-state: state.md table header not recognised, left unchanged", file=sys.stderr)
         return text
-    end = hi + 1
+    first = hi + 2 if hi + 1 < len(lines) and SEPARATOR.match(lines[hi + 1].strip()) else hi + 1
+    end = first
     while end < len(lines) and lines[end].lstrip().startswith("|"):
         end += 1
     old = {}
-    for l in lines[hi + 2:end]:
+    for l in lines[first:end]:
         c = cells(l)
         if c and c[0]:
             old[c[0]] = c + ["-"] * (8 - len(c))
@@ -72,17 +85,23 @@ def render_md(st, text):
         o = old.get(n, [n] + ["-"] * 7)
         t = tasks.get(n)
         if t is None:
-            row = o[:7] + [o[7]]
+            row = o[:8]
         else:
             pr = t.get("pr")
-            pr_cell = o[3] if pr is not None and re.search(rf"(?<!\d){pr}(?!\d)", o[3]) else (str(pr) if pr is not None else "-")
+            pr_s = "" if pr is None else str(pr)
+            if not pr_s:
+                pr_cell = "-"
+            elif re.search(rf"(?<!\d){re.escape(pr_s)}(?!\d)", o[3]):
+                pr_cell = o[3]
+            else:
+                pr_cell = pr_s
             row = [n, t.get("stage") or "-", t.get("branch") or "-", pr_cell, o[4], o[5], o[6], t.get("note") or "-"]
-        rows.append("| " + " | ".join(c.replace("|", "/") for c in row) + " |\n")
-    new_head = "| " + " | ".join(MD_COLUMNS + ["Note"]) + " |\n"
-    new_sep = "|" + "---|" * 8 + "\n"
+        rows.append("| " + " | ".join(cell(c) for c in row) + " |" + eol)
+    new_head = "| " + " | ".join(MD_COLUMNS + ["Note"]) + " |" + eol
+    new_sep = "|" + "---|" * 8 + eol
     out = lines[:hi] + [new_head, new_sep] + rows + lines[end:]
-    if st.get("phase"):
-        out[pi] = f"Phase: {st['phase']}\n"
+    if phase_line:
+        out[pi] = phase_line
     return "".join(out)
 
 
@@ -91,15 +110,19 @@ def lock_exclusive(lock):
         timeout = float(os.environ.get("FLOWY_STATE_LOCK_TIMEOUT", "5"))
     except ValueError:
         timeout = 5.0
+    if not math.isfinite(timeout) or timeout < 0:
+        timeout = 5.0
     deadline = time.monotonic() + timeout
     while True:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return
-        except OSError:
+        except BlockingIOError:
             if time.monotonic() >= deadline:
                 die("lock busy")
             time.sleep(0.05)
+        except OSError as e:
+            die(f"cannot lock: {e}")
 
 
 def main():
@@ -168,18 +191,27 @@ def main():
         st["updated"] = now()
         md = fdir / "state.md"
         new_md = None
-        if md.exists():
-            old_md = md.read_text()
-            new_md = render_md(st, old_md)
-            if new_md == old_md:
-                new_md = None
+        try:
+            if md.exists():
+                with open(md, encoding="utf-8", newline="") as f:
+                    old_md = f.read()
+                new_md = render_md(st, old_md)
+                if new_md == old_md:
+                    new_md = None
+        except Exception as e:
+            print(f"flowy-state: state.md not regenerated: {e}", file=sys.stderr)
+            new_md = None
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(st, indent=1) + "\n")
         tmp.replace(path)
         if new_md is not None:
-            mtmp = md.with_suffix(".md.tmp")
-            mtmp.write_text(new_md)
-            mtmp.replace(md)
+            try:
+                mtmp = md.with_suffix(".md.tmp")
+                with open(mtmp, "w", encoding="utf-8", newline="") as f:
+                    f.write(new_md)
+                mtmp.replace(md)
+            except OSError as e:
+                print(f"flowy-state: state.md not regenerated: {e}", file=sys.stderr)
     print("ok")
 
 

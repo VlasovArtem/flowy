@@ -5,6 +5,7 @@ import os
 import pathlib
 import subprocess
 import tempfile
+import time
 import unittest
 
 from tests.helpers import BIN
@@ -172,6 +173,157 @@ class StateTest(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn("flowy-state: lock busy", r.stderr)
         self.assertNotIn("1", self.state()["tasks"])
+
+    def md_rows(self):
+        md = (self.dir / "state.md").read_text()
+        return md, [l for l in md.splitlines() if l.startswith("| ") and l.split("|")[1].strip().isdigit()]
+
+    def test_multiline_note_across_writes(self):
+        self.init(MD)
+        for _ in range(3):
+            r = self.st("task", "1", "note=line1\nline2\r\nline3|x", "branch=a\nb")
+            self.assertEqual(r.returncode, 0, r.stderr)
+        md, rows = self.md_rows()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(md.count("line1"), 1)
+        self.assertEqual(md.count("line2"), 1)
+        self.assertEqual(md[md.index("## AC"):], MD[MD.index("## AC"):])
+        cells = [c.strip() for c in rows[0].strip("|").split("|")]
+        self.assertEqual(len(cells), 8)
+        self.assertEqual(cells[-1], "line1 line2 line3/x")
+
+    def test_pr_special_chars(self):
+        self.init(MD)
+        for v in ("(", "[x", "a.b*"):
+            r = self.st("task", "1", f"pr={v}")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            _, rows = self.md_rows()
+            self.assertEqual([c.strip() for c in rows[0].strip("|").split("|")][3], v)
+        r = self.st("task", "1", "pr=")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        _, rows = self.md_rows()
+        self.assertEqual([c.strip() for c in rows[0].strip("|").split("|")][3], "-")
+
+    def test_pr_cell_keeps_url(self):
+        self.init(LEGACY_MD.replace("| Task | Status | PR | Notes |", "| Task | Phase | Branch | PR | Validation | Review | Cost |")
+                  .replace("|---|---|---|---|", "|---|---|---|---|---|---|---|")
+                  .replace("| 1 | merged | https://github.com/o/r/pull/9 | done |",
+                           "| 1 | merged | b | https://github.com/o/r/pull/9 | - | - | - |"))
+        r = self.st("task", "1", "pr=9")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        _, rows = self.md_rows()
+        self.assertEqual([c.strip() for c in rows[0].strip("|").split("|")][3], "https://github.com/o/r/pull/9")
+        r = self.st("task", "1", "pr=5")
+        _, rows = self.md_rows()
+        self.assertEqual([c.strip() for c in rows[0].strip("|").split("|")][3], "5")
+
+    def test_eight_column_header_kept(self):
+        md8 = MD.replace("| Cost |\n|---|---|---|---|---|---|---|", "| Cost | Note |\n|---|---|---|---|---|---|---|---|") \
+            .replace("| $1.20 |", "| $1.20 | hi |").replace("| 2 | planned | - | - | - | - | - |", "| 2 | planned | - | - | - | - | - | - |")
+        self.init(md8)
+        r = self.st("task", "1", "note=n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        md, rows = self.md_rows()
+        self.assertEqual(md.count("| Task | Phase | Branch | PR | Validation | Review | Cost | Note |"), 1)
+        self.assertEqual([c.strip() for c in rows[0].strip("|").split("|")][4:], ["green", "clean", "$1.20", "n"])
+
+    def test_bad_utf8_md_still_writes_json(self):
+        (self.dir / "state.md").write_bytes(b"Phase: running\n\xff\xfe\n")
+        r = self.st("init", "--title", "Demo")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.st("phase", "done")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("flowy-state: state.md not regenerated:", r.stderr)
+        self.assertEqual(self.state()["phase"], "done")
+        self.assertEqual((self.dir / "state.md").read_bytes(), b"Phase: running\n\xff\xfe\n")
+
+    def test_md_write_error_still_writes_json(self):
+        self.init(MD)
+        (self.dir / "state.md.tmp").mkdir()
+        r = self.st("phase", "done")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("flowy-state: state.md not regenerated:", r.stderr)
+        self.assertEqual(self.state()["phase"], "done")
+
+    def test_phase_updated_without_table(self):
+        self.init("# State\n\nPhase: running\n\n## Next\nfree text\n")
+        r = self.st("phase", "done")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.dir / "state.md").read_text(), "# State\n\nPhase: done\n\n## Next\nfree text\n")
+
+    def test_table_without_separator_keeps_first_row(self):
+        md = MD.replace("|---|---|---|---|---|---|---|\n", "", 1)
+        self.init(md)
+        r = self.st("task", "3", "stage=todo")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        _, rows = self.md_rows()
+        self.assertEqual([r_.split("|")[1].strip() for r_ in rows], ["1", "2", "3"])
+        self.assertEqual([c.strip() for c in rows[0].strip("|").split("|")][4:7], ["green", "clean", "$1.20"])
+
+    def test_lock_timeout_nan_and_negative_use_default(self):
+        self.init()
+        for v in ("nan", "-3"):
+            with open(self.dir / ".state.lock", "w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                t0 = time.monotonic()
+                r = self.st("task", "1", "stage=todo", env={"FLOWY_STATE_LOCK_TIMEOUT": v})
+                elapsed = time.monotonic() - t0
+            self.assertEqual(r.returncode, 2, v)
+            self.assertIn("flowy-state: lock busy", r.stderr)
+            self.assertGreater(elapsed, 3, v)
+
+    def test_crlf_preserved(self):
+        crlf = MD.replace("\n", "\r\n")
+        (self.dir / "state.md").write_bytes(crlf.encode())
+        self.assertEqual(self.st("init", "--title", "Demo").returncode, 0)
+        r = self.st("task", "1", "stage=ai-review", "note=a\nb")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        raw = (self.dir / "state.md").read_bytes()
+        self.assertNotIn(b"\r\r", raw)
+        self.assertEqual(raw.count(b"\n"), raw.count(b"\r\n"))
+        self.assertIn(b"ai-review", raw)
+        self.assertEqual(raw[raw.index(b"## AC"):], crlf.encode()[crlf.encode().index(b"## AC"):])
+
+    def test_stage_need_done(self):
+        self.init()
+        r = self.st("stage", "in-progress")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.state()["stage"], "in-progress")
+        r = self.st("stage", "nope")
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(self.state()["stage"], "in-progress")
+        self.assertEqual(self.st("need", "n1", "review PR", "--task", "2").returncode, 0)
+        self.assertEqual(self.st("need", "n2", "other").returncode, 0)
+        needs = {n["id"]: n for n in self.state()["needs"]}
+        self.assertEqual((needs["n1"]["text"], needs["n1"]["task"], needs["n2"]["task"]), ("review PR", "2", None))
+        self.assertEqual(self.st("need", "n1", "again").returncode, 0)
+        self.assertEqual([n["text"] for n in self.state()["needs"] if n["id"] == "n1"], ["again"])
+        self.assertEqual(self.st("done", "n1").returncode, 0)
+        self.assertEqual([n["id"] for n in self.state()["needs"]], ["n2"])
+        self.assertEqual(self.st("need", "only-id").returncode, 2)
+        self.assertEqual(self.st("done").returncode, 2)
+
+    def test_orchestrator_aliases(self):
+        self.init()
+        for cmd in ("orchestrator", "coordinator", "session"):
+            r = self.st(cmd, f"s-{cmd}", f"p-{cmd}")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(self.state()["orchestrator"], {"session": f"s-{cmd}", "pane": f"p-{cmd}"})
+        r = self.st("orchestrator", "only")
+        self.assertEqual(self.state()["orchestrator"], {"session": "only", "pane": None})
+        env = {"AGTERM_SESSION_ID": "envS", "AGTERM_PANE_ID": "envP"}
+        r = self.st("orchestrator", env=env)
+        self.assertEqual(self.state()["orchestrator"], {"session": "envS", "pane": "envP"})
+
+    def test_show_writes_nothing(self):
+        self.init(MD)
+        self.st("task", "1", "stage=todo")
+        before = [(self.dir / f).stat().st_mtime_ns for f in ("state.json", "state.md")]
+        time.sleep(0.05)
+        r = self.st("show")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["tasks"]["1"]["stage"], "todo")
+        self.assertEqual([(self.dir / f).stat().st_mtime_ns for f in ("state.json", "state.md")], before)
 
 
 if __name__ == "__main__":

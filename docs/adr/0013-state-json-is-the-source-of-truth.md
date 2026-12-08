@@ -12,7 +12,7 @@ The board reads `state.json`, written only through `bin/flowy-state`. But every 
 We will make `state.json` the single source of truth for stage, phase, branch, PR and note, and derive from facts instead of from model memory:
 - `flowy-state <dir> sync` reconciles `state.json` with GitHub (`gh pr view`), session liveness and the task list, and regenerates `state.md`'s `Phase:` line and task table; it never touches the free-text sections (AC → task, Verify checklist, Next).
 - `flowy-task-step state|branch|ship` (the ADR 0006 steps needed here) set stages as a side effect of the mechanical action; failure sets `blocked` with the error as note.
-- Claude Code hooks (`PostToolUse` on `git push`/`gh pr create`, `Stop`/`SessionEnd`) run `sync` / mark `stalled`; they never block and never call a model.
+- Claude Code hooks (`PostToolUse` on `git push`/`gh pr create`, `SessionEnd`) run `sync` / mark `stalled`; they never block and never call a model.
 - `sync` fetches facts (`gh`, liveness) without the state lock and applies changes under it with a per-task compare-and-set, so a slow `gh` never blocks writers.
 - On the core path `stalled` comes only from the `SessionEnd` hook (task found by git branch); `Stop` is never used for it.
 - New task stages `failed`, `blocked`, `stalled`; stages and their facts live in `docs/stages.md`.
