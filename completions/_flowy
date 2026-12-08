@@ -14,9 +14,9 @@ _flowy() {
     'ws:the workspace of the current repo'
     'list:workspaces with their repos'
     'board:the board TUI over all workspaces'
-    'init:link skills and agents into ~/.claude, add the hooks'
-    'workspace:create a workspace for the current repo'
-    'doctor:check tools, hooks and workspaces'
+    'init:set up Claude skills, hooks and global agent accounts'
+    'workspace:create or update a workspace'
+    'doctor:check tools, agent accounts, hooks and workspaces'
     'runtime:agterm or harness'
     'report:findings per stage and lens across features'
     'doc-review:how the developer reviews a plan or ADR'
@@ -33,17 +33,26 @@ _flowy() {
     ws)
       if (( CURRENT == 3 )); then
         local -a keys
-        keys=(name dir features repo)
+        keys=(name dir features repo effective_agent_accounts)
         _describe -t keys 'key (or a flowy.yaml path)' keys
       fi ;;
     workspace)
       if (( CURRENT == 3 )); then
-        _values 'subcommand' add
+        _values 'subcommand' add update
+      elif (( CURRENT == 4 )) && [[ $words[3] == update && $PREFIX != -* ]]; then
+        _flowy_workspaces
       else
-        _message 'flags: see flowy workspace add --help'
+        _arguments '--help[show all workspace options]' '--yes[do not ask]' '--print[preview the workspace YAML]' \
+          '--inherit-agent-accounts[use the global account order]' \
+          '*--claude-account[Claude account directory or default]:directory:_directories' \
+          '*--codex-account[Codex account directory or default]:directory:_directories' \
+          '*--agy-account[Agy account home or default]:directory:_directories'
       fi ;;
     init)
-      _arguments '--yes[do not ask]' ;;
+      _arguments '--yes[do not ask]' '--zsh-completion[add zsh completion]' \
+        '*--claude-account[Claude account directory or default]:directory:_directories' \
+        '*--codex-account[Codex account directory or default]:directory:_directories' \
+        '*--agy-account[Agy account home or default]:directory:_directories' ;;
     upgrade-notes)
       _arguments '--from[start version (exclusive)]:version:' '--to[end version (inclusive)]:version:' ;;
     report)

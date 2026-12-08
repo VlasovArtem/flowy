@@ -22,13 +22,16 @@ git clone <this repo> ~/git/flowy
 export PATH="$HOME/git/flowy/bin:$PATH"   # optional, for the `flowy` command
 
 cd ~/code/my-service
-flowy workspace add          # asks: name, GitHub repo, trackers, branches, commands, AI models
-flowy doctor                 # checks tools, hooks and workspaces
+flowy workspace add          # asks: name, GitHub repo, trackers, branches, commands, AI models, account order
+flowy workspace update <name> # edit workspace settings, with current values as defaults
+flowy doctor                 # checks tools, agent accounts, hooks and workspaces
 flowy version                # the installed version (VERSION); history in CHANGELOG.md
 flowy upgrade-notes          # the `### Upgrade` steps of CHANGELOG.md between two versions, oldest first (`--from`, `--to`)
 ```
 
 Or let Claude do it: run `/flowy` in the service repo; it previews the detected config, asks the rest and runs the same commands.
+
+`flowy init` scans for local Claude, Codex and Agy accounts and lets you choose global primaries and backups. Any workspace can replace the whole global order with its own selection. Use `flowy doctor` to recheck the effective selections. [Agent account setup](docs/config.md#agent-accounts)
 
 `flowy workspace add` detects the GitHub repo, the base branch and the stack (Go, Flutter, Node, Python, Rust; first-level folders for a monorepo) and writes `workspaces/<name>/flowy.yaml` as a new git repo. Every question has a flag (`flowy workspace add --help`), and `--print` shows the config without writing it. All keys are described in [docs/config.md](docs/config.md).
 
@@ -164,7 +167,7 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 | `flowy-spec-lint` | Haiku check of a feature's `0_specs.md` before planning (vague, missing, conflicting ACs; at most 10). Writes `spec-lint.json`; exit 0/1/2 for none/findings/error. See docs/config.md. |
 | `flowy-review` | Runs the code review: `revmux` when installed, else the builtin engine (`engine` prints which). |
 | `flowy-state` | Writes `state.json`, the machine-readable state the board reads (locked, atomic). |
-| `flowy`, `flowy-setup.py` | `ws` (workspace of the current repo), `list`, `board`, `init`, `workspace add`, `doctor`, `runtime`, `doc-review`, `report [--since 30d]` (findings per stage and lens across the workspace). |
+| `flowy`, `flowy-setup.py` | `ws` (workspace of the current repo), `list`, `board`, `init`, `workspace add`, `workspace update <name>`, `doctor`, `runtime`, `doc-review`, `report [--since 30d]` (findings per stage and lens across the workspace). |
 | `flowy-pr-comments`, `flowy-pr-post` | Collect unresolved PR feedback, skipping items already handled. Post only the replies marked approved, and never resolve threads. |
 
 ### Hooks (`~/.claude/settings.json`)

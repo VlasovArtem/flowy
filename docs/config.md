@@ -1,7 +1,8 @@
 # flowy.yaml reference
 
-One file per workspace: `~/git/flowy/workspaces/<name>/flowy.yaml`. `flowy workspace add` writes it;
-edit it by hand afterwards and commit in the workspace. Skills read values with
+One file per workspace: `~/git/flowy/workspaces/<name>/flowy.yaml`. Use `flowy workspace add` to create
+it and `flowy workspace update <name>` to edit the setup choices. You can also edit it by hand and commit
+in the workspace. Skills read values with
 `~/git/flowy/bin/flowy ws <dotted.key>` from inside the service repo.
 
 It holds workflow facts only. Code style and conventions stay in the repo's CLAUDE.md / AGENTS.md;
@@ -97,6 +98,37 @@ read_guard:
   max_lines: 300                    # 0 turns the hook off
   models: [opus, sonnet]            # sessions whose model name contains one of these
 ```
+
+## Agent accounts
+
+`flowy init` checks the default Claude, Codex and Agy logins, the active `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, folders named `~/.claude-*` and `~/.codex-*`, alternate homes named `~/.agy-*` containing `.gemini/antigravity-cli`, and profiles already named in Flowy configuration. Each provider with a signed-in or saved profile has a numbered primary selector and checkboxes for backups. Enter numbers to toggle the backups, then press Enter to keep the checked accounts. Saved selections appear in parentheses.
+
+Init saves the global order in `~/.config/flowy/accounts.json` (or `$XDG_CONFIG_HOME/flowy/accounts.json`). It applies to every existing and future workspace that has no account selections of its own. Existing saved entries are shown as the current global choices. In non-interactive mode, existing selections and explicit flags determine the order.
+
+Any account under a workspace's `agent_accounts` replaces the entire global order for that workspace. For example, a workspace with only a primary Claude account uses just that account. The first entry per provider is primary and the rest are backups. The provider order is Claude, Codex, then Agy.
+
+```yaml
+agent_accounts:
+  claude: ["~/.claude-work", "~/.claude-work-backup"]
+  codex: ["~/.codex-work"]
+  agy: ["~/.agy-work"]
+```
+
+Use `flowy workspace add` for a new workspace or `flowy workspace update <name>` for an existing one. Both use the same account selector. Update shows current settings and previews the YAML before saving. To restore inheritance, choose the global order in the prompts or use `--inherit-agent-accounts`. Repeat each provider's flag in primary-to-backup order to set it explicitly:
+
+```sh
+flowy workspace add \
+  --claude-account ~/.claude-work --claude-account ~/.claude-work-backup \
+  --codex-account ~/.codex-work --agy-account ~/.agy-work
+```
+
+The same account flags work with `flowy init` for the global order. Pass `none` as a provider's sole flag value to clear it. Selectors can be `default`, an absolute path, or a path starting with `~/`. Selecting `default` uses that CLI's default profile.
+
+Claude directories are selected through `CLAUDE_CONFIG_DIR` and Codex directories through `CODEX_HOME`. An Agy backup is a separate home directory. Sign in there first with `HOME="$HOME/.agy-work" agy`. Agy's check uses `agy usage --json` and requires v1.5.22 or later. Each sign-in is managed by its CLI.
+
+`flowy doctor` reports local discovery and checks each workspace's effective account order. An unavailable selection makes doctor fail and names the workspace. An unavailable unselected profile is informational. `flowy ws effective_agent_accounts` prints the resolved order as JSON. Separate profiles can still use the same underlying account or quota.
+
+The resolved account order is available for a future failover launcher.
 
 ## Providers (`adapters/agents/`)
 

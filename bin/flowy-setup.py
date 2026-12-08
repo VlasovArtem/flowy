@@ -4,13 +4,14 @@
 Interactive on a terminal; with --yes (or without a terminal) it takes the flags and the
 detected defaults, so an agent can run it too. Nothing is written before the summary is
 confirmed. Requires Python 3.11+, git and yq."""
-import argparse, datetime, json, os, pathlib, re, shutil, subprocess, sys
+import argparse, datetime, json, os, pathlib, re, shutil, subprocess, sys, tempfile
 
 HOME = pathlib.Path.home()
 FL = pathlib.Path(__file__).resolve().parent.parent
 WSROOT = FL / "workspaces"
 sys.path.insert(0, str(FL / "bin"))
 import flowy_version  # noqa: E402
+import flowy_accounts  # noqa: E402
 SETTINGS = HOME / ".claude" / "settings.json"
 TTY = sys.stdin.isatty()
 
@@ -44,7 +45,7 @@ def run(*cmd, cwd=None):
 def ask(question, default="", yes=False):
     if yes or not TTY:
         return default
-    d = f" [{default}]" if default else ""
+    d = f" ({default})" if default else ""
     a = input(f"{question}{d}: ").strip()
     return a or default
 
@@ -247,6 +248,12 @@ def render_yaml(a):
         note = f"   # {ROLE_NOTES[role]}" if role in ROLE_NOTES else ""
         extra = ", yes: 0.7, no: 0.3" + (", fallback: claude, fallback_model: claude-haiku-5-5" if prov == "jev" else "") if role == "judge" else ""
         L.append(f"  {role}: {{provider: {prov}, model: {q(model)}{extra}}}{note}")
+    if accounts := a.get("agent_accounts"):
+        L += ["", "agent_accounts:      # first account per provider is primary, followed by backups"]
+        for provider in flowy_accounts.PROVIDERS:
+            if provider in accounts:
+                selectors = ", ".join(json.dumps(tilde(p), ensure_ascii=False) for p in accounts[provider])
+                L.append(f"  {provider}: [{selectors}]")
     L += ["", "runtime: auto          # auto (agterm companions if inside agterm, else harness subagents) | agterm | harness",
           "review:", "  default: standard", "  engine: auto         # auto (revmux if installed, else builtin) | revmux | builtin",
           "budget:", f"  default_usd: {a['budget']}", "  stop_factor: 1.5",
@@ -287,8 +294,125 @@ def install_completion(rc):
 
 
 # ---------------------------------------------------------------- commands
+def account_flags(o):
+    selections = {provider: ([] if values == ["none"] else values) for provider in flowy_accounts.PROVIDERS
+                  if (values := getattr(o, f"{provider}_account", None)) is not None}
+    return flowy_accounts.normalize_accounts(selections, HOME)
+
+
+def known_accounts(*account_lists):
+    known = list(account_lists)
+    if shutil.which("yq"):
+        for path in sorted(WSROOT.glob("*/flowy.yaml")):
+            try:
+                configured = json.loads(run("yq", "-o=json", ".agent_accounts // {}", str(path)) or "{}")
+                known.append(flowy_accounts.normalize_accounts(configured, HOME))
+            except (OSError, ValueError):
+                continue  # doctor reports malformed workspace configuration
+    return flowy_accounts.merge_accounts(*known)
+
+
+def pick_accounts(current, overrides, statuses):
+    selected = {**current, **overrides}
+    for provider, (label, *_) in flowy_accounts.PROVIDERS.items():
+        if provider in overrides:
+            continue
+        previous = current.get(provider, [])
+        paths = list(dict.fromkeys(previous + [
+            path for (kind, path), status in statuses.items()
+            if kind == provider and status == flowy_accounts.SIGNED_IN
+        ]))
+        if not paths:
+            continue
+
+        def display(path):
+            return flowy_accounts.display_profile(provider, path, HOME)
+
+        def option(path):
+            status = statuses[provider, path]
+            return display(path) if status == flowy_accounts.SIGNED_IN else f"{display(path)} ({status})"
+
+        primary = previous[0] if previous else None
+        default = paths.index(primary) + 1 if primary else 0
+        print(f"\n{label} accounts")
+        print("  0. None")
+        for i, path in enumerate(paths, 1):
+            print(f"  {i}. {option(path)}")
+        while True:
+            answer = input(f"Primary {label} ({display(primary) if primary else 'none'}): ").strip()
+            choice = answer or str(default)
+            if choice in {str(i) for i in range(len(paths) + 1)}:
+                break
+            print("  Enter an account number.")
+        if choice == "0":
+            selected.pop(provider, None)
+            continue
+        primary = paths[int(choice) - 1]
+        paths.remove(primary)
+        backups = [path for path in previous[1:] if path != primary]
+        if paths:
+            saved = ", ".join(map(display, backups)) or "none"
+            print(f"Additional {label} accounts ({saved})")
+            while True:
+                for i, path in enumerate(paths, 1):
+                    mark = "x" if path in backups else " "
+                    print(f"  {i}. [{mark}] {option(path)}")
+                answer = input("Toggle by number (space-separated), or press Enter to keep the checked accounts: ").split()
+                if not answer:
+                    break
+                indices = {str(i): path for i, path in enumerate(paths, 1)}
+                if not all(number in indices for number in answer):
+                    print("  Enter account numbers from the list.")
+                    continue
+                for number in dict.fromkeys(answer):
+                    path = indices[number]
+                    if path in backups:
+                        backups.remove(path)
+                    else:
+                        backups.append(path)
+        selected[provider] = [primary, *backups]
+    return {provider: paths for provider, paths in selected.items() if paths}
+
+
+def choose_workspace_accounts(o, current):
+    overrides = account_flags(o)
+    if getattr(o, "inherit_agent_accounts", False):
+        if overrides:
+            raise ValueError("--inherit-agent-accounts cannot be combined with account flags")
+        return {}
+    if o.yes or not TTY:
+        return {p: paths for p, paths in {**current, **overrides}.items() if paths}
+    global_accounts = flowy_accounts.load_accounts(flowy_accounts.account_path(HOME), HOME)
+    statuses = flowy_accounts.scan(known_accounts(global_accounts, current, overrides), HOME)
+    flowy_accounts.report_inventory(statuses, HOME)
+    if not any(current.values()) and not overrides and flowy_accounts.SIGNED_IN not in statuses.values():
+        return {}
+    if not overrides and not confirm(
+            f"Choose workspace accounts (current: {'workspace' if any(current.values()) else 'global'})",
+            default=any(current.values())):
+        return {}
+    return pick_accounts(current, overrides, statuses)
+
+
 def cmd_init(o):
     print(f"flowy engine: {FL}")
+    account_path = flowy_accounts.account_path(HOME)
+    try:
+        saved = flowy_accounts.load_accounts(account_path, HOME)
+        overrides = account_flags(o)
+    except (OSError, ValueError) as err:
+        print(f"flowy: {account_path}: {err}", file=sys.stderr)
+        return 2
+    statuses = flowy_accounts.scan(known_accounts(saved, overrides), HOME)
+    flowy_accounts.report_inventory(statuses, HOME)
+    print("The global agent account order affects all existing and future workspaces without their own account selections.")
+    if TTY and not o.yes:
+        accounts = pick_accounts(saved, overrides, statuses)
+    else:
+        accounts = {p: paths for p, paths in {**saved, **overrides}.items() if paths}
+    accounts_changed = accounts != saved
+    if accounts_changed:
+        print(f"- save global agent account order to {tilde(account_path)}")
     links = []
     for d in sorted((FL / "skills").iterdir()):
         if d.is_dir():
@@ -328,10 +452,10 @@ def cmd_init(o):
     want_comp = False
     if rc:
         print(f"- {rc}: zsh completion for flowy is not set up (optional)")
-    if not todo and not changed and not rc:
+    if not todo and not changed and not rc and not accounts_changed:
         print("Nothing to do.")
         return 0
-    if (todo or changed) and not confirm("Apply?", o.yes):
+    if (todo or changed or accounts_changed) and not confirm("Apply?", o.yes):
         return 1
     if rc:
         want_comp = o.zsh_completion or confirm(f"Add zsh completion to {tilde(rc)}?", o.yes, default=False)
@@ -353,6 +477,13 @@ def cmd_init(o):
         print(f"  updated {tilde(SETTINGS)}")
     if want_comp:
         install_completion(rc)
+    if accounts_changed:
+        try:
+            flowy_accounts.save_accounts(account_path, accounts)
+        except OSError as err:
+            print(f"flowy: {account_path}: {err}", file=sys.stderr)
+            return 1
+        print(f"  updated {tilde(account_path)}")
     print(f"Done. Optional: add {FL / 'bin'} to PATH. Next: `flowy workspace add` in a service repo.")
     return 0
 
@@ -433,6 +564,11 @@ def cmd_workspace_add(o):
         prov, _, model = o.implementer.partition(":")
         agents["implementer"] = agents["fixer"] = (prov, model)
     a["agents"] = agents
+    try:
+        a["agent_accounts"] = choose_workspace_accounts(o, {})
+    except (OSError, ValueError) as err:
+        print(f"flowy: agent accounts: {err}", file=sys.stderr)
+        return 2
     a["budget"] = o.budget or ask("Default budget per feature, USD", "15", o.yes)
 
     text = render_yaml(a)
@@ -456,6 +592,166 @@ def cmd_workspace_add(o):
     return 0
 
 
+def workspace_updates(o, cfg):
+    changes = {}
+
+    def value(path, default=""):
+        node = cfg
+        for key in path.split("."):
+            node = node.get(key) if isinstance(node, dict) else None
+        return default if node is None else node
+
+    def edit(path, question, flag, *, clear=False):
+        old = str(value(path))
+        supplied = getattr(o, flag)
+        new = supplied if supplied is not None else ask(question, old, o.yes)
+        if new != old:
+            changes[path] = None if clear and new in ("", "-") else new
+
+    edit("github.repo", "GitHub repo (owner/name, - to clear)", "github", clear=True)
+    token = str(value("github.token_cmd"))
+    gh_account = token.removeprefix("gh auth token -u ") if token.startswith("gh auth token -u ") else ""
+    new_gh_account = o.gh_account if o.gh_account is not None else ask(
+        "gh account (- to use the active account)", gh_account, o.yes)
+    if new_gh_account != gh_account or o.gh_account == "":
+        changes["github.token_cmd"] = f"gh auth token -u {new_gh_account}" if new_gh_account not in ("", "-") else None
+    trackers = {}
+    for tracker in value("trackers", []):
+        if tracker.get("type") == "jira":
+            site = f"@{tracker['site']}" if tracker.get("site") else ""
+            trackers[f"jira:{tracker['project']}{site}"] = tracker
+        elif tracker.get("type") == "github":
+            trackers[f"github:{tracker['repo']}" if tracker.get("repo") else "github"] = tracker
+    current_trackers = ",".join(trackers) or "none"
+    specs = o.tracker or ask(
+        "Trackers, comma-separated (jira:<PROJECT>[@site] | github | none)", current_trackers, o.yes).split(",")
+    specs = [spec.strip() for spec in specs if spec.strip()]
+    if specs != current_trackers.split(","):
+        # A tracker that stays selected retains its matching rules and other settings.
+        changes["trackers"] = [t for spec in specs if (t := trackers.get(spec) or parse_tracker(spec))]
+
+    edit("git.base", "PR base branch", "base")
+    edit("git.integration", "Integration branch (- for none)", "integration", clear=True)
+    edit("git.branch", "Branch pattern", "branch")
+
+    second_path = "agents.second_reviewer"
+    second = str(value(f"{second_path}.provider", "none"))
+    new_second = o.second_reviewer or ask("Second reviewer (codex | openai | claude | none)", second, o.yes)
+    if new_second not in ("codex", "openai", "claude", "none"):
+        raise ValueError("--second-reviewer codex | openai | claude | none")
+    if new_second != second:
+        changes[f"{second_path}.provider"] = new_second
+        changes[f"{second_path}.model"] = ""
+    if new_second != "none" or o.second_model is not None:
+        old_model = str(value(f"{second_path}.model"))
+        default_model = old_model if new_second == second else ""
+        new_model = o.second_model if o.second_model is not None else ask(
+            "Second reviewer model (- for provider default)", default_model, o.yes)
+        if new_model != default_model or o.second_model is not None:
+            changes[f"{second_path}.model"] = "" if new_model == "-" else new_model
+
+    implementer = f"{value('agents.implementer.provider', 'claude')}:{value('agents.implementer.model')}"
+    new_implementer = o.implementer or ask("Implementer and fixer (provider:model)", implementer, o.yes)
+    if new_implementer != implementer or o.implementer is not None:
+        provider, sep, model = new_implementer.partition(":")
+        if not sep or not provider:
+            raise ValueError("--implementer expects provider:model")
+        for role in ("implementer", "fixer"):
+            changes[f"agents.{role}.provider"] = provider
+            changes[f"agents.{role}.model"] = model
+
+    judge = str(value("agents.judge.provider", "claude"))
+    new_judge = o.judge or ask("Judge for yes/no checks (claude | jev)", judge, o.yes)
+    if new_judge not in ("claude", "jev"):
+        raise ValueError("--judge claude | jev")
+    if new_judge != judge:
+        changes["agents.judge.provider"] = new_judge
+        changes["agents.judge.model"] = "jev-1.14.0" if new_judge == "jev" else DEFAULT_AGENTS["judge"][1]
+        if new_judge == "jev":
+            changes["agents.judge.fallback"] = "claude"
+            changes["agents.judge.fallback_model"] = DEFAULT_AGENTS["judge"][1]
+
+    budget = str(value("budget.default_usd", 15))
+    new_budget = o.budget if o.budget is not None else ask("Default budget per feature, USD", budget, o.yes)
+    if new_budget != budget:
+        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", new_budget):
+            raise ValueError("--budget expects a dollar amount")
+        changes["budget.default_usd"] = float(new_budget) if "." in new_budget else int(new_budget)
+
+    current = flowy_accounts.normalize_accounts(cfg.get("agent_accounts", {}), HOME)
+    accounts = choose_workspace_accounts(o, current)
+    if accounts != current:
+        changes["agent_accounts"] = {p: list(map(tilde, paths)) for p, paths in accounts.items()} or None
+    return changes
+
+
+def cmd_workspace_update(o):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", o.name):
+        print("flowy: invalid workspace name", file=sys.stderr)
+        return 2
+    path = (WSROOT / o.name / "flowy.yaml").resolve()
+    if not path.is_file():
+        print(f"flowy: no workspace {o.name}", file=sys.stderr)
+        return 2
+    print(f"Workspace {o.name} ({tilde(path)})")
+    try:
+        original = path.read_text()
+        raw = run("yq", "-o=json", ".", str(path))
+        cfg = json.loads(raw)
+        if not isinstance(cfg, dict):
+            raise ValueError("expected a workspace configuration object")
+        changes = workspace_updates(o, cfg)
+        if not changes:
+            print(original if o.print_only else "Nothing to update.")
+            return 0
+        patch = json.dumps(changes)
+        expression = " | ".join(
+            f"del(.{key})" if new is None else f'.{key} = (strenv(FLOWY_WORKSPACE_PATCH) | from_json | .["{key}"])'
+            for key, new in changes.items()
+        )
+        plan = subprocess.run(["yq", expression, str(path)], text=True, capture_output=True, check=True,
+                              env={**os.environ, "FLOWY_WORKSPACE_PATCH": patch}).stdout
+        print(f"\n--- {path} ---\n{plan}")
+        if o.print_only:
+            return 0
+        if not confirm("Update this workspace?", o.yes):
+            return 1
+        if path.read_text() != original:
+            raise ValueError("configuration changed during setup; rerun the update")
+        original_mode = path.stat().st_mode & 0o777
+        out = tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False)
+        temporary = pathlib.Path(out.name)
+        try:
+            with out:
+                out.write(plan)
+            temporary.chmod(original_mode)
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+    except (OSError, ValueError, subprocess.CalledProcessError) as err:
+        print(f"flowy: {path}: {err}", file=sys.stderr)
+        return 2
+    print(f"Updated {tilde(path)}.")
+    return 0
+
+
+def cmd_workspace_accounts(o):
+    path = pathlib.Path(o.path)
+    try:
+        cfg = json.loads(run("yq", "-o=json", ".", str(path)))
+        if not isinstance(cfg, dict):
+            raise ValueError("expected a workspace configuration object")
+        workspace = flowy_accounts.normalize_accounts(cfg.get("agent_accounts", {}), HOME)
+        global_accounts = {}
+        if not any(workspace.values()):
+            global_accounts = flowy_accounts.load_accounts(flowy_accounts.account_path(HOME), HOME)
+    except (OSError, ValueError) as err:
+        print(f"flowy: agent accounts: {err}", file=sys.stderr)
+        return 2
+    print(json.dumps(flowy_accounts.effective_accounts(workspace, global_accounts), indent=2))
+    return 0
+
+
 def cmd_doctor(o):
     ok = True
     def check(name, good, hint=""):
@@ -466,6 +762,12 @@ def cmd_doctor(o):
     for b, hint in (("git", ""), ("yq", "brew install yq (mikefarah)"), ("jq", "brew install jq"),
                     ("gh", "brew install gh; gh auth login"), ("claude", "install Claude Code")):
         check(b, shutil.which(b), hint)
+    account_path = flowy_accounts.account_path(HOME)
+    try:
+        global_accounts = flowy_accounts.load_accounts(account_path, HOME)
+    except (OSError, ValueError) as err:
+        check(f"agent account configuration {tilde(account_path)}", False, str(err))
+        global_accounts = {}
     has_agterm = bool(shutil.which("agtermctl")) and os.environ.get("AGTERM_ENABLED") == "1"
     forced = (os.environ.get("FLOWY_RUNTIME") or "").lower()
     if forced == "agterm":
@@ -489,9 +791,14 @@ def cmd_doctor(o):
     check("skills linked", (HOME / ".claude/skills/flowy-feature").exists(), "flowy init")
     wss = sorted(WSROOT.glob("*/flowy.yaml"))
     check("at least one workspace", wss, "flowy workspace add (in a service repo)")
+    workspace_accounts = {}
     for y in wss:
         cfg = json.loads(run("yq", "-o=json", ".", str(y)) or "{}")
         n = y.parent.name
+        try:
+            workspace_accounts[n] = flowy_accounts.normalize_accounts(cfg.get("agent_accounts", {}), HOME)
+        except (OSError, ValueError) as err:
+            check(f"[{n}] agent_accounts in flowy.yaml", False, str(err))
         check(f"[{n}] repo {cfg.get('repo')}", cfg.get("repo") and expand(cfg["repo"]).is_dir(), "fix repo: in flowy.yaml")
         provs = {(v or {}).get("provider") for v in (cfg.get("agents") or {}).values()}
         if "codex" in provs:
@@ -516,6 +823,21 @@ def cmd_doctor(o):
                 print(f"note [{n}] jira {t.get('project')}: needs the Atlassian MCP server in Claude Code (/mcp)")
         todo = "TODO" in y.read_text()
         check(f"[{n}] no TODO left in flowy.yaml", not todo, f"edit {y}")
+    local_accounts = flowy_accounts.merge_accounts(global_accounts, *workspace_accounts.values())
+    statuses = flowy_accounts.scan(local_accounts, HOME)
+    flowy_accounts.report_inventory(statuses, HOME)
+    for n, accounts in workspace_accounts.items():
+        scope = "workspace" if any(accounts.values()) else "global"
+        accounts = flowy_accounts.effective_accounts(accounts, global_accounts)
+        if not any(accounts.values()):
+            print(f"note [{n}] no agent accounts selected")
+        for provider, (label, *_) in flowy_accounts.PROVIDERS.items():
+            for index, path in enumerate(accounts.get(provider, [])):
+                role = f"Backup {label} {index}" if index else f"Primary {label}"
+                status = statuses[provider, path]
+                display = flowy_accounts.display_profile(provider, path, HOME)
+                check(f"[{n}] {role} ({display}): {status} [{scope}]", status == flowy_accounts.SIGNED_IN,
+                      "check the profile sign-in or edit agent_accounts in flowy.yaml")
     root = flowy_version.ROOT()
     check("version", flowy_version.read_version_ok(root), "restore VERSION (MAJOR.MINOR.PATCH)")
     check("changelog", flowy_version.read_changelog_ok(root), "restore CHANGELOG.md")
@@ -530,18 +852,30 @@ def main():
     p = sp.add_parser("init"); p.add_argument("--yes", action="store_true")
     p.add_argument("--zsh-completion", action="store_true", help="add zsh completion to .zshrc without asking")
     w = sp.add_parser("workspace-add")
-    w.add_argument("--yes", action="store_true"); w.add_argument("--repo"); w.add_argument("--name")
-    w.add_argument("--github"); w.add_argument("--gh-account")
-    w.add_argument("--tracker", action="append", help="jira:<PROJECT>[@site] | github[:owner/repo] | none (repeatable)")
-    w.add_argument("--base"); w.add_argument("--integration"); w.add_argument("--branch")
-    w.add_argument("--second-reviewer"); w.add_argument("--second-model")
-    w.add_argument("--implementer", help="provider:model for implementer and fixer, e.g. codex:gpt-5.5")
-    w.add_argument("--budget")
-    w.add_argument("--judge", help="claude | jev (TypeSafe Jev; needs TYPESAFE_API_KEY)")
-    w.add_argument("--print", dest="print_only", action="store_true", help="show the config, write nothing")
+    w.add_argument("--repo"); w.add_argument("--name")
+    u = sp.add_parser("workspace-update")
+    u.add_argument("name")
+    for parser in (w, u):
+        parser.add_argument("--yes", action="store_true")
+        parser.add_argument("--github"); parser.add_argument("--gh-account")
+        parser.add_argument("--tracker", action="append", help="jira:<PROJECT>[@site] | github[:owner/repo] | none (repeatable)")
+        parser.add_argument("--base"); parser.add_argument("--integration"); parser.add_argument("--branch")
+        parser.add_argument("--second-reviewer"); parser.add_argument("--second-model")
+        parser.add_argument("--implementer", help="provider:model for implementer and fixer, e.g. codex:gpt-5.5")
+        parser.add_argument("--budget")
+        parser.add_argument("--judge", help="claude | jev (TypeSafe Jev; needs TYPESAFE_API_KEY)")
+        parser.add_argument("--print", dest="print_only", action="store_true", help="show the config, write nothing")
+        parser.add_argument("--inherit-agent-accounts", action="store_true", help="use the global account order")
+    for provider, (label, variable, *_) in flowy_accounts.PROVIDERS.items():
+        flag = f"--{provider}-account"
+        for parser in (p, w, u):
+            parser.add_argument(flag, action="append", metavar="DIR",
+                                help=f"{label} profile via {variable}, 'default' or 'none'. Repeat in primary-to-backup order.")
+    sp.add_parser("workspace-accounts").add_argument("path")
     sp.add_parser("doctor")
     o = ap.parse_args()
-    sys.exit({"init": cmd_init, "workspace-add": cmd_workspace_add, "doctor": cmd_doctor}[o.cmd](o))
+    sys.exit({"init": cmd_init, "workspace-add": cmd_workspace_add, "workspace-update": cmd_workspace_update,
+              "workspace-accounts": cmd_workspace_accounts, "doctor": cmd_doctor}[o.cmd](o))
 
 
 if __name__ == "__main__":

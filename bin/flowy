@@ -2,13 +2,14 @@
 # flowy <command> : the flowy engine CLI.
 #   ws [key]     the workspace of the current repo (by flowy.yaml `repo`); with no key prints
 #                FLOWY_WS, FLOWY_WS_DIR, FLOWY_FEATURES, FLOWY_REPO lines; with a key prints one value
-#                (name, dir, features, repo, or a flowy.yaml path such as github.repo).
+#                (name, dir, features, repo, effective_agent_accounts, or a path such as github.repo).
 #                FLOWY_WS=<name> in the environment picks the workspace instead of the cwd.
 #   list         workspaces with their repos
 #   board        the board TUI over all workspaces
-#   init [--yes]                 link skills and agents into ~/.claude, add the hooks to settings.json
-#   workspace add [flags]        create a workspace for the current repo (asks; --help for flags)
-#   doctor                       check tools, hooks and workspaces
+#   init [--yes]                 set up Claude skills and hooks and choose global agent accounts
+#   workspace add [flags]        create a workspace, including its agent account order (--help for flags)
+#   workspace update <name>      update a workspace using its current settings (--help for flags)
+#   doctor                       check tools, agent accounts, hooks and workspaces
 #   runtime      agterm | harness: where companions run. FLOWY_RUNTIME, then flowy.yaml `runtime`
 #                (auto | agterm | harness, default auto); auto = agterm when agtermctl is on PATH
 #                and this shell is inside agterm (AGTERM_ENABLED=1), else harness (docs/harness-mode.md)
@@ -45,14 +46,19 @@ case ${1:-} in
     case ${2:-} in
       "") printf 'FLOWY_WS=%s\nFLOWY_WS_DIR=%s\nFLOWY_FEATURES=%s\nFLOWY_REPO=%s\n' "$w" "$d" "$d/features" "$repo" ;;
       name) echo "$w" ;; dir) echo "$d" ;; features) echo "$d/features" ;; repo) echo "$repo" ;;
+      effective_agent_accounts) exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" workspace-accounts "$d/flowy.yaml" ;;
       *) v=$(yq -r ".$2" "$d/flowy.yaml"); [ "$v" != null ] || die "$2 not set in $d/flowy.yaml"; echo "$v" ;;
     esac ;;
   list)
     for y in "$WSROOT"/*/flowy.yaml; do [ -f "$y" ] && printf '%-20s %s\n' "$(basename "$(dirname "$y")")" "$(yq -r .repo "$y")"; done ;;
   board) shift; exec "$FLOWY_HOME/tui/board" "$@" ;;
   init) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" init "$@" ;;
-  workspace) [ "${2:-}" = add ] || die "flowy workspace add [flags]"; shift 2; exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" workspace-add "$@" ;;
-  doctor) exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" doctor ;;
+  workspace)
+    case ${2:-} in
+      add|update) sub="workspace-$2"; shift 2; exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" "$sub" "$@" ;;
+      *) die "flowy workspace add [flags] | flowy workspace update <name> [flags]" ;;
+    esac ;;
+  doctor) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" doctor "$@" ;;
   runtime)
     want=${FLOWY_RUNTIME:-}
     if [ -z "$want" ]; then
@@ -76,5 +82,5 @@ case ${1:-} in
     if [ -n "$ad" ] && [ "$("$0" runtime 2>/dev/null)" = agterm ]; then echo "annotate-document $ad"; else echo claude; fi ;;
   version) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_version.py" version "$@" ;;
   upgrade-notes) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_version.py" upgrade-notes "$@" ;;
-  *) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
