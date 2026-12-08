@@ -1584,8 +1584,6 @@ def cookbook_lines():
     env = dict(os.environ)
     env["HOME"] = str(HOME)
     env["PATH"] = env.get("PATH") or "/usr/bin:/bin"
-    if env.get("FLOWY_WS") is None and os.environ.get("FLOWY_WS"):
-        env["FLOWY_WS"] = os.environ["FLOWY_WS"]
 
     def ask(*cmd):
         """(exit code, stdout, stderr text without the flowy prefix) or (None, "", reason)."""

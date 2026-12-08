@@ -99,7 +99,7 @@ class FlowySetupTest(unittest.TestCase):
                 else:
                     os.environ["ZDOTDIR"] = old_zdot
 
-    def _doctor_cookbooks(self, env, with_agtermctl=False, extra_path=None):
+    def _doctor_cookbooks(self, env, with_agtermctl=False, extra_path=None, _baseline=False):
         import contextlib, io, os, pathlib, stat, tempfile, types
         from unittest.mock import patch
         m = self._load()
@@ -126,7 +126,16 @@ class FlowySetupTest(unittest.TestCase):
                 patch.object(m.flowy_accounts, "probe", return_value="CLI not installed"),
                 contextlib.redirect_stdout(buf),
             ):
-                m.cmd_doctor(types.SimpleNamespace(yes=True))
+                if _baseline:
+                    with patch.object(m, "cookbook_lines", return_value=[]):
+                        rc = m.cmd_doctor(types.SimpleNamespace(yes=True))
+                else:
+                    rc = m.cmd_doctor(types.SimpleNamespace(yes=True))
+            self.last_rc = rc
+            if not _baseline:
+                self._doctor_cookbooks(env, with_agtermctl, extra_path, _baseline=True)
+                self.assertEqual(rc, self.last_rc)
+                self.last_rc = rc
             return [l for l in buf.getvalue().splitlines() if l.startswith("note cookbook ")], buf.getvalue()
 
     def _active_env(self, home):
