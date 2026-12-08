@@ -10,7 +10,7 @@ Arguments: `--task-dir <features>/<feature>/tasks/<n>` (required, absolute; cost
 Tools live in `~/git/flowy/bin`: `flowy-run` (runs one check, prints one PASS line or FAIL + max 60 lines, full log under `<task-dir>/validate/logs/`). Do not fix in this session: failures go to the fixer.
 
 ## Core path
-Run each check with `flowy-run` in background Bash (independent checks in parallel, generate steps first). Give all failures in one batch to an `implementer` subagent with the filled `fixer.md` as its prompt (`model: opus` for `--fixer-model opus`), rerun the failed checks, and stop after `--rounds` (see `~/git/flowy/docs/runtime.md`). Steps 1, 2 and 5 and the rules apply as written.
+Run each check with `flowy-run` in background Bash (independent checks in parallel, generate steps first). Give all failures in one batch to an `implementer` subagent with the filled `fixer.md` as its prompt (`model: opus` for `--fixer-model opus`), rerun the failed checks, and stop after `--rounds` (see `~/git/flowy/docs/runtime.md`). On the core path MAIN is `none`: this session decides `VALIDATED` or `FAILED` itself and counts `--rounds` from its own `flowy-run` reruns; the subagent only reports its fixes or `ESCALATE`. Steps 1, 2 and 5 and the rules apply as written.
 
 ## Extension point: `flowy runtime` agterm
 When `~/git/flowy/bin/flowy runtime` prints `agterm`, replace the core path by steps 3-4 below: runners are plain scripts (`flowy-runner`, no model) that wait for `START`, `RERUN [pkgs]` or `DONE` from the fixer companion, started with `flowy-spawn` (prints a session id; address is `<id>:left`), and the fixer talks to them with `flowy-msg`.

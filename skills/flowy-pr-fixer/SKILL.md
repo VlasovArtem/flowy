@@ -36,7 +36,8 @@ FX=$(~/git/flowy/bin/flowy-spawn --name pr-fixer --role fixer --step pr-fix --pr
 
 ## 3. Validate and push
 1. If the round changed code: load `flowy-validate` with `--task-dir <task-dir> --scope touched`, then once more with `--scope full` when the fixes touched shared code (repositories, `pkg/customer`, migrations, `api/`). `FAILED` → stop, report.
-2. Agterm: send `DONE` to the fixer and close it. `git add -A && git commit -m "$(~/git/flowy/bin/flowy-commit-msg --type fix --scope <scope> --ticket <KEY> --summary 'address review comments (round <k>)')"`, `git push` (never force).
+2. Agterm only: send `DONE` to the fixer and close it.
+3. Both paths: `git add -A && git commit -m "$(~/git/flowy/bin/flowy-commit-msg --type fix --scope <scope> --ticket <KEY> --summary 'address review comments (round <k>)')"`, `git push` (never force).
 
 ## 4. Replies (the developer approves first)
 Show the round file's table (C-id, decision, one-line summary) and the draft replies; `~/git/flowy/bin/flowy-state <feature-dir> need replies-<pr> "approve PR #<pr> replies" --task <n>` (`done` after the answer); ask in one AskUserQuestion: post all / let me edit (`<task-dir>/pr/replies.json`, set `approved`) / post none. "Post all" → set `approved: true` on every entry. Then `~/git/flowy/bin/flowy-pr-post <pr> <task-dir>`. Never resolve threads, request reviewers or mark ready-for-review unless the user says so.

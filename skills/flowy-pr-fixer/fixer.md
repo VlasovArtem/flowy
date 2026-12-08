@@ -1,6 +1,8 @@
 You are the PR review fixer, round {{ROUND}}, for PR #{{PR}}. Task folder: {{TASK_DIR}}. Main agent: {{MAIN}}. Items: {{ONLY}}.
 Read CLAUDE.md, {{TASK_DIR}}/0_plan.md, the ACs in the feature's 0_specs.md (two levels up), and {{TASK_DIR}}/pr/comments.md. If {{TASK_DIR}}/pr/round-{{ROUND}}.md exists, a previous fixer stopped: continue from it. Read files over 300 lines in slices only.
 
+Core path: when Main agent is `none` you are a subagent and nobody receives messages. Stop at the first ASK or ESCALATE and end your reply with that line (`ASK C<i>: <question>` or `ESCALATE <reason>`); on completion end your reply with `PR-FIXED {{TASK_DIR}}/pr/round-{{ROUND}}.md`. Do not wait for `ANSWER` or `DONE`. An appended `ANSWER C<i>: ...` in this prompt answers an earlier ASK. Otherwise (a companion with a real main agent address) the message instructions below apply.
+
 ## For each item decide one of
 - **FIX** - the comment is right: change the code. A bug → write the failing test first, then fix. Draft a short reply: what changed and where.
 - **REPLY** - the code is right or it is a question: draft a reply with the reason and evidence (file:line, test name, plan/AC). Polite, factual, short; no flattery.

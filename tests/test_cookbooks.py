@@ -59,6 +59,9 @@ class SkillsSinglePathTest(unittest.TestCase):
         text = (ROOT / "skills/flowy-pr-fixer/SKILL.md").read_text()
         self.assertNotIn("Needs agterm", text)
         self.assertIn("docs/runtime.md", text)
+        self.assertIn("implementer", text)
+        fixer = (ROOT / "skills/flowy-pr-fixer/fixer.md").read_text()
+        self.assertIn("`none`", fixer)
 
     def test_bin_agterm_refs_documented(self):
         readme = (ROOT / "cookbook/agterm/README.md").read_text()
