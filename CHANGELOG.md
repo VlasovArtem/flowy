@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0 - 2026-12-08
+
+- Show a one-line "flowy X is available" notice from a cache in `flowy board|doctor|list|init|workspace`. The cache is refreshed by a detached, time-bounded `git ls-remote --tags origin` at most once a day; the notice appears one run after a new tag is published.
+- The notice is silent when stdout is not a terminal, in CI, with `FLOWY_NO_UPDATE_CHECK=1`, or with `"update_check": false` in `~/.config/flowy`.
+
+### Upgrade
+- none
+
 ## 0.3.0 - 2026-12-08
 
 - Add global and per-workspace multi-provider workflow role configuration (`agents:` in `~/.config/flowy/agents.json` and `flowy.yaml`, plus `--agent-role`) supporting Claude, Codex, and Agy, with a keyboard-driven setup and `flowy doctor` UI.
