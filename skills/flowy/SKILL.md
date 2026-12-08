@@ -22,18 +22,26 @@ review (`~/git/flowy/docs/harness-mode.md`).
    GitHub repo, base branch, stack and commands (Go, Flutter, Node, Python, Rust; first-level folders for a monorepo).
 2. Ask the user what detection cannot know, in one AskUserQuestion: trackers (Jira project key, GitHub
    issues, none), integration branch, second reviewer (codex | openai | claude | none), and whether
-   implementers should run on another provider. Recommended defaults first.
+   implementers should run on another provider. If the user wants a fallback account order, get the
+   Claude, Codex and Agy profiles they want this workspace to use. Recommended defaults first.
 3. Run it with the answers as flags (`--tracker jira:PROJ` / `--tracker github` (repeatable),
    `--integration`, `--branch`, `--second-reviewer`, `--second-model`, `--implementer provider:model`,
-   `--gh-account`, `--budget`), still with `--print`; show the YAML, then without `--print` after an OK.
+   `--gh-account`, `--budget`, and repeat `--claude-account`, `--codex-account` or `--agy-account`
+   for selected profiles in primary-to-backup order), still with `--print`; show the YAML, then
+   without `--print` after an OK.
 4. Read the generated `flowy.yaml`, fill each `TODO` with the user (commands you could not detect), and
    commit in the workspace. `flowy init --yes` again if the workspace has its own `skills/`. `flowy doctor`.
 
-## Change models or trackers
+## Change models, trackers or account order
 Edit `agents:` / `trackers:` in the workspace's `flowy.yaml` (see docs/config.md) and commit in the
 workspace. Providers: `claude` (Claude Code session, any role), `codex` (Codex CLI session; best for
 reviewers and implementers, answers through files), `openai` (one-shot API call, reviewers only,
 needs `OPENAI_API_KEY`), `none` (role off; only `second_reviewer`). The `judge` role (`flowy-judge`) takes `jev` (TypeSafe Jev, needs `TYPESAFE_API_KEY`, sends context to TypeSafe: ask before enabling it on employer code) or `claude`.
+
+Use `flowy workspace update <name>` to review current setup choices and select a workspace account order.
+For previews with flags, also pass `--yes --print`. Use `flowy init` to scan local profiles and choose
+the global order. Any workspace account selection replaces the whole global order. Use `flowy doctor`
+to verify the selections.
 
 ## Which skill
 | Goal | Skill |

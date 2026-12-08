@@ -55,7 +55,11 @@ class FlowySetupTest(unittest.TestCase):
 
     def test_fresh_guard_hook_init_idempotent_and_doctor(self):
         import contextlib, io, json, os, pathlib, tempfile, types
+        from unittest.mock import patch
         m = self._load()
+        probe = patch.object(m.flowy_accounts, "probe", return_value="CLI not installed")
+        probe.start()
+        self.addCleanup(probe.stop)
         other = {"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "python3 /x/other-hook.py", "timeout": 5}]}]}}
         with tempfile.TemporaryDirectory() as d:
             home = pathlib.Path(d)
