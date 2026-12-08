@@ -136,6 +136,18 @@ class VersionDocsTest(unittest.TestCase):
         for s in ("flowy runtime", "flowy-review engine", "flowy doc-review"):
             self.assertIn(s, text)
 
+    def test_adr_0002_accepted(self):
+        adr = (ROOT / "docs" / "adr" / "0002-claude-code-harness-with-cookbooks.md").read_text()
+        self.assertIn("Status: Accepted", adr)
+        rows = [l for l in ADR_README.read_text().splitlines() if "[0002]" in l]
+        self.assertTrue(rows)
+        self.assertIn("| Accepted |", rows[0])
+
+    def test_readme_points_to_cookbooks(self):
+        readme = (ROOT / "README.md").read_text()
+        for s in ("cookbook/agterm", "cookbook/revmux", "cookbook/webrev", "docs/runtime.md"):
+            self.assertIn(s, readme)
+
     def test_harness_mode_pointer(self):
         text = (ROOT / "docs" / "harness-mode.md").read_text()
         lines = [l for l in text.splitlines() if l.strip()]
