@@ -1,6 +1,6 @@
 """flowy version source and changelog parser (stdlib only).
 
-CLI: python3 -I bin/flowy_version.py version | upgrade-notes [--from V] [--to V]
+CLI: python3 -I bin/flowy_version.py version | upgrade-notes [--from V] [--to V] | notice | refresh
 """
 import argparse
 import json
@@ -10,6 +10,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 
 VER = re.compile(r"^\d+\.\d+\.\d+$")
 HEADING = re.compile(r"^## (\d+\.\d+\.\d+) - (\d{4}-\d\d-\d\d)$")
@@ -256,14 +257,126 @@ def cmd_notes(args):
     return 0
 
 
+DAY = 86400
+HOUR = 3600
+TAG = re.compile(r"refs/tags/v(\d+\.\d+\.\d+)(?:\^\{\})?$")
+
+
+def config(cfg_path):
+    """The user config dict; {} for a missing, unreadable, malformed or non-object file."""
+    try:
+        data = json.loads(pathlib.Path(cfg_path).read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def enabled(env, cfg):
+    return not env.get("FLOWY_NO_UPDATE_CHECK") and cfg.get("update_check") is not False
+
+
+def _num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _lock_path(state_path):
+    return pathlib.Path(state_path).parent / "refresh.lock"
+
+
+def _stale(update, lock, now):
+    checked = _num(update.get("checked_at"))
+    if checked is not None and now - checked < DAY:
+        return False
+    retry = _num(update.get("retry_at"))
+    if retry is not None and retry > now:
+        return False
+    try:
+        if now - lock.stat().st_mtime < 60:
+            return False
+    except OSError:
+        pass
+    return True
+
+
 def notice(root, state_path, cfg_path, env, tty):
     """Print the update notice from the cache; spawn a detached refresh when stale. Never raises."""
-    return None  # not implemented
+    try:
+        if not tty or env.get("CI") or not enabled(env, config(cfg_path)):
+            return
+        installed = read_version(root)
+        now = time.time()
+        state = load_state(state_path)
+        update = state.get("update") if isinstance(state.get("update"), dict) else {}
+        latest = update.get("latest")
+        if isinstance(latest, str) and VER.match(latest) and key(latest) > key(installed):
+            seen = _num(update.get("notified_at"))
+            if not (update.get("notified_version") == latest and seen is not None and now - seen < DAY):
+                print(f"flowy {latest} is available (you have {installed}): git -C {root} pull; flowy doctor")
+                state["update"] = update = {**update, "notified_at": now, "notified_version": latest}
+                save_state(state_path, state)
+        lock = _lock_path(state_path)
+        if _stale(update, lock, now):
+            lock.parent.mkdir(parents=True, exist_ok=True)
+            lock.write_text(str(os.getpid()))
+            subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "refresh"], start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        return
+
+
+def _merge_update(state_path, **fields):
+    state = load_state(state_path)
+    update = state.get("update") if isinstance(state.get("update"), dict) else {}
+    state["update"] = {**update, **fields}
+    save_state(state_path, state)
 
 
 def refresh(root, state_path):
     """Update the cached latest tag from `git ls-remote --tags origin`. Never raises."""
-    return None  # not implemented
+    try:
+        now = time.time()
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"}
+        try:
+            p = subprocess.Popen(["git", "-C", str(root), "ls-remote", "--tags", "origin"], start_new_session=True,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                                 text=True, env=env)
+            try:
+                out, _ = p.communicate(timeout=3)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                p.communicate()
+                raise TimeoutError("git ls-remote timed out")
+            if p.returncode != 0:
+                raise OSError("git ls-remote failed")
+        except (OSError, TimeoutError):
+            _merge_update(state_path, retry_at=now + HOUR)
+            return
+        tags = [m.group(1) for line in out.splitlines() for m in [TAG.search(line.split("\t")[-1].strip())] if m]
+        fields = {"checked_at": now}
+        if tags:
+            fields["latest"] = max(tags, key=key)
+        _merge_update(state_path, **fields)
+    except Exception:
+        return
+    finally:
+        try:
+            _lock_path(state_path).unlink()
+        except OSError:
+            pass
+
+
+def cmd_notice(args):
+    sp = state_path()
+    notice(ROOT(), sp, sp.parent / "config.json", os.environ, sys.stdin.isatty() and sys.stderr.isatty())
+    return 0
+
+
+def cmd_refresh(args):
+    refresh(ROOT(), state_path())
+    return 0
 
 
 def main(argv=None):
@@ -274,6 +387,8 @@ def main(argv=None):
     n.add_argument("--from", dest="frm")
     n.add_argument("--to")
     n.set_defaults(fn=cmd_notes)
+    sub.add_parser("notice").set_defaults(fn=cmd_notice)
+    sub.add_parser("refresh").set_defaults(fn=cmd_refresh)
     args = p.parse_args(argv)
     try:
         return args.fn(args)
