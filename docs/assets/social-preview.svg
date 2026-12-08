@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="flowy — Agent workflow for service repos">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="flowy — Multi-agent engineering workflow">
   <defs>
     <!-- Canvas background -->
     <linearGradient id="canvas-bg" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -166,7 +166,7 @@
     <rect x="448" y="318" width="128" height="5" rx="2.5" fill="url(#accent-line)" />
 
     <!-- Tagline -->
-    <text x="446" y="378" fill="#CBD5E1" font-size="33" font-weight="500" letter-spacing="-0.3">Agent workflow for service repos</text>
+    <text x="446" y="378" fill="#CBD5E1" font-size="33" font-weight="500" letter-spacing="-0.3">Multi-agent engineering workflow</text>
 
     <!-- Pipeline stage pills -->
     <g transform="translate(446, 418)" font-size="18" font-weight="600">

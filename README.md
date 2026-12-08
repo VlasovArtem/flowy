@@ -2,7 +2,7 @@
   <img src="docs/assets/flowy-icon.svg" alt="flowy icon" width="72" />
 </p>
 
-# flowy: agent workflow for service repos
+# flowy: multi-agent engineering workflow
 
 flowy takes a change from a ticket (or a short idea) to reviewed, validated draft PRs. After the PRs are open, it handles review comments and tests the change on local or dev.
 
