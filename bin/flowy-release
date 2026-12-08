@@ -32,8 +32,8 @@ def release(args):
     except ValueError as e:
         raise Fail(e)
     try:
-        text = (root / "CHANGELOG.md").read_text()
-    except OSError:
+        text = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
         raise Fail("cannot read CHANGELOG.md")
     try:
         entries = fv.parse_changelog(text)
@@ -59,7 +59,8 @@ def release(args):
     local = git(root, "rev-parse", "-q", "--verify", f"refs/tags/{tag}").stdout.strip()
     retry = False
     if local:
-        if not (args.push and git(root, "rev-parse", f"{tag}^{{commit}}").stdout.strip() == head):
+        annotated = git(root, "cat-file", "-t", f"refs/tags/{tag}").stdout.strip() == "tag"
+        if not (args.push and annotated and git(root, "rev-parse", f"{tag}^{{commit}}").stdout.strip() == head):
             raise Fail(f"tag {tag} already exists")
         retry = True
     if args.push:

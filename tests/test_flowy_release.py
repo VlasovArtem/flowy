@@ -70,11 +70,12 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 
-    def assert_refused(self, r):
+    def assert_refused(self, r, reason):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         lines = r.stderr.splitlines()
         self.assertEqual(len(lines), 1, r.stderr)
         self.assertTrue(lines[0].startswith("flowy-release: "), r.stderr)
+        self.assertIn(reason, lines[0])
 
     def hook(self):
         p = write(self.origin, "hooks/pre-receive", "#!/bin/sh\nexit 1\n")
@@ -179,20 +180,46 @@ class ReleaseTest(unittest.TestCase):
         def no_origin():
             self.git(self.root, "remote", "remove", "origin")
 
+        def lightweight_tag_at_head():
+            self.git(self.root, "tag", "v1.2.0")
+
+        def changelog_not_utf8():
+            (self.root / "CHANGELOG.md").write_bytes(b"# Changelog\n\xff\n")
+            self.commit("not utf-8")
+
+        def unreachable_origin():
+            self.git(self.root, "remote", "set-url", "origin", str(self.tmp / "nope.git"))
+
         cases = [
-            (bad_version, ()), (no_changelog, ()), (malformed_changelog, ()), (version_mismatch, ()),
-            (modified_file, ()), (not_a_repo, ()), (detached, ()), (other_branch, ()), (old_local_tag, ()),
-            (tag_on_origin, ("--push",)), (no_origin, ("--push",)),
+            (bad_version, (), "VERSION"),
+            (no_changelog, (), "cannot read CHANGELOG.md"),
+            (changelog_not_utf8, (), "cannot read CHANGELOG.md"),
+            (malformed_changelog, (), "CHANGELOG.md"),
+            (version_mismatch, (), "newest CHANGELOG section is 1.1.0"),
+            (modified_file, (), "uncommitted changes"),
+            (not_a_repo, (), "not a git repository"),
+            (detached, (), "detached HEAD"),
+            (other_branch, (), "on branch dev"),
+            (old_local_tag, (), "tag v1.2.0 already exists"),
+            (old_local_tag, ("--push",), "tag v1.2.0 already exists"),
+            (lightweight_tag_at_head, ("--push",), "tag v1.2.0 already exists"),
+            (tag_on_origin, ("--push",), "already exists on origin"),
+            (no_origin, ("--push",), "cannot reach origin"),
+            (unreachable_origin, ("--push",), "cannot reach origin"),
         ]
-        for i, (arrange, args) in enumerate(cases):
-            with self.subTest(case=arrange.__name__):
+        for i, (arrange, args, reason) in enumerate(cases):
+            with self.subTest(case=arrange.__name__, args=args):
                 if i:
                     self.doCleanups()
                     self.setUp()
                 arrange()
                 before = self.tags()
-                self.assert_refused(self.release(*args))
+                origin_before = self.tags(self.origin)
+                self.assert_refused(self.release(*args), reason)
                 self.assertEqual(self.tags(), before)
+                self.assertEqual(self.tags(self.origin), origin_before)
+                if arrange in (old_local_tag, lightweight_tag_at_head):
+                    self.assertEqual(self.tags(self.origin), "")
 
     def test_release_untracked_file_ok(self):
         write(self.root, "scratch.txt", "x")
@@ -205,7 +232,7 @@ class ReleaseTest(unittest.TestCase):
 
     def test_release_dry_run_fails_check(self):
         self.git(self.root, "checkout", "-b", "dev")
-        self.assert_refused(self.release("--dry-run"))
+        self.assert_refused(self.release("--dry-run"), "on branch dev")
         self.assertEqual(self.tags(), "")
 
     def test_version_clean_after_release(self):
