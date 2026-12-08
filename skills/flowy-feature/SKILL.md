@@ -77,6 +77,7 @@ The task plans are what the implementers follow, so check them before code exist
 4. Hand over: fill `## AC → task` and the verify checklist in `state.md` from `0_specs.md` and the task plans, set `Next: run task 1`, and continue in a fresh session (Short context).
 
 ## 5. Run the tasks (one at a time, in dependency order)
+Core path: fill `coordinator.md` and run it inline in this session (see ~/git/flowy/docs/runtime.md), then verify DONE from `result.md` and git/gh, without messages. The spawn / `flowy-msg` wait / CLOSE block below is the agterm extension point (used when `flowy runtime` prints `agterm`).
 ```sh
 F=<features>/<feature>; T=$F/tasks/<n>; export FLOWY_TASK_DIR=$T; mkdir -p $T/.run
 ~/.claude/skills/flowy-task/scripts/fill.sh ~/.claude/skills/flowy-task/coordinator.md $T/.run/coordinator.md \
