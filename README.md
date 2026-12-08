@@ -1,5 +1,5 @@
-<p align="left">
-  <img src="docs/assets/flowy-icon.svg" alt="flowy icon" width="72" />
+<p align="center">
+  <img src="docs/assets/social-preview.png" alt="flowy — Multi-agent engineering workflow" width="100%" />
 </p>
 
 # flowy: multi-agent engineering workflow
