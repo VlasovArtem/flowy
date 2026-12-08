@@ -256,6 +256,16 @@ def cmd_notes(args):
     return 0
 
 
+def notice(root, state_path, cfg_path, env, tty):
+    """Print the update notice from the cache; spawn a detached refresh when stale. Never raises."""
+    return None  # not implemented
+
+
+def refresh(root, state_path):
+    """Update the cached latest tag from `git ls-remote --tags origin`. Never raises."""
+    return None  # not implemented
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="flowy")
     sub = p.add_subparsers(dest="cmd", required=True)
