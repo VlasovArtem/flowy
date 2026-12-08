@@ -54,7 +54,8 @@ if [[ $profile != custom ]]; then
 fi
 dir=$task/.run; mkdir -p "$dir"
 spawn_id="$name-$(date +%s)"
-launch=$dir/launch-$name.sh
+# The launch path goes unquoted into the terminal's login command: keep it free of spaces and shell characters.
+launch=$dir/launch-${name//[^A-Za-z0-9._-]/_}.sh
 {
   print -r -- "#!/bin/zsh -l"
   print -r -- "cd ${(q)repo}"
