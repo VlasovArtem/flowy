@@ -4,7 +4,7 @@
 # Starts an agterm companion, tagged for cost tracking (FLOWY_TASK_DIR, FLOWY_STEP), and prints its
 # session id (the address is <id>:left).
 #   --role R    provider, model and effort from the workspace's flowy.yaml `agents.R`
-#               (provider: claude | codex | openai; see adapters/agents/)
+#               (provider: claude | codex | agy | openai; see adapters/agents/)
 #   --model M   a Claude model, no role lookup
 #   --profile   allowlist for Claude companions: coordinator | implementer | fixer | reviewer | custom;
 #               the workspace adds its own entries from `permissions.<profile>` (build and test tools)
@@ -37,6 +37,10 @@ if [[ -n $role ]]; then
   [[ $provider == none ]] && { echo "flowy-spawn: role $role is disabled (provider none)" >&2; exit 3; }
 else
   provider=claude
+fi
+if [[ $model == *[[:cntrl:]]* || $effort == *[[:cntrl:]]* ]]; then
+  echo "flowy-spawn: model or effort contains terminal control characters; choose a model again" >&2
+  exit 2
 fi
 base=("Bash(agtermctl msg *)" "Bash(agtermctl tree *)" "Bash($FL/bin/flowy-msg *)" "Bash(rtk *)" "Bash($FL/bin/*)")
 case $profile in

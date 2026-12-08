@@ -101,9 +101,9 @@ read_guard:
 
 ## Agent accounts
 
-`flowy init` checks the default Claude, Codex and Agy logins, the active `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, folders named `~/.claude-*` and `~/.codex-*`, alternate homes named `~/.agy-*` containing `.gemini/antigravity-cli`, and profiles already named in Flowy configuration. Use ↑ and ↓ to move the pointer and Enter to confirm the primary. In the backup checklist, Space toggles the highlighted account. Backups are numbered in the order they'll be tried. Press `-` or `+` to move a checked backup earlier or later, then Enter to confirm. Saved selections appear in parentheses.
+`flowy init` runs an interactive inline setup wizard on a terminal (or runs non-interactively with `--yes`). It detects installed `claude`, `codex`, and `agy` CLIs and their local logins (the default profiles, active `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, folders named `~/.claude-*` and `~/.codex-*`, alternate homes named `~/.agy-*` containing `.gemini/antigravity-cli`, and profiles already named in Flowy configuration), asks which agents to enable globally, configures global workflow role defaults (`~/.config/flowy/agents.json`) with inline provider and model autocompletion, and lets you choose which agents receive Flowy skill links. All global settings are overwritten by workspace configuration in `flowy.yaml`.
 
-Init saves the global order in `~/.config/flowy/accounts.json` (or `$XDG_CONFIG_HOME/flowy/accounts.json`). It applies to every existing and future workspace that has no account selections of its own. Existing saved entries are shown as the current global choices. In non-interactive mode, existing selections and explicit flags determine the order.
+Init saves the global account order in `~/.config/flowy/accounts.json` and global workflow role defaults in `~/.config/flowy/agents.json` (or under `$XDG_CONFIG_HOME/flowy/`). They apply to every existing and future workspace unless overridden in the workspace's `flowy.yaml`. Existing saved entries are loaded as the current global choices. In non-interactive mode, existing selections and explicit flags (`--claude-account`, `--codex-account`, `--agy-account`, `--agent-role`, `--skills-for`) determine the result.
 
 Any account under a workspace's `agent_accounts` replaces the entire global order for that workspace. For example, a workspace with only a primary Claude account uses just that account. The first entry per provider is primary and the rest are backups. The provider order is Claude, Codex, then Agy.
 
@@ -128,14 +128,60 @@ Claude directories are selected through `CLAUDE_CONFIG_DIR` and Codex directorie
 
 `flowy doctor` reports local discovery and checks each workspace's effective account order. An unavailable selection makes doctor fail and names the workspace. An unavailable unselected profile is informational. `flowy ws effective_agent_accounts` prints the resolved order as JSON. Separate profiles can still use the same underlying account or quota.
 
-The resolved account order is available for a future failover launcher.
+`flowy init` links Flowy skills into Claude's profile skills folder, Codex's `~/.agents/skills`, and Agy's `~/.gemini/antigravity-cli/skills` in the selected home. It also links skills for alternate Claude and Agy profiles it finds. A resume launch ensures the chosen account has links for the engine and current workspace.
+
+## Resume a feature
+
+Pause the previous agent, including any scheduled retry, and run from the service repo or its worktree:
+
+```sh
+flowy resume ANON-8587_company-media-spend-cap
+flowy resume ANON-8587_company-media-spend-cap --agent=codex
+flowy resume ANON-8587_company-media-spend-cap --agent=codex_1
+```
+
+By default Flowy checks accounts in the workspace's effective order. Each check sends a small generic prompt from a temporary directory to see whether the account can answer. The check can use a small amount of quota and does not include feature or repository data. Flowy starts the first ready account. An explicit `--agent` checks only that account. The bare provider name selects its primary, and suffixes `_1`, `_2`, and so on select its backups in order. Use `flowy resume --list-agents` to see valid selectors or `--dry-run` to see the candidate order without contacting providers.
+
+Before checking accounts, Flowy saves `<feature>/.run/resume-handoff.json` with the persisted feature state, coordinator and task references, and a Git checkpoint. The new session reads the latest artifacts and reconciles the recorded phase with the live branch, review and PR state. It uses harness mode to keep delegation in the selected session. Chat history stays with the original CLI. Work saved only in that conversation still needs to be brought over manually. If every check fails, the handoff stays on disk. A later interruption in the new session can be handled by calling `flowy resume` again.
+
+`flowy features` lists active feature folders in the current workspace. The zsh completion for `flowy resume` uses that list and completes `--agent` from the workspace's configured accounts.
+
+### Resume models
+
+`flowy resume` uses the workspace's configured `agents` roles without separate resume-model settings: `orchestrator` for planning and `runner` (or `coordinator`) for execution, including any per-provider `models` map on those roles.
+
+Codex and Agy use a stronger model for specifications, planning, and decomposition, then a lower-cost model for implementation, validation, and review. A feature whose tasks are already in progress resumes directly on the execution model. When the planner saves an approved plan, task plans, and the next step as `run task 1`, exit the planning CLI. Flowy then opens a fresh execution session, starting with the same account. Pending approvals keep the handoff from starting.
+
+When the selected provider has no matching role model configured, Flowy falls back to these defaults (or the Claude profile default for Claude):
+
+| Provider | Planning | Execution |
+|---|---|---|
+| Codex | GPT-6.2 Astra | GPT-6 Luna |
+| Agy | Gemini 4 Neon (XHigh), then Carbon (High) or Hydrogen (XHigh) if unavailable | Gemini 4 Hydrogen (Medium) |
+
+The readiness check uses the same model as the session it would launch. This lets Flowy account for model-specific quota or plan availability. `flowy resume --dry-run <feature>` shows the phase and candidate models.
 
 ## Providers (`adapters/agents/`)
+
+`flowy workspace add` writes every built-in workflow role under `agents`. Interactive `flowy workspace update <name>` shows those roles and adds missing entries. For an older workspace with no `runner`, the wizard copies its current coordinator settings to preserve the existing fallback. Custom role entries stay in the file. To edit a single role without the wizard, use `--agent-role ROLE:PROVIDER[:MODEL]`.
+
+| Workflow roles | Provider choices |
+|---|---|
+| `orchestrator`, `runner`, `coordinator`, `escalation`, `reviewer`, `reviewer_heavy` | Claude |
+| `implementer`, `fixer` | Claude, or Codex when its companion can reach the agterm message socket |
+| `second_reviewer` | Claude, Codex, Agy, OpenAI, or `none` |
+| `judge` | Claude or TypeSafe Jev |
+| `spec_lint` | Claude or `none` |
+
+`agents` configures workflow roles and their models (also used by `flowy resume`). `agent_accounts` configures the account fallback order used by `flowy resume`. Agy and Codex can resume a feature independently of their companion roles.
+
+The workflow role wizard uses keyboard model suggestions and supports custom model IDs. `flowy doctor` checks saved role providers and rejects invalid model or effort values, including terminal key sequences. Catalog suggestions do not establish model access or quota. Resumed sessions run in harness mode using the selected provider and phase model. They keep the feature workflow but use the current harness's tools for delegation and approvals. Standalone checks such as `flowy-judge` and `flowy-spec-lint` still use their configured providers.
 
 | Provider | What runs | Roles | Notes |
 |---|---|---|---|
 | `claude` | a Claude Code session (`claude --model ... --permission-mode auto --allowedTools ...`) | all | Cost is tracked in `cost.md`. |
 | `codex` | a Codex CLI session (`codex --approve-for-me -m ...`) | reviewers; implementer/fixer possible | Its sandbox may not reach the agterm socket, so it answers through files (the reviewer briefs do). Cost not tracked yet. |
+| `agy` | a sandboxed Antigravity CLI session | `second_reviewer` | Writes findings through the file named in the brief, without agterm messages. |
 | `openai` | one Responses API call with the brief, CLAUDE.md/AGENTS.md, plan, specs and diff | reviewers only | Needs `OPENAI_API_KEY` (or `FLOWY_OPENAI_KEY_ENV`); writes the file named on the brief's `OUTPUT:` line. No peer-labeling round. |
 | `none` | nothing | `second_reviewer` | The review skips the second reviewer. |
 

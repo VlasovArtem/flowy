@@ -32,7 +32,7 @@ For every function whose result changes: all callers (repository and service, in
 
 ## Debate (builtin: standard, heavy)
 1. Each reviewer reviews independently: severity (critical/major/minor), file:line, reason, fix, and a concrete failing scenario for critical/major.
-2. Give reviewer-claude the second reviewer's findings (`PEER-FINDINGS <file>`). If the second reviewer is a session (claude, codex): write reviewer-claude's critical/major to `.run/peer-for-second.md` and type into it: "Label each finding in .run/peer-for-second.md CONFIRM, REFUTE (name the code path) or UNSURE; write .run/second-labels.md ending with END-OF-LABELS." Then `PEER-LABELS <file>` to reviewer-claude → `REVIEW-FINAL`. A one-shot reviewer (openai) cannot label: skip that exchange.
+2. Give reviewer-claude the second reviewer's findings (`PEER-FINDINGS <file>`). If the second reviewer is a session (claude, codex, agy): write reviewer-claude's critical/major to `.run/peer-for-second.md` and type into it: "Label each finding in .run/peer-for-second.md CONFIRM, REFUTE (name the code path) or UNSURE; write .run/second-labels.md ending with END-OF-LABELS." Then `PEER-LABELS <file>` to reviewer-claude → `REVIEW-FINAL`. A one-shot reviewer (openai) cannot label: skip that exchange.
 3. Status: ACCEPTED (confirmed by either), DROPPED (reporter accepted the refutation), DISPUTED.
 
 ## Burden of proof

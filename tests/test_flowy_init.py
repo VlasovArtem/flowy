@@ -1,0 +1,366 @@
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from tests import test_flowy_setup
+from tests.helpers import BIN
+
+if str(BIN) not in sys.path:
+    sys.path.insert(0, str(BIN))
+import flowy_agents  # noqa: E402
+import flowy_picker  # noqa: E402
+
+
+class FlowyGlobalAgentsTest(unittest.TestCase):
+    def test_save_load_and_workspace_override_precedence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            with patch.dict(os.environ, {"XDG_CONFIG_HOME": directory}, clear=False):
+                path = flowy_agents.agents_path(home)
+                global_roles = {
+                    "orchestrator": {"provider": "claude", "model": "opus"},
+                    "second_reviewer": {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+                }
+                flowy_agents.save_agents(path, global_roles)
+                loaded = flowy_agents.load_agents(path)
+                self.assertEqual(loaded, global_roles)
+
+                ws_roles = {
+                    "orchestrator": {"provider": "claude", "model": "sonnet"},
+                }
+                eff = flowy_agents.effective_roles(ws_roles, loaded)
+                self.assertEqual(eff["orchestrator"]["model"], "sonnet")
+                self.assertEqual(eff["second_reviewer"]["model"], "gpt-6.2-sol")
+                self.assertEqual(
+                    flowy_agents.resolve_role_key(ws_roles, loaded, "agents.orchestrator.model"),
+                    "sonnet",
+                )
+                self.assertEqual(
+                    flowy_agents.resolve_role_key(ws_roles, loaded, "agents.second_reviewer.provider"),
+                    "codex",
+                )
+                self.assertEqual(
+                    flowy_agents.resolve_role_key(ws_roles, loaded, "agents.second_reviewer.effort"),
+                    "high",
+                )
+
+    def test_cmd_init_saves_global_roles_and_only_links_selected_providers(self):
+        setup = test_flowy_setup.FlowySetupTest()._load()
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            settings = home / ".claude" / "settings.json"
+            workspaces = home / "workspaces"
+            workspaces.mkdir()
+            args = types.SimpleNamespace(
+                yes=True,
+                zsh_completion=False,
+                claude_account=["default"],
+                codex_account=["default"],
+                agy_account=None,
+                agent_role=["orchestrator:claude:opus", "second_reviewer:codex:gpt-6.2-sol"],
+                skills_for=["claude"],
+            )
+            with (
+                patch.dict(os.environ, {"XDG_CONFIG_HOME": directory, "ZDOTDIR": directory}, clear=True),
+                patch.object(setup, "HOME", home),
+                patch.object(setup, "SETTINGS", settings),
+                patch.object(setup, "WSROOT", workspaces),
+                patch.object(setup.flowy_accounts, "probe", return_value="signed in"),
+                contextlib.redirect_stdout(io.StringIO()) as out,
+            ):
+                self.assertEqual(setup.cmd_init(args), 0)
+                self.assertIn("overwritten by workspace configuration", out.getvalue())
+
+                saved_agents = flowy_agents.load_agents(flowy_agents.agents_path(home))
+                self.assertEqual(saved_agents["orchestrator"]["model"], "opus")
+                self.assertEqual(saved_agents["second_reviewer"]["provider"], "codex")
+                self.assertEqual(saved_agents["second_reviewer"]["model"], "gpt-6.2-sol")
+
+                # Skills linked ONLY for claude, NOT for codex or agy
+                self.assertTrue((home / ".claude" / "skills" / "flowy-feature").is_symlink())
+                self.assertFalse((home / ".agents" / "skills" / "flowy-feature").exists())
+                self.assertFalse((home / ".gemini" / "antigravity-cli" / "skills" / "flowy-feature").exists())
+
+                # New workspace inherits global agents.json as defaults
+                ws_args = types.SimpleNamespace(
+                    yes=True,
+                    second_reviewer=None,
+                    second_model=None,
+                    implementer=None,
+                    judge=None,
+                    agent_role=None,
+                )
+                ws_roles = setup.workspace_roles(ws_args, {}, new=True)
+                self.assertEqual(ws_roles["orchestrator"]["model"], "opus")
+                self.assertEqual(ws_roles["second_reviewer"]["model"], "gpt-6.2-sol")
+
+
+class FlowyInlinePickerAndWizardTest(unittest.TestCase):
+    def test_autocomplete_filter_ranking(self):
+        items = [
+            ("gpt-6-luna", "Low-cost focused work"),
+            ("gpt-6.2-astra", "Strongest planning"),
+            ("gpt-6.2-sol", "Balanced implementation"),
+        ]
+        self.assertEqual([v for v, _ in flowy_picker.filter_options(items, "gpt-6.2")], ["gpt-6.2-astra", "gpt-6.2-sol"])
+        self.assertEqual([v for v, _ in flowy_picker.filter_options(items, "luna")], ["gpt-6-luna"])
+        self.assertEqual([v for v, _ in flowy_picker.filter_options(items, "planning")], ["gpt-6.2-astra"])
+
+    def test_inline_autocomplete_tab_completion_and_cancel(self):
+        items = [
+            ("claude", "Claude Code"),
+            ("codex", "Codex CLI"),
+            ("agy", "Antigravity CLI"),
+        ]
+        # Type "ag", press Tab (completes to "agy"), press Enter
+        events = [("char", "a"), ("char", "g"), ("tab", ""), ("enter", "")]
+        with (
+            patch.object(flowy_picker.sys, "stdin", types.SimpleNamespace(fileno=lambda: 0)),
+            patch.object(flowy_picker.termios, "tcgetattr", return_value="orig"),
+            patch.object(flowy_picker.termios, "tcsetattr") as restore,
+            patch.object(flowy_picker.tty, "setcbreak"),
+            patch.object(flowy_picker, "_read_raw_event", side_effect=events),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            chosen = flowy_picker.autocomplete("Provider", items, allow_custom=False)
+            self.assertEqual(chosen, "agy")
+            restore.assert_called_once_with(0, flowy_picker.termios.TCSANOW, "orig")
+
+        # Esc cancels and returns None
+        with (
+            patch.object(flowy_picker.sys, "stdin", types.SimpleNamespace(fileno=lambda: 0)),
+            patch.object(flowy_picker.termios, "tcgetattr", return_value="orig"),
+            patch.object(flowy_picker.termios, "tcsetattr"),
+            patch.object(flowy_picker.tty, "setcbreak"),
+            patch.object(flowy_picker, "_read_raw_event", side_effect=[("esc", "")]),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertIsNone(flowy_picker.autocomplete("Provider", items, allow_custom=False))
+
+    def test_confirm_toggle_keyboard(self):
+        # Default True, press right (becomes False), press Enter -> False
+        with (
+            patch.object(flowy_picker.sys, "stdin", types.SimpleNamespace(fileno=lambda: 0)),
+            patch.object(flowy_picker.termios, "tcgetattr", return_value="orig"),
+            patch.object(flowy_picker.termios, "tcsetattr"),
+            patch.object(flowy_picker.tty, "setcbreak"),
+            patch.object(flowy_picker, "_read_raw_event", side_effect=[("right", ""), ("enter", "")]),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertFalse(flowy_picker.confirm_toggle("Enable Codex?", default=True))
+
+    def test_interactive_init_wizard_end_to_end(self):
+        setup = test_flowy_setup.FlowySetupTest()._load()
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            settings = home / ".claude" / "settings.json"
+            workspaces = home / "workspaces"
+            workspaces.mkdir()
+
+            statuses = {
+                ("claude", "default"): "signed in",
+                ("codex", "default"): "signed in",
+                ("agy", "default"): "CLI not installed",
+            }
+            catalogs = {
+                ("codex", "default"): {
+                    "gpt-6.2-astra": "Strongest planning",
+                    "gpt-6.2-sol": "Balanced review",
+                }
+            }
+            args = types.SimpleNamespace(yes=False, zsh_completion=False)
+
+            # Sequence of prompts:
+            # Step 1 confirm_toggle: Enable Claude? -> True; Enable Codex? -> True (agy not installed -> skipped)
+            # Step 2 pick: edit orchestrator (1), effort (0=default), then Continue (0)
+            # Step 2 autocomplete: provider -> "claude", model -> "opus", fallback model for codex -> "gpt-6.2-astra"
+            # Step 3 pick: skills checklist -> [0, 1] (claude, codex)
+            # Step 3 confirm_toggle: Install Claude hooks? -> True
+            # Step 4 confirm_toggle: Apply changes? -> True
+            toggles = [True, True, True, True]
+            picks = [1, 0, 0, [0, 1]]
+            autocompletes = ["claude", "opus", "gpt-6.2-astra"]
+
+            with (
+                patch.dict(os.environ, {"XDG_CONFIG_HOME": directory, "ZDOTDIR": directory}, clear=True),
+                patch.object(setup, "HOME", home),
+                patch.object(setup, "SETTINGS", settings),
+                patch.object(setup, "WSROOT", workspaces),
+                patch.object(setup, "TTY", True),
+                patch.object(setup, "completion_pending", return_value=None),
+                patch.object(setup.flowy_accounts, "scan", return_value=statuses),
+                patch.object(setup.flowy_models, "catalogs", return_value=catalogs),
+                patch.object(setup.flowy_picker, "confirm_toggle", side_effect=toggles),
+                patch.object(setup.flowy_picker, "pick", side_effect=picks),
+                patch.object(setup.flowy_picker, "autocomplete", side_effect=autocompletes),
+                contextlib.redirect_stdout(io.StringIO()) as out,
+            ):
+                self.assertEqual(setup.cmd_init(args), 0)
+                text = out.getvalue()
+                # Emblem & workspace-override note printed
+                self.assertIn("flowy init", text)
+                self.assertIn("overwritten by workspace configuration", text)
+
+                # Accounts & global roles persisted
+                saved_accounts = json.loads((home / "flowy" / "accounts.json").read_text())
+                self.assertEqual(saved_accounts, {"claude": ["default"], "codex": ["default"]})
+                saved_agents = json.loads((home / "flowy" / "agents.json").read_text())
+                self.assertEqual(saved_agents["orchestrator"]["model"], "opus")
+                self.assertEqual(saved_agents["orchestrator"]["models"]["codex"], "gpt-6.2-astra")
+
+                # Skills linked ONLY for claude & codex, NOT agy
+                self.assertTrue((home / ".claude" / "skills" / "flowy-feature").is_symlink())
+                self.assertTrue((home / ".agents" / "skills" / "flowy-feature").is_symlink())
+                self.assertFalse((home / ".gemini" / "antigravity-cli" / "skills" / "flowy-feature").exists())
+                # Claude hooks written
+                self.assertTrue(settings.exists())
+
+    def test_codex_only_setup_and_role_based_resume_models(self):
+        import flowy_models
+        setup = test_flowy_setup.FlowySetupTest()._load()
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            settings = home / ".claude" / "settings.json"
+            workspaces = home / "workspaces"
+            workspaces.mkdir()
+
+            statuses = {
+                ("claude", "default"): "CLI not installed",
+                ("codex", "default"): "signed in",
+                ("agy", "default"): "CLI not installed",
+            }
+            catalogs = {
+                ("codex", "default"): {
+                    "gpt-6.2-astra": "Strongest planning",
+                    "gpt-6.2-sol": "Balanced review",
+                    "gpt-6-luna": "Low-cost execution",
+                }
+            }
+            args = types.SimpleNamespace(yes=False, zsh_completion=False)
+            with (
+                patch.dict(os.environ, {"XDG_CONFIG_HOME": directory, "ZDOTDIR": directory}, clear=True),
+                patch.object(setup, "HOME", home),
+                patch.object(setup, "SETTINGS", settings),
+                patch.object(setup, "WSROOT", workspaces),
+                patch.object(setup, "TTY", True),
+                patch.object(setup, "completion_pending", return_value=None),
+                patch.object(setup.flowy_accounts, "scan", return_value=statuses),
+                patch.object(setup.flowy_models, "catalogs", return_value=catalogs),
+                patch.object(setup.flowy_picker, "confirm_toggle", side_effect=[True, True]),
+                patch.object(setup.flowy_picker, "pick", side_effect=[0, [1]]),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(setup.cmd_init(args), 0)
+
+                saved_agents = json.loads((home / "flowy" / "agents.json").read_text())
+                self.assertEqual(saved_agents["orchestrator"]["provider"], "codex")
+                self.assertEqual(saved_agents["orchestrator"]["model"], "gpt-6.2-astra")
+                self.assertEqual(saved_agents["runner"]["provider"], "codex")
+                self.assertEqual(saved_agents["runner"]["model"], "gpt-6-luna")
+                self.assertEqual(saved_agents["spec_lint"]["provider"], "none")
+
+                # Codex skills linked; Claude skills & hooks NOT touched
+                self.assertTrue((home / ".agents" / "skills" / "flowy-feature").is_symlink())
+                self.assertFalse((home / ".claude" / "skills" / "flowy-feature").exists())
+                self.assertFalse(settings.exists())
+
+                # Role-based model resolution for resume on codex and fallback provider
+                cfg = {"agents": {
+                    "orchestrator": {"provider": "claude", "model": "opus", "models": {"codex": "gpt-6.2-sol"}},
+                    "runner": {"provider": "claude", "model": "sonnet", "models": {"codex": "gpt-6-luna"}},
+                }}
+                self.assertEqual(flowy_models.choices(cfg, "claude", "planning"), ("opus",))
+                self.assertEqual(flowy_models.choices(cfg, "codex", "planning"), ("gpt-6.2-sol",))
+                self.assertEqual(flowy_models.choices(cfg, "codex", "execution"), ("gpt-6-luna",))
+
+    def test_doctor_pretty_tty_output_matches_wizard_ui(self):
+        setup = test_flowy_setup.FlowySetupTest()._load()
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            settings = home / ".claude" / "settings.json"
+            workspaces = home / "workspaces"
+            workspaces.mkdir()
+
+            class FakeTtyOut(io.StringIO):
+                def isatty(self):
+                    return True
+
+            buf = FakeTtyOut()
+            with (
+                patch.dict(os.environ, {"XDG_CONFIG_HOME": directory, "NO_COLOR": "1"}, clear=True),
+                patch.object(setup, "HOME", home),
+                patch.object(setup, "SETTINGS", settings),
+                patch.object(setup, "WSROOT", workspaces),
+                patch.object(setup.flowy_accounts, "scan", return_value={("claude", "default"): "signed in"}),
+                patch.object(setup.flowy_picker, "run_with_spinner", side_effect=lambda _lbl, fn: fn()),
+                contextlib.redirect_stdout(buf),
+            ):
+                setup.cmd_doctor(types.SimpleNamespace())
+                out = buf.getvalue()
+                self.assertIn("flowy doctor", out)
+                self.assertIn("◆  Tools & Runtime", out)
+                self.assertIn("◆  Global Setup, Skills & Hooks", out)
+                self.assertIn("◆  Workspaces", out)
+                self.assertIn("◆  Local Agent Accounts", out)
+                self.assertIn("◆  Version", out)
+                self.assertIn("✓", out)
+                self.assertIn("└", out)
+
+    def test_global_three_providers_workspace_one_provider_and_partial_override(self):
+        setup = test_flowy_setup.FlowySetupTest()._load()
+        global_roles = flowy_agents.default_roles(enabled_providers=["claude", "codex", "agy"])
+        global_roles["orchestrator"]["models"]["codex"] = "gpt-6.2-sol"
+
+        # Workspace enables ONLY codex, with no explicit role overrides -> inherited roles adapt to codex
+        eff = flowy_agents.effective_roles({}, global_roles, allowed_providers=["codex"])
+        self.assertEqual(eff["orchestrator"]["provider"], "codex")
+        self.assertEqual(eff["orchestrator"]["model"], "gpt-6.2-sol")
+        self.assertEqual(eff["runner"]["provider"], "codex")
+        self.assertEqual(eff["runner"]["model"], "gpt-6-luna")
+        self.assertEqual(eff["spec_lint"]["provider"], "none")
+        self.assertNotIn("models", eff["orchestrator"])
+
+        # Interactive workspace role customization:
+        # 1) User chooses NOT to customize -> returns {} (inherits all global roles)
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            with (
+                patch.dict(os.environ, {"XDG_CONFIG_HOME": directory, "NO_COLOR": "1"}, clear=True),
+                patch.object(setup, "HOME", home),
+                patch.object(setup.flowy_picker, "confirm_toggle", return_value=False),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                flowy_agents.save_agents(flowy_agents.agents_path(home), global_roles)
+                result = setup.pick_workspace_roles_interactive({}, global_roles, {"codex": ["default"]}, new=True)
+                self.assertEqual(result, {})
+
+            # 2) User customizes ONLY orchestrator -> only orchestrator is returned as workspace override
+            with (
+                patch.dict(os.environ, {"XDG_CONFIG_HOME": directory, "NO_COLOR": "1"}, clear=True),
+                patch.object(setup, "HOME", home),
+                patch.object(setup.flowy_models, "catalogs", return_value={}),
+                patch.object(setup.flowy_picker, "confirm_toggle", return_value=True),
+                patch.object(setup.flowy_picker, "pick", side_effect=[1, 0, 0]),  # edit orchestrator, effort=default, Continue
+                patch.object(setup.flowy_picker, "autocomplete", side_effect=["codex", "gpt-6.2-astra"]),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                result = setup.pick_workspace_roles_interactive({}, global_roles, {"codex": ["default"]}, new=True)
+                self.assertEqual(list(result.keys()), ["orchestrator"])
+                self.assertEqual(result["orchestrator"]["provider"], "codex")
+                self.assertEqual(result["orchestrator"]["model"], "gpt-6.2-astra")
+                # Everything else still comes from global adapted to codex
+                merged = flowy_agents.effective_roles(result, global_roles, allowed_providers=["codex"])
+                self.assertEqual(merged["orchestrator"]["model"], "gpt-6.2-astra")
+                self.assertEqual(merged["runner"]["provider"], "codex")
+                self.assertEqual(merged["runner"]["model"], "gpt-6-luna")
+
+
+if __name__ == "__main__":
+    unittest.main()

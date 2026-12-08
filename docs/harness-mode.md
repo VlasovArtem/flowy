@@ -28,6 +28,6 @@ The workflow, the files per feature, `state.md`/`state.json`, the forms and the 
 | Board | full (jumps, overlays) | read-only table; jumps and file overlays need agterm |
 
 ## Limits
-- `second_reviewer` on `codex` runs as a session, so in harness mode it becomes a second Claude `reviewer` subagent. Install revmux to get a multi-provider review without agterm.
+- External `second_reviewer` providers (Codex, Agy, OpenAI) run as companion sessions with agterm. In harness mode, builtin review uses its own reviewer subagents. Install revmux to get a multi-provider review without agterm.
 - There are no per-role companion sessions, so cost is recorded against the session that runs the feature.
 - Keep the role boundaries anyway: only the implementer/fixer edits code, reviewers never edit, the orchestrator never fixes during validation.

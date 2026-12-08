@@ -6,10 +6,12 @@
 #                FLOWY_WS=<name> in the environment picks the workspace instead of the cwd.
 #   list         workspaces with their repos
 #   board        the board TUI over all workspaces
-#   init [--yes]                 set up Claude skills and hooks and choose global agent accounts
+#   init [--yes]                 interactive setup for global agents, workflow roles, skills and hooks
 #   workspace add [flags]        create a workspace, including its agent account order (--help for flags)
 #   workspace update <name>      update a workspace using its current settings (--help for flags)
 #   doctor                       check tools, agent accounts, hooks and workspaces
+#   resume <feature> [--agent A]  resume a saved feature in an available agent
+#   features                     list active features in the current workspace
 #   runtime      agterm | harness: where companions run. FLOWY_RUNTIME, then flowy.yaml `runtime`
 #                (auto | agterm | harness, default auto); auto = agterm when agtermctl is on PATH
 #                and this shell is inside agterm (AGTERM_ENABLED=1), else harness (docs/harness-mode.md)
@@ -47,6 +49,8 @@ case ${1:-} in
       "") printf 'FLOWY_WS=%s\nFLOWY_WS_DIR=%s\nFLOWY_FEATURES=%s\nFLOWY_REPO=%s\n' "$w" "$d" "$d/features" "$repo" ;;
       name) echo "$w" ;; dir) echo "$d" ;; features) echo "$d/features" ;; repo) echo "$repo" ;;
       effective_agent_accounts) exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" workspace-accounts "$d/flowy.yaml" ;;
+      effective_agents) exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" workspace-agents "$d/flowy.yaml" ;;
+      agents.*) exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" workspace-role "$d/flowy.yaml" "$2" ;;
       *) v=$(yq -r ".$2" "$d/flowy.yaml"); [ "$v" != null ] || die "$2 not set in $d/flowy.yaml"; echo "$v" ;;
     esac ;;
   list)
@@ -59,6 +63,12 @@ case ${1:-} in
       *) die "flowy workspace add [flags] | flowy workspace update <name> [flags]" ;;
     esac ;;
   doctor) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" doctor "$@" ;;
+  resume)
+    shift
+    case ${1:-} in -h|--help) exec python3 -I "$FLOWY_HOME/bin/flowy-resume.py" --help ;; esac
+    w=$(find_ws); exec python3 -I "$FLOWY_HOME/bin/flowy-resume.py" --workspace-dir "$WSROOT/$w" "$@" ;;
+  features)
+    w=$(find_ws); exec python3 -I "$FLOWY_HOME/bin/flowy-resume.py" --workspace-dir "$WSROOT/$w" --list-features ;;
   runtime)
     want=${FLOWY_RUNTIME:-}
     if [ -z "$want" ]; then
@@ -82,5 +92,5 @@ case ${1:-} in
     if [ -n "$ad" ] && [ "$("$0" runtime 2>/dev/null)" = agterm ]; then echo "annotate-document $ad"; else echo claude; fi ;;
   version) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_version.py" version "$@" ;;
   upgrade-notes) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_version.py" upgrade-notes "$@" ;;
-  *) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

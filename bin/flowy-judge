@@ -32,6 +32,13 @@ def config():
     if y:
         r = subprocess.run(["yq", "-o=json", ".agents.judge // {}", f"{y}/flowy.yaml"], capture_output=True, text=True)
         cfg = json.loads(r.stdout or "{}") or {}
+    if not cfg:
+        sys.path.insert(0, str(FL / "bin"))
+        import flowy_agents
+        try:
+            cfg = dict(flowy_agents.load_agents(flowy_agents.agents_path(pathlib.Path.home())).get("judge") or {})
+        except (OSError, ValueError):
+            cfg = {}
     cfg.setdefault("provider", "claude")
     cfg.setdefault("yes", 0.7)
     cfg.setdefault("no", 0.3)

@@ -72,6 +72,31 @@ def effective_accounts(workspace, global_accounts):
     return workspace if any(workspace.values()) else global_accounts
 
 
+def workspace_accounts(config, home):
+    workspace = normalize_accounts(config.get("agent_accounts", {}), home)
+    if any(workspace.values()):
+        return workspace
+    return load_accounts(account_path(home), home)
+
+
+def executable_for(provider):
+    executable = shutil.which(os.environ.get(f"FLOWY_{provider.upper()}_BIN") or provider)
+    return str(pathlib.Path(executable).absolute()) if executable else None
+
+
+def account_environment(provider, profile, home):
+    _, variable, _, _ = PROVIDERS[provider]
+    env = os.environ.copy()
+    if provider != "agy":
+        env.pop(variable, None)
+    env["HOME"] = str(home)
+    if profile != "default":
+        for key in PROFILE_OVERRIDES[provider]:
+            env.pop(key, None)
+        env[variable] = profile
+    return env
+
+
 def display_profile(provider, path, home):
     if path == "default":
         return {"claude": "~/.claude", "codex": "~/.codex", "agy": "~/.gemini/antigravity-cli"}[provider]
@@ -107,23 +132,15 @@ def discover(provider, home):
 
 
 def probe(provider, profile, home):
-    _, variable, _, args = PROVIDERS[provider]
-    executable = shutil.which(os.environ.get(f"FLOWY_{provider.upper()}_BIN") or provider)
+    _, _, _, args = PROVIDERS[provider]
+    executable = executable_for(provider)
     if not executable:
         return "CLI not installed"
     if profile != "default" and not pathlib.Path(profile).is_dir():
         return "profile directory missing"
-    env = os.environ.copy()
-    if provider != "agy":
-        env.pop(variable, None)
-    env["HOME"] = str(home)
-    if profile != "default":
-        for key in PROFILE_OVERRIDES[provider]:
-            env.pop(key, None)
-        env[variable] = profile
     try:
         result = subprocess.run(
-            [executable, *args], env=env, cwd=home, stdin=subprocess.DEVNULL,
+            [executable, *args], env=account_environment(provider, profile, home), cwd=home, stdin=subprocess.DEVNULL,
             capture_output=True, text=True, errors="replace", timeout=10,
         )
     except subprocess.TimeoutExpired:

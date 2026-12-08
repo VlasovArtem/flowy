@@ -8,15 +8,35 @@ _flowy_workspaces() {
   _describe -t workspaces 'workspace' ws
 }
 
+_flowy_features() {
+  local output
+  output=$(command flowy features 2>/dev/null) || return 1
+  [[ -n $output ]] || return 1
+  local -a features
+  features=("${(@f)output}")
+  compadd -- "${features[@]}"
+}
+
+_flowy_resume_agents() {
+  local output
+  output=$(command flowy resume --list-agents 2>/dev/null) || return 1
+  [[ -n $output ]] || return 1
+  local -a agents
+  agents=("${(@f)output}")
+  compadd -- "${agents[@]}"
+}
+
 _flowy() {
   local -a cmds
   cmds=(
     'ws:the workspace of the current repo'
     'list:workspaces with their repos'
     'board:the board TUI over all workspaces'
-    'init:set up Claude skills, hooks and global agent accounts'
+    'init:set up agent skills, Claude hooks and global accounts'
     'workspace:create or update a workspace'
     'doctor:check tools, agent accounts, hooks and workspaces'
+    'resume:resume a saved feature in an available agent'
+    'features:list active features in this workspace'
     'runtime:agterm or harness'
     'report:findings per stage and lens across features'
     'doc-review:how the developer reviews a plan or ADR'
@@ -33,7 +53,7 @@ _flowy() {
     ws)
       if (( CURRENT == 3 )); then
         local -a keys
-        keys=(name dir features repo effective_agent_accounts)
+        keys=(name dir features repo effective_agent_accounts effective_agents)
         _describe -t keys 'key (or a flowy.yaml path)' keys
       fi ;;
     workspace)
@@ -44,15 +64,24 @@ _flowy() {
       else
         _arguments '--help[show all workspace options]' '--yes[do not ask]' '--print[preview the workspace YAML]' \
           '--inherit-agent-accounts[use the global account order]' \
+          '*--agent-role[configure a workflow role]:role, provider and model:' \
           '*--claude-account[Claude account directory or default]:directory:_directories' \
           '*--codex-account[Codex account directory or default]:directory:_directories' \
           '*--agy-account[Agy account home or default]:directory:_directories'
       fi ;;
     init)
       _arguments '--yes[do not ask]' '--zsh-completion[add zsh completion]' \
+        '*--agent-role[configure a global workflow role]:role, provider and model:' \
+        '*--skills-for[install skills for this agent provider]:provider:(claude codex agy)' \
         '*--claude-account[Claude account directory or default]:directory:_directories' \
         '*--codex-account[Codex account directory or default]:directory:_directories' \
         '*--agy-account[Agy account home or default]:directory:_directories' ;;
+    resume)
+      local -a words=("${(@)words[2,-1]}")
+      local CURRENT=$((CURRENT - 1))
+      _arguments '--agent=[select a configured account]:account:_flowy_resume_agents' \
+        '--dry-run[preview without contacting providers]' '--list-agents[list account selectors]' \
+        '1:active feature:_flowy_features' ;;
     upgrade-notes)
       _arguments '--from[start version (exclusive)]:version:' '--to[end version (inclusive)]:version:' ;;
     report)
