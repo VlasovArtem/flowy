@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="flowy icon">
+  <defs>
+    <!-- Deep midnight-slate background -->
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1120" />
+      <stop offset="55%" stop-color="#101B33" />
+      <stop offset="100%" stop-color="#152442" />
+    </linearGradient>
+
+    <!-- Subtle radial ambient light behind the mark -->
+    <radialGradient id="ambient" cx="52%" cy="44%" r="54%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.16" />
+      <stop offset="55%" stop-color="#6366F1" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#0B1120" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Subtle top highlight sheen on squircle rim -->
+    <linearGradient id="border-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7DD3FC" stop-opacity="0.34" />
+      <stop offset="45%" stop-color="#94A3B8" stop-opacity="0.10" />
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0.28" />
+    </linearGradient>
+
+    <!-- Main 'f' stem & arch flow gradient -->
+    <linearGradient id="flow-main" x1="210" y1="392" x2="366" y2="122" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366F1" />
+      <stop offset="46%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#2DD4BF" />
+    </linearGradient>
+
+    <!-- Crossbar ribbon flow gradient -->
+    <linearGradient id="flow-cross" x1="142" y1="262" x2="342" y2="236" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6" />
+      <stop offset="48%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#5EEAD4" />
+    </linearGradient>
+
+    <!-- Soft ambient bloom under the ribbons (full canvas userSpaceOnUse prevents clipping) -->
+    <filter id="ribbon-glow" filterUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <feGaussianBlur stdDeviation="18" />
+    </filter>
+
+    <!-- Subtle drop shadow under crossbar where it crosses the stem -->
+    <filter id="cross-shadow" filterUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <feDropShadow dx="0" dy="5" stdDeviation="7" flood-color="#060B16" flood-opacity="0.55" />
+    </filter>
+  </defs>
+
+  <!-- Rounded square badge -->
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#bg)" />
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#ambient)" />
+  <rect x="25.5" y="25.5" width="461" height="461" rx="110.5" fill="none" stroke="url(#border-grad)" stroke-width="3" />
+
+  <!-- Soft ambient bloom behind the 'f' -->
+  <g filter="url(#ribbon-glow)" opacity="0.32">
+    <path
+      d="M 210 388 L 210 218 C 210 144, 252 118, 322 124 C 338 125, 352 128, 364 132"
+      fill="none"
+      stroke="url(#flow-main)"
+      stroke-width="44"
+      stroke-linecap="round"
+    />
+    <path
+      d="M 144 260 C 196 260, 232 238, 338 238"
+      fill="none"
+      stroke="url(#flow-cross)"
+      stroke-width="36"
+      stroke-linecap="round"
+    />
+  </g>
+
+  <!-- Main 'f' flowing stem & top arch -->
+  <path
+    d="M 210 388 L 210 218 C 210 144, 252 118, 322 124 C 338 125, 352 128, 364 132"
+    fill="none"
+    stroke="url(#flow-main)"
+    stroke-width="42"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Crossbar flowing ribbon (passes smoothly over the stem with subtle depth) -->
+  <path
+    d="M 144 260 C 196 260, 232 238, 338 238"
+    fill="none"
+    stroke="url(#flow-cross)"
+    stroke-width="36"
+    stroke-linecap="round"
+    filter="url(#cross-shadow)"
+  />
+
+  <!-- Pipeline / git-branch nodes -->
+  <!-- Origin node (bottom of stem — ticket / idea) -->
+  <circle cx="210" cy="388" r="24" fill="#0D1629" stroke="#6875F5" stroke-width="11" />
+  <circle cx="210" cy="388" r="7.5" fill="#E0E7FF" />
+
+  <!-- Branch node (crossbar tip — parallel agent / review track) -->
+  <circle cx="340" cy="238" r="21" fill="#0D1629" stroke="#5EEAD4" stroke-width="10" />
+  <circle cx="340" cy="238" r="6.5" fill="#CCFBF1" />
+
+  <!-- Target node (top arch tip — validated PR) -->
+  <circle cx="366" cy="132" r="24" fill="#0D1629" stroke="#2DD4BF" stroke-width="11" />
+  <circle cx="366" cy="132" r="8" fill="#F0FDFA" />
+</svg>
