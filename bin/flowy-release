@@ -3,16 +3,107 @@
 
 Usage: flowy-release [--dry-run | --push]
 """
+import argparse
+import os
+import pathlib
+import subprocess
 import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import flowy_version as fv  # noqa: E402
+
+
+class Fail(Exception):
+    pass
+
+
+def git(root, *args):
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
 
 
 def tag_message(version, body):
-    return ""
+    return f"flowy {version}\n\n{body}" if body else f"flowy {version}"
+
+
+def release(args):
+    root = fv.ROOT()
+    try:
+        v = fv.read_version(root)
+    except ValueError as e:
+        raise Fail(e)
+    try:
+        text = (root / "CHANGELOG.md").read_text()
+    except OSError:
+        raise Fail("cannot read CHANGELOG.md")
+    try:
+        entries = fv.parse_changelog(text)
+    except ValueError as e:
+        raise Fail(e)
+    if not entries:
+        raise Fail("CHANGELOG.md has no release sections")
+    if entries[0][0] != v:
+        raise Fail(f"newest CHANGELOG section is {entries[0][0]}, VERSION is {v}")
+    if git(root, "rev-parse", "--is-inside-work-tree").returncode:
+        raise Fail(f"{root} is not a git repository")
+    branch = git(root, "symbolic-ref", "-q", "--short", "HEAD")
+    if branch.returncode:
+        raise Fail("detached HEAD; check out main")
+    if branch.stdout.strip() != "main":
+        raise Fail(f"on branch {branch.stdout.strip()}; releases are tagged from main")
+    status = git(root, "status", "--porcelain", "--untracked-files=no")
+    if status.returncode or status.stdout.strip():
+        raise Fail("uncommitted changes")
+    head = git(root, "rev-parse", "HEAD").stdout.strip()
+    sha = git(root, "rev-parse", "--short=7", "HEAD").stdout.strip()
+    tag = f"v{v}"
+    local = git(root, "rev-parse", "-q", "--verify", f"refs/tags/{tag}").stdout.strip()
+    retry = False
+    if local:
+        if not (args.push and git(root, "rev-parse", f"{tag}^{{commit}}").stdout.strip() == head):
+            raise Fail(f"tag {tag} already exists")
+        retry = True
+    if args.push:
+        if git(root, "remote", "get-url", "origin").returncode:
+            raise Fail("cannot reach origin")
+        try:
+            remote = fv.run_git_bounded(root, ["ls-remote", "--tags", "origin", f"refs/tags/{tag}"], 10,
+                                        env=dict(os.environ))
+        except OSError:  # includes TimeoutError
+            raise Fail("cannot reach origin")
+        if remote:
+            if remote.split()[0] != local:
+                raise Fail(f"tag {tag} already exists on origin")
+            print(f"pushed {tag} (already on origin)")
+            return 0
+    if args.dry_run:
+        print(f"would tag {tag} at {sha}")
+        return 0
+    if not retry:
+        r = subprocess.run(["git", "-C", str(root), "tag", "-a", "--cleanup=verbatim", "-F", "-", tag],
+                           input=tag_message(v, fv.changelog_body(text, v)), text=True, capture_output=True)
+        if r.returncode:
+            raise Fail("git tag failed")
+        print(f"tagged {tag} at {sha}")
+    if args.push:
+        if git(root, "push", "origin", tag).returncode:
+            raise Fail("push failed")
+        print(f"pushed {tag}")
+    else:
+        print(f"push with: git push origin {tag}")
+    return 0
 
 
 def main(argv):
-    print("flowy-release: not implemented", file=sys.stderr)
-    return 1
+    p = argparse.ArgumentParser(prog="flowy-release")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="only run the checks")
+    mode.add_argument("--push", action="store_true", help="also push the tag to origin")
+    args = p.parse_args(argv)
+    try:
+        return release(args)
+    except Fail as e:
+        print(f"flowy-release: {e}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

@@ -59,6 +59,8 @@ flowy is versioned with SemVer ([ADR 0012](docs/adr/0012-semver-releases-with-up
 - `flowy upgrade-notes [--from A] [--to B]` prints the Upgrade steps of the releases after A up to B, oldest first. Default: from the acknowledged version to the installed one.
 - `flowy doctor` compares the installed version with the one it acknowledged last time (`~/.config/flowy/state.json`, key `acked`). After an upgrade it prints `note upgraded A -> B` and the pending steps, and records B only when all checks pass, so the steps repeat until doctor is green. The first run prints no steps and just records the version.
 
+Releasing (maintainers): bump `VERSION`, add its `CHANGELOG.md` section, commit on `main`, then run `bin/flowy-release` (it checks the tree and creates the annotated tag `vX.Y.Z` with the section as its message). `--dry-run` only runs the checks; `--push` also pushes the tag to `origin`, and rerunning it after a failed push pushes the existing tag.
+
 After `git pull`, run `flowy doctor` and do the listed steps.
 
 ## Layout and workspaces

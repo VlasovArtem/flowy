@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import re
+import signal
 import subprocess
 import sys
 
@@ -144,11 +145,36 @@ def save_state(path, data):
 
 
 def changelog_body(text, version):
-    return ""
+    """The text of the version's section, without its heading and surrounding blank lines."""
+    lines, found = [], False
+    for line in text.splitlines():
+        if line.startswith("## "):
+            if found:
+                break
+            found = line.startswith(f"## {version} ")
+        elif found:
+            lines.append(line)
+    if not found:
+        raise ValueError(f"CHANGELOG.md: no section {version}")
+    return "\n".join(lines).strip()
 
 
 def run_git_bounded(root, args, timeout, env=None):
-    raise NotImplementedError
+    """git stdout (stripped); TimeoutError kills the whole process group, OSError on failure. Never prompts on stdin."""
+    p = subprocess.Popen(["git", "-C", str(root), *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL, text=True, start_new_session=True, env=env)
+    try:
+        out, _ = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        p.communicate()
+        raise TimeoutError(f"git {args[0]} timed out")
+    if p.returncode != 0:
+        raise OSError(f"git {args[0]} failed")
+    return out.strip()
 
 
 def read_version_ok(root):
