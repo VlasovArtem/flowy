@@ -2,7 +2,7 @@
 # flowy <command> : the flowy engine CLI.
 #   ws [key]     the workspace of the current repo (by flowy.yaml `repo`); with no key prints
 #                FLOWY_WS, FLOWY_WS_DIR, FLOWY_FEATURES, FLOWY_REPO lines; with a key prints one value
-#                (name, dir, features, repo, effective_agent_accounts, or a path such as github.repo).
+#                (name, dir, features, repo, effective_agent_accounts, linked_workspaces, or a path such as github.repo).
 #                FLOWY_WS=<name> in the environment picks the workspace instead of the cwd.
 #   list         workspaces with their repos
 #   board        the board TUI over all workspaces
@@ -53,6 +53,7 @@ case ${1:-} in
       name) echo "$w" ;; dir) echo "$d" ;; features) echo "$d/features" ;; repo) echo "$repo" ;;
       effective_agent_accounts) exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" workspace-accounts "$d/flowy.yaml" ;;
       effective_agents) exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" workspace-agents "$d/flowy.yaml" ;;
+      linked_workspaces) exec python3 -I "$FLOWY_HOME/bin/flowy_links.py" resolve "$d" ;;
       agents.*) exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" workspace-role "$d/flowy.yaml" "$2" ;;
       *) v=$(yq -r ".$2" "$d/flowy.yaml"); [ "$v" != null ] || die "$2 not set in $d/flowy.yaml"; echo "$v" ;;
     esac ;;
