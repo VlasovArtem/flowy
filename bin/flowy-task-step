@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""flowy-task-step: the mechanical coordinator steps of a task (ADR 0006 subset, ADR 0013).
+Prints one result line per call and records progress in state.json/state.md through flowy-state.
+
+  flowy-task-step branch --task-dir <dir> [--branch B] [--base B] [--repo DIR]
+      switch to the task branch (created from origin/<base>), task stage -> implementation
+  flowy-task-step ship --task-dir <dir> [--title T] [--body-file F | --body T] [--base B] [--assignee U]
+                       [--repo DIR] [--no-cost]
+      push, open a draft PR with gh, task stage -> pr-review with pr=<N>
+  flowy-task-step state --task-dir <dir> <stage> [note...]
+      set the task stage (and note)
+
+--task-dir defaults to $FLOWY_TASK_DIR; --feature-dir overrides <task-dir>/../.. (tasks/<n> layout).
+Results: BRANCH-OK|BRANCH-BLOCKED, SHIP-OK|SHIP-BLOCKED, STATE-OK. A failing branch/ship sets the task
+to stage=blocked with a one-line note and exits 1.
+"""
+import argparse, json, os, pathlib, re, subprocess, sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+
+
+def die(msg, code=2):
+    print(f"flowy-task-step: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def parse_frontmatter(plan_path):
+    try:
+        lines = pathlib.Path(plan_path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+    if not lines or lines[0].strip() != "---":
+        return {}
+    fm = {}
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        k, sep, v = line.partition(":")
+        if sep and k.strip():
+            fm[k.strip()] = v.strip().strip("\"'")
+    return fm
+
+
+def read_state(feature_dir):
+    try:
+        return json.loads((feature_dir / "state.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def resolve_context(task_dir, feature_dir_override=None, repo_override=None):
+    task_dir = pathlib.Path(task_dir).expanduser().resolve()
+    if feature_dir_override:
+        feature_dir = pathlib.Path(feature_dir_override).expanduser().resolve()
+    elif task_dir.parent.name == "tasks":
+        feature_dir = task_dir.parent.parent
+    else:
+        die("cannot derive the feature folder from --task-dir; pass --feature-dir")
+    plan = parse_frontmatter(task_dir / "0_plan.md")
+    task_n = plan.get("task") or task_dir.name
+    state = read_state(feature_dir)
+    repo = repo_override or state.get("repo") or os.getcwd()
+    return {"task_dir": task_dir, "feature_dir": feature_dir, "task_n": str(task_n), "plan": plan,
+            "state": state, "task_state": (state.get("tasks") or {}).get(str(task_n), {}),
+            "repo_dir": pathlib.Path(repo).expanduser()}
+
+
+def call_flowy_state(feature_dir, *args):
+    r = subprocess.run([str(HERE / "flowy-state"), str(feature_dir), *args], capture_output=True, text=True)
+    return r.returncode, r.stdout, r.stderr
+
+
+_ERR_MARK = re.compile(r"^(fatal:|error:|remote: error|! \[|.*\brejected\b)", re.I)
+_NOISE = re.compile(r"^(to |warning:|hint:)", re.I)
+
+
+def short_err(msg, limit=160):
+    lines = [" ".join(l.split()) for l in str(msg).splitlines() if l.strip()]
+    line = (next((l for l in lines if _ERR_MARK.match(l)), None)
+            or next((l for l in lines if not _NOISE.match(l)), None)
+            or (lines[0] if lines else ""))
+    line = " ".join(line.split())
+    return line if len(line) <= limit else line[:limit - 1] + "…"
+
+
+def mark_blocked(ctx, err_msg):
+    code, _, err = call_flowy_state(ctx["feature_dir"], "task", ctx["task_n"], "stage=blocked",
+                                    f"note={short_err(err_msg)}")
+    if code:
+        print(f"flowy-task-step: could not record blocked: {short_err(err)}", file=sys.stderr)
+
+
+def set_state(ctx, *fields):
+    code, _, err = call_flowy_state(ctx["feature_dir"], "task", ctx["task_n"], *fields)
+    if code:
+        sys.stderr.write(err)
+        sys.exit(code)
+
+
+def run(cmd, cwd):
+    try:
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    except (FileNotFoundError, NotADirectoryError) as e:
+        return 127, "", str(e)
+    return r.returncode, r.stdout, r.stderr
+
+
+def blocked(ctx, prefix, short, what, err):
+    mark_blocked(ctx, f"{what}: {short_err(err)}" if err else what)
+    print(f"{prefix}-BLOCKED {short}")
+    sys.exit(1)
+
+
+def cmd_state(ctx, stage, note):
+    fields = [f"stage={stage}"] + ([f"note={note}"] if note else [])
+    code, _, err = call_flowy_state(ctx["feature_dir"], "task", ctx["task_n"], *fields)
+    if code:
+        sys.stderr.write(err)
+        sys.exit(code)
+    print(f"STATE-OK task={ctx['task_n']} stage={stage}")
+
+
+def cmd_branch(ctx, branch, base):
+    branch = branch or ctx["plan"].get("branch") or ctx["task_state"].get("branch")
+    base = base or ctx["plan"].get("base") or ctx["task_state"].get("base")
+    if not branch or not base:
+        die("branch and base are required (--branch/--base, plan frontmatter or state.json)")
+    repo = ctx["repo_dir"]
+    code, out, err = run(["git", "status", "--porcelain", "--untracked-files=no"], repo)
+    if code:
+        blocked(ctx, "BRANCH", "git status failed", "git status failed", err)
+    if out.strip():
+        blocked(ctx, "BRANCH", "dirty working tree", "dirty working tree: commit or clean tracked changes first", "")
+    code, _, err = run(["git", "fetch", "origin"], repo)
+    if code:
+        blocked(ctx, "BRANCH", "git fetch failed", "git fetch failed", err)
+    exists = run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], repo)[0] == 0
+    cmd = ["git", "switch", branch] if exists else ["git", "switch", "-c", branch, f"origin/{base}"]
+    code, _, err = run(cmd, repo)
+    if code:
+        blocked(ctx, "BRANCH", "git switch failed", "git switch failed", err)
+    fields = ["stage=implementation", f"branch={branch}", f"base={base}", "note="]
+    if os.environ.get("AGTERM_SESSION_ID"):
+        fields.append(f"session={os.environ['AGTERM_SESSION_ID']}")
+    set_state(ctx, *fields)
+    print(f"BRANCH-OK branch={branch} base={base}")
+
+
+def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
+    base = base or ctx["plan"].get("base") or ctx["task_state"].get("base") or "main"
+    title = title or ctx["plan"].get("title")
+    if not title:
+        die("title is required (--title or plan frontmatter)")
+    repo = ctx["repo_dir"]
+    expected = ctx["plan"].get("branch") or ctx["task_state"].get("branch")
+    if expected:
+        code, out, err = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], repo)
+        current = out.strip()
+        if code:
+            blocked(ctx, "SHIP", "git rev-parse failed", "git rev-parse failed", err)
+        if current != expected:
+            blocked(ctx, "SHIP", "wrong branch", f"wrong branch: {repo} is on {current}, expected {expected}", "")
+    code, _, err = run(["git", "push", "-u", "origin", "HEAD"], repo)
+    if code:
+        blocked(ctx, "SHIP", "git push failed", "git push failed", err)
+    cmd = ["gh", "pr", "create", "--draft", "--assignee", assignee or "@me", "--base", base, "--title", title]
+    cmd += ["--body-file", body_file] if body_file else ["--body", body or ""]
+    code, out, err = run(cmd, repo)
+    if code and "already exists" in err:
+        out, code = err, 0  # recovery: the PR exists, take its URL from gh's message
+    if code:
+        blocked(ctx, "SHIP", "gh pr create failed", "gh pr create failed", err)
+    m = re.search(r"https?://\S+/pull/(\d+)\b", out)
+    if not m:
+        blocked(ctx, "SHIP", "no PR URL", "gh pr create did not return a PR URL", "")
+    pr = m.group(1)
+    set_state(ctx, "stage=pr-review", f"pr={pr}", f"base={base}", "note=")
+    cost = HERE / "flowy-cost.py"
+    if render_cost and cost.exists():
+        code, _, err = run([sys.executable, "-I", str(cost), "render", str(ctx["task_dir"])], repo)
+        if code:
+            print(f"flowy-task-step: cost render failed: {short_err(err)}", file=sys.stderr)
+    print(f"SHIP-OK pr={pr} url={m.group(0)}")
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="flowy-task-step", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("branch", "ship", "state"):
+        p = sub.add_parser(name)
+        p.add_argument("--task-dir", default=os.environ.get("FLOWY_TASK_DIR"))
+        p.add_argument("--feature-dir")
+        if name != "state":
+            p.add_argument("--repo")
+            p.add_argument("--base")
+        if name == "branch":
+            p.add_argument("--branch")
+        if name == "ship":
+            p.add_argument("--title")
+            g = p.add_mutually_exclusive_group()
+            g.add_argument("--body-file")
+            g.add_argument("--body")
+            p.add_argument("--assignee")
+            p.add_argument("--no-cost", action="store_true")
+        if name == "state":
+            p.add_argument("stage")
+            p.add_argument("note", nargs="*")
+    a = ap.parse_args()
+    if not a.task_dir:
+        die("--task-dir (or FLOWY_TASK_DIR) is required")
+    ctx = resolve_context(a.task_dir, a.feature_dir, getattr(a, "repo", None))
+    if a.cmd == "state":
+        cmd_state(ctx, a.stage, " ".join(a.note))
+    elif a.cmd == "branch":
+        cmd_branch(ctx, a.branch, a.base)
+    else:
+        cmd_ship(ctx, a.title, a.body_file, a.body, a.base, a.assignee, not a.no_cost)
+
+
+if __name__ == "__main__":
+    main()

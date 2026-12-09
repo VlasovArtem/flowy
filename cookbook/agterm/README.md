@@ -27,6 +27,7 @@ Every file in `bin/` that refers to agterm:
 - `flowy-spawn`: starts a tagged companion session and prints its id.
 - `flowy-review`: `notify_agterm` posts a notification when a review finishes.
 - `flowy-state`: records the orchestrator's agterm session and pane for the board.
+- `flowy-task-step`: the coordinator's mechanical steps (`branch`, `ship`, `state`); `branch` records the agterm session in `state.json`.
 - `flowy-runner`: the plain-script validation runner that runs in a companion.
 - `flowy-setup.py`: the `runtime` setting in `flowy.yaml` and the agterm availability check in `flowy setup`.
 
