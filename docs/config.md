@@ -222,7 +222,7 @@ All dollars are **API-equivalent**: tokens times the prices in `pricing.json`. T
 - Codex: the `rollout-*.jsonl` files under `sessions/` in the spawn's `CODEX_HOME`, else the default one.
 - agy: the transcripts under `.gemini/antigravity-cli/` in the spawn's `HOME`, else the current one. Transcripts have no working directory, so it comes from `cache/conversation_metadata.json` and `history.jsonl` (best effort). Subagent conversations, linked by the sender of their first message, are summed into the parent.
 
-**Matching rule.** A log belongs to a spawned session when the working directory is the same and the log starts 0 to 120 s after the spawn. If several spawns fit, the one with the same brief (hash of the first prompt) wins. The check covers the spawns of every feature in the workspace. If it stays ambiguous, or several logs fit one spawn, the session is not counted and shows as `untracked`.
+**Matching rule.** A log belongs to a spawned session when the working directory is the same and the log starts 0 to 120 s after the spawn. If several spawns fit, the one with the same brief (hash of the first prompt) wins. The check covers the spawns of every feature in the workspace. If it stays ambiguous, or several logs fit one spawn, no snapshot is written or updated: a spawn that already has one keeps it and is still counted, one without shows as `untracked`.
 
 **`partial`.** The snapshot is `partial` while the last turn has no final answer (for agy, also when a subagent transcript cannot be read). Its usage is counted as it stands; a later `render` reads the log again if it changed.
 
@@ -235,9 +235,9 @@ All dollars are **API-equivalent**: tokens times the prices in `pricing.json`. T
 | `priced` / `unpriced` | counted, with every model priced / at least one model without a price |
 | `partial` | counted, with a `partial` snapshot |
 
-**Prices.** Codex and agy models match `pricing.json` by exact name. agy thinking-level suffixes have their own entries at the base model's price (assumed). Long-context rates are not applied. `gpt-5.5` and `codex-auto-review` have no price. A model without a price is `unpriced`, never $0, and the total is then marked as a lower bound. A snapshot written as unpriced stays unpriced after you add the price, as long as its log does not change; for Codex and agy, delete `cost/<spawn>.json` and render again.
+**Prices.** Codex and agy models match `pricing.json` by exact name. agy thinking-level suffixes have their own entries at the base model's price (assumed). Long-context rates are not applied. `gpt-5.5` and `codex-auto-review` have no price. A model without a price is `unpriced`, never $0, and the total is then marked as a lower bound. A snapshot written as unpriced stays unpriced after you add the price, as long as its log does not change; for Codex and agy, delete `cost/<spawn>.json` and render again. `render` cannot rebuild it if the source log was archived or removed, so keep a backup of the file until it is rebuilt.
 
-**Board.** The board's feature cost sums the same snapshots, so after a `render` it equals the total in the feature's `cost.md`.
+**Board.** The board's feature cost sums the same snapshots, so it matches the total in the feature's `cost.md` after `render <feature-dir>`, until the snapshots change again: a task `render` (also run by ship) or the end of a Claude session does not rewrite that file. Rounding can differ by a cent.
 
 ## Judge (`bin/flowy-judge`)
 
