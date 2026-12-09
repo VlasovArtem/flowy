@@ -113,6 +113,34 @@ class TaskStepTest(unittest.TestCase):
         self.assertEqual(t["stage"], "blocked")
         self.assertTrue(t["note"].strip())
 
+    def test_branch_switch_failure_sets_blocked(self):
+        code, out, _ = self.step("branch", "--task-dir", str(self.task), "--repo", str(self.repo),
+                                 "--base", "nonexistent")
+        self.assertNotEqual(code, 0)
+        self.assertIn("BRANCH-BLOCKED git switch failed", out)
+        self.assertEqual(self.current_branch(), "main")
+        t = self.task_state()
+        self.assertEqual(t["stage"], "blocked")
+        self.assertIn("git switch failed", t["note"])
+
+    def test_branch_rerun_on_existing_branch_is_ok(self):
+        for _ in range(2):
+            code, out, err = self.step("branch", "--task-dir", str(self.task), "--repo", str(self.repo))
+            self.assertEqual(code, 0, err)
+            self.assertTrue(out.startswith("BRANCH-OK"), out)
+        git(self.repo, "switch", "-q", "main")
+        code, out, err = self.step("branch", "--task-dir", str(self.task), "--repo", str(self.repo))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.current_branch(), BRANCH)
+
+    def test_blocked_reports_when_state_write_fails(self):
+        (self.repo / "a.txt").write_text("changed\n")
+        (self.feature / "state.json").unlink()
+        code, out, err = self.step("branch", "--task-dir", str(self.task), "--repo", str(self.repo))
+        self.assertEqual(code, 1)
+        self.assertIn("BRANCH-BLOCKED", out)
+        self.assertIn("could not record blocked", err)
+
     def _on_task_branch_with_commit(self):
         git(self.repo, "switch", "-q", "-c", BRANCH)
         (self.repo / "b.txt").write_text("two\n")
@@ -156,6 +184,69 @@ class TaskStepTest(unittest.TestCase):
         t = self.task_state()
         self.assertEqual(t["stage"], "blocked")
         self.assertIn("boom: no auth", t["note"])
+
+    def test_ship_wrong_branch_blocks_before_push(self):
+        (self.repo / "c.txt").write_text("unpushed\n")
+        git(self.repo, "add", "c.txt")
+        git(self.repo, "commit", "-q", "-m", "unpushed on main")
+        log = self.root / "gh.log"
+        self.fake_gh(f'echo "$@" > "{log}"\necho https://github.com/o/r/pull/77\n')
+        before = git(self.origin, "rev-parse", "refs/heads/main").stdout
+        code, out, _ = self.step("ship", "--task-dir", str(self.task), "--repo", str(self.repo), "--no-cost")
+        self.assertEqual(code, 1)
+        self.assertIn("SHIP-BLOCKED wrong branch", out)
+        self.assertEqual(git(self.origin, "rev-parse", "refs/heads/main").stdout, before)
+        self.assertFalse(log.exists())
+        t = self.task_state()
+        self.assertEqual(t["stage"], "blocked")
+        self.assertIn(BRANCH, t["note"])
+
+    def test_ship_expected_branch_falls_back_to_state_json(self):
+        (self.task / "0_plan.md").write_text(PLAN.replace(f"branch: {BRANCH}\n", ""))
+        self.state("task", "3", f"branch={BRANCH}")
+        self._on_task_branch_with_commit()
+        git(self.repo, "switch", "-q", "main")
+        self.fake_gh("echo https://github.com/o/r/pull/9\n")
+        code, out, _ = self.step("ship", "--task-dir", str(self.task), "--repo", str(self.repo), "--no-cost")
+        self.assertEqual(code, 1)
+        self.assertIn("SHIP-BLOCKED wrong branch", out)
+
+    def test_ship_records_effective_base(self):
+        self._on_task_branch_with_commit()
+        self.fake_gh("echo https://github.com/o/r/pull/12\n")
+        code, out, err = self.step("ship", "--task-dir", str(self.task), "--repo", str(self.repo),
+                                   "--base", "release", "--no-cost")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.task_state()["base"], "release")
+
+    def test_ship_recovers_when_pr_already_exists(self):
+        self._on_task_branch_with_commit()
+        self.fake_gh("echo 'a pull request for branch \"x\" into branch \"main\" already exists:' >&2\n"
+                     "echo https://github.com/o/r/pull/55 >&2\nexit 1\n")
+        code, out, err = self.step("ship", "--task-dir", str(self.task), "--repo", str(self.repo), "--no-cost")
+        self.assertEqual(code, 0, err)
+        self.assertIn("SHIP-OK pr=55", out)
+        t = self.task_state()
+        self.assertEqual((t["stage"], t["pr"]), ("pr-review", 55))
+
+    def test_ship_rejected_push_note_has_the_reason(self):
+        self._on_task_branch_with_commit()
+        other = self.root / "other"
+        subprocess.run(["git", "clone", "-q", str(self.origin), str(other)], check=True, capture_output=True)
+        for k, v in (("user.name", "T"), ("user.email", "t@example.com"), ("commit.gpgsign", "false")):
+            git(other, "config", k, v)
+        git(other, "switch", "-q", "-c", BRANCH)
+        (other / "z.txt").write_text("z\n")
+        git(other, "add", "z.txt")
+        git(other, "commit", "-q", "-m", "other")
+        git(other, "push", "-q", "origin", BRANCH)
+        self.fake_gh("exit 1\n")
+        code, out, _ = self.step("ship", "--task-dir", str(self.task), "--repo", str(self.repo), "--no-cost")
+        self.assertEqual(code, 1)
+        self.assertIn("SHIP-BLOCKED git push failed", out)
+        note = self.task_state()["note"]
+        self.assertTrue("rejected" in note or "failed to push" in note, note)
+        self.assertNotRegex(note, r"^git push failed: To ")
 
     def test_state_updates_stage_and_note(self):
         code, out, err = self.step("state", "--task-dir", str(self.task), "failed", "tests red")

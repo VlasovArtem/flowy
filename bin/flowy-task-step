@@ -70,14 +70,24 @@ def call_flowy_state(feature_dir, *args):
     return r.returncode, r.stdout, r.stderr
 
 
+_ERR_MARK = re.compile(r"^(fatal:|error:|remote: error|! \[|.*\brejected\b)", re.I)
+_NOISE = re.compile(r"^(to |warning:|hint:)", re.I)
+
+
 def short_err(msg, limit=160):
-    line = next((l for l in str(msg).splitlines() if l.strip()), "")
+    lines = [" ".join(l.split()) for l in str(msg).splitlines() if l.strip()]
+    line = (next((l for l in lines if _ERR_MARK.match(l)), None)
+            or next((l for l in lines if not _NOISE.match(l)), None)
+            or (lines[0] if lines else ""))
     line = " ".join(line.split())
     return line if len(line) <= limit else line[:limit - 1] + "…"
 
 
 def mark_blocked(ctx, err_msg):
-    call_flowy_state(ctx["feature_dir"], "task", ctx["task_n"], "stage=blocked", f"note={short_err(err_msg)}")
+    code, _, err = call_flowy_state(ctx["feature_dir"], "task", ctx["task_n"], "stage=blocked",
+                                    f"note={short_err(err_msg)}")
+    if code:
+        print(f"flowy-task-step: could not record blocked: {short_err(err)}", file=sys.stderr)
 
 
 def set_state(ctx, *fields):
@@ -142,19 +152,29 @@ def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
     if not title:
         die("title is required (--title or plan frontmatter)")
     repo = ctx["repo_dir"]
+    expected = ctx["plan"].get("branch") or ctx["task_state"].get("branch")
+    if expected:
+        code, out, err = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], repo)
+        current = out.strip()
+        if code:
+            blocked(ctx, "SHIP", "git rev-parse failed", "git rev-parse failed", err)
+        if current != expected:
+            blocked(ctx, "SHIP", "wrong branch", f"wrong branch: {repo} is on {current}, expected {expected}", "")
     code, _, err = run(["git", "push", "-u", "origin", "HEAD"], repo)
     if code:
         blocked(ctx, "SHIP", "git push failed", "git push failed", err)
     cmd = ["gh", "pr", "create", "--draft", "--assignee", assignee or "@me", "--base", base, "--title", title]
     cmd += ["--body-file", body_file] if body_file else ["--body", body or ""]
     code, out, err = run(cmd, repo)
+    if code and "already exists" in err:
+        out, code = err, 0  # recovery: the PR exists, take its URL from gh's message
     if code:
         blocked(ctx, "SHIP", "gh pr create failed", "gh pr create failed", err)
     m = re.search(r"https?://\S+/pull/(\d+)\b", out)
     if not m:
         blocked(ctx, "SHIP", "no PR URL", "gh pr create did not return a PR URL", "")
     pr = m.group(1)
-    set_state(ctx, "stage=pr-review", f"pr={pr}", "note=")
+    set_state(ctx, "stage=pr-review", f"pr={pr}", f"base={base}", "note=")
     cost = HERE / "flowy-cost.py"
     if render_cost and cost.exists():
         code, _, err = run([sys.executable, "-I", str(cost), "render", str(ctx["task_dir"])], repo)
