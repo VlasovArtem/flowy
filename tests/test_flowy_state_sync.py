@@ -36,7 +36,7 @@ if sys.argv[1:3] == ["window", "list"]:
     print(json.dumps({"result": {"windows": []}}))
 elif sys.argv[1] == "tree":
     ids = json.load(open(os.path.join(d, "sessions.json")))
-    print(json.dumps({"result": {"tree": {"workspaces": [{"sessions": [{"id": i} for i in ids]}]}}}))
+    print(json.dumps({"result": {"tree": {"workspaces": [{"sessions": [{"id": i} if isinstance(i, str) else i for i in ids]}]}}}))
 else:
     sys.exit(1)
 """
@@ -73,8 +73,9 @@ class SyncTest(unittest.TestCase):
     def sessions(self, ids):
         (self.fake / "sessions.json").write_text(json.dumps(ids))
 
-    def write_state(self, tasks, stage="in-progress", md=None):
-        st = {"feature": "demo", "title": "demo", "stage": stage, "repo": None, "needs": [], "phase": "running",
+    def write_state(self, tasks, stage="in-progress", md=None, repo="default"):
+        repo = str(self.dir) if repo == "default" else repo
+        st = {"feature": "demo", "title": "demo", "stage": stage, "repo": repo, "needs": [], "phase": "running",
               "tasks": {str(n): dict({"updated": OLD}, **t) for n, t in tasks.items()}, "updated": OLD}
         (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
         if md is not None:
@@ -149,6 +150,17 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.state()["tasks"]["1"]["stage"], "implementation")
 
+    def test_held_exited_session_is_not_live(self):
+        self.write_state({1: {"stage": "implementation", "session": "S1"},
+                          2: {"stage": "implementation", "session": "S2"}})
+        self.sessions([{"id": "S1", "commandWait": True},  # --wait holds the session after its command exited
+                       {"id": "S2", "commandWait": True, "foreground": ["claude"]}])
+        r = self.sync(agterm=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        tasks = self.state()["tasks"]
+        self.assertEqual(tasks["1"]["stage"], "stalled")
+        self.assertEqual(tasks["2"]["stage"], "implementation")
+
     # AC-4
     def test_tasks_drive_feature_stage(self):
         cases = [("a", ["in-progress", "todo"], "decomposition", "in-progress"),
@@ -185,6 +197,27 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(tasks["1"]["stage"], "implementation")
         self.assertEqual(tasks["2"]["stage"], "implementation")
 
+    def test_cas_compares_whole_record(self):
+        self.write_state({1: {"stage": "implementation", "pr": 61}})
+        # concurrent writer changes the stage but restores the snapshot's `updated`
+        writer = ["python3", "-c", (
+            "import json,sys;p=sys.argv[1];s=json.load(open(p));"
+            "s['tasks']['1']['stage']='testing';json.dump(s,open(p,'w'))"), str(self.dir / "state.json")]
+        self.gh({"61": {"out": {"state": "OPEN"}, "run": writer}})
+        r = self.sync()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.state()["tasks"]["1"]["stage"], "testing")
+
+    def test_missing_repo_skips_gh_with_warning(self):
+        for repo in (None, "/nonexistent/flowy-repo"):
+            with self.subTest(repo=repo):
+                self.write_state({1: {"stage": "implementation", "pr": 71}}, repo=repo)
+                self.gh({"71": {"out": {"state": "MERGED"}}})
+                r = self.sync()
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertTrue(r.stderr.strip(), "expected a warning on stderr")
+                self.assertEqual(self.state()["tasks"]["1"]["stage"], "implementation")
+
     # AC-6
     def test_md_drift_reported_and_regenerated(self):
         self.write_state({1: {"stage": "pr-review", "pr": 51, "branch": "b1"}}, stage="in-progress",
@@ -207,6 +240,18 @@ class SyncTest(unittest.TestCase):
         self.assertNotIn("md drift", r.stdout)
         self.assertEqual(r.stdout.strip(), "ok")
         self.assertEqual(self.state(), before)
+
+    def test_no_md_drift_when_only_sync_changes_state(self):
+        self.write_state({1: {"stage": "pr-review", "pr": 81}}, md=md_for([(1, "pr-review", "81")]))
+        r = self.sync()  # normalise the md first
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.gh({"81": {"out": {"state": "MERGED"}}})
+        r = self.sync()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("task 1: pr-review -> released", r.stdout)
+        self.assertNotIn("md drift", r.stdout)
+        row = next(l for l in (self.dir / "state.md").read_text().splitlines() if l.startswith("| 1 |"))
+        self.assertIn("released", row)
 
 
 if __name__ == "__main__":
