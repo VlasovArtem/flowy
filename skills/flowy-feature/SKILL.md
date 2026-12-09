@@ -67,7 +67,7 @@ Load the `flowy-templater` skill and run `match <feature-dir>`.
 ## 4. Task files
 For each task write `tasks/<n>/0_plan.md` ([forms/task_plan.md](forms/task_plan.md)), under 300 lines. `0_plan.md` must let the implementer work without exploring: exact files, anchors, test names with scenarios and expected values (one row per AC at least), generation steps. Fill pointers from the locator, not from memory.
 Register each task: `~/git/flowy/bin/flowy-state $F task <n> stage=todo title="<summary>" branch=<branch> base=<base>`. A templated feature also moves to `stage decomposition` here.
-Tracker subtasks: only for a ticket, not templated, more than one task, and after the user agrees (how: the tracker adapter).
+Tracker subtasks: when `github.repo` is resolvable (`~/git/flowy/bin/flowy ws github.repo`), run `~/git/flowy/bin/flowy-issues plan <features>/<feature>` and ask the developer once in AskUserQuestion whether to create the GitHub parent and sub-issues; only after approval run `~/git/flowy/bin/flowy-issues create <features>/<feature> --ok` (for other trackers, only for a ticket, not templated, more than one task, and after the user agrees per the tracker adapter).
 
 ## 4b. Analyze (before any task runs)
 The task plans are what the implementers follow, so check them before code exists.
