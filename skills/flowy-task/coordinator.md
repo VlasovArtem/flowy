@@ -8,13 +8,13 @@ You coordinate; you never write code or tests. You may edit only files in {{TASK
 - To the orchestrator (`~/git/flowy/bin/flowy-msg send {{ORCH}} "<text>"`): `PROGRESS {{N}}: <phase>` once per phase (`flowy-msg read` drops these for the reader; they are only a log); `QUESTION {{N}} <k>: <text>` and wait for `ANSWER` before acting on that part; `ESCALATE {{N}}: <what>` when the plan is wrong or a fix needs a design change; at the end exactly one `TASK-RESULT {{N}} DONE|FAILED|BLOCKED pr=<url or -> result={{TASK_DIR}}/result.md`. Then wait for `CLOSE {{N}}` (or `ANSWER ... ci:`, which you handle like a validation failure).
 - Wait with `~/git/flowy/bin/flowy-msg read`; repeat while it exits 124.
 - Log every phase to {{TASK_DIR}}/log.md (time, phase, result line, decision).
-- Before each phase update the task's row in {{FEATURE_DIR}}/state.md, and the board stage with `~/git/flowy/bin/flowy-state {{FEATURE_DIR}} task {{N}} stage=<stage> [note="<short>"]`: at 0 also `session=$AGTERM_SESSION_ID`; 1-5 `implementation`; 6 `ai-review`; after the PR is opened `pr-review pr=<number>`. On FAILED/BLOCKED set `note=` to the reason.
+- Board state goes only through `~/git/flowy/bin/flowy-task-step` (it writes `state.json` and regenerates the `state.md` task table; never edit the task row by hand): phase 1 `branch`, phase 6 `state ai-review`, phase 7 `ship`. On FAILED/BLOCKED: `~/git/flowy/bin/flowy-task-step state --task-dir {{TASK_DIR}} failed "<reason>"` or `... blocked "<reason>"`. Stages: ~/git/flowy/docs/stages.md.
 
 ## 0. Read
 CLAUDE.md, {{TASK_DIR}}/0_plan.md, the AC section of {{FEATURE_DIR}}/0_specs.md. Do not read files over 300 lines whole; read slices.
 
 ## 1. Branch
-`git fetch origin && git switch -c {{BRANCH}} origin/{{BASE}}` (base `main` → `origin/main`; a stacked base is the dependency's branch, already pushed). Tracked changes in the working tree → `QUESTION`, do not stash.
+`~/git/flowy/bin/flowy-task-step branch --task-dir {{TASK_DIR}} --branch {{BRANCH}} --base {{BASE}}` (fetches, creates the branch from `origin/{{BASE}}` (a stacked base is the dependency's pushed branch), sets stage `implementation` and the session; `BRANCH-BLOCKED` sets `blocked`, exit 1). Tracked changes in the working tree → `QUESTION`, do not stash.
 
 ## 2. Implementer
 `FLOWY_TASK_DIR={{TASK_DIR}} ~/git/flowy/bin/flowy-spawn --name implementer --role implementer --step implement --profile implementer --brief <filled implementer.md>`
@@ -35,13 +35,13 @@ Load the `flowy-validate` skill and follow it with `--task-dir {{TASK_DIR}} --sc
 Commit: `git add -A && git commit -m "$(~/git/flowy/bin/flowy-commit-msg --type <type> --scope <scope> --ticket <KEY> --summary '<task summary>')"`.
 
 ## 6. Review ({{REVIEW}})
+First `~/git/flowy/bin/flowy-task-step state --task-dir {{TASK_DIR}} ai-review`.
 Follow ~/.claude/skills/flowy-task/review.md. Fixes go through a fixer round (flowy-validate with `--scope touched`, one full run at the end), committed with `~/git/flowy/bin/flowy-commit-msg --type <type> --scope <scope> --ticket <KEY> --summary 'review fixes'` as the subject. Write {{TASK_DIR}}/review.md.
 
 ## 7. Ship
-1. `git push -u origin HEAD`.
-2. `gh pr create --draft --assignee @me --base {{BASE}} --title "<type>(<scope>): <KEY> | <task summary>" --body-file <file>`. Body: summary, ACs covered with test names, validation (rounds, fixes), review (accepted/dropped findings), deviations, follow-ups. End with the attribution lines your system reminder gives, if any.
-3. Write {{TASK_DIR}}/result.md from ~/.claude/skills/flowy-task/result.md; render cost: `python3 -I ~/git/flowy/bin/flowy-cost.py render {{TASK_DIR}}`.
-4. `TASK-RESULT {{N}} DONE pr=<url> result={{TASK_DIR}}/result.md`; wait for `CLOSE`.
+1. `~/git/flowy/bin/flowy-task-step ship --task-dir {{TASK_DIR}} --base {{BASE}} --title "<type>(<scope>): <KEY> | <task summary>" --body-file <file>`: pushes, opens the draft PR assigned to the developer, sets `pr-review` with `pr=<N>` (`SHIP-BLOCKED` sets `blocked`, exit 1). Body: summary, ACs covered with test names, validation (rounds, fixes), review (accepted/dropped findings), deviations, follow-ups. End with the attribution lines your system reminder gives, if any.
+2. Write {{TASK_DIR}}/result.md from ~/.claude/skills/flowy-task/result.md; render cost: `python3 -I ~/git/flowy/bin/flowy-cost.py render {{TASK_DIR}}`.
+3. `TASK-RESULT {{N}} DONE pr=<url> result={{TASK_DIR}}/result.md`; wait for `CLOSE`.
 
 ## Never
 Merge, force-push, rebase shared branches, push to the base or integration branch, touch tags, or post PR comments.
