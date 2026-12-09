@@ -109,6 +109,36 @@ class HooksTest(unittest.TestCase):
         self.assertIn(other_end, hooks["SessionEnd"])
         self.assertEqual(sum("flowy-cost.py" in h["command"] for g in hooks["SessionEnd"] for h in g["hooks"]), 1)
 
+    def test_setup_dedup_with_spaces_in_path(self):
+        loader = SourceFileLoader("flowy_setup_sp", str(BIN / "flowy-setup.py"))
+        m = importlib.util.module_from_spec(importlib.util.spec_from_loader("flowy_setup_sp", loader))
+        loader.exec_module(m)
+        m.FL = pathlib.Path("/tmp/a b/flowy")
+        settings = self.root / "settings.json"
+        other = {"hooks": [{"type": "command", "command": "python3 /x/other-end.py"}]}
+        settings.write_text(json.dumps({"hooks": {"SessionEnd": [other]}}))
+        for _ in range(2):
+            _, new, _ = m.claude_settings_plan(settings)
+            settings.write_text(json.dumps(new))
+        hooks = json.loads(settings.read_text())["hooks"]
+        cmds = lambda ev, name: [h["command"] for g in hooks[ev] for h in g["hooks"] if name in h["command"]]
+        self.assertEqual(len(cmds("PostToolUse", "flowy-state-hook.py")), 1)
+        self.assertEqual(len(cmds("SessionEnd", "flowy-state-hook.py")), 1)
+        self.assertEqual(len(cmds("SessionEnd", "flowy-cost.py")), 1)
+        self.assertEqual(len(cmds("PreToolUse", "flowy-read-guard.py")), 1)
+        self.assertIn(other, hooks["SessionEnd"])
+
+    def test_malformed_feature_state_does_not_hide_later_features(self):
+        (self.features / "a-bad-list").mkdir()
+        (self.features / "a-bad-list" / "state.json").write_text(json.dumps({"tasks": ["x"]}))
+        (self.features / "a-bad-str").mkdir()
+        (self.features / "a-bad-str" / "state.json").write_text(json.dumps({"tasks": "oops"}))
+        (self.features / "a-unreadable").mkdir()
+        (self.features / "a-unreadable" / "state.json").mkdir()
+        self.feature("x", {"1": {"stage": "implementation", "branch": "feature/x/1-a"}})
+        self.assertSilentOk(self.hook(self.post("git push")))
+        self.assertEqual(self.state_log(), [f"{self.features / 'x'} sync"])
+
     # 2
     def test_post_tool_use_syncs_matching_branch(self):
         self.feature("x", {"1": {"stage": "implementation", "branch": "feature/x/1-a"}})

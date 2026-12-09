@@ -98,10 +98,10 @@ def feature_dirs(cwd, branch):
     for d in sorted(root.iterdir()):
         try:
             tasks = json.loads((d / "state.json").read_text()).get("tasks") or {}
+            if any(isinstance(t, dict) and t.get("branch") == branch for t in tasks.values()):
+                found.append(d)
         except (OSError, ValueError, AttributeError):
             continue
-        if any(isinstance(t, dict) and t.get("branch") == branch for t in tasks.values()):
-            found.append(d)
     return found
 
 

@@ -4,7 +4,7 @@
 Interactive on a terminal; with --yes (or without a terminal) it takes the flags and the
 detected defaults, so an agent can run it too. Nothing is written before the summary is
 confirmed. Requires Python 3.11+, git and yq."""
-import argparse, datetime, json, os, pathlib, re, shutil, subprocess, sys, tempfile
+import argparse, datetime, json, os, pathlib, re, shlex, shutil, subprocess, sys, tempfile
 
 HOME = pathlib.Path.home()
 FL = pathlib.Path(__file__).resolve().parent.parent
@@ -748,7 +748,8 @@ def claude_settings_plan(settings_path=None):
     hooks = new.setdefault("hooks", {})
     def add_hook(event, matcher, command, timeout, run_async=False):
         groups = hooks.setdefault(event, [])
-        if any(command.split()[-2 if command.endswith("record") else -1].strip('"') in h.get("command", "")
+        parts = shlex.split(command)
+        if any(parts[-2 if command.endswith("record") else -1] in h.get("command", "")
                for g in groups for h in g.get("hooks", [])):
             return
         g = {"hooks": [{"type": "command", "command": command, "timeout": timeout, **({"async": True} if run_async else {})}]}
