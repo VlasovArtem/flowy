@@ -24,6 +24,17 @@ READY = "FLOWY_READY"
 DUMMY_PROMPT = f"Reply with exactly {READY}. Do not use any tools."
 
 
+def read_linked_context(feature):
+    path = feature / "linked-context.json"
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def read_state(feature):
     markdown, state = feature / "state.md", feature / "state.json"
     text = markdown.read_text() if markdown.is_file() else ""
@@ -264,6 +275,9 @@ def resume(feature, workspace, repo, agents, home, config):
             "git": git_checkpoint(repo, state), "account_checks": [], "phase": work_phase(feature, text, state),
             "saved_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         }
+        linked_context = read_linked_context(feature)
+        if linked_context is not None:
+            checkpoint["linked_context"] = linked_context
         if handoff.is_file():
             try:
                 previous = json.loads(handoff.read_text()).get("resuming_agent")
@@ -283,6 +297,11 @@ def resume(feature, workspace, repo, agents, home, config):
         checkpoint.update(state_md=text, state=state, git=git_checkpoint(repo, state),
                           phase="execution", previous_resume=planner,
                           saved_at=datetime.datetime.now(datetime.timezone.utc).isoformat())
+        linked_context = read_linked_context(feature)
+        if linked_context is not None:
+            checkpoint["linked_context"] = linked_context
+        else:
+            checkpoint.pop("linked_context", None)
         write_handoff(handoff, checkpoint)
         print("flowy: planning checkpoint saved; starting a fresh execution session", file=sys.stderr, flush=True)
         preferred = planner["alias"]

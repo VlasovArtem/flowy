@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import signal
 import subprocess
 import sys
+import tempfile
 from pathlib import Path, PurePosixPath
 
 _BIN_DIR = str(Path(__file__).resolve().parent)
@@ -432,6 +434,136 @@ def cmd_read(args: argparse.Namespace) -> int:
     return 0
 
 
+def _require_nonempty(value: str | None, flag: str) -> str:
+    if value is None or not value.strip():
+        raise CliError(f"missing required option {flag}")
+    return value
+
+
+def _derive_workspace_name(feature_dir: Path, ws_override: str | None) -> str:
+    if ws_override is not None:
+        return ws_override
+    if feature_dir.parent.name == "features":
+        return feature_dir.parent.parent.name
+    return ""
+
+
+def _empty_linked_context(ws_name: str) -> dict:
+    return {
+        "version": 1,
+        "workspace": ws_name,
+        "updated_at": "",
+        "citations": [],
+        "unresolved_checks": [],
+        "follow_ups": [],
+    }
+
+
+def _load_linked_context(ctx_path: Path, ws_name: str) -> dict:
+    if not ctx_path.is_file():
+        return _empty_linked_context(ws_name)
+    try:
+        data = json.loads(ctx_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as err:
+        raise CliError(f"invalid {ctx_path}: {err}") from err
+    if not isinstance(data, dict):
+        raise CliError(f"invalid {ctx_path}: expected JSON object")
+    data.setdefault("version", 1)
+    if ws_name and not data.get("workspace"):
+        data["workspace"] = ws_name
+    else:
+        data.setdefault("workspace", ws_name)
+    data.setdefault("updated_at", "")
+    for key in ("citations", "unresolved_checks", "follow_ups"):
+        if not isinstance(data.get(key), list):
+            data[key] = []
+    return data
+
+
+def cmd_record(args: argparse.Namespace) -> int:
+    """Record linked-workspace evidence into <feature-dir>/linked-context.json."""
+    feature_dir = Path(args.feature_dir).resolve()
+    if not feature_dir.is_dir():
+        raise CliError(f"feature directory not found: {feature_dir}")
+
+    ws_name = _derive_workspace_name(feature_dir, args.ws)
+    ctx_path = feature_dir / "linked-context.json"
+    data = _load_linked_context(ctx_path, ws_name)
+
+    if args.kind == "citation":
+        target_key = "citations"
+        item = {
+            "workspace": _require_nonempty(args.workspace, "--workspace"),
+            "sha": _require_nonempty(args.sha, "--sha"),
+            "path": validate_relpath(_require_nonempty(args.path, "--path")),
+            "summary": _require_nonempty(args.summary, "--summary"),
+        }
+        if args.lines:
+            item["lines"] = args.lines
+    elif args.kind == "unresolved":
+        target_key = "unresolved_checks"
+        item = {
+            "workspace": _require_nonempty(args.workspace, "--workspace"),
+            "kind": _require_nonempty(args.reason, "--reason"),
+            "message": _require_nonempty(args.message, "--message"),
+        }
+        if args.context:
+            item["context"] = args.context
+    else:
+        target_key = "follow_ups"
+        item = {
+            "workspace": _require_nonempty(args.workspace, "--workspace"),
+            "summary": _require_nonempty(args.summary, "--summary"),
+        }
+
+    if item not in data[target_key]:
+        data[target_key].append(item)
+    data["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=feature_dir,
+            prefix=".linked-context-",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp:
+            tmp_path = Path(tmp.name)
+            json.dump(data, tmp, indent=2)
+            tmp.write("\n")
+        os.replace(tmp_path, ctx_path)
+    except OSError as err:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise CliError(f"failed to write {ctx_path}: {err}") from err
+    return 0
+
+
+def cmd_context(args: argparse.Namespace) -> int:
+    """Read <feature-dir>/linked-context.json."""
+    feature_dir = Path(args.feature_dir).resolve()
+    ws_name = _derive_workspace_name(feature_dir, None)
+    data = _load_linked_context(feature_dir / "linked-context.json", ws_name)
+    if args.json:
+        print(json.dumps(data))
+        return 0
+
+    print(f"# Linked workspace context ({data.get('workspace') or feature_dir.name})")
+    print("## Citations")
+    for c in data["citations"]:
+        loc = f"{c['path']}:{c['lines']}" if c.get("lines") else c["path"]
+        print(f"- {c['workspace']}@{c['sha']} {loc} - {c['summary']}")
+    print("## Unresolved checks")
+    for u in data["unresolved_checks"]:
+        print(f"- {u['workspace']} ({u['kind']}): {u['message']}")
+    print("## Follow-ups")
+    for f in data["follow_ups"]:
+        print(f"- {f['workspace']}: {f['summary']}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI argument parser."""
     parser = argparse.ArgumentParser(prog="flowy-linked")
@@ -464,6 +596,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_read.add_argument("--ws", help="Owning workspace directory")
     p_read.add_argument("--json", action="store_true", help="Output JSON")
     p_read.set_defaults(func=cmd_read)
+
+    p_record = sub.add_parser("record", help="Record linked-workspace evidence into linked-context.json")
+    p_record.add_argument("feature_dir", help="Feature directory")
+    p_record.add_argument("--kind", required=True, choices=["citation", "unresolved", "follow-up"])
+    p_record.add_argument("--ws", help="Owning workspace name override")
+    p_record.add_argument("--workspace", help="Linked workspace name")
+    p_record.add_argument("--sha", help="Commit SHA for citation")
+    p_record.add_argument("--path", help="Repo-relative path for citation")
+    p_record.add_argument("--lines", help="Line range for citation")
+    p_record.add_argument("--summary", help="Summary for citation or follow-up")
+    p_record.add_argument("--reason", help="Reason/kind for unresolved check")
+    p_record.add_argument("--message", help="Message for unresolved check")
+    p_record.add_argument("--context", help="Optional context for unresolved check")
+    p_record.set_defaults(func=cmd_record)
+
+    p_context = sub.add_parser("context", help="Read linked-context.json for a feature")
+    p_context.add_argument("feature_dir", help="Feature directory")
+    p_context.add_argument("--json", action="store_true", help="Output JSON")
+    p_context.set_defaults(func=cmd_context)
 
     return parser
 
