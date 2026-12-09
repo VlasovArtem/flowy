@@ -13,6 +13,7 @@ import pathlib
 import re
 import subprocess
 import tempfile
+from datetime import datetime, timedelta
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -60,6 +61,28 @@ def live_sessions() -> dict[str, dict]:
                     if tok in ("--resume", "-r", "--session-id") and i + 1 < len(fg):
                         found[fg[i + 1].upper()] = info
     return found
+
+
+def parse_duration(text) -> timedelta | None:
+    raise NotImplementedError
+
+
+def stale_after(ws_dir: pathlib.Path) -> timedelta:
+    raise NotImplementedError
+
+
+def live_snapshot() -> tuple[dict[str, dict], bool]:
+    raise NotImplementedError
+
+
+def task_is_stale(task: dict, live: dict[str, dict], complete: bool, threshold: timedelta,
+                  now: datetime | None = None) -> bool:
+    raise NotImplementedError
+
+
+def stage_cell(task: dict, live: dict[str, dict], complete: bool, threshold: timedelta,
+               now: datetime | None = None) -> str:
+    raise NotImplementedError
 
 
 def feature_cost(d: pathlib.Path) -> float:
