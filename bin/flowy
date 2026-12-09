@@ -9,6 +9,7 @@
 #   init [--yes]                 interactive setup for global agents, workflow roles, skills and hooks
 #   workspace add [flags]        create a workspace, including its agent account order (--help for flags)
 #   workspace update <name>      update a workspace using its current settings (--help for flags)
+#   Update notice is shown before board, doctor, list, init, and valid workspace add/update in a terminal.
 #   doctor                       check tools, agent accounts, hooks and workspaces
 #   resume <feature> [--agent A]  resume a saved feature in an available agent
 #   features                     list active features in the current workspace
@@ -42,7 +43,7 @@ find_ws() {
   die "no workspace for $top (flowy list)"
 }
 
-case ${1:-} in board|doctor|list|init|workspace) python3 -I "$FLOWY_HOME/bin/flowy_version.py" notice >&2 || true ;; esac
+case ${1:-} in board|doctor|list|init) python3 -I "$FLOWY_HOME/bin/flowy_version.py" notice >&2 || true ;; esac
 
 case ${1:-} in
   ws)
@@ -61,7 +62,7 @@ case ${1:-} in
   init) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" init "$@" ;;
   workspace)
     case ${2:-} in
-      add|update) sub="workspace-$2"; shift 2; exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" "$sub" "$@" ;;
+      add|update) python3 -I "$FLOWY_HOME/bin/flowy_version.py" notice >&2 || true; sub="workspace-$2"; shift 2; exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" "$sub" "$@" ;;
       *) die "flowy workspace add [flags] | flowy workspace update <name> [flags]" ;;
     esac ;;
   doctor) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" doctor "$@" ;;
@@ -94,5 +95,5 @@ case ${1:-} in
     if [ -n "$ad" ] && [ "$("$0" runtime 2>/dev/null)" = agterm ]; then echo "annotate-document $ad"; else echo claude; fi ;;
   version) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_version.py" version "$@" ;;
   upgrade-notes) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_version.py" upgrade-notes "$@" ;;
-  *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

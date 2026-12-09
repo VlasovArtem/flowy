@@ -13,6 +13,7 @@ flowy is a git checkout linked into `~/.claude` by `install` (`bin/flowy-setup.p
 - `CHANGELOG.md` has one section per release, newest first, with a mandatory `### Upgrade` list (the steps after `git pull`, or `none`). A docs test enforces it. `flowy upgrade-notes` prints the steps between two versions; `flowy doctor` prints them once after an upgrade.
 - The acknowledged version and the update-check cache live in `~/.config/flowy/state.json` (per user, atomic writes), never in the repo or a workspace.
 - The update check is a detached background process running `git ls-remote --tags origin` in the flowy checkout, at most once per 24 h, that writes the result to the cache; the notice is printed from the cache (so it shows on the run after the refresh), only when stdin and stderr are TTYs. Inside the refresh git has a 3 s timeout (process group killed, no prompts), only for the human-facing commands `board`, `doctor`, `list`, `init`, `workspace` (never for `ws`, `runtime` and the others whose stdout skills parse), and not when `CI` is set; any failure is silent and a failed check is retried after 1 h. It prints one stderr line when a strictly newer tag exists. `FLOWY_NO_UPDATE_CHECK=1` or `update_check: false` in `~/.config/flowy/config.json` turns it off.
+- ADR 0014 narrows this check to interactive sessions and sets the attempt and retry scheduling behavior.
 
 ## Alternatives considered
 - Version from `git describe` only - no place for upgrade steps; shallow clones lose tags.

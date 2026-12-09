@@ -1,7 +1,7 @@
 """Tests for the update notice and the detached refresh in bin/flowy_version.py (fake git on PATH).
 
-State layout assumed: state.json {"update": {"latest", "checked_at", "retry_at", "notified_at", "notified_version"}}
-with epoch-second numbers.
+The cache uses latest, checked_at, and retry_at. Timestamps are epoch seconds.
+Some fixtures also include notification metadata from earlier versions.
 """
 import contextlib
 import io
@@ -113,12 +113,6 @@ class Base(unittest.TestCase):
                 mod.refresh(self.root, self.state)
         return out.getvalue()
 
-    def make_lock(self):
-        lock = self.state.parent / "refresh.lock"
-        lock.parent.mkdir(parents=True, exist_ok=True)
-        lock.write_text("1")
-        return lock
-
     def git_log(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
 
@@ -126,9 +120,7 @@ class Base(unittest.TestCase):
 class UpdateTest(Base):
     def test_refresh_writes_highest_tag(self):
         before = time.time()
-        lock = self.make_lock()
         self.refresh(FAKE_GIT="tags")
-        self.assertFalse(lock.exists())
         u = self.get_update()
         self.assertEqual(u["latest"], "0.10.0")  # numeric, not lexical; rc, junk and ^{} ignored
         self.assertGreaterEqual(u["checked_at"], before - 1)
@@ -138,8 +130,10 @@ class UpdateTest(Base):
         fresh = time.time()
         self.put_state(latest="0.10.0", checked_at=fresh)
         out = self.notice()
-        self.assertEqual(out.splitlines(),
-                         [f"flowy 0.10.0 is available (you have 0.1.0): git -C {self.root} pull; flowy doctor"])
+        self.assertEqual(
+            out.splitlines(),
+            [f"flowy: 0.10.0 is available (installed 0.1.0); run git -C {self.root.resolve()} pull, then flowy doctor"],
+        )
         for latest in ("0.1.0", "0.0.9", None, "", "garbage"):
             with self.subTest(latest=latest):
                 self.put_state(latest=latest, checked_at=fresh) if latest is not None else self.put_state(checked_at=fresh)
@@ -148,9 +142,18 @@ class UpdateTest(Base):
         with mock.patch.object(mod.subprocess, "Popen"):
             self.assertEqual(self.notice(), "")
 
+    def test_notice_skips_missing_version(self):
+        (self.root / "VERSION").unlink()
+        original = {"update": {"latest": "9.9.9", "checked_at": time.time() - 2 * DAY}}
+        self.state.parent.mkdir(parents=True, exist_ok=True)
+        self.state.write_text(json.dumps(original))
+        with mock.patch.object(mod.subprocess, "Popen") as popen:
+            self.assertEqual(self.notice(), "")
+        self.assertFalse(popen.called)
+        self.assertEqual(json.loads(self.state.read_text()), original)
+
     def test_notice_spawns_refresh_when_stale(self):
         now = time.time()
-        lock = self.state.parent / "refresh.lock"
         with mock.patch.object(mod.subprocess, "Popen") as popen:
             self.put_state(checked_at=now - 25 * HOUR)
             self.notice()
@@ -160,8 +163,7 @@ class UpdateTest(Base):
             for k in ("stdin", "stdout", "stderr"):
                 self.assertEqual(kw[k], subprocess.DEVNULL)
             self.assertIn("refresh", popen.call_args.args[0])
-            self.assertTrue(lock.exists())
-            lock.unlink()
+            self.assertIn("retry_at", self.get_update())
 
             popen.reset_mock()
             self.put_state(checked_at=now - HOUR)  # fresh
@@ -172,38 +174,95 @@ class UpdateTest(Base):
             self.notice()
             self.assertFalse(popen.called)
 
-            self.put_state(checked_at=now - 25 * HOUR)
-            lock.write_text("")  # a refresh is running (lock younger than 1 min)
+            self.put_state(checked_at=now - 25 * HOUR, retry_at=now + HOUR)
             self.notice()
             self.assertFalse(popen.called)
 
-            old = now - 120
-            os.utime(lock, (old, old))  # stale lock after a crash is ignored
-            self.notice()
-            self.assertEqual(popen.call_count, 1)
-
             popen.reset_mock()
             self.state.unlink()  # no cache at all counts as stale
-            lock.unlink(missing_ok=True)
             self.notice()
             self.assertEqual(popen.call_count, 1)
 
-    def test_notice_at_most_once_per_version_per_day(self):
+    def test_refresh_due_boundaries(self):
+        now = 2_000_000.0
+        cases = [
+            ("missing", {}, True),
+            ("success before 24h", {"checked_at": now - DAY + 1}, False),
+            ("success at 24h", {"checked_at": now - DAY}, True),
+            ("retry about to expire", {"checked_at": now - 2 * DAY, "retry_at": now + 1}, False),
+            ("retry expires now despite fresh success", {"checked_at": now - HOUR, "retry_at": now}, True),
+            ("retry expired despite fresh success", {"checked_at": now - HOUR, "retry_at": now - 1}, True),
+            ("new one-hour retry window", {"checked_at": now - 2 * DAY, "retry_at": now + HOUR}, False),
+            ("future success", {"checked_at": now + 1}, True),
+            ("future success with active attempt", {"checked_at": now + 1, "retry_at": now + HOUR}, False),
+            ("retry beyond hour", {"checked_at": now, "retry_at": now + HOUR + 1}, True),
+            ("legacy retry with fresh success", {"checked_at": now - 1, "retry_at": now - 2}, False),
+            ("cleared retry with fresh success", {"checked_at": now - 1, "retry_at": 0}, False),
+        ]
+        for name, update, expected in cases:
+            with self.subTest(name=name):
+                self.assertEqual(mod._stale(update, now), expected)
+
+    def test_notice_records_retry_before_spawn(self):
+        now = 2_000_000.0
+        self.put_state(latest="0.2.0", checked_at=now - 2 * DAY)
+        seen = []
+        def spawn(*args, **kwargs):
+            seen.append(self.get_update().get("retry_at"))
+        with (
+            mock.patch.object(mod, "_now", return_value=now),
+            mock.patch.object(mod.subprocess, "Popen", side_effect=spawn) as popen,
+        ):
+            self.notice()
+            self.notice()
+        self.assertEqual(seen, [now + HOUR])
+        self.assertEqual(popen.call_count, 1)
+        self.assertEqual(self.get_update()["latest"], "0.2.0")
+
+    def test_notice_retries_after_clock_rollback(self):
+        now = 2_000_000.0
+        self.put_state(latest="0.2.0", checked_at=now + 2 * HOUR)
+        with mock.patch.object(mod, "_now", return_value=now) as clock:
+            with mock.patch.object(mod.subprocess, "Popen") as popen:
+                self.notice()
+                self.notice()
+                self.assertEqual(popen.call_count, 1)
+                self.assertEqual(self.get_update(), {"latest": "0.2.0", "retry_at": now + HOUR})
+
+                clock.return_value = now + 2 * HOUR
+                self.notice()
+                self.assertEqual(popen.call_count, 2)
+
+    def test_notice_does_not_spawn_on_attempt_write_failure(self):
+        self.put_state(checked_at=time.time() - 2 * DAY)
+        before = self.state.read_bytes()
+        with mock.patch.object(mod, "save_state", return_value=False), mock.patch.object(mod.subprocess, "Popen") as popen:
+            self.notice()
+        self.assertFalse(popen.called)
+        self.assertEqual(self.state.read_bytes(), before)
+
+    def test_notice_spawn_failure_keeps_retry(self):
+        self.put_state(latest="0.2.0", checked_at=time.time() - 2 * DAY)
+        with mock.patch.object(mod.subprocess, "Popen", side_effect=OSError("spawn failed")):
+            out = self.notice()
+        self.assertIn("is available", out)
+        self.assertGreater(self.get_update()["retry_at"], time.time())
+
+    def test_refresh_success_clears_retry(self):
+        self.put_state(latest="0.2.0", checked_at=time.time() - 2 * DAY, retry_at=time.time() + 10)
+        self.refresh(FAKE_GIT="tags")
+        self.assertNotIn("retry_at", self.get_update())
+
+    def test_notice_repeats_on_consecutive_runs(self):
         self.put_state(latest="0.10.0", checked_at=time.time())
         self.assertNotEqual(self.notice(), "")
-        u = self.get_update()
-        self.assertEqual(u["notified_version"], "0.10.0")
-        self.assertIn("notified_at", u)
-        self.assertEqual(self.notice(), "")
-        # a day later it is shown again; a newer version is shown at once
-        self.put_state(latest="0.10.0", checked_at=time.time(), notified_version="0.10.0",
-                       notified_at=time.time() - 25 * HOUR)
         self.assertNotEqual(self.notice(), "")
         self.put_state(latest="0.11.0", checked_at=time.time(), notified_version="0.10.0", notified_at=time.time())
         self.assertIn("0.11.0", self.notice())
 
     def test_silent_conditions(self):
         self.put_state(latest="0.10.0", checked_at=time.time() - 25 * HOUR)  # newer and stale
+        before = self.state.read_bytes()
         cases = [
             ("no tty", {}, False, None),
             ("CI", {"CI": "1"}, True, None),
@@ -217,17 +276,22 @@ class UpdateTest(Base):
                     self.cfg.write_text(cfg)
                 self.assertEqual(self.notice(env={**self.env, **extra}, tty=tty), "")
                 self.assertFalse(popen.called)
-                self.assertFalse((self.state.parent / "refresh.lock").exists())
-        with self.subTest("malformed config"), mock.patch.object(mod.subprocess, "Popen"):
+                self.assertEqual(self.state.read_bytes(), before)
+        with self.subTest("malformed config"), mock.patch.object(mod.subprocess, "Popen") as popen:
             self.cfg.write_text("{x")
             self.assertIn("0.10.0 is available", self.notice())
+            popen.assert_called_once()
+        self.cfg.unlink()
+        for extra in ({"CI": ""}, {"FLOWY_NO_UPDATE_CHECK": "0"}):
+            with self.subTest(extra=extra), mock.patch.object(mod.subprocess, "Popen") as popen:
+                self.state.write_bytes(before)
+                self.assertIn("0.10.0 is available", self.notice(env={**self.env, **extra}))
+                popen.assert_called_once()
 
     def test_refresh_failure_sets_retry(self):
         checked = time.time() - 2 * DAY
         self.put_state(latest="0.2.0", checked_at=checked)
-        lock = self.make_lock()
         self.assertEqual(self.refresh(FAKE_GIT="fail"), "")
-        self.assertFalse(lock.exists())
         u = self.get_update()
         self.assertAlmostEqual(u["retry_at"], time.time() + HOUR, delta=5)
         self.assertEqual(u["checked_at"], checked)
@@ -235,12 +299,10 @@ class UpdateTest(Base):
         self.put_state(latest="0.2.0", checked_at=checked)
         empty = self.fakebin.parent / "empty"
         empty.mkdir()
-        lock = self.make_lock()
         self.assertEqual(self.refresh(PATH=str(empty)), "")  # no git at all
         u = self.get_update()
         self.assertAlmostEqual(u["retry_at"], time.time() + HOUR, delta=5)
         self.assertEqual(u["checked_at"], checked)
-        self.assertFalse(lock.exists())
 
     def test_refresh_timeout_kills_group(self):
         marker = f"flowy-test-{uuid.uuid4().hex}"
@@ -251,7 +313,6 @@ class UpdateTest(Base):
         self.init_repo(root)
         env = {**self.env, "FAKE_GIT": "slow", "FLOWY_VERSION_ROOT": str(root)}
         self.addCleanup(subprocess.run, ["pkill", "-f", marker], capture_output=True)
-        lock = self.make_lock()
         start = time.time()
         r = subprocess.run(["python3", "-I", str(BIN / "flowy_version.py"), "refresh"], env=env,
                            capture_output=True, text=True, timeout=10)
@@ -261,7 +322,6 @@ class UpdateTest(Base):
         time.sleep(0.3)
         pg = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True)
         self.assertEqual(pg.stdout.strip(), "")
-        self.assertFalse(lock.exists())
         self.assertIn("retry_at", self.get_update())
 
     def run_flowy_pty(self, args, env):
@@ -300,25 +360,44 @@ class UpdateTest(Base):
         return env
 
     def test_bin_flowy_notice_only_for_listed_commands(self):
-        lock = self.state.parent / "refresh.lock"
         for args in (["list"],):
             with self.subTest(args=args):
                 self.put_state(latest="99.0.0", checked_at=time.time())
                 _, _, err = self.run_flowy_pty(args, self.flowy_env())
-                self.assertIn("flowy 99.0.0 is available", err)
+                self.assertIn("flowy: 99.0.0 is available", err)
         for args in (["ws"], ["runtime"], ["version"], ["upgrade-notes"], ["report"], ["doc-review"]):
             with self.subTest(args=args):
-                lock.unlink(missing_ok=True)
                 self.put_state(latest="99.0.0", checked_at=time.time() - 25 * HOUR)
                 _, _, err = self.run_flowy_pty(args, {**self.flowy_env(), "FAKE_GIT": "fail"})
                 self.assertNotIn("is available", err)
-                self.assertFalse(lock.exists())
                 self.assertEqual([l for l in self.git_log() if "ls-remote" in l], [])
+
+    def test_bin_flowy_notice_stderr_on_consecutive_runs(self):
+        installed = mod.read_version(ROOT)
+        expected = f"flowy: 99.0.0 is available (installed {installed}); run git -C {ROOT.resolve()} pull, then flowy doctor"
+        self.put_state(latest="99.0.0", checked_at=time.time(), notified_at="old", notified_version="99.0.0")
+        first = self.run_flowy_pty(["list"], self.flowy_env())
+        second = self.run_flowy_pty(["list"], self.flowy_env())
+        disabled = self.run_flowy_pty(["list"], {**self.flowy_env(), "FLOWY_NO_UPDATE_CHECK": "1"})
+        for code, out, err in (first, second):
+            self.assertEqual(err.splitlines().count(expected), 1, (code, out, err, expected))
+            self.assertEqual(out, disabled[1])
+            self.assertEqual(code, disabled[0])
+
+    def test_bin_flowy_invalid_workspace_does_not_check(self):
+        self.put_state(latest="99.0.0", checked_at=time.time() - 2 * DAY)
+        before = self.state.read_bytes()
+        _, _, err = self.run_flowy_pty(["workspace", "nonsense"], {**self.flowy_env(), "FAKE_GIT": "tags"})
+        self.assertNotIn("is available", err)
+        self.assertEqual([l for l in self.git_log() if "ls-remote" in l], [])
+        self.assertEqual(self.state.read_bytes(), before)
 
     def test_bin_flowy_notice_case_line(self):
         lines = [l for l in (ROOT / "bin" / "flowy").read_text().splitlines() if "flowy_version.py\" notice" in l]
-        self.assertEqual(len(lines), 1)
-        self.assertTrue(lines[0].startswith("case ${1:-} in board|doctor|list|init|workspace) "), lines[0])
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[0].startswith("case ${1:-} in board|doctor|list|init) "), lines[0])
+        self.assertIn("notice >&2", lines[1])
+        self.assertIn("add|update", lines[1])
 
     def test_only_ls_remote_tags(self):
         self.refresh(FAKE_GIT="tags")
@@ -328,17 +407,18 @@ class UpdateTest(Base):
 
     def test_unwritable_state_no_crash(self):
         self.put_state(latest="0.10.0", checked_at=time.time() - 25 * HOUR)
+        before = self.state.read_bytes()
         d = self.state.parent
         d.chmod(0o500)
         self.addCleanup(d.chmod, 0o700)
         if os.access(d, os.W_OK):
             self.skipTest("directory stays writable (root)")
-        with mock.patch.object(mod.subprocess, "Popen"):
+        with mock.patch.object(mod.subprocess, "Popen") as popen:
             out = self.notice()
+        popen.assert_not_called()
         self.assertNotIn("Traceback", out)
         self.assertEqual(self.refresh(FAKE_GIT="tags"), "")
-        self.assertEqual(self.get_update()["latest"], "0.10.0")  # unchanged: write failed silently
-        self.assertLess(self.get_update()["checked_at"], time.time() - 24 * HOUR)
+        self.assertEqual(self.state.read_bytes(), before)
 
 
 UNUSABLE = [
@@ -355,9 +435,6 @@ UNUSABLE = [
     ("bool retry_at", '{"update": {"latest": "0.10.0", "retry_at": false}}'),
     ("nan retry_at", '{"update": {"latest": "0.10.0", "retry_at": NaN}}'),
     ("-inf retry_at", '{"update": {"latest": "0.10.0", "retry_at": -Infinity}}'),
-    ("string notified_at", '{"update": {"latest": "0.10.0", "checked_at": 1, "notified_at": "abc"}}'),
-    ("bool notified_at", '{"update": {"latest": "0.10.0", "checked_at": 1, "notified_at": true}}'),
-    ("inf notified_at", '{"update": {"latest": "0.10.0", "checked_at": 1, "notified_at": Infinity}}'),
     ("garbage latest", '{"update": {"latest": "garbage", "checked_at": 1}}'),
     ("prerelease latest", '{"update": {"latest": "1.2.3-rc1", "checked_at": 1}}'),
 ]
@@ -507,12 +584,9 @@ class UnusableStateTest(Base):
             with self.subTest(name), mock.patch.object(mod.subprocess, "Popen") as popen:
                 self.state.parent.mkdir(parents=True, exist_ok=True)
                 self.state.write_bytes(text.encode())
-                lock = self.state.parent / "refresh.lock"
-                lock.unlink(missing_ok=True)
                 self.assertEqual(self.notice(), "")
                 self.assertEqual(self.state.read_bytes(), text.encode())
                 self.assertFalse(popen.called)
-                self.assertFalse(lock.exists())
 
     def test_refresh_leaves_unusable_state_untouched(self):
         for name, text in UNUSABLE:
@@ -535,7 +609,7 @@ class UnusableStateTest(Base):
             with self.subTest(name):
                 self.state.parent.mkdir(parents=True, exist_ok=True)
                 self.state.write_bytes(text.encode())
-                mod._merge_update(self.state, notified_at=1.0, notified_version="0.10.0")
+                mod._merge_update(self.state, retry_at=1.0)
                 self.assertEqual(self.state.read_bytes(), text.encode())
 
     def test_missing_state_is_still_written(self):
@@ -560,36 +634,49 @@ class InterleavedWriteTest(Base):
 
         return mock.patch.object(mod, "load_state", side_effect=wrapper)
 
-    def test_notice_merges_into_latest_state(self):
-        now = time.time()
-        self.put_state(latest="0.10.0", checked_at=now)
-        other = {"acked": "0.2.0", "update": {"latest": "0.10.0", "checked_at": now, "retry_at": 4102444800}}
-        with self.inject_after_first_load(other):
+    def test_notice_merges_attempt_into_latest_state(self):
+        now = 2_000_000.0
+        self.put_state(latest="0.10.0", checked_at=now - 2 * DAY)
+        other = {"acked": "0.2.0", "update": {"latest": "0.11.0", "checked_at": now - 2 * DAY}}
+        with (
+            self.inject_after_first_load(other),
+            mock.patch.object(mod, "_now", return_value=now),
+            mock.patch.object(mod.subprocess, "Popen") as popen,
+        ):
             out = self.notice()
+        popen.assert_called_once()
         self.assertIn("0.10.0 is available", out)
         data = json.loads(self.state.read_text())
         self.assertEqual(data.get("acked"), "0.2.0")
-        self.assertEqual(data["update"]["retry_at"], 4102444800)
-        self.assertEqual(data["update"]["latest"], "0.10.0")
-        self.assertEqual(data["update"]["notified_version"], "0.10.0")
-        self.assertIsInstance(data["update"]["notified_at"], float)
+        self.assertEqual(data["update"]["retry_at"], now + HOUR)
+        self.assertEqual(data["update"]["latest"], "0.11.0")
 
-    def test_notice_routes_notification_through_merge_update(self):
-        self.put_state(latest="0.10.0", checked_at=time.time())
-        with mock.patch.object(mod, "_merge_update") as merge:
-            self.notice()
-        self.assertEqual(merge.call_count, 1)
-        self.assertEqual(merge.call_args.args[0], self.state)
-        self.assertEqual(merge.call_args.kwargs["notified_version"], "0.10.0")
-        self.assertIn("notified_at", merge.call_args.kwargs)
+    def test_notice_skips_attempt_after_interleaved_update(self):
+        now = 2_000_000.0
+        cases = {
+            "attempt": {"checked_at": now - 2 * DAY, "retry_at": now + 1 + HOUR},
+            "success": {"checked_at": now + 1},
+        }
+        for name, update in cases.items():
+            with self.subTest(name=name):
+                self.put_state(checked_at=now - 2 * DAY)
+                changed = {"acked": "0.3.0", "update": update}
+                with (
+                    self.inject_after_first_load(changed),
+                    mock.patch.object(mod, "_now", side_effect=[now, now + 1]),
+                    mock.patch.object(mod.subprocess, "Popen") as popen,
+                ):
+                    self.notice()
+                popen.assert_not_called()
+                self.assertEqual(self.state.read_text(), json.dumps(changed))
 
     def test_merge_update_preserves_other_top_level_keys(self):
         self.state.parent.mkdir(parents=True, exist_ok=True)
         self.state.write_text(json.dumps({"acked": "0.3.0", "update": {"latest": "0.2.0", "checked_at": 5}}))
-        mod._merge_update(self.state, notified_at=7, notified_version="0.2.0")
+        mod._merge_update(self.state, retry_at=7)
         self.assertEqual(json.loads(self.state.read_text()),
                          {"acked": "0.3.0", "update": {"latest": "0.2.0", "checked_at": 5,
-                                                       "notified_at": 7, "notified_version": "0.2.0"}})
+                                                       "retry_at": 7}})
 
     def test_refresh_keeps_interleaved_acked(self):  # AC-12a (guard: refresh already reloads before writing)
         self.put_state(latest="0.2.0", checked_at=time.time() - 2 * DAY)
