@@ -33,6 +33,10 @@ git:
   branch: feature/{ticket}/{slug}
   commit: "{type}({scope}): {ticket} | {summary}"   # optional commit subject; this is the default (see below)
 
+linked_workspaces:                  # optional; directional direct links to other Flowy workspaces
+  - workspace: billing              # registered workspace name under workspaces/<name>/flowy.yaml
+    context: event consumers        # optional planning hint
+
 commands:                           # everything the flow runs; nothing else is run
   generate:                         # in order; flowy-validate runs the steps whose `when` globs match a changed file
     - name: openapi
@@ -101,6 +105,22 @@ read_guard:
 board:
   stale_after: 30m                  # optional; s|m|h|d; the board flags implementation/ai-review tasks with a dead session older than this as stale? (display only); press `u` on the board to open the selected issue/PR URL
 ```
+
+## Linked workspaces
+
+`linked_workspaces` declares optional, directional direct links from the current workspace to other registered Flowy workspaces (`workspaces/<name>/flowy.yaml`). Links are not transitive or recursive. Each entry is a mapping with `workspace` (required) and optional `context` (a short planning hint).
+
+`flowy doctor` validates every declared link (checking entry shape, duplicates, self-links, unknown workspaces, and that each linked `repo` is an existing git repository with at least one commit) and exits 1 with an actionable `FAIL` for any broken link while keeping other valid links usable. `flowy ws linked_workspaces` prints the resolved links and diagnostics as JSON.
+
+During planning, `bin/flowy-linked` provides read-only inspection against committed git objects at a pinned SHA (never reading uncommitted files or running network commands):
+
+- `flowy-linked list [--ws <dir>] [--json]` — list usable linked workspaces and diagnostics
+- `flowy-linked grep <workspace> <pattern> [--rev <sha>] [--path <relpath>] [--json]` — bounded search at a commit SHA
+- `flowy-linked read <workspace> <relpath> [--rev <sha>] [--start N] [--end M] [--json]` — bounded file read at a commit SHA
+- `flowy-linked record <feature-dir> --kind citation|unresolved|follow-up ...` — atomically record citations (`workspace`, `SHA`, repo-relative path/line range), unresolved checks, and cross-service follow-ups into `<feature>/linked-context.json`
+- `flowy-linked context <feature-dir> [--json]` — read `<feature>/linked-context.json`
+
+When `<feature>/linked-context.json` exists, `flowy resume` preserves it under `linked_context` in `<feature>/.run/resume-handoff.json` across both initial resume and planning-to-execution handoff refreshes.
 
 ## Agent accounts
 

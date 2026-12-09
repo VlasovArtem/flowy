@@ -1,0 +1,653 @@
+#!/usr/bin/env python3
+"""Read-only linked-repository inspection CLI."""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import fcntl
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+from pathlib import Path, PurePosixPath
+
+_BIN_DIR = str(Path(__file__).resolve().parent)
+if _BIN_DIR not in sys.path:
+    sys.path.insert(0, _BIN_DIR)
+
+import flowy_links  # noqa: E402
+
+
+class CliError(Exception):
+    """User-facing CLI error with exit code 1."""
+
+
+def _git_env() -> dict[str, str]:
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
+    }
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    return env
+
+
+def resolve_ws_dir(ws_arg: str | None) -> Path:
+    """Resolve the owning workspace directory from --ws or `flowy ws dir`."""
+    if ws_arg is not None:
+        ws_dir = Path(ws_arg).resolve()
+        if not ws_dir.is_dir():
+            raise CliError(f"workspace directory not found: {ws_dir}")
+        return ws_dir
+
+    flowy_bin = Path(_BIN_DIR) / "flowy"
+    proc = subprocess.run(
+        [str(flowy_bin), "ws", "dir"],
+        capture_output=True,
+        text=True,
+    )
+    out = proc.stdout.strip()
+    if proc.returncode != 0 or not out:
+        detail = proc.stderr.strip() or "unable to determine current workspace (pass --ws <dir>)"
+        raise CliError(detail)
+    return Path(out)
+
+
+def require_link(ws_dir: Path, target_workspace: str) -> dict:
+    """Resolve linked workspaces and return the usable entry for target_workspace."""
+    resolved = flowy_links.resolve_linked_workspaces(ws_dir)
+    for link in resolved["links"]:
+        if link["workspace"] == target_workspace:
+            return link
+
+    for diag in resolved["diagnostics"]:
+        if diag.get("workspace") == target_workspace:
+            raise CliError(f"{diag['kind']}: {diag['message']}")
+
+    for diag in resolved["diagnostics"]:
+        if diag.get("workspace") is None:
+            raise CliError(f"{diag['kind']}: {diag['message']}")
+
+    raise CliError(f"unknown linked workspace '{target_workspace}' in {ws_dir}")
+
+
+def resolve_commit(repo: str, rev: str | None) -> str:
+    """Verify and return the 40-char commit SHA for rev (never fetching)."""
+    if rev is None:
+        raise CliError("missing revision")
+    if not rev or rev.startswith("-") or "\x00" in rev:
+        raise CliError(f"invalid revision: {rev!r}")
+
+    proc = subprocess.run(
+        ["git", "-C", repo, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"],
+        capture_output=True,
+        text=True,
+        env=_git_env(),
+    )
+    sha = proc.stdout.strip()
+    if proc.returncode != 0 or len(sha) != 40:
+        raise CliError(f"cannot resolve commit '{rev}' in {repo}")
+    return sha
+
+
+def validate_relpath(raw: str) -> str:
+    """Validate and normalize a repository-relative POSIX path."""
+    if not raw or "\x00" in raw or raw.startswith("/") or "\\" in raw:
+        raise CliError(f"invalid repository-relative path: {raw!r}")
+
+    parts = PurePosixPath(raw).parts
+    if not parts or ".." in parts or ".." in raw.split("/"):
+        raise CliError(f"path traversal is not allowed: {raw!r}")
+    return PurePosixPath(*parts).as_posix()
+
+
+def _terminate_proc(proc: subprocess.Popen) -> None:
+    """Terminate a streaming git child process cleanly."""
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def _is_expected_termination(returncode: int, truncated: bool) -> bool:
+    if not truncated:
+        return False
+    return returncode in (-signal.SIGTERM, -signal.SIGPIPE, 141, 143)
+
+
+def cmd_list(args: argparse.Namespace) -> int:
+    """List usable linked workspaces and report diagnostics."""
+    ws_dir = resolve_ws_dir(args.ws)
+    resolved = flowy_links.resolve_linked_workspaces(ws_dir)
+
+    if args.json:
+        print(json.dumps(resolved))
+        return 0
+
+    for link in resolved["links"]:
+        ctx = f" — {link['context']}" if link.get("context") else ""
+        print(f"{link['workspace']} {link['head'][:7]} {link['repo']}{ctx}")
+
+    for diag in resolved["diagnostics"]:
+        ws_label = diag.get("workspace") or "<entry>"
+        sys.stderr.write(f"DIAG {diag['kind']} {ws_label}: {diag['message']}\n")
+    return 0
+
+
+def cmd_grep(args: argparse.Namespace) -> int:
+    """Search committed git objects at a pinned commit SHA."""
+    if args.max_matches <= 0:
+        raise CliError("--max-matches must be > 0")
+    if args.max_bytes <= 0:
+        raise CliError("--max-bytes must be > 0")
+
+    relpath = validate_relpath(args.path) if args.path is not None else None
+    ws_dir = resolve_ws_dir(args.ws)
+    link = require_link(ws_dir, args.workspace)
+    sha = resolve_commit(link["repo"], args.rev if args.rev is not None else link["head"])
+
+    git_cmd = [
+        "git",
+        "-C",
+        link["repo"],
+        "grep",
+        "-n",
+        "-I",
+        "--no-color",
+        "--no-column",
+        "--no-recurse-submodules",
+        "-z",
+        "-e",
+        args.pattern,
+        sha,
+    ]
+    if relpath is not None:
+        git_cmd.extend(["--", relpath])
+
+    proc = subprocess.Popen(
+        git_cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_git_env(),
+    )
+
+    matches: list[dict] = []
+    truncated = False
+    used_bytes = 0
+    prefix = f"{sha}:"
+    line_limit = args.max_bytes + 4096
+
+    assert proc.stdout is not None
+    assert proc.stderr is not None
+    try:
+        while True:
+            raw_line = proc.stdout.readline(line_limit)
+            if not raw_line:
+                break
+            line_cutoff = not raw_line.endswith("\n") and len(raw_line) >= line_limit
+            line = raw_line.rstrip("\r\n")
+            if not line.startswith(prefix):
+                _terminate_proc(proc)
+                raise CliError(f"unexpected git grep output: {line!r}")
+            rest = line[len(prefix) :]
+            parts = rest.split("\x00", 2)
+            if len(parts) != 3:
+                _terminate_proc(proc)
+                raise CliError(f"unexpected git grep output: {line!r}")
+            path_part, line_str, text_part = parts
+            try:
+                line_num = int(line_str)
+            except ValueError as err:
+                _terminate_proc(proc)
+                raise CliError(f"unexpected git grep line number: {line_str!r}") from err
+
+            if len(matches) >= args.max_matches:
+                truncated = True
+                _terminate_proc(proc)
+                break
+
+            entry_bytes = len(f"{path_part}:{line_num}: {text_part}\n".encode("utf-8"))
+            if matches and (line_cutoff or used_bytes + entry_bytes > args.max_bytes):
+                truncated = True
+                _terminate_proc(proc)
+                break
+
+            if not matches and (line_cutoff or entry_bytes > args.max_bytes):
+                budget = max(1, args.max_bytes - len(f"{path_part}:{line_num}: \n".encode("utf-8")))
+                text_part = text_part.encode("utf-8")[:budget].decode("utf-8", errors="ignore")
+                used_bytes = args.max_bytes
+                matches.append({"path": path_part, "line": line_num, "text": text_part})
+                truncated = True
+                _terminate_proc(proc)
+                break
+
+            used_bytes += entry_bytes
+            matches.append({"path": path_part, "line": line_num, "text": text_part})
+    finally:
+        proc.stdout.close()
+
+    stderr_out = proc.stderr.read()
+    proc.stderr.close()
+    rc = proc.wait()
+
+    if rc not in (0, 1) and not _is_expected_termination(rc, truncated):
+        raise CliError(stderr_out.strip() or f"git grep failed with exit code {rc}")
+    if not truncated and stderr_out.strip():
+        raise CliError(stderr_out.strip())
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "workspace": link["workspace"],
+                    "sha": sha,
+                    "pattern": args.pattern,
+                    "matches": matches,
+                    "truncated": truncated,
+                }
+            )
+        )
+        return 0
+
+    for m in matches:
+        print(f"{link['workspace']}@{sha[:7]} {m['path']}:{m['line']}: {m['text']}")
+    if truncated:
+        print("# truncated")
+    return 0
+
+
+def _ensure_blob(repo: str, sha: str, relpath: str) -> None:
+    proc = subprocess.run(
+        ["git", "-C", repo, "cat-file", "-t", f"{sha}:{relpath}"],
+        capture_output=True,
+        text=True,
+        env=_git_env(),
+    )
+    obj_type = proc.stdout.strip()
+    if proc.returncode != 0:
+        raise CliError(f"path not found at {sha[:7]}: {relpath}")
+    if obj_type != "blob":
+        raise CliError(f"path is a {obj_type}, expected a file blob: {relpath}")
+
+
+def cmd_read(args: argparse.Namespace) -> int:
+    """Read a bounded slice of a committed file at a pinned commit SHA."""
+    if args.start < 1:
+        raise CliError("--start must be >= 1")
+    if args.end is not None and args.end < args.start:
+        raise CliError("--end must be >= --start")
+    if args.max_lines <= 0:
+        raise CliError("--max-lines must be > 0")
+    if args.max_bytes <= 0:
+        raise CliError("--max-bytes must be > 0")
+
+    relpath = validate_relpath(args.relpath)
+    ws_dir = resolve_ws_dir(args.ws)
+    link = require_link(ws_dir, args.workspace)
+    sha = resolve_commit(link["repo"], args.rev if args.rev is not None else link["head"])
+
+    _ensure_blob(link["repo"], sha, relpath)
+
+    proc = subprocess.Popen(
+        ["git", "-C", link["repo"], "show", f"{sha}:{relpath}"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=_git_env(),
+    )
+
+    assert proc.stdout is not None
+    assert proc.stderr is not None
+
+    collected: list[str] = []
+    used_bytes = 0
+    truncated = False
+    line_no = 0
+    checked_binary = False
+    buffered = bytearray()
+
+    try:
+        while True:
+            chunk = proc.stdout.read(8192)
+            if not checked_binary:
+                checked_binary = True
+                if b"\x00" in chunk:
+                    _terminate_proc(proc)
+                    raise CliError(f"refusing to read binary file: {relpath}")
+
+            if not chunk and not buffered:
+                break
+
+            buffered.extend(chunk)
+            while True:
+                nl_idx = buffered.find(b"\n")
+                if nl_idx != -1:
+                    raw_line = bytes(buffered[: nl_idx + 1])
+                    del buffered[: nl_idx + 1]
+                elif not chunk and buffered:
+                    raw_line = bytes(buffered)
+                    buffered.clear()
+                elif line_no + 1 >= args.start and (args.end is None or line_no + 1 <= args.end):
+                    remaining = args.max_bytes - used_bytes
+                    if collected and len(buffered) > remaining:
+                        truncated = True
+                        _terminate_proc(proc)
+                        chunk = b""
+                        buffered.clear()
+                        break
+                    if not collected and len(buffered) >= args.max_bytes:
+                        clipped = bytes(buffered[: args.max_bytes]).decode("utf-8", errors="ignore")
+                        collected.append(clipped)
+                        used_bytes = len(clipped.encode("utf-8"))
+                        truncated = True
+                        _terminate_proc(proc)
+                        chunk = b""
+                        buffered.clear()
+                        break
+                    break
+                else:
+                    break
+
+                line_no += 1
+                if line_no < args.start:
+                    continue
+                if args.end is not None and line_no > args.end:
+                    _terminate_proc(proc)
+                    chunk = b""
+                    buffered.clear()
+                    break
+
+                if len(collected) >= args.max_lines:
+                    truncated = True
+                    _terminate_proc(proc)
+                    chunk = b""
+                    buffered.clear()
+                    break
+
+                decoded = raw_line.decode("utf-8", errors="replace")
+                line_bytes = len(decoded.encode("utf-8"))
+                if collected and used_bytes + line_bytes > args.max_bytes:
+                    truncated = True
+                    _terminate_proc(proc)
+                    chunk = b""
+                    buffered.clear()
+                    break
+
+                if not collected and line_bytes > args.max_bytes:
+                    clipped = decoded.encode("utf-8")[: args.max_bytes].decode("utf-8", errors="ignore")
+                    collected.append(clipped)
+                    used_bytes = len(clipped.encode("utf-8"))
+                    truncated = True
+                    _terminate_proc(proc)
+                    chunk = b""
+                    buffered.clear()
+                    break
+
+                collected.append(decoded)
+                used_bytes += line_bytes
+
+            if not chunk and not buffered:
+                break
+    finally:
+        proc.stdout.close()
+
+    stderr_out = proc.stderr.read().decode("utf-8", errors="replace")
+    proc.stderr.close()
+    rc = proc.wait()
+
+    if rc != 0 and not _is_expected_termination(rc, truncated or (args.end is not None and line_no > args.end)):
+        raise CliError(stderr_out.strip() or f"git show failed with exit code {rc}")
+
+    content = "".join(collected)
+    end_line = args.start + len(collected) - 1 if collected else args.start - 1
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "workspace": link["workspace"],
+                    "sha": sha,
+                    "path": relpath,
+                    "start_line": args.start,
+                    "end_line": end_line,
+                    "truncated": truncated,
+                    "content": content,
+                }
+            )
+        )
+        return 0
+
+    print(f"# {link['workspace']}@{sha} {relpath}:{args.start}-{end_line}")
+    if content:
+        sys.stdout.write(content)
+        if not content.endswith("\n"):
+            sys.stdout.write("\n")
+    if truncated:
+        print("# truncated")
+    return 0
+
+
+def _require_nonempty(value: str | None, flag: str) -> str:
+    if value is None or not value.strip():
+        raise CliError(f"missing required option {flag}")
+    return value
+
+
+def _derive_workspace_name(feature_dir: Path, ws_override: str | None) -> str:
+    if ws_override is not None:
+        return ws_override
+    if feature_dir.parent.name == "features":
+        return feature_dir.parent.parent.name
+    return ""
+
+
+def _empty_linked_context(ws_name: str) -> dict:
+    return {
+        "version": 1,
+        "workspace": ws_name,
+        "updated_at": "",
+        "citations": [],
+        "unresolved_checks": [],
+        "follow_ups": [],
+    }
+
+
+def _load_linked_context(ctx_path: Path, ws_name: str) -> dict:
+    if not ctx_path.is_file():
+        return _empty_linked_context(ws_name)
+    try:
+        data = json.loads(ctx_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as err:
+        raise CliError(f"invalid {ctx_path}: {err}") from err
+    if not isinstance(data, dict):
+        raise CliError(f"invalid {ctx_path}: expected JSON object")
+    data.setdefault("version", 1)
+    if ws_name and not data.get("workspace"):
+        data["workspace"] = ws_name
+    else:
+        data.setdefault("workspace", ws_name)
+    data.setdefault("updated_at", "")
+    for key in ("citations", "unresolved_checks", "follow_ups"):
+        if key not in data:
+            data[key] = []
+        elif not isinstance(data[key], list) or any(not isinstance(item, dict) for item in data[key]):
+            raise CliError(f"invalid {ctx_path}: '{key}' must be a list of objects")
+    return data
+
+
+def _validate_full_sha(sha: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{40}", sha, re.IGNORECASE):
+        raise CliError(f"invalid commit SHA (expected 40-char hex): {sha!r}")
+    return sha
+
+
+def cmd_record(args: argparse.Namespace) -> int:
+    """Record linked-workspace evidence into <feature-dir>/linked-context.json."""
+    feature_dir = Path(args.feature_dir).resolve()
+    if not feature_dir.is_dir():
+        raise CliError(f"feature directory not found: {feature_dir}")
+
+    ws_name = _derive_workspace_name(feature_dir, args.ws)
+    ctx_path = feature_dir / "linked-context.json"
+
+    if args.kind == "citation":
+        target_key = "citations"
+        item = {
+            "workspace": _require_nonempty(args.workspace, "--workspace"),
+            "sha": _validate_full_sha(_require_nonempty(args.sha, "--sha")),
+            "path": validate_relpath(_require_nonempty(args.path, "--path")),
+            "summary": _require_nonempty(args.summary, "--summary"),
+        }
+        if args.lines:
+            item["lines"] = args.lines
+    elif args.kind == "unresolved":
+        target_key = "unresolved_checks"
+        item = {
+            "workspace": _require_nonempty(args.workspace, "--workspace"),
+            "kind": _require_nonempty(args.reason, "--reason"),
+            "message": _require_nonempty(args.message, "--message"),
+        }
+        if args.context:
+            item["context"] = args.context
+    else:
+        target_key = "follow_ups"
+        item = {
+            "workspace": _require_nonempty(args.workspace, "--workspace"),
+            "summary": _require_nonempty(args.summary, "--summary"),
+        }
+
+    run_dir = feature_dir / ".run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = run_dir / "linked-context.lock"
+    with lock_path.open("a", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        data = _load_linked_context(ctx_path, ws_name)
+        if item not in data[target_key]:
+            data[target_key].append(item)
+        data["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=feature_dir,
+                prefix=".linked-context-",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp:
+                tmp_path = Path(tmp.name)
+                json.dump(data, tmp, indent=2)
+                tmp.write("\n")
+            os.replace(tmp_path, ctx_path)
+        except OSError as err:
+            if tmp_path is not None and tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+            raise CliError(f"failed to write {ctx_path}: {err}") from err
+    return 0
+
+
+def cmd_context(args: argparse.Namespace) -> int:
+    """Read <feature-dir>/linked-context.json."""
+    feature_dir = Path(args.feature_dir).resolve()
+    if not feature_dir.is_dir():
+        raise CliError(f"feature directory not found: {feature_dir}")
+    ws_name = _derive_workspace_name(feature_dir, None)
+    data = _load_linked_context(feature_dir / "linked-context.json", ws_name)
+    if args.json:
+        print(json.dumps(data))
+        return 0
+
+    print(f"# Linked workspace context ({data.get('workspace') or feature_dir.name})")
+    print("## Citations")
+    for c in data["citations"]:
+        path = c.get("path", "")
+        lines = c.get("lines")
+        loc = f"{path}:{lines}" if lines else path
+        print(f"- {c.get('workspace', '')}@{c.get('sha', '')} {loc} - {c.get('summary', '')}")
+    print("## Unresolved checks")
+    for u in data["unresolved_checks"]:
+        print(f"- {u.get('workspace', '')} ({u.get('kind', '')}): {u.get('message', '')}")
+    print("## Follow-ups")
+    for f in data["follow_ups"]:
+        print(f"- {f.get('workspace', '')}: {f.get('summary', '')}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the CLI argument parser."""
+    parser = argparse.ArgumentParser(prog="flowy-linked")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_list = sub.add_parser("list", help="List linked workspaces and diagnostics")
+    p_list.add_argument("--ws", help="Owning workspace directory")
+    p_list.add_argument("--json", action="store_true", help="Output JSON")
+    p_list.set_defaults(func=cmd_list)
+
+    p_grep = sub.add_parser("grep", help="Search committed files in a linked workspace")
+    p_grep.add_argument("workspace", help="Linked workspace name")
+    p_grep.add_argument("pattern", help="Search pattern")
+    p_grep.add_argument("--rev", help="Local commit/ref (default: linked HEAD)")
+    p_grep.add_argument("--path", help="Restrict search to a repo-relative path")
+    p_grep.add_argument("--max-matches", type=int, default=50, help="Max matches (default: 50)")
+    p_grep.add_argument("--max-bytes", type=int, default=32768, help="Max output bytes (default: 32768)")
+    p_grep.add_argument("--ws", help="Owning workspace directory")
+    p_grep.add_argument("--json", action="store_true", help="Output JSON")
+    p_grep.set_defaults(func=cmd_grep)
+
+    p_read = sub.add_parser("read", help="Read a committed file in a linked workspace")
+    p_read.add_argument("workspace", help="Linked workspace name")
+    p_read.add_argument("relpath", help="Repository-relative file path")
+    p_read.add_argument("--rev", help="Local commit/ref (default: linked HEAD)")
+    p_read.add_argument("--start", type=int, default=1, help="1-indexed start line (default: 1)")
+    p_read.add_argument("--end", type=int, help="1-indexed end line")
+    p_read.add_argument("--max-lines", type=int, default=300, help="Max lines (default: 300)")
+    p_read.add_argument("--max-bytes", type=int, default=32768, help="Max output bytes (default: 32768)")
+    p_read.add_argument("--ws", help="Owning workspace directory")
+    p_read.add_argument("--json", action="store_true", help="Output JSON")
+    p_read.set_defaults(func=cmd_read)
+
+    p_record = sub.add_parser("record", help="Record linked-workspace evidence into linked-context.json")
+    p_record.add_argument("feature_dir", help="Feature directory")
+    p_record.add_argument("--kind", required=True, choices=["citation", "unresolved", "follow-up"])
+    p_record.add_argument("--ws", help="Owning workspace name override")
+    p_record.add_argument("--workspace", help="Linked workspace name")
+    p_record.add_argument("--sha", help="Commit SHA for citation")
+    p_record.add_argument("--path", help="Repo-relative path for citation")
+    p_record.add_argument("--lines", help="Line range for citation")
+    p_record.add_argument("--summary", help="Summary for citation or follow-up")
+    p_record.add_argument("--reason", help="Reason/kind for unresolved check")
+    p_record.add_argument("--message", help="Message for unresolved check")
+    p_record.add_argument("--context", help="Optional context for unresolved check")
+    p_record.set_defaults(func=cmd_record)
+
+    p_context = sub.add_parser("context", help="Read linked-context.json for a feature")
+    p_context.add_argument("feature_dir", help="Feature directory")
+    p_context.add_argument("--json", action="store_true", help="Output JSON")
+    p_context.set_defaults(func=cmd_context)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entrypoint for flowy-linked."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except CliError as err:
+        sys.stderr.write(f"error: {err}\n")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

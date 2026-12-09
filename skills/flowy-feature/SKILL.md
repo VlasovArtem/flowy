@@ -28,6 +28,7 @@ Cost tracking for this session: right after creating the feature folder run `ech
 1. Feature folder: `<features>/<KEY>_<slug>/` (ticket) or `<features>/<short-name>/` (idea). Create `state.md`, then `~/git/flowy/bin/flowy-state $F init --title "<one-line summary>" [--ticket <KEY>]` and `~/git/flowy/bin/flowy-state $F orchestrator` (also on every resume: the session changes).
 2. Ticket: find the tracker whose `match` fits the key (`flowy ws trackers`) and read it as its adapter says (`~/git/flowy/trackers/<type>.md`: jira → the `jira-reader` agent, github → `gh issue view`). Idea: use the user's text; ask what is missing (max 4 questions in one AskUserQuestion).
 3. Code context: one `locator` call per area in question ("where is X decided, which callers, which tests cover it").
+   - Linked workspaces: run `~/git/flowy/bin/flowy-linked list --json` before writing `0_specs.md`. Always process `diagnostics` independently of whether usable links exist (record any unavailable/broken linked workspaces with `~/git/flowy/bin/flowy-linked record <features>/<feature> --kind unresolved --workspace ... --reason ... --message ...` even when 0 usable links exist). When usable links exist, inspect relevant linked repos with `~/git/flowy/bin/flowy-linked grep ... --json` (capturing the full search `sha`), pass `--rev <sha>` to `~/git/flowy/bin/flowy-linked read ... --rev <sha>`, record citations with that same `sha` (`--kind citation --workspace ... --sha <sha> --path ... --lines ... --summary ...`) into `<features>/<feature>/linked-context.json`, and cite them in `## Linked workspace context` of `0_specs.md`.
 4. ADRs: `~/git/flowy/bin/flowy-adr list` in the repo (accepted ADRs, no model). Read only the ones whose title touches the change (slices). Decisions on Confluence pages linked from the ticket come from the `jira-reader` brief. Record each that applies as number | title | the rule it imposes.
 5. Write `0_specs.md` from [forms/0_specs.md](forms/0_specs.md): numbered acceptance criteria (AC-n, each with what to observe), scope, constraints, ADRs that apply, pointers.
 
@@ -39,7 +40,7 @@ Load the `flowy-templater` skill and run `match <feature-dir>`.
 - **NONE**: plan (3).
 
 ## 3. Plan (stop for approval)
-1. Write `1_plan.md` from [forms/1_plan.md](forms/1_plan.md). Risk tier → review level:
+1. Write `1_plan.md` from [forms/1_plan.md](forms/1_plan.md). Cite relevant linked-repo evidence (`workspace`, `SHA`, repo-relative path/line range) and unresolved checks from `linked-context.json`, and list any needed cross-repo changes under `## Cross-service follow-ups` (recording them with `~/git/flowy/bin/flowy-linked record <features>/<feature> --kind follow-up ...`, without executing tasks in linked repos). Risk tier → review level:
    | Risk | Typical change | Review |
    |---|---|---|
    | low | additive field, config, logging | fast |
@@ -53,7 +54,7 @@ Load the `flowy-templater` skill and run `match <feature-dir>`.
    | low | 0 | - | 0 (script only) |
    | medium | 2 | 1: technical + caller-trace (sonnet) | 1 |
    | high | 3 | 2: technical + caller-trace (opus); spec alignment + security (sonnet) | 2 |
-   - Round 1: the `reviewer` agents in spec mode, in parallel, one lens each, on `0_specs.md`, `1_plan.md` and the ADR drafts. The caller-trace lens answers: for each function whose result changes, all callers and what they do with it. Each ends with a verdict `APPROVE`, `REVISE` or `REJECT-APPROACH`.
+   - Round 1: the `reviewer` agents in spec mode, in parallel, one lens each, on `0_specs.md`, `1_plan.md`, `linked-context.json` (when present) and the ADR drafts. The caller-trace lens answers: for each function whose result changes, all callers and what they do with it. Each ends with a verdict `APPROVE`, `REVISE` or `REJECT-APPROACH`.
    - Merge the findings (one row per issue, the higher severity wins) into `## Plan review`. Revise the plan for the accepted ones; reject the others with a reason. Record every merged finding in the ledger once its status is known: `~/git/flowy/bin/flowy-findings <features>/<feature> add --stage plan-r<k> --reviewer <agent> --lens <lens> --model <model> --severity <critical|major|minor> --status <accepted|rejected|dropped> --risk <low|medium|high>` (ADR 0007).
    - Commit the folder after each round (`git -C <features> commit -qm "<feature>: plan round <k>"`). Round k ≥ 2 is a delta review: give the reviewers the previous table and `git -C <features> diff HEAD~1 -- <feature>`; they check the resolutions and the changed parts only.
    - Stop when every reviewer says `APPROVE` or no critical/major finding is open; when a finding comes back after it was resolved (no progress); or at the max rounds. Only `REJECT-APPROACH` rewrites `## Approach` from scratch (it counts as a round); everything else is revised in place.
@@ -65,7 +66,7 @@ Load the `flowy-templater` skill and run `match <feature-dir>`.
 6. `--plan-only` → stop after 5 (and the task files and analyze, below).
 
 ## 4. Task files
-For each task write `tasks/<n>/0_plan.md` ([forms/task_plan.md](forms/task_plan.md)), under 300 lines. `0_plan.md` must let the implementer work without exploring: exact files, anchors, test names with scenarios and expected values (one row per AC at least), generation steps. Fill pointers from the locator, not from memory.
+For each task write `tasks/<n>/0_plan.md` ([forms/task_plan.md](forms/task_plan.md)), under 300 lines. `0_plan.md` must let the implementer work without exploring: exact files, anchors, test names with scenarios and expected values (one row per AC at least), generation steps. Fill pointers from the locator, not from memory. Before execution (on both template and planned paths), ensure any cross-service follow-ups identified during planning are recorded via `~/git/flowy/bin/flowy-linked record <features>/<feature> --kind follow-up --workspace ... --summary ...` (never execute tasks in linked repos).
 Register each task: `~/git/flowy/bin/flowy-state $F task <n> stage=todo title="<summary>" branch=<branch> base=<base>`. A templated feature also moves to `stage decomposition` here.
 Tracker subtasks: when `github.repo` is resolvable (`~/git/flowy/bin/flowy ws github.repo`), run `~/git/flowy/bin/flowy-issues plan <features>/<feature>` and ask the developer once in AskUserQuestion whether to create the GitHub parent and sub-issues; only after approval run `~/git/flowy/bin/flowy-issues create <features>/<feature> --ok` (for other trackers, only for a ticket, not templated, more than one task, and after the user agrees per the tracker adapter).
 

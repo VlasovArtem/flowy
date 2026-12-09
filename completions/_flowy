@@ -53,7 +53,7 @@ _flowy() {
     ws)
       if (( CURRENT == 3 )); then
         local -a keys
-        keys=(name dir features repo effective_agent_accounts effective_agents)
+        keys=(name dir features repo effective_agent_accounts effective_agents linked_workspaces)
         _describe -t keys 'key (or a flowy.yaml path)' keys
       fi ;;
     workspace)

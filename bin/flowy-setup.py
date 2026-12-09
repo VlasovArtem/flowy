@@ -13,6 +13,7 @@ sys.path.insert(0, str(FL / "bin"))
 import flowy_version  # noqa: E402
 import flowy_accounts  # noqa: E402
 import flowy_agents  # noqa: E402
+import flowy_links  # noqa: E402
 import flowy_models  # noqa: E402
 import flowy_picker  # noqa: E402
 import flowy_skills  # noqa: E402
@@ -1763,6 +1764,13 @@ def cmd_doctor(o):
         except (OSError, ValueError) as err:
             check(f"[{n}] agent_accounts in flowy.yaml", False, str(err))
         check(f"[{n}] repo {cfg.get('repo')}", cfg.get("repo") and expand(cfg["repo"]).is_dir(), "fix repo: in flowy.yaml")
+        if "linked_workspaces" in cfg and cfg.get("linked_workspaces") not in (None, []):
+            res = flowy_links.resolve_linked_workspaces(y.parent, WSROOT, HOME, cfg=cfg)
+            for d in res["diagnostics"]:
+                target = d.get("workspace") or (f"#{d['index']}" if d.get("index") is not None else "config")
+                check(f"[{n}] linked_workspaces ({target})", False, f"{d['message']}; {d['hint']}")
+            if not res["diagnostics"] and res["links"]:
+                check(f"[{n}] linked_workspaces ({len(res['links'])})", True)
         configured_roles = cfg.get("agents", {})
         problems = list(role_issues(configured_roles))
         for field, hint in problems:

@@ -78,6 +78,32 @@ class DocsTest(unittest.TestCase):
         for needle in ("state.json", "sync", "flowy-task-step"):
             self.assertIn(needle, where)
 
+    def test_linked_workspaces_documented_in_skills_forms_and_config(self):
+        config_doc = (ROOT / "docs" / "config.md").read_text()
+        feature_skill = FEATURE_SKILL.read_text()
+        specs_form = (ROOT / "skills" / "flowy-feature" / "forms" / "0_specs.md").read_text()
+        plan_form = (ROOT / "skills" / "flowy-feature" / "forms" / "1_plan.md").read_text()
+        resume_skill = (ROOT / "skills" / "flowy-resume" / "SKILL.md").read_text()
+
+        for needle in ("linked_workspaces", "flowy-linked", "linked-context.json", "flowy doctor", "flowy resume"):
+            self.assertIn(needle, config_doc)
+
+        for needle in ("flowy-linked", "linked-context.json", "Linked workspace context", "Cross-service follow-ups"):
+            self.assertIn(needle, feature_skill)
+
+        self.assertIn("## Linked workspace context", specs_form)
+        self.assertLess(specs_form.index("## Code context (from locators)"), specs_form.index("## Linked workspace context"))
+        self.assertLess(specs_form.index("## Linked workspace context"), specs_form.index("## Spec lint"))
+        for needle in ("workspace", "sha", "path"):
+            self.assertIn(needle, specs_form.lower())
+
+        self.assertIn("## Cross-service follow-ups", plan_form)
+        self.assertLess(plan_form.index("## Risks"), plan_form.index("## Cross-service follow-ups"))
+        self.assertLess(plan_form.index("## Cross-service follow-ups"), plan_form.index("## Tasks"))
+
+        for needle in ("linked_context", "linked-context.json", "flowy-linked context"):
+            self.assertIn(needle, resume_skill)
+
 
 if __name__ == "__main__":
     unittest.main()

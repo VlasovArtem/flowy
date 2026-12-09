@@ -24,6 +24,9 @@ Each AC names what to observe (status code, row, event, log line). Use given/whe
 ## Code context (from locators)
 <pointers path:start-end - why it matters; no pasted code>
 
+## Linked workspace context
+<citations: `<workspace>@<sha> <path>:<start>-<end> - <summary>`; unresolved checks: `<workspace> (<kind>): <reason>`; "none" when no linked workspaces apply>
+
 ## Spec lint
 <from flowy-spec-lint: one line per finding: kind ref: text → fixed | Qn | rejected: reason; "PASS", "SKIP" or "failed: <reason>">
 
