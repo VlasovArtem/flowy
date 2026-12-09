@@ -1,4 +1,5 @@
 """bin/flowy-state close: dry-run, expect hash, GitHub actions, stages, sessions (subprocess, fake gh/agtermctl)."""
+import hashlib
 import json
 import os
 import pathlib
@@ -6,7 +7,6 @@ import re
 import stat
 import subprocess
 import tempfile
-import time
 import unittest
 
 from tests.helpers import BIN
@@ -15,13 +15,15 @@ SCRIPT = str(BIN / "flowy-state")
 OLD = "2026-01-01T00:00:00"
 
 # data-driven from gh.json: {"pr": {n: state}, "issue": {n: state}, "fail": {"<3 args>": stderr},
-# "sleep": {"<3 args>": seconds}}
+# "run": {"<3 args>": argv run after the close, its stdout kept in run.out}}
 FAKE_GH = """#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, subprocess, sys
 d = os.environ["FAKE_DIR"]
 args = sys.argv[1:]
 with open(os.path.join(d, "gh.log"), "a") as f:
     f.write(json.dumps(args) + "\\n")
+with open(os.path.join(d, "tokens.log"), "a") as f:
+    f.write(os.environ.get("GH_TOKEN", "") + "\\n")
 path = os.path.join(d, "gh.json")
 cfg = json.load(open(path))
 key = " ".join(args[:3])
@@ -42,26 +44,56 @@ elif args[:2] in (["pr", "close"], ["issue", "close"]):
     with open(path + ".tmp", "w") as f:
         json.dump(cfg, f)
     os.replace(path + ".tmp", path)
-    time.sleep(cfg.get("sleep", {}).get(key, 0))
+    if key in cfg.get("run", {}):
+        with open(os.path.join(d, "run.out"), "w") as f:
+            subprocess.run(cfg["run"][key], stdout=f, check=True, timeout=8)
 elif args[:2] != ["issue", "comment"] and args[:3] != ["api", "-X", "DELETE"]:
     sys.exit(1)
 """
 
-# logs every `session close` with the feature stage found in state.json at that moment
+# logs every `session close` with the feature stage found in state.json at that moment; windows.json
+# ({window: sessions}) splits the sessions by window, fail-close.json lists targets whose close fails
 FAKE_AGTERMCTL = """#!/usr/bin/env python3
 import json, os, sys
 d = os.environ["FAKE_DIR"]
+
+def load(name, default):
+    p = os.path.join(d, name)
+    return json.load(open(p)) if os.path.exists(p) else default
+
+def arg(name):
+    return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else None
+
+windows = load("windows.json", {})
 if sys.argv[1:3] == ["window", "list"]:
-    print(json.dumps({"result": {"windows": []}}))
+    print(json.dumps({"result": {"windows": [{"id": w, "open": True} for w in windows]}}))
 elif sys.argv[1] == "tree":
-    ids = json.load(open(os.path.join(d, "sessions.json")))
-    print(json.dumps({"result": {"tree": {"workspaces": [{"sessions": [{"id": i} for i in ids]}]}}}))
+    items = windows[arg("--window")] if windows else load("sessions.json", [])
+    items = [i if isinstance(i, dict) else {"id": i} for i in items]
+    print(json.dumps({"result": {"tree": {"workspaces": [{"sessions": items}]}}}))
 elif sys.argv[1:3] == ["session", "close"]:
+    target = arg("--target")
+    if target in load("fail-close.json", []):
+        print("no such session", file=sys.stderr)
+        sys.exit(1)
     st = json.load(open(os.environ["FAKE_STATE"]))
+    entry = {"target": target, "stage": st["stage"]}
+    if arg("--window"):
+        entry["window"] = arg("--window")
     with open(os.path.join(d, "ctl.log"), "a") as f:
-        f.write(json.dumps({"target": sys.argv[sys.argv.index("--target") + 1], "stage": st["stage"]}) + "\\n")
+        f.write(json.dumps(entry) + "\\n")
 else:
     sys.exit(1)
+"""
+
+# `flowy ws <key>` of the feature's workspace, answered from ws.json
+FAKE_FLOWY = """#!/usr/bin/env python3
+import json, os, sys
+p = os.path.join(os.environ["FAKE_DIR"], "ws.json")
+val = (json.load(open(p)) if os.path.exists(p) else {}).get(sys.argv[-1])
+if not val:
+    sys.exit(1)
+print(val)
 """
 
 
@@ -74,7 +106,7 @@ class CloseTest(unittest.TestCase):
         self.dir.mkdir()
         self.fake = root / "fake"
         self.fake.mkdir()
-        for name, body in (("gh", FAKE_GH), ("agtermctl", FAKE_AGTERMCTL)):
+        for name, body in (("gh", FAKE_GH), ("agtermctl", FAKE_AGTERMCTL), ("flowy", FAKE_FLOWY)):
             p = self.fake / name
             p.write_text(body)
             p.chmod(p.stat().st_mode | stat.S_IEXEC)
@@ -82,14 +114,22 @@ class CloseTest(unittest.TestCase):
         self.sessions(["S0", "S2"])
 
     # helpers
-    def gh(self, pr=None, issue=None, fail=None, sleep=None):
+    def gh(self, pr=None, issue=None, fail=None, run=None):
         cfg = {"pr": {"5": "MERGED", "6": "OPEN", **(pr or {})},
                "issue": {"10": "OPEN", "11": "CLOSED", "12": "OPEN", "13": "OPEN", **(issue or {})},
-               "fail": fail or {}, "sleep": sleep or {}}
+               "fail": fail or {}, "run": run or {}}
         (self.fake / "gh.json").write_text(json.dumps(cfg))
 
     def sessions(self, ids):
         (self.fake / "sessions.json").write_text(json.dumps(ids))
+
+    def workspace(self, **ws):
+        """Move the feature folder into a workspace whose `flowy ws <key>` answers are `ws`."""
+        wsdir = self.dir.parent / "ws"
+        self.dir = wsdir / "features" / "demo"
+        self.dir.mkdir(parents=True)
+        (wsdir / "flowy.yaml").write_text("name: ws\n")
+        (self.fake / "ws.json").write_text(json.dumps({k.replace("_", ".", 1): v for k, v in ws.items()}))
 
     def tasks(self):
         return {1: {"stage": "merged", "pr": 5, "issue": 11, "branch": "feature/x/1"},
@@ -131,6 +171,7 @@ class CloseTest(unittest.TestCase):
         lines = r.stdout.splitlines()
         m = re.fullmatch(r"expect ([0-9a-f]{64})", lines[-1] if lines else "")
         self.assertIsNotNone(m, r.stdout)
+        self.assertEqual(m.group(1), hashlib.sha256("\n".join(lines[:-1]).encode()).hexdigest())
         return lines[:-1], m.group(1)
 
     def close(self, *args, reason=None, **env):
@@ -312,21 +353,11 @@ class CloseTest(unittest.TestCase):
     def test_close_concurrent_sync(self):
         self.write_state()
         _, h = self.dry_run()
-        self.clear_log()
-        self.gh(sleep={"pr close 6": 2})
-        p = subprocess.Popen([SCRIPT, str(self.dir), "close", "--expect", h], stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, text=True, env=self.env())
-        self.addCleanup(p.kill)
-        deadline = time.monotonic() + 15
-        while json.loads((self.fake / "gh.json").read_text())["pr"]["6"] != "CLOSED":
-            self.assertIsNone(p.poll(), "close exited before closing PR 6")
-            self.assertLess(time.monotonic(), deadline, "close never closed PR 6")
-            time.sleep(0.05)
-        s = self.run_state("sync")  # gh runs lock-free, so sync gets in while pr close sleeps
-        self.assertEqual(s.returncode, 0, s.stderr)
-        self.assertIn("task 2: pr-review -> failed", s.stdout)
-        out, err = p.communicate(timeout=30)
-        self.assertEqual(p.returncode, 0, out + err)
+        # the fake gh runs sync itself while close is inside `pr close`, i.e. without the lock
+        self.gh(run={"pr close 6": [SCRIPT, str(self.dir), "sync"]})
+        r = self.run_state("close", "--expect", h)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("task 2: pr-review -> failed", (self.fake / "run.out").read_text())
         self.assertEqual(self.state()["tasks"]["2"]["stage"], "closed")
 
     def test_close_delete_branch_missing_ok(self):
@@ -347,6 +378,132 @@ class CloseTest(unittest.TestCase):
         self.assertEqual(st["tasks"]["3"]["stage"], "closed")
         self.assertEqual(st["tasks"]["3"]["close_reason"], "dropped")
         self.assertEqual(st["stage"], "release-ready")
+
+    def test_close_without_github_repo_uses_workspace(self):
+        self.workspace(github_repo="w/s")
+        self.write_state(github_repo=None)
+        before = (self.dir / "state.json").read_text()
+        lines, _ = self.dry_run()
+        self.assertEqual(lines[0], "gh pr close 6 -R w/s")
+        self.assertEqual((self.dir / "state.json").read_text(), before)
+        r = self.close()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(["pr", "close", "6", "-R", "w/s"], self.mutations())
+
+    def test_close_without_repo_needs_one_only_for_actions(self):
+        planned = {1: {"stage": "todo", "branch": "feature/x/1"}, 2: {"stage": "todo", "branch": "-x"}}
+        self.write_state(planned, github_repo=None, issue=None)
+        lines, _ = self.dry_run(agterm=False)
+        self.assertEqual(lines, ["skip sessions: not in agterm", "state: tasks 1,2 -> closed, feature -> closed"])
+        r = self.run_state("close", "--task", "1", "--delete-branch", "--dry-run")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("github_repo invalid", r.stderr)
+        self.assertEqual(self.gh_log(), [])
+
+    def test_close_uses_workspace_token(self):
+        self.workspace(github_token_cmd="echo sekret-token")
+        self.write_state()
+        r = self.close()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        tokens = (self.fake / "tokens.log").read_text().splitlines()
+        self.assertEqual(set(tokens), {"sekret-token"})
+        self.assertEqual(len(tokens), len(self.gh_log()))
+        self.assertNotIn("sekret-token", r.stdout + r.stderr)
+
+    def test_close_token_cmd_failure(self):
+        self.workspace(github_token_cmd="exit 3")
+        self.write_state()
+        r = self.run_state("close", "--dry-run")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("github.token_cmd failed", r.stderr)
+        self.assertEqual(self.gh_log(), [])
+
+    def test_close_merged_task_keeps_pr(self):
+        for stage in ("merged", "released"):
+            with self.subTest(stage=stage):
+                tasks = self.tasks()
+                tasks[2]["stage"] = stage
+                self.write_state(tasks)
+                lines, _ = self.dry_run("--task", "2")
+                self.assertNotIn("gh pr close 6 -R o/r", lines)
+                self.assertIn('gh issue close 12 -R o/r --reason "not planned"', lines)
+
+    def test_close_refuses_unsynced_merged_pr(self):
+        self.write_state()
+        _, h = self.dry_run()
+        self.gh(pr={"6": "MERGED"})
+        before = (self.dir / "state.json").read_text()
+        for args in (["--dry-run"], ["--expect", h], ["--task", "2", "--dry-run"]):
+            with self.subTest(args=args):
+                r = self.run_state("close", *args)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("task 2: PR #6 is merged, run sync", r.stderr)
+                self.assertEqual(self.mutations(), [])
+                self.assertEqual((self.dir / "state.json").read_text(), before)
+
+    def test_close_task_keeps_shared_session(self):
+        for label, other in (("orchestrator", {"orchestrator": {"session": "s2"}}), ("open task", {})):
+            with self.subTest(label):
+                tasks = self.tasks()
+                if label == "open task":
+                    tasks[3]["session"] = "S2"
+                self.write_state(tasks, **other)
+                lines, _ = self.dry_run("--task", "2")
+                self.assertEqual([l for l in lines if l.startswith("stop session")], [])
+        with self.subTest("shared with a finished task only"):
+            tasks = self.tasks()
+            tasks[1]["session"] = "S2"
+            self.write_state(tasks)
+            lines, _ = self.dry_run("--task", "2")
+            self.assertIn("stop session S2", lines)
+
+    def test_close_stops_by_agterm_id_and_window(self):
+        (self.fake / "windows.json").write_text(json.dumps(
+            {"W1": ["S0"], "W2": [{"id": "REAL2", "foreground": ["claude", "--resume", "conv-2"]}]}))
+        tasks = self.tasks()
+        tasks[2]["session"] = "conv-2"
+        self.write_state(tasks)
+        lines, _ = self.dry_run()
+        self.assertEqual([l for l in lines if l.startswith("stop session")],
+                         ["stop session REAL2", "stop session S0"])
+        r = self.close()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.closed_sessions(), [{"target": "REAL2", "stage": "closed", "window": "W2"},
+                                                  {"target": "S0", "stage": "closed", "window": "W1"}])
+
+    def test_close_dead_session_not_listed(self):
+        self.sessions(["S0"])
+        self.write_state()
+        lines, _ = self.dry_run()
+        self.assertEqual([l for l in lines if l.startswith("stop session")], ["stop session S0"])
+
+    def test_close_failed_session_close_warns(self):
+        (self.fake / "fail-close.json").write_text(json.dumps(["S2"]))
+        self.write_state()
+        r = self.close()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("WARN stop session S2: no such session", r.stdout)
+        self.assertNotIn("FAILED", r.stdout)
+        self.assertEqual([c["target"] for c in self.closed_sessions()], ["S0"])
+
+    def test_close_failed_comment(self):
+        self.write_state()
+        self.gh(fail={"issue comment 10": "boom"})
+        before = (self.dir / "state.json").read_text()
+        r = self.close()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FAILED gh issue comment 10 -R o/r: boom", r.stdout)
+        self.assertEqual((self.dir / "state.json").read_text(), before)
+        self.assertEqual(self.closed_sessions(), [])
+
+    def test_close_delete_branch_real_error(self):
+        self.write_state()
+        self.gh(fail={"api -X DELETE": "gh: Resource not accessible (HTTP 403)"})
+        before = (self.dir / "state.json").read_text()
+        r = self.close("--task", "2", "--delete-branch")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FAILED delete branch feature/x/2 (remote): gh: Resource not accessible", r.stdout)
+        self.assertEqual((self.dir / "state.json").read_text(), before)
 
 
 if __name__ == "__main__":
