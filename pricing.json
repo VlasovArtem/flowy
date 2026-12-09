@@ -60,6 +60,54 @@
       "cache_write_5m": 0.125,
       "cache_write_1h": 0.25,
       "_source": "developers.openai.com/api/docs/pricing, fetched 2026-12-09. Standard tier, context <=272K (long-context rates not applied); cache_write_5m = 30m write, cache_write_1h = 12h write."
+    },
+    "gemini-4-hydrogen-low": {
+      "input": 1.5,
+      "output": 7.5,
+      "cache_read": 0.075,
+      "cache_write_5m": 0,
+      "cache_write_1h": 0,
+      "_source": "aistudio.google.com/docs/pricing, fetched 2026-12-09. Standard paid tier, gemini-4-hydrogen; the suffix is the thinking level, priced as the base model (assumed). Implicit caching only: no cache write price."
+    },
+    "gemini-4-hydrogen-medium": {
+      "input": 1.5,
+      "output": 7.5,
+      "cache_read": 0.075,
+      "cache_write_5m": 0,
+      "cache_write_1h": 0,
+      "_source": "aistudio.google.com/docs/pricing, fetched 2026-12-09. Standard paid tier, gemini-4-hydrogen; the suffix is the thinking level, priced as the base model (assumed). Implicit caching only: no cache write price."
+    },
+    "gemini-4-hydrogen-tiered-high": {
+      "input": 1.5,
+      "output": 7.5,
+      "cache_read": 0.075,
+      "cache_write_5m": 0,
+      "cache_write_1h": 0,
+      "_source": "aistudio.google.com/docs/pricing, fetched 2026-12-09. Standard paid tier, gemini-4-hydrogen; the suffix is the thinking level, priced as the base model (assumed). Implicit caching only: no cache write price."
+    },
+    "gemini-4-neon-medium": {
+      "input": 3,
+      "output": 15,
+      "cache_read": 0.15,
+      "cache_write_5m": 0,
+      "cache_write_1h": 0,
+      "_source": "aistudio.google.com/docs/pricing, fetched 2026-12-09. Standard paid tier, gemini-4-neon; the suffix is the thinking level, priced as the base model (assumed). Implicit caching only: no cache write price."
+    },
+    "gemini-4-neon-high": {
+      "input": 3,
+      "output": 15,
+      "cache_read": 0.15,
+      "cache_write_5m": 0,
+      "cache_write_1h": 0,
+      "_source": "aistudio.google.com/docs/pricing, fetched 2026-12-09. Standard paid tier, gemini-4-neon; the suffix is the thinking level, priced as the base model (assumed). Implicit caching only: no cache write price."
+    },
+    "gemini-4-neon-xhigh": {
+      "input": 3,
+      "output": 15,
+      "cache_read": 0.15,
+      "cache_write_5m": 0,
+      "cache_write_1h": 0,
+      "_source": "aistudio.google.com/docs/pricing, fetched 2026-12-09. Standard paid tier, gemini-4-neon; the suffix is the thinking level, priced as the base model (assumed). Implicit caching only: no cache write price."
     }
   }
 }

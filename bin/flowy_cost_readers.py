@@ -1,5 +1,5 @@
 """Codex and agy cost readers (ADR 0007): spawn ledger, matcher, snapshot I/O and provider parsing."""
-import datetime, hashlib, json, os, pathlib
+import datetime, hashlib, json, os, pathlib, re, urllib.parse
 
 WINDOW = 120
 REASONS = ("ambiguous match", "no matching log", "no cwd recorded", "write failed", "unreadable log: no usage found")
@@ -48,14 +48,15 @@ def _num(v):
 
 
 def candidates(log, spawns):
-    """Spawn ids whose cwd equals the log's and whose start is within WINDOW seconds after `started`."""
-    cwd, start = _real(log.get("cwd")), _num(log.get("start"))
-    if cwd is None or start is None:
+    """Spawn ids whose cwd equals the log's (or one of its `cwds`) and whose start is within WINDOW seconds after
+    `started`."""
+    cwds, start = {_real(c) for c in log.get("cwds") or [log.get("cwd")]} - {None}, _num(log.get("start"))
+    if not cwds or start is None:
         return []
     out = []
     for sid, (_, e) in spawns.items():
         started = _num(e.get("started"))
-        if not e.get("cwd") or started is None or _real(e["cwd"]) != cwd:
+        if not e.get("cwd") or started is None or _real(e["cwd"]) not in cwds:
             continue
         if 0 <= start - started <= WINDOW:
             out.append(sid)
@@ -211,7 +212,7 @@ def sync_provider(root, provider, logs_fn, parse_fn):
 HEAD_LINES = 200
 
 
-def _records(path):
+def _jsonl(path):
     """The dict records of a JSONL log, streamed; unparsable lines are skipped."""
     with open(path, errors="replace") as f:
         for line in f:
@@ -219,8 +220,13 @@ def _records(path):
                 r = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(r, dict) and isinstance(r.get("payload"), dict):
+            if isinstance(r, dict):
                 yield r
+
+
+def _records(path):
+    """The Codex records: those with a dict payload."""
+    return (r for r in _jsonl(path) if isinstance(r.get("payload"), dict))
 
 
 def _epoch(ts):
@@ -234,6 +240,11 @@ def _epoch(ts):
 def _text(content):
     parts = content if isinstance(content, list) else []
     return "".join(p["text"] for p in parts if isinstance(p, dict) and isinstance(p.get("text"), str))
+
+
+def _brief_sha(text):
+    """flowy-spawn hashes the brief without trailing newlines."""
+    return hashlib.sha256(text.rstrip("\n").encode(errors="replace")).hexdigest() if text else None
 
 
 def _codex_head(path):
@@ -258,9 +269,7 @@ def _codex_head(path):
     if meta is None:
         return None
     prompt = prompt if isinstance(prompt, str) and prompt else fallback
-    # flowy-spawn hashes the brief without trailing newlines
-    sha = hashlib.sha256(prompt.rstrip("\n").encode(errors="replace")).hexdigest() if prompt else None
-    return {"cwd": meta.get("cwd"), "start": _epoch(meta.get("timestamp")), "first_user_sha": sha}
+    return {"cwd": meta.get("cwd"), "start": _epoch(meta.get("timestamp")), "first_user_sha": _brief_sha(prompt)}
 
 
 def codex_logs(root, started, heads=None):
@@ -373,19 +382,100 @@ def _codex_sync(fr):
 READERS["codex"] = _codex_sync
 
 
-# agy transcripts: <HOME>/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl.
+# agy transcripts: <HOME>/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl. No cwd in
+# them: the folders of a conversation are the WorkspaceURIs of cache/conversation_metadata.json (best-effort match).
+# The first record holds the brief: typed prompt (USER_INPUT) or a message from another agent (SYSTEM_MESSAGE).
+AGY_BRIEF = (re.compile(r"<USER_REQUEST>\n(.*)\n</USER_REQUEST>", re.S),
+             re.compile(r"content=(.*)\n</SYSTEM_MESSAGE>", re.S))
+AGY_USAGE = ("input_tokens", "cache_read_tokens", "output_tokens")
+
+
+def _agy_head(path):
+    """{"start","first_user_sha"} from the first record, or None without one."""
+    r = next(_jsonl(path), None)
+    if r is None:
+        return None
+    content = r.get("content")
+    text = content if isinstance(content, str) else ""
+    found = next((m for m in (p.search(text) for p in AGY_BRIEF) if m), None)
+    return {"start": _epoch(r.get("created_at")), "first_user_sha": _brief_sha(found and found.group(1))}
+
+
+def _uri_paths(uris):
+    return [urllib.parse.unquote(urllib.parse.urlsplit(u).path) for u in uris if isinstance(u, str)
+            and u.startswith("file://")]
+
+
 def agy_logs(root):
     """Transcripts under <root>/.gemini/antigravity-cli as sync_provider log dicts."""
-    return []
+    app = pathlib.Path(root) / ".gemini" / "antigravity-cli"
+    meta = _read(app / "cache" / "conversation_metadata.json")
+    conversations = meta.get("conversations") if isinstance(meta, dict) else None
+    out = []
+    for cid, c in (conversations if isinstance(conversations, dict) else {}).items():
+        try:
+            cwds = _uri_paths(c["summary"]["WorkspaceURIs"])
+            path = app / "brain" / cid / ".system_generated" / "logs" / "transcript_full.jsonl"
+            if not cwds:
+                continue
+            st, head = path.stat(), _agy_head(path)
+        except (OSError, KeyError, TypeError, ValueError):
+            continue
+        if head:
+            out.append({**head, "cwds": cwds, "path": str(path), "size": st.st_size, "mtime": st.st_mtime})
+    return out
 
 
 def parse_agy(path):
-    """The snapshot fields of one transcript, or None when it has no usage."""
-    return None
+    """The snapshot fields of one transcript, or None when it has no usage. Usage is per record, summed by model;
+    partial unless the last turn ends with an answer (a planner response without tool calls)."""
+    used, done, records, first, last = {}, False, 0, None, None
+    try:
+        for r in _jsonl(path):
+            ts = _epoch(r.get("created_at"))
+            if ts is not None:
+                first, last, records = ts if first is None else first, ts, records + 1
+            if r.get("type") == "USER_INPUT":
+                done = False
+            elif r.get("type") == "PLANNER_RESPONSE":
+                done = r.get("status") == "DONE" and bool(r.get("content")) and not r.get("tool_calls")
+                model, counts = r.get("model"), [_num(r.get(k)) for k in AGY_USAGE]
+                if isinstance(model, str) and model and None not in counts:
+                    used[model] = [a + b for a, b in zip(used.get(model) or [0] * len(counts), counts)]
+    except OSError:
+        return None
+    if not used:
+        return None
+    models = {}
+    for name, (inp, cached, output) in used.items():
+        t = {"input": inp, "output": output, "cache_read": cached, "cache_write_5m": 0, "cache_write_1h": 0}
+        t["usd"] = _usd(name, t)
+        models[name] = t
+    snap = {"models": models, "usd": round(sum(t["usd"] or 0 for t in models.values()), 4), "partial": not done,
+            "billing": "API-equivalent"}
+    if records > 1:
+        snap["duration_s"] = round(last - first, 3)
+    return snap
 
 
 def _agy_sync(fr):
-    return sync_provider(fr, "agy", lambda: [], lambda lg: parse_agy(lg["path"]))
+    """Logs of each agy spawn: its own HOME (log_root) first, the current one when that has no candidate."""
+    def logs():
+        roots, found = {}, {}
+        def of(root):
+            if root not in roots:
+                roots[root] = agy_logs(root)
+            return roots[root]
+        for sid, (task_dir, e) in ledger(fr).items():
+            if e.get("provider") != "agy":
+                continue
+            own = of(e["log_root"]) if e.get("log_root") else []
+            if not any(candidates(lg, {sid: (task_dir, e)}) for lg in own):
+                own = of(str(pathlib.Path.home()))
+            found.update((_real(lg["path"]), lg) for lg in own)
+        return list(found.values())
+
+    return sync_provider(fr, "agy", logs, lambda lg: parse_agy(lg["path"]))
 
 
 READERS["agy"] = _agy_sync
