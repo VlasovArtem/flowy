@@ -60,7 +60,7 @@ Set with `flowy-state <dir> phase <name>`; shown as `Phase:` in `state.md`.
 ## Facts that move state
 
 - `flowy-state <dir> sync` reconciles `state.json` with GitHub PRs recorded on the tasks, session liveness and the feature stage, then regenerates `state.md`.
-- `flowy-state <dir> sync --pr-states <file>` reads the PR states from one `gh pr list --json number,state,mergedAt` file instead of calling `gh`; a PR missing from the file is left as it is.
+- `flowy-state <dir> sync --pr-states <file>` reads the PR states from one `gh pr list --state all --limit 500 --json number,state,mergedAt` file instead of calling `gh`; a PR missing from the file is left as it is.
 - `sync` never moves a task out of `merged`, `released` or `closed`, never sets `released`, and skips `released` and `closed` features entirely.
 - `flowy-state <dir> release` sets every `merged` task and the feature to `released`; it refuses while any task is not `merged`, `released` or `closed`. `stage` and `task` refuse `released` and `closed`.
 - The `PostToolUse` hook (`git push`, `gh pr create` on a task branch) runs `sync`; the `SessionEnd` hook runs `stall-branch`.

@@ -396,5 +396,37 @@ class SyncTest(unittest.TestCase):
                 self.assertFalse(self.gh_called())
 
 
+    # review r1
+    def test_sync_closed_pr_keeps_failed_task_note(self):
+        self.write_state({1: {"stage": "failed", "pr": 1, "note": "tests broke"}}, stage="in-progress")
+        self.gh({"1": {"out": {"state": "CLOSED", "mergedAt": None}}})
+        r = self.sync()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        task = self.state()["tasks"]["1"]
+        self.assertEqual((task["note"], task["updated"]), ("tests broke", OLD))
+        self.assertNotIn("task 1:", r.stdout)
+
+    def test_sync_reopened_pr_clears_closed_note(self):
+        self.write_state({1: {"stage": "failed", "pr": 1, "note": "PR #1 closed unmerged"},
+                          2: {"stage": "failed", "pr": 2, "note": "PR #2 closed unmerged"},
+                          3: {"stage": "failed", "pr": 3, "note": "tests broke"}})
+        self.gh({"1": {"out": {"state": "OPEN"}}, "2": {"out": {"state": "MERGED"}}, "3": {"out": {"state": "OPEN"}}})
+        r = self.sync()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        tasks = self.state()["tasks"]
+        self.assertEqual([tasks[n]["stage"] for n in "123"], ["pr-review", "merged", "pr-review"])
+        self.assertEqual([tasks[n].get("note") or "" for n in "123"], ["", "", "tests broke"])
+
+    def test_sync_pr_states_matches_url_pr_by_number(self):
+        url = "https://github.com/o/r/pull/"
+        self.write_state({1: {"stage": "pr-review", "pr": url + "1"}, 2: {"stage": "pr-review", "pr": url + "2/"}})
+        r = self.sync(args=self.pr_states(json.dumps([{"number": 1, "state": "MERGED", "mergedAt": "x"},
+                                                      {"number": 2, "state": "CLOSED", "mergedAt": None}])))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        tasks = self.state()["tasks"]
+        self.assertEqual([tasks[n]["stage"] for n in "12"], ["merged", "failed"])
+        self.assertEqual(tasks["2"]["note"], "PR #2 closed unmerged")
+
+
 if __name__ == "__main__":
     unittest.main()
