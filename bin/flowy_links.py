@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -39,7 +40,10 @@ def load_yaml_json(path: Path) -> dict:
             capture_output=True,
             text=True,
         )
-    except (subprocess.CalledProcessError, OSError) as err:
+    except subprocess.CalledProcessError as err:
+        detail = (err.stderr or "").strip() or str(err)
+        raise YamlLoadError(f"failed to parse {path}: {detail}") from err
+    except OSError as err:
         raise YamlLoadError(f"failed to parse {path}: {err}") from err
     try:
         data = json.loads(proc.stdout or "{}")
@@ -70,10 +74,16 @@ def validate_git_repo(repo_path: Path) -> str:
     if not repo_path.is_dir():
         raise RepoValidationError(f"repository directory does not exist: {repo_path}")
 
+    git_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
+    }
     top_proc = subprocess.run(
         ["git", "-C", str(repo_path), "rev-parse", "--path-format=absolute", "--show-toplevel"],
         capture_output=True,
         text=True,
+        env=git_env,
     )
     if top_proc.returncode != 0:
         raise RepoValidationError(f"not a git repository: {repo_path}")
@@ -88,6 +98,7 @@ def validate_git_repo(repo_path: Path) -> str:
         ["git", "-C", str(repo_path), "rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
         capture_output=True,
         text=True,
+        env=git_env,
     )
     sha = head_proc.stdout.strip()
     if head_proc.returncode != 0 or len(sha) != 40:
@@ -124,7 +135,23 @@ def resolve_linked_workspaces(
     home_path = Path(home) if home is not None else Path.home()
 
     if cfg is None:
-        cfg = load_yaml_json(ws_path / "flowy.yaml")
+        owner_yaml = ws_path / "flowy.yaml"
+        try:
+            cfg = load_yaml_json(owner_yaml)
+        except YamlLoadError as err:
+            return {
+                "workspace": owning,
+                "links": [],
+                "diagnostics": [
+                    _diag(
+                        "malformed",
+                        None,
+                        None,
+                        str(err),
+                        f"fix syntax errors in {owner_yaml}",
+                    )
+                ],
+            }
 
     raw = cfg.get("linked_workspaces")
     if raw is None or raw == []:
@@ -175,6 +202,20 @@ def resolve_linked_workspaces(
             )
             continue
 
+        if name in seen:
+            diagnostics.append(
+                _diag(
+                    "duplicate",
+                    idx,
+                    name,
+                    f"duplicate linked workspace '{name}'",
+                    "remove duplicate linked_workspaces entries",
+                )
+            )
+            continue
+
+        seen.add(name)
+
         context = entry.get("context")
         if context is not None and not isinstance(context, str):
             diagnostics.append(
@@ -199,20 +240,6 @@ def resolve_linked_workspaces(
                 )
             )
             continue
-
-        if name in seen:
-            diagnostics.append(
-                _diag(
-                    "duplicate",
-                    idx,
-                    name,
-                    f"duplicate linked workspace '{name}'",
-                    "remove duplicate linked_workspaces entries",
-                )
-            )
-            continue
-
-        seen.add(name)
 
         target_dir = root_path / name
         if target_dir.resolve().parent != root_path.resolve():
@@ -248,7 +275,7 @@ def resolve_linked_workspaces(
                     "invalid_repo",
                     idx,
                     name,
-                    f"cannot read {target_yaml}: {err}",
+                    str(err),
                     f"fix syntax errors in {target_yaml}",
                 )
             )

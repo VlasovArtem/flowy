@@ -192,6 +192,8 @@ class LinkedWorkspacesResolveTest(unittest.TestCase):
             _git(empty_git, "init")
 
             _write_yaml_json(ws_root / "valid_ws" / "flowy.yaml", {"repo": str(valid_repo)})
+            _write_yaml_json(ws_root / "usable_ws" / "flowy.yaml", {"repo": str(valid_repo)})
+            _write_yaml_json(ws_root / "no_repo_ws" / "flowy.yaml", {"github": {}})
             (ws_root / "bad_yaml").mkdir(parents=True)
             (ws_root / "bad_yaml" / "flowy.yaml").write_text("repo: [unclosed\n")
             _write_yaml_json(
@@ -206,6 +208,27 @@ class LinkedWorkspacesResolveTest(unittest.TestCase):
                 ws_root / "empty_git_ws" / "flowy.yaml",
                 {"repo": str(empty_git)},
             )
+
+            # Unreadable and non-mapping owning flowy.yaml
+            (ws_root / "owner").mkdir(parents=True, exist_ok=True)
+            (ws_root / "owner" / "flowy.yaml").write_text("repo: [unclosed\n")
+            bad_owner_res = flowy_links.resolve_linked_workspaces(
+                ws_root / "owner", ws_root=ws_root, home=home
+            )
+            self.assertEqual(bad_owner_res["workspace"], "owner")
+            self.assertEqual(bad_owner_res["links"], [])
+            self.assertEqual(len(bad_owner_res["diagnostics"]), 1)
+            self.assertEqual(bad_owner_res["diagnostics"][0]["kind"], "malformed")
+            self.assertIsNone(bad_owner_res["diagnostics"][0]["index"])
+
+            (ws_root / "owner" / "flowy.yaml").write_text("- not-a-mapping\n")
+            with contextlib.redirect_stdout(io.StringIO()) as cli_out:
+                rc = flowy_links.main(["resolve", str(ws_root / "owner")])
+            self.assertEqual(rc, 0)
+            cli_res = json.loads(cli_out.getvalue())
+            self.assertEqual(cli_res["workspace"], "owner")
+            self.assertEqual(cli_res["links"], [])
+            self.assertEqual(cli_res["diagnostics"][0]["kind"], "malformed")
 
             # Top-level non-list linked_workspaces
             _write_yaml_json(
@@ -229,15 +252,17 @@ class LinkedWorkspacesResolveTest(unittest.TestCase):
                 {"context": "missing workspace"},       # 1: malformed
                 {"workspace": "../escape"},             # 2: malformed (traversal)
                 {"workspace": "a/b"},                   # 3: malformed (slash)
-                {"workspace": "valid_ws", "context": 123},  # 4: malformed (non-str context)
+                {"workspace": "valid_ws", "context": 123},  # 4: malformed (non-str context; reserves valid_ws)
                 {"workspace": "owner"},                 # 5: self
-                {"workspace": "valid_ws", "context": "first"},  # 6: valid!
-                {"workspace": "valid_ws", "context": "dup"},    # 7: duplicate (first wins)
+                {"workspace": "valid_ws", "context": "first"},  # 6: duplicate (first occurrence at 4 won)
+                {"workspace": "valid_ws", "context": "dup"},    # 7: duplicate
                 {"workspace": "unknown_ws"},            # 8: unknown
                 {"workspace": "bad_yaml"},              # 9: invalid_repo (unreadable target flowy.yaml)
                 {"workspace": "missing_repo_ws"},       # 10: unavailable
                 {"workspace": "subdir_ws"},             # 11: invalid_repo (non-git subdir)
                 {"workspace": "empty_git_ws"},          # 12: invalid_repo (empty repo, no commits)
+                {"workspace": "no_repo_ws"},            # 13: invalid_repo (missing repo key)
+                {"workspace": "usable_ws", "context": "preserved"},  # 14: valid!
             ]
             _write_yaml_json(
                 ws_root / "owner" / "flowy.yaml",
@@ -251,9 +276,9 @@ class LinkedWorkspacesResolveTest(unittest.TestCase):
                 res["links"],
                 [
                     {
-                        "workspace": "valid_ws",
-                        "context": "first",
-                        "workspace_dir": str((ws_root / "valid_ws").resolve()),
+                        "workspace": "usable_ws",
+                        "context": "preserved",
+                        "workspace_dir": str((ws_root / "usable_ws").resolve()),
                         "repo": str(valid_repo.resolve()),
                         "head": valid_sha,
                     }
@@ -266,12 +291,14 @@ class LinkedWorkspacesResolveTest(unittest.TestCase):
                 (3, "malformed"),
                 (4, "malformed"),
                 (5, "self"),
+                (6, "duplicate"),
                 (7, "duplicate"),
                 (8, "unknown"),
                 (9, "invalid_repo"),
                 (10, "unavailable"),
                 (11, "invalid_repo"),
                 (12, "invalid_repo"),
+                (13, "invalid_repo"),
             ]
             diags = res["diagnostics"]
             self.assertEqual([(d["index"], d["kind"]) for d in diags], expected_kinds)
