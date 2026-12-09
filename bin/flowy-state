@@ -73,7 +73,7 @@ def parse_pr(val, github_repo):
         return ""
     if re.fullmatch(r"[0-9]+", val):
         return parse_pos_int(val, "pr")
-    m = PR_URL_RE.match(val)
+    m = PR_URL_RE.fullmatch(val)
     if not m:
         raise ValueError(f"pr must be a positive integer or a GitHub pull request URL, got {val!r}")
     if github_repo and m.group(1).lower() != github_repo.lower():
@@ -90,7 +90,7 @@ def resolve_github_repo(fdir):
         env = dict(os.environ, FLOWY_WS=fdir.parent.parent.name)
         r = subprocess.run([flowy, "ws", "github.repo"], capture_output=True, text=True, env=env, timeout=5)
         val = r.stdout.strip() if r.returncode == 0 else ""
-        return val if REPO_RE.match(val) else None
+        return val if REPO_RE.fullmatch(val) else None
     except Exception:
         return None
 
@@ -369,21 +369,29 @@ def main():
                     except ValueError as e:
                         die(str(e))
                 else:
-                    if not REPO_RE.match(v):
+                    if not REPO_RE.fullmatch(v):
                         die(f"repo must look like owner/name, got {v!r}")
                     repo = v
+            if issue is None and repo is None:
+                die("link [issue=<n>] [repo=<owner/name>] [--force]")
             if issue is not None and st.get("issue") and st["issue"] != issue and not force:
                 die(f"issue already linked to {st['issue']}; use --force to change")
             if repo is not None and st.get("github_repo") and st["github_repo"] != repo and not force:
                 die(f"github_repo already {st['github_repo']}; use --force to change")
-            if issue is not None:
+            changed = False
+            if issue is not None and st.get("issue") != issue:
                 st["issue"] = issue
-            if repo is not None:
+                changed = True
+            if repo is not None and st.get("github_repo") != repo:
                 st["github_repo"] = repo
+                changed = True
             if not st.get("github_repo"):
                 gr = resolve_github_repo(fdir)
                 if gr:
                     st["github_repo"] = gr
+                    changed = True
+            if not changed:
+                return
         elif cmd in ("orchestrator", "coordinator", "session"):
             st["orchestrator"] = {"session": args[0] if args else os.environ.get("AGTERM_SESSION_ID"),
                                   "pane": args[1] if len(args) > 1 else (None if args else os.environ.get("AGTERM_PANE_ID"))}
@@ -396,7 +404,9 @@ def main():
                 die("task <n> key=value ...")
             t = st["tasks"].setdefault(str(args[0]), {"stage": "todo"})
             for kv in args[1:]:
-                k, _, v = kv.partition("=")
+                k, sep, v = kv.partition("=")
+                if not sep:
+                    die(f"expected key=value, got {kv!r}")
                 if k not in TASK_FIELDS:
                     die(f"unknown task field {k} ({' '.join(sorted(TASK_FIELDS))})")
                 if k == "stage" and v not in TASK_STAGES:
