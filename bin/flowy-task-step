@@ -111,6 +111,13 @@ def blocked(ctx, prefix, short, what, err):
     sys.exit(1)
 
 
+def refuse_closed(ctx):
+    """Exit before any side effect when the task is closed (its state write would be refused anyway)."""
+    if ctx["task_state"].get("stage") == "closed":
+        print(f"task {ctx['task_n']} is closed", file=sys.stderr)
+        sys.exit(1)
+
+
 def cmd_state(ctx, stage, note):
     fields = [f"stage={stage}"] + ([f"note={note}"] if note else [])
     code, _, err = call_flowy_state(ctx["feature_dir"], "task", ctx["task_n"], *fields)
@@ -125,6 +132,7 @@ def cmd_branch(ctx, branch, base):
     base = base or ctx["plan"].get("base") or ctx["task_state"].get("base")
     if not branch or not base:
         die("branch and base are required (--branch/--base, plan frontmatter or state.json)")
+    refuse_closed(ctx)
     repo = ctx["repo_dir"]
     code, out, err = run(["git", "status", "--porcelain", "--untracked-files=no"], repo)
     if code:
@@ -151,6 +159,7 @@ def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
     title = title or ctx["plan"].get("title")
     if not title:
         die("title is required (--title or plan frontmatter)")
+    refuse_closed(ctx)
     repo = ctx["repo_dir"]
     expected = ctx["plan"].get("branch") or ctx["task_state"].get("branch")
     if expected:

@@ -97,6 +97,19 @@ class StateTest(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertEqual(self.state()["tasks"]["1"]["stage"], "stalled")
 
+    def test_stall_branch_skips_finished_feature(self):
+        self.init()
+        self.st("task", "1", "stage=implementation", "branch=b")
+        for stage in ("released", "closed"):
+            with self.subTest(stage=stage):
+                st = self.state()
+                st["stage"] = stage
+                (self.dir / "state.json").write_text(json.dumps(st))
+                before = (self.dir / "state.json").read_text()
+                r = self.st("stall-branch", "b")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual((self.dir / "state.json").read_text(), before)
+
     def test_phase_command(self):
         self.init(MD)
         r = self.st("phase", "waiting-review")
