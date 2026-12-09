@@ -1,0 +1,76 @@
+"""Docs and skills wiring for ADR 0013: one canonical stages table, scripts over prose state updates."""
+import importlib.util
+import re
+import unittest
+from importlib.machinery import SourceFileLoader
+
+from tests.helpers import ROOT
+
+STAGES_DOC = ROOT / "docs" / "stages.md"
+FEATURE_SKILL = ROOT / "skills" / "flowy-feature" / "SKILL.md"
+COORDINATOR = ROOT / "skills" / "flowy-task" / "coordinator.md"
+PR_FIXER = ROOT / "skills" / "flowy-pr-fixer" / "SKILL.md"
+README = ROOT / "README.md"
+
+
+def load_state_module():
+    path = str(ROOT / "bin" / "flowy-state")
+    loader = SourceFileLoader("flowy_state_docs", path)
+    spec = importlib.util.spec_from_loader("flowy_state_docs", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def section(text, start, end=None):
+    i = text.index(start)
+    j = text.index(end, i + len(start)) if end else len(text)
+    return text[i:j]
+
+
+class DocsTest(unittest.TestCase):
+    def test_stages_doc_matches_flowy_state(self):
+        self.assertTrue(STAGES_DOC.exists(), "docs/stages.md is missing")
+        text = STAGES_DOC.read_text()
+        mod = load_state_module()
+        for group, names in (("feature stage", mod.FEATURE_STAGES), ("task stage", mod.TASK_STAGES),
+                             ("phase", mod.PHASES)):
+            for name in names:
+                self.assertIn(f"`{name}`", text, f"{group} {name} not documented in docs/stages.md")
+        for needle in ("state.json", "flowy-state", "sync", "SessionEnd", "state.md"):
+            self.assertIn(needle, text)
+
+    def test_feature_skill_fixes_session_and_step_6(self):
+        text = FEATURE_SKILL.read_text()
+        self.assertIsNone(re.search(r"flowy-state\s+\S+\s+session=", text), "invalid flowy-state session= call")
+        short = section(text, "**Short context**", "Cost tracking for this session")
+        self.assertIn("flowy-state $F orchestrator <printed id>", short)
+        self.assertIn("docs/stages.md", text)
+        report = section(text, "## 6. Report")
+        self.assertRegex(report, r"flowy-state <features>/<feature> sync")
+        self.assertRegex(report, r"flowy-state <features>/<feature> phase waiting-review")
+        self.assertNotIn("Set `state.md` → `waiting-review`", report)
+
+    def test_coordinator_and_pr_fixer_use_scripts(self):
+        coord = COORDINATOR.read_text()
+        self.assertIn("flowy-task-step branch --task-dir {{TASK_DIR}}", coord)
+        self.assertIn("flowy-task-step state --task-dir {{TASK_DIR}} ai-review", coord)
+        self.assertIn("flowy-task-step ship --task-dir {{TASK_DIR}}", coord)
+        self.assertIn("flowy-task-step state --task-dir {{TASK_DIR}} failed", coord)
+        self.assertNotIn("update the task's row in {{FEATURE_DIR}}/state.md", coord)
+        for placeholder in ("{{TASK_DIR}}", "{{FEATURE_DIR}}", "{{N}}", "{{BRANCH}}", "{{BASE}}", "{{REVIEW}}", "{{ORCH}}"):
+            self.assertIn(placeholder, coord)
+        fixer = PR_FIXER.read_text()
+        self.assertIn("flowy-state <feature-dir> phase fixing", fixer)
+        self.assertNotIn("Update `state.md` (phase `fixing`)", fixer)
+
+    def test_readme_links_canonical_stages_doc(self):
+        text = README.read_text()
+        self.assertIn("(docs/stages.md)", text)
+        where = section(text, "**Where the state comes from.**")
+        for needle in ("state.json", "sync", "flowy-task-step"):
+            self.assertIn(needle, where)
+
+
+if __name__ == "__main__":
+    unittest.main()
