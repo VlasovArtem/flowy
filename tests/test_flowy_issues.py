@@ -285,7 +285,7 @@ class FlowyIssuesTest(unittest.TestCase):
         self.assertNotIn("issue", st["tasks"]["2"])
 
     def test_create_issue_labels(self):
-        self._init_feature()
+        self._init_feature(tasks={"1": {"phase": "planned"}})
         self._write_plan([("1", "First task")])
         r_lbl = self._run(
             "create", str(self.fdir), "--ok",
@@ -300,7 +300,7 @@ class FlowyIssuesTest(unittest.TestCase):
 
         # Reset feature and run without labels
         self.gh_log.unlink()
-        self._init_feature()
+        self._init_feature(tasks={"1": {"phase": "planned"}})
         r_no_lbl = self._run(
             "create", str(self.fdir), "--ok",
             extra_env={"FAKE_YQ_OUT": "[]"},
@@ -311,7 +311,7 @@ class FlowyIssuesTest(unittest.TestCase):
             self.assertNotIn("--label", argv)
 
     def test_repo_and_token_cmd(self):
-        self._init_feature()
+        self._init_feature(tasks={"1": {"phase": "planned"}})
         self._write_plan([("1", "First task")])
         r_ok = self._run(
             "create", str(self.fdir), "--ok", "--parent-only",
@@ -325,7 +325,7 @@ class FlowyIssuesTest(unittest.TestCase):
 
         # Failing token_cmd -> non-zero before calling gh
         self.gh_log.unlink()
-        self._init_feature()
+        self._init_feature(tasks={"1": {"phase": "planned"}})
         r_fail = self._run(
             "create", str(self.fdir), "--ok",
             extra_env={"FAKE_TOKEN_CMD_OUT": "exit 1"},
