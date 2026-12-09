@@ -137,8 +137,9 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual([q.name for q in p.parent.iterdir()], ["a-1.json"])
 
     def test_load_snapshots_skips_unreadable(self):
-        write(self.root, "tasks/1/cost/ok.json", json.dumps({"session_id": "ok"}))
+        write(self.root, "tasks/1/cost/ok.json", json.dumps({"session_id": "ok", "step": "s", "models": {}}))
         write(self.root, "tasks/1/cost/bad.json", "{garbage")
+        write(self.root, "tasks/1/cost/partial.json", json.dumps({"session_id": "p"}))
         self.assertEqual([s["session_id"] for s in fcr.load_snapshots(self.root)], ["ok"])
 
 
@@ -200,6 +201,17 @@ class SyncProviderTest(unittest.TestCase):
         self.sync()
         self.assertTrue(self.snapshot()["partial"])
 
+    def test_sync_provider_unreadable_log(self):
+        for bad in (lambda lg: None, self.boom):
+            self.parse_fn = bad
+            res = self.sync()
+            self.assertFalse((self.root / "f/tasks/1/cost/a-1.json").exists())
+            self.assertEqual(res["reasons"]["a-1"], "unreadable log: no usage found")
+            self.assertEqual(res["written"], [])
+
+    def boom(self, lg):
+        raise ValueError("bad")
+
     def test_sync_provider_no_snapshot_when_ambiguous(self):
         write(self.root, "f/tasks/2/.run/sessions.jsonl", json.dumps(entry("b-1", self.cwd)) + "\n")
         res = self.sync()
@@ -237,7 +249,7 @@ class SpawnLedgerKeysTest(unittest.TestCase):
         brief.write_text("do the thing\n")
         e, repo, _ = self.run_spawn("--name", "y", "--step", "implement", "--model", "claude-sonnet-5-5",
                                     "--brief", str(brief))
-        self.assertEqual(e["brief_sha256"], hashlib.sha256(b"do the thing\n").hexdigest())
+        self.assertEqual(e["brief_sha256"], hashlib.sha256(b"do the thing").hexdigest())
         self.assertEqual(e["cwd"], str(repo))
         self.assertEqual(e["log_root"], "")
 
@@ -249,6 +261,10 @@ class SpawnLedgerKeysTest(unittest.TestCase):
         e, _, _ = self.run_spawn("--name", "z", "--step", "implement", "--model", "claude-sonnet-5-5",
                                  "--brief", str(empty))
         self.assertEqual(e["brief_sha256"], "")
+        e, _, _ = self.run_spawn("--name", "m", "--step", "implement", "--model", "claude-sonnet-5-5",
+                                 "--brief", str(Path(repo.name) / "nope.md"))
+        self.assertEqual(e["brief_sha256"], "")
+        # log_root for codex/agy needs a workspace flowy.yaml role lookup; covered by the reader tests instead
 
 
 if __name__ == "__main__":

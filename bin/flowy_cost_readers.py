@@ -2,8 +2,8 @@
 import json, os, pathlib
 
 WINDOW = 120
-REASONS = ("ambiguous match", "no matching log", "no cwd recorded", "write failed")
-AMBIGUOUS, NO_LOG, NO_CWD, WRITE_FAILED = REASONS
+REASONS = ("ambiguous match", "no matching log", "no cwd recorded", "write failed", "unreadable log: no usage found")
+AMBIGUOUS, NO_LOG, NO_CWD, WRITE_FAILED, UNREADABLE = REASONS
 
 
 def features_root(d):
@@ -128,7 +128,8 @@ def load_snapshots(d):
             s = json.loads(p.read_text())
         except (OSError, ValueError):
             continue
-        if isinstance(s, dict):
+        if isinstance(s, dict) and isinstance(s.get("step"), str) and isinstance(s.get("session_id"), str) \
+                and isinstance(s.get("models"), dict):
             out.append(s)
     return out
 
@@ -167,7 +168,7 @@ def sync_provider(root, provider, logs_fn, parse_fn):
         except Exception:
             snap = None
         if not snap:
-            reasons[sid] = NO_LOG
+            reasons[sid] = UNREADABLE
             continue
         grown = _num(src["size"]) is not None and _num(osrc.get("size")) is not None and src["size"] > osrc["size"]
         if old and not old.get("partial") and snap.get("partial") and osrc.get("path") == src["path"] and not grown:

@@ -205,15 +205,23 @@ def render(d):
             spawned[e.get("spawn") or line] = e
     have = {s.get("spawn") for s in snaps if s.get("spawn")}
     untracked = [e for k, e in spawned.items() if k not in have and e.get("provider") != "exec"]
+    good = []
     for s in snaps:
-        step = s["step"]
-        for m, t in s["models"].items():
-            r = rows.setdefault((step, m), dict.fromkeys(FIELDS, 0) | {"sessions": set(), "usd": 0.0, "unpriced": False})
+        try:
+            part = {m: ({f: t[f] + 0 for f in FIELDS}, t.get("usd")) for m, t in s["models"].items()}
+            for _, usd in part.values():
+                usd is None or usd + 0
+        except (KeyError, TypeError, AttributeError):
+            continue
+        good.append(s)
+        for m, (t, usd) in part.items():
+            r = rows.setdefault((s["step"], m), dict.fromkeys(FIELDS, 0) | {"sessions": set(), "usd": 0.0, "unpriced": False})
             for f in FIELDS:
                 r[f] += t[f]
-            r["usd"] += t.get("usd") or 0
-            r["unpriced"] |= t.get("usd") is None
+            r["usd"] += usd or 0
+            r["unpriced"] |= usd is None
             r["sessions"].add(s["session_id"])
+    snaps = good
     total = sum(r["usd"] for r in rows.values())
     fresh = sum(r["input"] + r["cache_write_5m"] + r["cache_write_1h"] for r in rows.values())
     cread = sum(r["cache_read"] for r in rows.values())
