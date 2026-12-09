@@ -547,5 +547,211 @@ class CodexPricingTest(CodexCase):
                 self.assertAlmostEqual(t["usd"], round(want, 4))
 
 
+# agy transcripts: one record per line, per-record (not cumulative) usage; no cwd key anywhere in them.
+def iso(t):
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def agy_rec(t, source, kind, **extra):
+    return json.dumps({"step_index": 0, "source": source, "type": kind, "status": "DONE", "created_at": iso(t),
+                       **extra})
+
+
+def user_input(t, brief):
+    return agy_rec(t, "USER_EXPLICIT", "USER_INPUT", content=(
+        f"<USER_REQUEST>\n{brief}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n"
+        f"The current local time is: {iso(t)}.\n</ADDITIONAL_METADATA>"))
+
+
+def system_message(t, brief):
+    return agy_rec(t, "SYSTEM", "SYSTEM_MESSAGE", content=(
+        "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as "
+        f"important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp={iso(t)} "
+        f"sender=aaaa priority=MESSAGE_PRIORITY_HIGH content={brief}\n</SYSTEM_MESSAGE>"))
+
+
+def planner(t, model="gemini-4-hydrogen-medium", inp=100, cached=40, out=10, final=False, **extra):
+    r = {"model": model, "input_tokens": inp, "cache_read_tokens": cached, "output_tokens": out}
+    if final:
+        r["content"] = "Done."
+    else:
+        r["tool_calls"] = [{"name": "run_command", "args": {}}]
+    r.update(extra)
+    return agy_rec(t, "MODEL", "PLANNER_RESPONSE", **{k: v for k, v in r.items() if v is not None})
+
+
+def transcript(brief="do the thing", records=None, start=T0 + 5, wrap=user_input):
+    records = [planner(start + 5), planner(start + 20, final=True)] if records is None else records
+    return "\n".join([wrap(start, brief), *records]) + "\n"
+
+
+def put_transcript(home, cid, text, *cwds, uris=None):
+    """Writes <home>/.gemini/antigravity-cli/{brain/<cid>/...,cache/conversation_metadata.json}."""
+    app = Path(home) / ".gemini" / "antigravity-cli"
+    path = write(app, f"brain/{cid}/.system_generated/logs/transcript_full.jsonl", text)
+    meta = app / "cache" / "conversation_metadata.json"
+    data = json.loads(meta.read_text()) if meta.exists() else {"conversations": {}}
+    uris = [Path(c).as_uri() for c in cwds] if uris is None else uris
+    data["conversations"][cid] = {"summary": {"ID": cid, "WorkspaceURIs": uris}, "is_internal": False}
+    write(app, "cache/conversation_metadata.json", json.dumps(data))
+    return Path(path)
+
+
+def agy_entry(spawn, cwd, brief="do the thing", **extra):
+    extra.setdefault("provider", "agy")
+    return entry(spawn, cwd, brief_sha256=sha(brief), model="gemini-4-hydrogen-medium", **extra)
+
+
+class AgyCase(CodexCase):
+    def setUp(self):
+        super().setUp()
+        self.home = self.base / "home"
+
+    def sync(self):
+        return fcr.READERS["agy"](self.root)
+
+    def put(self, text=None, cid="c-1", home=None, cwds=None):
+        text = transcript() if text is None else text
+        return put_transcript(home or self.home, cid, text, *(cwds or [self.cwd]))
+
+    def parse(self, text):
+        s = fcr.parse_agy(write(self.base, "t.jsonl", text))
+        self.assertIsNotNone(s, "parse_agy found no usage")
+        return s
+
+    def usage(self, snap, model="gemini-4-hydrogen-medium"):
+        t = snap["models"][model]
+        return t["input"], t["cache_read"], t["output"]
+
+
+class AgyReaderTest(AgyCase):
+    def test_agy_reader_sums_per_model(self):
+        self.spawn(agy_entry("a-1", self.cwd))
+        self.put(transcript(records=[
+            planner(T0 + 10, inp=100, cached=40, out=10),
+            planner(T0 + 15, model="gemini-4-neon-medium", inp=7, cached=3, out=2),
+            agy_rec(T0 + 18, "MODEL", "GENERIC", content="tool output"),
+            planner(T0 + 30, inp=200, cached=500, out=20, final=True)]))
+        md = self.render()
+        s = self.snapshot()
+        self.assertEqual((s["spawn"], s["session_id"], s["provider"], s["role"], s["step"]),
+                         ("a-1", "a-1", "agy", "reviewer", "review"))
+        self.assertEqual(sorted(s["models"]), ["gemini-4-hydrogen-medium", "gemini-4-neon-medium"])
+        self.assertEqual(self.usage(s), (300, 540, 30))
+        self.assertEqual(self.usage(s, "gemini-4-neon-medium"), (7, 3, 2))
+        for t in s["models"].values():
+            self.assertEqual((t["cache_write_5m"], t["cache_write_1h"]), (0, 0))
+            self.assertIn("usd", t)
+        self.assertFalse(s["partial"])
+        self.assertEqual(s["duration_s"], 25)
+        self.assertNotIn("untracked (agy)", md)
+
+    def test_agy_match_workspace_uris(self):
+        spaced = self.base / "my repo"
+        other = self.base / "other"
+        link = self.base / "link"
+        spaced.mkdir()
+        other.mkdir()
+        link.symlink_to(spaced)
+        self.spawn(agy_entry("a-1", spaced, "first brief\nsecond line"), agy_entry("b-1", spaced, "other brief"),
+                   agy_entry("c-1", self.cwd, "first brief\nsecond line"))
+        # the brief hash picks the spawn among two in the same cwd, in both wrappers; URIs are decoded and resolved
+        self.put(transcript("first brief\nsecond line", records=[planner(T0 + 9, out=11, final=True)]), "c-a",
+                 cwds=[other, link])
+        self.put(transcript("other brief", records=[planner(T0 + 9, out=22, final=True)], wrap=system_message),
+                 "c-b", cwds=[other, spaced])
+        self.sync()
+        self.assertEqual(self.tokens("a-1")["output"], 11)
+        self.assertEqual(self.tokens("b-1")["output"], 22)
+        self.assertFalse((self.task / "cost" / "c-1.json").exists(), "cwd not among the WorkspaceURIs")
+
+    def test_agy_bad_records_skipped(self):
+        s = self.parse(transcript(records=[
+            planner(T0 + 10, model=None, inp=1000),
+            planner(T0 + 11, inp="1000"),
+            planner(T0 + 12, out="9"),
+            planner(T0 + 13, model=7),
+            "{not json",
+            "[1, 2]",
+            planner(T0 + 20, inp=5, cached=6, out=7, final=True)]))
+        self.assertEqual(list(s["models"]), ["gemini-4-hydrogen-medium"])
+        self.assertEqual(self.usage(s), (5, 6, 7))
+
+    def test_agy_fail_soft(self):
+        self.spawn(agy_entry("a-1", self.cwd))
+        cases = (("missing dir", None, "no matching log"),
+                 ("malformed lines", "{nope\n\x00\n[1]\n", "no matching log"),
+                 ("no usage", transcript(records=[agy_rec(T0 + 9, "MODEL", "GENERIC", content="x")]),
+                  "unreadable log: no usage found"))
+        for name, text, reason in cases:
+            with self.subTest(name):
+                if text is not None:
+                    self.put(text)
+                self.assertEqual(self.sync(), {"written": [], "reasons": {"a-1": reason}})
+                md = self.render()
+                self.assertFalse((self.task / "cost" / "a-1.json").exists())
+                self.assertIn("untracked (agy)", md)
+
+    def test_agy_partial(self):
+        final = transcript(records=[planner(T0 + 10, out=10), planner(T0 + 20, out=5, final=True)])
+        unfinished = transcript(records=[planner(T0 + 10, out=10)])
+        self.assertTrue(self.parse(unfinished)["partial"])
+        self.assertFalse(self.parse(final)["partial"])
+        self.assertTrue(self.parse(final + user_input(T0 + 30, "more") + "\n")["partial"], "a new turn started")
+        self.spawn(agy_entry("a-1", self.cwd))
+        path = self.put(unfinished)
+        self.sync()
+        self.assertTrue(self.snapshot()["partial"])
+        self.put(final)
+        self.sync()
+        self.assertFalse(self.snapshot()["partial"])
+        path.write_text(unfinished)  # shrunk: a partial parse never replaces the final snapshot
+        self.sync()
+        self.assertFalse(self.snapshot()["partial"])
+        self.assertEqual(self.tokens()["output"], 15)
+
+    def test_agy_log_root_home(self):
+        account = self.base / "account"
+        self.spawn(agy_entry("a-1", self.cwd, log_root=str(account)))
+        self.put(transcript(records=[planner(T0 + 10, out=11, final=True)]), "c-default")
+        with self.subTest("default HOME as fallback"):
+            self.sync()
+            self.assertEqual(self.tokens()["output"], 11)
+        (self.task / "cost" / "a-1.json").unlink(missing_ok=True)
+        self.put(transcript(records=[planner(T0 + 10, out=22, final=True)]), "c-account", home=account)
+        with self.subTest("log_root first"):
+            self.sync()
+            self.assertEqual(self.tokens()["output"], 22)
+
+    def test_agy_billing(self):
+        s = self.parse(transcript())
+        self.assertEqual(s["billing"], "API-equivalent")
+        for t in s["models"].values():
+            self.assertNotIn("reasoning", t)
+
+
+class AgyPricingTest(AgyCase):
+    def test_pricing_has_agy_defaults(self):
+        spec = importlib.util.spec_from_file_location("flowy_agents_t", BIN / "flowy_agents.py")
+        agents = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(agents)
+        pricing = json.loads((ROOT / "pricing.json").read_text())["models"]
+        defaults = {m for m in agents.PROVIDER_ROLE_DEFAULTS["agy"].values() if m}
+        self.assertTrue(defaults)
+        for model in sorted(defaults):
+            with self.subTest(model=model):
+                usd = self.parse(transcript(records=[planner(T0 + 9, model, 600, 400, 50, final=True)]))
+                usd = usd["models"][model]["usd"]
+                if model not in pricing:
+                    self.assertIsNone(usd)
+                    continue
+                p = pricing[model]
+                for field in ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h"):
+                    self.assertIsInstance(p[field], (int, float))
+                self.assertRegex(p["_source"], r"\d{4}-\d{2}-\d{2}")
+                self.assertAlmostEqual(usd, round((600 * p["input"] + 400 * p["cache_read"]
+                                                   + 50 * p["output"]) / 1e6, 4))
+
+
 if __name__ == "__main__":
     unittest.main()

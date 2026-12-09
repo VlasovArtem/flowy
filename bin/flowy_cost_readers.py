@@ -371,3 +371,21 @@ def _codex_sync(fr):
 
 
 READERS["codex"] = _codex_sync
+
+
+# agy transcripts: <HOME>/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl.
+def agy_logs(root):
+    """Transcripts under <root>/.gemini/antigravity-cli as sync_provider log dicts."""
+    return []
+
+
+def parse_agy(path):
+    """The snapshot fields of one transcript, or None when it has no usage."""
+    return None
+
+
+def _agy_sync(fr):
+    return sync_provider(fr, "agy", lambda: [], lambda lg: parse_agy(lg["path"]))
+
+
+READERS["agy"] = _agy_sync
