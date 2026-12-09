@@ -37,6 +37,13 @@ class FlowyCostTest(unittest.TestCase):
         self.assertNotIn("untracked (claude)", md)
         self.assertIn("1 session(s) not counted", md)
 
+    def test_corrupt_snapshot_skipped(self):
+        write(self.d, "tasks/1/cost/s1.json", snap("s1", None, 1.5))
+        write(self.d, "tasks/1/cost/bad.json", "{garbage")
+        r = subprocess.run(["python3", "-I", str(BIN / "flowy-cost.py"), "render", str(self.d)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("1.50", (self.d / "cost.md").read_text())
+
     def test_unpriced_model_is_not_zero(self):
         write(self.d, "tasks/1/cost/s1.json", snap("s1", None, None, model="gpt-9"))
         md = render(self.d)
