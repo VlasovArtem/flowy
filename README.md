@@ -352,9 +352,10 @@ The first run creates `.venv/` with Textual. It refreshes every 5 s from `worksp
 | Stage list | Stages |
 |---|---|
 | Feature | To Do → Planning → Decomposition → In progress → Release Ready → Released |
-| Task | To Do → Implementation → AI review → PR review → Testing → Release Ready → Released |
+| Task | To Do → Implementation → AI review → PR review → Testing → Release Ready → Released; problem stages Failed, Blocked and Stalled |
 
 - **● Needs you:** anything an agent waits on you for (plan approval, a question, PR replies, a failed task). These rows sort to the top and fold open; `!` shows only them.
+- **`stale?`:** appended to the Stage of a task in Implementation or AI review when its registered session is known dead (absent from a complete agterm snapshot, or exited at a prompt) and its `updated` is older than `board.stale_after` (default 30m, set per workspace in `flowy.yaml`; read again on every refresh). Display only: the stored stage and state files are never changed.
 - **Session column:** the agterm status of the orchestrator or coordinator: ◆ waiting, ▶ running, ✓ done, ✕ closed.
 - **Keys:** `enter` folds a feature or jumps to a task's session · `p` plan · `s` specs · `r` review · `o` result · `l` log (following) · `c` cost · `d` diff vs base · `h` show released · `g` refresh · `q` quit. Files open as agterm overlays (⌘W closes them).
 

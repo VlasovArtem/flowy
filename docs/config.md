@@ -97,6 +97,8 @@ budget:
 read_guard:
   max_lines: 300                    # 0 turns the hook off
   models: [opus, sonnet]            # sessions whose model name contains one of these
+board:
+  stale_after: 30m                  # optional; s|m|h|d; the board flags implementation/ai-review tasks with a dead session older than this as stale? (display only)
 ```
 
 ## Agent accounts

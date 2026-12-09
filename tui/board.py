@@ -48,31 +48,16 @@ def agterm(*args: str) -> dict | None:
         return None
 
 
-def live_sessions() -> dict[str, dict]:
-    """session id (agterm or claude --resume/--session-id) -> {id, status, window} across all open windows."""
-    found: dict[str, dict] = {}
-    wl = agterm("window", "list") or {}
-    windows = [w["id"] for w in (wl.get("result") or {}).get("windows", []) if w.get("open")] or [None]
-    for wid in windows:
-        t = agterm("tree", *(["--window", wid] if wid else [])) or {}
-        for ws in ((t.get("result") or {}).get("tree") or {}).get("workspaces", []):
-            for s in ws.get("sessions", []):
-                info = {"id": s["id"], "status": s.get("status"), "window": wid}
-                found[s["id"].upper()] = info
-                fg = s.get("foreground") or []
-                for i, tok in enumerate(fg):
-                    if tok in ("--resume", "-r", "--session-id") and i + 1 < len(fg):
-                        found[fg[i + 1].upper()] = info
-    return found
-
-
 def parse_duration(text) -> timedelta | None:
     """'10m', '1h', '30s', '2d' -> positive timedelta; anything else -> None."""
     m = re.fullmatch(r"\s*(\d+)\s*([smhd])\s*", str(text)) if text is not None else None
     if not m or int(m.group(1)) <= 0:
         return None
     unit = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}[m.group(2)]
-    return timedelta(**{unit: int(m.group(1))})
+    try:
+        return timedelta(**{unit: int(m.group(1))})
+    except (ValueError, OverflowError):
+        return None
 
 
 def stale_after(ws_dir: pathlib.Path) -> timedelta:
@@ -86,7 +71,7 @@ def stale_after(ws_dir: pathlib.Path) -> timedelta:
 
 
 def live_snapshot() -> tuple[dict[str, dict], bool]:
-    """(session id -> {id, status, window, foreground}, complete): complete only when every window tree was read."""
+    """(session id -> {id, status, window, foreground, commandWait}, complete): complete only when every window tree was read."""
     found: dict[str, dict] = {}
     wl = agterm("window", "list")
     complete = wl is not None
@@ -99,17 +84,13 @@ def live_snapshot() -> tuple[dict[str, dict], bool]:
         for ws in ((t.get("result") or {}).get("tree") or {}).get("workspaces", []):
             for s in ws.get("sessions", []):
                 fg = s.get("foreground") or []
-                info = {"id": s["id"], "status": s.get("status"), "window": wid, "foreground": fg}
+                info = {"id": s["id"], "status": s.get("status"), "window": wid, "foreground": fg,
+                        "commandWait": bool(s.get("commandWait"))}
                 found[s["id"].upper()] = info
                 for i, tok in enumerate(fg):
                     if tok in ("--resume", "-r", "--session-id") and i + 1 < len(fg):
                         found[fg[i + 1].upper()] = info
     return found, complete
-
-
-def live_sessions() -> dict[str, dict]:
-    """session id (agterm or claude --resume/--session-id) -> {id, status, window} across all open windows."""
-    return live_snapshot()[0]
 
 
 def _age_exceeds(updated, threshold: timedelta, now: datetime | None) -> bool:
@@ -133,7 +114,7 @@ def task_is_stale(task: dict, live: dict[str, dict], complete: bool, threshold: 
     if s is None:
         dead = complete  # absence proves death only in a complete snapshot
     else:
-        dead = s.get("status") == "commandWait" and not s.get("foreground")
+        dead = bool(s.get("commandWait")) and not s.get("foreground")
     return dead and _age_exceeds(task["updated"], threshold, now)
 
 
