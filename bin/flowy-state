@@ -10,6 +10,8 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
   task <n> key=value ...                       set task fields: stage title pr branch base session note
                                                task stages: todo implementation ai-review pr-review
                                                testing release-ready released failed blocked stalled
+  stall-branch <branch> [--session id]         mark the active (implementation, ai-review) tasks of a branch
+                                               stalled; used by the SessionEnd hook, no-op when none matches
   phase <name>                                 feature phase: specs plan approved running waiting-review
                                                fixing merged synced done (shown as Phase: in state.md)
   need <id> <text> [--task n]                  something waits on the developer (shown as ● in the board)
@@ -326,6 +328,19 @@ def main():
                     die(f"task stage must be one of {' '.join(TASK_STAGES)}")
                 t[k] = int(v) if k == "pr" and v.isdigit() else v
             t["updated"] = now()
+        elif cmd == "stall-branch":
+            if not args:
+                die("stall-branch <branch> [--session id]")
+            session = args[args.index("--session") + 1] if "--session" in args[1:-1] else None
+            hit = [t for t in st.get("tasks", {}).values()
+                   if t.get("branch") == args[0] and t.get("stage") in ("implementation", "ai-review")
+                   and not (session and t.get("session") and str(t["session"]).upper() != session.upper())]
+            if not hit:
+                print("ok")
+                return  # nothing active on that branch: state untouched
+            for t in hit:
+                t["stage"] = "stalled"
+                t["updated"] = now()
         elif cmd == "phase":
             if not args or args[0] not in PHASES:
                 die(f"phase must be one of {' '.join(PHASES)}")

@@ -11,7 +11,7 @@ Engine: `~/git/flowy` (skills, agents, `bin/`, `adapters/`, `trackers/`, board).
 
 ## Install (once)
 `~/git/flowy/bin/flowy init` shows what it will do (link skills and agents into ~/.claude, add the
-read-guard and cost hooks and the engine folder to `~/.claude/settings.json`, with a backup). Show
+read-guard, cost and board-state hooks and the engine folder to `~/.claude/settings.json`, with a backup). Show
 that summary to the user and run `flowy init --yes` only after they agree. Then `flowy doctor`.
 Optional tools (agterm, revmux, webrev) are cookbooks: `flowy runtime` and `flowy-review engine` show what is used, and without them flowy runs on Claude Code alone. See `~/git/flowy/docs/runtime.md` and `~/git/flowy/cookbook/*/README.md`.
 

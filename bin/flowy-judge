@@ -86,7 +86,8 @@ def claude(model, state, q, choices, crit, key_env):
         ask = f"{q}{hints}\nAnswer with one number: the probability (0-1) that the answer is yes. Nothing else."
     prompt = f"{state}\n\n===== QUESTION =====\n{ask}"
     r = subprocess.run([os.environ.get("FLOWY_CLAUDE_BIN", "claude"), "-p", "--model", model or "claude-haiku-5-5",
-                        "--tools", ""], input=prompt, capture_output=True, text=True, timeout=180)
+                        "--tools", ""], input=prompt, capture_output=True, text=True, timeout=180,
+                       env={**os.environ, "FLOWY_STATE_HOOK": "off"})
     out = r.stdout.strip()
     if r.returncode:
         raise RuntimeError(f"claude exit {r.returncode}: {(r.stderr or out)[:300]}")

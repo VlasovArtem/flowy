@@ -174,7 +174,8 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 | `flowy-judge` | Cheap yes/no or pick-one check (TypeSafe Jev or Claude Haiku); exit 0/1/2 for yes/no/unsure. See docs/config.md. |
 | `flowy-spec-lint` | Haiku check of a feature's `0_specs.md` before planning (vague, missing, conflicting ACs; at most 10). Writes `spec-lint.json`; exit 0/1/2 for none/findings/error. See docs/config.md. |
 | `flowy-review` | Runs the code review: `revmux` when installed, else the builtin engine (`engine` prints which). |
-| `flowy-state` | Writes `state.json`, the machine-readable state the board reads (locked, atomic). |
+| `flowy-state` | Writes `state.json`, the machine-readable state the board reads (locked, atomic). Includes `sync` and `stall-branch <branch>` (used by the hooks). |
+| `flowy-state-hook.py` | PostToolUse (Bash `git push` / `gh pr create`) and SessionEnd hook: keeps the board state in step with the session through `flowy-state`. Best effort, no model, always exits 0. |
 | `flowy-task-step` | `branch`, `ship`, `state`: the coordinator's mechanical steps (task branch, push + draft PR, stage). Progress goes through `flowy-state`; a failure sets `blocked` with the error as the note. No model. |
 | `flowy`, `flowy-setup.py` | `ws` (workspace of the current repo), `list`, `board`, `init`, `workspace add`, `workspace update <name>`, `doctor`, `runtime`, `doc-review`, `report [--since 30d]` (findings per stage and lens across the workspace). |
 | `flowy resume`, `flowy features` | Resume a saved feature on an available account and list active features in the current workspace. |
@@ -185,6 +186,7 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 - **PreToolUse (Read)** runs `flowy-read-guard.py` to enforce the 300-line rule.
 - **UserPromptSubmit** runs `flowy-fresh-guard.py`: blocks `/flowy-feature` in a session with prior chat.
 - **Stop / SessionEnd** run `flowy-cost.py record`. A session is linked to a task by the `FLOWY_TASK_DIR` and `FLOWY_STEP` env vars that `flowy-spawn` sets. The orchestrator links itself by echoing `FLOWY-BIND=<features>/<feature> step=orchestrator`.
+- **PostToolUse (Bash, async)** runs `flowy-state-hook.py`: after `git push` or `gh pr create` on a task branch it runs `flowy-state <feature> sync`. Sync only reconciles PRs already recorded on the task (`flowy-task-step ship` records the number); it does not discover a PR created by hand. **SessionEnd** also runs it: the task on that branch goes to `stalled` through `stall-branch` (only `implementation` and `ai-review`, only the same agterm session). `FLOWY_STATE_HOOK=off` disables it (set for helper `claude -p` calls).
 
 ## Steps in detail
 
