@@ -162,7 +162,7 @@ def sync_provider(root, provider, logs_fn, parse_fn):
     """Match this provider's logs to ledger spawns and write snapshots. Fail soft; returns
     {"written": [spawn], "reasons": {spawn: reason}} for the spawns without a snapshot.
 
-    logs_fn() -> [{"cwd","start","first_user_sha","path","size","mtime"}]; parse_fn(log) -> snapshot dict or None.
+    logs_fn() -> [{"cwd" (or "cwds", several),"start","first_user_sha","path","size","mtime"}]; parse_fn(log) -> snapshot dict or None.
     A snapshot keeps `source` {path,size,mtime}: an unchanged source is not re-parsed, and a partial parse never
     replaces a final snapshot unless the source grew."""
     spawns = {k: v for k, v in ledger(root).items() if v[1].get("provider") == provider}
@@ -383,10 +383,13 @@ READERS["codex"] = _codex_sync
 
 
 # agy transcripts: <HOME>/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl. No cwd in
-# them: the folders of a conversation are the WorkspaceURIs of cache/conversation_metadata.json (best-effort match).
+# them: the folders of a conversation are the WorkspaceURIs of cache/conversation_metadata.json plus its `workspace`
+# in history.jsonl, which is written live while the cache goes stale (best-effort match).
 # The first record holds the brief: typed prompt (USER_INPUT) or a message from another agent (SYSTEM_MESSAGE).
 AGY_BRIEF = (re.compile(r"<USER_REQUEST>\n(.*)\n</USER_REQUEST>", re.S),
              re.compile(r"content=(.*)\n</SYSTEM_MESSAGE>", re.S))
+# Subagents run as conversations of their own, without a folder; their first message names the parent as sender.
+AGY_SENDER = re.compile(r"\[Message\] timestamp=\S+ sender=(\S+) ")
 AGY_USAGE = ("input_tokens", "cache_read_tokens", "output_tokens")
 
 
@@ -406,44 +409,115 @@ def _uri_paths(uris):
             and u.startswith("file://")]
 
 
-def agy_logs(root):
-    """Transcripts under <root>/.gemini/antigravity-cli as sync_provider log dicts."""
-    app = pathlib.Path(root) / ".gemini" / "antigravity-cli"
+def _agy_cwds(app):
+    """{conversation id: folders} from the metadata cache and history.jsonl; either may be missing or broken."""
+    out = {}
     meta = _read(app / "cache" / "conversation_metadata.json")
     conversations = meta.get("conversations") if isinstance(meta, dict) else None
-    out = []
     for cid, c in (conversations if isinstance(conversations, dict) else {}).items():
         try:
-            cwds = _uri_paths(c["summary"]["WorkspaceURIs"])
-            path = app / "brain" / cid / ".system_generated" / "logs" / "transcript_full.jsonl"
-            if not cwds:
-                continue
-            st, head = path.stat(), _agy_head(path)
-        except (OSError, KeyError, TypeError, ValueError):
+            out[cid] = set(_uri_paths(c["summary"]["WorkspaceURIs"]))
+        except (KeyError, TypeError, ValueError):
             continue
-        if head:
-            out.append({**head, "cwds": cwds, "path": str(path), "size": st.st_size, "mtime": st.st_mtime})
+    try:
+        for r in _jsonl(app / "history.jsonl"):
+            cid, cwd = r.get("conversationId"), r.get("workspace")
+            if isinstance(cid, str) and cid and isinstance(cwd, str) and cwd:
+                out.setdefault(cid, set()).add(cwd)
+    except OSError:
+        pass
     return out
 
 
-def parse_agy(path):
-    """The snapshot fields of one transcript, or None when it has no usage. Usage is per record, summed by model;
-    partial unless the last turn ends with an answer (a planner response without tool calls)."""
-    used, done, records, first, last = {}, False, 0, None, None
+def _agy_children(app, folders):
+    """{parent conversation id: [(child id, transcript)]}, from the first line of every conversation without folders."""
+    out = {}
+    for path in sorted((app / "brain").glob("*/.system_generated/logs/transcript_full.jsonl")):
+        cid = path.parts[-4]
+        if folders.get(cid):
+            continue
+        try:
+            with open(path, errors="replace") as f:
+                r = json.loads(f.readline())
+            sender = AGY_SENDER.search(r["content"]) if r["type"] == "SYSTEM_MESSAGE" else None
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if sender:
+            out.setdefault(sender.group(1), []).append((cid, path))
+    return out
+
+
+def _agy_descendants(cid, children):
+    """Transcripts of every subagent under cid, each once."""
+    seen, queue, out = {cid}, [cid], []
+    while queue:
+        for kid, path in children.get(queue.pop(), []):
+            if kid not in seen:
+                seen.add(kid)
+                queue.append(kid)
+                out.append(path)
+    return out
+
+
+def agy_logs(root):
+    """Transcripts under <root>/.gemini/antigravity-cli as sync_provider log dicts."""
+    app = pathlib.Path(root) / ".gemini" / "antigravity-cli"
+    out, folders = [], _agy_cwds(app)
+    children = _agy_children(app, folders)
+    for cid, cwds in folders.items():
+        if not cwds:
+            continue
+        try:
+            path = app / "brain" / cid / ".system_generated" / "logs" / "transcript_full.jsonl"
+            st, head = path.stat(), _agy_head(path)
+        except (OSError, ValueError):
+            continue
+        if not head:
+            continue
+        kids, size, mtime = [], st.st_size, st.st_mtime
+        for kid in _agy_descendants(cid, children):
+            kids.append(str(kid))
+            try:
+                kst = kid.stat()
+            except OSError:
+                continue
+            size, mtime = size + kst.st_size, max(mtime, kst.st_mtime)
+        # size and mtime cover the subagents, so a change in any of them is parsed again
+        out.append({**head, "cwds": sorted(cwds), "path": str(path), "children": kids, "size": size, "mtime": mtime})
+    return out
+
+
+def _agy_usage(path, used):
+    """Add one transcript's usage to `used` ({model: counts}); -> (answered, first, last, timed records)."""
+    done, records, first, last = False, 0, None, None
+    for r in _jsonl(path):
+        ts = _epoch(r.get("created_at"))
+        if ts is not None:
+            first, last, records = ts if first is None else first, ts, records + 1
+        if r.get("type") in ("USER_INPUT", "SYSTEM_MESSAGE"):
+            done = False
+        elif r.get("type") == "PLANNER_RESPONSE":
+            done = r.get("status") == "DONE" and bool(r.get("content")) and not r.get("tool_calls")
+            model, counts = r.get("model"), [_num(r.get(k)) for k in AGY_USAGE]
+            if isinstance(model, str) and model and None not in counts:
+                used[model] = [a + b for a, b in zip(used.get(model) or [0] * len(counts), counts)]
+    return done, first, last, records
+
+
+def parse_agy(path, children=()):
+    """The snapshot fields of one conversation and its subagent transcripts, or None when they have no usage. Usage
+    is per record, summed by model; partial unless every transcript can be read and its last turn ends with an answer
+    (a planner response without tool calls)."""
+    used = {}
     try:
-        for r in _jsonl(path):
-            ts = _epoch(r.get("created_at"))
-            if ts is not None:
-                first, last, records = ts if first is None else first, ts, records + 1
-            if r.get("type") == "USER_INPUT":
-                done = False
-            elif r.get("type") == "PLANNER_RESPONSE":
-                done = r.get("status") == "DONE" and bool(r.get("content")) and not r.get("tool_calls")
-                model, counts = r.get("model"), [_num(r.get(k)) for k in AGY_USAGE]
-                if isinstance(model, str) and model and None not in counts:
-                    used[model] = [a + b for a, b in zip(used.get(model) or [0] * len(counts), counts)]
+        done, first, last, records = _agy_usage(path, used)
     except OSError:
         return None
+    for child in children:
+        try:
+            done = _agy_usage(child, used)[0] and done
+        except OSError:
+            done = False
     if not used:
         return None
     models = {}
@@ -475,7 +549,7 @@ def _agy_sync(fr):
             found.update((_real(lg["path"]), lg) for lg in own)
         return list(found.values())
 
-    return sync_provider(fr, "agy", logs, lambda lg: parse_agy(lg["path"]))
+    return sync_provider(fr, "agy", logs, lambda lg: parse_agy(lg["path"], lg["children"]))
 
 
 READERS["agy"] = _agy_sync

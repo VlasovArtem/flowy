@@ -563,11 +563,11 @@ def user_input(t, brief):
         f"The current local time is: {iso(t)}.\n</ADDITIONAL_METADATA>"))
 
 
-def system_message(t, brief):
+def system_message(t, brief, sender="aaaa"):
     return agy_rec(t, "SYSTEM", "SYSTEM_MESSAGE", content=(
         "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as "
         f"important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp={iso(t)} "
-        f"sender=aaaa priority=MESSAGE_PRIORITY_HIGH content={brief}\n</SYSTEM_MESSAGE>"))
+        f"sender={sender} priority=MESSAGE_PRIORITY_HIGH content={brief}\n</SYSTEM_MESSAGE>"))
 
 
 def planner(t, model="gemini-4-hydrogen-medium", inp=100, cached=40, out=10, final=False, **extra):
@@ -665,6 +665,26 @@ class AgyReaderTest(AgyCase):
         self.assertEqual(self.tokens("b-1")["output"], 22)
         self.assertFalse((self.task / "cost" / "c-1.json").exists(), "cwd not among the WorkspaceURIs")
 
+    def test_agy_match_history_workspace(self):
+        app = self.home / ".gemini" / "antigravity-cli"
+
+        def history(cid, workspace):
+            return json.dumps({"display": "hi", "timestamp": 1, "workspace": str(workspace), "conversationId": cid})
+
+        self.spawn(agy_entry("a-1", self.cwd, "cached elsewhere"), agy_entry("b-1", self.cwd, "not cached"))
+        # a-1's conversation is cached with another folder only; b-1's is not in the cache at all
+        self.put(transcript("cached elsewhere", records=[planner(T0 + 9, out=11, final=True)]), "c-a",
+                 cwds=[self.base / "other"])
+        write(app, "brain/c-b/.system_generated/logs/transcript_full.jsonl",
+              transcript("not cached", records=[planner(T0 + 9, out=22, final=True)]))
+        write(app, "history.jsonl", "\n".join([
+            "{nope", "[1]", json.dumps({"display": "/clear", "workspace": str(self.cwd)}),
+            history(7, self.cwd), history("c-gone", self.cwd), history("c-a", self.cwd),
+            history("c-b", self.cwd), history("c-b", self.cwd)]) + "\n")
+        self.sync()
+        self.assertEqual(self.tokens("a-1")["output"], 11)
+        self.assertEqual(self.tokens("b-1")["output"], 22)
+
     def test_agy_bad_records_skipped(self):
         s = self.parse(transcript(records=[
             planner(T0 + 10, model=None, inp=1000),
@@ -698,6 +718,8 @@ class AgyReaderTest(AgyCase):
         self.assertTrue(self.parse(unfinished)["partial"])
         self.assertFalse(self.parse(final)["partial"])
         self.assertTrue(self.parse(final + user_input(T0 + 30, "more") + "\n")["partial"], "a new turn started")
+        self.assertTrue(self.parse(final + system_message(T0 + 30, "more") + "\n")["partial"],
+                        "a message from another agent started a new turn")
         self.spawn(agy_entry("a-1", self.cwd))
         path = self.put(unfinished)
         self.sync()
@@ -709,6 +731,73 @@ class AgyReaderTest(AgyCase):
         self.sync()
         self.assertFalse(self.snapshot()["partial"])
         self.assertEqual(self.tokens()["output"], 15)
+
+    def child(self, cid, parent, records=None, home=None):
+        """An internal subagent conversation: no WorkspaceURIs, opened by a message from its parent."""
+        records = [planner(T0 + 12, inp=1000, cached=0, out=1, final=True)] if records is None else records
+        text = "\n".join([system_message(T0 + 8, "do the thing", sender=parent), *records]) + "\n"
+        return put_transcript(home or self.home, cid, text, uris=[])
+
+    def test_agy_subagents_summed(self):
+        self.spawn(agy_entry("a-1", self.cwd))
+        self.put(transcript(records=[planner(T0 + 10, inp=1, cached=0, out=100, final=True)]), "c-p")
+        self.child("kid", "c-p")
+        self.child("grandkid", "kid", [
+            planner(T0 + 14, model="gemini-4-neon-medium", inp=7, cached=3, out=2, final=True)])
+        self.child("stranger", "c-p-other")
+        self.sync()
+        s = self.snapshot()
+        self.assertEqual(self.usage(s), (1001, 0, 101))
+        self.assertEqual(self.usage(s, "gemini-4-neon-medium"), (7, 3, 2))
+        self.assertFalse(s["partial"])
+
+    def test_agy_subagents_counted_once_and_cycle_safe(self):
+        self.spawn(agy_entry("a-1", self.cwd), agy_entry("b-1", self.cwd, "other brief"))
+        # the parent was opened by a message from its own child: a loop; it has a folder, so it is no child itself
+        self.put(transcript(records=[planner(T0 + 10, inp=1, out=100, final=True)], wrap=lambda t, b:
+                            system_message(t, b, sender="kid")), "c-p")
+        self.child("kid", "c-p")
+        self.child("loop-a", "loop-b")
+        self.child("loop-b", "loop-a")
+        # a session of its own that got a message from c-p is not its subagent
+        self.put(transcript("other brief", records=[planner(T0 + 10, inp=1, out=50, final=True)], wrap=lambda t, b:
+                            system_message(t, b, sender="c-p")), "c-q")
+        # only the exact first-record sender links: not one quoted in a brief or sent later
+        put_transcript(self.home, "quoter", "\n".join([
+            system_message(T0 + 8, "reply to sender=c-p priority=x", sender="zzzz"),
+            system_message(T0 + 9, "later", sender="c-p"),
+            planner(T0 + 12, inp=5000, final=True)]) + "\n", uris=[])
+        self.sync()
+        self.assertEqual(self.tokens("a-1")["output"], 101)
+        self.assertEqual(self.tokens("b-1")["output"], 50)
+
+    def test_agy_unfinished_or_unreadable_subagent_is_partial(self):
+        self.spawn(agy_entry("a-1", self.cwd))
+        self.put(transcript(records=[planner(T0 + 10, inp=1, out=100, final=True)]), "c-p")
+        kid = self.child("kid", "c-p", [planner(T0 + 12, out=1)])
+        self.sync()
+        self.assertTrue(self.snapshot()["partial"], "no final answer")
+        self.assertEqual(self.tokens()["output"], 101)
+        (lg,) = fcr.agy_logs(self.home)
+        kid.unlink()
+        kid.mkdir()  # listed, then unreadable
+        s = fcr.parse_agy(lg["path"], lg["children"])
+        self.assertTrue(s["partial"])
+        self.assertEqual(self.usage(s)[2], 100)
+
+    def test_agy_changed_subagent_is_reread(self):
+        self.spawn(agy_entry("a-1", self.cwd))
+        self.put(transcript(records=[planner(T0 + 10, inp=1, out=100, final=True)]), "c-p")
+        self.child("kid", "c-p", [planner(T0 + 12, out=1)])
+        self.sync()
+        self.assertEqual(self.tokens()["output"], 101)
+        self.child("kid", "c-p", [planner(T0 + 12, out=1), planner(T0 + 13, out=2, final=True)])
+        self.sync()
+        self.assertEqual(self.tokens()["output"], 103)
+        self.assertFalse(self.snapshot()["partial"])
+        self.child("kid-2", "c-p")
+        self.sync()
+        self.assertEqual(self.tokens()["output"], 104)
 
     def test_agy_log_root_home(self):
         account = self.base / "account"
@@ -742,9 +831,7 @@ class AgyPricingTest(AgyCase):
             with self.subTest(model=model):
                 usd = self.parse(transcript(records=[planner(T0 + 9, model, 600, 400, 50, final=True)]))
                 usd = usd["models"][model]["usd"]
-                if model not in pricing:
-                    self.assertIsNone(usd)
-                    continue
+                self.assertIn(model, pricing)
                 p = pricing[model]
                 for field in ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h"):
                     self.assertIsInstance(p[field], (int, float))
