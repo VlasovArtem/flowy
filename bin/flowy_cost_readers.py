@@ -205,3 +205,20 @@ def sync_provider(root, provider, logs_fn, parse_fn):
         if (spawns[sid][0] / "cost" / f"{sid}.json").exists():
             reasons.pop(sid)
     return {"written": written, "reasons": reasons}
+
+
+def codex_logs(root, started):
+    """Rollouts under <root>/sessions/YYYY/MM/DD within 1 local day of `started`, as sync_provider log dicts."""
+    return []
+
+
+def parse_codex(path):
+    """The snapshot fields of one rollout, or None when it has no usage."""
+    return None
+
+
+def _codex_sync(fr):
+    return sync_provider(fr, "codex", lambda: [], lambda lg: parse_codex(lg["path"]))
+
+
+READERS["codex"] = _codex_sync

@@ -5,8 +5,12 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
+import tracemalloc
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 from tests.helpers import BIN, ROOT, git_repo, run_env, stub_bin, write
 
@@ -265,6 +269,269 @@ class SpawnLedgerKeysTest(unittest.TestCase):
                                  "--brief", str(Path(repo.name) / "nope.md"))
         self.assertEqual(e["brief_sha256"], "")
         # log_root for codex/agy needs a workspace flowy.yaml role lookup; covered by the reader tests instead
+
+
+def iso(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def rec(ts, kind, payload):
+    return json.dumps({"timestamp": iso(ts), "type": kind, "payload": payload}, separators=(",", ":"))
+
+
+def token_count(ts, input=1000, cached=400, cache_write=0, output=50, reasoning=0, flag=True, plan="plus"):
+    info = {"total_token_usage": {"input_tokens": input, "cached_input_tokens": cached,
+                                  "cache_write_input_tokens": cache_write, "output_tokens": output,
+                                  "reasoning_output_tokens": reasoning}}
+    if flag is not None:
+        info["last_usage_includes_reasoning"] = flag
+    limits = {} if plan == "missing" else {"plan_type": plan}
+    return rec(ts, "event_msg", {"type": "token_count", "info": info, "rate_limits": limits})
+
+
+def complete(ts):
+    return rec(ts, "event_msg", {"type": "task_complete", "turn_id": "t"})
+
+
+def rollout(cwd, prompt="do the thing", start=T0 + 5, model="gpt-6.2-sol", events=None, done=True):
+    """Rollout lines in the real record shapes; `events` are the token_count lines."""
+    def user(text):
+        return rec(start + 1, "response_item", {"type": "message", "role": "user",
+                                               "content": [{"type": "input_text", "text": text}]})
+    lines = [rec(start, "session_meta", {"id": "sid", "cwd": str(cwd), "timestamp": iso(start)}),
+             user("<environment_context>\n  <cwd>x</cwd>\n</environment_context>"),
+             user(prompt),
+             rec(start + 1, "event_msg", {"type": "item_completed",
+                                          "item": {"type": "UserMessage", "content": [{"type": "text", "text": prompt}]}}),
+             rec(start + 2, "turn_context", {"cwd": str(cwd), "model": model})]
+    lines += [token_count(start + 10)] if events is None else events
+    if done:
+        lines.append(complete(start + 20))
+    return "\n".join(lines) + "\n"
+
+
+def put_rollout(home, text, start=T0 + 5, name="a"):
+    day = time.strftime("%Y/%m/%d", time.localtime(start))
+    return write(home, f"sessions/{day}/rollout-{day.replace('/', '-')}T00-00-00-{name}.jsonl", text)
+
+
+class CodexCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name).resolve()
+        self.cwd = self.base / "repo"
+        self.cwd.mkdir()
+        self.root = self.base / "features"
+        self.task = self.root / "f/tasks/1"
+        self.codex = self.base / "codex"
+        env = mock.patch.dict(os.environ, {"CODEX_HOME": str(self.codex), "HOME": str(self.base / "home")})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("FLOWY_FEATURES", None)
+
+    def spawn(self, *entries):
+        write(self.task, ".run/sessions.jsonl", "".join(json.dumps(e) + "\n" for e in entries))
+
+    def sync(self):
+        return fcr.READERS["codex"](self.root)
+
+    def snapshot(self, sid="a-1"):
+        p = self.task / "cost" / f"{sid}.json"
+        self.assertTrue(p.exists(), f"no snapshot written for {sid}")
+        return json.loads(p.read_text())
+
+    def tokens(self, sid="a-1"):
+        (t,) = self.snapshot(sid)["models"].values()
+        return t
+
+    def parse(self, text):
+        s = fcr.parse_codex(write(self.base, "r.jsonl", text))
+        self.assertIsNotNone(s, "parse_codex found no usage")
+        return s
+
+    def render(self):
+        r = subprocess.run([str(BIN / "flowy-cost.py"), "render", str(self.task)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        return (self.task / "cost.md").read_text()
+
+
+class CodexReaderTest(CodexCase):
+    def test_codex_reader_snapshot(self):
+        self.spawn(entry("a-1", self.cwd, brief_sha256=sha("do the thing")))
+        put_rollout(self.codex, rollout(self.cwd))
+        md = self.render()
+        s = self.snapshot()
+        self.assertEqual((s["spawn"], s["session_id"], s["provider"], s["role"], s["step"]),
+                         ("a-1", "a-1", "codex", "reviewer", "review"))
+        self.assertEqual(list(s["models"]), ["gpt-6.2-sol"])
+        t = self.tokens()
+        self.assertEqual((t["input"], t["cache_read"], t["cache_write_5m"], t["cache_write_1h"], t["output"]),
+                         (600, 400, 0, 0, 50))
+        self.assertIn("usd", t)
+        self.assertFalse(s["partial"])
+        self.assertEqual(s["duration_s"], 20)
+        self.assertNotIn("untracked (codex)", md)
+
+    def test_codex_cache_write_mapped(self):
+        s = self.parse(rollout(self.cwd, events=[token_count(T0 + 15, cache_write=30)]))
+        t = s["models"]["gpt-6.2-sol"]
+        self.assertEqual((t["cache_write_5m"], t["cache_write_1h"], t["input"]), (30, 0, 600))
+
+    def test_last_cumulative_event_wins(self):
+        null = rec(T0 + 17, "event_msg", {"type": "token_count", "info": None, "rate_limits": {"plan_type": None}})
+        s = self.parse(rollout(self.cwd, events=[token_count(T0 + 15), token_count(T0 + 16, input=3000, output=90),
+                                                 null]))
+        t = s["models"]["gpt-6.2-sol"]
+        self.assertEqual((t["input"], t["output"]), (2600, 90))
+        self.assertEqual(s["billing"], "subscription")
+
+    def test_fail_soft_missing_malformed_empty(self):
+        self.spawn(entry("a-1", self.cwd, brief_sha256=sha("do the thing")))
+        good = rollout(self.cwd)
+        cases = {"missing dir": None, "truncated json": good[:40],
+                 "no token_count": rollout(self.cwd, events=[])}
+        for label, text in cases.items():
+            with self.subTest(label):
+                if text is not None:
+                    put_rollout(self.codex, text)
+                md = self.render()
+                self.assertFalse((self.task / "cost" / "a-1.json").exists())
+                self.assertIn("untracked (codex)", md)
+        self.assertIsNone(fcr.parse_codex(self.base / "nope.jsonl"))
+        self.assertIsNone(fcr.parse_codex(write(self.base, "r.jsonl", "{garbage\n[1]\nnull\n")))
+        # positive control: the same setup with a valid rollout is counted
+        put_rollout(self.codex, good)
+        md = self.render()
+        self.assertEqual(self.tokens()["output"], 50)
+        self.assertNotIn("untracked (codex)", md)
+
+    def test_codex_partial(self):
+        self.spawn(entry("a-1", self.cwd))
+        events = [complete(T0 + 12), token_count(T0 + 15)]
+        path = put_rollout(self.codex, rollout(self.cwd, events=events, done=False))
+        self.sync()
+        self.assertIs(self.snapshot()["partial"], True)
+        path.write_text(path.read_text() + complete(T0 + 25) + "\n")
+        self.sync()
+        self.assertIs(self.snapshot()["partial"], False)
+        # a shorter, unfinished log never replaces the final snapshot
+        path.write_text(rollout(self.cwd, events=[token_count(T0 + 15, input=500)], done=False))
+        self.sync()
+        self.assertIs(self.snapshot()["partial"], False)
+        self.assertEqual(self.tokens()["input"], 600)
+
+    def test_codex_later_turn_changes_totals(self):
+        self.spawn(entry("a-1", self.cwd))
+        path = put_rollout(self.codex, rollout(self.cwd))
+        self.sync()
+        self.assertEqual(self.tokens()["output"], 50)
+        path.write_text(path.read_text() + token_count(T0 + 40, input=2000, output=120) + "\n"
+                        + complete(T0 + 41) + "\n")
+        self.sync()
+        self.assertEqual((self.tokens()["input"], self.tokens()["output"]), (1600, 120))
+
+    def test_source_cache_skip(self):
+        self.spawn(entry("a-1", self.cwd))
+        path = put_rollout(self.codex, rollout(self.cwd))
+        with mock.patch.object(fcr, "parse_codex", wraps=fcr.parse_codex) as parser:
+            self.sync()
+            self.sync()
+            self.assertEqual(parser.call_count, 1)
+            path.write_text(path.read_text() + complete(T0 + 50) + "\n")
+            self.sync()
+            self.assertEqual(parser.call_count, 2)
+
+    def test_codex_reasoning_inside_output(self):
+        s = self.parse(rollout(self.cwd, events=[token_count(T0 + 15, reasoning=20)]))
+        t = s["models"]["gpt-6.2-sol"]
+        self.assertEqual((t["reasoning"], t["output"]), (20, 50))
+        s = self.parse(rollout(self.cwd, events=[token_count(T0 + 15, reasoning=20, flag=None)]))
+        t = s["models"]["gpt-6.2-sol"]
+        self.assertNotIn("reasoning", t)
+        self.assertNotIn("reasoning", s)
+        self.assertEqual(t["output"], 50)
+
+    def test_codex_billing(self):
+        for plan, want in (("plus", "subscription"), ("api", "API-equivalent"), (None, "API-equivalent"),
+                           ("", "API-equivalent"), ("missing", "API-equivalent")):
+            with self.subTest(plan=plan):
+                s = self.parse(rollout(self.cwd, events=[token_count(T0 + 15, plan=plan)]))
+                self.assertEqual(s["billing"], want)
+
+    def test_codex_ambiguous_parallel(self):
+        self.spawn(entry("a-1", self.cwd, brief_sha256=sha("brief one")),
+                   entry("b-1", self.cwd, brief_sha256=sha("brief two")))
+        put_rollout(self.codex, rollout(self.cwd, prompt="brief one\n"), name="one")
+        put_rollout(self.codex, rollout(self.cwd, prompt="brief two", events=[token_count(T0 + 15, output=77)]),
+                    name="two")
+        self.sync()
+        self.assertEqual(self.tokens("a-1")["output"], 50)
+        self.assertEqual(self.tokens("b-1")["output"], 77)
+
+    def test_codex_log_root_from_ledger(self):
+        account = self.base / "account"
+        self.spawn(entry("a-1", self.cwd, log_root=str(account)))
+        put_rollout(self.codex, rollout(self.cwd, events=[token_count(T0 + 15, output=11)]), name="default")
+        with self.subTest("default as fallback"):
+            self.sync()
+            self.assertEqual(self.tokens()["output"], 11)
+        (self.task / "cost" / "a-1.json").unlink(missing_ok=True)
+        put_rollout(account, rollout(self.cwd, events=[token_count(T0 + 15, output=22)]), name="account")
+        with self.subTest("log_root first"):
+            self.sync()
+            self.assertEqual(self.tokens()["output"], 22)
+
+    def test_codex_date_dirs_within_one_day(self):
+        for days, name in ((-3, "old"), (0, "same"), (1, "next"), (3, "late")):
+            put_rollout(self.codex, rollout(self.cwd), start=T0 + days * 86400, name=name)
+        found = sorted(Path(lg["path"]).stem.rsplit("-", 1)[1] for lg in fcr.codex_logs(self.codex, T0))
+        self.assertEqual(found, ["next", "same"])
+
+    def test_large_log(self):
+        filler = rec(T0 + 11, "response_item", {"type": "function_call_output", "output": "x" * 2000}) + "\n"
+        path = self.base / "big.jsonl"
+        with path.open("w") as f:
+            f.write(rollout(self.cwd, done=False))
+            for _ in range(50 * 1024 * 1024 // len(filler) + 1):
+                f.write(filler)
+            f.write(token_count(T0 + 30, output=99) + "\n" + complete(T0 + 31) + "\n")
+        self.assertGreaterEqual(path.stat().st_size, 50 * 1024 * 1024)
+        started = time.monotonic()
+        s = fcr.parse_codex(path)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertIsNotNone(s, "parse_codex found no usage")
+        self.assertEqual(s["models"]["gpt-6.2-sol"]["output"], 99)
+        tracemalloc.start()
+        try:
+            fcr.parse_codex(path)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 10 * 1024 * 1024)
+
+
+class CodexPricingTest(CodexCase):
+    def test_pricing_has_codex_defaults(self):
+        spec = importlib.util.spec_from_file_location("flowy_agents_t", BIN / "flowy_agents.py")
+        agents = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(agents)
+        pricing = json.loads((ROOT / "pricing.json").read_text())["models"]
+        defaults = {m for m in agents.PROVIDER_ROLE_DEFAULTS["codex"].values() if m}
+        self.assertTrue(defaults)
+        for model in sorted(defaults):
+            with self.subTest(model=model):
+                t = self.parse(rollout(self.cwd, model=model))["models"][model]
+                p = pricing.get(model)
+                if p is None:
+                    self.assertIsNone(t["usd"])
+                    continue
+                for field in ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h"):
+                    self.assertIsInstance(p[field], (int, float))
+                self.assertRegex(p["_source"], r"\d{4}-\d{2}-\d{2}")
+                want = (600 * p["input"] + 400 * p["cache_read"] + 50 * p["output"]) / 1e6
+                self.assertAlmostEqual(t["usd"], round(want, 4))
 
 
 if __name__ == "__main__":

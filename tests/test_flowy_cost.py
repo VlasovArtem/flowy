@@ -212,6 +212,10 @@ class FlowyCostTest(unittest.TestCase):
         self.assertIn("of which reasoning 500", md)
         self.assertIn("API-equivalent total: $0.01", md)
 
+    def test_pricing_prefix(self):
+        keys = list(fc.load_pricing())
+        self.assertEqual([(a, b) for a in keys for b in keys if a != b and b.startswith(a)], [])
+
     def test_billing_label(self):
         write(self.d, "tasks/1/cost/a.json", mk("a", 1.0, provider="codex", model="gpt-a", billing="subscription"))
         write(self.d, "tasks/1/cost/b.json", mk("b", 2.0, provider="codex", model="gpt-b", billing="API-equivalent"))
