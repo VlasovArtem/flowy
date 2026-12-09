@@ -5,7 +5,9 @@
   SessionEnd                                      -> flowy-state <feature> stall-branch <branch>
 
 The feature is the one with a task registered on the current branch of the hook's cwd (or of `git -C <dir>`).
-The input command is only parsed, never executed. Always exits 0 with empty stdout (never blocks Claude Code).
+The input command is only parsed, never executed. Always exits 0 with empty stdout and stderr (never blocks Claude Code).
+Limitation: sync only reconciles PRs already recorded on the task (`flowy-task-step ship` records the number); `gh pr create` run by hand does not discover the PR.
+Env FLOWY_STATE_HOOK=off turns it into a no-op (set for helper `claude -p` sessions). SessionEnd reasons clear/resume are ignored.
 Test overrides: FLOWY_HOOK_FLOWY, FLOWY_HOOK_STATE (executables), FLOWY_HOOK_TIMEOUT (seconds per child)."""
 import json, os, pathlib, shlex, subprocess, sys
 
@@ -22,17 +24,26 @@ def timeout():
         return 20.0
 
 
+def unquote(tok):
+    try:
+        return "".join(shlex.split(tok)) if tok[:1] in "'\"" else tok
+    except ValueError:
+        return tok
+
+
 def segments(command):
-    lex = shlex.shlex(command, posix=True, punctuation_chars=True)
+    """Command segments split on unquoted operators and newlines; quoted text stays an argument."""
+    lex = shlex.shlex(command, posix=False, punctuation_chars=";&|\n")
+    lex.whitespace = " \t\r"
     lex.whitespace_split = True
     seg = []
     for tok in lex:
-        if tok in OPS or (tok and set(tok) <= set("&|;")):
+        if tok in OPS or (tok and set(tok) <= set("&|;\n")):
             if seg:
                 yield seg
             seg = []
         else:
-            seg.append(tok)
+            seg.append(unquote(tok))
     if seg:
         yield seg
 
@@ -52,14 +63,14 @@ def qualifying_dir(command, cwd):
             continue
         if rest[0] == "gh":
             args = [a for a in rest[1:] if not a.startswith("-")][:2]
-            if args == ["pr", "create"] and rest[1:3] == ["pr", "create"]:
+            if args == ["pr", "create"]:
                 return cwd
         elif rest[0] == "git":
             target, j = cwd, 1
             while j < len(rest):
                 a = rest[j]
                 if a == "-C" and j + 1 < len(rest):
-                    target = os.path.join(target, rest[j + 1])
+                    target = os.path.join(target, os.path.expanduser(rest[j + 1]))
                     j += 2
                 elif a == "-c" and j + 1 < len(rest):
                     j += 2
@@ -72,8 +83,9 @@ def qualifying_dir(command, cwd):
     return None
 
 
-def run(argv, cwd=None):
-    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout(), stdin=subprocess.DEVNULL)
+def run(argv, cwd=None, env=None):
+    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout(), stdin=subprocess.DEVNULL,
+                          env=env)
 
 
 def feature_dirs(cwd, branch):
@@ -94,6 +106,8 @@ def feature_dirs(cwd, branch):
 
 
 def handle(h):
+    if os.environ.get("FLOWY_STATE_HOOK") == "off":
+        return
     event, cwd = h.get("hook_event_name"), h.get("cwd")
     if not isinstance(cwd, str) or not cwd:
         return
@@ -104,7 +118,7 @@ def handle(h):
         cwd = qualifying_dir(cmd, cwd)
         if not cwd:
             return
-    elif event != "SessionEnd":
+    elif event != "SessionEnd" or h.get("reason") in ("clear", "resume"):
         return
     if not os.path.isdir(cwd):
         return
@@ -118,13 +132,15 @@ def handle(h):
             run([state, str(fdir), "sync"], cwd=cwd)
         else:
             extra = ["--session", os.environ["AGTERM_SESSION_ID"]] if os.environ.get("AGTERM_SESSION_ID") else []
-            run([state, str(fdir), "stall-branch", branch, *extra], cwd=cwd)
+            # SessionEnd must stay quick: wait at most ~2s for the state lock, then give up silently
+            run([state, str(fdir), "stall-branch", branch, *extra], cwd=cwd,
+                env={**os.environ, "FLOWY_STATE_LOCK_TIMEOUT": "2"})
 
 
 try:
     payload = json.load(sys.stdin)
     if isinstance(payload, dict):
         handle(payload)
-except Exception as e:
-    print(f"flowy-state-hook: {e}", file=sys.stderr)
+except Exception:
+    pass  # best effort: stderr stays empty on every failure path
 sys.exit(0)

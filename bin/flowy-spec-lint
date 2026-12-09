@@ -143,7 +143,8 @@ def main():
         r = subprocess.run([os.environ.get("FLOWY_CLAUDE_BIN", "claude"), "-p", "--model", model, "--tools", ""],
                            input=prompt, capture_output=True, text=True,
                            timeout=timeout(),
-                           env={**os.environ, "FLOWY_TASK_DIR": str(d.resolve()), "FLOWY_STEP": "spec-lint"})
+                           env={**os.environ, "FLOWY_TASK_DIR": str(d.resolve()), "FLOWY_STEP": "spec-lint",
+                                "FLOWY_STATE_HOOK": "off"})
     except subprocess.TimeoutExpired:
         fail("model call timed out")
     except OSError as e:

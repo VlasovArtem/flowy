@@ -5,6 +5,7 @@ import os
 import pathlib
 import subprocess
 import tempfile
+import time
 import unittest
 from importlib.machinery import SourceFileLoader
 
@@ -82,6 +83,7 @@ class HooksTest(unittest.TestCase):
     def assertSilentOk(self, r):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout, "")
+        self.assertEqual(r.stderr, "")
 
     # 1
     def test_setup_installs_hooks_idempotently(self):
@@ -115,18 +117,38 @@ class HooksTest(unittest.TestCase):
         sub.mkdir()
         for cmd in ("git push", "git push -u origin HEAD", "rtk git push origin feature/x/1-a",
                     "git -C %s push" % self.repo, "gh pr create --draft --title t", "rtk gh pr create",
-                    "git add . && git push", "FOO=1 git push"):
+                    "git add . && git push", "FOO=1 git push", "git add -A\ngit push",
+                    "git commit -m 'a\nb' && git push", "git -C '%s' push" % self.repo):
             with self.subTest(cmd=cmd):
                 (self.fake / "state.log").unlink(missing_ok=True)
                 self.assertSilentOk(self.hook(self.post(cmd, cwd=sub)))
                 self.assertEqual(self.state_log(), [f"{self.features / 'x'} sync"])
         for cmd in ("git status", "git pushd", "echo git push", "git commit -m 'git push'", "gh pr view",
-                    "gh pr list --search create", "git log push", "ls"):
+                    "gh pr list --search create", "git log push", "ls", "echo ';' git push",
+                    "git commit -m \"a\ngit push\""):
             with self.subTest(cmd=cmd):
                 (self.fake / "state.log").unlink(missing_ok=True)
                 self.assertSilentOk(self.hook(self.post(cmd)))
                 self.assertEqual(self.state_log(), [])
+        # `git -C ~/...`: the target is expanded, not joined to cwd
+        home = self.root / "home"
+        home.mkdir()
+        (home / "r").symlink_to(self.repo)
+        (self.fake / "state.log").unlink(missing_ok=True)
+        r = subprocess.run(["python3", "-I", str(HOOK)], input=json.dumps(self.post("git -C ~/r push", cwd=self.root)),
+                           capture_output=True, text=True, env=self.env(HOME=str(home)), timeout=30)
+        self.assertSilentOk(r)
+        self.assertEqual(self.state_log(), [f"{self.features / 'x'} sync"])
+        # -C points at the matching repo while cwd has no matching branch
+        other = self.root / "other"
+        other.mkdir()
+        git(other, "init", "-q")
+        git(other, "symbolic-ref", "HEAD", "refs/heads/unrelated")
+        (self.fake / "state.log").unlink(missing_ok=True)
+        self.assertSilentOk(self.hook(self.post("git -C %s push" % self.repo, cwd=other)))
+        self.assertEqual(self.state_log(), [f"{self.features / 'x'} sync"])
         # other tool, other event, other branch, detached HEAD
+        (self.fake / "state.log").unlink(missing_ok=True)
         self.assertSilentOk(self.hook(self.post("git push", tool="Edit")))
         self.assertSilentOk(self.hook({**self.post("git push"), "hook_event_name": "PreToolUse"}))
         git(self.repo, "symbolic-ref", "HEAD", "refs/heads/unrelated")
@@ -178,6 +200,42 @@ class HooksTest(unittest.TestCase):
         stages = {n: t["stage"] for n, t in json.loads((d / "state.json").read_text())["tasks"].items()}
         self.assertEqual(stages["1"], "stalled")  # same session (case-insensitive)
 
+    def test_env_off_and_clear_resume_are_noops(self):
+        d = self.feature("x", {"1": {"stage": "implementation", "branch": "feature/x/1-a", "updated": OLD}})
+        end = {"hook_event_name": "SessionEnd", "cwd": str(self.repo), "reason": "other"}
+        self.assertSilentOk(self.hook(end, real_state=True, FLOWY_STATE_HOOK="off"))
+        self.assertSilentOk(self.hook(self.post("git push"), FLOWY_STATE_HOOK="off"))
+        self.assertEqual(self.state_log(), [])
+        for reason in ("clear", "resume"):
+            self.assertSilentOk(self.hook({**end, "reason": reason}, real_state=True))
+        stage = json.loads((d / "state.json").read_text())["tasks"]["1"]["stage"]
+        self.assertEqual(stage, "implementation")
+        self.assertSilentOk(self.hook(end, real_state=True))
+        self.assertEqual(json.loads((d / "state.json").read_text())["tasks"]["1"]["stage"], "stalled")
+
+    def test_session_end_is_quick_when_state_lock_is_held(self):
+        import fcntl
+        d = self.feature("x", {"1": {"stage": "implementation", "branch": "feature/x/1-a", "updated": OLD}})
+        end = {"hook_event_name": "SessionEnd", "cwd": str(self.repo), "reason": "other"}
+        before = (d / "state.json").read_text()
+        with open(d / ".state.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            t0 = time.monotonic()
+            r = self.hook(end, real_state=True, FLOWY_HOOK_TIMEOUT="10")
+            elapsed = time.monotonic() - t0
+        self.assertSilentOk(r)
+        self.assertLess(elapsed, 5)
+        self.assertEqual((d / "state.json").read_text(), before)
+
+    def test_session_end_forwards_session_id(self):
+        d = self.feature("x", {"1": {"stage": "implementation", "branch": "feature/x/1-a", "session": "AAA",
+                                     "updated": OLD}})
+        end = {"hook_event_name": "SessionEnd", "cwd": str(self.repo), "reason": "other"}
+        self.assertSilentOk(self.hook(end, real_state=True, AGTERM_SESSION_ID="bbb"))
+        self.assertEqual(json.loads((d / "state.json").read_text())["tasks"]["1"]["stage"], "implementation")
+        self.assertSilentOk(self.hook(end, real_state=True, AGTERM_SESSION_ID="aaa"))
+        self.assertEqual(json.loads((d / "state.json").read_text())["tasks"]["1"]["stage"], "stalled")
+
     # 4
     def test_bad_input_and_command_errors_exit_zero(self):
         self.feature("x", {"1": {"stage": "implementation", "branch": "feature/x/1-a"}})
@@ -202,7 +260,9 @@ class HooksTest(unittest.TestCase):
         (self.fake / "state_fail").unlink()
         # timed-out child
         (self.fake / "state_sleep").write_text("")
+        t0 = time.monotonic()
         self.assertSilentOk(self.hook(self.post("git push"), FLOWY_HOOK_TIMEOUT="0.5"))
+        self.assertLess(time.monotonic() - t0, 4)  # the child sleeps 5s
         # missing executables
         self.assertSilentOk(self.hook(self.post("git push"), FLOWY_HOOK_FLOWY=str(self.fake / "nope")))
         self.assertSilentOk(self.hook(self.post("git push"), FLOWY_HOOK_STATE=str(self.fake / "nope")))
