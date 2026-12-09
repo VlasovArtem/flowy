@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0 - 2026-12-09
+
+- Add optional, directional `linked_workspaces` configuration in `flowy.yaml`, deterministic resolution via `flowy ws linked_workspaces` (`bin/flowy_links.py`), and `flowy doctor` validation.
+- Add `bin/flowy-linked` (`list`, `grep`, `read`, `record`, `context`) for read-only, bounded inspection of linked repositories at pinned local commit SHAs and atomic `<feature>/linked-context.json` evidence recording.
+- Integrate cross-repo evidence, unresolved checks, and follow-ups into `flowy-feature`, `flowy-resume`, spec/plan forms, and `docs/config.md`.
+- Add spawn ledger keys and shared cost-reader matcher (`bin/flowy-spawn`, `bin/flowy_cost_readers.py`, `bin/flowy-cost.py`).
+
+### Upgrade
+- none
+
 ## 0.7.0 - 2026-12-09
 
 - Link GitHub issues and PRs on the board: `flowy-state link`, task `issue` field, PR URL/repo validation, and workspace `github_repo` resolution.
