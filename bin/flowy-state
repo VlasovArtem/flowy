@@ -14,12 +14,15 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                fixing merged synced done (shown as Phase: in state.md)
   need <id> <text> [--task n]                  something waits on the developer (shown as ● in the board)
   done <id>                                    that thing is resolved
+  sync                                         reconcile state.json with GitHub PRs, session liveness,
+                                               feature stage, and state.md (gh and agtermctl run lock-free)
   show                                         print state.json
 
 Every write also regenerates the Phase: line and the task table of state.md (when present) from
-state.json; all other text of state.md is left alone. Lock wait: FLOWY_STATE_LOCK_TIMEOUT seconds (5).
+state.json; all other text of state.md is left alone. Lock wait: FLOWY_STATE_LOCK_TIMEOUT seconds (5);
+gh timeout for sync: FLOWY_GH_TIMEOUT seconds (10).
 """
-import datetime, fcntl, json, math, os, pathlib, re, subprocess, sys, time
+import datetime, fcntl, json, math, os, pathlib, re, shutil, subprocess, sys, time
 
 FEATURE_STAGES = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released"]
 TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "release-ready", "released",
@@ -125,6 +128,149 @@ def lock_exclusive(lock):
             die(f"cannot lock: {e}")
 
 
+def derive_feature_stage(tasks, current):
+    """Feature stage implied by the task stages (pure); `current` when the tasks say nothing."""
+    if not tasks:
+        return current
+    stages = {t.get("stage") or "todo" for t in tasks.values()}
+    if stages == {"released"}:
+        return "released"
+    if stages <= {"release-ready", "released"}:
+        return "release-ready"
+    if stages == {"todo"}:
+        return current
+    return "in-progress"
+
+
+def fetch_pr_state(pr, repo_dir):
+    """MERGED / CLOSED / OPEN for a PR via gh, or None (warning on stderr) when unknown. Run without the lock."""
+    try:
+        timeout = float(os.environ.get("FLOWY_GH_TIMEOUT", "10"))
+    except ValueError:
+        timeout = 10.0
+    if not math.isfinite(timeout) or timeout < 0:
+        timeout = 10.0
+    cwd = repo_dir if repo_dir and os.path.isdir(repo_dir) else None
+    try:
+        r = subprocess.run(["gh", "pr", "view", str(pr), "--json", "state,mergedAt"], capture_output=True,
+                           text=True, timeout=timeout, cwd=cwd)
+        if r.returncode != 0:
+            print(f"flowy-state: gh pr view {pr} failed: {r.stderr.strip()}", file=sys.stderr)
+            return None
+        data = json.loads(r.stdout)
+        if not isinstance(data, dict):
+            raise ValueError("not an object")
+    except (OSError, subprocess.TimeoutExpired, ValueError) as e:
+        print(f"flowy-state: gh pr view {pr} unavailable: {e}", file=sys.stderr)
+        return None
+    return "MERGED" if data.get("state") == "MERGED" or data.get("mergedAt") else data.get("state")
+
+
+def fetch_live_sessions():
+    """Upper-cased ids of the live agterm sessions, or None when liveness is unknown (not in agterm, agtermctl fails)."""
+    if not shutil.which("agtermctl") or not (os.environ.get("AGTERM_ENABLED") == "1" or os.environ.get("AGTERM_SOCKET")):
+        return None
+    sock = ["--socket", os.environ["AGTERM_SOCKET"]] if os.environ.get("AGTERM_SOCKET") else []
+
+    def ctl(*a):
+        out = subprocess.run(["agtermctl", *a, "--json", *sock], capture_output=True, text=True, timeout=5)
+        if out.returncode != 0:
+            raise ValueError("agtermctl failed")
+        return json.loads(out.stdout)
+
+    try:
+        wl = ctl("window", "list") or {}
+        windows = [w["id"] for w in (wl.get("result") or {}).get("windows", []) if w.get("open")] or [None]
+        live = set()
+        for wid in windows:
+            t = ctl("tree", *(["--window", wid] if wid else [])) or {}
+            for ws in ((t.get("result") or {}).get("tree") or {}).get("workspaces", []):
+                for s in ws.get("sessions", []):
+                    live.add(s["id"].upper())
+                    fg = s.get("foreground") or []
+                    for i, tok in enumerate(fg):
+                        if tok in ("--resume", "-r", "--session-id") and i + 1 < len(fg):
+                            live.add(fg[i + 1].upper())
+        return live
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired):
+        return None
+
+
+def sync_feature(fdir):
+    path = fdir / "state.json"
+    if not path.exists():
+        die("no state.json: run init first")
+    st = json.loads(path.read_text())
+    tasks = st.get("tasks", {})
+    snap = {n: dict(t) for n, t in tasks.items()}
+    # lock-free facts
+    prs = {n: fetch_pr_state(t["pr"], st.get("repo")) for n, t in snap.items() if t.get("pr") not in (None, "")}
+    live = None
+    if any(t.get("stage") in ("implementation", "ai-review") and t.get("session") for t in snap.values()):
+        live = fetch_live_sessions()
+    proposed = {}
+    for n, t in snap.items():
+        stage, session, pr_state = t.get("stage"), t.get("session"), prs.get(n)
+        if pr_state == "MERGED":
+            proposed[n] = ("released", None)
+        elif pr_state == "CLOSED":
+            proposed[n] = ("failed", None)
+        elif pr_state == "OPEN" and stage not in ("testing", "release-ready", "pr-review", "released"):
+            proposed[n] = ("pr-review", None)
+        elif live is not None and stage in ("implementation", "ai-review") and session and str(session).upper() not in live:
+            proposed[n] = ("stalled", t.get("note") or f"session {session} dead")
+    changes = []
+    with open(fdir / ".state.lock", "w") as lock:
+        lock_exclusive(lock)
+        if not path.exists():
+            die("no state.json: run init first")
+        st = json.loads(path.read_text())
+        dirty = False
+        for n, (new_stage, new_note) in proposed.items():
+            cur = st.get("tasks", {}).get(n)
+            if cur is None or cur.get("updated") != snap[n].get("updated"):
+                continue  # another writer got there first
+            if cur.get("stage") != new_stage or (new_note and cur.get("note") != new_note):
+                old_stage = cur.get("stage")
+                cur["stage"] = new_stage
+                if new_note:
+                    cur["note"] = new_note
+                cur["updated"] = now()
+                dirty = True
+                changes.append(f"task {n}: {old_stage} -> {new_stage}")
+        new_fstage = derive_feature_stage(st.get("tasks", {}), st.get("stage"))
+        if new_fstage != st.get("stage"):
+            changes.append(f"feature: {st.get('stage')} -> {new_fstage}")
+            st["stage"] = new_fstage
+            dirty = True
+        md = fdir / "state.md"
+        new_md = None
+        try:
+            if md.exists():
+                with open(md, encoding="utf-8", newline="") as f:
+                    old_md = f.read()
+                rendered = render_md(st, old_md)
+                if rendered != old_md:
+                    new_md = rendered
+        except Exception as e:
+            print(f"flowy-state: state.md not checked: {e}", file=sys.stderr)
+        if dirty:
+            st["updated"] = now()
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(st, indent=1) + "\n")
+            tmp.replace(path)
+        if new_md is not None:
+            try:
+                mtmp = md.with_suffix(".md.tmp")
+                with open(mtmp, "w", encoding="utf-8", newline="") as f:
+                    f.write(new_md)
+                mtmp.replace(md)
+                changes.append("md drift: regenerated state.md")
+            except OSError as e:
+                print(f"flowy-state: state.md not regenerated: {e}", file=sys.stderr)
+    print("\n".join(changes) if changes else "ok")
+
+
 def main():
     if len(sys.argv) < 3:
         print(__doc__, file=sys.stderr)
@@ -133,6 +279,9 @@ def main():
     cmd, args = sys.argv[2], sys.argv[3:]
     if not fdir.is_dir():
         die(f"no feature folder {fdir}")
+    if cmd == "sync":
+        sync_feature(fdir)
+        return
     path = fdir / "state.json"
     with open(fdir / ".state.lock", "w") as lock:
         lock_exclusive(lock)
