@@ -199,6 +199,12 @@ class FlowyAccountsTest(unittest.TestCase):
         }
         args = types.SimpleNamespace(yes=False, second_reviewer=None, second_model=None,
                                      implementer=None, judge=None, agent_role=["second_reviewer:agy"])
+        # Keep the developer's own ~/.config/flowy (global roles and accounts) out of the defaults.
+        config = tempfile.TemporaryDirectory()
+        self.addCleanup(config.cleanup)
+        environment = patch.dict(os.environ, {"XDG_CONFIG_HOME": config.name})
+        environment.start()
+        self.addCleanup(environment.stop)
         with patch.object(setup, "TTY", True), patch.object(setup.flowy_picker, "pick", return_value=0) as picker:
             roles = setup.workspace_roles(args, current)
         self.assertEqual(roles["runner"], current["coordinator"])

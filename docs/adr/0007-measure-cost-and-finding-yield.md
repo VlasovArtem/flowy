@@ -11,6 +11,7 @@ Date: 2026-12-04
   1. **No session is dropped silently.** `flowy-spawn` (and the harness equivalents) append each session it starts to `<task>/.run/sessions.jsonl`: name, step, role, provider, model, start time. `render` lists every spawned session that has no snapshot as `untracked (<provider>)`, and the feature total says "N sessions not counted"; the budget check then warns instead of trusting a low total.
   2. **OpenAI:** `adapters/agents/openai-run.py` writes the snapshot from the Responses API `usage` (input, cached input → `cache_read`, output) right after the call.
   3. **Codex:** a reader for the Codex session logs (`~/.codex/sessions/**/rollout-*.jsonl`, token-count events), matched to the spawn by working directory and start time. Built when Codex is in use, since the log format has to be checked against a real install; it fails soft, like the hook.
+- **Matching Codex and agy logs to spawns.** A log is a candidate for a spawn when its working directory equals the spawn's and it starts 0 to 120 s after it; among several candidates, the one whose first prompt hashes to the spawn's brief wins. Ambiguity is judged against every spawn in the workspace (all features' ledgers): when it cannot be settled, or several logs fit one spawn, no snapshot is written or updated: an existing one is kept and still counted, otherwise the session stays `untracked`. A session that has not finished its last turn gets a `partial` snapshot, parsed again once its log changes. The readers run only from the CLI `render` (also called when a task is shipped), never from the Stop/SessionEnd hook.
 - **Prices:** `pricing.json` gets the non-Claude models with their source and date. A model without a price is shown as `unpriced` with its tokens, never as $0, and counts as not counted in the budget check.
 - **Wording:** `cost.md` says "API-equivalent cost" and always shows tokens next to dollars, since subscriptions are not billed per token.
 - **Findings ledger:** every stage that produces findings appends to `<feature>/findings.jsonl`: stage (`plan-r1`, `analyze`, `review-r1`, `pr-round-2`), reviewer and lens, model, severity, status (`accepted`/`rejected`/`dropped`), and whether a test proved it.
@@ -30,6 +31,6 @@ Date: 2026-12-04
 
 ## Implementation status
 - Done: sessions ledger and `untracked`/`unpriced` reporting, OpenAI snapshot, "API-equivalent" wording, findings ledger (`flowy-findings`), by-stage table in `render`, `flowy report`.
-- Open: the Codex session-log reader. Build it on a machine with Codex installed and check the log format first; until then Codex sessions show as `untracked`.
-- Open: prices for non-Claude models in `pricing.json`, each with source and date. Until added they show as `unpriced`.
+- Done: Codex and agy session-log readers, prices for Codex (OpenAI) and agy (Gemini) models in `pricing.json` with source and date, `render --sessions` and `--json`, billing labels and coverage.
+- Open: some models have no price (`gpt-5.5`, `codex-auto-review`) and long-context rates are not applied.
 - The tuning rule is applied by hand from `flowy report`; nothing drops a lens automatically.

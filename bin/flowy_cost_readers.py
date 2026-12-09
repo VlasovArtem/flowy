@@ -1,5 +1,5 @@
-"""Shared pieces of the Codex and agy cost readers (ADR 0007): spawn ledger, matcher, snapshot I/O. No provider parsing."""
-import json, os, pathlib
+"""Codex and agy cost readers (ADR 0007): spawn ledger, matcher, snapshot I/O and provider parsing."""
+import datetime, hashlib, json, os, pathlib, re, urllib.parse
 
 WINDOW = 120
 REASONS = ("ambiguous match", "no matching log", "no cwd recorded", "write failed", "unreadable log: no usage found")
@@ -48,14 +48,15 @@ def _num(v):
 
 
 def candidates(log, spawns):
-    """Spawn ids whose cwd equals the log's and whose start is within WINDOW seconds after `started`."""
-    cwd, start = _real(log.get("cwd")), _num(log.get("start"))
-    if cwd is None or start is None:
+    """Spawn ids whose cwd equals the log's (or one of its `cwds`) and whose start is within WINDOW seconds after
+    `started`."""
+    cwds, start = {_real(c) for c in log.get("cwds") or [log.get("cwd")]} - {None}, _num(log.get("start"))
+    if not cwds or start is None:
         return []
     out = []
     for sid, (_, e) in spawns.items():
         started = _num(e.get("started"))
-        if not e.get("cwd") or started is None or _real(e["cwd"]) != cwd:
+        if not e.get("cwd") or started is None or _real(e["cwd"]) not in cwds:
             continue
         if 0 <= start - started <= WINDOW:
             out.append(sid)
@@ -128,10 +129,26 @@ def load_snapshots(d):
             s = json.loads(p.read_text())
         except (OSError, ValueError):
             continue
-        if isinstance(s, dict) and isinstance(s.get("step"), str) and isinstance(s.get("session_id"), str) \
+        if isinstance(s, dict) and isinstance(s.get("step", ""), str) and isinstance(s.get("session_id"), str) \
                 and isinstance(s.get("models"), dict):
             out.append(s)
     return out
+
+
+READERS = {}
+
+
+def sync(d):
+    """Run every registered reader on the workspace's features root. Fail soft: never raises."""
+    try:
+        root = features_root(d)
+        for fn in list(READERS.values()):
+            try:
+                fn(root)
+            except Exception:
+                pass
+    except Exception:
+        pass
 
 
 def _read(path):
@@ -145,7 +162,7 @@ def sync_provider(root, provider, logs_fn, parse_fn):
     """Match this provider's logs to ledger spawns and write snapshots. Fail soft; returns
     {"written": [spawn], "reasons": {spawn: reason}} for the spawns without a snapshot.
 
-    logs_fn() -> [{"cwd","start","first_user_sha","path","size","mtime"}]; parse_fn(log) -> snapshot dict or None.
+    logs_fn() -> [{"cwd" (or "cwds", several),"start","first_user_sha","path","size","mtime"}]; parse_fn(log) -> snapshot dict or None.
     A snapshot keeps `source` {path,size,mtime}: an unchanged source is not re-parsed, and a partial parse never
     replaces a final snapshot unless the source grew."""
     spawns = {k: v for k, v in ledger(root).items() if v[1].get("provider") == provider}
@@ -189,3 +206,350 @@ def sync_provider(root, provider, logs_fn, parse_fn):
         if (spawns[sid][0] / "cost" / f"{sid}.json").exists():
             reasons.pop(sid)
     return {"written": written, "reasons": reasons}
+
+
+# Codex rollouts: <CODEX_HOME>/sessions/YYYY/MM/DD/rollout-*.jsonl, one {"timestamp","type","payload"} record per line.
+HEAD_LINES = 200
+
+
+def _jsonl(path):
+    """The dict records of a JSONL log, streamed; unparsable lines are skipped."""
+    with open(path, errors="replace") as f:
+        for line in f:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(r, dict):
+                yield r
+
+
+def _records(path):
+    """The Codex records: those with a dict payload."""
+    return (r for r in _jsonl(path) if isinstance(r.get("payload"), dict))
+
+
+def _epoch(ts):
+    try:
+        t = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return None
+    return (t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)).timestamp()
+
+
+def _text(content):
+    parts = content if isinstance(content, list) else []
+    return "".join(p["text"] for p in parts if isinstance(p, dict) and isinstance(p.get("text"), str))
+
+
+def _brief_sha(text):
+    """flowy-spawn hashes the brief without trailing newlines."""
+    return hashlib.sha256(text.rstrip("\n").encode(errors="replace")).hexdigest() if text else None
+
+
+def _codex_head(path):
+    """{"cwd","start","first_user_sha"} from the first records, or None without session_meta."""
+    meta, prompt, fallback = None, None, None
+    for n, r in enumerate(_records(path)):
+        kind, p = r.get("type"), r["payload"]
+        if kind == "session_meta" and meta is None:
+            meta = p
+        elif kind == "event_msg" and p.get("type") == "user_message":
+            prompt = p.get("message")
+        elif kind == "event_msg" and p.get("type") == "item_completed":
+            item = p.get("item")
+            if isinstance(item, dict) and item.get("type") == "UserMessage":
+                prompt = _text(item.get("content"))
+        elif kind == "response_item" and p.get("role") == "user" and fallback is None:
+            text = _text(p.get("content"))
+            if text and not text.startswith("<"):  # "<environment_context>" and the like are not the brief
+                fallback = text
+        if prompt or n >= HEAD_LINES:
+            break
+    if meta is None:
+        return None
+    prompt = prompt if isinstance(prompt, str) and prompt else fallback
+    return {"cwd": meta.get("cwd"), "start": _epoch(meta.get("timestamp")), "first_user_sha": _brief_sha(prompt)}
+
+
+def codex_logs(root, started, heads=None):
+    """Rollouts under <root>/sessions/YYYY/MM/DD within 1 local day of `started`, as sync_provider log dicts.
+    `heads` caches the head of each file across calls."""
+    heads = {} if heads is None else heads
+    try:
+        day = datetime.date.fromtimestamp(started)
+    except (OSError, OverflowError, ValueError, TypeError):
+        return []
+    out = []
+    for delta in (-1, 0, 1):
+        d = day + datetime.timedelta(days=delta)
+        for p in sorted((pathlib.Path(root) / "sessions" / d.strftime("%Y/%m/%d")).glob("rollout-*.jsonl")):
+            try:
+                st = p.stat()
+                if p not in heads:
+                    heads[p] = _codex_head(p)
+            except OSError:
+                continue
+            if heads[p]:
+                out.append({**heads[p], "path": str(p), "size": st.st_size, "mtime": st.st_mtime})
+    return out
+
+
+def _usd(model, tokens):
+    """Priced by exact model name from pricing.json; None (unpriced) when there is no entry."""
+    try:
+        data = json.loads((pathlib.Path(__file__).resolve().parent.parent / "pricing.json").read_text())
+        p = data["models"][model]
+        fields = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
+        return round(sum(tokens[f] * p[f] for f in fields) / 1e6, 4)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+CODEX_USAGE = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens",
+               "reasoning_output_tokens")
+
+
+def parse_codex(path):
+    """The snapshot fields of one rollout, or None when it has no usage. The totals are cumulative, so each
+    token_count adds its difference from the previous one to the model of the current turn_context; partial until
+    a turn-complete event follows the last one."""
+    info = model = plan = first = last = None
+    done, records = False, 0
+    seen, used = [0] * len(CODEX_USAGE), {}  # last cumulative counts, and {model: summed differences}
+    try:
+        for r in _records(path):
+            kind, p = r.get("type"), r["payload"]
+            ts = _epoch(r.get("timestamp"))
+            if ts is not None:
+                first, last, records = ts if first is None else first, ts, records + 1
+            if kind == "turn_context":
+                model = p.get("model") or model
+            elif kind != "event_msg":
+                continue
+            elif p.get("type") == "token_count":
+                limits, i = p.get("rate_limits"), p.get("info")
+                if isinstance(limits, dict):
+                    plan = limits.get("plan_type") or plan
+                if isinstance(i, dict) and isinstance(i.get("total_token_usage"), dict):
+                    info, done = i, False
+                    now = [_num(i["total_token_usage"].get(k)) or 0 for k in CODEX_USAGE]
+                    if now != seen:
+                        name = model if isinstance(model, str) else "unknown"
+                        used[name] = [u + n - old for u, n, old in zip(used.get(name) or [0] * len(now), now, seen)]
+                        seen = now
+            elif p.get("type") == "task_started":
+                done = False
+            elif p.get("type") in ("task_complete", "turn_complete"):
+                done = True
+    except OSError:
+        return None
+    if info is None:
+        return None
+    models = {}
+    for name, (total, cached, write, output, reasoning) in (used or {"unknown": seen}).items():
+        t = {"input": max(total - cached, 0), "output": output, "cache_read": cached,
+             "cache_write_5m": write, "cache_write_1h": 0}
+        t["usd"] = _usd(name, t)
+        if info.get("last_usage_includes_reasoning") is True:  # already inside output: shown, never priced again
+            t["reasoning"] = reasoning
+        models[name] = t
+    snap = {"models": models, "usd": round(sum(t["usd"] or 0 for t in models.values()), 4), "partial": not done,
+            "billing": "subscription" if isinstance(plan, str) and plan != "api" else "API-equivalent"}
+    if records > 1:
+        snap["duration_s"] = round(last - first, 3)
+    return snap
+
+
+def _codex_sync(fr):
+    """Logs of each Codex spawn: its account's CODEX_HOME first, the default one when that has no candidate."""
+    default = os.environ.get("CODEX_HOME") or pathlib.Path.home() / ".codex"
+
+    def logs():
+        heads, found = {}, {}
+        for sid, (task_dir, e) in ledger(fr).items():
+            if e.get("provider") != "codex":
+                continue
+            own = codex_logs(e["log_root"], e.get("started"), heads) if e.get("log_root") else []
+            if not any(candidates(lg, {sid: (task_dir, e)}) for lg in own):
+                own = codex_logs(default, e.get("started"), heads)
+            found.update((_real(lg["path"]), lg) for lg in own)
+        return list(found.values())
+
+    return sync_provider(fr, "codex", logs, lambda lg: parse_codex(lg["path"]))
+
+
+READERS["codex"] = _codex_sync
+
+
+# agy transcripts: <HOME>/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl. No cwd in
+# them: the folders of a conversation are the WorkspaceURIs of cache/conversation_metadata.json plus its `workspace`
+# in history.jsonl, which is written live while the cache goes stale (best-effort match).
+# The first record holds the brief: typed prompt (USER_INPUT) or a message from another agent (SYSTEM_MESSAGE).
+AGY_BRIEF = (re.compile(r"<USER_REQUEST>\n(.*)\n</USER_REQUEST>", re.S),
+             re.compile(r"content=(.*)\n</SYSTEM_MESSAGE>", re.S))
+# Subagents run as conversations of their own, without a folder; their first message names the parent as sender.
+AGY_SENDER = re.compile(r"\[Message\] timestamp=\S+ sender=(\S+) ")
+AGY_USAGE = ("input_tokens", "cache_read_tokens", "output_tokens")
+
+
+def _agy_head(path):
+    """{"start","first_user_sha"} from the first record, or None without one."""
+    r = next(_jsonl(path), None)
+    if r is None:
+        return None
+    content = r.get("content")
+    text = content if isinstance(content, str) else ""
+    found = next((m for m in (p.search(text) for p in AGY_BRIEF) if m), None)
+    return {"start": _epoch(r.get("created_at")), "first_user_sha": _brief_sha(found and found.group(1))}
+
+
+def _uri_paths(uris):
+    return [urllib.parse.unquote(urllib.parse.urlsplit(u).path) for u in uris if isinstance(u, str)
+            and u.startswith("file://")]
+
+
+def _agy_cwds(app):
+    """{conversation id: folders} from the metadata cache and history.jsonl; either may be missing or broken."""
+    out = {}
+    meta = _read(app / "cache" / "conversation_metadata.json")
+    conversations = meta.get("conversations") if isinstance(meta, dict) else None
+    for cid, c in (conversations if isinstance(conversations, dict) else {}).items():
+        try:
+            out[cid] = set(_uri_paths(c["summary"]["WorkspaceURIs"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+    try:
+        for r in _jsonl(app / "history.jsonl"):
+            cid, cwd = r.get("conversationId"), r.get("workspace")
+            if isinstance(cid, str) and cid and isinstance(cwd, str) and cwd:
+                out.setdefault(cid, set()).add(cwd)
+    except OSError:
+        pass
+    return out
+
+
+def _agy_children(app, folders):
+    """{parent conversation id: [(child id, transcript)]}, from the first line of every conversation without folders."""
+    out = {}
+    for path in sorted((app / "brain").glob("*/.system_generated/logs/transcript_full.jsonl")):
+        cid = path.parts[-4]
+        if folders.get(cid):
+            continue
+        try:
+            with open(path, errors="replace") as f:
+                r = json.loads(f.readline())
+            sender = AGY_SENDER.search(r["content"]) if r["type"] == "SYSTEM_MESSAGE" else None
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if sender:
+            out.setdefault(sender.group(1), []).append((cid, path))
+    return out
+
+
+def _agy_descendants(cid, children):
+    """Transcripts of every subagent under cid, each once."""
+    seen, queue, out = {cid}, [cid], []
+    while queue:
+        for kid, path in children.get(queue.pop(), []):
+            if kid not in seen:
+                seen.add(kid)
+                queue.append(kid)
+                out.append(path)
+    return out
+
+
+def agy_logs(root):
+    """Transcripts under <root>/.gemini/antigravity-cli as sync_provider log dicts."""
+    app = pathlib.Path(root) / ".gemini" / "antigravity-cli"
+    out, folders = [], _agy_cwds(app)
+    children = _agy_children(app, folders)
+    for cid, cwds in folders.items():
+        if not cwds:
+            continue
+        try:
+            path = app / "brain" / cid / ".system_generated" / "logs" / "transcript_full.jsonl"
+            st, head = path.stat(), _agy_head(path)
+        except (OSError, ValueError):
+            continue
+        if not head:
+            continue
+        kids, size, mtime = [], st.st_size, st.st_mtime
+        for kid in _agy_descendants(cid, children):
+            kids.append(str(kid))
+            try:
+                kst = kid.stat()
+            except OSError:
+                continue
+            size, mtime = size + kst.st_size, max(mtime, kst.st_mtime)
+        # size and mtime cover the subagents, so a change in any of them is parsed again
+        out.append({**head, "cwds": sorted(cwds), "path": str(path), "children": kids, "size": size, "mtime": mtime})
+    return out
+
+
+def _agy_usage(path, used):
+    """Add one transcript's usage to `used` ({model: counts}); -> (answered, first, last, timed records)."""
+    done, records, first, last = False, 0, None, None
+    for r in _jsonl(path):
+        ts = _epoch(r.get("created_at"))
+        if ts is not None:
+            first, last, records = ts if first is None else first, ts, records + 1
+        if r.get("type") in ("USER_INPUT", "SYSTEM_MESSAGE"):
+            done = False
+        elif r.get("type") == "PLANNER_RESPONSE":
+            done = r.get("status") == "DONE" and bool(r.get("content")) and not r.get("tool_calls")
+            model, counts = r.get("model"), [_num(r.get(k)) for k in AGY_USAGE]
+            if isinstance(model, str) and model and None not in counts:
+                used[model] = [a + b for a, b in zip(used.get(model) or [0] * len(counts), counts)]
+    return done, first, last, records
+
+
+def parse_agy(path, children=()):
+    """The snapshot fields of one conversation and its subagent transcripts, or None when they have no usage. Usage
+    is per record, summed by model; partial unless every transcript can be read and its last turn ends with an answer
+    (a planner response without tool calls)."""
+    used = {}
+    try:
+        done, first, last, records = _agy_usage(path, used)
+    except OSError:
+        return None
+    for child in children:
+        try:
+            done = _agy_usage(child, used)[0] and done
+        except OSError:
+            done = False
+    if not used:
+        return None
+    models = {}
+    for name, (inp, cached, output) in used.items():
+        t = {"input": inp, "output": output, "cache_read": cached, "cache_write_5m": 0, "cache_write_1h": 0}
+        t["usd"] = _usd(name, t)
+        models[name] = t
+    snap = {"models": models, "usd": round(sum(t["usd"] or 0 for t in models.values()), 4), "partial": not done,
+            "billing": "API-equivalent"}
+    if records > 1:
+        snap["duration_s"] = round(last - first, 3)
+    return snap
+
+
+def _agy_sync(fr):
+    """Logs of each agy spawn: its own HOME (log_root) first, the current one when that has no candidate."""
+    def logs():
+        roots, found = {}, {}
+        def of(root):
+            if root not in roots:
+                roots[root] = agy_logs(root)
+            return roots[root]
+        for sid, (task_dir, e) in ledger(fr).items():
+            if e.get("provider") != "agy":
+                continue
+            own = of(e["log_root"]) if e.get("log_root") else []
+            if not any(candidates(lg, {sid: (task_dir, e)}) for lg in own):
+                own = of(str(pathlib.Path.home()))
+            found.update((_real(lg["path"]), lg) for lg in own)
+        return list(found.values())
+
+    return sync_provider(fr, "agy", logs, lambda lg: parse_agy(lg["path"], lg["children"]))
+
+
+READERS["agy"] = _agy_sync
