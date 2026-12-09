@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+"""flowy-task-step: mechanical coordinator steps (stub)."""
+import sys
+
+print("flowy-task-step: not implemented", file=sys.stderr)
+sys.exit(1)
