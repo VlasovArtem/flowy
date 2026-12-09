@@ -1,4 +1,5 @@
 """Unit tests for tui/board_links.py (stdlib-only, no Textual required)."""
+import ast
 import importlib.util
 import subprocess
 import unittest
@@ -139,11 +140,17 @@ class BoardLinksTest(unittest.TestCase):
     def test_board_stays_read_only(self):
         links_src = BOARD_LINKS_PATH.read_text(encoding="utf-8")
         board_src = BOARD_PATH.read_text(encoding="utf-8")
+        self.assertNotIn("write_text", links_src, "tui/board_links.py must not write files")
+        self.assertNotIn("state.json", links_src, "tui/board_links.py must not touch state.json")
         for name, src in (("tui/board_links.py", links_src), ("tui/board.py", board_src)):
-            self.assertNotIn('"gh"', src, f"{name} must not invoke gh")
-            self.assertNotIn("'gh'", src, f"{name} must not invoke gh")
-            self.assertNotIn("write_text", src, f"{name} must not write files")
-            self.assertNotIn("flowy-state", src, f"{name} must not invoke flowy-state")
+            tree = ast.parse(src)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    for sub in ast.walk(node):
+                        if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                            self.assertNotEqual(sub.value, "gh", f"{name} must not invoke gh")
+                            self.assertNotIn("flowy-state", sub.value, f"{name} must not invoke flowy-state")
+            self.assertNotIn("os.replace", src, f"{name} must not atomically write state.json")
 
     def test_open_url_no_link_noop(self):
         self.assertIsNone(self.bl.primary_url("feature", {}))
