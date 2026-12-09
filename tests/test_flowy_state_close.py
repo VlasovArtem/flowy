@@ -617,10 +617,12 @@ class TokenEnvTest(unittest.TestCase):
         self.addCleanup(patch.stop)
         os.environ.pop("GH_TOKEN", None)
 
-    def test_token_cmd_absent_or_no_workspace(self):
+    def test_token_cmd_absent_ok_missing_workspace_raises(self):
         self.yaml.write_text("repo: /nowhere\n")
         self.assertNotIn("GH_TOKEN", token_env("ws"))
-        self.assertNotIn("GH_TOKEN", token_env("missing"))
+        self.assertNotIn("GH_TOKEN", token_env(""))
+        with self.assertRaisesRegex(TokenError, "no workspace missing"):
+            token_env("missing")
 
     def test_token_cmd_set(self):
         self.yaml.write_text("repo: /nowhere\ngithub:\n  token_cmd: echo tok\n")

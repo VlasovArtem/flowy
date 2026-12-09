@@ -37,8 +37,9 @@ def flowy_ws_get(ws_name, key):
 
 
 def lookup_token_cmd(ws_name, timeout):
-    """github.token_cmd of the workspace, "" when there is none (no workspace, key not set).
-    Any other `flowy ws` failure raises: it must not silently fall back to the ambient gh account."""
+    """github.token_cmd of the workspace, "" only for an empty workspace name or an unset key.
+    Any other `flowy ws` failure, including a workspace the launcher cannot find, raises:
+    it must not silently fall back to the ambient gh account."""
     if not ws_name:
         return ""
     try:
@@ -50,7 +51,7 @@ def lookup_token_cmd(ws_name, timeout):
     if r.returncode == 0:
         return r.stdout.strip()
     err = r.stderr.strip()
-    if re.search(r"^flowy: (github\.token_cmd not set in |no workspace )", err, re.M):
+    if re.search(r"^flowy: github\.token_cmd not set in ", err, re.M):
         return ""
     raise TokenError(f"flowy ws github.token_cmd failed (exit {r.returncode}): {err}")
 
