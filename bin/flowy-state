@@ -4,7 +4,8 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
 
   init --title T [--ticket K] [--budget USD]   create state.json (keeps it if present); records repo
   orchestrator [session-id [pane-id]]          record the feature's orchestrator/coordinator session
-                                               (aliases: coordinator, session; default: this agterm session)
+                                               (aliases: coordinator, session; default: this agterm session);
+                                               records when as top-level orchestrator_since
   stage <stage>                                feature stage: todo planning decomposition in-progress
                                                release-ready released closed
                                                (released and closed are not set here: use release / close)
@@ -20,8 +21,20 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                stalled; used by the SessionEnd hook, no-op when none matches
   phase <name>                                 feature phase: specs plan approved running waiting-review
                                                fixing merged synced done (shown as Phase: in state.md)
-  need <id> <text> [--task n]                  something waits on the developer (shown as ● in the board)
+  need <id> <text> [--task n] [--option T]... [--reply board [--to ADDR]] [--kind question|plan-review]
+                                               something waits on the developer (shown as ● in the board);
+                                               --option (repeatable) offers answers, --reply board asks for the
+                                               answer from the board, to be delivered to ADDR (default: this
+                                               agterm session[:pane]). Ids: 1-64 of A-Za-z0-9._- without ".."
+  answer <id> (<text> | --sent | --failed <reason>)
+                                               record the answer to a need (prints the stored text; the need
+                                               stays until done), or how its delivery went
   done <id>                                    that thing is resolved
+  request <kind> <json>                        record a change request, prints its id (r<k>). Kinds:
+                                               add-task {"title","what","depends_on":[n,...]},
+                                               revise-plan {"text"}, retry {"task":n} (failed, blocked or
+                                               stalled task)
+  request-done <rid>                           mark a request done
   release                                      ship: every merged task and the feature become released
                                                (all tasks must be merged, released or closed)
   close [--task <n>] [--reason T] [--delete-branch] [--dry-run | --expect <hash>]
@@ -87,6 +100,114 @@ PR_URL_RE = re.compile(r"^https?://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)
 CLOSED_NOTE_RE = re.compile(r"PR #\S+ closed unmerged")  # the note sync writes
 SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]*$")
 CLOSE_REASON = "closed from the flowy board"  # close without --reason
+ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+REQUEST_ID_RE = re.compile(r"r[0-9]+")
+REQUEST_KINDS = ["add-task", "revise-plan", "retry"]
+NEED_KINDS = ["question", "plan-review"]
+RETRY_STAGES = ("failed", "blocked", "stalled")
+NEED_USAGE = ("need <id> <text> [--task n] [--option T]... [--reply board [--to ADDR]] "
+              "[--kind question|plan-review]")
+ANSWER_USAGE = "answer <id> (<text> | --sent | --failed <reason>)"
+
+
+def one_line(s):
+    return re.sub(r"[\r\n]+", " ", s).strip()
+
+
+def check_id(nid):
+    if not ID_RE.fullmatch(nid) or ".." in nid:
+        die(f"id must be 1-64 of A-Za-z0-9._- without '..', got {nid!r}")
+
+
+def parse_need(args):
+    """The need record (without `since`) of `need` arguments; optional keys only when their flag is given."""
+    if len(args) < 2:
+        die(NEED_USAGE)
+    check_id(args[0])
+    need = {"id": args[0], "text": one_line(args[1]), "task": None}
+    options, flags = [], iter(args[2:])
+    for flag in flags:
+        if flag not in ("--task", "--option", "--reply", "--to", "--kind"):
+            die(NEED_USAGE)
+        val = next(flags, None)
+        if val is None:
+            die(f"{flag} needs a value")
+        if flag == "--option":
+            options.append(one_line(val))
+        else:
+            need[flag[2:]] = val
+    if options:
+        need["options"] = options
+    if "kind" in need and need["kind"] not in NEED_KINDS:
+        die(f"--kind must be one of {' '.join(NEED_KINDS)}")
+    if "reply" not in need:
+        if "to" in need:
+            die("--to needs --reply board")
+        return need
+    if need["reply"] != "board":
+        die("--reply must be board")
+    if "to" not in need:
+        session, pane = os.environ.get("AGTERM_SESSION_ID"), os.environ.get("AGTERM_PANE_ID")
+        if not session:
+            die("--reply board needs --to or an agterm session")
+        need["to"] = f"{session}:{pane}" if pane else session
+    if not SESSION_RE.fullmatch(need["to"]):
+        die(f"--to invalid: {need['to']!r}")
+    return need
+
+
+def answer_need(st, args):
+    """Apply `answer` to its need; returns what to print."""
+    flag = args[1] if len(args) > 1 else None
+    if len(args) != (3 if flag == "--failed" else 2):
+        die(ANSWER_USAGE)
+    check_id(args[0])
+    need = next((n for n in st["needs"] if n["id"] == args[0]), None)
+    if need is None:
+        print(f"no need {args[0]}", file=sys.stderr)
+        sys.exit(1)
+    if flag == "--sent":
+        need["delivery"] = "sent"
+        need.pop("delivery_error", None)
+    elif flag == "--failed":
+        need["delivery"], need["delivery_error"] = "failed", one_line(args[2])
+    else:
+        text = one_line(flag)
+        if not text:
+            die("answer text is empty")
+        need["answer"], need["answered"] = text, now()
+        need.pop("delivery", None)
+        need.pop("delivery_error", None)
+        return text
+    return "ok"
+
+
+def is_task(st, n):
+    return type(n) is int and str(n) in st.get("tasks", {})
+
+
+def check_request(st, kind, raw):
+    """The payload of `request`, validated against the tasks (exit 2)."""
+    if kind not in REQUEST_KINDS:
+        die(f"request kind must be one of {' '.join(REQUEST_KINDS)}")
+    try:
+        payload = json.loads(raw)
+    except (ValueError, RecursionError):
+        die("request payload is not JSON")
+    if not isinstance(payload, dict):
+        die("request payload must be a JSON object")
+    for k in {"add-task": ("title", "what"), "revise-plan": ("text",)}.get(kind, ()):
+        if not isinstance(payload.get(k), str) or not payload[k].strip():
+            die(f"{kind}: {k} must be a non-empty string")
+    if kind == "add-task":
+        deps = payload.get("depends_on")
+        if not isinstance(deps, list) or not all(is_task(st, d) for d in deps) or len(set(deps)) != len(deps):
+            die("add-task: depends_on must be a list of existing task numbers without duplicates")
+    if kind == "retry":
+        n = payload.get("task")
+        if not is_task(st, n) or st["tasks"][str(n)].get("stage") not in RETRY_STAGES:
+            die(f"retry: task must be a {', '.join(RETRY_STAGES)} task number")
+    return payload
 
 
 def parse_pos_int(val, field):
@@ -708,6 +829,7 @@ def main():
     with open(fdir / ".state.lock", "w") as lock:
         lock_exclusive(lock)
         st = json.loads(path.read_text()) if path.exists() else None
+        out = "ok"
         if cmd == "show":
             print(json.dumps(st, indent=1) if st else "{}")
             return
@@ -769,6 +891,7 @@ def main():
         elif cmd in ("orchestrator", "coordinator", "session"):
             st["orchestrator"] = {"session": args[0] if args else os.environ.get("AGTERM_SESSION_ID"),
                                   "pane": args[1] if len(args) > 1 else (None if args else os.environ.get("AGTERM_PANE_ID"))}
+            st["orchestrator_since"] = now()
         elif cmd == "stage":
             if not args or args[0] not in FEATURE_STAGES:
                 die(f"feature stage must be one of {' '.join(FEATURE_STAGES)}")
@@ -830,19 +953,35 @@ def main():
                 die(f"phase must be one of {' '.join(PHASES)}")
             st["phase"] = args[0]
         elif cmd == "need":
-            if len(args) < 2:
-                die("need <id> <text> [--task n]")
-            task = args[args.index("--task") + 1] if "--task" in args else None
-            st["needs"] = [n for n in st["needs"] if n["id"] != args[0]]
-            st["needs"].append({"id": args[0], "text": args[1], "task": task, "since": now()})
+            need = parse_need(args)
+            st["needs"] = [n for n in st["needs"] if n["id"] != need["id"]]
+            st["needs"].append({**need, "since": now()})
+        elif cmd == "answer":
+            out = answer_need(st, args)
         elif cmd == "done":
             if not args:
                 die("done <id>")
+            check_id(args[0])
             st["needs"] = [n for n in st["needs"] if n["id"] != args[0]]
+        elif cmd == "request":
+            if len(args) != 2:
+                die("request <kind> <json>")
+            payload = check_request(st, args[0], args[1])
+            requests = st.setdefault("requests", [])
+            out = f"r{len(requests) + 1}"
+            requests.append({"id": out, "kind": args[0], "payload": payload, "status": "open", "since": now()})
+        elif cmd == "request-done":
+            if len(args) != 1 or not REQUEST_ID_RE.fullmatch(args[0]):
+                die("request-done r<k>")
+            req = next((r for r in st.get("requests", []) if r["id"] == args[0]), None)
+            if req is None:
+                print(f"no request {args[0]}", file=sys.stderr)
+                sys.exit(1)
+            req["status"] = "done"
         else:
             die(f"unknown command {cmd}")
         write_state(fdir, st)
-    print("ok")
+    print(out)
 
 
 if __name__ == "__main__":
