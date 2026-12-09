@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.0 - 2026-12-09
+
+- Link GitHub issues and PRs on the board: `flowy-state link`, task `issue` field, PR URL/repo validation, and workspace `github_repo` resolution.
+- Add `bin/flowy-issues` (`plan` and `create --ok [--parent-only]`) for idempotent native GitHub parent and sub-issue creation with `github.issue_labels` and `github.token_cmd`.
+- Render clickable GitHub issue/PR links in `tui/board.py` (`tui/board_links.py`) and add the `u` keybinding to open the selected URL.
+- Harden update refresh scheduling and cache writer (`bin/flowy_version.py`, ADR 0014); standardize task naming in ADR 0015.
+
+### Upgrade
+- none
+
 ## 0.6.0 - 2026-12-09
 
 - Make board state reliable: `state.json` is the single source of truth and `flowy-state` regenerates the `Phase:` line and task table of `state.md`.
