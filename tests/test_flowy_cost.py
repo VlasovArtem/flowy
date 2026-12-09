@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from importlib.machinery import SourceFileLoader
+from unittest import mock
 from pathlib import Path
 
 from tests.helpers import BIN, write
@@ -181,7 +182,7 @@ class FlowyCostTest(unittest.TestCase):
         self.assertIn("API-equivalent total: $1.50", (self.d / "cost.md").read_text())
 
     def test_sessions_flag(self):
-        write(self.d, "tasks/1/cost/a.json", mk("a", 1.0, provider="codex", role="reviewer", first_ts=1000, last_ts=1090))
+        write(self.d, "tasks/1/cost/a.json", mk("a", 1.0, provider="codex", role="reviewer", duration_s=90))
         write(self.d, "tasks/1/cost/b.json", mk("b", 2.0, provider="claude", role="orchestrator", step="orchestrator"))
         plain = render(self.d)
         self.assertNotIn("Sessions\n", plain)
@@ -268,10 +269,58 @@ class FlowyCostTest(unittest.TestCase):
             write(self.d, "tasks/1/cost/a.json", mk("a", 1.0))
             fcr.sync(self.d)  # must not raise
             self.assertEqual(len(called), 1)
-            r = subprocess.run([str(BIN / "flowy-cost.py"), "render", str(self.d)], capture_output=True, text=True)
-            self.assertEqual(r.returncode, 0, r.stderr)
+            called.clear()
+            with mock.patch.object(sys, "argv", ["flowy-cost.py", "render", str(self.d)]):
+                fc.main()  # CLI path in-process: syncs readers once, a raising reader does not break it
+            self.assertEqual(called, [fcr.features_root(self.d)])
+            self.assertTrue((self.d / "cost.md").exists())
         finally:
             fcr.READERS.pop("boom", None)
+
+    def test_mixed_priced_unpriced_group_keeps_priced_part(self):
+        write(self.d, "tasks/1/cost/a.json", mk("a", 3.0, step="orchestrator", model="gpt-9"))
+        write(self.d, "tasks/1/cost/b.json", mk("b", None, step="orchestrator", model="gpt-9"))
+        js = self.cost_json()
+        row = js["by_step"][0]
+        self.assertIsNone(row["usd"])
+        self.assertEqual(row["usd_priced"], 3.0)
+        md = (self.d / "cost.md").read_text()
+        self.assertIn("(tasks $0.00 + orchestrator $3.00)", md)
+        self.assertTrue(any("unpriced" in r for r in section(md, "| Step")))
+
+    def test_coverage_needs_tokens(self):
+        self.ledger({"spawn": "c-1", "name": "c1", "step": "review", "provider": "codex", "model": "gpt"})
+        write(self.d, "tasks/1/cost/c1.json", json.dumps({"session_id": "c1", "spawn": "c-1", "step": "review", "models": {}}))
+        cov = self.cost_json()["coverage"]
+        self.assertEqual(cov["codex"], {"spawned": 1, "counted": 0, "priced": 0, "unpriced": 0, "partial": 0})
+
+    def test_counted_over_spawned(self):
+        self.ledger({"spawn": "c-1", "name": "c1", "step": "review", "role": "reviewer", "provider": "codex", "model": "g"},
+                    {"spawn": "c-2", "name": "c2", "step": "review", "role": "reviewer", "provider": "codex", "model": "g"})
+        write(self.d, "tasks/1/cost/c1.json", mk("c1", 1.0, spawn="c-1", provider="codex", role="reviewer"))
+        js = self.cost_json()
+        self.assertEqual(js["by_provider"][0]["spawned"], 2)
+        self.assertEqual(js["by_role"][0]["spawned"], 2)
+        md = (self.d / "cost.md").read_text()
+        self.assertTrue(any(r.startswith("| codex | 1 / 2 |") for r in section(md, "By provider")))
+        self.assertTrue(any(r.startswith("| reviewer | 1 / 2 |") for r in section(md, "By role")))
+
+    def test_billing_column_on_by_step(self):
+        write(self.d, "tasks/1/cost/a.json", mk("a", 1.0, billing="subscription"))
+        md = render(self.d)
+        rows = [line for line in md.splitlines() if line.startswith("| Step | Model")] + [line for line in md.splitlines() if line.startswith("| review |")]
+        self.assertTrue(rows[0].endswith("| Billing |"))
+        self.assertTrue(rows[1].endswith("| subscription |"))
+
+    def test_top_level_reasoning_fallback(self):
+        t = {"input": 1000, "output": 500, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0, "usd": 0.01}
+        write(self.d, "tasks/1/cost/r.json", json.dumps({"session_id": "r", "step": "review", "reasoning": 200, "models": {"gpt-9": t}}))
+        self.assertIn("of which reasoning 200", render(self.d))
+
+    def test_unreadable_ledger_skipped(self):
+        write(self.d, "tasks/1/cost/a.json", mk("a", 1.0))
+        (self.d / "tasks/2/.run/sessions.jsonl").mkdir(parents=True)  # a directory with the ledger's name
+        self.assertIn("$1.00", render(self.d))
 
     def test_snapshot_missing_keys_tolerated(self):
         write(self.d, "tasks/1/cost/m.json", json.dumps({"session_id": "m", "models": {"x": {"input": 7}}}))
