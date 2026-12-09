@@ -25,15 +25,26 @@ mod = load_version_module()
 
 FAKE_GIT = """#!/bin/sh
 # fake git: ls-remote is scripted by $FAKE_GIT, everything else goes to the real git
+[ -n "$FAKE_GIT_ENVLOG" ] && printf '%s|%s|%s|%s\\n' "$*" "${GIT_DIR-unset}" "${GIT_WORK_TREE-unset}" "${GIT_COMMON_DIR-unset}" >> "$FAKE_GIT_ENVLOG"
 case "$*" in
   *ls-remote*)
     [ -n "$FAKE_GIT_LOG" ] && printf '%s\\n' "$*" >> "$FAKE_GIT_LOG"
-    [ -n "$FAKE_GIT_LOG" ] && printf '%s|%s|%s\\n' "$GIT_TERMINAL_PROMPT" "$GIT_ASKPASS" "$GIT_SSH_COMMAND" >> "$FAKE_GIT_LOG.env"
+    [ -n "$FAKE_GIT_LOG" ] && printf '%s|%s|%s|%s\\n' "$GIT_TERMINAL_PROMPT" "$GIT_ASKPASS" "$GIT_SSH_COMMAND" "$SSH_ASKPASS_REQUIRE" >> "$FAKE_GIT_LOG.env"
     case "$FAKE_GIT" in
       tags)
         printf 'aaa\\trefs/tags/v0.2.0\\nbbb\\trefs/tags/v0.10.0\\nccc\\trefs/tags/v0.2.0-rc1\\nddd\\trefs/tags/junk\\n'
         printf 'eee\\trefs/tags/v0.9.0^{}\\n'
         exit 0 ;;
+      badbytes) printf 'aaa\\trefs/tags/v0.2.0\\nbbb\\trefs/tags/v\\377\\n'
+                exit 0 ;;
+      partial) printf 'aaa\\trefs/tags/v0.2.0\\nbbb\\trefs/tags/v0.3.0'
+               exit 0 ;;
+      peeled) printf 'aaa\\trefs/tags/v0.2.0\\nbbb\\trefs/tags/v9.0.0^{}\\nccc\\trefs/tags/v8.0.0-rc1\\n'
+              exit 0 ;;
+      barerefs) printf 'refs/tags/v9.9.9\\naaa\\trefs/tags/v0.2.0\\n'
+                exit 0 ;;
+      none) printf 'aaa\\trefs/tags/v0.2.0-rc1\\nbbb\\trefs/tags/v0.9.0^{}\\nccc\\trefs/tags/junk\\n'
+            exit 0 ;;
       slow) sh -c 'sleep 30; : "$0"' "$2" &
             sleep 30
             exit 0 ;;
@@ -72,6 +83,14 @@ class Base(unittest.TestCase):
             "FLOWY_VERSION_ROOT": str(self.root),
             "FAKE_GIT_LOG": str(self.log),
         }
+        self.init_repo(self.root)
+
+    def init_repo(self, path, origin=True):
+        """A real git repo (the fake git delegates everything but ls-remote); origin is configured unless told not to."""
+        subprocess.run(["git", "init", "-q", str(path)], check=True, env=self.env)
+        if origin:
+            subprocess.run(["git", "-C", str(path), "remote", "add", "origin", "https://example.invalid/flowy.git"],
+                           check=True, env=self.env)
 
     def put_state(self, **update):
         self.state.parent.mkdir(parents=True, exist_ok=True)
@@ -229,6 +248,7 @@ class UpdateTest(Base):
         root = self.root.parent / marker
         root.mkdir()
         (root / "VERSION").write_text("0.1.0\n")
+        self.init_repo(root)
         env = {**self.env, "FAKE_GIT": "slow", "FLOWY_VERSION_ROOT": str(root)}
         self.addCleanup(subprocess.run, ["pkill", "-f", marker], capture_output=True)
         lock = self.make_lock()
@@ -304,7 +324,7 @@ class UpdateTest(Base):
         self.refresh(FAKE_GIT="tags")
         self.assertEqual(self.git_log(), [f"-C {self.root} ls-remote --tags origin"])
         env_log = pathlib.Path(str(self.log) + ".env")
-        self.assertEqual(env_log.read_text().splitlines(), ["0|true|ssh -o BatchMode=yes"])
+        self.assertEqual(env_log.read_text().splitlines(), ["0|true||never"])
 
     def test_unwritable_state_no_crash(self):
         self.put_state(latest="0.10.0", checked_at=time.time() - 25 * HOUR)
@@ -319,6 +339,273 @@ class UpdateTest(Base):
         self.assertEqual(self.refresh(FAKE_GIT="tags"), "")
         self.assertEqual(self.get_update()["latest"], "0.10.0")  # unchanged: write failed silently
         self.assertLess(self.get_update()["checked_at"], time.time() - 24 * HOUR)
+
+
+UNUSABLE = [
+    ("malformed json", "{not json"),
+    ("array", "[1]"),
+    ("null update", '{"update": null}'),
+    ("array update", '{"update": []}'),
+    ("string update", '{"update": "x"}'),
+    ("string checked_at", '{"update": {"latest": "0.10.0", "checked_at": "abc"}}'),
+    ("bool checked_at", '{"update": {"latest": "0.10.0", "checked_at": true}}'),
+    ("nan checked_at", '{"update": {"latest": "0.10.0", "checked_at": NaN}}'),
+    ("inf checked_at", '{"update": {"latest": "0.10.0", "checked_at": Infinity}}'),
+    ("string retry_at", '{"update": {"latest": "0.10.0", "retry_at": "abc"}}'),
+    ("bool retry_at", '{"update": {"latest": "0.10.0", "retry_at": false}}'),
+    ("nan retry_at", '{"update": {"latest": "0.10.0", "retry_at": NaN}}'),
+    ("-inf retry_at", '{"update": {"latest": "0.10.0", "retry_at": -Infinity}}'),
+    ("string notified_at", '{"update": {"latest": "0.10.0", "checked_at": 1, "notified_at": "abc"}}'),
+    ("bool notified_at", '{"update": {"latest": "0.10.0", "checked_at": 1, "notified_at": true}}'),
+    ("inf notified_at", '{"update": {"latest": "0.10.0", "checked_at": 1, "notified_at": Infinity}}'),
+    ("garbage latest", '{"update": {"latest": "garbage", "checked_at": 1}}'),
+    ("prerelease latest", '{"update": {"latest": "1.2.3-rc1", "checked_at": 1}}'),
+]
+
+
+class RefreshDeltaTest(Base):
+    """AC-8 / AC-9: tag parsing and the refresh subprocess environment."""
+
+    def test_refresh_ignores_partial_trailing_record(self):  # AC-8
+        self.refresh(FAKE_GIT="partial")
+        self.assertEqual(self.get_update()["latest"], "0.2.0")  # v0.3.0 has no LF terminator
+
+    def test_refresh_ignores_peeled_and_prerelease_higher_tags(self):  # AC-8
+        self.refresh(FAKE_GIT="peeled")
+        self.assertEqual(self.get_update()["latest"], "0.2.0")
+
+    def test_refresh_no_matching_tags_clears_latest(self):  # AC-8
+        self.put_state(latest="0.5.0", checked_at=time.time() - 2 * DAY, notified_version="0.5.0")
+        before = time.time()
+        self.refresh(FAKE_GIT="none")
+        u = self.get_update()
+        self.assertIn("latest", u)
+        self.assertIsNone(u["latest"])
+        self.assertGreaterEqual(u["checked_at"], before - 1)
+        self.assertEqual(u["notified_version"], "0.5.0")
+
+    def test_refresh_empty_success_clears_latest(self):  # AC-8
+        self.put_state(latest="0.5.0", checked_at=time.time() - 2 * DAY)
+        self.refresh(FAKE_GIT="")  # exit 0, no output
+        u = self.get_update()
+        self.assertIn("latest", u)
+        self.assertIsNone(u["latest"])
+
+    def test_refresh_keeps_user_ssh_command(self):  # AC-9
+        self.refresh(FAKE_GIT="tags", GIT_SSH_COMMAND="ssh -i /my/key -o BatchMode=no")
+        env_log = pathlib.Path(str(self.log) + ".env")
+        self.assertEqual(env_log.read_text().splitlines(), ["0|true|ssh -i /my/key -o BatchMode=no|never"])
+
+    def test_refresh_does_not_invent_ssh_command(self):  # AC-9
+        self.refresh(FAKE_GIT="tags")
+        env_log = pathlib.Path(str(self.log) + ".env")
+        self.assertEqual(env_log.read_text().splitlines(), ["0|true||never"])
+
+    def test_refresh_subprocess_is_detached_and_noninteractive(self):  # AC-9
+        real = subprocess.Popen
+        with mock.patch.object(mod.subprocess, "Popen", wraps=real) as popen:
+            self.refresh(FAKE_GIT="tags")
+        calls = [c for c in popen.call_args_list if "ls-remote" in c.args[0]]
+        self.assertEqual(len(calls), 1)
+        kw = calls[0].kwargs
+        self.assertEqual(kw["stdin"], subprocess.DEVNULL)
+        self.assertTrue(kw["start_new_session"])
+        self.assertEqual(kw["env"]["GIT_TERMINAL_PROMPT"], "0")
+        self.assertEqual(kw["env"]["GIT_ASKPASS"], "true")
+        self.assertEqual(kw["env"].get("SSH_ASKPASS_REQUIRE"), "never")
+
+    def test_refresh_strips_repo_redirecting_git_env(self):  # AC-9
+        other = pathlib.Path(self.tmp.name) / "other"
+        other.mkdir()
+        self.init_repo(other)
+        subprocess.run(["git", "-C", str(other), "remote", "set-url", "origin", "https://other.invalid/x.git"],
+                       check=True, env=self.env)
+        envlog = pathlib.Path(self.tmp.name) / "envlog"
+        self.refresh(FAKE_GIT="tags", FAKE_GIT_ENVLOG=str(envlog), GIT_DIR=str(other / ".git"),
+                     GIT_WORK_TREE=str(other), GIT_COMMON_DIR=str(other / ".git"),
+                     GIT_SSH_COMMAND="ssh -i /my/key")
+        calls = envlog.read_text().splitlines()
+        self.assertEqual(len(calls), 2)
+        self.assertIn("remote get-url origin", calls[0])
+        self.assertIn("ls-remote --tags origin", calls[1])
+        for c in calls:
+            self.assertIn(f"-C {self.root} ", c)
+            self.assertTrue(c.endswith("|unset|unset|unset"), c)
+        self.assertEqual(self.git_log(), [f"-C {self.root} ls-remote --tags origin"])
+        self.assertEqual(pathlib.Path(str(self.log) + ".env").read_text().splitlines(),
+                         ["0|true|ssh -i /my/key|never"])
+        self.assertEqual(self.get_update()["latest"], "0.10.0")
+
+    def test_refresh_ignores_ref_line_without_oid_tab(self):  # AC-8
+        self.refresh(FAKE_GIT="barerefs")
+        self.assertEqual(self.get_update()["latest"], "0.2.0")
+
+    def test_refresh_requires_configured_origin(self):  # AC-9
+        shutil.rmtree(self.root / ".git")
+        self.init_repo(self.root, origin=False)
+        (self.root / "origin").mkdir()  # a local path that coincidentally is named like the remote
+        subprocess.run(["git", "init", "-q", "--bare", str(self.root / "origin")], check=True, env=self.env)
+        self.put_state(latest="0.2.0", checked_at=time.time() - 2 * DAY)
+        self.refresh(FAKE_GIT="tags")
+        self.assertEqual([l for l in self.git_log() if "ls-remote" in l], [])
+        u = self.get_update()
+        self.assertAlmostEqual(u["retry_at"], time.time() + HOUR, delta=5)
+        self.assertEqual(u["latest"], "0.2.0")
+
+    def test_refresh_origin_resolved_without_git_config_file(self):  # AC-9
+        self.refresh(FAKE_GIT="tags", GIT_CONFIG="/dev/null")
+        self.assertEqual(len([l for l in self.git_log() if "ls-remote" in l]), 1)
+        self.assertEqual(self.get_update()["latest"], "0.10.0")
+
+    def test_refresh_non_utf8_tag_listing_still_yields_latest(self):  # AC-9
+        self.refresh(FAKE_GIT="badbytes")
+        u = self.get_update()
+        self.assertEqual(u.get("latest"), "0.2.0")
+        self.assertIn("checked_at", u)
+
+    def test_refresh_no_origin_no_prior_state_sets_retry_only(self):  # AC-9
+        shutil.rmtree(self.root / ".git")
+        self.init_repo(self.root, origin=False)
+        (self.root / "origin").mkdir()
+        self.refresh(FAKE_GIT="tags")
+        self.assertEqual(self.git_log(), [])
+        u = self.get_update()
+        self.assertAlmostEqual(u["retry_at"], time.time() + HOUR, delta=5)
+        self.assertNotIn("latest", u)
+        self.assertNotIn("checked_at", u)
+
+
+class UnusableStateTest(Base):
+    """AC-12: a missing state file is usable, an unreadable or malformed one is left alone."""
+
+    def test_load_state_missing_is_empty(self):
+        self.assertEqual(mod.load_state(self.state), {})
+
+    def test_load_state_unusable_is_not_empty_dict(self):
+        for name, text in UNUSABLE[:2]:
+            with self.subTest(name):
+                self.state.parent.mkdir(parents=True, exist_ok=True)
+                self.state.write_text(text)
+                r = mod.load_state(self.state)
+                self.assertNotEqual(r, {})
+                self.assertFalse(isinstance(r, dict) and r == {})
+
+    def test_load_state_permission_error_is_unusable(self):
+        if os.geteuid() == 0:
+            self.skipTest("root ignores permissions")
+        self.put_state(latest="0.2.0")
+        self.state.chmod(0)
+        self.addCleanup(self.state.chmod, 0o600)
+        self.assertNotEqual(mod.load_state(self.state), {})
+
+    def test_load_state_valid_object(self):
+        self.put_state(latest="0.2.0")
+        self.assertEqual(mod.load_state(self.state), {"update": {"latest": "0.2.0"}})
+
+    def test_notice_leaves_unusable_state_untouched(self):
+        for name, text in UNUSABLE:
+            with self.subTest(name), mock.patch.object(mod.subprocess, "Popen") as popen:
+                self.state.parent.mkdir(parents=True, exist_ok=True)
+                self.state.write_bytes(text.encode())
+                lock = self.state.parent / "refresh.lock"
+                lock.unlink(missing_ok=True)
+                self.assertEqual(self.notice(), "")
+                self.assertEqual(self.state.read_bytes(), text.encode())
+                self.assertFalse(popen.called)
+                self.assertFalse(lock.exists())
+
+    def test_refresh_leaves_unusable_state_untouched(self):
+        for name, text in UNUSABLE:
+            with self.subTest(name):
+                self.state.parent.mkdir(parents=True, exist_ok=True)
+                self.state.write_bytes(text.encode())
+                self.refresh(FAKE_GIT="tags")
+                self.assertEqual(self.state.read_bytes(), text.encode())
+
+    def test_refresh_failure_leaves_unusable_state_untouched(self):
+        for name, text in UNUSABLE:
+            with self.subTest(name):
+                self.state.parent.mkdir(parents=True, exist_ok=True)
+                self.state.write_bytes(text.encode())
+                self.refresh(FAKE_GIT="fail")
+                self.assertEqual(self.state.read_bytes(), text.encode())
+
+    def test_merge_update_leaves_unusable_state_untouched(self):
+        for name, text in UNUSABLE:
+            with self.subTest(name):
+                self.state.parent.mkdir(parents=True, exist_ok=True)
+                self.state.write_bytes(text.encode())
+                mod._merge_update(self.state, notified_at=1.0, notified_version="0.10.0")
+                self.assertEqual(self.state.read_bytes(), text.encode())
+
+    def test_missing_state_is_still_written(self):
+        self.refresh(FAKE_GIT="tags")
+        self.assertEqual(self.get_update()["latest"], "0.10.0")
+
+
+class InterleavedWriteTest(Base):
+    """AC-12a: state is reloaded immediately before the write."""
+
+    def inject_after_first_load(self, content):
+        real = mod.load_state
+        calls = []
+
+        def wrapper(path):
+            r = real(path)
+            calls.append(1)
+            if len(calls) == 1:
+                pathlib.Path(path).parent.mkdir(parents=True, exist_ok=True)
+                pathlib.Path(path).write_text(json.dumps(content))
+            return r
+
+        return mock.patch.object(mod, "load_state", side_effect=wrapper)
+
+    def test_notice_merges_into_latest_state(self):
+        now = time.time()
+        self.put_state(latest="0.10.0", checked_at=now)
+        other = {"acked": "0.2.0", "update": {"latest": "0.10.0", "checked_at": now, "retry_at": 4102444800}}
+        with self.inject_after_first_load(other):
+            out = self.notice()
+        self.assertIn("0.10.0 is available", out)
+        data = json.loads(self.state.read_text())
+        self.assertEqual(data.get("acked"), "0.2.0")
+        self.assertEqual(data["update"]["retry_at"], 4102444800)
+        self.assertEqual(data["update"]["latest"], "0.10.0")
+        self.assertEqual(data["update"]["notified_version"], "0.10.0")
+        self.assertIsInstance(data["update"]["notified_at"], float)
+
+    def test_notice_routes_notification_through_merge_update(self):
+        self.put_state(latest="0.10.0", checked_at=time.time())
+        with mock.patch.object(mod, "_merge_update") as merge:
+            self.notice()
+        self.assertEqual(merge.call_count, 1)
+        self.assertEqual(merge.call_args.args[0], self.state)
+        self.assertEqual(merge.call_args.kwargs["notified_version"], "0.10.0")
+        self.assertIn("notified_at", merge.call_args.kwargs)
+
+    def test_merge_update_preserves_other_top_level_keys(self):
+        self.state.parent.mkdir(parents=True, exist_ok=True)
+        self.state.write_text(json.dumps({"acked": "0.3.0", "update": {"latest": "0.2.0", "checked_at": 5}}))
+        mod._merge_update(self.state, notified_at=7, notified_version="0.2.0")
+        self.assertEqual(json.loads(self.state.read_text()),
+                         {"acked": "0.3.0", "update": {"latest": "0.2.0", "checked_at": 5,
+                                                       "notified_at": 7, "notified_version": "0.2.0"}})
+
+    def test_refresh_keeps_interleaved_acked(self):  # AC-12a (guard: refresh already reloads before writing)
+        self.put_state(latest="0.2.0", checked_at=time.time() - 2 * DAY)
+        real = subprocess.Popen
+
+        def popen(*a, **kw):
+            p = real(*a, **kw)
+            if "ls-remote" in a[0]:  # a concurrent doctor acks while ls-remote runs
+                self.state.write_text(json.dumps({"acked": "0.3.0", "update": {"latest": "0.2.0"}}))
+            return p
+
+        with mock.patch.object(mod.subprocess, "Popen", popen):
+            self.refresh(FAKE_GIT="tags")
+        data = json.loads(self.state.read_text())
+        self.assertEqual(data["acked"], "0.3.0")
+        self.assertEqual(data["update"]["latest"], "0.10.0")
 
 
 class CliTest(Base):

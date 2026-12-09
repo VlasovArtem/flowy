@@ -80,6 +80,58 @@ class AckTest(unittest.TestCase):
                 self.assertEqual(self.notes(), [])
                 self.assertEqual(self.acked(), "0.3.0")
 
+    def inject_after_first_load(self, content):
+        real = mod.load_state
+        calls = []
+
+        def wrapper(path):
+            r = real(path)
+            calls.append(1)
+            if len(calls) == 1:  # a concurrent writer lands between our read and our write
+                pathlib.Path(path).parent.mkdir(parents=True, exist_ok=True)
+                pathlib.Path(path).write_text(json.dumps(content))
+            return r
+
+        return mock.patch.object(mod, "load_state", side_effect=wrapper)
+
+    def test_acked_merges_into_interleaved_update(self):  # AC-12a
+        self.set_state('{"acked": "0.1.0", "update": {"latest": "0.2.0"}}')
+        other = {"acked": "0.1.0", "update": {"latest": "0.9.0", "checked_at": 123, "retry_at": 456}}
+        with self.inject_after_first_load(other):
+            self.notes()
+        data = json.loads(self.state.read_text())
+        self.assertEqual(data["acked"], "0.3.0")
+        self.assertEqual(data["update"], {"latest": "0.9.0", "checked_at": 123, "retry_at": 456})
+
+    def test_first_run_acked_merges_into_interleaved_update(self):  # AC-12a
+        other = {"update": {"latest": "0.9.0", "checked_at": 123}}
+        with self.inject_after_first_load(other):
+            self.notes()  # state file was missing when read
+        data = json.loads(self.state.read_text())
+        self.assertEqual(data, {"update": {"latest": "0.9.0", "checked_at": 123}, "acked": "0.3.0"})
+
+    def test_corrupt_state_still_replaced_after_reload(self):  # AC-12a, existing recovery kept
+        self.set_state("{not json")
+        self.assertEqual(self.notes(), [])
+        self.assertEqual(json.loads(self.state.read_text()), {"acked": "0.3.0"})
+
+    def test_wrong_shape_update_is_replaced(self):  # AC-12
+        bad = [None, "x", [1], 5, {"latest": "bogus"}, {"latest": "0.2.0", "checked_at": "yesterday"},
+               {"retry_at": True}]
+        for update in bad:
+            with self.subTest(update=update):
+                self.set_state(json.dumps({"acked": "0.3.0", "other": 1, "update": update}))
+                self.assertEqual(self.notes(), [])
+                data = json.loads(self.state.read_text())
+                self.assertEqual(data, {"acked": "0.3.0", "other": 1})
+                self.assertIsNotNone(mod._update_of(data))
+
+    def test_valid_update_is_kept(self):  # AC-12
+        u = {"latest": "0.9.0", "checked_at": 123}
+        self.set_state(json.dumps({"acked": "0.1.0", "update": u}))
+        self.notes()
+        self.assertEqual(json.loads(self.state.read_text()), {"acked": "0.3.0", "update": u})
+
     def test_unwritable_state_warns(self):
         if os.geteuid() == 0:
             self.skipTest("root ignores permissions")
@@ -117,7 +169,11 @@ class AckTest(unittest.TestCase):
     def test_load_state_defaults(self):
         self.assertEqual(mod.load_state(self.state), {})
         self.set_state("[1]")
-        self.assertEqual(mod.load_state(self.state), {})
+        self.assertNotEqual(mod.load_state(self.state), {})  # malformed is unusable, not empty
+        self.set_state("{not json")
+        self.assertNotEqual(mod.load_state(self.state), {})
+        self.set_state('{"acked": "0.1.0"}')
+        self.assertEqual(mod.load_state(self.state), {"acked": "0.1.0"})
 
     def test_missing_changelog_records_nothing(self):
         (self.root / "CHANGELOG.md").unlink()

@@ -4,6 +4,7 @@ CLI: python3 -I bin/flowy_version.py version | upgrade-notes [--from V] [--to V]
 """
 import argparse
 import json
+import math
 import os
 import pathlib
 import re
@@ -120,12 +121,14 @@ def read_changelog_ok(root):
 
 
 def load_state(path):
-    """The state dict; {} for a missing, unreadable, corrupt or non-object file."""
+    """The state dict; {} when the file is missing, None when it is unusable (unreadable, corrupt or non-object)."""
     try:
         data = json.loads(pathlib.Path(path).read_text())
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def save_state(path, data):
@@ -195,7 +198,7 @@ def doctor_notes(ok, root, state_path):
         installed = read_version(root)
     except ValueError:
         return []
-    state = load_state(state_path)
+    state = load_state(state_path) or {}
     old = state.get("acked")
     if not (isinstance(old, str) and VER.match(old)):
         old = None
@@ -208,10 +211,19 @@ def doctor_notes(ok, root, state_path):
             for v, steps in notes(entries, old, installed):
                 lines.append(f"{v}:")
                 lines += [f"  - {s}" for s in steps]
-    if ok and old != installed:
-        state["acked"] = installed
-        if not save_state(state_path, state):
-            lines.append(f"warn cannot write {state_path}; the upgrade note will repeat")
+    if ok:
+        state = load_state(state_path)
+        if not isinstance(state, dict):
+            state = {}
+            bad_update = False
+        else:
+            bad_update = "update" in state and _update_of(state) is None
+        if old != installed or bad_update:
+            if bad_update:
+                state.pop("update")
+            state["acked"] = installed
+            if not save_state(state_path, state):
+                lines.append(f"warn cannot write {state_path}; the upgrade note will repeat")
     return lines
 
 
@@ -259,7 +271,7 @@ def cmd_notes(args):
 
 DAY = 86400
 HOUR = 3600
-TAG = re.compile(r"refs/tags/v(\d+\.\d+\.\d+)(?:\^\{\})?$")
+TAG = re.compile(r"refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)")
 
 
 def config(cfg_path):
@@ -276,7 +288,25 @@ def enabled(env, cfg):
 
 
 def _num(v):
-    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+
+
+def _update_of(state):
+    """The `update` dict of a usable state ({} when absent); None when the state or its `update` is unusable."""
+    if not isinstance(state, dict):
+        return None
+    if "update" not in state:
+        return {}
+    update = state["update"]
+    if not isinstance(update, dict):
+        return None
+    for k in ("checked_at", "retry_at", "notified_at"):
+        if k in update and _num(update[k]) is None:
+            return None
+    latest = update.get("latest")
+    if latest is not None and not (isinstance(latest, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", latest)):
+        return None
+    return update
 
 
 def _lock_path(state_path):
@@ -305,15 +335,16 @@ def notice(root, state_path, cfg_path, env, tty):
             return
         installed = read_version(root)
         now = time.time()
-        state = load_state(state_path)
-        update = state.get("update") if isinstance(state.get("update"), dict) else {}
+        update = _update_of(load_state(state_path))
+        if update is None:
+            return
         latest = update.get("latest")
-        if isinstance(latest, str) and VER.match(latest) and key(latest) > key(installed):
+        if isinstance(latest, str) and key(latest) > key(installed):
             seen = _num(update.get("notified_at"))
             if not (update.get("notified_version") == latest and seen is not None and now - seen < DAY):
                 print(f"flowy {latest} is available (you have {installed}): git -C {root} pull; flowy doctor")
-                state["update"] = update = {**update, "notified_at": now, "notified_version": latest}
-                save_state(state_path, state)
+                update = {**update, "notified_at": now, "notified_version": latest}
+                _merge_update(state_path, notified_at=now, notified_version=latest)
         lock = _lock_path(state_path)
         if _stale(update, lock, now):
             lock.parent.mkdir(parents=True, exist_ok=True)
@@ -326,7 +357,9 @@ def notice(root, state_path, cfg_path, env, tty):
 
 def _merge_update(state_path, **fields):
     state = load_state(state_path)
-    update = state.get("update") if isinstance(state.get("update"), dict) else {}
+    update = _update_of(state)
+    if update is None:
+        return
     state["update"] = {**update, **fields}
     save_state(state_path, state)
 
@@ -335,11 +368,14 @@ def refresh(root, state_path):
     """Update the cached latest tag from `git ls-remote --tags origin`. Never raises."""
     try:
         now = time.time()
-        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"}
+        env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")}
+        env = {**env, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true", "SSH_ASKPASS_REQUIRE": "never"}
         try:
+            if not run_git_bounded(root, ["remote", "get-url", "origin"], 3, env):
+                raise OSError("no origin")
             p = subprocess.Popen(["git", "-C", str(root), "ls-remote", "--tags", "origin"], start_new_session=True,
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                                 text=True, env=env)
+                                 text=True, errors="replace", env=env)
             try:
                 out, _ = p.communicate(timeout=3)
             except subprocess.TimeoutExpired:
@@ -358,10 +394,17 @@ def refresh(root, state_path):
         except (OSError, TimeoutError):
             _merge_update(state_path, retry_at=now + HOUR)
             return
-        tags = [m.group(1) for line in out.splitlines() for m in [TAG.search(line.split("\t")[-1].strip())] if m]
+        lines = out.split("\n")
+        if lines and lines[-1] != "":
+            lines.pop()  # incomplete trailing record
+        tags = []
+        for line in lines:
+            oid, tab, ref = line.partition("\t")
+            m = TAG.fullmatch(ref) if oid and tab and "\t" not in ref else None
+            if m:
+                tags.append(m.group(1))
         fields = {"checked_at": now}
-        if tags:
-            fields["latest"] = max(tags, key=key)
+        fields["latest"] = max(tags, key=key) if tags else None
         _merge_update(state_path, **fields)
     except Exception:
         return
