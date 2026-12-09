@@ -378,7 +378,7 @@ A merged PR makes its task `merged`; `released` is set only by `flowy-state <fea
 
 ## Status
 
-Status: early; built and used on one Go service. Codex and OpenAI adapters are new and lightly tested; OpenAI cost is recorded as tokens (unpriced until `pricing.json` has the model, [#18](https://github.com/VlasovArtem/flowy/issues/18)); Codex cost is not yet parsed, and its sessions show as `untracked` in `cost.md` ([#17](https://github.com/VlasovArtem/flowy/issues/17)).
+Status: early; built and used on one Go service. Codex and OpenAI adapters are new and lightly tested; `cost.md` includes OpenAI, Codex and agy sessions as API-equivalent cost; a model without a price in `pricing.json` shows its tokens as `unpriced` ([#18](https://github.com/VlasovArtem/flowy/issues/18)). `flowy-cost.py render --sessions` adds a per-session table and `flowy-cost.py render --json` prints the same numbers as JSON ([details](docs/config.md#cost-costmd)).
 
 ## License
 
