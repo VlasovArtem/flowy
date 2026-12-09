@@ -28,11 +28,14 @@ ME = os.environ.get("AGTERM_SESSION_ID")
 MY_WINDOW = os.environ.get("AGTERM_WINDOW_ID")
 
 FEATURE_STAGES = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released"]
-TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "release-ready", "released"]
+TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "release-ready", "released",
+               "failed", "blocked", "stalled"]
+STALE_STAGES = ("implementation", "ai-review")
+DEFAULT_STALE_AFTER = timedelta(minutes=30)
 LABEL = {"todo": "To Do", "planning": "Planning", "decomposition": "Decomposition",
          "in-progress": "In progress", "implementation": "Implementation", "ai-review": "AI review",
          "pr-review": "PR review", "testing": "Testing", "release-ready": "Release Ready",
-         "released": "Released"}
+         "released": "Released", "failed": "Failed", "blocked": "Blocked", "stalled": "Stalled"}
 STATUS_GLYPH = {"blocked": "[b red]◆ waiting[/]", "active": "[green]▶ running[/]",
                 "completed": "[yellow]✓ done[/]", None: "[dim]· idle[/]", "closed": "[dim]✕ closed[/]"}
 
@@ -64,25 +67,82 @@ def live_sessions() -> dict[str, dict]:
 
 
 def parse_duration(text) -> timedelta | None:
-    raise NotImplementedError
+    """'10m', '1h', '30s', '2d' -> positive timedelta; anything else -> None."""
+    m = re.fullmatch(r"\s*(\d+)\s*([smhd])\s*", str(text)) if text is not None else None
+    if not m or int(m.group(1)) <= 0:
+        return None
+    unit = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}[m.group(2)]
+    return timedelta(**{unit: int(m.group(1))})
 
 
 def stale_after(ws_dir: pathlib.Path) -> timedelta:
-    raise NotImplementedError
+    """board.stale_after of a workspace's flowy.yaml; DEFAULT_STALE_AFTER when missing, invalid or unreadable."""
+    try:
+        out = subprocess.run(["yq", "-r", '.board.stale_after // ""', str(ws_dir / "flowy.yaml")],
+                             capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return DEFAULT_STALE_AFTER
+    return (parse_duration(out.stdout.strip()) if out.returncode == 0 else None) or DEFAULT_STALE_AFTER
 
 
 def live_snapshot() -> tuple[dict[str, dict], bool]:
-    raise NotImplementedError
+    """(session id -> {id, status, window, foreground}, complete): complete only when every window tree was read."""
+    found: dict[str, dict] = {}
+    wl = agterm("window", "list")
+    complete = wl is not None
+    windows = [w["id"] for w in ((wl or {}).get("result") or {}).get("windows", []) if w.get("open")] or [None]
+    for wid in windows:
+        t = agterm("tree", *(["--window", wid] if wid else []))
+        if t is None:
+            complete = False
+            continue
+        for ws in ((t.get("result") or {}).get("tree") or {}).get("workspaces", []):
+            for s in ws.get("sessions", []):
+                fg = s.get("foreground") or []
+                info = {"id": s["id"], "status": s.get("status"), "window": wid, "foreground": fg}
+                found[s["id"].upper()] = info
+                for i, tok in enumerate(fg):
+                    if tok in ("--resume", "-r", "--session-id") and i + 1 < len(fg):
+                        found[fg[i + 1].upper()] = info
+    return found, complete
+
+
+def live_sessions() -> dict[str, dict]:
+    """session id (agterm or claude --resume/--session-id) -> {id, status, window} across all open windows."""
+    return live_snapshot()[0]
+
+
+def _age_exceeds(updated, threshold: timedelta, now: datetime | None) -> bool:
+    try:
+        ts = datetime.fromisoformat(str(updated).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    now = now or datetime.now()
+    if ts.tzinfo is None and now.tzinfo is not None:
+        ts = ts.astimezone()
+    elif ts.tzinfo is not None and now.tzinfo is None:
+        now = now.astimezone()
+    return now - ts > threshold
 
 
 def task_is_stale(task: dict, live: dict[str, dict], complete: bool, threshold: timedelta,
                   now: datetime | None = None) -> bool:
-    raise NotImplementedError
+    if task.get("stage") not in STALE_STAGES or not task.get("session") or not task.get("updated"):
+        return False
+    s = live.get(str(task["session"]).upper())
+    if s is None:
+        dead = complete  # absence proves death only in a complete snapshot
+    else:
+        dead = s.get("status") == "commandWait" and not s.get("foreground")
+    return dead and _age_exceeds(task["updated"], threshold, now)
 
 
 def stage_cell(task: dict, live: dict[str, dict], complete: bool, threshold: timedelta,
                now: datetime | None = None) -> str:
-    raise NotImplementedError
+    label = LABEL.get(task.get("stage"), task.get("stage") or "?")
+    if task_is_stale(task, live, complete, threshold, now):
+        label += " [yellow]stale?[/]"
+    return label
 
 
 def feature_cost(d: pathlib.Path) -> float:
@@ -99,6 +159,7 @@ def load_features() -> list[dict]:
     out = []
     dirs = sorted(WORKSPACES.glob("*/features/*/"))
     multi = len({d.parent.parent for d in dirs}) > 1
+    thresholds: dict[pathlib.Path, timedelta] = {}
     for d in dirs:
         sj, sm = d / "state.json", d / "state.md"
         if sj.exists():
@@ -114,6 +175,10 @@ def load_features() -> list[dict]:
         if multi:  # feature names may repeat across workspaces
             st["feature"] = f"{d.parent.parent.name}:{st['feature']}"
         st["_dir"] = d
+        ws = d.parent.parent
+        if ws not in thresholds:
+            thresholds[ws] = stale_after(ws)
+        st["_stale_after"] = thresholds[ws]
         st["_cost"] = feature_cost(d)
         out.append(st)
     return out
@@ -155,6 +220,7 @@ class Board(App):
         super().__init__()
         self.features: list[dict] = []
         self.live: dict[str, dict] = {}
+        self.live_complete = False
         self.expanded: set[str] = set()
         self.user_collapsed: set[str] = set()
         self.only_needs = False
@@ -176,7 +242,7 @@ class Board(App):
     # ---------- data ----------
     def action_refresh(self) -> None:
         self.features = load_features()
-        self.live = live_sessions()
+        self.live, self.live_complete = live_snapshot()
         for st in self.features:  # fold open the features that wait on the developer
             if st.get("needs") and st["feature"] not in self.user_collapsed:
                 self.expanded.add(st["feature"])
@@ -235,7 +301,7 @@ class Board(App):
                 pr = f"#{task['pr']}" if task.get("pr") else (task.get("branch") or "-")
                 note = "; ".join(x["text"] for x in tneeds) or (f"[dim]{task['note']}[/]" if task.get("note") else "")
                 t.add_row("[b red]●[/]" if tneeds else " ",
-                          f"    #{n} {task.get('title') or ''}", LABEL.get(task.get("stage"), task.get("stage") or "?"),
+                          f"    #{n} {task.get('title') or ''}", stage_cell(task, self.live, self.live_complete, st.get("_stale_after", DEFAULT_STALE_AFTER)),
                           pr, self.session_cell(task.get("session")), "", note, key=f"t:{name}:{n}")
                 self.rows[f"t:{name}:{n}"] = (st, n)
         self.sub_title = f"{len(feats)} features · {waiting} need you" + ("  [needs-you filter]" if self.only_needs else "")
