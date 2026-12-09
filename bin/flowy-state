@@ -326,6 +326,8 @@ def main():
                     die(f"task stage must be one of {' '.join(TASK_STAGES)}")
                 t[k] = int(v) if k == "pr" and v.isdigit() else v
             t["updated"] = now()
+        elif cmd == "stall-branch":
+            die("stall-branch: not implemented")
         elif cmd == "phase":
             if not args or args[0] not in PHASES:
                 die(f"phase must be one of {' '.join(PHASES)}")
