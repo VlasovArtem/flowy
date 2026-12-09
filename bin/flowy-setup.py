@@ -746,12 +746,12 @@ def claude_settings_plan(settings_path=None):
     st = json.loads(target.read_text()) if target.exists() else {}
     new = json.loads(json.dumps(st))
     hooks = new.setdefault("hooks", {})
-    def add_hook(event, matcher, command, timeout):
+    def add_hook(event, matcher, command, timeout, run_async=False):
         groups = hooks.setdefault(event, [])
-        if any(command.split()[-2 if command.endswith("record") else -1] in h.get("command", "")
+        if any(command.split()[-2 if command.endswith("record") else -1].strip('"') in h.get("command", "")
                for g in groups for h in g.get("hooks", [])):
             return
-        g = {"hooks": [{"type": "command", "command": command, "timeout": timeout}]}
+        g = {"hooks": [{"type": "command", "command": command, "timeout": timeout, **({"async": True} if run_async else {})}]}
         if matcher:
             g = {"matcher": matcher, **g}
         groups.append(g)
@@ -760,6 +760,9 @@ def claude_settings_plan(settings_path=None):
     add_hook("UserPromptSubmit", None, f"python3 -I {fl}/bin/flowy-fresh-guard.py", 5)
     add_hook("Stop", None, f"python3 -I {fl}/bin/flowy-cost.py record", 10)
     add_hook("SessionEnd", None, f"python3 -I {fl}/bin/flowy-cost.py record", 10)
+    state_hook = f'python3 -I "{fl}/bin/flowy-state-hook.py"'
+    add_hook("PostToolUse", "Bash", state_hook, 30, run_async=True)
+    add_hook("SessionEnd", None, state_hook, 10)
     dirs = new.setdefault("permissions", {}).setdefault("additionalDirectories", [])
     if str(FL) not in dirs:
         dirs.append(str(FL))
@@ -1103,7 +1106,7 @@ def interactive_init_wizard(o, saved_accounts, saved_agents, overrides):
         install_hooks = flowy_picker.confirm_toggle(
             "Install Claude Code hooks & permissions (~/.claude/settings.json)?",
             default=True,
-            hint="Already set up" if not hooks_changed else "Adds read-guard, fresh-guard, cost hooks and engine path",
+            hint="Already set up" if not hooks_changed else "Adds read-guard, fresh-guard, cost and board-state hooks and engine path",
         )
         flowy_picker.print_done("Claude hooks", "enabled" if install_hooks else "skipped")
     else:
