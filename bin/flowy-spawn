@@ -76,8 +76,16 @@ launch=$dir/launch-${name//[^A-Za-z0-9._-]/_}.sh
 chmod +x "$launch"
 if (( dry )); then cat "$launch"; exit 0; fi
 # Ledger of every session started here (ADR 0007): flowy-cost.py render lists the ones without a cost snapshot.
-python3 -I -c 'import json,sys,time; print(json.dumps(dict(zip(("spawn","name","step","role","provider","model","started"), sys.argv[1:7] + [int(time.time())]))))' \
-  "$spawn_id" "$name" "$step" "$role" "${${cmd:+exec}:-$provider}" "$model" >> "$dir/sessions.jsonl"
+# cwd, brief_sha256 and log_root let flowy-cost.py match Codex and agy session logs to this spawn (feature 73).
+# The adapters launch with "$(cat brief)", which strips trailing newlines: hash the same text.
+logroot=; case $provider in codex) logroot=${CODEX_HOME:-} ;; agy) logroot=$HOME ;; esac
+[[ -n $cmd ]] && logroot=
+python3 -I -c 'import hashlib,json,sys,time
+try: sha = hashlib.sha256(open(sys.argv[8], "rb").read().rstrip(b"\n")).hexdigest() if sys.argv[8] else ""
+except OSError: sha = ""
+if sys.argv[8] and sha == hashlib.sha256(b"").hexdigest(): sha = ""
+print(json.dumps(dict(zip(("spawn","name","step","role","provider","model","started","cwd","brief_sha256","log_root"), sys.argv[1:7] + [int(time.time())] + [sys.argv[7], sha, sys.argv[9]]))))' \
+  "$spawn_id" "$name" "$step" "$role" "${${cmd:+exec}:-$provider}" "$model" "${repo:A}" "${brief:+${brief:A}}" "$logroot" >> "$dir/sessions.jsonl"
 if (( top )); then place=(--after "$AGTERM_SESSION_ID"); else place=(--parent "$AGTERM_SESSION_ID"); fi
 out=$(agtermctl session new "${place[@]}" --no-select --wait --name "$name" --cwd "$repo" --json --command "$launch")
 print -r -- "$out" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print((d.get("result") or {}).get("id") or d)'
