@@ -199,6 +199,10 @@ class FlowyAccountsTest(unittest.TestCase):
         }
         args = types.SimpleNamespace(yes=False, second_reviewer=None, second_model=None,
                                      implementer=None, judge=None, agent_role=["second_reviewer:agy"])
+        for name, module in (("load_global_roles", setup), ("workspace_accounts", setup.flowy_accounts)):
+            isolated = patch.object(module, name, return_value={})  # not the developer's real config
+            isolated.start()
+            self.addCleanup(isolated.stop)
         with patch.object(setup, "TTY", True), patch.object(setup.flowy_picker, "pick", return_value=0) as picker:
             roles = setup.workspace_roles(args, current)
         self.assertEqual(roles["runner"], current["coordinator"])

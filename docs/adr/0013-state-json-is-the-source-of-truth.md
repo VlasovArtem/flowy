@@ -3,7 +3,7 @@
 Status: Accepted
 Date: 2026-12-08
 Feature: board-state-sync
-Supersedes: - | Superseded by: -
+Supersedes: - | Superseded by: 0016 (in part)
 
 ## Context
 The board reads `state.json`, written only through `bin/flowy-state`. But every caller is a prose instruction to a model (coordinator.md, flowy-feature SKILL.md, flowy-pr-fixer, flowy-resume), so a missed update is neither enforced nor detected: tasks stay at `pr-review` after merge, `testing`/`release-ready`/`released` are never set, FAILED/BLOCKED and crashed sessions change nothing, and `state.md` (written by hand) and `state.json` can disagree. ADR 0006 plans `flowy-task-step` for the mechanical steps; ADR 0011 relies on `state.md` for handover (Next, AC map, checklist).

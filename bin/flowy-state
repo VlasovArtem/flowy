@@ -6,22 +6,28 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
   orchestrator [session-id [pane-id]]          record the feature's orchestrator/coordinator session
                                                (aliases: coordinator, session; default: this agterm session)
   stage <stage>                                feature stage: todo planning decomposition in-progress
-                                               release-ready released
+                                               release-ready released closed
+                                               (released and closed are not set here: use release / close)
   link [issue=<n>] [repo=<owner/name>] [--force]
                                                record the feature's GitHub issue / repo (github_repo is
                                                resolved from the workspace when unset); --force overwrites
   task <n> key=value ...                       set task fields: stage title issue pr branch base session note
                                                (pr accepts a number or a GitHub PR URL; issue/pr "" clears)
                                                task stages: todo implementation ai-review pr-review
-                                               testing release-ready released failed blocked stalled
+                                               testing release-ready merged released failed blocked
+                                               stalled closed (released and closed: use release / close)
   stall-branch <branch> [--session id]         mark the active (implementation, ai-review) tasks of a branch
                                                stalled; used by the SessionEnd hook, no-op when none matches
   phase <name>                                 feature phase: specs plan approved running waiting-review
                                                fixing merged synced done (shown as Phase: in state.md)
   need <id> <text> [--task n]                  something waits on the developer (shown as ● in the board)
   done <id>                                    that thing is resolved
-  sync                                         reconcile state.json with GitHub PRs, session liveness,
-                                               feature stage, and state.md (gh and agtermctl run lock-free)
+  release                                      ship: every merged task and the feature become released
+                                               (all tasks must be merged, released or closed)
+  sync [--pr-states FILE]                      reconcile state.json with GitHub PRs, session liveness,
+                                               feature stage, and state.md (gh and agtermctl run lock-free);
+                                               FILE is `gh pr list --json number,state,mergedAt` output,
+                                               read instead of calling gh
   show                                         print state.json
 
 Every write also regenerates the Phase: line and the task table of state.md (when present) from
@@ -30,9 +36,10 @@ gh timeout for sync: FLOWY_GH_TIMEOUT seconds (10).
 """
 import datetime, fcntl, json, math, os, pathlib, re, shutil, subprocess, sys, time
 
-FEATURE_STAGES = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released"]
-TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "release-ready", "released",
-              "failed", "blocked", "stalled"]
+FEATURE_STAGES = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released", "closed"]
+TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "release-ready", "merged", "released",
+              "failed", "blocked", "stalled", "closed"]
+TERMINAL_TASK = ("merged", "released", "closed")
 PHASES = ["specs", "plan", "approved", "running", "waiting-review", "fixing", "merged", "synced", "done"]
 MD_COLUMNS = ["Task", "Phase", "Branch", "PR", "Validation", "Review", "Cost"]
 TASK_FIELDS = {"stage", "title", "issue", "pr", "branch", "base", "session", "note"}
@@ -173,12 +180,12 @@ def lock_exclusive(lock):
 
 def derive_feature_stage(tasks, current):
     """Feature stage implied by the task stages (pure); `current` when the tasks say nothing."""
-    if not tasks:
+    if current in ("released", "closed"):
         return current
-    stages = {t.get("stage") or "todo" for t in tasks.values()}
-    if stages == {"released"}:
-        return "released"
-    if stages <= {"release-ready", "released"}:
+    stages = {t.get("stage") or "todo" for t in tasks.values()} - {"closed"}
+    if not stages:
+        return current
+    if stages <= {"merged", "released"}:
         return "release-ready"
     if stages == {"todo"}:
         return current
@@ -243,26 +250,40 @@ def fetch_live_sessions():
         return None
 
 
-def sync_feature(fdir):
+def sync_feature(fdir, pr_states=None):
     path = fdir / "state.json"
     if not path.exists():
         die("no state.json: run init first")
     st = json.loads(path.read_text())
+    if st.get("stage") in ("released", "closed"):
+        print("ok")
+        return
     tasks = st.get("tasks", {})
     snap = {n: dict(t) for n, t in tasks.items()}
     # lock-free facts
-    prs = {n: fetch_pr_state(t["pr"], st.get("repo")) for n, t in snap.items() if t.get("pr") not in (None, "")}
+    if pr_states is None:
+        def pr_state_of(pr):
+            return fetch_pr_state(pr, st.get("repo"))
+    else:
+        known = {str(p["number"]): "MERGED" if p.get("state") == "MERGED" or p.get("mergedAt") else p.get("state")
+                 for p in pr_states}
+
+        def pr_state_of(pr):
+            return known.get(str(pr))
+    prs = {n: pr_state_of(t["pr"]) for n, t in snap.items() if t.get("pr") not in (None, "")}
     live = None
     if any(t.get("stage") in ("implementation", "ai-review") and t.get("session") for t in snap.values()):
         live = fetch_live_sessions()
     proposed = {}
     for n, t in snap.items():
         stage, session, pr_state = t.get("stage"), t.get("session"), prs.get(n)
+        if stage in TERMINAL_TASK:
+            continue
         if pr_state == "MERGED":
-            proposed[n] = ("released", None)
+            proposed[n] = ("merged", None)
         elif pr_state == "CLOSED":
-            proposed[n] = ("failed", None)
-        elif pr_state == "OPEN" and stage not in ("testing", "release-ready", "pr-review", "released"):
+            proposed[n] = ("failed", f"PR #{t['pr']} closed unmerged")
+        elif pr_state == "OPEN" and stage not in ("testing", "release-ready", "pr-review"):
             proposed[n] = ("pr-review", None)
         elif live is not None and stage in ("implementation", "ai-review") and session and str(session).upper() not in live:
             proposed[n] = ("stalled", t.get("note") or f"session {session} dead")
@@ -319,6 +340,41 @@ def sync_feature(fdir):
     print("\n".join(changes) if changes else "ok")
 
 
+def load_pr_states(args):
+    """Entries with an int `number` from the --pr-states file, or None without the flag; exit 1 on a bad file."""
+    if "--pr-states" not in args:
+        return None
+    try:
+        i = args.index("--pr-states") + 1
+        if i >= len(args):
+            raise ValueError("no file given")
+        data = json.loads(pathlib.Path(args[i]).read_text())
+        if not isinstance(data, list):
+            raise ValueError("not a list")
+    except (OSError, ValueError) as e:
+        print(f"bad --pr-states file: {e}", file=sys.stderr)
+        sys.exit(1)
+    return [p for p in data if isinstance(p, dict) and type(p.get("number")) is int]
+
+
+def release(st):
+    """Move every merged task and the feature to released; exit 1 (state untouched) when it can't ship."""
+    tasks = st.get("tasks", {})
+    stages = {n: t.get("stage") or "todo" for n, t in tasks.items()}
+    if all(s == "closed" for s in stages.values()):
+        print("nothing to release", file=sys.stderr)
+        sys.exit(1)
+    for n in sorted(stages, key=lambda k: (not k.isdigit(), int(k) if k.isdigit() else 0, k)):
+        if stages[n] not in TERMINAL_TASK:
+            print(f"not release-ready: task {n} is {stages[n]}", file=sys.stderr)
+            sys.exit(1)
+    for n, t in tasks.items():
+        if stages[n] == "merged":
+            t["stage"] = "released"
+            t["updated"] = now()
+    st["stage"] = "released"
+
+
 def main():
     if len(sys.argv) < 3:
         print(__doc__, file=sys.stderr)
@@ -328,7 +384,7 @@ def main():
     if not fdir.is_dir():
         die(f"no feature folder {fdir}")
     if cmd == "sync":
-        sync_feature(fdir)
+        sync_feature(fdir, load_pr_states(args))
         return
     path = fdir / "state.json"
     with open(fdir / ".state.lock", "w") as lock:
@@ -398,6 +454,8 @@ def main():
         elif cmd == "stage":
             if not args or args[0] not in FEATURE_STAGES:
                 die(f"feature stage must be one of {' '.join(FEATURE_STAGES)}")
+            if args[0] in ("released", "closed"):
+                die("use release / close")
             st["stage"] = args[0]
         elif cmd == "task":
             if not args:
@@ -411,6 +469,8 @@ def main():
                     die(f"unknown task field {k} ({' '.join(sorted(TASK_FIELDS))})")
                 if k == "stage" and v not in TASK_STAGES:
                     die(f"task stage must be one of {' '.join(TASK_STAGES)}")
+                if k == "stage" and v in ("released", "closed"):
+                    die("use release / close")
                 try:
                     if k == "pr":
                         v = parse_pr(v, st.get("github_repo"))
@@ -436,6 +496,8 @@ def main():
             for t in hit:
                 t["stage"] = "stalled"
                 t["updated"] = now()
+        elif cmd == "release":
+            release(st)
         elif cmd == "phase":
             if not args or args[0] not in PHASES:
                 die(f"phase must be one of {' '.join(PHASES)}")
