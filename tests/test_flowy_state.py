@@ -402,6 +402,30 @@ class StateTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual([t["stage"] for t in self.state()["tasks"].values()], ["released", "released"])
 
+    def test_task_write_refused_on_closed(self):
+        self.init()
+        self.put_state(["todo", "closed"], "in-progress")
+        before = (self.dir / "state.json").read_bytes()
+        for kv in ("stage=pr-review", "pr=9", "branch=x"):
+            with self.subTest(kv=kv):
+                r = self.st("task", "2", kv)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("task 2 is closed", r.stderr)
+                self.assertEqual((self.dir / "state.json").read_bytes(), before)
+        r = self.st("task", "2", "note=x")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        t = self.state()["tasks"]["2"]
+        self.assertEqual((t["stage"], t["note"]), ("closed", "x"))
+
+    def test_stage_refused_on_closed_feature(self):
+        self.init()
+        self.put_state(["closed"], "closed")
+        before = (self.dir / "state.json").read_bytes()
+        r = self.st("stage", "in-progress")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("feature is closed", r.stderr)
+        self.assertEqual((self.dir / "state.json").read_bytes(), before)
+
 
 if __name__ == "__main__":
     unittest.main()
