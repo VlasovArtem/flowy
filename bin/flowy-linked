@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import fcntl
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -475,9 +477,17 @@ def _load_linked_context(ctx_path: Path, ws_name: str) -> dict:
         data.setdefault("workspace", ws_name)
     data.setdefault("updated_at", "")
     for key in ("citations", "unresolved_checks", "follow_ups"):
-        if not isinstance(data.get(key), list):
+        if key not in data:
             data[key] = []
+        elif not isinstance(data[key], list) or any(not isinstance(item, dict) for item in data[key]):
+            raise CliError(f"invalid {ctx_path}: '{key}' must be a list of objects")
     return data
+
+
+def _validate_full_sha(sha: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{40}", sha, re.IGNORECASE):
+        raise CliError(f"invalid commit SHA (expected 40-char hex): {sha!r}")
+    return sha
 
 
 def cmd_record(args: argparse.Namespace) -> int:
@@ -488,13 +498,12 @@ def cmd_record(args: argparse.Namespace) -> int:
 
     ws_name = _derive_workspace_name(feature_dir, args.ws)
     ctx_path = feature_dir / "linked-context.json"
-    data = _load_linked_context(ctx_path, ws_name)
 
     if args.kind == "citation":
         target_key = "citations"
         item = {
             "workspace": _require_nonempty(args.workspace, "--workspace"),
-            "sha": _require_nonempty(args.sha, "--sha"),
+            "sha": _validate_full_sha(_require_nonempty(args.sha, "--sha")),
             "path": validate_relpath(_require_nonempty(args.path, "--path")),
             "summary": _require_nonempty(args.summary, "--summary"),
         }
@@ -516,34 +525,42 @@ def cmd_record(args: argparse.Namespace) -> int:
             "summary": _require_nonempty(args.summary, "--summary"),
         }
 
-    if item not in data[target_key]:
-        data[target_key].append(item)
-    data["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    run_dir = feature_dir / ".run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = run_dir / "linked-context.lock"
+    with lock_path.open("a", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        data = _load_linked_context(ctx_path, ws_name)
+        if item not in data[target_key]:
+            data[target_key].append(item)
+        data["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=feature_dir,
-            prefix=".linked-context-",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp:
-            tmp_path = Path(tmp.name)
-            json.dump(data, tmp, indent=2)
-            tmp.write("\n")
-        os.replace(tmp_path, ctx_path)
-    except OSError as err:
-        if tmp_path is not None and tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
-        raise CliError(f"failed to write {ctx_path}: {err}") from err
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=feature_dir,
+                prefix=".linked-context-",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp:
+                tmp_path = Path(tmp.name)
+                json.dump(data, tmp, indent=2)
+                tmp.write("\n")
+            os.replace(tmp_path, ctx_path)
+        except OSError as err:
+            if tmp_path is not None and tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+            raise CliError(f"failed to write {ctx_path}: {err}") from err
     return 0
 
 
 def cmd_context(args: argparse.Namespace) -> int:
     """Read <feature-dir>/linked-context.json."""
     feature_dir = Path(args.feature_dir).resolve()
+    if not feature_dir.is_dir():
+        raise CliError(f"feature directory not found: {feature_dir}")
     ws_name = _derive_workspace_name(feature_dir, None)
     data = _load_linked_context(feature_dir / "linked-context.json", ws_name)
     if args.json:
@@ -553,14 +570,16 @@ def cmd_context(args: argparse.Namespace) -> int:
     print(f"# Linked workspace context ({data.get('workspace') or feature_dir.name})")
     print("## Citations")
     for c in data["citations"]:
-        loc = f"{c['path']}:{c['lines']}" if c.get("lines") else c["path"]
-        print(f"- {c['workspace']}@{c['sha']} {loc} - {c['summary']}")
+        path = c.get("path", "")
+        lines = c.get("lines")
+        loc = f"{path}:{lines}" if lines else path
+        print(f"- {c.get('workspace', '')}@{c.get('sha', '')} {loc} - {c.get('summary', '')}")
     print("## Unresolved checks")
     for u in data["unresolved_checks"]:
-        print(f"- {u['workspace']} ({u['kind']}): {u['message']}")
+        print(f"- {u.get('workspace', '')} ({u.get('kind', '')}): {u.get('message', '')}")
     print("## Follow-ups")
     for f in data["follow_ups"]:
-        print(f"- {f['workspace']}: {f['summary']}")
+        print(f"- {f.get('workspace', '')}: {f.get('summary', '')}")
     return 0
 
 

@@ -10,7 +10,7 @@ from pathlib import Path
 from tests.helpers import ROOT
 
 FAKE_AGENT = r"""#!/usr/bin/env python3
-import json, os, sys
+import json, os, subprocess, sys
 from pathlib import Path
 
 name = Path(sys.argv[0]).name
@@ -40,6 +40,13 @@ elif os.environ.get("FLOWY_TEST_PLAN_STATUS"):
         (feature / "tasks/1/0_plan.md").write_text("# Task\n")
         if status == "approved":
             (feature / "state.md").write_text("Phase: approved\n\n## Next\nrun task 1\n")
+            if os.environ.get("FLOWY_TEST_RECORD_FOLLOWUP"):
+                subprocess.run(
+                    [str(Path(handoff["engine"]) / "bin" / "flowy-linked"), "record", str(feature),
+                     "--kind", "follow-up", "--workspace", "billing",
+                     "--summary", os.environ["FLOWY_TEST_RECORD_FOLLOWUP"]],
+                    check=True,
+                )
 """
 
 
@@ -232,6 +239,25 @@ class LinkedWorkflowTest(unittest.TestCase):
         self.assertEqual(empty_data["unresolved_checks"], [])
         self.assertEqual(empty_data["follow_ups"], [])
 
+        # Negative / failure-path checks for record
+        missing_sha = self.run_linked(
+            "record", str(self.feature), "--kind", "citation",
+            "--workspace", "billing", "--path", "consumers/limits.py", "--summary", "x",
+        )
+        self.assertNotEqual(missing_sha.returncode, 0)
+        mutable_sha = self.run_linked(
+            "record", str(self.feature), "--kind", "citation",
+            "--workspace", "billing", "--sha", "HEAD",
+            "--path", "consumers/limits.py", "--summary", "x",
+        )
+        self.assertNotEqual(mutable_sha.returncode, 0)
+        traversing_path = self.run_linked(
+            "record", str(self.feature), "--kind", "citation",
+            "--workspace", "billing", "--sha", self.billing_sha,
+            "--path", "../x", "--summary", "x",
+        )
+        self.assertNotEqual(traversing_path.returncode, 0)
+
     def test_two_repo_fixture_discovers_dependency_and_preserves_evidence_on_resume(self):
         listed = self.run_linked("list", "--ws", str(self.orders_ws), "--json")
         self.assertEqual(listed.returncode, 0, listed.stderr)
@@ -281,8 +307,9 @@ class LinkedWorkflowTest(unittest.TestCase):
         self.assertEqual(plan_handoff["linked_context"]["citations"][0]["sha"], self.billing_sha)
         self.assertEqual(plan_handoff["linked_context"]["citations"][0]["path"], "consumers/limits.py")
 
-        # Planning -> execution handoff refresh
+        # Planning -> execution handoff refresh (planner records follow-up before handoff)
         self.env["FLOWY_TEST_PLAN_STATUS"] = "approved"
+        self.env["FLOWY_TEST_RECORD_FOLLOWUP"] = "Add schema test in billing"
         res_exec = self.run_flowy("resume", self.feature.name, "--agent=codex_1")
         self.assertEqual(res_exec.returncode, 0, res_exec.stderr)
         exec_handoff = json.loads(handoff_path.read_text())
@@ -291,6 +318,10 @@ class LinkedWorkflowTest(unittest.TestCase):
         self.assertEqual(exec_handoff["linked_context"]["citations"][0]["workspace"], "billing")
         self.assertEqual(exec_handoff["linked_context"]["citations"][0]["sha"], self.billing_sha)
         self.assertEqual(exec_handoff["linked_context"]["citations"][0]["lines"], "1-3")
+        self.assertEqual(exec_handoff["linked_context"]["follow_ups"], [{
+            "workspace": "billing",
+            "summary": "Add schema test in billing",
+        }])
 
     def test_two_repo_fixture_handles_missing_linked_checkout(self):
         contracts_ws = self.engine / "workspaces" / "contracts"
@@ -341,9 +372,8 @@ class LinkedWorkflowTest(unittest.TestCase):
 
         doctor = self.run_flowy("doctor")
         self.assertEqual(doctor.returncode, 1)
-        combined = doctor.stdout + "\n" + doctor.stderr
-        self.assertIn("FAIL", combined)
-        self.assertIn("contracts", combined)
+        self.assertIn("FAIL [orders] linked_workspaces (contracts)", doctor.stdout)
+        self.assertNotIn("FAIL [orders] linked_workspaces (billing)", doctor.stdout)
 
         res_resume = self.run_flowy("resume", self.feature.name, "--agent=codex_1")
         self.assertEqual(res_resume.returncode, 0, res_resume.stderr)
@@ -352,6 +382,14 @@ class LinkedWorkflowTest(unittest.TestCase):
         self.assertEqual(len(handoff["linked_context"]["citations"]), 1)
         self.assertEqual(handoff["linked_context"]["unresolved_checks"][0]["workspace"], "contracts")
         self.assertEqual(handoff["linked_context"]["unresolved_checks"][0]["kind"], diag["kind"])
+
+        # flowy-resume tolerates corrupt/non-dict linked-context.json
+        for bad_payload in ("{not valid json", "[]"):
+            (self.feature / "linked-context.json").write_text(bad_payload)
+            res_bad = self.run_flowy("resume", self.feature.name, "--agent=codex_1")
+            self.assertEqual(res_bad.returncode, 0, res_bad.stderr)
+            bad_handoff = json.loads((self.feature / ".run" / "resume-handoff.json").read_text())
+            self.assertNotIn("linked_context", bad_handoff)
 
 
 if __name__ == "__main__":
