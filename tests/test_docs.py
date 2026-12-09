@@ -91,6 +91,21 @@ class VersionDocsTest(unittest.TestCase):
         readme = (ROOT / "README.md").read_text()
         for needle in ("FLOWY_NO_UPDATE_CHECK", "update_check", "~/.config/flowy"):
             self.assertIn(needle, readme)
+        self.assertIn("flowy: X is available (installed Y); run git -C <root> pull, then flowy doctor", readme)
+
+    def test_update_notice_usage_and_adr(self):
+        readme = (ROOT / "README.md").read_text()
+        code, usage = run("flowy", cwd=ROOT)
+        adr = (ROOT / "docs" / "adr" / "0014-update-refresh-only-on-ttys.md").read_text()
+        adr12 = ADR12.read_text()
+        indexed = [line for line in ADR_README.read_text().splitlines() if "| [0014](" in line]
+        self.assertIn("board notice may be hidden", readme)
+        self.assertEqual(code, 2)
+        self.assertTrue(any("update notice" in line.lower() for line in usage), usage)
+        self.assertIn("Status: Accepted", adr)
+        self.assertEqual(len(indexed), 1)
+        self.assertIn("| Accepted |", indexed[0])
+        self.assertIn("ADR 0014", adr12)
 
     def test_readme_release(self):
         readme = (ROOT / "README.md").read_text()
