@@ -7,7 +7,11 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                (aliases: coordinator, session; default: this agterm session)
   stage <stage>                                feature stage: todo planning decomposition in-progress
                                                release-ready released
-  task <n> key=value ...                       set task fields: stage title pr branch base session note
+  link [issue=<n>] [repo=<owner/name>] [--force]
+                                               record the feature's GitHub issue / repo (github_repo is
+                                               resolved from the workspace when unset); --force overwrites
+  task <n> key=value ...                       set task fields: stage title issue pr branch base session note
+                                               (pr accepts a number or a GitHub PR URL; issue/pr "" clears)
                                                task stages: todo implementation ai-review pr-review
                                                testing release-ready released failed blocked stalled
   stall-branch <branch> [--session id]         mark the active (implementation, ai-review) tasks of a branch
@@ -31,7 +35,7 @@ TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "r
               "failed", "blocked", "stalled"]
 PHASES = ["specs", "plan", "approved", "running", "waiting-review", "fixing", "merged", "synced", "done"]
 MD_COLUMNS = ["Task", "Phase", "Branch", "PR", "Validation", "Review", "Cost"]
-TASK_FIELDS = {"stage", "title", "pr", "branch", "base", "session", "note"}
+TASK_FIELDS = {"stage", "title", "issue", "pr", "branch", "base", "session", "note"}
 
 
 def now():
@@ -52,6 +56,43 @@ SEPARATOR = re.compile(r"^\|[\s:|-]+\|?$")
 
 def cell(c):
     return re.sub(r"[\r\n]+", " ", str(c)).replace("|", "/")
+
+
+REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+PR_URL_RE = re.compile(r"^https?://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/pull/(\d+)/?$")
+
+
+def parse_pos_int(val, field):
+    if not re.fullmatch(r"[0-9]+", str(val)) or int(val) <= 0:
+        raise ValueError(f"{field} must be a positive integer, got {val!r}")
+    return int(val)
+
+
+def parse_pr(val, github_repo):
+    if val == "":
+        return ""
+    if re.fullmatch(r"[0-9]+", val):
+        return parse_pos_int(val, "pr")
+    m = PR_URL_RE.match(val)
+    if not m:
+        raise ValueError(f"pr must be a positive integer or a GitHub pull request URL, got {val!r}")
+    if github_repo and m.group(1).lower() != github_repo.lower():
+        raise ValueError(f"pr URL repo {m.group(1)} does not match github_repo {github_repo}")
+    return parse_pos_int(m.group(2), "pr")
+
+
+def resolve_github_repo(fdir):
+    """owner/name from `flowy ws github.repo` when fdir is a feature folder of a workspace, else None."""
+    try:
+        if fdir.parent.name != "features" or not (fdir.parent.parent / "flowy.yaml").is_file():
+            return None
+        flowy = shutil.which("flowy") or str(pathlib.Path(__file__).resolve().parent / "flowy")
+        env = dict(os.environ, FLOWY_WS=fdir.parent.parent.name)
+        r = subprocess.run([flowy, "ws", "github.repo"], capture_output=True, text=True, env=env, timeout=5)
+        val = r.stdout.strip() if r.returncode == 0 else ""
+        return val if REPO_RE.match(val) else None
+    except Exception:
+        return None
 
 
 def render_md(st, text):
@@ -309,6 +350,40 @@ def main():
                 st["budget_usd"] = float(opts["--budget"])
             if "--title" in opts:
                 st["title"] = opts["--title"]
+            if not st.get("github_repo"):
+                gr = resolve_github_repo(fdir)
+                if gr:
+                    st["github_repo"] = gr
+        elif cmd == "link":
+            force = "--force" in args
+            issue = repo = None
+            for a in args:
+                if a == "--force":
+                    continue
+                k, sep, v = a.partition("=")
+                if not sep or k not in ("issue", "repo"):
+                    die("link [issue=<n>] [repo=<owner/name>] [--force]")
+                if k == "issue":
+                    try:
+                        issue = parse_pos_int(v, "issue")
+                    except ValueError as e:
+                        die(str(e))
+                else:
+                    if not REPO_RE.match(v):
+                        die(f"repo must look like owner/name, got {v!r}")
+                    repo = v
+            if issue is not None and st.get("issue") and st["issue"] != issue and not force:
+                die(f"issue already linked to {st['issue']}; use --force to change")
+            if repo is not None and st.get("github_repo") and st["github_repo"] != repo and not force:
+                die(f"github_repo already {st['github_repo']}; use --force to change")
+            if issue is not None:
+                st["issue"] = issue
+            if repo is not None:
+                st["github_repo"] = repo
+            if not st.get("github_repo"):
+                gr = resolve_github_repo(fdir)
+                if gr:
+                    st["github_repo"] = gr
         elif cmd in ("orchestrator", "coordinator", "session"):
             st["orchestrator"] = {"session": args[0] if args else os.environ.get("AGTERM_SESSION_ID"),
                                   "pane": args[1] if len(args) > 1 else (None if args else os.environ.get("AGTERM_PANE_ID"))}
@@ -326,7 +401,17 @@ def main():
                     die(f"unknown task field {k} ({' '.join(sorted(TASK_FIELDS))})")
                 if k == "stage" and v not in TASK_STAGES:
                     die(f"task stage must be one of {' '.join(TASK_STAGES)}")
-                t[k] = int(v) if k == "pr" and v.isdigit() else v
+                try:
+                    if k == "pr":
+                        v = parse_pr(v, st.get("github_repo"))
+                    elif k == "issue":
+                        v = parse_pos_int(v, "issue") if v != "" else ""
+                except ValueError as e:
+                    die(str(e))
+                if k == "issue" and v == "":
+                    t.pop("issue", None)
+                else:
+                    t[k] = v
             t["updated"] = now()
         elif cmd == "stall-branch":
             if not args:
