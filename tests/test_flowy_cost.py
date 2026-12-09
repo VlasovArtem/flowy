@@ -1,10 +1,20 @@
+import importlib.util
 import json
 import subprocess
+import sys
 import tempfile
 import unittest
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 from tests.helpers import BIN, write
+
+sys.path.insert(0, str(BIN))
+import flowy_cost_readers as fcr  # noqa: E402
+
+_loader = SourceFileLoader("flowy_cost", str(BIN / "flowy-cost.py"))
+fc = importlib.util.module_from_spec(importlib.util.spec_from_loader("flowy_cost", _loader))
+_loader.exec_module(fc)
 
 
 def snap(sid, spawn, usd, model="claude-sonnet-5-5"):
@@ -12,9 +22,31 @@ def snap(sid, spawn, usd, model="claude-sonnet-5-5"):
     return json.dumps({"session_id": sid, "spawn": spawn, "step": "review", "models": {model: t}, "usd": usd or 0})
 
 
-def render(d):
-    subprocess.run([str(BIN / "flowy-cost.py"), "render", str(d)], check=True, capture_output=True)
+def render(d, *flags):
+    subprocess.run([str(BIN / "flowy-cost.py"), "render", str(d), *flags], check=True, capture_output=True)
     return (Path(d) / "cost.md").read_text()
+
+
+def mk(sid, usd, step="review", model="claude-sonnet-5-5", **extra):
+    """A snapshot dict: 15 tokens for `model`; `step=None` leaves the key out; extra keys go on the snapshot."""
+    t = {"input": 10, "output": 5, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0, "usd": usd}
+    s = {"session_id": sid, "models": {model: t}, "usd": usd or 0, **extra}
+    if step is not None:
+        s["step"] = step
+    return json.dumps(s)
+
+
+def section(md, title):
+    """The lines of the table that follows the heading line starting with `title`."""
+    lines = md.splitlines()
+    i = next(n for n, line in enumerate(lines) if line.startswith(title))
+    out = []
+    for line in lines[i + 1:]:
+        if out and not line.startswith("|"):
+            break
+        if line.startswith("|"):
+            out.append(line)
+    return out
 
 
 class FlowyCostTest(unittest.TestCase):
@@ -84,6 +116,170 @@ class FlowyCostTest(unittest.TestCase):
         out = subprocess.run([str(BIN / "flowy-findings"), "report", str(feats)], capture_output=True, text=True, check=True).stdout
         self.assertRegex(out, r"\| medium \| plan \| security \| 20 \| 20 \| 20 \| 0 \| drop candidate \|")
         self.assertRegex(out, r"\| medium \| plan \| technical \| 20 \| 20 \| 20 \| 20 \| keep \|")
+
+    def cost_json(self, d=None, *flags):
+        r = subprocess.run([str(BIN / "flowy-cost.py"), "render", str(d or self.d), "--json", *flags],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_render_by_provider_and_role(self):
+        self.ledger({"spawn": "c-1", "name": "c", "step": "review", "role": "reviewer", "provider": "codex", "model": "gpt-5"},
+                    {"spawn": "a-1", "name": "a", "step": "implement", "role": "builder", "provider": "claude", "model": "m"})
+        write(self.d, "tasks/1/cost/c.json", mk("c", 2.0, spawn="c-1", provider="codex", role="reviewer", model="gpt-5"))
+        write(self.d, "tasks/1/cost/k.json", mk("k", 1.0, step="implementer"))
+        write(self.d, "tasks/1/cost/o.json", mk("o", 3.0, step="orchestrator"))
+        write(self.d, "tasks/1/cost/n.json", mk("n", 0.5, step=None))
+        write(self.d, "tasks/1/cost/l.json", mk("l", 0.25, step="implement", spawn="a-1"))
+        md = render(self.d)
+        prov = section(md, "By provider")
+        self.assertTrue(any(r.startswith("| codex |") for r in prov), prov)
+        self.assertTrue(any(r.startswith("| claude |") for r in prov), prov)
+        roles = {r.split("|")[1].strip() for r in section(md, "By role")}
+        self.assertTrue({"reviewer", "implementer", "orchestrator", "unknown", "builder"} <= roles, roles)
+        js = self.cost_json()
+        by_role = {r["role"]: r for r in js["by_role"]}
+        by_prov = {r["provider"]: r for r in js["by_provider"]}
+        self.assertEqual(by_role["implementer"]["usd"], 1.0)
+        self.assertEqual(by_role["orchestrator"]["usd"], 3.0)
+        self.assertEqual(by_role["unknown"]["usd"], 0.5)
+        self.assertEqual(by_role["builder"]["usd"], 0.25)
+        self.assertEqual(by_prov["codex"]["usd"], 2.0)
+        self.assertEqual(by_prov["claude"]["usd"], 4.75)
+
+    def test_coverage_counts(self):
+        self.ledger({"spawn": "c-1", "name": "c1", "step": "review", "provider": "codex", "model": "gpt"},
+                    {"spawn": "c-2", "name": "c2", "step": "review", "provider": "codex", "model": "gpt"},
+                    {"spawn": "c-2", "name": "c2", "step": "review", "provider": "codex", "model": "gpt"},
+                    {"spawn": "x-1", "name": "t", "step": "validate", "provider": "exec", "model": ""})
+        write(self.d, "tasks/1/cost/c1.json", mk("c1", None, spawn="c-1", provider="codex", model="gpt-9"))
+        write(self.d, "tasks/1/cost/c2.json", mk("c2", 0.5, spawn="c-2", provider="codex", model="gpt-9", partial=True))
+        cov = self.cost_json()["coverage"]
+        self.assertEqual(cov["codex"], {"spawned": 2, "counted": 2, "priced": 1, "unpriced": 1, "partial": 1})
+        self.assertNotIn("exec", cov)
+
+    def test_unpriced_never_zero(self):
+        write(self.d, "tasks/1/cost/a.json", mk("a", 1.5))
+        write(self.d, "tasks/1/cost/u.json", mk("u", None, model="gpt-9", provider="codex"))
+        md = render(self.d)
+        self.assertIn("unpriced", md)
+        self.assertIn("not counted", md)
+        self.assertIn("API-equivalent total: $1.50", md)
+        js = self.cost_json()
+        self.assertEqual(js["total"], 1.5)
+        codex = next(r for r in js["by_provider"] if r["provider"] == "codex")
+        self.assertIsNone(codex["usd"])
+
+    def test_total_includes_partial_priced(self):
+        self.ledger({"spawn": "c-1", "name": "c1", "step": "review", "provider": "codex", "model": "gpt"},
+                    {"spawn": "c-2", "name": "c2", "step": "review", "provider": "codex", "model": "gpt"})
+        write(self.d, "tasks/1/cost/c1.json", mk("c1", 1.0, spawn="c-1", provider="codex", model="gpt-9"))
+        write(self.d, "tasks/1/cost/c2.json", mk("c2", 0.5, spawn="c-2", provider="codex", model="gpt-9", partial=True))
+        js = self.cost_json()
+        self.assertEqual(js["total"], 1.5)
+        self.assertEqual(js["coverage"]["codex"]["partial"], 1)
+        self.assertIn("API-equivalent total: $1.50", (self.d / "cost.md").read_text())
+
+    def test_sessions_flag(self):
+        write(self.d, "tasks/1/cost/a.json", mk("a", 1.0, provider="codex", role="reviewer", first_ts=1000, last_ts=1090))
+        write(self.d, "tasks/1/cost/b.json", mk("b", 2.0, provider="claude", role="orchestrator", step="orchestrator"))
+        plain = render(self.d)
+        self.assertNotIn("Sessions\n", plain)
+        self.assertFalse(any(line.startswith("Sessions") for line in plain.splitlines()))
+        md = render(self.d, "--sessions")
+        rows = section(md, "Sessions")
+        self.assertIn("Billing", rows[0])
+        ra = next(r for r in rows if "| reviewer |" in r)
+        rb = next(r for r in rows if "| orchestrator |" in r)
+        self.assertIn("1m30s", ra)
+        self.assertIn("n/a", rb)
+        js = self.cost_json(None, "--sessions")
+        by = {s["role"]: s for s in js["sessions"]}
+        self.assertEqual(by["reviewer"]["duration"], 90)
+        self.assertIsNone(by["orchestrator"]["duration"])
+        self.assertEqual({"step", "role", "provider", "model", "duration", "tokens", "usd", "billing"}, set(by["reviewer"]))
+
+    def test_reasoning_not_billed(self):
+        pricing = fc.load_pricing()
+        base = {"input": 1000, "output": 500, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0}
+        a, b = {"claude-sonnet-5-5": dict(base)}, {"claude-sonnet-5-5": dict(base, reasoning=500)}
+        self.assertEqual(fc.price(a, pricing), fc.price(b, pricing))
+        self.assertEqual(a["claude-sonnet-5-5"]["usd"], b["claude-sonnet-5-5"]["usd"])
+        t = dict(base, usd=0.0105, reasoning=500)
+        write(self.d, "tasks/1/cost/r.json", json.dumps({"session_id": "r", "step": "review", "models": {"gpt-9": t}, "usd": 0.0105}))
+        md = render(self.d)
+        self.assertIn("of which reasoning 500", md)
+        self.assertIn("API-equivalent total: $0.01", md)
+
+    def test_billing_label(self):
+        write(self.d, "tasks/1/cost/a.json", mk("a", 1.0, provider="codex", model="gpt-a", billing="subscription"))
+        write(self.d, "tasks/1/cost/b.json", mk("b", 2.0, provider="codex", model="gpt-b", billing="API-equivalent"))
+        write(self.d, "tasks/1/cost/c.json", mk("c", 3.0, provider="claude"))
+        md = render(self.d)
+        rows = section(md, "By model")
+        ra = next(r for r in rows if "gpt-a" in r)
+        rb = next(r for r in rows if "gpt-b" in r)
+        self.assertRegex(ra, r"\| 15 \|.*\| subscription \|")
+        self.assertRegex(rb, r"\| 15 \|.*\| API-equivalent \|")
+        prov = {r.split("|")[1].strip(): r for r in section(md, "By provider")}
+        self.assertIn("| mixed |", prov["codex"])
+        self.assertIn("| API-equivalent |", prov["claude"])
+        js = self.cost_json()
+        self.assertEqual({r["provider"]: r["billing"] for r in js["by_provider"]},
+                         {"codex": "mixed", "claude": "API-equivalent"})
+
+    def test_json_matches_md(self):
+        write(self.d, "tasks/1/cost/a.json", mk("a", 1.23456789, provider="codex"))
+        write(self.d, "tasks/1/cost/b.json", mk("b", 2.0, step="implement"))
+        r = subprocess.run([str(BIN / "flowy-cost.py"), "render", str(self.d), "--json"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        js = json.loads(r.stdout)  # stdout is JSON only
+        for k in ("total", "by_step", "by_provider", "by_role", "by_model", "sessions", "coverage"):
+            self.assertIn(k, js)
+        self.assertEqual(js["total"], round(1.23456789 + 2.0, 4))
+        self.assertIn(1.2346, [row["usd"] for row in js["by_step"]])
+        md = (self.d / "cost.md").read_text()
+        self.assertIn(f"API-equivalent total: $%.2f" % js["total"], md)
+        # flags are order-free
+        r = subprocess.run([str(BIN / "flowy-cost.py"), "render", "--json", str(self.d), "--sessions"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(json.loads(r.stdout)["sessions"])
+
+    def test_render_without_dir_is_usage_error(self):
+        r = subprocess.run([str(BIN / "flowy-cost.py"), "render"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("usage", r.stderr)
+
+    def test_hook_path_no_readers(self):
+        called = []
+        fcr.READERS["boom"] = lambda root: called.append(root) or 1 / 0
+        try:
+            write(self.d, "tasks/1/cost/a.json", mk("a", 1.0))
+            fc.render(self.d)
+        finally:
+            fcr.READERS.pop("boom", None)
+        self.assertEqual(called, [])
+        self.assertTrue((self.d / "cost.md").exists())
+
+    def test_sync_never_raises(self):
+        called = []
+        fcr.READERS["boom"] = lambda root: called.append(root) or 1 / 0
+        try:
+            write(self.d, "tasks/1/cost/a.json", mk("a", 1.0))
+            fcr.sync(self.d)  # must not raise
+            self.assertEqual(len(called), 1)
+            r = subprocess.run([str(BIN / "flowy-cost.py"), "render", str(self.d)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        finally:
+            fcr.READERS.pop("boom", None)
+
+    def test_snapshot_missing_keys_tolerated(self):
+        write(self.d, "tasks/1/cost/m.json", json.dumps({"session_id": "m", "models": {"x": {"input": 7}}}))
+        s = fc.summarize(self.d)
+        role = next(r for r in s["by_role"] if r["role"] == "unknown")
+        self.assertEqual(role["tokens"], 7)
+        md = render(self.d)
+        self.assertIn("unknown", md)
 
     def test_add_rejects_bad_severity(self):
         self.d.mkdir(parents=True)

@@ -189,7 +189,11 @@ def by_stage(d, rows):
     return out
 
 
-def render(d):
+def summarize(d):
+    raise NotImplementedError("summarize")
+
+
+def render(d, sessions=False):
     d = pathlib.Path(d).resolve()
     sys.path.insert(0, str(BASE / "bin"))
     import flowy_cost_readers

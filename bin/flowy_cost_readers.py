@@ -134,6 +134,13 @@ def load_snapshots(d):
     return out
 
 
+READERS = {}
+
+
+def sync(d):
+    raise NotImplementedError("sync")
+
+
 def _read(path):
     try:
         return json.loads(pathlib.Path(path).read_text())
