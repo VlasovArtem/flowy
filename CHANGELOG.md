@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.0 - 2026-12-09
+
+- Count Codex and agy (Antigravity) sessions in `cost.md`: readers for their local logs, matched to the spawned session, with `partial` snapshots for unfinished turns.
+- Add Codex and agy model prices to `pricing.json`; models without a price show as `unpriced` and the total is marked as a lower bound.
+- Extend the cost report with by-provider and by-role tables, coverage, billing labels, and `flowy-cost.py render --sessions` / `--json`.
+- Document the cost report and matching rules in `docs/config.md`.
+
+### Upgrade
+- none
+
 ## 0.8.0 - 2026-12-09
 
 - Add optional, directional `linked_workspaces` configuration in `flowy.yaml`, deterministic resolution via `flowy ws linked_workspaces` (`bin/flowy_links.py`), and `flowy doctor` validation.
