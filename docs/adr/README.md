@@ -16,9 +16,10 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0010](0010-templates-earlier-and-more-often.md) | Offer templates earlier and more often | Accepted | cost |
 | [0011](0011-short-orchestrator-context.md) | Keep the orchestrator's context short | Accepted | cost |
 | [0012](0012-semver-releases-with-upgrade-steps.md) | Release flowy with SemVer tags, upgrade steps and an update notice | Accepted | structure |
-| [0013](0013-state-json-is-the-source-of-truth.md) | state.json is the source of truth; board stages follow facts | Accepted | structure |
+| [0013](0013-state-json-is-the-source-of-truth.md) | state.json is the source of truth; board stages follow facts | Superseded in part by 0016 | structure |
 | [0014](0014-update-refresh-only-on-ttys.md) | Run the update refresh only in interactive sessions | Accepted | structure |
 | [0015](0015-task-naming.md) | Derive task identifiers, sub-issue titles, and branch names from one task summary | Accepted | structure |
+| [0016](0016-merged-closed-stages-and-board-actions.md) | Record merge as `merged`, add `closed`, and let the board act through flowy-state | Accepted | structure |
 
 ## Cost levers, by expected effect
 

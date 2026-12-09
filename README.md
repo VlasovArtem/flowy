@@ -354,8 +354,10 @@ The first run creates `.venv/` with Textual. It refreshes every 5 s from `worksp
 
 | Stage list | Stages |
 |---|---|
-| Feature | To Do → Planning → Decomposition → In progress → Release Ready → Released |
-| Task | To Do → Implementation → AI review → PR review → Testing → Release Ready → Released; problem stages Failed, Blocked and Stalled |
+| Feature | To Do → Planning → Decomposition → In progress → Release Ready → Released; or Closed |
+| Task | To Do → Implementation → AI review → PR review → Testing → Release Ready → Merged → Released; problem stages Failed, Blocked and Stalled; or Closed |
+
+A merged PR makes its task `merged`; `released` is set only by `flowy-state <feature> release`.
 
 - **● Needs you:** anything an agent waits on you for (plan approval, a question, PR replies, a failed task). These rows sort to the top and fold open; `!` shows only them.
 - **`stale?`:** appended to the Stage of a task in Implementation or AI review when its registered session is known dead (absent from a complete agterm snapshot, or exited at a prompt) and its `updated` is older than `board.stale_after` (default 30m, set per workspace in `flowy.yaml`; read again on every refresh). Display only: the stored stage and state files are never changed.

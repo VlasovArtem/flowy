@@ -128,11 +128,11 @@ class StateTest(unittest.TestCase):
 
     def test_unknown_header_left_alone(self):
         self.init(LEGACY_MD)
-        r = self.st("task", "1", "stage=released")
+        r = self.st("task", "1", "stage=merged")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual((self.dir / "state.md").read_text(), LEGACY_MD)
         self.assertTrue(r.stderr.strip(), "expected a warning on stderr")
-        self.assertEqual(self.state()["tasks"]["1"]["stage"], "released")
+        self.assertEqual(self.state()["tasks"]["1"]["stage"], "merged")
 
     def test_no_state_md_is_fine(self):
         self.init()
@@ -331,6 +331,76 @@ class StateTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout)["tasks"]["1"]["stage"], "todo")
         self.assertEqual([(self.dir / f).stat().st_mtime_ns for f in ("state.json", "state.md")], before)
+
+    def put_state(self, stages, stage):
+        """Write task stages straight into state.json: released/closed can't be set with `task`."""
+        st = self.state()
+        st["stage"] = stage
+        st["tasks"] = {str(n): {"stage": s, "updated": "2026-01-01T00:00:00"} for n, s in enumerate(stages, 1)}
+        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+
+    def test_stage_refuses_released_closed(self):
+        self.init()
+        self.assertEqual(self.st("task", "1", "stage=todo").returncode, 0)
+        before = (self.dir / "state.json").read_bytes()
+        for args in (("stage", "released"), ("stage", "closed"), ("task", "1", "stage=released"),
+                     ("task", "1", "stage=closed")):
+            with self.subTest(args=args):
+                r = self.st(*args)
+                self.assertEqual(r.returncode, 2, r.stdout)
+                self.assertIn("use release / close", r.stderr)
+                self.assertEqual((self.dir / "state.json").read_bytes(), before)
+        r = self.st("task", "1", "stage=merged")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.state()["tasks"]["1"]["stage"], "merged")
+
+    def test_write_does_not_derive(self):
+        self.init()
+        initial = self.state()["stage"]
+        for n in ("1", "2"):
+            r = self.st("task", n, "stage=merged")
+            self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.state()["stage"], initial)
+
+    def test_release_moves_merged_to_released(self):
+        self.init(MD)
+        self.put_state(["merged", "released", "closed"], "release-ready")
+        r = self.st("release")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "ok")
+        st = self.state()
+        self.assertEqual([st["tasks"][n]["stage"] for n in "123"], ["released", "released", "closed"])
+        self.assertEqual(st["stage"], "released")
+        self.assertNotEqual(st["tasks"]["1"]["updated"], "2026-01-01T00:00:00")
+        _, rows = self.md_rows()
+        self.assertEqual([r_.split("|")[2].strip() for r_ in rows], ["released", "released", "closed"])
+
+    def test_release_refuses_open_task(self):
+        self.init(MD)
+        self.put_state(["merged", "pr-review"], "release-ready")
+        before = (self.dir / "state.json").read_bytes()
+        r = self.st("release")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("not release-ready: task 2 is pr-review", r.stderr)
+        self.assertEqual((self.dir / "state.json").read_bytes(), before)
+
+    def test_release_nothing_to_release(self):
+        self.init()
+        for stages in ([], ["closed", "closed"]):
+            with self.subTest(stages=stages):
+                self.put_state(stages, "in-progress")
+                before = (self.dir / "state.json").read_bytes()
+                r = self.st("release")
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn("nothing to release", r.stderr)
+                self.assertEqual((self.dir / "state.json").read_bytes(), before)
+
+    def test_old_released_state_loads(self):
+        self.init()
+        self.put_state(["released", "released"], "released")
+        r = self.st("need", "x", "y")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([t["stage"] for t in self.state()["tasks"].values()], ["released", "released"])
 
 
 if __name__ == "__main__":
