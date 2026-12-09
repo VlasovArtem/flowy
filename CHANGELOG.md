@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0 - 2026-12-09
+
+- Make board state reliable: `state.json` is the single source of truth and `flowy-state` regenerates the `Phase:` line and task table of `state.md`.
+- Add `flowy-state sync`: reconciles task and feature stages from PR facts and agterm liveness (`stalled`), preserving manual `testing`/`release-ready` while a PR is open.
+- Add `flowy-task-step branch|state|ship`: deterministic task steps used by the coordinator instead of prose state updates.
+- Add Claude Code hooks that run `sync` after `git push`/`gh pr create` and mark `stalled` on `SessionEnd`.
+- Mark stale tasks on the board and label `failed`, `blocked` and `stalled` stages.
+- Add `docs/stages.md`, the canonical stages table; fix the invalid `flowy-state session=` call in `flowy-feature`; step 6 runs `sync` and `phase`.
+
+### Upgrade
+- Re-run `flowy init` (or the installer) to link the new hooks.
+
 ## 0.5.0 - 2026-12-08
 
 - Add cookbooks for the optional tools: `cookbook/agterm`, `cookbook/revmux` and `cookbook/webrev`.
