@@ -238,6 +238,13 @@ class CloseTest(unittest.TestCase):
         self.assertEqual(self.closed_sessions(), [{"target": "S2", "stage": "closed"},
                                                   {"target": "S0", "stage": "closed"}])
 
+    def test_close_default_reason(self):
+        self.write_state()
+        r = self.close()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.comment(10), "closed from the flowy board")
+        self.assertEqual(self.state()["close_reason"], "closed from the flowy board")
+
     def test_close_gh_failure_keeps_stages(self):
         self.write_state()
         self.gh(fail={"issue close 13": "boom 13\nmore detail"})

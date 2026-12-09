@@ -426,6 +426,15 @@ class StateTest(unittest.TestCase):
         self.assertIn("feature is closed", r.stderr)
         self.assertEqual((self.dir / "state.json").read_bytes(), before)
 
+    def test_release_refused_on_closed_feature(self):
+        self.init(MD)
+        self.put_state(["merged", "closed"], "closed")
+        before = [(self.dir / f).read_bytes() for f in ("state.json", "state.md")]
+        r = self.st("release")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("feature is closed", r.stderr)
+        self.assertEqual([(self.dir / f).read_bytes() for f in ("state.json", "state.md")], before)
+
 
 if __name__ == "__main__":
     unittest.main()
