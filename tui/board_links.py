@@ -11,7 +11,7 @@ _OPENERS = {"darwin": "open", "linux": "xdg-open"}
 
 def repo_ok(repo: object) -> bool:
     """Return True if repo is a valid GitHub owner/name string."""
-    return isinstance(repo, str) and bool(REPO_RE.match(repo))
+    return isinstance(repo, str) and bool(REPO_RE.fullmatch(repo))
 
 
 def _pos_int(value: object) -> int | None:
@@ -20,7 +20,7 @@ def _pos_int(value: object) -> int | None:
         return None
     if isinstance(value, int):
         return value if value > 0 else None
-    if isinstance(value, str) and value.isdigit():
+    if isinstance(value, str) and value.isascii() and value.isdigit():
         num = int(value)
         return num if num > 0 else None
     return None
