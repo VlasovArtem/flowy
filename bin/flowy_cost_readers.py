@@ -1,5 +1,5 @@
-"""Shared pieces of the Codex and agy cost readers (ADR 0007): spawn ledger, matcher, snapshot I/O. No provider parsing."""
-import json, os, pathlib
+"""Codex and agy cost readers (ADR 0007): spawn ledger, matcher, snapshot I/O and provider parsing."""
+import datetime, hashlib, json, os, pathlib
 
 WINDOW = 120
 REASONS = ("ambiguous match", "no matching log", "no cwd recorded", "write failed", "unreadable log: no usage found")
@@ -207,18 +207,158 @@ def sync_provider(root, provider, logs_fn, parse_fn):
     return {"written": written, "reasons": reasons}
 
 
-def codex_logs(root, started):
-    """Rollouts under <root>/sessions/YYYY/MM/DD within 1 local day of `started`, as sync_provider log dicts."""
-    return []
+# Codex rollouts: <CODEX_HOME>/sessions/YYYY/MM/DD/rollout-*.jsonl, one {"timestamp","type","payload"} record per line.
+HEAD_LINES = 200
+
+
+def _records(path):
+    """The dict records of a JSONL log, streamed; unparsable lines are skipped."""
+    with open(path, errors="replace") as f:
+        for line in f:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(r, dict) and isinstance(r.get("payload"), dict):
+                yield r
+
+
+def _epoch(ts):
+    try:
+        t = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return None
+    return (t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)).timestamp()
+
+
+def _text(content):
+    parts = content if isinstance(content, list) else []
+    return "".join(p["text"] for p in parts if isinstance(p, dict) and isinstance(p.get("text"), str))
+
+
+def _codex_head(path):
+    """{"cwd","start","first_user_sha"} from the first records, or None without session_meta."""
+    meta, prompt, fallback = None, None, None
+    for n, r in enumerate(_records(path)):
+        kind, p = r.get("type"), r["payload"]
+        if kind == "session_meta" and meta is None:
+            meta = p
+        elif kind == "event_msg" and p.get("type") == "user_message":
+            prompt = p.get("message")
+        elif kind == "event_msg" and p.get("type") == "item_completed":
+            item = p.get("item")
+            if isinstance(item, dict) and item.get("type") == "UserMessage":
+                prompt = _text(item.get("content"))
+        elif kind == "response_item" and p.get("role") == "user" and fallback is None:
+            text = _text(p.get("content"))
+            if text and not text.startswith("<"):  # "<environment_context>" and the like are not the brief
+                fallback = text
+        if prompt or n >= HEAD_LINES:
+            break
+    if meta is None:
+        return None
+    prompt = prompt if isinstance(prompt, str) and prompt else fallback
+    # flowy-spawn hashes the brief without trailing newlines
+    sha = hashlib.sha256(prompt.rstrip("\n").encode(errors="replace")).hexdigest() if prompt else None
+    return {"cwd": meta.get("cwd"), "start": _epoch(meta.get("timestamp")), "first_user_sha": sha}
+
+
+def codex_logs(root, started, heads=None):
+    """Rollouts under <root>/sessions/YYYY/MM/DD within 1 local day of `started`, as sync_provider log dicts.
+    `heads` caches the head of each file across calls."""
+    heads = {} if heads is None else heads
+    try:
+        day = datetime.date.fromtimestamp(started)
+    except (OSError, OverflowError, ValueError, TypeError):
+        return []
+    out = []
+    for delta in (-1, 0, 1):
+        d = day + datetime.timedelta(days=delta)
+        for p in sorted((pathlib.Path(root) / "sessions" / d.strftime("%Y/%m/%d")).glob("rollout-*.jsonl")):
+            try:
+                st = p.stat()
+                if p not in heads:
+                    heads[p] = _codex_head(p)
+            except OSError:
+                continue
+            if heads[p]:
+                out.append({**heads[p], "path": str(p), "size": st.st_size, "mtime": st.st_mtime})
+    return out
+
+
+def _usd(model, tokens):
+    """Priced by exact model name from pricing.json; None (unpriced) when there is no entry."""
+    try:
+        data = json.loads((pathlib.Path(__file__).resolve().parent.parent / "pricing.json").read_text())
+        p = data["models"][model]
+        fields = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
+        return round(sum(tokens[f] * p[f] for f in fields) / 1e6, 4)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def parse_codex(path):
-    """The snapshot fields of one rollout, or None when it has no usage."""
-    return None
+    """The snapshot fields of one rollout, or None when it has no usage. The totals are cumulative, so the last
+    token_count wins; partial until a turn-complete event follows it."""
+    info = model = plan = first = last = None
+    done, records = False, 0
+    try:
+        for r in _records(path):
+            kind, p = r.get("type"), r["payload"]
+            ts = _epoch(r.get("timestamp"))
+            if ts is not None:
+                first, last, records = ts if first is None else first, ts, records + 1
+            if kind == "turn_context":
+                model = p.get("model") or model
+            elif kind != "event_msg":
+                continue
+            elif p.get("type") == "token_count":
+                limits, i = p.get("rate_limits"), p.get("info")
+                if isinstance(limits, dict):
+                    plan = limits.get("plan_type") or plan
+                if isinstance(i, dict) and isinstance(i.get("total_token_usage"), dict):
+                    info, done = i, False
+            elif p.get("type") == "task_started":
+                done = False
+            elif p.get("type") in ("task_complete", "turn_complete"):
+                done = True
+    except OSError:
+        return None
+    if info is None:
+        return None
+    u = info["total_token_usage"]
+    total, cached, write, output, reasoning = (
+        _num(u.get(k)) or 0 for k in ("input_tokens", "cached_input_tokens", "cache_write_input_tokens",
+                                      "output_tokens", "reasoning_output_tokens"))
+    model = model if isinstance(model, str) else "unknown"
+    t = {"input": max(total - cached, 0), "output": output, "cache_read": cached,
+         "cache_write_5m": write, "cache_write_1h": 0}
+    t["usd"] = _usd(model, t)
+    if info.get("last_usage_includes_reasoning") is True:  # already inside output: shown, never priced again
+        t["reasoning"] = reasoning
+    snap = {"models": {model: t}, "usd": t["usd"] or 0, "partial": not done,
+            "billing": "subscription" if isinstance(plan, str) and plan != "api" else "API-equivalent"}
+    if records > 1:
+        snap["duration_s"] = round(last - first, 3)
+    return snap
 
 
 def _codex_sync(fr):
-    return sync_provider(fr, "codex", lambda: [], lambda lg: parse_codex(lg["path"]))
+    """Logs of each Codex spawn: its account's CODEX_HOME first, the default one when that has no candidate."""
+    default = os.environ.get("CODEX_HOME") or pathlib.Path.home() / ".codex"
+
+    def logs():
+        heads, found = {}, {}
+        for sid, (task_dir, e) in ledger(fr).items():
+            if e.get("provider") != "codex":
+                continue
+            own = codex_logs(e["log_root"], e.get("started"), heads) if e.get("log_root") else []
+            if not any(candidates(lg, {sid: (task_dir, e)}) for lg in own):
+                own = codex_logs(default, e.get("started"), heads)
+            found.update((_real(lg["path"]), lg) for lg in own)
+        return list(found.values())
+
+    return sync_provider(fr, "codex", logs, lambda lg: parse_codex(lg["path"]))
 
 
 READERS["codex"] = _codex_sync

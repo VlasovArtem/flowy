@@ -28,6 +28,38 @@
       "cache_read": 0.2,
       "cache_write_5m": 10,
       "cache_write_1h": 16
+    },
+    "gpt-6.2-astra": {
+      "input": 8,
+      "output": 40,
+      "cache_read": 0.4,
+      "cache_write_5m": 10,
+      "cache_write_1h": 20,
+      "_source": "developers.openai.com/api/docs/pricing, fetched 2026-12-09. Standard tier, context <=272K (long-context rates not applied); cache_write_5m = 30m write, cache_write_1h = 12h write."
+    },
+    "gpt-6.2-sol": {
+      "input": 2,
+      "output": 10,
+      "cache_read": 0.1,
+      "cache_write_5m": 2.5,
+      "cache_write_1h": 5,
+      "_source": "developers.openai.com/api/docs/pricing, fetched 2026-12-09. Standard tier, context <=272K (long-context rates not applied); cache_write_5m = 30m write, cache_write_1h = 12h write."
+    },
+    "gpt-6.1-sol": {
+      "input": 2,
+      "output": 10,
+      "cache_read": 0.1,
+      "cache_write_5m": 2.5,
+      "cache_write_1h": 5,
+      "_source": "developers.openai.com/api/docs/pricing, fetched 2026-12-09. Standard tier, context <=272K (long-context rates not applied); cache_write_5m = 30m write, cache_write_1h = 12h write."
+    },
+    "gpt-6-luna": {
+      "input": 0.1,
+      "output": 0.5,
+      "cache_read": 0.01,
+      "cache_write_5m": 0.125,
+      "cache_write_1h": 0.25,
+      "_source": "developers.openai.com/api/docs/pricing, fetched 2026-12-09. Standard tier, context <=272K (long-context rates not applied); cache_write_5m = 30m write, cache_write_1h = 12h write."
     }
   }
 }
