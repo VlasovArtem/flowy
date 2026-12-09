@@ -1,0 +1,44 @@
+"""Doc checks for cost tracking of Codex and agy sessions (feature 73, AC-14)."""
+import unittest
+
+from tests.helpers import ROOT
+
+README = ROOT / "README.md"
+DOCS = ROOT / "docs"
+ADR7 = DOCS / "adr" / "0007-measure-cost-and-finding-yield.md"
+
+
+def section(text, heading):
+    """Body of one `## heading` section; fails the test if the heading is gone."""
+    lines = text.splitlines()
+    start = lines.index(f"## {heading}") + 1
+    end = next((i for i in range(start, len(lines)) if lines[i].startswith("## ")), len(lines))
+    return "\n".join(lines[start:end])
+
+
+class CostDocsTest(unittest.TestCase):
+    def test_docs_mention_cost_flags(self):
+        corpus = "\n".join(p.read_text() for p in [README, *sorted(DOCS.glob("*.md"))])
+        for needle in ("--sessions", "--json", "partial", "API-equivalent"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, corpus)
+
+        status = section(README.read_text(), "Status")
+        for needle in ("render --sessions", "render --json"):
+            with self.subTest(readme_status=needle):
+                self.assertIn(needle, status)
+        self.assertNotIn("Codex cost is not yet parsed", status)
+
+        adr = ADR7.read_text()
+        impl = section(adr, "Implementation status").splitlines()
+        done = " ".join(l for l in impl if l.startswith("- Done:"))
+        still_open = " ".join(l for l in impl if l.startswith("- Open:"))
+        for reader in ("Codex", "agy"):
+            with self.subTest(reader=reader):
+                self.assertIn(reader, done)
+                self.assertNotIn(f"{reader} session", still_open)
+        self.assertIn("120 s", section(adr, "Decision"))
+
+
+if __name__ == "__main__":
+    unittest.main()
