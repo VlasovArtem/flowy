@@ -67,6 +67,33 @@ class DocsTest(unittest.TestCase):
         self.assertIn("| Accepted |", rows[0])
         self.assertIn("flowy-templates", (ROOT / "README.md").read_text())
 
+    def test_github_issue_links_skills_and_tracker(self):
+        skill = SKILL.read_text()
+        step4 = skill[skill.index("## 4. Task files"):skill.index("## 4b. Analyze")]
+        for needle in ("flowy-issues plan", "flowy-issues create", "--ok", "github.repo", "AskUserQuestion"):
+            self.assertIn(needle, step4)
+        tracker = (ROOT / "trackers" / "github.md").read_text()
+        for needle in ("flowy-issues plan", "flowy-issues create", "--ok", "Closes #", "Part of #"):
+            self.assertIn(needle, tracker)
+
+    def test_github_issue_links_docs_and_adr_0014(self):
+        coord = (ROOT / "skills" / "flowy-task" / "coordinator.md").read_text()
+        ship = coord[coord.index("## 7. Ship"):]
+        for needle in ("Closes #", "Part of #"):
+            self.assertIn(needle, ship)
+        config = (ROOT / "docs" / "config.md").read_text()
+        for needle in ("github.issue_labels", "flowy-state link", "`u`"):
+            self.assertIn(needle, config)
+        adr14 = ROOT / "docs" / "adr" / "0014-task-naming.md"
+        self.assertTrue(adr14.is_file(), "docs/adr/0014-task-naming.md missing")
+        self.assertIn("Status: Accepted", adr14.read_text())
+        rows = [l for l in ADR_README.read_text().splitlines() if "[0014]" in l]
+        self.assertTrue(rows)
+        self.assertIn("| Accepted |", rows[0])
+        code, out = run("flowy-adr", "list", cwd=ROOT)
+        self.assertEqual(code, 0)
+        self.assertTrue(any(l.startswith("0014 | accepted") for l in out), out)
+
 
 class VersionDocsTest(unittest.TestCase):
     def test_version_matches_changelog(self):
