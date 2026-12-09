@@ -191,7 +191,9 @@ def by_stage(d, rows):
 
 def render(d):
     d = pathlib.Path(d).resolve()
-    snaps = [json.loads(p.read_text()) for p in sorted(d.glob("**/cost/*.json"))]
+    sys.path.insert(0, str(BASE / "bin"))
+    import flowy_cost_readers
+    snaps = flowy_cost_readers.load_snapshots(d)
     rows = {}
     spawned = {}
     for p in sorted(d.glob("**/.run/sessions.jsonl")):
