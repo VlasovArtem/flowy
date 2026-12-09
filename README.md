@@ -362,7 +362,7 @@ The first run creates `.venv/` with Textual. It refreshes every 5 s from `worksp
 - **Session column:** the agterm status of the orchestrator or coordinator: ◆ waiting, ▶ running, ✓ done, ✕ closed.
 - **Keys:** `enter` folds a feature or jumps to a task's session · `p` plan · `s` specs · `r` review · `o` result · `l` log (following) · `c` cost · `d` diff vs base · `h` show released · `g` refresh · `q` quit. Files open as agterm overlays (⌘W closes them).
 
-**Where the state comes from.** The agents write `state.json` only through `~/git/flowy/bin/flowy-state` (locked, atomic). `state.md` stays the human-readable resume file.
+**Where the state comes from.** The agents write `state.json` only through `~/git/flowy/bin/flowy-state` (locked, atomic). `state.json` is the single source of truth: `flowy-state` regenerates the `Phase:` line and the task table of `state.md` on every write and leaves its free-text sections (`AC → task`, verify checklist, `Next`) alone. `flowy-state sync` reconciles PRs, session liveness and the feature stage; the coordinator's mechanical steps go through `flowy-task-step`; the hooks run `sync` and mark stalled tasks. The canonical stages, phases and what sets each are in [docs/stages.md](docs/stages.md).
 
 | Who | Writes |
 |---|---|

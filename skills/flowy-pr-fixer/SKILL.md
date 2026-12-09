@@ -13,7 +13,7 @@ Arguments: PR number (default: the PR of the current branch), optional `--model 
 2. Task folder: the `tasks/<n>` whose `0_plan.md` frontmatter has `branch: <headRefName>` (`grep -l "branch: <head>" <features>/*/tasks/*/0_plan.md`). None (PR not from flowy-task) → create `<features>/pr-<n>/tasks/1/` with a two-line `0_plan.md` (PR title and link) and say so.
 3. `git fetch origin && git switch <head> && git pull --ff-only`. Tracked changes in the working tree → stop and ask.
 4. `~/git/flowy/bin/flowy-pr-comments <pr> <task-dir>` (skips resolved threads, already handled items and the PR owner's own comments; an owner comment starting with `/fix` is kept as an instruction). 0 items → report "nothing open" and stop.
-5. Update `state.md` (phase `fixing`), log the item count. Board: a new `pr-<n>` folder first gets `~/git/flowy/bin/flowy-state <feature-dir> init --title "<PR title>"` and `task 1 branch=<head> base=<base> pr=<pr>`; then `~/git/flowy/bin/flowy-state <feature-dir> task <n> stage=pr-review note="fixing round <k>: <count> items"`.
+5. Board: a new `pr-<n>` folder first gets `~/git/flowy/bin/flowy-state <feature-dir> init --title "<PR title>"` and `task 1 branch=<head> base=<base> pr=<pr>`; then run `~/git/flowy/bin/flowy-state <feature-dir> phase fixing` (it regenerates `state.md`'s `Phase:` line; it needs `state.json`, so `init` comes first) and log the item count; then `~/git/flowy/bin/flowy-state <feature-dir> task <n> stage=pr-review note="fixing round <k>: <count> items"`.
 
 ## 2. Fixer
 Fill the brief (the `fill.sh` call below), then:
@@ -37,7 +37,7 @@ FX=$(~/git/flowy/bin/flowy-spawn --name pr-fixer --role fixer --step pr-fix --pr
 ## 3. Validate and push
 1. If the round changed code: load `flowy-validate` with `--task-dir <task-dir> --scope touched`, then once more with `--scope full` when the fixes touched shared code (repositories, `pkg/customer`, migrations, `api/`). `FAILED` → stop, report.
 2. Agterm only: send `DONE` to the fixer and close it.
-3. Both paths: `git add -A && git commit -m "$(~/git/flowy/bin/flowy-commit-msg --type fix --scope <scope> --ticket <KEY> --summary 'address review comments (round <k>)')"`, `git push` (never force).
+3. Both paths: `git add -A && git commit -m "$(~/git/flowy/bin/flowy-commit-msg --type fix --scope <scope> --ticket <KEY> --summary 'address review comments (round <k>)')"`, `git push` (never force). Then `~/git/flowy/bin/flowy-state <feature-dir> sync` reconciles the state (the `PostToolUse` hook does it too after a push).
 
 ## 4. Replies (the developer approves first)
 Show the round file's table (C-id, decision, one-line summary) and the draft replies; `~/git/flowy/bin/flowy-state <feature-dir> need replies-<pr> "approve PR #<pr> replies" --task <n>` (`done` after the answer); ask in one AskUserQuestion: post all / let me edit (`<task-dir>/pr/replies.json`, set `approved`) / post none. "Post all" → set `approved: true` on every entry. Then `~/git/flowy/bin/flowy-pr-post <pr> <task-dir>`. Never resolve threads, request reviewers or mark ready-for-review unless the user says so.
