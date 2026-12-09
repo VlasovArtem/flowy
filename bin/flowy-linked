@@ -23,17 +23,19 @@ class CliError(Exception):
 
 
 def _git_env() -> dict[str, str]:
-    return {
+    env = {
         k: v
         for k, v in os.environ.items()
         if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
     }
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    return env
 
 
 def resolve_ws_dir(ws_arg: str | None) -> Path:
     """Resolve the owning workspace directory from --ws or `flowy ws dir`."""
     if ws_arg is not None:
-        ws_dir = Path(ws_arg)
+        ws_dir = Path(ws_arg).resolve()
         if not ws_dir.is_dir():
             raise CliError(f"workspace directory not found: {ws_dir}")
         return ws_dir
@@ -60,6 +62,10 @@ def require_link(ws_dir: Path, target_workspace: str) -> dict:
 
     for diag in resolved["diagnostics"]:
         if diag.get("workspace") == target_workspace:
+            raise CliError(f"{diag['kind']}: {diag['message']}")
+
+    for diag in resolved["diagnostics"]:
+        if diag.get("workspace") is None:
             raise CliError(f"{diag['kind']}: {diag['message']}")
 
     raise CliError(f"unknown linked workspace '{target_workspace}' in {ws_dir}")
@@ -150,8 +156,10 @@ def cmd_grep(args: argparse.Namespace) -> int:
         "grep",
         "-n",
         "-I",
-        "--max-count",
-        str(args.max_matches + 1),
+        "--no-color",
+        "--no-column",
+        "--no-recurse-submodules",
+        "-z",
         "-e",
         args.pattern,
         sha,
@@ -173,23 +181,31 @@ def cmd_grep(args: argparse.Namespace) -> int:
     truncated = False
     used_bytes = 0
     prefix = f"{sha}:"
+    line_limit = args.max_bytes + 4096
 
     assert proc.stdout is not None
     assert proc.stderr is not None
     try:
-        for raw_line in proc.stdout:
+        while True:
+            raw_line = proc.stdout.readline(line_limit)
+            if not raw_line:
+                break
+            line_cutoff = not raw_line.endswith("\n") and len(raw_line) >= line_limit
             line = raw_line.rstrip("\r\n")
             if not line.startswith(prefix):
-                continue
+                _terminate_proc(proc)
+                raise CliError(f"unexpected git grep output: {line!r}")
             rest = line[len(prefix) :]
-            parts = rest.split(":", 2)
+            parts = rest.split("\x00", 2)
             if len(parts) != 3:
-                continue
+                _terminate_proc(proc)
+                raise CliError(f"unexpected git grep output: {line!r}")
             path_part, line_str, text_part = parts
             try:
                 line_num = int(line_str)
-            except ValueError:
-                continue
+            except ValueError as err:
+                _terminate_proc(proc)
+                raise CliError(f"unexpected git grep line number: {line_str!r}") from err
 
             if len(matches) >= args.max_matches:
                 truncated = True
@@ -197,12 +213,12 @@ def cmd_grep(args: argparse.Namespace) -> int:
                 break
 
             entry_bytes = len(f"{path_part}:{line_num}: {text_part}\n".encode("utf-8"))
-            if matches and used_bytes + entry_bytes > args.max_bytes:
+            if matches and (line_cutoff or used_bytes + entry_bytes > args.max_bytes):
                 truncated = True
                 _terminate_proc(proc)
                 break
 
-            if not matches and entry_bytes > args.max_bytes:
+            if not matches and (line_cutoff or entry_bytes > args.max_bytes):
                 budget = max(1, args.max_bytes - len(f"{path_part}:{line_num}: \n".encode("utf-8")))
                 text_part = text_part.encode("utf-8")[:budget].decode("utf-8", errors="ignore")
                 used_bytes = args.max_bytes
@@ -222,6 +238,8 @@ def cmd_grep(args: argparse.Namespace) -> int:
 
     if rc not in (0, 1) and not _is_expected_termination(rc, truncated):
         raise CliError(stderr_out.strip() or f"git grep failed with exit code {rc}")
+    if not truncated and stderr_out.strip():
+        raise CliError(stderr_out.strip())
 
     if args.json:
         print(
@@ -239,6 +257,8 @@ def cmd_grep(args: argparse.Namespace) -> int:
 
     for m in matches:
         print(f"{link['workspace']}@{sha[:7]} {m['path']}:{m['line']}: {m['text']}")
+    if truncated:
+        print("# truncated")
     return 0
 
 
@@ -312,6 +332,24 @@ def cmd_read(args: argparse.Namespace) -> int:
                 elif not chunk and buffered:
                     raw_line = bytes(buffered)
                     buffered.clear()
+                elif line_no + 1 >= args.start and (args.end is None or line_no + 1 <= args.end):
+                    remaining = args.max_bytes - used_bytes
+                    if collected and len(buffered) > remaining:
+                        truncated = True
+                        _terminate_proc(proc)
+                        chunk = b""
+                        buffered.clear()
+                        break
+                    if not collected and len(buffered) >= args.max_bytes:
+                        clipped = bytes(buffered[: args.max_bytes]).decode("utf-8", errors="ignore")
+                        collected.append(clipped)
+                        used_bytes = len(clipped.encode("utf-8"))
+                        truncated = True
+                        _terminate_proc(proc)
+                        chunk = b""
+                        buffered.clear()
+                        break
+                    break
                 else:
                     break
 
@@ -389,6 +427,8 @@ def cmd_read(args: argparse.Namespace) -> int:
         sys.stdout.write(content)
         if not content.endswith("\n"):
             sys.stdout.write("\n")
+    if truncated:
+        print("# truncated")
     return 0
 
 

@@ -33,7 +33,7 @@ def _write_yaml_json(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data))
 
 
-def _run_linked(*args: str, home: Path | None = None) -> subprocess.CompletedProcess:
+def _run_linked(*args: str, home: Path | None = None, cwd: Path | None = None) -> subprocess.CompletedProcess:
     env = {k: v for k, v in os.environ.items() if k != "FLOWY_CONFIG"}
     if home is not None:
         env["HOME"] = str(home)
@@ -42,6 +42,7 @@ def _run_linked(*args: str, home: Path | None = None) -> subprocess.CompletedPro
         capture_output=True,
         text=True,
         env=env,
+        cwd=str(cwd) if cwd is not None else None,
     )
 
 
@@ -91,11 +92,13 @@ class LinkedInspectTest(unittest.TestCase):
             _git(linked_repo, "commit", "-m", "commit A")
             sha_a = _git(linked_repo, "rev-parse", "HEAD")
 
-            # Commit B (HEAD)
+            # Commit B (HEAD), including a colon-containing and non-ASCII path
             (linked_repo / "src" / "events.py").write_text(
                 "VERSION = 'v2'\nEVENT_TOKEN = 'COMMIT_B_HEAD'\n"
             )
-            _git(linked_repo, "add", "src/events.py")
+            colon_path = "src/v1:events_ü.py"
+            (linked_repo / colon_path).write_text("SPECIAL = 'COLON_NONASCII_MATCH'\n")
+            _git(linked_repo, "add", "src/events.py", colon_path)
             _git(linked_repo, "commit", "-m", "commit B")
             sha_b = _git(linked_repo, "rev-parse", "HEAD")
 
@@ -107,7 +110,12 @@ class LinkedInspectTest(unittest.TestCase):
                 "SECRET = 'DIRTY_WORKTREE_SENTINEL'\n"
             )
 
-            # list (text and json)
+            # list (text and json), including --ws . with cwd=owner_ws
+            list_dot = _run_linked("list", "--ws", ".", home=home, cwd=owner_ws)
+            self.assertEqual(list_dot.returncode, 0, list_dot.stderr)
+            self.assertIn("producer", list_dot.stdout)
+            self.assertIn(sha_b[:7], list_dot.stdout)
+
             list_text = _run_linked("list", "--ws", str(owner_ws), home=home)
             self.assertEqual(list_text.returncode, 0, list_text.stderr)
             self.assertIn("producer", list_text.stdout)
@@ -136,6 +144,15 @@ class LinkedInspectTest(unittest.TestCase):
             self.assertEqual(len(head_matches["matches"]), 1)
             self.assertEqual(head_matches["matches"][0]["path"], "src/events.py")
             self.assertIn("COMMIT_B_HEAD", head_matches["matches"][0]["text"])
+
+            # grep on colon-containing / non-ASCII path
+            grep_colon = _run_linked(
+                "grep", "producer", "COLON_NONASCII_MATCH", "--ws", str(owner_ws), "--json", home=home
+            )
+            self.assertEqual(grep_colon.returncode, 0, grep_colon.stderr)
+            colon_matches = json.loads(grep_colon.stdout)["matches"]
+            self.assertEqual(len(colon_matches), 1)
+            self.assertEqual(colon_matches[0]["path"], colon_path)
 
             # grep at explicit --rev <commit A>
             grep_a = _run_linked(
@@ -211,26 +228,26 @@ class LinkedInspectTest(unittest.TestCase):
             )
 
             invalid_cases = [
-                ("read", "producer", "../escape"),
-                ("read", "producer", "/etc/passwd"),
-                ("grep", "producer", "alpha", "--path", "../escape"),
-                ("grep", "producer", "alpha", "--path", "/etc/passwd"),
-                ("read", "producer", "sub"),
-                ("read", "producer", "blob.bin"),
-                ("read", "producer", "sub/ok.txt", "--rev", "--all"),
-                ("grep", "producer", "alpha", "--rev", "--all"),
-                ("read", "producer", "sub/ok.txt", "--rev", "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"),
-                ("read", "producer", "does-not-exist.txt"),
-                ("read", "empty", "README.md"),
-                ("grep", "empty", "anything"),
-                ("read", "unknown-ws", "README.md"),
-                ("grep", "unknown-ws", "anything"),
+                (("read", "producer", "../escape"), "path traversal is not allowed"),
+                (("read", "producer", "/etc/passwd"), "invalid repository-relative path"),
+                (("grep", "producer", "alpha", "--path", "../escape"), "path traversal is not allowed"),
+                (("grep", "producer", "alpha", "--path", "/etc/passwd"), "invalid repository-relative path"),
+                (("read", "producer", "sub"), "expected a file blob"),
+                (("read", "producer", "blob.bin"), "binary file"),
+                (("read", "producer", "sub/ok.txt", "--rev=--all"), "invalid revision"),
+                (("grep", "producer", "alpha", "--rev=--all"), "invalid revision"),
+                (("read", "producer", "sub/ok.txt", "--rev", "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"), "cannot resolve commit"),
+                (("read", "producer", "does-not-exist.txt"), "path not found"),
+                (("read", "empty", "README.md"), "invalid_repo"),
+                (("grep", "empty", "anything"), "invalid_repo"),
+                (("read", "unknown-ws", "README.md"), "unknown linked workspace"),
+                (("grep", "unknown-ws", "anything"), "unknown linked workspace"),
             ]
-            for cmd in invalid_cases:
+            for cmd, expected_err in invalid_cases:
                 with self.subTest(cmd=cmd):
                     res = _run_linked(*cmd, "--ws", str(owner_ws), home=home)
                     self.assertNotEqual(res.returncode, 0, f"expected failure for {cmd}")
-                    self.assertTrue(res.stderr.strip(), f"expected stderr error for {cmd}")
+                    self.assertIn(expected_err, res.stderr, f"expected {expected_err!r} in stderr for {cmd}")
 
             # grep with valid pattern and 0 matches exits 0 with matches: []
             no_match = _run_linked(
