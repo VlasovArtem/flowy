@@ -28,15 +28,21 @@ def section(text, start, end=None):
     return text[i:j]
 
 
+def table_first_column(text):
+    rows = [ln for ln in text.splitlines() if ln.startswith("|")][2:]
+    return [m.group(1) for m in (re.match(r"\|\s*`([^`]+)`", ln) for ln in rows) if m]
+
+
 class DocsTest(unittest.TestCase):
     def test_stages_doc_matches_flowy_state(self):
         self.assertTrue(STAGES_DOC.exists(), "docs/stages.md is missing")
         text = STAGES_DOC.read_text()
         mod = load_state_module()
-        for group, names in (("feature stage", mod.FEATURE_STAGES), ("task stage", mod.TASK_STAGES),
-                             ("phase", mod.PHASES)):
-            for name in names:
-                self.assertIn(f"`{name}`", text, f"{group} {name} not documented in docs/stages.md")
+        for heading, names in (("## Feature stages", mod.FEATURE_STAGES), ("## Task stages", mod.TASK_STAGES),
+                               ("## Feature phases", mod.PHASES)):
+            body = section(text, heading, "\n## ")
+            documented = table_first_column(body)
+            self.assertEqual(sorted(documented), sorted(names), f"{heading} table differs from bin/flowy-state")
         for needle in ("state.json", "flowy-state", "sync", "SessionEnd", "state.md"):
             self.assertIn(needle, text)
 
@@ -53,7 +59,8 @@ class DocsTest(unittest.TestCase):
 
     def test_coordinator_and_pr_fixer_use_scripts(self):
         coord = COORDINATOR.read_text()
-        self.assertIn("flowy-task-step branch --task-dir {{TASK_DIR}}", coord)
+        self.assertIn("flowy-task-step branch --task-dir {{TASK_DIR}} --repo", coord)
+        self.assertIn("flowy-task-step ship --task-dir {{TASK_DIR}} --repo", coord)
         self.assertIn("flowy-task-step state --task-dir {{TASK_DIR}} ai-review", coord)
         self.assertIn("flowy-task-step ship --task-dir {{TASK_DIR}}", coord)
         self.assertIn("flowy-task-step state --task-dir {{TASK_DIR}} failed", coord)

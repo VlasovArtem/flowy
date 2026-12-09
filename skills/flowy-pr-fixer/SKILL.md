@@ -13,7 +13,7 @@ Arguments: PR number (default: the PR of the current branch), optional `--model 
 2. Task folder: the `tasks/<n>` whose `0_plan.md` frontmatter has `branch: <headRefName>` (`grep -l "branch: <head>" <features>/*/tasks/*/0_plan.md`). None (PR not from flowy-task) → create `<features>/pr-<n>/tasks/1/` with a two-line `0_plan.md` (PR title and link) and say so.
 3. `git fetch origin && git switch <head> && git pull --ff-only`. Tracked changes in the working tree → stop and ask.
 4. `~/git/flowy/bin/flowy-pr-comments <pr> <task-dir>` (skips resolved threads, already handled items and the PR owner's own comments; an owner comment starting with `/fix` is kept as an instruction). 0 items → report "nothing open" and stop.
-5. Run `~/git/flowy/bin/flowy-state <feature-dir> phase fixing` (it regenerates `state.md`'s `Phase:` line), log the item count. Board: a new `pr-<n>` folder first gets `~/git/flowy/bin/flowy-state <feature-dir> init --title "<PR title>"` and `task 1 branch=<head> base=<base> pr=<pr>`; then `~/git/flowy/bin/flowy-state <feature-dir> task <n> stage=pr-review note="fixing round <k>: <count> items"`.
+5. Board: a new `pr-<n>` folder first gets `~/git/flowy/bin/flowy-state <feature-dir> init --title "<PR title>"` and `task 1 branch=<head> base=<base> pr=<pr>`; then run `~/git/flowy/bin/flowy-state <feature-dir> phase fixing` (it regenerates `state.md`'s `Phase:` line; it needs `state.json`, so `init` comes first) and log the item count; then `~/git/flowy/bin/flowy-state <feature-dir> task <n> stage=pr-review note="fixing round <k>: <count> items"`.
 
 ## 2. Fixer
 Fill the brief (the `fill.sh` call below), then:

@@ -14,7 +14,7 @@ You coordinate; you never write code or tests. You may edit only files in {{TASK
 CLAUDE.md, {{TASK_DIR}}/0_plan.md, the AC section of {{FEATURE_DIR}}/0_specs.md. Do not read files over 300 lines whole; read slices.
 
 ## 1. Branch
-`~/git/flowy/bin/flowy-task-step branch --task-dir {{TASK_DIR}} --branch {{BRANCH}} --base {{BASE}}` (fetches, creates the branch from `origin/{{BASE}}` (a stacked base is the dependency's pushed branch), sets stage `implementation` and the session; `BRANCH-BLOCKED` sets `blocked`, exit 1). Tracked changes in the working tree → `QUESTION`, do not stash.
+`~/git/flowy/bin/flowy-task-step branch --task-dir {{TASK_DIR}} --repo <this session's working directory> --branch {{BRANCH}} --base {{BASE}}` (fetches, creates the branch from `origin/{{BASE}}` (a stacked base is the dependency's pushed branch), sets stage `implementation` and the session; `BRANCH-BLOCKED` sets `blocked`, exit 1). Tracked changes in the working tree → `QUESTION`, do not stash.
 
 ## 2. Implementer
 `FLOWY_TASK_DIR={{TASK_DIR}} ~/git/flowy/bin/flowy-spawn --name implementer --role implementer --step implement --profile implementer --brief <filled implementer.md>`
@@ -39,7 +39,7 @@ First `~/git/flowy/bin/flowy-task-step state --task-dir {{TASK_DIR}} ai-review`.
 Follow ~/.claude/skills/flowy-task/review.md. Fixes go through a fixer round (flowy-validate with `--scope touched`, one full run at the end), committed with `~/git/flowy/bin/flowy-commit-msg --type <type> --scope <scope> --ticket <KEY> --summary 'review fixes'` as the subject. Write {{TASK_DIR}}/review.md.
 
 ## 7. Ship
-1. `~/git/flowy/bin/flowy-task-step ship --task-dir {{TASK_DIR}} --base {{BASE}} --title "<type>(<scope>): <KEY> | <task summary>" --body-file <file>`: pushes, opens the draft PR assigned to the developer, sets `pr-review` with `pr=<N>` (`SHIP-BLOCKED` sets `blocked`, exit 1). Body: summary, ACs covered with test names, validation (rounds, fixes), review (accepted/dropped findings), deviations, follow-ups. End with the attribution lines your system reminder gives, if any.
+1. `~/git/flowy/bin/flowy-task-step ship --task-dir {{TASK_DIR}} --repo <this session's working directory> --base {{BASE}} --title "<type>(<scope>): <KEY> | <task summary>" --body-file <file>`: pushes, opens the draft PR assigned to the developer, sets `pr-review` with `pr=<N>` (`SHIP-BLOCKED` sets `blocked`, exit 1). After a successful ship run `~/git/flowy/bin/flowy-state {{FEATURE_DIR}} sync` (the `PostToolUse` hook does not see the wrapper's subprocesses). Body: summary, ACs covered with test names, validation (rounds, fixes), review (accepted/dropped findings), deviations, follow-ups. End with the attribution lines your system reminder gives, if any.
 2. Write {{TASK_DIR}}/result.md from ~/.claude/skills/flowy-task/result.md; render cost: `python3 -I ~/git/flowy/bin/flowy-cost.py render {{TASK_DIR}}`.
 3. `TASK-RESULT {{N}} DONE pr=<url> result={{TASK_DIR}}/result.md`; wait for `CLOSE`.
 
