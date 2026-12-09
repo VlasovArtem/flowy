@@ -128,7 +128,7 @@ def load_snapshots(d):
             s = json.loads(p.read_text())
         except (OSError, ValueError):
             continue
-        if isinstance(s, dict) and isinstance(s.get("step"), str) and isinstance(s.get("session_id"), str) \
+        if isinstance(s, dict) and isinstance(s.get("step", ""), str) and isinstance(s.get("session_id"), str) \
                 and isinstance(s.get("models"), dict):
             out.append(s)
     return out
@@ -138,7 +138,16 @@ READERS = {}
 
 
 def sync(d):
-    raise NotImplementedError("sync")
+    """Run every registered reader on the workspace's features root. Fail soft: never raises."""
+    try:
+        root = features_root(d)
+        for fn in list(READERS.values()):
+            try:
+                fn(root)
+            except Exception:
+                pass
+    except Exception:
+        pass
 
 
 def _read(path):

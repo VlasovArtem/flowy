@@ -189,16 +189,7 @@ def by_stage(d, rows):
     return out
 
 
-def summarize(d):
-    raise NotImplementedError("summarize")
-
-
-def render(d, sessions=False):
-    d = pathlib.Path(d).resolve()
-    sys.path.insert(0, str(BASE / "bin"))
-    import flowy_cost_readers
-    snaps = flowy_cost_readers.load_snapshots(d)
-    rows = {}
+def _load_ledger(d):
     spawned = {}
     for p in sorted(d.glob("**/.run/sessions.jsonl")):
         for line in p.read_text().splitlines():
@@ -206,39 +197,159 @@ def render(d, sessions=False):
                 e = json.loads(line)
             except ValueError:
                 continue
-            spawned[e.get("spawn") or line] = e
-    have = {s.get("spawn") for s in snaps if s.get("spawn")}
-    untracked = [e for k, e in spawned.items() if k not in have and e.get("provider") != "exec"]
-    good = []
-    for s in snaps:
+            if isinstance(e, dict):
+                spawned[e.get("spawn") or line] = e
+    return spawned
+
+
+def _tokens(r):
+    return sum(r[f] for f in FIELDS)
+
+
+def _group(items, keyfn, keynames):
+    """items: [(snapshot info, model, tokens, usd)] -> rows grouped by keyfn, each with FIELDS, tokens, reasoning, usd
+    (None when any member is unpriced), sessions and billing ('mixed' when the members differ)."""
+    groups = {}
+    for info, m, t, usd, reasoning in items:
+        k = keyfn(info, m)
+        g = groups.setdefault(k, dict(zip(keynames, k)) | dict.fromkeys(FIELDS, 0) |
+                              {"reasoning": 0, "usd": 0.0, "unpriced": False, "_sessions": set(), "_billing": set()})
+        for f in FIELDS:
+            g[f] += t[f]
+        g["reasoning"] += reasoning
+        g["usd"] += usd or 0
+        g["unpriced"] |= usd is None
+        g["_sessions"].add(info["session_id"])
+        g["_billing"].add(info["billing"])
+    rows = []
+    for g in groups.values():
+        sessions, billing = g.pop("_sessions"), g.pop("_billing")
+        g["tokens"] = _tokens(g)
+        g["usd"] = None if g.pop("unpriced") else round(g["usd"], 4)
+        g["sessions"] = len(sessions)
+        g["billing"] = billing.pop() if len(billing) == 1 else "mixed"
+        rows.append(g)
+    return sorted(rows, key=lambda r: -(r["usd"] or 0))
+
+
+def _duration(s):
+    a, b = s.get("first_ts"), s.get("last_ts")
+    if all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (a, b)) and b >= a:
+        n = b - a
+        return int(n) if n == int(n) else n
+    return None
+
+
+def summarize(d):
+    """The data both outputs are made of: total, by_step, by_provider, by_role, by_model, sessions, coverage (+ internals)."""
+    d = pathlib.Path(d).resolve()
+    sys.path.insert(0, str(BASE / "bin"))
+    import flowy_cost_readers
+    spawned = _load_ledger(d)
+    items, sessions, snaps = [], [], []
+    for s in flowy_cost_readers.load_snapshots(d):
         try:
-            part = {m: ({f: t[f] + 0 for f in FIELDS}, t.get("usd")) for m, t in s["models"].items()}
-            for _, usd in part.values():
+            part = []
+            for m, t in s["models"].items():
+                usd = t.get("usd")
                 usd is None or usd + 0
+                reasoning = t.get("reasoning") or 0
+                part.append((m, {f: (t.get(f) or 0) + 0 for f in FIELDS}, usd, reasoning + 0))
         except (KeyError, TypeError, AttributeError):
             continue
-        good.append(s)
-        for m, (t, usd) in part.items():
-            r = rows.setdefault((s["step"], m), dict.fromkeys(FIELDS, 0) | {"sessions": set(), "usd": 0.0, "unpriced": False})
-            for f in FIELDS:
-                r[f] += t[f]
-            r["usd"] += usd or 0
-            r["unpriced"] |= usd is None
-            r["sessions"].add(s["session_id"])
-    snaps = good
-    total = sum(r["usd"] for r in rows.values())
+        e = spawned.get(s.get("spawn")) or {}
+        step = s["step"] if isinstance(s.get("step"), str) and s["step"] else "unknown"
+        info = {
+            "session_id": s["session_id"], "step": step, "spawn": s.get("spawn"), "partial": bool(s.get("partial")),
+            "provider": s.get("provider") or e.get("provider") or "claude",
+            "role": s.get("role") or e.get("role") or e.get("step") or step,
+            "billing": s.get("billing") or "API-equivalent",
+        }
+        snaps.append((info, part))
+        for m, t, usd, reasoning in part:
+            items.append((info, m, t, usd, reasoning))
+        priced = all(usd is not None for _, _, usd, _ in part)
+        sessions.append({
+            "step": step, "role": info["role"], "provider": info["provider"],
+            "model": ", ".join(m for m, *_ in part), "duration": _duration(s),
+            "tokens": sum(_tokens(t) for _, t, _, _ in part),
+            "usd": round(sum(usd or 0 for _, _, usd, _ in part), 4) if priced else None, "billing": info["billing"],
+        })
+    by_step = _group(items, lambda i, m: (i["step"], m), ("step", "model"))
+    # a group with an unpriced member has usd None; the total counts every priced member
+    total = round(sum(usd or 0 for _, _, _, usd, _ in items), 4)
+    snap_by_spawn = {i["spawn"]: (i, part) for i, part in snaps if i["spawn"]}
+    coverage = {}
+    for k, e in spawned.items():
+        prov = e.get("provider")
+        if prov == "exec":
+            continue
+        c = coverage.setdefault(prov or "unknown", dict.fromkeys(("spawned", "counted", "priced", "unpriced", "partial"), 0))
+        c["spawned"] += 1
+        hit = snap_by_spawn.get(e.get("spawn"))
+        if hit:
+            info, part = hit
+            c["counted"] += 1
+            c["partial"] += info["partial"]
+            c["unpriced" if any(usd is None for _, _, usd, _ in part) else "priced"] += 1
+    return {
+        "total": total, "by_step": by_step,
+        "by_provider": _group(items, lambda i, m: (i["provider"],), ("provider",)),
+        "by_role": _group(items, lambda i, m: (i["role"],), ("role",)),
+        "by_model": _group(items, lambda i, m: (m,), ("model",)),
+        "sessions": sessions, "coverage": coverage,
+        "_spawned": spawned, "_snaps": [i for i, _ in snaps],
+        "_unpriced": {i["session_id"] for i, part in snaps if any(usd is None for _, _, usd, _ in part)},
+    }
+
+
+def public(summary):
+    return {k: v for k, v in summary.items() if not k.startswith("_")}
+
+
+def _dur(n):
+    if n is None:
+        return "n/a"
+    n = int(n)
+    return f"{n // 3600}h{n % 3600 // 60:02d}m" if n >= 3600 else f"{n // 60}m{n % 60:02d}s" if n >= 60 else f"{n}s"
+
+
+def _usd(v):
+    return "unpriced" if v is None else format(v, ".2f")
+
+
+def _tok(r):
+    return fmt(r["tokens"]) + (f" (of which reasoning {fmt(r['reasoning'])})" if r["reasoning"] else "")
+
+
+def group_table(title, key, rows):
+    out = ["", title, "", f"| {key.capitalize()} | Sessions | Tokens | {USD} | Billing |", "|---|---|---|---|---|"]
+    for r in rows:
+        out.append(f"| {short(r[key])} | {r['sessions']} | {_tok(r)} | {_usd(r['usd'])} | {r['billing']} |")
+    return out
+
+
+def render(d, sessions=False):
+    d = pathlib.Path(d).resolve()
+    sm = summarize(d)
+    rows = {(r["step"], r["model"]): r for r in sm["by_step"]}
+    for r in rows.values():
+        r["unpriced"] = r["usd"] is None
+        r["usd"] = r["usd"] or 0.0
+    untracked = [e for k, e in sm["_spawned"].items()
+                 if k not in {i["spawn"] for i in sm["_snaps"] if i["spawn"]} and e.get("provider") != "exec"]
+    total = sm["total"]
     fresh = sum(r["input"] + r["cache_write_5m"] + r["cache_write_1h"] for r in rows.values())
     cread = sum(r["cache_read"] for r in rows.values())
     hit = cread / (cread + fresh) * 100 if cread + fresh else 0
-    nsess = len({s["session_id"] for s in snaps})
+    nsess = len({i["session_id"] for i in sm["_snaps"]})
     orch = sum(r["usd"] for (st, _), r in rows.items() if st == "orchestrator")
     budget = None
     try:
         budget = json.loads((d / "state.json").read_text()).get("budget_usd")
     except (OSError, ValueError):
         pass
-    unpriced = {s["session_id"] for s in snaps for t in s["models"].values() if t.get("usd") is None}
-    notcounted = len(untracked) + len(unpriced)
+    notcounted = len(untracked) + len(sm["_unpriced"])
     warn = f" · **{notcounted} session(s) not counted: the total is a lower bound**" if notcounted else ""
     split = f" (tasks {USD}{total - orch:.2f} + orchestrator {USD}{orch:.2f})" if orch else ""
     vs = f" · budget {USD}{budget:.0f}: {total / budget * 100:.0f}% used" if budget else ""
@@ -250,12 +361,26 @@ def render(d, sessions=False):
         "|---|---|---|---|---|---|---|---|",
     ]
     for (step, m), r in sorted(rows.items(), key=lambda kv: -kv[1]["usd"]):
-        lines.append(f"| {step} | {short(m)} | {len(r['sessions'])} | {fmt(r['input'])} | "
+        out = fmt(r["output"]) + (f" (of which reasoning {fmt(r['reasoning'])})" if r["reasoning"] else "")
+        lines.append(f"| {step} | {short(m)} | {r['sessions']} | {fmt(r['input'])} | "
                      f"{fmt(r['cache_write_5m'] + r['cache_write_1h'])} | {fmt(r['cache_read'])} | "
-                     f"{fmt(r['output'])} | {'unpriced' if r['unpriced'] else format(r['usd'], '.2f')} |")
+                     f"{out} | {'unpriced' if r['unpriced'] else format(r['usd'], '.2f')} |")
     if rows:
         top = max(rows.items(), key=lambda kv: kv[1]["usd"])[0]
         lines += ["", f"Most expensive: {top[0]} ({short(top[1])})."]
+    lines += group_table("By provider:", "provider", sm["by_provider"])
+    lines += group_table("By role:", "role", sm["by_role"])
+    lines += group_table("By model:", "model", sm["by_model"])
+    if sm["coverage"]:
+        lines += ["", "Coverage (spawned sessions with a cost snapshot):", "",
+                  "| Provider | Spawned | Counted | Priced | Unpriced | Partial |", "|---|---|---|---|---|---|"]
+        lines += [f"| {p} | {c['spawned']} | {c['counted']} | {c['priced']} | {c['unpriced']} | {c['partial']} |"
+                  for p, c in sorted(sm["coverage"].items())]
+    if sessions:
+        lines += ["", "Sessions:", "",
+                  f"| Step | Role | Provider | Model | Duration | Tokens | {USD} | Billing |", "|---|---|---|---|---|---|---|---|"]
+        lines += [f"| {x['step']} | {x['role']} | {x['provider']} | {short(x['model'])} | {_dur(x['duration'])} | "
+                  f"{fmt(x['tokens'])} | {_usd(x['usd'])} | {x['billing']} |" for x in sm["sessions"]]
     lines += by_stage(d, rows)
     if untracked:
         lines += ["", "Untracked (started, no cost snapshot; a Claude session gets one when it ends):", "",
@@ -267,6 +392,9 @@ def render(d, sessions=False):
     return d / "cost.md"
 
 
+USAGE = "usage: flowy-cost.py record | render <task-or-feature-dir> [--sessions] [--json]"
+
+
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd == "record":
@@ -275,10 +403,17 @@ def main():
         except Exception as e:  # never break the session
             print(f"flowy-cost: {e}", file=sys.stderr)
         return
-    if cmd == "render" and len(sys.argv) > 2:
-        print(render(sys.argv[2]))
+    args = sys.argv[2:]
+    flags = {a for a in args if a.startswith("--")}
+    dirs = [a for a in args if not a.startswith("--")]
+    if cmd == "render" and len(dirs) == 1 and flags <= {"--sessions", "--json"}:
+        sys.path.insert(0, str(BASE / "bin"))
+        import flowy_cost_readers
+        flowy_cost_readers.sync(pathlib.Path(dirs[0]).resolve())  # CLI only: the hook path never reads provider logs
+        path = render(dirs[0], "--sessions" in flags)
+        print(json.dumps(public(summarize(dirs[0])), indent=1) if "--json" in flags else path)
         return
-    print("usage: flowy-cost.py record | render <task-or-feature-dir>", file=sys.stderr)
+    print(USAGE, file=sys.stderr)
     sys.exit(2)
 
 
