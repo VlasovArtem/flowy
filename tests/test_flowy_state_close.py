@@ -4,12 +4,18 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from tests.helpers import BIN
+
+sys.path.insert(0, str(BIN))
+from flowy_github import TokenError, token_env  # noqa: E402
 
 SCRIPT = str(BIN / "flowy-state")
 OLD = "2026-01-01T00:00:00"
@@ -86,13 +92,18 @@ else:
     sys.exit(1)
 """
 
-# `flowy ws <key>` of the feature's workspace, answered from ws.json
+# `flowy ws <key>` of the workspace FLOWY_WS names, answered from ws.json ({workspace: {key: value}});
+# a missing key fails like bin/flowy does
 FAKE_FLOWY = """#!/usr/bin/env python3
-import json, os, sys
-p = os.path.join(os.environ["FAKE_DIR"], "ws.json")
-val = (json.load(open(p)) if os.path.exists(p) else {}).get(sys.argv[-1])
+import json, os, sys, time
+d, name = os.environ["FAKE_DIR"], os.environ.get("FLOWY_WS", "")
+if os.path.exists(os.path.join(d, "flowy-hang")):
+    time.sleep(20)
+p = os.path.join(d, "ws.json")
+val = (json.load(open(p)) if os.path.exists(p) else {}).get(name, {}).get(sys.argv[-1])
 if not val:
-    sys.exit(1)
+    print(f"flowy: {sys.argv[-1]} not set in {name}/flowy.yaml", file=sys.stderr)
+    sys.exit(2)
 print(val)
 """
 
@@ -124,12 +135,15 @@ class CloseTest(unittest.TestCase):
         (self.fake / "sessions.json").write_text(json.dumps(ids))
 
     def workspace(self, **ws):
-        """Move the feature folder into a workspace whose `flowy ws <key>` answers are `ws`."""
+        """Move the feature folder into a workspace whose `flowy ws <key>` answers are `ws`; the caller's
+        own workspace (`other`) answers differently."""
         wsdir = self.dir.parent / "ws"
         self.dir = wsdir / "features" / "demo"
         self.dir.mkdir(parents=True)
         (wsdir / "flowy.yaml").write_text("name: ws\n")
-        (self.fake / "ws.json").write_text(json.dumps({k.replace("_", ".", 1): v for k, v in ws.items()}))
+        own = {k.replace("_", ".", 1): v for k, v in ws.items()}
+        other = {"github.repo": "other/repo", "github.token_cmd": "echo other-token"}
+        (self.fake / "ws.json").write_text(json.dumps({"ws": own, "other": other}))
 
     def tasks(self):
         return {1: {"stage": "merged", "pr": 5, "issue": 11, "branch": "feature/x/1"},
@@ -155,6 +169,7 @@ class CloseTest(unittest.TestCase):
         e["FAKE_DIR"] = str(self.fake)
         e["FAKE_STATE"] = str(self.dir / "state.json")
         e["FLOWY_STATE_LOCK_TIMEOUT"] = "5"
+        e["FLOWY_WS"] = "other"  # close must use the feature's workspace, not the caller's
         if agterm:
             e["AGTERM_ENABLED"] = "1"
         e.update(extra)
@@ -226,7 +241,7 @@ class CloseTest(unittest.TestCase):
         lines, _ = self.dry_run("--task", "2", "--delete-branch")
         self.assertEqual(lines, [
             "gh pr close 6 -R o/r",
-            "delete branch feature/x/2 (remote)",
+            "delete branch feature/x/2 (remote o/r)",
             'gh issue close 12 -R o/r --reason "not planned"',
             "gh issue comment 12 -R o/r",
             "stop session S2",
@@ -430,16 +445,95 @@ class CloseTest(unittest.TestCase):
 
     def test_close_refuses_unsynced_merged_pr(self):
         self.write_state()
-        _, h = self.dry_run()
         self.gh(pr={"6": "MERGED"})
         before = (self.dir / "state.json").read_text()
-        for args in (["--dry-run"], ["--expect", h], ["--task", "2", "--dry-run"]):
+        for args in (["--dry-run"], ["--task", "2", "--dry-run"]):
             with self.subTest(args=args):
                 r = self.run_state("close", *args)
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-                self.assertIn("task 2: PR #6 is merged, run sync", r.stderr)
+                self.assertIn("task 2: PR #6 is merged, run sync, or flowy-state "
+                              f"{self.dir.resolve()} task 2 stage=merged", r.stderr)
                 self.assertEqual(self.mutations(), [])
                 self.assertEqual((self.dir / "state.json").read_text(), before)
+
+    def test_close_pr_merged_after_dry_run(self):
+        self.write_state()
+        _, h = self.dry_run()
+        self.gh(pr={"6": "MERGED"})
+        before = (self.dir / "state.json").read_text()
+        r = self.run_state("close", "--expect", h)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("actions changed since dry-run", r.stderr)
+        self.assertEqual(self.mutations(), [])
+        self.assertEqual(self.closed_sessions(), [])
+        self.assertEqual((self.dir / "state.json").read_text(), before)
+
+    def test_close_repo_change_after_dry_run(self):
+        self.workspace(github_repo="w/s")
+        self.write_state({1: {"stage": "todo", "branch": "feature/x/1"}}, github_repo=None, issue=None)
+        _, h = self.dry_run("--task", "1", "--delete-branch")
+        (self.fake / "ws.json").write_text(json.dumps({"ws": {"github.repo": "w/other"}}))
+        r = self.run_state("close", "--task", "1", "--delete-branch", "--expect", h)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertEqual(self.mutations(), [])
+
+    def test_close_closed_task_again_with_merged_pr(self):
+        self.write_state()
+        for attempt in (1, 2):
+            with self.subTest(attempt=attempt):
+                r = self.close("--task", "1")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(self.state()["tasks"]["1"]["stage"], "closed")
+
+    def test_close_skipped_pr_needs_no_repo(self):
+        for stage in ("merged", "released"):
+            with self.subTest(stage=stage):
+                self.write_state({1: {"stage": stage, "pr": 5}}, github_repo=None, issue=None)
+                lines, _ = self.dry_run("--task", "1", agterm=False)
+                self.assertEqual(lines, ["skip sessions: not in agterm", "state: tasks 1 -> closed"])
+                self.assertEqual(self.gh_log(), [])
+
+    def test_close_workspace_lookup_failure(self):
+        self.workspace()
+        self.write_state()
+        # what bin/flowy does on an unreadable or invalid flowy.yaml: yq's error, exit 1
+        (self.fake / "flowy").write_text("#!/bin/sh\necho 'Error: bad file' >&2\nexit 1\n")
+        r = self.run_state("close", "--dry-run")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("Error: bad file", r.stderr)
+        self.assertEqual(self.gh_log(), [])
+
+    def test_close_token_cmd_timeout(self):
+        self.workspace(github_token_cmd="sleep 20; echo late")
+        self.write_state()
+        r = self.run_state("close", "--dry-run", FLOWY_GH_TIMEOUT="1")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("github.token_cmd timed out", r.stderr)
+        self.assertEqual(self.gh_log(), [])
+
+    def test_close_workspace_lookup_timeout(self):
+        self.workspace()
+        self.write_state()
+        (self.fake / "flowy-hang").write_text("")
+        r = self.run_state("close", "--dry-run", FLOWY_GH_TIMEOUT="1")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("timed out", r.stderr)
+        self.assertEqual(self.gh_log(), [])
+
+    def test_close_keeps_session_shared_while_running(self):
+        cases = (("orchestrator", ["--task", "2"], ["orchestrator", "S2"], []),
+                 ("open task", ["--task", "2"], ["task", "3", "session=s2"], []),
+                 ("task added during a feature close", [], ["task", "4", "session=S2"], ["S0"]))
+        for label, args, write, stopped in cases:
+            with self.subTest(label):
+                (self.fake / "ctl.log").unlink(missing_ok=True)
+                self.write_state()
+                self.gh()
+                _, h = self.dry_run(*args)
+                self.gh(run={"issue close 12": [SCRIPT, str(self.dir), *write]})
+                r = self.run_state("close", *args, "--expect", h)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual([c["target"] for c in self.closed_sessions()], stopped)
 
     def test_close_task_keeps_shared_session(self):
         for label, other in (("orchestrator", {"orchestrator": {"session": "s2"}}), ("open task", {})):
@@ -502,8 +596,40 @@ class CloseTest(unittest.TestCase):
         before = (self.dir / "state.json").read_text()
         r = self.close("--task", "2", "--delete-branch")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("FAILED delete branch feature/x/2 (remote): gh: Resource not accessible", r.stdout)
+        self.assertIn("FAILED delete branch feature/x/2 (remote o/r): gh: Resource not accessible", r.stdout)
         self.assertEqual((self.dir / "state.json").read_text(), before)
+
+
+@unittest.skipUnless(shutil.which("yq"), "yq not installed")
+class TokenEnvTest(unittest.TestCase):
+    """token_env against the real bin/flowy, copied into a temp home with its own workspaces."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = pathlib.Path(tmp.name)
+        (home / "bin").mkdir()
+        shutil.copy(BIN / "flowy", home / "bin" / "flowy")
+        (home / "workspaces" / "ws").mkdir(parents=True)
+        self.yaml = home / "workspaces" / "ws" / "flowy.yaml"
+        patch = mock.patch.dict(os.environ, {"PATH": f"{home / 'bin'}{os.pathsep}{os.environ['PATH']}"})
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop("GH_TOKEN", None)
+
+    def test_token_cmd_absent_or_no_workspace(self):
+        self.yaml.write_text("repo: /nowhere\n")
+        self.assertNotIn("GH_TOKEN", token_env("ws"))
+        self.assertNotIn("GH_TOKEN", token_env("missing"))
+
+    def test_token_cmd_set(self):
+        self.yaml.write_text("repo: /nowhere\ngithub:\n  token_cmd: echo tok\n")
+        self.assertEqual(token_env("ws")["GH_TOKEN"], "tok")
+
+    def test_invalid_yaml_raises(self):
+        self.yaml.write_text("repo: [unclosed\n")
+        with self.assertRaises(TokenError):
+            token_env("ws")
 
 
 if __name__ == "__main__":

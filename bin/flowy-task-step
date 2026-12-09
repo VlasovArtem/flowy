@@ -12,7 +12,8 @@ Prints one result line per call and records progress in state.json/state.md thro
 
 --task-dir defaults to $FLOWY_TASK_DIR; --feature-dir overrides <task-dir>/../.. (tasks/<n> layout).
 Results: BRANCH-OK|BRANCH-BLOCKED, SHIP-OK|SHIP-BLOCKED, STATE-OK. A failing branch/ship sets the task
-to stage=blocked with a one-line note and exits 1.
+to stage=blocked with a one-line note and exits 1. Except on a closed task: branch and ship exit 1 with
+`task <n> is closed` on stderr, print no result line and leave the stage unchanged.
 """
 import argparse, json, os, pathlib, re, subprocess, sys
 

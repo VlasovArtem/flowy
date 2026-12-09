@@ -34,7 +34,8 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                --delete-branch deletes the remote branch only. Jira is not touched.
                                                gh runs as the workspace's github.token_cmd account; github_repo
                                                falls back to the workspace's github.repo. A merged PR on an
-                                               affected task not staged merged/released exits 1 (run sync).
+                                               affected task not staged merged/released/closed exits 1 on
+                                               --dry-run (run sync, or task <n> stage=merged) and 3 on --expect.
   sync [--pr-states FILE]                      reconcile state.json with GitHub PRs, session liveness,
                                                feature stage, and state.md (gh and agtermctl run lock-free);
                                                FILE is the output of
@@ -44,9 +45,10 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
 
 Every write also regenerates the Phase: line and the task table of state.md (when present) from
 state.json; all other text of state.md is left alone. Lock wait: FLOWY_STATE_LOCK_TIMEOUT seconds (5);
-gh timeout for sync and close: FLOWY_GH_TIMEOUT seconds (10).
+gh timeout for sync and close (and close's workspace token lookup): FLOWY_GH_TIMEOUT seconds (10).
 """
-import datetime, fcntl, functools, hashlib, json, math, os, pathlib, re, shutil, subprocess, sys, time, urllib.parse
+import datetime, fcntl, functools, hashlib, json, math, os, pathlib, re, shlex, shutil, subprocess, sys, time
+import urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from flowy_github import TokenError, token_env  # noqa: E402
@@ -419,12 +421,32 @@ def task_order(n):
     return (not n.isdigit(), int(n) if n.isdigit() else 0, n)
 
 
+def queries_pr(record):
+    """True when close has to look the record's PR up: a merged or released task keeps its PR."""
+    return record.get("pr") not in (None, "") and record.get("stage") not in ("merged", "released")
+
+
+def sessions_in_use(st, affected, feature):
+    """Sessions a close must not stop: those of other open tasks, and the orchestrator's for a task close."""
+    sessions = [t.get("session") for n, t in st.get("tasks", {}).items()
+                if n not in affected and t.get("stage") not in TERMINAL_TASK]
+    if not feature:
+        sessions.append((st.get("orchestrator") or {}).get("session"))
+    return sessions
+
+
+def real_session_id(sid, live):
+    """The agterm id behind a recorded session id or conversation alias, upper-cased."""
+    sid = str(sid or "").upper()
+    return live[sid][0].upper() if sid in live else sid
+
+
 def check_close_fields(st, repo, affected, feature, delete_branch):
     """Every value close would pass to a command, validated before any command runs (exit 2).
     A repo is required only when an action needs one; `branch` is passed to a command only with delete_branch."""
     records = [st["tasks"][n] for n in affected] + ([{"issue": st.get("issue")}] if feature else [])
-    keys = ("pr", "issue", "branch") if delete_branch else ("pr", "issue")
-    if st.get("github_repo") or any(r.get(k) not in (None, "") for r in records for k in keys):
+    keys = ("issue", "branch") if delete_branch else ("issue",)
+    if st.get("github_repo") or any(queries_pr(r) or any(r.get(k) not in (None, "") for k in keys) for r in records):
         if not isinstance(repo, str) or not REPO_RE.fullmatch(repo):
             die(f"github_repo invalid: {repo}")
     sessions = [r.get("session") for r in records]
@@ -450,7 +472,7 @@ def github_env(fdir):
     if fdir.parent.name != "features" or not (fdir.parent.parent / "flowy.yaml").is_file():
         return None
     try:
-        return token_env(fdir.parent.parent.name)
+        return token_env(fdir.parent.parent.name, timeout=gh_timeout())
     except TokenError as e:
         die(str(e))
 
@@ -477,8 +499,9 @@ def view_state(kind, number, repo, env):
     sys.exit(1)
 
 
-def plan_close(st, fdir, task, delete_branch, env):
-    """The actions a close would run now; reads only (gh view, session liveness)."""
+def plan_close(st, fdir, task, delete_branch, env, confirming):
+    """(actions a close would run now, live sessions); reads only (gh view, session liveness).
+    `confirming`: this is the --expect run, so a newly merged PR is a changed plan (exit 3)."""
     tasks = st.setdefault("tasks", {})
     feature = task is None
     if feature:
@@ -499,10 +522,14 @@ def plan_close(st, fdir, task, delete_branch, env):
                 actions.append(("comment", issue, repo))
 
     for n, t in zip(affected, records):
-        if t.get("pr") not in (None, "") and t.get("stage") not in ("merged", "released"):
+        if queries_pr(t):
             pr_state = view_state("pr", t["pr"], repo, env())
-            if pr_state == "MERGED":  # closing it would record merged work as closed, for good
-                print(f"task {n}: PR #{t['pr']} is merged, run sync", file=sys.stderr)
+            # closing it would record merged work as closed, for good; an already closed task is settled
+            if pr_state == "MERGED" and t.get("stage") != "closed":
+                if confirming:
+                    changed_since_dry_run()
+                print(f"task {n}: PR #{t['pr']} is merged, run sync, or "
+                      f"flowy-state {shlex.quote(str(fdir))} task {n} stage=merged", file=sys.stderr)
                 sys.exit(1)
             if pr_state == "OPEN":
                 actions.append(("gh", ["pr", "close", t["pr"], "-R", repo]))
@@ -515,25 +542,17 @@ def plan_close(st, fdir, task, delete_branch, env):
     if live is None:
         actions.append(("skip-sessions",))
     else:
-        def real_id(sid):
-            sid = str(sid or "").upper()
-            return live[sid][0].upper() if sid in live else sid
-
         sessions = [t.get("session") for t in records[:len(affected)]]
-        orchestrator = (st.get("orchestrator") or {}).get("session")
-        seen = {real_id(os.environ.get("AGTERM_SESSION_ID"))}
         if feature:
-            sessions.append(orchestrator)
-        else:  # a session still in use elsewhere stays: the orchestrator's, or another open task's
-            seen.add(real_id(orchestrator))
-            seen.update(real_id(t.get("session")) for n, t in tasks.items()
-                        if n != task and t.get("stage") not in TERMINAL_TASK)
+            sessions.append((st.get("orchestrator") or {}).get("session"))
+        seen = {real_session_id(sid, live)
+                for sid in [os.environ.get("AGTERM_SESSION_ID"), *sessions_in_use(st, affected, feature)]}
         for sid in sessions:
-            if sid and sid.upper() in live and real_id(sid) not in seen:
-                seen.add(real_id(sid))
+            if sid and sid.upper() in live and real_session_id(sid, live) not in seen:
+                seen.add(real_session_id(sid, live))
                 actions.append(("stop", *live[sid.upper()]))
     actions.append(("state", affected, feature))
-    return actions
+    return actions, live or {}
 
 
 def render_action(action):
@@ -543,7 +562,7 @@ def render_action(action):
     if kind == "comment":
         return f"gh issue comment {action[1]} -R {action[2]}"
     if kind == "branch":
-        return f"delete branch {action[1]} (remote)"
+        return f"delete branch {action[1]} (remote {action[2]})"
     if kind == "skip-sessions":
         return "skip sessions: not in agterm"
     if kind == "stop":
@@ -593,6 +612,11 @@ def parse_close_args(args):
     return opts
 
 
+def changed_since_dry_run():
+    print("actions changed since dry-run", file=sys.stderr)
+    sys.exit(3)
+
+
 def run_close(fdir, args):
     opts = parse_close_args(args)
     task, reason = opts["--task"], opts["--reason"] or CLOSE_REASON
@@ -600,15 +624,15 @@ def run_close(fdir, args):
     if not path.exists():
         die("no state.json: run init first")
     env = functools.cache(lambda: github_env(fdir))  # token_cmd runs once, and only when gh is needed
-    actions = plan_close(json.loads(path.read_text()), fdir, task, opts["--delete-branch"], env)
+    actions, live = plan_close(json.loads(path.read_text()), fdir, task, opts["--delete-branch"], env,
+                               confirming=not opts["--dry-run"])
     lines = [render_action(a) for a in actions]
     digest = hashlib.sha256("\n".join(lines).encode()).hexdigest()
     if opts["--dry-run"]:
         print("\n".join(lines + [f"expect {digest}"]))
         return
     if digest != opts["--expect"]:
-        print("actions changed since dry-run", file=sys.stderr)
-        sys.exit(3)
+        changed_since_dry_run()
     for action, line in zip(actions, lines):
         if action[0] in ("gh", "branch", "comment"):
             err = run_gh_action(action, reason, env())
@@ -629,8 +653,10 @@ def run_close(fdir, args):
             st["stage"] = derive_feature_stage(st["tasks"], st.get("stage"))
         (st if feature else st["tasks"][task])["close_reason"] = reason
         write_state(fdir, st)
+        in_use = sessions_in_use(st, affected, feature)  # ownership may have changed during the gh calls
+    kept = {real_session_id(sid, live) for sid in in_use}
     for action in actions:
-        if action[0] == "stop":
+        if action[0] == "stop" and action[1].upper() not in kept:
             stop_session(action[1], action[2])
     print("ok")
 
