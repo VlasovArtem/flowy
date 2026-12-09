@@ -14,8 +14,9 @@ name: my-service                    # folder name under workspaces/
 repo: ~/code/my-service             # the service repo; worktrees of it resolve to it too
 
 github:
-  repo: owner/my-service
+  repo: owner/my-service            # also enables the flowy-feature issue-creation offer and flowy-state link
   token_cmd: gh auth token -u me    # optional: when another gh account is active
+  issue_labels: []                  # optional (github.issue_labels): list of labels for flowy-issues
 
 trackers:                           # in order; the first whose `match` fits the ticket key wins
   - type: jira                      # adapter: trackers/jira.md (needs the Atlassian MCP server)
@@ -98,7 +99,7 @@ read_guard:
   max_lines: 300                    # 0 turns the hook off
   models: [opus, sonnet]            # sessions whose model name contains one of these
 board:
-  stale_after: 30m                  # optional; s|m|h|d; the board flags implementation/ai-review tasks with a dead session older than this as stale? (display only)
+  stale_after: 30m                  # optional; s|m|h|d; the board flags implementation/ai-review tasks with a dead session older than this as stale? (display only); press `u` on the board to open the selected issue/PR URL
 ```
 
 ## Agent accounts
