@@ -203,13 +203,41 @@ The workflow role wizard uses keyboard model suggestions and supports custom mod
 | Provider | What runs | Roles | Notes |
 |---|---|---|---|
 | `claude` | a Claude Code session (`claude --model ... --permission-mode auto --allowedTools ...`) | all | Cost is tracked in `cost.md`. |
-| `codex` | a Codex CLI session (`codex --approve-for-me -m ...`) | reviewers; implementer/fixer possible | Its sandbox may not reach the agterm socket, so it answers through files (the reviewer briefs do). Cost not tracked yet. |
-| `agy` | a sandboxed Antigravity CLI session | `second_reviewer` | Writes findings through the file named in the brief, without agterm messages. |
+| `codex` | a Codex CLI session (`codex --approve-for-me -m ...`) | reviewers; implementer/fixer possible | Its sandbox may not reach the agterm socket, so it answers through files (the reviewer briefs do). Cost is read from its session logs ([Cost](#cost-costmd)). |
+| `agy` | a sandboxed Antigravity CLI session | `second_reviewer` | Writes findings through the file named in the brief, without agterm messages. Cost is read from its transcripts ([Cost](#cost-costmd)). |
 | `openai` | one Responses API call with the brief, CLAUDE.md/AGENTS.md, plan, specs and diff | reviewers only | Needs `OPENAI_API_KEY` (or `FLOWY_OPENAI_KEY_ENV`); writes the file named on the brief's `OUTPUT:` line. No peer-labeling round. |
 | `none` | nothing | `second_reviewer` | The review skips the second reviewer. |
 
 A new provider is one executable in `adapters/agents/<name>`: it gets `<brief> <model> <effort> [allowed tools...]`
 and prints the shell line that starts the agent.
+
+## Cost (`cost.md`)
+
+`flowy-cost.py render <task-or-feature-dir> [--sessions] [--json]` writes `cost.md` from the snapshots in `cost/*.json`. `--sessions` adds a table with one row per session. `--json` prints `total`, `by_step`, `by_provider`, `by_role`, `by_model`, `sessions` and `coverage` instead of the path of `cost.md`.
+
+All dollars are **API-equivalent**: tokens times the prices in `pricing.json`. The `Billing` column is `subscription` for a Codex session whose log names a plan other than `api`, `API-equivalent` otherwise, and `mixed` for a row that combines both.
+
+**Codex and agy.** Their logs are read only by `render` from the command line (which `flowy-task-step ship` also runs), not by the cost hook.
+
+- Codex: the `rollout-*.jsonl` files under `sessions/` in the spawn's `CODEX_HOME`, else the default one.
+- agy: the transcripts under `.gemini/antigravity-cli/` in the spawn's `HOME`, else the current one. Transcripts have no working directory, so it comes from `cache/conversation_metadata.json` and `history.jsonl` (best effort). Subagent conversations, linked by the sender of their first message, are summed into the parent.
+
+**Matching rule.** A log belongs to a spawned session when the working directory is the same and the log starts 0 to 120 s after the spawn. If several spawns fit, the one with the same brief (hash of the first prompt) wins. The check covers the spawns of every feature in the workspace. If it stays ambiguous, or several logs fit one spawn, the session is not counted and shows as `untracked`.
+
+**`partial`.** The snapshot is `partial` while the last turn has no final answer (for agy, also when a subagent transcript cannot be read). Its usage is counted as it stands; a later `render` reads the log again if it changed.
+
+**Coverage.** Per provider, over the spawned sessions (custom commands excluded):
+
+| Key | Sessions |
+|---|---|
+| `spawned` | started by `flowy-spawn` |
+| `counted` | with a snapshot that has tokens |
+| `priced` / `unpriced` | counted, with every model priced / at least one model without a price |
+| `partial` | counted, with a `partial` snapshot |
+
+**Prices.** Codex and agy models match `pricing.json` by exact name. agy thinking-level suffixes have their own entries at the base model's price (assumed). Long-context rates are not applied. `gpt-5.5` and `codex-auto-review` have no price. A model without a price is `unpriced`, never $0, and the total is then marked as a lower bound. A snapshot written as unpriced stays unpriced after you add the price, as long as its log does not change; for Codex and agy, delete `cost/<spawn>.json` and render again.
+
+**Board.** The board's feature cost sums the same snapshots, so after a `render` it equals the total in the feature's `cost.md`.
 
 ## Judge (`bin/flowy-judge`)
 
