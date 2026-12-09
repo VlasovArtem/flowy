@@ -1,10 +1,12 @@
 import fcntl
+import importlib.util
 import json
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 from tests.helpers import ROOT
@@ -41,6 +43,22 @@ elif os.environ.get("FLOWY_TEST_PLAN_STATUS"):
         (feature / "tasks/1/0_plan.md").write_text("# Task\n")
         (feature / "state.md").write_text("Phase: approved\n\n## Next\nrun task 1\n")
 """
+
+
+class FinishedTest(unittest.TestCase):
+    def test_resume_release_ready_is_finished(self):
+        loader = SourceFileLoader("flowy_resume", str(ROOT / "bin" / "flowy-resume.py"))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader("flowy_resume", loader))
+        loader.exec_module(module)
+        cases = (("release-ready", ["merged", "closed"], True),
+                 ("release-ready", ["merged", "released"], True),
+                 ("release-ready", ["merged", "pr-review"], False),
+                 ("release-ready", ["closed", "closed"], False),
+                 ("in-progress", ["merged", "closed"], False))
+        for stage, tasks, expected in cases:
+            with self.subTest(stage=stage, tasks=tasks):
+                data = {"stage": stage, "tasks": {str(n): {"stage": s} for n, s in enumerate(tasks, 1)}}
+                self.assertIs(module.is_finished("Phase: running\n", data), expected)
 
 
 @unittest.skipUnless(shutil.which("yq"), "workspace commands require yq")
