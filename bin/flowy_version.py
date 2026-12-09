@@ -368,7 +368,8 @@ def refresh(root, state_path):
     """Update the cached latest tag from `git ls-remote --tags origin`. Never raises."""
     try:
         now = time.time()
-        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true", "SSH_ASKPASS_REQUIRE": "never"}
+        env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")}
+        env = {**env, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true", "SSH_ASKPASS_REQUIRE": "never"}
         try:
             if not run_git_bounded(root, ["remote", "get-url", "origin"], 3, env):
                 raise OSError("no origin")
@@ -396,7 +397,12 @@ def refresh(root, state_path):
         lines = out.split("\n")
         if lines and lines[-1] != "":
             lines.pop()  # incomplete trailing record
-        tags = [m.group(1) for line in lines for m in [TAG.fullmatch(line.split("\t")[-1])] if m]
+        tags = []
+        for line in lines:
+            oid, tab, ref = line.partition("\t")
+            m = TAG.fullmatch(ref) if oid and tab and "\t" not in ref else None
+            if m:
+                tags.append(m.group(1))
         fields = {"checked_at": now}
         fields["latest"] = max(tags, key=key) if tags else None
         _merge_update(state_path, **fields)

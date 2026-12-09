@@ -25,6 +25,7 @@ mod = load_version_module()
 
 FAKE_GIT = """#!/bin/sh
 # fake git: ls-remote is scripted by $FAKE_GIT, everything else goes to the real git
+[ -n "$FAKE_GIT_ENVLOG" ] && printf '%s|%s|%s|%s\\n' "$*" "${GIT_DIR-unset}" "${GIT_WORK_TREE-unset}" "${GIT_COMMON_DIR-unset}" >> "$FAKE_GIT_ENVLOG"
 case "$*" in
   *ls-remote*)
     [ -n "$FAKE_GIT_LOG" ] && printf '%s\\n' "$*" >> "$FAKE_GIT_LOG"
@@ -40,6 +41,8 @@ case "$*" in
                exit 0 ;;
       peeled) printf 'aaa\\trefs/tags/v0.2.0\\nbbb\\trefs/tags/v9.0.0^{}\\nccc\\trefs/tags/v8.0.0-rc1\\n'
               exit 0 ;;
+      barerefs) printf 'refs/tags/v9.9.9\\naaa\\trefs/tags/v0.2.0\\n'
+                exit 0 ;;
       none) printf 'aaa\\trefs/tags/v0.2.0-rc1\\nbbb\\trefs/tags/v0.9.0^{}\\nccc\\trefs/tags/junk\\n'
             exit 0 ;;
       slow) sh -c 'sleep 30; : "$0"' "$2" &
@@ -410,6 +413,32 @@ class RefreshDeltaTest(Base):
         self.assertEqual(kw["env"]["GIT_TERMINAL_PROMPT"], "0")
         self.assertEqual(kw["env"]["GIT_ASKPASS"], "true")
         self.assertEqual(kw["env"].get("SSH_ASKPASS_REQUIRE"), "never")
+
+    def test_refresh_strips_repo_redirecting_git_env(self):  # AC-9
+        other = pathlib.Path(self.tmp.name) / "other"
+        other.mkdir()
+        self.init_repo(other)
+        subprocess.run(["git", "-C", str(other), "remote", "set-url", "origin", "https://other.invalid/x.git"],
+                       check=True, env=self.env)
+        envlog = pathlib.Path(self.tmp.name) / "envlog"
+        self.refresh(FAKE_GIT="tags", FAKE_GIT_ENVLOG=str(envlog), GIT_DIR=str(other / ".git"),
+                     GIT_WORK_TREE=str(other), GIT_COMMON_DIR=str(other / ".git"),
+                     GIT_SSH_COMMAND="ssh -i /my/key")
+        calls = envlog.read_text().splitlines()
+        self.assertEqual(len(calls), 2)
+        self.assertIn("remote get-url origin", calls[0])
+        self.assertIn("ls-remote --tags origin", calls[1])
+        for c in calls:
+            self.assertIn(f"-C {self.root} ", c)
+            self.assertTrue(c.endswith("|unset|unset|unset"), c)
+        self.assertEqual(self.git_log(), [f"-C {self.root} ls-remote --tags origin"])
+        self.assertEqual(pathlib.Path(str(self.log) + ".env").read_text().splitlines(),
+                         ["0|true|ssh -i /my/key|never"])
+        self.assertEqual(self.get_update()["latest"], "0.10.0")
+
+    def test_refresh_ignores_ref_line_without_oid_tab(self):  # AC-8
+        self.refresh(FAKE_GIT="barerefs")
+        self.assertEqual(self.get_update()["latest"], "0.2.0")
 
     def test_refresh_requires_configured_origin(self):  # AC-9
         shutil.rmtree(self.root / ".git")
