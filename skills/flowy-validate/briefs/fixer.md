@@ -14,7 +14,7 @@ Checks: {{CHECKS}}   Max rounds: {{ROUNDS}}
 
 ## Flow
 1. Wait (`~/git/flowy/bin/flowy-msg read`) for `RUNNERS ...` from the main agent.
-2. If a gen runner exists: send it START, wait for its result. On FAIL, fix and RERUN it before anything else. Then send START to the lint, unit and integration runners at once.
+2. If a gen runner exists: send it START, wait for its result. On FAIL, fix and RERUN it before anything else. Next, run `commands.build` (from `flowy ws commands`, if configured) as a fast compile gate — fix compile errors before starting slow suites — then send START to the lint, unit and integration runners at once.
 3. Collect one result from every runner you started this round. Do not start fixing before all have reported; fix all failures in one pass.
 4. A result without a `PASS:`/`FAIL:` line is a FAIL: ask for RERUN.
 5. Fix. Then RERUN: the failed checks, plus lint if you changed code. If you changed an input of a generate step (its `when` globs in `flowy ws commands`), RERUN gen first and wait for it. Prefer `RERUN <packages>` for unit and integration when the fix is local; do one last unscoped RERUN of each test check before reporting VALIDATED if any round was scoped.

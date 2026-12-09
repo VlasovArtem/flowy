@@ -14,6 +14,8 @@ review:
   engine: auto                # auto | revmux | builtin
   revmux:
     profiles: {fast: focused, standard: comprehensive, heavy: expert}
+    followup_profile: final
+    verify_fast: false
     auto_exit: 3s
     no_tui: false
     args: []
@@ -22,7 +24,7 @@ review:
 `review.engine: revmux` without the binary fails with `review.engine is 'revmux' but revmux is not on PATH`; `builtin` forces the built-in reviewers.
 
 ## How it works
-`flowy-review engine` is the extension point and prints `revmux` or `builtin`. With revmux, `flowy-review run` stores the task under `<task>/.run/revmux` (the service repo stays untouched) and writes `.run/revmux-<round>.json` for the skills to read. It runs in a companion pane with agterm (a `REVMUX-DONE` message follows), or with `--no-tui` in the session otherwise.
+`flowy-review engine` is the extension point and prints `revmux` or `builtin`. With revmux, `flowy-review run` stores the task under `<task>/.run/revmux` (the service repo stays untouched) and writes `.run/revmux-<round>.json` for the skills to read. It runs in a companion pane with agterm (a `REVMUX-DONE` message follows), or with `--no-tui` in the session otherwise. To keep prompt and run cost down, `fast` passes `--no-verify` by default (`verify_fast: true` to enable), follow-up fix rounds (`r2+` with `--range`) downgrade to `followup_profile` (default `final`), `profile.md` references `CLAUDE.md`/`AGENTS.md` in the workdir instead of duplicating them, and `goal.md` inlines the task plan while pointing to `context/0_specs.md` for broader feature specs.
 
 ## Limits
 - Review levels map to the three default profiles only; other profiles need `review.revmux.profiles`.
