@@ -1,5 +1,6 @@
 """bin/flowy-state: stages, phase command, state.md regeneration, lock timeout (run as a subprocess)."""
 import fcntl
+import importlib.util
 import json
 import os
 import pathlib
@@ -7,6 +8,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from importlib.machinery import SourceFileLoader
 
 from tests.helpers import BIN
 
@@ -194,11 +196,16 @@ class StateTest(unittest.TestCase):
 
     def test_pr_special_chars(self):
         self.init(MD)
+        # legacy non-numeric pr values: regex metachars must not break render_md
+        loader = SourceFileLoader("flowy_state_special", SCRIPT)
+        spec = importlib.util.spec_from_loader("flowy_state_special", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
         for v in ("(", "[x", "a.b*"):
-            r = self.st("task", "1", f"pr={v}")
-            self.assertEqual(r.returncode, 0, r.stderr)
-            _, rows = self.md_rows()
-            self.assertEqual([c.strip() for c in rows[0].strip("|").split("|")][3], v)
+            st = {"phase": "running", "tasks": {"1": {"stage": "todo", "pr": v}}}
+            out = mod.render_md(st, MD)
+            row = next(l for l in out.splitlines() if l.startswith("| 1 |"))
+            self.assertEqual([c.strip() for c in row.strip("|").split("|")][3], v)
         r = self.st("task", "1", "pr=")
         self.assertEqual(r.returncode, 0, r.stderr)
         _, rows = self.md_rows()
