@@ -1,4 +1,4 @@
-# 0014. Derive task identifiers, sub-issue titles, and branch names from one task summary
+# 0015. Derive task identifiers, sub-issue titles, and branch names from one task summary
 
 Status: Accepted
 Date: 2026-12-09

@@ -84,15 +84,15 @@ class DocsTest(unittest.TestCase):
         config = (ROOT / "docs" / "config.md").read_text()
         for needle in ("github.issue_labels", "flowy-state link", "`u`"):
             self.assertIn(needle, config)
-        adr14 = ROOT / "docs" / "adr" / "0014-task-naming.md"
-        self.assertTrue(adr14.is_file(), "docs/adr/0014-task-naming.md missing")
-        self.assertIn("Status: Accepted", adr14.read_text())
-        rows = [l for l in ADR_README.read_text().splitlines() if "[0014]" in l]
+        adr15 = ROOT / "docs" / "adr" / "0015-task-naming.md"
+        self.assertTrue(adr15.is_file(), "docs/adr/0015-task-naming.md missing")
+        self.assertIn("Status: Accepted", adr15.read_text())
+        rows = [l for l in ADR_README.read_text().splitlines() if "[0015]" in l]
         self.assertTrue(rows)
         self.assertIn("| Accepted |", rows[0])
         code, out = run("flowy-adr", "list", cwd=ROOT)
         self.assertEqual(code, 0)
-        self.assertTrue(any(l.startswith("0014 | accepted") for l in out), out)
+        self.assertTrue(any(l.startswith("0015 | accepted") for l in out), out)
 
 
 class VersionDocsTest(unittest.TestCase):
@@ -118,6 +118,21 @@ class VersionDocsTest(unittest.TestCase):
         readme = (ROOT / "README.md").read_text()
         for needle in ("FLOWY_NO_UPDATE_CHECK", "update_check", "~/.config/flowy"):
             self.assertIn(needle, readme)
+        self.assertIn("flowy: X is available (installed Y); run git -C <root> pull, then flowy doctor", readme)
+
+    def test_update_notice_usage_and_adr(self):
+        readme = (ROOT / "README.md").read_text()
+        code, usage = run("flowy", cwd=ROOT)
+        adr = (ROOT / "docs" / "adr" / "0014-update-refresh-only-on-ttys.md").read_text()
+        adr12 = ADR12.read_text()
+        indexed = [line for line in ADR_README.read_text().splitlines() if "| [0014](" in line]
+        self.assertIn("board notice may be hidden", readme)
+        self.assertEqual(code, 2)
+        self.assertTrue(any("update notice" in line.lower() for line in usage), usage)
+        self.assertIn("Status: Accepted", adr)
+        self.assertEqual(len(indexed), 1)
+        self.assertIn("| Accepted |", indexed[0])
+        self.assertIn("ADR 0014", adr12)
 
     def test_readme_release(self):
         readme = (ROOT / "README.md").read_text()

@@ -274,6 +274,10 @@ HOUR = 3600
 TAG = re.compile(r"refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)")
 
 
+def _now():
+    return time.time()
+
+
 def config(cfg_path):
     """The user config dict; {} for a missing, unreadable, malformed or non-object file."""
     try:
@@ -284,7 +288,7 @@ def config(cfg_path):
 
 
 def enabled(env, cfg):
-    return not env.get("FLOWY_NO_UPDATE_CHECK") and cfg.get("update_check") is not False
+    return env.get("FLOWY_NO_UPDATE_CHECK") != "1" and cfg.get("update_check") is not False
 
 
 def _num(v):
@@ -300,7 +304,7 @@ def _update_of(state):
     update = state["update"]
     if not isinstance(update, dict):
         return None
-    for k in ("checked_at", "retry_at", "notified_at"):
+    for k in ("checked_at", "retry_at"):
         if k in update and _num(update[k]) is None:
             return None
     latest = update.get("latest")
@@ -309,23 +313,14 @@ def _update_of(state):
     return update
 
 
-def _lock_path(state_path):
-    return pathlib.Path(state_path).parent / "refresh.lock"
-
-
-def _stale(update, lock, now):
+def _stale(update, now):
     checked = _num(update.get("checked_at"))
-    if checked is not None and now - checked < DAY:
-        return False
     retry = _num(update.get("retry_at"))
-    if retry is not None and retry > now:
-        return False
-    try:
-        if now - lock.stat().st_mtime < 60:
-            return False
-    except OSError:
-        pass
-    return True
+    # Older refreshes could leave their retry deadline behind after succeeding.
+    retry_satisfied = checked is not None and retry is not None and retry <= checked <= now
+    if retry not in (None, 0) and not retry_satisfied:
+        return not now < retry <= now + HOUR
+    return checked is None or not 0 <= now - checked < DAY
 
 
 def notice(root, state_path, cfg_path, env, tty):
@@ -334,40 +329,56 @@ def notice(root, state_path, cfg_path, env, tty):
         if not tty or env.get("CI") or not enabled(env, config(cfg_path)):
             return
         installed = read_version(root)
-        now = time.time()
         update = _update_of(load_state(state_path))
         if update is None:
             return
+        now = _now()
         latest = update.get("latest")
         if isinstance(latest, str) and key(latest) > key(installed):
-            seen = _num(update.get("notified_at"))
-            if not (update.get("notified_version") == latest and seen is not None and now - seen < DAY):
-                print(f"flowy {latest} is available (you have {installed}): git -C {root} pull; flowy doctor")
-                update = {**update, "notified_at": now, "notified_version": latest}
-                _merge_update(state_path, notified_at=now, notified_version=latest)
-        lock = _lock_path(state_path)
-        if _stale(update, lock, now):
-            lock.parent.mkdir(parents=True, exist_ok=True)
-            lock.write_text(str(os.getpid()))
-            subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "refresh"], start_new_session=True,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            print(f"flowy: {latest} is available (installed {installed}); "
+                  f"run git -C {pathlib.Path(root).resolve()} pull, then flowy doctor")
+        if _stale(update, now):
+            _merge_attempt_and_spawn(state_path)
     except Exception:
         return
 
 
-def _merge_update(state_path, **fields):
+def _merge_update(state_path, *, clear_retry=False, **fields):
     state = load_state(state_path)
     update = _update_of(state)
     if update is None:
-        return
+        return False
     state["update"] = {**update, **fields}
-    save_state(state_path, state)
+    if clear_retry:
+        state["update"].pop("retry_at", None)
+    return save_state(state_path, state)
+
+
+def _merge_attempt_and_spawn(state_path):
+    state = load_state(state_path)
+    update = _update_of(state)
+    now = _now()
+    if update is None or not _stale(update, now):
+        return
+    attempt = {**update, "retry_at": now + HOUR}
+    checked = attempt.get("checked_at")
+    if checked is not None and checked > now:
+        # A success timestamp from before the clock rollback cannot satisfy this retry.
+        del attempt["checked_at"]
+    state["update"] = attempt
+    if not save_state(state_path, state):
+        return
+    try:
+        subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "refresh"], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return
 
 
 def refresh(root, state_path):
     """Update the cached latest tag from `git ls-remote --tags origin`. Never raises."""
     try:
-        now = time.time()
+        now = _now()
         env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")}
         env = {**env, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true", "SSH_ASKPASS_REQUIRE": "never"}
         try:
@@ -405,14 +416,9 @@ def refresh(root, state_path):
                 tags.append(m.group(1))
         fields = {"checked_at": now}
         fields["latest"] = max(tags, key=key) if tags else None
-        _merge_update(state_path, **fields)
+        _merge_update(state_path, clear_retry=True, **fields)
     except Exception:
         return
-    finally:
-        try:
-            _lock_path(state_path).unlink()
-        except OSError:
-            pass
 
 
 def cmd_notice(args):

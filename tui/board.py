@@ -19,6 +19,11 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.widgets import DataTable, Footer, Header, Static
 
+try:
+    from tui import board_links
+except ImportError:
+    import board_links
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKSPACES = ROOT / "workspaces"
 FEATURES = WORKSPACES  # shown when there is nothing yet
@@ -191,6 +196,7 @@ class Board(App):
         Binding("l", "view('log')", "Log"),
         Binding("c", "view('cost')", "Cost"),
         Binding("d", "diff", "Diff"),
+        Binding("u", "open_link", "Open URL"),
         Binding("exclamation_mark", "toggle_needs", "Needs you"),
         Binding("h", "toggle_released", "Released"),
         Binding("g", "refresh", "Refresh"),
@@ -264,6 +270,9 @@ class Board(App):
             arrow = "▾" if name in self.expanded else "▸"
             title = st.get("title") or ""
             label = f"{arrow} [b]{name}[/]" + (f"  [dim]{title}[/]" if title and title != name else "")
+            f_link = board_links.feature_cell(st)
+            if f_link:
+                label += f"  {f_link}"
             if st.get("legacy"):
                 label += "  [dim](state.md only)[/]"
             mark = "[b red]●[/]" if st.get("needs") else " "
@@ -279,7 +288,7 @@ class Board(App):
                 if self.only_needs and not needs_for(st, n):
                     continue
                 tneeds = needs_for(st, n)
-                pr = f"#{task['pr']}" if task.get("pr") else (task.get("branch") or "-")
+                pr = board_links.task_cell(task, st.get("github_repo"))
                 note = "; ".join(x["text"] for x in tneeds) or (f"[dim]{task['note']}[/]" if task.get("note") else "")
                 t.add_row("[b red]●[/]" if tneeds else " ",
                           f"    #{n} {task.get('title') or ''}", stage_cell(task, self.live, self.live_complete, st.get("_stale_after", DEFAULT_STALE_AFTER)),
@@ -311,11 +320,13 @@ class Board(App):
             orch = self.feature_session(st)
             lines = [f"[b]{st['feature']}[/]  ticket: {st.get('ticket') or '-'}  session: {orch or '-'}  updated: {st.get('updated', '-')}",
                      f"folder: {st['_dir']}"]
+            lines += board_links.detail_links("feature", st)
             lines += [f"[red]●[/] {x['text']}" + (f" (task {x['task']})" if x.get("task") else "") for x in st.get("needs", [])]
         else:
             task = st["tasks"][n]
             lines = [f"[b]{st['feature']} #{n}[/] {task.get('title') or ''}  branch: {task.get('branch') or '-'}"
                      f"  base: {task.get('base') or '-'}  updated: {task.get('updated', '-')}"]
+            lines += board_links.detail_links("task", st, task)
             if task.get("note"):
                 lines.append(task["note"])
         w.update("\n".join(lines))
@@ -443,6 +454,19 @@ class Board(App):
     def action_toggle_released(self) -> None:
         self.show_released = not self.show_released
         self.render_table()
+
+    def action_open_link(self) -> None:
+        cur = self.current()
+        if not cur:
+            return
+        st, n = cur
+        kind = "feature" if n is None else "task"
+        task = None if n is None else st["tasks"][n]
+        url = board_links.primary_url(kind, st, task)
+        if not url:
+            return
+        if not board_links.open_url(url):
+            self.notify(f"Could not open URL: {url}", severity="error")
 
 
 if __name__ == "__main__":
