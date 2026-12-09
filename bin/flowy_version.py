@@ -211,13 +211,19 @@ def doctor_notes(ok, root, state_path):
             for v, steps in notes(entries, old, installed):
                 lines.append(f"{v}:")
                 lines += [f"  - {s}" for s in steps]
-    if ok and old != installed:
+    if ok:
         state = load_state(state_path)
         if not isinstance(state, dict):
             state = {}
-        state["acked"] = installed
-        if not save_state(state_path, state):
-            lines.append(f"warn cannot write {state_path}; the upgrade note will repeat")
+            bad_update = False
+        else:
+            bad_update = "update" in state and _update_of(state) is None
+        if old != installed or bad_update:
+            if bad_update:
+                state.pop("update")
+            state["acked"] = installed
+            if not save_state(state_path, state):
+                lines.append(f"warn cannot write {state_path}; the upgrade note will repeat")
     return lines
 
 
@@ -364,11 +370,11 @@ def refresh(root, state_path):
         now = time.time()
         env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true", "SSH_ASKPASS_REQUIRE": "never"}
         try:
-            if not run_git_bounded(root, ["config", "--get", "remote.origin.url"], 3, env):
+            if not run_git_bounded(root, ["remote", "get-url", "origin"], 3, env):
                 raise OSError("no origin")
             p = subprocess.Popen(["git", "-C", str(root), "ls-remote", "--tags", "origin"], start_new_session=True,
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                                 text=True, env=env)
+                                 text=True, errors="replace", env=env)
             try:
                 out, _ = p.communicate(timeout=3)
             except subprocess.TimeoutExpired:

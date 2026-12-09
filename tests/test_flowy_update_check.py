@@ -34,6 +34,8 @@ case "$*" in
         printf 'aaa\\trefs/tags/v0.2.0\\nbbb\\trefs/tags/v0.10.0\\nccc\\trefs/tags/v0.2.0-rc1\\nddd\\trefs/tags/junk\\n'
         printf 'eee\\trefs/tags/v0.9.0^{}\\n'
         exit 0 ;;
+      badbytes) printf 'aaa\\trefs/tags/v0.2.0\\nbbb\\trefs/tags/v\\377\\n'
+                exit 0 ;;
       partial) printf 'aaa\\trefs/tags/v0.2.0\\nbbb\\trefs/tags/v0.3.0'
                exit 0 ;;
       peeled) printf 'aaa\\trefs/tags/v0.2.0\\nbbb\\trefs/tags/v9.0.0^{}\\nccc\\trefs/tags/v8.0.0-rc1\\n'
@@ -421,6 +423,17 @@ class RefreshDeltaTest(Base):
         self.assertAlmostEqual(u["retry_at"], time.time() + HOUR, delta=5)
         self.assertEqual(u["latest"], "0.2.0")
 
+    def test_refresh_origin_resolved_without_git_config_file(self):  # AC-9
+        self.refresh(FAKE_GIT="tags", GIT_CONFIG="/dev/null")
+        self.assertEqual(len([l for l in self.git_log() if "ls-remote" in l]), 1)
+        self.assertEqual(self.get_update()["latest"], "0.10.0")
+
+    def test_refresh_non_utf8_tag_listing_still_yields_latest(self):  # AC-9
+        self.refresh(FAKE_GIT="badbytes")
+        u = self.get_update()
+        self.assertEqual(u.get("latest"), "0.2.0")
+        self.assertIn("checked_at", u)
+
     def test_refresh_no_origin_no_prior_state_sets_retry_only(self):  # AC-9
         shutil.rmtree(self.root / ".git")
         self.init_repo(self.root, origin=False)
@@ -467,7 +480,7 @@ class UnusableStateTest(Base):
                 self.state.write_bytes(text.encode())
                 lock = self.state.parent / "refresh.lock"
                 lock.unlink(missing_ok=True)
-                self.notice()
+                self.assertEqual(self.notice(), "")
                 self.assertEqual(self.state.read_bytes(), text.encode())
                 self.assertFalse(popen.called)
                 self.assertFalse(lock.exists())

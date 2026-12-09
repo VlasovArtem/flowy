@@ -115,6 +115,23 @@ class AckTest(unittest.TestCase):
         self.assertEqual(self.notes(), [])
         self.assertEqual(json.loads(self.state.read_text()), {"acked": "0.3.0"})
 
+    def test_wrong_shape_update_is_replaced(self):  # AC-12
+        bad = [None, "x", [1], 5, {"latest": "bogus"}, {"latest": "0.2.0", "checked_at": "yesterday"},
+               {"retry_at": True}]
+        for update in bad:
+            with self.subTest(update=update):
+                self.set_state(json.dumps({"acked": "0.3.0", "other": 1, "update": update}))
+                self.assertEqual(self.notes(), [])
+                data = json.loads(self.state.read_text())
+                self.assertEqual(data, {"acked": "0.3.0", "other": 1})
+                self.assertIsNotNone(mod._update_of(data))
+
+    def test_valid_update_is_kept(self):  # AC-12
+        u = {"latest": "0.9.0", "checked_at": 123}
+        self.set_state(json.dumps({"acked": "0.1.0", "update": u}))
+        self.notes()
+        self.assertEqual(json.loads(self.state.read_text()), {"acked": "0.3.0", "update": u})
+
     def test_unwritable_state_warns(self):
         if os.geteuid() == 0:
             self.skipTest("root ignores permissions")
