@@ -6,7 +6,7 @@ You coordinate; you never write code or tests. You may edit only files in {{TASK
 
 ## Messages
 - To the orchestrator (`~/git/flowy/bin/flowy-msg send {{ORCH}} "<text>"`): `PROGRESS {{N}}: <phase>` once per phase (`flowy-msg read` drops these for the reader; they are only a log); `QUESTION {{N}} <k>: <text>` and wait for `ANSWER` before acting on that part; `ESCALATE {{N}}: <what>` when the plan is wrong or a fix needs a design change; at the end exactly one `TASK-RESULT {{N}} DONE|FAILED|BLOCKED pr=<url or -> result={{TASK_DIR}}/result.md`. Then wait for `CLOSE {{N}}` (or `ANSWER ... ci:`, which you handle like a validation failure).
-- Wait with `~/git/flowy/bin/flowy-msg read`; repeat while it exits 124.
+- Wait with `~/git/flowy/bin/flowy-msg read`; repeat while it exits 124 (after 3 consecutive timeouts check that the child companion is still alive; stop and escalate after 15 consecutive timeouts ≈ 70 min).
 - Log every phase to {{TASK_DIR}}/log.md (time, phase, result line, decision).
 - Board state goes only through `~/git/flowy/bin/flowy-task-step` (it writes `state.json` and regenerates the `state.md` task table; never edit the task row by hand): phase 1 `branch`, phase 6 `state ai-review`, phase 7 `ship`. On FAILED/BLOCKED: `~/git/flowy/bin/flowy-task-step state --task-dir {{TASK_DIR}} failed "<reason>"` or `... blocked "<reason>"`. Stages: ~/git/flowy/docs/stages.md.
 
@@ -28,11 +28,11 @@ CLAUDE.md, {{TASK_DIR}}/0_plan.md, the AC section of {{FEATURE_DIR}}/0_specs.md.
 4. `git add -A && git commit -m "$(~/git/flowy/bin/flowy-commit-msg --type test --scope <scope> --ticket <KEY> --summary 'failing tests for task {{N}}')"` (the subject comes from `git.commit` in flowy.yaml; never write it by hand).
 
 ## 4. GREEN
-`IMPLEMENT` → `IMPLEMENTED files=...`. The implementer may not change a test's expectations without your OK (`TEST-CHANGE?`): allow only when the test contradicts the plan/ACs, and log why. Close the implementer when validation starts (when the implementer is an agterm companion, per `~/git/flowy/docs/runtime.md`: `flowy-msg` extension point, close it with `agtermctl session close --target <id>`).
+`IMPLEMENT` → `IMPLEMENTED files=...` (on the core subagent path, reuse/message the RED `implementer` subagent so it keeps its context warm instead of starting cold). The implementer may not change a test's expectations without your OK (`TEST-CHANGE?`): allow only when the test contradicts the plan/ACs, and log why. Before validation, check `git status --porcelain` and `git diff --name-only` against `0_plan.md` `Files` so stray untracked files or out-of-scope edits are caught early. Close the implementer when validation starts (when the implementer is an agterm companion, per `~/git/flowy/docs/runtime.md`: `flowy-msg` extension point, close it with `agtermctl session close --target <id>`).
 
 ## 5. Validate
 Load the `flowy-validate` skill and follow it with `--task-dir {{TASK_DIR}} --scope full`. `ESCALATE` from its fixer twice → `ESCALATE {{N}}` to the orchestrator. `FAILED` → `TASK-RESULT {{N}} FAILED`.
-Commit: `git add -A && git commit -m "$(~/git/flowy/bin/flowy-commit-msg --type <type> --scope <scope> --ticket <KEY> --summary '<task summary>')"`.
+Verify `git status --porcelain` has no stray untracked files, then commit: `git add -A && git commit -m "$(~/git/flowy/bin/flowy-commit-msg --type <type> --scope <scope> --ticket <KEY> --summary '<task summary>')"`.
 
 ## 6. Review ({{REVIEW}})
 First `~/git/flowy/bin/flowy-task-step state --task-dir {{TASK_DIR}} ai-review`.

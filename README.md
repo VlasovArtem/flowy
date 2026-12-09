@@ -51,7 +51,7 @@ flowy uses these tools when they are installed and falls back to the harness whe
 |---|---|---|
 | **agterm** (`agtermctl` on PATH, session inside agterm) | every role in its own pane; messages via `bin/flowy-msg` (`agtermctl msg`); the board can jump to sessions | **harness mode:** the Claude Code session runs the orchestrator and coordinator steps itself and delegates to subagents (`implementer`, `reviewer`, `security-reviewer`) through the Agent tool; checks run with `flowy-run` in Bash; approvals via AskUserQuestion |
 | **annotate-document** (agterm cookbook recipe [annotate-document](https://github.com/umputun/agterm/tree/master/cookbook/annotate-document), installed in `~/.claude/skills/annotate-document`; needs agterm) | the plan and ADR drafts open as a page: notes on any line, the orchestrator's open questions and review findings as cards; a clean submit approves | AskUserQuestion: approve / request changes / I edited the file |
-| **revmux** (`revmux` on PATH) | `bin/flowy-review run` does the review: the flowy level maps to a revmux profile (fast → `focused`, standard → `comprehensive`, heavy → `expert`) | builtin review: two independent reviewers with the debate and burden-of-proof steps |
+| **revmux** (`revmux` on PATH) | `bin/flowy-review run` does the review: the flowy level maps to a revmux profile (fast → `focused` with `--no-verify`, standard → `comprehensive`, heavy → `expert`, follow-up fix rounds → `final`) | builtin review: two independent reviewers with the debate and burden-of-proof steps |
 
 ```sh
 flowy runtime                     # agterm | harness
@@ -226,7 +226,7 @@ Change it per workspace with `planning:` in flowy.yaml. The caller-trace questio
 ### 3. Task files
 Each task is one PR, testable and reviewable on its own, under about 400 changed lines, and based on the base branch where possible. Each task gets `tasks/<n>/0_plan.md`: exact files, anchors, a "Tests first" table (names, scenarios, expected values) and generation steps. The implementer can work from it without exploring the code.
 
-**Analyze** (before any task runs): `bin/flowy-analyze` checks AC coverage from the specs to the plan, the task plans and their test rows, the task list against the task folders, dependencies (no cycles), and that `changed` files exist in the repo. It is a script with no model and always runs. For medium and high risk, analyst `reviewer` agents in tasks mode then check the task plans against the code: anchors and callers, two tasks changing the same file, order of migrations and contracts. A finding that changes the approach goes back to approval.
+**Analyze** (before any task runs): `bin/flowy-analyze` checks AC coverage from the specs to the plan, the task plans and their test rows, the task list against the task folders, dependencies (no cycles), and that `changed` files exist in the repo. It is a script with no model and always runs. For medium and high risk multi-task features, analyst `reviewer` agents in tasks mode then check the task plans against the code: anchors and callers, two tasks changing the same file, order of migrations and contracts (1-task features skip the LLM analyst since plan review already covered the scope). A finding that changes the approach goes back to approval.
 
 ### 4. Task run (`flowy-task`, coordinator)
 flowy-feature fills `coordinator.md` and starts the coordinator with `flowy-spawn --top`.
@@ -253,16 +253,16 @@ Messages to the orchestrator are `PROGRESS`, `QUESTION`/`ANSWER`, `ESCALATE` and
 
 ### 6. Review levels
 
-If `revmux` is installed on the machine (and `review.engine` is `auto`, the default), `bin/flowy-review` runs `revmux` using the mapped profile: in a companion pane with agterm, or with `--no-tui` in the session in harness mode. revmux tasks are stored under `<task>/.run/revmux`, so the service repo stays untouched. Otherwise flowy falls back to the built-in reviewers and debate loop (reviewer sessions with agterm, `reviewer` subagents without). Set `review.engine: builtin` or `review.revmux.profiles` in `flowy.yaml` to override.
+If `revmux` is installed on the machine (and `review.engine` is `auto`, the default), `bin/flowy-review` runs `revmux` using the mapped profile: in a companion pane with agterm, or with `--no-tui` in the session in harness mode. revmux tasks are stored under `<task>/.run/revmux`, so the service repo stays untouched. To keep token cost down, `fast` passes `--no-verify` by default (`review.revmux.verify_fast: true` to enable), follow-up fix rounds (`r2+` with `--range`) automatically downgrade to `final` (`review.revmux.followup_profile`), and repo guides (`CLAUDE.md`/`AGENTS.md`) and full feature specs (`context/0_specs.md`) are referenced instead of duplicated inline. Otherwise flowy falls back to the built-in reviewers and debate loop (reviewer sessions with agterm, `reviewer` subagents without). Set `review.engine: builtin` or `review.revmux.profiles` in `flowy.yaml` to override.
 
 | | fast | standard | heavy |
 |---|---|---|---|
 | Built-in reviewers | `reviewer` | `reviewer` + `second_reviewer` | `reviewer_heavy` + `second_reviewer` (high effort) + `security-reviewer` when auth, SQL or API code changes |
-| `revmux` profile | `focused` | `comprehensive` | `expert` |
-| Debate / synthesis | none (built-in) / revmux synthesis+verify | exchange (built-in) / revmux synthesis+verify | exchange + every critical proved by a test |
+| `revmux` profile | `focused` (`--no-verify`) | `comprehensive` | `expert` (`final` on follow-up fix rounds) |
+| Debate / synthesis | none (built-in) / revmux synthesis (`--no-verify`) | exchange (built-in) / revmux synthesis+verify | exchange + every critical proved by a test |
 | Rounds | 1 | 1 | up to 3 |
 
-- **Debate:** the two reviewers review independently, then label each other's findings CONFIRM, REFUTE or UNSURE. Each finding ends up ACCEPTED, DROPPED or DISPUTED.
+- **Debate:** the two reviewers review independently with complementary lenses (`reviewer-claude` on completeness/caller-trace/contracts/tests; `reviewer-second` adversarial on edge cases/concurrency/failure modes), verifying each cited `file:line` before reporting. Debate is skipped when neither reports a critical/major finding, corroborated findings are accepted directly, and only uncorroborated critical/major findings are exchanged for CONFIRM, REFUTE or UNSURE. Each finding ends up ACCEPTED, DROPPED or DISPUTED.
 - **Burden of proof:** a fixer writes a test for each disputed critical/major finding. If the test fails, the finding is accepted. If it passes, the finding is dropped and noted in the PR. Auth bypass, cross-tenant data and data-loss findings are never dropped without proof.
 
 ### 7. PR feedback (`flowy-pr-fixer`)

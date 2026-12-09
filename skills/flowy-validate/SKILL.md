@@ -38,7 +38,7 @@ INT=$($B/flowy-spawn --name run-integration --step validate-runner --exec "$B/fl
 `--fixer-model opus` → `--role escalation --step validate-fixer-escalated`.
 
 ## 4. Wait with `flowy-msg`, agterm only
-`~/git/flowy/bin/flowy-msg read` (Bash timeout 285000), loop. The fixer replies with exactly one of:
+`~/git/flowy/bin/flowy-msg read` (Bash timeout 285000), loop while it exits 124 (after 3 consecutive timeouts check that the fixer companion is still alive; stop after 15 consecutive timeouts ≈ 70 min and report stalled). The fixer replies with exactly one of:
 - `VALIDATED rounds=<n>` + diff stat + one line per fix → done.
 - `ESCALATE <reason>` (same failure twice, or a fix needs a design change) → close all companions and restart from step 3 with `--fixer-model opus`, or stop and ask the user if it already was the escalation role.
 - `FAILED` + remaining failures after the last round → do not ship; report to the user.

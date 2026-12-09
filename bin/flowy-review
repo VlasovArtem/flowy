@@ -16,6 +16,8 @@ Config in flowy.yaml (all optional):
         fast: focused
         standard: comprehensive
         heavy: expert
+      followup_profile: final   # profile used on follow-up fix rounds (r2+ with --range)
+      verify_fast: false        # pass --no-verify on fast reviews unless true
       auto_exit: 3s             # TUI auto-exit delay when running in a TTY
       no_tui: false             # always pass --no-tui
       args: []                  # extra revmux CLI flags
@@ -198,8 +200,8 @@ def cmd_run(args):
     )
 
     cfg = load_review_config(cwd=repo)
+    rm_cfg = cfg.get("revmux") if isinstance(cfg.get("revmux"), dict) else {}
     level = (args.level or cfg.get("default") or "standard").strip().lower()
-    profile = args.profile or level_to_profile(level, cfg)
 
     task_dir_arg = args.task_dir or os.environ.get("FLOWY_TASK_DIR")
     if not task_dir_arg:
@@ -213,6 +215,14 @@ def cmd_run(args):
 
     task_name = args.task_name or slugify(f"{feature_dir.name}-task-{task_dir.name}")
     round_name = args.round or next_round_name(tasks_dir / task_name)
+
+    is_followup = bool(args.range and round_name != "r1")
+    if args.profile:
+        profile = args.profile
+    elif is_followup:
+        profile = str(rm_cfg.get("followup_profile") or "final")
+    else:
+        profile = level_to_profile(level, cfg)
 
     # Create revmux task/round skeleton via `revmux new`
     new_cmd = [
@@ -258,7 +268,7 @@ def cmd_run(args):
     scope_parts.append(CALLER_TRACE_NOTE)
     pathlib.Path(paths["scope"]).write_text("\n".join(scope_parts))
 
-    # 3. goal.md
+    # 3. goal.md (inline task plan; reference full feature specs in context/ to avoid prompt bloat)
     plan_file = task_dir / "0_plan.md"
     specs_file = feature_dir / "0_specs.md"
     goal_parts = [
@@ -269,20 +279,21 @@ def cmd_run(args):
     plan_text = read_text(plan_file)
     if plan_text:
         goal_parts.append(f"## Task plan (`{plan_file.name}`)\n\n{plan_text}\n")
-    specs_text = read_text(specs_file)
-    if specs_text:
-        goal_parts.append(f"## Feature specs (`{specs_file.name}`)\n\n{specs_text}\n")
+    if specs_file.is_file():
+        goal_parts.append(
+            "## Feature specs\n\n"
+            f"Full feature specs are at `context/{specs_file.name}` if broader context is needed.\n"
+        )
     pathlib.Path(paths["goal"]).write_text("\n".join(goal_parts))
 
-    # 4. profile.md (repo conventions)
-    profile_parts = []
-    for guide in ("CLAUDE.md", "AGENTS.md"):
-        guide_path = repo / guide
-        text = read_text(guide_path)
-        if text:
-            profile_parts.append(f"# {guide}\n\n{text}\n")
-    if profile_parts:
-        pathlib.Path(paths["profile"]).write_text("\n".join(profile_parts))
+    # 4. profile.md (point to repo guides instead of duplicating files auto-loaded by agents)
+    guides = [g for g in ("CLAUDE.md", "AGENTS.md") if (repo / g).is_file()]
+    if guides:
+        pathlib.Path(paths["profile"]).write_text(
+            "Repo guides in workdir (already auto-loaded by agents; follow their conventions): "
+            + ", ".join(guides)
+            + "\n"
+        )
     else:
         pathlib.Path(paths["profile"]).write_text("none provided\n")
 
@@ -292,7 +303,6 @@ def cmd_run(args):
             shutil.copy2(src, context_dir / dest_name)
 
     # Build revmux invocation
-    rm_cfg = cfg.get("revmux") if isinstance(cfg.get("revmux"), dict) else {}
     use_no_tui = bool(args.no_tui or rm_cfg.get("no_tui") or not sys.stdout.isatty())
     auto_exit = args.auto_exit or str(rm_cfg.get("auto_exit") or "3s")
 
@@ -305,6 +315,8 @@ def cmd_run(args):
         "--profile", profile,
         "--markdown",
     ]
+    if level == "fast" and not args.profile and not rm_cfg.get("verify_fast"):
+        cmd.append("--no-verify")
     if use_no_tui:
         cmd.append("--no-tui")
     else:

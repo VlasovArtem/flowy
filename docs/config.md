@@ -86,9 +86,11 @@ review:
       fast: focused
       standard: comprehensive
       heavy: expert
+    followup_profile: final         # profile used on follow-up fix rounds (r2+ with --range)
+    verify_fast: false              # pass --no-verify on fast reviews unless true
     auto_exit: 3s                   # TUI auto-exit delay when running in a TTY
     no_tui: false                   # true to always pass --no-tui
-    args: []                        # extra CLI flags passed to revmux
+    args: []                        # extra CLI flags passed to revmux (e.g. ["--stagger-delay=5s"])
 planning:                           # optional; flowy-feature steps 3.4 and 4b (defaults shown)
   rounds:    {low: 0, medium: 2, high: 3}   # plan review -> revise rounds; delta review from round 2
   reviewers: {low: 0, medium: 1, high: 2}   # parallel plan reviewers, one lens each

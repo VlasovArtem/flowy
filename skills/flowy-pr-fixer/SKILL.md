@@ -32,10 +32,10 @@ mkdir -p $FLOWY_TASK_DIR/.run
 ```sh
 FX=$(~/git/flowy/bin/flowy-spawn --name pr-fixer --role fixer --step pr-fix --profile implementer --brief $FLOWY_TASK_DIR/.run/pr-fixer.md)
 ```
-`--model opus` or escalation → `--role escalation --step pr-fix-escalated`. Wait with `~/git/flowy/bin/flowy-msg read` (loop) for the same three messages; reply to `ASK` with `ANSWER <text>` and close the companion when escalating.
+`--model opus` or escalation → `--role escalation --step pr-fix-escalated`. Wait with `~/git/flowy/bin/flowy-msg read` (loop; after 3 consecutive timeouts check that the fixer companion is still alive, and stop after 15 consecutive timeouts ≈ 70 min) for the same three messages; reply to `ASK` with `ANSWER <text>` and close the companion when escalating.
 
 ## 3. Validate and push
-1. If the round changed code: load `flowy-validate` with `--task-dir <task-dir> --scope touched`, then once more with `--scope full` when the fixes touched shared code (repositories, `pkg/customer`, migrations, `api/`). `FAILED` → stop, report.
+1. If the round changed code: load `flowy-validate` with `--task-dir <task-dir> --scope touched`, then once more with `--scope full` when the fixes touched shared code (shared packages, repositories, migrations, `api/`). `FAILED` → stop, report.
 2. Agterm only: send `DONE` to the fixer and close it.
 3. Both paths: `git add -A && git commit -m "$(~/git/flowy/bin/flowy-commit-msg --type fix --scope <scope> --ticket <KEY> --summary 'address review comments (round <k>)')"`, `git push` (never force). Then `~/git/flowy/bin/flowy-state <feature-dir> sync` reconciles the state (the `PostToolUse` hook does it too after a push).
 
