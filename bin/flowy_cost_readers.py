@@ -297,11 +297,17 @@ def _usd(model, tokens):
         return None
 
 
+CODEX_USAGE = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens",
+               "reasoning_output_tokens")
+
+
 def parse_codex(path):
-    """The snapshot fields of one rollout, or None when it has no usage. The totals are cumulative, so the last
-    token_count wins; partial until a turn-complete event follows it."""
+    """The snapshot fields of one rollout, or None when it has no usage. The totals are cumulative, so each
+    token_count adds its difference from the previous one to the model of the current turn_context; partial until
+    a turn-complete event follows the last one."""
     info = model = plan = first = last = None
     done, records = False, 0
+    seen, used = [0] * len(CODEX_USAGE), {}  # last cumulative counts, and {model: summed differences}
     try:
         for r in _records(path):
             kind, p = r.get("type"), r["payload"]
@@ -318,6 +324,11 @@ def parse_codex(path):
                     plan = limits.get("plan_type") or plan
                 if isinstance(i, dict) and isinstance(i.get("total_token_usage"), dict):
                     info, done = i, False
+                    now = [_num(i["total_token_usage"].get(k)) or 0 for k in CODEX_USAGE]
+                    if now != seen:
+                        name = model if isinstance(model, str) else "unknown"
+                        used[name] = [u + n - old for u, n, old in zip(used.get(name) or [0] * len(now), now, seen)]
+                        seen = now
             elif p.get("type") == "task_started":
                 done = False
             elif p.get("type") in ("task_complete", "turn_complete"):
@@ -326,17 +337,15 @@ def parse_codex(path):
         return None
     if info is None:
         return None
-    u = info["total_token_usage"]
-    total, cached, write, output, reasoning = (
-        _num(u.get(k)) or 0 for k in ("input_tokens", "cached_input_tokens", "cache_write_input_tokens",
-                                      "output_tokens", "reasoning_output_tokens"))
-    model = model if isinstance(model, str) else "unknown"
-    t = {"input": max(total - cached, 0), "output": output, "cache_read": cached,
-         "cache_write_5m": write, "cache_write_1h": 0}
-    t["usd"] = _usd(model, t)
-    if info.get("last_usage_includes_reasoning") is True:  # already inside output: shown, never priced again
-        t["reasoning"] = reasoning
-    snap = {"models": {model: t}, "usd": t["usd"] or 0, "partial": not done,
+    models = {}
+    for name, (total, cached, write, output, reasoning) in (used or {"unknown": seen}).items():
+        t = {"input": max(total - cached, 0), "output": output, "cache_read": cached,
+             "cache_write_5m": write, "cache_write_1h": 0}
+        t["usd"] = _usd(name, t)
+        if info.get("last_usage_includes_reasoning") is True:  # already inside output: shown, never priced again
+            t["reasoning"] = reasoning
+        models[name] = t
+    snap = {"models": models, "usd": round(sum(t["usd"] or 0 for t in models.values()), 4), "partial": not done,
             "billing": "subscription" if isinstance(plan, str) and plan != "api" else "API-equivalent"}
     if records > 1:
         snap["duration_s"] = round(last - first, 3)

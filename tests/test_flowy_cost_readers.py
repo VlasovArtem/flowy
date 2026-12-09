@@ -387,6 +387,21 @@ class CodexReaderTest(CodexCase):
         self.assertEqual((t["input"], t["output"]), (2600, 90))
         self.assertEqual(s["billing"], "subscription")
 
+    def test_codex_model_switch_priced_per_model(self):
+        def turn(ts, model):
+            return rec(ts, "turn_context", {"cwd": str(self.cwd), "model": model})
+        events = [token_count(T0 + 11, input=1000, cached=400, output=50, reasoning=10),
+                  turn(T0 + 12, "gpt-6-luna"),
+                  token_count(T0 + 13, input=3000, cached=900, cache_write=30, output=90, reasoning=25),
+                  token_count(T0 + 14, input=3000, cached=900, cache_write=30, output=90, reasoning=25)]
+        s = self.parse(rollout(self.cwd, events=events))
+        keys = ("input", "cache_read", "cache_write_5m", "output", "reasoning")
+        self.assertEqual({m: tuple(t[k] for k in keys) for m, t in s["models"].items()},
+                         {"gpt-6.2-sol": (600, 400, 0, 50, 10), "gpt-6-luna": (1500, 500, 30, 40, 15)})
+        for m, t in s["models"].items():
+            self.assertAlmostEqual(t["usd"], fcr._usd(m, t))
+        self.assertAlmostEqual(s["usd"], sum(t["usd"] for t in s["models"].values()))
+
     def test_fail_soft_missing_malformed_empty(self):
         self.spawn(entry("a-1", self.cwd, brief_sha256=sha("do the thing")))
         good = rollout(self.cwd)
@@ -484,10 +499,10 @@ class CodexReaderTest(CodexCase):
             self.assertEqual(self.tokens()["output"], 22)
 
     def test_codex_date_dirs_within_one_day(self):
-        for days, name in ((-3, "old"), (0, "same"), (1, "next"), (3, "late")):
+        for days, name in ((-3, "old"), (-1, "prev"), (0, "same"), (1, "next"), (3, "late")):
             put_rollout(self.codex, rollout(self.cwd), start=T0 + days * 86400, name=name)
         found = sorted(Path(lg["path"]).stem.rsplit("-", 1)[1] for lg in fcr.codex_logs(self.codex, T0))
-        self.assertEqual(found, ["next", "same"])
+        self.assertEqual(found, ["next", "prev", "same"])
 
     def test_large_log(self):
         filler = rec(T0 + 11, "response_item", {"type": "function_call_output", "output": "x" * 2000}) + "\n"
@@ -523,10 +538,8 @@ class CodexPricingTest(CodexCase):
         for model in sorted(defaults):
             with self.subTest(model=model):
                 t = self.parse(rollout(self.cwd, model=model))["models"][model]
-                p = pricing.get(model)
-                if p is None:
-                    self.assertIsNone(t["usd"])
-                    continue
+                self.assertIn(model, pricing)
+                p = pricing[model]
                 for field in ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h"):
                     self.assertIsInstance(p[field], (int, float))
                 self.assertRegex(p["_source"], r"\d{4}-\d{2}-\d{2}")
