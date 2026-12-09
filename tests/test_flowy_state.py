@@ -97,6 +97,19 @@ class StateTest(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertEqual(self.state()["tasks"]["1"]["stage"], "stalled")
 
+    def test_stall_branch_skips_finished_feature(self):
+        self.init()
+        self.st("task", "1", "stage=implementation", "branch=b")
+        for stage in ("released", "closed"):
+            with self.subTest(stage=stage):
+                st = self.state()
+                st["stage"] = stage
+                (self.dir / "state.json").write_text(json.dumps(st))
+                before = (self.dir / "state.json").read_text()
+                r = self.st("stall-branch", "b")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual((self.dir / "state.json").read_text(), before)
+
     def test_phase_command(self):
         self.init(MD)
         r = self.st("phase", "waiting-review")
@@ -401,6 +414,39 @@ class StateTest(unittest.TestCase):
         r = self.st("need", "x", "y")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual([t["stage"] for t in self.state()["tasks"].values()], ["released", "released"])
+
+    def test_task_write_refused_on_closed(self):
+        self.init()
+        self.put_state(["todo", "closed"], "in-progress")
+        before = (self.dir / "state.json").read_bytes()
+        for kv in ("stage=pr-review", "pr=9", "branch=x"):
+            with self.subTest(kv=kv):
+                r = self.st("task", "2", kv)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("task 2 is closed", r.stderr)
+                self.assertEqual((self.dir / "state.json").read_bytes(), before)
+        r = self.st("task", "2", "note=x")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        t = self.state()["tasks"]["2"]
+        self.assertEqual((t["stage"], t["note"]), ("closed", "x"))
+
+    def test_stage_refused_on_closed_feature(self):
+        self.init()
+        self.put_state(["closed"], "closed")
+        before = (self.dir / "state.json").read_bytes()
+        r = self.st("stage", "in-progress")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("feature is closed", r.stderr)
+        self.assertEqual((self.dir / "state.json").read_bytes(), before)
+
+    def test_release_refused_on_closed_feature(self):
+        self.init(MD)
+        self.put_state(["merged", "closed"], "closed")
+        before = [(self.dir / f).read_bytes() for f in ("state.json", "state.md")]
+        r = self.st("release")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("feature is closed", r.stderr)
+        self.assertEqual([(self.dir / f).read_bytes() for f in ("state.json", "state.md")], before)
 
 
 if __name__ == "__main__":

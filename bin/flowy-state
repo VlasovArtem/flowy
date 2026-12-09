@@ -24,6 +24,18 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
   done <id>                                    that thing is resolved
   release                                      ship: every merged task and the feature become released
                                                (all tasks must be merged, released or closed)
+  close [--task <n>] [--reason T] [--delete-branch] [--dry-run | --expect <hash>]
+                                               close a feature (or one task): close its open PRs and issues on
+                                               GitHub, post the reason (default: closed from the flowy board), set closed, stop its sessions.
+                                               --dry-run prints the actions and `expect <hash>`; a real run needs
+                                               --expect and exits 3 when the actions changed since. Order: gh
+                                               (without the lock), then state.json under the lock, then sessions
+                                               (never your own). A gh failure exits 1 with the stages unchanged.
+                                               --delete-branch deletes the remote branch only. Jira is not touched.
+                                               gh runs as the workspace's github.token_cmd account; github_repo
+                                               falls back to the workspace's github.repo. A merged PR on an
+                                               affected task not staged merged/released/closed exits 1 on
+                                               --dry-run (run sync, or task <n> stage=merged) and 3 on --expect.
   sync [--pr-states FILE]                      reconcile state.json with GitHub PRs, session liveness,
                                                feature stage, and state.md (gh and agtermctl run lock-free);
                                                FILE is the output of
@@ -33,9 +45,13 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
 
 Every write also regenerates the Phase: line and the task table of state.md (when present) from
 state.json; all other text of state.md is left alone. Lock wait: FLOWY_STATE_LOCK_TIMEOUT seconds (5);
-gh timeout for sync: FLOWY_GH_TIMEOUT seconds (10).
+gh timeout for sync and close (and close's workspace token lookup): FLOWY_GH_TIMEOUT seconds (10).
 """
-import datetime, fcntl, json, math, os, pathlib, re, shutil, subprocess, sys, time
+import datetime, fcntl, functools, hashlib, json, math, os, pathlib, re, shlex, shutil, subprocess, sys, time
+import urllib.parse
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from flowy_github import TokenError, token_env  # noqa: E402
 
 FEATURE_STAGES = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released", "closed"]
 TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "release-ready", "merged", "released",
@@ -69,6 +85,8 @@ def cell(c):
 REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 PR_URL_RE = re.compile(r"^https?://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/pull/(\d+)/?$")
 CLOSED_NOTE_RE = re.compile(r"PR #\S+ closed unmerged")  # the note sync writes
+SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]*$")
+CLOSE_REASON = "closed from the flowy board"  # close without --reason
 
 
 def parse_pos_int(val, field):
@@ -88,6 +106,12 @@ def parse_pr(val, github_repo):
     if github_repo and m.group(1).lower() != github_repo.lower():
         raise ValueError(f"pr URL repo {m.group(1)} does not match github_repo {github_repo}")
     return parse_pos_int(m.group(2), "pr")
+
+
+def valid_branch(b):
+    if not isinstance(b, str) or not b or b.startswith("-") or "\0" in b:
+        return False
+    return subprocess.run(["git", "check-ref-format", "--branch", b], capture_output=True).returncode == 0
 
 
 def resolve_github_repo(fdir):
@@ -194,14 +218,17 @@ def derive_feature_stage(tasks, current):
     return "in-progress"
 
 
-def fetch_pr_state(pr, repo_dir):
-    """MERGED / CLOSED / OPEN for a PR via gh, or None (warning on stderr) when unknown. Run without the lock."""
+def gh_timeout():
     try:
         timeout = float(os.environ.get("FLOWY_GH_TIMEOUT", "10"))
     except ValueError:
         timeout = 10.0
-    if not math.isfinite(timeout) or timeout < 0:
-        timeout = 10.0
+    return timeout if math.isfinite(timeout) and timeout >= 0 else 10.0
+
+
+def fetch_pr_state(pr, repo_dir):
+    """MERGED / CLOSED / OPEN for a PR via gh, or None (warning on stderr) when unknown. Run without the lock."""
+    timeout = gh_timeout()
     if not repo_dir or not os.path.isdir(repo_dir):
         print(f"flowy-state: gh pr view {pr} skipped: repo {repo_dir!r} is not an existing directory", file=sys.stderr)
         return None
@@ -221,7 +248,8 @@ def fetch_pr_state(pr, repo_dir):
 
 
 def fetch_live_sessions():
-    """Upper-cased ids of the live agterm sessions, or None when liveness is unknown (not in agterm, agtermctl fails)."""
+    """{upper-cased session id or conversation alias: (agterm session id, window id)} of the live agterm sessions,
+    or None when liveness is unknown (not in agterm, agtermctl fails)."""
     if not shutil.which("agtermctl") or not (os.environ.get("AGTERM_ENABLED") == "1" or os.environ.get("AGTERM_SOCKET")):
         return None
     sock = ["--socket", os.environ["AGTERM_SOCKET"]] if os.environ.get("AGTERM_SOCKET") else []
@@ -235,7 +263,7 @@ def fetch_live_sessions():
     try:
         wl = ctl("window", "list") or {}
         windows = [w["id"] for w in (wl.get("result") or {}).get("windows", []) if w.get("open")] or [None]
-        live = set()
+        live, aliases = {}, {}
         for wid in windows:
             t = ctl("tree", *(["--window", wid] if wid else [])) or {}
             for ws in ((t.get("result") or {}).get("tree") or {}).get("workspaces", []):
@@ -243,11 +271,11 @@ def fetch_live_sessions():
                     fg = s.get("foreground") or []
                     if s.get("commandWait") and not fg:
                         continue  # `session new --wait` keeps a session after its command exited
-                    live.add(s["id"].upper())
+                    live[s["id"].upper()] = (s["id"], wid)
                     for i, tok in enumerate(fg):
                         if tok in ("--resume", "-r", "--session-id") and i + 1 < len(fg):
-                            live.add(fg[i + 1].upper())
-        return live
+                            aliases[fg[i + 1].upper()] = (s["id"], wid)
+        return {**aliases, **live}
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired):
         return None
 
@@ -370,6 +398,9 @@ def load_pr_states(args):
 
 def release(st):
     """Move every merged task and the feature to released; exit 1 (state untouched) when it can't ship."""
+    if st.get("stage") == "closed":
+        print("feature is closed", file=sys.stderr)
+        sys.exit(1)
     tasks = st.get("tasks", {})
     stages = {n: t.get("stage") or "todo" for n, t in tasks.items()}
     if all(s == "closed" for s in stages.values()):
@@ -386,6 +417,279 @@ def release(st):
     st["stage"] = "released"
 
 
+def task_order(n):
+    return (not n.isdigit(), int(n) if n.isdigit() else 0, n)
+
+
+def queries_pr(record):
+    """True when close has to look the record's PR up: a merged or released task keeps its PR."""
+    return record.get("pr") not in (None, "") and record.get("stage") not in ("merged", "released")
+
+
+def sessions_in_use(st, affected, feature):
+    """Sessions a close must not stop: those of other open tasks, and the orchestrator's for a task close."""
+    sessions = [t.get("session") for n, t in st.get("tasks", {}).items()
+                if n not in affected and t.get("stage") not in TERMINAL_TASK]
+    if not feature:
+        sessions.append((st.get("orchestrator") or {}).get("session"))
+    return sessions
+
+
+def real_session_id(sid, live):
+    """The agterm id behind a recorded session id or conversation alias, upper-cased."""
+    sid = str(sid or "").upper()
+    return live[sid][0].upper() if sid in live else sid
+
+
+def check_close_fields(st, repo, affected, feature, delete_branch):
+    """Every value close would pass to a command, validated before any command runs (exit 2).
+    A repo is required only when an action needs one; `branch` is passed to a command only with delete_branch."""
+    records = [st["tasks"][n] for n in affected] + ([{"issue": st.get("issue")}] if feature else [])
+    keys = ("issue", "branch") if delete_branch else ("issue",)
+    if st.get("github_repo") or any(queries_pr(r) or any(r.get(k) not in (None, "") for k in keys) for r in records):
+        if not isinstance(repo, str) or not REPO_RE.fullmatch(repo):
+            die(f"github_repo invalid: {repo}")
+    sessions = [r.get("session") for r in records]
+    if feature:
+        sessions.append((st.get("orchestrator") or {}).get("session"))
+    for sid in sessions:
+        if sid not in (None, "") and not (isinstance(sid, str) and SESSION_RE.fullmatch(sid)):
+            die(f"session invalid: {sid}")
+    for r in records:
+        for k in ("pr", "issue"):
+            if r.get(k) not in (None, ""):
+                try:
+                    r[k] = str(parse_pr(str(r[k]), repo) if k == "pr" else parse_pos_int(r[k], k))
+                except ValueError:
+                    die(f"{k} invalid: {r[k]}")
+        if delete_branch and r.get("branch") not in (None, "") and not valid_branch(r["branch"]):
+            die(f"branch invalid: {r['branch']}")
+    return records
+
+
+def github_env(fdir):
+    """The environment for close's gh calls: the account of the feature's workspace (github.token_cmd)."""
+    if fdir.parent.name != "features" or not (fdir.parent.parent / "flowy.yaml").is_file():
+        return None
+    try:
+        return token_env(fdir.parent.parent.name, timeout=gh_timeout())
+    except TokenError as e:
+        die(str(e))
+
+
+def run_gh(argv, env, body=None):
+    """(ok, stdout, first stderr line) of one gh call."""
+    try:
+        r = subprocess.run(["gh", *argv], input=body, capture_output=True, text=True, timeout=gh_timeout(), env=env)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, "", str(e)
+    return r.returncode == 0, r.stdout, (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[0]
+
+
+def view_state(kind, number, repo, env):
+    """OPEN / CLOSED / MERGED of a PR or issue; exit 1 when gh cannot tell."""
+    argv = [kind, "view", number, "-R", repo, "--json", "state"]
+    ok, out, err = run_gh(argv, env)
+    if ok:
+        try:
+            return json.loads(out)["state"]
+        except (ValueError, KeyError, TypeError):
+            err = "unexpected output"
+    print(f"FAILED gh {' '.join(argv)}: {err}")
+    sys.exit(1)
+
+
+def plan_close(st, fdir, task, delete_branch, env, confirming):
+    """(actions a close would run now, live sessions); reads only (gh view, session liveness).
+    `confirming`: this is the --expect run, so a newly merged PR is a changed plan (exit 3)."""
+    tasks = st.setdefault("tasks", {})
+    feature = task is None
+    if feature:
+        affected = sorted((n for n, t in tasks.items() if t.get("stage") not in TERMINAL_TASK), key=task_order)
+    else:
+        if task not in tasks:
+            die(f"no task {task}")
+        affected = [task]
+    # resolved in memory only: the dry-run writes nothing and shows the -R it will use
+    repo = st.get("github_repo") or resolve_github_repo(fdir)
+    records = check_close_fields(st, repo, affected, feature, delete_branch)
+    actions = []
+
+    def close_issue(issue, comment):
+        if issue not in (None, "") and view_state("issue", issue, repo, env()) == "OPEN":
+            actions.append(("gh", ["issue", "close", issue, "-R", repo, "--reason", "not planned"]))
+            if comment:
+                actions.append(("comment", issue, repo))
+
+    for n, t in zip(affected, records):
+        if queries_pr(t):
+            pr_state = view_state("pr", t["pr"], repo, env())
+            # closing it would record merged work as closed, for good; an already closed task is settled
+            if pr_state == "MERGED" and t.get("stage") != "closed":
+                if confirming:
+                    changed_since_dry_run()
+                print(f"task {n}: PR #{t['pr']} is merged, run sync, or "
+                      f"flowy-state {shlex.quote(str(fdir))} task {n} stage=merged", file=sys.stderr)
+                sys.exit(1)
+            if pr_state == "OPEN":
+                actions.append(("gh", ["pr", "close", t["pr"], "-R", repo]))
+        if delete_branch and t.get("branch"):
+            actions.append(("branch", t["branch"], repo))
+        close_issue(t.get("issue"), not feature)
+    if feature:
+        close_issue(records[-1]["issue"], True)
+    live = fetch_live_sessions()
+    if live is None:
+        actions.append(("skip-sessions",))
+    else:
+        sessions = [t.get("session") for t in records[:len(affected)]]
+        if feature:
+            sessions.append((st.get("orchestrator") or {}).get("session"))
+        seen = {real_session_id(sid, live)
+                for sid in [os.environ.get("AGTERM_SESSION_ID"), *sessions_in_use(st, affected, feature)]}
+        for sid in sessions:
+            if sid and sid.upper() in live and real_session_id(sid, live) not in seen:
+                seen.add(real_session_id(sid, live))
+                actions.append(("stop", *live[sid.upper()]))
+    actions.append(("state", affected, feature))
+    return actions, live or {}
+
+
+def render_action(action):
+    kind = action[0]
+    if kind == "gh":
+        return " ".join(["gh", *(f'"{a}"' if " " in a else a for a in action[1])])
+    if kind == "comment":
+        return f"gh issue comment {action[1]} -R {action[2]}"
+    if kind == "branch":
+        return f"delete branch {action[1]} (remote {action[2]})"
+    if kind == "skip-sessions":
+        return "skip sessions: not in agterm"
+    if kind == "stop":
+        return f"stop session {action[1]}"
+    _, affected, feature = action
+    parts = ([f"tasks {','.join(affected)} -> closed"] if affected else []) + (["feature -> closed"] if feature else [])
+    return "state: " + ", ".join(parts)
+
+
+def run_gh_action(action, reason, env):
+    """Run one GitHub action; None when done, else the first stderr line."""
+    kind = action[0]
+    if kind == "gh":
+        ok, _, err = run_gh(action[1], env)
+    elif kind == "comment":
+        ok, _, err = run_gh(["issue", "comment", action[1], "-R", action[2], "--body-file", "-"], env, body=reason)
+    else:
+        ref = urllib.parse.quote(action[1], safe="/")  # `#` or `%` in a name must not change which ref is deleted
+        ok, _, err = run_gh(["api", "-X", "DELETE", f"repos/{action[2]}/git/refs/heads/{ref}"], env)
+        ok = ok or "Reference does not exist" in err
+    return None if ok else err
+
+
+def stop_session(sid, window):
+    sock = ["--socket", os.environ["AGTERM_SOCKET"]] if os.environ.get("AGTERM_SOCKET") else []
+    try:
+        win = ["--window", window] if window else []  # agtermctl looks in the frontmost window without it
+        r = subprocess.run(["agtermctl", "session", "close", "--target", sid, *win, *sock],
+                           capture_output=True, text=True, timeout=5)
+        err = None if r.returncode == 0 else (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[0]
+    except (OSError, subprocess.TimeoutExpired) as e:
+        err = str(e)
+    if err:
+        print(f"WARN stop session {sid}: {err}")
+
+
+def parse_close_args(args):
+    opts = {"--task": None, "--reason": None, "--expect": None, "--delete-branch": False, "--dry-run": False}
+    rest = list(args)
+    while rest:
+        a = rest.pop(0)
+        if a not in opts or (not isinstance(opts[a], bool) and not rest):
+            die("close [--task <n>] [--reason T] [--delete-branch] [--dry-run | --expect <hash>]")
+        opts[a] = True if isinstance(opts[a], bool) else rest.pop(0)
+    if opts["--dry-run"] == (opts["--expect"] is not None):
+        die("close needs --dry-run or --expect <hash>")
+    return opts
+
+
+def changed_since_dry_run():
+    print("actions changed since dry-run", file=sys.stderr)
+    sys.exit(3)
+
+
+def run_close(fdir, args):
+    opts = parse_close_args(args)
+    task, reason = opts["--task"], opts["--reason"] or CLOSE_REASON
+    path = fdir / "state.json"
+    if not path.exists():
+        die("no state.json: run init first")
+    env = functools.cache(lambda: github_env(fdir))  # token_cmd runs once, and only when gh is needed
+    actions, live = plan_close(json.loads(path.read_text()), fdir, task, opts["--delete-branch"], env,
+                               confirming=not opts["--dry-run"])
+    lines = [render_action(a) for a in actions]
+    digest = hashlib.sha256("\n".join(lines).encode()).hexdigest()
+    if opts["--dry-run"]:
+        print("\n".join(lines + [f"expect {digest}"]))
+        return
+    if digest != opts["--expect"]:
+        changed_since_dry_run()
+    for action, line in zip(actions, lines):
+        if action[0] in ("gh", "branch", "comment"):
+            err = run_gh_action(action, reason, env())
+            if err is not None:
+                print(f"FAILED {line}: {err}")
+                sys.exit(1)
+    _, affected, feature = actions[-1]
+    with open(fdir / ".state.lock", "w") as lock:
+        lock_exclusive(lock)
+        st = json.loads(path.read_text())
+        for n in affected:
+            t = st["tasks"][n]
+            t["stage"] = "closed"
+            t["updated"] = now()
+        if feature:
+            st["stage"] = "closed"
+        else:
+            st["stage"] = derive_feature_stage(st["tasks"], st.get("stage"))
+        (st if feature else st["tasks"][task])["close_reason"] = reason
+        write_state(fdir, st)
+        in_use = sessions_in_use(st, affected, feature)  # ownership may have changed during the gh calls
+    kept = {real_session_id(sid, live) for sid in in_use}
+    for action in actions:
+        if action[0] == "stop" and action[1].upper() not in kept:
+            stop_session(action[1], action[2])
+    print("ok")
+
+
+def write_state(fdir, st):
+    """Write state.json and regenerate state.md; the caller holds the lock."""
+    path = fdir / "state.json"
+    st["updated"] = now()
+    md = fdir / "state.md"
+    new_md = None
+    try:
+        if md.exists():
+            with open(md, encoding="utf-8", newline="") as f:
+                old_md = f.read()
+            new_md = render_md(st, old_md)
+            if new_md == old_md:
+                new_md = None
+    except Exception as e:
+        print(f"flowy-state: state.md not regenerated: {e}", file=sys.stderr)
+        new_md = None
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(st, indent=1) + "\n")
+    tmp.replace(path)
+    if new_md is not None:
+        try:
+            mtmp = md.with_suffix(".md.tmp")
+            with open(mtmp, "w", encoding="utf-8", newline="") as f:
+                f.write(new_md)
+            mtmp.replace(md)
+        except OSError as e:
+            print(f"flowy-state: state.md not regenerated: {e}", file=sys.stderr)
+
+
 def main():
     if len(sys.argv) < 3:
         print(__doc__, file=sys.stderr)
@@ -396,6 +700,9 @@ def main():
         die(f"no feature folder {fdir}")
     if cmd == "sync":
         sync_feature(fdir, load_pr_states(args))
+        return
+    if cmd == "close":
+        run_close(fdir, args)
         return
     path = fdir / "state.json"
     with open(fdir / ".state.lock", "w") as lock:
@@ -467,11 +774,17 @@ def main():
                 die(f"feature stage must be one of {' '.join(FEATURE_STAGES)}")
             if args[0] in ("released", "closed"):
                 die("use release / close")
+            if st.get("stage") == "closed":
+                print("feature is closed", file=sys.stderr)
+                sys.exit(1)
             st["stage"] = args[0]
         elif cmd == "task":
             if not args:
                 die("task <n> key=value ...")
             t = st["tasks"].setdefault(str(args[0]), {"stage": "todo"})
+            if t.get("stage") == "closed" and {kv.partition("=")[0] for kv in args[1:]} & {"stage", "pr", "branch"}:
+                print(f"task {args[0]} is closed", file=sys.stderr)
+                sys.exit(1)
             for kv in args[1:]:
                 k, sep, v = kv.partition("=")
                 if not sep:
@@ -497,6 +810,9 @@ def main():
         elif cmd == "stall-branch":
             if not args:
                 die("stall-branch <branch> [--session id]")
+            if st.get("stage") in ("released", "closed"):
+                print("ok")
+                return  # a finished feature is never written
             session = args[args.index("--session") + 1] if "--session" in args[1:-1] else None
             hit = [t for t in st.get("tasks", {}).values()
                    if t.get("branch") == args[0] and t.get("stage") in ("implementation", "ai-review")
@@ -525,30 +841,7 @@ def main():
             st["needs"] = [n for n in st["needs"] if n["id"] != args[0]]
         else:
             die(f"unknown command {cmd}")
-        st["updated"] = now()
-        md = fdir / "state.md"
-        new_md = None
-        try:
-            if md.exists():
-                with open(md, encoding="utf-8", newline="") as f:
-                    old_md = f.read()
-                new_md = render_md(st, old_md)
-                if new_md == old_md:
-                    new_md = None
-        except Exception as e:
-            print(f"flowy-state: state.md not regenerated: {e}", file=sys.stderr)
-            new_md = None
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(st, indent=1) + "\n")
-        tmp.replace(path)
-        if new_md is not None:
-            try:
-                mtmp = md.with_suffix(".md.tmp")
-                with open(mtmp, "w", encoding="utf-8", newline="") as f:
-                    f.write(new_md)
-                mtmp.replace(md)
-            except OSError as e:
-                print(f"flowy-state: state.md not regenerated: {e}", file=sys.stderr)
+        write_state(fdir, st)
     print("ok")
 
 

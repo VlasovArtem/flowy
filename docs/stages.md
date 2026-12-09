@@ -6,7 +6,7 @@ Canonical reference (ADR 0013). The skills, the README and the board point here;
 
 ## Feature stages
 
-Set with `flowy-state <dir> stage <name>`, or derived by `flowy-state <dir> sync`.
+Set with `flowy-state <dir> stage <name>`, or derived by `flowy-state <dir> sync` and `close --task <n>`.
 
 | Stage | Meaning | Set or derived by |
 |---|---|---|
@@ -14,9 +14,9 @@ Set with `flowy-state <dir> stage <name>`, or derived by `flowy-state <dir> sync
 | `planning` | specs and plan being written | `init`; flowy-feature, steps 1-3 |
 | `decomposition` | plan approved, task files and analyze | flowy-feature after plan approval (also templated features at step 4) |
 | `in-progress` | at least one task is running or open | flowy-feature when the first coordinator starts; `sync` |
-| `release-ready` | every non-closed task is `merged` or `released` | `sync` |
+| `release-ready` | every non-closed task is `merged` or `released` | `sync`; `close --task <n>` when the last open task is closed |
 | `released` | shipped | `flowy-state release` |
-| `closed` | decided not to do it | `close` |
+| `closed` | decided not to do it | `flowy-state close` |
 
 ## Task stages
 
@@ -35,7 +35,7 @@ Set with `flowy-state <dir> task <n> stage=<name>` or `flowy-task-step state --t
 | `failed` | the task could not be finished | coordinator via `flowy-task-step state ... failed "<reason>"`; `sync` (PR closed unmerged) |
 | `blocked` | needs something from the developer | `flowy-task-step` on a branch or ship failure, or the coordinator |
 | `stalled` | the session behind an active task is gone | `sync` (agterm liveness) or the `SessionEnd` hook through `stall-branch`; never the `Stop` hook |
-| `closed` | decided not to do it | `close` |
+| `closed` | decided not to do it | `flowy-state close [--task <n>]` |
 
 `stalled` applies to active tasks only (`implementation`, `ai-review`).
 
@@ -63,5 +63,7 @@ Set with `flowy-state <dir> phase <name>`; shown as `Phase:` in `state.md`.
 - `flowy-state <dir> sync --pr-states <file>` reads the PR states from one `gh pr list --state all --limit 500 --json number,state,mergedAt` file instead of calling `gh`; a PR missing from the file is left as it is.
 - `sync` never moves a task out of `merged`, `released` or `closed`, never sets `released`, and skips `released` and `closed` features entirely.
 - `flowy-state <dir> release` sets every `merged` task and the feature to `released`; it refuses while any task is not `merged`, `released` or `closed`. `stage` and `task` refuse `released` and `closed`.
-- The `PostToolUse` hook (`git push`, `gh pr create` on a task branch) runs `sync`; the `SessionEnd` hook runs `stall-branch`.
-- `flowy-task-step branch|state|ship` are the coordinator's mechanical steps; a failure sets `blocked` with a one-line note.
+- `flowy-state <dir> close [--task <n>] [--reason T] [--delete-branch] [--dry-run | --expect <hash>]` closes a feature or one task. It runs `gh` first without the lock (close open PRs and issues, post the reason (default `closed from the flowy board`), optionally delete the remote branch), then sets `closed` under the lock, then stops the sessions (never the one running it; `--task` also keeps a session that is the orchestrator's or another open task's). `gh` runs as the workspace's `github.token_cmd` account, and `github_repo` falls back to the workspace's `github.repo`. `--task` leaves the PR of a `merged` or `released` task alone; an already `closed` task's merged PR is left alone too. A merged PR on any other affected task refuses the close: `--dry-run` exits 1 (run `sync`, or `flowy-state <dir> task <n> stage=merged`), and a PR merged after the dry-run makes `--expect` exit 3. `close --task` also derives the feature stage, so closing the last open task can make it `release-ready`. A `gh` failure leaves the stages unchanged and a rerun skips what is already closed. `--dry-run` prints the actions and a hash; a real run needs `--expect <hash>` and is refused (exit 3) when the actions changed. Jira is not touched.
+- A `closed` task refuses `stage`, `pr` and `branch` writes; a `closed` feature refuses `stage` and `release`.
+- The `PostToolUse` hook (`git push`, `gh pr create` on a task branch) runs `sync`; the `SessionEnd` hook runs `stall-branch`, which does nothing on a `released` or `closed` feature.
+- `flowy-task-step branch|state|ship` are the coordinator's mechanical steps; a failure sets `blocked` with a one-line note. On a `closed` task, `branch` and `ship` exit 1 with `task <n> is closed` on stderr, print no result line and leave the stage unchanged.
