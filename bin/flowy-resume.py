@@ -46,7 +46,11 @@ def read_state(feature):
 
 def is_finished(text, data):
     phase = re.search(r"^Phase:\s*([\w-]+)", text, re.MULTILINE | re.IGNORECASE)
-    return (str(data.get("stage", "")).lower() in TERMINAL_STAGES
+    stage = str(data.get("stage", "")).lower()
+    left = [t.get("stage") for t in (data.get("tasks") or {}).values() if t.get("stage") != "closed"]
+    if stage == "release-ready" and left and all(s in ("merged", "released") for s in left):
+        return True  # everything is merged: nothing left for an agent to do
+    return (stage in TERMINAL_STAGES
             or bool(phase and phase[1].lower() in TERMINAL_STAGES))
 
 
