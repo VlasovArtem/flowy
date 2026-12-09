@@ -1,4 +1,4 @@
-# 0016. Record merge as `merged`, add `closed`, and let the board act through flowy-state
+# 0018. Record merge as `merged`, add `closed`, and let the board act through flowy-state
 
 Status: Accepted
 Date: 2026-12-09

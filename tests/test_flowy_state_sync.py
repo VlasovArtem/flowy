@@ -494,14 +494,14 @@ class SyncTest(unittest.TestCase):
         self.assertEqual([c["pr"] for c in self._gh_calls()], ["101"])
         self.assertEqual(self._agterm_calls(), [])
         st = json.loads((fdir / "state.json").read_text())
-        self.assertEqual(st["tasks"]["1"]["stage"], "released")
+        self.assertEqual(st["tasks"]["1"]["stage"], "merged")
         self.assertEqual(st["tasks"]["2"]["stage"], "implementation")
         self.assertEqual(st["tasks"]["2"]["updated"], OLD)
         self.assertEqual(st["stage"], "in-progress")
         md_lines = (fdir / "state.md").read_text().splitlines()
         row1 = next(l for l in md_lines if l.startswith("| 1 |"))
         row2 = next(l for l in md_lines if l.startswith("| 2 |"))
-        self.assertIn("released", row1)
+        self.assertIn("merged", row1)
         self.assertIn("implementation", row2)
 
         # 2) <dir> 1 sync: task 1 has dead session (no PR), task 2 has PR + dead session
@@ -619,7 +619,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(sorted(c["pr"] for c in calls), ["201", "202"])
         self.assertTrue(all(c["gh_token"] == "ghp_secret_123" for c in calls), calls)
         st = json.loads((fdir / "state.json").read_text())
-        self.assertEqual(st["tasks"]["1"]["stage"], "released")
+        self.assertEqual(st["tasks"]["1"]["stage"], "merged")
         self.assertEqual(st["tasks"]["2"]["stage"], "pr-review")
 
     def test_sync_without_token_cmd_inherits_env(self):
@@ -739,6 +739,38 @@ class SyncTest(unittest.TestCase):
                 md_lines = (fdir / "state.md").read_text().splitlines()
                 self.assertIn("pr-review", next(l for l in md_lines if l.startswith("| 1 |")))
                 self.assertIn("stalled", next(l for l in md_lines if l.startswith("| 2 |")))
+
+
+    # review r1
+    def test_sync_closed_pr_keeps_failed_task_note(self):
+        self.write_state({1: {"stage": "failed", "pr": 1, "note": "tests broke"}}, stage="in-progress")
+        self.gh({"1": {"out": {"state": "CLOSED", "mergedAt": None}}})
+        r = self.sync()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        task = self.state()["tasks"]["1"]
+        self.assertEqual((task["note"], task["updated"]), ("tests broke", OLD))
+        self.assertNotIn("task 1:", r.stdout)
+
+    def test_sync_reopened_pr_clears_closed_note(self):
+        self.write_state({1: {"stage": "failed", "pr": 1, "note": "PR #1 closed unmerged"},
+                          2: {"stage": "failed", "pr": 2, "note": "PR #2 closed unmerged"},
+                          3: {"stage": "failed", "pr": 3, "note": "tests broke"}})
+        self.gh({"1": {"out": {"state": "OPEN"}}, "2": {"out": {"state": "MERGED"}}, "3": {"out": {"state": "OPEN"}}})
+        r = self.sync()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        tasks = self.state()["tasks"]
+        self.assertEqual([tasks[n]["stage"] for n in "123"], ["pr-review", "merged", "pr-review"])
+        self.assertEqual([tasks[n].get("note") or "" for n in "123"], ["", "", "tests broke"])
+
+    def test_sync_pr_states_matches_url_pr_by_number(self):
+        url = "https://github.com/o/r/pull/"
+        self.write_state({1: {"stage": "pr-review", "pr": url + "1"}, 2: {"stage": "pr-review", "pr": url + "2/"}})
+        r = self.sync(args=self.pr_states(json.dumps([{"number": 1, "state": "MERGED", "mergedAt": "x"},
+                                                      {"number": 2, "state": "CLOSED", "mergedAt": None}])))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        tasks = self.state()["tasks"]
+        self.assertEqual([tasks[n]["stage"] for n in "12"], ["merged", "failed"])
+        self.assertEqual(tasks["2"]["note"], "PR #2 closed unmerged")
 
 
 if __name__ == "__main__":
