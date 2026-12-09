@@ -172,9 +172,12 @@ class StateLinksTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("github_repo", self.state())
         before = self.raw()
-        r = self.st("link", "repo=bad repo!")
-        self.assertNotEqual(r.returncode, 0)
-        self.assertEqual(self.raw(), before)
+        for bad in (("link",), ("link", "--force"), ("link", "repo=bad repo!"),
+                    ("link", "repo=owner/repo\n"), ("task", "1", "issue")):
+            with self.subTest(bad=bad):
+                r = self.st(*bad)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertEqual(self.raw(), before)
 
 
 if __name__ == "__main__":
