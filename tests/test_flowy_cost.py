@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -420,6 +421,28 @@ class FlowyCostTest(unittest.TestCase):
         total, _ = self.cost(("claude-haiku-5-5", {
             "input_tokens": 150000, "output_tokens": 0, "cache_read_input_tokens": None}))
         self.assertAlmostEqual(total, 0.075, delta=0.0001)
+
+    def test_record_snapshot_applies_long_context(self):
+        transcript = write(self.d, "transcript.jsonl", json.dumps({
+            "requestId": "req-1",
+            "message": {"id": "msg-1", "model": "claude-haiku-5-5",
+                        "usage": {"input_tokens": 200000, "output_tokens": 0}},
+        }) + "\n")
+        task = self.d / "tasks" / "1"
+        task.mkdir(parents=True)
+        payload = json.dumps({"session_id": "s1", "transcript_path": str(transcript), "cwd": str(self.d),
+                              "hook_event_name": "SessionEnd"})
+        r = subprocess.run([sys.executable, str(BIN / "flowy-cost.py"), "record"], input=payload, text=True,
+                           capture_output=True, env={**os.environ, "HOME": self.tmp.name, "FLOWY_TASK_DIR": str(task)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        entry = json.loads((task / "cost" / "s1.json").read_text())["models"]["claude-haiku-5-5"]
+        self.assertIn("long_context", entry)
+        self.assertAlmostEqual(entry["usd"], 0.1, delta=0.0001)
+
+    def test_output_tokens_do_not_count_toward_prompt_length(self):
+        total, m = self.cost(("claude-haiku-5-5", {"input_tokens": 90000, "output_tokens": 20000}))
+        self.assertNotIn("long_context", m["claude-haiku-5-5"])
+        self.assertAlmostEqual(total, 0.019, delta=0.0001)
 
 
 class FindingsVerdictTest(unittest.TestCase):
