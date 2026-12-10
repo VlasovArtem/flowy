@@ -340,6 +340,87 @@ class FlowyCostTest(unittest.TestCase):
                             "--severity", "huge", "--status", "accepted"], capture_output=True)
         self.assertNotEqual(r.returncode, 0)
 
+    def transcript(self, *requests):
+        """A transcript in self.d with one line per (model, usage) request."""
+        path = self.d / "transcript.jsonl"
+        write(self.d, path.name, "".join(
+            json.dumps({"message": {"id": f"m{i}", "model": model, "usage": usage}, "requestId": f"r{i}"}) + "\n"
+            for i, (model, usage) in enumerate(requests)))
+        return path
+
+    def cost(self, *requests):
+        p = fc.load_pricing()
+        m = fc.scan([self.transcript(*requests)], pricing=p)
+        return fc.price(m, p), m
+
+    def test_claude_prices_confirmed_with_source(self):
+        doc = json.loads((BIN.parent / "pricing.json").read_text())
+        source = doc["_source"]
+        self.assertIn("platform.claude.com/docs/en/about-claude/pricing", source)
+        self.assertIn("2026-12-10", source)
+        self.assertNotIn("assumed", source)
+        self.assertNotIn("verify", source)
+        expected = {"claude-opus-5-5": (4, 20, 0.2, 5, 8), "claude-sonnet-5-5": (2, 10, 0.1, 2.5, 4),
+                    "claude-haiku-5-5": (0.1, 0.5, 0.01, 0.125, 0.2), "claude-fable-5-2": (8, 40, 0.2, 10, 16)}
+        for model, prices in expected.items():
+            with self.subTest(model=model):
+                self.assertEqual(tuple(doc["models"][model][f] for f in fc.FIELDS), prices)
+
+    def test_haiku_long_context_rates(self):
+        self.assertEqual(fc.load_pricing()["claude-haiku-5-5"].get("long_context"),
+                         {"above": 100000, "input": 0.5, "output": 2.5, "cache_read": 0.05,
+                          "cache_write_5m": 0.625, "cache_write_1h": 1})
+
+    def test_long_prompt_request_uses_long_rates(self):
+        total, _ = self.cost(("claude-haiku-5-5-20260101", {
+            "input_tokens": 50000, "output_tokens": 2000, "cache_read_input_tokens": 40000,
+            "cache_creation": {"ephemeral_5m_input_tokens": 10000, "ephemeral_1h_input_tokens": 10000}}))
+        self.assertAlmostEqual(total, 0.04825, delta=0.0001)
+
+    def test_threshold_is_per_request(self):
+        request = ("claude-haiku-5-5", {"input_tokens": 100000, "output_tokens": 0})
+        total, m = self.cost(request, request)
+        self.assertAlmostEqual(total, 0.02, delta=0.0001)
+        self.assertNotIn("long_context", m["claude-haiku-5-5"])
+
+    def test_mixed_requests_sum_per_rate(self):
+        total, m = self.cost(("claude-haiku-5-5", {"input_tokens": 200000, "output_tokens": 0}),
+                             ("claude-haiku-5-5", {"input_tokens": 50000, "output_tokens": 0}))
+        t = m["claude-haiku-5-5"]
+        self.assertEqual(t["input"], 250000)
+        self.assertEqual(t["messages"], 2)
+        self.assertEqual(t.get("long_context", {}).get("input"), 200000)
+        self.assertAlmostEqual(total, 0.105, delta=0.0001)
+
+    def test_only_tiered_model_pays_long_rates(self):
+        usage = {"input_tokens": 200000, "output_tokens": 0}
+        _, m = self.cost(("claude-haiku-5-5", usage), ("claude-opus-5-5", usage), ("claude-sonnet-5-5", usage))
+        for model, usd, tiered in (("claude-haiku-5-5", 0.1, True), ("claude-opus-5-5", 0.8, False),
+                                   ("claude-sonnet-5-5", 0.4, False)):
+            with self.subTest(model=model):
+                self.assertAlmostEqual(m[model]["usd"], usd, delta=0.0001)
+                self.assertEqual("long_context" in m[model], tiered)
+
+    def test_docs_state_long_context_rule(self):
+        docs = (BIN.parent / "docs" / "config.md").read_text()
+        paragraph = next(line for line in docs.splitlines() if line.startswith("**Prices.**"))
+        for text in ("Haiku 5.5", "100,000", "per request", "Codex and agy"):
+            with self.subTest(text=text):
+                self.assertIn(text, paragraph)
+
+    def test_render_old_and_long_context_snapshots(self):
+        write(self.d, "tasks/1/cost/old.json", mk("old", 1.0))
+        new = json.loads(mk("new", 2.0, model="claude-haiku-5-5"))
+        new["models"]["claude-haiku-5-5"]["long_context"] = dict.fromkeys(fc.FIELDS, 1)
+        write(self.d, "tasks/1/cost/new.json", json.dumps(new))
+        md = render(self.d, "--sessions")
+        self.assertIn(f"API-equivalent total: {fc.USD}3.00", md)
+
+    def test_long_prompt_missing_cache_fields(self):
+        total, _ = self.cost(("claude-haiku-5-5", {
+            "input_tokens": 150000, "output_tokens": 0, "cache_read_input_tokens": None}))
+        self.assertAlmostEqual(total, 0.075, delta=0.0001)
+
 
 class FindingsVerdictTest(unittest.TestCase):
     def setUp(self):

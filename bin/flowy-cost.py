@@ -27,7 +27,7 @@ def model_key(m, pricing):
     return m
 
 
-def scan(paths, since=None):
+def scan(paths, since=None, pricing=None):
     seen, per_model = set(), {}
     for p in paths:
         try:
