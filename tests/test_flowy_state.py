@@ -578,6 +578,20 @@ class StateTest(unittest.TestCase):
             with self.subTest(args=args):
                 self.refused(2, "answer", *args)
 
+    def test_answer_after_double_dash_is_text(self):
+        self.init()
+        self.ok("need", "q1", "text")
+        for text in ("--sent", "--failed", "plain"):
+            with self.subTest(text=text):
+                r = self.ok("answer", "q1", "--", text)
+                self.assertEqual(r.stdout, f"{text}\n")
+                n = self.need("q1")
+                self.assertEqual(n["answer"], text)
+                self.assertNotIn("delivery", n)
+        for args in (("q1", "--"), ("q1", "--", "a", "b")):
+            with self.subTest(args=args):
+                self.refused(2, "answer", *args)
+
     def test_answer_overwrite(self):
         self.init()
         self.ok("need", "q1", "text")
@@ -619,6 +633,8 @@ class StateTest(unittest.TestCase):
             ("add-task", '{"title":"T","what":"W","depends_on":[9]}'),
             ("add-task", '{"title":"T","what":"W","depends_on":[1,1]}'),
             ("add-task", '{"title":"T","what":"W","depends_on":"1"}'),
+            ("add-task", '{"title":"T","what":"W","depends_on":["1"]}'),
+            ("add-task", '{"title":"T","what":"W","depends_on":[true]}'),
             ("add-task", "not json"),
             ("add-task", "[1]"),
             ("revise-plan", "{}"),
@@ -635,6 +651,7 @@ class StateTest(unittest.TestCase):
         for stage in ("blocked", "stalled"):
             with self.subTest(stage=stage):
                 self.ok("task", "1", f"stage={stage}")
+                self.refused(2, "request", "retry", '{"task":"1"}')
                 self.ok("request", "retry", '{"task":1}')
 
     def test_request_done_bad_id(self):

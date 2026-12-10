@@ -26,9 +26,10 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                --option (repeatable) offers answers, --reply board asks for the
                                                answer from the board, to be delivered to ADDR (default: this
                                                agterm session[:pane]). Ids: 1-64 of A-Za-z0-9._- without ".."
-  answer <id> (<text> | --sent | --failed <reason>)
+  answer <id> (<text> | -- <text> | --sent | --failed <reason>)
                                                record the answer to a need (prints the stored text; the need
-                                               stays until done), or how its delivery went
+                                               stays until done), or how its delivery went; after -- the
+                                               argument is the text even if it is --sent or --failed
   done <id>                                    that thing is resolved
   request <kind> <json>                        record a change request, prints its id (r<k>). Kinds:
                                                add-task {"title","what","depends_on":[n,...]},
@@ -107,7 +108,7 @@ NEED_KINDS = ["question", "plan-review"]
 RETRY_STAGES = ("failed", "blocked", "stalled")
 NEED_USAGE = ("need <id> <text> [--task n] [--option T]... [--reply board [--to ADDR]] "
               "[--kind question|plan-review]")
-ANSWER_USAGE = "answer <id> (<text> | --sent | --failed <reason>)"
+ANSWER_USAGE = "answer <id> (<text> | -- <text> | --sent | --failed <reason>)"
 
 
 def one_line(s):
@@ -159,20 +160,23 @@ def parse_need(args):
 def answer_need(st, args):
     """Apply `answer` to its need; returns what to print."""
     flag = args[1] if len(args) > 1 else None
-    if len(args) != (3 if flag == "--failed" else 2):
+    literal = flag == "--"  # the next argument is the text, whatever it looks like
+    if len(args) != (3 if flag in ("--", "--failed") else 2):
         die(ANSWER_USAGE)
     check_id(args[0])
     need = next((n for n in st["needs"] if n["id"] == args[0]), None)
     if need is None:
         print(f"no need {args[0]}", file=sys.stderr)
         sys.exit(1)
+    if literal:
+        flag = None
     if flag == "--sent":
         need["delivery"] = "sent"
         need.pop("delivery_error", None)
     elif flag == "--failed":
         need["delivery"], need["delivery_error"] = "failed", one_line(args[2])
     else:
-        text = one_line(flag)
+        text = one_line(args[2] if literal else flag)
         if not text:
             die("answer text is empty")
         need["answer"], need["answered"] = text, now()
