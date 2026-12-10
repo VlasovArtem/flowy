@@ -178,6 +178,11 @@ class VersionDocsTest(unittest.TestCase):
         for s in ("flowy runtime", "flowy-review engine", "flowy doc-review"):
             self.assertIn(s, text)
 
+    def test_runtime_doc_lists_board_messages(self):
+        text = (ROOT / "docs" / "runtime.md").read_text()
+        for s in ("ANSWER", "REVIEW", "ADD-TASK", "REVISE-PLAN", "RETRY", "CLOSED", "check-msg"):
+            self.assertIn(s, text)
+
     def test_adr_0002_accepted(self):
         adr = (ROOT / "docs" / "adr" / "0002-claude-code-harness-with-cookbooks.md").read_text()
         self.assertIn("Status: Accepted", adr)
