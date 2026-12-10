@@ -6,6 +6,7 @@ import subprocess
 import unittest
 from unittest import mock
 
+from tests import test_board_screens as screens
 from tests.helpers import ROOT
 
 BOARD_LINKS_PATH = ROOT / "tui" / "board_links.py"
@@ -196,6 +197,24 @@ class BoardLinksTest(unittest.TestCase):
         self.assertFalse(self.bl.open_url(None, platform="darwin", popen=popen))
         self.assertFalse(self.bl.open_url("", platform="darwin", popen=popen))
         popen.assert_not_called()
+
+
+@unittest.skipIf(screens.board is None, "textual is not installed")
+class BoardLinkRenderingTest(unittest.IsolatedAsyncioTestCase):
+    async def test_feature_row_link(self):
+        spec = {"alpha": {"linked": {"issue": 54, "github_repo": "owner/repo"},
+                          "bad": {"issue": 55, "github_repo": "bad repo"}}}
+        with screens.workspaces(spec):
+            async with screens.board.Board().run_test() as pilot:
+                await screens.settle(pilot)
+                await pilot.press("enter")
+                await screens.settle(pilot)
+                linked = screens.cell(pilot.app, "f:linked", screens.LINK)
+                self.assertEqual(linked.plain, "#54")
+                self.assertIn("https://github.com/owner/repo/issues/54", " ".join(str(s.style) for s in linked.spans))
+                plain = screens.cell(pilot.app, "f:bad", screens.LINK)
+                self.assertEqual(plain.plain, "#55")
+                self.assertNotIn("https://", " ".join(str(s.style) for s in plain.spans))
 
 
 if __name__ == "__main__":
