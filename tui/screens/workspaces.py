@@ -14,6 +14,7 @@ from board_model import (BLOCKED_TASK_STAGES, LABEL, feature_group, open_needs, 
                          workspace_counts)
 
 from .base import BoardScreen, rich_text
+from .inbox import InboxScreen
 from .workspace import WorkspaceScreen
 
 
@@ -100,7 +101,9 @@ class WorkspacesScreen(BoardScreen):
             self.app.push_screen(WorkspaceScreen(ws["name"]))
 
     def action_inbox(self) -> None:
-        self.notify("inbox: task 10")
+        ws = self.current()
+        if ws:
+            self.app.push_screen(InboxScreen(ws["name"]))
 
     def action_toggle_needs(self) -> None:
         self.app.only_needs = not self.app.only_needs

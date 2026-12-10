@@ -19,6 +19,7 @@ STALE_STAGES = ("implementation", "ai-review")
 HIDDEN_STAGES = ("released", "closed")
 PROCESSING_STAGES = ("planning", "decomposition", "in-progress")
 BLOCKED_TASK_STAGES = ("failed", "blocked", "stalled")
+INBOX_KINDS = ("plan-review", "question", "failed")
 DEFAULT_STALE_AFTER = timedelta(minutes=30)
 TIMELINE = ["todo", "implementation", "ai-review", "pr-review", "testing", "merged", "released"]
 LABEL = {"todo": "To Do", "planning": "Planning", "decomposition": "Decomposition",
@@ -140,6 +141,29 @@ def workspace_counts(features: list[dict]) -> dict:
             counts[group] += 1
             counts["inbox"] += len(open_needs(st)) + _tasks_in(st, BLOCKED_TASK_STAGES)
     return counts
+
+
+def inbox_items(features: list[dict]) -> list[dict]:
+    """The inbox of the features: plan reviews, questions, then failed tasks, each group oldest first."""
+    items = []
+    for st in features:
+        if feature_group(st) == "hidden":
+            continue
+        base = {"st": st, "feature": st["feature"]}
+        for need in open_needs(st):
+            board = need.get("reply") == "board"
+            plan = need.get("kind") == "plan-review" or (board and need.get("id") == "approve-plan")
+            delivery = need.get("delivery")
+            marker = ("sent" if delivery == "sent" else
+                      f"not delivered: {need.get('delivery_error') or '?'}" if delivery == "failed" else "")
+            items.append({**base, "kind": "plan-review" if plan else "question", "task": need.get("task"),
+                          "need": need, "since": str(need.get("since") or ""),
+                          "answerable": bool(board and need.get("to")), "marker": marker})
+        for k, task in (st.get("tasks") or {}).items():
+            if task.get("stage") in BLOCKED_TASK_STAGES:
+                items.append({**base, "kind": "failed", "task": k, "need": None,
+                              "since": str(task.get("updated") or ""), "answerable": False, "marker": ""})
+    return sorted(items, key=lambda i: (INBOX_KINDS.index(i["kind"]), i["since"]))
 
 
 def _age_exceeds(updated, threshold: timedelta, now: datetime | None) -> bool:
