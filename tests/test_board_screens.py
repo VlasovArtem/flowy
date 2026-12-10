@@ -2007,7 +2007,13 @@ class DesignTest(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("i")
                 await settle(pilot)
                 self.assertEqual(table(app).max_scroll_x, 0)
-                self.assert_shortened(app, "t:dear:1", region_text(app, table(app).region))
+                shown = region_text(app, table(app).region)
+                first, second = row_lines(app, "t:dear:1")
+                self.assertIn("word ", first)
+                self.assertTrue(first.endswith("…"), first)
+                self.assertIn(first, shown)
+                self.assertTrue(second.endswith("Failed"), second)
+                self.assertIn(second, shown)
 
     def assert_shortened(self, app, key, shown):
         """The row's long title ends with … on screen, and the row's last cell is not cut."""

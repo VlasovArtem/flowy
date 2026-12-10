@@ -553,7 +553,7 @@ class ActionsTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(flowy.calls, [("release",)])
 
 
-    def assert_request(self, flowy, root, kind, payload, message):
+    def assert_request(self, flowy, root, kind, payload, message, live={}):
         flowy.state.assert_called_once()
         fdir, cmd, got_kind, got_payload = flowy.state.call_args.args
         self.assertEqual((pathlib.Path(fdir), cmd, got_kind), (root / "alpha/features/feat", "request", kind))
@@ -563,7 +563,7 @@ class ActionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((st["feature"], text), ("feat", message))
         kwargs = flowy.deliver.call_args.kwargs
         self.assertEqual((kwargs["brief_kind"], kwargs["brief_ref"], kwargs["live"], kwargs["complete"]),
-                         ("request", "r1", {}, True))
+                         ("request", "r1", live, True))
         self.assertIsNone(kwargs.get("need_id"))
 
     async def test_add_task_payload(self):
@@ -678,7 +678,7 @@ class ActionsTest(unittest.IsolatedAsyncioTestCase):
                     await fill_add(pilot)
                     await press(pilot, "ctrl+s")
                     if to_orchestrator:
-                        self.assert_request(flowy, root, "add-task", payload, "ADD-TASK r1")
+                        self.assert_request(flowy, root, "add-task", payload, "ADD-TASK r1", live=live)
                         flowy.plan.assert_not_called()
                     else:
                         flowy.deliver.assert_not_called()

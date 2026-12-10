@@ -102,9 +102,19 @@ Wait: `~/git/flowy/bin/flowy-msg read` (Bash timeout 285000; it waits 270 s so t
 
 The `ADD-TASK`, `REVISE-PLAN`, `RETRY`, `CLOSED` and `ANSWER <id>` rows come from the board: run `check-msg` first (Asking the developer).
 
+Every orchestrator, also on start and resume:
+- start no `todo` task while an `approve-plan` or `plan-ok` need is open;
+- skip an open request whose `<F>/.run/plan-<rid>.session` names a live session (Asking the developer says when a session is live): its Plan-only session handles it.
+
 Verify a DONE: read `result.md`; `git diff --stat <base>...<branch>` matches the plan's files; `gh pr checks <pr>` (wait for CI; a red check → `ANSWER <n> ci: <failing step + error>`); every AC of the task has a named test in result.md. Then `CLOSE <n>` to the coordinator (`flowy-msg send`) and close the coordinator (extension point `flowy runtime` = `agterm`: `agtermctl session close --target $C`, see docs/runtime.md).
 Then hand over to a fresh orchestrator session (Short context, above) with `Next` = the next task, or step 6 after the last one.
 FAILED/BLOCKED: leave the session open, `need task-<n> "<FAILED|BLOCKED>: <what is needed>" --task <n>`, tell the user what is needed. Under agterm (`flowy runtime`) ask on the board as in Asking the developer instead: `need task-<n> "<FAILED|BLOCKED>: <what is needed>" --task <n> --reply board --kind question --option "retry" --option "close task <n>" --option "skip"`, notify, and wait. `retry` → the steps of the `RETRY` row without `request-done`; any other text is the information that was missing: the same, with it in the coordinator brief. `close task <n>` → `done task-<n>`, `flowy-state $F close --task <n> --dry-run`, then again with `--expect <hash>`, then handle dependents as in the `CLOSED` row. `skip` → `done task-<n>`, leave the task as it is and go on with the tasks that do not depend on it.
+
+### Plan-only session
+The board starts one for a single `ADD-TASK` request, in place of sending it to the orchestrator (brief `<F>/.run/plan-<rid>.md`). It plans that task, gets the plan approved and ends:
+1. Run `check-msg` on `ADD-TASK <rid>`, then handle only the named request: do the `ADD-TASK` row up to `flowy-state $F request-done <rid>`, then step 2. Run no task. Do not run `flowy-state orchestrator`: this session never becomes the orchestrator. Set no feature stage (not the `stage decomposition` of the step 3.5 approval either).
+2. Ask for the approval yourself, addressed to this session: the matching bullet of step 3.5 with `--to "$AGTERM_SESSION_ID:$AGTERM_PANE_ID"`, for board review `flowy-state $F need approve-plan "approve 1_plan.md" --kind plan-review --reply board --to "$AGTERM_SESSION_ID:$AGTERM_PANE_ID"` (`plan-ok` where that bullet says so).
+3. Wait for `REVIEW` or `ANSWER plan-ok` with `flowy-msg read` (`check-msg` as usual) and apply it as step 3.5 says. End after the approval.
 
 ## 6. Report
 `python3 -I ~/git/flowy/bin/flowy-cost.py render <features>/<feature>`. Report per task: draft PR link, validation (rounds, fixes), review outcome, deviations, cost; then the feature total vs budget. Run `~/git/flowy/bin/flowy-state <features>/<feature> sync` (reconcile PRs and stages), then `~/git/flowy/bin/flowy-state <features>/<feature> phase waiting-review`; set `Next` to "review the PRs; then /flowy-pr-fixer <pr>". In the report, also suggest per PR: optionally type `/steward` in that task's coordinator session (only the user can start it) with "fix CI failures and merge conflicts only; leave review comments for /flowy-pr-fixer". Commit the folder (`git -C <features> add <feature> && git -C <features> commit -qm "<feature>: <state>"`); the other skills commit the same way when they finish.

@@ -10,7 +10,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Input, SelectionList, Static, TextArea
+from textual.widgets import Button, Input, RadioButton, RadioSet, SelectionList, Static, TextArea
 
 import agterm
 from board_model import task_order
@@ -23,6 +23,9 @@ KINDS = {"add": "add-task", "revise": "revise-plan"}
 WHAT_HAPPENS = ("\nWHAT HAPPENS\n"
                 "The board writes nothing itself. It records the request and sends it to the orchestrator via "
                 "flowy-msg; the orchestrator {} and asks you to approve it.")
+NEW_SESSION_HAPPENS = ("\nWHAT HAPPENS\n"
+                       "The board writes nothing itself. It records the request and starts a new flowy-feature "
+                       "session for it; that session writes tasks/<n>/0_plan.md and asks you to approve it.")
 
 
 def has_number(n: str) -> bool:
@@ -30,8 +33,10 @@ def has_number(n: str) -> bool:
     return n.isdecimal() and str(int(n)) == n
 
 
-def send_request(st: dict, kind: str, payload: dict) -> tuple[str | None, str, bool]:
-    """Record the request and deliver it: (id or None, why it was not recorded, delivered).
+def send_request(st: dict, kind: str, payload: dict, new_session: bool = False) -> tuple[str | None, str, bool]:
+    """Record the request and deliver it, or start a plan-only session for it: (id or None, why, delivered).
+
+    why tells why it was not recorded, or, with an id, why the planner did not start.
 
     Blocks: call from a thread worker. Only the id goes into the message."""
     done, why = run_state(st, "request", kind, json.dumps(payload))
@@ -40,6 +45,9 @@ def send_request(st: dict, kind: str, payload: dict) -> tuple[str | None, str, b
     rid = done.stdout.strip()
     if not re.fullmatch(r"r[0-9]+", rid):
         return None, "no request id was returned", False
+    if new_session:
+        sid, error = agterm.plan_request(st, rid)
+        return rid, error, sid is not None
     live, complete = agterm.live_snapshot()
     sent = agterm.deliver(st, f"{VERBS[kind]} {rid}", brief_kind="request", brief_ref=rid,
                           live=live, complete=complete)
@@ -51,7 +59,7 @@ def report(app, st: dict, rid: str | None, why: str, sent: bool) -> None:
     if rid is None:
         app.notify(f"request not recorded: {why}", severity="error", markup=False)
         return
-    outcome = "sent" if sent else "recorded but not delivered"
+    outcome = "sent" if sent else f"recorded, planner not started: {why}" if why else "recorded but not delivered"
     app.notify(f"{st['feature']}: {rid} {outcome}", severity="information" if sent else "error", markup=False)
     app.action_refresh()
 
@@ -66,6 +74,8 @@ class ChangePlanDialog(ModalScreen):
     ChangePlanDialog #add, ChangePlanDialog #revise { height: auto; }
     ChangePlanDialog TextArea { height: 8; }
     ChangePlanDialog SelectionList { height: 6; }
+    ChangePlanDialog #writer { width: 100%; }
+    ChangePlanDialog .happens { border: round $panel; padding: 0 1; }
     """
     BINDINGS = [
         Binding("escape", "cancel", "Cancel"),
@@ -82,7 +92,8 @@ class ChangePlanDialog(ModalScreen):
     def compose(self) -> ComposeResult:
         # every dynamic value goes in as rich Text: Textual would parse a str as its own markup
         tasks = self.st.get("tasks") or {}
-        writer = session_cell(self.app, orchestrator_session(self.st))
+        writer = rich_text(session_cell(self.app, orchestrator_session(self.st))).plain
+        orchestrator = agterm.tries_orchestrator(self.st, self.app.live, self.app.live_complete)
         numbers = sorted(filter(has_number, tasks), key=task_order)
         with Vertical(classes="dialog"):
             with Vertical(classes="head"):
@@ -99,12 +110,15 @@ class ChangePlanDialog(ModalScreen):
                     if numbers:
                         yield Static("Depends on")
                         yield SelectionList(*((f"task {n}", int(n)) for n in numbers))
-                    yield Static(rich_text(f"Who writes the task plan: orchestrator session {writer}"))
-                    yield Static(Text(WHAT_HAPPENS.format("writes tasks/<n>/0_plan.md")))
+                    yield Static("Who writes the task plan")
+                    with RadioSet(id="writer"):
+                        yield RadioButton(Text(f"orchestrator session {writer}"), value=orchestrator)
+                        yield RadioButton(Text("a new flowy-feature session"), value=not orchestrator)
+                    yield Static("", id="happens", classes="happens")
                 with Vertical(id="revise"):
                     yield Static("what to change in the plan")
                     yield TextArea(id="text")
-                    yield Static(Text(WHAT_HAPPENS.format("revises 1_plan.md")))
+                    yield Static(Text(WHAT_HAPPENS.format("revises 1_plan.md")), classes="happens")
             with Horizontal(classes="fixed buttons"):
                 yield Button("Cancel", id="cancel")
                 yield Button("Send", id="send", variant="primary")
@@ -112,12 +126,27 @@ class ChangePlanDialog(ModalScreen):
     def on_mount(self) -> None:
         self.action_mode(self.mode)
 
+    def new_session(self) -> bool:
+        """Whether a new session writes the task plan; revising keeps to the orchestrator."""
+        return self.mode == "add" and self.query_one("#writer", RadioSet).pressed_index == 1
+
+    def show_writer(self) -> None:
+        """WHAT HAPPENS and the send button follow the mode and the chosen writer."""
+        new = self.new_session()
+        happens = NEW_SESSION_HAPPENS if new else WHAT_HAPPENS.format("writes tasks/<n>/0_plan.md")
+        self.query_one("#happens", Static).update(Text(happens))
+        self.query_one("#send", Button).label = f"Send to {'a new session' if new else 'orchestrator'} ⌃s"
+
+    def on_radio_set_changed(self, _event) -> None:
+        self.show_writer()
+
     def action_mode(self, mode: str) -> None:
         self.mode = mode
         for name in KINDS:
             self.query_one(f"#{name}").display = name == mode
             self.query_one(f"#{name}-mode", Button).variant = "primary" if name == mode else "default"
         self.query_one("#title" if mode == "add" else "#text").focus()
+        self.show_writer()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "send":
@@ -154,11 +183,11 @@ class ChangePlanDialog(ModalScreen):
             return
         self.sending = True
         self.query_one("#send", Button).disabled = True
-        self._send(KINDS[self.mode], payload)
+        self._send(KINDS[self.mode], payload, self.new_session())
 
     @work(thread=True)
-    def _send(self, kind: str, payload: dict) -> None:
-        self.app.call_from_thread(self._sent, *send_request(self.st, kind, payload))
+    def _send(self, kind: str, payload: dict, new_session: bool) -> None:
+        self.app.call_from_thread(self._sent, *send_request(self.st, kind, payload, new_session))
 
     def _sent(self, rid: str | None, why: str, sent: bool) -> None:
         self.sending = False
