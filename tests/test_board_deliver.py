@@ -38,11 +38,13 @@ def ago(seconds):
 class FakeRun:
     """Stands in for subprocess.run: records every call and plays flowy-msg, flowy-spawn and flowy-state."""
 
-    def __init__(self, send_rc=0, spawn_rcs=(0,), spawn_delay=0.0):
+    def __init__(self, send_rc=0, spawn_rcs=(0,), spawn_delay=0.0, register_rc=0, spawn_timeout=False):
         self.calls = []
         self.send_rc = send_rc
         self.spawn_rcs = list(spawn_rcs)
         self.spawn_delay = spawn_delay
+        self.register_rc = register_rc
+        self.spawn_timeout = spawn_timeout
 
     def __call__(self, argv, **kwargs):
         argv = [str(a) for a in argv]
@@ -51,9 +53,13 @@ class FakeRun:
         if argv[0] == MSG and self.send_rc:
             rc, err = self.send_rc, "send boom"
         elif argv[0] == SPAWN:
+            if self.spawn_timeout:
+                raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
             time.sleep(self.spawn_delay)
             rc = self.spawn_rcs.pop(0) if len(self.spawn_rcs) > 1 else self.spawn_rcs[0]
             out, err = ("NEW-SID\n", "") if rc == 0 else ("", "spawn boom")
+        elif argv[0] == STATE and argv[2] == "orchestrator" and self.register_rc:
+            rc, err = self.register_rc, "lock busy"
         elif argv[0] == STATE and argv[2] == "orchestrator":
             path = pathlib.Path(argv[1]) / "state.json"
             st = json.loads(path.read_text())
@@ -86,8 +92,10 @@ class DeliverTest(unittest.TestCase):
         (self.fdir / "state.json").write_text(json.dumps(st))
         return {**st, "_dir": self.fdir, "_ws": "wsx"}
 
-    def deliver(self, st, run, live, text=TEXT, need_id="q1", to="S1:p1", kind="answer", ref="q1"):
-        return agterm.deliver(st, text, need_id=need_id, to=to, brief_kind=kind, brief_ref=ref, live=live, run=run)
+    def deliver(self, st, run, live, text=TEXT, need_id="q1", to="S1:p1", kind="answer", ref="q1",
+                complete=True):
+        return agterm.deliver(st, text, need_id=need_id, to=to, brief_kind=kind, brief_ref=ref, live=live,
+                              complete=complete, run=run)
 
     def spawn_argv(self, role, brief="answer-q1.md"):
         return [SPAWN, "--top", "--role", role, "--step", "orchestrator", "--profile", "coordinator",
@@ -153,16 +161,18 @@ class DeliverTest(unittest.TestCase):
         self.assertNotIn("Soft", body)
 
     def test_deliver_request_brief(self):
-        for kind, ref in (("request", "r1"), ("review", "2")):
+        for kind, ref, text, named in (("request", "r1", "ADD-TASK r1", "request r1"),
+                                       ("review", "2", "REVIEW approve-plan reviews/plan-2.json",
+                                        "reviews/plan-2.json")):
             with self.subTest(kind=kind):
                 run = FakeRun()
-                text = f"payload of {kind}"
                 self.assertTrue(self.deliver(self.state(), run, {}, text=text, need_id=None, to=None,
                                              kind=kind, ref=ref))
                 brief = self.run_dir / f"{kind}-{ref}.md"
                 self.assert_private(brief)
                 body = brief.read_text(encoding="utf-8")
                 self.assertIn("/flowy-feature feat", body)
+                self.assertIn(named, body)
                 self.assertNotIn(text, body)
                 self.assertEqual(run.argvs(), [self.spawn_argv("runner", brief.name),
                                                self.state_argv("orchestrator", "NEW-SID")])
@@ -210,6 +220,65 @@ class DeliverTest(unittest.TestCase):
                 self.deliver(self.state(), run, snapshot(bad.split(":")[0].upper()), to=bad)
                 self.assertEqual(run.argvs(MSG), [])
                 self.assertEqual(run.argvs(SPAWN), [self.spawn_argv("runner")])
+
+    def test_incomplete_snapshot_sends_to_unseen_session(self):
+        for label, to, address in (("orchestrator", None, "S0:left"), ("asker", "S1:p1", "S1:p1")):
+            with self.subTest(label):
+                run = FakeRun()
+                st = self.state("S0", since=3600)
+                self.assertTrue(self.deliver(st, run, {}, to=to, complete=False))
+                self.assertEqual(run.argvs(), [[MSG, "send", address, TEXT],
+                                               self.state_argv("answer", "q1", "--sent")])
+
+    def test_incomplete_snapshot_spawns_when_the_send_fails(self):
+        run = FakeRun(send_rc=1)
+        self.assertTrue(self.deliver(self.state("S0", since=3600), run, {}, complete=False))
+        self.assertEqual([argv[2] for argv in run.argvs(MSG)], ["S1:p1", "S0:left"])
+        self.assertEqual(run.argvs(SPAWN), [self.spawn_argv("runner")])
+
+    def test_incomplete_snapshot_keeps_exited_session_dead(self):
+        run = FakeRun()
+        st = self.state("S0", since=3600)
+        self.assertTrue(self.deliver(st, run, snapshot(exited=("S1", "S0")), complete=False))
+        self.assertEqual(run.argvs(MSG), [])
+        self.assertEqual(run.argvs(SPAWN), [self.spawn_argv("runner")])
+
+    def test_failed_registration_does_not_spawn_twice(self):
+        for label, st in (("no record", self.state), ("dead record", lambda: self.state("S0", since=3600))):
+            with self.subTest(label):
+                agterm._spawned.clear()
+                stale = st()
+                self.assertTrue(self.deliver(stale, FakeRun(register_rc=2), {}, to=None))
+                for live in ({}, snapshot("NEW-SID")):
+                    run = FakeRun()
+                    self.assertTrue(self.deliver(dict(stale), run, live, to=None))
+                    self.assertEqual(run.argvs(), [[MSG, "send", "NEW-SID:left", TEXT],
+                                                   self.state_argv("answer", "q1", "--sent")])
+                run = FakeRun()
+                self.assertTrue(self.deliver(dict(stale), run, snapshot(exited=("NEW-SID",)), to=None))
+                self.assertEqual(run.argvs(SPAWN), [self.spawn_argv("runner")])
+
+    def test_newer_record_replaces_the_remembered_session(self):
+        self.assertTrue(self.deliver(self.state(), FakeRun(register_rc=2), {}, to=None))
+        st = self.state("S9", since=-5)
+        run = FakeRun()
+        self.assertTrue(self.deliver(st, run, snapshot("S9", "NEW-SID"), to=None))
+        self.assertEqual(run.argvs(MSG), [[MSG, "send", "S9:left", TEXT]])
+
+    def test_need_id_with_leading_punctuation_spawns(self):
+        run = FakeRun()
+        self.assertTrue(self.deliver(self.state(), run, {}, need_id="_scope", to=None, ref="_scope"))
+        self.assertEqual(run.argvs(SPAWN), [self.spawn_argv("runner", "answer-_scope.md")])
+
+    def test_bare_address_gets_the_left_pane(self):
+        run = FakeRun()
+        self.assertTrue(self.deliver(self.state(), run, snapshot("S1"), to="S1"))
+        self.assertEqual(run.argvs(MSG), [[MSG, "send", "S1:left", TEXT]])
+
+    def test_spawn_timeout_is_recorded_as_timeout(self):
+        run = FakeRun(spawn_timeout=True)
+        self.assertFalse(self.deliver(self.state(), run, {}, to=None))
+        self.assertEqual(run.argvs(STATE), [self.state_argv("answer", "q1", "--failed", "timeout")])
 
     def test_deliver_concurrent_spawns_once(self):
         stale = self.state()

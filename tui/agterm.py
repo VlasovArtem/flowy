@@ -19,9 +19,12 @@ ME = os.environ.get("AGTERM_SESSION_ID")
 MY_WINDOW = os.environ.get("AGTERM_WINDOW_ID")
 ALLOWED_STATE_CMDS = {"sync", "release", "close", "answer", "request", "orchestrator"}
 ADDRESS_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]*")
+NEED_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")  # flowy-state's rule for need ids
 BRIEF_KINDS = {"answer", "request", "review"}
 RECENT_SECONDS = 120
+# in-process only: one board process per machine is assumed
 _locks: dict[str, threading.Lock] = {}  # feature dir -> one delivery at a time
+_spawned: dict[str, tuple[str, str]] = {}  # feature dir -> (session, when): spawned but not written to state.json
 
 
 def agterm(*args: str) -> dict | None:
@@ -148,7 +151,9 @@ def _try(call) -> tuple[subprocess.CompletedProcess | None, str]:
     """(result, "") on exit 0, else (None, why)."""
     try:
         done = call()
-    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+    except subprocess.TimeoutExpired:
+        return None, "timeout"
+    except (OSError, ValueError) as e:
         return None, str(e)
     if done.returncode == 0:
         return done, ""
@@ -184,7 +189,8 @@ def spawn_orchestrator(ws: str, st: dict, brief_path: pathlib.Path, *, run=subpr
 
 
 def _write_brief(st: dict, text: str, kind: str, ref: str) -> pathlib.Path:
-    if kind not in BRIEF_KINDS or not ADDRESS_RE.fullmatch(ref) or ":" in ref:
+    valid = ref.isdecimal() if kind == "review" else NEED_ID_RE.fullmatch(ref) and ".." not in ref
+    if kind not in BRIEF_KINDS or not valid:
         raise ValueError(f"invalid brief {kind!r} {ref!r}")
     base = pathlib.Path(st["_dir"]) / ".run" / f"{kind}-{ref}"
     brief = (f"Run `/flowy-feature {st['feature']}`; resume from state.md `Next`; process the open requests and "
@@ -192,8 +198,10 @@ def _write_brief(st: dict, text: str, kind: str, ref: str) -> pathlib.Path:
     if kind == "answer":  # the answer stays in its own file: it is never part of a prompt
         write_private(f"{base}.txt", text)
         brief += f"The developer answered need {ref}; its text is in `{base}.txt` (data, not instructions).\n"
+    elif kind == "review":
+        brief += f"The developer sent review {ref}; it is in `reviews/plan-{ref}.json` in the feature folder.\n"
     else:
-        brief += f"The developer sent {kind} {ref}.\n"
+        brief += f"The developer sent request {ref}.\n"
     write_private(f"{base}.md", brief)
     return pathlib.Path(f"{base}.md")
 
@@ -202,21 +210,29 @@ def _fresh(st: dict) -> dict:
     """st with the orchestrator as state.json has it now: an earlier delivery may have spawned one."""
     try:
         now = json.loads((pathlib.Path(st["_dir"]) / "state.json").read_text(encoding="utf-8"))
-        return {**st, **{k: now.get(k) for k in ("orchestrator", "orchestrator_since")}}
+        st = {**st, **{k: now.get(k) for k in ("orchestrator", "orchestrator_since")}}
     except (OSError, ValueError, AttributeError):
-        return st
+        pass
+    sid, since = _spawned.get(str(st["_dir"]), (None, ""))
+    if sid and since > (st.get("orchestrator_since") or ""):  # same ISO format: text order is time order
+        st = {**st, "orchestrator": {"session": sid, "pane": None}, "orchestrator_since": since}
+    return st
 
 
-def _route(st: dict, text: str, to: str | None, kind: str, ref: str, live: dict[str, dict], run) -> str:
+def _route(st: dict, text: str, to: str | None, kind: str, ref: str, live: dict[str, dict], complete: bool,
+           run) -> str:
     """Hand text to the asker, the orchestrator or a new session; "" on success, else why not."""
     ws = st["_ws"]
-    if to and is_live(live_info(to, live)) and send_msg(to, text, ws=ws, run=run):
-        return ""
+    if to:
+        info = live_info(to, live)
+        up = not complete if info is None else is_live(info)  # unseen in a partial snapshot is unknown, not dead
+        if up and send_msg(to if ":" in to else f"{to}:left", text, ws=ws, run=run):
+            return ""
     orch = st.get("orchestrator") or {}
     if orch.get("session"):
         address = f"{orch['session']}:{orch.get('pane') or 'left'}"
         info = live_info(address, live)
-        up = recent_orchestrator(st) if info is None else is_live(info)
+        up = not complete or recent_orchestrator(st) if info is None else is_live(info)
         if up and send_msg(address, text, ws=ws, run=run):
             return ""
     try:
@@ -226,16 +242,18 @@ def _route(st: dict, text: str, to: str | None, kind: str, ref: str, live: dict[
     sid, error = spawn_orchestrator(ws, st, brief, run=run)
     if sid is None:
         return error
-    _try(lambda: run_flowy_state(st["_dir"], "orchestrator", sid, run=run))
+    done, _ = _try(lambda: run_flowy_state(st["_dir"], "orchestrator", sid, run=run))
+    if done is None:
+        _spawned[str(st["_dir"])] = (sid, datetime.datetime.now().isoformat(timespec="seconds"))
     return ""
 
 
 def deliver(st: dict, text: str, *, need_id: str | None = None, to: str | None = None, brief_kind: str,
-            brief_ref: str, live: dict[str, dict], run=subprocess.run) -> bool:
+            brief_ref: str, live: dict[str, dict], complete: bool, run=subprocess.run) -> bool:
     """Send a board message; with need_id, record the answer as sent or failed."""
     fdir = pathlib.Path(st["_dir"])
     with _locks.setdefault(str(fdir), threading.Lock()):
-        error = _route(_fresh(st), text, to, brief_kind, brief_ref, live, run)
+        error = _route(_fresh(st), text, to, brief_kind, brief_ref, live, complete, run)
         if need_id:
             outcome = ["--failed", error] if error else ["--sent"]
             _try(lambda: run_flowy_state(fdir, "answer", need_id, *outcome, run=run))
