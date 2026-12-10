@@ -266,6 +266,33 @@ class HooksTest(unittest.TestCase):
         self.assertSilentOk(self.hook(end, real_state=True, AGTERM_SESSION_ID="aaa"))
         self.assertEqual(json.loads((d / "state.json").read_text())["tasks"]["1"]["stage"], "stalled")
 
+    def test_session_end_skips_stall_on_headless_question_or_status(self):
+        end = {"hook_event_name": "SessionEnd", "cwd": str(self.repo), "reason": "other"}
+        abs_task = self.root / "abs-task"
+        rel_task = self.repo / "rel-task"
+        for label, task_dir, env_task_dir in (
+            ("abs", abs_task, str(abs_task)),
+            ("rel", rel_task, "rel-task"),
+        ):
+            run_dir = task_dir / ".run"
+            run_dir.mkdir(parents=True, exist_ok=True)
+            cases = [
+                ("questions", {"questions.md": "Which option?\n"}, "implementation"),
+                ("status", {"status": "DONE pr=https://example/pr/1\n"}, "implementation"),
+                ("whitespace-questions", {"questions.md": "   \n\t \n"}, "stalled"),
+                ("neither", {}, "stalled"),
+            ]
+            for case_name, files, expected_stage in cases:
+                with self.subTest(path=label, case=case_name):
+                    for fname in ("questions.md", "status"):
+                        (run_dir / fname).unlink(missing_ok=True)
+                    for fname, content in files.items():
+                        (run_dir / fname).write_text(content)
+                    d = self.feature("x", {"1": {"stage": "implementation", "branch": "feature/x/1-a", "updated": OLD}})
+                    self.assertSilentOk(self.hook(end, real_state=True, FLOWY_TASK_DIR=env_task_dir))
+                    stage = json.loads((d / "state.json").read_text())["tasks"]["1"]["stage"]
+                    self.assertEqual(stage, expected_stage)
+
     # 4
     def test_bad_input_and_command_errors_exit_zero(self):
         self.feature("x", {"1": {"stage": "implementation", "branch": "feature/x/1-a"}})
