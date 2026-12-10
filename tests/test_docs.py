@@ -186,6 +186,9 @@ class VersionDocsTest(unittest.TestCase):
         self.assertIn("| Accepted |", rows[0])
 
     def test_adr_0005_accepted(self):
+        code, out = run("flowy-adr", "list", cwd=ROOT)
+        self.assertEqual(code, 0)
+        self.assertTrue(any(l.startswith("0005 | accepted") for l in out), out)
         adr = (ROOT / "docs" / "adr" / "0005-harness-mode-keeps-cost-split.md").read_text()
         self.assertIn("Status: Accepted", adr)
         readme_lines = ADR_README.read_text().splitlines()
