@@ -36,13 +36,17 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         Binding("d", "diff", "Diff"),
         Binding("u", "open_link", "Open URL"),
         Binding("h", "toggle_released", "Closed"),
-        Binding("i", "later('task 10')", "Inbox"),
+        Binding("i", "inbox", "Inbox"),
         Binding("a", "later('task 13')", "Add task", show=False),
         Binding("e", "later('task 13')", "Revise plan", show=False),
         Binding("t", "later('task 13')", "Retry", show=False),
         Binding("R", "later('task 12')", "Release", show=False),
         Binding("x", "later('task 12')", "Close", show=False),
     ]
+
+    def __init__(self, st: dict, task: str | None = None) -> None:
+        super().__init__(st)
+        self.first_task = task  # selected when the screen opens
 
     def compose(self) -> ComposeResult:
         yield Static("", id="header", markup=False)
@@ -85,7 +89,7 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
                 rows.append((f"t:{n}", self.task_row(n, tasks[n])))
                 if group == "failed":
                     rows.append((f"g:hint:{n}", ["", "[dim]t retry · x close[/]", "", "", "", ""]))
-        return rows, first
+        return rows, f"t:{self.first_task}" if self.first_task else first
 
     def task_row(self, n: str, task: dict) -> list[str]:
         repo = repo_name(self.st)
@@ -112,6 +116,11 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         cur = self.current()
         if cur:
             self.app.push_screen(TaskScreen(self.st, cur[0]))
+
+    def action_inbox(self) -> None:
+        from .inbox import InboxScreen  # the inbox opens this screen, so it imports this module
+
+        self.app.push_screen(InboxScreen(self.st["_ws"]))
 
     def action_view(self, name: str) -> None:
         self.view_file(self.st["_dir"] / name)
