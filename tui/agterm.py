@@ -24,7 +24,8 @@ BRIEF_KINDS = {"answer", "request", "review"}
 RECENT_SECONDS = 120
 # in-process only: one board process per machine is assumed
 _locks: dict[str, threading.Lock] = {}  # feature dir -> one delivery at a time
-_spawned: dict[str, tuple[str, str]] = {}  # feature dir -> (session, when): spawned but not written to state.json
+# feature dir -> (session, when, the state.json record it replaces): spawned but not written to state.json
+_spawned: dict[str, tuple[str, str, tuple | None]] = {}
 
 
 def agterm(*args: str) -> dict | None:
@@ -206,17 +207,48 @@ def _write_brief(st: dict, text: str, kind: str, ref: str) -> pathlib.Path:
     return pathlib.Path(f"{base}.md")
 
 
-def _fresh(st: dict) -> dict:
-    """st with the orchestrator as state.json has it now: an earlier delivery may have spawned one."""
+def _disk_record(fdir: pathlib.Path) -> tuple | None:
+    """(orchestrator, orchestrator_since) as state.json has them now; None when it cannot be read."""
     try:
-        now = json.loads((pathlib.Path(st["_dir"]) / "state.json").read_text(encoding="utf-8"))
-        st = {**st, **{k: now.get(k) for k in ("orchestrator", "orchestrator_since")}}
+        now = json.loads((fdir / "state.json").read_text(encoding="utf-8"))
+        return now.get("orchestrator"), now.get("orchestrator_since")
     except (OSError, ValueError, AttributeError):
-        pass
-    sid, since = _spawned.get(str(st["_dir"]), (None, ""))
-    if sid and since > (st.get("orchestrator_since") or ""):  # same ISO format: text order is time order
-        st = {**st, "orchestrator": {"session": sid, "pane": None}, "orchestrator_since": since}
-    return st
+        return None
+
+
+def _register(fdir: pathlib.Path, sid: str, run) -> bool:
+    done, _ = _try(lambda: run_flowy_state(fdir, "orchestrator", sid, run=run))
+    return done is not None
+
+
+def _fresh(st: dict, run) -> dict:
+    """st with the orchestrator to deliver to now: state.json's record, or a session this process spawned and
+    could not record, while state.json still holds the record it was replacing (the write is retried here)."""
+    fdir = pathlib.Path(st["_dir"])
+    record = _disk_record(fdir)
+    if record is not None:
+        st = {**st, "orchestrator": record[0], "orchestrator_since": record[1]}
+    if str(fdir) not in _spawned:
+        return st
+    sid, since, replaced = _spawned[str(fdir)]
+    if record is not None:
+        if record != replaced:
+            del _spawned[str(fdir)]
+            return st
+        if _register(fdir, sid, run):
+            del _spawned[str(fdir)]
+    return {**st, "orchestrator": {"session": sid, "pane": None}, "orchestrator_since": since}
+
+
+def _target(address: str, live: dict[str, dict], complete: bool, recent: bool = False) -> str | None:
+    """Where to send for a stored <session>[:<pane>], or None when that session is not worth trying."""
+    sid, _, pane = address.partition(":")
+    info = live_info(sid, live)
+    if info is None:  # unseen in a partial snapshot is unknown, not dead; `active` could be any session by now
+        up = sid.lower() != "active" and (recent or not complete)
+    else:
+        up, sid = is_live(info), info["id"]  # the id agterm knows, not the conversation alias
+    return f"{sid}:{pane or 'left'}" if up else None
 
 
 def _route(st: dict, text: str, to: str | None, kind: str, ref: str, live: dict[str, dict], complete: bool,
@@ -224,36 +256,36 @@ def _route(st: dict, text: str, to: str | None, kind: str, ref: str, live: dict[
     """Hand text to the asker, the orchestrator or a new session; "" on success, else why not."""
     ws = st["_ws"]
     if to:
-        info = live_info(to, live)
-        up = not complete if info is None else is_live(info)  # unseen in a partial snapshot is unknown, not dead
-        if up and send_msg(to if ":" in to else f"{to}:left", text, ws=ws, run=run):
+        address = _target(to, live, complete)
+        if address and send_msg(address, text, ws=ws, run=run):
             return ""
     orch = st.get("orchestrator") or {}
     if orch.get("session"):
-        address = f"{orch['session']}:{orch.get('pane') or 'left'}"
-        info = live_info(address, live)
-        up = not complete or recent_orchestrator(st) if info is None else is_live(info)
-        if up and send_msg(address, text, ws=ws, run=run):
+        address = _target(f"{orch['session']}:{orch.get('pane') or ''}", live, complete, recent_orchestrator(st))
+        if address and send_msg(address, text, ws=ws, run=run):
             return ""
     try:
         brief = _write_brief(st, text, kind, ref)
     except (OSError, ValueError) as e:
         return str(e)
+    fdir = pathlib.Path(st["_dir"])
+    replaced = _disk_record(fdir)  # before the spawn: the new session may record itself
     sid, error = spawn_orchestrator(ws, st, brief, run=run)
     if sid is None:
         return error
-    done, _ = _try(lambda: run_flowy_state(st["_dir"], "orchestrator", sid, run=run))
-    if done is None:
-        _spawned[str(st["_dir"])] = (sid, datetime.datetime.now().isoformat(timespec="seconds"))
+    if not _register(fdir, sid, run):
+        _spawned[str(fdir)] = (sid, datetime.datetime.now().isoformat(timespec="seconds"), replaced)
     return ""
 
 
 def deliver(st: dict, text: str, *, need_id: str | None = None, to: str | None = None, brief_kind: str,
             brief_ref: str, live: dict[str, dict], complete: bool, run=subprocess.run) -> bool:
-    """Send a board message; with need_id, record the answer as sent or failed."""
+    """Send a board message; with need_id, record the answer as sent or failed.
+
+    `live` and `complete` (from live_snapshot()) are required; a review `brief_ref` is the number k."""
     fdir = pathlib.Path(st["_dir"])
     with _locks.setdefault(str(fdir), threading.Lock()):
-        error = _route(_fresh(st), text, to, brief_kind, brief_ref, live, complete, run)
+        error = _route(_fresh(st, run), text, to, brief_kind, brief_ref, live, complete, run)
         if need_id:
             outcome = ["--failed", error] if error else ["--sent"]
             _try(lambda: run_flowy_state(fdir, "answer", need_id, *outcome, run=run))
