@@ -2,6 +2,7 @@
 import contextlib
 import json
 import pathlib
+import subprocess
 import sys
 import tempfile
 import threading
@@ -12,6 +13,7 @@ from tests.helpers import ROOT, write
 
 sys.path.insert(0, str(ROOT / "tui"))
 import agterm  # noqa: E402
+import board_links  # noqa: E402
 import board_model  # noqa: E402
 import board_sync  # noqa: E402
 
@@ -118,6 +120,36 @@ async def until(pilot, condition):
             return True
         await pilot.pause(0.02)
     return False
+
+
+def row_texts(app):
+    t = table(app)
+    return [" ".join(rendered(c).plain for c in t.get_row_at(i)) for i in range(t.row_count)]
+
+
+def static_text(app):
+    return "\n".join(w.render().plain for w in app.screen.query(Static))
+
+
+def notes(app):
+    return [n.message for n in app._notifications]
+
+
+async def open_feature(pilot, name="feat"):
+    """Workspaces -> the first workspace -> the feature's screen."""
+    await settle(pilot)
+    await pilot.press("enter")
+    await settle(pilot)
+    await highlight(pilot, f"f:{name}")
+    await pilot.press("enter")
+    await settle(pilot)
+
+
+async def open_task(pilot, n="1"):
+    await open_feature(pilot)
+    await highlight(pilot, f"t:{n}")
+    await pilot.press("enter")
+    await settle(pilot)
 
 
 @unittest.skipIf(board is None, "textual is not installed")
@@ -463,6 +495,311 @@ class ScreensTest(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("g")
                 await settle(pilot)
                 self.assertEqual(selected(), "f:proc")
+
+    # ---------- Feature screen ----------
+    async def test_feature_screen_header_and_groups(self):
+        tasks = {"1": {"stage": "merged", "title": "first"},
+                 "2": {"stage": "released", "title": "second"},
+                 "3": {"stage": "failed", "title": "broken", "pr": 7, "issue": 8},
+                 "4": {"stage": "todo", "title": "later"},
+                 "5": {"stage": "closed", "title": "dropped"}}
+        spec = {"alpha": {"feat": {"stage": "in-progress", "phase": "waiting-review", "title": "Board redesign",
+                                   "issue": 12, "github_repo": "owner/repo", "budget_usd": 20,
+                                   "updated": "2026-01-02T03:04:05", "tasks": tasks}}}
+        with workspaces(spec) as root:
+            write(root, "alpha/features/feat/cost/a.json", json.dumps({"usd": 3.5}))
+            async with board.Board().run_test(size=(160, 40)) as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                self.assertEqual(screen_name(app), "FeatureScreen")
+                head = header_text(app)
+                for text in ("Board redesign", "#12", "tasks 2 merged · 1 failed · 1 open", "waiting-review",
+                             "2026-01-02", "not synced yet"):
+                    self.assertIn(text, head)
+                self.assertRegex(head, r"cost \$3\.50 of \$20")
+                rows = row_texts(app)
+                headings = [next((i for i, r in enumerate(rows) if title in r), None)
+                            for title in ("FAILED / BLOCKED / STALLED (1)", "ACTIVE (1)", "MERGED (2)")]
+                self.assertNotIn(None, headings, rows)
+                self.assertEqual(headings, sorted(headings), rows)
+                at = {key: i for i, key in enumerate(keys(app))}
+                self.assertLess(headings[0], at["t:3"])
+                self.assertLess(at["t:3"], headings[1])
+                self.assertLess(headings[1], at["t:4"])
+                self.assertLess(at["t:4"], headings[2])
+                self.assertLess(headings[2], min(at["t:1"], at["t:2"]))
+                self.assertNotIn("t:5", at)
+                # the failed row is followed by its hint row
+                self.assertIn("t retry · x close", rows[at["t:3"] + 1])
+                failed = rows[at["t:3"]]
+                for text in ("broken", "Failed", "#7", "#8"):
+                    self.assertIn(text, failed)
+                await pilot.press("h")
+                await settle(pilot)
+                self.assertIn("t:5", keys(app))
+                await pilot.press("h")
+                await settle(pilot)
+                self.assertNotIn("t:5", keys(app))
+
+    async def test_feature_screen_headings_and_hint_not_selectable(self):
+        spec = {"alpha": {"feat": {"tasks": {"1": {"stage": "failed"}, "2": {"stage": "todo"}}}}}
+        with workspaces(spec):
+            async with board.Board().run_test() as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                for key, expected in ((None, "t:1"), ("down", "t:2"), ("down", "t:2"), ("up", "t:1"), ("up", "t:1")):
+                    if key:
+                        await pilot.press(key)
+                    self.assertEqual(app.screen.current_key(), expected, key)
+
+    async def test_feature_keys(self):
+        spec = {"alpha": {"feat": {"tasks": {"1": {"stage": "todo"}}}}}
+        overlay = mock.Mock(return_value=True)
+        with workspaces(spec) as root, mock.patch.object(agterm, "overlay", overlay):
+            fdir = root / "alpha/features/feat"
+            write(root, "alpha/features/feat/1_plan.md", "plan")
+            write(root, "alpha/features/feat/0_specs.md", "specs")
+            async with board.Board().run_test() as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                for key, name in (("p", "1_plan.md"), ("s", "0_specs.md")):
+                    overlay.reset_mock()
+                    await pilot.press(key)
+                    await settle(pilot)
+                    overlay.assert_called_once()
+                    self.assertEqual(overlay.call_args.args[:2], (fdir / name, "markdown"))
+                await highlight(pilot, "t:1")
+                await pilot.press("enter")
+                await settle(pilot)
+                self.assertEqual(screen_name(app), "TaskScreen")
+                await pilot.press("escape")
+                await settle(pilot)
+                self.assertEqual(screen_name(app), "FeatureScreen")
+                await pilot.press("escape")
+                await settle(pilot)
+                self.assertEqual(screen_name(app), "WorkspaceScreen")
+
+    async def test_feature_keys_failures_and_placeholders(self):
+        spec = {"alpha": {"feat": {"orchestrator": {"session": "abc"}, "tasks": {"1": {"stage": "todo"}}}}}
+        overlay = mock.Mock(return_value=False)
+        with workspaces(spec) as root, mock.patch.object(agterm, "overlay", overlay), \
+                mock.patch.object(agterm, "has_agterm", return_value=False), \
+                mock.patch.object(agterm, "jump") as jump:
+            async with board.Board().run_test() as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                await self.assert_notifies(pilot, "p", "1_plan.md not written yet")
+                await self.assert_notifies(pilot, "s", "0_specs.md not written yet")
+                overlay.assert_not_called()
+                write(root, "alpha/features/feat/1_plan.md", "plan")
+                await self.assert_notifies(pilot, "p", "agterm refused")
+                for key, text in (("f", "needs agterm"), ("a", "task 13"), ("e", "task 13"), ("R", "task 12"),
+                                  ("x", "task 12"), ("i", "task 10")):
+                    await self.assert_notifies(pilot, key, text)
+                jump.assert_not_called()
+                self.assertEqual(screen_name(app), "FeatureScreen")
+
+    async def test_feature_sync_now_key(self):
+        spec = {"alpha": {"feat": {"tasks": {"1": {"stage": "pr-review"}}}, "other": {}}}
+        done = subprocess.CompletedProcess([], 0, f"task 1: merged {EVIL}\n", "")
+        with workspaces(spec), mock.patch.object(board_sync, "sync_now", return_value=done) as sync_now:
+            async with board.Board().run_test() as pilot:
+                await open_feature(pilot, "feat")
+                app = pilot.app
+                app.clear_notifications()
+                await pilot.press("S")
+                await settle(pilot)
+                sync_now.assert_called_once()
+                self.assertEqual(sync_now.call_args.args[0]["feature"], "feat")
+                shown = [n for n in app._notifications if f"task 1: merged {EVIL}" in n.message]
+                self.assertTrue(shown, notes(app))
+                self.assertFalse(shown[0].markup)
+
+    async def test_feature_sync_now_failure(self):
+        failures = ((subprocess.CompletedProcess([], 1, "", "gh: not logged in\n"), "gh: not logged in"),
+                    (subprocess.TimeoutExpired("flowy-state", 60), "timed out"),
+                    (OSError("no such script"), "no such script"))
+        for result, text in failures:
+            with self.subTest(text=text):
+                kwargs = {"side_effect": result} if isinstance(result, Exception) else {"return_value": result}
+                with workspaces({"alpha": {"feat": {}}}), mock.patch.object(board_sync, "sync_now", **kwargs):
+                    async with board.Board().run_test() as pilot:
+                        await open_feature(pilot)
+                        app = pilot.app
+                        app.clear_notifications()
+                        await pilot.press("S")
+                        await settle(pilot)
+                        self.assertTrue(app.is_running)
+                        errors = [n for n in app._notifications if text in n.message]
+                        self.assertTrue(errors, notes(app))
+                        self.assertEqual(errors[0].severity, "error")
+
+    async def test_feature_and_task_screens_refresh(self):
+        spec = {"alpha": {"feat": {"tasks": {"1": {"stage": "pr-review"}}}}}
+        with workspaces(spec) as root:
+            state = root / "alpha/features/feat/state.json"
+
+            def set_stage(stage):
+                st = json.loads(state.read_text())
+                st["tasks"]["1"]["stage"] = stage
+                state.write_text(json.dumps(st))
+
+            async with board.Board().run_test(size=(160, 40)) as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                app.on_sync_result(board_sync.TickResult(changes=["feat: task 1: testing"]))
+                set_stage("testing")
+                app.action_refresh()
+                await settle(pilot)
+                self.assertIn("synced 0s ago", header_text(app))
+                self.assertIn("feat: task 1: testing", static_text(app))
+                self.assertIn("Testing", " ".join(row_texts(app)))
+                await highlight(pilot, "t:1")
+                await pilot.press("enter")
+                await settle(pilot)
+                self.assertIn("synced", header_text(app))
+                set_stage("merged")
+                await pilot.press("g")
+                await settle(pilot)
+                self.assertIn("✓ Testing", static_text(app))
+                await pilot.press("escape")
+                await settle(pilot)
+                self.assertIn("MERGED (1)", " ".join(row_texts(app)))
+
+    # ---------- Task screen ----------
+    async def test_task_screen_facts(self):
+        task = {"stage": "ai-review", "title": "screens", "pr": 7, "issue": 8, "branch": "feature/x",
+                "base": "main-base", "session": "dead-session", "note": "waiting on reviewer",
+                "updated": "2026-01-02T03:04:05"}
+        with workspaces({"alpha": {"feat": {"github_repo": "owner/repo", "tasks": {"1": task}}}}) as root:
+            write(root, "alpha/features/feat/tasks/1/cost/s.json", json.dumps({"usd": 1.25}))
+            async with board.Board().run_test(size=(160, 40)) as pilot:
+                await open_task(pilot)
+                text = static_text(pilot.app)
+                for part in ("✓ To Do → ✓ Implementation → AI review → ", "PR review", "Released", "#7", "#8",
+                             "feature/x", "main-base", "dead-ses", "closed", "2026-01-02", "$1.25",
+                             "waiting on reviewer"):
+                    self.assertIn(part, text)
+
+    async def test_task_screen_missing_targets(self):
+        spec = {"alpha": {"feat": {"tasks": {"1": {"stage": "todo"}}}}}
+        with workspaces(spec), mock.patch.object(agterm, "overlay") as overlay, \
+                mock.patch.object(agterm, "jump") as jump, \
+                mock.patch.object(agterm, "has_agterm", return_value=True), \
+                mock.patch.object(board_links, "open_url") as open_url:
+            async with board.Board().run_test() as pilot:
+                await open_task(pilot)
+                for key, text in (("u", "no PR yet"), ("j", "no live session"), ("r", "review.md not written yet"),
+                                  ("p", "0_plan.md not written yet"), ("o", "result.md not written yet"),
+                                  ("l", "log.md not written yet"), ("d", "no branch"), ("F", "task 13"),
+                                  ("x", "task 12")):
+                    await self.assert_notifies(pilot, key, text)
+                overlay.assert_not_called()
+                jump.assert_not_called()
+                open_url.assert_not_called()
+
+    async def test_task_screen_files(self):
+        task = {"stage": "pr-review", "branch": "feature/x", "base": "main", "pr": 7}
+        spec = {"alpha": {"feat": {"repo": "/src/repo", "github_repo": "owner/repo", "tasks": {"1": task}}}}
+        seen, diffs = [], []
+        real_run = subprocess.run
+
+        def overlay(path, kind, size=95):
+            seen.append((path, kind, path.read_text(), path.stat().st_mode & 0o777,
+                         path.parent.stat().st_mode & 0o777))
+            return True
+
+        def run(args, *rest, **kwargs):
+            if args[0] != "git":
+                return real_run(args, *rest, **kwargs)
+            diffs.append((args, threading.current_thread()))
+            return subprocess.CompletedProcess(args, 0, "+added line\n", "")
+
+        with workspaces(spec) as root, mock.patch.object(agterm, "overlay", overlay), \
+                mock.patch.object(subprocess, "run", run), \
+                mock.patch.object(board_links, "open_url", return_value=True) as open_url:
+            tdir = root / "alpha/features/feat/tasks/1"
+            for name in ("0_plan.md", "review.md", "result.md", "log.md"):
+                write(root, f"alpha/features/feat/tasks/1/{name}", name)
+            async with board.Board().run_test() as pilot:
+                await open_task(pilot)
+                for key, name, kind in (("p", "0_plan.md", "markdown"), ("r", "review.md", "markdown"),
+                                        ("o", "result.md", "markdown"), ("l", "log.md", "text")):
+                    seen.clear()
+                    await pilot.press(key)
+                    await settle(pilot)
+                    self.assertEqual([s[:2] for s in seen], [(tdir / name, kind)], key)
+                seen.clear()
+                await pilot.press("d")
+                await settle(pilot)
+                self.assertEqual([d[0] for d in diffs],
+                                 [["git", "-C", "/src/repo", "diff", "--no-color", "origin/main...feature/x"]])
+                self.assertIsNot(diffs[0][1], threading.main_thread())
+                self.assertEqual(len(seen), 1)
+                path, kind, content, mode, dir_mode = seen[0]
+                self.assertEqual((path.suffix, kind, content, mode, dir_mode),
+                                 (".diff", "text", "+added line\n", 0o600, 0o700))
+                await pilot.press("u")
+                await settle(pilot)
+                open_url.assert_called_once_with("https://github.com/owner/repo/pull/7")
+
+    async def test_task_screen_diff_failure(self):
+        task = {"stage": "pr-review", "branch": "feature/x"}
+        spec = {"alpha": {"feat": {"repo": "/src/repo", "tasks": {"1": task}}}}
+        real_run, commands = subprocess.run, []
+
+        def run(args, *rest, **kwargs):
+            if args[0] != "git":
+                return real_run(args, *rest, **kwargs)
+            commands.append(args)
+            return subprocess.CompletedProcess(args, 128, "", f"fatal: bad revision {EVIL}\n")
+
+        with workspaces(spec), mock.patch.object(agterm, "overlay") as overlay, \
+                mock.patch.object(subprocess, "run", run):
+            async with board.Board().run_test() as pilot:
+                await open_task(pilot)
+                app = pilot.app
+                app.clear_notifications()
+                await pilot.press("d")
+                await settle(pilot)
+                self.assertEqual(commands[0][-1], "origin/master...feature/x")
+                errors = [n for n in app._notifications if f"fatal: bad revision {EVIL}" in n.message]
+                self.assertTrue(errors, notes(app))
+                self.assertEqual((errors[0].severity, errors[0].markup), ("error", False))
+                overlay.assert_not_called()
+
+    async def test_feature_and_task_screens_render_hostile_text(self):
+        for payload in (EVIL, SPACED):
+            with self.subTest(payload=payload):
+                task = {"stage": "implementation", "title": payload, "branch": payload, "base": payload,
+                        "note": payload, "session": payload, "updated": payload}
+                spec = {"alpha": {"evil": {"stage": "in-progress", "title": payload, "ticket": payload,
+                                           "phase": payload, "updated": payload, "needs": [need(payload)],
+                                           "tasks": {"1": task}}}}
+                with workspaces(spec):
+                    async with board.Board().run_test(size=(200, 50)) as pilot:
+                        await open_feature(pilot, "evil")
+                        app = pilot.app
+                        self.assertIn(payload, header_text(app))
+                        self.assertIn(payload, " ".join(row_texts(app)))
+                        shown = [w.render() for w in app.screen.query(Static)]
+                        shown += [rendered(c) for c in table(app).get_row("t:1")]
+                        await highlight(pilot, "t:1")
+                        await pilot.press("enter")
+                        await settle(pilot)
+                        self.assertEqual(screen_name(app), "TaskScreen")
+                        self.assertIn(payload, static_text(app))
+                        shown += [w.render() for w in app.screen.query(Static)]
+                        for content in shown:
+                            for span in getattr(content, "spans", ()):
+                                self.assertNotIn("file://", str(span.style))
+                                self.assertNotIn("app.quit", str(span.style))
+
+    async def assert_notifies(self, pilot, key, text):
+        pilot.app.clear_notifications()
+        await pilot.press(key)
+        await settle(pilot)
+        self.assertTrue(any(text in m for m in notes(pilot.app)), f"{key}: {text!r} not in {notes(pilot.app)}")
 
 
 if __name__ == "__main__":
