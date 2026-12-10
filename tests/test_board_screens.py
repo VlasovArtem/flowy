@@ -19,8 +19,11 @@ import board_sync  # noqa: E402
 
 try:
     import textual  # noqa: F401
-    from textual.widgets import DataTable, Input, RadioButton, Static
+    from rich.style import Style
+    from textual.widgets import Button, DataTable, Footer, Input, RadioButton, Static, Switch
     from textual.widgets._data_table import default_cell_formatter
+    from textual.widgets._footer import FooterKey
+    from textual.errors import NoWidget
 except ImportError:
     board = None
 else:
@@ -107,11 +110,21 @@ def screen_name(app):
 
 
 def header(app):
-    return app.screen.query_one("#header", Static)
+    return app.screen.query_one("#header")
+
+
+def header_statics(app):
+    return [w for w in header(app).walk_children(with_self=True) if isinstance(w, Static) and w.display]
 
 
 def header_text(app):
-    return header(app).render().plain
+    return "\n".join(w.render().plain for w in header_statics(app))
+
+
+def region_text(app, region):
+    """What the terminal shows in the screen rows of the region."""
+    strips = app.screen._compositor.render_strips()
+    return "\n".join(strips[y].crop(region.x, region.right).text for y in range(region.y, region.bottom))
 
 
 async def until(pilot, condition):
@@ -558,7 +571,7 @@ class SyncHeaderTest(unittest.IsolatedAsyncioTestCase):
                                                          failures=["o/r: timeout", "o/s: timeout"]))
                 await settle(pilot)
                 head = header(app)
-                shown = "".join("".join(s.text for s in head.render_line(y)) for y in range(head.content_size.height))
+                shown = region_text(app, head.region)
                 for text in ("o/r: timeout", "o/s: timeout", "repository-0", "repository-3"):
                     self.assertIn(text, " ".join(shown.split()))
                 self.assertLessEqual(head.size.height, 10)
@@ -653,9 +666,9 @@ class ScreensTest(unittest.IsolatedAsyncioTestCase):
                 await settle(pilot)
                 self.assertEqual(keys(app), ["g:blocked", "f:stuck", "g:processing", "f:proc",
                                              "g:open", "f:open", "g:ready", "f:ready"])
-                self.assertTrue(cell(app, "g:blocked", FEATURE).plain.startswith("BLOCKED (1)"))
-                for group in ("processing", "open", "ready"):
-                    self.assertTrue(cell(app, f"g:{group}", FEATURE).plain.startswith(group.upper()))
+                for group, heading in (("blocked", "◆ BLOCKED (1)"), ("processing", "▶ PROCESSING (1)"),
+                                       ("open", "○ OPEN (1)"), ("ready", "✓ READY (1)")):
+                    self.assertEqual(heading_text(app, f"g:{group}").plain.strip(), heading)
                 self.assertEqual(cell(app, "f:proc", TASKS).plain, "2/4")
                 await pilot.press("h")
                 await settle(pilot)
@@ -774,7 +787,7 @@ class ScreensTest(unittest.IsolatedAsyncioTestCase):
                 app = pilot.app
                 await pilot.press("h")
                 await settle(pilot)
-                self.assertIn("inbox 0", app.screen.query_one("#header", Static).render().plain)
+                self.assertIn("inbox 0", header_text(app))
                 side = app.screen.query_one("#side", Static).render().plain
                 self.assertNotIn("old question", side)
                 self.assertNotIn("shipped", side)
@@ -881,14 +894,15 @@ class ScreensTest(unittest.IsolatedAsyncioTestCase):
                 await open_feature(pilot)
                 app = pilot.app
                 self.assertEqual(screen_name(app), "FeatureScreen")
-                head = header_text(app)
+                shown = static_text(app)
                 for text in ("Board redesign", "#12", "tasks 2 merged · 1 failed · 1 open", "waiting-review",
-                             "2026-01-02", "not synced yet"):
-                    self.assertIn(text, head)
-                self.assertRegex(head, r"cost \$3\.50 of \$20")
+                             "2026-01-02"):
+                    self.assertIn(text, shown)
+                self.assertRegex(shown, r"cost \$3\.50 of \$20")
+                self.assertIn("not synced yet", header_text(app))
                 rows = row_texts(app)
                 headings = [next((i for i, r in enumerate(rows) if title in r), None)
-                            for title in ("FAILED / BLOCKED / STALLED (1)", "ACTIVE (1)", "MERGED (2)")]
+                            for title in ("✕ FAILED / ◆ BLOCKED / ⧖ STALLED (1)", "ACTIVE (1)", "MERGED (2)")]
                 self.assertNotIn(None, headings, rows)
                 self.assertEqual(headings, sorted(headings), rows)
                 at = {key: i for i, key in enumerate(keys(app))}
@@ -1240,7 +1254,7 @@ class ScreensTest(unittest.IsolatedAsyncioTestCase):
                     async with board.Board().run_test(size=(200, 50)) as pilot:
                         await open_feature(pilot, "evil")
                         app = pilot.app
-                        self.assertIn(payload, header_text(app))
+                        self.assertIn(payload, static_text(app))
                         self.assertIn(payload, " ".join(row_texts(app)))
                         shown = [w.render() for w in app.screen.query(Static)]
                         shown += [rendered(c) for c in table(app).get_row("t:1")]
@@ -1260,6 +1274,264 @@ class ScreensTest(unittest.IsolatedAsyncioTestCase):
         await pilot.press(key)
         await settle(pilot)
         self.assertTrue(any(text in m for m in notes(pilot.app)), f"{key}: {text!r} not in {notes(pilot.app)}")
+
+
+def heading_text(app, key):
+    """The heading row's text: the cells that are not empty, as the table draws them."""
+    cells = [rendered(c) for c in table(app).get_row(key)]
+    found = [c for c in cells if c.plain.strip()]
+    assert len(found) == 1, [c.plain for c in cells]
+    return found[0]
+
+
+def colours(text):
+    """The foreground colours the Text uses, as #rrggbb."""
+    styles = [Style.parse(str(s)) for s in (text.style, *(span.style for span in text.spans)) if str(s)]
+    return {s.color.triplet.hex for s in styles if s.color}
+
+
+def shown_bindings(app):
+    """(key, description) of the footer, left to right."""
+    return [(k.key_display, k.description.lower()) for k in app.screen.query_one(Footer).query(FooterKey)]
+
+
+def fully_visible(app, widget):
+    """Whether the whole widget is on screen: not clipped by a scroll area or pushed off the dialog."""
+    region = widget.region
+    if not region.area or not app.screen.region.contains_region(region):
+        return False
+    try:
+        return app.screen.find_widget(widget).visible_region == region
+    except NoWidget:
+        return False
+
+
+@unittest.skipIf(board is None, "textual is not installed")
+class DesignTest(unittest.IsolatedAsyncioTestCase):
+    async def test_theme_and_no_palette(self):
+        with workspaces({"alpha": {"feat": {}}}):
+            async with board.Board().run_test() as pilot:
+                await settle(pilot)
+                app = pilot.app
+                self.assertEqual(app.theme, "flowy")
+                self.assertEqual(app.current_theme.background, "#0f1115")
+                self.assertFalse(app.ENABLE_COMMAND_PALETTE)
+
+    def assert_header_bar(self, app):
+        statics = header_statics(app)
+        top = min(w.region.y for w in statics)
+        row = sorted((w for w in statics if w.region.y == top), key=lambda w: w.region.x)
+        self.assertGreaterEqual(len(row), 2, header_text(app))
+        left, right = row[0], row[1:]
+        self.assertTrue(left.render().plain.startswith("flowy board › "), left.render().plain)
+        self.assertIn("auto-sync 10s", " ".join(w.render().plain for w in right))
+        self.assertNotIn("auto-sync", left.render().plain)
+        self.assertIn("auto-sync 10s", region_text(app, header(app).region))
+
+    async def test_header_bar(self):
+        with workspaces({"alpha": {"feat": {}}}):
+            async with board.Board().run_test(size=(143, 34)) as pilot:
+                await settle(pilot)
+                app = pilot.app
+                for name in ("WorkspacesScreen", "FeatureScreen"):
+                    if name == "FeatureScreen":
+                        await open_feature(pilot)
+                    with self.subTest(name):
+                        self.assertEqual(screen_name(app), name)
+                        app.failures = []
+                        app.refresh_screens()
+                        await settle(pilot)
+                        self.assert_header_bar(app)
+                        self.assertEqual(header(app).region.height, 1)
+                        self.assertNotIn("sync failed", header_text(app))
+
+                        app.failures = ["o/r: timeout"]
+                        app.refresh_screens()
+                        await settle(pilot)
+                        self.assert_header_bar(app)
+                        self.assertEqual(header(app).region.height, 2)
+                        self.assertIn("sync failed: o/r: timeout", region_text(app, header(app).region))
+
+    async def test_footer_key_order(self):
+        # task 15 adds /, R and x and updates this test
+        expected = {
+            "WorkspacesScreen": [("⏎", "open"), ("i", "inbox"), ("!", "needs you only"), ("h", "released"),
+                                 ("g", "refresh"), ("q", "quit")],
+            "WorkspaceScreen": [("⏎", "open feature"), ("esc", "back"), ("f", "orchestrator session"),
+                                ("p", "plan"), ("s", "specs"), ("c", "cost"), ("i", "inbox"), ("u", "open link"),
+                                ("h", "released")],
+            "FeatureScreen": [("⏎", "open task"), ("esc", "back"), ("j", "task session"), ("d", "diff"),
+                              ("u", "open link"), ("g", "refresh")],
+            "TaskScreen": [("esc", "back"), ("j", "jump to session"), ("u", "open pr"), ("F", "fix pr comments"),
+                           ("x", "close task"), ("g", "refresh")],
+            "InboxScreen": [("⏎", "answer / open review"), ("j", "jump to session"), ("esc", "back")],
+        }
+        spec = {"alpha": {"feat": {"tasks": {"1": {"stage": "todo"}}, "needs": [board_need()]}}}
+        with workspaces(spec):
+            async with board.Board().run_test(size=(200, 40)) as pilot:
+                await settle(pilot)
+                app = pilot.app
+
+                async def check(name):
+                    with self.subTest(name):
+                        self.assertEqual(screen_name(app), name)
+                        self.assertEqual(shown_bindings(app), expected[name])
+
+                await check("WorkspacesScreen")
+                await pilot.press("enter")
+                await settle(pilot)
+                await check("WorkspaceScreen")
+                await pilot.press("enter")
+                await settle(pilot)
+                await check("FeatureScreen")
+                await pilot.press("enter")
+                await settle(pilot)
+                await check("TaskScreen")
+                await pilot.press("escape", "i")
+                await settle(pilot)
+                await check("InboxScreen")
+
+    async def test_hidden_bindings_still_work(self):
+        spec = {"alpha": {"feat": {"tasks": {"1": {"stage": "todo"}}}}}
+        overlay = mock.Mock(return_value=True)
+        with workspaces(spec) as root, mock.patch.object(agterm, "overlay", overlay):
+            write(root, "alpha/features/feat/1_plan.md", "plan")
+            async with board.Board().run_test() as pilot:
+                await open_feature(pilot)
+                await pilot.press("p")  # not in the Feature footer
+                await settle(pilot)
+                overlay.assert_called_once()
+                await pilot.press("i")
+                await settle(pilot)
+                self.assertEqual(screen_name(pilot.app), "InboxScreen")
+                await pilot.press("q")  # not in the Inbox footer
+                await pilot.pause()
+                self.assertFalse(pilot.app.is_running)
+
+    async def test_group_headings_glyph_count(self):
+        tasks = {"1": {"stage": "failed"}, "2": {"stage": "todo"}, "3": {"stage": "merged"}}
+        # a failed task makes its feature blocked
+        features = {"stuck": {"stage": "in-progress", "tasks": tasks},
+                    "proc-a": {"stage": "in-progress"}, "proc-b": {"stage": "in-progress"},
+                    "idle": {"stage": "todo"}, "shippable": {"stage": "release-ready"}}
+        red, green, yellow, plain = "#ff7b72", "#7ee787", "#e3b341", "#d6d9de"
+        with workspaces({"alpha": features}):
+            async with board.Board().run_test(size=(143, 34)) as pilot:
+                await settle(pilot)
+                app = pilot.app
+                await pilot.press("enter")
+                await settle(pilot)
+                self.assert_headings(app, {"g:blocked": ("◆ BLOCKED (1)", red),
+                                           "g:processing": ("▶ PROCESSING (2)", green),
+                                           "g:open": ("○ OPEN (1)", plain),
+                                           "g:ready": ("✓ READY (1)", yellow)})
+                await highlight(pilot, "f:stuck")
+                await pilot.press("enter")
+                await settle(pilot)
+                self.assert_headings(app, {"g:failed": ("✕ FAILED / ◆ BLOCKED / ⧖ STALLED (1)", red),
+                                           "g:active": ("▶ ACTIVE (1)", green),
+                                           "g:merged": ("✓ MERGED (1)", yellow)})
+
+    def assert_headings(self, app, expected):
+        self.assertEqual([k for k in keys(app) if k.startswith("g:") and not k.startswith("g:hint:")],
+                         list(expected))
+        shown = region_text(app, table(app).region)
+        for key, (title, colour) in expected.items():
+            with self.subTest(key):
+                text = heading_text(app, key)
+                self.assertEqual(text.plain.strip(), title)
+                self.assertIn(title, shown)  # nothing is cut off
+                if colour == "#d6d9de":  # the foreground, set or inherited
+                    self.assertLessEqual(colours(text), {colour})
+                else:
+                    self.assertEqual(colours(text), {colour})
+
+    async def test_money_and_titles_fit(self):
+        long = "word " * 40
+        features = {"cheap": {"stage": "in-progress", "budget_usd": 15, "title": "short"},
+                    "dear": {"stage": "in-progress", "budget_usd": 300, "title": long,
+                             "tasks": {"1": {"stage": "failed", "title": long}}}}
+        with workspaces({"alpha": features}) as root:
+            write(root, "alpha/features/dear/cost/a.json", json.dumps({"usd": 54.6}))
+            async with board.Board().run_test(size=(143, 34)) as pilot:
+                await settle(pilot)
+                app = pilot.app
+                await pilot.press("enter")
+                await settle(pilot)
+                self.assertEqual(table(app).max_scroll_x, 0)
+                shown = region_text(app, table(app).region)
+                for key, money in (("f:cheap", "$0.00 / $15"), ("f:dear", "$54.60 / $300")):
+                    self.assertIn(money, [rendered(c).plain for c in table(app).get_row(key)])
+                    self.assertIn(money, shown)
+                self.assert_shortened(app, "f:dear", shown)
+
+                await highlight(pilot, "f:dear")
+                await pilot.press("enter")
+                await settle(pilot)
+                self.assertEqual(table(app).max_scroll_x, 0)
+                self.assert_shortened(app, "t:1", region_text(app, table(app).region))
+
+                await pilot.press("i")
+                await settle(pilot)
+                self.assertEqual(table(app).max_scroll_x, 0)
+                self.assert_shortened(app, "t:dear:1", region_text(app, table(app).region))
+
+    def assert_shortened(self, app, key, shown):
+        """The row's long title ends with … on screen, and the row's last cell is not cut."""
+        cells = [rendered(c).plain for c in table(app).get_row(key)]
+        title = [c for c in cells if c.startswith("word ")]
+        self.assertEqual(len(title), 1, cells)
+        self.assertTrue(title[0].endswith("…"), title[0])
+        self.assertIn(title[0], shown)
+
+    def assert_dialog(self, app):
+        buttons = list(app.screen.query(Button))
+        self.assertGreaterEqual(len(buttons), 2)
+        for button in buttons:
+            self.assertTrue(fully_visible(app, button), f"{button.label.plain}: {button.region} on {app.screen.region}")
+        for field in app.screen.query("Input, TextArea"):
+            if not all(w.display for w in field.ancestors_with_self):
+                continue
+            siblings = [w for w in field.parent.children if w.display]
+            at = siblings.index(field)
+            label = siblings[at - 1] if at else None
+            self.assertIsInstance(label, Static, f"no label above {field}")
+            self.assertTrue(label.render().plain.strip(), f"empty label above {field}")
+            self.assertLessEqual(label.region.bottom, field.region.y, f"label of {field} is not above it")
+
+    async def test_dialog_buttons_visible(self):
+        tasks = {str(n): {"stage": "todo", "title": f"task {n}"} for n in range(1, 14)}
+        spec = {"alpha": {"feat": {"stage": "in-progress", "tasks": tasks,
+                                   "needs": [board_need(options=["Soft", "Hard"])]}}}
+        dry = state_result("".join(f"gh issue close {n} -R owner/repo\n" for n in range(40)) + "expect abc\n")
+        for size in ((143, 34), (100, 30)):
+            with self.subTest(size=size), workspaces(spec), \
+                    mock.patch.object(agterm, "has_agterm", return_value=True), \
+                    mock.patch.object(agterm, "run_flowy_state", return_value=dry):
+                async with board.Board().run_test(size=size) as pilot:
+                    await open_feature(pilot)
+                    app = pilot.app
+                    for key, name, mode in (("a", "ChangePlanDialog", "add"), ("e", "ChangePlanDialog", "revise"),
+                                            ("X", "CloseDialog", "close")):
+                        await pilot.press(key)
+                        await settle(pilot)
+                        with self.subTest(mode):
+                            self.assertEqual(screen_name(app), name)
+                            self.assert_dialog(app)
+                            if name == "ChangePlanDialog":
+                                tabs = [app.screen.query_one(f"#{m}-mode").region for m in ("add", "revise")]
+                                self.assertFalse(tabs[0].intersection(tabs[1]), tabs)
+                            else:  # outside the scroll area
+                                for widget in (app.screen.query_one(Switch), app.screen.query_one(Input)):
+                                    self.assertTrue(fully_visible(app, widget), widget)
+                        await pilot.press("escape")
+                        await settle(pilot)
+                    with self.subTest("answer"):
+                        await pilot.press("i")
+                        await settle(pilot)
+                        await open_row(pilot, "n:feat:q1")
+                        self.assertEqual(screen_name(app), "AnswerDialog")
+                        self.assert_dialog(app)
 
 
 if __name__ == "__main__":
