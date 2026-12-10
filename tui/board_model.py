@@ -196,7 +196,7 @@ def stage_cell(task: dict, live: dict[str, dict], complete: bool, threshold: tim
                now: datetime | None = None) -> str:
     label = LABEL.get(task.get("stage")) or esc(task.get("stage") or "?")
     if task_is_stale(task, live, complete, threshold, now):
-        label += " [yellow]stale?[/]"
+        label += " [#e3b341]stale?[/]"
     return label
 
 

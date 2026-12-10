@@ -12,7 +12,6 @@ from __future__ import annotations
 import pathlib
 import sys
 import time
-from datetime import datetime
 
 from textual import work
 from textual.app import App
@@ -24,16 +23,13 @@ import agterm  # noqa: E402
 import board_model  # noqa: E402
 import board_sync  # noqa: E402
 from screens import WorkspacesScreen  # noqa: E402
+from theme import FLOWY_THEME, SHARED_CSS  # noqa: E402
 
 
 class Board(App):
     TITLE = "flowy board"
-    CSS = """
-    #header { height: auto; max-height: 10; padding: 0 1; text-style: bold; }
-    DataTable { width: 1fr; height: 1fr; }
-    #panel { width: 40; padding: 0 1; border-left: solid $panel; }
-    #detail { height: auto; max-height: 8; padding: 0 1; color: $text-muted; border-top: solid $panel; }
-    """
+    CSS = SHARED_CSS
+    ENABLE_COMMAND_PALETTE = False
     BINDINGS = [
         Binding("g", "refresh", "Refresh"),
         Binding("q", "quit", "Quit"),
@@ -45,7 +41,6 @@ class Board(App):
         self.features: list[dict] = []
         self.live: dict[str, dict] = {}
         self.live_complete = False
-        self.synced = "-"
         self.only_needs = False
         self.show_released = False
         self._loading = False
@@ -58,6 +53,8 @@ class Board(App):
         self.warnings: list[str] = []
 
     def on_mount(self) -> None:
+        self.register_theme(FLOWY_THEME)
+        self.theme = FLOWY_THEME.name
         self.push_screen(WorkspacesScreen())
         self.action_refresh()
         self.set_interval(5, self.action_refresh)
@@ -81,7 +78,6 @@ class Board(App):
         self.workspaces = workspaces
         self.features = [st for ws in workspaces for st in ws["features"]]
         self.live, self.live_complete = live, complete
-        self.synced = datetime.now().strftime("%H:%M:%S")
         self._loading = False
         self.refresh_screens()
 
@@ -120,9 +116,10 @@ class Board(App):
 
     def refresh_screens(self) -> None:
         """Rebuild the active screen; the others rebuild when they resume."""
-        # a pushed screen has no widgets until it mounts; it renders on its first resume
+        # a pushed screen has no widgets until it mounts; it renders on its first resume.
+        # A worker can land during shutdown, when the screen's widgets are already being removed.
         refresh = getattr(self.screen, "refresh_data", None)
-        if refresh and self.screen.is_mounted:
+        if refresh and self.is_running and self.screen.is_mounted:
             refresh()
 
 

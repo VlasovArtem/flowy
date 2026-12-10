@@ -15,38 +15,42 @@ import board_links
 import board_sync
 from board_links import esc
 from board_model import (DEFAULT_STALE_AFTER, feature_header, open_needs, stage_cell, task_group, task_order)
+from theme import DIM, GREEN, RED, YELLOW
 
-from .base import (BoardScreen, FeatureScreenBase, GroupedTable, orchestrator_session, repo_name, rich_text,
-                   session_cell)
+from .base import (BoardScreen, FeatureScreenBase, GroupedTable, HeaderBar, group_heading, orchestrator_session,
+                   repo_name, rich_text, session_cell)
 from .change_plan import ChangePlanDialog, has_number, report, send_request
 from .close import CloseDialog, failure, run_state
 from .confirm import ConfirmDialog
 from .task import TaskScreen
 
-GROUPS = {"failed": "FAILED / BLOCKED / STALLED", "active": "ACTIVE", "merged": "MERGED", "hidden": "CLOSED"}
+GROUPS = {"failed": ("✕", "FAILED / ◆ BLOCKED / ⧖ STALLED", RED), "active": ("▶", "ACTIVE", GREEN),
+          "merged": ("✓", "MERGED", YELLOW), "hidden": ("✕", "CLOSED", DIM)}
 HINT = "p plan · s specs · S sync now · a add task · e revise plan · f orchestrator · R release · x close task · X close feature"
 
 
 class FeatureScreen(FeatureScreenBase, BoardScreen):
     COLUMNS = ("#", "Task", "Stage", "PR", "Issue", "Session")
+    TITLE_COLUMN = 1
     BINDINGS = [
-        Binding("enter", "open", "Open"),
+        Binding("enter", "open", "Open", show=False),
         Binding("escape", "app.pop_screen", "Back"),
-        Binding("p", "view('1_plan.md')", "Plan"),
-        Binding("s", "view('0_specs.md')", "Specs"),
-        Binding("S", "sync_now", "Sync now"),
-        Binding("f", "orchestrator", "Orchestrator"),
-        Binding("j", "jump", "Session"),
+        Binding("j", "jump", "Task session"),
         Binding("d", "diff", "Diff"),
-        Binding("u", "open_link", "Open URL"),
-        Binding("h", "toggle_released", "Closed"),
-        Binding("i", "inbox", "Inbox"),
+        Binding("u", "open_link", "Open link"),
+        Binding("p", "view('1_plan.md')", "Plan", show=False),
+        Binding("s", "view('0_specs.md')", "Specs", show=False),
+        Binding("S", "sync_now", "Sync now", show=False),
+        Binding("f", "orchestrator", "Orchestrator", show=False),
+        Binding("h", "toggle_released", "Closed", show=False),
+        Binding("i", "inbox", "Inbox", show=False),
         Binding("a", "change_plan('add')", "Add task", show=False),
         Binding("e", "change_plan('revise')", "Revise plan", show=False),
         Binding("t", "retry", "Retry", show=False),
         Binding("R", "release", "Release", show=False),
         Binding("x", "close", "Close task", show=False),
         Binding("X", "close_feature", "Close feature", show=False),
+        Binding("q", "app.quit", "Quit", show=False),
     ]
 
     def __init__(self, st: dict, task: str | None = None) -> None:
@@ -55,9 +59,10 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         self._retrying = False
 
     def compose(self) -> ComposeResult:
-        yield Static("", id="header", markup=False)
+        yield HeaderBar()
+        yield Static("", id="info")
         yield Static(Text(HINT), id="hint")
-        yield GroupedTable(cursor_type="row", zebra_stripes=True)
+        yield GroupedTable("Open task")
         yield Static("", id="detail")
         yield Static("", id="change", markup=False)
         yield Footer()
@@ -70,9 +75,8 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         title = " ".join(x for x in (esc(st.get("ticket") or ""), f"[b]{esc(info['title'])}[/]", issue) if x)
         facts = (f"orchestrator: {session_cell(self.app, orchestrator_session(st))}  tasks {info['tasks']}"
                  f"  cost {info['cost']}  phase {esc(info['phase'])}  updated {esc(info['updated'])}")
-        where = f"flowy board › {st['_ws']} › {st['feature']}  synced {self.app.synced}"
-        self.query_one("#header", Static).update(Text("\n").join(
-            [Text(where), rich_text(title), rich_text(facts), Text(self.app.sync_status())]))
+        self.query_one(HeaderBar).show(st["_ws"], st["feature"])
+        self.query_one("#info", Static).update(Text("\n").join([rich_text(title), rich_text(facts)]))
         self.fill(*self.rows())
         change = self.app.feature_changes.get(st["_dir"])
         self.query_one("#change", Static).update(Text(f"last auto-sync change: {change}" if change else ""))
@@ -89,12 +93,13 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         for group, numbers in groups.items():
             if not numbers:
                 continue
-            rows.append((f"g:{group}", ["", f"[b]{GROUPS[group]} ({len(numbers)})[/]", "", "", "", ""]))
+            glyph, title, color = GROUPS[group]
+            rows.append((f"g:{group}", ["", group_heading(glyph, title, len(numbers), color), "", "", "", ""]))
             for n in numbers:
                 first = first or f"t:{n}"
                 rows.append((f"t:{n}", self.task_row(n, tasks[n])))
                 if group == "failed":
-                    rows.append((f"g:hint:{n}", ["", "[dim]t retry · x close[/]", "", "", "", ""]))
+                    rows.append((f"g:hint:{n}", ["", f"[{DIM}]t retry · x close[/]", "", "", "", ""]))
         return rows, f"t:{self.first_task}" if self.first_task else first
 
     def task_row(self, n: str, task: dict) -> list[str]:
@@ -111,7 +116,7 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         return None if task is None else (n, task)
 
     def update_panel(self) -> None:
-        lines = [f"[red]●[/] {esc(x['text'])}" + (f" (task {esc(x['task'])})" if x.get("task") else "")
+        lines = [f"[{RED}]●[/] {esc(x['text'])}" + (f" (task {esc(x['task'])})" if x.get("task") else "")
                  for x in open_needs(self.st)]
         if not self.st.get("tasks"):
             lines.insert(0, "No tasks yet.")
