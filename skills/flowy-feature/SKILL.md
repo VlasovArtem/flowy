@@ -7,7 +7,7 @@ description: Orchestrates a feature or fix in a repo with a flowy workspace, fro
 
 Arguments: a ticket (a key matching one of the workspace's `trackers`, or its URL) or a short idea text; optional `--type feature|fix|bugfix` (default from the ticket), `--name <short-name>` (without a ticket), `--review fast|standard|heavy` (override), `--plan-only`.
 
-**Runtime:** the core path is Claude Code: subagents, background Bash, AskUserQuestion; you (the top-level session) run the coordinator brief yourself. Run `~/git/flowy/bin/flowy runtime` first: when it prints `agterm`, the optional agterm cookbook replaces single steps (companion sessions, `flowy-msg`, dialogs); the mapping is in `~/git/flowy/docs/runtime.md`. The workflow below is the same either way.
+**Runtime:** the core path is Claude Code: subagents, background Bash, AskUserQuestion; each task coordinator runs as its own headless session via `flowy-spawn --headless`. Run `~/git/flowy/bin/flowy runtime` first: when it prints `agterm`, the optional agterm cookbook replaces single steps (companion sessions, `flowy-msg`, dialogs); the mapping is in `~/git/flowy/docs/runtime.md`. The workflow below is the same either way.
 
 ## Rules for this session
 - **Feature folders live outside the repo** in the flowy workspace. Run `~/git/flowy/bin/flowy ws` in the repo first. It prints the workspace (`FLOWY_WS_DIR`) and `FLOWY_FEATURES=<absolute path>`; `<features>` below means that path. Write it out literally in every command (shell variables do not persist between commands). If `flowy ws` fails, stop and tell the user the repo has no flowy workspace (`flowy list`). Never write flow files into the repo.
@@ -78,7 +78,19 @@ The task plans are what the implementers follow, so check them before code exist
 4. Hand over: fill `## AC → task` and the verify checklist in `state.md` from `0_specs.md` and the task plans, set `Next: run task 1`, and continue in a fresh session (Short context).
 
 ## 5. Run the tasks (one at a time, in dependency order)
-Core path: fill `coordinator.md` and run it inline in this session (see ~/git/flowy/docs/runtime.md), then verify DONE from `result.md` and git/gh, without messages. The spawn / `flowy-msg` wait / CLOSE block below is the agterm extension point (used when `flowy runtime` prints `agterm`).
+Core path: fill `coordinator.md` with `scripts/fill.sh` (`ORCH=headless`), run `~/git/flowy/bin/flowy-state $F stage in-progress`, and launch the headless coordinator in a single background Bash call (never a polling loop; see `~/git/flowy/docs/runtime.md`):
+```sh
+F=<features>/<feature>; T=$F/tasks/<n>; mkdir -p $T/.run
+~/.claude/skills/flowy-task/scripts/fill.sh ~/.claude/skills/flowy-task/coordinator.md $T/.run/coordinator.md \
+  TASK_DIR=$T FEATURE_DIR=$F N=<n> BRANCH=<branch> BASE=<base> REVIEW=<level> ORCH=headless
+~/git/flowy/bin/flowy-state $F stage in-progress
+FLOWY_TASK_DIR=$T ~/git/flowy/bin/flowy-spawn --headless --name "<feature>#<n>" --role coordinator --step task-coordinator --profile coordinator --brief $T/.run/coordinator.md
+```
+When the background Bash call ends, read `$T/.run/status` (`DONE|FAILED|BLOCKED pr=<url or ->`) or `$T/.run/questions.md` (`QUESTION` or `ESCALATE`, per the table below). On `$T/.run/questions.md` (or a red CI check during `DONE` verification), answer from specs/plan or ask the user (`need`/`done`), then resume in a background Bash call:
+```sh
+FLOWY_TASK_DIR=$T ~/git/flowy/bin/flowy-spawn --headless --resume $(cat $T/.run/coordinator.session) --name "<feature>#<n>" --role coordinator --step task-coordinator --profile coordinator --prompt "<answer>"
+```
+Extension point (when `flowy runtime` prints `agterm`): use `flowy-spawn --top`, `flowy-msg` wait, and `CLOSE` instead (see `~/git/flowy/docs/runtime.md`):
 ```sh
 F=<features>/<feature>; T=$F/tasks/<n>; export FLOWY_TASK_DIR=$T; mkdir -p $T/.run
 ~/.claude/skills/flowy-task/scripts/fill.sh ~/.claude/skills/flowy-task/coordinator.md $T/.run/coordinator.md \
@@ -93,9 +105,9 @@ Wait: `~/git/flowy/bin/flowy-msg read` (Bash timeout 285000; it waits 270 s so t
 | `ESCALATE <n>: <what>` | a design problem: decide (update 0_plan.md) or ask the user, then reply |
 | `TASK-RESULT <n> DONE\|FAILED\|BLOCKED pr=<url>` | verify (below) |
 
-Verify a DONE: read `result.md`; `git diff --stat <base>...<branch>` matches the plan's files; `gh pr checks <pr> --watch --interval 30` (in one Bash call rather than polling; a red check → `ANSWER <n> ci: <failing step + error>`); every AC of the task has a named test in result.md. Then `CLOSE <n>` to the coordinator (`flowy-msg send`) and close the coordinator (extension point `flowy runtime` = `agterm`: `agtermctl session close --target $C`, see docs/runtime.md).
+Verify a DONE: read `result.md`; `git diff --stat <base>...<branch>` matches the plan's files; `gh pr checks <pr> --watch --interval 30` (in one Bash call rather than polling; a red check → resume with `--resume` on the core path or send `ANSWER <n> ci: <failing step + error>` via `flowy-msg`); every AC of the task has a named test in result.md. Extension point (`flowy runtime` = `agterm`): send `CLOSE <n>` via `flowy-msg send` and close the coordinator with `agtermctl session close --target $C` (see `docs/runtime.md`).
 Then hand over to a fresh orchestrator session (Short context, above) with `Next` = the next task, or step 6 after the last one.
-FAILED/BLOCKED: leave the session open, `need task-<n> "<FAILED|BLOCKED>: <what is needed>" --task <n>`, tell the user what is needed.
+FAILED/BLOCKED (or headless exit without `$T/.run/status` or `$T/.run/questions.md` — check `$T/.run/coordinator.log`): leave the session open under `agterm` (see `docs/runtime.md`), `need task-<n> "<FAILED|BLOCKED>: <what is needed>" --task <n>`, tell the user what is needed.
 
 ## 6. Report
 `python3 -I ~/git/flowy/bin/flowy-cost.py render <features>/<feature>`. Report per task: draft PR link, validation (rounds, fixes), review outcome, deviations, cost; then the feature total vs budget. Run `~/git/flowy/bin/flowy-state <features>/<feature> sync` (reconcile PRs and stages), then `~/git/flowy/bin/flowy-state <features>/<feature> phase waiting-review`; set `Next` to "review the PRs; then /flowy-pr-fixer <pr>". In the report, also suggest per PR: optionally type `/steward` in that task's coordinator session (only the user can start it) with "fix CI failures and merge conflicts only; leave review comments for /flowy-pr-fixer". Commit the folder (`git -C <features> add <feature> && git -C <features> commit -qm "<feature>: <state>"`); the other skills commit the same way when they finish.

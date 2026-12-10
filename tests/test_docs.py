@@ -185,6 +185,37 @@ class VersionDocsTest(unittest.TestCase):
         self.assertTrue(rows)
         self.assertIn("| Accepted |", rows[0])
 
+    def test_adr_0005_accepted(self):
+        code, out = run("flowy-adr", "list", cwd=ROOT)
+        self.assertEqual(code, 0)
+        self.assertTrue(any(l.startswith("0005 | accepted") for l in out), out)
+        adr = (ROOT / "docs" / "adr" / "0005-harness-mode-keeps-cost-split.md").read_text()
+        self.assertIn("Status: Accepted", adr)
+        readme_lines = ADR_README.read_text().splitlines()
+        rows = [l for l in readme_lines if "[0005]" in l]
+        self.assertTrue(rows)
+        self.assertIn("| Accepted |", rows[0])
+        lever_rows = [l for l in readme_lines if "| 0005 |" in l]
+        self.assertTrue(lever_rows)
+        self.assertIn("| done |", lever_rows[0])
+
+        runtime = (ROOT / "docs" / "runtime.md").read_text()
+        self.assertIn("flowy-spawn --headless", runtime)
+        self.assertNotIn("runs inline", runtime)
+
+        feature_skill = SKILL.read_text()
+        step5 = feature_skill[feature_skill.index("## 5. Run the tasks"):feature_skill.index("## 6. Report")]
+        for needle in ("flowy-spawn --headless", ".run/status", ".run/questions.md", "--resume"):
+            self.assertIn(needle, step5)
+
+        task_skill = (ROOT / "skills" / "flowy-task" / "SKILL.md").read_text()
+        self.assertIn("flowy-spawn --headless", task_skill)
+        self.assertNotIn("follows coordinator.md itself", task_skill)
+
+        coord = (ROOT / "skills" / "flowy-task" / "coordinator.md").read_text()
+        for needle in (".run/status", ".run/questions.md"):
+            self.assertIn(needle, coord)
+
     def test_readme_points_to_cookbooks(self):
         readme = (ROOT / "README.md").read_text()
         for s in ("cookbook/agterm", "cookbook/revmux", "cookbook/webrev", "docs/runtime.md"):
