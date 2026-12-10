@@ -5,6 +5,8 @@ import json
 import pathlib
 import subprocess
 
+from rich import box
+from rich.table import Table
 from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
@@ -20,6 +22,20 @@ CLOSE_REASON = "closed from the flowy board"
 KEPT = ("merged", "released")
 # a close runs one gh call after another, each with its own timeout inside flowy-state
 TIMEOUT = 600
+# what each dry-run line of flowy-state does, by its start
+RESULTS = (("gh pr close ", "PR closed"), ("gh issue close ", "issue closed"),
+           ("gh issue comment ", "comment posted"), ("delete branch ", "branch deleted"),
+           ("skip sessions:", "sessions left running"), ("stop session ", "session closed"), ("state: ", "always"))
+
+
+def actions_table(lines: list[str]) -> Table:
+    """The dry-run lines as they are, each with what it does."""
+    table = Table(box=box.SIMPLE_HEAD, expand=True, pad_edge=False)
+    table.add_column("ACTION", ratio=1, overflow="fold")
+    table.add_column("RESULT", no_wrap=True)
+    for line in lines:
+        table.add_row(Text(line), Text(next((what for start, what in RESULTS if line.startswith(start)), "-")))
+    return table
 
 
 def run_state(st: dict, cmd: str, *args: str, **kwargs) -> tuple[subprocess.CompletedProcess | None, str]:
@@ -56,6 +72,8 @@ class CloseDialog(ModalScreen):
     CloseDialog #busy, CloseDialog #error-box { display: none; }
     CloseDialog #error-box { height: auto; max-height: 5; }
     CloseDialog #error { color: $error; }
+    CloseDialog #title { color: $error; text-style: bold; }
+    CloseDialog #kept { display: none; border: round $panel; padding: 0 1; }
     """
     BINDINGS = [
         Binding("escape", "cancel", "Cancel"),
@@ -80,16 +98,18 @@ class CloseDialog(ModalScreen):
         tasks = self.st.get("tasks") or {}
         feature = self.st["feature"]
         if self.task_number is None:
-            title = f"Close feature {feature}"
+            title = f"Close feature {feature}?"
             label = "Close feature"  # the count comes with each dry-run
         else:
             title = f"Close task {self.task_number} of {feature} · {(tasks.get(self.task_number) or {}).get('title') or '-'}"
             label = f"Close task {self.task_number}"
         with Vertical(classes="dialog"):
             with VerticalScroll(classes="body"):
-                yield Static(Text(title + "\n"))
+                yield Static(Text(title), id="title")
+                yield Static("Closed means we decided not to do it. Nothing below is sent until you confirm.\n")
                 yield Static("", id="actions")
                 yield Static("", id="kept")
+                yield Static("Jira tickets are not touched.")
             with Vertical(classes="fixed"):
                 yield Static("", id="busy")
                 with VerticalScroll(id="error-box"):
@@ -107,13 +127,13 @@ class CloseDialog(ModalScreen):
         self.show_tasks(self.st.get("tasks") or {})
         self.reload()
 
-    def show(self, selector: str, text: str) -> None:
+    def show(self, selector: str, content: str | Table) -> None:
         widget = self.query_one(selector, Static)
-        widget.update(Text(text))
-        if selector == "#busy":
-            widget.display = bool(text)
+        widget.update(Text(content) if isinstance(content, str) else content)
+        if selector in ("#busy", "#kept"):
+            widget.display = bool(content)
         elif selector == "#error":
-            widget.parent.display = bool(text)
+            widget.parent.display = bool(content)
 
     def show_tasks(self, tasks: dict) -> None:
         """The task count on the button and the KEPT list of a feature close."""
@@ -123,7 +143,7 @@ class CloseDialog(ModalScreen):
         self.query_one("#close", Button).label = Text(f"Close feature and {count} tasks")
         kept = [f"  task {n} · {tasks[n].get('title') or '-'} ({tasks[n]['stage']})"
                 for n in sorted(tasks, key=task_order) if tasks[n].get("stage") in KEPT]
-        self.show("#kept", "\n".join(["KEPT", *kept]) + "\n" if kept else "")
+        self.show("#kept", "\n".join(["KEPT", *kept]) if kept else "")
 
     def reload(self) -> None:
         """Run the dry-run again; until it answers there is no hash to close with."""
@@ -146,7 +166,7 @@ class CloseDialog(ModalScreen):
         if done and done.returncode == 0 and lines and lines[-1].startswith("expect "):
             self.digest = lines[-1].removeprefix("expect ")
             self.show_tasks(tasks)
-            self.show("#actions", "\n".join(["ACTIONS", *(f"  {line}" for line in lines[:-1])]) + "\n")
+            self.show("#actions", actions_table(lines[:-1]))
             self.query_one("#close", Button).disabled = False
         else:
             self.show("#actions", "")

@@ -10,6 +10,8 @@ import threading
 import unittest
 from unittest import mock
 
+from rich.cells import cell_len
+
 from tests.helpers import ROOT, write
 
 sys.path.insert(0, str(ROOT / "tui"))
@@ -29,6 +31,8 @@ except ImportError:
     board = None
 else:
     import board
+    from screens.answer import AnswerForm
+    from screens.inbox import ITEM_WIDTH
 
 EVIL = "[red]x[/] [link=file:///etc] :smile:"
 # tags rich's escape leaves alone but Textual's own markup parser would read
@@ -203,6 +207,43 @@ async def open_row(pilot, key):
     await settle(pilot)
 
 
+def forms(app):
+    return list(app.screen.query(AnswerForm))
+
+
+def form_has_focus(app):
+    return app.focused is not None and any(isinstance(w, AnswerForm) for w in app.focused.ancestors_with_self)
+
+
+def radio_labels(app):
+    return [b.label.plain for b in app.screen.query(RadioButton)]
+
+
+def pressed_label(app):
+    return next((b.label.plain for b in app.screen.query(RadioButton) if b.value), None)
+
+
+def row_lines(app, key):
+    """The text lines of an Inbox row, all its cells joined."""
+    return "\n".join(rendered(c).plain for c in table(app).get_row(key)).split("\n")
+
+
+def input_value(app, selector):
+    return app.screen.query_one(selector, Input).value
+
+
+def edit_state(fdir, change):
+    path = pathlib.Path(fdir) / "state.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    change(state)
+    path.write_text(json.dumps(state), encoding="utf-8")
+
+
+async def refresh(pilot):
+    pilot.app.action_refresh()
+    await settle(pilot)
+
+
 def choose(app, label):
     """Select the dialog's radio button with this label."""
     button = next((b for b in app.screen.query(RadioButton) if b.label.plain == label), None)
@@ -290,10 +331,13 @@ class InboxTest(unittest.IsolatedAsyncioTestCase):
                         for k in ("n:feat:q1", "n:feat:q2", "n:feat:q3", "n:feat:q4")}
                 self.assertIn("sent", rows["n:feat:q1"])
                 self.assertNotIn("not delivered", rows["n:feat:q1"])
-                self.assertIn(f"not delivered: {EVIL}", rows["n:feat:q2"])
+                self.assertIn("not delivered: [red]x", rows["n:feat:q2"])  # shortened to the list, still literal
                 for marker in ("sent", "not delivered"):
                     self.assertNotIn(marker, rows["n:feat:q3"])
                 self.assertIn("not delivered", rows["n:feat:q4"])
+                table(pilot.app).move_cursor(row=table(pilot.app).get_row_index("n:feat:q2"))
+                await settle(pilot)
+                self.assertIn(f"not delivered: {EVIL}", static_text(pilot.app))
 
     async def test_inbox_non_board_need_display_only(self):
         legacy = {"id": "q1", "text": "legacy question", "task": None}
@@ -368,7 +412,7 @@ class InboxTest(unittest.IsolatedAsyncioTestCase):
                 await open_inbox(pilot)
                 self.assertIn(f"sync failed: {EVIL}", header_text(pilot.app))
 
-    async def test_answer_dialog_sends_stored_text(self):
+    async def test_inbox_inline_form_sends(self):
         need_ = board_need(options=["Soft", "Hard"])
         # composed text, option chosen, note, and what flowy-state prints as stored
         for composed, label, note, stored in (("Soft — 30 days", "Soft", "30 days", "Soft — 30 days"),
@@ -376,11 +420,32 @@ class InboxTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(composed=composed), \
                     workspaces({"alpha": {"feat": {"needs": [need_]}}}) as root, \
                     sending(state_result(stored + "\n")) as sent:
+                fdir = root / "alpha/features/feat"
+
+                def deliver(st, text, **kwargs):
+                    sent.log.append(("deliver", threading.current_thread()))
+                    edit_state(fdir, lambda state: state["needs"][0].update(answer=stored, delivery="sent"))
+                    return True
+
+                sent.deliver.side_effect = deliver
                 async with board.Board().run_test(size=(160, 50)) as pilot:
                     await open_inbox(pilot)
-                    await open_row(pilot, "n:feat:q1")
                     app = pilot.app
-                    self.assertEqual(screen_name(app), "AnswerDialog")
+                    screens = len(app.screen_stack)
+                    self.assertIs(app.focused, table(app), "the list keeps the focus until enter")
+                    await open_row(pilot, "n:feat:q1")
+                    self.assertEqual(screen_name(app), "InboxScreen")
+                    self.assertEqual(len(app.screen_stack), screens, "no modal")
+                    self.assertTrue(form_has_focus(app))
+                    form = app.screen.query_one(AnswerForm)
+                    self.assertGreaterEqual(form.region.x, table(app).region.right, "the form is beside the list")
+                    self.assertLessEqual(table(app).region.width, 52)
+                    shown = static_text(app)
+                    for part in ("keep deleted rows?",
+                                 "Session gone? The board starts a new session and passes the answer in its brief."):
+                        self.assertIn(part, shown)
+                    self.assertEqual([b.label.plain for b in form.query(Button)],
+                                     ["Jump to session", "Send answer ⌃s"])
                     choose(app, label)
                     app.screen.query_one("#note", Input).value = note
                     await settle(pilot)
@@ -391,8 +456,7 @@ class InboxTest(unittest.IsolatedAsyncioTestCase):
                     await settle(pilot)
                     self.assertEqual(screen_name(app), "InboxScreen")
                     sent.state.assert_called_once()
-                    self.assertEqual(sent.state.call_args.args,
-                                     (root / "alpha/features/feat", "answer", "q1", "--", composed))
+                    self.assertEqual(sent.state.call_args.args, (fdir, "answer", "q1", "--", composed))
                     sent.deliver.assert_called_once()
                     st, text = sent.deliver.call_args.args
                     self.assertEqual((st["feature"], text), ("feat", f"ANSWER q1: {stored}"))
@@ -404,15 +468,140 @@ class InboxTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual([entry[0] for entry in sent.log], ["state", "deliver"])
                     for entry in sent.log:
                         self.assertIsNot(entry[1], threading.main_thread())
+                    self.assertEqual(table(app).ordered_rows[table(app).get_row_index("n:feat:q1")].height, 2)
+                    lines = row_lines(app, "n:feat:q1")
+                    self.assertEqual(len(lines), 2, lines)
+                    self.assertIn("· q1", lines[0])
+                    self.assertRegex(lines[1], r"^keep deleted rows\? · \d+[smhd] · sent$")
 
-    async def test_answer_dialog_other_and_cancel(self):
+    async def test_inbox_list_marker_is_never_cut(self):
+        text = "should the archived segments of every workspace be soft deleted or hard deleted " * 3
+        failed = board_need("q1", text, answer="Soft", delivery="failed", delivery_error="boom")
+        sent_ = board_need("q2", text, answer="Soft", delivery="sent")
+        for has, needs, markers in ((True, [failed, sent_], ("not delivered: boom", "· sent")),
+                                    (False, [plan_need() | {"text": text}], ("needs agterm",))):
+            with self.subTest(markers=markers), workspaces({"alpha": {"feat": {"needs": needs}}}), \
+                    mock.patch.object(agterm, "has_agterm", return_value=has):
+                async with board.Board().run_test(size=(143, 34)) as pilot:
+                    await open_inbox(pilot)
+                    shown = region_text(pilot.app, table(pilot.app).region)
+                    for marker in markers:
+                        self.assertIn(marker, shown)
+
+    async def test_inbox_row_never_exceeds_the_list(self):
+        error = "flowy-spawn printed no session id"
+        long_id = "q-" + "segments" * 6
+        needs = [board_need(long_id, "keep deleted rows? " * 5, answer="Soft", delivery="failed",
+                            delivery_error=error)]
+        with workspaces({"alpha": {"a-feature-with-quite-a-long-name": {"needs": needs}}}), \
+                mock.patch.object(agterm, "has_agterm", return_value=True):
+            async with board.Board().run_test(size=(143, 34)) as pilot:
+                await open_inbox(pilot)
+                lines = row_lines(pilot.app, f"n:a-feature-with-quite-a-long-name:{long_id}")
+                self.assertEqual(len(lines), 2, lines)
+                for line in lines:
+                    self.assertLessEqual(cell_len(line), ITEM_WIDTH, line)
+                self.assertTrue(lines[1].startswith("keep deleted"), lines)
+                self.assertRegex(lines[1], r" · \d+[smhd] · not delivered: ")
+                detail = static_text(pilot.app)
+                self.assertIn(long_id, detail)
+                self.assertIn(f"not delivered: {error}", detail)
+
+    async def test_inbox_reload_keeps_input(self):
+        needs = [board_need("q1", options=["Soft", "Hard"]), board_need("q2", "second?", options=["Yes", "No"])]
+        with workspaces({"alpha": {"feat": {"needs": needs}}}) as root, sending() as sent:
+            fdir = root / "alpha/features/feat"
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_inbox(pilot)
+                app = pilot.app
+                await open_row(pilot, "n:feat:q1")
+                choose(app, "Hard")
+                app.screen.query_one("#other", Input).value = "something else"
+                app.screen.query_one("#note", Input).value = "my note"
+                app.screen.query_one("#note", Input).focus()
+                await settle(pilot)
+                focused = app.focused
+                await refresh(pilot)
+                self.assertEqual(pressed_label(app), "Hard")
+                self.assertEqual((input_value(app, "#other"), input_value(app, "#note")), ("something else", "my note"))
+                self.assertIs(app.focused, focused)
+
+                for key in ("n:feat:q2", "n:feat:q1"):  # another need, and back, starts empty
+                    await highlight(pilot, key)
+                    await settle(pilot)
+                    self.assertEqual(len(forms(app)), 1)
+                    self.assertIsNone(pressed_label(app), key)
+                    self.assertEqual((input_value(app, "#other"), input_value(app, "#note")), ("", ""), key)
+
+                app.screen.query_one("#note", Input).value = "stale"
+                edit_state(fdir, lambda state: state["needs"][0].update(
+                    since="2026-01-03T10:00:00", options=["Archive", "Purge"]))  # the same id, asked again
+                await refresh(pilot)
+                self.assertEqual(radio_labels(app), ["Archive", "Purge", "Other"])
+                self.assertEqual(input_value(app, "#note"), "")
+
+                choose(app, "Purge")
+                app.screen.query_one("#note", Input).value = "for q1 only"
+                edit_state(fdir, lambda state: state["needs"].pop(0))
+                await refresh(pilot)
+                self.assertEqual(radio_labels(app), ["Yes", "No", "Other"])
+                self.assertEqual(input_value(app, "#note"), "")
+                edit_state(fdir, lambda state: state["needs"].clear())
+                await refresh(pilot)
+                self.assertEqual(forms(app), [])
+                sent.state.assert_not_called()
+                sent.deliver.assert_not_called()
+
+    async def test_inbox_focus_and_escape(self):
+        legacy = {"id": "legacy", "text": "legacy question", "task": None}
+        tasks = {"1": {"stage": "failed", "title": "broken", "note": f"tests fail {EVIL}"}}
+        needs = [board_need(options=["Soft"]), plan_need(), legacy]
+        with workspaces({"alpha": {"feat": {"tasks": tasks, "needs": needs}}}), sending(), \
+                mock.patch.object(agterm, "jump") as jump:
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_inbox(pilot)
+                app = pilot.app
+                await open_row(pilot, "n:feat:q1")
+                self.assertTrue(form_has_focus(app))
+                app.screen.query_one("#note", Input).focus()
+                await pilot.press("j")
+                await settle(pilot)
+                self.assertEqual(input_value(app, "#note"), "j")
+                jump.assert_not_called()
+                self.assertFalse(app._notifications)
+
+                await pilot.press("escape")
+                await settle(pilot)
+                self.assertEqual(screen_name(app), "InboxScreen")
+                self.assertIs(app.focused, table(app))
+
+                await highlight(pilot, "n:feat:approve-plan")
+                await settle(pilot)
+                self.assertEqual(forms(app), [])
+                for part in ("approve the plan", "⏎ opens the review"):
+                    self.assertIn(part, static_text(app))
+                await highlight(pilot, "t:feat:1")
+                await settle(pilot)
+                self.assertEqual(forms(app), [])
+                self.assertIn(f"tests fail {EVIL}", static_text(app))
+                await highlight(pilot, "n:feat:legacy")
+                await settle(pilot)
+                self.assertEqual(forms(app), [])
+                for part in ("legacy question", "answer in session"):
+                    self.assertIn(part, static_text(app))
+
+                await pilot.press("escape")
+                await settle(pilot)
+                self.assertEqual(screen_name(app), "WorkspacesScreen")
+
+    async def test_inbox_inline_other_and_leave(self):
         with workspaces({"alpha": {"feat": {"needs": [board_need(options=["Soft"])]}}}), \
                 sending(state_result(EVIL + "\n")) as sent:
             async with board.Board().run_test(size=(160, 50)) as pilot:
                 await open_inbox(pilot)
                 app = pilot.app
                 await open_row(pilot, "n:feat:q1")
-                await pilot.click("#cancel")
+                await pilot.press("escape")
                 await settle(pilot)
                 self.assertEqual(screen_name(app), "InboxScreen")
                 sent.state.assert_not_called()
@@ -421,7 +610,7 @@ class InboxTest(unittest.IsolatedAsyncioTestCase):
                 await open_row(pilot, "n:feat:q1")
                 await pilot.press("ctrl+s")  # nothing chosen yet
                 await settle(pilot)
-                self.assertEqual(screen_name(app), "AnswerDialog")
+                self.assertEqual(len(forms(app)), 1)
                 sent.state.assert_not_called()
                 choose(app, "Other")
                 app.screen.query_one("#other", Input).value = "  "
@@ -439,7 +628,7 @@ class InboxTest(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(notes(app))
                 self.assertFalse([n for n in app._notifications if n.markup and EVIL in n.message])
 
-    async def test_answer_dialog_failures(self):
+    async def test_inbox_inline_failures(self):
         spec = {"alpha": {"feat": {"needs": [board_need(options=["Soft"])]}}}
         cases = (("record fails", {"state": state_result("", 1, f"no need {EVIL}\n")}, f"no need {EVIL}", False),
                  ("not delivered", {"delivered": False}, "not delivered", True),
@@ -449,8 +638,9 @@ class InboxTest(unittest.IsolatedAsyncioTestCase):
                 async with board.Board().run_test(size=(160, 50)) as pilot:
                     await open_inbox(pilot)
                     await open_row(pilot, "n:feat:q1")
-                    self.assertEqual(screen_name(pilot.app), "AnswerDialog")
+                    self.assertTrue(form_has_focus(pilot.app))
                     choose(pilot.app, "Soft")
+                    pilot.app.screen.query_one("#note", Input).value = "keep me"
                     pilot.app.clear_notifications()
                     await pilot.press("ctrl+s")
                     await settle(pilot)
@@ -458,6 +648,44 @@ class InboxTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(sent.deliver.called, delivers)
                     if name == "no agterm":
                         sent.state.assert_not_called()
+                    if name == "record fails":  # it can be sent again, with what was typed
+                        self.assertEqual(input_value(pilot.app, "#note"), "keep me")
+                        self.assertFalse(pilot.app.screen.query_one("#send", Button).disabled)
+
+    async def test_inbox_inline_send_is_not_repeated(self):
+        needs = [board_need("q1", options=["Soft"]), board_need("q2", "second?", options=["Yes"])]
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        with workspaces({"alpha": {"feat": {"needs": needs}}}), sending() as sent:
+            def deliver(st, text, **kwargs):
+                entered.set()
+                release.wait(10)
+                return True
+
+            sent.deliver.side_effect = deliver
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_inbox(pilot)
+                app = pilot.app
+                await open_row(pilot, "n:feat:q1")
+                choose(app, "Soft")
+                await pilot.pause()
+                await pilot.press("ctrl+s")
+                self.assertTrue(await until(pilot, entered.is_set))
+                self.assertTrue(app.screen.query_one("#send", Button).disabled)
+                await pilot.press("ctrl+s")
+                await pilot.press("escape")
+                await highlight(pilot, "n:feat:q2")
+                await highlight(pilot, "n:feat:q1")
+                await pilot.press("enter")
+                await pilot.pause()
+                choose(app, "Soft")  # the form was rebuilt
+                await pilot.pause()
+                await pilot.press("ctrl+s")
+                await pilot.pause()
+                release.set()
+                await settle(pilot)
+                sent.state.assert_called_once()
+                sent.deliver.assert_called_once()
 
     # ---------- plan review ----------
     @contextlib.contextmanager
@@ -1804,7 +2032,13 @@ class DesignTest(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("i")
                 await settle(pilot)
                 self.assertEqual(table(app).max_scroll_x, 0)
-                self.assert_shortened(app, "t:dear:1", region_text(app, table(app).region))
+                shown = region_text(app, table(app).region)
+                first, second = row_lines(app, "t:dear:1")
+                self.assertIn("word ", first)
+                self.assertTrue(first.endswith("…"), first)
+                self.assertIn(first, shown)
+                self.assertTrue(second.endswith("Failed"), second)
+                self.assertIn(second, shown)
 
     def assert_shortened(self, app, key, shown):
         """The row's long title ends with … on screen, and the row's last cell is not cut."""
@@ -1876,8 +2110,11 @@ class DesignTest(unittest.IsolatedAsyncioTestCase):
                         await pilot.press("i")
                         await settle(pilot)
                         await open_row(pilot, "n:feat:q1")
-                        self.assertEqual(screen_name(app), "AnswerDialog")
+                        self.assertEqual(screen_name(app), "InboxScreen")
+                        form = app.screen.query_one(AnswerForm)
                         self.assert_dialog(app)
+                        self.assertLessEqual(form.query_one(".body").region.bottom,
+                                             form.query_one(".fixed").region.y)
                         await self.assert_scrolls(pilot)
 
     async def test_short_dialog_fits_its_content(self):
@@ -1889,7 +2126,7 @@ class DesignTest(unittest.IsolatedAsyncioTestCase):
                 body = pilot.app.screen.query_one(".body")
                 self.assertEqual(body.max_scroll_y, 0)
                 preview = pilot.app.screen.query_one("#preview")
-                self.assertEqual(body.region.bottom, preview.region.bottom, "blank rows under the content")
+                self.assertTrue(fully_visible(pilot.app, preview), preview.region)
 
     async def test_close_busy_and_failure_visible(self):
         spec = {"alpha": {"feat": {"stage": "in-progress", "tasks": {"1": {"stage": "todo"}}}}}
@@ -1948,10 +2185,6 @@ class DesignTest(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(dialog.region.width, 100)
                     await pilot.press("escape")
                     await settle(pilot)
-                await pilot.press("i")
-                await settle(pilot)
-                await open_row(pilot, "n:feat:q1")
-                self.assertEqual(app.screen.query_one(".dialog").region.width, 90)
 
     async def test_header_long_crumbs_keep_status(self):
         ws, name = "customer-service-" + "w" * 40, "adr-0005-headless-coordinator-" + "f" * 40

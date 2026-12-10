@@ -178,6 +178,40 @@ class BoardSkillTest(unittest.TestCase):
                 for needle in needles:
                     self.assertIn(needle, row)
 
+    def test_skill_plan_only_session(self):
+        lines = SKILL.read_text().splitlines()
+        heads = [i for i, l in enumerate(lines) if l.startswith("#") and "Plan-only session" in l]
+        self.assertEqual(len(heads), 1, "one 'Plan-only session' section")
+        start = heads[0]
+        level = len(lines[start]) - len(lines[start].lstrip("#"))
+        end = next((i for i in range(start + 1, len(lines))
+                    if lines[i].startswith("#") and len(lines[i]) - len(lines[i].lstrip("#")) <= level), len(lines))
+        section = "\n".join(lines[start:end]).lower()
+        outside = "\n".join(lines[:start] + lines[end:]).lower()
+        for needle in ("only the named request", "run no task", "do not run `flowy-state orchestrator`", "add-task",
+                       "request-done", "need approve-plan", "--to", "end after", "approv",
+                       "stage decomposition"):
+            with self.subTest(section=needle):
+                self.assertIn(needle, section)
+        # rules for every orchestrator, not only the plan-only session
+        for needle in ("start no `todo` task", "plan-ok", "approve-plan", ".run/plan-<rid>.session", "live session"):
+            with self.subTest(every_orchestrator=needle):
+                self.assertIn(needle, outside)
+        # one approval at a time, the marker goes with the session, a closed feature stops the planner
+        for needle in ("until no `approve-plan` or `plan-ok` need is open", "delete `<f>/.run/plan-<rid>.session`",
+                       "closed or released", "do nothing more", "before writing", "before registering",
+                       "mkdir $f/tasks/<n>"):
+            with self.subTest(planner=needle):
+                self.assertIn(needle, section)
+        steps = [section.index(n) for n in ("write `tasks/<n>/0_plan.md`", "need approve-plan", "stage=todo",
+                                            "request-done <rid>")]
+        self.assertEqual(steps, sorted(steps), "plan files, approval need, register the task, request-done")
+        for needle in ("leave an `approve-plan`/`plan-ok` need alone", "live plan-only session", "replay",
+                       "raise no need over it", "take it over", "`pending`", "2 minutes", "mkdir $f/tasks/<n>",
+                       "without `-p`"):
+            with self.subTest(every_orchestrator=needle):
+                self.assertIn(needle, outside)
+
     def run_line(self, start):
         run_section = self.section(SKILL.read_text(), "## 5. Run the tasks", "## 6. Report")
         found = [l for l in run_section.splitlines() if l.startswith(start)]

@@ -6,25 +6,28 @@ import pathlib
 import re
 from datetime import datetime
 
+from rich.cells import cell_len
 from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
-from textual.widgets import Footer, Static
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.widgets import DataTable, Footer, Static
 
 import agterm
 from board_links import esc
 from board_model import LABEL, inbox_items
 from theme import BLUE, RED, YELLOW
 
-from .answer import AnswerDialog, record_answer
+from .answer import AnswerForm, record_answer
 from .base import (BoardScreen, GroupedTable, HeaderBar, group_heading, orchestrator_session, rich_text,
                    session_cell)
 from .feature import FeatureScreen
 
 GROUPS = {"plan-review": ("▣", "PLAN REVIEWS", BLUE), "question": ("?", "QUESTIONS", YELLOW),
           "failed": ("✕", "FAILED TASKS", RED)}
+ITEM_WIDTH = 48  # the 52-cell list less the cell padding and the scrollbar
+TEXT_ROOM = 16  # cells of the question a long delivery error leaves visible
 
 
 def _age(since: str) -> str:
@@ -37,6 +40,13 @@ def _age(since: str) -> str:
         if seconds >= size:
             return f"{seconds // size}{unit}"
     return f"{seconds}s"
+
+
+def _cut(text: str, width: int) -> str:
+    """text on one line, shortened to width cells."""
+    line = Text(" ".join(text.split()))
+    line.truncate(max(width, 1), overflow="ellipsis")
+    return line.plain
 
 
 def _asker(item: dict) -> str | None:
@@ -53,8 +63,11 @@ def _asker(item: dict) -> str | None:
 
 
 class InboxScreen(BoardScreen):
-    COLUMNS = ("Item", "Feature", "Task", "Age", "Status")
-    TITLE_COLUMN = 0
+    COLUMNS = ("Item",)
+    DEFAULT_CSS = """
+    InboxScreen #inbox-list { width: 52; }
+    InboxScreen #inbox-right { width: 1fr; padding: 0 1; border-left: solid $panel; }
+    """
     BINDINGS = [
         Binding("enter", "open", "Open", show=False),
         Binding("j", "jump", "Jump to session"),
@@ -68,13 +81,20 @@ class InboxScreen(BoardScreen):
         self.ws = ws
         self.items: dict[str, dict] = {}
         self._reviewing = False
+        self._form: AnswerForm | None = None
+        self._form_key: tuple | None = None
+        self._sending: set[tuple[str, str]] = set()  # (feature, need id): here, so a rebuilt form cannot resend
 
     def compose(self) -> ComposeResult:
         yield HeaderBar()
         with Horizontal():
-            yield GroupedTable("Answer / open review")
-            with VerticalScroll(id="panel"):
-                yield Static("", id="side")
+            with Vertical(id="inbox-list"):
+                table = GroupedTable("Answer / open review")
+                table.show_header = False
+                yield table
+            with Vertical(id="inbox-right"):
+                with VerticalScroll(id="inbox-info"):
+                    yield Static("", id="side")
         yield Footer()
 
     def refresh_data(self) -> None:
@@ -92,40 +112,87 @@ class InboxScreen(BoardScreen):
                 key = f"n:{item['feature']}:{need['id']}" if need else f"t:{item['feature']}:{item['task']}"
                 self.items[key] = item
                 rows.append((key, self.item_row(item)))
-        self.fill(rows, next(iter(self.items), None))
+        self.fill(rows, next(iter(self.items), None), height=2)
 
     def item_row(self, item: dict) -> list[str]:
-        need, status = item["need"], item["marker"]
+        """Two lines no wider than the list: where it is and its id, then its text, age and marker.
+
+        A delivery error is shortened to fit; the panel has the id and the error in full."""
+        need = item["need"]
+        where = item["feature"] + (f" #{item['task']}" if item["task"] else "")
         if need:
-            text = need.get("text") or need["id"]
+            name, text, marker = need["id"], need.get("text") or need["id"], item["marker"]
             if item["kind"] == "plan-review" and item["answerable"] and not agterm.has_agterm(self.ws):
-                status = "needs agterm"
+                marker = "needs agterm"
         else:
             task = item["st"]["tasks"][item["task"]]
-            text = task.get("title") or "-"
-            status = LABEL[task["stage"]]
-        return [esc(text), esc(item["feature"]), esc(item["task"] or "-"), _age(item["since"]), esc(status)]
+            name, text, marker = task.get("title") or "-", task.get("note") or "", LABEL[task["stage"]]
+        if need:  # a long id is cut too, but the feature keeps some of its name
+            where = _cut(where, max(ITEM_WIDTH - cell_len(f" · {name}"), TEXT_ROOM))
+        first = _cut(f"{where} · {name}", ITEM_WIDTH)
+        age, text, marker = _age(item["since"]), " ".join(text.split()), " ".join((marker or "").split())
+        if marker.startswith("not delivered"):
+            kept = min(cell_len(text), TEXT_ROOM) + cell_len(" · ") if text else 0
+            marker = _cut(marker, ITEM_WIDTH - cell_len(f"{age} · ") - kept)
+        tail = " · ".join(filter(None, (age, marker)))
+        second = f"{_cut(text, ITEM_WIDTH - cell_len(f' · {tail}'))} · {tail}" if text else tail
+        return [esc(first) + "\n" + esc(_cut(second, ITEM_WIDTH))]
 
     def current(self) -> dict | None:
         return self.items.get(self.current_key())
 
-    def update_panel(self) -> None:
-        side = self.query_one("#side", Static)
-        item = self.current()
-        if item is None:
-            side.update(Text("nothing waits on you"))
-            return
-        need = item["need"]
+    def head(self, item: dict) -> str:
         task = f" · task {esc(item['task'])}" if item["task"] else ""
-        lines = [f"[b]{esc(item['feature'])}[/]{task} · {session_cell(self.app, _asker(item))}", ""]
+        need = f" · {esc(item['need']['id'])}" if item["need"] else ""
+        return f"[b]{esc(item['feature'])}[/]{task}{need} · {session_cell(self.app, _asker(item))}"
+
+    def update_panel(self) -> None:
+        item = self.current()
+        need = item["need"] if item else None
+        asked = bool(need) and item["kind"] == "question" and item["answerable"]
+        key = (item["feature"], need["id"], need.get("since")) if asked else None
+        if key != self._form_key:
+            self._drop_form()
+        self.query_one("#inbox-info").display = key is None
+        if key is None:
+            self.query_one("#side", Static).update(self.info(item))
+            return
+        head = rich_text("\n".join([self.head(item), *([esc(item["marker"])] if item["marker"] else []), ""]))
+        if self._form is None:
+            self._form = AnswerForm(item["st"], need, head, sending=(item["feature"], need["id"]) in self._sending)
+            self._form_key = key
+            self.query_one("#inbox-right").mount(self._form)
+        else:
+            self._form.refresh_need(item["st"], need, head)
+
+    def _drop_form(self) -> None:
+        form, self._form, self._form_key = self._form, None, None
+        if form is None:
+            return
+        # what is typed next must not land in another need's form
+        if self.focused is not None and form in self.focused.ancestors_with_self:
+            self.query_one(DataTable).focus()
+        form.display = False
+        form.remove()
+
+    def info(self, item: dict | None) -> Text:
+        """The panel of an item that has no answer form."""
+        if item is None:
+            return Text("nothing waits on you")
+        need = item["need"]
+        lines = [self.head(item), ""]
         if need:
             lines.append(esc(need.get("text") or ""))
             lines += [f"○ {esc(o)}" for o in need.get("options") or []]
+            if not item["answerable"]:
+                lines += ["", "answer in session"]
+            elif item["kind"] == "plan-review":
+                lines += ["", "⏎ opens the review"]
         else:
             lines.append(esc(item["st"]["tasks"][item["task"]].get("note") or ""))
         if item["marker"]:
             lines.append(esc(item["marker"]))
-        side.update(rich_text("\n".join(lines)))
+        return rich_text("\n".join(lines))
 
     # ---------- actions ----------
     def action_open(self) -> None:
@@ -138,8 +205,8 @@ class InboxScreen(BoardScreen):
         elif not item["answerable"]:
             self.warn("answer in session", "information")
         elif item["kind"] == "question":
-            self.app.push_screen(AnswerDialog(st, need),
-                                 lambda text: text and self._answer(st, need, text))
+            self.update_panel()
+            self._form.focus_input()
         elif not agterm.has_agterm(self.ws):
             self.warn("needs agterm")
         elif self._reviewing:
@@ -147,6 +214,19 @@ class InboxScreen(BoardScreen):
         else:
             self._reviewing = True
             self._review(st, need)
+
+    def on_answer_form_answered(self, event: AnswerForm.Answered) -> None:
+        key = (event.st["feature"], event.need["id"])
+        if key in self._sending:
+            return
+        self._sending.add(key)
+        event.form.set_sending(True)
+        self._answer(event.st, event.need, event.text)
+
+    def _answered(self, key: tuple[str, str]) -> None:
+        self._sending.discard(key)
+        if self._form is not None and self._form_key[:2] == key:
+            self._form.set_sending(False)
 
     def action_jump(self) -> None:
         item = self.current()
@@ -166,11 +246,14 @@ class InboxScreen(BoardScreen):
 
     @work(thread=True)
     def _answer(self, st: dict, need: dict, text: str) -> None:
-        stored, error = record_answer(st, need["id"], text)
-        if stored is None:
-            self._say(f"answer not recorded: {error}", "error")
-            return
-        self._send(st, need, f"ANSWER {need['id']}: {stored}", "answer", need["id"])
+        try:
+            stored, error = record_answer(st, need["id"], text)
+            if stored is None:
+                self._say(f"answer not recorded: {error}", "error")
+                return
+            self._send(st, need, f"ANSWER {need['id']}: {stored}", "answer", need["id"])
+        finally:
+            self.app.call_from_thread(self._answered, (st["feature"], need["id"]))
 
     def _send(self, st: dict, need: dict, message: str, kind: str, ref: str) -> None:
         """Deliver a recorded message (on a worker thread) and reload."""
