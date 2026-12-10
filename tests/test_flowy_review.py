@@ -70,7 +70,8 @@ class FlowyReviewRunTest(unittest.TestCase):
             "--dry-run",
             *extra_args,
         ]
-        r = subprocess.run(cmd, cwd=self.repo, env=env, capture_output=True, text=True, check=True)
+        r = subprocess.run(cmd, cwd=self.repo, env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
 
     def test_context_avoids_duplicating_guides_and_specs(self):
@@ -107,6 +108,28 @@ class FlowyReviewRunTest(unittest.TestCase):
     def test_explicit_profile_overrides_followup_downgrade(self):
         res = self.run_dry("--level", "heavy", "--profile", "expert", "--round", "r2", "--range", "abc123..HEAD")
         self.assertEqual(res["profile"], "expert")
+
+    def test_followup_accepted_in_context(self):
+        accepted = write(self.base, "accepted-r1.md", "F1 | major | ACCEPTED_FINDING_BODY\n")
+        res = self.run_dry("--level", "heavy", "--round", "r2", "--range", "abc..HEAD", "--accepted", str(accepted))
+        round_dir = pathlib.Path(res["round_dir"])
+        self.assertEqual((round_dir / "context" / "accepted-findings.md").read_text(), accepted.read_text())
+        self.assertIn("context/accepted-findings.md", (round_dir / "scope.md").read_text())
+
+    def test_accepted_missing_or_empty_fails(self):
+        missing = self.base / "nosuch-accepted.md"
+        empty = write(self.base, "empty-accepted.md", "")
+        env = dict(os.environ, FLOWY_REVMUX_BIN=str(self.stub))
+        for path in (missing, empty):
+            with self.subTest(path=path.name):
+                r = subprocess.run(
+                    [str(BIN / "flowy-review"), "run", "--task-dir", str(self.task_dir), "--workdir", str(self.repo),
+                     "--base", "main", "--round", "r2", "--range", "abc..HEAD", "--dry-run", "--accepted", str(path)],
+                    cwd=self.repo, env=env, capture_output=True, text=True,
+                )
+                self.assertNotEqual(r.returncode, 0)
+                self.assertNotIn("unrecognized arguments", r.stderr)
+                self.assertIn(path.name, r.stderr)
 
 
 if __name__ == "__main__":

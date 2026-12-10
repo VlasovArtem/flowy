@@ -1,0 +1,129 @@
+"""Doc tests for the code review protocol: independent reviewers, one verifier, delta rounds (ADR 0008)."""
+import re
+import unittest
+
+from tests.helpers import ROOT
+
+SKILL = ROOT / "skills" / "flowy-task"
+PROTECTED = ("auth bypass", "cross-tenant", "privilege escalation", "data loss")
+VERDICTS = ("CONFIRMED", "REFUTED", "UNSETTLED")
+
+
+def doc(rel):
+    path = ROOT / rel
+    if not path.is_file():
+        raise AssertionError(f"missing file {rel}")
+    return path.read_text(encoding="utf-8")
+
+
+def table_row(text, first_cell):
+    """The cells after `first_cell` of the table row that starts with it."""
+    for line in text.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if line.startswith("|") and cells[0] == first_cell:
+            return cells[1:]
+    raise AssertionError(f"no table row {first_cell!r}")
+
+
+def heading_section(text, title):
+    """The text under the `## <title>...` heading, up to the next `## ` heading."""
+    m = re.search(rf"^## {re.escape(title)}[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    if not m:
+        raise AssertionError(f"no section {title!r}")
+    return m.group(1)
+
+
+class ReviewProtocolDocsTest(unittest.TestCase):
+    def test_no_debate_messages(self):
+        files = sorted(SKILL.glob("*.md"))
+        self.assertTrue(files)
+        for f in files:
+            with self.subTest(file=f.name):
+                text = f.read_text(encoding="utf-8")
+                for word in ("PEER-FINDINGS", "PEER-LABELS", "REVIEW-FINAL"):
+                    self.assertNotIn(word, text)
+                self.assertNotIn("debate", text.lower())
+
+    def test_reviewers_per_level(self):
+        text = doc("skills/flowy-task/review.md")
+        fast, standard, heavy = table_row(text, "Builtin reviewers")
+        self.assertIn("`reviewer`", fast)
+        for name in ("`reviewer`", "`second_reviewer`"):
+            self.assertIn(name, standard)
+        for name in ("`reviewer_heavy`", "`second_reviewer`", "`security-reviewer`"):
+            self.assertIn(name, heavy)
+        verifier = table_row(text, "Verifier")
+        self.assertEqual(len(verifier), 3)
+        for level, cell in zip(("fast", "standard", "heavy"), verifier):
+            with self.subTest(level=level):
+                self.assertIn("critical/major", cell)
+
+    def test_verifier_brief_and_mode(self):
+        brief = doc("skills/flowy-task/verifier.md")
+        agent = doc("agents/reviewer.md")
+        for verdict in VERDICTS:
+            with self.subTest(verdict=verdict):
+                self.assertIn(verdict, brief)
+                self.assertIn(verdict, agent)
+        self.assertIn("## Verify mode", agent)
+        for token in ("{{TASK_DIR}}", "{{FEATURE_DIR}}", "{{RANGE}}", "{{FINDINGS}}", "{{OUTPUT}}", "END-OF-VERDICTS"):
+            with self.subTest(token=token):
+                self.assertIn(token, brief)
+
+    def test_verdict_mapping_protected(self):
+        section = heading_section(doc("skills/flowy-task/review.md"), "Burden of proof")
+        for name in PROTECTED:
+            with self.subTest(name=name):
+                self.assertIn(name, section.lower())
+        self.assertIn("REFUTED alone", section)
+        self.assertIn("file:line proof", section)
+
+    def test_no_peer_labeling_note(self):
+        text = doc("docs/config.md")
+        self.assertNotIn("peer-labeling", text)
+        row = next(line for line in text.splitlines() if line.startswith("| `openai` |"))
+        self.assertIn("RANGE:", row)
+        self.assertIn("ACCEPTED:", row)
+
+    def test_delta_rounds(self):
+        text = doc("skills/flowy-task/review.md")
+        for word in ("base-of-fixes", "second-findings-r<k>.md", "verdicts-r<k>.md", "at most 3", "BLOCKED",
+                     "No new fix commit"):
+            with self.subTest(word=word):
+                self.assertIn(word, text)
+
+    def test_verifier_step_name(self):
+        self.assertIn("--step review-verify", doc("skills/flowy-task/review.md"))
+
+    def test_adr_0008_accepted_and_docs(self):
+        adr = doc("docs/adr/0008-review-independent-reviewers-and-verifier.md")
+        for word in ("Status: Accepted", "UNSETTLED", "file:line proof"):
+            with self.subTest(adr=word):
+                self.assertIn(word, adr)
+
+        index = doc("docs/adr/README.md")
+        row = next(line for line in index.splitlines() if line.startswith("| [0008]"))
+        self.assertIn("| Accepted |", row)
+        lever = next(line for line in index.splitlines() if "| 0008 |" in line)
+        self.assertTrue(lever.rstrip().endswith("| done |"), lever)
+
+        for rel in ("README.md", "docs/runtime.md", "cookbook/revmux/README.md", "flow.mmd"):
+            with self.subTest(file=rel):
+                text = doc(rel)
+                self.assertIn("verifier", text.lower())
+                self.assertNotIn("PEER-", text)
+                self.assertNotIn("SendMessage (CONFIRM", text)
+                self.assertNotIn("debate", text.lower())
+
+    def test_verifier_failure_unsettled(self):
+        text = doc("skills/flowy-task/review.md")
+        self.assertIn("3 timeouts", text)
+        paragraphs = re.split(r"\n\s*\n", text)
+        self.assertTrue(
+            any(all(w in p for w in ("missing", "without a code path", "UNSETTLED")) for p in paragraphs),
+            "no paragraph maps a missing verdict or one without a code path to UNSETTLED",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
