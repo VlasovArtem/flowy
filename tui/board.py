@@ -48,7 +48,8 @@ class Board(App):
         self.syncing = False
         self.last_sync: float | None = None  # time.monotonic() of the last finished tick
         self.last_change = ""
-        self.feature_changes: dict[pathlib.Path, str] = {}  # feature dir -> its last auto-sync change
+        self.feature_changes: dict[pathlib.Path, tuple[str, str]] = {}  # feature dir -> (time, last sync change)
+        self.drafts: set[tuple[str, int]] = set()  # (repo, PR number) of the open draft PRs
         self.failures: list[str] = []
         self.warnings: list[str] = []
 
@@ -97,10 +98,16 @@ class Board(App):
         self.last_sync = time.monotonic()
         if result.changes:
             self.last_change = result.changes[-1]
-        self.feature_changes.update(result.by_feature)
+        for fdir, text in result.by_feature.items():
+            self.note_change(fdir, text)
+        # a repo whose list failed keeps what it had
+        self.drafts = {d for d in self.drafts if d[0] not in result.listed} | result.drafts
         self.failures, self.warnings = result.failures, result.warnings
         self.refresh_screens()
         self.action_refresh()
+
+    def note_change(self, fdir: pathlib.Path, text: str) -> None:
+        self.feature_changes[fdir] = time.strftime("%H:%M:%S"), text
 
     def sync_status(self) -> str:
         """The header's auto-sync lines: plain text, never parsed as markup."""
