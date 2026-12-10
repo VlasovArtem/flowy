@@ -13,7 +13,7 @@ from tests.test_board_screens import (EVIL, SPACED, agterm, board, board_need, h
                                       plan_need, rendered, screen_name, settle, state_result, until, workspaces)
 
 if board is not None:
-    from textual.widgets import Button, Checkbox, DataTable, Input, Static, Switch, TextArea
+    from textual.widgets import Button, DataTable, Input, SelectionList, Static, Switch, TextArea
 
 LINES = ["gh pr close 5 -R owner/repo",
          'gh issue close 12 -R owner/repo --reason "not planned"',
@@ -113,10 +113,11 @@ def requests(results=None, delivered=True, has=True, spawned=("SID-FIX", "")):
         yield mock.Mock(state=state, deliver=deliver, spawn=spawn)
 
 
-def checkbox(app, label):
-    found = [c for c in app.screen.query(Checkbox) if c.label.plain.startswith(label)]
-    assert len(found) == 1, [c.label.plain for c in app.screen.query(Checkbox)]
-    return found[0]
+def depends_list(app):
+    """The depends-on list and its options as (task number, label)."""
+    box = app.screen.query_one(SelectionList)
+    options = [box.get_option_at_index(i) for i in range(box.option_count)]
+    return box, [(option.value, option.prompt.plain) for option in options]
 
 
 async def fill_add(pilot, title="Show linked", what="…", depends=()):
@@ -124,7 +125,9 @@ async def fill_add(pilot, title="Show linked", what="…", depends=()):
     pilot.app.screen.query_one("#title", Input).value = title
     pilot.app.screen.query_one("#what", TextArea).text = what
     for n in depends:
-        checkbox(pilot.app, f"depends on task {n}").value = True
+        box, options = depends_list(pilot.app)
+        assert n in [value for value, _ in options], options
+        box.select(n)
     await settle(pilot)
 
 
@@ -509,10 +512,10 @@ class ActionsTest(unittest.IsolatedAsyncioTestCase):
                 text = dialog_text(app)
                 self.assertIn("Who writes the task plan: orchestrator session", text)
                 self.assertIn("The board writes nothing itself", text)
-                await fill_add(pilot, depends=(2,))
+                await fill_add(pilot, depends=(4, 2))  # sent sorted, whatever the order of selection
                 await press(pilot, "ctrl+s")
                 self.assert_request(flowy, root, "add-task",
-                                    {"title": "Show linked", "what": "…", "depends_on": [2]}, "ADD-TASK r1")
+                                    {"title": "Show linked", "what": "…", "depends_on": [2, 4]}, "ADD-TASK r1")
                 self.assertEqual(screen_name(app), "FeatureScreen")
                 self.assert_note(app, "r1", "information")
 
@@ -522,8 +525,10 @@ class ActionsTest(unittest.IsolatedAsyncioTestCase):
                 await open_feature(pilot)
                 app = pilot.app
                 await press(pilot, "a")
-                self.assertEqual(sorted(c.label.plain for c in app.screen.query(Checkbox)),
-                                 [f"depends on task {n}" for n in "1234"])
+                _, options = depends_list(app)
+                self.assertEqual([value for value, _ in options], [1, 2, 3, 4])
+                for value, label in options:
+                    self.assertIn(f"task {value}", label)
                 for title, what, error in (("", "…", "title is required"), ("  ", "…", "title is required"),
                                            ("Show linked", "", "what is required"),
                                            ("Show linked", " \n ", "what is required")):
@@ -664,7 +669,7 @@ class ActionsTest(unittest.IsolatedAsyncioTestCase):
                         self.assert_note(app, f"retry: task {n} has no number", "warning")
                 flowy.state.assert_not_called()
                 await press(pilot, "a")
-                self.assertEqual([c.label.plain for c in app.screen.query(Checkbox)], ["depends on task 1"])
+                self.assertEqual([value for value, _ in depends_list(app)[1]], [1])
 
     async def test_what_happens_by_mode(self):
         def shown(app):
