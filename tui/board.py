@@ -7,176 +7,24 @@ to the feature's coordinator/orchestrator session. File views open as agterm ove
 """
 from __future__ import annotations
 
-import json
-import os
 import pathlib
-import re
 import subprocess
-import tempfile
-from datetime import datetime, timedelta
+import sys
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.widgets import DataTable, Footer, Header, Static
 
-try:
-    from tui import board_links
-except ImportError:
-    import board_links
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-WORKSPACES = ROOT / "workspaces"
+import agterm  # noqa: E402
+import board_links  # noqa: E402
+from board_model import (DEFAULT_STALE_AFTER, LABEL, WORKSPACES, esc, load_features, needs_for,  # noqa: E402
+                         stage_cell, task_order)
+
 FEATURES = WORKSPACES  # shown when there is nothing yet
-AGTERM = "agtermctl"
-SOCKET = ["--socket", os.environ["AGTERM_SOCKET"]] if os.environ.get("AGTERM_SOCKET") else []
-ME = os.environ.get("AGTERM_SESSION_ID")
-MY_WINDOW = os.environ.get("AGTERM_WINDOW_ID")
-
-FEATURE_STAGES = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released"]
-TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "release-ready", "released",
-               "failed", "blocked", "stalled"]
-STALE_STAGES = ("implementation", "ai-review")
-DEFAULT_STALE_AFTER = timedelta(minutes=30)
-LABEL = {"todo": "To Do", "planning": "Planning", "decomposition": "Decomposition",
-         "in-progress": "In progress", "implementation": "Implementation", "ai-review": "AI review",
-         "pr-review": "PR review", "testing": "Testing", "release-ready": "Release Ready",
-         "released": "Released", "failed": "Failed", "blocked": "Blocked", "stalled": "Stalled"}
 STATUS_GLYPH = {"blocked": "[b red]◆ waiting[/]", "active": "[green]▶ running[/]",
                 "completed": "[yellow]✓ done[/]", None: "[dim]· idle[/]", "closed": "[dim]✕ closed[/]"}
-
-
-def agterm(*args: str) -> dict | None:
-    try:
-        out = subprocess.run([AGTERM, *args, "--json", *SOCKET], capture_output=True, text=True, timeout=5)
-        return json.loads(out.stdout) if out.returncode == 0 else None
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return None
-
-
-def parse_duration(text) -> timedelta | None:
-    """'10m', '1h', '30s', '2d' -> positive timedelta; anything else -> None."""
-    m = re.fullmatch(r"\s*(\d+)\s*([smhd])\s*", str(text)) if text is not None else None
-    if not m or int(m.group(1)) <= 0:
-        return None
-    unit = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}[m.group(2)]
-    try:
-        return timedelta(**{unit: int(m.group(1))})
-    except (ValueError, OverflowError):
-        return None
-
-
-def stale_after(ws_dir: pathlib.Path) -> timedelta:
-    """board.stale_after of a workspace's flowy.yaml; DEFAULT_STALE_AFTER when missing, invalid or unreadable."""
-    try:
-        out = subprocess.run(["yq", "-r", '.board.stale_after // ""', str(ws_dir / "flowy.yaml")],
-                             capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.TimeoutExpired):
-        return DEFAULT_STALE_AFTER
-    return (parse_duration(out.stdout.strip()) if out.returncode == 0 else None) or DEFAULT_STALE_AFTER
-
-
-def live_snapshot() -> tuple[dict[str, dict], bool]:
-    """(session id -> {id, status, window, foreground, commandWait}, complete): complete only when every window tree was read."""
-    found: dict[str, dict] = {}
-    wl = agterm("window", "list")
-    complete = wl is not None
-    windows = [w["id"] for w in ((wl or {}).get("result") or {}).get("windows", []) if w.get("open")] or [None]
-    for wid in windows:
-        t = agterm("tree", *(["--window", wid] if wid else []))
-        if t is None:
-            complete = False
-            continue
-        for ws in ((t.get("result") or {}).get("tree") or {}).get("workspaces", []):
-            for s in ws.get("sessions", []):
-                fg = s.get("foreground") or []
-                info = {"id": s["id"], "status": s.get("status"), "window": wid, "foreground": fg,
-                        "commandWait": bool(s.get("commandWait"))}
-                found[s["id"].upper()] = info
-                for i, tok in enumerate(fg):
-                    if tok in ("--resume", "-r", "--session-id") and i + 1 < len(fg):
-                        found[fg[i + 1].upper()] = info
-    return found, complete
-
-
-def _age_exceeds(updated, threshold: timedelta, now: datetime | None) -> bool:
-    try:
-        ts = datetime.fromisoformat(str(updated).strip().replace("Z", "+00:00"))
-    except ValueError:
-        return False
-    now = now or datetime.now()
-    if ts.tzinfo is None and now.tzinfo is not None:
-        ts = ts.astimezone()
-    elif ts.tzinfo is not None and now.tzinfo is None:
-        now = now.astimezone()
-    return now - ts > threshold
-
-
-def task_is_stale(task: dict, live: dict[str, dict], complete: bool, threshold: timedelta,
-                  now: datetime | None = None) -> bool:
-    if task.get("stage") not in STALE_STAGES or not task.get("session") or not task.get("updated"):
-        return False
-    s = live.get(str(task["session"]).upper())
-    if s is None:
-        dead = complete  # absence proves death only in a complete snapshot
-    else:
-        dead = bool(s.get("commandWait")) and not s.get("foreground")
-    return dead and _age_exceeds(task["updated"], threshold, now)
-
-
-def stage_cell(task: dict, live: dict[str, dict], complete: bool, threshold: timedelta,
-               now: datetime | None = None) -> str:
-    label = LABEL.get(task.get("stage"), task.get("stage") or "?")
-    if task_is_stale(task, live, complete, threshold, now):
-        label += " [yellow]stale?[/]"
-    return label
-
-
-def feature_cost(d: pathlib.Path) -> float:
-    total = 0.0
-    for p in d.glob("**/cost/*.json"):
-        try:
-            total += json.loads(p.read_text()).get("usd") or 0
-        except (OSError, ValueError):
-            pass
-    return total
-
-
-def load_features() -> list[dict]:
-    out = []
-    dirs = sorted(WORKSPACES.glob("*/features/*/"))
-    multi = len({d.parent.parent for d in dirs}) > 1
-    thresholds: dict[pathlib.Path, timedelta] = {}
-    for d in dirs:
-        sj, sm = d / "state.json", d / "state.md"
-        if sj.exists():
-            try:
-                st = json.loads(sj.read_text())
-            except ValueError:
-                st = {"feature": d.name, "stage": "?", "tasks": {}, "needs": [], "note": "state.json unreadable"}
-        elif sm.exists():  # older feature without state.json: show its phase line only
-            m = re.search(r"^Phase:\s*(\S+)", sm.read_text(), re.M | re.I)
-            st = {"feature": d.name, "stage": m.group(1) if m else "?", "tasks": {}, "needs": [], "legacy": True}
-        else:
-            continue
-        if multi:  # feature names may repeat across workspaces
-            st["feature"] = f"{d.parent.parent.name}:{st['feature']}"
-        st["_dir"] = d
-        ws = d.parent.parent
-        if ws not in thresholds:
-            thresholds[ws] = stale_after(ws)
-        st["_stale_after"] = thresholds[ws]
-        st["_cost"] = feature_cost(d)
-        out.append(st)
-    return out
-
-
-def task_order(k: str) -> tuple:
-    m = re.match(r"(\d+)(.*)", k)
-    return (int(m.group(1)), m.group(2)) if m else (10**6, k)
-
-
-def needs_for(st: dict, task: str | None) -> list[dict]:
-    return [n for n in st.get("needs", []) if (n.get("task") or None) == task]
 
 
 class Board(App):
@@ -229,7 +77,10 @@ class Board(App):
     # ---------- data ----------
     def action_refresh(self) -> None:
         self.features = load_features()
-        self.live, self.live_complete = live_snapshot()
+        if len({st["_ws"] for st in self.features}) > 1:  # feature names may repeat across workspaces
+            for st in self.features:
+                st["feature"] = f"{st['_ws']}:{st['feature']}"
+        self.live, self.live_complete = agterm.live_snapshot()
         for st in self.features:  # fold open the features that wait on the developer
             if st.get("needs") and st["feature"] not in self.user_collapsed:
                 self.expanded.add(st["feature"])
@@ -269,7 +120,7 @@ class Board(App):
                 cost = f"[red]{cost}[/]"
             arrow = "▾" if name in self.expanded else "▸"
             title = st.get("title") or ""
-            label = f"{arrow} [b]{name}[/]" + (f"  [dim]{title}[/]" if title and title != name else "")
+            label = f"{arrow} [b]{esc(name)}[/]" + (f"  [dim]{esc(title)}[/]" if title and title != name else "")
             f_link = board_links.feature_cell(st)
             if f_link:
                 label += f"  {f_link}"
@@ -277,9 +128,9 @@ class Board(App):
                 label += "  [dim](state.md only)[/]"
             mark = "[b red]●[/]" if st.get("needs") else " "
             orch = self.feature_session(st)
-            t.add_row(mark, label, LABEL.get(st.get("stage"), st.get("stage") or "?"),
+            t.add_row(mark, label, LABEL.get(st.get("stage")) or esc(st.get("stage") or "?"),
                       f"{done}/{len(tasks)} tasks" if tasks else "-", self.session_cell(orch), cost,
-                      "; ".join(n["text"] for n in fneeds) or "", key=f"f:{name}")
+                      "; ".join(esc(n["text"]) for n in fneeds), key=f"f:{name}")
             self.rows[f"f:{name}"] = (st, None)
             if name not in self.expanded:
                 continue
@@ -289,9 +140,10 @@ class Board(App):
                     continue
                 tneeds = needs_for(st, n)
                 pr = board_links.task_cell(task, st.get("github_repo"))
-                note = "; ".join(x["text"] for x in tneeds) or (f"[dim]{task['note']}[/]" if task.get("note") else "")
+                note = "; ".join(esc(x["text"]) for x in tneeds) or (
+                    f"[dim]{esc(task['note'])}[/]" if task.get("note") else "")
                 t.add_row("[b red]●[/]" if tneeds else " ",
-                          f"    #{n} {task.get('title') or ''}", stage_cell(task, self.live, self.live_complete, st.get("_stale_after", DEFAULT_STALE_AFTER)),
+                          f"    #{esc(n)} {esc(task.get('title') or '')}", stage_cell(task, self.live, self.live_complete, st.get("_stale_after", DEFAULT_STALE_AFTER)),
                           pr, self.session_cell(task.get("session")), "", note, key=f"t:{name}:{n}")
                 self.rows[f"t:{name}:{n}"] = (st, n)
         self.sub_title = f"{len(feats)} features · {waiting} need you" + ("  [needs-you filter]" if self.only_needs else "")
@@ -313,22 +165,25 @@ class Board(App):
         cur = self.current()
         w = self.query_one("#detail", Static)
         if not cur:
-            w.update("No features yet. flowy-feature creates them in " + str(FEATURES))
+            w.update("No features yet. flowy-feature creates them in " + esc(FEATURES))
             return
         st, n = cur
         if n is None:
             orch = self.feature_session(st)
-            lines = [f"[b]{st['feature']}[/]  ticket: {st.get('ticket') or '-'}  session: {orch or '-'}  updated: {st.get('updated', '-')}",
-                     f"folder: {st['_dir']}"]
+            lines = [f"[b]{esc(st['feature'])}[/]  ticket: {esc(st.get('ticket') or '-')}  session: {esc(orch or '-')}"
+                     f"  updated: {esc(st.get('updated', '-'))}",
+                     f"folder: {esc(st['_dir'])}"]
             lines += board_links.detail_links("feature", st)
-            lines += [f"[red]●[/] {x['text']}" + (f" (task {x['task']})" if x.get("task") else "") for x in st.get("needs", [])]
+            lines += [f"[red]●[/] {esc(x['text'])}" + (f" (task {esc(x['task'])})" if x.get("task") else "")
+                      for x in st.get("needs", [])]
         else:
             task = st["tasks"][n]
-            lines = [f"[b]{st['feature']} #{n}[/] {task.get('title') or ''}  branch: {task.get('branch') or '-'}"
-                     f"  base: {task.get('base') or '-'}  updated: {task.get('updated', '-')}"]
+            lines = [f"[b]{esc(st['feature'])} #{esc(n)}[/] {esc(task.get('title') or '')}"
+                     f"  branch: {esc(task.get('branch') or '-')}"
+                     f"  base: {esc(task.get('base') or '-')}  updated: {esc(task.get('updated', '-'))}"]
             lines += board_links.detail_links("task", st, task)
             if task.get("note"):
-                lines.append(task["note"])
+                lines.append(esc(task["note"]))
         w.update("\n".join(lines))
 
     def on_data_table_row_highlighted(self, _event) -> None:
@@ -381,35 +236,20 @@ class Board(App):
 
     def jump(self, sid: str | None, what: str) -> None:
         if not sid:
-            self.notify(f"{what} has no session yet", severity="warning")
-            return
-        s = self.live.get(sid.upper())
-        if s is None:
-            self.notify(f"{what}: session {sid[:8]} is closed (resume from the feature's orchestrator)", severity="warning")
-            return
-        target = s.get("id") or sid
-        args = ["session", "select", "--target", target] + (["--window", s["window"]] if s.get("window") else [])
-        if agterm(*args) is None:
-            self.notify(f"could not select session {sid[:8]}", severity="error")
+            self.notify(esc(f"{what} has no session yet"), severity="warning")
+        elif sid.upper() not in self.live:
+            self.notify(esc(f"{what}: session {sid[:8]} is closed (resume from the feature's orchestrator)"),
+                        severity="warning")
+        elif not agterm.jump(sid, self.live):
+            self.notify(esc(f"could not select session {sid[:8]}"), severity="error")
 
     def task_dir(self, st: dict, n: str | None) -> pathlib.Path:
         return st["_dir"] / "tasks" / n if n else st["_dir"]
 
     def overlay(self, path: pathlib.Path, kind: str) -> None:
         if not path.exists():
-            self.notify(f"{path.name} does not exist yet", severity="warning")
-            return
-        if not ME:
-            subprocess.Popen(["open", str(path)])
-            return
-        args = ["session", "overlay", "open", f"--{kind}", str(path), "--size-percent", "95", "--target", ME]
-        if kind == "markdown":
-            args.append("--navigation")
-        if kind == "text" and path.suffix == ".md" and path.name == "log.md":
-            args.append("--follow-file")
-        if MY_WINDOW:
-            args += ["--window", MY_WINDOW]
-        if agterm(*args) is None:
+            self.notify(esc(f"{path.name} does not exist yet"), severity="warning")
+        elif not agterm.overlay(path, kind):
             self.notify("agterm refused the overlay (another one open? ⌘W closes it)", severity="error")
 
     def action_view(self, what: str) -> None:
@@ -441,11 +281,9 @@ class Board(App):
         out = subprocess.run(["git", "-C", repo, "diff", "--no-color", f"origin/{base}...{task['branch']}"],
                              capture_output=True, text=True)
         if out.returncode != 0:
-            self.notify(out.stderr.strip()[:200] or "git diff failed", severity="error")
+            self.notify(esc(out.stderr.strip()[:200] or "git diff failed"), severity="error")
             return
-        f = pathlib.Path(tempfile.gettempdir()) / f"flowy board-{st['feature']}-{n}.diff"
-        f.write_text(out.stdout or "(no changes)\n")
-        self.overlay(f, "text")
+        self.overlay(agterm.write_temp(f"flowy board-{st['feature']}-{n}.diff", out.stdout or "(no changes)\n"), "text")
 
     def action_toggle_needs(self) -> None:
         self.only_needs = not self.only_needs
@@ -466,7 +304,7 @@ class Board(App):
         if not url:
             return
         if not board_links.open_url(url):
-            self.notify(f"Could not open URL: {url}", severity="error")
+            self.notify(esc(f"Could not open URL: {url}"), severity="error")
 
 
 if __name__ == "__main__":

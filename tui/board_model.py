@@ -1,67 +1,173 @@
 """Pure board model for tui/board.py: loading, grouping, counting and cell markup. No Textual, no rich."""
 from __future__ import annotations
 
+import json
 import pathlib
+import re
+import subprocess
 from datetime import datetime, timedelta
+
+from board_links import esc
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKSPACES = ROOT / "workspaces"
-FEATURE_STAGES: list[str] = []
-TASK_STAGES: list[str] = []
-LABEL: dict[str, str] = {}
+
+FEATURE_STAGES = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released", "closed"]
+TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "release-ready", "merged", "released",
+               "failed", "blocked", "stalled", "closed"]
+STALE_STAGES = ("implementation", "ai-review")
+HIDDEN_STAGES = ("released", "closed")
+PROCESSING_STAGES = ("planning", "decomposition", "in-progress")
+BLOCKED_TASK_STAGES = ("failed", "blocked", "stalled")
 DEFAULT_STALE_AFTER = timedelta(minutes=30)
-
-
-def esc(s) -> str:
-    raise NotImplementedError
+LABEL = {"todo": "To Do", "planning": "Planning", "decomposition": "Decomposition",
+         "in-progress": "In progress", "implementation": "Implementation", "ai-review": "AI review",
+         "pr-review": "PR review", "testing": "Testing", "release-ready": "Release Ready", "merged": "Merged",
+         "released": "Released", "failed": "Failed", "blocked": "Blocked", "stalled": "Stalled", "closed": "Closed"}
 
 
 def _yq(path: pathlib.Path, expr: str) -> str:
     """Stripped `yq -r <expr> <path>` output; '' on any error."""
-    raise NotImplementedError
+    try:
+        out = subprocess.run(["yq", "-r", expr, str(path)], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return out.stdout.strip() if out.returncode == 0 else ""
 
 
 def parse_duration(text) -> timedelta | None:
-    raise NotImplementedError
+    """'10m', '1h', '30s', '2d' -> positive timedelta; anything else -> None."""
+    m = re.fullmatch(r"\s*(\d+)\s*([smhd])\s*", str(text)) if text is not None else None
+    if not m or int(m.group(1)) <= 0:
+        return None
+    unit = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}[m.group(2)]
+    try:
+        return timedelta(**{unit: int(m.group(1))})
+    except (ValueError, OverflowError):
+        return None
 
 
 def stale_after(ws_dir: pathlib.Path) -> timedelta:
-    raise NotImplementedError
+    """board.stale_after of a workspace's flowy.yaml; DEFAULT_STALE_AFTER when missing, invalid or unreadable."""
+    return parse_duration(_yq(ws_dir / "flowy.yaml", '.board.stale_after // ""')) or DEFAULT_STALE_AFTER
 
 
 def feature_cost(d: pathlib.Path) -> float:
-    raise NotImplementedError
+    total = 0.0
+    for p in d.glob("**/cost/*.json"):
+        try:
+            total += json.loads(p.read_text()).get("usd") or 0
+        except (OSError, ValueError):
+            pass
+    return total
 
 
 def load_workspaces() -> list[dict]:
-    raise NotImplementedError
+    """Every workspace with a flowy.yaml, with its settings and features."""
+    out = []
+    for config in sorted(WORKSPACES.glob("*/flowy.yaml")):
+        ws = config.parent
+        out.append({"name": ws.name, "dir": ws,
+                    "tracker": _yq(config, '.trackers[0].type // "none"') or "none",
+                    "github_repo": _yq(config, '.github.repo // ""'),
+                    "repo": _yq(config, '.repo // ""'),
+                    "features": load_features(ws)})
+    return out
 
 
 def load_features(ws_dir: pathlib.Path | None = None) -> list[dict]:
-    raise NotImplementedError
+    """The features of one workspace, or of all of them."""
+    out = []
+    dirs = sorted(ws_dir.glob("features/*/") if ws_dir else WORKSPACES.glob("*/features/*/"))
+    thresholds: dict[pathlib.Path, timedelta] = {}
+    for d in dirs:
+        sj, sm = d / "state.json", d / "state.md"
+        if sj.exists():
+            try:
+                st = json.loads(sj.read_text())
+            except ValueError:
+                st = {"feature": d.name, "stage": "?", "tasks": {}, "needs": [], "note": "state.json unreadable"}
+        elif sm.exists():  # older feature without state.json: show its phase line only
+            m = re.search(r"^Phase:\s*(\S+)", sm.read_text(), re.M | re.I)
+            st = {"feature": d.name, "stage": m.group(1) if m else "?", "tasks": {}, "needs": [], "legacy": True}
+        else:
+            continue
+        st["_dir"] = d
+        ws = d.parent.parent
+        st["_ws"] = ws.name
+        if ws not in thresholds:
+            thresholds[ws] = stale_after(ws)
+        st["_stale_after"] = thresholds[ws]
+        st["_cost"] = feature_cost(d)
+        out.append(st)
+    return out
+
+
+def _failed_tasks(st: dict, stages: tuple) -> int:
+    return sum(1 for t in (st.get("tasks") or {}).values() if t.get("stage") in stages)
 
 
 def feature_group(st: dict) -> str:
-    raise NotImplementedError
+    """blocked | processing | open | ready | hidden."""
+    stage = st.get("stage")
+    if stage in HIDDEN_STAGES:
+        return "hidden"
+    if st.get("needs") or _failed_tasks(st, BLOCKED_TASK_STAGES):
+        return "blocked"
+    if stage in PROCESSING_STAGES:
+        return "processing"
+    return "ready" if stage == "release-ready" else "open"
 
 
 def workspace_counts(features: list[dict]) -> dict:
-    raise NotImplementedError
+    """Features per group, total cost and inbox size (needs and failed tasks)."""
+    counts = {"blocked": 0, "processing": 0, "open": 0, "ready": 0, "cost": 0.0, "inbox": 0}
+    for st in features:
+        counts["cost"] += st.get("_cost", 0)
+        group = feature_group(st)
+        if group != "hidden":
+            counts[group] += 1
+            counts["inbox"] += len(st.get("needs") or []) + _failed_tasks(st, ("failed",))
+    return counts
+
+
+def _age_exceeds(updated, threshold: timedelta, now: datetime | None) -> bool:
+    try:
+        ts = datetime.fromisoformat(str(updated).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    now = now or datetime.now()
+    if ts.tzinfo is None and now.tzinfo is not None:
+        ts = ts.astimezone()
+    elif ts.tzinfo is not None and now.tzinfo is None:
+        now = now.astimezone()
+    return now - ts > threshold
 
 
 def task_is_stale(task: dict, live: dict[str, dict], complete: bool, threshold: timedelta,
                   now: datetime | None = None) -> bool:
-    raise NotImplementedError
+    if task.get("stage") not in STALE_STAGES or not task.get("session") or not task.get("updated"):
+        return False
+    s = live.get(str(task["session"]).upper())
+    if s is None:
+        dead = complete  # absence proves death only in a complete snapshot
+    else:
+        dead = bool(s.get("commandWait")) and not s.get("foreground")
+    return dead and _age_exceeds(task["updated"], threshold, now)
 
 
 def stage_cell(task: dict, live: dict[str, dict], complete: bool, threshold: timedelta,
                now: datetime | None = None) -> str:
-    raise NotImplementedError
+    label = LABEL.get(task.get("stage")) or esc(task.get("stage") or "?")
+    if task_is_stale(task, live, complete, threshold, now):
+        label += " [yellow]stale?[/]"
+    return label
 
 
 def task_order(k: str) -> tuple:
-    raise NotImplementedError
+    m = re.match(r"(\d+)(.*)", k)
+    return (int(m.group(1)), m.group(2)) if m else (10**6, k)
 
 
 def needs_for(st: dict, task: str | None) -> list[dict]:
-    raise NotImplementedError
+    return [n for n in st.get("needs", []) if (n.get("task") or None) == task]
