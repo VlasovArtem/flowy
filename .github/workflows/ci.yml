@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zsh
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check textual
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Tools
+        shell: bash
+        run: |
+          zsh --version
+          yq --version
+          yq --version | grep 'mikefarah.*version v4'
+          git --version
+          gh --version
+          shellcheck --version
+          python3 -c 'import textual; print("textual", textual.__version__)'
+
+      # a skipped test means a missing tool, and unittest still reports OK
+      - name: Tests
+        shell: bash
+        run: |
+          python3 -m unittest discover -s tests -t . 2>&1 | tee "$RUNNER_TEMP/unittest.log"
+          if grep -qE '^OK \(.*skipped=[0-9]+' "$RUNNER_TEMP/unittest.log"; then
+            echo "::error::tests were skipped; every test must run in CI"
+            exit 1
+          fi
+
+      - name: Lint
+        shell: bash
+        run: shellcheck -S warning $(grep -lE "^#!.*(bash|/sh)" bin/* adapters/agents/* install tui/board 2>/dev/null)
+
+      - name: Syntax check
+        shell: bash
+        run: |
+          python3 -c "import sys; [compile(open(f).read(), f, \"exec\") for f in sys.argv[1:]]" $(grep -lE "^#!.*python" bin/* adapters/agents/* 2>/dev/null)
+          for f in $(grep -l "^#!/bin/zsh" bin/* 2>/dev/null); do zsh -n "$f" || exit 1; done
