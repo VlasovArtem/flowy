@@ -137,6 +137,15 @@ class ModelTest(unittest.TestCase):
                 got = board_model.timeline({"stage": stage})
                 self.assertEqual([tuple(c) for c in got], cells(1, replaced))
 
+        with self.subTest(stage="failed with a PR"):
+            replaced = [*labels[:3], board_model.LABEL["failed"], *labels[4:]]
+            got = board_model.timeline({"stage": "failed", "pr": 7})
+            self.assertEqual([tuple(c) for c in got], cells(3, replaced))
+        with self.subTest(stage="release-ready"):
+            replaced = [*labels[:5], board_model.LABEL["release-ready"], *labels[6:]]
+            got = board_model.timeline({"stage": "release-ready"})
+            self.assertEqual([tuple(c) for c in got], cells(5, replaced))
+
     def test_needs_of_closed_tasks_are_hidden(self):
         hidden, shown = {**need(1), "task": "1"}, {**need(2), "task": "2"}
         only_hidden = state("a", "in-progress", needs=[hidden], tasks=["closed", "todo"])

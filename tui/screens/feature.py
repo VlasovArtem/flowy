@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import subprocess
+import time
 
 from rich.text import Text
 from textual import work
@@ -38,6 +39,7 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         Binding("i", "later('task 10')", "Inbox"),
         Binding("a", "later('task 13')", "Add task", show=False),
         Binding("e", "later('task 13')", "Revise plan", show=False),
+        Binding("t", "later('task 13')", "Retry", show=False),
         Binding("R", "later('task 12')", "Release", show=False),
         Binding("x", "later('task 12')", "Close", show=False),
     ]
@@ -62,9 +64,8 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         self.query_one("#header", Static).update(Text("\n").join(
             [Text(where), rich_text(title), rich_text(facts), Text(self.app.sync_status())]))
         self.fill(*self.rows())
-        change = self.app.last_change
-        mine = change.startswith(f"{st['_dir'].name}: ")
-        self.query_one("#change", Static).update(Text(f"last auto-sync change: {change}" if mine else ""))
+        change = self.app.feature_changes.get(st["_dir"])
+        self.query_one("#change", Static).update(Text(f"last auto-sync change: {change}" if change else ""))
 
     def rows(self) -> tuple[list[tuple[str, list[str]]], str | None]:
         """The table's rows and the first task's key."""
@@ -82,7 +83,7 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
             for n in numbers:
                 first = first or f"t:{n}"
                 rows.append((f"t:{n}", self.task_row(n, tasks[n])))
-                if tasks[n].get("stage") == "failed":
+                if group == "failed":
                     rows.append((f"g:hint:{n}", ["", "[dim]t retry · x close[/]", "", "", "", ""]))
         return rows, first
 
@@ -150,5 +151,15 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
             message = done.stderr.strip()[-300:] or f"exit {done.returncode}"
             self.app.call_from_thread(self.warn, f"sync failed: {message}", "error")
             return
+        if done.stderr.strip():  # a failed gh lookup still exits 0
+            self.app.call_from_thread(self.warn, done.stderr.strip()[-300:])
         self.app.call_from_thread(self.warn, done.stdout.strip() or "synced", "information")
-        self.app.call_from_thread(self.app.action_refresh)
+        self.app.call_from_thread(self._synced, st, done.stdout)
+
+    def _synced(self, st: dict, stdout: str) -> None:
+        self.app.last_sync = time.monotonic()
+        changes = [line for line in stdout.splitlines() if line.strip() not in ("", "ok")]
+        if changes:
+            self.app.last_change = f"{st['_dir'].name}: {changes[-1]}"
+        self.app.refresh_screens()
+        self.app.action_refresh()

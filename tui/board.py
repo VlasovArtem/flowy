@@ -53,6 +53,7 @@ class Board(App):
         self.syncing = False
         self.last_sync: float | None = None  # time.monotonic() of the last finished tick
         self.last_change = ""
+        self.feature_changes: dict[pathlib.Path, str] = {}  # feature dir -> its last auto-sync change
         self.failures: list[str] = []
         self.warnings: list[str] = []
 
@@ -100,6 +101,7 @@ class Board(App):
         self.last_sync = time.monotonic()
         if result.changes:
             self.last_change = result.changes[-1]
+        self.feature_changes.update(result.by_feature)
         self.failures, self.warnings = result.failures, result.warnings
         self.refresh_screens()
         self.action_refresh()

@@ -615,6 +615,98 @@ class ScreensTest(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(shown, notes(app))
                 self.assertFalse(shown[0].markup)
 
+    async def test_feature_sync_now_updates_header(self):
+        done = subprocess.CompletedProcess(
+            [], 0, f"task 1: pr-review -> merged\nfeature: todo -> done {EVIL}\nok\n", "")
+        with workspaces({"alpha": {"feat": {"tasks": {"1": {"stage": "pr-review"}}}}}), \
+                mock.patch.object(board_sync, "sync_now", return_value=done):
+            async with board.Board().run_test(size=(160, 40)) as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                self.assertIn("not synced yet", header_text(app))
+                await pilot.press("S")
+                await settle(pilot)
+                self.assertIn("synced 0s ago", header_text(app))
+                self.assertIn(f"last change: feat: feature: todo -> done {EVIL}", header_text(app))
+
+    async def test_feature_sync_now_stderr_warning(self):
+        done = subprocess.CompletedProcess([], 0, "task 2: pr-review -> merged\n", f"gh pr view failed {EVIL}\n")
+        with workspaces({"alpha": {"feat": {}}}), mock.patch.object(board_sync, "sync_now", return_value=done):
+            async with board.Board().run_test() as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                app.clear_notifications()
+                await pilot.press("S")
+                await settle(pilot)
+                warned = [n for n in app._notifications if f"gh pr view failed {EVIL}" in n.message]
+                self.assertTrue(warned, notes(app))
+                self.assertEqual((warned[0].severity, warned[0].markup), ("warning", False))
+                self.assertTrue([n for n in app._notifications if "task 2: pr-review -> merged" in n.message],
+                                notes(app))
+
+    async def test_feature_footer_keeps_own_change(self):
+        spec = {"alpha": {"feat": {}, "other": {}}, "beta": {"feat": {}}}
+        with workspaces(spec) as root:
+            def tick(*changed):
+                result = board_sync.TickResult()
+                for ws, name, line in changed:
+                    done = subprocess.CompletedProcess([], 0, line + "\n", "")
+                    with mock.patch.object(agterm, "run_flowy_state", return_value=done):
+                        board_sync._sync_feature({"_dir": root / ws / "features" / name}, "prs.json", 5, result)
+                return result
+
+            async with board.Board().run_test() as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+
+                def footer():
+                    return app.screen.query_one("#change", Static).render().plain
+
+                app.on_sync_result(tick(("alpha", "feat", f"task 1: {EVIL}"), ("alpha", "other", "task 2: x")))
+                await settle(pilot)
+                self.assertEqual(footer(), f"last auto-sync change: feat: task 1: {EVIL}")
+                app.on_sync_result(tick(("alpha", "other", "task 3: y"), ("beta", "feat", "task 4: z")))
+                await settle(pilot)
+                self.assertEqual(footer(), f"last auto-sync change: feat: task 1: {EVIL}")
+
+    async def test_failed_group_hint_rows(self):
+        stages = ("failed", "blocked", "stalled", "todo")
+        tasks = {str(n): {"stage": stage} for n, stage in enumerate(stages, 1)}
+        with workspaces({"alpha": {"feat": {"tasks": tasks}}}):
+            async with board.Board().run_test() as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                self.assertEqual([k for k in keys(app) if k.startswith("g:hint:")],
+                                 ["g:hint:1", "g:hint:2", "g:hint:3"])
+                await self.assert_notifies(pilot, "t", "task 13")
+
+    async def test_u_opens_only_the_pr(self):
+        spec = {"alpha": {"feat": {"github_repo": "owner/repo", "tasks": {"1": {"stage": "todo", "issue": 8}}}},
+                "bad": {"feat": {"github_repo": "not a repo", "_github_repo": None,
+                                 "tasks": {"1": {"stage": "pr-review", "pr": 7, "issue": 8}}}}}
+        for ws, text in (("alpha", "no PR yet"), ("bad", "cannot open PR")):
+            with self.subTest(ws=ws), workspaces({ws: spec[ws]}), \
+                    mock.patch.object(board_links, "open_url") as open_url:
+                async with board.Board().run_test() as pilot:
+                    await open_feature(pilot)
+                    app = pilot.app
+                    await highlight(pilot, "t:1")
+                    for screen in ("FeatureScreen", "TaskScreen"):
+                        self.assertEqual(screen_name(app), screen)
+                        app.clear_notifications()
+                        await self.assert_notifies(pilot, "u", text)
+                        if text != "no PR yet":
+                            self.assertNotIn("no PR yet", " ".join(notes(app)))
+                        await pilot.press("enter")
+                        await settle(pilot)
+                    open_url.assert_not_called()
+
+    async def test_release_ready_next_hint(self):
+        with workspaces({"alpha": {"feat": {"tasks": {"1": {"stage": "release-ready", "pr": 7}}}}}):
+            async with board.Board().run_test(size=(160, 40)) as pilot:
+                await open_task(pilot)
+                self.assertIn("merge the PR (u), then release the feature", static_text(pilot.app))
+
     async def test_feature_sync_now_failure(self):
         failures = ((subprocess.CompletedProcess([], 1, "", "gh: not logged in\n"), "gh: not logged in"),
                     (subprocess.TimeoutExpired("flowy-state", 60), "timed out"),
@@ -657,7 +749,7 @@ class ScreensTest(unittest.IsolatedAsyncioTestCase):
                 await highlight(pilot, "t:1")
                 await pilot.press("enter")
                 await settle(pilot)
-                self.assertIn("synced", header_text(app))
+                self.assertIn("last change: feat: task 1: testing", header_text(app))
                 set_stage("merged")
                 await pilot.press("g")
                 await settle(pilot)
