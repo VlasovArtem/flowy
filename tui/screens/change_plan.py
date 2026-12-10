@@ -85,10 +85,11 @@ class ChangePlanDialog(ModalScreen):
         writer = session_cell(self.app, orchestrator_session(self.st))
         numbers = sorted(filter(has_number, tasks), key=task_order)
         with Vertical(classes="dialog"):
-            yield Static(Text(f"Change the plan of {self.st['feature']}\n"))
-            with Horizontal(id="tabs"):
-                yield Button("a · Add task", id="add-mode")
-                yield Button("e · Revise plan", id="revise-mode")
+            with Vertical(classes="head"):
+                yield Static(Text(f"Change the plan of {self.st['feature']}\n"))
+                with Horizontal(id="tabs"):
+                    yield Button("a · Add task", id="add-mode")
+                    yield Button("e · Revise plan", id="revise-mode")
             with VerticalScroll(classes="body"):
                 with Vertical(id="add"):
                     yield Static("Task title")

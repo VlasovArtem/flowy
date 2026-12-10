@@ -33,7 +33,6 @@ class AnswerDialog(ModalScreen):
 
     DEFAULT_CSS = """
     AnswerDialog { align: center middle; }
-    AnswerDialog > .dialog { width: 90; }
     AnswerDialog RadioSet { width: 100%; }
     """
     BINDINGS = [

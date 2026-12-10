@@ -1499,10 +1499,21 @@ class DesignTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(label.render().plain.strip(), f"empty label above {field}")
             self.assertLessEqual(label.region.bottom, field.region.y, f"label of {field} is not above it")
 
+    async def assert_scrolls(self, pilot):
+        """The body overflows and scrolling it brings its last child into view."""
+        app = pilot.app
+        body = app.screen.query_one(".body")
+        self.assertGreater(body.max_scroll_y, 0, f"body {body.region} never scrolls")
+        body.scroll_end(animate=False, immediate=True)
+        await pilot.pause()
+        last = [w for w in body.query(Static) if w.region.area or w.virtual_region.area][-1]
+        self.assertTrue(body.region.overlaps(last.region), f"last body child {last} at {last.region}")
+        self.assertGreater(app.screen.find_widget(last).visible_region.area, 0)
+
     async def test_dialog_buttons_visible(self):
         tasks = {str(n): {"stage": "todo", "title": f"task {n}"} for n in range(1, 14)}
         spec = {"alpha": {"feat": {"stage": "in-progress", "tasks": tasks,
-                                   "needs": [board_need(options=["Soft", "Hard"])]}}}
+                                   "needs": [board_need(text="line\n" * 40, options=["Soft", "Hard"])]}}}
         dry = state_result("".join(f"gh issue close {n} -R owner/repo\n" for n in range(40)) + "expect abc\n")
         for size in ((143, 34), (100, 30)):
             with self.subTest(size=size), workspaces(spec), \
@@ -1518,6 +1529,11 @@ class DesignTest(unittest.IsolatedAsyncioTestCase):
                         with self.subTest(mode):
                             self.assertEqual(screen_name(app), name)
                             self.assert_dialog(app)
+                            self.assertLessEqual(app.screen.query_one(".body").region.bottom,
+                                                 app.screen.query_one(".fixed").region.y)
+                            if mode != "revise":  # revise is short enough to fit
+                                await self.assert_scrolls(pilot)
+                                self.assert_dialog(app)
                             if name == "ChangePlanDialog":
                                 tabs = [app.screen.query_one(f"#{m}-mode").region for m in ("add", "revise")]
                                 self.assertFalse(tabs[0].intersection(tabs[1]), tabs)
@@ -1532,6 +1548,94 @@ class DesignTest(unittest.IsolatedAsyncioTestCase):
                         await open_row(pilot, "n:feat:q1")
                         self.assertEqual(screen_name(app), "AnswerDialog")
                         self.assert_dialog(app)
+                        await self.assert_scrolls(pilot)
+
+    async def test_short_dialog_fits_its_content(self):
+        spec = {"alpha": {"feat": {"needs": [board_need(options=["Soft", "Hard"])]}}}
+        with workspaces(spec), mock.patch.object(agterm, "has_agterm", return_value=True):
+            async with board.Board().run_test(size=(143, 50)) as pilot:
+                await open_inbox(pilot)
+                await open_row(pilot, "n:feat:q1")
+                body = pilot.app.screen.query_one(".body")
+                self.assertEqual(body.max_scroll_y, 0)
+                preview = pilot.app.screen.query_one("#preview")
+                self.assertEqual(body.region.bottom, preview.region.bottom, "blank rows under the content")
+
+    async def test_close_busy_and_failure_visible(self):
+        spec = {"alpha": {"feat": {"stage": "in-progress", "tasks": {"1": {"stage": "todo"}}}}}
+        dry = state_result("".join(f"gh issue close {n} -R owner/repo\n" for n in range(40)) + "expect abc\n")
+        failed = state_result("".join(f"FAILED gh issue close {n}\n" for n in range(20)), code=1)
+        for size in ((143, 34), (100, 30)):
+            release = threading.Event()
+
+            def run_state(fdir, *args, **kwargs):
+                if "--dry-run" in args:
+                    return dry
+                release.wait(5)
+                return failed
+
+            with self.subTest(size=size), workspaces(spec), \
+                    mock.patch.object(agterm, "run_flowy_state", side_effect=run_state):
+                async with board.Board().run_test(size=size) as pilot:
+                    await open_feature(pilot)
+                    await pilot.press("X")
+                    await settle(pilot)
+                    app = pilot.app
+                    for selector in ("#busy", "#error-box"):  # no blank rows while there is nothing to show
+                        self.assertEqual(app.screen.query_one(selector).region.height, 0, selector)
+                    await pilot.press("ctrl+s")
+                    await pilot.pause()
+                    try:
+                        busy = app.screen.query_one("#busy")
+                        self.assertTrue(fully_visible(app, busy), f"closing… at {busy.region}")
+                        self.assertIn("closing…", region_text(app, busy.region))
+                    finally:
+                        release.set()
+                    await settle(pilot)
+                    error = app.screen.query_one("#error")
+                    self.assertIn("FAILED gh issue close 0", region_text(app, app.screen.region))
+                    box = error.parent
+                    self.assertTrue(fully_visible(app, box), f"failure at {box.region}")
+                    box.scroll_end(animate=False, immediate=True)
+                    await pilot.pause()
+                    self.assertIn("FAILED gh issue close 19", region_text(app, box.region))
+                    for button in app.screen.query(Button):
+                        self.assertTrue(fully_visible(app, button), button.region)
+
+    async def test_dialog_border_and_width(self):
+        spec = {"alpha": {"feat": {"stage": "in-progress", "needs": [board_need(options=["Soft", "Hard"])]}}}
+        with workspaces(spec), mock.patch.object(agterm, "has_agterm", return_value=True), \
+                mock.patch.object(agterm, "run_flowy_state", return_value=state_result("expect abc\n")):
+            async with board.Board().run_test(size=(143, 34)) as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                for key, colour in (("a", "primary"), ("X", "error")):
+                    await pilot.press(key)
+                    await settle(pilot)
+                    with self.subTest(key=key):
+                        dialog = app.screen.query_one(".dialog")
+                        self.assertEqual(dialog.styles.border_top[1].hex, app.get_css_variables()[colour])
+                        self.assertEqual(dialog.region.width, 100)
+                    await pilot.press("escape")
+                    await settle(pilot)
+                await pilot.press("i")
+                await settle(pilot)
+                await open_row(pilot, "n:feat:q1")
+                self.assertEqual(app.screen.query_one(".dialog").region.width, 90)
+
+    async def test_header_long_crumbs_keep_status(self):
+        ws, name = "customer-service-" + "w" * 40, "adr-0005-headless-coordinator-" + "f" * 40
+        with workspaces({ws: {name: {}}}):
+            async with board.Board().run_test(size=(100, 30)) as pilot:
+                await open_feature(pilot, name)
+                app = pilot.app
+                self.assertEqual(screen_name(app), "FeatureScreen")
+                status = app.screen.query_one("#status").render().plain
+                shown = region_text(app, header(app).region)
+                self.assertIn("auto-sync 10s", status)
+                self.assertIn(status, shown)
+                self.assertIn("flowy board › ", shown)
+                self.assertIn("…", shown)
 
 
 if __name__ == "__main__":
