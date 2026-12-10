@@ -11,6 +11,7 @@ import pathlib
 import subprocess
 import sys
 
+from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.widgets import DataTable, Footer, Header, Static
@@ -19,8 +20,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import agterm  # noqa: E402
 import board_links  # noqa: E402
-from board_model import (DEFAULT_STALE_AFTER, LABEL, WORKSPACES, esc, load_features, needs_for,  # noqa: E402
-                         stage_cell, task_order)
+from board_model import (DEFAULT_STALE_AFTER, HIDDEN_STAGES, LABEL, WORKSPACES, esc, load_features,  # noqa: E402
+                         needs_for, open_needs, stage_cell, task_order)
 
 FEATURES = WORKSPACES  # shown when there is nothing yet
 STATUS_GLYPH = {"blocked": "[b red]◆ waiting[/]", "active": "[green]▶ running[/]",
@@ -82,7 +83,7 @@ class Board(App):
                 st["feature"] = f"{st['_ws']}:{st['feature']}"
         self.live, self.live_complete = agterm.live_snapshot()
         for st in self.features:  # fold open the features that wait on the developer
-            if st.get("needs") and st["feature"] not in self.user_collapsed:
+            if open_needs(st) and st["feature"] not in self.user_collapsed:
                 self.expanded.add(st["feature"])
         self.render_table()
 
@@ -102,17 +103,17 @@ class Board(App):
                 keep = None
         t.clear()
         self.rows.clear()
-        feats = sorted(self.features, key=lambda s: (not s.get("needs"), s.get("stage") == "released", s["feature"]))
+        feats = sorted(self.features, key=lambda s: (not open_needs(s), s.get("stage") in HIDDEN_STAGES, s["feature"]))
         waiting = 0
         for st in feats:
-            if st.get("stage") == "released" and not self.show_released:
+            if st.get("stage") in HIDDEN_STAGES and not self.show_released:
                 continue
-            if self.only_needs and not st.get("needs"):
+            if self.only_needs and not open_needs(st):
                 continue
-            waiting += bool(st.get("needs"))
+            waiting += bool(open_needs(st))
             name = st["feature"]
             tasks = st.get("tasks") or {}
-            done = sum(1 for x in tasks.values() if x.get("stage") in ("release-ready", "released"))
+            done = sum(1 for x in tasks.values() if x.get("stage") in ("release-ready", "merged", "released"))
             fneeds = needs_for(st, None)
             budget = st.get("budget_usd")
             cost = f"${st['_cost']:.2f}" + (f" / ${budget:.0f}" if budget else "")
@@ -126,7 +127,7 @@ class Board(App):
                 label += f"  {f_link}"
             if st.get("legacy"):
                 label += "  [dim](state.md only)[/]"
-            mark = "[b red]●[/]" if st.get("needs") else " "
+            mark = "[b red]●[/]" if open_needs(st) else " "
             orch = self.feature_session(st)
             t.add_row(mark, label, LABEL.get(st.get("stage")) or esc(st.get("stage") or "?"),
                       f"{done}/{len(tasks)} tasks" if tasks else "-", self.session_cell(orch), cost,
@@ -165,7 +166,7 @@ class Board(App):
         cur = self.current()
         w = self.query_one("#detail", Static)
         if not cur:
-            w.update("No features yet. flowy-feature creates them in " + esc(FEATURES))
+            w.update(Text(f"No features yet. flowy-feature creates them in {FEATURES}"))
             return
         st, n = cur
         if n is None:
@@ -175,7 +176,7 @@ class Board(App):
                      f"folder: {esc(st['_dir'])}"]
             lines += board_links.detail_links("feature", st)
             lines += [f"[red]●[/] {esc(x['text'])}" + (f" (task {esc(x['task'])})" if x.get("task") else "")
-                      for x in st.get("needs", [])]
+                      for x in open_needs(st)]
         else:
             task = st["tasks"][n]
             lines = [f"[b]{esc(st['feature'])} #{esc(n)}[/] {esc(task.get('title') or '')}"
@@ -184,7 +185,8 @@ class Board(App):
             lines += board_links.detail_links("task", st, task)
             if task.get("note"):
                 lines.append(esc(task["note"]))
-        w.update("\n".join(lines))
+        # a rich Text: Textual would parse a str with its own markup, which esc does not cover
+        w.update(Text.from_markup("\n".join(lines), emoji=False))
 
     def on_data_table_row_highlighted(self, _event) -> None:
         self.update_detail()
@@ -234,21 +236,24 @@ class Board(App):
         st, _ = cur
         self.jump(self.feature_session(st), f"feature {st['feature']}")
 
+    def warn(self, message: str, severity: str = "warning") -> None:
+        """Notify with plain text: dynamic values are never parsed as markup."""
+        self.notify(message, severity=severity, markup=False)
+
     def jump(self, sid: str | None, what: str) -> None:
         if not sid:
-            self.notify(esc(f"{what} has no session yet"), severity="warning")
-        elif sid.upper() not in self.live:
-            self.notify(esc(f"{what}: session {sid[:8]} is closed (resume from the feature's orchestrator)"),
-                        severity="warning")
+            self.warn(f"{what} has no session yet")
+        elif not agterm.is_live(self.live.get(sid.upper())):
+            self.warn(f"{what}: session {sid[:8]} is closed (resume from the feature's orchestrator)")
         elif not agterm.jump(sid, self.live):
-            self.notify(esc(f"could not select session {sid[:8]}"), severity="error")
+            self.warn(f"could not select session {sid[:8]}", "error")
 
     def task_dir(self, st: dict, n: str | None) -> pathlib.Path:
         return st["_dir"] / "tasks" / n if n else st["_dir"]
 
     def overlay(self, path: pathlib.Path, kind: str) -> None:
         if not path.exists():
-            self.notify(esc(f"{path.name} does not exist yet"), severity="warning")
+            self.warn(f"{path.name} does not exist yet")
         elif not agterm.overlay(path, kind):
             self.notify("agterm refused the overlay (another one open? ⌘W closes it)", severity="error")
 
@@ -281,7 +286,7 @@ class Board(App):
         out = subprocess.run(["git", "-C", repo, "diff", "--no-color", f"origin/{base}...{task['branch']}"],
                              capture_output=True, text=True)
         if out.returncode != 0:
-            self.notify(esc(out.stderr.strip()[:200] or "git diff failed"), severity="error")
+            self.warn(out.stderr.strip()[:200] or "git diff failed", "error")
             return
         self.overlay(agterm.write_temp(f"flowy board-{st['feature']}-{n}.diff", out.stdout or "(no changes)\n"), "text")
 
@@ -304,7 +309,7 @@ class Board(App):
         if not url:
             return
         if not board_links.open_url(url):
-            self.notify(esc(f"Could not open URL: {url}"), severity="error")
+            self.warn(f"Could not open URL: {url}", "error")
 
 
 if __name__ == "__main__":
