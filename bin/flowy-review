@@ -6,6 +6,8 @@ Subcommands:
   profile <level>               convert a flowy review level (fast | standard | heavy) to a revmux profile
   level <profile>               convert a revmux profile back to a flowy review level
   run [options]                 prepare revmux context under <task-dir>/.run/revmux and run revmux
+                                --accepted <file>: findings accepted in earlier rounds, copied to
+                                context/accepted-findings.md for a follow-up round to check
 
 Config in flowy.yaml (all optional):
   review:
@@ -210,6 +212,12 @@ def cmd_run(args):
     feature_dir = pathlib.Path(args.feature_dir).resolve() if args.feature_dir else task_dir.parent.parent
     base = args.base or load_git_base(cwd=repo)
 
+    accepted = ""
+    if args.accepted is not None:
+        accepted = read_text(args.accepted)
+        if not accepted:
+            sys.exit(f"flowy-review: --accepted file is missing or empty: {args.accepted}")
+
     tasks_dir = task_dir / ".run" / "revmux"
     tasks_dir.mkdir(parents=True, exist_ok=True)
 
@@ -266,6 +274,11 @@ def cmd_run(args):
     if diff_stat:
         scope_parts.append(f"## Diff stat\n\n```\n{diff_stat}\n```\n")
     scope_parts.append(CALLER_TRACE_NOTE)
+    if accepted:
+        scope_parts.append(
+            "## Accepted findings from earlier rounds\n\n"
+            "Check that each fix closes its finding: see `context/accepted-findings.md`.\n"
+        )
     pathlib.Path(paths["scope"]).write_text("\n".join(scope_parts))
 
     # 3. goal.md (inline task plan; reference full feature specs in context/ to avoid prompt bloat)
@@ -301,6 +314,8 @@ def cmd_run(args):
     for src, dest_name in ((plan_file, "0_plan.md"), (specs_file, "0_specs.md")):
         if src.is_file():
             shutil.copy2(src, context_dir / dest_name)
+    if accepted:
+        shutil.copyfile(args.accepted, context_dir / "accepted-findings.md")
 
     # Build revmux invocation
     use_no_tui = bool(args.no_tui or rm_cfg.get("no_tui") or not sys.stdout.isatty())
@@ -395,6 +410,7 @@ def main():
     p_run.add_argument("--workdir", help="git repository working directory")
     p_run.add_argument("--base", help="git base branch (default: flowy.yaml git.base)")
     p_run.add_argument("--range", help="explicit git diff range (e.g. for fix rounds)")
+    p_run.add_argument("--accepted", help="file with the findings accepted in earlier rounds")
     p_run.add_argument("--task-name", help="revmux --task name")
     p_run.add_argument("--round", help="revmux --run round name (default: next rN)")
     p_run.add_argument("--no-tui", action="store_true", help="disable revmux TUI")

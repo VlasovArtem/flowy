@@ -341,5 +341,33 @@ class FlowyCostTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
 
 
+class FindingsVerdictTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.d = Path(self.tmp.name)
+
+    def add(self, *extra):
+        return subprocess.run([str(BIN / "flowy-findings"), "add", str(self.d), "--stage", "review-r1", "--reviewer", "r",
+                               "--severity", "major", "--status", "dropped", *extra], capture_output=True, text=True)
+
+    def rows(self):
+        path = self.d / "findings.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_verdict_recorded_and_validated(self):
+        r = self.add("--verdict", "refuted")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([row.get("verdict") for row in self.rows()], ["refuted"])
+
+        r = self.add("--verdict", "maybe")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(len(self.rows()), 1)
+
+        r = self.add()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("verdict", self.rows()[-1])
+
+
 if __name__ == "__main__":
     unittest.main()

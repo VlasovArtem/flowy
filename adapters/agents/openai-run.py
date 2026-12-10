@@ -38,13 +38,30 @@ def main():
     base = os.environ.get("FLOWY_BASE") or subprocess.run(
         [str(pathlib.Path(__file__).resolve().parents[2] / "bin/flowy"), "ws", "git.base"],
         capture_output=True, text=True).stdout.strip() or "main"
-    diff = subprocess.run(["git", "diff", f"origin/{base}...HEAD"], capture_output=True, text=True).stdout
+    given = re.search(r"^RANGE:[ \t]*(\S+)[ \t]*$", brief, re.M)
+    if given:
+        rng = given.group(1)
+        if rng.startswith("-"):
+            sys.exit(f"openai-run: RANGE must be a revision range, not an option: {rng}")
+        r = subprocess.run(["git", "diff", rng, "--"], capture_output=True, text=True)
+        if r.returncode or not r.stdout.strip():
+            sys.exit(f"openai-run: no diff for RANGE {rng}: {r.stderr.strip() or 'empty diff'}")
+        diff = r.stdout
+    else:
+        rng = f"origin/{base}...HEAD"
+        diff = subprocess.run(["git", "diff", rng], capture_output=True, text=True).stdout
+    accepted = ""
+    m = re.search(r"^ACCEPTED:[ \t]*(\S+)[ \t]*$", brief, re.M)
+    if m and m.group(1) != "none":
+        accepted = read(m.group(1))
+        if not accepted.strip():
+            sys.exit(f"openai-run: ACCEPTED file is missing or empty: {m.group(1)}")
     parts = [("BRIEF", brief)]
     for name in ("AGENTS.md", "CLAUDE.md"):
         if os.path.exists(name):
             parts.append((name, read(name)))
     parts += [("TASK PLAN", read(task / "0_plan.md")), ("FEATURE SPECS", read(task.parent.parent / "0_specs.md")),
-              (f"DIFF origin/{base}...HEAD", diff)]
+              ("ACCEPTED FINDINGS", accepted), (f"DIFF {rng}", diff)]
     text = "\n\n".join(f"===== {k} =====\n{v}" for k, v in parts if v)[:LIMIT]
     body = {"model": a.model, "input": text + "\n\nYou cannot run tools or open files: answer from the material above. "
             "Return only the content of the output file."}
