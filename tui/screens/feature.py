@@ -1,0 +1,154 @@
+"""The Feature screen: its tasks grouped Failed / Active / Merged, and sync now."""
+from __future__ import annotations
+
+import subprocess
+
+from rich.text import Text
+from textual import work
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.widgets import Footer, Static
+
+import board_links
+import board_sync
+from board_links import esc
+from board_model import (DEFAULT_STALE_AFTER, feature_header, open_needs, stage_cell, task_group, task_order)
+
+from .base import (BoardScreen, FeatureScreenBase, GroupedTable, orchestrator_session, repo_name, rich_text,
+                   session_cell)
+from .task import TaskScreen
+
+GROUPS = {"failed": "FAILED / BLOCKED / STALLED", "active": "ACTIVE", "merged": "MERGED", "hidden": "CLOSED"}
+HINT = "p plan · s specs · S sync now · a add task · e revise plan · f orchestrator · R release · x close"
+
+
+class FeatureScreen(FeatureScreenBase, BoardScreen):
+    COLUMNS = ("#", "Task", "Stage", "PR", "Issue", "Session")
+    BINDINGS = [
+        Binding("enter", "open", "Open"),
+        Binding("escape", "app.pop_screen", "Back"),
+        Binding("p", "view('1_plan.md')", "Plan"),
+        Binding("s", "view('0_specs.md')", "Specs"),
+        Binding("S", "sync_now", "Sync now"),
+        Binding("f", "orchestrator", "Orchestrator"),
+        Binding("j", "jump", "Session"),
+        Binding("d", "diff", "Diff"),
+        Binding("u", "open_link", "Open URL"),
+        Binding("h", "toggle_released", "Closed"),
+        Binding("i", "later('task 10')", "Inbox"),
+        Binding("a", "later('task 13')", "Add task", show=False),
+        Binding("e", "later('task 13')", "Revise plan", show=False),
+        Binding("R", "later('task 12')", "Release", show=False),
+        Binding("x", "later('task 12')", "Close", show=False),
+    ]
+
+    def compose(self) -> ComposeResult:
+        yield Static("", id="header", markup=False)
+        yield Static(Text(HINT), id="hint")
+        yield GroupedTable(cursor_type="row", zebra_stripes=True)
+        yield Static("", id="detail")
+        yield Static("", id="change", markup=False)
+        yield Footer()
+
+    def refresh_data(self) -> None:
+        self.reload()
+        st = self.st
+        info = feature_header(st)
+        issue = board_links.feature_cell({**st, "github_repo": repo_name(st)})
+        title = " ".join(x for x in (esc(st.get("ticket") or ""), f"[b]{esc(info['title'])}[/]", issue) if x)
+        facts = (f"orchestrator: {session_cell(self.app, orchestrator_session(st))}  tasks {info['tasks']}"
+                 f"  cost {info['cost']}  phase {esc(info['phase'])}  updated {esc(info['updated'])}")
+        where = f"flowy board › {st['_ws']} › {st['feature']}  synced {self.app.synced}"
+        self.query_one("#header", Static).update(Text("\n").join(
+            [Text(where), rich_text(title), rich_text(facts), Text(self.app.sync_status())]))
+        self.fill(*self.rows())
+        change = self.app.last_change
+        mine = change.startswith(f"{st['_dir'].name}: ")
+        self.query_one("#change", Static).update(Text(f"last auto-sync change: {change}" if mine else ""))
+
+    def rows(self) -> tuple[list[tuple[str, list[str]]], str | None]:
+        """The table's rows and the first task's key."""
+        tasks = self.st.get("tasks") or {}
+        groups: dict[str, list[str]] = {g: [] for g in GROUPS}
+        for n in sorted(tasks, key=task_order):
+            groups[task_group(tasks[n])].append(n)
+        if not self.app.show_released:
+            groups["hidden"] = []
+        rows, first = [], None
+        for group, numbers in groups.items():
+            if not numbers:
+                continue
+            rows.append((f"g:{group}", ["", f"[b]{GROUPS[group]} ({len(numbers)})[/]", "", "", "", ""]))
+            for n in numbers:
+                first = first or f"t:{n}"
+                rows.append((f"t:{n}", self.task_row(n, tasks[n])))
+                if tasks[n].get("stage") == "failed":
+                    rows.append((f"g:hint:{n}", ["", "[dim]t retry · x close[/]", "", "", "", ""]))
+        return rows, first
+
+    def task_row(self, n: str, task: dict) -> list[str]:
+        repo = repo_name(self.st)
+        stage = stage_cell(task, self.app.live, self.app.live_complete,
+                           self.st.get("_stale_after", DEFAULT_STALE_AFTER))
+        links = [board_links.task_cell({key: task.get(key)}, repo) for key in ("pr", "issue")]
+        return [esc(n), esc(task.get("title") or "-"), stage, *links, session_cell(self.app, task.get("session"))]
+
+    def current(self) -> tuple[str, dict] | None:
+        key = self.current_key()
+        n = key[2:] if key and key.startswith("t:") else None
+        task = (self.st.get("tasks") or {}).get(n)
+        return None if task is None else (n, task)
+
+    def update_panel(self) -> None:
+        lines = [f"[red]●[/] {esc(x['text'])}" + (f" (task {esc(x['task'])})" if x.get("task") else "")
+                 for x in open_needs(self.st)]
+        if not self.st.get("tasks"):
+            lines.insert(0, "No tasks yet.")
+        self.query_one("#detail", Static).update(rich_text("\n".join(lines)))
+
+    # ---------- actions ----------
+    def action_open(self) -> None:
+        cur = self.current()
+        if cur:
+            self.app.push_screen(TaskScreen(self.st, cur[0]))
+
+    def action_view(self, name: str) -> None:
+        self.view_file(self.st["_dir"] / name)
+
+    def action_orchestrator(self) -> None:
+        sid, what = orchestrator_session(self.st), f"feature {self.st['feature']}"
+        self.jump_to(sid, f"{what} has no session yet",
+                     f"{what}: session {str(sid)[:8]} is closed (resume from the feature's orchestrator)")
+
+    def action_jump(self) -> None:
+        cur = self.current()
+        if cur:
+            self.jump_task(cur[1])
+
+    def action_diff(self) -> None:
+        cur = self.current()
+        if cur:
+            self.diff_task(*cur)
+
+    def action_open_link(self) -> None:
+        cur = self.current()
+        if cur:
+            self.open_task_url(cur[1])
+
+    def action_sync_now(self) -> None:
+        self.warn(f"syncing {self.st['feature']}…", "information")
+        self._sync_now(self.st)
+
+    @work(thread=True)
+    def _sync_now(self, st: dict) -> None:
+        try:
+            done = board_sync.sync_now(st)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+            self.app.call_from_thread(self.warn, f"sync failed: {e}", "error")
+            return
+        if done.returncode != 0:
+            message = done.stderr.strip()[-300:] or f"exit {done.returncode}"
+            self.app.call_from_thread(self.warn, f"sync failed: {message}", "error")
+            return
+        self.app.call_from_thread(self.warn, done.stdout.strip() or "synced", "information")
+        self.app.call_from_thread(self.app.action_refresh)

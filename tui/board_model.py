@@ -20,6 +20,7 @@ HIDDEN_STAGES = ("released", "closed")
 PROCESSING_STAGES = ("planning", "decomposition", "in-progress")
 BLOCKED_TASK_STAGES = ("failed", "blocked", "stalled")
 DEFAULT_STALE_AFTER = timedelta(minutes=30)
+TIMELINE = ["todo", "implementation", "ai-review", "pr-review", "testing", "merged", "released"]
 LABEL = {"todo": "To Do", "planning": "Planning", "decomposition": "Decomposition",
          "in-progress": "In progress", "implementation": "Implementation", "ai-review": "AI review",
          "pr-review": "PR review", "testing": "Testing", "release-ready": "Release Ready", "merged": "Merged",
@@ -181,3 +182,45 @@ def task_order(k: str) -> tuple:
 
 def needs_for(st: dict, task: str | None) -> list[dict]:
     return [n for n in open_needs(st) if (n.get("task") or None) == task]
+
+
+def task_group(task: dict) -> str:
+    """failed | active | merged | hidden."""
+    stage = task.get("stage")
+    if stage in BLOCKED_TASK_STAGES:
+        return "failed"
+    if stage in ("merged", "released"):
+        return "merged"
+    return "hidden" if stage == "closed" else "active"
+
+
+def timeline(task: dict) -> list[tuple[str, str]]:
+    """(label, "done" | "current" | "todo") per step. A stage off the TIMELINE takes the current step's place.
+    Labels of unknown stages are raw: escape them before using them as markup."""
+    stage = task.get("stage") or "todo"
+    labels = [LABEL[s] for s in TIMELINE]
+    if stage in TIMELINE:
+        at = TIMELINE.index(stage)
+    else:
+        # state keeps no history: a PR proves the steps before PR review
+        reached = "merged" if stage == "release-ready" else "pr-review" if task.get("pr") else "implementation"
+        at = TIMELINE.index(reached)
+        labels[at] = LABEL.get(stage) or str(stage)
+    return [(label, "done" if i < at else "current" if i == at else "todo") for i, label in enumerate(labels)]
+
+
+def feature_header(st: dict) -> dict:
+    """The Feature screen's header values, as plain text."""
+    groups = [task_group(t) for t in (st.get("tasks") or {}).values()]
+    budget = st.get("budget_usd")
+    return {"title": str(st.get("title") or st["feature"]),
+            "tasks": f"{groups.count('merged')} merged · {groups.count('failed')} failed"
+                     f" · {groups.count('active')} open",
+            "cost": f"${st.get('_cost', 0):.2f}" + (f" of ${budget:.0f}" if budget else ""),
+            "phase": str(st.get("phase") or LABEL.get(st.get("stage")) or st.get("stage") or "?"),
+            "updated": str(st.get("updated") or "-")}
+
+
+def task_cost(task_dir: pathlib.Path) -> float | None:
+    """The task's cost from its cost snapshots; None when it has none."""
+    return feature_cost(task_dir) if any(task_dir.glob("cost/*.json")) else None
