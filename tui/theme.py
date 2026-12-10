@@ -29,5 +29,4 @@ DataTable {{ width: 1fr; height: 1fr; }}
 .dialog .buttons {{ height: auto; align-horizontal: right; }}
 /* here, not in the dialogs' DEFAULT_CSS: app CSS beats it whatever the selector */
 CloseDialog > .dialog {{ border: solid $error; }}
-AnswerDialog > .dialog {{ width: 90; }}
 """

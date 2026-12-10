@@ -1,6 +1,7 @@
 """The board's agtermctl and flowy-state calls, and the only place it writes files."""
 from __future__ import annotations
 
+import contextlib
 import datetime
 import functools
 import json
@@ -214,8 +215,32 @@ def spawn_orchestrator(ws: str, st: dict, brief_path: pathlib.Path, *, run=subpr
 
 
 def plan_request(st: dict, rid: str, run=subprocess.run) -> tuple[str | None, str]:
-    """Start a plan-only session for request rid: (session id, "") or (None, why). Stub."""
-    return None, ""
+    """Start a plan-only session for request rid: (session id, "") or (None, why).
+
+    It is never recorded as the orchestrator; <F>/.run/plan-<rid>.session tells one to leave the request to it."""
+    repo = st.get("repo")
+    if not repo:
+        return None, "the feature has no repo"
+    if not re.fullmatch(r"r[0-9]+", rid):
+        return None, f"invalid request {rid!r}"
+    base = pathlib.Path(st["_dir"]) / ".run" / f"plan-{rid}"
+    try:
+        write_private(f"{base}.md", f"Plan-only session for feature {st['feature']}. Follow the Plan-only session "
+                                    f"section of flowy-feature for request {rid}.\n")
+    except OSError as e:
+        return None, str(e)
+    argv = [str(ROOT / "bin" / "flowy-spawn"), "--top", "--role", "orchestrator", "--step", "orchestrator",
+            "--profile", "coordinator", "--name", f"{st['feature']}-plan-{rid}", "--brief", f"{base}.md"]
+    env = {**os.environ, "FLOWY_WS": st["_ws"], "FLOWY_TASK_DIR": str(st["_dir"])}
+    done, error = _try(lambda: run(argv, cwd=repo, env=env, capture_output=True, text=True, timeout=60))
+    if done is None:
+        return None, error
+    sid = done.stdout.strip()
+    if not ADDRESS_RE.fullmatch(sid):
+        return None, "flowy-spawn printed no session id"
+    with contextlib.suppress(OSError):  # the session runs: reporting a failure would start a second one
+        write_private(f"{base}.session", f"{sid}\n")
+    return sid, ""
 
 
 def spawn_pr_fixer(ws: str, st: dict, n: str, *, run=subprocess.run) -> tuple[str | None, str]:
@@ -303,6 +328,13 @@ def _target(address: str, live: dict[str, dict], complete: bool, recent: bool = 
     else:
         up, sid = is_live(info), info["id"]  # the id agterm knows, not the conversation alias
     return f"{sid}:{pane or 'left'}" if up else None
+
+
+def tries_orchestrator(st: dict, live: dict[str, dict], complete: bool) -> bool:
+    """Whether a message would first be tried on the recorded orchestrator."""
+    orch = st.get("orchestrator") or {}
+    return bool(orch.get("session")) and _target(f"{orch['session']}:{orch.get('pane') or ''}", live, complete,
+                                                 recent_orchestrator(st)) is not None
 
 
 def _route(st: dict, text: str, to: str | None, kind: str, ref: str, live: dict[str, dict], complete: bool,

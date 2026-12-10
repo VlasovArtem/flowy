@@ -1,4 +1,4 @@
-"""The answer dialog of a question, and recording an answer through flowy-state."""
+"""The answer form of a question, and recording an answer through flowy-state."""
 from __future__ import annotations
 
 import pathlib
@@ -9,9 +9,8 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
-from textual.screen import ModalScreen
 from textual.widget import Widget
-from textual.widgets import Button, Input, RadioButton, RadioSet, Static
+from textual.widgets import Button, DataTable, Input, RadioButton, RadioSet, Static
 
 import agterm
 
@@ -30,56 +29,80 @@ def record_answer(st: dict, need_id: str, text: str) -> tuple[str | None, str]:
     return done.stdout.rstrip("\r\n"), ""
 
 
+SESSION_GONE = "Session gone? The board starts a new session and passes the answer in its brief."
+
+
 class AnswerForm(Widget):
-    """The answer to one question, beside the Inbox list (stub)."""
-
-    class Answered(Message):
-        def __init__(self, text: str) -> None:
-            super().__init__()
-            self.text = text
-
-    def __init__(self, st: dict, need: dict) -> None:
-        super().__init__()
-        self.st, self.need = st, need
-
-
-class AnswerDialog(ModalScreen):
-    """Dismisses with the answer text, or None when cancelled."""
+    """The answer to one question, beside the Inbox list; it posts Answered and sends nothing itself."""
 
     DEFAULT_CSS = """
-    AnswerDialog { align: center middle; }
-    AnswerDialog RadioSet { width: 100%; }
+    AnswerForm { height: 1fr; width: 1fr; }
+    AnswerForm > .body { height: 1fr; }
+    AnswerForm > .fixed { dock: bottom; height: auto; }
+    AnswerForm .buttons { height: auto; align-horizontal: right; }
+    AnswerForm RadioSet { width: 100%; }
+    AnswerForm #sends { height: auto; border: round $panel; padding: 0 1; }
     """
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel"),
+        Binding("escape", "leave", "Back to the list"),
         Binding("ctrl+s", "send", "Send"),
     ]
 
-    def __init__(self, st: dict, need: dict) -> None:
+    class Answered(Message):
+        def __init__(self, form: "AnswerForm", text: str) -> None:
+            super().__init__()
+            self.form, self.text = form, text
+            self.st, self.need = form.st, form.need  # of the need shown, whatever the list's cursor does
+
+    def __init__(self, st: dict, need: dict, head: Text, sending: bool = False) -> None:
         super().__init__()
-        self.st, self.need = st, need
+        self.st, self.need, self.head = st, need, head
         self.options = [str(o) for o in need.get("options") or []]
+        self.sending = sending
+        self._focus_wanted = False
 
     def compose(self) -> ComposeResult:
         # every dynamic value goes in as rich Text: Textual would parse a str as its own markup
-        task = f" · task {self.need['task']}" if self.need.get("task") else ""
-        with Vertical(classes="dialog"):
-            with VerticalScroll(classes="body"):
-                yield Static(Text(f"{self.st['feature']}{task}\n\n{self.need.get('text') or ''}\n"))
-                with RadioSet():
-                    for label in (*self.options, "Other"):
-                        yield RadioButton(Text(label))
-                yield Static("Other answer")
-                yield Input(placeholder="other answer", id="other")
-                yield Static("Note (optional)")
-                yield Input(placeholder="note (optional)", id="note")
+        with VerticalScroll(classes="body"):
+            yield Static(self.head, id="head")
+            yield Static(Text(f"{self.need.get('text') or ''}\n"), id="question")
+            with RadioSet():
+                for label in (*self.options, "Other"):
+                    yield RadioButton(Text(label))
+            yield Static("Other answer")
+            yield Input(placeholder="other answer", id="other")
+            yield Static("Note (optional)")
+            yield Input(placeholder="note (optional)", id="note")
+            with Vertical(id="sends"):
                 yield Static("", id="preview", markup=False)
-            with Horizontal(classes="fixed buttons"):
-                yield Button("Cancel", id="cancel")
-                yield Button("Send", id="send", variant="primary")
+                yield Static(Text(SESSION_GONE))
+        with Horizontal(classes="fixed buttons"):
+            yield Button("Jump to session", id="jump")
+            yield Button("Send answer ⌃s", id="send", variant="primary", disabled=self.sending)
 
     def on_mount(self) -> None:
         self.update_preview()
+        if self._focus_wanted:
+            self.call_after_refresh(self.focus_input)
+
+    def focus_input(self) -> None:
+        found = self.query(RadioSet)
+        if found:
+            found.first().focus()
+        else:  # not composed yet
+            self._focus_wanted = True
+
+    def refresh_need(self, st: dict, need: dict, head: Text) -> None:
+        """The same question as read again: what was typed stays."""
+        self.st, self.need, self.head = st, need, head
+        for widget in self.query("#head"):
+            widget.update(head)
+        self.update_preview()
+
+    def set_sending(self, sending: bool) -> None:
+        self.sending = sending
+        for button in self.query("#send"):
+            button.disabled = sending
 
     def answer(self) -> str:
         """The chosen option or the other text, with the note; "" while there is none."""
@@ -91,8 +114,9 @@ class AnswerDialog(ModalScreen):
         return f"{text} — {note}" if text and note else text
 
     def update_preview(self) -> None:
-        self.query_one("#preview", Static).update(
-            Text(f'SENDS flowy-msg send {self.need["to"]} "ANSWER {self.need["id"]}: {self.answer() or "…"}"'))
+        for preview in self.query("#preview"):
+            preview.update(
+                Text(f'SENDS flowy-msg send {self.need["to"]} "ANSWER {self.need["id"]}: {self.answer() or "…"}"'))
 
     def on_radio_set_changed(self, _event) -> None:
         self.update_preview()
@@ -101,13 +125,14 @@ class AnswerDialog(ModalScreen):
         self.update_preview()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
         if event.button.id == "send":
             self.action_send()
         else:
-            self.action_cancel()
+            self.screen.action_jump()
 
-    def action_cancel(self) -> None:
-        self.dismiss(None)
+    def action_leave(self) -> None:
+        self.screen.query_one(DataTable).focus()
 
     def action_send(self) -> None:
         text = self.answer()
@@ -116,4 +141,4 @@ class AnswerDialog(ModalScreen):
         elif not text:
             self.notify("choose an option or type an answer", severity="warning", markup=False)
         else:
-            self.dismiss(text)
+            self.post_message(self.Answered(self, text))

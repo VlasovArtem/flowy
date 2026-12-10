@@ -234,8 +234,8 @@ class BoardScreen(FlowyScreen):
             return None
         return t.coordinate_to_cell_key(t.cursor_coordinate).row_key.value
 
-    def fill(self, rows: list[tuple[str, list[str]]], default: str | None = None) -> None:
-        """Replace the table's (key, markup cells) rows, keeping the selected row."""
+    def fill(self, rows: list[tuple[str, list[str]]], default: str | None = None, height: int = 1) -> None:
+        """Replace the table's (key, markup cells) rows, keeping the selected row; headings are one line high."""
         t = self.query_one(DataTable)
         keep = self.current_key()
         t.clear(columns=True)
@@ -244,7 +244,7 @@ class BoardScreen(FlowyScreen):
         for i, label in enumerate(self.COLUMNS):
             t.add_column(label, width=width if i == self.TITLE_COLUMN else None)
         for key, cells in texts:
-            t.add_row(*cells, key=key)
+            t.add_row(*cells, key=key, height=1 if key.startswith("g:") else height)
         keys = [key for key, _ in rows]
         target = keep if keep in keys else default
         if target in keys:
