@@ -105,8 +105,11 @@ class TaskScreen(FeatureScreenBase):
             self.warn("no PR yet")
         elif not agterm.has_agterm(self.st["_ws"]):
             self.warn("needs agterm")
-        elif not self._spawning:
+        elif self._spawning:
+            self.warn("PR fixer already starting")
+        else:
             self._spawning = True
+            self.warn("starting PR fixer…", "information")
             self._fix_pr(self.st)
 
     @work(thread=True)

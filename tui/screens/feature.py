@@ -18,7 +18,7 @@ from board_model import (DEFAULT_STALE_AFTER, feature_header, open_needs, stage_
 
 from .base import (BoardScreen, FeatureScreenBase, GroupedTable, orchestrator_session, repo_name, rich_text,
                    session_cell)
-from .change_plan import ChangePlanDialog, report, send_request
+from .change_plan import ChangePlanDialog, has_number, report, send_request
 from .close import CloseDialog, failure, run_state
 from .confirm import ConfirmDialog
 from .task import TaskScreen
@@ -171,9 +171,23 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
             self.warn("needs agterm")
         elif not cur or task_group(cur[1]) != "failed":
             self.warn("retry: only failed, blocked or stalled tasks")
-        elif not self._retrying:
+        elif not has_number(cur[0]):
+            self.warn(f"retry: task {cur[0]} has no number")
+        elif self._retrying:
+            self.warn("retry already running")
+        elif rid := self.open_retry(int(cur[0])):
+            self.warn(f"retry already requested ({rid})")
+        else:
             self._retrying = True
+            self.warn(f"retrying task {cur[0]}…", "information")
             self._retry(self.st, int(cur[0]))
+
+    def open_retry(self, n: int) -> str | None:
+        """The id of the retry request for task n that the orchestrator has not handled yet."""
+        self.reload()
+        return next((r.get("id") for r in self.st.get("requests") or []
+                     if r.get("kind") == "retry" and r.get("status") == "open"
+                     and (r.get("payload") or {}).get("task") == n), None)
 
     @work(thread=True)
     def _retry(self, st: dict, n: int) -> None:

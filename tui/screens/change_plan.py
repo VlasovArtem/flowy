@@ -20,9 +20,14 @@ from .close import failure, run_state
 
 VERBS = {"add-task": "ADD-TASK", "revise-plan": "REVISE-PLAN", "retry": "RETRY"}
 KINDS = {"add": "add-task", "revise": "revise-plan"}
-WHAT_HAPPENS = ("WHAT HAPPENS\n"
+WHAT_HAPPENS = ("\nWHAT HAPPENS\n"
                 "The board writes nothing itself. It records the request and sends it to the orchestrator via "
-                "flowy-msg; the orchestrator writes tasks/<n>/0_plan.md and asks you to approve it.")
+                "flowy-msg; the orchestrator {} and asks you to approve it.")
+
+
+def has_number(n: str) -> bool:
+    """Whether the task key is a plain number: requests take no suffixed keys such as 2a."""
+    return n.isdecimal() and str(int(n)) == n
 
 
 def send_request(st: dict, kind: str, payload: dict) -> tuple[str | None, str, bool]:
@@ -88,13 +93,14 @@ class ChangePlanDialog(ModalScreen):
                 yield Input(placeholder="title", id="title")
                 yield Static("what")
                 yield TextArea(id="what")
-                for n in sorted(tasks, key=task_order):
+                for n in sorted(filter(has_number, tasks), key=task_order):
                     yield Checkbox(Text(f"depends on task {n}"), name=n)
                 yield Static(rich_text(f"Who writes the task plan: orchestrator session {writer}"))
+                yield Static(Text(WHAT_HAPPENS.format("writes tasks/<n>/0_plan.md")))
             with Vertical(id="revise"):
                 yield Static("what to change in the plan")
                 yield TextArea(id="text")
-            yield Static(Text("\n" + WHAT_HAPPENS))
+                yield Static(Text(WHAT_HAPPENS.format("revises 1_plan.md")))
             with Horizontal(id="buttons"):
                 yield Button("Cancel", id="cancel")
                 yield Button("Send", id="send", variant="primary")
