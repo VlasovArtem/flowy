@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""flowy-state <feature-dir> <command> ... : the machine-readable state of a feature (state.json),
+"""flowy-state <feature-dir> <command> ...
+flowy-state <workspace> <feature> <command> ... : the machine-readable state of a feature (state.json),
 read by the flowy board TUI. Agents write it only through this script (locked, atomic).
 
   init --title T [--ticket K] [--budget USD]   create state.json (keeps it if present); records repo
@@ -20,13 +21,14 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                fixing merged synced done (shown as Phase: in state.md)
   need <id> <text> [--task n]                  something waits on the developer (shown as ● in the board)
   done <id>                                    that thing is resolved
-  sync                                         reconcile state.json with GitHub PRs, session liveness,
-                                               feature stage, and state.md (gh and agtermctl run lock-free)
+  [<task>] sync                                reconcile state.json with GitHub PRs, session liveness,
+                                               feature stage, and state.md (gh, github.token_cmd, and
+                                               agtermctl run lock-free; optional <task> scopes to one task)
   show                                         print state.json
 
 Every write also regenerates the Phase: line and the task table of state.md (when present) from
 state.json; all other text of state.md is left alone. Lock wait: FLOWY_STATE_LOCK_TIMEOUT seconds (5);
-gh timeout for sync: FLOWY_GH_TIMEOUT seconds (10).
+gh and github.token_cmd timeout for sync: FLOWY_GH_TIMEOUT seconds (10).
 """
 import datetime, fcntl, json, math, os, pathlib, re, shutil, subprocess, sys, time
 
@@ -36,6 +38,10 @@ TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "r
 PHASES = ["specs", "plan", "approved", "running", "waiting-review", "fixing", "merged", "synced", "done"]
 MD_COLUMNS = ["Task", "Phase", "Branch", "PR", "Validation", "Review", "Cost"]
 TASK_FIELDS = {"stage", "title", "issue", "pr", "branch", "base", "session", "note"}
+KNOWN_COMMANDS = {
+    "init", "orchestrator", "coordinator", "session", "stage", "link",
+    "task", "stall-branch", "phase", "need", "done", "sync", "show",
+}
 
 
 def now():
@@ -81,14 +87,90 @@ def parse_pr(val, github_repo):
     return parse_pos_int(m.group(2), "pr")
 
 
+def flowy_bin():
+    return shutil.which("flowy") or str(pathlib.Path(__file__).resolve().parent / "flowy")
+
+
+def gh_timeout():
+    try:
+        timeout = float(os.environ.get("FLOWY_GH_TIMEOUT", "10"))
+    except ValueError:
+        timeout = 10.0
+    if not math.isfinite(timeout) or timeout < 0:
+        timeout = 10.0
+    return timeout
+
+
+def resolve_workspace_features_dir(ws_name):
+    if "/" in ws_name or os.sep in ws_name or ws_name in ("", ".", ".."):
+        return None
+    try:
+        env = dict(os.environ, FLOWY_WS=ws_name)
+        r = subprocess.run([flowy_bin(), "ws", "features"], capture_output=True, text=True, env=env, timeout=5)
+        out = r.stdout.strip() if r.returncode == 0 else ""
+        return pathlib.Path(out).expanduser().resolve() if out else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def resolve_target(argv):
+    if len(argv) < 2:
+        return None, None
+    cand = pathlib.Path(argv[0]).expanduser()
+    if cand.is_dir():
+        return cand.resolve(), argv[1:]
+    features_dir = resolve_workspace_features_dir(argv[0])
+    if features_dir is not None:
+        feat = argv[1]
+        if "/" in feat or os.sep in feat or feat in ("", ".", ".."):
+            die(f"no feature folder {features_dir / feat}")
+        fdir = (features_dir / feat).resolve()
+        if fdir.parent != features_dir or not fdir.is_dir():
+            die(f"no feature folder {fdir}")
+        return fdir, argv[2:]
+    die(f"no feature folder {cand.resolve()}")
+
+
+def resolve_gh_env(fdir, timeout):
+    """Return (env_or_None, ok) for gh subprocesses. Run without the lock; never prints token values."""
+    if fdir.parent.name != "features" or not (fdir.parent.parent / "flowy.yaml").is_file():
+        return None, True
+    try:
+        ws_env = dict(os.environ, FLOWY_WS=fdir.parent.parent.name)
+        r = subprocess.run([flowy_bin(), "ws", "github.token_cmd"], capture_output=True, text=True,
+                           env=ws_env, timeout=timeout)
+        if r.returncode != 0:
+            if r.returncode == 2 and "not set in" in r.stderr:
+                return None, True
+            print(f"flowy-state: github.token_cmd lookup failed: {r.stderr.strip() or f'exit {r.returncode}'}",
+                  file=sys.stderr)
+            return None, False
+        token_cmd = r.stdout.strip()
+        if not token_cmd:
+            return None, True
+        r = subprocess.run(token_cmd, shell=True, capture_output=True, text=True, timeout=timeout)
+        if r.returncode != 0:
+            print(f"flowy-state: github.token_cmd failed (exit {r.returncode})", file=sys.stderr)
+            return None, False
+        token = r.stdout.strip()
+        if not token:
+            print("flowy-state: github.token_cmd produced empty output", file=sys.stderr)
+            return None, False
+        env = dict(os.environ)
+        env["GH_TOKEN"] = token
+        return env, True
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"flowy-state: github.token_cmd unavailable: {e}", file=sys.stderr)
+        return None, False
+
+
 def resolve_github_repo(fdir):
     """owner/name from `flowy ws github.repo` when fdir is a feature folder of a workspace, else None."""
     try:
         if fdir.parent.name != "features" or not (fdir.parent.parent / "flowy.yaml").is_file():
             return None
-        flowy = shutil.which("flowy") or str(pathlib.Path(__file__).resolve().parent / "flowy")
         env = dict(os.environ, FLOWY_WS=fdir.parent.parent.name)
-        r = subprocess.run([flowy, "ws", "github.repo"], capture_output=True, text=True, env=env, timeout=5)
+        r = subprocess.run([flowy_bin(), "ws", "github.repo"], capture_output=True, text=True, env=env, timeout=5)
         val = r.stdout.strip() if r.returncode == 0 else ""
         return val if REPO_RE.fullmatch(val) else None
     except Exception:
@@ -185,20 +267,15 @@ def derive_feature_stage(tasks, current):
     return "in-progress"
 
 
-def fetch_pr_state(pr, repo_dir):
+def fetch_pr_state(pr, repo_dir, env=None):
     """MERGED / CLOSED / OPEN for a PR via gh, or None (warning on stderr) when unknown. Run without the lock."""
-    try:
-        timeout = float(os.environ.get("FLOWY_GH_TIMEOUT", "10"))
-    except ValueError:
-        timeout = 10.0
-    if not math.isfinite(timeout) or timeout < 0:
-        timeout = 10.0
+    timeout = gh_timeout()
     if not repo_dir or not os.path.isdir(repo_dir):
         print(f"flowy-state: gh pr view {pr} skipped: repo {repo_dir!r} is not an existing directory", file=sys.stderr)
         return None
     try:
         r = subprocess.run(["gh", "pr", "view", str(pr), "--json", "state,mergedAt"], capture_output=True,
-                           text=True, timeout=timeout, cwd=repo_dir)
+                           text=True, timeout=timeout, cwd=repo_dir, env=env)
         if r.returncode != 0:
             print(f"flowy-state: gh pr view {pr} failed: {r.stderr.strip()}", file=sys.stderr)
             return None
@@ -243,20 +320,28 @@ def fetch_live_sessions():
         return None
 
 
-def sync_feature(fdir):
+def sync_feature(fdir, task_id=None):
     path = fdir / "state.json"
     if not path.exists():
         die("no state.json: run init first")
     st = json.loads(path.read_text())
     tasks = st.get("tasks", {})
+    if task_id is not None and task_id not in tasks:
+        die(f"unknown task {task_id}")
     snap = {n: dict(t) for n, t in tasks.items()}
+    target_snap = {task_id: snap[task_id]} if task_id is not None else snap
     # lock-free facts
-    prs = {n: fetch_pr_state(t["pr"], st.get("repo")) for n, t in snap.items() if t.get("pr") not in (None, "")}
+    pr_tasks = [(n, t["pr"]) for n, t in target_snap.items() if t.get("pr") not in (None, "")]
+    if pr_tasks:
+        gh_env, gh_ok = resolve_gh_env(fdir, gh_timeout())
+        prs = {n: fetch_pr_state(pr, st.get("repo"), env=gh_env) for n, pr in pr_tasks} if gh_ok else {}
+    else:
+        prs = {}
     live = None
-    if any(t.get("stage") in ("implementation", "ai-review") and t.get("session") for t in snap.values()):
+    if any(t.get("stage") in ("implementation", "ai-review") and t.get("session") for t in target_snap.values()):
         live = fetch_live_sessions()
     proposed = {}
-    for n, t in snap.items():
+    for n, t in target_snap.items():
         stage, session, pr_state = t.get("stage"), t.get("session"), prs.get(n)
         if pr_state == "MERGED":
             proposed[n] = ("released", None)
@@ -320,15 +405,16 @@ def sync_feature(fdir):
 
 
 def main():
-    if len(sys.argv) < 3:
+    fdir, rest = resolve_target(sys.argv[1:])
+    if fdir is None or not rest:
         print(__doc__, file=sys.stderr)
         sys.exit(2)
-    fdir = pathlib.Path(sys.argv[1]).expanduser().resolve()
-    cmd, args = sys.argv[2], sys.argv[3:]
-    if not fdir.is_dir():
-        die(f"no feature folder {fdir}")
+    cmd, args = rest[0], rest[1:]
     if cmd == "sync":
         sync_feature(fdir)
+        return
+    if cmd not in KNOWN_COMMANDS and args == ["sync"]:
+        sync_feature(fdir, task_id=cmd)
         return
     path = fdir / "state.json"
     with open(fdir / ".state.lock", "w") as lock:
