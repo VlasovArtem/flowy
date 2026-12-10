@@ -1,32 +1,43 @@
 #!/bin/zsh
 # flowy-spawn --name N --step S (--role R | --model M) --brief FILE [--top] [--profile P] [--allow TOOL]...
 # flowy-spawn --name N --step S --exec "CMD" [--top]
-# Starts an agterm companion, tagged for cost tracking (FLOWY_TASK_DIR, FLOWY_STEP), and prints its
-# session id (the address is <id>:left).
-#   --role R    provider, model and effort from the workspace's flowy.yaml `agents.R`
-#               (provider: claude | codex | agy | openai; see adapters/agents/)
-#   --model M   a Claude model, no role lookup
-#   --profile   allowlist for Claude companions: coordinator | implementer | fixer | reviewer | custom;
-#               the workspace adds its own entries from `permissions.<profile>` (build and test tools)
-#   --exec      a plain script session, no model
-#   --top       a top-level session after this one (its companions nest under it), not a companion
-#   --dry-run   print the launch script instead of starting the session
+# flowy-spawn --headless --name N --step S (--role R | --model M) (--brief FILE | --resume ID (--prompt TEXT | --brief FILE)) [--profile P] [--allow TOOL]...
+# Starts an agterm companion (or a synchronous headless Claude Code session with --headless),
+# tagged for cost tracking (FLOWY_TASK_DIR, FLOWY_STEP, FLOWY_SPAWN).
+#   --role R      provider, model and effort from the workspace's flowy.yaml `agents.R`
+#                 (provider: claude | codex | agy | openai; see adapters/agents/)
+#   --model M     a Claude model, no role lookup
+#   --profile     allowlist for Claude companions: coordinator | implementer | fixer | reviewer | custom;
+#                 the workspace adds its own entries from `permissions.<profile>` (build and test tools)
+#   --exec        a plain script session, no model (agterm only; rejected with --headless)
+#   --top         a top-level session after this one (its companions nest under it), not a companion
+#   --dry-run     print the launch script instead of starting the session
+#   --headless    run a synchronous `claude -p` session in harness mode, logging to .run/coordinator.log
+#   --resume ID   resume an existing headless Claude session ID (with --prompt or --brief)
+#   --prompt TEXT inline prompt text for --headless --resume (written to .run/resume-prompt.md)
 set -eu
 FL=${${(%):-%x}:A:h:h}
-name= model= role= provider= effort= step= brief= cmd= top=0 dry=0 profile=custom; allow=()
+name= model= role= provider= effort= step= brief= cmd= top=0 dry=0 profile=custom
+headless=0 resume= prompt_text=
+allow=()
 while (( $# )); do
   case $1 in
     --name) name=$2; shift 2 ;; --model) model=$2; shift 2 ;; --role) role=$2; shift 2 ;;
     --step) step=$2; shift 2 ;; --brief) brief=$2; shift 2 ;;
     --exec) cmd=$2; shift 2 ;; --top) top=1; shift ;; --dry-run) dry=1; shift ;;
+    --headless) headless=1; shift ;; --resume) resume=$2; shift 2 ;; --prompt) prompt_text=$2; shift 2 ;;
     --profile) profile=$2; shift 2 ;; --allow) allow+=("$2"); shift 2 ;;
     *) echo "flowy-spawn: unknown arg $1" >&2; exit 2 ;;
   esac
 done
 : ${name:?--name} ${step:?--step} ${FLOWY_TASK_DIR:?FLOWY_TASK_DIR must be set}
-if (( ! dry )); then
+if (( ! headless )) && [[ -n $resume || -n $prompt_text ]]; then
+  echo "flowy-spawn: --resume and --prompt require --headless" >&2
+  exit 2
+fi
+if (( ! dry && ! headless )); then
   rt=$("$FL/bin/flowy" runtime 2>&1) || { echo "flowy-spawn: $rt" >&2; exit 3; }
-  [[ $rt == agterm ]] || { echo "flowy-spawn: runtime is $rt: companions need agterm; use a subagent (docs/harness-mode.md)" >&2; exit 3; }
+  [[ $rt == agterm ]] || { echo "flowy-spawn: runtime is $rt: companions need agterm; use a subagent (docs/runtime.md)" >&2; exit 3; }
 fi
 repo=$(git rev-parse --show-toplevel)
 task=$(cd "$repo" && cd "$FLOWY_TASK_DIR" && pwd)
@@ -38,13 +49,30 @@ if [[ -n $role ]]; then
 else
   provider=claude
 fi
+if (( headless )); then
+  [[ -z $cmd ]] || { echo "flowy-spawn: --exec is not allowed with --headless" >&2; exit 2; }
+  [[ $provider == claude ]] || { echo "flowy-spawn: --headless supports only provider claude (got $provider)" >&2; exit 2; }
+  if [[ -n $prompt_text && -n $brief ]]; then
+    echo "flowy-spawn: --prompt and --brief cannot be used together" >&2
+    exit 2
+  fi
+  if [[ -n $resume ]]; then
+    [[ -n $brief || -n $prompt_text ]] || { echo "flowy-spawn: --resume requires --brief or --prompt" >&2; exit 2; }
+  else
+    if [[ -n $prompt_text ]]; then
+      echo "flowy-spawn: --prompt requires --resume (pass --brief for a fresh headless launch)" >&2
+      exit 2
+    fi
+    [[ -n $brief ]] || { echo "flowy-spawn: --brief is required for --headless" >&2; exit 2; }
+  fi
+fi
 if [[ $model == *[[:cntrl:]]* || $effort == *[[:cntrl:]]* ]]; then
   echo "flowy-spawn: model or effort contains terminal control characters; choose a model again" >&2
   exit 2
 fi
 base=("Bash(agtermctl msg *)" "Bash(agtermctl tree *)" "Bash($FL/bin/flowy-msg *)" "Bash(rtk *)" "Bash($FL/bin/*)")
 case $profile in
-  coordinator) allow+=(Read Grep Glob Edit Write "Bash(agtermctl *)" "Bash(git *)" "Bash(gh *)" "Bash(ls *)" "Bash(cat *)" "Bash(wc *)" "Bash(mkdir *)" "Bash(date *)" "Bash(python3 *)") ;;
+  coordinator) allow+=(Read Grep Glob Edit Write Agent Skill SendMessage "Bash(agtermctl *)" "Bash(git *)" "Bash(gh *)" "Bash(ls *)" "Bash(cat *)" "Bash(wc *)" "Bash(mkdir *)" "Bash(date *)" "Bash(python3 *)") ;;
   implementer) allow+=(Read Grep Glob Edit Write "Bash(git status*)" "Bash(git diff*)" "Bash(git log*)" "Bash(git show*)" "Bash(ls *)" "Bash(wc *)") ;;
   fixer)       allow+=(Read Grep Glob Edit Write "Bash(git status*)" "Bash(git diff*)" "Bash(ls *)" "Bash(wc *)") ;;
   reviewer)    allow+=(Read Grep Glob "Bash(git diff*)" "Bash(git log*)" "Bash(git show*)" "Bash(gh pr view*)" "Bash(gh api*)" "Bash(wc *)" "Bash(ls *)") ;;
@@ -57,11 +85,40 @@ if [[ $profile != custom ]]; then
   allow=(${allow:#})
 fi
 dir=$task/.run; mkdir -p "$dir"
-spawn_id="$name-$(date +%s)"
+session_id=
+append_session=1
+if (( headless )); then
+  if [[ -n $resume && -z $brief ]]; then
+    brief=$dir/resume-prompt.md
+    if (( ! dry )); then
+      print -r -- "$prompt_text" > "$brief"
+    fi
+  fi
+  if [[ -n $resume ]]; then
+    session_id=$resume
+    if [[ -f $dir/coordinator.spawn ]] && grep -q '[^[:space:]]' "$dir/coordinator.spawn"; then
+      spawn_id=$(<"$dir/coordinator.spawn")
+      append_session=0
+    else
+      spawn_id="$name-$(date +%s)"
+      append_session=1
+    fi
+  else
+    session_id=$(python3 -I -c 'import uuid; print(uuid.uuid4())')
+    spawn_id="$name-$(date +%s)"
+    append_session=1
+  fi
+else
+  spawn_id="$name-$(date +%s)"
+fi
 # The launch path goes unquoted into the terminal's login command: keep it free of spaces and shell characters.
 launch=$dir/launch-${name//[^A-Za-z0-9._-]/_}.sh
 {
-  print -r -- "#!/bin/zsh -l"
+  if (( headless )); then
+    print -r -- "#!/bin/zsh"
+  else
+    print -r -- "#!/bin/zsh -l"
+  fi
   print -r -- "cd ${(q)repo}"
   print -r -- "export FLOWY_TASK_DIR=${(q)task} FLOWY_STEP=${(q)step} FLOWY_SPAWN=${(q)spawn_id}"
   if [[ -n $cmd ]]; then
@@ -70,22 +127,54 @@ launch=$dir/launch-${name//[^A-Za-z0-9._-]/_}.sh
     : ${brief:?--brief}
     [[ -n $model || $provider != claude ]] || { echo "flowy-spawn: --model or --role (with a model) is needed for claude" >&2; exit 2; }
     [[ -x $FL/adapters/agents/$provider ]] || { echo "flowy-spawn: no adapter $provider" >&2; exit 2; }
-    "$FL/adapters/agents/$provider" "${brief:A}" "$model" "$effort" "${base[@]}" "${allow[@]}"
+    if (( headless )); then
+      if [[ -n $resume ]]; then
+        FLOWY_CLAUDE_HEADLESS=1 FLOWY_CLAUDE_RESUME=$resume FLOWY_CLAUDE_SESSION_ID= "$FL/adapters/agents/$provider" "${brief:A}" "$model" "$effort" "${base[@]}" "${allow[@]}"
+      else
+        FLOWY_CLAUDE_HEADLESS=1 FLOWY_CLAUDE_RESUME= FLOWY_CLAUDE_SESSION_ID=$session_id "$FL/adapters/agents/$provider" "${brief:A}" "$model" "$effort" "${base[@]}" "${allow[@]}"
+      fi
+    else
+      FLOWY_CLAUDE_HEADLESS=0 FLOWY_CLAUDE_RESUME= FLOWY_CLAUDE_SESSION_ID= "$FL/adapters/agents/$provider" "${brief:A}" "$model" "$effort" "${base[@]}" "${allow[@]}"
+    fi
   fi
 } > "$launch"
 chmod +x "$launch"
 if (( dry )); then cat "$launch"; exit 0; fi
+if (( headless )); then
+  rm -f "$dir/questions.md" "$dir/status"
+  if (( append_session )); then
+    print -r -- "$spawn_id" > "$dir/coordinator.spawn"
+  fi
+  if [[ -z $resume || ! -f $dir/coordinator.session ]] || ! grep -q '[^[:space:]]' "$dir/coordinator.session"; then
+    print -r -- "$session_id" > "$dir/coordinator.session"
+  fi
+fi
 # Ledger of every session started here (ADR 0007): flowy-cost.py render lists the ones without a cost snapshot.
 # cwd, brief_sha256 and log_root let flowy-cost.py match Codex and agy session logs to this spawn (feature 73).
 # The adapters launch with "$(cat brief)", which strips trailing newlines: hash the same text.
-logroot=; case $provider in codex) logroot=${CODEX_HOME:-} ;; agy) logroot=$HOME ;; esac
-[[ -n $cmd ]] && logroot=
-python3 -I -c 'import hashlib,json,sys,time
+if (( append_session )); then
+  logroot=; case $provider in codex) logroot=${CODEX_HOME:-} ;; agy) logroot=$HOME ;; esac
+  [[ -n $cmd ]] && logroot=
+  python3 -I -c 'import hashlib,json,sys,time
 try: sha = hashlib.sha256(open(sys.argv[8], "rb").read().rstrip(b"\n")).hexdigest() if sys.argv[8] else ""
 except OSError: sha = ""
 if sys.argv[8] and sha == hashlib.sha256(b"").hexdigest(): sha = ""
-print(json.dumps(dict(zip(("spawn","name","step","role","provider","model","started","cwd","brief_sha256","log_root"), sys.argv[1:7] + [int(time.time())] + [sys.argv[7], sha, sys.argv[9]]))))' \
-  "$spawn_id" "$name" "$step" "$role" "${${cmd:+exec}:-$provider}" "$model" "${repo:A}" "${brief:+${brief:A}}" "$logroot" >> "$dir/sessions.jsonl"
+row = dict(zip(("spawn","name","step","role","provider","model","started","cwd","brief_sha256","log_root"), sys.argv[1:7] + [int(time.time())] + [sys.argv[7], sha, sys.argv[9]]))
+if sys.argv[10]: row["session_id"] = sys.argv[10]
+print(json.dumps(row))' \
+    "$spawn_id" "$name" "$step" "$role" "${${cmd:+exec}:-$provider}" "$model" "${repo:A}" "${brief:+${brief:A}}" "$logroot" "$session_id" >> "$dir/sessions.jsonl"
+fi
+if (( headless )); then
+  rc=0
+  "$launch" >> "$dir/coordinator.log" 2>&1 || rc=$?
+  print -r -- "SESSION=$session_id"
+  if [[ -f $dir/status ]] && grep -q '[^[:space:]]' "$dir/status"; then
+    head -n 1 "$dir/status"
+  elif [[ -f $dir/questions.md ]] && grep -q '[^[:space:]]' "$dir/questions.md"; then
+    print -r -- "STATUS=QUESTION"
+  fi
+  exit "$rc"
+fi
 if (( top )); then place=(--after "$AGTERM_SESSION_ID"); else place=(--parent "$AGTERM_SESSION_ID"); fi
 out=$(agtermctl session new "${place[@]}" --no-select --wait --name "$name" --cwd "$repo" --json --command "$launch")
 print -r -- "$out" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print((d.get("result") or {}).get("id") or d)'

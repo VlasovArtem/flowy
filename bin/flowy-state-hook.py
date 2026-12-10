@@ -105,6 +105,20 @@ def feature_dirs(cwd, branch):
     return found
 
 
+def headless_paused_or_done(cwd):
+    task_dir = os.environ.get("FLOWY_TASK_DIR")
+    if not task_dir:
+        return False
+    run_dir = pathlib.Path(cwd) / task_dir / ".run"
+    for name in ("questions.md", "status"):
+        try:
+            if (run_dir / name).read_text(errors="replace").strip():
+                return True
+        except (OSError, UnicodeError):
+            continue
+    return False
+
+
 def handle(h):
     if os.environ.get("FLOWY_STATE_HOOK") == "off":
         return
@@ -119,6 +133,8 @@ def handle(h):
         if not cwd:
             return
     elif event != "SessionEnd" or h.get("reason") in ("clear", "resume"):
+        return
+    if event == "SessionEnd" and headless_paused_or_done(cwd):
         return
     if not os.path.isdir(cwd):
         return
