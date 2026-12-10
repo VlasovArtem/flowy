@@ -36,6 +36,11 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                revise-plan {"text"}, retry {"task":n} (failed, blocked or
                                                stalled task)
   request-done <rid>                           mark a request done
+  check-msg "<message>"                        the ADR 0017 trust rule: is this board message backed by
+                                               state.json? Prints `<kind> <id>` (exit 0) or the reason
+                                               (exit 1). Messages: ANSWER <id>: <text>, REVIEW approve-plan
+                                               reviews/plan-<n>.json, ADD-TASK|REVISE-PLAN|RETRY <rid>,
+                                               CLOSED <n>. Read-only; replays are harmless (idempotent).
   release                                      ship: every merged task and the feature become released
                                                (all tasks must be merged, released or closed)
   close [--task <n>] [--reason T] [--delete-branch] [--dry-run | --expect <hash>]
@@ -212,6 +217,44 @@ def check_request(st, kind, raw):
         if not is_task(st, n) or st["tasks"][str(n)].get("stage") not in RETRY_STAGES:
             die(f"retry: task must be a {', '.join(RETRY_STAGES)} task number")
     return payload
+
+
+def check_message(st, msg):
+    """(trusted, `<kind> <id>` or the reason) for a board message; anything not allowed here is refused."""
+    needs = {n["id"]: n for n in st.get("needs", [])}
+    if m := re.fullmatch(r"ANSWER ([A-Za-z0-9._-]+): (.*)", msg):
+        nid, text = m.groups()
+        need = needs.get(nid)
+        if need is None:
+            return False, f"no open need {nid}"
+        if need.get("reply") != "board":
+            return False, f"need {nid} is not answered from the board"
+        if need.get("answer") != text:
+            return False, f"need {nid} has no such answer"
+        return True, f"answer {nid}"
+    if m := re.fullmatch(r"REVIEW approve-plan (\S+)", msg):
+        path = m.group(1)
+        if not re.fullmatch(r"reviews/plan-[0-9]+\.json", path):
+            return False, f"not a plan review file: {path!r}"
+        if needs.get("approve-plan", {}).get("answer") != f"reviewed {path}":
+            return False, f"no open need approve-plan answered with {path}"
+        return True, "review approve-plan"
+    if m := re.fullmatch(r"(ADD-TASK|REVISE-PLAN|RETRY) (r[0-9]+)", msg):
+        kind, rid = m.group(1).lower(), m.group(2)
+        req = next((r for r in st.get("requests", []) if r["id"] == rid), None)
+        if req is None:
+            return False, f"no request {rid}"
+        if req.get("status") != "open":
+            return False, f"request {rid} is not open"
+        if req.get("kind") != kind:
+            return False, f"request {rid} is not {kind}"
+        return True, f"{kind} {rid}"
+    if m := re.fullmatch(r"CLOSED ([0-9]+[a-z]?)", msg):
+        n = m.group(1)
+        if st.get("tasks", {}).get(n, {}).get("stage") != "closed":
+            return False, f"task {n} is not closed"
+        return True, f"closed {n}"
+    return False, "unknown message"
 
 
 def parse_pos_int(val, field):
@@ -830,6 +873,14 @@ def main():
         run_close(fdir, args)
         return
     path = fdir / "state.json"
+    if cmd == "check-msg":  # read-only, and writes are atomic: no lock
+        if len(args) != 1:
+            die('check-msg "<message>"')
+        if not path.exists():
+            die("no state.json: run init first")
+        trusted, out = check_message(json.loads(path.read_text()), args[0])
+        print(out)
+        sys.exit(0 if trusted else 1)
     with open(fdir / ".state.lock", "w") as lock:
         lock_exclusive(lock)
         st = json.loads(path.read_text()) if path.exists() else None
