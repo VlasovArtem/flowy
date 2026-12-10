@@ -99,7 +99,8 @@ class SyncTest(unittest.TestCase):
     def test_sync_tick_collects_drafts(self):
         prs = ('[{"number": 1, "state": "OPEN", "mergedAt": null, "isDraft": true},'
                ' {"number": 2, "state": "OPEN", "mergedAt": null, "isDraft": false},'
-               ' {"number": 3, "state": "MERGED", "mergedAt": "2026-01-01T00:00:00Z", "isDraft": false}]')
+               ' {"number": 3, "state": "MERGED", "mergedAt": "2026-01-01T00:00:00Z", "isDraft": false},'
+               ' {"number": 4, "state": "CLOSED", "mergedAt": null, "isDraft": true}]')
 
         def gh(argv, kwargs):
             return (1, "", "boom\n") if gh_repo(argv) == "o/s" else (0, prs, "")

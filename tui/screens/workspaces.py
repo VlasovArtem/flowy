@@ -47,9 +47,9 @@ def _duration(value: timedelta) -> str:
 
 class WorkspacesScreen(BoardScreen):
     COLUMNS = ("", "Workspace", "Blocked", "Processing", "Open", "Ready", "Cost")
-    # the legend sits right under the rows
+    TITLE_COLUMN = 1
+    # the legend sits right under the rows: the table takes the height they leave, capped at its rows
     CSS = """
-    WorkspacesScreen DataTable { height: auto; max-height: 1fr; }
     #main { width: 1fr; }
     #legend { height: auto; padding: 0 1; }
     """
@@ -108,6 +108,7 @@ class WorkspacesScreen(BoardScreen):
                                       _count("◆", c["blocked"], f"b {RED}"), _count("▶", c["processing"], GREEN),
                                       _count("○", c["open"], ""), _count("✓", c["ready"], YELLOW),
                                       f"${c['cost']:.2f}"]))
+        self.query_one(BoardTable).styles.max_height = len(rows) + 1  # + the column header
         self.fill(rows)
 
     def current(self) -> dict | None:

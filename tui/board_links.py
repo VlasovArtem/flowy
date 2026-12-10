@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+PR_URL_RE = re.compile(r"^https?://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/(\d+)/?$")
 _OPENERS = {"darwin": "open", "linux": "xdg-open"}
 
 
@@ -32,6 +33,12 @@ def _pos_int(value: object) -> int | None:
         num = int(value)
         return num if num > 0 else None
     return None
+
+
+def pr_number(value: object) -> int | None:
+    """The number of a stored `pr`, which older state files hold as a digit string or a pull request URL."""
+    m = PR_URL_RE.fullmatch(str(value))
+    return _pos_int(m.group(1) if m else value)
 
 
 def issue_url(repo: object, n: object) -> str | None:

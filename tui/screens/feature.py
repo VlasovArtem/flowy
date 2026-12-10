@@ -170,15 +170,23 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
 
     def update_panel(self) -> None:
         needs = open_needs(self.st)
-        asks = [(f"task {esc(x['task'])} asks: " if x.get("task") else "") + f"[{DIM}]{esc(x['text'])}[/]"
-                for x in needs]
-        lines = [] if self.st.get("tasks") else ["No tasks yet."]
-        if asks:
-            asks[0] = f"[b {RED}]● INBOX {len(needs)}[/]  {asks[0]}"
-            asks[-1] += f" [{DIM}]·[/] [b]i[/] answer"
+        lines = [] if self.st.get("tasks") else [Text("No tasks yet.")]
+        if needs:
+            lines.append(self.inbox_line(needs))
         panel = self.query_one("#detail", Static)
-        panel.update(rich_text("\n".join(lines + asks)))
-        panel.display = bool(lines or asks)
+        panel.update(Text("\n").join(lines))
+        panel.display = bool(lines)
+
+    def inbox_line(self, needs: list[dict]) -> Text:
+        """One line: the count, the first question shortened to what is left, and the answer key."""
+        first = needs[0]
+        head = rich_text(f"[b {RED}]● INBOX {len(needs)}[/]  "
+                         + (f"task {esc(first['task'])} asks: " if first.get("task") else ""))
+        tail = rich_text(f" [{DIM}]·[/] [b]i[/] answer")
+        question = Text(" ".join(str(first.get("text") or "").split()), style=DIM)
+        room = self.size.width - 2 - head.cell_len - tail.cell_len  # 2: the panel's padding
+        question.truncate(max(room, 1), overflow="ellipsis")
+        return Text.assemble(head, question, tail)
 
     # ---------- actions ----------
     def action_open(self) -> None:

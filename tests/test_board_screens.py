@@ -92,8 +92,7 @@ def keys(app):
 
 
 def workspace_names(app):
-    t = table(app)
-    return [rendered(t.get_row_at(i)[1]).plain.split(" · ")[0] for i in range(t.row_count)]
+    return keys(app)  # the drawn name is shortened on a narrow terminal
 
 
 def cell(app, key, column):
@@ -1389,6 +1388,58 @@ class ScreensTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(flowy.state.call_args.args,
                                  (root / "alpha/features/other", "close", "--dry-run"))
 
+    async def test_workspaces_many_keep_legend_and_filter_on_screen(self):
+        spec = {f"ws-{n:02}": {"feat": {}} for n in range(40)}
+        with workspaces(spec):
+            async with board.Board().run_test(size=(143, 34)) as pilot:
+                await settle(pilot)
+                app = pilot.app
+                legend = app.screen.query_one("#legend")
+                self.assertTrue(fully_visible(app, legend), legend.region)
+                await pilot.press("slash")
+                await settle(pilot)
+                for selector in ("#legend", "#filter"):
+                    widget = app.screen.query_one(selector)
+                    self.assertTrue(fully_visible(app, widget), f"{selector}: {widget.region}")
+                self.assertGreater(table(app).max_scroll_y, 0)
+
+    async def test_workspaces_long_name_no_sideways_scroll(self):
+        name = "a-very-long-workspace-name-" + "x" * 37
+        with workspaces({name: {"feat": {}}, "short": {"feat": {}}}):
+            async with board.Board().run_test(size=(143, 34)) as pilot:
+                await settle(pilot)
+                app = pilot.app
+                self.assertEqual(table(app).max_scroll_x, 0)
+                self.assertTrue(cell(app, name, 1).plain.endswith("…"), cell(app, name, 1).plain)
+                self.assertIn("$0.00", region_text(app, table(app).region))
+
+    async def test_feature_inbox_is_one_line(self):
+        needs = [need("first question " + "word " * 60, task="2"), need("second question"), need("third question")]
+        spec = {"alpha": {"feat": {"tasks": {"2": {"stage": "todo"}}, "needs": needs}}}
+        with workspaces(spec):
+            async with board.Board().run_test(size=(143, 34)) as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                panel = app.screen.query_one("#detail", Static)
+                shown = region_text(app, panel.region)
+                lines = [line.strip() for line in shown.splitlines() if line.strip().strip("─")]
+                self.assertEqual(len(lines), 1, lines)
+                self.assertRegex(lines[0], r"^● INBOX 3  task 2 asks: first question .*… · i answer$")
+                self.assertNotIn("second question", screen_text(app))
+
+    async def test_feature_short_screen_hint(self):
+        tasks = {"1": {"stage": "todo", "title": "visible row"}}
+        with workspaces({"alpha": {"feat": {"tasks": tasks}}}):
+            async with board.Board().run_test(size=(143, 24)) as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                self.assertFalse(app.screen.query_one("#chips").display)
+                hint = app.screen.query_one("#hint")
+                self.assertTrue(fully_visible(app, hint), hint.region)
+                self.assertEqual(hint.region.height, 1)
+                self.assertIn("X close feature", region_text(app, hint.region))
+                self.assertIn("visible row", region_text(app, table(app).region))
+
     async def test_feature_card_chips_inbox_line(self):
         tasks = {"1": {"stage": "merged"}, "2": {"stage": "implementation"}, "3": {"stage": "todo"},
                  "4": {"stage": "failed"}}
@@ -1402,7 +1453,8 @@ class ScreensTest(unittest.IsolatedAsyncioTestCase):
                     await open_feature(pilot)
                     app = pilot.app
                     shown = screen_text(app)
-                    for pattern in (r"issue\s+#65", r"orchestrator\s+\S", r"tasks\s+1 merged · 1 failed · 2 open",
+                    self.assertIn("abc", app.screen.query_one("#card-orchestrator", Static).render().plain)
+                    for pattern in (r"issue\s+#65", r"tasks\s+1 merged · 1 failed · 2 open",
                                     r"cost\s+\$41\.00 of \$150", r"phase\s+running", r"updated\s+2026-12-09"):
                         self.assertRegex(shown, pattern)
                     for chip in ("x close task", "X close feature"):
@@ -1510,6 +1562,19 @@ class ScreensTest(unittest.IsolatedAsyncioTestCase):
                 shown = await show({("owner/repo", 149)})
                 self.assertIn("merged", shown)
                 self.assertNotIn("draft", shown)
+
+    async def test_pr_draft_marker_older_pr_values(self):
+        for pr in ("149", "https://github.com/owner/repo/pull/149"):
+            spec = {"alpha": {"feat": {"github_repo": "owner/repo",
+                                       "tasks": {"1": {"stage": "pr-review", "pr": pr}}}}}
+            with self.subTest(pr=pr), workspaces(spec):
+                async with board.Board().run_test(size=(143, 34)) as pilot:
+                    await open_task(pilot)
+                    app = pilot.app
+                    app.drafts = {("owner/repo", 149)}
+                    app.refresh_screens()
+                    await settle(pilot)
+                    self.assertIn("#149 open · draft", screen_text(app))
 
     async def test_drafts_replaced_per_repo(self):
         spec = {"alpha": {"feat": {"github_repo": "owner/repo", "tasks": {"1": {"stage": "pr-review", "pr": 149}}}}}
