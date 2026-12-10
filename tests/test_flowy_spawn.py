@@ -508,7 +508,8 @@ else:
         md = (self.feature / "cost.md").read_text()
         self.assertIn("task-coordinator", md)
         self.assertIn("API-equivalent total: $1.40", md)
-        self.assertIn("(tasks $1.40 + orchestrator $0.00)", md)
+        self.assertIn("| task-coordinator | sonnet-5-5 | 1 | 200k | 0 | 0 | 100k | 1.40 |", md)
+        self.assertNotIn("orchestrator", md)
         self.assertNotIn("not counted", md)
         self.assertNotIn("untracked", md)
 
