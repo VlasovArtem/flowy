@@ -650,6 +650,82 @@ class ActionsTest(unittest.IsolatedAsyncioTestCase):
                     self.assert_note(pilot.app, shown, "error")
                     self.assertEqual(flowy.deliver.called, sent)
 
+    async def test_suffixed_task_keys(self):
+        tasks = {"1": {"stage": "merged"}, "2a": {"stage": "failed"}, "02": {"stage": "failed"}}
+        with workspaces({"alpha": {"feat": {"tasks": tasks}}}), requests() as flowy:
+            async with board.Board().run_test(size=(200, 70)) as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                for n in ("2a", "02"):
+                    with self.subTest(retry=n):
+                        app.clear_notifications()
+                        await highlight(pilot, f"t:{n}")
+                        await press(pilot, "t")
+                        self.assert_note(app, f"retry: task {n} has no number", "warning")
+                flowy.state.assert_not_called()
+                await press(pilot, "a")
+                self.assertEqual([c.label.plain for c in app.screen.query(Checkbox)], ["depends on task 1"])
+
+    async def test_what_happens_by_mode(self):
+        def shown(app):
+            return " ".join(w.render().plain for w in app.screen.query(Static)
+                            if all(a.display for a in w.ancestors_with_self))
+
+        with workspaces(PLAN_SPEC), requests():
+            async with board.Board().run_test(size=(200, 70)) as pilot:
+                await open_feature(pilot)
+                await press(pilot, "a")
+                self.assertIn("writes tasks/<n>/0_plan.md", shown(pilot.app))
+                self.assertNotIn("revises 1_plan.md", shown(pilot.app))
+                await press(pilot, "escape")
+                await press(pilot, "e")
+                self.assertIn("revises 1_plan.md and asks you to approve it", shown(pilot.app))
+                self.assertIn("The board writes nothing itself", shown(pilot.app))
+                self.assertNotIn("0_plan.md", shown(pilot.app))
+
+    async def test_retry_busy(self):
+        with workspaces(PLAN_SPEC), requests() as flowy:
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_feature(pilot)
+                await highlight(pilot, "t:4")
+                await press(pilot, "t")
+                self.assert_note(pilot.app, "retrying task 4…", "information")
+                flowy.state.reset_mock()
+                pilot.app.screen._retrying = True
+                await press(pilot, "t")
+                self.assert_note(pilot.app, "retry already running", "warning")
+                flowy.state.assert_not_called()
+
+    async def test_pr_fixer_busy(self):
+        spec = {"alpha": {"feat": {"tasks": {"2": {"stage": "pr-review", "pr": 70}}}}}
+        with workspaces(spec), requests() as flowy:
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_task(pilot, "2")
+                await press(pilot, "F")
+                self.assert_note(pilot.app, "starting PR fixer…", "information")
+                flowy.spawn.reset_mock()
+                pilot.app.screen._spawning = True
+                await press(pilot, "F")
+                self.assert_note(pilot.app, "PR fixer already starting", "warning")
+                flowy.spawn.assert_not_called()
+
+    async def test_retry_already_requested(self):
+        def request(rid, task, status, kind="retry"):
+            return {"id": rid, "kind": kind, "payload": {"task": task}, "status": status}
+
+        for name, found, sent in (("open", [request("r3", 4, "open")], False),
+                                  ("done", [request("r3", 4, "done")], True),
+                                  ("other task", [request("r3", 2, "open")], True)):
+            spec = {"alpha": {"feat": {"tasks": PLAN_TASKS, "requests": found}}}
+            with self.subTest(name), workspaces(spec), requests() as flowy:
+                async with board.Board().run_test(size=(160, 50)) as pilot:
+                    await open_feature(pilot)
+                    await highlight(pilot, "t:4")
+                    await press(pilot, "t")
+                    self.assertEqual((flowy.state.called, flowy.deliver.called), (sent, sent))
+                    if not sent:
+                        self.assert_note(pilot.app, "retry already requested (r3)", "warning")
+
     def spawn_fixer(self, tmp, pr=70, repo="/r", result=None):
         """spawn_pr_fixer for task 2 of a temp feature: (its result, the run mock, the task dir)."""
         fdir = pathlib.Path(tmp)
