@@ -10,6 +10,8 @@ ADR_README = ROOT / "docs" / "adr" / "README.md"
 TEMPLATER = ROOT / "skills" / "flowy-templater" / "SKILL.md"
 ADR12 = ROOT / "docs" / "adr" / "0012-semver-releases-with-upgrade-steps.md"
 ADR10 = ROOT / "docs" / "adr" / "0010-templates-earlier-and-more-often.md"
+COORD = ROOT / "skills" / "flowy-task" / "coordinator.md"
+RESUME = ROOT / "skills" / "flowy-resume" / "SKILL.md"
 
 
 class DocsTest(unittest.TestCase):
@@ -93,6 +95,88 @@ class DocsTest(unittest.TestCase):
         code, out = run("flowy-adr", "list", cwd=ROOT)
         self.assertEqual(code, 0)
         self.assertTrue(any(l.startswith("0015 | accepted") for l in out), out)
+
+
+class BoardSkillTest(unittest.TestCase):
+    """Task 11: under agterm the skills wait on the board (ADR 0017)."""
+
+    def section(self, text, start, end):
+        self.assertIn(start, text)
+        self.assertIn(end, text)
+        return text[text.index(start):text.index(end)]
+
+    def ask_rule(self):
+        rules = self.section(SKILL.read_text(), "## Rules for this session", "## 1. Folder and specs")
+        found = [l for l in rules.splitlines() if l.startswith("- **Asking the developer")]
+        self.assertEqual(len(found), 1, "one 'Asking the developer' rule under Rules for this session")
+        return found[0]
+
+    def message_row(self, message):
+        run_section = self.section(SKILL.read_text(), "## 5. Run the tasks", "## 6. Report")
+        rows = [l for l in run_section.splitlines() if l.startswith("|") and message in l.split("|")[1]]
+        self.assertEqual(len(rows), 1, f"one message table row for {message}")
+        return rows[0]
+
+    def test_skill_agterm_branch_uses_reply_board(self):
+        rule = self.ask_rule()
+        for needle in ("AskUserQuestion", "flowy runtime", "agterm", "--reply board", "--option",
+                       "agtermctl notify", "flowy-msg read", "124", "ANSWER <id>", "done <id>"):
+            self.assertIn(needle, rule)
+        self.assertLess(rule.index("AskUserQuestion"), rule.index("--reply board"))
+        plan = self.section(SKILL.read_text(), "## 3. Plan", "## 4. Task files")
+        self.assertIn("AskUserQuestion", plan)
+
+    def test_skill_calls_check_msg(self):
+        rule = self.ask_rule()
+        for needle in ("flowy-state", "check-msg", "exit 1", "ignore", "log.md", "exit 0", "data"):
+            self.assertIn(needle, rule)
+
+    def test_skill_resume_processes_answered(self):
+        resume = RESUME.read_text()
+        for name, text in (("flowy-feature", self.ask_rule()), ("flowy-resume", resume)):
+            with self.subTest(skill=name):
+                lower = text.lower()
+                for needle in ("resume", "answered", "open request", "need", "check-msg"):
+                    self.assertIn(needle, lower)
+
+    def test_skill_resume_skips_live_coordinator_answer(self):
+        rule = self.ask_rule()
+        sentences = [s for s in rule.split(". ") if "--task" in s and "live" in s]
+        self.assertTrue(sentences, "no rule leaving needs with --task and a live `to` session to the coordinator")
+        text = " ".join(sentences)
+        for needle in ("skip", "`to`", "coordinator"):
+            self.assertIn(needle, text)
+
+    def test_skill_coordinator_stops_on_closed(self):
+        messages = self.section(COORD.read_text(), "## Messages", "## 0. Read")
+        found = [l for l in messages.splitlines() if "task <n> is closed" in l]
+        self.assertEqual(len(found), 1, "coordinator.md Messages does not handle a closed task")
+        for needle in ("Stop", "no FAILED", "no need", "no further messages"):
+            self.assertIn(needle, found[0])
+
+    def test_skill_plan_review_message(self):
+        plan = self.section(SKILL.read_text(), "## 3. Plan", "## 4. Task files")
+        for needle in ("need approve-plan", "--kind plan-review", "--reply board", "REVIEW approve-plan",
+                       "check-msg", "flowy-review-notes", "done approve-plan", "`approved`", "`notes`",
+                       "`unreadable`", "last review file unreadable", "annotate-document"):
+            self.assertIn(needle, plan)
+
+    def test_skill_board_requests(self):
+        expected = {
+            "ADD-TASK <rid>": ("requests", "state.json", "tasks/<n>/0_plan.md", "stage=todo",
+                               "flowy-analyze", "request-done <rid>", "approv"),
+            "REVISE-PLAN <rid>": ("1_plan.md", "request-done", "approv"),
+            # AC-26: reset to todo, request-done, rerun
+            "RETRY <rid>": ("stage=todo", 'note=""', "request-done", "run it again"),
+            # AC-23: skip the closed task, one need per dependent
+            "CLOSED <n>": ("skip task", "depends on", "need dep-<m>", "--reply board",
+                           "drop dependency", "close task <m>"),
+        }
+        for message, needles in expected.items():
+            with self.subTest(message=message):
+                row = self.message_row(message)
+                for needle in needles:
+                    self.assertIn(needle, row)
 
 
 class VersionDocsTest(unittest.TestCase):
