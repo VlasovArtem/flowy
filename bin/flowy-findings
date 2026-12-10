@@ -3,8 +3,10 @@
 
   add <feature-dir> --stage S --reviewer R --severity critical|major|minor --status accepted|rejected|dropped
       [--lens L] [--model M] [--proven] [--task N] [--risk low|medium|high] [--note TEXT]
+      [--verdict confirmed|refuted|unsettled]
         one line per finding once its status is known. Stages: plan-r1, analyze, review-r1, pr-round-2, ...
         --proven: a test reproduced the finding.
+        --verdict: what the verifier said, for the findings it saw.
   report <features-dir> [--since 30d]
         across the features of a workspace: per stage and lens, findings and accepted critical/major,
         and the tuning rule (a lens with no accepted critical/major in 20 features of a risk tier is a
@@ -15,6 +17,7 @@ import argparse, collections, datetime, json, pathlib, sys
 
 SEVERITY = ("critical", "major", "minor")
 STATUS = ("accepted", "rejected", "dropped")
+VERDICT = ("confirmed", "refuted", "unsettled")
 RISK = ("low", "medium", "high")
 MIN_FEATURES = 20
 KEEP_RATE = 0.30
@@ -31,7 +34,7 @@ def add(a):
         die(f"no feature folder {d}")
     rec = {"ts": datetime.datetime.now().isoformat(timespec="seconds"), "stage": a.stage, "reviewer": a.reviewer,
            "lens": a.lens, "model": a.model, "severity": a.severity, "status": a.status, "proven": a.proven,
-           "task": a.task, "risk": a.risk, "note": a.note}
+           "task": a.task, "risk": a.risk, "note": a.note, "verdict": a.verdict}
     with open(d / "findings.jsonl", "a", encoding="utf-8") as fh:
         fh.write(json.dumps({k: v for k, v in rec.items() if v not in (None, "")} | {"proven": a.proven}) + "\n")
 
@@ -104,6 +107,7 @@ def main():
     p.add_argument("--severity", required=True, choices=SEVERITY); p.add_argument("--status", required=True, choices=STATUS)
     p.add_argument("--lens"); p.add_argument("--model"); p.add_argument("--task"); p.add_argument("--note")
     p.add_argument("--risk", choices=RISK); p.add_argument("--proven", action="store_true")
+    p.add_argument("--verdict", choices=VERDICT)
     p.set_defaults(fn=add)
     p = sub.add_parser("report")
     p.add_argument("features"); p.add_argument("--since")

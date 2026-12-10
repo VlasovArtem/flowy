@@ -69,7 +69,7 @@ agents:                             # role -> provider, model, effort (optional)
   implementer:     {provider: claude, model: claude-sonnet-5-5}
   fixer:           {provider: claude, model: claude-sonnet-5-5}
   escalation:      {provider: claude, model: claude-opus-5-5}   # fixer after ESCALATE / --model opus
-  reviewer:        {provider: claude, model: claude-sonnet-5-5} # fast and standard review
+  reviewer:        {provider: claude, model: claude-sonnet-5-5} # fast and standard review, and the verifier
   reviewer_heavy:  {provider: claude, model: claude-opus-5-5}   # heavy review
   second_reviewer: {provider: codex, model: "", effort: high}   # standard and heavy; none to skip
   judge:           {provider: jev, model: jev-1.14.0, yes: 0.7, no: 0.3, fallback: claude, fallback_model: claude-haiku-5-5}
@@ -207,7 +207,7 @@ The workflow role wizard uses keyboard model suggestions and supports custom mod
 | `claude` | a Claude Code session (`claude --model ... --permission-mode auto --allowedTools ...`) | all | Cost is tracked in `cost.md`. |
 | `codex` | a Codex CLI session (`codex --approve-for-me -m ...`) | reviewers; implementer/fixer possible | Its sandbox may not reach the agterm socket, so it answers through files (the reviewer briefs do). Cost is read from its session logs ([Cost](#cost-costmd)). |
 | `agy` | a sandboxed Antigravity CLI session | `second_reviewer` | Writes findings through the file named in the brief, without agterm messages. Cost is read from its transcripts ([Cost](#cost-costmd)). |
-| `openai` | one Responses API call with the brief, CLAUDE.md/AGENTS.md, plan, specs and diff | reviewers only | Needs `OPENAI_API_KEY` (or `FLOWY_OPENAI_KEY_ENV`); writes the file named on the brief's `OUTPUT:` line. No peer-labeling round. |
+| `openai` | one Responses API call with the brief, CLAUDE.md/AGENTS.md, plan, specs and diff | reviewers only | Needs `OPENAI_API_KEY` (or `FLOWY_OPENAI_KEY_ENV`); writes the file named on the brief's `OUTPUT:` line. Takes `RANGE:` and `ACCEPTED:` lines for delta rounds. |
 | `none` | nothing | `second_reviewer` | The review skips the second reviewer. |
 
 A new provider is one executable in `adapters/agents/<name>`: it gets `<brief> <model> <effort> [allowed tools...]`

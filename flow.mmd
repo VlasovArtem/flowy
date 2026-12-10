@@ -11,6 +11,7 @@ sequenceDiagram
     participant VF as flowy-validate fixer<br/>(Sonnet)
     participant RN as runners<br/>(gen / lint / unit / integration, scripts)
     participant RV as reviewers<br/>(Claude Sonnet + Codex)
+    participant V as verifier<br/>(Sonnet)
     participant GH as GitHub
 
     Dev->>O: /flowy-feature PROJ-123
@@ -68,9 +69,11 @@ sequenceDiagram
     C->>C: commit "feat(...): PROJ-123 | ..."
 
     rect rgba(255,180,120,0.12)
-    note over C,RV: review (standard): independent → exchange → labels
+    note over C,RV: review (standard): independent → merge → verify
     C->>RV: reviewer-claude + reviewer-codex on diff + blast radius
-    RV-->>C: findings (1 major DISPUTED, 2 minor)
+    RV-->>C: findings (1 major, 2 minor)
+    C->>V: merged critical/major findings
+    V-->>C: UNSETTLED → DISPUTED
     C->>VF: fixer round: write test reproducing the major
     VF-->>C: test fails → ACCEPTED, fixed test-first
     C->>C: commit "review fixes", write review.md

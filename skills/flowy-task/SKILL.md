@@ -12,6 +12,6 @@ The core path: `flowy-spawn --headless --role coordinator --profile coordinator 
 Files:
 - [coordinator.md](coordinator.md) - the coordinator's brief (phases, messages, ship rules).
 - [implementer.md](implementer.md) - the implementer companion's brief.
-- [review.md](review.md) - review levels, the debate protocol and burden of proof.
-- [reviewer-claude.md](reviewer-claude.md), [reviewer-second.md](reviewer-second.md) - reviewer briefs.
+- [review.md](review.md) - review levels, the verifier, delta rounds and burden of proof.
+- [reviewer-claude.md](reviewer-claude.md), [reviewer-second.md](reviewer-second.md), [verifier.md](verifier.md) - reviewer and verifier briefs.
 - [result.md](result.md) - the result form the coordinator writes.

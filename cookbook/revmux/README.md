@@ -28,5 +28,6 @@ review:
 
 ## Limits
 - Review levels map to the three default profiles only; other profiles need `review.revmux.profiles`.
-- The built-in debate and burden-of-proof steps are not used with revmux; revmux's own synthesis and verification replace them.
-- Without revmux, flowy falls back to the `reviewer` and `security-reviewer` subagents.
+- The built-in verifier is not used with revmux; revmux's own synthesis and verification replace it. The burden-of-proof steps still apply.
+- Follow-up rounds pass `--range <base-of-fixes>..HEAD` and `--accepted <file>` (the findings accepted so far, copied to `context/accepted-findings.md`).
+- Without revmux, flowy falls back to the `reviewer` and `security-reviewer` subagents and a verifier.

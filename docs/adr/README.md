@@ -11,7 +11,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0005](0005-harness-mode-keeps-cost-split.md) | Harness mode keeps the cost split: the coordinator runs as its own Sonnet session | Accepted | cost |
 | [0006](0006-deterministic-coordinator-steps.md) | Deterministic coordinator steps run as scripts | Proposed | cost |
 | [0007](0007-measure-cost-and-finding-yield.md) | Measure cost and finding yield per stage | Accepted | cost, quality |
-| [0008](0008-review-independent-reviewers-and-verifier.md) | Code review: independent reviewers plus a verifier, delta review after fixes | Proposed | cost, quality |
+| [0008](0008-review-independent-reviewers-and-verifier.md) | Code review: independent reviewers plus a verifier, delta review after fixes | Accepted | cost, quality |
 | [0009](0009-spec-lint-before-planning.md) | A cheap spec check before planning | Accepted | quality |
 | [0010](0010-templates-earlier-and-more-often.md) | Offer templates earlier and more often | Accepted | cost |
 | [0011](0011-short-orchestrator-context.md) | Keep the orchestrator's context short | Accepted | cost |
@@ -28,7 +28,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | Coordinator off Opus in harness mode | 0005 | whole task at Sonnet instead of Opus rates (about half) | done |
 | Short orchestrator context | 0011 | later tasks no longer pay for earlier ones | small |
 | Templates more often | 0010 | skips planning, plan review and analysts for routine changes | small |
-| Verifier instead of debate, delta rounds | 0008 | fewer review turns; rounds 2-3 review only the fixes | medium |
+| Verifier instead of debate, delta rounds | 0008 | fewer review turns; rounds 2-3 review only the fixes | done |
 | Scripted coordinator steps | 0006 | fewer coordinator turns; RED check without a model | medium |
 | Measure per stage, every provider | 0007 | no direct saving; no silent $0 for Codex/OpenAI; tells which stages to cut | medium |
 
