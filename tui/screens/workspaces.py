@@ -7,13 +7,14 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, VerticalScroll
-from textual.widgets import DataTable, Footer, Static
+from textual.widgets import Footer, Static
 
 from board_links import esc
 from board_model import (BLOCKED_TASK_STAGES, LABEL, feature_group, open_needs, task_order,
                          workspace_counts)
+from theme import DIM, RED
 
-from .base import BoardScreen, rich_text
+from .base import BoardScreen, BoardTable, HeaderBar, rich_text
 from .inbox import InboxScreen
 from .workspace import WorkspaceScreen
 
@@ -29,16 +30,16 @@ def _duration(value: timedelta) -> str:
 class WorkspacesScreen(BoardScreen):
     COLUMNS = ("Workspace", "Blocked", "Processing", "Open", "Ready", "Cost")
     BINDINGS = [
-        Binding("enter", "open", "Open"),
+        Binding("enter", "open", "Open", show=False),
         Binding("i", "inbox", "Inbox"),
-        Binding("exclamation_mark", "toggle_needs", "Needs you"),
+        Binding("exclamation_mark", "toggle_needs", "Needs you only"),
         Binding("h", "toggle_released", "Released"),
     ]
 
     def compose(self) -> ComposeResult:
-        yield Static("", id="header", markup=False)
+        yield HeaderBar()
         with Horizontal():
-            yield DataTable(cursor_type="row", zebra_stripes=True)
+            yield BoardTable("Open")
             with VerticalScroll(id="panel"):
                 yield Static("", id="side")
         yield Footer()
@@ -49,7 +50,7 @@ class WorkspacesScreen(BoardScreen):
         for st in ws["features"]:
             if feature_group(st) == "hidden":
                 continue
-            name = f"[red]●[/] {esc(st['feature'])}"
+            name = f"[{RED}]●[/] {esc(st['feature'])}"
             lines += [name + (f" (task {esc(n['task'])})" if n.get("task") else "") + f": {esc(n['text'])}"
                       for n in open_needs(st)]
             tasks = st.get("tasks") or {}
@@ -60,17 +61,17 @@ class WorkspacesScreen(BoardScreen):
     def refresh_data(self) -> None:
         workspaces = self.app.workspaces
         inbox = sum(workspace_counts(w["features"])["inbox"] for w in workspaces)
-        header = (f"flowy board › Workspaces  {len(workspaces)} workspaces · inbox {inbox}"
-                  f" · synced {self.app.synced}")
+        counts = Text(f"{len(workspaces)} workspaces · ")
+        counts.append(f"inbox {inbox}", style=RED if inbox else "")
         if self.app.only_needs:
-            header += "  [needs-you filter]"
-        self.query_one("#header", Static).update(Text(f"{header}\n{self.app.sync_status()}"))
+            counts.append(" · needs-you filter")
+        self.query_one(HeaderBar).show("Workspaces", counts=counts)
         rows = []
         for ws in workspaces:
             c = workspace_counts(ws["features"])
             if self.app.only_needs and not c["inbox"]:
                 continue
-            blocked = f"[b red]{c['blocked']}[/]" if c["blocked"] else "0"
+            blocked = f"[b {RED}]{c['blocked']}[/]" if c["blocked"] else "0"
             rows.append((ws["name"], [esc(ws["name"]), blocked, str(c["processing"]), str(c["open"]),
                                       str(c["ready"]), f"${c['cost']:.2f}"]))
         self.fill(rows)
@@ -92,7 +93,7 @@ class WorkspacesScreen(BoardScreen):
                  f"stale after: {_duration(ws['stale_after'])}",
                  "",
                  "[b]WAITING ON YOU[/]"]
-        side.update(rich_text("\n".join(lines + (self.waiting(ws) or ["[dim]nothing[/]"]))))
+        side.update(rich_text("\n".join(lines + (self.waiting(ws) or [f"[{DIM}]nothing[/]"]))))
 
     # ---------- actions ----------
     def action_open(self) -> None:

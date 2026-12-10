@@ -12,8 +12,9 @@ import agterm
 import board_links
 from board_links import esc
 from board_model import DEFAULT_STALE_AFTER, stage_cell, task_cost, timeline
+from theme import DIM
 
-from .base import FeatureScreenBase, repo_name, rich_text, session_cell
+from .base import FeatureScreenBase, HeaderBar, repo_name, rich_text, session_cell
 from .close import CloseDialog
 
 FILES = {"p": ("0_plan.md", "plan"), "r": ("review.md", "review"), "o": ("result.md", "result"),
@@ -35,12 +36,13 @@ NEXT = {"todo": "start the task from the feature's orchestrator",
 class TaskScreen(FeatureScreenBase):
     BINDINGS = [
         Binding("escape", "app.pop_screen", "Back"),
-        *(Binding(key, f"view('{name}')", title.capitalize()) for key, (name, title) in FILES.items()),
-        Binding("d", "diff", "Diff"),
-        Binding("j", "jump", "Session"),
-        Binding("u", "open_link", "Open URL"),
-        Binding("F", "fix_pr", "Fix", show=False),
-        Binding("x", "close", "Close", show=False),
+        Binding("j", "jump", "Jump to session"),
+        Binding("u", "open_link", "Open PR"),
+        Binding("F", "fix_pr", "Fix PR comments"),
+        Binding("x", "close", "Close task"),
+        *(Binding(key, f"view('{name}')", title.capitalize(), show=False) for key, (name, title) in FILES.items()),
+        Binding("d", "diff", "Diff", show=False),
+        Binding("q", "app.quit", "Quit", show=False),
     ]
 
     def __init__(self, st: dict, n: str) -> None:
@@ -49,7 +51,8 @@ class TaskScreen(FeatureScreenBase):
         self._spawning = False
 
     def compose(self) -> ComposeResult:
-        yield Static("", id="header", markup=False)
+        yield HeaderBar()
+        yield Static("", id="info")
         with VerticalScroll():
             yield Static("", id="facts")
         yield Footer()
@@ -60,12 +63,11 @@ class TaskScreen(FeatureScreenBase):
     def refresh_data(self) -> None:
         self.reload()
         task = self.task()
-        marks = {"done": "✓ {}", "current": "[b]{}[/]", "todo": "[dim]{}[/]"}
+        marks = {"done": "✓ {}", "current": "[b]{}[/]", "todo": f"[{DIM}]{{}}[/]"}
         steps = " → ".join(marks[state].format(esc(label)) for label, state in timeline(task))
-        where = f"flowy board › {self.st['_ws']} › {self.st['feature']} › task {self.n}  synced {self.app.synced}"
         title = f"[b]{esc(task.get('title') or '-')}[/]"
-        self.query_one("#header", Static).update(Text("\n").join(
-            [Text(where), rich_text(title), rich_text(steps), Text(self.app.sync_status())]))
+        self.query_one(HeaderBar).show(self.st["_ws"], self.st["feature"], f"task {self.n}")
+        self.query_one("#info", Static).update(Text("\n").join([rich_text(title), rich_text(steps)]))
         self.query_one("#facts", Static).update(rich_text("\n".join(self.facts(task))))
 
     def facts(self, task: dict) -> list[str]:

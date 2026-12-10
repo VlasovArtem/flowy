@@ -7,7 +7,7 @@ import subprocess
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, RadioButton, RadioSet, Static
 
@@ -33,10 +33,8 @@ class AnswerDialog(ModalScreen):
 
     DEFAULT_CSS = """
     AnswerDialog { align: center middle; }
-    AnswerDialog > VerticalScroll { width: 90; max-width: 95%; height: auto; max-height: 90%; padding: 1 2;
-        background: $surface; border: solid $primary; }
+    AnswerDialog > .dialog { width: 90; }
     AnswerDialog RadioSet { width: 100%; }
-    AnswerDialog Horizontal { height: auto; align-horizontal: right; }
     """
     BINDINGS = [
         Binding("escape", "cancel", "Cancel"),
@@ -51,15 +49,18 @@ class AnswerDialog(ModalScreen):
     def compose(self) -> ComposeResult:
         # every dynamic value goes in as rich Text: Textual would parse a str as its own markup
         task = f" · task {self.need['task']}" if self.need.get("task") else ""
-        with VerticalScroll():
-            yield Static(Text(f"{self.st['feature']}{task}\n\n{self.need.get('text') or ''}\n"))
-            with RadioSet():
-                for label in (*self.options, "Other"):
-                    yield RadioButton(Text(label))
-            yield Input(placeholder="other answer", id="other")
-            yield Input(placeholder="note (optional)", id="note")
-            yield Static("", id="preview", markup=False)
-            with Horizontal():
+        with Vertical(classes="dialog"):
+            with VerticalScroll(classes="body"):
+                yield Static(Text(f"{self.st['feature']}{task}\n\n{self.need.get('text') or ''}\n"))
+                with RadioSet():
+                    for label in (*self.options, "Other"):
+                        yield RadioButton(Text(label))
+                yield Static("Other answer")
+                yield Input(placeholder="other answer", id="other")
+                yield Static("Note (optional)")
+                yield Input(placeholder="note (optional)", id="note")
+                yield Static("", id="preview", markup=False)
+            with Horizontal(classes="fixed buttons"):
                 yield Button("Cancel", id="cancel")
                 yield Button("Send", id="send", variant="primary")
 

@@ -16,12 +16,15 @@ from textual.widgets import Footer, Static
 import agterm
 from board_links import esc
 from board_model import LABEL, inbox_items
+from theme import BLUE, RED, YELLOW
 
 from .answer import AnswerDialog, record_answer
-from .base import BoardScreen, GroupedTable, orchestrator_session, rich_text, session_cell
+from .base import (BoardScreen, GroupedTable, HeaderBar, group_heading, orchestrator_session, rich_text,
+                   session_cell)
 from .feature import FeatureScreen
 
-GROUPS = {"plan-review": "▣ PLAN REVIEWS", "question": "? QUESTIONS", "failed": "✕ FAILED TASKS"}
+GROUPS = {"plan-review": ("▣", "PLAN REVIEWS", BLUE), "question": ("?", "QUESTIONS", YELLOW),
+          "failed": ("✕", "FAILED TASKS", RED)}
 
 
 def _age(since: str) -> str:
@@ -51,10 +54,13 @@ def _asker(item: dict) -> str | None:
 
 class InboxScreen(BoardScreen):
     COLUMNS = ("Item", "Feature", "Task", "Age", "Status")
+    TITLE_COLUMN = 0
     BINDINGS = [
-        Binding("enter", "open", "Open"),
+        Binding("enter", "open", "Open", show=False),
+        Binding("j", "jump", "Jump to session"),
         Binding("escape", "app.pop_screen", "Back"),
-        Binding("j", "jump", "Session"),
+        Binding("g", "app.refresh", "Refresh", show=False),
+        Binding("q", "app.quit", "Quit", show=False),
     ]
 
     def __init__(self, ws: str) -> None:
@@ -64,9 +70,9 @@ class InboxScreen(BoardScreen):
         self._reviewing = False
 
     def compose(self) -> ComposeResult:
-        yield Static("", id="header", markup=False)
+        yield HeaderBar()
         with Horizontal():
-            yield GroupedTable(cursor_type="row", zebra_stripes=True)
+            yield GroupedTable("Answer / open review")
             with VerticalScroll(id="panel"):
                 yield Static("", id="side")
         yield Footer()
@@ -74,14 +80,13 @@ class InboxScreen(BoardScreen):
     def refresh_data(self) -> None:
         items = inbox_items([st for st in self.app.features if st["_ws"] == self.ws])
         oldest = min((i["since"] for i in items if i["since"]), default="")
-        self.query_one("#header", Static).update(
-            Text(f"flowy board › {self.ws} › Inbox  {len(items)} items · oldest {_age(oldest)}"
-                 f"  synced {self.app.synced}\n{self.app.sync_status()}"))
+        self.query_one(HeaderBar).show(self.ws, "Inbox", counts=Text(f"{len(items)} items · oldest {_age(oldest)}"))
         rows, self.items = [], {}
-        for kind, title in GROUPS.items():
+        for kind, (glyph, title, color) in GROUPS.items():
             group = [i for i in items if i["kind"] == kind]
             if group:
-                rows.append((f"g:{kind}", [f"[b]{title} ({len(group)})[/]"] + [""] * (len(self.COLUMNS) - 1)))
+                heading = group_heading(glyph, title, len(group), color)
+                rows.append((f"g:{kind}", [heading] + [""] * (len(self.COLUMNS) - 1)))
             for item in group:
                 need = item["need"]
                 key = f"n:{item['feature']}:{need['id']}" if need else f"t:{item['feature']}:{item['task']}"

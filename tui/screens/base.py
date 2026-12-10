@@ -10,15 +10,20 @@ import subprocess
 
 from rich.text import Text
 from textual import events, work
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical
 from textual.coordinate import Coordinate
 from textual.screen import Screen
-from textual.widgets import DataTable
+from textual.widgets import DataTable, Static
 
 import agterm
 import board_links
+from theme import BLUE, DIM, GREEN, RED, YELLOW
 
-STATUS_GLYPH = {"blocked": "[b red]◆ waiting[/]", "active": "[green]▶ running[/]",
-                "completed": "[yellow]✓ done[/]", None: "[dim]· idle[/]", "closed": "[dim]✕ closed[/]"}
+STATUS_GLYPH = {"blocked": f"[b {RED}]◆ waiting[/]", "active": f"[{GREEN}]▶ running[/]",
+                "completed": f"[{YELLOW}]✓ done[/]", None: f"[{DIM}]· idle[/]", "closed": f"[{DIM}]✕ closed[/]"}
+MIN_TITLE = 10  # a title column never gets narrower than this
 REFUSED = "agterm refused the overlay (another one open? ⌘W closes it)"
 
 
@@ -36,13 +41,13 @@ def orchestrator_session(st: dict) -> str | None:
 
 def session_cell(app, sid: str | None) -> str:
     if not sid:
-        return "[dim]-[/]"
+        return f"[{DIM}]-[/]"
     info = app.live.get(sid.upper())
     if agterm.is_live(info):
         return STATUS_GLYPH.get(info.get("status"), STATUS_GLYPH[None])
     # a missing session is proven closed only by a complete snapshot; an observed exit always is
     if info is None and not app.live_complete:
-        return "[dim]-[/]"
+        return f"[{DIM}]-[/]"
     return STATUS_GLYPH["closed"]
 
 
@@ -56,6 +61,40 @@ def _diff_dir() -> str:
     path = agterm.private_tmpdir()
     atexit.register(agterm.remove_tmpdir, path)
     return path
+
+
+def group_heading(glyph: str, title: str, count: int, color: str = "") -> str:
+    """The markup of a group's heading row."""
+    style = f"b {color}" if color else "b"
+    return f"[{style}]{glyph} {title} ({count})[/]"
+
+
+class HeaderBar(Vertical):
+    """Crumbs on the left, status on the right; a second line only for a last change, failures or warnings."""
+
+    def __init__(self) -> None:
+        super().__init__(id="header")
+        self.crumbs, self.status, self.extra = Static(id="crumbs"), Static(id="status"), Static(id="extra")
+
+    def compose(self) -> ComposeResult:
+        with Horizontal():
+            yield self.crumbs
+            yield self.status
+        yield self.extra
+
+    def show(self, *crumbs: str, counts: Text | None = None) -> None:
+        # every dynamic value goes in as rich Text: Textual would parse a str as its own markup
+        parts = [Text("flowy board", style=f"bold {BLUE}"), *(Text(c) for c in crumbs)]
+        parts[-1].stylize("bold")
+        self.crumbs.update(Text(" › ", style=DIM).join(parts))
+        sync, _, rest = self.app.sync_status().partition("\n")
+        status = Text(" · ").join([*([counts] if counts else []), Text(sync)])
+        status.highlight_words(["⟳"], GREEN)
+        self.status.update(status)
+        extra = Text(rest)
+        extra.highlight_regex(r"sync failed: .*", RED)
+        self.extra.update(extra)
+        self.extra.display = bool(rest)
 
 
 class FlowyScreen(Screen):
@@ -137,8 +176,21 @@ class FeatureScreenBase(FlowyScreen):
             self.app.call_from_thread(self.warn, error, "error")
 
 
-class GroupedTable(DataTable):
-    """A DataTable whose rows keyed `g:...` (headings, hints) the cursor never lands on."""
+class BoardTable(DataTable):
+    """A row-cursor table whose Enter shows in the footer, refilled when its size changes."""
+
+    def __init__(self, enter: str) -> None:
+        super().__init__(cursor_type="row", zebra_stripes=True)
+        self._bindings = self._bindings.copy()
+        self._bindings.key_to_bindings["enter"] = [Binding("enter", "select_cursor", enter)]
+
+    def on_resize(self) -> None:
+        if self.screen is self.app.screen:
+            self.screen.refresh_data()
+
+
+class GroupedTable(BoardTable):
+    """A table whose rows keyed `g:...` (headings, hints) the cursor never lands on."""
 
     def is_heading(self, row: int) -> bool:
         return self.ordered_rows[row].key.value.startswith("g:")
@@ -163,6 +215,7 @@ class BoardScreen(FlowyScreen):
     """A header, one row-cursor DataTable and a panel for the selected row, rebuilt from the app's model."""
 
     COLUMNS: tuple = ()
+    TITLE_COLUMN: int | None = None  # takes the width the other columns leave
 
     def on_data_table_row_highlighted(self, _event) -> None:
         self.update_panel()
@@ -179,17 +232,38 @@ class BoardScreen(FlowyScreen):
     def fill(self, rows: list[tuple[str, list[str]]], default: str | None = None) -> None:
         """Replace the table's (key, markup cells) rows, keeping the selected row."""
         t = self.query_one(DataTable)
-        if not t.columns:
-            t.add_columns(*self.COLUMNS)
         keep = self.current_key()
-        t.clear()
-        for key, cells in rows:
-            t.add_row(*(rich_text(c) for c in cells), key=key)
+        t.clear(columns=True)
+        texts = [(key, [rich_text(c) for c in cells]) for key, cells in rows]
+        width = self.fit_titles(t, texts)
+        for i, label in enumerate(self.COLUMNS):
+            t.add_column(label, width=width if i == self.TITLE_COLUMN else None)
+        for key, cells in texts:
+            t.add_row(*cells, key=key)
         keys = [key for key, _ in rows]
         target = keep if keep in keys else default
         if target in keys:
             t.move_cursor(row=keys.index(target))
         self.update_panel()
+
+    def fit_titles(self, t: DataTable, rows: list[tuple[str, list[Text]]]) -> int | None:
+        """Shorten the titles to what the other columns leave: the title column's width, or None before layout.
+
+        Headings are never shortened."""
+        column = self.TITLE_COLUMN
+        if column is None or not t.size.width:
+            return None
+        others = sum(max([len(label), *(cells[i].cell_len for _, cells in rows)]) + 2 * t.cell_padding
+                     for i, label in enumerate(self.COLUMNS) if i != column)
+        room = t.size.width - 2 * t.cell_padding
+        if len(rows) + 1 > t.size.height:
+            room -= t.styles.scrollbar_size_vertical
+        headings = [cells[column].cell_len for key, cells in rows if key.startswith("g:")]
+        width = max(room - others, MIN_TITLE, *headings)
+        for key, cells in rows:
+            if not key.startswith("g:"):
+                cells[column].truncate(width, overflow="ellipsis")
+        return width
 
     def update_panel(self) -> None:
         raise NotImplementedError

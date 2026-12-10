@@ -700,7 +700,7 @@ class ScreensTest(unittest.IsolatedAsyncioTestCase):
                 spec = {"alpha": {"evil": {"stage": "in-progress", "title": payload, "note": "[/]",
                                            "needs": [need("[/] " + payload)]}}}
                 with workspaces(spec):
-                    async with board.Board().run_test() as pilot:
+                    async with board.Board().run_test(size=(200, 40)) as pilot:
                         await settle(pilot)
                         app = pilot.app
                         side = app.screen.query_one("#side", Static).render()
