@@ -1,5 +1,5 @@
 {
-  "_source": "claude-api skill model table, cached 2026-11-03. USD per 1M tokens. cache_write_5m = 1.25x input, cache_write_1h = 2x input (standard multipliers). Haiku cache_read is assumed at 0.1x input (not listed); verify.",
+  "_source": "https://platform.claude.com/docs/en/about-claude/pricing, checked 2026-12-10 (Claude rows). USD per 1M tokens. long_context applies to a whole request whose prompt (input + cache read + cache write tokens) is over long_context.above.",
   "models": {
     "claude-opus-5-5": {
       "input": 4,
@@ -20,7 +20,15 @@
       "output": 0.5,
       "cache_read": 0.01,
       "cache_write_5m": 0.125,
-      "cache_write_1h": 0.2
+      "cache_write_1h": 0.2,
+      "long_context": {
+        "above": 100000,
+        "input": 0.5,
+        "output": 2.5,
+        "cache_read": 0.05,
+        "cache_write_5m": 0.625,
+        "cache_write_1h": 1
+      }
     },
     "claude-fable-5-2": {
       "input": 8,
