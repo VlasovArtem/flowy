@@ -92,6 +92,32 @@ class ReviewProtocolDocsTest(unittest.TestCase):
             with self.subTest(word=word):
                 self.assertIn(word, text)
 
+    def test_second_reviewer_without_write_access(self):
+        brief = doc("skills/flowy-task/reviewer-second.md")
+        self.assertIn("subagent that cannot write files, return exactly those lines as your answer", brief)
+        start = heading_section(doc("skills/flowy-task/review.md"), "Start (builtin)")
+        self.assertIn("save its answer to the OUTPUT file if it did not write it", start)
+
+    def test_revmux_records_reviewed_commit(self):
+        start = heading_section(doc("skills/flowy-task/review.md"), "Start (revmux)")
+        self.assertIn("git rev-parse HEAD", start)
+        self.assertIn("base-of-fixes", start)
+
+    def test_delta_rounds_write_accepted_file(self):
+        text = doc("skills/flowy-task/review.md")
+        delta = text.split("### Delta rounds", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("write the findings accepted so far to `{{TASK_DIR}}/.run/accepted-r<k>.md`", delta)
+
+    def test_reviewer_agent_verify_mode_write_exception(self):
+        agent = doc("agents/reviewer.md")
+        for line in agent.splitlines():
+            if "never edit" in line.lower():
+                self.assertIn("verify mode", line.lower().split("never edit", 1)[1], line)
+
+    def test_ledger_command_order(self):
+        text = doc("skills/flowy-task/review.md")
+        self.assertIn("flowy-findings add {{FEATURE_DIR}}", text)
+
     def test_verifier_step_name(self):
         self.assertIn("--step review-verify", doc("skills/flowy-task/review.md"))
 

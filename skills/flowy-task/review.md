@@ -18,12 +18,13 @@ When `flowy-review engine` prints `revmux`:
      --exec "~/git/flowy/bin/flowy-review run --level {{REVIEW}} --task-dir {{TASK_DIR}} --feature-dir {{FEATURE_DIR}} --base {{BASE}} --round r1 --notify $AGTERM_SESSION_ID:$AGTERM_PANE_ID"
    ```
    `flowy-review run` converts `{{REVIEW}}` to the configured `revmux` profile, populates `{{TASK_DIR}}/.run/revmux` with `0_plan.md`, `0_specs.md`, repo guides, the diff command, and the caller-trace rules below (never writing to the service repo), and runs `revmux`.
+   When a round starts, record `git rev-parse HEAD`: it is the next round's base-of-fixes.
 2. Wait for `REVMUX-DONE round=r1 ... report=<report.md> findings=<findings.json>` (also recorded in `{{TASK_DIR}}/.run/revmux-r1.json`). On `REVMUX-FAILED`, check the pane or fall back to builtin reviewers.
 3. Read `report.md` (and `findings.json` if needed). `revmux` already performs multi-lens review, synthesis, and code verification — skip **Merge and verify** below and go straight to **Burden of proof**.
 4. For follow-up rounds on `heavy` after fixes: write the accepted findings to `{{TASK_DIR}}/.run/accepted-r<k>.md` and rerun with `--round r<k> --range <base-of-fixes>..HEAD --accepted {{TASK_DIR}}/.run/accepted-r<k>.md` (at most 3 rounds; stop when no critical/major remain). `flowy-review` automatically switches follow-up fix rounds (`r2+` with `--range`) to `final` (or `review.revmux.followup_profile`) instead of re-running `expert`.
 
 ## Start (builtin)
-When `flowy-review engine` prints `builtin`. Round 1 fills the briefs with `scripts/fill.sh`, `RANGE=origin/{{BASE}}...HEAD`, `ACCEPTED=none` and `OUTPUT={{TASK_DIR}}/.run/second-findings-r1.md`. Reviewers are one-shot: close each one when its output arrives. In the core runtime, run them as `reviewer` subagents with the same filled briefs.
+When `flowy-review engine` prints `builtin`. Round 1 fills the briefs with `scripts/fill.sh`, `RANGE=origin/{{BASE}}...HEAD`, `ACCEPTED=none` and `OUTPUT={{TASK_DIR}}/.run/second-findings-r1.md`. Reviewers are one-shot: close each one when its output arrives. In the core runtime, run them as `reviewer` subagents with the same filled briefs; for the second reviewer, save its answer to the OUTPUT file if it did not write it.
 - Claude: fill reviewer-claude.md (TASK_DIR, FEATURE_DIR, RANGE, ACCEPTED, COORD) and `flowy-spawn --name reviewer-claude --role <reviewer|reviewer_heavy> --step review --profile reviewer --brief <file>`. It sends `FINDINGS`.
 - Second reviewer (skip when `agents.second_reviewer.provider` is `none`): fill reviewer-second.md (TASK_DIR, FEATURE_DIR, RANGE, ACCEPTED, OUTPUT) and `flowy-spawn --name reviewer-second --role second_reviewer --step review-second --brief <file>`. It writes the OUTPUT file ending with `END-OF-FINDINGS`; poll the file. Codex: if its screen shows "Hooks need review", `agtermctl session type --target <id> "3"` (never "trust all").
 - Scope: the round's range plus the blast radius (callers, sibling paths, tests). Not the whole repo.
@@ -44,7 +45,7 @@ A verdict that is missing or omitted (verifier failed, unterminated file, id lef
 ### Delta rounds (heavy)
 After the fixes of round `k-1` are committed, review only the fixes:
 - base-of-fixes is the previous round's reviewed commit: `RANGE=<base-of-fixes>..HEAD`.
-- `ACCEPTED={{TASK_DIR}}/.run/accepted-r<k>.md`, the findings accepted so far.
+- First write the findings accepted so far to `{{TASK_DIR}}/.run/accepted-r<k>.md`, then fill `ACCEPTED={{TASK_DIR}}/.run/accepted-r<k>.md`.
 - Fresh reviewers with newly filled briefs (`security-reviewer` only when the delta touches auth, SQL or API code), output `{{TASK_DIR}}/.run/second-findings-r<k>.md`.
 - New critical/major findings, and accepted ones a fix does not close, go to the verifier (`{{TASK_DIR}}/.run/verdicts-r<k>.md`).
 
@@ -60,4 +61,4 @@ No new fix commit → no further round. There are at most 3 rounds; stop when a 
 - Still open after the last round → `TASK-RESULT <n> BLOCKED` with the evidence.
 
 ## review.md
-Each finding, in these columns: `severity | file:line | reviewer | status | verdict | proof | resolution` (resolution: commit or reason). Also append each to the feature's ledger (ADR 0007): `~/git/flowy/bin/flowy-findings {{FEATURE_DIR}} add --stage review-r<k> --task {{N}} --reviewer <reviewer> --lens <lens> --model <model> --severity <s> --status <accepted|rejected|dropped> [--proven] [--verdict <confirmed|refuted|unsettled>]` (`--proven` when a test reproduced it; `--verdict` for the findings the verifier saw).
+Each finding, in these columns: `severity | file:line | reviewer | status | verdict | proof | resolution` (resolution: commit or reason). Also append each to the feature's ledger (ADR 0007): `~/git/flowy/bin/flowy-findings add {{FEATURE_DIR}} --stage review-r<k> --task {{N}} --reviewer <reviewer> --lens <lens> --model <model> --severity <s> --status <accepted|rejected|dropped> [--proven] [--verdict <confirmed|refuted|unsettled>]` (`--proven` when a test reproduced it; `--verdict` for the findings the verifier saw).
