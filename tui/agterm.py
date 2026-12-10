@@ -5,6 +5,7 @@ import functools
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 
@@ -81,6 +82,23 @@ def write_temp(name: str, text: str) -> pathlib.Path:
     path = pathlib.Path(tempfile.gettempdir()) / name
     path.write_text(text)
     return path
+
+
+def private_tmpdir() -> str:
+    """A new temp dir only the user can read (0700)."""
+    return tempfile.mkdtemp(prefix="flowy-board-")
+
+
+def write_private(path: str, text: str) -> None:
+    """Write text to path (0600), creating missing parent dirs as 0700."""
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def remove_tmpdir(path: str) -> None:
+    shutil.rmtree(path, ignore_errors=True)
 
 
 def run_flowy_state(fdir: pathlib.Path, cmd: str, *args: str, timeout: int = 60) -> subprocess.CompletedProcess:
