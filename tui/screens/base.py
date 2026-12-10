@@ -71,9 +71,6 @@ class FlowyScreen(Screen):
         """Notify with plain text: dynamic values are never parsed as markup."""
         self.notify(message, severity=severity, markup=False)
 
-    def action_later(self, task: str) -> None:
-        self.warn(f"not available yet: {task}", "information")
-
 
 class FeatureScreenBase(FlowyScreen):
     """A screen of one feature: it follows the app's reloads of that feature."""
