@@ -28,25 +28,110 @@ class FlowySetupTest(unittest.TestCase):
         return m
 
     def test_zsh_completion_block_and_idempotence(self):
-        import tempfile, pathlib, os
+        import contextlib, io, os, pathlib, tempfile
         m = self._load()
         with tempfile.TemporaryDirectory() as d:
+            old_zdot = os.environ.get("ZDOTDIR")
             os.environ["ZDOTDIR"] = d
             try:
                 rc = pathlib.Path(d) / ".zshrc"
                 rc.write_text("export A=1")
                 if m.shutil.which("zsh"):
                     self.assertEqual(m.completion_pending(), rc)
-                m.install_completion(rc)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    m.install_completion(rc)
                 text = rc.read_text()
                 self.assertTrue(text.startswith("export A=1\n"))
                 self.assertIn("fpath=(", text)
+                self.assertIn("autoload -Uz _flowy _flowy-state", text)
                 self.assertIn("compdef _flowy flowy", text)
+                self.assertIn("compdef _flowy-state flowy-state", text)
                 self.assertEqual(text.count(m.COMPLETION_MARK), 1)
                 self.assertIsNone(m.completion_pending())
                 self.assertTrue(list(pathlib.Path(d).glob(".zshrc.bak-flowy-*")))
             finally:
-                del os.environ["ZDOTDIR"]
+                if old_zdot is None:
+                    os.environ.pop("ZDOTDIR", None)
+                else:
+                    os.environ["ZDOTDIR"] = old_zdot
+
+    def test_zsh_completion_upgrade_old_block_and_malformed_block(self):
+        import contextlib, io, os, pathlib, tempfile
+        from unittest.mock import patch
+        m = self._load()
+        old_block_zshrc = (
+            "export BEFORE=1\n\n"
+            "# flowy completion\n"
+            "fpath=($HOME/git/flowy/completions $fpath)\n"
+            "autoload -Uz _flowy\n"
+            "(( $+functions[compdef] )) && compdef _flowy flowy\n\n"
+            "export AFTER=2\n"
+        )
+        malformed_zshrc = (
+            "export BEFORE=1\n"
+            "# flowy completion\n"
+            "fpath=($HOME/git/flowy/completions $fpath)\n"
+            "export KEEP=1\n"
+        )
+        cases = [
+            ("old_block", old_block_zshrc, ("export BEFORE=1", "export AFTER=2")),
+            ("malformed_block", malformed_zshrc, ("export BEFORE=1", "export KEEP=1")),
+        ]
+        for case_name, initial_text, expected_preserved in cases:
+            for mode in ("install_completion", "apply_init_plan"):
+                if mode == "apply_init_plan" and not m.shutil.which("zsh"):
+                    continue
+                with self.subTest(case=case_name, mode=mode), tempfile.TemporaryDirectory() as d:
+                    home = pathlib.Path(d)
+                    rc = home / ".zshrc"
+                    rc.write_text(initial_text)
+                    with patch.dict(os.environ, {"ZDOTDIR": d}), patch.object(m, "HOME", home):
+                        if m.shutil.which("zsh"):
+                            self.assertEqual(m.completion_pending(), rc)
+                        if mode == "install_completion":
+                            with contextlib.redirect_stdout(io.StringIO()):
+                                m.install_completion(rc)
+                        else:
+                            m.apply_init_plan(
+                                accounts={},
+                                saved_accounts={},
+                                skill_providers=(),
+                                install_hooks=False,
+                                install_zsh_completion=True,
+                            )
+                        text = rc.read_text()
+                        for line in expected_preserved:
+                            self.assertIn(line, text)
+                        self.assertIn("fpath=(", text)
+                        self.assertIn("autoload -Uz _flowy _flowy-state", text)
+                        self.assertIn("compdef _flowy flowy", text)
+                        self.assertIn("compdef _flowy-state flowy-state", text)
+                        self.assertEqual(text.count(m.COMPLETION_MARK), 1)
+                        self.assertTrue(list(home.glob(".zshrc.bak-flowy-*")))
+                        self.assertIsNone(m.completion_pending())
+
+    def test_zsh_completion_missing_zshrc_creates_without_backup(self):
+        import contextlib, io, os, pathlib, tempfile
+        from unittest.mock import patch
+        m = self._load()
+        with tempfile.TemporaryDirectory() as d:
+            home = pathlib.Path(d)
+            rc = home / ".zshrc"
+            self.assertFalse(rc.exists())
+            with patch.dict(os.environ, {"ZDOTDIR": d}), patch.object(m, "HOME", home):
+                if m.shutil.which("zsh"):
+                    self.assertEqual(m.completion_pending(), rc)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    m.install_completion(rc)
+                self.assertTrue(rc.exists())
+                text = rc.read_text()
+                self.assertIn("fpath=(", text)
+                self.assertIn("autoload -Uz _flowy _flowy-state", text)
+                self.assertIn("compdef _flowy flowy", text)
+                self.assertIn("compdef _flowy-state flowy-state", text)
+                self.assertEqual(text.count(m.COMPLETION_MARK), 1)
+                self.assertEqual(list(home.glob(".zshrc.bak-flowy-*")), [])
+                self.assertIsNone(m.completion_pending())
 
     def test_fresh_guard_hook_registered(self):
         src = (BIN / "flowy-setup.py").read_text()
