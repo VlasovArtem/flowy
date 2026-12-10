@@ -9,11 +9,11 @@ import unittest
 from unittest import mock
 
 from tests.helpers import write
-from tests.test_board_screens import (EVIL, SPACED, agterm, board, notes, open_feature, open_task, rendered,
-                                      screen_name, settle, state_result, until, workspaces)
+from tests.test_board_screens import (EVIL, SPACED, agterm, board, board_need, highlight, notes, open_feature, open_task,
+                                      plan_need, rendered, screen_name, settle, state_result, until, workspaces)
 
 if board is not None:
-    from textual.widgets import Button, DataTable, Input, Static, Switch
+    from textual.widgets import Button, Checkbox, DataTable, Input, Static, Switch, TextArea
 
 LINES = ["gh pr close 5 -R owner/repo",
          'gh issue close 12 -R owner/repo --reason "not planned"',
@@ -87,6 +87,58 @@ async def click_close(pilot, reason=""):
     pilot.app.screen.query_one(Input).value = reason
     button(pilot.app, "Close").press()
     await settle(pilot)
+
+
+PLAN_TASKS = {**TASKS, "4": {"stage": "failed", "title": "broken thing"}}
+PLAN_SPEC = {"alpha": {"feat": {"stage": "in-progress", "tasks": PLAN_TASKS}}}
+RETRY_REFUSED = "retry: only failed, blocked or stalled tasks"
+
+
+@contextlib.contextmanager
+def requests(results=None, delivered=True, has=True, spawned=("SID-FIX", "")):
+    """Patch what the request and fixer actions reach: flowy-state, deliver, the snapshot and the fixer spawn."""
+    results = list(results or [state_result("r1\n")])
+
+    def run_state(fdir, *args, **kwargs):
+        result = results.pop(0) if len(results) > 1 else results[0]
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    with mock.patch.object(agterm, "has_agterm", return_value=has), \
+            mock.patch.object(agterm, "run_flowy_state", side_effect=run_state) as state, \
+            mock.patch.object(agterm, "live_snapshot", return_value=({}, True)), \
+            mock.patch.object(agterm, "deliver", return_value=delivered) as deliver, \
+            mock.patch.object(agterm, "spawn_pr_fixer", return_value=spawned) as spawn:
+        yield mock.Mock(state=state, deliver=deliver, spawn=spawn)
+
+
+def checkbox(app, label):
+    found = [c for c in app.screen.query(Checkbox) if c.label.plain.startswith(label)]
+    assert len(found) == 1, [c.label.plain for c in app.screen.query(Checkbox)]
+    return found[0]
+
+
+async def fill_add(pilot, title="Show linked", what="…", depends=()):
+    assert screen_name(pilot.app) == "ChangePlanDialog", screen_name(pilot.app)
+    pilot.app.screen.query_one("#title", Input).value = title
+    pilot.app.screen.query_one("#what", TextArea).text = what
+    for n in depends:
+        checkbox(pilot.app, f"depends on task {n}").value = True
+    await settle(pilot)
+
+
+async def fill_revise(pilot, text="split task 3"):
+    assert screen_name(pilot.app) == "ChangePlanDialog", screen_name(pilot.app)
+    pilot.app.screen.query_one("#text", TextArea).text = text
+    await settle(pilot)
+
+
+def plan_files(fdir):
+    """(mtime, bytes) of 1_plan.md and of everything under tasks/."""
+    paths = [fdir / "1_plan.md", *(p for p in (fdir / "tasks").rglob("*"))]
+    return {str(p.relative_to(fdir)): (p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else None)
+            for p in paths}
 
 
 @unittest.skipIf(board is None, "textual is not installed")
@@ -432,6 +484,345 @@ class ActionsTest(unittest.IsolatedAsyncioTestCase):
                 confirm_button(pilot.app).press()
                 await settle(pilot)
                 self.assertEqual(flowy.calls, [("release",)])
+
+
+    def assert_request(self, flowy, root, kind, payload, message):
+        flowy.state.assert_called_once()
+        fdir, cmd, got_kind, got_payload = flowy.state.call_args.args
+        self.assertEqual((pathlib.Path(fdir), cmd, got_kind), (root / "alpha/features/feat", "request", kind))
+        self.assertEqual(json.loads(got_payload), payload)
+        flowy.deliver.assert_called_once()
+        st, text = flowy.deliver.call_args.args
+        self.assertEqual((st["feature"], text), ("feat", message))
+        kwargs = flowy.deliver.call_args.kwargs
+        self.assertEqual((kwargs["brief_kind"], kwargs["brief_ref"], kwargs["live"], kwargs["complete"]),
+                         ("request", "r1", {}, True))
+        self.assertIsNone(kwargs.get("need_id"))
+
+    async def test_add_task_payload(self):
+        with workspaces(PLAN_SPEC) as root, requests() as flowy:
+            async with board.Board().run_test(size=(200, 70)) as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                await press(pilot, "a")
+                self.assertEqual(screen_name(app), "ChangePlanDialog")
+                text = dialog_text(app)
+                self.assertIn("Who writes the task plan: orchestrator session", text)
+                self.assertIn("The board writes nothing itself", text)
+                await fill_add(pilot, depends=(2,))
+                await press(pilot, "ctrl+s")
+                self.assert_request(flowy, root, "add-task",
+                                    {"title": "Show linked", "what": "…", "depends_on": [2]}, "ADD-TASK r1")
+                self.assertEqual(screen_name(app), "FeatureScreen")
+                self.assert_note(app, "r1", "information")
+
+    async def test_add_task_validation(self):
+        with workspaces(PLAN_SPEC), requests() as flowy:
+            async with board.Board().run_test(size=(200, 70)) as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                await press(pilot, "a")
+                self.assertEqual(sorted(c.label.plain for c in app.screen.query(Checkbox)),
+                                 [f"depends on task {n}" for n in "1234"])
+                for title, what, error in (("", "…", "title is required"), ("  ", "…", "title is required"),
+                                           ("Show linked", "", "what is required"),
+                                           ("Show linked", " \n ", "what is required")):
+                    with self.subTest(title=title, what=what):
+                        app.clear_notifications()
+                        await fill_add(pilot, title, what)
+                        await press(pilot, "ctrl+s")
+                        self.assert_note(app, error, "warning")
+                        self.assertEqual(screen_name(app), "ChangePlanDialog")
+                flowy.state.assert_not_called()
+                flowy.deliver.assert_not_called()
+
+    async def test_revise_plan_message(self):
+        with workspaces(PLAN_SPEC) as root, requests() as flowy:
+            async with board.Board().run_test(size=(200, 70)) as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                await press(pilot, "e")
+                self.assertEqual(screen_name(app), "ChangePlanDialog")
+                await fill_revise(pilot, " ")
+                await press(pilot, "ctrl+s")
+                self.assert_note(app, "text is required", "warning")
+                flowy.state.assert_not_called()
+                await fill_revise(pilot)
+                await press(pilot, "ctrl+s")
+                self.assert_request(flowy, root, "revise-plan", {"text": "split task 3"}, "REVISE-PLAN r1")
+                self.assertEqual(screen_name(app), "FeatureScreen")
+
+    async def test_change_plan_escape_records_nothing(self):
+        for key in ("a", "e"):
+            with self.subTest(key), workspaces(PLAN_SPEC), requests() as flowy:
+                async with board.Board().run_test(size=(200, 70)) as pilot:
+                    await open_feature(pilot)
+                    await press(pilot, key)
+                    self.assertEqual(screen_name(pilot.app), "ChangePlanDialog")
+                    await press(pilot, "escape")
+                    self.assertEqual(screen_name(pilot.app), "FeatureScreen")
+                    flowy.state.assert_not_called()
+                    flowy.deliver.assert_not_called()
+
+    async def test_change_plan_request_failure(self):
+        cases = (("refused", state_result(code=2, stderr=f"add-task: bad {EVIL}\n"), f"add-task: bad {EVIL}"),
+                 ("cannot run", OSError("no such file"), "no such file"),
+                 ("timeout", subprocess.TimeoutExpired("flowy-state", 60), "timeout"),
+                 ("not an id", state_result("ADD-TASK now\n"), "request"))
+        for name, result, shown in cases:
+            with self.subTest(name), workspaces(PLAN_SPEC), requests([result]) as flowy:
+                async with board.Board().run_test(size=(200, 70)) as pilot:
+                    await open_feature(pilot)
+                    await press(pilot, "a")
+                    await fill_add(pilot)
+                    await press(pilot, "ctrl+s")
+                    self.assert_note(pilot.app, shown, "error")
+                    flowy.deliver.assert_not_called()
+                    self.assertEqual(screen_name(pilot.app), "ChangePlanDialog")
+                    self.assertEqual(pilot.app.screen.query_one("#title", Input).value, "Show linked")
+
+    async def test_change_plan_not_delivered(self):
+        with workspaces(PLAN_SPEC), requests(delivered=False) as flowy:
+            async with board.Board().run_test(size=(200, 70)) as pilot:
+                await open_feature(pilot)
+                await press(pilot, "e")
+                await fill_revise(pilot)
+                await press(pilot, "ctrl+s")
+                self.assert_note(pilot.app, "r1 recorded but not delivered", "error")
+                flowy.state.assert_called_once()
+                self.assertEqual(screen_name(pilot.app), "FeatureScreen")  # no second record by resending
+
+    async def test_board_writes_no_plan_files(self):
+        with workspaces(PLAN_SPEC) as root, mock.patch.object(agterm, "has_agterm", return_value=True), \
+                mock.patch.object(agterm, "spawn_orchestrator", return_value=("ORCH-1", "")), \
+                mock.patch.dict(agterm._spawned, {}, clear=True), \
+                mock.patch.object(agterm, "send_msg", return_value=True):
+            fdir = root / "alpha/features/feat"
+            write(fdir, "1_plan.md", "# plan\n")
+            write(fdir, "tasks/2/0_plan.md", "# task 2\n")
+            before = plan_files(fdir)
+            async with board.Board().run_test(size=(200, 70)) as pilot:
+                await open_feature(pilot)
+                await press(pilot, "a")
+                await fill_add(pilot, depends=(2,))
+                await press(pilot, "ctrl+s")
+                await press(pilot, "e")
+                await fill_revise(pilot)
+                await press(pilot, "ctrl+s")
+            self.assertEqual(plan_files(fdir), before)
+            state = json.loads((fdir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual([(r["id"], r["kind"]) for r in state.get("requests", [])],
+                             [("r1", "add-task"), ("r2", "revise-plan")])
+            self.assertNotIn("Show linked", (fdir / ".run/request-r1.md").read_text(encoding="utf-8"))
+
+    async def test_retry_message(self):
+        with workspaces(PLAN_SPEC) as root, requests() as flowy:
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_feature(pilot)
+                await highlight(pilot, "t:4")
+                await press(pilot, "t")
+                self.assert_request(flowy, root, "retry", {"task": 4}, "RETRY r1")
+                self.assert_note(pilot.app, "r1", "information")
+
+    async def test_retry_wrong_group(self):
+        with workspaces(PLAN_SPEC), requests() as flowy:
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_feature(pilot)
+                for key in ("t:1", "t:2"):
+                    with self.subTest(key):
+                        pilot.app.clear_notifications()
+                        await highlight(pilot, key)
+                        await press(pilot, "t")
+                        self.assert_note(pilot.app, RETRY_REFUSED, "warning")
+                flowy.state.assert_not_called()
+                flowy.deliver.assert_not_called()
+
+    async def test_retry_failures(self):
+        refused = state_result(code=2, stderr="retry: no\n")
+        for name, kwargs, shown, sent in (("refused", {"results": [refused]}, "retry: no", False),
+                                          ("not delivered", {"delivered": False},
+                                           "r1 recorded but not delivered", True)):
+            with self.subTest(name), workspaces(PLAN_SPEC), requests(**kwargs) as flowy:
+                async with board.Board().run_test(size=(160, 50)) as pilot:
+                    await open_feature(pilot)
+                    await highlight(pilot, "t:4")
+                    await press(pilot, "t")
+                    self.assert_note(pilot.app, shown, "error")
+                    self.assertEqual(flowy.deliver.called, sent)
+
+    async def test_suffixed_task_keys(self):
+        tasks = {"1": {"stage": "merged"}, "2a": {"stage": "failed"}, "02": {"stage": "failed"}}
+        with workspaces({"alpha": {"feat": {"tasks": tasks}}}), requests() as flowy:
+            async with board.Board().run_test(size=(200, 70)) as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                for n in ("2a", "02"):
+                    with self.subTest(retry=n):
+                        app.clear_notifications()
+                        await highlight(pilot, f"t:{n}")
+                        await press(pilot, "t")
+                        self.assert_note(app, f"retry: task {n} has no number", "warning")
+                flowy.state.assert_not_called()
+                await press(pilot, "a")
+                self.assertEqual([c.label.plain for c in app.screen.query(Checkbox)], ["depends on task 1"])
+
+    async def test_what_happens_by_mode(self):
+        def shown(app):
+            return " ".join(w.render().plain for w in app.screen.query(Static)
+                            if all(a.display for a in w.ancestors_with_self))
+
+        with workspaces(PLAN_SPEC), requests():
+            async with board.Board().run_test(size=(200, 70)) as pilot:
+                await open_feature(pilot)
+                await press(pilot, "a")
+                self.assertIn("writes tasks/<n>/0_plan.md", shown(pilot.app))
+                self.assertNotIn("revises 1_plan.md", shown(pilot.app))
+                await press(pilot, "escape")
+                await press(pilot, "e")
+                self.assertIn("revises 1_plan.md and asks you to approve it", shown(pilot.app))
+                self.assertIn("The board writes nothing itself", shown(pilot.app))
+                self.assertNotIn("0_plan.md", shown(pilot.app))
+
+    async def test_retry_busy(self):
+        with workspaces(PLAN_SPEC), requests() as flowy:
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_feature(pilot)
+                await highlight(pilot, "t:4")
+                await press(pilot, "t")
+                self.assert_note(pilot.app, "retrying task 4…", "information")
+                flowy.state.reset_mock()
+                pilot.app.screen._retrying = True
+                await press(pilot, "t")
+                self.assert_note(pilot.app, "retry already running", "warning")
+                flowy.state.assert_not_called()
+
+    async def test_pr_fixer_busy(self):
+        spec = {"alpha": {"feat": {"tasks": {"2": {"stage": "pr-review", "pr": 70}}}}}
+        with workspaces(spec), requests() as flowy:
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_task(pilot, "2")
+                await press(pilot, "F")
+                self.assert_note(pilot.app, "starting PR fixer…", "information")
+                flowy.spawn.reset_mock()
+                pilot.app.screen._spawning = True
+                await press(pilot, "F")
+                self.assert_note(pilot.app, "PR fixer already starting", "warning")
+                flowy.spawn.assert_not_called()
+
+    async def test_retry_already_requested(self):
+        def request(rid, task, status, kind="retry"):
+            return {"id": rid, "kind": kind, "payload": {"task": task}, "status": status}
+
+        for name, found, sent in (("open", [request("r3", 4, "open")], False),
+                                  ("done", [request("r3", 4, "done")], True),
+                                  ("other task", [request("r3", 2, "open")], True)):
+            spec = {"alpha": {"feat": {"tasks": PLAN_TASKS, "requests": found}}}
+            with self.subTest(name), workspaces(spec), requests() as flowy:
+                async with board.Board().run_test(size=(160, 50)) as pilot:
+                    await open_feature(pilot)
+                    await highlight(pilot, "t:4")
+                    await press(pilot, "t")
+                    self.assertEqual((flowy.state.called, flowy.deliver.called), (sent, sent))
+                    if not sent:
+                        self.assert_note(pilot.app, "retry already requested (r3)", "warning")
+
+    def spawn_fixer(self, tmp, pr=70, repo="/r", result=None):
+        """spawn_pr_fixer for task 2 of a temp feature: (its result, the run mock, the task dir)."""
+        fdir = pathlib.Path(tmp)
+        st = {"feature": "feat", "_dir": fdir, "_ws": "flowy", "repo": repo, "tasks": {"2": {"pr": pr}}}
+        run = mock.Mock(return_value=result or state_result("SID-1\n"))
+        return agterm.spawn_pr_fixer("flowy", st, "2", run=run), run, fdir / "tasks/2"
+
+    def test_pr_fixer_spawn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            got, run, tdir = self.spawn_fixer(tmp)
+            self.assertEqual(got, ("SID-1", ""))
+            brief = tdir / ".run/pr-fixer.md"
+            self.assertIn("run `/flowy-pr-fixer 70`", brief.read_text(encoding="utf-8").lower())
+            self.assertEqual(brief.stat().st_mode & 0o777, 0o600)
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0],
+                             [str(agterm.ROOT / "bin" / "flowy-spawn"), "--top", "--role", "coordinator",
+                              "--step", "pr-fixer", "--profile", "fixer", "--name", "feat#2-fix",
+                              "--brief", str(brief)])
+            kwargs = run.call_args.kwargs
+            self.assertEqual((kwargs["cwd"], kwargs["env"]["FLOWY_WS"], kwargs["env"]["FLOWY_TASK_DIR"]),
+                             ("/r", "flowy", str(tdir)))
+            self.assertFalse(kwargs.get("shell"))
+
+    def test_pr_fixer_spawn_failures(self):
+        cases = (("pr is not a number", {"pr": "70; rm -rf /"}, "pr", False),
+                 ("no repo", {"repo": None}, "repo", False),
+                 ("spawn fails", {"result": state_result(code=1, stderr="boom\n")}, "boom", True),
+                 ("no session id", {"result": state_result("\n")}, "session id", True))
+        for name, kwargs, why, ran in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                (sid, error), run, _ = self.spawn_fixer(tmp, **kwargs)
+                self.assertIsNone(sid)
+                self.assertIn(why, error)
+                self.assertEqual(run.call_count, int(ran))  # one attempt, no fallback role
+
+    async def test_pr_fixer_key(self):
+        spec = {"alpha": {"feat": {"tasks": {"2": {"stage": "pr-review", "pr": 70}}}}}
+        for name, spawned, shown, severity in (("started", ("SID-FIX", ""), "SID-FIX", "information"),
+                                               ("failed", (None, f"boom {EVIL}"), f"boom {EVIL}", "error")):
+            with self.subTest(name), workspaces(spec), requests(spawned=spawned) as flowy:
+                async with board.Board().run_test(size=(160, 50)) as pilot:
+                    await open_task(pilot, "2")
+                    await press(pilot, "F")
+                    flowy.spawn.assert_called_once()
+                    ws, st, n = flowy.spawn.call_args.args
+                    self.assertEqual((ws, st["feature"], n), ("alpha", "feat", "2"))
+                    self.assert_note(pilot.app, shown, severity)
+
+    async def test_pr_fixer_no_pr(self):
+        for has in (True, False):
+            with self.subTest(has_agterm=has), workspaces(PLAN_SPEC), requests(has=has) as flowy:
+                async with board.Board().run_test(size=(160, 50)) as pilot:
+                    await open_task(pilot, "2")
+                    await press(pilot, "F")
+                    self.assert_note(pilot.app, "no PR yet", "warning")
+                    flowy.spawn.assert_not_called()
+
+    async def test_core_runtime_actions_need_agterm(self):
+        tasks = {"4": {"stage": "failed", "pr": 70, "session": "S-4"}}
+        needs = [board_need(), plan_need()]
+        spec = {"alpha": {"feat": {"tasks": tasks, "needs": needs, "orchestrator": {"session": "O-1"}}}}
+        with workspaces(spec), requests(has=False) as flowy, mock.patch.object(agterm, "jump") as jump, \
+                mock.patch.object(agterm, "webrev") as webrev:
+            async with board.Board().run_test(size=(200, 70)) as pilot:
+                app = pilot.app
+
+                async def refused(*keys):
+                    for key in keys:
+                        with self.subTest(screen=screen_name(app), key=key):
+                            app.clear_notifications()
+                            await press(pilot, key)
+                            self.assert_note(app, "needs agterm", "warning")
+
+                await open_feature(pilot)
+                await press(pilot, "escape")
+                await refused("f", "j")  # Workspace
+                await press(pilot, "enter")
+                await highlight(pilot, "t:4")
+                await refused("a", "e", "t", "f", "j")
+                self.assertEqual(screen_name(app), "FeatureScreen")
+                await press(pilot, "enter")
+                await refused("F", "j")
+                await press(pilot, "escape")
+                await press(pilot, "i")
+                await highlight(pilot, "n:feat:q1")
+                await refused("j")
+                await press(pilot, "enter")
+                await refused("ctrl+s")  # Inbox answer
+                await press(pilot, "escape")
+                await highlight(pilot, "n:feat:approve-plan")
+                await refused("enter")
+            flowy.state.assert_not_called()
+            flowy.deliver.assert_not_called()
+            flowy.spawn.assert_not_called()
+            jump.assert_not_called()
+            webrev.assert_not_called()
 
 
 class SendIfLiveTest(unittest.TestCase):

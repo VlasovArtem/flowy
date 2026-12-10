@@ -10,6 +10,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.widgets import Footer, Static
 
+import agterm
 import board_links
 import board_sync
 from board_links import esc
@@ -17,6 +18,7 @@ from board_model import (DEFAULT_STALE_AFTER, feature_header, open_needs, stage_
 
 from .base import (BoardScreen, FeatureScreenBase, GroupedTable, orchestrator_session, repo_name, rich_text,
                    session_cell)
+from .change_plan import ChangePlanDialog, has_number, report, send_request
 from .close import CloseDialog, failure, run_state
 from .confirm import ConfirmDialog
 from .task import TaskScreen
@@ -39,9 +41,9 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         Binding("u", "open_link", "Open URL"),
         Binding("h", "toggle_released", "Closed"),
         Binding("i", "inbox", "Inbox"),
-        Binding("a", "later('task 13')", "Add task", show=False),
-        Binding("e", "later('task 13')", "Revise plan", show=False),
-        Binding("t", "later('task 13')", "Retry", show=False),
+        Binding("a", "change_plan('add')", "Add task", show=False),
+        Binding("e", "change_plan('revise')", "Revise plan", show=False),
+        Binding("t", "retry", "Retry", show=False),
         Binding("R", "release", "Release", show=False),
         Binding("x", "close", "Close task", show=False),
         Binding("X", "close_feature", "Close feature", show=False),
@@ -50,6 +52,7 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
     def __init__(self, st: dict, task: str | None = None) -> None:
         super().__init__(st)
         self.first_task = task  # selected when the screen opens
+        self._retrying = False
 
     def compose(self) -> ComposeResult:
         yield Static("", id="header", markup=False)
@@ -155,6 +158,43 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
 
     def action_close_feature(self) -> None:
         self.app.push_screen(CloseDialog(self.st))
+
+    def action_change_plan(self, mode: str) -> None:
+        if not agterm.has_agterm(self.st["_ws"]):
+            self.warn("needs agterm")
+            return
+        self.app.push_screen(ChangePlanDialog(self.st, mode))
+
+    def action_retry(self) -> None:
+        cur = self.current()
+        if not agterm.has_agterm(self.st["_ws"]):
+            self.warn("needs agterm")
+        elif not cur or task_group(cur[1]) != "failed":
+            self.warn("retry: only failed, blocked or stalled tasks")
+        elif not has_number(cur[0]):
+            self.warn(f"retry: task {cur[0]} has no number")
+        elif self._retrying:
+            self.warn("retry already running")
+        elif rid := self.open_retry(int(cur[0])):
+            self.warn(f"retry already requested ({rid})")
+        else:
+            self._retrying = True
+            self.warn(f"retrying task {cur[0]}…", "information")
+            self._retry(self.st, int(cur[0]))
+
+    def open_retry(self, n: int) -> str | None:
+        """The id of the retry request for task n that the orchestrator has not handled yet."""
+        self.reload()
+        return next((r.get("id") for r in self.st.get("requests") or []
+                     if r.get("kind") == "retry" and r.get("status") == "open"
+                     and (r.get("payload") or {}).get("task") == n), None)
+
+    @work(thread=True)
+    def _retry(self, st: dict, n: int) -> None:
+        try:
+            self.app.call_from_thread(report, self.app, st, *send_request(st, "retry", {"task": n}))
+        finally:
+            self._retrying = False
 
     def action_release(self) -> None:
         st = self.st

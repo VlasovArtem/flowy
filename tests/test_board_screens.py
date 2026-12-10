@@ -962,7 +962,7 @@ class ScreensTest(unittest.IsolatedAsyncioTestCase):
                 overlay.assert_not_called()
                 write(root, "alpha/features/feat/1_plan.md", "plan")
                 await self.assert_notifies(pilot, "p", "agterm refused")
-                for key, text in (("f", "needs agterm"), ("a", "task 13"), ("e", "task 13")):
+                for key, text in (("f", "needs agterm"), ("a", "needs agterm"), ("e", "needs agterm")):
                     await self.assert_notifies(pilot, key, text)
                 jump.assert_not_called()
                 self.assertEqual(screen_name(app), "FeatureScreen")
@@ -1040,13 +1040,14 @@ class ScreensTest(unittest.IsolatedAsyncioTestCase):
     async def test_failed_group_hint_rows(self):
         stages = ("failed", "blocked", "stalled", "todo")
         tasks = {str(n): {"stage": stage} for n, stage in enumerate(stages, 1)}
-        with workspaces({"alpha": {"feat": {"tasks": tasks}}}):
+        with workspaces({"alpha": {"feat": {"tasks": tasks}}}), \
+                mock.patch.object(agterm, "has_agterm", return_value=False):
             async with board.Board().run_test() as pilot:
                 await open_feature(pilot)
                 app = pilot.app
                 self.assertEqual([k for k in keys(app) if k.startswith("g:hint:")],
                                  ["g:hint:1", "g:hint:2", "g:hint:3"])
-                await self.assert_notifies(pilot, "t", "task 13")
+                await self.assert_notifies(pilot, "t", "needs agterm")
 
     async def test_u_opens_only_the_pr(self):
         spec = {"alpha": {"feat": {"github_repo": "owner/repo", "tasks": {"1": {"stage": "todo", "issue": 8}}}},
@@ -1151,7 +1152,7 @@ class ScreensTest(unittest.IsolatedAsyncioTestCase):
                 await open_task(pilot)
                 for key, text in (("u", "no PR yet"), ("j", "no live session"), ("r", "review.md not written yet"),
                                   ("p", "0_plan.md not written yet"), ("o", "result.md not written yet"),
-                                  ("l", "log.md not written yet"), ("d", "no branch"), ("F", "task 13")):
+                                  ("l", "log.md not written yet"), ("d", "no branch"), ("F", "no PR yet")):
                     await self.assert_notifies(pilot, key, text)
                 overlay.assert_not_called()
                 jump.assert_not_called()
