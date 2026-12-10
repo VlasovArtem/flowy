@@ -1,6 +1,7 @@
 """The close dialog of a feature or a task: what `flowy-state close --dry-run` prints, then that very run."""
 from __future__ import annotations
 
+import json
 import pathlib
 import subprocess
 
@@ -29,6 +30,14 @@ def run_state(st: dict, cmd: str, *args: str, **kwargs) -> tuple[subprocess.Comp
         return None, "timeout"
     except (OSError, ValueError) as e:
         return None, str(e)
+
+
+def fresh_tasks(st: dict) -> dict:
+    """The tasks state.json has now; st's own when it cannot be read."""
+    try:
+        return json.loads((pathlib.Path(st["_dir"]) / "state.json").read_text(encoding="utf-8")).get("tasks") or {}
+    except (OSError, ValueError, AttributeError):
+        return st.get("tasks") or {}
 
 
 def failure(done: subprocess.CompletedProcess) -> str:
@@ -73,19 +82,16 @@ class CloseDialog(ModalScreen):
         feature = self.st["feature"]
         if self.task_number is None:
             title = f"Close feature {feature}"
-            count = sum(t.get("stage") not in (*KEPT, "closed") for t in tasks.values())
-            label = f"Close feature and {count} tasks"
+            label = "Close feature"  # the count comes with each dry-run
         else:
             title = f"Close task {self.task_number} of {feature} · {(tasks.get(self.task_number) or {}).get('title') or '-'}"
             label = f"Close task {self.task_number}"
-        kept = [f"  task {n} · {tasks[n].get('title') or '-'} ({tasks[n]['stage']})"
-                for n in sorted(tasks, key=task_order) if tasks[n].get("stage") in KEPT]
         with VerticalScroll():
             yield Static(Text(title + "\n"))
             yield Static("", id="actions")
+            yield Static("", id="busy")
             yield Static("", id="error")
-            if self.task_number is None and kept:
-                yield Static(Text("\n".join(["KEPT", *kept]) + "\n"))
+            yield Static("", id="kept")
             with Horizontal():
                 yield Switch(value=False)
                 yield Static("delete the branch (remote)", id="switch-label")
@@ -95,10 +101,21 @@ class CloseDialog(ModalScreen):
                 yield Button(Text(label), id="close", variant="error", disabled=True)
 
     def on_mount(self) -> None:
+        self.show_tasks(self.st.get("tasks") or {})
         self.reload()
 
     def show(self, selector: str, text: str) -> None:
         self.query_one(selector, Static).update(Text(text))
+
+    def show_tasks(self, tasks: dict) -> None:
+        """The task count on the button and the KEPT list of a feature close."""
+        if self.task_number is not None:
+            return
+        count = sum(t.get("stage") not in (*KEPT, "closed") for t in tasks.values())
+        self.query_one("#close", Button).label = Text(f"Close feature and {count} tasks")
+        kept = [f"  task {n} · {tasks[n].get('title') or '-'} ({tasks[n]['stage']})"
+                for n in sorted(tasks, key=task_order) if tasks[n].get("stage") in KEPT]
+        self.show("#kept", "\n".join(["KEPT", *kept]) + "\n" if kept else "")
 
     def reload(self) -> None:
         """Run the dry-run again; until it answers there is no hash to close with."""
@@ -112,14 +129,15 @@ class CloseDialog(ModalScreen):
     @work(thread=True)
     def _dry_run(self, number: int, args: list[str]) -> None:
         done, why = run_state(self.st, "close", *args, timeout=TIMEOUT)
-        self.app.call_from_thread(self._dry_ran, number, done, why)
+        self.app.call_from_thread(self._dry_ran, number, done, why, fresh_tasks(self.st))
 
-    def _dry_ran(self, number: int, done: subprocess.CompletedProcess | None, why: str) -> None:
+    def _dry_ran(self, number: int, done: subprocess.CompletedProcess | None, why: str, tasks: dict) -> None:
         if not self.is_attached or number != self.dry_runs:
             return
         lines = done.stdout.splitlines() if done else []
         if done and done.returncode == 0 and lines and lines[-1].startswith("expect "):
             self.digest = lines[-1].removeprefix("expect ")
+            self.show_tasks(tasks)
             self.show("#actions", "\n".join(["ACTIONS", *(f"  {line}" for line in lines[:-1])]) + "\n")
             self.query_one("#close", Button).disabled = False
         else:
@@ -153,23 +171,29 @@ class CloseDialog(ModalScreen):
         args = [*self.target(), *self.delete_branch(), "--reason", reason, "--expect", self.digest]
         self.set_closing(True)
         self.show("#error", "")
+        self.show("#busy", "closing…")
         self._run_close(args)
 
     @work(thread=True)
     def _run_close(self, args: list[str]) -> None:
         done, why = run_state(self.st, "close", *args, timeout=TIMEOUT)
+        sent = None
         if done and done.returncode == 0 and self.task_number is not None:
-            agterm.send_if_live(self.st, f"CLOSED {self.task_number}")
-        self.app.call_from_thread(self._close_ran, done, why)
+            sent = agterm.send_if_live(self.st, f"CLOSED {self.task_number}")
+        self.app.call_from_thread(self._close_ran, done, why, sent)
 
-    def _close_ran(self, done: subprocess.CompletedProcess | None, why: str) -> None:
+    def _close_ran(self, done: subprocess.CompletedProcess | None, why: str, sent: bool | None) -> None:
         self.set_closing(False)
+        self.show("#busy", "")
         if done and done.returncode == 0:
             what = "feature" if self.task_number is None else f"task {self.task_number} of"
             self.app.notify(f"closed {what} {self.st['feature']}", markup=False)
             for line in done.stdout.splitlines():  # a session that did not stop
                 if line.startswith("WARN"):
                     self.app.notify(line, severity="warning", markup=False)
+            if sent is False:
+                self.app.notify(f"orchestrator not told: CLOSED {self.task_number} not delivered",
+                                severity="warning", markup=False)
             app = self.app
             self.dismiss()
             app.action_refresh()
