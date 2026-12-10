@@ -82,6 +82,7 @@ class DeliverTest(unittest.TestCase):
         self.repo.mkdir()
         self.fdir.mkdir(parents=True)
         self.run_dir = self.fdir / ".run"
+        self.addCleanup(agterm._spawned.clear)
 
     def state(self, orchestrator=None, pane=None, since=None):
         """Write state.json and return the dict the board would have loaded from it."""
@@ -161,12 +162,12 @@ class DeliverTest(unittest.TestCase):
         self.assertNotIn("Soft", body)
 
     def test_deliver_request_brief(self):
-        for kind, ref, text, named in (("request", "r1", "ADD-TASK r1", "request r1"),
-                                       ("review", "2", "REVIEW approve-plan reviews/plan-2.json",
-                                        "reviews/plan-2.json")):
+        for kind, ref, need, text, named in (("request", "r1", None, "ADD-TASK r1", "request r1"),
+                                             ("review", "2", "approve-plan",
+                                              "REVIEW approve-plan reviews/plan-2.json", "reviews/plan-2.json")):
             with self.subTest(kind=kind):
                 run = FakeRun()
-                self.assertTrue(self.deliver(self.state(), run, {}, text=text, need_id=None, to=None,
+                self.assertTrue(self.deliver(self.state(), run, {}, text=text, need_id=need, to=None,
                                              kind=kind, ref=ref))
                 brief = self.run_dir / f"{kind}-{ref}.md"
                 self.assert_private(brief)
@@ -174,8 +175,9 @@ class DeliverTest(unittest.TestCase):
                 self.assertIn("/flowy-feature feat", body)
                 self.assertIn(named, body)
                 self.assertNotIn(text, body)
+                marked = [self.state_argv("answer", need, "--sent")] if need else []
                 self.assertEqual(run.argvs(), [self.spawn_argv("runner", brief.name),
-                                               self.state_argv("orchestrator", "NEW-SID")])
+                                               self.state_argv("orchestrator", "NEW-SID"), *marked])
 
     def test_spawn_env_and_cwd(self):
         run = FakeRun(spawn_rcs=(1, 0))
@@ -250,20 +252,68 @@ class DeliverTest(unittest.TestCase):
                 stale = st()
                 self.assertTrue(self.deliver(stale, FakeRun(register_rc=2), {}, to=None))
                 for live in ({}, snapshot("NEW-SID")):
-                    run = FakeRun()
+                    run = FakeRun(register_rc=2)
                     self.assertTrue(self.deliver(dict(stale), run, live, to=None))
-                    self.assertEqual(run.argvs(), [[MSG, "send", "NEW-SID:left", TEXT],
+                    self.assertEqual(run.argvs(), [self.state_argv("orchestrator", "NEW-SID"),
+                                                   [MSG, "send", "NEW-SID:left", TEXT],
                                                    self.state_argv("answer", "q1", "--sent")])
                 run = FakeRun()
                 self.assertTrue(self.deliver(dict(stale), run, snapshot(exited=("NEW-SID",)), to=None))
                 self.assertEqual(run.argvs(SPAWN), [self.spawn_argv("runner")])
 
-    def test_newer_record_replaces_the_remembered_session(self):
-        self.assertTrue(self.deliver(self.state(), FakeRun(register_rc=2), {}, to=None))
-        st = self.state("S9", since=-5)
+    def test_failed_registration_is_retried_until_it_persists(self):
+        stale = self.state("S0", since=3600)
+        self.assertTrue(self.deliver(stale, FakeRun(register_rc=2), {}, to=None))
+        run = FakeRun()
+        self.assertTrue(self.deliver(dict(stale), run, {}, to=None))
+        self.assertEqual(run.argvs(), [self.state_argv("orchestrator", "NEW-SID"),
+                                       [MSG, "send", "NEW-SID:left", TEXT],
+                                       self.state_argv("answer", "q1", "--sent")])
+        record = json.loads((self.fdir / "state.json").read_text())
+        self.assertEqual(record["orchestrator"]["session"], "NEW-SID")
+        self.assertNotIn(str(self.fdir), agterm._spawned)
+        run = FakeRun()
+        self.assertTrue(self.deliver(dict(stale), run, snapshot("NEW-SID"), to=None))
+        self.assertEqual(run.argvs(STATE), [self.state_argv("answer", "q1", "--sent")])
+
+    def test_replacement_in_the_same_second_is_remembered(self):
+        stale = self.state("S0", since=0)
+        gone = snapshot(exited=("S0",))
+        self.assertTrue(self.deliver(stale, FakeRun(register_rc=2), gone, to=None))
+        run = FakeRun(register_rc=2)
+        self.assertTrue(self.deliver(dict(stale), run, gone, to=None))
+        self.assertEqual(run.argvs(SPAWN), [])
+        self.assertEqual(run.argvs(MSG), [[MSG, "send", "NEW-SID:left", TEXT]])
+
+    def test_changed_record_replaces_the_remembered_session(self):
+        old = self.state("S0", since=3600)
+        self.assertTrue(self.deliver(old, FakeRun(register_rc=2), {}, to=None))
+        st = self.state("S9")
+        st["orchestrator_since"] = old["orchestrator_since"]
+        (self.fdir / "state.json").write_text(json.dumps({k: v for k, v in st.items() if k[0] != "_"}))
         run = FakeRun()
         self.assertTrue(self.deliver(st, run, snapshot("S9", "NEW-SID"), to=None))
-        self.assertEqual(run.argvs(MSG), [[MSG, "send", "S9:left", TEXT]])
+        self.assertEqual(run.argvs(), [[MSG, "send", "S9:left", TEXT], self.state_argv("answer", "q1", "--sent")])
+        self.assertNotIn(str(self.fdir), agterm._spawned)
+
+    def test_unseen_active_selector_is_not_sent_to(self):
+        for to in ("active", "active:left"):
+            with self.subTest(to=to):
+                run = FakeRun()
+                self.assertTrue(self.deliver(self.state(), run, {}, to=to, complete=False))
+                self.assertEqual(run.argvs(MSG), [])
+                self.assertEqual(run.argvs(SPAWN), [self.spawn_argv("runner")])
+
+    def test_alias_is_sent_to_the_real_session(self):
+        for to, address in (("conv-1", "S1:left"), ("conv-1:p1", "S1:p1")):
+            with self.subTest(to=to):
+                run = FakeRun()
+                self.assertTrue(self.deliver(self.state(), run, {"CONV-1": session("S1")}, to=to))
+                self.assertEqual(run.argvs(MSG), [[MSG, "send", address, TEXT]])
+        run = FakeRun()
+        st = self.state("conv-1", pane="p0", since=3600)
+        self.assertTrue(self.deliver(st, run, {"CONV-1": session("S1")}, to=None))
+        self.assertEqual(run.argvs(MSG), [[MSG, "send", "S1:p0", TEXT]])
 
     def test_need_id_with_leading_punctuation_spawns(self):
         run = FakeRun()
