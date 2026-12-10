@@ -33,7 +33,7 @@ class ModelTest(unittest.TestCase):
             write(root, "b/flowy.yaml", "repo: /src/b\n")
             for st, usd in (
                 (state("asks", "in-progress", needs=[need(1), need(2)]), 1.0),
-                (state("broken", "in-progress", tasks=["failed", "todo"]), 2.0),
+                (state("broken", "in-progress", tasks=["failed", "blocked", "stalled", "todo"]), 2.0),
                 (state("plans", "planning"), 0.5),
                 (state("runs", "in-progress", tasks=["implementation"]), 0.25),
                 (state("waits", "todo"), None),
@@ -75,7 +75,7 @@ class ModelTest(unittest.TestCase):
             self.assertEqual({k: counts[k] for k in ("blocked", "processing", "open", "ready")},
                              {"blocked": 2, "processing": 2, "open": 1, "ready": 1})
             self.assertAlmostEqual(counts["cost"], 3.75)
-            self.assertEqual(counts["inbox"], 3)  # two needs and one failed task
+            self.assertEqual(counts["inbox"], 5)  # two needs and one failed, one blocked, one stalled task
             empty = board_model.workspace_counts([])
             self.assertEqual([empty[k] for k in ("blocked", "processing", "open", "ready", "cost", "inbox")], [0] * 6)
 
@@ -103,6 +103,29 @@ class ModelTest(unittest.TestCase):
         for stage, needs, tasks, group in cases:
             with self.subTest(stage=stage, needs=len(needs), tasks=tasks):
                 self.assertEqual(board_model.feature_group(state("f", stage, needs, tasks)), group)
+
+    def test_needs_of_closed_tasks_are_hidden(self):
+        hidden, shown = {**need(1), "task": "1"}, {**need(2), "task": "2"}
+        only_hidden = state("a", "in-progress", needs=[hidden], tasks=["closed", "todo"])
+        self.assertEqual(board_model.open_needs(only_hidden), [])
+        self.assertEqual(board_model.needs_for(only_hidden, "1"), [])
+        self.assertEqual(board_model.feature_group(only_hidden), "processing")
+        self.assertEqual(board_model.workspace_counts([only_hidden])["inbox"], 0)
+        mixed = state("b", "in-progress", needs=[hidden, shown, need(3)], tasks=["closed", "todo"])
+        self.assertEqual(board_model.open_needs(mixed), [shown, need(3)])
+        self.assertEqual(board_model.feature_group(mixed), "blocked")
+        self.assertEqual(board_model.workspace_counts([mixed])["inbox"], 2)
+
+    def test_jump_refuses_dead_session(self):
+        def snapshot(command_wait, foreground):
+            return {"SID": {"id": "sid", "window": None, "commandWait": command_wait, "foreground": foreground}}
+        with mock.patch.object(agterm, "agterm", return_value={}) as call:
+            self.assertFalse(agterm.jump("sid", snapshot(True, [])))
+            self.assertFalse(agterm.jump("sid", {}))
+            self.assertFalse(agterm.jump(None, {}))
+            call.assert_not_called()
+            self.assertTrue(agterm.jump("sid", snapshot(True, ["claude"])))
+            call.assert_called_once_with("session", "select", "--target", "sid")
 
     def test_esc_untrusted_markup(self):
         s = "[red]x[/] [link=file:///etc]y"

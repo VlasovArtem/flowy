@@ -103,8 +103,14 @@ def load_features(ws_dir: pathlib.Path | None = None) -> list[dict]:
     return out
 
 
-def _failed_tasks(st: dict, stages: tuple) -> int:
+def _tasks_in(st: dict, stages: tuple) -> int:
     return sum(1 for t in (st.get("tasks") or {}).values() if t.get("stage") in stages)
+
+
+def open_needs(st: dict) -> list[dict]:
+    """The feature's needs, without those of closed tasks (the board hides them)."""
+    tasks = st.get("tasks") or {}
+    return [n for n in st.get("needs") or [] if (tasks.get(str(n.get("task"))) or {}).get("stage") != "closed"]
 
 
 def feature_group(st: dict) -> str:
@@ -112,7 +118,7 @@ def feature_group(st: dict) -> str:
     stage = st.get("stage")
     if stage in HIDDEN_STAGES:
         return "hidden"
-    if st.get("needs") or _failed_tasks(st, BLOCKED_TASK_STAGES):
+    if open_needs(st) or _tasks_in(st, BLOCKED_TASK_STAGES):
         return "blocked"
     if stage in PROCESSING_STAGES:
         return "processing"
@@ -120,14 +126,14 @@ def feature_group(st: dict) -> str:
 
 
 def workspace_counts(features: list[dict]) -> dict:
-    """Features per group, total cost and inbox size (needs and failed tasks)."""
+    """Features per group, total cost and inbox size (needs and failed, blocked or stalled tasks)."""
     counts = {"blocked": 0, "processing": 0, "open": 0, "ready": 0, "cost": 0.0, "inbox": 0}
     for st in features:
         counts["cost"] += st.get("_cost", 0)
         group = feature_group(st)
         if group != "hidden":
             counts[group] += 1
-            counts["inbox"] += len(st.get("needs") or []) + _failed_tasks(st, ("failed",))
+            counts["inbox"] += len(open_needs(st)) + _tasks_in(st, BLOCKED_TASK_STAGES)
     return counts
 
 
@@ -170,4 +176,4 @@ def task_order(k: str) -> tuple:
 
 
 def needs_for(st: dict, task: str | None) -> list[dict]:
-    return [n for n in st.get("needs", []) if (n.get("task") or None) == task]
+    return [n for n in open_needs(st) if (n.get("task") or None) == task]

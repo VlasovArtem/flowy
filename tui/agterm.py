@@ -1,4 +1,4 @@
-"""The board's agtermctl and subprocess calls, and the only place it writes files."""
+"""The board's agtermctl and flowy-state calls, and the only place it writes files."""
 from __future__ import annotations
 
 import functools
@@ -68,9 +68,9 @@ def overlay(path: pathlib.Path, kind: str, size: int = 95) -> bool:
 
 
 def jump(sid: str | None, live: dict[str, dict]) -> bool:
-    """Select the session; False when it is not in the snapshot or agterm refuses."""
+    """Select the session; False when it is not live in the snapshot or agterm refuses."""
     info = live.get(sid.upper()) if sid else None
-    if info is None:
+    if not is_live(info):
         return False
     window = ["--window", info["window"]] if info.get("window") else []
     return agterm("session", "select", "--target", info.get("id") or sid, *window) is not None
