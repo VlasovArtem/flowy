@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "tui"))
 import agterm  # noqa: E402
 import board_sync  # noqa: E402
 
-GH_LIST = ["--state", "all", "--json", "number,state,mergedAt", "--limit", "500"]
+GH_LIST = ["--state", "all", "--json", "number,state,mergedAt,isDraft", "--limit", "500"]
 PRS = '[{"number": 1, "state": "OPEN", "mergedAt": null}]'
 
 
@@ -95,6 +95,22 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(result.warnings, [])
         self.assertEqual(len(result.changes), 1, result.changes)
         self.assertIn("task 1: merged", result.changes[0])
+
+    def test_sync_tick_collects_drafts(self):
+        prs = ('[{"number": 1, "state": "OPEN", "mergedAt": null, "isDraft": true},'
+               ' {"number": 2, "state": "OPEN", "mergedAt": null, "isDraft": false},'
+               ' {"number": 3, "state": "MERGED", "mergedAt": "2026-01-01T00:00:00Z", "isDraft": false}]')
+
+        def gh(argv, kwargs):
+            return (1, "", "boom\n") if gh_repo(argv) == "o/s" else (0, prs, "")
+
+        fake = FakeRun(gh=gh)
+        result = self.tick([feature("a"), feature("b", repo="o/s")], fake)
+        self.assertEqual(result.drafts, {("o/r", 1)})
+        self.assertEqual(result.listed, {"o/r"})  # a failed list is not "listed"
+        self.assertEqual(len(fake.gh_calls), 2)
+        for argv, _ in fake.gh_calls:
+            self.assertIn("number,state,mergedAt,isDraft", argv)
 
     def test_sync_tick_uses_repo_dir_without_github_repo(self):
         with tempfile.TemporaryDirectory() as repo:

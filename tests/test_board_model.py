@@ -81,6 +81,16 @@ class ModelTest(unittest.TestCase):
             empty = board_model.workspace_counts([])
             self.assertEqual([empty[k] for k in ("blocked", "processing", "open", "ready", "cost", "inbox")], [0] * 6)
 
+    def test_budget_line(self):
+        def feature(stage, cost, budget=None):
+            st = {**state("f", stage), "_cost": cost}
+            return st if budget is None else {**st, "budget_usd": budget}
+
+        features = [feature("in-progress", 5.0, 10), feature("todo", 7.0, 20), feature("released", 100.0, 500)]
+        self.assertEqual(board_model.budget_line(features), "$12.00 of $30 across 2 open features")
+        unbudgeted = [feature("in-progress", 5.0), feature("todo", 7.0), feature("closed", 100.0)]
+        self.assertEqual(board_model.budget_line(unbudgeted), "$12.00 across 2 open features")
+
     def test_feature_group(self):
         answered = {**need(1), "answer": "yes", "answered": "2026-01-01T10:00:00"}
         cases = [
