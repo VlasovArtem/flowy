@@ -27,7 +27,7 @@ def model_key(m, pricing):
     return m
 
 
-def scan(paths, since=None):
+def scan(paths, since=None, pricing=None):
     seen, per_model = set(), {}
     for p in paths:
         try:
@@ -58,12 +58,21 @@ def scan(paths, since=None):
                 if w5m is None:
                     w5m = (u.get("cache_creation_input_tokens", 0) or 0) - w1h
                 t = per_model.setdefault(model, dict.fromkeys(FIELDS, 0) | {"messages": 0})
-                t["input"] += u.get("input_tokens", 0) or 0
-                t["output"] += u.get("output_tokens", 0) or 0
-                t["cache_read"] += u.get("cache_read_input_tokens", 0) or 0
-                t["cache_write_5m"] += max(w5m, 0)
-                t["cache_write_1h"] += w1h
+                req = {
+                    "input": u.get("input_tokens", 0) or 0,
+                    "output": u.get("output_tokens", 0) or 0,
+                    "cache_read": u.get("cache_read_input_tokens", 0) or 0,
+                    "cache_write_5m": max(w5m, 0),
+                    "cache_write_1h": w1h,
+                }
+                for field in FIELDS:
+                    t[field] += req[field]
                 t["messages"] += 1
+                long = ((pricing or {}).get(model_key(model, pricing or {})) or {}).get("long_context")
+                if long and sum(req[field] for field in FIELDS if field != "output") > long["above"]:
+                    over = t.setdefault("long_context", dict.fromkeys(FIELDS, 0))
+                    for field in FIELDS:
+                        over[field] += req[field]
     return per_model
 
 
@@ -71,7 +80,13 @@ def price(per_model, pricing):
     total = 0.0
     for m, t in per_model.items():
         p = pricing.get(model_key(m, pricing))
-        t["usd"] = round(sum(t[f] * p[f] for f in FIELDS) / 1e6, 4) if p else None
+        if p:
+            cost = sum(t[f] * p[f] for f in FIELDS)
+            if "long_context" in t and "long_context" in p:  # requests over the threshold pay the difference
+                cost += sum(t["long_context"][f] * (p["long_context"][f] - p[f]) for f in FIELDS)
+            t["usd"] = round(cost / 1e6, 4)
+        else:
+            t["usd"] = None
         total += t["usd"] or 0
     return round(total, 4)
 
@@ -124,7 +139,7 @@ def record():
     task = pathlib.Path(hook.get("cwd") or ".", task_dir).resolve()
     sub = glob.glob(os.path.join(os.path.splitext(tp)[0], "subagents", "*.jsonl"))
     pricing = load_pricing()
-    per_model = scan([tp] + sub, since)
+    per_model = scan([tp] + sub, since, pricing)
     snap = {
         "session_id": sid,
         "step": os.environ.get("FLOWY_STEP", "unknown"),
