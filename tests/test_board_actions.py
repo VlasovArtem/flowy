@@ -277,6 +277,97 @@ class ActionsTest(unittest.IsolatedAsyncioTestCase):
                     st, text = flowy.send.call_args.args
                     self.assertEqual((st["feature"], text), ("feat", "CLOSED 2"))
 
+    async def test_close_task_warns_when_closed_is_not_delivered(self):
+        warning = "orchestrator not told: CLOSED 2 not delivered"
+        for name, sent, warned in (("send failed", False, True), ("sent", True, False), ("no orchestrator", None, False)):
+            with self.subTest(name), workspaces(SPEC), actions() as flowy:
+                flowy.send.return_value = sent
+                async with board.Board().run_test(size=(160, 50)) as pilot:
+                    await open_feature(pilot)
+                    await press(pilot, "x")
+                    await click_close(pilot, "dup")
+                    self.assertEqual(screen_name(pilot.app), "FeatureScreen")
+                    if warned:
+                        self.assert_note(pilot.app, warning, "warning")
+                    else:
+                        self.assertNotIn(warning, "\n".join(notes(pilot.app)))
+
+    async def test_close_dialog_reload_refreshes_count_and_kept(self):
+        runs = [state_result(code=3, stderr="actions changed since dry-run\n")]
+        with workspaces(SPEC) as root, actions([dry(), dry(CHANGED, "def")], runs):
+            async with board.Board().run_test(size=(200, 60)) as pilot:
+                await open_feature(pilot)
+                await press(pilot, "X")
+                app = pilot.app
+                self.assertEqual(button(app, "Close").label.plain, "Close feature and 2 tasks")
+                self.assertNotIn("task 2 · open thing", dialog_text(app))
+                path = root / "alpha/features/feat/state.json"
+                state = json.loads(path.read_text(encoding="utf-8"))
+                state["tasks"]["2"]["stage"] = "merged"
+                path.write_text(json.dumps(state), encoding="utf-8")
+                await click_close(pilot, "dup")
+                self.assertEqual(button(app, "Close").label.plain, "Close feature and 1 tasks")
+                self.assertIn("task 2 · open thing (merged)", dialog_text(app))
+
+    async def test_close_run_held_open(self):
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def held(fdir, *args, **kwargs):
+            if "--dry-run" in args:
+                return dry()
+            entered.set()
+            release.wait(10)
+            return state_result("WARN stop session S1: boom\nok\n")
+
+        with workspaces(SPEC), mock.patch.object(agterm, "has_agterm", return_value=True), \
+                mock.patch.object(agterm, "send_if_live", return_value=None), \
+                mock.patch.object(agterm, "run_flowy_state", side_effect=held):
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_feature(pilot)
+                await press(pilot, "x")
+                app = pilot.app
+                self.assertNotIn("closing…", dialog_text(app))
+                button(app, "Close").press()
+                self.assertTrue(await until(pilot, entered.is_set))
+                self.assertIn("closing…", dialog_text(app))
+                self.assertNotIn("closing…", app.screen.query_one("#error", Static).render().plain)
+                await pilot.press("escape")
+                await pilot.pause()
+                self.assertEqual(screen_name(app), "CloseDialog")
+                self.assert_note(app, "closing: wait for the result", "warning")
+                release.set()
+                await settle(pilot)
+                self.assertEqual(screen_name(app), "FeatureScreen")
+                self.assert_note(app, "WARN stop session S1: boom", "warning")
+
+    async def test_close_dialog_older_dry_run_is_ignored(self):
+        first, release, answered = threading.Event(), threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def run_state(fdir, *args, **kwargs):
+            if "--delete-branch" in args:
+                return dry(CHANGED, "def")
+            first.set()
+            release.wait(10)
+            answered.set()
+            return dry()
+
+        with workspaces(SPEC), mock.patch.object(agterm, "has_agterm", return_value=True), \
+                mock.patch.object(agterm, "run_flowy_state", side_effect=run_state):
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_feature(pilot)
+                await pilot.press("x")
+                self.assertTrue(await until(pilot, first.is_set))
+                pilot.app.screen.query_one(Switch).value = True
+                self.assertTrue(await until(pilot, lambda: CHANGED[0] in dialog_text(pilot.app)))
+                release.set()
+                self.assertTrue(await until(pilot, answered.is_set))
+                await settle(pilot)
+                text = dialog_text(pilot.app)
+                self.assertIn(CHANGED[0], text)
+                self.assertNotIn(LINES[0], text)
+
     async def test_release_key_confirms_and_runs(self):
         with workspaces(READY) as root, actions() as flowy:
             async with board.Board().run_test(size=(160, 50)) as pilot:
@@ -346,7 +437,7 @@ class ActionsTest(unittest.IsolatedAsyncioTestCase):
 class SendIfLiveTest(unittest.TestCase):
     """agterm.send_if_live: the orchestrator state.json records, only while it is live, and never a new one."""
 
-    def send(self, orchestrator, live, complete=True):
+    def send(self, orchestrator, live, complete=True, delivered=True):
         with tempfile.TemporaryDirectory() as tmp:
             fdir = pathlib.Path(tmp)
             write(fdir, "state.json", json.dumps({"feature": "feat", "orchestrator": orchestrator}))
@@ -355,9 +446,9 @@ class SendIfLiveTest(unittest.TestCase):
             found = {sid: {"id": sid, "status": "active", "window": None, "foreground": fg, "commandWait": wait}
                      for sid, fg, wait in live}
             with mock.patch.object(agterm, "live_snapshot", return_value=(found, complete)), \
-                    mock.patch.object(agterm, "send_msg", return_value=True) as send, \
+                    mock.patch.object(agterm, "send_msg", return_value=delivered) as send, \
                     mock.patch.object(agterm, "spawn_orchestrator") as spawn:
-                agterm.send_if_live(st, "CLOSED 2")
+                self.sent = agterm.send_if_live(st, "CLOSED 2")
             spawn.assert_not_called()
             return send
 
@@ -370,6 +461,21 @@ class SendIfLiveTest(unittest.TestCase):
                 self.assertEqual(send.call_args.args[:2], (address, "CLOSED 2"))
                 self.assertEqual(send.call_args.kwargs["ws"], "alpha")
 
+    def test_partial_snapshot_unseen_is_sent_to(self):
+        send = self.send({"session": "ORCH-1"}, [("OTHER", ["claude"], False)], complete=False)
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[:2], ("ORCH-1:left", "CLOSED 2"))
+
+    def test_partial_snapshot_observed_exited_is_not_sent_to(self):
+        self.send({"session": "ORCH-1"}, [("ORCH-1", [], True)], complete=False).assert_not_called()
+        self.assertIsNone(self.sent)
+
+    def test_returns_whether_the_text_was_delivered(self):
+        for delivered in (True, False):
+            with self.subTest(delivered=delivered):
+                self.send({"session": "ORCH-1"}, [("ORCH-1", ["claude"], False)], delivered=delivered)
+                self.assertIs(self.sent, delivered)
+
     def test_nothing_without_a_live_orchestrator(self):
         cases = (("exited", {"session": "ORCH-1"}, [("ORCH-1", [], True)]),
                  ("gone", {"session": "ORCH-1"}, [("OTHER", ["claude"], False)]),
@@ -377,3 +483,4 @@ class SendIfLiveTest(unittest.TestCase):
         for name, orchestrator, live in cases:
             with self.subTest(name):
                 self.send(orchestrator, live).assert_not_called()
+                self.assertIsNone(self.sent)
