@@ -155,7 +155,8 @@ def inbox_items(features: list[dict]) -> list[dict]:
             plan = need.get("kind") == "plan-review" or (board and need.get("id") == "approve-plan")
             delivery = need.get("delivery")
             marker = ("sent" if delivery == "sent" else
-                      f"not delivered: {need.get('delivery_error') or '?'}" if delivery == "failed" else "")
+                      f"not delivered: {need.get('delivery_error') or '?'}" if delivery == "failed" else
+                      "not delivered" if need.get("answer") else "")
             items.append({**base, "kind": "plan-review" if plan else "question", "task": need.get("task"),
                           "need": need, "since": str(need.get("since") or ""),
                           "answerable": bool(board and need.get("to")), "marker": marker})

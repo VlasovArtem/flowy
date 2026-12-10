@@ -199,6 +199,9 @@ class ModelTest(unittest.TestCase):
         plain = state("d", "planning", needs=[ask("approve-plan", "2026-01-01T00:00:00")])
         self.assertEqual([i["kind"] for i in board_model.inbox_items([plain])], ["question"])
         self.assertEqual(board_model.inbox_items([]), [])
+        # answered, but the delivery was never recorded: not shown as an unanswered question (AC-10)
+        lost = state("e", "planning", needs=[ask("q", "2026-01-01T00:00:00", answer="yes", **board)])
+        self.assertEqual(board_model.inbox_items([lost])[0]["marker"], "not delivered")
 
     def test_webrev_runs_the_installed_script(self):
         with tempfile.TemporaryDirectory() as tmp:

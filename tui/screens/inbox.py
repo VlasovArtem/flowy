@@ -18,7 +18,7 @@ from board_links import esc
 from board_model import LABEL, inbox_items
 
 from .answer import AnswerDialog, record_answer
-from .base import BoardScreen, GroupedTable, rich_text, session_cell
+from .base import BoardScreen, GroupedTable, orchestrator_session, rich_text, session_cell
 from .feature import FeatureScreen
 
 GROUPS = {"plan-review": "▣ PLAN REVIEWS", "question": "? QUESTIONS", "failed": "✕ FAILED TASKS"}
@@ -37,10 +37,16 @@ def _age(since: str) -> str:
 
 
 def _asker(item: dict) -> str | None:
-    """The session of the item: who asked the need, or who ran the failed task."""
-    if item["need"] is None:
-        return item["st"]["tasks"][item["task"]].get("session")
-    return str(item["need"].get("to") or "").split(":")[0] or None
+    """The session of the item: who asked the need, or who ran the failed task.
+
+    A need without `to` was asked by its task's session, else by the feature orchestrator."""
+    st, need = item["st"], item["need"]
+    if need is None:
+        return st["tasks"][item["task"]].get("session")
+    if need.get("to"):
+        return str(need["to"]).split(":")[0] or None
+    task = (st.get("tasks") or {}).get(str(item["task"])) or {}
+    return task.get("session") or orchestrator_session(st)
 
 
 class InboxScreen(BoardScreen):
@@ -70,7 +76,7 @@ class InboxScreen(BoardScreen):
         oldest = min((i["since"] for i in items if i["since"]), default="")
         self.query_one("#header", Static).update(
             Text(f"flowy board › {self.ws} › Inbox  {len(items)} items · oldest {_age(oldest)}"
-                 f"  synced {self.app.synced}"))
+                 f"  synced {self.app.synced}\n{self.app.sync_status()}"))
         rows, self.items = [], {}
         for kind, title in GROUPS.items():
             group = [i for i in items if i["kind"] == kind]

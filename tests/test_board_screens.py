@@ -260,17 +260,18 @@ class InboxTest(unittest.IsolatedAsyncioTestCase):
     async def test_inbox_answered_sent_marker(self):
         needs = [board_need("q1", answer="Soft", delivery="sent"),
                  board_need("q2", answer="Hard", delivery="failed", delivery_error=EVIL),
-                 board_need("q3")]
+                 board_need("q3"), board_need("q4", answer="Soft")]
         with workspaces({"alpha": {"feat": {"needs": needs}}}):
             async with board.Board().run_test(size=(200, 50)) as pilot:
                 await open_inbox(pilot)
                 rows = {k: " ".join(rendered(c).plain for c in table(pilot.app).get_row(k))
-                        for k in ("n:feat:q1", "n:feat:q2", "n:feat:q3")}
+                        for k in ("n:feat:q1", "n:feat:q2", "n:feat:q3", "n:feat:q4")}
                 self.assertIn("sent", rows["n:feat:q1"])
                 self.assertNotIn("not delivered", rows["n:feat:q1"])
                 self.assertIn(f"not delivered: {EVIL}", rows["n:feat:q2"])
                 for marker in ("sent", "not delivered"):
                     self.assertNotIn(marker, rows["n:feat:q3"])
+                self.assertIn("not delivered", rows["n:feat:q4"])
 
     async def test_inbox_non_board_need_display_only(self):
         legacy = {"id": "q1", "text": "legacy question", "task": None}
@@ -312,6 +313,38 @@ class InboxTest(unittest.IsolatedAsyncioTestCase):
                 await settle(pilot)
                 jump.assert_called_once()
                 self.assertEqual(jump.call_args.args[0], "ASKER-1")  # the pane is not part of the session id
+
+    async def test_inbox_jump_without_to(self):
+        """A display-only need has no `to`: j goes to its task's session, else the feature orchestrator."""
+        needs = [{"id": "q-task", "text": "from a task", "task": "2"},
+                 {"id": "q-feature", "text": "from the orchestrator", "task": None},
+                 {"id": "q-nosession", "text": "task without a session", "task": "3"}]
+        fields = {"needs": needs, "orchestrator": {"session": "ORCH-1"},
+                  "tasks": {"2": {"stage": "implementation", "session": "TASK-2"}, "3": {"stage": "todo"}}}
+        live = {sid: {"id": sid, "status": "blocked", "window": None, "foreground": ["claude"], "commandWait": False}
+                for sid in ("TASK-2", "ORCH-1")}
+        with workspaces({"alpha": {"feat": fields}}), \
+                mock.patch.object(agterm, "has_agterm", return_value=True), \
+                mock.patch.object(agterm, "live_snapshot", return_value=(live, True)), \
+                mock.patch.object(agterm, "jump", return_value=True) as jump:
+            async with board.Board().run_test() as pilot:
+                await open_inbox(pilot)
+                for key, sid in (("n:feat:q-task", "TASK-2"), ("n:feat:q-feature", "ORCH-1"),
+                                 ("n:feat:q-nosession", "ORCH-1")):
+                    with self.subTest(key):
+                        jump.reset_mock()
+                        await highlight(pilot, key)
+                        await pilot.press("j")
+                        await settle(pilot)
+                        jump.assert_called_once()
+                        self.assertEqual(jump.call_args.args[0], sid)
+
+    async def test_inbox_header_shows_sync_status(self):
+        with workspaces({"alpha": {"feat": {"needs": [board_need()]}}}), \
+                mock.patch.object(board.Board, "sync_status", return_value=f"sync failed: {EVIL}"):
+            async with board.Board().run_test(size=(200, 50)) as pilot:
+                await open_inbox(pilot)
+                self.assertIn(f"sync failed: {EVIL}", header_text(pilot.app))
 
     async def test_answer_dialog_sends_stored_text(self):
         need_ = board_need(options=["Soft", "Hard"])

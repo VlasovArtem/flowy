@@ -91,7 +91,8 @@ def jump(sid: str | None, live: dict[str, dict]) -> bool:
 def webrev(path: pathlib.Path, title: str) -> tuple[int, str]:
     """Review path with annotate-document; blocks until the developer is done (call from a thread worker).
 
-    (0, annotations) when submitted, (2, ...) when dismissed, (1, why) on an error."""
+    (0, annotations) when submitted, (2, ...) when dismissed, (rc, why) on any other exit: the script's
+    own code, or 1 when it is missing or cannot start."""
     skills = pathlib.Path.home() / ".claude" / "skills"
     dirs = [os.environ.get("FLOWY_ANNOTATE"), skills / "annotate-document", skills / "webrev"]
     scripts = (pathlib.Path(d) / "scripts" / "webrev.py" for d in dirs if d)
