@@ -67,11 +67,15 @@ def load_workspaces() -> list[dict]:
     out = []
     for config in sorted(WORKSPACES.glob("*/flowy.yaml")):
         ws = config.parent
+        github_repo = _yq(config, '.github.repo // ""')
+        features = load_features(ws)
+        for st in features:
+            st["_github_repo"] = github_repo
         out.append({"name": ws.name, "dir": ws,
                     "tracker": _yq(config, '.trackers[0].type // "none"') or "none",
-                    "github_repo": _yq(config, '.github.repo // ""'),
+                    "github_repo": github_repo,
                     "repo": _yq(config, '.repo // ""'),
-                    "features": load_features(ws)})
+                    "features": features})
     return out
 
 

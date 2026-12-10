@@ -1,4 +1,4 @@
-"""flowy board: a read-only board of the features of every flowy workspace.
+"""flowy board: a board of the features of every flowy workspace; it writes state only through flowy-state.
 
 Reads features/*/state.json (written by the agents through ~/git/flowy/bin/flowy-state),
 the cost snapshots, and the live agterm tree, again every 5 s. The Workspaces screen counts
@@ -29,7 +29,7 @@ from screens import WorkspacesScreen  # noqa: E402
 class Board(App):
     TITLE = "flowy board"
     CSS = """
-    #header { height: auto; max-height: 5; padding: 0 1; text-style: bold; }
+    #header { height: auto; max-height: 10; padding: 0 1; text-style: bold; }
     DataTable { width: 1fr; height: 1fr; }
     #panel { width: 40; padding: 0 1; border-left: solid $panel; }
     #detail { height: auto; max-height: 8; padding: 0 1; color: $text-muted; border-top: solid $panel; }
@@ -50,6 +50,7 @@ class Board(App):
         self.show_released = False
         self._loading = False
         self.ticker = board_sync.Ticker()
+        self.syncing = False
         self.last_sync: float | None = None  # time.monotonic() of the last finished tick
         self.last_change = ""
         self.failures: list[str] = []
@@ -85,11 +86,17 @@ class Board(App):
 
     @work(thread=True)
     def start_sync(self) -> None:
-        result = self.ticker.try_tick(self.features)
+        result = self.ticker.try_tick(self.features,
+                                      on_start=lambda: self.call_from_thread(self.on_sync_start))
         if result != "skipped":
             self.call_from_thread(self.on_sync_result, result)
 
+    def on_sync_start(self) -> None:
+        self.syncing = True
+        self.refresh_screens()
+
     def on_sync_result(self, result: board_sync.TickResult) -> None:
+        self.syncing = False
         self.last_sync = time.monotonic()
         if result.changes:
             self.last_change = result.changes[-1]
@@ -100,12 +107,13 @@ class Board(App):
     def sync_status(self) -> str:
         """The header's auto-sync lines: plain text, never parsed as markup."""
         age = "not synced yet" if self.last_sync is None else f"synced {int(time.monotonic() - self.last_sync)}s ago"
-        lines = [f"⟳ auto-sync 10s · {age}"]
+        lines = [f"⟳ auto-sync 10s · {age}" + (" · syncing…" if self.syncing else "")]
         if self.last_change:
             lines.append(f"last change: {self.last_change}")
         if self.failures:
             lines.append(f"sync failed: {'; '.join(self.failures)}")
-        lines += self.warnings
+        if self.warnings:
+            lines.append("; ".join(self.warnings))
         return "\n".join(lines)
 
     def refresh_screens(self) -> None:
