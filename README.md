@@ -379,6 +379,8 @@ The first run creates `.venv/` with Textual. It refreshes every 5 s from `worksp
 
 Status: early; built and used on one Go service. Codex and OpenAI adapters are new and lightly tested; `cost.md` includes OpenAI, Codex and agy sessions as API-equivalent cost; a model without a price in `pricing.json` shows its tokens as `unpriced` ([#18](https://github.com/VlasovArtem/flowy/issues/18)). `flowy-cost.py render --sessions` adds a per-session table and `flowy-cost.py render --json` prints the same numbers as JSON ([details](docs/config.md#cost-costmd)).
 
+CI (`.github/workflows/ci.yml`) runs the tests, shellcheck and a syntax check on every pull request and on `main`.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
