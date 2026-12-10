@@ -27,6 +27,7 @@ from .feature import FeatureScreen
 GROUPS = {"plan-review": ("▣", "PLAN REVIEWS", BLUE), "question": ("?", "QUESTIONS", YELLOW),
           "failed": ("✕", "FAILED TASKS", RED)}
 ITEM_WIDTH = 48  # the 52-cell list less the cell padding and the scrollbar
+TEXT_ROOM = 16  # cells of the question a long delivery error leaves visible
 
 
 def _age(since: str) -> str:
@@ -114,7 +115,9 @@ class InboxScreen(BoardScreen):
         self.fill(rows, next(iter(self.items), None), height=2)
 
     def item_row(self, item: dict) -> list[str]:
-        """Two lines: where it is and its id, then its text, age and marker; the id and the marker stay whole."""
+        """Two lines no wider than the list: where it is and its id, then its text, age and marker.
+
+        A delivery error is shortened to fit; the panel has the id and the error in full."""
         need = item["need"]
         where = item["feature"] + (f" #{item['task']}" if item["task"] else "")
         if need:
@@ -124,20 +127,24 @@ class InboxScreen(BoardScreen):
         else:
             task = item["st"]["tasks"][item["task"]]
             name, text, marker = task.get("title") or "-", task.get("note") or "", LABEL[task["stage"]]
-        if need:
-            first = f"{_cut(where, ITEM_WIDTH - cell_len(f' · {name}'))} · {name}"
-        else:
-            first = _cut(f"{where} · {name}", ITEM_WIDTH)
-        tail = " · ".join(filter(None, (_age(item["since"]), " ".join((marker or "").split()))))
-        second = f"{_cut(text, ITEM_WIDTH - cell_len(f' · {tail}'))} · {tail}" if text.strip() else tail
-        return [esc(first) + "\n" + esc(second)]
+        if need:  # a long id is cut too, but the feature keeps some of its name
+            where = _cut(where, max(ITEM_WIDTH - cell_len(f" · {name}"), TEXT_ROOM))
+        first = _cut(f"{where} · {name}", ITEM_WIDTH)
+        age, text, marker = _age(item["since"]), " ".join(text.split()), " ".join((marker or "").split())
+        if marker.startswith("not delivered"):
+            kept = min(cell_len(text), TEXT_ROOM) + cell_len(" · ") if text else 0
+            marker = _cut(marker, ITEM_WIDTH - cell_len(f"{age} · ") - kept)
+        tail = " · ".join(filter(None, (age, marker)))
+        second = f"{_cut(text, ITEM_WIDTH - cell_len(f' · {tail}'))} · {tail}" if text else tail
+        return [esc(first) + "\n" + esc(_cut(second, ITEM_WIDTH))]
 
     def current(self) -> dict | None:
         return self.items.get(self.current_key())
 
     def head(self, item: dict) -> str:
         task = f" · task {esc(item['task'])}" if item["task"] else ""
-        return f"[b]{esc(item['feature'])}[/]{task} · {session_cell(self.app, _asker(item))}"
+        need = f" · {esc(item['need']['id'])}" if item["need"] else ""
+        return f"[b]{esc(item['feature'])}[/]{task}{need} · {session_cell(self.app, _asker(item))}"
 
     def update_panel(self) -> None:
         item = self.current()

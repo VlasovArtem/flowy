@@ -197,6 +197,20 @@ class BoardSkillTest(unittest.TestCase):
         for needle in ("start no `todo` task", "plan-ok", "approve-plan", ".run/plan-<rid>.session", "live session"):
             with self.subTest(every_orchestrator=needle):
                 self.assertIn(needle, outside)
+        # one approval at a time, the marker goes with the session, a closed feature stops the planner
+        for needle in ("until no `approve-plan` or `plan-ok` need is open", "delete `<f>/.run/plan-<rid>.session`",
+                       "closed or released", "do nothing more", "before writing", "before registering",
+                       "mkdir $f/tasks/<n>"):
+            with self.subTest(planner=needle):
+                self.assertIn(needle, section)
+        steps = [section.index(n) for n in ("write `tasks/<n>/0_plan.md`", "need approve-plan", "stage=todo",
+                                            "request-done <rid>")]
+        self.assertEqual(steps, sorted(steps), "plan files, approval need, register the task, request-done")
+        for needle in ("leave an `approve-plan`/`plan-ok` need alone", "live plan-only session", "replay",
+                       "raise no need over it", "take it over", "`pending`", "2 minutes", "mkdir $f/tasks/<n>",
+                       "without `-p`"):
+            with self.subTest(every_orchestrator=needle):
+                self.assertIn(needle, outside)
 
     def run_line(self, start):
         run_section = self.section(SKILL.read_text(), "## 5. Run the tasks", "## 6. Report")

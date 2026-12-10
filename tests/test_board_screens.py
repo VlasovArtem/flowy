@@ -10,6 +10,8 @@ import threading
 import unittest
 from unittest import mock
 
+from rich.cells import cell_len
+
 from tests.helpers import ROOT, write
 
 sys.path.insert(0, str(ROOT / "tui"))
@@ -30,6 +32,7 @@ except ImportError:
 else:
     import board
     from screens.answer import AnswerForm
+    from screens.inbox import ITEM_WIDTH
 
 EVIL = "[red]x[/] [link=file:///etc] :smile:"
 # tags rich's escape leaves alone but Textual's own markup parser would read
@@ -328,10 +331,13 @@ class InboxTest(unittest.IsolatedAsyncioTestCase):
                         for k in ("n:feat:q1", "n:feat:q2", "n:feat:q3", "n:feat:q4")}
                 self.assertIn("sent", rows["n:feat:q1"])
                 self.assertNotIn("not delivered", rows["n:feat:q1"])
-                self.assertIn(f"not delivered: {EVIL}", rows["n:feat:q2"])
+                self.assertIn("not delivered: [red]x", rows["n:feat:q2"])  # shortened to the list, still literal
                 for marker in ("sent", "not delivered"):
                     self.assertNotIn(marker, rows["n:feat:q3"])
                 self.assertIn("not delivered", rows["n:feat:q4"])
+                table(pilot.app).move_cursor(row=table(pilot.app).get_row_index("n:feat:q2"))
+                await settle(pilot)
+                self.assertIn(f"not delivered: {EVIL}", static_text(pilot.app))
 
     async def test_inbox_non_board_need_display_only(self):
         legacy = {"id": "q1", "text": "legacy question", "task": None}
@@ -481,6 +487,25 @@ class InboxTest(unittest.IsolatedAsyncioTestCase):
                     shown = region_text(pilot.app, table(pilot.app).region)
                     for marker in markers:
                         self.assertIn(marker, shown)
+
+    async def test_inbox_row_never_exceeds_the_list(self):
+        error = "flowy-spawn printed no session id"
+        long_id = "q-" + "segments" * 6
+        needs = [board_need(long_id, "keep deleted rows? " * 5, answer="Soft", delivery="failed",
+                            delivery_error=error)]
+        with workspaces({"alpha": {"a-feature-with-quite-a-long-name": {"needs": needs}}}), \
+                mock.patch.object(agterm, "has_agterm", return_value=True):
+            async with board.Board().run_test(size=(143, 34)) as pilot:
+                await open_inbox(pilot)
+                lines = row_lines(pilot.app, f"n:a-feature-with-quite-a-long-name:{long_id}")
+                self.assertEqual(len(lines), 2, lines)
+                for line in lines:
+                    self.assertLessEqual(cell_len(line), ITEM_WIDTH, line)
+                self.assertTrue(lines[1].startswith("keep deleted"), lines)
+                self.assertRegex(lines[1], r" · \d+[smhd] · not delivered: ")
+                detail = static_text(pilot.app)
+                self.assertIn(long_id, detail)
+                self.assertIn(f"not delivered: {error}", detail)
 
     async def test_inbox_reload_keeps_input(self):
         needs = [board_need("q1", options=["Soft", "Hard"]), board_need("q2", "second?", options=["Yes", "No"])]
