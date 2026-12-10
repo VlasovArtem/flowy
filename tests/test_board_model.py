@@ -158,6 +158,75 @@ class ModelTest(unittest.TestCase):
         self.assertEqual(board_model.feature_group(mixed), "blocked")
         self.assertEqual(board_model.workspace_counts([mixed])["inbox"], 2)
 
+    def test_inbox_items_grouped(self):
+        def ask(nid, since, **extra):
+            return {"id": nid, "text": f"text {nid}", "task": None, "since": since, **extra}
+
+        board = {"reply": "board", "to": "S1:left"}
+        a = {**state("a", "in-progress", needs=[
+            ask("q-late", "2026-01-05T00:00:00", answer="yes", delivery="sent", **board),
+            ask("approve-plan", "2026-01-04T00:00:00", kind="plan-review", **board),
+            ask("gone", "2026-01-01T00:00:00", task="2"),
+        ]), "tasks": {"1": {"stage": "failed", "updated": "2026-01-03T00:00:00"},
+                      "2": {"stage": "closed", "updated": "2026-01-01T00:00:00"},
+                      "3": {"stage": "implementation", "updated": "2026-01-01T00:00:00"}}}
+        b = {**state("b", "in-progress", needs=[
+            ask("q-early", "2026-01-02T00:00:00", answer="no", delivery="failed", delivery_error="boom"),
+            ask("approve-plan", "2026-01-06T00:00:00", reply="board", to="S2"),
+        ]), "tasks": {"1": {"stage": "stalled", "updated": "2026-01-01T00:00:00"},
+                      "2": {"stage": "blocked", "updated": "2026-01-07T00:00:00"}}}
+        done = state("c", "released", needs=[ask("q", "2026-01-01T00:00:00")], tasks=["failed"])
+
+        got = board_model.inbox_items([a, b, done])
+
+        def ident(item):
+            return item["kind"], item["feature"], item["need"]["id"] if item["need"] else item["task"]
+
+        self.assertEqual([ident(i) for i in got], [
+            ("plan-review", "a", "approve-plan"), ("plan-review", "b", "approve-plan"),
+            ("question", "b", "q-early"), ("question", "a", "q-late"),
+            ("failed", "b", "1"), ("failed", "a", "1"), ("failed", "b", "2")])
+        by = {ident(i): i for i in got}
+        self.assertEqual(by["question", "a", "q-late"]["marker"], "sent")
+        self.assertEqual(by["question", "b", "q-early"]["marker"], "not delivered: boom")
+        self.assertEqual(by["plan-review", "a", "approve-plan"]["marker"], "")
+        self.assertTrue(by["question", "a", "q-late"]["answerable"])
+        self.assertTrue(by["plan-review", "b", "approve-plan"]["answerable"])
+        self.assertFalse(by["question", "b", "q-early"]["answerable"])
+        self.assertIs(by["question", "a", "q-late"]["st"], a)
+        self.assertEqual(by["failed", "a", "1"]["since"], "2026-01-03T00:00:00")
+        # an approve-plan need that is not answered from the board is a plain question
+        plain = state("d", "planning", needs=[ask("approve-plan", "2026-01-01T00:00:00")])
+        self.assertEqual([i["kind"] for i in board_model.inbox_items([plain])], ["question"])
+        self.assertEqual(board_model.inbox_items([]), [])
+
+    def test_webrev_runs_the_installed_script(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skill = pathlib.Path(tmp) / "skill"
+            write(skill, "scripts/webrev.py", "#!/bin/sh\n")
+            (skill / "scripts/webrev.py").chmod(0o755)
+            done = mock.Mock(returncode=2, stdout="notes", stderr="")
+            with mock.patch.dict(agterm.os.environ, {"FLOWY_ANNOTATE": str(skill), "HOME": tmp}), \
+                    mock.patch.object(agterm.subprocess, "run", return_value=done) as run:
+                self.assertEqual(agterm.webrev(pathlib.Path("/f/1_plan.md"), "Plan"), (2, "notes"))
+            argv = run.call_args.args[0]
+            output = argv[argv.index("--output") + 1]
+            self.addCleanup(agterm.remove_tmpdir, str(pathlib.Path(output).parent))
+            self.assertEqual(argv[:3], [str(skill / "scripts/webrev.py"), "review", "/f/1_plan.md"])
+            self.assertEqual(pathlib.Path(output).name, "result")
+            self.assertEqual(argv[argv.index("--title") + 1], "Plan")
+            self.assertIsNone(run.call_args.kwargs.get("timeout"))
+            self.assertFalse(run.call_args.kwargs.get("shell", False))
+
+    def test_webrev_not_installed(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(agterm.os.environ, {"FLOWY_ANNOTATE": tmp, "HOME": tmp}), \
+                mock.patch.object(agterm.subprocess, "run") as run:
+            rc, out = agterm.webrev(pathlib.Path("/f/1_plan.md"), "Plan")
+            run.assert_not_called()
+            self.assertEqual(rc, 1)
+            self.assertIn("annotate-document not installed", out)
+
     def test_jump_refuses_dead_session(self):
         def snapshot(command_wait, foreground):
             return {"SID": {"id": "sid", "window": None, "commandWait": command_wait, "foreground": foreground}}
