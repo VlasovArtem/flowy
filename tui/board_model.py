@@ -246,6 +246,11 @@ def feature_header(st: dict) -> dict:
             "updated": str(st.get("updated") or "-")}
 
 
+def budget_line(features: list[dict]) -> str:
+    """The cost of the open features against their budgets."""
+    return ""
+
+
 def task_cost(task_dir: pathlib.Path) -> float | None:
     """The task's cost from its cost snapshots; None when it has none."""
     return feature_cost(task_dir) if any(task_dir.glob("cost/*.json")) else None

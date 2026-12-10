@@ -26,6 +26,8 @@ class TickResult:
     failures: list[str] = dataclasses.field(default_factory=list)
     warnings: list[str] = dataclasses.field(default_factory=list)
     by_feature: dict = dataclasses.field(default_factory=dict)  # feature dir -> its last change
+    drafts: set[tuple[str, int]] = dataclasses.field(default_factory=set)  # (repo, PR number) of open drafts
+    listed: set[str] = dataclasses.field(default_factory=set)  # repos whose PRs were listed
 
 
 def repo_of(st: dict) -> tuple[str, str] | None:
