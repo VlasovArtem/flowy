@@ -302,6 +302,19 @@ def _route(st: dict, text: str, to: str | None, kind: str, ref: str, live: dict[
     return ""
 
 
+def send_if_live(st: dict, text: str) -> bool | None:
+    """Send text to the feature's orchestrator when it may be live; never spawn one.
+
+    None when there is none to try, else whether the text was delivered."""
+    record = _disk_record(pathlib.Path(st["_dir"]))
+    orch = (record[0] if record else st.get("orchestrator")) or {}
+    if not orch.get("session"):
+        return None
+    live, complete = live_snapshot()
+    address = _target(f"{orch['session']}:{orch.get('pane') or ''}", live, complete)
+    return send_msg(address, text, ws=st["_ws"]) if address else None
+
+
 def deliver(st: dict, text: str, *, need_id: str | None = None, to: str | None = None, brief_kind: str,
             brief_ref: str, live: dict[str, dict], complete: bool, run=subprocess.run) -> bool:
     """Send a board message; with need_id, record the answer as sent or failed.
