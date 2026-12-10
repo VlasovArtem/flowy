@@ -2,7 +2,7 @@
 
 Canonical reference (ADR 0013). The skills, the README and the board point here; keep this the only table.
 
-**Source of truth.** `state.json` of a feature is the single source of truth. Agents and hooks write it only through `~/git/flowy/bin/flowy-state` (locked, atomic). Every write regenerates the `Phase:` line and the task table of `state.md`; its free-text sections (`AC → task`, `Verify checklist`, `Next`) are edited by hand and never touched. The board (`tui/board.py`) is read-only; it appends `stale?` to a stage for display only.
+**Source of truth.** `state.json` of a feature is the single source of truth. Agents and hooks write it only through `~/git/flowy/bin/flowy-state` (locked, atomic). Every write regenerates the `Phase:` line and the task table of `state.md`; its free-text sections (`AC → task`, `Verify checklist`, `Next`) are edited by hand and never touched. The board (`tui/board.py`) writes state only through `flowy-state` (`sync`, `release`, `close`, `answer`, `request`); it appends `stale?` to a stage for display only.
 
 ## Feature stages
 

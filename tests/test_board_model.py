@@ -64,6 +64,8 @@ class ModelTest(unittest.TestCase):
             a, b = got["a"], got["b"]
             self.assertEqual((a["dir"], a["tracker"], a["github_repo"], a["repo"]),
                              (root / "a", "github", "owner/a", "/src/a"))
+            self.assertEqual([st["_github_repo"] for st in a["features"]], ["owner/a"] * len(a["features"]))
+            self.assertTrue(a["features"], "the repo fallback needs a feature to attach to")
             self.assertEqual((b["tracker"], b["github_repo"], b["repo"]), ("none", "", ""))
             self.assertEqual(len(calls), len(set(calls)), "each yq key is read once per workspace")
             # no workspace prefix on feature names; the owning workspace is recorded instead
