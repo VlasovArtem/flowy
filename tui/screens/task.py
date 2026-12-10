@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 from rich.text import Text
+from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import VerticalScroll
 from textual.widgets import Footer, Static
 
+import agterm
 import board_links
 from board_links import esc
 from board_model import DEFAULT_STALE_AFTER, stage_cell, task_cost, timeline
@@ -37,13 +39,14 @@ class TaskScreen(FeatureScreenBase):
         Binding("d", "diff", "Diff"),
         Binding("j", "jump", "Session"),
         Binding("u", "open_link", "Open URL"),
-        Binding("F", "later('task 13')", "Fix", show=False),
+        Binding("F", "fix_pr", "Fix", show=False),
         Binding("x", "close", "Close", show=False),
     ]
 
     def __init__(self, st: dict, n: str) -> None:
         super().__init__(st)
         self.n = n
+        self._spawning = False
 
     def compose(self) -> ComposeResult:
         yield Static("", id="header", markup=False)
@@ -96,6 +99,24 @@ class TaskScreen(FeatureScreenBase):
     # ---------- actions ----------
     def action_close(self) -> None:
         self.app.push_screen(CloseDialog(self.st, self.n))
+
+    def action_fix_pr(self) -> None:
+        if not self.task().get("pr"):
+            self.warn("no PR yet")
+        elif not agterm.has_agterm(self.st["_ws"]):
+            self.warn("needs agterm")
+        elif not self._spawning:
+            self._spawning = True
+            self._fix_pr(self.st)
+
+    @work(thread=True)
+    def _fix_pr(self, st: dict) -> None:
+        try:
+            sid, error = agterm.spawn_pr_fixer(st["_ws"], st, self.n)
+            message = f"PR fixer started: session {sid}" if sid else f"PR fixer not started: {error}"
+            self.app.call_from_thread(self.warn, message, "information" if sid else "error")
+        finally:
+            self._spawning = False
 
     def action_view(self, name: str) -> None:
         self.view_file(self.st["_dir"] / "tasks" / self.n / name, "text" if name == "log.md" else "markdown")

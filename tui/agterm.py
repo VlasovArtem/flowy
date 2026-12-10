@@ -215,7 +215,27 @@ def spawn_orchestrator(ws: str, st: dict, brief_path: pathlib.Path, *, run=subpr
 
 def spawn_pr_fixer(ws: str, st: dict, n: str, *, run=subprocess.run) -> tuple[str | None, str]:
     """Start a top-level /flowy-pr-fixer session for task n: (session id, "") or (None, why)."""
-    return None, "not implemented"
+    repo, pr = st.get("repo"), ((st.get("tasks") or {}).get(n) or {}).get("pr")
+    if not repo:
+        return None, "the feature has no repo"
+    if type(pr) is not int or pr <= 0 or not n.isdecimal():
+        return None, f"invalid pr {pr!r} of task {n}"
+    tdir = pathlib.Path(st["_dir"]) / "tasks" / n
+    brief = tdir / ".run" / "pr-fixer.md"
+    try:
+        write_private(str(brief), f"Run `/flowy-pr-fixer {pr}` (feature {st['feature']}, task {n}).\n")
+    except OSError as e:
+        return None, str(e)
+    argv = [str(ROOT / "bin" / "flowy-spawn"), "--top", "--role", "coordinator", "--step", "pr-fixer",
+            "--profile", "fixer", "--name", f"{st['feature']}#{n}-fix", "--brief", str(brief)]
+    env = {**os.environ, "FLOWY_WS": ws, "FLOWY_TASK_DIR": str(tdir)}
+    done, error = _try(lambda: run(argv, cwd=repo, env=env, capture_output=True, text=True, timeout=60))
+    if done is None:
+        return None, error
+    sid = done.stdout.strip()
+    if not ADDRESS_RE.fullmatch(sid):
+        return None, "flowy-spawn printed no session id"
+    return sid, ""
 
 
 def _write_brief(st: dict, text: str, kind: str, ref: str) -> pathlib.Path:

@@ -1,0 +1,160 @@
+"""The change-plan dialog (add a task, revise the plan) and sending a request to the orchestrator."""
+from __future__ import annotations
+
+import json
+import re
+
+from rich.text import Text
+from textual import work
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen
+from textual.widgets import Button, Checkbox, Input, Static, TextArea
+
+import agterm
+from board_model import task_order
+
+from .base import orchestrator_session, rich_text, session_cell
+from .close import failure, run_state
+
+VERBS = {"add-task": "ADD-TASK", "revise-plan": "REVISE-PLAN", "retry": "RETRY"}
+KINDS = {"add": "add-task", "revise": "revise-plan"}
+WHAT_HAPPENS = ("WHAT HAPPENS\n"
+                "The board writes nothing itself. It records the request and sends it to the orchestrator via "
+                "flowy-msg; the orchestrator writes tasks/<n>/0_plan.md and asks you to approve it.")
+
+
+def send_request(st: dict, kind: str, payload: dict) -> tuple[str | None, str, bool]:
+    """Record the request and deliver it: (id or None, why it was not recorded, delivered).
+
+    Blocks: call from a thread worker. Only the id goes into the message."""
+    done, why = run_state(st, "request", kind, json.dumps(payload))
+    if done is None or done.returncode != 0:
+        return None, why or failure(done), False
+    rid = done.stdout.strip()
+    if not re.fullmatch(r"r[0-9]+", rid):
+        return None, "no request id was returned", False
+    live, complete = agterm.live_snapshot()
+    sent = agterm.deliver(st, f"{VERBS[kind]} {rid}", brief_kind="request", brief_ref=rid,
+                          live=live, complete=complete)
+    return rid, "", sent
+
+
+def report(app, st: dict, rid: str | None, why: str, sent: bool) -> None:
+    """Notify what send_request did; call on the app's thread."""
+    if rid is None:
+        app.notify(f"request not recorded: {why}", severity="error", markup=False)
+        return
+    outcome = "sent" if sent else "recorded but not delivered"
+    app.notify(f"{st['feature']}: {rid} {outcome}", severity="information" if sent else "error", markup=False)
+    app.action_refresh()
+
+
+class ChangePlanDialog(ModalScreen):
+    """Ask the orchestrator for a new task or a plan change; mode is "add" or "revise"."""
+
+    DEFAULT_CSS = """
+    ChangePlanDialog { align: center middle; }
+    ChangePlanDialog > VerticalScroll { width: 100; max-width: 95%; height: auto; max-height: 90%; padding: 1 2;
+        background: $surface; border: solid $primary; }
+    ChangePlanDialog Horizontal { height: auto; }
+    ChangePlanDialog Vertical { height: auto; }
+    ChangePlanDialog TextArea { height: 8; }
+    ChangePlanDialog #buttons { align-horizontal: right; }
+    """
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel"),
+        Binding("ctrl+s", "send", "Send"),
+        Binding("a", "mode('add')", "Add task", show=False),
+        Binding("e", "mode('revise')", "Revise plan", show=False),
+    ]
+
+    def __init__(self, st: dict, mode: str) -> None:
+        super().__init__()
+        self.st, self.mode = st, mode
+        self.sending = False
+
+    def compose(self) -> ComposeResult:
+        # every dynamic value goes in as rich Text: Textual would parse a str as its own markup
+        tasks = self.st.get("tasks") or {}
+        writer = session_cell(self.app, orchestrator_session(self.st))
+        with VerticalScroll():
+            yield Static(Text(f"Change the plan of {self.st['feature']}\n"))
+            with Horizontal():
+                yield Button("a · Add task", id="add-mode")
+                yield Button("e · Revise plan", id="revise-mode")
+            with Vertical(id="add"):
+                yield Input(placeholder="title", id="title")
+                yield Static("what")
+                yield TextArea(id="what")
+                for n in sorted(tasks, key=task_order):
+                    yield Checkbox(Text(f"depends on task {n}"), name=n)
+                yield Static(rich_text(f"Who writes the task plan: orchestrator session {writer}"))
+            with Vertical(id="revise"):
+                yield Static("what to change in the plan")
+                yield TextArea(id="text")
+            yield Static(Text("\n" + WHAT_HAPPENS))
+            with Horizontal(id="buttons"):
+                yield Button("Cancel", id="cancel")
+                yield Button("Send", id="send", variant="primary")
+
+    def on_mount(self) -> None:
+        self.action_mode(self.mode)
+
+    def action_mode(self, mode: str) -> None:
+        self.mode = mode
+        for name in KINDS:
+            self.query_one(f"#{name}").display = name == mode
+            self.query_one(f"#{name}-mode", Button).variant = "primary" if name == mode else "default"
+        self.query_one("#title" if mode == "add" else "#text").focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "send":
+            self.action_send()
+        elif event.button.id == "cancel":
+            self.action_cancel()
+        else:
+            self.action_mode(event.button.id.removesuffix("-mode"))
+
+    def action_cancel(self) -> None:
+        if self.sending:
+            self.notify("sending: wait for the result", severity="warning", markup=False)
+        else:
+            self.dismiss()
+
+    def payload(self) -> tuple[dict, str]:
+        """(request payload, "") or ({}, what is missing)."""
+        if self.mode == "revise":
+            text = self.query_one("#text", TextArea).text.strip()
+            return ({"text": text}, "") if text else ({}, "text is required")
+        title = self.query_one("#title", Input).value.strip()
+        what = self.query_one("#what", TextArea).text.strip()
+        if not (title and what):
+            return {}, f"{'what' if title else 'title'} is required"
+        depends = [int(box.name) for box in self.query(Checkbox) if box.value]
+        return {"title": title, "what": what, "depends_on": depends}, ""
+
+    def action_send(self) -> None:
+        if self.sending:
+            return
+        payload, missing = self.payload()
+        if missing:
+            self.notify(missing, severity="warning", markup=False)
+            return
+        self.sending = True
+        self.query_one("#send", Button).disabled = True
+        self._send(KINDS[self.mode], payload)
+
+    @work(thread=True)
+    def _send(self, kind: str, payload: dict) -> None:
+        self.app.call_from_thread(self._sent, *send_request(self.st, kind, payload))
+
+    def _sent(self, rid: str | None, why: str, sent: bool) -> None:
+        self.sending = False
+        app = self.app
+        if rid is None:
+            self.query_one("#send", Button).disabled = False
+        else:  # recorded: sending again would record it twice
+            self.dismiss()
+        report(app, self.st, rid, why, sent)
