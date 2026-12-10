@@ -15,7 +15,7 @@ We will:
 - `sync`, `stall-branch` and auto-derivation never change `closed` items or `released` features, and `sync` never moves a task out of `merged|released|closed`. Only `sync`, `release` and `close` derive the feature stage. `stage released|closed` and `task stage=released|closed` are refused (use the commands). Manual task stages `testing`/`release-ready` no longer count toward a feature's `release-ready` (only merged/released do).
 - `close` validates every argument it passes (`pr`/`issue` ints, `branch` a git ref, `-R <github_repo>` on every `gh` call), prints `expect <hash>` with `--dry-run` and refuses a run whose actions changed since (`--expect`). It runs the `gh` actions lock-free, then sets `closed` under the lock unconditionally, then stops sessions (never its own). Writes that change a `closed` task's stage/pr/branch or a `closed` feature's stage are refused, so a coordinator still running cannot reopen it.
 - Add `sync --pr-states <file>`: sync reads PR states from one `gh pr list --state all` JSON per repo. The board runs it in a background worker every 10 s for features that are not `released|closed`.
-- The board stays a non-writer of plans and task files. It writes state only through `flowy-state` commands (`sync`, `release`, `close`, `answer`, `request`) and talks to agents only through `flowy-msg` and `flowy-spawn`.
+- The board stays a non-writer of plans and task files. It writes state only through `flowy-state` commands (`sync`, `release`, `close`, `answer`, `request`, `orchestrator`) and talks to agents only through `flowy-msg` and `flowy-spawn`.
 
 ## Alternatives considered
 - Keep merge → `released`, add a manual `shipped` flag - two words for one fact, and every existing reader already treats `released` as "done".
