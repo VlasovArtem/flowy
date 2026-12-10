@@ -5,9 +5,9 @@ description: Runs one task of a flowy-feature plan (<features>/<feature>/tasks/<
 
 # flowy-task
 
-Normally flowy-feature starts it (its step 5). To run one task by hand, do exactly that step for the task: fill [coordinator.md](coordinator.md) with `scripts/fill.sh` and start a top-level session with `flowy-spawn --top --role coordinator --profile coordinator --step task-coordinator`, then wait for `TASK-RESULT`.
+Normally flowy-feature starts it (its step 5). To run one task by hand, do exactly that step for the task: fill [coordinator.md](coordinator.md) with `scripts/fill.sh` (`ORCH=headless`) and start a headless coordinator session with `flowy-spawn --headless --role coordinator --profile coordinator --step task-coordinator`, then read `.run/status` or `.run/questions.md` when it finishes.
 
-The core path: the current session follows coordinator.md itself, with the `implementer` subagent for the implementer and fixer and the review from [review.md](review.md). Extension point: when `~/git/flowy/bin/flowy runtime` prints `agterm`, the cookbook runs them as companion sessions; see `~/git/flowy/docs/runtime.md`.
+The core path: `flowy-spawn --headless --role coordinator --profile coordinator --step task-coordinator` runs the coordinator as a headless session on `agents.coordinator`'s model, using `implementer` and `reviewer` subagents and the review from [review.md](review.md). Extension point: when `~/git/flowy/bin/flowy runtime` prints `agterm`, the cookbook runs the coordinator (`flowy-spawn --top`) and workers as companion sessions; see `~/git/flowy/docs/runtime.md`.
 
 Files:
 - [coordinator.md](coordinator.md) - the coordinator's brief (phases, messages, ship rules).

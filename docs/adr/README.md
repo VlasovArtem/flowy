@@ -8,7 +8,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0002](0002-claude-code-harness-with-cookbooks.md) | flowy is a Claude Code feature harness; agterm, revmux and webrev are optional cookbooks | Accepted | structure |
 | [0003](0003-commands-provided-or-discovered.md) | Build, lint and test commands come from the service, not from stack presets | Proposed | structure |
 | [0004](0004-waits-inside-prompt-cache-window.md) | Model sessions wait inside the prompt-cache window | Accepted | cost |
-| [0005](0005-harness-mode-keeps-cost-split.md) | Harness mode keeps the cost split: the coordinator runs as its own Sonnet session | Proposed | cost |
+| [0005](0005-harness-mode-keeps-cost-split.md) | Harness mode keeps the cost split: the coordinator runs as its own Sonnet session | Accepted | cost |
 | [0006](0006-deterministic-coordinator-steps.md) | Deterministic coordinator steps run as scripts | Proposed | cost |
 | [0007](0007-measure-cost-and-finding-yield.md) | Measure cost and finding yield per stage | Accepted | cost, quality |
 | [0008](0008-review-independent-reviewers-and-verifier.md) | Code review: independent reviewers plus a verifier, delta review after fixes | Proposed | cost, quality |
@@ -25,7 +25,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | Lever | ADR | Effect | Effort |
 |---|---|---|---|
 | Waits inside the cache window | 0004 | ~10× cheaper waiting for every model session | done |
-| Coordinator off Opus in harness mode | 0005 | whole task at Sonnet instead of Opus rates (about half) | medium |
+| Coordinator off Opus in harness mode | 0005 | whole task at Sonnet instead of Opus rates (about half) | done |
 | Short orchestrator context | 0011 | later tasks no longer pay for earlier ones | small |
 | Templates more often | 0010 | skips planning, plan review and analysts for routine changes | small |
 | Verifier instead of debate, delta rounds | 0008 | fewer review turns; rounds 2-3 review only the fixes | medium |

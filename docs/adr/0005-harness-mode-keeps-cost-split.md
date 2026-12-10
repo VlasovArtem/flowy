@@ -1,6 +1,6 @@
 # 5. Harness mode keeps the cost split: the coordinator runs as its own Sonnet session
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-04
 
 ## Context
