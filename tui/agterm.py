@@ -302,6 +302,11 @@ def _route(st: dict, text: str, to: str | None, kind: str, ref: str, live: dict[
     return ""
 
 
+def send_if_live(st: dict, text: str) -> None:
+    """Send text to the feature's orchestrator when it is live; never spawn one."""
+    raise NotImplementedError
+
+
 def deliver(st: dict, text: str, *, need_id: str | None = None, to: str | None = None, brief_kind: str,
             brief_ref: str, live: dict[str, dict], complete: bool, run=subprocess.run) -> bool:
     """Send a board message; with need_id, record the answer as sent or failed.
