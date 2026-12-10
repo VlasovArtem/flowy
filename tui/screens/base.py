@@ -19,10 +19,15 @@ from textual.widgets import DataTable, Static
 
 import agterm
 import board_links
+from board_model import task_order
 from theme import BLUE, DIM, GREEN, RED, YELLOW
+
+from .close import failure, run_state
+from .confirm import ConfirmDialog
 
 STATUS_GLYPH = {"blocked": f"[b {RED}]◆ waiting[/]", "active": f"[{GREEN}]▶ running[/]",
                 "completed": f"[{YELLOW}]✓ done[/]", None: f"[{DIM}]· idle[/]", "closed": f"[{DIM}]✕ closed[/]"}
+GROUP_COLOR = {"blocked": RED, "processing": GREEN, "open": "", "ready": YELLOW, "hidden": DIM}  # feature groups
 MIN_TITLE = 10  # a title column never gets narrower than this
 REFUSED = "agterm refused the overlay (another one open? ⌘W closes it)"
 
@@ -274,3 +279,28 @@ class BoardScreen(FlowyScreen):
     def action_toggle_released(self) -> None:
         self.app.show_released = not self.app.show_released
         self.refresh_data()
+
+    def release_feature(self, st: dict) -> None:
+        """Mark a release-ready feature released, after a confirmation."""
+        if st.get("stage") != "release-ready":
+            self.warn("not release-ready")
+            return
+        tasks = st.get("tasks") or {}
+        lines = [f"task {n} · {tasks[n].get('title') or '-'}: merged → released"
+                 for n in sorted(tasks, key=task_order) if tasks[n].get("stage") == "merged"]
+
+        def confirmed(yes: bool | None) -> None:
+            if yes:
+                self._release(st)
+
+        self.app.push_screen(ConfirmDialog(f"Release {st['feature']}?", lines or ["no task left to release"],
+                                           "Release"), confirmed)
+
+    @work(thread=True)
+    def _release(self, st: dict) -> None:
+        done, why = run_state(st, "release")
+        if done is None or done.returncode != 0:
+            self.app.call_from_thread(self.warn, f"release failed: {why or failure(done)}", "error")
+            return
+        self.app.call_from_thread(self.warn, f"released {st['feature']}", "information")
+        self.app.call_from_thread(self.app.action_refresh)

@@ -1744,7 +1744,7 @@ class DesignTest(unittest.IsolatedAsyncioTestCase):
     def assert_shortened(self, app, key, shown):
         """The row's long title ends with … on screen, and the row's last cell is not cut."""
         cells = [rendered(c).plain for c in table(app).get_row(key)]
-        title = [c for c in cells if c.startswith("word ")]
+        title = [c for c in cells if "word " in c]
         self.assertEqual(len(title), 1, cells)
         self.assertTrue(title[0].endswith("…"), title[0])
         self.assertIn(title[0], shown)

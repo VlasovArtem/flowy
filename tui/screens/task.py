@@ -5,14 +5,14 @@ from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import VerticalScroll
+from textual.containers import Horizontal, HorizontalScroll, VerticalScroll
 from textual.widgets import Footer, Static
 
 import agterm
 import board_links
 from board_links import esc
-from board_model import DEFAULT_STALE_AFTER, stage_cell, task_cost, timeline
-from theme import DIM
+from board_model import DEFAULT_STALE_AFTER, TIMELINE, task_cost, task_is_stale, timeline
+from theme import BLUE, DIM, GREEN, YELLOW
 
 from .base import FeatureScreenBase, HeaderBar, repo_name, rich_text, session_cell
 from .close import CloseDialog
@@ -34,6 +34,19 @@ NEXT = {"todo": "start the task from the feature's orchestrator",
 
 
 class TaskScreen(FeatureScreenBase):
+    CSS = f"""
+    TaskScreen VerticalScroll {{ padding: 0 1; }}
+    #timeline {{ height: auto; }}
+    #timeline > Static {{ width: auto; }}
+    #timeline > .step {{ padding: 0 1; border: round $panel; color: {DIM}; }}
+    #timeline > .step.-now {{ border: round {BLUE}; background: $block-cursor-background; color: $foreground;
+        text-style: bold; }}
+    #timeline > .arrow {{ padding: 1 1 0 1; color: {DIM}; }}
+    #boxes {{ height: auto; }}
+    #facts, #files, #note, #next {{ height: auto; padding: 0 1; border: round $panel; }}
+    #facts {{ width: 1fr; }}
+    #files {{ width: 42; margin-left: 1; }}
+    """
     BINDINGS = [
         Binding("escape", "app.pop_screen", "Back"),
         Binding("j", "jump", "Jump to session"),
@@ -52,9 +65,17 @@ class TaskScreen(FeatureScreenBase):
 
     def compose(self) -> ComposeResult:
         yield HeaderBar()
-        yield Static("", id="info")
         with VerticalScroll():
-            yield Static("", id="facts")
+            with HorizontalScroll(id="timeline"):
+                for i in range(len(TIMELINE)):
+                    if i:
+                        yield Static("→", classes="arrow")
+                    yield Static("", classes="step")
+            with Horizontal(id="boxes"):
+                yield Static("", id="facts")
+                yield Static("", id="files")
+            yield Static("", id="note")
+            yield Static("", id="next")
         yield Footer()
 
     def task(self) -> dict:
@@ -63,40 +84,54 @@ class TaskScreen(FeatureScreenBase):
     def refresh_data(self) -> None:
         self.reload()
         task = self.task()
-        marks = {"done": "✓ {}", "current": "[b]{}[/]", "todo": f"[{DIM}]{{}}[/]"}
-        steps = " → ".join(marks[state].format(esc(label)) for label, state in timeline(task))
-        title = f"[b]{esc(task.get('title') or '-')}[/]"
-        self.query_one(HeaderBar).show(self.st["_ws"], self.st["feature"], f"task {self.n}")
-        self.query_one("#info", Static).update(Text("\n").join([rich_text(title), rich_text(steps)]))
-        self.query_one("#facts", Static).update(rich_text("\n".join(self.facts(task))))
+        self.query_one(HeaderBar).show(self.st["_ws"], self.st["feature"],
+                                       f"#{self.n} {task.get('title') or '-'}")
+        stale = task_is_stale(task, self.app.live, self.app.live_complete,
+                              self.st.get("_stale_after", DEFAULT_STALE_AFTER))
+        for widget, (label, state) in zip(self.query(".step"), timeline(task)):
+            text = Text(f"✓ {label}" if state == "done" else label)
+            if stale and state == "current":
+                text.append(" stale?", style=YELLOW)
+            widget.update(text)
+            widget.set_class(state == "current", "-now")
+        self.box("#facts", self.facts(task))
+        self.box("#files", [f"[b {DIM}]FILES[/]",
+                            *(f"[b]{key}[/]  {name}" for key, (name, _title) in FILES.items()),
+                            f"[b]d[/]  diff [{DIM}]· origin/{esc(task.get('base') or 'master')}…branch[/]"])
+        note = self.query_one("#note", Static)
+        note.display = bool(task.get("note"))
+        if note.display:
+            self.box("#note", [f"[b {DIM}]NOTE[/]", esc(task["note"])])
+        self.box("#next", [f"[b {DIM}]NEXT[/]", self.next_step(task)])
+
+    def box(self, selector: str, lines: list[str]) -> None:
+        self.query_one(selector, Static).update(rich_text("\n".join(lines)))
 
     def facts(self, task: dict) -> list[str]:
-        """The facts, files, note and next-step markup lines."""
+        """The label and value markup lines."""
         stage, repo = task.get("stage") or "todo", repo_name(self.st)
         pr = board_links.task_cell({"pr": task["pr"]}, repo) if task.get("pr") else "-"
-        if task.get("pr") and stage in ("pr-review", "testing", "release-ready", "merged", "released"):
-            pr += " (merged)" if stage in ("merged", "released") else " (open)"
+        if task.get("pr") and stage in ("merged", "released"):
+            pr += " merged"
+        elif task.get("pr") and stage in ("pr-review", "testing", "release-ready"):
+            pr += f" [{GREEN}]open[/]"
+            if (repo, task["pr"]) in self.app.drafts:
+                pr += f" [{DIM}]· draft[/]"
         issue = board_links.task_cell({"issue": task["issue"]}, repo) if task.get("issue") else "-"
         sid = task.get("session")
         session = session_cell(self.app, sid) + (f"  {esc(str(sid)[:8])}" if sid else "")
         cost = task_cost(self.st["_dir"] / "tasks" / self.n)
-        current = stage_cell(task, self.app.live, self.app.live_complete,
-                             self.st.get("_stale_after", DEFAULT_STALE_AFTER))
-        lines = [f"stage:   {current}",
-                 f"PR:      {pr}",
-                 f"issue:   {issue}",
-                 f"branch:  {esc(task.get('branch') or '-')}",
-                 f"base:    {esc(task.get('base') or '-')}",
-                 f"session: {session}",
-                 f"updated: {esc(task.get('updated') or '-')}",
-                 f"cost:    {'-' if cost is None else f'${cost:.2f}'}",
-                 "",
-                 "[b]FILES[/]",
-                 *(f"  {key}  {title} ({name})" for key, (name, title) in FILES.items()),
-                 "  d  diff"]
-        if task.get("note"):
-            lines += ["", "[b]NOTE[/]", esc(task["note"])]
-        return lines + ["", "[b]NEXT[/]", NEXT.get(stage, "-")]
+        values = {"PR": pr, "issue": issue, "branch": esc(task.get("branch") or "-"),
+                  "base": esc(task.get("base") or "-"), "session": session,
+                  "updated": esc(task.get("updated") or "-"), "cost": "-" if cost is None else f"${cost:.2f}"}
+        return [f"[{DIM}]{label:<9}[/]{value}" for label, value in values.items()]
+
+    def next_step(self, task: dict) -> str:
+        stage, pr = task.get("stage") or "todo", task.get("pr")
+        if stage == "pr-review" and pr:
+            return (f"Run [{BLUE}]/flowy-pr-fixer {esc(pr)}[/] after review comments arrive, "
+                    "or [b]F[/] to start it in a new session.")
+        return NEXT.get(stage, "-")
 
     # ---------- actions ----------
     def action_close(self) -> None:

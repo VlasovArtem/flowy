@@ -77,6 +77,8 @@ def load_workspaces() -> list[dict]:
                     "tracker": _yq(config, '.trackers[0].type // "none"') or "none",
                     "github_repo": github_repo,
                     "repo": _yq(config, '.repo // ""'),
+                    "linked": [n for n in _yq(config, ".linked_workspaces[].workspace").splitlines()
+                               if n not in ("", "null")],
                     "features": features})
     return out
 
@@ -248,7 +250,10 @@ def feature_header(st: dict) -> dict:
 
 def budget_line(features: list[dict]) -> str:
     """The cost of the open features against their budgets."""
-    return ""
+    shown = [st for st in features if feature_group(st) != "hidden"]
+    budget = sum(st.get("budget_usd") or 0 for st in shown)
+    of = f" of ${budget:.0f}" if budget else ""
+    return f"${sum(st.get('_cost', 0) for st in shown):.2f}{of} across {len(shown)} open features"
 
 
 def task_cost(task_dir: pathlib.Path) -> float | None:

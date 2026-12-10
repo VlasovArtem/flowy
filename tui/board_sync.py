@@ -17,7 +17,7 @@ sys.path.insert(0, str(agterm.ROOT / "bin"))
 from flowy_github import TokenError, token_env  # noqa: E402
 
 PR_LIMIT = 500
-GH_LIST = ["--state", "all", "--json", "number,state,mergedAt", "--limit", str(PR_LIMIT)]
+GH_LIST = ["--state", "all", "--json", "number,state,mergedAt,isDraft", "--limit", str(PR_LIMIT)]
 
 
 @dataclasses.dataclass
@@ -72,15 +72,18 @@ def _by_account(group: list[dict], envs: dict, timeout: int) -> list[tuple[dict 
     return list(accounts.values())
 
 
-def _list_prs(key: tuple[str, str], env: dict, run, timeout: int) -> tuple[str, int]:
-    """(gh's JSON output, number of PRs in it); raises on any failure."""
+def _list_prs(key: tuple[str, str], env: dict, run, timeout: int) -> tuple[str, list]:
+    """(gh's JSON output, the PRs in it); raises on any failure."""
     kind, repo = key
     by_repo = kind == "-R"
     done = run(["gh", "pr", "list", *(["-R", repo] if by_repo else []), *GH_LIST],
                cwd=None if by_repo else repo, env=env, capture_output=True, text=True, timeout=timeout)
     if done.returncode != 0:
         raise ValueError(_reason(done))
-    return done.stdout, len(json.loads(done.stdout))
+    prs = json.loads(done.stdout)
+    if not isinstance(prs, list):
+        raise ValueError("gh did not return a list")
+    return done.stdout, prs
 
 
 def run_tick(features: list[dict], run=subprocess.run, timeout: int = 60) -> TickResult:
@@ -100,7 +103,7 @@ def run_tick(features: list[dict], run=subprocess.run, timeout: int = 60) -> Tic
                 result.failures.append(f"{repo}: {error}")
                 continue
             try:
-                out, count = _list_prs(key, env, run, timeout)
+                out, prs = _list_prs(key, env, run, timeout)
                 path = os.path.join(tmpdir, f"{n}.json")
                 agterm.write_private(path, out)
             except subprocess.TimeoutExpired:
@@ -109,7 +112,10 @@ def run_tick(features: list[dict], run=subprocess.run, timeout: int = 60) -> Tic
             except (OSError, ValueError, TypeError) as e:
                 result.failures.append(f"{repo}: {e}")
                 continue
-            if count >= PR_LIMIT:
+            result.listed.add(repo)
+            result.drafts.update((repo, pr.get("number")) for pr in prs
+                                 if isinstance(pr, dict) and pr.get("isDraft") and pr.get("state") == "OPEN")
+            if len(prs) >= PR_LIMIT:
                 result.warnings.append(f"PR list truncated at {PR_LIMIT} ({repo})")
             for st in group:
                 _sync_feature(st, path, timeout, result)

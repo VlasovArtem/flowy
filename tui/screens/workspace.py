@@ -9,21 +9,22 @@ from textual.widgets import Footer, Static
 import agterm
 import board_links
 from board_links import esc
-from board_model import (DEFAULT_STALE_AFTER, LABEL, feature_group, open_needs, task_is_stale)
-from theme import DIM, GREEN, RED, YELLOW
+from board_model import (DEFAULT_STALE_AFTER, LABEL, feature_group, open_needs, task_is_stale, workspace_counts)
+from theme import DIM, RED, YELLOW
 
-from .base import (REFUSED, BoardScreen, GroupedTable, HeaderBar, group_heading, orchestrator_session, rich_text,
-                   session_cell)
+from .base import (GROUP_COLOR, REFUSED, BoardScreen, GroupedTable, HeaderBar, group_heading, orchestrator_session,
+                   rich_text, session_cell)
+from .close import CloseDialog
 from .feature import FeatureScreen
 from .inbox import InboxScreen
 
-GROUPS = {"blocked": ("◆", "BLOCKED", RED), "processing": ("▶", "PROCESSING", GREEN), "open": ("○", "OPEN", ""),
-          "ready": ("✓", "READY", YELLOW), "hidden": ("✕", "RELEASED / CLOSED", DIM)}
+GROUPS = {"blocked": ("◆", "BLOCKED"), "processing": ("▶", "PROCESSING"), "open": ("○", "OPEN"),
+          "ready": ("✓", "READY"), "hidden": ("✕", "RELEASED / CLOSED")}
 
 
 class WorkspaceScreen(BoardScreen):
-    COLUMNS = ("Feature", "Stage", "Tasks", "Link", "Session", "Cost")
-    TITLE_COLUMN = 0
+    COLUMNS = ("", "Feature", "Stage", "Tasks", "Link", "Session", "Cost")
+    TITLE_COLUMN = 1
     BINDINGS = [
         Binding("enter", "open", "Open", show=False),
         Binding("escape", "app.pop_screen", "Back"),
@@ -33,6 +34,8 @@ class WorkspaceScreen(BoardScreen):
         Binding("s", "view('0_specs.md')", "Specs"),
         Binding("c", "view('cost.md')", "Cost"),
         Binding("i", "inbox", "Inbox"),
+        Binding("R", "release", "Release"),
+        Binding("x", "close", "Close"),
         Binding("u", "open_link", "Open link"),
         Binding("h", "toggle_released", "Released"),
         Binding("g", "app.refresh", "Refresh", show=False),
@@ -54,7 +57,10 @@ class WorkspaceScreen(BoardScreen):
         return [st for st in self.app.features if st["_ws"] == self.ws]
 
     def refresh_data(self) -> None:
-        self.query_one(HeaderBar).show("Workspaces", self.ws)
+        c = workspace_counts(self.features())
+        counts = Text(f"{c['blocked'] + c['processing'] + c['open'] + c['ready']} open features · ")
+        counts.append(f"inbox {c['inbox']}", style=RED if c["inbox"] else "")
+        self.query_one(HeaderBar).show("Workspaces", self.ws, counts=counts)
         groups: dict[str, list[dict]] = {g: [] for g in GROUPS}
         for st in sorted(self.features(), key=lambda s: s["feature"]):
             groups[feature_group(st)].append(st)
@@ -64,9 +70,9 @@ class WorkspaceScreen(BoardScreen):
         for group, features in groups.items():
             if not features:
                 continue
-            glyph, title, color = GROUPS[group]
-            heading = group_heading(glyph, title, len(features), color)
-            rows.append((f"g:{group}", [heading] + [""] * (len(self.COLUMNS) - 1)))
+            glyph, title = GROUPS[group]
+            heading = group_heading(glyph, title, len(features), GROUP_COLOR[group])
+            rows.append((f"g:{group}", ["", heading] + [""] * (len(self.COLUMNS) - 2)))
             for st in features:
                 key = f"f:{st['feature']}"
                 first = first or key
@@ -76,8 +82,12 @@ class WorkspaceScreen(BoardScreen):
 
     def feature_row(self, st: dict) -> list[str]:
         tasks = st.get("tasks") or {}
-        name = " ".join(str(x) for x in (st.get("ticket"), st.get("title") or st["feature"]) if x)
-        label = esc(name) + (f"  [{DIM}](state.md only)[/]" if st.get("legacy") else "")
+        dot = f"[{RED}]●[/]" if feature_group(st) == "blocked" else ""
+        label = f"[b]{esc(st.get('ticket') or st['feature'])}[/]"
+        if st.get("title"):
+            label += f" [{DIM}]{esc(st['title'])}[/]"
+        if st.get("legacy"):
+            label += f"  [{DIM}](state.md only)[/]"
         stage = LABEL.get(st.get("stage")) or esc(st.get("stage") or "?")
         threshold = st.get("_stale_after", DEFAULT_STALE_AFTER)
         if any(task_is_stale(t, self.app.live, self.app.live_complete, threshold) for t in tasks.values()):
@@ -87,7 +97,7 @@ class WorkspaceScreen(BoardScreen):
         cost = f"${st['_cost']:.2f}" + (f" / ${budget:.0f}" if budget else "")
         if budget and st["_cost"] > budget * 1.5:
             cost = f"[{RED}]{cost}[/]"
-        return [label, stage, f"{done}/{len(tasks)}" if tasks else "-", board_links.feature_cell(st) or "-",
+        return [dot, label, stage, f"{done}/{len(tasks)}" if tasks else "-", board_links.feature_cell(st) or "-",
                 session_cell(self.app, orchestrator_session(st)), cost]
 
     def current(self) -> dict | None:
@@ -100,20 +110,28 @@ class WorkspaceScreen(BoardScreen):
             self.query_one("#detail", Static).update(Text(text))
             return
         sid = orchestrator_session(st)
-        lines = [f"[b]{esc(st['feature'])}[/]  ticket: {esc(st.get('ticket') or '-')}"
-                 f"  orchestrator: {session_cell(self.app, sid)}  session: {esc(sid or '-')}"
-                 f"  updated: {esc(st.get('updated', '-'))}",
-                 f"folder: {esc(st['_dir'])}"]
+        lines = [f"[b]{esc(st.get('ticket') or st['feature'])}[/] [{DIM}]· orchestrator:[/] "
+                 f"{session_cell(self.app, sid)} [{DIM}]· updated {esc(st.get('updated') or '-')}[/]"]
+        lines += [f"[{RED}]●[/] {esc(x['text'])}" + (f" [{DIM}](task {esc(x['task'])})[/]" if x.get("task") else "")
+                  for x in open_needs(st)]
         lines += board_links.detail_links("feature", st)
         if st.get("note"):
             lines.append(esc(st["note"]))
-        lines += [f"[{RED}]●[/] {esc(x['text'])}" + (f" (task {esc(x['task'])})" if x.get("task") else "")
-                  for x in open_needs(st)]
         self.query_one("#detail", Static).update(rich_text("\n".join(lines)))
 
     # ---------- actions ----------
     def action_inbox(self) -> None:
         self.app.push_screen(InboxScreen(self.ws))
+
+    def action_release(self) -> None:
+        st = self.current()
+        if st:
+            self.release_feature(st)
+
+    def action_close(self) -> None:
+        st = self.current()
+        if st:
+            self.app.push_screen(CloseDialog(st))
 
     def action_open(self) -> None:
         st = self.current()
