@@ -1,9 +1,10 @@
-"""tui/board.py: stale? marking, failure stage labels and board.stale_after (display only)."""
+"""tui/board_model.py and tui/agterm.py: stale? marking, failure stage labels and board.stale_after (display only)."""
 import copy
 import importlib.util
 import json
 import pathlib
 import shutil
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -11,13 +12,18 @@ from unittest import mock
 
 from tests.helpers import ROOT
 
-try:
-    import textual  # noqa: F401
-    spec = importlib.util.spec_from_file_location("flowy_board", ROOT / "tui" / "board.py")
-    board = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(board)
-except ImportError:
-    board = None
+sys.path.insert(0, str(ROOT / "tui"))
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(f"flowy_{name}", ROOT / "tui" / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+board = load("board_model")
+agterm = load("agterm")
 
 NOW = datetime(2026, 1, 1, 12, 0, 0)  # naive local, like flowy-state timestamps
 OLD = "2026-01-01T11:00:00"  # 60m old
@@ -36,7 +42,6 @@ def live(status="active", foreground=("claude",), sid="OTHER", command_wait=Fals
                   "commandWait": command_wait}}
 
 
-@unittest.skipIf(board is None, "textual is not installed (run through the board virtualenv)")
 class BoardStaleTest(unittest.TestCase):
     def cell(self, t, lv, complete=True, threshold=HALF):
         return board.stage_cell(t, lv, complete, threshold, now=NOW)
@@ -147,14 +152,14 @@ class BoardStaleTest(unittest.TestCase):
                 return trees.get(args[args.index("--window") + 1] if "--window" in args else None)
             return call
 
-        with mock.patch.object(board, "agterm", fake({}, None)):
-            self.assertFalse(board.live_snapshot()[1])
-        with mock.patch.object(board, "agterm", fake({"w1": tree(sess_a), "w2": None}, wl)):
-            found, complete = board.live_snapshot()
+        with mock.patch.object(agterm, "agterm", fake({}, None)):
+            self.assertFalse(agterm.live_snapshot()[1])
+        with mock.patch.object(agterm, "agterm", fake({"w1": tree(sess_a), "w2": None}, wl)):
+            found, complete = agterm.live_snapshot()
             self.assertFalse(complete)
             self.assertIn("AAA", found)
-        with mock.patch.object(board, "agterm", fake({"w1": tree(sess_a), "w2": tree(sess_b)}, wl)):
-            found, complete = board.live_snapshot()
+        with mock.patch.object(agterm, "agterm", fake({"w1": tree(sess_a), "w2": tree(sess_b)}, wl)):
+            found, complete = agterm.live_snapshot()
         self.assertTrue(complete)
         self.assertEqual(set(found), {"AAA", "ABC-123", "BBB"})
         self.assertIs(found["ABC-123"], found["AAA"])
@@ -163,7 +168,8 @@ class BoardStaleTest(unittest.TestCase):
         self.assertEqual(found["BBB"]["window"], "w2")
 
     def test_renders_failure_stage_labels(self):
-        for stage, label in (("failed", "Failed"), ("blocked", "Blocked"), ("stalled", "Stalled")):
+        for stage, label in (("failed", "Failed"), ("blocked", "Blocked"), ("stalled", "Stalled"),
+                             ("merged", "Merged"), ("closed", "Closed")):
             c = self.cell(task(stage), live())
             self.assertIn(label, c)
             self.assertNotIn("stale?", c)
