@@ -8,20 +8,21 @@ from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
+from textual.containers import Grid, ItemGrid
 from textual.widgets import Footer, Static
 
 import agterm
 import board_links
 import board_sync
 from board_links import esc
-from board_model import (DEFAULT_STALE_AFTER, feature_header, open_needs, stage_cell, task_group, task_order)
+from board_model import (DEFAULT_STALE_AFTER, LABEL, feature_group, feature_header, needs_for, open_needs,
+                         stage_cell, task_group, task_order)
 from theme import DIM, GREEN, RED, YELLOW
 
-from .base import (BoardScreen, FeatureScreenBase, GroupedTable, HeaderBar, group_heading, orchestrator_session,
-                   repo_name, rich_text, session_cell)
+from .base import (GROUP_COLOR, BoardScreen, FeatureScreenBase, GroupedTable, HeaderBar, group_heading,
+                   orchestrator_session, repo_name, rich_text, session_cell)
 from .change_plan import ChangePlanDialog, has_number, report, send_request
-from .close import CloseDialog, failure, run_state
-from .confirm import ConfirmDialog
+from .close import CloseDialog
 from .task import TaskScreen
 
 GROUPS = {"failed": ("✕", "FAILED / ◆ BLOCKED / ⧖ STALLED", RED), "active": ("▶", "ACTIVE", GREEN),
@@ -29,9 +30,23 @@ GROUPS = {"failed": ("✕", "FAILED / ◆ BLOCKED / ⧖ STALLED", RED), "active"
 HINT = "p plan · s specs · S sync now · a add task · e revise plan · f orchestrator · R release · x close task · X close feature"
 
 
+CHIPS = (("p", "review plan"), ("s", "specs"), ("S", "sync now"), ("a", "add task"), ("e", "revise plan"),
+         ("f", "orchestrator session"), ("R", "release"), ("x", "close task"), ("X", "close feature"))
+CARD = ("issue", "orchestrator", "tasks", "cost", "phase", "updated")
+SHORT = 30  # below this height the chips collapse to one hint line
+
+
 class FeatureScreen(FeatureScreenBase, BoardScreen):
-    COLUMNS = ("#", "Task", "Stage", "PR", "Issue", "Session")
-    TITLE_COLUMN = 1
+    COLUMNS = ("", "#", "Task", "Stage", "PR", "Issue", "Session")
+    TITLE_COLUMN = 2
+    CSS = f"""
+    FeatureScreen #title, FeatureScreen #hint {{ height: auto; padding: 0 1; }}
+    #card {{ grid-size: 4; grid-columns: 14 1fr 14 1fr; grid-rows: 1; height: auto; margin: 0 1; padding: 0 1;
+        border: round $panel; }}
+    #chips {{ height: auto; padding: 0 1; }}
+    #chips > Static {{ width: auto; padding: 0 1; border: round $panel; }}
+    #change {{ height: auto; margin: 0 1; padding: 0 1; border: round {GREEN}; }}
+    """
     BINDINGS = [
         Binding("enter", "open", "Open", show=False),
         Binding("escape", "app.pop_screen", "Back"),
@@ -60,7 +75,14 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
 
     def compose(self) -> ComposeResult:
         yield HeaderBar()
-        yield Static("", id="info")
+        yield Static("", id="title")
+        with Grid(id="card"):
+            for name in CARD:
+                yield Static(rich_text(f"[{DIM}]{name}[/]"))
+                yield Static("", id=f"card-{name}")
+        with ItemGrid(id="chips", min_column_width=27):
+            for key, label in CHIPS:
+                yield Static(rich_text(f"[b]{key}[/] {label}"))
         yield Static(Text(HINT), id="hint")
         yield GroupedTable("Open task")
         yield Static("", id="detail")
@@ -71,15 +93,37 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         self.reload()
         st = self.st
         info = feature_header(st)
-        issue = board_links.feature_cell({**st, "github_repo": repo_name(st)})
-        title = " ".join(x for x in (esc(st.get("ticket") or ""), f"[b]{esc(info['title'])}[/]", issue) if x)
-        facts = (f"orchestrator: {session_cell(self.app, orchestrator_session(st))}  tasks {info['tasks']}"
-                 f"  cost {info['cost']}  phase {esc(info['phase'])}  updated {esc(info['updated'])}")
+        repo = repo_name(st)
+        issue = board_links.feature_cell({**st, "github_repo": repo})
+        color = GROUP_COLOR[feature_group(st)]
+        stage = esc(LABEL.get(st.get("stage")) or st.get("stage") or "?")
+        title = [f"[b]{esc(info['title'])}[/]", esc(st.get("ticket") or ""),
+                 f"[{color}]{stage}[/]" if color else stage]
         self.query_one(HeaderBar).show(st["_ws"], st["feature"])
-        self.query_one("#info", Static).update(Text("\n").join([rich_text(title), rich_text(facts)]))
+        self.query_one("#title", Static).update(rich_text(f" [{DIM}]·[/] ".join(x for x in title if x)))
+        sid = orchestrator_session(st)
+        card = {"issue": f"{issue} [{DIM}]{esc(repo or '')}[/]" if issue else "-",
+                "orchestrator": session_cell(self.app, sid) + (f" [{DIM}]{esc(str(sid)[:8])}[/]" if sid else ""),
+                "tasks": info["tasks"], "cost": info["cost"], "phase": esc(info["phase"]),
+                "updated": esc(info["updated"])}
+        for name, value in card.items():
+            self.query_one(f"#card-{name}", Static).update(rich_text(value))
+        short = self.app.size.height < SHORT
+        self.query_one("#chips").display = not short
+        self.query_one("#hint").display = short
         self.fill(*self.rows())
-        change = self.app.feature_changes.get(st["_dir"])
-        self.query_one("#change", Static).update(Text(f"last auto-sync change: {change}" if change else ""))
+        self.show_change()
+
+    def show_change(self) -> None:
+        box = self.query_one("#change", Static)
+        change = self.app.feature_changes.get(self.st["_dir"])
+        box.display = bool(change)
+        if change:
+            at, text = change
+            line = Text("⟳ auto-sync", style=f"bold {GREEN}")
+            line.append(f" · {at} · ", style=DIM)
+            line.append(text.removeprefix(f"{self.st['_dir'].name}: "))
+            box.update(line)
 
     def rows(self) -> tuple[list[tuple[str, list[str]]], str | None]:
         """The table's rows and the first task's key."""
@@ -94,20 +138,29 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
             if not numbers:
                 continue
             glyph, title, color = GROUPS[group]
-            rows.append((f"g:{group}", ["", group_heading(glyph, title, len(numbers), color), "", "", "", ""]))
+            rows.append((f"g:{group}", ["", "", group_heading(glyph, title, len(numbers), color), "", "", "", ""]))
             for n in numbers:
                 first = first or f"t:{n}"
                 rows.append((f"t:{n}", self.task_row(n, tasks[n])))
                 if group == "failed":
-                    rows.append((f"g:hint:{n}", ["", f"[{DIM}]t retry · x close[/]", "", "", "", ""]))
+                    rows.append((f"g:hint:{n}", ["", "", self.retry_hint(tasks[n]), "", "", "", ""]))
         return rows, f"t:{self.first_task}" if self.first_task else first
+
+    def retry_hint(self, task: dict) -> str:
+        closes = [f"{label} #{esc(task[key])}" for key, label in (("pr", "PR"), ("issue", "issue")) if task.get(key)]
+        return f"[{DIM}]t retry · x close" + (f" (closes {' and '.join(closes)})" if closes else "") + "[/]"
 
     def task_row(self, n: str, task: dict) -> list[str]:
         repo = repo_name(self.st)
         stage = stage_cell(task, self.app.live, self.app.live_complete,
                            self.st.get("_stale_after", DEFAULT_STALE_AFTER))
         links = [board_links.task_cell({key: task.get(key)}, repo) for key in ("pr", "issue")]
-        return [esc(n), esc(task.get("title") or "-"), stage, *links, session_cell(self.app, task.get("session"))]
+        failed = task_group(task) == "failed"
+        dot = f"[{RED}]✕[/]" if failed else f"[{RED}]●[/]" if needs_for(self.st, n) else ""
+        title = esc(task.get("title") or "-")
+        if failed and task.get("note"):
+            title += f" [{DIM}]· {esc(' '.join(str(task['note']).split()))}[/]"
+        return [dot, esc(n), title, stage, *links, session_cell(self.app, task.get("session"))]
 
     def current(self) -> tuple[str, dict] | None:
         key = self.current_key()
@@ -116,11 +169,24 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         return None if task is None else (n, task)
 
     def update_panel(self) -> None:
-        lines = [f"[{RED}]●[/] {esc(x['text'])}" + (f" (task {esc(x['task'])})" if x.get("task") else "")
-                 for x in open_needs(self.st)]
-        if not self.st.get("tasks"):
-            lines.insert(0, "No tasks yet.")
-        self.query_one("#detail", Static).update(rich_text("\n".join(lines)))
+        needs = open_needs(self.st)
+        lines = [] if self.st.get("tasks") else [Text("No tasks yet.")]
+        if needs:
+            lines.append(self.inbox_line(needs))
+        panel = self.query_one("#detail", Static)
+        panel.update(Text("\n").join(lines))
+        panel.display = bool(lines)
+
+    def inbox_line(self, needs: list[dict]) -> Text:
+        """One line: the count, the first question shortened to what is left, and the answer key."""
+        first = needs[0]
+        head = rich_text(f"[b {RED}]● INBOX {len(needs)}[/]  "
+                         + (f"task {esc(first['task'])} asks: " if first.get("task") else ""))
+        tail = rich_text(f" [{DIM}]·[/] [b]i[/] answer")
+        question = Text(" ".join(str(first.get("text") or "").split()), style=DIM)
+        room = self.size.width - 2 - head.cell_len - tail.cell_len  # 2: the panel's padding
+        question.truncate(max(room, 1), overflow="ellipsis")
+        return Text.assemble(head, question, tail)
 
     # ---------- actions ----------
     def action_open(self) -> None:
@@ -202,29 +268,7 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
             self._retrying = False
 
     def action_release(self) -> None:
-        st = self.st
-        if st.get("stage") != "release-ready":
-            self.warn("not release-ready")
-            return
-        tasks = st.get("tasks") or {}
-        lines = [f"task {n} · {tasks[n].get('title') or '-'}: merged → released"
-                 for n in sorted(tasks, key=task_order) if tasks[n].get("stage") == "merged"]
-
-        def confirmed(yes: bool | None) -> None:
-            if yes:
-                self._release(st)
-
-        self.app.push_screen(ConfirmDialog(f"Release {st['feature']}?", lines or ["no task left to release"],
-                                           "Release"), confirmed)
-
-    @work(thread=True)
-    def _release(self, st: dict) -> None:
-        done, why = run_state(st, "release")
-        if done is None or done.returncode != 0:
-            self.app.call_from_thread(self.warn, f"release failed: {why or failure(done)}", "error")
-            return
-        self.app.call_from_thread(self.warn, f"released {st['feature']}", "information")
-        self.app.call_from_thread(self.app.action_refresh)
+        self.release_feature(self.st)
 
     def action_sync_now(self) -> None:
         self.warn(f"syncing {self.st['feature']}…", "information")
@@ -251,5 +295,6 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         changes = [line for line in stdout.splitlines() if line.strip() not in ("", "ok")]
         if changes:
             self.app.last_change = f"{st['_dir'].name}: {changes[-1]}"
+            self.app.note_change(st["_dir"], self.app.last_change)
         self.app.refresh_screens()
         self.app.action_refresh()
