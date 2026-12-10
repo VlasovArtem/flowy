@@ -127,6 +127,7 @@ pathlib.Path({str(capture_file)!r}).write_text(json.dumps(data))
 run_dir = pathlib.Path(os.environ["FLOWY_TASK_DIR"]) / ".run"
 (run_dir / "status").write_text("DONE pr=https://example/pr/1\\n")
 print("fake-claude-stdout-line")
+print("fake-claude-stderr-line", file=sys.stderr)
 """,
         )
 
@@ -162,6 +163,8 @@ print("fake-claude-stdout-line")
         uuid.UUID(sid)  # raises ValueError if not a valid UUID
         self.assertIn("--model", argv)
         self.assertEqual(argv[argv.index("--model") + 1], "claude-sonnet-5-5")
+        self.assertIn("--effort", argv)
+        self.assertEqual(argv[argv.index("--effort") + 1], "high")
         self.assertIn("--permission-mode", argv)
         self.assertEqual(argv[argv.index("--permission-mode") + 1], "auto")
         self.assertIn("--allowedTools", argv)
@@ -186,6 +189,7 @@ print("fake-claude-stdout-line")
         self.assertEqual(rows[0].get("session_id"), sid)
         self.assertEqual(rows[0].get("spawn"), spawn_id)
         self.assertIn("fake-claude-stdout-line", log_file.read_text())
+        self.assertIn("fake-claude-stderr-line", log_file.read_text())
 
         # Stdout contract
         out_lines = r.stdout.splitlines()
@@ -367,6 +371,41 @@ else:
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["spawn"], orig_spawn)
 
+        # 4. Resume when coordinator.spawn is missing: persists recovered spawn and subsequent resume reuses it
+        (run_dir / "coordinator.spawn").unlink()
+        r4 = self.spawn(
+            "--headless",
+            "--resume", sid,
+            "--name", "feat#1",
+            "--step", "task-coordinator",
+            "--model", "claude-sonnet-5-5",
+            "--profile", "coordinator",
+            "--prompt", "after missing spawn",
+            extra_env={"FLOWY_CLAUDE_BIN": str(fake_claude)},
+        )
+        self.assertEqual(r4.returncode, 0, r4.stderr)
+        recovered_spawn = (run_dir / "coordinator.spawn").read_text().strip()
+        self.assertTrue(recovered_spawn)
+        rows = [json.loads(line) for line in (run_dir / "sessions.jsonl").read_text().splitlines() if line.strip()]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1]["spawn"], recovered_spawn)
+
+        r5 = self.spawn(
+            "--headless",
+            "--resume", sid,
+            "--name", "feat#1",
+            "--step", "task-coordinator",
+            "--model", "claude-sonnet-5-5",
+            "--profile", "coordinator",
+            "--prompt", "reuse recovered spawn",
+            extra_env={"FLOWY_CLAUDE_BIN": str(fake_claude)},
+        )
+        self.assertEqual(r5.returncode, 0, r5.stderr)
+        calls = [json.loads(line) for line in calls_file.read_text().splitlines() if line.strip()]
+        self.assertEqual(calls[4]["spawn"], recovered_spawn)
+        rows = [json.loads(line) for line in (run_dir / "sessions.jsonl").read_text().splitlines() if line.strip()]
+        self.assertEqual(len(rows), 2)
+
     def test_headless_rejects_non_claude_and_exec_and_missing_brief(self):
         marker = self.base / "spawned-marker"
         fake_claude = self.make_fake_claude(
@@ -395,6 +434,25 @@ else:
                 ["--headless", "--name", "feat#1", "--step", "task-coordinator", "--model", "claude-sonnet-5-5",
                  "--prompt", "hi"],
                 "--resume",
+            ),
+            (
+                "resume-without-brief-or-prompt",
+                ["--headless", "--resume", "11111111-1111-1111-1111-111111111111", "--name", "feat#1",
+                 "--step", "task-coordinator", "--model", "claude-sonnet-5-5"],
+                "--resume",
+            ),
+            (
+                "resume-with-both-brief-and-prompt",
+                ["--headless", "--resume", "11111111-1111-1111-1111-111111111111", "--name", "feat#1",
+                 "--step", "task-coordinator", "--model", "claude-sonnet-5-5",
+                 "--brief", str(self.brief), "--prompt", "x"],
+                "--prompt",
+            ),
+            (
+                "resume-without-headless",
+                ["--resume", "11111111-1111-1111-1111-111111111111", "--name", "feat#1",
+                 "--step", "task-coordinator", "--model", "claude-sonnet-5-5", "--prompt", "x"],
+                "--headless",
             ),
         ]
         for label, args, expected_hint in cases:

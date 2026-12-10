@@ -112,9 +112,9 @@ def headless_paused_or_done(cwd):
     run_dir = pathlib.Path(cwd) / task_dir / ".run"
     for name in ("questions.md", "status"):
         try:
-            if (run_dir / name).read_text().strip():
+            if (run_dir / name).read_text(errors="replace").strip():
                 return True
-        except OSError:
+        except (OSError, UnicodeError):
             continue
     return False
 

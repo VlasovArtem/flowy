@@ -31,6 +31,10 @@ while (( $# )); do
   esac
 done
 : ${name:?--name} ${step:?--step} ${FLOWY_TASK_DIR:?FLOWY_TASK_DIR must be set}
+if (( ! headless )) && [[ -n $resume || -n $prompt_text ]]; then
+  echo "flowy-spawn: --resume and --prompt require --headless" >&2
+  exit 2
+fi
 if (( ! dry && ! headless )); then
   rt=$("$FL/bin/flowy" runtime 2>&1) || { echo "flowy-spawn: $rt" >&2; exit 3; }
   [[ $rt == agterm ]] || { echo "flowy-spawn: runtime is $rt: companions need agterm; use a subagent (docs/runtime.md)" >&2; exit 3; }
@@ -48,10 +52,14 @@ fi
 if (( headless )); then
   [[ -z $cmd ]] || { echo "flowy-spawn: --exec is not allowed with --headless" >&2; exit 2; }
   [[ $provider == claude ]] || { echo "flowy-spawn: --headless supports only provider claude (got $provider)" >&2; exit 2; }
+  if [[ -n $prompt_text && -n $brief ]]; then
+    echo "flowy-spawn: --prompt and --brief cannot be used together" >&2
+    exit 2
+  fi
   if [[ -n $resume ]]; then
     [[ -n $brief || -n $prompt_text ]] || { echo "flowy-spawn: --resume requires --brief or --prompt" >&2; exit 2; }
   else
-    if [[ -n $prompt_text && -z $brief ]]; then
+    if [[ -n $prompt_text ]]; then
       echo "flowy-spawn: --prompt requires --resume (pass --brief for a fresh headless launch)" >&2
       exit 2
     fi
@@ -88,7 +96,7 @@ if (( headless )); then
   fi
   if [[ -n $resume ]]; then
     session_id=$resume
-    if [[ -f $dir/coordinator.spawn ]]; then
+    if [[ -f $dir/coordinator.spawn ]] && grep -q '[^[:space:]]' "$dir/coordinator.spawn"; then
       spawn_id=$(<"$dir/coordinator.spawn")
       append_session=0
     else
@@ -121,12 +129,12 @@ launch=$dir/launch-${name//[^A-Za-z0-9._-]/_}.sh
     [[ -x $FL/adapters/agents/$provider ]] || { echo "flowy-spawn: no adapter $provider" >&2; exit 2; }
     if (( headless )); then
       if [[ -n $resume ]]; then
-        FLOWY_CLAUDE_HEADLESS=1 FLOWY_CLAUDE_RESUME=$resume "$FL/adapters/agents/$provider" "${brief:A}" "$model" "$effort" "${base[@]}" "${allow[@]}"
+        FLOWY_CLAUDE_HEADLESS=1 FLOWY_CLAUDE_RESUME=$resume FLOWY_CLAUDE_SESSION_ID= "$FL/adapters/agents/$provider" "${brief:A}" "$model" "$effort" "${base[@]}" "${allow[@]}"
       else
-        FLOWY_CLAUDE_HEADLESS=1 FLOWY_CLAUDE_SESSION_ID=$session_id "$FL/adapters/agents/$provider" "${brief:A}" "$model" "$effort" "${base[@]}" "${allow[@]}"
+        FLOWY_CLAUDE_HEADLESS=1 FLOWY_CLAUDE_RESUME= FLOWY_CLAUDE_SESSION_ID=$session_id "$FL/adapters/agents/$provider" "${brief:A}" "$model" "$effort" "${base[@]}" "${allow[@]}"
       fi
     else
-      "$FL/adapters/agents/$provider" "${brief:A}" "$model" "$effort" "${base[@]}" "${allow[@]}"
+      FLOWY_CLAUDE_HEADLESS=0 FLOWY_CLAUDE_RESUME= FLOWY_CLAUDE_SESSION_ID= "$FL/adapters/agents/$provider" "${brief:A}" "$model" "$effort" "${base[@]}" "${allow[@]}"
     fi
   fi
 } > "$launch"
@@ -134,9 +142,11 @@ chmod +x "$launch"
 if (( dry )); then cat "$launch"; exit 0; fi
 if (( headless )); then
   rm -f "$dir/questions.md" "$dir/status"
-  if [[ -z $resume ]]; then
-    print -r -- "$session_id" > "$dir/coordinator.session"
+  if (( append_session )); then
     print -r -- "$spawn_id" > "$dir/coordinator.spawn"
+  fi
+  if [[ -z $resume || ! -f $dir/coordinator.session ]] || ! grep -q '[^[:space:]]' "$dir/coordinator.session"; then
+    print -r -- "$session_id" > "$dir/coordinator.session"
   fi
 fi
 # Ledger of every session started here (ADR 0007): flowy-cost.py render lists the ones without a cost snapshot.
@@ -158,9 +168,9 @@ if (( headless )); then
   rc=0
   "$launch" >> "$dir/coordinator.log" 2>&1 || rc=$?
   print -r -- "SESSION=$session_id"
-  if [[ -s $dir/status ]]; then
+  if [[ -f $dir/status ]] && grep -q '[^[:space:]]' "$dir/status"; then
     head -n 1 "$dir/status"
-  elif [[ -s $dir/questions.md ]]; then
+  elif [[ -f $dir/questions.md ]] && grep -q '[^[:space:]]' "$dir/questions.md"; then
     print -r -- "STATUS=QUESTION"
   fi
   exit "$rc"
