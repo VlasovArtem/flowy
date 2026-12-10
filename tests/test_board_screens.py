@@ -23,6 +23,8 @@ else:
     import board
 
 EVIL = "[red]x[/] [link=file:///etc] :smile:"
+# tags rich's escape leaves alone but Textual's own markup parser would read
+SPACED = "[ @click=app.quit]x[/] [ link=file:///etc]y [ WIP ] cost [$5]"
 # column indexes of the Workspace screen
 FEATURE, STAGE, TASKS, LINK, SESSION, COST = range(6)
 
@@ -183,25 +185,27 @@ class ScreensTest(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("stale?", cell(pilot.app, "f:fine", STAGE).plain)
 
     async def test_screens_render_hostile_title(self):
-        spec = {"alpha": {"evil": {"stage": "in-progress", "title": EVIL, "note": "[/]",
-                                   "needs": [need("[/] " + EVIL)]}}}
-        with workspaces(spec):
-            async with board.Board().run_test() as pilot:
-                await settle(pilot)
-                app = pilot.app
-                side = app.screen.query_one("#side", Static).render()
-                self.assertIn("[/] " + EVIL, side.plain)
-                await pilot.press("enter")
-                await settle(pilot)
-                self.assertEqual(screen_name(app), "WorkspaceScreen")
-                title = cell(app, "f:evil", FEATURE)
-                self.assertEqual(title.plain, EVIL)
-                await highlight(pilot, "f:evil")
-                detail = app.screen.query_one("#detail", Static).render()
-                self.assertIn("[/] " + EVIL, detail.plain)
-                for content in (side, title, detail):
-                    for span in content.spans:
-                        self.assertNotIn("file://", str(span.style))
+        for payload in (EVIL, SPACED):
+            with self.subTest(payload=payload):
+                spec = {"alpha": {"evil": {"stage": "in-progress", "title": payload, "note": "[/]",
+                                           "needs": [need("[/] " + payload)]}}}
+                with workspaces(spec):
+                    async with board.Board().run_test() as pilot:
+                        await settle(pilot)
+                        app = pilot.app
+                        side = app.screen.query_one("#side", Static).render()
+                        self.assertIn("[/] " + payload, side.plain)
+                        await pilot.press("enter")
+                        await settle(pilot)
+                        self.assertEqual(screen_name(app), "WorkspaceScreen")
+                        title = cell(app, "f:evil", FEATURE)
+                        self.assertEqual(title.plain, payload)
+                        await highlight(pilot, "f:evil")
+                        detail = app.screen.query_one("#detail", Static).render()
+                        self.assertIn("[/] " + payload, detail.plain)
+                        for content in (side, title, detail):
+                            for span in content.spans:
+                                self.assertNotIn("file://", str(span.style))
 
     async def test_warning_renders_literally(self):
         spec = {"alpha": {"evil": {"feature": EVIL, "title": EVIL, "stage": "in-progress",
@@ -235,6 +239,134 @@ class ScreensTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(screen_name(app), "WorkspaceScreen")
                 self.assertEqual(cell(app, "f:f", SESSION).plain, "-")
                 self.assertNotIn("stale?", cell(app, "f:f", STAGE).plain)
+
+    async def test_refresh_while_pushed_screen_composes(self):
+        with workspaces({"alpha": {"a-feat": {}}}):
+            async with board.Board().run_test() as pilot:
+                await settle(pilot)
+                app = pilot.app
+                app.screen.action_open()
+                app.refresh_screens()  # a load that lands before the pushed screen has composed
+                await settle(pilot)
+                self.assertEqual(screen_name(app), "WorkspaceScreen")
+                self.assertIn("f:a-feat", keys(app))
+
+    async def test_needs_filter_counts_failed_blocked_and_stalled_tasks(self):
+        spec = {"alpha": {"quiet": {}}}
+        for stage in ("failed", "blocked", "stalled"):
+            spec[f"ws-{stage}"] = {f"{stage}-feat": {"stage": "in-progress", "tasks": {"3": {"stage": stage}}}}
+        with workspaces(spec):
+            async with board.Board().run_test() as pilot:
+                await settle(pilot)
+                app = pilot.app
+                await pilot.press("exclamation_mark")
+                await settle(pilot)
+                self.assertEqual(first_column(app), ["ws-blocked", "ws-failed", "ws-stalled"])
+                for stage in ("blocked", "failed", "stalled"):
+                    await highlight(pilot, f"ws-{stage}")
+                    side = app.screen.query_one("#side", Static).render().plain
+                    self.assertIn(f"{stage}-feat (task 3)", side)
+                    self.assertNotIn("nothing", side)
+
+    async def test_released_toggle_leaves_inbox_unchanged(self):
+        spec = {"alpha": {"shipped": {"stage": "released", "needs": [need("old question")],
+                                      "tasks": {"1": {"stage": "failed"}}}}}
+        with workspaces(spec):
+            async with board.Board().run_test() as pilot:
+                await settle(pilot)
+                app = pilot.app
+                await pilot.press("h")
+                await settle(pilot)
+                self.assertIn("inbox 0", app.screen.query_one("#header", Static).render().plain)
+                side = app.screen.query_one("#side", Static).render().plain
+                self.assertNotIn("old question", side)
+                self.assertNotIn("shipped", side)
+                await pilot.press("exclamation_mark")
+                await settle(pilot)
+                self.assertEqual(first_column(app), [])
+
+    async def test_jump_without_agterm(self):
+        spec = {"alpha": {"f": {"orchestrator": {"session": "abc"}}}}
+        with workspaces(spec), mock.patch.object(agterm, "has_agterm", return_value=False), \
+                mock.patch.object(agterm, "jump") as jump:
+            async with board.Board().run_test() as pilot:
+                await settle(pilot)
+                await pilot.press("enter")
+                await settle(pilot)
+                for key in ("j", "f"):
+                    pilot.app.clear_notifications()
+                    await pilot.press(key)
+                    await settle(pilot)
+                    self.assertEqual([n.message for n in pilot.app._notifications], ["needs agterm"])
+                jump.assert_not_called()
+
+    async def test_detail_shows_live_orchestrator_status(self):
+        def running(*args):
+            if args[:2] == ("window", "list"):
+                return {"result": {"windows": []}}
+            session = {"id": "abc", "status": "active", "foreground": ["claude"]}
+            return {"result": {"tree": {"workspaces": [{"sessions": [session]}]}}}
+
+        spec = {"alpha": {"f": {"orchestrator": {"session": "abc", "pane": "1"}}}}
+        with workspaces(spec, agterm_fn=running):
+            async with board.Board().run_test() as pilot:
+                await settle(pilot)
+                await pilot.press("enter")
+                await settle(pilot)
+                detail = pilot.app.screen.query_one("#detail", Static).render().plain
+                self.assertIn("orchestrator: \u25b6 running", detail)
+
+    async def test_exited_session_in_partial_snapshot_is_closed(self):
+        def partial(*args):
+            if args[:2] == ("window", "list"):
+                return {"result": {"windows": [{"id": "w1", "open": True}, {"id": "w2", "open": True}]}}
+            if "w2" in args:
+                return None
+            session = {"id": "abc", "commandWait": True, "foreground": []}
+            return {"result": {"tree": {"workspaces": [{"sessions": [session]}]}}}
+
+        spec = {"alpha": {"gone": {"orchestrator": {"session": "abc"}},
+                          "unseen": {"orchestrator": {"session": "def"}}}}
+        with workspaces(spec, agterm_fn=partial):
+            async with board.Board().run_test() as pilot:
+                await settle(pilot)
+                await pilot.press("enter")
+                await settle(pilot)
+                self.assertIn("closed", cell(pilot.app, "f:gone", SESSION).plain)
+                self.assertEqual(cell(pilot.app, "f:unseen", SESSION).plain, "-")
+
+    async def test_group_headings_are_not_selectable(self):
+        spec = {"alpha": {"stuck": {"stage": "in-progress", "needs": [need()]},
+                          "proc": {"stage": "in-progress"}}}
+        with workspaces(spec):
+            async with board.Board().run_test() as pilot:
+                await settle(pilot)
+                app = pilot.app
+                await pilot.press("enter")
+                await settle(pilot)
+
+                def selected():
+                    return app.screen.current_key()
+
+                self.assertEqual(selected(), "f:stuck")
+                for key, expected in (("up", "f:stuck"), ("down", "f:proc"), ("down", "f:proc"),
+                                      ("up", "f:stuck"), ("pagedown", "f:proc"), ("pageup", "f:stuck"),
+                                      ("ctrl+end", "f:proc"), ("ctrl+home", "f:stuck")):
+                    await pilot.press(key)
+                    self.assertEqual(selected(), expected, key)
+                app.clear_notifications()
+                # y 0 is the column header, y 3 the PROCESSING heading, y 4 its feature
+                for _ in range(2):
+                    await pilot.click(DataTable, offset=(2, 3))
+                    await settle(pilot)
+                    self.assertEqual(selected(), "f:stuck")
+                self.assertEqual(list(app._notifications), [])
+                await pilot.click(DataTable, offset=(2, 4))
+                await settle(pilot)
+                self.assertEqual(selected(), "f:proc")
+                await pilot.press("g")
+                await settle(pilot)
+                self.assertEqual(selected(), "f:proc")
 
 
 if __name__ == "__main__":

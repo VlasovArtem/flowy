@@ -10,7 +10,8 @@ from textual.containers import Horizontal, VerticalScroll
 from textual.widgets import DataTable, Footer, Static
 
 from board_links import esc
-from board_model import HIDDEN_STAGES, open_needs, workspace_counts
+from board_model import (BLOCKED_TASK_STAGES, LABEL, feature_group, open_needs, task_order,
+                         workspace_counts)
 
 from .workspace import BoardScreen, WorkspaceScreen, rich_text
 
@@ -40,10 +41,19 @@ class WorkspacesScreen(BoardScreen):
                 yield Static("", id="side")
         yield Footer()
 
-    def needs(self, ws: dict) -> list[tuple[dict, dict]]:
-        return [(st, n) for st in ws["features"]
-                if self.app.show_released or st.get("stage") not in HIDDEN_STAGES
-                for n in open_needs(st)]
+    def waiting(self, ws: dict) -> list[str]:
+        """A markup line per item of the workspace's inbox, by the rule of workspace_counts."""
+        lines = []
+        for st in ws["features"]:
+            if feature_group(st) == "hidden":
+                continue
+            name = f"[red]●[/] {esc(st['feature'])}"
+            lines += [name + (f" (task {esc(n['task'])})" if n.get("task") else "") + f": {esc(n['text'])}"
+                      for n in open_needs(st)]
+            tasks = st.get("tasks") or {}
+            lines += [f"{name} (task {esc(k)}): {LABEL[tasks[k]['stage']]}" for k in sorted(tasks, key=task_order)
+                      if tasks[k].get("stage") in BLOCKED_TASK_STAGES]
+        return lines
 
     def refresh_data(self) -> None:
         workspaces = self.app.workspaces
@@ -55,9 +65,9 @@ class WorkspacesScreen(BoardScreen):
         self.query_one("#header", Static).update(Text(header))
         rows = []
         for ws in workspaces:
-            if self.app.only_needs and not self.needs(ws):
-                continue
             c = workspace_counts(ws["features"])
+            if self.app.only_needs and not c["inbox"]:
+                continue
             blocked = f"[b red]{c['blocked']}[/]" if c["blocked"] else "0"
             rows.append((ws["name"], [esc(ws["name"]), blocked, str(c["processing"]), str(c["open"]),
                                       str(c["ready"]), f"${c['cost']:.2f}"]))
@@ -80,10 +90,7 @@ class WorkspacesScreen(BoardScreen):
                  f"stale after: {_duration(ws['stale_after'])}",
                  "",
                  "[b]WAITING ON YOU[/]"]
-        needs = [f"[red]●[/] {esc(st['feature'])}"
-                 + (f" (task {esc(n['task'])})" if n.get("task") else "") + f": {esc(n['text'])}"
-                 for st, n in self.needs(ws)]
-        side.update(rich_text("\n".join(lines + (needs or ["[dim]nothing[/]"]))))
+        side.update(rich_text("\n".join(lines + (self.waiting(ws) or ["[dim]nothing[/]"]))))
 
     # ---------- actions ----------
     def action_open(self) -> None:
