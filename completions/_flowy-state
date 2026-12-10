@@ -1,0 +1,142 @@
+#compdef flowy-state
+# zsh completion for flowy-state. Put this directory on fpath before compinit:
+#   fpath=(~/git/flowy/completions $fpath)
+
+_flowy_state_workspaces() {
+  (( $+commands[flowy] )) || return 1
+  local raw output
+  raw=$(command flowy list 2>/dev/null) || return 1
+  output=$(printf '%s\n' "$raw" | awk 'NF {print $1}' 2>/dev/null) || return 1
+  [[ -n $output ]] || return 1
+  local -a ws
+  ws=("${(@f)output}")
+  _describe -t workspaces 'workspace' ws
+}
+
+_flowy_state_features_dir() {
+  (( $+commands[flowy] )) || return 1
+  local fdir
+  fdir=$(FLOWY_WS="$1" command flowy ws features 2>/dev/null) || return 1
+  [[ -n $fdir && -d $fdir ]] || return 1
+  print -r -- "$fdir"
+}
+
+_flowy_state_features() {
+  local fdir
+  fdir=$(_flowy_state_features_dir "$1") || return 1
+  local -a features
+  features=("$fdir"/*(N/:t))
+  (( ${#features} )) || return 1
+  compadd -- "${features[@]}"
+}
+
+_flowy_state_task_ids() {
+  local state_file="$1/state.json"
+  [[ -f $state_file ]] || return 1
+  (( $+commands[python3] )) || return 1
+  local output
+  output=$(command python3 -c '
+import json, sys
+try:
+    with open(sys.argv[1]) as fh:
+        data = json.load(fh)
+    tasks = data.get("tasks") if isinstance(data, dict) else None
+    if isinstance(tasks, dict):
+        keys = [str(k) for k in tasks.keys()]
+        keys.sort(key=lambda s: (0, int(s), "") if s.isdigit() else (1, 0, s))
+        for k in keys:
+            print(k)
+except Exception:
+    pass
+' "$state_file" 2>/dev/null) || return 1
+  [[ -n $output ]] || return 1
+  print -r -- "$output"
+}
+
+_flowy_state_tasks() {
+  local output
+  output=$(_flowy_state_task_ids "$1") || return 1
+  local -a tasks
+  tasks=("${(@f)output}")
+  compadd -- "${tasks[@]}"
+}
+
+_flowy_state_commands() {
+  local -a cmds
+  cmds=(
+    'sync:sync feature or task state from disk/git/PRs'
+    'show:show feature state'
+    'stage:set feature stage'
+    'phase:set feature phase'
+    'task:update a task state'
+    'link:add or update a feature link'
+    'need:record what the feature needs next'
+    'done:mark feature done'
+    'init:initialize feature state'
+    'orchestrator:set or clear orchestrator metadata'
+    'stall-branch:record or clear a stalled branch'
+  )
+  _describe -t commands 'flowy-state command' cmds
+}
+
+_flowy_state_is_command() {
+  case $1 in
+    sync|show|stage|phase|task|link|need|done|init|orchestrator|stall-branch) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+_flowy_state_is_task() {
+  _flowy_state_is_command "$2" && return 1
+  local output
+  output=$(_flowy_state_task_ids "$1") || return 1
+  local -a tasks
+  tasks=("${(@f)output}")
+  (( ${tasks[(Ie)$2]} ))
+}
+
+_flowy_state() {
+  if (( CURRENT == 2 )); then
+    _flowy_state_workspaces
+    _directories
+    return 0
+  fi
+
+  local dir=$words[2]
+  [[ $dir == "~" || $dir == "~/"* ]] && dir=${dir/#\~/$HOME}
+  if [[ -d $dir ]]; then
+    if (( CURRENT == 3 )); then
+      _flowy_state_tasks "$dir"
+      _flowy_state_commands
+    elif (( CURRENT == 4 )) && _flowy_state_is_task "$dir" "$words[3]"; then
+      local -a sync_cmd
+      sync_cmd=('sync:sync task state from disk/git/PRs')
+      _describe -t commands 'flowy-state command' sync_cmd
+    fi
+    return 0
+  fi
+
+  if (( CURRENT == 3 )); then
+    _flowy_state_features "$words[2]"
+  elif (( CURRENT == 4 )); then
+    local fdir
+    fdir=$(_flowy_state_features_dir "$words[2]") || return 0
+    if [[ -n $fdir && -d "$fdir/$words[3]" ]]; then
+      _flowy_state_tasks "$fdir/$words[3]"
+      _flowy_state_commands
+    fi
+  elif (( CURRENT == 5 )); then
+    local fdir
+    fdir=$(_flowy_state_features_dir "$words[2]") || return 0
+    if [[ -n $fdir && -d "$fdir/$words[3]" ]] && _flowy_state_is_task "$fdir/$words[3]" "$words[4]"; then
+      local -a sync_cmd
+      sync_cmd=('sync:sync task state from disk/git/PRs')
+      _describe -t commands 'flowy-state command' sync_cmd
+    fi
+  fi
+  return 0
+}
+
+if [[ $service == flowy-state ]]; then
+  _flowy_state "$@"
+fi

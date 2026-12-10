@@ -273,6 +273,11 @@ def render_yaml(a):
 
 
 COMPLETION_MARK = "# flowy completion"
+COMPLETION_MANAGED_PREFIXES = (
+    "fpath=",
+    "autoload -Uz _flowy",
+    "(( $+functions[compdef] )) && compdef _flowy",
+)
 
 
 def zshrc_path():
@@ -282,8 +287,13 @@ def zshrc_path():
 def completion_block():
     d = FL / "completions"
     ds = "$HOME/" + str(d.relative_to(HOME)) if str(d).startswith(str(HOME) + os.sep) else str(d)
-    return "\n".join([COMPLETION_MARK, f"fpath=({ds} $fpath)", "autoload -Uz _flowy",
-                      "(( $+functions[compdef] )) && compdef _flowy flowy", ""])
+    return "\n".join([
+        COMPLETION_MARK,
+        f"fpath=({ds} $fpath)",
+        "autoload -Uz _flowy _flowy-state",
+        "(( $+functions[compdef] )) && compdef _flowy flowy && compdef _flowy-state flowy-state",
+        "",
+    ])
 
 
 def completion_pending():
@@ -291,17 +301,47 @@ def completion_pending():
     if not shutil.which("zsh") or not (FL / "completions" / "_flowy").exists():
         return None
     rc = zshrc_path()
-    return None if rc.exists() and COMPLETION_MARK in rc.read_text() else rc
+    if rc.exists():
+        text = rc.read_text()
+        if COMPLETION_MARK in text and "_flowy-state" in text:
+            return None
+    return rc
 
 
-def install_completion(rc):
+def upsert_completion_text(old_text, block):
+    if COMPLETION_MARK in old_text:
+        lines = old_text.splitlines(keepends=True)
+        idx = next((i for i, line in enumerate(lines) if line.strip() == COMPLETION_MARK), None)
+        if idx is not None:
+            end = idx + 1
+            while end < len(lines) and lines[end].strip().startswith(COMPLETION_MANAGED_PREFIXES):
+                end += 1
+            lines[idx:end] = block.splitlines(keepends=True)
+            return "".join(lines)
+    if not old_text:
+        return block
+    sep = "\n" if old_text.endswith("\n") else "\n\n"
+    return old_text + sep + block
+
+
+def apply_completion(rc):
+    logs = []
     old = rc.read_text() if rc.exists() else ""
     if old:
         bak = rc.with_name(f"{rc.name}.bak-flowy-{datetime.datetime.now():%Y%m%d%H%M%S}")
         shutil.copy2(rc, bak)
-        print(f"  backup {tilde(bak)}")
-    rc.write_text(old + ("" if not old or old.endswith("\n") else "\n") + "\n" + completion_block())
-    print(f"  updated {tilde(rc)} (open a new shell to use it)")
+        logs.append(f"  backup {tilde(bak)}")
+    rc.parent.mkdir(parents=True, exist_ok=True)
+    rc.write_text(upsert_completion_text(old, completion_block()))
+    logs.append(f"  updated {tilde(rc)} (open a new shell to use it)")
+    return logs
+
+
+def install_completion(rc):
+    logs = apply_completion(rc)
+    for line in logs:
+        print(line)
+    return logs
 
 
 # ---------------------------------------------------------------- commands
@@ -820,13 +860,7 @@ def apply_init_plan(*, accounts, saved_accounts, agents=None, saved_agents=None,
     if install_zsh_completion:
         rc = completion_pending()
         if rc:
-            old = rc.read_text() if rc.exists() else ""
-            if old:
-                bak = rc.with_name(f"{rc.name}.bak-flowy-{datetime.datetime.now():%Y%m%d%H%M%S}")
-                shutil.copy2(rc, bak)
-                logs.append(f"  backup {tilde(bak)}")
-            rc.write_text(old + ("" if not old or old.endswith("\n") else "\n") + "\n" + completion_block())
-            logs.append(f"  updated {tilde(rc)} (open a new shell to use it)")
+            logs.extend(apply_completion(rc))
     account_path = flowy_accounts.account_path(HOME)
     if accounts != saved_accounts:
         flowy_accounts.save_accounts(account_path, accounts)
