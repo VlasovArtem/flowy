@@ -51,9 +51,10 @@ class CloseDialog(ModalScreen):
 
     DEFAULT_CSS = """
     CloseDialog { align: center middle; }
-    CloseDialog > .dialog { border: solid $error; }
     CloseDialog #switch-row { height: auto; }
     CloseDialog #switch-label { padding: 1; width: auto; }
+    CloseDialog #busy, CloseDialog #error-box { display: none; }
+    CloseDialog #error-box { height: auto; max-height: 5; }
     CloseDialog #error { color: $error; }
     """
     BINDINGS = [
@@ -88,10 +89,11 @@ class CloseDialog(ModalScreen):
             with VerticalScroll(classes="body"):
                 yield Static(Text(title + "\n"))
                 yield Static("", id="actions")
-                yield Static("", id="busy")
-                yield Static("", id="error")
                 yield Static("", id="kept")
             with Vertical(classes="fixed"):
+                yield Static("", id="busy")
+                with VerticalScroll(id="error-box"):
+                    yield Static("", id="error")
                 with Horizontal(id="switch-row"):
                     yield Switch(value=False)
                     yield Static("delete the branch (remote)", id="switch-label")
@@ -106,7 +108,12 @@ class CloseDialog(ModalScreen):
         self.reload()
 
     def show(self, selector: str, text: str) -> None:
-        self.query_one(selector, Static).update(Text(text))
+        widget = self.query_one(selector, Static)
+        widget.update(Text(text))
+        if selector == "#busy":
+            widget.display = bool(text)
+        elif selector == "#error":
+            widget.parent.display = bool(text)
 
     def show_tasks(self, tasks: dict) -> None:
         """The task count on the button and the KEPT list of a feature close."""

@@ -12,8 +12,8 @@ FLOWY_THEME = Theme(name="flowy", background="#0f1115", surface="#161a21", panel
 SHARED_CSS = f"""
 HeaderBar {{ height: auto; padding: 0 1; background: $surface; }}
 HeaderBar > Horizontal {{ height: 1; }}
-HeaderBar #crumbs {{ width: auto; }}
-HeaderBar #status {{ width: 1fr; padding-left: 2; text-align: right; text-wrap: nowrap; text-overflow: ellipsis;
+HeaderBar #crumbs {{ width: 1fr; text-wrap: nowrap; text-overflow: ellipsis; }}
+HeaderBar #status {{ width: auto; max-width: 70%; padding-left: 2; text-align: right; text-wrap: nowrap; text-overflow: ellipsis;
     color: {DIM}; }}
 HeaderBar #extra {{ height: auto; max-height: 9; }}
 #info {{ height: auto; max-height: 8; padding: 0 1; }}
@@ -22,7 +22,12 @@ DataTable {{ width: 1fr; height: 1fr; }}
 #detail {{ height: auto; max-height: 8; padding: 0 1; color: $text-muted; border-top: solid $panel; }}
 .dialog {{ width: 100; max-width: 95%; height: auto; max-height: 90%; padding: 1 2; background: $surface;
     border: solid $primary; }}
-.dialog > .body {{ height: auto; }}
+/* max-height 1fr: the body fits its content, and scrolls in the rows the docked head and fixed part leave */
+.dialog > .head {{ dock: top; height: auto; }}
+.dialog > .body {{ height: auto; max-height: 1fr; }}
 .dialog > .fixed {{ dock: bottom; height: auto; }}
 .dialog .buttons {{ height: auto; align-horizontal: right; }}
+/* here, not in the dialogs' DEFAULT_CSS: app CSS beats it whatever the selector */
+CloseDialog > .dialog {{ border: solid $error; }}
+AnswerDialog > .dialog {{ width: 90; }}
 """
