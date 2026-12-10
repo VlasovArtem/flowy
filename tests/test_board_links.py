@@ -172,7 +172,8 @@ class BoardLinksTest(unittest.TestCase):
         self.assertNotIn("write_text", links_src, "tui/board_links.py must not write files")
         self.assertNotIn("state.json", links_src, "tui/board_links.py must not touch state.json")
         paths = sorted((ROOT / "tui").rglob("*.py"))
-        self.assertLessEqual({"agterm.py", "board.py", "board_model.py", "board_links.py"}, {p.name for p in paths})
+        self.assertLessEqual({"agterm.py", "board.py", "board_model.py", "board_links.py", "board_sync.py"},
+                             {p.name for p in paths})
         for path in paths:
             name = path.relative_to(ROOT).as_posix()
             tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -181,7 +182,8 @@ class BoardLinksTest(unittest.TestCase):
             for node in ast.walk(tree):
                 where = f"{name}:{getattr(node, 'lineno', 0)}"
                 if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in prose:
-                    self.assertNotEqual(node.value, "gh", f"{where} must not invoke gh")
+                    if name != "tui/board_sync.py":
+                        self.assertNotEqual(node.value, "gh", f"{where}: only tui/board_sync.py runs gh")
                     if name != "tui/agterm.py":
                         self.assertNotIn("flowy-state", node.value, f"{where}: only tui/agterm.py runs flowy-state")
                 if name != "tui/agterm.py":
