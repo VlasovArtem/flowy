@@ -213,6 +213,11 @@ def spawn_orchestrator(ws: str, st: dict, brief_path: pathlib.Path, *, run=subpr
     return None, error
 
 
+def plan_request(st: dict, rid: str, run=subprocess.run) -> tuple[str | None, str]:
+    """Start a plan-only session for request rid: (session id, "") or (None, why). Stub."""
+    return None, ""
+
+
 def spawn_pr_fixer(ws: str, st: dict, n: str, *, run=subprocess.run) -> tuple[str | None, str]:
     """Start a top-level /flowy-pr-fixer session for task n: (session id, "") or (None, why)."""
     repo, pr = st.get("repo"), ((st.get("tasks") or {}).get(n) or {}).get("pr")

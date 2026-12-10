@@ -9,17 +9,21 @@ import unittest
 from unittest import mock
 
 from tests.helpers import write
-from tests.test_board_screens import (EVIL, SPACED, agterm, board, board_need, highlight, notes, open_feature, open_task,
-                                      plan_need, rendered, screen_name, settle, state_result, until, workspaces)
+from tests.test_board_screens import (EVIL, SPACED, agterm, board, board_need, choose, highlight, notes, open_feature,
+                                      open_task, plan_need, rendered, screen_name, settle, state_result, until,
+                                      workspaces)
 
 if board is not None:
-    from textual.widgets import Button, DataTable, Input, SelectionList, Static, Switch, TextArea
+    from rich.table import Table
+    from textual.widgets import Button, DataTable, Input, RadioButton, SelectionList, Static, Switch, TextArea
 
 LINES = ["gh pr close 5 -R owner/repo",
          'gh issue close 12 -R owner/repo --reason "not planned"',
          f"stop session {SPACED} {EVIL}"]
 CHANGED = ["gh issue close 13 -R owner/repo", "state: tasks 2,3 -> closed, feature -> closed"]
 DEFAULT_REASON = "closed from the flowy board"
+ORCHESTRATOR = "orchestrator session"
+NEW_SESSION = "a new flowy-feature session"
 
 TASKS = {"1": {"stage": "merged", "title": "shipped thing"},
          "2": {"stage": "implementation", "title": "open thing"},
@@ -60,10 +64,36 @@ def actions(dries=(), runs=(), has=True):
 
 def dialog_text(app):
     """Everything the screen on top shows in statics and tables."""
-    parts = [w.render().plain for w in app.screen.query(Static)]
+    parts = []
+    for w in app.screen.query(Static):
+        if isinstance(w.content, Table):  # one line per row
+            parts += [" ".join(c.plain for c in row) for row in zip(*(col.cells for col in w.content.columns))]
+        else:
+            parts.append(w.render().plain)
     for t in app.screen.query(DataTable):
         parts += [" ".join(rendered(c).plain for c in t.get_row_at(i)) for i in range(t.row_count)]
     return "\n".join(parts)
+
+
+def radio(app, prefix):
+    """The radio button whose label starts with prefix."""
+    found = [b for b in app.screen.query(RadioButton) if b.label.plain.startswith(prefix)]
+    assert found, [b.label.plain for b in app.screen.query(RadioButton)]
+    return found[0]
+
+
+async def choose_writer(pilot, prefix):
+    choose(pilot.app, radio(pilot.app, prefix).label.plain)
+    await settle(pilot)
+
+
+def shown_statics(app):
+    return " ".join(w.render().plain for w in app.screen.query(Static)
+                    if all(a.display for a in w.ancestors_with_self))
+
+
+def session_info(sid):
+    return {sid: {"id": sid, "status": "active", "window": None, "foreground": ["claude"], "commandWait": False}}
 
 
 def button(app, prefix):
@@ -95,7 +125,8 @@ RETRY_REFUSED = "retry: only failed, blocked or stalled tasks"
 
 
 @contextlib.contextmanager
-def requests(results=None, delivered=True, has=True, spawned=("SID-FIX", "")):
+def requests(results=None, delivered=True, has=True, spawned=("SID-FIX", ""), planner=("SID-PLAN", ""),
+             live=None):
     """Patch what the request and fixer actions reach: flowy-state, deliver, the snapshot and the fixer spawn."""
     results = list(results or [state_result("r1\n")])
 
@@ -107,10 +138,11 @@ def requests(results=None, delivered=True, has=True, spawned=("SID-FIX", "")):
 
     with mock.patch.object(agterm, "has_agterm", return_value=has), \
             mock.patch.object(agterm, "run_flowy_state", side_effect=run_state) as state, \
-            mock.patch.object(agterm, "live_snapshot", return_value=({}, True)), \
+            mock.patch.object(agterm, "live_snapshot", return_value=(live or {}, True)), \
             mock.patch.object(agterm, "deliver", return_value=delivered) as deliver, \
+            mock.patch.object(agterm, "plan_request", return_value=planner) as plan, \
             mock.patch.object(agterm, "spawn_pr_fixer", return_value=spawned) as spawn:
-        yield mock.Mock(state=state, deliver=deliver, spawn=spawn)
+        yield mock.Mock(state=state, deliver=deliver, plan=plan, spawn=spawn)
 
 
 def depends_list(app):
@@ -181,6 +213,38 @@ class ActionsTest(unittest.IsolatedAsyncioTestCase):
                 await click_close(pilot, "dup")
                 self.assertEqual(flowy.calls[2:],
                                  [("close", "--delete-branch", "--reason", "dup", "--expect", "def")])
+
+    async def test_close_table_and_kept(self):
+        rows = [("gh pr close 5 -R owner/repo", "PR closed"),
+                (f'gh issue close 12 -R owner/repo --reason "not planned" {EVIL}', "issue closed"),
+                ("gh issue comment 12 -R owner/repo", "comment posted"),
+                ("delete branch b2 (remote owner/repo)", "branch deleted"),
+                ("skip sessions: not in agterm", "sessions left running"),
+                (f"stop session {SPACED}", "session closed"),
+                ("mystery action " + "x" * 150, "-"),
+                ("state: tasks 2,3 -> closed, feature -> closed", "always")]
+        with workspaces(SPEC), actions([dry([line for line, _ in rows])]):
+            async with board.Board().run_test(size=(143, 50)) as pilot:
+                await open_feature(pilot)
+                await press(pilot, "X")
+                app = pilot.app
+                table = app.screen.query_one("#actions", Static).content
+                self.assertIsInstance(table, Table)
+                self.assertEqual([str(c.header) for c in table.columns], ["ACTION", "RESULT"])
+                action, result = ([c.plain for c in col.cells] for col in table.columns)
+                self.assertEqual(action, [line for line, _ in rows])
+                self.assertEqual(result, [shown for _, shown in rows])
+                kept = app.screen.query_one("#kept", Static).render().plain
+                for part in ("KEPT", "task 1", "shipped thing"):
+                    self.assertIn(part, kept)
+                self.assertNotIn("task 2", kept)
+                self.assertIn("Jira tickets are not touched.", dialog_text(app))
+                self.assertNotIn("expect abc", dialog_text(app))
+                field = app.screen.query_one(Input)
+                siblings = [w for w in field.parent.children if w.display]
+                label = siblings[siblings.index(field) - 1]
+                self.assertIsInstance(label, Static)
+                self.assertIn("Reason", label.render().plain)
 
     async def test_close_keys_pick_feature_or_task(self):
         empty = {"alpha": {"feat": {"stage": "planning", "tasks": {}}}}
@@ -510,8 +574,10 @@ class ActionsTest(unittest.IsolatedAsyncioTestCase):
                 await press(pilot, "a")
                 self.assertEqual(screen_name(app), "ChangePlanDialog")
                 text = dialog_text(app)
-                self.assertIn("Who writes the task plan: orchestrator session", text)
+                self.assertIn("Who writes the task plan", text)
+                self.assertIn("WHAT HAPPENS", text)
                 self.assertIn("The board writes nothing itself", text)
+                await choose_writer(pilot, ORCHESTRATOR)
                 await fill_add(pilot, depends=(4, 2))  # sent sorted, whatever the order of selection
                 await press(pilot, "ctrl+s")
                 self.assert_request(flowy, root, "add-task",
@@ -583,8 +649,73 @@ class ActionsTest(unittest.IsolatedAsyncioTestCase):
                     await press(pilot, "ctrl+s")
                     self.assert_note(pilot.app, shown, "error")
                     flowy.deliver.assert_not_called()
+                    flowy.plan.assert_not_called()
                     self.assertEqual(screen_name(pilot.app), "ChangePlanDialog")
                     self.assertEqual(pilot.app.screen.query_one("#title", Input).value, "Show linked")
+
+    async def test_add_task_writer_choice(self):
+        orch = {"alpha": {"feat": {"stage": "in-progress", "tasks": PLAN_TASKS, "orchestrator": {"session": "ORCH-1"}}}}
+        payload = {"title": "Show linked", "what": "…", "depends_on": []}
+        cases = (("live orchestrator", session_info("ORCH-1"), None, True),
+                 ("dead orchestrator", {}, None, False),
+                 ("choose new", session_info("ORCH-1"), NEW_SESSION, False))
+        for name, live, pick, to_orchestrator in cases:
+            with self.subTest(name), workspaces(orch) as root, requests(live=live) as flowy:
+                async with board.Board().run_test(size=(200, 70)) as pilot:
+                    await open_feature(pilot)
+                    app = pilot.app
+                    await press(pilot, "a")
+                    default_orchestrator = bool(live)
+                    self.assertEqual(radio(app, ORCHESTRATOR).value, default_orchestrator)
+                    self.assertEqual(radio(app, NEW_SESSION).value, not default_orchestrator)
+                    if not live:
+                        self.assertIn("closed", radio(app, ORCHESTRATOR).label.plain)
+                    if pick:
+                        await choose_writer(pilot, pick)
+                    label = "Send to orchestrator ⌃s" if to_orchestrator else "Send to a new session ⌃s"
+                    self.assertEqual(app.screen.query_one("#send", Button).label.plain, label)
+                    self.assertIn("writes tasks/<n>/0_plan.md", shown_statics(app))
+                    await fill_add(pilot)
+                    await press(pilot, "ctrl+s")
+                    if to_orchestrator:
+                        self.assert_request(flowy, root, "add-task", payload, "ADD-TASK r1")
+                        flowy.plan.assert_not_called()
+                    else:
+                        flowy.deliver.assert_not_called()
+                        flowy.state.assert_called_once()
+                        self.assertEqual(json.loads(flowy.state.call_args.args[3]), payload)
+                        flowy.plan.assert_called_once()
+                        st, rid = flowy.plan.call_args.args[:2]
+                        self.assertEqual((st["feature"], rid), ("feat", "r1"))
+                    self.assertEqual(screen_name(app), "FeatureScreen")
+                    self.assert_note(app, "r1", "information")
+
+    async def test_add_task_writer_follows_choice(self):
+        with workspaces(PLAN_SPEC), requests():
+            async with board.Board().run_test(size=(200, 70)) as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                await press(pilot, "a")
+                new = shown_statics(app)
+                await choose_writer(pilot, ORCHESTRATOR)
+                self.assertNotEqual(shown_statics(app), new, "WHAT HAPPENS follows the choice")
+                self.assertEqual(app.screen.query_one("#send", Button).label.plain, "Send to orchestrator ⌃s")
+                await press(pilot, "escape")
+                await press(pilot, "e")  # revising keeps today's routing: no choice of writer
+                self.assertFalse([b for b in app.screen.query(RadioButton)
+                                  if all(a.display for a in b.ancestors_with_self)])
+
+    async def test_add_task_planner_not_started(self):
+        with workspaces(PLAN_SPEC), requests(planner=(None, f"spawn boom {EVIL}")) as flowy:
+            async with board.Board().run_test(size=(200, 70)) as pilot:
+                await open_feature(pilot)
+                await press(pilot, "a")
+                await fill_add(pilot)
+                await press(pilot, "ctrl+s")
+                self.assert_note(pilot.app, f"r1 recorded, planner not started: spawn boom {EVIL}", "error")
+                flowy.state.assert_called_once()
+                flowy.deliver.assert_not_called()
+                self.assertEqual(screen_name(pilot.app), "FeatureScreen")  # no second record by resending
 
     async def test_change_plan_not_delivered(self):
         with workspaces(PLAN_SPEC), requests(delivered=False) as flowy:
@@ -609,6 +740,7 @@ class ActionsTest(unittest.IsolatedAsyncioTestCase):
             async with board.Board().run_test(size=(200, 70)) as pilot:
                 await open_feature(pilot)
                 await press(pilot, "a")
+                await choose_writer(pilot, ORCHESTRATOR)
                 await fill_add(pilot, depends=(2,))
                 await press(pilot, "ctrl+s")
                 await press(pilot, "e")

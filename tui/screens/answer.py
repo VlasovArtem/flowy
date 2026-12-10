@@ -8,7 +8,9 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.message import Message
 from textual.screen import ModalScreen
+from textual.widget import Widget
 from textual.widgets import Button, Input, RadioButton, RadioSet, Static
 
 import agterm
@@ -26,6 +28,19 @@ def record_answer(st: dict, need_id: str, text: str) -> tuple[str | None, str]:
         lines = (done.stderr or "").strip().splitlines()
         return None, lines[-1] if lines else f"exit {done.returncode}"
     return done.stdout.rstrip("\r\n"), ""
+
+
+class AnswerForm(Widget):
+    """The answer to one question, beside the Inbox list (stub)."""
+
+    class Answered(Message):
+        def __init__(self, text: str) -> None:
+            super().__init__()
+            self.text = text
+
+    def __init__(self, st: dict, need: dict) -> None:
+        super().__init__()
+        self.st, self.need = st, need
 
 
 class AnswerDialog(ModalScreen):
