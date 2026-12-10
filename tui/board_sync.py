@@ -25,6 +25,7 @@ class TickResult:
     changes: list[str] = dataclasses.field(default_factory=list)
     failures: list[str] = dataclasses.field(default_factory=list)
     warnings: list[str] = dataclasses.field(default_factory=list)
+    by_feature: dict = dataclasses.field(default_factory=dict)  # feature dir -> its last change
 
 
 def repo_of(st: dict) -> tuple[str, str] | None:
@@ -128,7 +129,10 @@ def _sync_feature(st: dict, path: str, timeout: int, result: TickResult) -> None
     if done.returncode != 0:
         result.failures.append(f"{name}: {_reason(done)}")
         return
-    result.changes += [f"{name}: {line}" for line in done.stdout.splitlines() if line.strip() not in ("", "ok")]
+    changes = [f"{name}: {line}" for line in done.stdout.splitlines() if line.strip() not in ("", "ok")]
+    result.changes += changes
+    if changes:
+        result.by_feature[st["_dir"]] = changes[-1]
 
 
 class Ticker:

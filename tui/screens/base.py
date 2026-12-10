@@ -105,9 +105,13 @@ class FeatureScreenBase(FlowyScreen):
         self.jump_to(task.get("session"), "no live session", "no live session")
 
     def open_task_url(self, task: dict) -> None:
-        url = board_links.primary_url("task", {**self.st, "github_repo": repo_name(self.st)}, task)
-        if not url:
+        pr = task.get("pr")
+        if not pr:
             self.warn("no PR yet")
+            return
+        url = board_links.pr_url(repo_name(self.st), pr)
+        if not url:
+            self.warn(f"cannot open PR {pr}: no valid github_repo or PR number")
         elif not board_links.open_url(url):
             self.warn(f"Could not open URL: {url}", "error")
 
