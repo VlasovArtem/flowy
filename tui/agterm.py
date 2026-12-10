@@ -213,6 +213,11 @@ def spawn_orchestrator(ws: str, st: dict, brief_path: pathlib.Path, *, run=subpr
     return None, error
 
 
+def spawn_pr_fixer(ws: str, st: dict, n: str, *, run=subprocess.run) -> tuple[str | None, str]:
+    """Start a top-level /flowy-pr-fixer session for task n: (session id, "") or (None, why)."""
+    return None, "not implemented"
+
+
 def _write_brief(st: dict, text: str, kind: str, ref: str) -> pathlib.Path:
     valid = ref.isdecimal() if kind == "review" else NEED_ID_RE.fullmatch(ref) and ".." not in ref
     if kind not in BRIEF_KINDS or not valid:
