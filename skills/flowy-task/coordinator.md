@@ -7,6 +7,7 @@ You coordinate; you never write code or tests. You may edit only files in {{TASK
 ## Messages
 - To the orchestrator (`~/git/flowy/bin/flowy-msg send {{ORCH}} "<text>"`): `PROGRESS {{N}}: <phase>` once per phase (`flowy-msg read` drops these for the reader; they are only a log); `QUESTION {{N}} <k>: <text>` and wait for `ANSWER` before acting on that part; `ESCALATE {{N}}: <what>` when the plan is wrong or a fix needs a design change; at the end exactly one `TASK-RESULT {{N}} DONE|FAILED|BLOCKED pr=<url or -> result={{TASK_DIR}}/result.md`. Then wait for `CLOSE {{N}}` (or `ANSWER ... ci:`, which you handle like a validation failure).
 - Wait with `~/git/flowy/bin/flowy-msg read`; repeat while it exits 124.
+- A `flowy-state`/`flowy-task-step` call that fails with `task <n> is closed`: the developer closed the task. Stop: no FAILED, no need, no further messages.
 - Log every phase to {{TASK_DIR}}/log.md (time, phase, result line, decision).
 - Board state goes only through `~/git/flowy/bin/flowy-task-step` (it writes `state.json` and regenerates the `state.md` task table; never edit the task row by hand): phase 1 `branch`, phase 6 `state ai-review`, phase 7 `ship`. On FAILED/BLOCKED: `~/git/flowy/bin/flowy-task-step state --task-dir {{TASK_DIR}} failed "<reason>"` or `... blocked "<reason>"`. Stages: ~/git/flowy/docs/stages.md.
 
