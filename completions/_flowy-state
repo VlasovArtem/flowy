@@ -4,8 +4,9 @@
 
 _flowy_state_workspaces() {
   (( $+commands[flowy] )) || return 1
-  local output
-  output=$(command flowy list 2>/dev/null | awk 'NF {print $1}' 2>/dev/null) || return 1
+  local raw output
+  raw=$(command flowy list 2>/dev/null) || return 1
+  output=$(printf '%s\n' "$raw" | awk 'NF {print $1}' 2>/dev/null) || return 1
   [[ -n $output ]] || return 1
   local -a ws
   ws=("${(@f)output}")
@@ -24,7 +25,7 @@ _flowy_state_features() {
   local fdir
   fdir=$(_flowy_state_features_dir "$1") || return 1
   local -a features
-  features=($fdir/*(N/:t))
+  features=("$fdir"/*(N/:t))
   (( ${#features} )) || return 1
   compadd -- "${features[@]}"
 }
@@ -101,7 +102,8 @@ _flowy_state() {
     return 0
   fi
 
-  local dir=${words[2]/#\~/$HOME}
+  local dir=$words[2]
+  [[ $dir == "~" || $dir == "~/"* ]] && dir=${dir/#\~/$HOME}
   if [[ -d $dir ]]; then
     if (( CURRENT == 3 )); then
       _flowy_state_tasks "$dir"
