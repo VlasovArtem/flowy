@@ -210,7 +210,7 @@ class ModelTest(unittest.TestCase):
             agterm.run_flowy_state(fdir, "answer", "n1", "--", "--sent", timeout=5)
             self.assertEqual(run.call_args.args[0], [script, str(fdir), "answer", "n1", "--", "--sent"])
             self.assertEqual(run.call_args.kwargs.get("timeout"), 5)
-        self.assertEqual(agterm.ALLOWED_STATE_CMDS, {"sync", "release", "close", "answer", "request"})
+        self.assertEqual(agterm.ALLOWED_STATE_CMDS, {"sync", "release", "close", "answer", "request", "orchestrator"})
 
 
 if __name__ == "__main__":

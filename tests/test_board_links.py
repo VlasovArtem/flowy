@@ -171,6 +171,10 @@ class BoardLinksTest(unittest.TestCase):
         links_src = BOARD_LINKS_PATH.read_text(encoding="utf-8")
         self.assertNotIn("write_text", links_src, "tui/board_links.py must not write files")
         self.assertNotIn("state.json", links_src, "tui/board_links.py must not touch state.json")
+        agterm_tree = ast.parse((ROOT / "tui" / "agterm.py").read_text(encoding="utf-8"))
+        allowed = next(ast.literal_eval(n.value) for n in agterm_tree.body
+                       if isinstance(n, ast.Assign) and n.targets[0].id == "ALLOWED_STATE_CMDS")
+        self.assertEqual(allowed, {"sync", "release", "close", "answer", "request", "orchestrator"})
         paths = sorted((ROOT / "tui").rglob("*.py"))
         self.assertLessEqual({"agterm.py", "board.py", "board_model.py", "board_links.py", "board_sync.py"},
                              {p.name for p in paths})
