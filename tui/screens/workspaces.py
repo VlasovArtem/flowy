@@ -62,7 +62,7 @@ class WorkspacesScreen(BoardScreen):
                   f" · synced {self.app.synced}")
         if self.app.only_needs:
             header += "  [needs-you filter]"
-        self.query_one("#header", Static).update(Text(header))
+        self.query_one("#header", Static).update(Text(f"{header}\n{self.app.sync_status()}"))
         rows = []
         for ws in workspaces:
             c = workspace_counts(ws["features"])

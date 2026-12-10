@@ -136,7 +136,7 @@ class WorkspaceScreen(BoardScreen):
 
     def refresh_data(self) -> None:
         self.query_one("#header", Static).update(
-            Text(f"flowy board › Workspaces › {self.ws}  synced {self.app.synced}"))
+            Text(f"flowy board › Workspaces › {self.ws}  synced {self.app.synced}\n{self.app.sync_status()}"))
         groups: dict[str, list[dict]] = {g: [] for g in GROUPS}
         for st in sorted(self.features(), key=lambda s: s["feature"]):
             groups[feature_group(st)].append(st)
