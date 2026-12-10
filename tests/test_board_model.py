@@ -106,6 +106,37 @@ class ModelTest(unittest.TestCase):
             with self.subTest(stage=stage, needs=len(needs), tasks=tasks):
                 self.assertEqual(board_model.feature_group(state("f", stage, needs, tasks)), group)
 
+    def test_task_group(self):
+        groups = {"failed": ("failed", "blocked", "stalled"),
+                  "active": ("todo", "implementation", "ai-review", "pr-review", "testing", "release-ready"),
+                  "merged": ("merged", "released"),
+                  "hidden": ("closed",)}
+        self.assertEqual(sorted(s for stages in groups.values() for s in stages), sorted(board_model.TASK_STAGES))
+        for group, stages in groups.items():
+            for stage in stages:
+                with self.subTest(stage=stage):
+                    self.assertEqual(board_model.task_group({"stage": stage}), group)
+
+    def test_timeline_cells(self):
+        steps = ["todo", "implementation", "ai-review", "pr-review", "testing", "merged", "released"]
+        self.assertEqual(board_model.TIMELINE, steps)
+        labels = [board_model.LABEL[s] for s in steps]
+
+        def cells(current, labels=labels):
+            return [(label, "done" if i < current else "current" if i == current else "todo")
+                    for i, label in enumerate(labels)]
+
+        for stage in ("todo", "pr-review", "merged", "released"):
+            with self.subTest(stage=stage):
+                got = board_model.timeline({"stage": stage})
+                self.assertEqual([tuple(c) for c in got], cells(steps.index(stage)))
+        # a stage off the timeline takes the place of the current step; implementation when unknown
+        for stage in ("failed", "blocked", "stalled", "closed"):
+            with self.subTest(stage=stage):
+                replaced = [labels[0], board_model.LABEL[stage], *labels[2:]]
+                got = board_model.timeline({"stage": stage})
+                self.assertEqual([tuple(c) for c in got], cells(1, replaced))
+
     def test_needs_of_closed_tasks_are_hidden(self):
         hidden, shown = {**need(1), "task": "1"}, {**need(2), "task": "2"}
         only_hidden = state("a", "in-progress", needs=[hidden], tasks=["closed", "todo"])
