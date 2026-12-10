@@ -88,6 +88,30 @@ def jump(sid: str | None, live: dict[str, dict]) -> bool:
     return agterm("session", "select", "--target", info.get("id") or sid, *window) is not None
 
 
+def webrev(path: pathlib.Path, title: str) -> tuple[int, str]:
+    """Review path with annotate-document; blocks until the developer is done (call from a thread worker).
+
+    (0, annotations) when submitted, (2, ...) when dismissed, (rc, why) on any other exit: the script's
+    own code, or 1 when it is missing or cannot start."""
+    skills = pathlib.Path.home() / ".claude" / "skills"
+    dirs = [os.environ.get("FLOWY_ANNOTATE"), skills / "annotate-document", skills / "webrev"]
+    scripts = (pathlib.Path(d) / "scripts" / "webrev.py" for d in dirs if d)
+    script = next((s for s in scripts if os.access(s, os.X_OK)), None)
+    if script is None:
+        return 1, "annotate-document not installed"
+    out = private_tmpdir()
+    try:
+        done = subprocess.run([str(script), "review", str(path), "--output", os.path.join(out, "result"),
+                               "--title", title], capture_output=True, text=True, errors="replace")
+    except OSError as e:
+        remove_tmpdir(out)
+        return 1, str(e)
+    if done.returncode in (0, 2):
+        remove_tmpdir(out)
+        return done.returncode, done.stdout
+    return done.returncode, done.stderr or done.stdout  # out stays: it may hold the review's backup
+
+
 def write_temp(name: str, text: str) -> pathlib.Path:
     """Write text to a file in the temp dir, for an overlay."""
     path = pathlib.Path(tempfile.gettempdir()) / name

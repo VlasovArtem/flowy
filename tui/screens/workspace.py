@@ -13,6 +13,7 @@ from board_model import (DEFAULT_STALE_AFTER, LABEL, feature_group, open_needs, 
 
 from .base import REFUSED, BoardScreen, GroupedTable, orchestrator_session, rich_text, session_cell
 from .feature import FeatureScreen
+from .inbox import InboxScreen
 
 GROUPS = ("blocked", "processing", "open", "ready", "hidden")
 
@@ -29,6 +30,7 @@ class WorkspaceScreen(BoardScreen):
         Binding("c", "view('cost.md')", "Cost"),
         Binding("u", "open_link", "Open URL"),
         Binding("h", "toggle_released", "Released"),
+        Binding("i", "inbox", "Inbox"),
     ]
 
     def __init__(self, ws: str) -> None:
@@ -106,6 +108,9 @@ class WorkspaceScreen(BoardScreen):
         self.query_one("#detail", Static).update(rich_text("\n".join(lines)))
 
     # ---------- actions ----------
+    def action_inbox(self) -> None:
+        self.app.push_screen(InboxScreen(self.ws))
+
     def action_open(self) -> None:
         st = self.current()
         if st:

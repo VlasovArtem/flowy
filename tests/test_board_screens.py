@@ -19,7 +19,7 @@ import board_sync  # noqa: E402
 
 try:
     import textual  # noqa: F401
-    from textual.widgets import DataTable, Static
+    from textual.widgets import DataTable, Input, RadioButton, Static
     from textual.widgets._data_table import default_cell_formatter
 except ImportError:
     board = None
@@ -150,6 +150,375 @@ async def open_task(pilot, n="1"):
     await highlight(pilot, f"t:{n}")
     await pilot.press("enter")
     await settle(pilot)
+
+
+ADDR = "ASKER-1:left"
+
+
+def board_need(nid="q1", text="keep deleted rows?", **extra):
+    return {"id": nid, "text": text, "task": None, "reply": "board", "to": ADDR,
+            "since": "2026-01-02T10:00:00", **extra}
+
+
+def plan_need():
+    return board_need("approve-plan", "approve the plan", kind="plan-review")
+
+
+def state_result(stdout="", code=0, stderr=""):
+    return subprocess.CompletedProcess([], code, stdout, stderr)
+
+
+async def open_inbox(pilot):
+    """Workspaces -> the first workspace's inbox."""
+    await settle(pilot)
+    await pilot.press("i")
+    await settle(pilot)
+
+
+async def open_row(pilot, key):
+    await highlight(pilot, key)
+    await pilot.press("enter")
+    await settle(pilot)
+
+
+def choose(app, label):
+    """Select the dialog's radio button with this label."""
+    button = next((b for b in app.screen.query(RadioButton) if b.label.plain == label), None)
+    assert button is not None, [b.label.plain for b in app.screen.query(RadioButton)]
+    button.value = True
+
+
+@contextlib.contextmanager
+def sending(state=None, delivered=True, has=True):
+    """Patch flowy-state and delivery; yields the mocks, which record their order and threads in .log."""
+    log = []
+
+    def run_state(fdir, *args, **kwargs):
+        log.append(("state", threading.current_thread()))
+        return state or state_result("ok\n")
+
+    def deliver(st, text, **kwargs):
+        log.append(("deliver", threading.current_thread()))
+        return delivered
+
+    with mock.patch.object(agterm, "has_agterm", return_value=has), \
+            mock.patch.object(agterm, "run_flowy_state", side_effect=run_state) as flowy_state, \
+            mock.patch.object(agterm, "deliver", side_effect=deliver) as send:
+        yield mock.Mock(state=flowy_state, deliver=send, log=log)
+
+
+@unittest.skipIf(board is None, "textual is not installed")
+class InboxTest(unittest.IsolatedAsyncioTestCase):
+    async def assert_note(self, pilot, text, severity=None):
+        found = [n for n in pilot.app._notifications if text in n.message]
+        self.assertTrue(found, f"{text!r} not in {notes(pilot.app)}")
+        self.assertFalse(found[0].markup, "notifications with dynamic text must not parse markup")
+        if severity:
+            self.assertEqual(found[0].severity, severity)
+
+    async def test_inbox_opens_from_every_screen(self):
+        with workspaces({"alpha": {"feat": {"needs": [board_need()]}}}):
+            async with board.Board().run_test(size=(160, 40)) as pilot:
+                app = pilot.app
+                for opener, name in ((None, "WorkspacesScreen"), ("enter", "WorkspaceScreen"),
+                                     ("enter", "FeatureScreen")):
+                    await settle(pilot)
+                    if opener:
+                        await pilot.press(opener)
+                        await settle(pilot)
+                    self.assertEqual(screen_name(app), name)
+                    await pilot.press("i")
+                    await settle(pilot)
+                    self.assertEqual(screen_name(app), "InboxScreen", name)
+                    self.assertIn("n:feat:q1", keys(app))
+                    await pilot.press("escape")
+                    await settle(pilot)
+                    self.assertEqual(screen_name(app), name)
+
+    async def test_inbox_lists_groups_and_header(self):
+        tasks = {"1": {"stage": "failed", "title": EVIL, "updated": "2026-01-03T00:00:00"}}
+        spec = {"alpha": {"feat": {"tasks": tasks, "needs": [board_need(text=EVIL, options=[SPACED]), plan_need()]}},
+                "beta": {"other": {"needs": [board_need("q9", "from beta")]}}}
+        with workspaces(spec):
+            async with board.Board().run_test(size=(200, 50)) as pilot:
+                await open_inbox(pilot)
+                app = pilot.app
+                self.assertEqual(keys(app), ["g:plan-review", "n:feat:approve-plan", "g:question", "n:feat:q1",
+                                             "g:failed", "t:feat:1"])
+                text = " ".join(row_texts(app))
+                for part in ("▣ PLAN REVIEWS", "? QUESTIONS", "✕ FAILED TASKS", EVIL):
+                    self.assertIn(part, text)
+                self.assertNotIn("from beta", text)
+                head = header_text(app)
+                for part in ("flowy board › alpha › Inbox", "3 items", "oldest "):
+                    self.assertIn(part, head)
+                await highlight(pilot, "n:feat:q1")
+                shown = static_text(app)
+                for part in ("feat", EVIL, SPACED):
+                    self.assertIn(part, shown)
+
+    async def test_inbox_answered_sent_marker(self):
+        needs = [board_need("q1", answer="Soft", delivery="sent"),
+                 board_need("q2", answer="Hard", delivery="failed", delivery_error=EVIL),
+                 board_need("q3"), board_need("q4", answer="Soft")]
+        with workspaces({"alpha": {"feat": {"needs": needs}}}):
+            async with board.Board().run_test(size=(200, 50)) as pilot:
+                await open_inbox(pilot)
+                rows = {k: " ".join(rendered(c).plain for c in table(pilot.app).get_row(k))
+                        for k in ("n:feat:q1", "n:feat:q2", "n:feat:q3", "n:feat:q4")}
+                self.assertIn("sent", rows["n:feat:q1"])
+                self.assertNotIn("not delivered", rows["n:feat:q1"])
+                self.assertIn(f"not delivered: {EVIL}", rows["n:feat:q2"])
+                for marker in ("sent", "not delivered"):
+                    self.assertNotIn(marker, rows["n:feat:q3"])
+                self.assertIn("not delivered", rows["n:feat:q4"])
+
+    async def test_inbox_non_board_need_display_only(self):
+        legacy = {"id": "q1", "text": "legacy question", "task": None}
+        plan = {"id": "approve-plan", "text": "approve in session", "task": None, "kind": "plan-review"}
+        with workspaces({"alpha": {"feat": {"needs": [legacy, plan]}}}), sending() as sent, \
+                mock.patch.object(agterm, "webrev") as webrev:
+            async with board.Board().run_test() as pilot:
+                await open_inbox(pilot)
+                for key in ("n:feat:q1", "n:feat:approve-plan"):
+                    pilot.app.clear_notifications()
+                    await open_row(pilot, key)
+                    await self.assert_note(pilot, "answer in session")
+                    self.assertEqual(screen_name(pilot.app), "InboxScreen")
+                webrev.assert_not_called()
+                sent.state.assert_not_called()
+                sent.deliver.assert_not_called()
+
+    async def test_inbox_failed_task_opens_feature(self):
+        tasks = {"1": {"stage": "todo"}, "2": {"stage": "blocked"}}
+        with workspaces({"alpha": {"feat": {"tasks": tasks}}}):
+            async with board.Board().run_test() as pilot:
+                await open_inbox(pilot)
+                await open_row(pilot, "t:feat:2")
+                self.assertEqual(screen_name(pilot.app), "FeatureScreen")
+                self.assertEqual(table(pilot.app).coordinate_to_cell_key(
+                    table(pilot.app).cursor_coordinate).row_key.value, "t:2")
+
+    async def test_inbox_jump_to_asker(self):
+        with workspaces({"alpha": {"feat": {"needs": [board_need()]}}}), \
+                mock.patch.object(agterm, "has_agterm", return_value=True), \
+                mock.patch.object(agterm, "live_snapshot", return_value=(
+                    {"ASKER-1": {"id": "ASKER-1", "status": "blocked", "window": None, "foreground": ["claude"],
+                                 "commandWait": False}}, True)), \
+                mock.patch.object(agterm, "jump", return_value=True) as jump:
+            async with board.Board().run_test() as pilot:
+                await open_inbox(pilot)
+                await highlight(pilot, "n:feat:q1")
+                await pilot.press("j")
+                await settle(pilot)
+                jump.assert_called_once()
+                self.assertEqual(jump.call_args.args[0], "ASKER-1")  # the pane is not part of the session id
+
+    async def test_inbox_jump_without_to(self):
+        """A display-only need has no `to`: j goes to its task's session, else the feature orchestrator."""
+        needs = [{"id": "q-task", "text": "from a task", "task": "2"},
+                 {"id": "q-feature", "text": "from the orchestrator", "task": None},
+                 {"id": "q-nosession", "text": "task without a session", "task": "3"}]
+        fields = {"needs": needs, "orchestrator": {"session": "ORCH-1"},
+                  "tasks": {"2": {"stage": "implementation", "session": "TASK-2"}, "3": {"stage": "todo"}}}
+        live = {sid: {"id": sid, "status": "blocked", "window": None, "foreground": ["claude"], "commandWait": False}
+                for sid in ("TASK-2", "ORCH-1")}
+        with workspaces({"alpha": {"feat": fields}}), \
+                mock.patch.object(agterm, "has_agterm", return_value=True), \
+                mock.patch.object(agterm, "live_snapshot", return_value=(live, True)), \
+                mock.patch.object(agterm, "jump", return_value=True) as jump:
+            async with board.Board().run_test() as pilot:
+                await open_inbox(pilot)
+                for key, sid in (("n:feat:q-task", "TASK-2"), ("n:feat:q-feature", "ORCH-1"),
+                                 ("n:feat:q-nosession", "ORCH-1")):
+                    with self.subTest(key):
+                        jump.reset_mock()
+                        await highlight(pilot, key)
+                        await pilot.press("j")
+                        await settle(pilot)
+                        jump.assert_called_once()
+                        self.assertEqual(jump.call_args.args[0], sid)
+
+    async def test_inbox_header_shows_sync_status(self):
+        with workspaces({"alpha": {"feat": {"needs": [board_need()]}}}), \
+                mock.patch.object(board.Board, "sync_status", return_value=f"sync failed: {EVIL}"):
+            async with board.Board().run_test(size=(200, 50)) as pilot:
+                await open_inbox(pilot)
+                self.assertIn(f"sync failed: {EVIL}", header_text(pilot.app))
+
+    async def test_answer_dialog_sends_stored_text(self):
+        need_ = board_need(options=["Soft", "Hard"])
+        # composed text, option chosen, note, and what flowy-state prints as stored
+        for composed, label, note, stored in (("Soft — 30 days", "Soft", "30 days", "Soft — 30 days"),
+                                              ("Hard", "Hard", "", "Hard (as stored)")):
+            with self.subTest(composed=composed), \
+                    workspaces({"alpha": {"feat": {"needs": [need_]}}}) as root, \
+                    sending(state_result(stored + "\n")) as sent:
+                async with board.Board().run_test(size=(160, 50)) as pilot:
+                    await open_inbox(pilot)
+                    await open_row(pilot, "n:feat:q1")
+                    app = pilot.app
+                    self.assertEqual(screen_name(app), "AnswerDialog")
+                    choose(app, label)
+                    app.screen.query_one("#note", Input).value = note
+                    await settle(pilot)
+                    preview = app.screen.query_one("#preview", Static).render().plain
+                    self.assertIn(f'SENDS flowy-msg send {ADDR} "ANSWER q1: {composed}', preview)
+                    sent.state.assert_not_called()
+                    await pilot.press("ctrl+s")
+                    await settle(pilot)
+                    self.assertEqual(screen_name(app), "InboxScreen")
+                    sent.state.assert_called_once()
+                    self.assertEqual(sent.state.call_args.args,
+                                     (root / "alpha/features/feat", "answer", "q1", "--", composed))
+                    sent.deliver.assert_called_once()
+                    st, text = sent.deliver.call_args.args
+                    self.assertEqual((st["feature"], text), ("feat", f"ANSWER q1: {stored}"))
+                    kwargs = sent.deliver.call_args.kwargs
+                    self.assertEqual({k: kwargs[k] for k in ("need_id", "to", "brief_kind", "brief_ref", "live",
+                                                             "complete")},
+                                     {"need_id": "q1", "to": ADDR, "brief_kind": "answer", "brief_ref": "q1",
+                                      "live": {}, "complete": True})
+                    self.assertEqual([entry[0] for entry in sent.log], ["state", "deliver"])
+                    for entry in sent.log:
+                        self.assertIsNot(entry[1], threading.main_thread())
+
+    async def test_answer_dialog_other_and_cancel(self):
+        with workspaces({"alpha": {"feat": {"needs": [board_need(options=["Soft"])]}}}), \
+                sending(state_result(EVIL + "\n")) as sent:
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_inbox(pilot)
+                app = pilot.app
+                await open_row(pilot, "n:feat:q1")
+                await pilot.click("#cancel")
+                await settle(pilot)
+                self.assertEqual(screen_name(app), "InboxScreen")
+                sent.state.assert_not_called()
+                sent.deliver.assert_not_called()
+
+                await open_row(pilot, "n:feat:q1")
+                await pilot.press("ctrl+s")  # nothing chosen yet
+                await settle(pilot)
+                self.assertEqual(screen_name(app), "AnswerDialog")
+                sent.state.assert_not_called()
+                choose(app, "Other")
+                app.screen.query_one("#other", Input).value = "  "
+                await pilot.press("ctrl+s")  # blank text
+                await settle(pilot)
+                sent.state.assert_not_called()
+                app.screen.query_one("#other", Input).value = EVIL
+                await settle(pilot)
+                self.assertIn(EVIL, app.screen.query_one("#preview", Static).render().plain)
+                app.clear_notifications()
+                await pilot.click("#send")
+                await settle(pilot)
+                self.assertEqual(sent.state.call_args.args[-1], EVIL)
+                self.assertEqual(sent.deliver.call_args.args[1], f"ANSWER q1: {EVIL}")
+                self.assertTrue(notes(app))
+                self.assertFalse([n for n in app._notifications if n.markup and EVIL in n.message])
+
+    async def test_answer_dialog_failures(self):
+        spec = {"alpha": {"feat": {"needs": [board_need(options=["Soft"])]}}}
+        cases = (("record fails", {"state": state_result("", 1, f"no need {EVIL}\n")}, f"no need {EVIL}", False),
+                 ("not delivered", {"delivered": False}, "not delivered", True),
+                 ("no agterm", {"has": False}, "needs agterm", False))
+        for name, patches, message, delivers in cases:
+            with self.subTest(name), workspaces(spec), sending(**patches) as sent:
+                async with board.Board().run_test(size=(160, 50)) as pilot:
+                    await open_inbox(pilot)
+                    await open_row(pilot, "n:feat:q1")
+                    self.assertEqual(screen_name(pilot.app), "AnswerDialog")
+                    choose(pilot.app, "Soft")
+                    pilot.app.clear_notifications()
+                    await pilot.press("ctrl+s")
+                    await settle(pilot)
+                    await self.assert_note(pilot, message)
+                    self.assertEqual(sent.deliver.called, delivers)
+                    if name == "no agterm":
+                        sent.state.assert_not_called()
+
+    # ---------- plan review ----------
+    @contextlib.contextmanager
+    def plan_feature(self, results, has=True):
+        """A feature with a plan and an ADR draft; webrev answers per file name from `results`."""
+        calls = []
+
+        def webrev(path, title):
+            name = pathlib.Path(path).name
+            calls.append((name, threading.current_thread()))
+            return results[name]
+
+        spec = {"alpha": {"feat": {"needs": [plan_need()]}}}
+        with workspaces(spec) as root, sending(has=has) as sent, mock.patch.object(agterm, "webrev", webrev):
+            write(root, "alpha/features/feat/1_plan.md", "plan")
+            write(root, "alpha/features/feat/adr/0016-x.md", "adr")
+            yield root / "alpha/features/feat", sent, calls
+
+    async def test_plan_review_saves_and_sends(self):
+        note = "## adr/0016-x.md (file-level)\nrename"
+        with self.plan_feature({"1_plan.md": (0, ""), "0016-x.md": (0, note)}) as (fdir, sent, calls):
+            async with board.Board().run_test() as pilot:
+                await open_inbox(pilot)
+                for k in (1, 2):
+                    calls.clear()
+                    sent.state.reset_mock()
+                    sent.deliver.reset_mock()
+                    await open_row(pilot, "n:feat:approve-plan")
+                    self.assertEqual([c[0] for c in calls], ["1_plan.md", "0016-x.md"])
+                    for call in calls:
+                        self.assertIsNot(call[1], threading.main_thread())
+                    path = fdir / f"reviews/plan-{k}.json"
+                    data = json.loads(path.read_text())
+                    self.assertEqual(data["files"], [{"file": "1_plan.md", "annotations": ""},
+                                                     {"file": "adr/0016-x.md", "annotations": note}])
+                    self.assertTrue(data["submitted"])
+                    self.assertEqual((path.stat().st_mode & 0o777, path.parent.stat().st_mode & 0o777),
+                                     (0o600, 0o700))
+                    sent.state.assert_called_once()
+                    self.assertEqual(sent.state.call_args.args,
+                                     (fdir, "answer", "approve-plan", "--", f"reviewed reviews/plan-{k}.json"))
+                    sent.deliver.assert_called_once()
+                    self.assertEqual(sent.deliver.call_args.args[1], f"REVIEW approve-plan reviews/plan-{k}.json")
+                    kwargs = sent.deliver.call_args.kwargs
+                    self.assertEqual((kwargs["to"], kwargs["need_id"], kwargs["brief_kind"], str(kwargs["brief_ref"]),
+                                      kwargs["live"], kwargs["complete"]),
+                                     (ADDR, "approve-plan", "review", str(k), {}, True))
+                self.assertEqual([entry[0] for entry in sent.log], ["state", "deliver"] * 2)
+
+    async def test_plan_review_cancel_sends_nothing(self):
+        cases = (("cancel first", {"1_plan.md": (2, "")}, 1, None),
+                 ("cancel second", {"1_plan.md": (0, "note"), "0016-x.md": (2, "")}, 2, None),
+                 ("webrev error", {"1_plan.md": (1, f"annotate-document not installed {EVIL}")}, 1,
+                  f"annotate-document not installed {EVIL}"))
+        for name, results, files, message in cases:
+            with self.subTest(name), self.plan_feature(results) as (fdir, sent, calls):
+                async with board.Board().run_test() as pilot:
+                    await open_inbox(pilot)
+                    pilot.app.clear_notifications()
+                    await open_row(pilot, "n:feat:approve-plan")
+                    self.assertEqual(len(calls), files)
+                    self.assertFalse((fdir / "reviews").exists())
+                    sent.state.assert_not_called()
+                    sent.deliver.assert_not_called()
+                    if message:
+                        await self.assert_note(pilot, message, "error")
+
+    async def test_plan_review_record_failure_and_no_agterm(self):
+        results = {"1_plan.md": (0, ""), "0016-x.md": (0, "")}
+        with self.plan_feature(results) as (fdir, sent, calls):
+            sent.state.side_effect = lambda *a, **k: state_result("", 1, "state is locked\n")
+            async with board.Board().run_test() as pilot:
+                await open_inbox(pilot)
+                await open_row(pilot, "n:feat:approve-plan")
+                await self.assert_note(pilot, "state is locked", "error")
+                sent.deliver.assert_not_called()
+        with self.plan_feature(results, has=False) as (fdir, sent, calls):
+            async with board.Board().run_test() as pilot:
+                await open_inbox(pilot)
+                await open_row(pilot, "n:feat:approve-plan")
+                await self.assert_note(pilot, "needs agterm")
+                self.assertEqual(calls, [])
+                sent.state.assert_not_called()
 
 
 @unittest.skipIf(board is None, "textual is not installed")
@@ -594,7 +963,7 @@ class ScreensTest(unittest.IsolatedAsyncioTestCase):
                 write(root, "alpha/features/feat/1_plan.md", "plan")
                 await self.assert_notifies(pilot, "p", "agterm refused")
                 for key, text in (("f", "needs agterm"), ("a", "task 13"), ("e", "task 13"), ("R", "task 12"),
-                                  ("x", "task 12"), ("i", "task 10")):
+                                  ("x", "task 12")):
                     await self.assert_notifies(pilot, key, text)
                 jump.assert_not_called()
                 self.assertEqual(screen_name(app), "FeatureScreen")
