@@ -110,12 +110,13 @@ class TaskScreen(FeatureScreenBase):
     def facts(self, task: dict) -> list[str]:
         """The label and value markup lines."""
         stage, repo = task.get("stage") or "todo", repo_name(self.st)
-        pr = board_links.task_cell({"pr": task["pr"]}, repo) if task.get("pr") else "-"
+        number = board_links.pr_number(task.get("pr"))
+        pr = board_links.task_cell({"pr": number}, repo) if task.get("pr") else "-"
         if task.get("pr") and stage in ("merged", "released"):
             pr += " merged"
         elif task.get("pr") and stage in ("pr-review", "testing", "release-ready"):
             pr += f" [{GREEN}]open[/]"
-            if (repo, task["pr"]) in self.app.drafts:
+            if (repo, number) in self.app.drafts:
                 pr += f" [{DIM}]· draft[/]"
         issue = board_links.task_cell({"issue": task["issue"]}, repo) if task.get("issue") else "-"
         sid = task.get("session")
