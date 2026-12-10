@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import stat
 import subprocess
 import tempfile
 import time
@@ -331,6 +332,124 @@ class StateTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout)["tasks"]["1"]["stage"], "todo")
         self.assertEqual([(self.dir / f).stat().st_mtime_ns for f in ("state.json", "state.md")], before)
+
+    def _setup_workspace(self, ws="myws", feat="feat", log_calls=False):
+        fake_bin = self.dir / "fake_bin"
+        fake_bin.mkdir(exist_ok=True)
+        ws_root = self.dir / "workspaces" / ws
+        features_dir = ws_root / "features"
+        fdir = features_dir / feat
+        fdir.mkdir(parents=True, exist_ok=True)
+        (ws_root / "flowy.yaml").write_text("name: " + ws + "\n")
+        call_log = self.dir / "flowy_calls.txt"
+        body = (
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            f"if {log_calls!r}:\n"
+            f"    with open({str(call_log)!r}, 'a') as f:\n"
+            "        f.write(f'{os.environ.get(\"FLOWY_WS\", \"\")}:{\" \".join(sys.argv[1:])}\\n')\n"
+            f"if sys.argv[1:] == ['ws', 'features'] and os.environ.get('FLOWY_WS') == {ws!r}:\n"
+            f"    print({str(features_dir)!r})\n"
+            "    sys.exit(0)\n"
+            "if sys.argv[1:] == ['ws', 'github.token_cmd']:\n"
+            "    print('github.token_cmd not set in flowy.yaml', file=sys.stderr)\n"
+            "    sys.exit(2)\n"
+            "print('unknown workspace', file=sys.stderr)\n"
+            "sys.exit(2)\n"
+        )
+        fake_flowy = fake_bin / "flowy"
+        fake_flowy.write_text(body)
+        fake_flowy.chmod(fake_flowy.stat().st_mode | stat.S_IEXEC)
+        env = dict(os.environ)
+        env["PATH"] = f"{fake_bin}{os.pathsep}{env['PATH']}"
+        return fdir, env, call_log
+
+    def _run_raw(self, *args, env=None, cwd=None):
+        e = dict(os.environ)
+        if env is not None:
+            e = dict(env)
+        return subprocess.run([SCRIPT, *args], capture_output=True, text=True, env=e, cwd=cwd, timeout=20)
+
+    def test_workspace_feature_target_resolution(self):
+        fdir, env, _ = self._setup_workspace("myws", "feat")
+        (fdir / "state.md").write_text(MD)
+        r = self._run_raw("myws", "feat", "init", "--title", "Demo", env=env, cwd=str(self.dir))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+        # Also initialize a reference <feature-dir> to confirm identical updates
+        ref = self.dir / "ref_feat"
+        ref.mkdir()
+        (ref / "state.md").write_text(MD)
+        r_ref = self._run_raw(str(ref), "init", "--title", "Demo", env=env, cwd=str(self.dir))
+        self.assertEqual(r_ref.returncode, 0, r_ref.stderr)
+
+        for cmd_args in (
+            ("stage", "in-progress"),
+            ("phase", "waiting-review"),
+            ("task", "1", "stage=ai-review", "branch=b1", "note=hi"),
+            ("sync",),
+        ):
+            r1 = self._run_raw("myws", "feat", *cmd_args, env=env, cwd=str(self.dir))
+            r2 = self._run_raw(str(ref), *cmd_args, env=env, cwd=str(self.dir))
+            self.assertEqual(r1.returncode, 0, f"{cmd_args}: {r1.stderr}")
+            self.assertEqual(r2.returncode, 0, f"{cmd_args}: {r2.stderr}")
+
+        r_show = self._run_raw("myws", "feat", "show", env=env, cwd=str(self.dir))
+        self.assertEqual(r_show.returncode, 0, r_show.stderr)
+        st_ws = json.loads(r_show.stdout)
+        st_ref = json.loads((ref / "state.json").read_text())
+        self.assertEqual(st_ws["stage"], st_ref["stage"])
+        self.assertEqual(st_ws["phase"], st_ref["phase"])
+        self.assertEqual(st_ws["tasks"]["1"]["stage"], st_ref["tasks"]["1"]["stage"])
+        self.assertEqual(st_ws["tasks"]["1"]["branch"], st_ref["tasks"]["1"]["branch"])
+        self.assertEqual(st_ws["tasks"]["1"]["note"], st_ref["tasks"]["1"]["note"])
+        self.assertEqual((fdir / "state.md").read_text(), (ref / "state.md").read_text())
+
+    def test_existing_dir_takes_precedence_over_workspace(self):
+        _, env, call_log = self._setup_workspace("myws", "feat", log_calls=True)
+        local_dir = self.dir / "myws"
+        local_dir.mkdir()
+        r_init = self._run_raw(str(local_dir), "init", "--title", "LocalDir", env=env, cwd=str(self.dir))
+        self.assertEqual(r_init.returncode, 0, r_init.stderr)
+        if call_log.exists():
+            call_log.unlink()
+
+        r = self._run_raw("myws", "show", env=env, cwd=str(self.dir))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["title"], "LocalDir")
+        self.assertFalse(call_log.exists(), "fake flowy should not be called when argv[1] is an existing directory")
+
+    def test_invalid_workspace_and_missing_feature_errors(self):
+        fdir, env, _ = self._setup_workspace("myws", "feat")
+        # Create a sibling directory outside features/ to verify traversal cannot escape
+        sibling = fdir.parent.parent / "x"
+        sibling.mkdir()
+
+        cases = [
+            ("unknown workspace", ("nope", "feat", "show"), "nope"),
+            ("missing feature", ("myws", "missing", "show"), "missing"),
+            ("absolute traversal", ("myws", "/tmp", "show"), None),
+            ("parent traversal", ("myws", "../x", "show"), None),
+        ]
+        for label, args, needle in cases:
+            with self.subTest(label):
+                r = self._run_raw(*args, env=env, cwd=str(self.dir))
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertEqual(r.stdout, "")
+                self.assertIn("flowy-state: no feature folder", r.stderr)
+                if needle:
+                    self.assertIn(needle, r.stderr)
+
+    def test_missing_command_prints_usage(self):
+        fdir, env, _ = self._setup_workspace("myws", "feat")
+        for label, args in (("workspace+feature", ("myws", "feat")), ("feature-dir", (str(fdir),))):
+            with self.subTest(label):
+                r = self._run_raw(*args, env=env, cwd=str(self.dir))
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertEqual(r.stdout, "")
+                self.assertIn("flowy-state", r.stderr)
+                self.assertIn("sync", r.stderr)
+                self.assertIn("show", r.stderr)
 
 
 if __name__ == "__main__":
