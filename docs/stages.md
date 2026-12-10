@@ -54,6 +54,6 @@ Set with `flowy-state <dir> phase <name>`; shown as `Phase:` in `state.md`.
 
 ## Facts that move state
 
-- `flowy-state <dir> sync` reconciles `state.json` with GitHub PRs recorded on the tasks, session liveness and the feature stage, then regenerates `state.md`.
+- `flowy-state <dir> sync` (or the shorthand `flowy-state <workspace> <feature> [<task>] sync`, where `<task>` scopes PR and liveness checks to one task) reconciles `state.json` with GitHub PRs recorded on the tasks, session liveness and the feature stage, then regenerates `state.md`.
 - The `PostToolUse` hook (`git push`, `gh pr create` on a task branch) runs `sync`; the `SessionEnd` hook runs `stall-branch`.
 - `flowy-task-step branch|state|ship` are the coordinator's mechanical steps; a failure sets `blocked` with a one-line note.
