@@ -1,109 +1,20 @@
-"""The Workspace screen (features grouped Blocked / Processing / Open / Ready) and what the screens share."""
+"""The Workspace screen: its features grouped Blocked / Processing / Open / Ready."""
 from __future__ import annotations
 
 from rich.text import Text
-from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.coordinate import Coordinate
-from textual.screen import Screen
-from textual.widgets import DataTable, Footer, Static
+from textual.widgets import Footer, Static
 
 import agterm
 import board_links
 from board_links import esc
 from board_model import (DEFAULT_STALE_AFTER, LABEL, feature_group, open_needs, task_is_stale)
 
+from .base import REFUSED, BoardScreen, GroupedTable, orchestrator_session, rich_text, session_cell
+from .feature import FeatureScreen
+
 GROUPS = ("blocked", "processing", "open", "ready", "hidden")
-STATUS_GLYPH = {"blocked": "[b red]◆ waiting[/]", "active": "[green]▶ running[/]",
-                "completed": "[yellow]✓ done[/]", None: "[dim]· idle[/]", "closed": "[dim]✕ closed[/]"}
-
-
-def rich_text(markup: str) -> Text:
-    """Rich Text, never a str: Textual would parse a str with its own markup, which esc does not cover."""
-    return Text.from_markup(markup, emoji=False)
-
-
-def orchestrator_session(st: dict) -> str | None:
-    orch = st.get("orchestrator")
-    if isinstance(orch, dict) and orch.get("session"):
-        return orch["session"]
-    return st.get("session")
-
-
-class GroupedTable(DataTable):
-    """A DataTable whose group heading rows (key `g:<group>`) the cursor never lands on."""
-
-    def is_heading(self, row: int) -> bool:
-        return self.ordered_rows[row].key.value.startswith("g:")
-
-    def validate_cursor_coordinate(self, value: Coordinate) -> Coordinate:
-        row, column = super().validate_cursor_coordinate(value)
-        if self.row_count and self.is_heading(row):
-            # the next row in the direction of travel, else the nearest one the other way
-            step = 1 if row >= self.cursor_coordinate.row else -1
-            ahead, behind = (range(row + s, self.row_count if s > 0 else -1, s) for s in (step, -step))
-            row = next((r for r in (*ahead, *behind) if not self.is_heading(r)), row)
-        return Coordinate(row, column)
-
-    def _on_click(self, event: events.Click) -> None:
-        row = event.style.meta.get("row", -1)  # -1 is the column header
-        if row >= 0 and self.is_heading(row):
-            event.prevent_default()  # DataTable would move to the next row and may select it
-            event.stop()
-
-
-class BoardScreen(Screen):
-    """A header, one row-cursor DataTable and a panel for the selected row, rebuilt from the app's model."""
-
-    COLUMNS: tuple = ()
-
-    def on_screen_resume(self) -> None:
-        self.refresh_data()
-
-    def on_data_table_row_highlighted(self, _event) -> None:
-        self.update_panel()
-
-    def on_data_table_row_selected(self, _event) -> None:
-        self.action_open()
-
-    def warn(self, message: str, severity: str = "warning") -> None:
-        """Notify with plain text: dynamic values are never parsed as markup."""
-        self.notify(message, severity=severity, markup=False)
-
-    def current_key(self) -> str | None:
-        t = self.query_one(DataTable)
-        if not t.row_count:
-            return None
-        return t.coordinate_to_cell_key(t.cursor_coordinate).row_key.value
-
-    def fill(self, rows: list[tuple[str, list[str]]], default: str | None = None) -> None:
-        """Replace the table's (key, markup cells) rows, keeping the selected row."""
-        t = self.query_one(DataTable)
-        if not t.columns:
-            t.add_columns(*self.COLUMNS)
-        keep = self.current_key()
-        t.clear()
-        for key, cells in rows:
-            t.add_row(*(rich_text(c) for c in cells), key=key)
-        keys = [key for key, _ in rows]
-        target = keep if keep in keys else default
-        if target in keys:
-            t.move_cursor(row=keys.index(target))
-        self.update_panel()
-
-    def refresh_data(self) -> None:
-        raise NotImplementedError
-
-    def update_panel(self) -> None:
-        raise NotImplementedError
-
-    def action_open(self) -> None:
-        raise NotImplementedError
-
-    def action_toggle_released(self) -> None:
-        self.app.show_released = not self.app.show_released
-        self.refresh_data()
 
 
 class WorkspaceScreen(BoardScreen):
@@ -171,18 +82,7 @@ class WorkspaceScreen(BoardScreen):
         if budget and st["_cost"] > budget * 1.5:
             cost = f"[red]{cost}[/]"
         return [label, stage, f"{done}/{len(tasks)}" if tasks else "-", board_links.feature_cell(st) or "-",
-                self.session_cell(orchestrator_session(st)), cost]
-
-    def session_cell(self, sid: str | None) -> str:
-        if not sid:
-            return "[dim]-[/]"
-        info = self.app.live.get(sid.upper())
-        if agterm.is_live(info):
-            return STATUS_GLYPH.get(info.get("status"), STATUS_GLYPH[None])
-        # a missing session is proven closed only by a complete snapshot; an observed exit always is
-        if info is None and not self.app.live_complete:
-            return "[dim]-[/]"
-        return STATUS_GLYPH["closed"]
+                session_cell(self.app, orchestrator_session(st)), cost]
 
     def current(self) -> dict | None:
         return self.rows.get(self.current_key())
@@ -195,7 +95,7 @@ class WorkspaceScreen(BoardScreen):
             return
         sid = orchestrator_session(st)
         lines = [f"[b]{esc(st['feature'])}[/]  ticket: {esc(st.get('ticket') or '-')}"
-                 f"  orchestrator: {self.session_cell(sid)}  session: {esc(sid or '-')}"
+                 f"  orchestrator: {session_cell(self.app, sid)}  session: {esc(sid or '-')}"
                  f"  updated: {esc(st.get('updated', '-'))}",
                  f"folder: {esc(st['_dir'])}"]
         lines += board_links.detail_links("feature", st)
@@ -207,8 +107,9 @@ class WorkspaceScreen(BoardScreen):
 
     # ---------- actions ----------
     def action_open(self) -> None:
-        if self.current():
-            self.notify("feature screen: task 8")
+        st = self.current()
+        if st:
+            self.app.push_screen(FeatureScreen(st))
 
     def action_jump(self) -> None:
         st = self.current()
@@ -233,7 +134,7 @@ class WorkspaceScreen(BoardScreen):
         if not path.exists():
             self.warn(f"{name} does not exist yet")
         elif not agterm.overlay(path, "markdown"):
-            self.warn("agterm refused the overlay (another one open? ⌘W closes it)", "error")
+            self.warn(REFUSED, "error")
 
     def action_open_link(self) -> None:
         st = self.current()

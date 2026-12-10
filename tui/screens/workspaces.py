@@ -13,7 +13,8 @@ from board_links import esc
 from board_model import (BLOCKED_TASK_STAGES, LABEL, feature_group, open_needs, task_order,
                          workspace_counts)
 
-from .workspace import BoardScreen, WorkspaceScreen, rich_text
+from .base import BoardScreen, rich_text
+from .workspace import WorkspaceScreen
 
 
 def _duration(value: timedelta) -> str:
