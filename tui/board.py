@@ -75,8 +75,9 @@ class Board(App):
 
     def refresh_screens(self) -> None:
         """Rebuild the active screen; the others rebuild when they resume."""
+        # a pushed screen has no widgets until it mounts; it renders on its first resume
         refresh = getattr(self.screen, "refresh_data", None)
-        if refresh:
+        if refresh and self.screen.is_mounted:
             refresh()
 
 

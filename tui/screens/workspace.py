@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 from rich.text import Text
+from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
+from textual.coordinate import Coordinate
 from textual.screen import Screen
 from textual.widgets import DataTable, Footer, Static
 
@@ -27,6 +29,28 @@ def orchestrator_session(st: dict) -> str | None:
     if isinstance(orch, dict) and orch.get("session"):
         return orch["session"]
     return st.get("session")
+
+
+class GroupedTable(DataTable):
+    """A DataTable whose group heading rows (key `g:<group>`) the cursor never lands on."""
+
+    def is_heading(self, row: int) -> bool:
+        return self.ordered_rows[row].key.value.startswith("g:")
+
+    def validate_cursor_coordinate(self, value: Coordinate) -> Coordinate:
+        row, column = super().validate_cursor_coordinate(value)
+        if self.row_count and self.is_heading(row):
+            # the next row in the direction of travel, else the nearest one the other way
+            step = 1 if row >= self.cursor_coordinate.row else -1
+            ahead, behind = (range(row + s, self.row_count if s > 0 else -1, s) for s in (step, -step))
+            row = next((r for r in (*ahead, *behind) if not self.is_heading(r)), row)
+        return Coordinate(row, column)
+
+    def _on_click(self, event: events.Click) -> None:
+        row = event.style.meta.get("row", -1)  # -1 is the column header
+        if row >= 0 and self.is_heading(row):
+            event.prevent_default()  # DataTable would move to the next row and may select it
+            event.stop()
 
 
 class BoardScreen(Screen):
@@ -103,7 +127,7 @@ class WorkspaceScreen(BoardScreen):
 
     def compose(self) -> ComposeResult:
         yield Static("", id="header", markup=False)
-        yield DataTable(cursor_type="row", zebra_stripes=True)
+        yield GroupedTable(cursor_type="row", zebra_stripes=True)
         yield Static("", id="detail")
         yield Footer()
 
@@ -155,8 +179,10 @@ class WorkspaceScreen(BoardScreen):
         info = self.app.live.get(sid.upper())
         if agterm.is_live(info):
             return STATUS_GLYPH.get(info.get("status"), STATUS_GLYPH[None])
-        # only a complete snapshot proves the session is closed
-        return STATUS_GLYPH["closed"] if self.app.live_complete else "[dim]-[/]"
+        # a missing session is proven closed only by a complete snapshot; an observed exit always is
+        if info is None and not self.app.live_complete:
+            return "[dim]-[/]"
+        return STATUS_GLYPH["closed"]
 
     def current(self) -> dict | None:
         return self.rows.get(self.current_key())
@@ -167,10 +193,9 @@ class WorkspaceScreen(BoardScreen):
             text = "" if self.rows else f"No features yet. flowy-feature creates them in workspaces/{self.ws}/features"
             self.query_one("#detail", Static).update(Text(text))
             return
-        orch = st.get("orchestrator")
-        status = (orch.get("status") if isinstance(orch, dict) else None) or "-"
+        sid = orchestrator_session(st)
         lines = [f"[b]{esc(st['feature'])}[/]  ticket: {esc(st.get('ticket') or '-')}"
-                 f"  orchestrator: {esc(status)}  session: {esc(orchestrator_session(st) or '-')}"
+                 f"  orchestrator: {self.session_cell(sid)}  session: {esc(sid or '-')}"
                  f"  updated: {esc(st.get('updated', '-'))}",
                  f"folder: {esc(st['_dir'])}"]
         lines += board_links.detail_links("feature", st)
