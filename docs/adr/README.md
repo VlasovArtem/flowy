@@ -20,6 +20,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0014](0014-update-refresh-only-on-ttys.md) | Run the update refresh only in interactive sessions | Accepted | structure |
 | [0015](0015-task-naming.md) | Derive task identifiers, sub-issue titles, and branch names from one task summary | Accepted | structure |
 | [0016](0016-merged-closed-stages-and-board-actions.md) | Record merge as `merged`, add `closed`, and let the board act through flowy-state | Accepted | structure |
+| [0017](0017-board-inbox-reply-channel.md) | Under agterm, agents ask the developer through the board Inbox | Accepted | structure |
 
 ## Cost levers, by expected effect
 

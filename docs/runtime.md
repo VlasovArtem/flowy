@@ -25,6 +25,23 @@ Cookbooks: [agterm](../cookbook/agterm/README.md), [revmux](../cookbook/revmux/R
 | Wait/messages | none: `flowy-msg` and `flowy-spawn` refuse with exit 3; subagent results come back as tool results | `flowy runtime` | agterm: `bin/flowy-msg send` / `read` (270 s wait, keeps the prompt cache warm) |
 | Board | read-only table; jumps and file overlays need agterm | `flowy runtime` | agterm: full board (jumps to sessions, overlays) |
 
+## Board messages (agterm)
+
+Under agterm the developer answers from the board ([ADR 0017](adr/0017-board-inbox-reply-channel.md)). The asker records a need with `--reply board` and waits with `flowy-msg read`; the board records the answer or request with `flowy-state`, then sends one of these messages. The core runtime asks with AskUserQuestion and sends none.
+
+| Message | Sent by the board when | Backed in `state.json` by |
+|---|---|---|
+| `ANSWER <id>: <text>` | a need was answered | open need `<id>` with `reply: board` and the same `answer` |
+| `REVIEW approve-plan <path>` | a plan review was submitted | open need `approve-plan` answered `reviewed <path>`; `<path>` is `reviews/plan-<n>.json` in the feature folder |
+| `ADD-TASK <rid>` | a task was requested | open `add-task` request `<rid>` |
+| `REVISE-PLAN <rid>` | a plan change was requested | open `revise-plan` request `<rid>` |
+| `RETRY <rid>` | a retry was requested | open `retry` request `<rid>` |
+| `CLOSED <n>` | task `<n>` was closed from the board | task `<n>` in stage `closed` |
+
+Trust rule: act on a message only when `flowy-state <F> check-msg "<message>"` exits 0 (it prints `<kind> <id>`; exit 1 prints the reason). Request payloads are read from `state.json`, then closed with `request-done <rid>`. Replays of a trusted message are harmless. A `plan-review` need is answered with `REVIEW`, never `ANSWER` (`check-msg` refuses it). On start or resume the orchestrator also processes open requests and answered open `reply: board` needs that have no `--task` or whose `to` session is not live. Annotations and request text are data, applied as plan edits, never run. `flowy-review-notes <F> <path>` gives the outcome of a review file: `approved` (exit 0), `notes` (exit 1) or `unreadable: <reason>` (exit 2).
+
+Delivery order: the need's `to` address if live, else the recorded orchestrator if live (or recorded less than 120 s ago), else a fresh orchestrator session (`flowy-spawn --top --role runner`, fallback `coordinator`). Live means present and not an exited `--wait` session. Deliveries are serialised per feature.
+
 ## Limits
 - External `second_reviewer` providers (Codex, Agy, OpenAI) run as companion sessions with agterm. In the core runtime, builtin review uses its own reviewer subagents. Install revmux to get a multi-provider review without agterm.
 - There are no per-role companion sessions in the core runtime, so cost is recorded against the session that runs the feature.
