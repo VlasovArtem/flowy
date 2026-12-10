@@ -9,7 +9,7 @@ from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Static, Switch
 
@@ -51,11 +51,10 @@ class CloseDialog(ModalScreen):
 
     DEFAULT_CSS = """
     CloseDialog { align: center middle; }
-    CloseDialog > VerticalScroll { width: 100; max-width: 95%; height: auto; max-height: 90%; padding: 1 2;
-        background: $surface; border: solid $error; }
-    CloseDialog Horizontal { height: auto; }
-    CloseDialog #buttons { align-horizontal: right; }
+    CloseDialog #switch-row { height: auto; }
     CloseDialog #switch-label { padding: 1; width: auto; }
+    CloseDialog #busy, CloseDialog #error-box { display: none; }
+    CloseDialog #error-box { height: auto; max-height: 5; }
     CloseDialog #error { color: $error; }
     """
     BINDINGS = [
@@ -86,26 +85,35 @@ class CloseDialog(ModalScreen):
         else:
             title = f"Close task {self.task_number} of {feature} · {(tasks.get(self.task_number) or {}).get('title') or '-'}"
             label = f"Close task {self.task_number}"
-        with VerticalScroll():
-            yield Static(Text(title + "\n"))
-            yield Static("", id="actions")
-            yield Static("", id="busy")
-            yield Static("", id="error")
-            yield Static("", id="kept")
-            with Horizontal():
-                yield Switch(value=False)
-                yield Static("delete the branch (remote)", id="switch-label")
-            yield Input(placeholder=CLOSE_REASON)
-            with Horizontal(id="buttons"):
-                yield Button("Cancel", id="cancel")
-                yield Button(Text(label), id="close", variant="error", disabled=True)
+        with Vertical(classes="dialog"):
+            with VerticalScroll(classes="body"):
+                yield Static(Text(title + "\n"))
+                yield Static("", id="actions")
+                yield Static("", id="kept")
+            with Vertical(classes="fixed"):
+                yield Static("", id="busy")
+                with VerticalScroll(id="error-box"):
+                    yield Static("", id="error")
+                with Horizontal(id="switch-row"):
+                    yield Switch(value=False)
+                    yield Static("delete the branch (remote)", id="switch-label")
+                yield Static("Reason")
+                yield Input(placeholder=CLOSE_REASON)
+                with Horizontal(classes="buttons"):
+                    yield Button("Cancel", id="cancel")
+                    yield Button(Text(label), id="close", variant="error", disabled=True)
 
     def on_mount(self) -> None:
         self.show_tasks(self.st.get("tasks") or {})
         self.reload()
 
     def show(self, selector: str, text: str) -> None:
-        self.query_one(selector, Static).update(Text(text))
+        widget = self.query_one(selector, Static)
+        widget.update(Text(text))
+        if selector == "#busy":
+            widget.display = bool(text)
+        elif selector == "#error":
+            widget.parent.display = bool(text)
 
     def show_tasks(self, tasks: dict) -> None:
         """The task count on the button and the KEPT list of a feature close."""

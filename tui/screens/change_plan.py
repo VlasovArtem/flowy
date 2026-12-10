@@ -10,7 +10,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Checkbox, Input, Static, TextArea
+from textual.widgets import Button, Input, SelectionList, Static, TextArea
 
 import agterm
 from board_model import task_order
@@ -61,12 +61,11 @@ class ChangePlanDialog(ModalScreen):
 
     DEFAULT_CSS = """
     ChangePlanDialog { align: center middle; }
-    ChangePlanDialog > VerticalScroll { width: 100; max-width: 95%; height: auto; max-height: 90%; padding: 1 2;
-        background: $surface; border: solid $primary; }
-    ChangePlanDialog Horizontal { height: auto; }
-    ChangePlanDialog Vertical { height: auto; }
+    ChangePlanDialog #tabs { height: auto; }
+    ChangePlanDialog #add-mode { margin-right: 2; }
+    ChangePlanDialog #add, ChangePlanDialog #revise { height: auto; }
     ChangePlanDialog TextArea { height: 8; }
-    ChangePlanDialog #buttons { align-horizontal: right; }
+    ChangePlanDialog SelectionList { height: 6; }
     """
     BINDINGS = [
         Binding("escape", "cancel", "Cancel"),
@@ -84,24 +83,29 @@ class ChangePlanDialog(ModalScreen):
         # every dynamic value goes in as rich Text: Textual would parse a str as its own markup
         tasks = self.st.get("tasks") or {}
         writer = session_cell(self.app, orchestrator_session(self.st))
-        with VerticalScroll():
-            yield Static(Text(f"Change the plan of {self.st['feature']}\n"))
-            with Horizontal():
-                yield Button("a · Add task", id="add-mode")
-                yield Button("e · Revise plan", id="revise-mode")
-            with Vertical(id="add"):
-                yield Input(placeholder="title", id="title")
-                yield Static("what")
-                yield TextArea(id="what")
-                for n in sorted(filter(has_number, tasks), key=task_order):
-                    yield Checkbox(Text(f"depends on task {n}"), name=n)
-                yield Static(rich_text(f"Who writes the task plan: orchestrator session {writer}"))
-                yield Static(Text(WHAT_HAPPENS.format("writes tasks/<n>/0_plan.md")))
-            with Vertical(id="revise"):
-                yield Static("what to change in the plan")
-                yield TextArea(id="text")
-                yield Static(Text(WHAT_HAPPENS.format("revises 1_plan.md")))
-            with Horizontal(id="buttons"):
+        numbers = sorted(filter(has_number, tasks), key=task_order)
+        with Vertical(classes="dialog"):
+            with Vertical(classes="head"):
+                yield Static(Text(f"Change the plan of {self.st['feature']}\n"))
+                with Horizontal(id="tabs"):
+                    yield Button("a · Add task", id="add-mode")
+                    yield Button("e · Revise plan", id="revise-mode")
+            with VerticalScroll(classes="body"):
+                with Vertical(id="add"):
+                    yield Static("Task title")
+                    yield Input(placeholder="title", id="title")
+                    yield Static("What it should do")
+                    yield TextArea(id="what")
+                    if numbers:
+                        yield Static("Depends on")
+                        yield SelectionList(*((f"task {n}", int(n)) for n in numbers))
+                    yield Static(rich_text(f"Who writes the task plan: orchestrator session {writer}"))
+                    yield Static(Text(WHAT_HAPPENS.format("writes tasks/<n>/0_plan.md")))
+                with Vertical(id="revise"):
+                    yield Static("what to change in the plan")
+                    yield TextArea(id="text")
+                    yield Static(Text(WHAT_HAPPENS.format("revises 1_plan.md")))
+            with Horizontal(classes="fixed buttons"):
                 yield Button("Cancel", id="cancel")
                 yield Button("Send", id="send", variant="primary")
 
@@ -138,7 +142,7 @@ class ChangePlanDialog(ModalScreen):
         what = self.query_one("#what", TextArea).text.strip()
         if not (title and what):
             return {}, f"{'what' if title else 'title'} is required"
-        depends = [int(box.name) for box in self.query(Checkbox) if box.value]
+        depends = sorted(n for box in self.query(SelectionList) for n in box.selected)
         return {"title": title, "what": what, "depends_on": depends}, ""
 
     def action_send(self) -> None:
