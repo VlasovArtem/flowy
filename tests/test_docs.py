@@ -178,6 +178,70 @@ class BoardSkillTest(unittest.TestCase):
                 for needle in needles:
                     self.assertIn(needle, row)
 
+    def run_line(self, start):
+        run_section = self.section(SKILL.read_text(), "## 5. Run the tasks", "## 6. Report")
+        found = [l for l in run_section.splitlines() if l.startswith(start)]
+        self.assertEqual(len(found), 1, f"one line starting {start!r} in step 5")
+        return found[0]
+
+    def test_skill_agterm_approval_without_webrev(self):
+        plan = self.section(SKILL.read_text(), "## 3. Plan", "## 4. Task files")
+        bullet = [l for l in plan.splitlines() if l.strip().startswith("- `claude`:")]
+        self.assertEqual(len(bullet), 1)
+        for needle in ("need plan-ok", "--reply board", "--kind question", '--option "Approve"',
+                       '--option "Request changes"', '--option "I edited the file"', "ANSWER plan-ok",
+                       "done plan-ok", "Other"):
+            self.assertIn(needle, bullet[0])
+        self.assertNotIn("board need with id `approve-plan`", bullet[0])
+        for message in ("ADD-TASK <rid>", "REVISE-PLAN <rid>"):
+            for needle in ("`approve-plan`", "`plan-ok`"):
+                self.assertIn(needle, self.message_row(message))
+
+    def test_skill_failed_task_asks_on_board(self):
+        line = self.run_line("FAILED/BLOCKED")
+        for needle in ("need task-<n>", "--reply board", "--kind question", '--option "retry"',
+                       '--option "close task <n>"', '--option "skip"', "notify", "wait",
+                       "`retry` →", "`close task <n>` →", "`skip` →", "tell the user"):
+            self.assertIn(needle, line)
+
+    def test_skill_task_need_goes_to_live_coordinator_or_rerun(self):
+        resume = [l for l in RESUME.read_text().splitlines() if "--task" in l]
+        self.assertEqual(len(resume), 1)
+        for name, text in (("flowy-feature", self.ask_rule()), ("flowy-resume", resume[0])):
+            with self.subTest(skill=name):
+                for needle in ("only when its `to`", "never the orchestrator", "agtermctl tree --json",
+                               "tasks.<n>.session", "ANSWER <n> <k>: <text>", "rerun task"):
+                    self.assertIn(needle, text)
+        for message in ("QUESTION <n> <k>", "ANSWER <id>"):
+            self.assertIn("ANSWER <n> <k>", self.message_row(message))
+        self.assertIn("agtermctl tree", self.message_row("ANSWER <id>"))
+
+    def test_skill_retry_cleans_up(self):
+        row = self.message_row("RETRY <rid>")
+        for needle in ('pr=""', "done task-<n>", "CLOSE <n>", "agtermctl session close"):
+            self.assertIn(needle, row)
+        for first in ("done task-<n>", "agtermctl session close"):
+            self.assertLess(row.index(first), row.index("run it again"))
+
+    def test_skill_add_task_updates_plan(self):
+        row = self.message_row("ADD-TASK <rid>")
+        for needle in ("1_plan.md", "Tasks table", "`Depends on`", "do not start", "approved"):
+            self.assertIn(needle, row)
+        self.assertLess(row.index("Tasks table"), row.index("flowy-analyze"))
+
+    def test_skill_closed_dependents(self):
+        row = self.message_row("CLOSED <n>")
+        for needle in ("not `merged|released|closed`", "remove n from task m's `Depends on`", "done dep-<m>"):
+            self.assertIn(needle, row)
+
+    def test_runtime_board_row(self):
+        rows = [l for l in (ROOT / "docs" / "runtime.md").read_text().splitlines() if l.startswith("| Board |")]
+        self.assertEqual(len(rows), 1)
+        core = rows[0].split("|")[2]
+        self.assertNotIn("read-only", core)
+        for needle in ("drill-down", "sync", "`S`", "answers", "reviews", "agterm"):
+            self.assertIn(needle, core)
+
 
 class VersionDocsTest(unittest.TestCase):
     def test_version_matches_changelog(self):
