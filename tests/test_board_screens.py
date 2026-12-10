@@ -962,8 +962,7 @@ class ScreensTest(unittest.IsolatedAsyncioTestCase):
                 overlay.assert_not_called()
                 write(root, "alpha/features/feat/1_plan.md", "plan")
                 await self.assert_notifies(pilot, "p", "agterm refused")
-                for key, text in (("f", "needs agterm"), ("a", "task 13"), ("e", "task 13"), ("R", "task 12"),
-                                  ("x", "task 12")):
+                for key, text in (("f", "needs agterm"), ("a", "task 13"), ("e", "task 13")):
                     await self.assert_notifies(pilot, key, text)
                 jump.assert_not_called()
                 self.assertEqual(screen_name(app), "FeatureScreen")
@@ -1152,8 +1151,7 @@ class ScreensTest(unittest.IsolatedAsyncioTestCase):
                 await open_task(pilot)
                 for key, text in (("u", "no PR yet"), ("j", "no live session"), ("r", "review.md not written yet"),
                                   ("p", "0_plan.md not written yet"), ("o", "result.md not written yet"),
-                                  ("l", "log.md not written yet"), ("d", "no branch"), ("F", "task 13"),
-                                  ("x", "task 12")):
+                                  ("l", "log.md not written yet"), ("d", "no branch"), ("F", "task 13")):
                     await self.assert_notifies(pilot, key, text)
                 overlay.assert_not_called()
                 jump.assert_not_called()

@@ -12,6 +12,7 @@ from board_links import esc
 from board_model import DEFAULT_STALE_AFTER, stage_cell, task_cost, timeline
 
 from .base import FeatureScreenBase, repo_name, rich_text, session_cell
+from .close import CloseDialog
 
 FILES = {"p": ("0_plan.md", "plan"), "r": ("review.md", "review"), "o": ("result.md", "result"),
          "l": ("log.md", "log")}
@@ -37,7 +38,7 @@ class TaskScreen(FeatureScreenBase):
         Binding("j", "jump", "Session"),
         Binding("u", "open_link", "Open URL"),
         Binding("F", "later('task 13')", "Fix", show=False),
-        Binding("x", "later('task 12')", "Close", show=False),
+        Binding("x", "close", "Close", show=False),
     ]
 
     def __init__(self, st: dict, n: str) -> None:
@@ -93,6 +94,9 @@ class TaskScreen(FeatureScreenBase):
         return lines + ["", "[b]NEXT[/]", NEXT.get(stage, "-")]
 
     # ---------- actions ----------
+    def action_close(self) -> None:
+        self.app.push_screen(CloseDialog(self.st, self.n))
+
     def action_view(self, name: str) -> None:
         self.view_file(self.st["_dir"] / "tasks" / self.n / name, "text" if name == "log.md" else "markdown")
 

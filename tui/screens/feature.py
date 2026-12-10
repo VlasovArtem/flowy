@@ -17,10 +17,12 @@ from board_model import (DEFAULT_STALE_AFTER, feature_header, open_needs, stage_
 
 from .base import (BoardScreen, FeatureScreenBase, GroupedTable, orchestrator_session, repo_name, rich_text,
                    session_cell)
+from .close import CloseDialog, failure, run_state
+from .confirm import ConfirmDialog
 from .task import TaskScreen
 
 GROUPS = {"failed": "FAILED / BLOCKED / STALLED", "active": "ACTIVE", "merged": "MERGED", "hidden": "CLOSED"}
-HINT = "p plan · s specs · S sync now · a add task · e revise plan · f orchestrator · R release · x close"
+HINT = "p plan · s specs · S sync now · a add task · e revise plan · f orchestrator · R release · x close task · X close feature"
 
 
 class FeatureScreen(FeatureScreenBase, BoardScreen):
@@ -40,8 +42,9 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         Binding("a", "later('task 13')", "Add task", show=False),
         Binding("e", "later('task 13')", "Revise plan", show=False),
         Binding("t", "later('task 13')", "Retry", show=False),
-        Binding("R", "later('task 12')", "Release", show=False),
-        Binding("x", "later('task 12')", "Close", show=False),
+        Binding("R", "release", "Release", show=False),
+        Binding("x", "close", "Close task", show=False),
+        Binding("X", "close_feature", "Close feature", show=False),
     ]
 
     def __init__(self, st: dict, task: str | None = None) -> None:
@@ -144,6 +147,39 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         cur = self.current()
         if cur:
             self.open_task_url(cur[1])
+
+    def action_close(self) -> None:
+        """The task under the cursor; with no task row, the feature."""
+        cur = self.current()
+        self.app.push_screen(CloseDialog(self.st, cur[0] if cur else None))
+
+    def action_close_feature(self) -> None:
+        self.app.push_screen(CloseDialog(self.st))
+
+    def action_release(self) -> None:
+        st = self.st
+        if st.get("stage") != "release-ready":
+            self.warn("not release-ready")
+            return
+        tasks = st.get("tasks") or {}
+        lines = [f"task {n} · {tasks[n].get('title') or '-'}: merged → released"
+                 for n in sorted(tasks, key=task_order) if tasks[n].get("stage") == "merged"]
+
+        def confirmed(yes: bool | None) -> None:
+            if yes:
+                self._release(st)
+
+        self.app.push_screen(ConfirmDialog(f"Release {st['feature']}?", lines or ["no task left to release"],
+                                           "Release"), confirmed)
+
+    @work(thread=True)
+    def _release(self, st: dict) -> None:
+        done, why = run_state(st, "release")
+        if done is None or done.returncode != 0:
+            self.app.call_from_thread(self.warn, f"release failed: {why or failure(done)}", "error")
+            return
+        self.app.call_from_thread(self.warn, f"released {st['feature']}", "information")
+        self.app.call_from_thread(self.app.action_refresh)
 
     def action_sync_now(self) -> None:
         self.warn(f"syncing {self.st['feature']}…", "information")
