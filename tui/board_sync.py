@@ -5,11 +5,16 @@ import dataclasses
 import json
 import os
 import subprocess
+import sys
 import threading
 
 import agterm
 import board_links
 from board_model import HIDDEN_STAGES
+
+sys.path.insert(0, str(agterm.ROOT / "bin"))
+
+from flowy_github import TokenError, token_env  # noqa: E402
 
 PR_LIMIT = 500
 GH_LIST = ["--state", "all", "--json", "number,state,mergedAt", "--limit", str(PR_LIMIT)]
@@ -24,8 +29,9 @@ class TickResult:
 
 def repo_of(st: dict) -> tuple[str, str] | None:
     """("-R", owner/name), ("cwd", repo dir), or None when the feature has no repo."""
-    if board_links.repo_ok(st.get("github_repo")):
-        return "-R", st["github_repo"]
+    for name in (st.get("github_repo"), st.get("_github_repo")):  # the workspace's github.repo is the fallback
+        if board_links.repo_ok(name):
+            return "-R", name
     repo = st.get("repo")
     if isinstance(repo, str) and os.path.isdir(repo):
         return "cwd", repo
@@ -46,12 +52,29 @@ def _reason(done: subprocess.CompletedProcess) -> str:
     return lines[-1] if lines else f"exit {done.returncode}"
 
 
-def _list_prs(key: tuple[str, str], run, timeout: int) -> tuple[str, int]:
+def _by_account(group: list[dict], envs: dict, timeout: int) -> list[tuple[dict | None, str, list[dict]]]:
+    """Split one repo's features by gh account: (gh env, token error, features), so no list is shared across
+    accounts. `envs` caches one token lookup per workspace; a failed lookup has no env."""
+    accounts: dict[tuple[str | None, str], tuple[dict | None, str, list[dict]]] = {}
+    for st in group:
+        ws = st.get("_ws") or ""
+        if ws not in envs:
+            try:
+                envs[ws] = token_env(ws, timeout=timeout), ""
+            except (TokenError, OSError, ValueError) as e:
+                envs[ws] = None, " ".join(str(e).split())
+        env, error = envs[ws]
+        account = (env or {}).get("GH_TOKEN"), error
+        accounts.setdefault(account, (env, error, []))[2].append(st)
+    return list(accounts.values())
+
+
+def _list_prs(key: tuple[str, str], env: dict, run, timeout: int) -> tuple[str, int]:
     """(gh's JSON output, number of PRs in it); raises on any failure."""
     kind, repo = key
     by_repo = kind == "-R"
     done = run(["gh", "pr", "list", *(["-R", repo] if by_repo else []), *GH_LIST],
-               cwd=None if by_repo else repo, capture_output=True, text=True, timeout=timeout)
+               cwd=None if by_repo else repo, env=env, capture_output=True, text=True, timeout=timeout)
     if done.returncode != 0:
         raise ValueError(_reason(done))
     return done.stdout, len(json.loads(done.stdout))
@@ -65,10 +88,16 @@ def run_tick(features: list[dict], run=subprocess.run, timeout: int = 60) -> Tic
         return result
     tmpdir = agterm.private_tmpdir()
     try:
-        for n, (key, group) in enumerate(plan.items()):
+        envs: dict = {}
+        lists = [(key, env, error, group) for key, features_of in plan.items()
+                 for env, error, group in _by_account(features_of, envs, timeout)]
+        for n, (key, env, error, group) in enumerate(lists):
             repo = key[1]
+            if error:
+                result.failures.append(f"{repo}: {error}")
+                continue
             try:
-                out, count = _list_prs(key, run, timeout)
+                out, count = _list_prs(key, env, run, timeout)
                 path = os.path.join(tmpdir, f"{n}.json")
                 agterm.write_private(path, out)
             except subprocess.TimeoutExpired:
@@ -108,12 +137,18 @@ class Ticker:
     def __init__(self) -> None:
         self._busy = threading.Lock()
 
-    def try_tick(self, features: list[dict], run=subprocess.run, timeout: int = 60) -> TickResult | str:
-        """The tick's result, or "skipped" when a tick is already running."""
+    def try_tick(self, features: list[dict], run=subprocess.run, timeout: int = 60,
+                 on_start=None) -> TickResult | str:
+        """The tick's result, or "skipped" when a tick is already running. `on_start` is called only for a tick
+        that runs. An unexpected error is the tick's failure, so the next tick retries."""
         if not self._busy.acquire(blocking=False):
             return "skipped"
         try:
+            if on_start:
+                on_start()
             return run_tick(features, run=run, timeout=timeout)
+        except Exception as e:
+            return TickResult(failures=[f"sync: {e}"])
         finally:
             self._busy.release()
 

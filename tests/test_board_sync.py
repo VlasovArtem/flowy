@@ -13,6 +13,7 @@ from tests.helpers import ROOT
 
 sys.path.insert(0, str(ROOT / "tui"))
 
+import agterm  # noqa: E402
 import board_sync  # noqa: E402
 
 GH_LIST = ["--state", "all", "--json", "number,state,mergedAt", "--limit", "500"]
@@ -241,6 +242,88 @@ class SyncTest(unittest.TestCase):
         self.assertTrue(made)
         for d in made:
             self.assertFalse(os.path.exists(d), f"{d} left behind after an error")
+
+    def test_sync_tick_uses_workspace_token(self):
+        """gh runs as each workspace's github.token_cmd account; one repo is never listed once for two accounts."""
+        lookups, gh_envs = [], []
+
+        def run(argv, **kwargs):
+            if kwargs.get("shell"):  # the token_cmd itself: "print-token <ws>"
+                return subprocess.CompletedProcess(argv, 0, f"tok-{argv.split()[-1]}\n", "")
+            argv = [str(a) for a in argv]
+            if argv[1:] == ["ws", "github.token_cmd"]:
+                ws = kwargs["env"]["FLOWY_WS"]
+                lookups.append(ws)
+                return subprocess.CompletedProcess(argv, 0, f"print-token {ws}\n", "")
+            if is_gh(argv):
+                gh_envs.append((gh_repo(argv), (kwargs.get("env") or {}).get("GH_TOKEN")))
+                return subprocess.CompletedProcess(argv, 0, PRS, "")
+            return subprocess.CompletedProcess(argv, 0, "ok\n", "")
+
+        features = [feature("a", _ws="one"), feature("b", _ws="one"), feature("c", _ws="two")]
+        with mock.patch.object(subprocess, "run", run):
+            result = board_sync.run_tick(features, run=run)
+        self.assertEqual(result.failures, [])
+        self.assertEqual(sorted(gh_envs), [("o/r", "tok-one"), ("o/r", "tok-two")])
+        self.assertEqual(sorted(lookups), ["one", "two"], "one token lookup per workspace and tick")
+
+    def test_sync_tick_token_error_is_a_failure(self):
+        gh_calls, state_calls = [], []
+
+        def run(argv, **kwargs):
+            if kwargs.get("shell"):
+                return subprocess.CompletedProcess(argv, 1, "", "not logged in\n")
+            argv = [str(a) for a in argv]
+            if argv[1:] == ["ws", "github.token_cmd"]:
+                if kwargs["env"]["FLOWY_WS"] == "bad":
+                    return subprocess.CompletedProcess(argv, 0, "print-token\n", "")
+                return subprocess.CompletedProcess(argv, 1, "", "flowy: github.token_cmd not set in x\n")
+            (gh_calls if is_gh(argv) else state_calls).append(argv)
+            return subprocess.CompletedProcess(argv, 0, PRS if is_gh(argv) else "ok\n", "")
+
+        features = [feature("a", _ws="bad"), feature("d", repo="o/s", _ws="good")]
+        with mock.patch.object(subprocess, "run", run):
+            result = board_sync.run_tick(features, run=run)
+        self.assertEqual(len(result.failures), 1, result.failures)
+        self.assertTrue(result.failures[0].startswith("o/r: github.token_cmd failed"), result.failures)
+        self.assertEqual([gh_repo(argv) for argv in gh_calls], ["o/s"], "no fall back to the ambient account")
+        self.assertEqual([state_feature(argv) for argv in state_calls], ["d"])
+
+    def test_tick_error_becomes_a_failure(self):
+        ticker = board_sync.Ticker()
+        fake = FakeRun()
+        with mock.patch.object(agterm, "private_tmpdir", side_effect=OSError("no space left")), self.patched(fake):
+            result = ticker.try_tick([feature("a")], run=fake)
+        self.assertEqual(result.failures, ["sync: no space left"])
+        with self.patched(fake):
+            self.assertEqual(ticker.try_tick([feature("a")], run=fake).failures, [])
+
+    def test_sync_tick_falls_back_to_workspace_repo(self):
+        fake = FakeRun()
+        result = self.tick([feature("a"), feature("old", repo="", _github_repo="o/r"),
+                            feature("odd", repo="", _github_repo="bad repo")], fake)
+        self.assertEqual([argv for argv, _ in fake.gh_calls], [["gh", "pr", "list", "-R", "o/r", *GH_LIST]])
+        self.assertEqual(sorted(state_feature(argv) for argv, _ in fake.state_calls), ["a", "old"])
+        self.assertEqual(result.failures, ["odd: no repo"])
+
+    def test_sync_tick_leaves_out_legacy(self):
+        fake = FakeRun()
+        result = self.tick([feature("ancient", repo="", legacy=True)], fake)
+        self.assertEqual(fake.calls, [])
+        self.assertEqual(result.failures, [])
+
+    def test_write_private_tightens_existing_modes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = pathlib.Path(tmp) / "run"
+            parent.mkdir(mode=0o755)
+            path = parent / "answer.md"
+            path.write_text("old")
+            os.chmod(parent, 0o755)
+            os.chmod(path, 0o644)
+            agterm.write_private(str(path), "new")
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(parent.stat().st_mode), 0o700)
+            self.assertEqual(path.read_text(), "new")
 
     def test_sync_now_feature(self):
         fake = FakeRun()

@@ -90,10 +90,13 @@ def private_tmpdir() -> str:
 
 
 def write_private(path: str, text: str) -> None:
-    """Write text to path (0600), creating missing parent dirs as 0700."""
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    """Write text to path, leaving the file 0600 and its parent dir 0700, whether or not they existed."""
+    parent = os.path.dirname(path)
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    os.chmod(parent, 0o700)
     fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
+        os.fchmod(f.fileno(), 0o600)
         f.write(text)
 
 

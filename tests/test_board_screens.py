@@ -4,6 +4,7 @@ import json
 import pathlib
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -12,6 +13,7 @@ from tests.helpers import ROOT, write
 sys.path.insert(0, str(ROOT / "tui"))
 import agterm  # noqa: E402
 import board_model  # noqa: E402
+import board_sync  # noqa: E402
 
 try:
     import textual  # noqa: F401
@@ -100,6 +102,100 @@ async def highlight(pilot, key):
 
 def screen_name(app):
     return type(app.screen).__name__
+
+
+def header(app):
+    return app.screen.query_one("#header", Static)
+
+
+def header_text(app):
+    return header(app).render().plain
+
+
+async def until(pilot, condition):
+    for _ in range(200):
+        if condition():
+            return True
+        await pilot.pause(0.02)
+    return False
+
+
+@unittest.skipIf(board is None, "textual is not installed")
+class SyncHeaderTest(unittest.IsolatedAsyncioTestCase):
+    async def test_result_shown_literally_and_cleared(self):
+        with workspaces({"alpha": {"a": {"stage": "todo"}}}):
+            async with board.Board().run_test() as pilot:
+                await settle(pilot)
+                app = pilot.app
+                self.assertIn("not synced yet", header_text(app))
+                app.on_sync_result(board_sync.TickResult(changes=["a: " + EVIL], failures=["o/r: " + SPACED],
+                                                         warnings=["warn " + EVIL]))
+                await settle(pilot)
+                for screen in ("WorkspacesScreen", "WorkspaceScreen"):
+                    self.assertEqual(screen_name(app), screen)
+                    text = header_text(app)
+                    self.assertIn("last change: a: " + EVIL, text)
+                    self.assertIn("sync failed: o/r: " + SPACED, text)
+                    self.assertIn("warn " + EVIL, text)
+                    if screen == "WorkspacesScreen":
+                        await pilot.press("enter")
+                        await settle(pilot)
+                app.on_sync_result(board_sync.TickResult())
+                await settle(pilot)
+                text = header_text(app)
+                self.assertNotIn("sync failed", text)
+                self.assertNotIn("warn ", text)
+                self.assertIn("last change: a: " + EVIL, text)
+
+    async def test_several_warnings_and_failures_stay_visible(self):
+        with workspaces({"alpha": {"a": {"stage": "todo"}}}):
+            async with board.Board().run_test() as pilot:
+                await settle(pilot)
+                app = pilot.app
+                warnings = [f"PR list truncated at 500 (owner/repository-{n})" for n in range(4)]
+                app.on_sync_result(board_sync.TickResult(changes=["a: task 1: merged"], warnings=warnings,
+                                                         failures=["o/r: timeout", "o/s: timeout"]))
+                await settle(pilot)
+                head = header(app)
+                shown = "".join("".join(s.text for s in head.render_line(y)) for y in range(head.content_size.height))
+                for text in ("o/r: timeout", "o/s: timeout", "repository-0", "repository-3"):
+                    self.assertIn(text, " ".join(shown.split()))
+                self.assertLessEqual(head.size.height, 10)
+
+    async def test_busy_indicator(self):
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def run_tick(features, **kwargs):
+            entered.set()
+            release.wait(10)
+            return board_sync.TickResult()
+
+        with workspaces({"alpha": {"a": {"stage": "todo"}}}), mock.patch.object(board_sync, "run_tick", run_tick):
+            async with board.Board().run_test() as pilot:
+                await settle(pilot)
+                app = pilot.app
+                self.assertNotIn("syncing", header_text(app))
+                app.start_sync()
+                self.assertTrue(await until(pilot, lambda: "syncing…" in header_text(app)), header_text(app))
+                skipped = app.start_sync()
+                self.assertTrue(await until(pilot, lambda: skipped.is_finished))
+                self.assertIn("syncing…", header_text(app))
+                release.set()
+                self.assertTrue(await until(pilot, lambda: "syncing…" not in header_text(app)), header_text(app))
+                self.assertIn("synced 0s ago", header_text(app))
+
+    async def test_tick_error_keeps_board_running(self):
+        boom = mock.patch.object(agterm, "private_tmpdir", side_effect=OSError("no space left"))
+        with workspaces({"alpha": {"a": {"stage": "todo", "github_repo": "owner/repo"}}}), boom, \
+                mock.patch.object(board_sync, "token_env", lambda ws, timeout=None: {}):
+            async with board.Board().run_test() as pilot:
+                await settle(pilot)
+                app = pilot.app
+                app.start_sync()
+                self.assertTrue(await until(pilot, lambda: "sync failed: sync: no space left" in header_text(app)),
+                                header_text(app))
+                self.assertTrue(app.is_running)
 
 
 @unittest.skipIf(board is None, "textual is not installed")
