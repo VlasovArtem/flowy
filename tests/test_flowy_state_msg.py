@@ -63,6 +63,10 @@ class CheckMsgTest(unittest.TestCase):
         self.ok("done", "q1")
         self.rejected("ANSWER q1: Soft")
 
+    def test_check_msg_answer_rejected_for_plan_review(self):
+        self.board_need("approve-plan", "Approve", "--kind", "plan-review")
+        self.rejected("ANSWER approve-plan: Approve")
+
     def test_check_msg_request(self):
         self.assertEqual(self.ok("request", "add-task", json.dumps({"title": "T", "what": "W", "depends_on": []})), "r1")
         self.trusted("ADD-TASK r1")

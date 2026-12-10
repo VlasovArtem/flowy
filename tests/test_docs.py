@@ -190,6 +190,13 @@ class VersionDocsTest(unittest.TestCase):
         self.assertTrue(rows)
         self.assertIn("| Accepted |", rows[0])
 
+    def test_adr_0017_accepted(self):
+        adr = (ROOT / "docs" / "adr" / "0017-board-inbox-reply-channel.md").read_text()
+        self.assertIn("Status: Accepted", adr)
+        rows = [l for l in ADR_README.read_text().splitlines() if "[0017]" in l]
+        self.assertTrue(rows)
+        self.assertIn("| Accepted |", rows[0])
+
     def test_readme_points_to_cookbooks(self):
         readme = (ROOT / "README.md").read_text()
         for s in ("cookbook/agterm", "cookbook/revmux", "cookbook/webrev", "docs/runtime.md"):

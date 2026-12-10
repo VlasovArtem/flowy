@@ -229,6 +229,8 @@ def check_message(st, msg):
             return False, f"no open need {nid}"
         if need.get("reply") != "board":
             return False, f"need {nid} is not answered from the board"
+        if need.get("kind") == "plan-review":
+            return False, f"need {nid} is a plan review, answered only with REVIEW"
         if need.get("answer") != text:
             return False, f"need {nid} has no such answer"
         return True, f"answer {nid}"
