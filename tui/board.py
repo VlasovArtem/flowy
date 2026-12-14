@@ -70,11 +70,16 @@ class Board(App):
         self.set_interval(5, self.action_refresh)
         self.set_interval(10, self.start_sync)
 
-    def signal_status(self, waiting: bool) -> None:
+    def signal_status(self, waiting: bool, live: dict[str, dict] | None = None) -> None:
         """Show on the board's session whether the Inbox is waiting; call it off the UI thread."""
         with self._status_lock:
+            if self._status_closed:
+                return
             state = "blocked" if waiting else "idle"
-            if not self._status_closed and state != self._status and agterm.set_status(state):
+            # agterm may have reset the status (a keypress does), so the snapshot wins over the last write
+            info = (live or {}).get((agterm.ME or "").upper())
+            current = self._status if info is None else info["status"] or "idle"  # omitted when idle
+            if state == current or agterm.set_status(state):
                 self._status = state
 
     def on_unmount(self) -> None:
@@ -97,9 +102,11 @@ class Board(App):
             features = ws["features"]
             ws["stale_after"] = features[0]["_stale_after"] if features else board_model.stale_after(ws["dir"])
             agterm.has_agterm(ws["name"])  # cached here, so jumping runs no subprocess on the UI thread
+        live, complete = agterm.live_snapshot()
         if self.in_agterm:
-            self.signal_status(bool(board_model.inbox_items([st for ws in workspaces for st in ws["features"]])))
-        self.call_from_thread(self.apply, workspaces, *agterm.live_snapshot())
+            waiting = bool(board_model.inbox_items([st for ws in workspaces for st in ws["features"]]))
+            self.signal_status(waiting, live)
+        self.call_from_thread(self.apply, workspaces, live, complete)
 
     def apply(self, workspaces: list[dict], live: dict[str, dict], complete: bool) -> None:
         self.workspaces = workspaces

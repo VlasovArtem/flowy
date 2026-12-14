@@ -65,7 +65,10 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
   show                                         print state.json
 
 Every write also regenerates the Phase: line and the task table of state.md (when present) from
-state.json; all other text of state.md is left alone. Lock wait: FLOWY_STATE_LOCK_TIMEOUT seconds (5);
+state.json; all other text of state.md is left alone. A write that adds an Inbox item (a new or reworded
+need, or a task entering failed, blocked or stalled) also sends a notification: agtermctl notify in an
+agterm workspace, else osascript or notify-send. FLOWY_NOTIFY=off turns it off; a failure only warns on
+stderr and never fails the write. Lock wait: FLOWY_STATE_LOCK_TIMEOUT seconds (5);
 gh and github.token_cmd timeout for sync and close: FLOWY_GH_TIMEOUT seconds (10).
 """
 import copy, datetime, fcntl, functools, hashlib, json, math, os, pathlib, re, shlex, shutil, subprocess, sys, time

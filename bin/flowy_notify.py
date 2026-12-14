@@ -8,6 +8,7 @@ import sys
 
 FLOWY = pathlib.Path(__file__).resolve().parent / "flowy"
 WAITING_STAGES = ("failed", "blocked", "stalled")
+HIDDEN_STAGES = ("released", "closed")  # not in the Inbox, as tui/board_model.py
 
 
 def _open_needs(st: dict) -> dict:
@@ -19,14 +20,17 @@ def _open_needs(st: dict) -> dict:
 
 def new_items(before: dict | None, after: dict) -> list[tuple[str, str]]:
     """(title, body) of the Inbox items of `after` that `before` did not have."""
-    before = before or {}
+    if after.get("stage") in HIDDEN_STAGES:
+        return []
+    if not before or before.get("stage") in HIDDEN_STAGES:
+        before = {}
     title = f"{after.get('feature')} needs you"
     old_needs, old_tasks = _open_needs(before), before.get("tasks") or {}
     items = []
     for nid, need in _open_needs(after).items():
         old = old_needs.get(nid)
         if old is None or old.get("text") != need.get("text") or ("answer" in old and "answer" not in need):
-            items.append((title, str(need.get("text") or "")[:200]))
+            items.append((title, str(need.get("text") or nid)[:200]))
     for n, task in (after.get("tasks") or {}).items():
         stage = task.get("stage")
         if stage in WAITING_STAGES and (old_tasks.get(n) or {}).get("stage") not in WAITING_STAGES:
@@ -62,7 +66,8 @@ def _agterm(title: str, body: str) -> str | None:
     sock = ["--socket", os.environ["AGTERM_SOCKET"]] if os.environ.get("AGTERM_SOCKET") else []
     base = ["agtermctl", "notify", "--title", title]
     why = _run([*base, *target, *sock, "--", body])
-    if why and "--target" in target:  # the session may be gone
+    # the session may be gone; a hung agterm would only time out again
+    if why and "--target" in target and not why.endswith("timed out"):
         why = _run([*base, *sock, "--", body])
     return why
 

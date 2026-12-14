@@ -201,6 +201,13 @@ class CliTest(unittest.TestCase):
                 if mode == "sleep":
                     self.assertLess(elapsed, 15)
 
+    def test_usage_mentions_the_notification(self):
+        usage = subprocess.run([SCRIPT], capture_output=True, text=True, timeout=60)
+        text = " ".join((usage.stdout + usage.stderr).split())
+        for needle in ("Inbox item", "agtermctl notify", "osascript", "notify-send", "FLOWY_NOTIFY=off",
+                       "only warns"):
+            self.assertIn(needle, text)
+
     # AC-10
     def test_notify_off(self):
         self.assertEqual(os.environ.get("FLOWY_NOTIFY"), "off")  # tests/__init__.py silences the suite
@@ -209,7 +216,36 @@ class CliTest(unittest.TestCase):
         self.assertFalse((self.fake / "agterm_calls.jsonl").exists())
 
 
+class NewItemsTest(unittest.TestCase):
+    def test_released_and_closed_features_follow_the_board(self):
+        def st(stage):
+            return {"feature": FEATURE, "stage": stage, "needs": [{"id": "q1", "text": "x"}],
+                    "tasks": {"1": {"stage": "failed"}}}
+
+        empty = {"feature": FEATURE, "stage": "in-progress", "needs": [], "tasks": {}}
+        for hidden in ("released", "closed"):
+            with self.subTest(stage=hidden):
+                self.assertEqual(flowy_notify.new_items(empty, st(hidden)), [])
+                # back in the Inbox: everything it holds is new
+                self.assertEqual(flowy_notify.new_items(st(hidden), st("in-progress")),
+                                 [(TITLE, "x"), (TITLE, "task 1 failed")])
+
+    def test_empty_need_text_uses_the_id(self):
+        after = {"feature": FEATURE, "needs": [{"id": "q1", "text": ""}]}
+        self.assertEqual(flowy_notify.new_items(None, after), [(TITLE, "q1")])
+
+
 class SendTest(unittest.TestCase):
+    def test_hung_agtermctl_is_not_retried(self):
+        with mock.patch.dict(os.environ, {"AGTERM_SESSION_ID": "S1"}), \
+                mock.patch.object(flowy_notify, "runtime", return_value="agterm"), \
+                mock.patch.object(subprocess, "run",
+                                  side_effect=subprocess.TimeoutExpired("agtermctl", 5)) as run, \
+                mock.patch.object(sys, "stderr"):
+            os.environ.pop("FLOWY_NOTIFY", None)
+            flowy_notify.send(pathlib.Path("/nowhere/feature"), [("t", "b")])
+            run.assert_called_once()
+
     # AC-4
     def test_harness_desktop_notifier(self):
         title = body = '-x "q" \\ $(id)'

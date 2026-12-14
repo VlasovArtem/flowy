@@ -85,6 +85,38 @@ class SignalTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(agt.states(), ["blocked", "blocked"])
                 self.assertEqual(list(pilot.app._notifications), [])
 
+    # AC-6
+    async def test_board_status_targets_its_window_and_pane(self):
+        agt = Recorder()
+        with session("B1"), workspaces(spec([need()]), agterm_fn=agt), \
+                mock.patch.object(agterm, "MY_WINDOW", "W1"), \
+                mock.patch.dict(os.environ, {"AGTERM_PANE_ID": "P1"}):
+            async with board.Board().run_test() as pilot:
+                await settle(pilot)
+                self.assertEqual(agt.calls, [("session", "status", "blocked", "--target", "B1",
+                                              "--window", "W1", "--pane-id", "P1")])
+
+    # AC-6
+    async def test_board_restores_a_status_agterm_cleared(self):
+        agt = Recorder()
+        row = {"id": "B1"}  # agterm omits the status of an idle session
+
+        def agterm_fn(*args):
+            if args[:1] == ("tree",):
+                return {"result": {"tree": {"workspaces": [{"sessions": [dict(row)]}]}}}
+            return agt(*args)
+
+        with session("B1"), workspaces(spec([need()]), agterm_fn=agterm_fn):
+            async with board.Board().run_test() as pilot:
+                await settle(pilot)
+                self.assertEqual(agt.states(), ["blocked"])
+                row["status"] = "blocked"
+                await refresh(pilot)
+                self.assertEqual(agt.states(), ["blocked"])
+                del row["status"]  # a keypress reset it
+                await refresh(pilot)
+                self.assertEqual(agt.states(), ["blocked", "blocked"])
+
     # AC-7
     async def test_board_quit_clears_status(self):
         agt = Recorder()
