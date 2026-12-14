@@ -15,6 +15,7 @@ For the implementer: everything needed is here. Do not explore beyond the files 
 <1-3 sentences; ACs covered: AC-1, AC-2>
 
 ## Files
+One literal repo-relative file path per row, in backticks when it has a space; no globs or directories. Kind: `new`, `changed` or `deleted`. A rename is two rows (old `deleted`, new `new`). Generated files are listed like any other. Only these paths can be committed.
 | File | New / changed | What |
 |---|---|---|
 

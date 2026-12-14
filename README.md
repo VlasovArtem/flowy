@@ -176,7 +176,7 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 | `flowy-review` | Runs the code review: `revmux` when installed, else the builtin engine (`engine` prints which). |
 | `flowy-state` | Writes `state.json`, the machine-readable state the board reads (locked, atomic). Includes `sync` and `stall-branch <branch>` (used by the hooks). |
 | `flowy-state-hook.py` | PostToolUse (Bash `git push` / `gh pr create`) and SessionEnd hook: keeps the board state in step with the session through `flowy-state`. Best effort, no model, always exits 0. |
-| `flowy-task-step` | `branch`, `ship`, `state`: the coordinator's mechanical steps (task branch, push + draft PR, stage). Progress goes through `flowy-state`; a failure sets `blocked` with the error as the note. No model. |
+| `flowy-task-step` | `branch`, `commit`, `ship`, `state`: the coordinator's mechanical steps (task branch, commit, push + draft PR, stage). `commit` commits only the plan's Files paths. Progress goes through `flowy-state`; a failure sets `blocked` with the error as the note, except a commit block, which writes no state. No model. |
 | `flowy`, `flowy-setup.py` | `ws` (workspace of the current repo), `list`, `board`, `init`, `workspace add`, `workspace update <name>`, `doctor`, `runtime`, `doc-review`, `report [--since 30d]` (findings per stage and lens across the workspace). |
 | `flowy resume`, `flowy features` | Resume a saved feature on an available account and list active features in the current workspace. |
 | `flowy-pr-comments`, `flowy-pr-post` | Collect unresolved PR feedback, skipping items already handled. Post only the replies marked approved, and never resolve threads. |
@@ -226,7 +226,7 @@ Change it per workspace with `planning:` in flowy.yaml. The caller-trace questio
 ### 3. Task files
 Each task is one PR, testable and reviewable on its own, under about 400 changed lines, and based on the base branch where possible. Each task gets `tasks/<n>/0_plan.md`: exact files, anchors, a "Tests first" table (names, scenarios, expected values) and generation steps. The implementer can work from it without exploring the code.
 
-**Analyze** (before any task runs): `bin/flowy-analyze` checks AC coverage from the specs to the plan, the task plans and their test rows, the task list against the task folders, dependencies (no cycles), and that `changed` files exist in the repo. It is a script with no model and always runs. For medium and high risk multi-task features, analyst `reviewer` agents in tasks mode then check the task plans against the code: anchors and callers, two tasks changing the same file, order of migrations and contracts (1-task features skip the LLM analyst since plan review already covered the scope). A finding that changes the approach goes back to approval.
+**Analyze** (before any task runs): `bin/flowy-analyze` checks AC coverage from the specs to the plan, the task plans and their test rows, the task list against the task folders, dependencies (no cycles), and that `changed` files exist in the repo. For tasks not merged, released or closed, the Files table must have rows, each one literal file path (no globs, directories or multiple paths). It is a script with no model and always runs. For medium and high risk multi-task features, analyst `reviewer` agents in tasks mode then check the task plans against the code: anchors and callers, two tasks changing the same file, order of migrations and contracts (1-task features skip the LLM analyst since plan review already covered the scope). A finding that changes the approach goes back to approval.
 
 ### 4. Task run (`flowy-task`, coordinator)
 flowy-feature fills `coordinator.md` and starts the coordinator with `flowy-spawn --top`.
@@ -237,9 +237,9 @@ The coordinator works through these phases:
 
 1. **Branch** from `origin/<base>`.
 2. **Implementer** companion (role `implementer`).
-3. **RED:** `WRITE-TESTS`. The coordinator checks the tests against the plan's table, then runs `flowy-run unit`. RED counts only if the code compiles and every new test fails on an assertion. It then commits `test(...): failing tests`.
+3. **RED:** `WRITE-TESTS`. The coordinator checks the tests against the plan's table, then runs `flowy-run unit`. RED counts only if the code compiles and every new test fails on an assertion. It then commits `test(...): failing tests` with `flowy-task-step commit`, which commits only the plan's Files paths.
 4. **GREEN:** `IMPLEMENT`. The implementer may change a test's expectations only after `TEST-CHANGE?` is approved.
-5. **Validate:** `flowy-validate --scope full`, then commit.
+5. **Validate:** `flowy-validate --scope full`, then `flowy-task-step commit`, which commits only the plan's Files paths.
 6. **Review** at the plan's level (below). Fixes go through a fixer round and are committed as `review fixes`.
 7. **Ship:** push, `gh pr create --draft --assignee @me`, write `result.md`, render cost, send `TASK-RESULT n DONE pr=<url>`.
 

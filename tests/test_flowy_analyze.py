@@ -1,4 +1,6 @@
+import json
 import pathlib
+import subprocess
 import unittest
 
 from tests.helpers import git_repo, run, write
@@ -32,6 +34,11 @@ x; ACs covered: AC-1, AC-2
 |---|---|---|---|---|---|
 | 1 | AC-1 | tests.test_a.T.test_one | unit | s | e |
 | 2 | AC-2 | tests.test_a.T.test_two | unit | s | e |
+"""
+FILES = """## Files
+| File | New / changed | What |
+|---|---|---|
+| `src/a.py` | changed | x |
 """
 
 
@@ -79,6 +86,59 @@ class FlowyAnalyzeTest(unittest.TestCase):
         rc, out = self.analyze()
         self.assertEqual(rc, 1)
         self.assertIn("FAIL 1_plan.md: the 'Depends on' column has a cycle", out)
+
+    def test_analyze_fails_refused_rows(self):
+        cases = {
+            "no Files section": ("", "Files"),
+            "empty table": ("## Files\n| File | New / changed | What |\n|---|---|---|\n", "Files"),
+            "glob": (FILES.replace("`src/a.py`", "`src/*.py`"), "src/*.py"),
+            "two paths in a cell": (FILES.replace("`src/a.py`", "`src/a.py`, `src/b.py`"), "src/b.py"),
+            "existing directory": (FILES.replace("`src/a.py`", "`src`"), "src"),
+        }
+        for name, (files, named) in cases.items():
+            write(self.feat, "tasks/1/0_plan.md", TASK.replace(FILES, files))
+            for stage in (None, "todo", "implementation", "merged", "released", "closed"):
+                with self.subTest(name, stage=stage):
+                    state = self.feat / "state.json"
+                    state.unlink(missing_ok=True)
+                    if stage:
+                        write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": stage}}}))
+                    rc, out = self.analyze()
+                    failed = [line for line in out if line.startswith("FAIL ")]
+                    if stage in ("merged", "released", "closed"):
+                        self.assertEqual((rc, failed), (0, []), out)
+                    else:
+                        self.assertEqual(rc, 1, out)
+                        self.assertTrue(any(x.startswith("FAIL task 1: ") and named in x for x in failed), out)
+
+    def test_analyze_accepts_path_with_space(self):
+        write(self.feat, "tasks/1/0_plan.md", TASK.replace("`src/a.py`", "`src/a b.py`"))
+        write(self.repo, "src/a b.py", "")
+        rc, out = self.analyze()
+        self.assertEqual(rc, 0, out)
+        (self.repo / "src/a b.py").unlink()
+        rc, out = self.analyze()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAIL task 1: src/a b.py is marked changed but does not exist in the repo", out)
+
+    def test_analyze_accepts_symlink_to_directory(self):
+        (self.repo / "link").symlink_to("src")
+        write(self.feat, "tasks/1/0_plan.md", TASK.replace("`src/a.py`", "`link`"))
+        rc, out = self.analyze()
+        self.assertEqual(rc, 0, out)
+
+    def test_analyze_fails_ignored_untracked_path(self):
+        write(self.repo, ".gitignore", "src/a.py\n")
+        rc, out = self.analyze()
+        self.assertEqual(rc, 1, out)
+        self.assertTrue(any(x.startswith("FAIL task 1: src/a.py") and "ignored" in x for x in out), out)
+        write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": "merged"}}}))
+        rc, out = self.analyze()
+        self.assertEqual(rc, 0, out)
+        (self.feat / "state.json").unlink()
+        subprocess.run(["git", "add", "-f", "src/a.py"], cwd=self.repo, check=True)
+        rc, out = self.analyze()
+        self.assertEqual(rc, 0, out)
 
 
 if __name__ == "__main__":

@@ -11,35 +11,20 @@ Checks:
   - each tasks/<n>/0_plan.md: frontmatter (task, branch, base, review), ACs covered in Goal,
     every covered AC has a row in "Tests first", at most 300 lines
   - each row of "Files": `changed` files exist in the repo, `new` files do not exist yet
+  - for tasks not merged, released or closed (state.json): "Files" has rows, each one literal file path,
+    and no listed file is ignored by git and untracked
 """
+import json
+import os
 import pathlib
 import re
 import subprocess
 import sys
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from flowy_scope import parse_scope, section, table  # noqa: E402
+
 AC = re.compile(r"\bAC-\d+\b")
-
-
-def section(text, heading):
-    """Lines of a `## heading` section (up to the next `## `)."""
-    m = re.search(rf"^##\s+{re.escape(heading)}[^\n]*\n(.*?)(?=^##\s|\Z)", text, re.M | re.S | re.I)
-    return m.group(1) if m else ""
-
-
-def table(body):
-    """Rows of the first markdown table in body, as lists of cells (header and rule skipped)."""
-    rows = []
-    for line in body.splitlines():
-        line = line.strip()
-        if not line.startswith("|"):
-            if rows:
-                break
-            continue
-        cells = [c.strip() for c in line.strip("|").split("|")]
-        if all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c):
-            continue
-        rows.append(cells)
-    return rows[1:] if rows else []
 
 
 def frontmatter(text):
@@ -49,6 +34,18 @@ def frontmatter(text):
         k, _, v = line.partition(":")
         out[k.strip()] = v.strip()
     return out
+
+
+def ignored_paths(root, rows):
+    """Listed paths the commit step refuses as ignored (the rule of flowy-task-step check_scope)."""
+    def git(*args):
+        r = subprocess.run(["git", "--literal-pathspecs", *args], cwd=root, capture_output=True)
+        return set(filter(None, os.fsdecode(r.stdout).split("\0")))
+
+    staged_gone = git("diff", "--cached", "--name-only", "--no-renames", "--diff-filter=D", "-z")
+    present = [p for p, kind in rows.items()
+               if os.path.lexists(root / p) and not (p in staged_gone and "delete" in kind)]
+    return git("ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", *present) if present else set()
 
 
 def main():
@@ -104,6 +101,9 @@ def main():
     if any(cyclic(n) for n in tasks):
         fail("1_plan.md: the 'Depends on' column has a cycle")
 
+    state_p = feat / "state.json"
+    task_states = json.loads(state_p.read_text()).get("tasks", {}) if state_p.is_file() else {}
+
     covered = set()
     for p in sorted(feat.glob("tasks/*/0_plan.md")):
         n, text = p.parent.name, p.read_text()
@@ -124,11 +124,19 @@ def main():
             fail(f"task {n}: {a} has no row in 'Tests first'")
         if not table(section(text, "Tests first")):
             fail(f"task {n}: 'Tests first' table is empty")
-        for r in table(section(text, "Files")):
-            if len(r) < 2 or not r[0]:
+        is_open = task_states.get(n, {}).get("stage") not in ("merged", "released", "closed")
+        rows, errors = parse_scope(text)
+        if is_open:
+            for e in errors:
+                fail(f"task {n}: {e}")
+        ignored = ignored_paths(root, rows) if is_open and root else set()
+        for f, kind in rows.items():
+            if root is None:
                 continue
-            f, kind = r[0].strip("`").strip(), r[1].lower()
-            if root is None or not f or " " in f:
+            if f in ignored:
+                fail(f"task {n}: {f} in Files is ignored by git and untracked: fix .gitignore or the table")
+            if is_open and (root / f).is_dir() and not (root / f).is_symlink():
+                fail(f"task {n}: {f} in Files is a directory, not a file")
                 continue
             exists = (root / f).exists()
             if "new" in kind and exists:
