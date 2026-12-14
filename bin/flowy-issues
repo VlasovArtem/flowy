@@ -2,12 +2,14 @@
 """flowy-issues — plan and create native GitHub parent/sub-issues for a flowy feature."""
 import argparse
 import json
-import os
 import pathlib
 import re
 import shutil
 import subprocess
 import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from flowy_github import TokenError, flowy_ws_get, token_env  # noqa: E402
 
 REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 ISSUE_URL_RE = re.compile(r"/issues/(\d+)\b")
@@ -26,23 +28,6 @@ def workspace_info(fdir):
         ws_dir = resolved.parent.parent
         return ws_dir.name, ws_dir
     return None, None
-
-
-def find_flowy_bin():
-    return shutil.which("flowy") or str(pathlib.Path(__file__).resolve().parent / "flowy")
-
-
-def flowy_ws_get(ws_name, key):
-    """Query `flowy ws <key>` with FLOWY_WS=<ws_name>; returns (rc, stdout)."""
-    if not ws_name:
-        return 1, ""
-    flowy_bin = find_flowy_bin()
-    if not pathlib.Path(flowy_bin).exists() and not shutil.which("flowy"):
-        return 1, ""
-    env = dict(os.environ)
-    env["FLOWY_WS"] = ws_name
-    r = subprocess.run([flowy_bin, "ws", key], capture_output=True, text=True, env=env)
-    return r.returncode, r.stdout.strip()
 
 
 def resolve_repo(ws_name):
@@ -80,18 +65,10 @@ def resolve_labels(ws_dir):
 
 def resolve_token_env(ws_name):
     """Return env dict for `gh`, evaluating github.token_cmd if configured."""
-    env = dict(os.environ)
-    rc, cmd = flowy_ws_get(ws_name, "github.token_cmd")
-    if rc != 0 or not cmd:
-        return env
-    r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
-    if r.returncode != 0:
-        die(f"github.token_cmd failed (exit {r.returncode}): {r.stderr.strip()}")
-    token = r.stdout.strip()
-    if not token:
-        die("github.token_cmd produced empty output")
-    env["GH_TOKEN"] = token
-    return env
+    try:
+        return token_env(ws_name)
+    except TokenError as e:
+        die(str(e))
 
 
 def parse_frontmatter(text):

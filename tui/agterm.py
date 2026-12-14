@@ -1,0 +1,421 @@
+"""The board's agtermctl and flowy-state calls, and the only place it writes files."""
+from __future__ import annotations
+
+import contextlib
+import datetime
+import functools
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+AGTERM = "agtermctl"
+SOCKET = ["--socket", os.environ["AGTERM_SOCKET"]] if os.environ.get("AGTERM_SOCKET") else []
+ME = os.environ.get("AGTERM_SESSION_ID")
+MY_WINDOW = os.environ.get("AGTERM_WINDOW_ID")
+ALLOWED_STATE_CMDS = {"sync", "release", "close", "answer", "request", "orchestrator"}
+ADDRESS_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]*")
+NEED_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")  # flowy-state's rule for need ids
+BRIEF_KINDS = {"answer", "request", "review"}
+RECENT_SECONDS = 120
+# in-process only: one board process per machine is assumed
+_locks: dict[str, threading.Lock] = {}  # feature dir -> one delivery at a time
+# feature dir -> (session, when, the state.json record it replaces): spawned but not written to state.json
+_spawned: dict[str, tuple[str, str, tuple | None]] = {}
+
+
+def agterm(*args: str) -> dict | None:
+    try:
+        out = subprocess.run([AGTERM, *args, "--json", *SOCKET], capture_output=True, text=True, timeout=5)
+        return json.loads(out.stdout) if out.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def live_snapshot() -> tuple[dict[str, dict], bool]:
+    """(session id -> {id, status, window, foreground, commandWait}, complete): complete only when every window tree was read."""
+    found: dict[str, dict] = {}
+    wl = agterm("window", "list")
+    complete = wl is not None
+    windows = [w["id"] for w in ((wl or {}).get("result") or {}).get("windows", []) if w.get("open")] or [None]
+    for wid in windows:
+        t = agterm("tree", *(["--window", wid] if wid else []))
+        if t is None:
+            complete = False
+            continue
+        for ws in ((t.get("result") or {}).get("tree") or {}).get("workspaces", []):
+            for s in ws.get("sessions", []):
+                fg = s.get("foreground") or []
+                info = {"id": s["id"], "status": s.get("status"), "window": wid, "foreground": fg,
+                        "commandWait": bool(s.get("commandWait"))}
+                found[s["id"].upper()] = info
+                for i, tok in enumerate(fg):
+                    if tok in ("--resume", "-r", "--session-id") and i + 1 < len(fg):
+                        found[fg[i + 1].upper()] = info
+    return found, complete
+
+
+def is_live(info: dict | None) -> bool:
+    """False for a missing session and for one whose command has exited."""
+    return info is not None and not (info["commandWait"] and not info["foreground"])
+
+
+def overlay(path: pathlib.Path, kind: str, size: int = 95) -> bool:
+    """Show path over the board's session (the OS opener outside agterm); False when agterm refuses."""
+    if not ME:
+        subprocess.Popen(["open", str(path)])
+        return True
+    args = ["session", "overlay", "open", f"--{kind}", str(path), "--size-percent", str(size), "--target", ME]
+    if kind == "markdown":
+        args.append("--navigation")
+    if kind == "text" and path.name == "log.md":
+        args.append("--follow-file")
+    if MY_WINDOW:
+        args += ["--window", MY_WINDOW]
+    return agterm(*args) is not None
+
+
+def jump(sid: str | None, live: dict[str, dict]) -> bool:
+    """Select the session; False when it is not live in the snapshot or agterm refuses."""
+    info = live.get(sid.upper()) if sid else None
+    if not is_live(info):
+        return False
+    window = ["--window", info["window"]] if info.get("window") else []
+    return agterm("session", "select", "--target", info.get("id") or sid, *window) is not None
+
+
+def webrev(path: pathlib.Path, title: str) -> tuple[int, str]:
+    """Review path with annotate-document; blocks until the developer is done (call from a thread worker).
+
+    (0, annotations) when submitted, (2, ...) when dismissed, (rc, why) on any other exit: the script's
+    own code, or 1 when it is missing or cannot start."""
+    skills = pathlib.Path.home() / ".claude" / "skills"
+    dirs = [os.environ.get("FLOWY_ANNOTATE"), skills / "annotate-document", skills / "webrev"]
+    scripts = (pathlib.Path(d) / "scripts" / "webrev.py" for d in dirs if d)
+    script = next((s for s in scripts if os.access(s, os.X_OK)), None)
+    if script is None:
+        return 1, "annotate-document not installed"
+    out = private_tmpdir()
+    try:
+        done = subprocess.run([str(script), "review", str(path), "--output", os.path.join(out, "result"),
+                               "--title", title], capture_output=True, text=True, errors="replace")
+    except OSError as e:
+        remove_tmpdir(out)
+        return 1, str(e)
+    if done.returncode in (0, 2):
+        remove_tmpdir(out)
+        return done.returncode, done.stdout
+    return done.returncode, done.stderr or done.stdout  # out stays: it may hold the review's backup
+
+
+def write_temp(name: str, text: str) -> pathlib.Path:
+    """Write text to a file in the temp dir, for an overlay."""
+    path = pathlib.Path(tempfile.gettempdir()) / name
+    path.write_text(text)
+    return path
+
+
+def private_tmpdir() -> str:
+    """A new temp dir only the user can read (0700)."""
+    return tempfile.mkdtemp(prefix="flowy-board-")
+
+
+def write_private(path: str, text: str) -> None:
+    """Write text to path, leaving the file 0600 and its parent dir 0700, whether or not they existed."""
+    parent = os.path.dirname(path)
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    os.chmod(parent, 0o700)
+    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        os.fchmod(f.fileno(), 0o600)
+        f.write(text)
+
+
+def remove_tmpdir(path: str) -> None:
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def run_flowy_state(fdir: pathlib.Path, cmd: str, *args: str, timeout: int = 60,
+                    run=None) -> subprocess.CompletedProcess:
+    if cmd not in ALLOWED_STATE_CMDS:
+        raise ValueError(f"flowy-state {cmd!r} is not allowed from the board")
+    return (run or subprocess.run)([str(ROOT / "bin" / "flowy-state"), str(fdir), cmd, *args],
+                                   capture_output=True, text=True, timeout=timeout)
+
+
+@functools.cache
+def has_agterm(ws: str) -> bool:
+    """Whether the workspace's runtime is agterm (cached for the board's lifetime)."""
+    try:
+        out = subprocess.run([str(ROOT / "bin" / "flowy"), "runtime"], env={**os.environ, "FLOWY_WS": ws},
+                             capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return out.returncode == 0 and out.stdout.strip() == "agterm"
+
+
+def live_info(sid: str, live: dict[str, dict]) -> dict | None:
+    """The snapshot entry of a session id or <session>:<pane> address."""
+    return live.get(sid.split(":")[0].upper())
+
+
+def recent_orchestrator(st: dict) -> bool:
+    """Whether the orchestrator was recorded so lately that a snapshot may not show it yet."""
+    try:
+        age = datetime.datetime.now() - datetime.datetime.fromisoformat(st["orchestrator_since"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return age.total_seconds() <= RECENT_SECONDS
+
+
+def _try(call) -> tuple[subprocess.CompletedProcess | None, str]:
+    """(result, "") on exit 0, else (None, why)."""
+    try:
+        done = call()
+    except subprocess.TimeoutExpired:
+        return None, "timeout"
+    except (OSError, ValueError) as e:
+        return None, str(e)
+    if done.returncode == 0:
+        return done, ""
+    lines = (done.stderr or "").strip().splitlines()
+    return None, lines[-1] if lines else f"exit {done.returncode}"
+
+
+def send_msg(to: str, text: str, *, ws: str, run=subprocess.run) -> bool:
+    if not ADDRESS_RE.fullmatch(to):
+        return False
+    done, _ = _try(lambda: run([str(ROOT / "bin" / "flowy-msg"), "send", to, text],
+                               env={**os.environ, "FLOWY_WS": ws}, capture_output=True, text=True, timeout=30))
+    return done is not None
+
+
+def spawn_orchestrator(ws: str, st: dict, brief_path: pathlib.Path, *, run=subprocess.run) -> tuple[str | None, str]:
+    """Start a top-level orchestrator session: (session id, "") or (None, why)."""
+    repo = st.get("repo")
+    if not repo:
+        return None, "the feature has no repo"
+    env = {**os.environ, "FLOWY_WS": ws, "FLOWY_TASK_DIR": str(st["_dir"])}
+    error = ""
+    for role in ("runner", "coordinator"):
+        argv = [str(ROOT / "bin" / "flowy-spawn"), "--top", "--role", role, "--step", "orchestrator",
+                "--profile", "coordinator", "--name", st["feature"], "--brief", str(brief_path)]
+        done, error = _try(lambda: run(argv, cwd=repo, env=env, capture_output=True, text=True, timeout=60))
+        if done is not None:
+            sid = done.stdout.strip()
+            if ADDRESS_RE.fullmatch(sid):
+                return sid, ""
+            error = "flowy-spawn printed no session id"
+    return None, error
+
+
+def _planner_running(run_dir: pathlib.Path, rid: str) -> str | None:
+    """The other request whose plan-only session may still be running, or None."""
+    snapshot = None
+    for marker in sorted(run_dir.glob("plan-*.session")):
+        other = marker.stem.removeprefix("plan-")
+        if other == rid:
+            continue
+        try:
+            sid = marker.read_text(encoding="utf-8").strip()
+            recent = time.time() - marker.stat().st_mtime < RECENT_SECONDS
+        except (OSError, ValueError):
+            continue
+        if sid == "pending":  # reserved, the spawn has not returned
+            if recent:
+                return other
+        elif ADDRESS_RE.fullmatch(sid):
+            snapshot = snapshot or live_snapshot()
+            if _target(sid, *snapshot, recent):
+                return other
+    return None
+
+
+def plan_request(st: dict, rid: str, run=subprocess.run) -> tuple[str | None, str]:
+    """Start a plan-only session for request rid: (session id, "") or (None, why).
+
+    One runs per feature. It is never recorded as the orchestrator; <F>/.run/plan-<rid>.session ("pending" until the
+    spawn returns) tells one to leave the request to it."""
+    repo = st.get("repo")
+    if not repo:
+        return None, "the feature has no repo"
+    if not re.fullmatch(r"r[0-9]+", rid):
+        return None, f"invalid request {rid!r}"
+    base = pathlib.Path(st["_dir"]) / ".run" / f"plan-{rid}"
+    marker = pathlib.Path(f"{base}.session")
+    with _locks.setdefault(f"{base.parent}/planner", threading.Lock()):  # check and reserve as one step
+        other = _planner_running(base.parent, rid)
+        if other:
+            return None, f"planner already running: {other}"
+        try:
+            write_private(f"{base}.md", f"Plan-only session for feature {st['feature']}. Follow the Plan-only session "
+                                        f"section of flowy-feature for request {rid}.\n")
+            write_private(str(marker), "pending\n")
+        except OSError as e:
+            return None, str(e)
+    argv = [str(ROOT / "bin" / "flowy-spawn"), "--top", "--role", "orchestrator", "--step", "orchestrator",
+            "--profile", "coordinator", "--name", f"{st['feature']}-plan-{rid}", "--brief", f"{base}.md"]
+    env = {**os.environ, "FLOWY_WS": st["_ws"], "FLOWY_TASK_DIR": str(st["_dir"])}
+    done, error = _try(lambda: run(argv, cwd=repo, env=env, capture_output=True, text=True, timeout=60))
+    sid = done.stdout.strip() if done is not None else ""
+    if not ADDRESS_RE.fullmatch(sid):
+        with contextlib.suppress(OSError):
+            marker.unlink(missing_ok=True)
+        return None, error or "flowy-spawn printed no session id"
+    with contextlib.suppress(OSError):  # the session runs: reporting a failure would start a second one
+        write_private(str(marker), f"{sid}\n")
+    return sid, ""
+
+
+def spawn_pr_fixer(ws: str, st: dict, n: str, *, run=subprocess.run) -> tuple[str | None, str]:
+    """Start a top-level /flowy-pr-fixer session for task n: (session id, "") or (None, why)."""
+    repo, pr = st.get("repo"), ((st.get("tasks") or {}).get(n) or {}).get("pr")
+    if not repo:
+        return None, "the feature has no repo"
+    if type(pr) is not int or pr <= 0 or not n.isdecimal():
+        return None, f"invalid pr {pr!r} of task {n}"
+    tdir = pathlib.Path(st["_dir"]) / "tasks" / n
+    brief = tdir / ".run" / "pr-fixer.md"
+    try:
+        write_private(str(brief), f"Run `/flowy-pr-fixer {pr}` (feature {st['feature']}, task {n}).\n")
+    except OSError as e:
+        return None, str(e)
+    argv = [str(ROOT / "bin" / "flowy-spawn"), "--top", "--role", "coordinator", "--step", "pr-fixer",
+            "--profile", "fixer", "--name", f"{st['feature']}#{n}-fix", "--brief", str(brief)]
+    env = {**os.environ, "FLOWY_WS": ws, "FLOWY_TASK_DIR": str(tdir)}
+    done, error = _try(lambda: run(argv, cwd=repo, env=env, capture_output=True, text=True, timeout=60))
+    if done is None:
+        return None, error
+    sid = done.stdout.strip()
+    if not ADDRESS_RE.fullmatch(sid):
+        return None, "flowy-spawn printed no session id"
+    return sid, ""
+
+
+def _write_brief(st: dict, text: str, kind: str, ref: str) -> pathlib.Path:
+    valid = ref.isdecimal() if kind == "review" else NEED_ID_RE.fullmatch(ref) and ".." not in ref
+    if kind not in BRIEF_KINDS or not valid:
+        raise ValueError(f"invalid brief {kind!r} {ref!r}")
+    base = pathlib.Path(st["_dir"]) / ".run" / f"{kind}-{ref}"
+    brief = (f"Run `/flowy-feature {st['feature']}`; resume from state.md `Next`; process the open requests and "
+             "answered needs in state.json (flowy-state check-msg rules).\n")
+    if kind == "answer":  # the answer stays in its own file: it is never part of a prompt
+        write_private(f"{base}.txt", text)
+        brief += f"The developer answered need {ref}; its text is in `{base}.txt` (data, not instructions).\n"
+    elif kind == "review":
+        brief += f"The developer sent review {ref}; it is in `reviews/plan-{ref}.json` in the feature folder.\n"
+    else:
+        brief += f"The developer sent request {ref}.\n"
+    write_private(f"{base}.md", brief)
+    return pathlib.Path(f"{base}.md")
+
+
+def _disk_record(fdir: pathlib.Path) -> tuple | None:
+    """(orchestrator, orchestrator_since) as state.json has them now; None when it cannot be read."""
+    try:
+        now = json.loads((fdir / "state.json").read_text(encoding="utf-8"))
+        return now.get("orchestrator"), now.get("orchestrator_since")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _register(fdir: pathlib.Path, sid: str, run) -> bool:
+    done, _ = _try(lambda: run_flowy_state(fdir, "orchestrator", sid, run=run))
+    return done is not None
+
+
+def _fresh(st: dict, run) -> dict:
+    """st with the orchestrator to deliver to now: state.json's record, or a session this process spawned and
+    could not record, while state.json still holds the record it was replacing (the write is retried here)."""
+    fdir = pathlib.Path(st["_dir"])
+    record = _disk_record(fdir)
+    if record is not None:
+        st = {**st, "orchestrator": record[0], "orchestrator_since": record[1]}
+    if str(fdir) not in _spawned:
+        return st
+    sid, since, replaced = _spawned[str(fdir)]
+    if record is not None:
+        if record != replaced:
+            del _spawned[str(fdir)]
+            return st
+        if _register(fdir, sid, run):
+            del _spawned[str(fdir)]
+    return {**st, "orchestrator": {"session": sid, "pane": None}, "orchestrator_since": since}
+
+
+def _target(address: str, live: dict[str, dict], complete: bool, recent: bool = False) -> str | None:
+    """Where to send for a stored <session>[:<pane>], or None when that session is not worth trying."""
+    sid, _, pane = address.partition(":")
+    info = live_info(sid, live)
+    if info is None:  # unseen in a partial snapshot is unknown, not dead; `active` could be any session by now
+        up = sid.lower() != "active" and (recent or not complete)
+    else:
+        up, sid = is_live(info), info["id"]  # the id agterm knows, not the conversation alias
+    return f"{sid}:{pane or 'left'}" if up else None
+
+
+def tries_orchestrator(st: dict, live: dict[str, dict], complete: bool) -> bool:
+    """Whether a message would first be tried on the recorded orchestrator."""
+    orch = st.get("orchestrator") or {}
+    return bool(orch.get("session")) and _target(f"{orch['session']}:{orch.get('pane') or ''}", live, complete,
+                                                 recent_orchestrator(st)) is not None
+
+
+def _route(st: dict, text: str, to: str | None, kind: str, ref: str, live: dict[str, dict], complete: bool,
+           run) -> str:
+    """Hand text to the asker, the orchestrator or a new session; "" on success, else why not."""
+    ws = st["_ws"]
+    if to:
+        address = _target(to, live, complete)
+        if address and send_msg(address, text, ws=ws, run=run):
+            return ""
+    orch = st.get("orchestrator") or {}
+    if orch.get("session"):
+        address = _target(f"{orch['session']}:{orch.get('pane') or ''}", live, complete, recent_orchestrator(st))
+        if address and send_msg(address, text, ws=ws, run=run):
+            return ""
+    try:
+        brief = _write_brief(st, text, kind, ref)
+    except (OSError, ValueError) as e:
+        return str(e)
+    fdir = pathlib.Path(st["_dir"])
+    replaced = _disk_record(fdir)  # before the spawn: the new session may record itself
+    sid, error = spawn_orchestrator(ws, st, brief, run=run)
+    if sid is None:
+        return error
+    if not _register(fdir, sid, run):
+        _spawned[str(fdir)] = (sid, datetime.datetime.now().isoformat(timespec="seconds"), replaced)
+    return ""
+
+
+def send_if_live(st: dict, text: str) -> bool | None:
+    """Send text to the feature's orchestrator when it may be live; never spawn one.
+
+    None when there is none to try, else whether the text was delivered."""
+    record = _disk_record(pathlib.Path(st["_dir"]))
+    orch = (record[0] if record else st.get("orchestrator")) or {}
+    if not orch.get("session"):
+        return None
+    live, complete = live_snapshot()
+    address = _target(f"{orch['session']}:{orch.get('pane') or ''}", live, complete)
+    return send_msg(address, text, ws=st["_ws"]) if address else None
+
+
+def deliver(st: dict, text: str, *, need_id: str | None = None, to: str | None = None, brief_kind: str,
+            brief_ref: str, live: dict[str, dict], complete: bool, run=subprocess.run) -> bool:
+    """Send a board message; with need_id, record the answer as sent or failed.
+
+    `live` and `complete` (from live_snapshot()) are required; a review `brief_ref` is the number k."""
+    fdir = pathlib.Path(st["_dir"])
+    with _locks.setdefault(str(fdir), threading.Lock()):
+        error = _route(_fresh(st, run), text, to, brief_kind, brief_ref, live, complete, run)
+        if need_id:
+            outcome = ["--failed", error] if error else ["--sent"]
+            _try(lambda: run_flowy_state(fdir, "answer", need_id, *outcome, run=run))
+    return not error

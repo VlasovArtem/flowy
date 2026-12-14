@@ -1,0 +1,172 @@
+"""The Task screen: stage timeline, facts and file views."""
+from __future__ import annotations
+
+from rich.text import Text
+from textual import work
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, HorizontalScroll, VerticalScroll
+from textual.widgets import Footer, Static
+
+import agterm
+import board_links
+from board_links import esc
+from board_model import DEFAULT_STALE_AFTER, TIMELINE, task_cost, task_is_stale, timeline
+from theme import BLUE, DIM, GREEN, YELLOW
+
+from .base import FeatureScreenBase, HeaderBar, repo_name, rich_text, session_cell
+from .close import CloseDialog
+
+FILES = {"p": ("0_plan.md", "plan"), "r": ("review.md", "review"), "o": ("result.md", "result"),
+         "l": ("log.md", "log")}
+NEXT = {"todo": "start the task from the feature's orchestrator",
+        "implementation": "wait for the implementer; l shows the log",
+        "ai-review": "wait for the reviewers; r shows the review",
+        "pr-review": "review the PR (u), then merge it",
+        "testing": "test the change, then merge",
+        "release-ready": "merge the PR (u), then release the feature",
+        "merged": "release the feature",
+        "released": "nothing, the task is released",
+        "failed": "read the log (l) and the note, then retry or close",
+        "blocked": "answer what the task waits for",
+        "stalled": "check the session (j) and resume the task",
+        "closed": "nothing, the task is closed"}
+
+
+class TaskScreen(FeatureScreenBase):
+    CSS = f"""
+    TaskScreen VerticalScroll {{ padding: 0 1; }}
+    #timeline {{ height: auto; }}
+    #timeline > Static {{ width: auto; }}
+    #timeline > .step {{ padding: 0 1; border: round $panel; color: {DIM}; }}
+    #timeline > .step.-now {{ border: round {BLUE}; background: $block-cursor-background; color: $foreground;
+        text-style: bold; }}
+    #timeline > .arrow {{ padding: 1 1 0 1; color: {DIM}; }}
+    #boxes {{ height: auto; }}
+    #facts, #files, #note, #next {{ height: auto; padding: 0 1; border: round $panel; }}
+    #facts {{ width: 1fr; }}
+    #files {{ width: 42; margin-left: 1; }}
+    """
+    BINDINGS = [
+        Binding("escape", "app.pop_screen", "Back"),
+        Binding("j", "jump", "Jump to session"),
+        Binding("u", "open_link", "Open PR"),
+        Binding("F", "fix_pr", "Fix PR comments"),
+        Binding("x", "close", "Close task"),
+        *(Binding(key, f"view('{name}')", title.capitalize(), show=False) for key, (name, title) in FILES.items()),
+        Binding("d", "diff", "Diff", show=False),
+        Binding("q", "app.quit", "Quit", show=False),
+    ]
+
+    def __init__(self, st: dict, n: str) -> None:
+        super().__init__(st)
+        self.n = n
+        self._spawning = False
+
+    def compose(self) -> ComposeResult:
+        yield HeaderBar()
+        with VerticalScroll():
+            with HorizontalScroll(id="timeline"):
+                for i in range(len(TIMELINE)):
+                    if i:
+                        yield Static("→", classes="arrow")
+                    yield Static("", classes="step")
+            with Horizontal(id="boxes"):
+                yield Static("", id="facts")
+                yield Static("", id="files")
+            yield Static("", id="note")
+            yield Static("", id="next")
+        yield Footer()
+
+    def task(self) -> dict:
+        return (self.st.get("tasks") or {}).get(self.n) or {}
+
+    def refresh_data(self) -> None:
+        self.reload()
+        task = self.task()
+        self.query_one(HeaderBar).show(self.st["_ws"], self.st["feature"],
+                                       f"#{self.n} {task.get('title') or '-'}")
+        stale = task_is_stale(task, self.app.live, self.app.live_complete,
+                              self.st.get("_stale_after", DEFAULT_STALE_AFTER))
+        for widget, (label, state) in zip(self.query(".step"), timeline(task)):
+            text = Text(f"✓ {label}" if state == "done" else label)
+            if stale and state == "current":
+                text.append(" stale?", style=YELLOW)
+            widget.update(text)
+            widget.set_class(state == "current", "-now")
+        self.box("#facts", self.facts(task))
+        self.box("#files", [f"[b {DIM}]FILES[/]",
+                            *(f"[b]{key}[/]  {name}" for key, (name, _title) in FILES.items()),
+                            f"[b]d[/]  diff [{DIM}]· origin/{esc(task.get('base') or 'master')}…branch[/]"])
+        note = self.query_one("#note", Static)
+        note.display = bool(task.get("note"))
+        if note.display:
+            self.box("#note", [f"[b {DIM}]NOTE[/]", esc(task["note"])])
+        self.box("#next", [f"[b {DIM}]NEXT[/]", self.next_step(task)])
+
+    def box(self, selector: str, lines: list[str]) -> None:
+        self.query_one(selector, Static).update(rich_text("\n".join(lines)))
+
+    def facts(self, task: dict) -> list[str]:
+        """The label and value markup lines."""
+        stage, repo = task.get("stage") or "todo", repo_name(self.st)
+        number = board_links.pr_number(task.get("pr"))
+        pr = board_links.task_cell({"pr": number}, repo) if task.get("pr") else "-"
+        if task.get("pr") and stage in ("merged", "released"):
+            pr += " merged"
+        elif task.get("pr") and stage in ("pr-review", "testing", "release-ready"):
+            pr += f" [{GREEN}]open[/]"
+            if (repo, number) in self.app.drafts:
+                pr += f" [{DIM}]· draft[/]"
+        issue = board_links.task_cell({"issue": task["issue"]}, repo) if task.get("issue") else "-"
+        sid = task.get("session")
+        session = session_cell(self.app, sid) + (f"  {esc(str(sid)[:8])}" if sid else "")
+        cost = task_cost(self.st["_dir"] / "tasks" / self.n)
+        values = {"PR": pr, "issue": issue, "branch": esc(task.get("branch") or "-"),
+                  "base": esc(task.get("base") or "-"), "session": session,
+                  "updated": esc(task.get("updated") or "-"), "cost": "-" if cost is None else f"${cost:.2f}"}
+        return [f"[{DIM}]{label:<9}[/]{value}" for label, value in values.items()]
+
+    def next_step(self, task: dict) -> str:
+        stage, pr = task.get("stage") or "todo", task.get("pr")
+        if stage == "pr-review" and pr:
+            return (f"Run [{BLUE}]/flowy-pr-fixer {esc(pr)}[/] after review comments arrive, "
+                    "or [b]F[/] to start it in a new session.")
+        return NEXT.get(stage, "-")
+
+    # ---------- actions ----------
+    def action_close(self) -> None:
+        self.app.push_screen(CloseDialog(self.st, self.n))
+
+    def action_fix_pr(self) -> None:
+        if not self.task().get("pr"):
+            self.warn("no PR yet")
+        elif not agterm.has_agterm(self.st["_ws"]):
+            self.warn("needs agterm")
+        elif self._spawning:
+            self.warn("PR fixer already starting")
+        else:
+            self._spawning = True
+            self.warn("starting PR fixer…", "information")
+            self._fix_pr(self.st)
+
+    @work(thread=True)
+    def _fix_pr(self, st: dict) -> None:
+        try:
+            sid, error = agterm.spawn_pr_fixer(st["_ws"], st, self.n)
+            message = f"PR fixer started: session {sid}" if sid else f"PR fixer not started: {error}"
+            self.app.call_from_thread(self.warn, message, "information" if sid else "error")
+        finally:
+            self._spawning = False
+
+    def action_view(self, name: str) -> None:
+        self.view_file(self.st["_dir"] / "tasks" / self.n / name, "text" if name == "log.md" else "markdown")
+
+    def action_diff(self) -> None:
+        self.diff_task(self.n, self.task())
+
+    def action_jump(self) -> None:
+        self.jump_task(self.task())
+
+    def action_open_link(self) -> None:
+        self.open_task_url(self.task())

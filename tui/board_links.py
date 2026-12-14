@@ -6,7 +6,16 @@ import subprocess
 import sys
 
 REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+PR_URL_RE = re.compile(r"^https?://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/(\d+)/?$")
 _OPENERS = {"darwin": "open", "linux": "xdg-open"}
+
+
+def esc(value: object) -> str:
+    """Stdlib mirror of rich.markup.escape: value is shown literally inside markup."""
+    out = re.sub(r"(\\*)(\[[a-zA-Z@/#])", lambda m: m.group(1) * 2 + "\\" + m.group(2), str(value))
+    if out.endswith("\\") and not out.endswith("\\\\"):
+        out += "\\"
+    return out
 
 
 def repo_ok(repo: object) -> bool:
@@ -26,6 +35,12 @@ def _pos_int(value: object) -> int | None:
     return None
 
 
+def pr_number(value: object) -> int | None:
+    """The number of a stored `pr`, which older state files hold as a digit string or a pull request URL."""
+    m = PR_URL_RE.fullmatch(str(value))
+    return _pos_int(m.group(1) if m else value)
+
+
 def issue_url(repo: object, n: object) -> str | None:
     """Return GitHub issue URL for valid repo and positive issue number."""
     num = _pos_int(n)
@@ -43,8 +58,8 @@ def pr_url(repo: object, n: object) -> str | None:
 
 
 def _link(url: str | None, text: str) -> str:
-    """Wrap text in Rich [link=...] markup when url is available."""
-    return f"[link={url}]{text}[/link]" if url else text
+    """Escape text and wrap it in Rich [link=...] markup when url is an https one."""
+    return f"[link={url}]{esc(text)}[/link]" if url and url.startswith("https://") else esc(text)
 
 
 def feature_cell(feat: dict | None) -> str:
@@ -67,7 +82,7 @@ def task_cell(task: dict | None, repo: object) -> str:
         return _link(pr_url(repo, pr_num), f"#{pr_num}")
     if issue_num is not None:
         return _link(issue_url(repo, issue_num), f"#{issue_num}")
-    return t.get("branch") or "-"
+    return esc(t.get("branch") or "-")
 
 
 def _detail_line(label: str, num: int | None, url: str | None) -> str | None:

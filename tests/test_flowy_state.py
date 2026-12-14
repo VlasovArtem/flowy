@@ -1,4 +1,5 @@
 """bin/flowy-state: stages, phase command, state.md regeneration, lock timeout (run as a subprocess)."""
+import datetime
 import fcntl
 import importlib.util
 import json
@@ -61,6 +62,7 @@ class StateTest(unittest.TestCase):
     def st(self, *args, env=None, fdir=None):
         e = dict(os.environ)
         e.update(env or {})
+        e = {k: v for k, v in e.items() if v is not None}  # a None value unsets the variable
         try:
             return subprocess.run([SCRIPT, str(fdir or self.dir), *args], capture_output=True, text=True, env=e, timeout=20)
         except subprocess.TimeoutExpired:
@@ -98,6 +100,19 @@ class StateTest(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertEqual(self.state()["tasks"]["1"]["stage"], "stalled")
 
+    def test_stall_branch_skips_finished_feature(self):
+        self.init()
+        self.st("task", "1", "stage=implementation", "branch=b")
+        for stage in ("released", "closed"):
+            with self.subTest(stage=stage):
+                st = self.state()
+                st["stage"] = stage
+                (self.dir / "state.json").write_text(json.dumps(st))
+                before = (self.dir / "state.json").read_text()
+                r = self.st("stall-branch", "b")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual((self.dir / "state.json").read_text(), before)
+
     def test_phase_command(self):
         self.init(MD)
         r = self.st("phase", "waiting-review")
@@ -129,11 +144,11 @@ class StateTest(unittest.TestCase):
 
     def test_unknown_header_left_alone(self):
         self.init(LEGACY_MD)
-        r = self.st("task", "1", "stage=released")
+        r = self.st("task", "1", "stage=merged")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual((self.dir / "state.md").read_text(), LEGACY_MD)
         self.assertTrue(r.stderr.strip(), "expected a warning on stderr")
-        self.assertEqual(self.state()["tasks"]["1"]["stage"], "released")
+        self.assertEqual(self.state()["tasks"]["1"]["stage"], "merged")
 
     def test_no_state_md_is_fine(self):
         self.init()
@@ -450,6 +465,332 @@ class StateTest(unittest.TestCase):
                 self.assertIn("flowy-state", r.stderr)
                 self.assertIn("sync", r.stderr)
                 self.assertIn("show", r.stderr)
+
+    def put_state(self, stages, stage):
+        """Write task stages straight into state.json: released/closed can't be set with `task`."""
+        st = self.state()
+        st["stage"] = stage
+        st["tasks"] = {str(n): {"stage": s, "updated": "2026-01-01T00:00:00"} for n, s in enumerate(stages, 1)}
+        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+
+    def test_stage_refuses_released_closed(self):
+        self.init()
+        self.assertEqual(self.st("task", "1", "stage=todo").returncode, 0)
+        before = (self.dir / "state.json").read_bytes()
+        for args in (("stage", "released"), ("stage", "closed"), ("task", "1", "stage=released"),
+                     ("task", "1", "stage=closed")):
+            with self.subTest(args=args):
+                r = self.st(*args)
+                self.assertEqual(r.returncode, 2, r.stdout)
+                self.assertIn("use release / close", r.stderr)
+                self.assertEqual((self.dir / "state.json").read_bytes(), before)
+        r = self.st("task", "1", "stage=merged")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.state()["tasks"]["1"]["stage"], "merged")
+
+    def test_write_does_not_derive(self):
+        self.init()
+        initial = self.state()["stage"]
+        for n in ("1", "2"):
+            r = self.st("task", n, "stage=merged")
+            self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.state()["stage"], initial)
+
+    def test_release_moves_merged_to_released(self):
+        self.init(MD)
+        self.put_state(["merged", "released", "closed"], "release-ready")
+        r = self.st("release")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "ok")
+        st = self.state()
+        self.assertEqual([st["tasks"][n]["stage"] for n in "123"], ["released", "released", "closed"])
+        self.assertEqual(st["stage"], "released")
+        self.assertNotEqual(st["tasks"]["1"]["updated"], "2026-01-01T00:00:00")
+        _, rows = self.md_rows()
+        self.assertEqual([r_.split("|")[2].strip() for r_ in rows], ["released", "released", "closed"])
+
+    def test_release_refuses_open_task(self):
+        self.init(MD)
+        self.put_state(["merged", "pr-review"], "release-ready")
+        before = (self.dir / "state.json").read_bytes()
+        r = self.st("release")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("not release-ready: task 2 is pr-review", r.stderr)
+        self.assertEqual((self.dir / "state.json").read_bytes(), before)
+
+    def test_release_nothing_to_release(self):
+        self.init()
+        for stages in ([], ["closed", "closed"]):
+            with self.subTest(stages=stages):
+                self.put_state(stages, "in-progress")
+                before = (self.dir / "state.json").read_bytes()
+                r = self.st("release")
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn("nothing to release", r.stderr)
+                self.assertEqual((self.dir / "state.json").read_bytes(), before)
+
+    def test_old_released_state_loads(self):
+        self.init()
+        self.put_state(["released", "released"], "released")
+        r = self.st("need", "x", "y")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([t["stage"] for t in self.state()["tasks"].values()], ["released", "released"])
+
+    def test_task_write_refused_on_closed(self):
+        self.init()
+        self.put_state(["todo", "closed"], "in-progress")
+        before = (self.dir / "state.json").read_bytes()
+        for kv in ("stage=pr-review", "pr=9", "branch=x"):
+            with self.subTest(kv=kv):
+                r = self.st("task", "2", kv)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("task 2 is closed", r.stderr)
+                self.assertEqual((self.dir / "state.json").read_bytes(), before)
+        r = self.st("task", "2", "note=x")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        t = self.state()["tasks"]["2"]
+        self.assertEqual((t["stage"], t["note"]), ("closed", "x"))
+
+    def test_stage_refused_on_closed_feature(self):
+        self.init()
+        self.put_state(["closed"], "closed")
+        before = (self.dir / "state.json").read_bytes()
+        r = self.st("stage", "in-progress")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("feature is closed", r.stderr)
+        self.assertEqual((self.dir / "state.json").read_bytes(), before)
+
+    def test_release_refused_on_closed_feature(self):
+        self.init(MD)
+        self.put_state(["merged", "closed"], "closed")
+        before = [(self.dir / f).read_bytes() for f in ("state.json", "state.md")]
+        r = self.st("release")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("feature is closed", r.stderr)
+        self.assertEqual([(self.dir / f).read_bytes() for f in ("state.json", "state.md")], before)
+
+
+    NO_AGTERM = {"AGTERM_SESSION_ID": None, "AGTERM_PANE_ID": None}
+
+    def ok(self, *args, env=None):
+        r = self.st(*args, env=env)
+        self.assertEqual(r.returncode, 0, f"{args}: {r.stderr}")
+        return r
+
+    def raw_state(self):
+        return (self.dir / "state.json").read_bytes()
+
+    def refused(self, code, *args, env=None):
+        """Run a command that must exit with `code` and leave state.json untouched."""
+        before = self.raw_state()
+        r = self.st(*args, env=env)
+        self.assertEqual(r.returncode, code, f"{args}: {r.stdout}{r.stderr}")
+        self.assertEqual(self.raw_state(), before, args)
+        return r
+
+    def need(self, nid):
+        return next(n for n in self.state()["needs"] if n["id"] == nid)
+
+    def assert_iso(self, value):
+        self.assertRegex(str(value), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$")
+
+    def test_need_options_reply_to_kind(self):
+        self.init()
+        r = self.ok("need", "q1", "soft or hard?", "--option", "Soft (recommended)", "--option", "Hard",
+                    "--reply", "board", "--to", "S1:p1", "--kind", "question", "--task", "2")
+        self.assertEqual(r.stdout.strip(), "ok")
+        n = self.need("q1")
+        self.assertEqual(n["text"], "soft or hard?")
+        self.assertEqual(n.get("options"), ["Soft (recommended)", "Hard"])
+        self.assertEqual((n.get("reply"), n.get("to"), n.get("kind"), n.get("task")), ("board", "S1:p1", "question", "2"))
+        self.assert_iso(n["since"])
+        self.ok("need", "q2", "line1\r\nline2", "--option", "a\nb", "--kind", "plan-review")
+        n = self.need("q2")
+        self.assertEqual((n["text"], n.get("options"), n.get("kind")), ("line1 line2", ["a b"], "plan-review"))
+
+    def test_need_plain_unchanged(self):
+        self.init()
+        for args, task in ((("x", "text"), None), (("y", "--not a flag", "--task", "3"), "3"), (("z", "--kind"), None)):
+            with self.subTest(args=args):
+                r = self.ok("need", *args, env={"AGTERM_SESSION_ID": "S9", "AGTERM_PANE_ID": "p2"})
+                self.assertEqual(r.stdout.strip(), "ok")
+                n = self.need(args[0])
+                self.assertEqual(sorted(n), ["id", "since", "task", "text"])
+                self.assertEqual((n["text"], n["task"]), (args[1], task))
+
+    def test_need_bad_flags(self):
+        self.init()
+        cases = {
+            "kind": ("--kind", "other"),
+            "reply without to": ("--reply", "board"),
+            "to without reply": ("--to", "S1"),
+            "reply value": ("--reply", "mail", "--to", "S1"),
+            "to leading dash": ("--reply", "board", "--to", "-S1"),
+            "to space": ("--reply", "board", "--to", "S1 p1"),
+            "unknown flag": ("--colour", "red"),
+            "option without value": ("--option",),
+            "task without value": ("--task",),
+        }
+        for name, flags in cases.items():
+            with self.subTest(name=name):
+                r = self.refused(2, "need", "q1", "text", *flags, env=self.NO_AGTERM)
+                self.assertIn("flowy-state:", r.stderr)
+                if name == "reply without to":
+                    self.assertIn("--reply board needs --to or an agterm session", r.stderr)
+
+    def test_need_id_rejected(self):
+        self.init()
+        for nid in ("../x", "a/b", "a b", "a" * 65, "a..b"):
+            for args in (("need", nid, "text"), ("answer", nid, "text"), ("done", nid)):
+                with self.subTest(args=args):
+                    r = self.refused(2, *args)
+                    self.assertIn("flowy-state:", r.stderr)
+        self.ok("need", "a" * 64, "text")
+        self.ok("need", "A.b_c-1", "text")
+
+    def test_need_reply_default_to(self):
+        self.init()
+        self.ok("need", "q1", "text", "--reply", "board",
+                env={"AGTERM_SESSION_ID": "S9", "AGTERM_PANE_ID": "p2"})
+        n = self.need("q1")
+        self.assertEqual((n.get("reply"), n.get("to")), ("board", "S9:p2"))
+
+    def test_answer_stores_and_keeps_need(self):
+        self.init()
+        self.ok("need", "q1", "soft or hard?")
+        r = self.ok("answer", "q1", "Soft — keep 30 days")
+        self.assertEqual(r.stdout, "Soft — keep 30 days\n")
+        n = self.need("q1")
+        self.assertEqual((n["text"], n["answer"]), ("soft or hard?", "Soft — keep 30 days"))
+        self.assert_iso(n["answered"])
+
+    def test_answer_unknown_id(self):
+        self.init()
+        self.ok("need", "q1", "text")
+        for args in (("nope", "x"), ("nope", "--sent"), ("nope", "--failed", "boom")):
+            with self.subTest(args=args):
+                r = self.refused(1, "answer", *args)
+                self.assertIn("no need nope", r.stderr)
+
+    def test_answer_delivery_flags(self):
+        self.init()
+        self.ok("need", "q1", "text")
+        self.ok("answer", "q1", "yes")
+        answered = self.need("q1")["answered"]
+        r = self.ok("answer", "q1", "--failed", "boom")
+        self.assertEqual(r.stdout.strip(), "ok")
+        n = self.need("q1")
+        self.assertEqual((n["delivery"], n["delivery_error"], n["answer"], n["answered"]),
+                         ("failed", "boom", "yes", answered))
+        r = self.ok("answer", "q1", "--sent")
+        self.assertEqual(r.stdout.strip(), "ok")
+        n = self.need("q1")
+        self.assertEqual((n["delivery"], n["answer"]), ("sent", "yes"))
+        self.assertNotIn("delivery_error", n)
+        self.ok("answer", "q1", "--failed", "again")
+        self.ok("answer", "q1", "no")  # a new answer is not delivered yet
+        n = self.need("q1")
+        self.assertEqual(n["answer"], "no")
+        self.assertNotIn("delivery", n)
+        self.assertNotIn("delivery_error", n)
+        for args in (("q1",), ("q1", "--failed")):
+            with self.subTest(args=args):
+                self.refused(2, "answer", *args)
+
+    def test_answer_after_double_dash_is_text(self):
+        self.init()
+        self.ok("need", "q1", "text")
+        for text in ("--sent", "--failed", "plain"):
+            with self.subTest(text=text):
+                r = self.ok("answer", "q1", "--", text)
+                self.assertEqual(r.stdout, f"{text}\n")
+                n = self.need("q1")
+                self.assertEqual(n["answer"], text)
+                self.assertNotIn("delivery", n)
+        for args in (("q1", "--"), ("q1", "--", "a", "b")):
+            with self.subTest(args=args):
+                self.refused(2, "answer", *args)
+
+    def test_answer_overwrite(self):
+        self.init()
+        self.ok("need", "q1", "text")
+        self.ok("answer", "q1", "first")
+        self.ok("answer", "q1", "second")
+        self.assertEqual(self.need("q1")["answer"], "second")
+        self.assertEqual(len(self.state()["needs"]), 1)
+
+    def test_answer_prints_normalised_text(self):
+        self.init()
+        self.ok("need", "q1", "text")
+        r = self.ok("answer", "q1", "  one\ntwo\r\n\r\nthree\n")
+        self.assertEqual(r.stdout, "one two three\n")
+        self.assertEqual(self.need("q1")["answer"], "one two three")
+
+    def test_request_add_and_done(self):
+        self.init()
+        self.ok("task", "1", "stage=todo")
+        self.ok("task", "2", "stage=failed")
+        payload = {"title": "T", "what": "W", "depends_on": [2]}
+        r = self.ok("request", "add-task", json.dumps(payload))
+        self.assertEqual(r.stdout, "r1\n")
+        req = self.state()["requests"][0]
+        self.assertEqual((req["id"], req["kind"], req["payload"], req["status"]), ("r1", "add-task", payload, "open"))
+        self.assert_iso(req["since"])
+        self.assertEqual(self.ok("request", "revise-plan", '{"text":"split task 1"}').stdout, "r2\n")
+        self.assertEqual(self.ok("request", "retry", '{"task":2}').stdout, "r3\n")
+        r = self.ok("request-done", "r1")
+        self.assertEqual(r.stdout.strip(), "ok")
+        self.assertEqual([(q["id"], q["status"]) for q in self.state()["requests"]],
+                         [("r1", "done"), ("r2", "open"), ("r3", "open")])
+
+    def test_request_validates_payload(self):
+        self.init()
+        self.ok("task", "1", "stage=todo")
+        bad = [
+            ("add-task", '{"what":"W","depends_on":[]}'),
+            ("add-task", '{"title":"T","what":"","depends_on":[]}'),
+            ("add-task", '{"title":"T","what":"W","depends_on":[9]}'),
+            ("add-task", '{"title":"T","what":"W","depends_on":[1,1]}'),
+            ("add-task", '{"title":"T","what":"W","depends_on":"1"}'),
+            ("add-task", '{"title":"T","what":"W","depends_on":["1"]}'),
+            ("add-task", '{"title":"T","what":"W","depends_on":[true]}'),
+            ("add-task", "not json"),
+            ("add-task", "[1]"),
+            ("revise-plan", "{}"),
+            ("revise-plan", '{"text":""}'),
+            ("retry", '{"task":9}'),
+            ("retry", '{"task":1}'),  # todo is not retryable
+            ("bogus", '{"text":"x"}'),
+        ]
+        for kind, payload in bad:
+            with self.subTest(kind=kind, payload=payload):
+                r = self.refused(2, "request", kind, payload)
+                self.assertIn("flowy-state:", r.stderr)
+                self.assertNotIn("unknown command", r.stderr)
+        for stage in ("blocked", "stalled"):
+            with self.subTest(stage=stage):
+                self.ok("task", "1", f"stage={stage}")
+                self.refused(2, "request", "retry", '{"task":"1"}')
+                self.ok("request", "retry", '{"task":1}')
+
+    def test_request_done_bad_id(self):
+        self.init()
+        r = self.refused(2, "request-done", "x1")
+        self.assertIn("flowy-state:", r.stderr)
+        self.assertNotIn("unknown command", r.stderr)
+        r = self.refused(1, "request-done", "r9")
+        self.assertIn("no request r9", r.stderr)
+
+    def test_orchestrator_since(self):
+        self.init()
+        self.assertNotIn("orchestrator_since", self.state())
+        before = datetime.datetime.now().isoformat(timespec="seconds")
+        self.ok("orchestrator", "S1", "p1")
+        st = self.state()
+        self.assertIn("orchestrator_since", st)
+        self.assert_iso(st["orchestrator_since"])
+        self.assertTrue(before <= st["orchestrator_since"] <= st["updated"], st["orchestrator_since"])
+        self.assertEqual(st["orchestrator"], {"session": "S1", "pane": "p1"})
 
 
 if __name__ == "__main__":

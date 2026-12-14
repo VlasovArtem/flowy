@@ -1,14 +1,15 @@
 """Unit tests for tui/board_links.py (stdlib-only, no Textual required)."""
 import ast
 import importlib.util
+import re
 import subprocess
 import unittest
 from unittest import mock
 
+from tests import test_board_screens as screens
 from tests.helpers import ROOT
 
 BOARD_LINKS_PATH = ROOT / "tui" / "board_links.py"
-BOARD_PATH = ROOT / "tui" / "board.py"
 
 
 def load_board_links():
@@ -16,6 +17,24 @@ def load_board_links():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def _write_call(node):
+    """The name of the file-changing operation `node` is, or None."""
+    if isinstance(node, ast.Attribute):
+        dotted = f"{node.value.id}.{node.attr}" if isinstance(node.value, ast.Name) else node.attr
+        if dotted in ("os.replace", "shutil.rmtree") or node.attr == "write_text":
+            return dotted
+    if isinstance(node, ast.ImportFrom) and node.module in ("os", "shutil"):
+        return next((a.name for a in node.names if a.name in ("replace", "rmtree")), None)
+    if isinstance(node, ast.Call):
+        func = node.func
+        if getattr(func, "id", getattr(func, "attr", None)) == "open":
+            for arg in [*node.args, *(k.value for k in node.keywords if k.arg == "mode")]:
+                value = getattr(arg, "value", None)
+                if isinstance(value, str) and re.fullmatch(r"[rwaxbt+]+", value) and set(value) & set("wa"):
+                    return "open"
+    return None
 
 
 class BoardLinksTest(unittest.TestCase):
@@ -137,20 +156,42 @@ class BoardLinksTest(unittest.TestCase):
         failing_popen = mock.Mock(side_effect=OSError("missing opener"))
         self.assertFalse(self.bl.open_url(url, platform="darwin", popen=failing_popen))
 
+    def test_link_only_https(self):
+        link = self.bl._link
+        for url, text in (("file:///etc/passwd", "x"), ("javascript:x", "y"), ("http://example.com", "z"),
+                          ("HTTPS.evil://x", "w"), (None, "n")):
+            with self.subTest(url=url):
+                self.assertEqual(link(url, text), text)
+                self.assertEqual(link(url, "[b]"), "\\[b]")
+        url = "https://github.com/o/r/pull/1"
+        self.assertEqual(link(url, "[b]"), f"[link={url}]\\[b][/link]")
+        self.assertEqual(self.bl.task_cell({"branch": "[red]x"}, "o/r"), "\\[red]x")
+
     def test_board_stays_read_only(self):
         links_src = BOARD_LINKS_PATH.read_text(encoding="utf-8")
-        board_src = BOARD_PATH.read_text(encoding="utf-8")
         self.assertNotIn("write_text", links_src, "tui/board_links.py must not write files")
         self.assertNotIn("state.json", links_src, "tui/board_links.py must not touch state.json")
-        for name, src in (("tui/board_links.py", links_src), ("tui/board.py", board_src)):
-            tree = ast.parse(src)
+        agterm_tree = ast.parse((ROOT / "tui" / "agterm.py").read_text(encoding="utf-8"))
+        allowed = next(ast.literal_eval(n.value) for n in agterm_tree.body
+                       if isinstance(n, ast.Assign) and n.targets[0].id == "ALLOWED_STATE_CMDS")
+        self.assertEqual(allowed, {"sync", "release", "close", "answer", "request", "orchestrator"})
+        paths = sorted((ROOT / "tui").rglob("*.py"))
+        self.assertLessEqual({"agterm.py", "board.py", "board_model.py", "board_links.py", "board_sync.py"},
+                             {p.name for p in paths})
+        for path in paths:
+            name = path.relative_to(ROOT).as_posix()
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            # docstrings and other bare strings may mention anything
+            prose = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}
             for node in ast.walk(tree):
-                if isinstance(node, ast.Call):
-                    for sub in ast.walk(node):
-                        if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
-                            self.assertNotEqual(sub.value, "gh", f"{name} must not invoke gh")
-                            self.assertNotIn("flowy-state", sub.value, f"{name} must not invoke flowy-state")
-            self.assertNotIn("os.replace", src, f"{name} must not atomically write state.json")
+                where = f"{name}:{getattr(node, 'lineno', 0)}"
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in prose:
+                    if name != "tui/board_sync.py":
+                        self.assertNotEqual(node.value, "gh", f"{where}: only tui/board_sync.py runs gh")
+                    if name != "tui/agterm.py":
+                        self.assertNotIn("flowy-state", node.value, f"{where}: only tui/agterm.py runs flowy-state")
+                if name != "tui/agterm.py":
+                    self.assertIsNone(_write_call(node), f"{where}: only tui/agterm.py may write")
 
     def test_open_url_no_link_noop(self):
         self.assertIsNone(self.bl.primary_url("feature", {}))
@@ -162,6 +203,24 @@ class BoardLinksTest(unittest.TestCase):
         self.assertFalse(self.bl.open_url(None, platform="darwin", popen=popen))
         self.assertFalse(self.bl.open_url("", platform="darwin", popen=popen))
         popen.assert_not_called()
+
+
+@unittest.skipIf(screens.board is None, "textual is not installed")
+class BoardLinkRenderingTest(unittest.IsolatedAsyncioTestCase):
+    async def test_feature_row_link(self):
+        spec = {"alpha": {"linked": {"issue": 54, "github_repo": "owner/repo"},
+                          "bad": {"issue": 55, "github_repo": "bad repo"}}}
+        with screens.workspaces(spec):
+            async with screens.board.Board().run_test() as pilot:
+                await screens.settle(pilot)
+                await pilot.press("enter")
+                await screens.settle(pilot)
+                linked = screens.cell(pilot.app, "f:linked", screens.LINK)
+                self.assertEqual(linked.plain, "#54")
+                self.assertIn("https://github.com/owner/repo/issues/54", " ".join(str(s.style) for s in linked.spans))
+                plain = screens.cell(pilot.app, "f:bad", screens.LINK)
+                self.assertEqual(plain.plain, "#55")
+                self.assertNotIn("https://", " ".join(str(s.style) for s in plain.spans))
 
 
 if __name__ == "__main__":

@@ -345,23 +345,38 @@ Requirements: see Install.
 
 ## Board (`flowy board`)
 
-A terminal board (Textual) of every feature and task and the stage it is in. v1 is read-only: it never writes state and never messages a session. Start it in its own agterm session:
+A terminal board (Textual) of every feature and task and the stage it is in. It drills down from workspaces to features to tasks, and its Inbox collects what waits on you. It writes state only through `flowy-state` (your answers, sync) and sends your answers to the asking session ([ADR 0017](docs/adr/0017-board-inbox-reply-channel.md)). Start it in its own agterm session:
 
 ```sh
 agtermctl session new --name flowy-board --command "$HOME/git/flowy/bin/flowy board"
 ```
 
-The first run creates `.venv/` with Textual. It refreshes every 5 s from `workspaces/*/features/*/state.json` (feature names get a `<workspace>:` prefix once there is more than one workspace), the cost snapshots and the live agterm tree.
+The first run creates `.venv/` with Textual. It refreshes every 5 s from `workspaces/*/features/*/state.json`, the cost snapshots and the live agterm tree.
+
+| Screen | Shows |
+|---|---|
+| Workspaces | counts per workspace and what the selected one waits on you for |
+| Workspace | its features grouped Blocked / Processing / Open / Ready |
+| Feature | its tasks grouped Failed / Active / Merged |
+| Task | one task: its files and the next step |
+| Inbox | the workspace's plan reviews, questions and failed tasks; answer a question or review a plan here |
 
 | Stage list | Stages |
 |---|---|
-| Feature | To Do → Planning → Decomposition → In progress → Release Ready → Released |
-| Task | To Do → Implementation → AI review → PR review → Testing → Release Ready → Released; problem stages Failed, Blocked and Stalled |
+| Feature | To Do → Planning → Decomposition → In progress → Release Ready → Released; or Closed |
+| Task | To Do → Implementation → AI review → PR review → Testing → Release Ready → Merged → Released; problem stages Failed, Blocked and Stalled; or Closed |
 
-- **● Needs you:** anything an agent waits on you for (plan approval, a question, PR replies, a failed task). These rows sort to the top and fold open; `!` shows only them.
+A merged PR makes its task `merged`; `released` is set only by `flowy-state <feature> release`.
+
+- **● Needs you:** anything an agent waits on you for (plan approval, a question, PR replies, a failed task). `!` on the Workspaces screen shows only the workspaces that have some.
 - **`stale?`:** appended to the Stage of a task in Implementation or AI review when its registered session is known dead (absent from a complete agterm snapshot, or exited at a prompt) and its `updated` is older than `board.stale_after` (default 30m, set per workspace in `flowy.yaml`; read again on every refresh). Display only: the stored stage and state files are never changed.
+- **Panels:** the Workspaces panel lists the linked workspaces and the budget line of the open features. On the Task screen an open PR that is still a draft reads `open · draft` (known after an auto-sync tick).
 - **Session column:** the agterm status of the orchestrator or coordinator: ◆ waiting, ▶ running, ✓ done, ✕ closed.
-- **Keys:** `enter` folds a feature or jumps to a task's session · `p` plan · `s` specs · `r` review · `o` result · `l` log (following) · `c` cost · `d` diff vs base · `h` show released · `g` refresh · `q` quit. Files open as agterm overlays (⌘W closes them).
+- **Navigation:** `enter` opens the selected row, `esc` goes back, `i` opens the Inbox, `g` refreshes, `q` quits. `h` shows released or closed items. `/` on the Workspaces screen filters by workspace name (`esc` clears it).
+- **Files:** `p` plan · `s` specs · `c` cost on the Workspace screen; `p` plan · `s` specs on the Feature screen; `p` plan · `r` review · `o` result · `l` log (following) on the Task screen. `d` diffs vs base (Feature and Task), `u` opens the PR or issue. Files open as agterm overlays (⌘W closes them).
+- **Sessions:** `f` jumps to the orchestrator (Workspace and Feature), `j` to the selected row's session. `S` on the Feature screen runs `flowy-state sync` now.
+- **Inbox:** a question's answer form is shown beside the list (`enter` moves to it; pick an option or type, add a note, `ctrl+s` sends, `esc` returns to the list); `enter` also opens a plan review, and a failed task's feature; items without a board reply are answered in the session. The answer is recorded in `state.json` first, then sent to the session that asked.
+- **Actions:** on the Feature screen `x` closes the selected task (the feature when no task row is selected), `X` closes the feature, `R` releases a release-ready feature (on the Workspace screen `R` releases and `x` closes the selected feature), `a` asks the orchestrator for a new task, `e` asks it to revise the plan and `t` asks it to retry a failed, blocked or stalled task. The Task screen has `x` to close the task and `F` to start `/flowy-pr-fixer` on its PR in a new session. `a`, `e` and `t` are recorded with `flowy-state request` before they are sent; the board writes no plan file. The add-task dialog asks who writes the plan: the orchestrator, or a new plan-only session (one at a time per feature) that plans that task, gets it approved and ends. Outside agterm, actions that need sessions or messages show `needs agterm`.
 
 **Where the state comes from.** The agents write `state.json` only through `~/git/flowy/bin/flowy-state` (locked, atomic). `state.json` is the single source of truth: `flowy-state` regenerates the `Phase:` line and the task table of `state.md` on every write and leaves its free-text sections (`AC → task`, verify checklist, `Next`) alone. `flowy-state sync` reconciles PRs, session liveness and the feature stage; the coordinator's mechanical steps go through `flowy-task-step`; the hooks run `sync` and mark stalled tasks. The canonical stages, phases and what sets each are in [docs/stages.md](docs/stages.md).
 
@@ -372,7 +387,6 @@ The first run creates `.venv/` with Textual. It refreshes every 5 s from `worksp
 | flowy-pr-fixer | `pr-<n>` features, a note per round, the need "approve replies" |
 
 **Later versions.**
-- **v2, actions:** approve, comment and next/back moves go into `features/<f>/inbox.jsonl`, and `msg send` wakes the session.
 - **v3, automatic stages:** Release Ready and Released from `gh` and `flowy-deployed prod`, plus a PR and CI poll.
 
 ## Status

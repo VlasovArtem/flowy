@@ -248,6 +248,32 @@ class TaskStepTest(unittest.TestCase):
         self.assertTrue("rejected" in note or "failed to push" in note, note)
         self.assertNotRegex(note, r"^git push failed: To ")
 
+    def _close_task(self):
+        path = self.feature / "state.json"
+        st = json.loads(path.read_text())
+        st["tasks"]["3"]["stage"] = "closed"
+        path.write_text(json.dumps(st))
+
+    def test_ship_closed_task_has_no_side_effects(self):
+        self._on_task_branch_with_commit()
+        self._close_task()
+        log = self.root / "gh.log"
+        self.fake_gh(f'echo "$@" > "{log}"\necho https://github.com/o/r/pull/77\n')
+        code, _, err = self.step("ship", "--task-dir", str(self.task), "--repo", str(self.repo),
+                                 "--title", "t", "--no-cost")
+        self.assertEqual(code, 1)
+        self.assertIn("task 3 is closed", err)
+        pushed = git(self.origin, "rev-parse", "--verify", f"refs/heads/{BRANCH}", check=False)
+        self.assertNotEqual(pushed.returncode, 0)
+        self.assertFalse(log.exists())
+
+    def test_branch_closed_task_does_not_switch(self):
+        self._close_task()
+        code, _, err = self.step("branch", "--task-dir", str(self.task), "--repo", str(self.repo))
+        self.assertEqual(code, 1)
+        self.assertIn("task 3 is closed", err)
+        self.assertEqual(self.current_branch(), "main")
+
     def test_state_updates_stage_and_note(self):
         code, out, err = self.step("state", "--task-dir", str(self.task), "failed", "tests red")
         self.assertEqual(code, 0, err)
