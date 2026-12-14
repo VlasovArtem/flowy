@@ -114,6 +114,8 @@ def cell(c):
 REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 PR_URL_RE = re.compile(r"^https?://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/pull/(\d+)/?$")
 CLOSED_NOTE_RE = re.compile(r"PR #\S+ closed unmerged")  # the note sync writes
+# a local blocker, active review or manual stage outranks an open PR
+KEEP_ON_OPEN_PR = ("pr-review", "testing", "release-ready", "ai-review", "blocked", "stalled")
 SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]*$")
 CLOSE_REASON = "closed from the flowy board"  # close without --reason
 ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
@@ -572,7 +574,8 @@ def sync_feature(fdir, task_id=None, pr_states=None):
         elif pr_state == "CLOSED":
             if stage != "failed":  # an already failed task keeps its own note
                 proposed[n] = ("failed", f"PR #{pr_number(t['pr'])} closed unmerged")
-        elif pr_state == "OPEN" and stage not in ("testing", "release-ready", "pr-review"):
+        elif pr_state == "OPEN" and stage not in KEEP_ON_OPEN_PR and not (
+                stage == "failed" and CLOSED_NOTE_RE.fullmatch(str(t.get("note") or "")) is None):
             proposed[n] = ("pr-review", None)
         elif live is not None and stage in ("implementation", "ai-review") and session and str(session).upper() not in live:
             proposed[n] = ("stalled", t.get("note") or f"session {session} dead")
