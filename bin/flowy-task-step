@@ -13,8 +13,9 @@ Prints one result line per call and records progress in state.json/state.md thro
 --task-dir defaults to $FLOWY_TASK_DIR; --feature-dir overrides <task-dir>/../.. (tasks/<n> layout).
 Results: BRANCH-OK|BRANCH-BLOCKED, SHIP-OK|SHIP-BLOCKED, STATE-OK. A failing branch/ship sets the task
 to stage=blocked with a one-line note and exits 1. Both block before touching the repo or remote when the
-task branch is missing, not a literal name, differs between --branch, the plan and state.json, or is
-protected (the base, git.base/git.integration of the workspace flowy.yaml, main without that file).
+repo dir is missing, or the task branch is missing, not a literal name, differs between --branch, the plan
+and state.json, or is protected, ignoring case (the base, git.base/git.integration of the workspace
+flowy.yaml, main without that file).
 ship pushes only the task branch (no tags) and only while it is checked out. Except on a closed task: branch and ship exit 1 with
 `task <n> is closed` on stderr, print no result line and leave the stage unchanged.
 """
@@ -141,17 +142,29 @@ def protected_branches(ctx, prefix):
     code, out, err = run(["yq", "-o=json", ".git", str(config)], ctx["feature_dir"])
     if code:
         fail("yq failed", err)
+    def unique(pairs):
+        keys = [k for k, _ in pairs]
+        for k in keys:
+            if keys.count(k) > 1:
+                fail(f"duplicate key {k}")
+        return dict(pairs)
+
     try:
-        git = json.loads(out)
+        git = json.loads(out, object_pairs_hook=unique)
     except ValueError as e:
         fail("not parsed", e)
-    if not isinstance(git, dict) or not git.get("base"):
+    if not isinstance(git, dict) or git.get("base") in (None, ""):
         fail("git.base missing")
     names = set()
     for key in ("base", "integration"):
         name = git.get(key)
         if name in (None, "") and key == "integration":
             continue
+        if type(name) in (int, float):  # an unquoted 2026 is a name: take the YAML text, as `flowy ws` does
+            code, out, err = run(["yq", "-r", f".git.{key}", str(config)], ctx["feature_dir"])
+            if code:
+                fail("yq failed", err)
+            name = out.removesuffix("\n")
         if not literal_branch(name, ctx["repo_dir"]):
             fail(f"git.{key} is not a branch name")
         names.add(name)
@@ -163,6 +176,8 @@ def resolve_branches(ctx, prefix, base, explicit=None):
     def fail(what):
         blocked(ctx, prefix, "invalid branch", what, "")
 
+    if not ctx["repo_dir"].is_dir():
+        blocked(ctx, prefix, "repo not found", f"repo not found, pass --repo: {ctx['repo_dir']}", "")
     sources = [ctx["plan"].get("branch"), ctx["task_state"].get("branch")]
     names = [n for n in sources if n not in (None, "")]
     if explicit is not None:
@@ -177,7 +192,8 @@ def resolve_branches(ctx, prefix, base, explicit=None):
     if not isinstance(base, str) or not base:
         fail("no base branch: set base in the plan frontmatter or pass --base")
     branch = names[0]
-    if branch in protected_branches(ctx, prefix) | {base}:
+    protected = protected_branches(ctx, prefix) | {base}
+    if branch.casefold() in {name.casefold() for name in protected}:  # refs ignore case on some filesystems
         blocked(ctx, prefix, "protected branch", f"protected branch {branch}: set a separate task branch", "")
     return branch
 
@@ -242,8 +258,8 @@ def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
     code, _, err = run(["git", "push", "--no-follow-tags", "-u", "origin", f"{ref}:{ref}"], repo)
     if code:
         blocked(ctx, "SHIP", "git push failed", "git push failed", err)
-    cmd = ["gh", "pr", "create", "--draft", "--assignee", assignee or "@me", "--base", base, "--head", expected,
-           "--title", title]
+    # no --head: gh takes the checked-out branch (verified above) with its fork owner
+    cmd = ["gh", "pr", "create", "--draft", "--assignee", assignee or "@me", "--base", base, "--title", title]
     cmd += ["--body-file", body_file] if body_file else ["--body", body or ""]
     code, out, err = run(cmd, repo)
     if code and "already exists" in err:

@@ -27,6 +27,7 @@ review: standard
 OTHER = "feature/demo/other"
 DEPENDENCY = "feature/demo/2-dep"
 REAL_GIT = shutil.which("git")
+HAS_YQ = shutil.which("yq") is not None
 REMEDY = r"(?i)\b(fix|set|correct|switch|check|remove|repair|add|rename|align|use|pass)\b"
 
 
@@ -335,6 +336,8 @@ class TaskStepTest(unittest.TestCase):
         for label, workspace, branch, base, args in cases:
             for command in ("branch", "ship"):
                 with self.subTest(label, command=command):
+                    if workspace and not HAS_YQ:
+                        self.skipTest("yq is required")
                     self.setUp()
                     for name in (OTHER, DEPENDENCY, "trunk", "develop"):
                         self.publish(name)
@@ -369,6 +372,8 @@ class TaskStepTest(unittest.TestCase):
         for label, arrange in cases:
             for command in ("branch", "ship"):
                 with self.subTest(label, command=command):
+                    if not HAS_YQ:
+                        self.skipTest("yq is required")
                     self.setUp()
                     if command == "ship":
                         self._on_task_branch_with_commit()
@@ -389,6 +394,8 @@ class TaskStepTest(unittest.TestCase):
                     self.commit("unpushed.txt")
                     self.assert_ship_blocked(["--title", "t", "--base", OTHER], r"(?i)protect")
         with self.subTest("valid config without integration"):
+            if not HAS_YQ:
+                self.skipTest("yq is required")
             self.setUp()
             self.write_config("git:\n  base: trunk\n")
             code, out, err = self.run_branch()
@@ -397,6 +404,91 @@ class TaskStepTest(unittest.TestCase):
             code, out, err = self.run_ship("--title", "t")
             self.assertEqual(code, 0, out + err)
             self.assertIn("SHIP-OK pr=77", out)
+
+    def assert_protected(self, command, branch, args=()):
+        self.write_plan(branch=branch)
+        if command == "branch":
+            git(self.repo, "switch", "-q", "-c", "start")
+            self.assert_setup_blocked(list(args), r"(?i)protect")
+        else:
+            self.commit("unpushed.txt")
+            self.assert_ship_blocked(["--title", "t", *args], r"(?i)protect")
+
+    def test_protection_ignores_case(self):
+        cases = [("main without config", None, "Main", []),
+                 ("base override", None, "Feature/Demo/Other", ["--base", OTHER]),
+                 ("configured base", "git:\n  base: trunk\n", "TRUNK", []),
+                 ("configured integration", "git:\n  base: main\n  integration: Develop\n", "develop", [])]
+        for label, workspace, branch, args in cases:
+            for command in ("branch", "ship"):
+                with self.subTest(label, command=command):
+                    if workspace and not HAS_YQ:
+                        self.skipTest("yq is required")
+                    self.setUp()
+                    if workspace:
+                        self.write_config(workspace)
+                    self.assert_protected(command, branch, args)
+
+    @unittest.skipUnless(HAS_YQ, "yq is required")
+    def test_numeric_workspace_branches_are_read_as_text(self):
+        cases = [("integer base", "git:\n  base: 2026\n", "2026"),
+                 ("float integration", "git:\n  base: main\n  integration: 2.0\n", "2.0"),
+                 ("hex base keeps its text", "git:\n  base: 0x1A  # release\n", "0x1A"),
+                 ("zero base", "git:\n  base: 0\n", "0")]
+        for label, workspace, name in cases:
+            for command in ("branch", "ship"):
+                with self.subTest(label, command=command):
+                    self.setUp()
+                    self.write_config(workspace)
+                    self.assert_protected(command, name)
+            with self.subTest(label, command="other branch"):
+                self.setUp()
+                self.write_config(workspace)
+                code, out, err = self.run_branch()
+                self.assertEqual(code, 0, out + err)
+
+    @unittest.skipUnless(HAS_YQ, "yq is required")
+    def test_non_scalar_workspace_branches_block(self):
+        cases = ["git:\n  base: {a: b}\n", "git:\n  base: [main]\n", "git:\n  base: true\n",
+                 "git:\n  base: false\n", "git:\n  base: main\n  integration: false\n",
+                 "git:\n  base: main\n  integration: []\n"]
+        for workspace in cases:
+            with self.subTest(workspace):
+                self.setUp()
+                self.write_config(workspace)
+                self.assert_setup_blocked([], r"git\.(base|integration)")
+
+    @unittest.skipUnless(HAS_YQ, "yq is required")
+    def test_duplicate_workspace_git_keys_block(self):
+        cases = [("integration", "git:\n  base: main\n  integration: develop\n  integration: release\n"),
+                 ("base", "git:\n  base: develop\n  base: main\n")]
+        for key, workspace in cases:
+            for command in ("branch", "ship"):
+                with self.subTest(key, command=command):
+                    self.setUp()
+                    self.write_config(workspace)
+                    if command == "branch":
+                        self.assert_setup_blocked([], rf"duplicate.*{key}")
+                    else:
+                        self._on_task_branch_with_commit()
+                        self.assert_ship_blocked(["--title", "t"], rf"duplicate.*{key}")
+
+    def test_unusable_repo_dir_is_named(self):
+        for label in ("missing", "a-file"):
+            for command in ("branch", "ship"):
+                with self.subTest(label, command=command):
+                    self.setUp()
+                    repo = self.root / label
+                    if label == "a-file":
+                        repo.write_text("x\n")
+                    args = ["--title", "t", "--no-cost"] if command == "ship" else []
+                    code, out, err = self.step(command, "--task-dir", str(self.task), "--repo", str(repo), *args)
+                    self.assertEqual(code, 1, out + err)
+                    self.assertTrue(out.startswith(f"{command.upper()}-BLOCKED"), out + err)
+                    note = self.task_state()["note"]
+                    self.assertIn(str(repo), note)
+                    self.assertIn("--repo", note)
+                    self.assertNotIn("invalid branch name", note)
 
     def test_ship_rechecks_checkout_on_resume(self):
         cases = [("detached HEAD", lambda: git(self.repo, "switch", "-q", "--detach"), re.escape(BRANCH)),
@@ -439,7 +531,7 @@ class TaskStepTest(unittest.TestCase):
         self.assertIn("SHIP-OK pr=78", out)
         self.assertEqual(self.refs(self.origin), {**before, f"refs/heads/{BRANCH}": self.head_sha()})
         self.assertEqual(self.calls(self.gh_log),
-                         [f"pr create --draft --assignee @me --base {DEPENDENCY} --head {BRANCH} "
+                         [f"pr create --draft --assignee @me --base {DEPENDENCY} "
                           "--title Demo step --body "])
         upstream = git(self.repo, "rev-parse", "--abbrev-ref", f"{BRANCH}@{{upstream}}").stdout.strip()
         self.assertEqual(upstream, f"origin/{BRANCH}")
@@ -494,7 +586,7 @@ class TaskStepTest(unittest.TestCase):
         self.assertEqual(self.calls(self.push_log),
                          [f"push --no-follow-tags -u origin refs/heads/{BRANCH}:refs/heads/{BRANCH}"])
         self.assertEqual(log.read_text().strip(),
-                         f"pr create --draft --assignee @me --base main --head {BRANCH} "
+                         f"pr create --draft --assignee @me --base main "
                          f"--title My title --body-file {body}")
         upstream = git(self.repo, "rev-parse", "--abbrev-ref", f"{BRANCH}@{{upstream}}").stdout.strip()
         self.assertEqual(upstream, f"origin/{BRANCH}")
