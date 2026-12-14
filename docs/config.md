@@ -112,7 +112,7 @@ board:
 In `commands`, `lint`, `build`, `unit`, `integration` and each matching `generate` step are the required checks that `flowy-task-step gate` reports; `ship` does not enforce them yet. An empty command (missing, `""` or `{}`) is not required. A check with only `pkgs` is reported as `no run command`: add `run`.
 
 - `when` is matched against the files changed since the merge base with `origin/<base>`: `*` also crosses `/`, and `**/` matches zero or more folders. A `generate` step without `when` is always required; one with only `pkgs` is required only when its `when` matches.
-- With a task folder, `flowy-run` records each of these checks and the tree it ran on in `<task-dir>/validate/results/` (`<step>.json`; a run over some packages goes to `<step>.narrowed.json` and does not count as a full pass).
+- With a task folder, `flowy-run` records each of these checks and the tree it ran on in `<task-dir>/validate/results/` (`<step>.json`; for a step that also has `run`, a run over some packages goes to `<step>.narrowed.json` and does not count as a full pass; for a step with only `pkgs`, the package run is the full run and counts).
 - A `generate` step must change nothing when rerun on the final code: a run that changes files does not count.
 
 ## Linked workspaces

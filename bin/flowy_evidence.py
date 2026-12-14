@@ -8,7 +8,7 @@
 
 flowy-run calls both, from the repo; a result is <task-dir>/validate/results/<step>[.narrowed].json.
 """
-import argparse, datetime, json, os, pathlib, re, shutil, subprocess, sys, tempfile, uuid
+import argparse, datetime, functools, json, os, pathlib, re, shutil, subprocess, sys, tempfile, uuid
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -106,7 +106,7 @@ def finish(task_dir, step, scope, run, code):
         return
     if record.get("run") != run:  # a later run of this step owns the record
         return
-    record.update(tree_after=tree_id(os.getcwd(), scope_paths(task_dir)), exit=code, time=now())
+    record.update(tree_after=tree_id(os.getcwd(), scope_paths(task_dir)), exit=code)
     write_result(task_dir, record)
 
 
@@ -160,8 +160,8 @@ def required_steps(commands, changed):
     return steps + [s for s in CHECKS if entry(commands, s)]
 
 
-def step_reason(task_dir, repo_dir, tree, step, command):
-    """Why the step has no full pass on `tree`, or None."""
+def step_reason(task_dir, tree, working_tree, step, command):
+    """Why the step has no full pass on `tree`, or None. working_tree() gives the current working tree."""
     path = result_path(task_dir, step, "full")
     if not path.exists():
         return "narrowed run only" if result_path(task_dir, step, "narrowed").exists() else "no result"
@@ -182,7 +182,7 @@ def step_reason(task_dir, repo_dir, tree, step, command):
     if record.get("tree_before") != after:
         return "changed during the run"
     if after != tree:
-        working = tree_id(repo_dir, scope_paths(task_dir))
+        working = working_tree()
         if working != tree and after == working:
             return "not committed: run flowy-task-step commit"
         return f"other code ({str(after)[:7]}, now {tree[:7]})"
@@ -192,6 +192,7 @@ def step_reason(task_dir, repo_dir, tree, step, command):
 def evaluate(task_dir, repo_dir, tree, base, commands) -> list:
     """[(step, reason)] for each required step without a full pass on `tree`."""
     missing, changed = [], []
+    working_tree = functools.cache(lambda: tree_id(repo_dir, scope_paths(task_dir)))  # once, and only if needed
     if commands.get("generate"):
         try:
             merge_base = git(repo_dir, "merge-base", f"origin/{base}", "HEAD").strip()
@@ -206,7 +207,7 @@ def evaluate(task_dir, repo_dir, tree, base, commands) -> list:
         if step in CHECKS and not e.get("run"):
             reason = "no run command (add run in flowy.yaml)"
         else:
-            reason = step_reason(task_dir, repo_dir, tree, step, e.get("run") or e.get("pkgs"))
+            reason = step_reason(task_dir, tree, working_tree, step, e.get("run") or e.get("pkgs"))
         if reason:
             missing.append((step, reason))
     return missing

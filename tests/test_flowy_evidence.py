@@ -256,6 +256,32 @@ class RunTest(GateFixture, unittest.TestCase):
         time = datetime.datetime.fromisoformat(record["time"].replace("Z", "+00:00"))
         self.assertEqual(time.utcoffset(), datetime.timedelta(0))
 
+    def test_time_is_the_start_of_the_run(self):
+        started = self.ctl / "started"
+        self.script("unit", f"date -u +%s > {shlex.quote(str(started))}\nsleep 1.1\n")
+
+        self.assert_run_passes("unit")
+
+        time = datetime.datetime.fromisoformat(self.record("unit")["time"].replace("Z", "+00:00"))
+        self.assertLessEqual(time.timestamp(), int(started.read_text()))
+
+    def test_run_without_task_plan_or_gate_check_records_nothing(self):
+        self.write_config({"unit": self.unit_cmd(), "test_one": self.cmd("unit")})
+        self.env["TMPDIR"] = str(self.root)  # logs of a run without a task folder
+        planless = self.feature / "tasks" / "2"
+        planless.mkdir()
+        cases = {"no FLOWY_TASK_DIR": (None, "unit"), "task folder without a plan": (planless, "unit"),
+                 "not a gate check": (self.task, "test_one")}
+        for name, (task_dir, check) in cases.items():
+            with self.subTest(name):
+                self.env.pop("FLOWY_TASK_DIR", None)
+                if task_dir:
+                    self.env["FLOWY_TASK_DIR"] = str(task_dir)
+
+                self.assert_run_passes(check)
+
+                self.assertEqual(list(self.root.rglob("validate/results")), [])
+
     def test_unwritable_result_fails(self):
         marker = self.ctl / "ran"
         self.script("unit", f"touch {shlex.quote(str(marker))}\n")
