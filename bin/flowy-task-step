@@ -12,7 +12,10 @@ Prints one result line per call and records progress in state.json/state.md thro
 
 --task-dir defaults to $FLOWY_TASK_DIR; --feature-dir overrides <task-dir>/../.. (tasks/<n> layout).
 Results: BRANCH-OK|BRANCH-BLOCKED, SHIP-OK|SHIP-BLOCKED, STATE-OK. A failing branch/ship sets the task
-to stage=blocked with a one-line note and exits 1. Except on a closed task: branch and ship exit 1 with
+to stage=blocked with a one-line note and exits 1. Both block before touching the repo or remote when the
+task branch is missing, not a literal name, differs between --branch, the plan and state.json, or is
+protected (the base, git.base/git.integration of the workspace flowy.yaml, main without that file).
+ship pushes only the task branch (no tags) and only while it is checked out. Except on a closed task: branch and ship exit 1 with
 `task <n> is closed` on stderr, print no result line and leave the stage unchanged.
 """
 import argparse, json, os, pathlib, re, subprocess, sys
@@ -112,6 +115,73 @@ def blocked(ctx, prefix, short, what, err):
     sys.exit(1)
 
 
+def literal_branch(name, repo):
+    """True when name is a plain branch name: not a ref path, an option or shorthand such as @{-1}."""
+    if not isinstance(name, str) or not name or name == "HEAD" or name.startswith(("refs/", "-")):
+        return False
+    code, out, _ = run(["git", "check-ref-format", "--branch", name], repo)
+    return code == 0 and out.removesuffix("\n") == name
+
+
+def protected_branches(ctx, prefix):
+    """git.base and git.integration of the workspace owning features/<feature>; main without a flowy.yaml."""
+    def fail(what, err=""):
+        blocked(ctx, prefix, "workspace config", f"workspace config: {what}, fix flowy.yaml", err)
+
+    features = ctx["feature_dir"].parent
+    if features.name != "features":
+        return {"main"}
+    config = features.parent / "flowy.yaml"
+    try:
+        config.lstat()
+    except FileNotFoundError:
+        return {"main"}
+    except OSError as e:
+        fail("unreadable", e)
+    code, out, err = run(["yq", "-o=json", ".git", str(config)], ctx["feature_dir"])
+    if code:
+        fail("yq failed", err)
+    try:
+        git = json.loads(out)
+    except ValueError as e:
+        fail("not parsed", e)
+    if not isinstance(git, dict) or not git.get("base"):
+        fail("git.base missing")
+    names = set()
+    for key in ("base", "integration"):
+        name = git.get(key)
+        if name in (None, "") and key == "integration":
+            continue
+        if not literal_branch(name, ctx["repo_dir"]):
+            fail(f"git.{key} is not a branch name")
+        names.add(name)
+    return names
+
+
+def resolve_branches(ctx, prefix, base, explicit=None):
+    """The task branch agreed on by --branch, the plan and state.json, checked against the protected ones."""
+    def fail(what):
+        blocked(ctx, prefix, "invalid branch", what, "")
+
+    sources = [ctx["plan"].get("branch"), ctx["task_state"].get("branch")]
+    names = [n for n in sources if n not in (None, "")]
+    if explicit is not None:
+        names.insert(0, explicit)
+    if not names:
+        fail("no task branch: set branch in the plan frontmatter")
+    for name in names:
+        if not literal_branch(name, ctx["repo_dir"]):
+            fail(f"invalid branch name {name!r}: set a plain branch name")
+    if len(set(names)) > 1:
+        fail(f"branch conflict: align --branch, plan and state.json ({', '.join(dict.fromkeys(names))})")
+    if not isinstance(base, str) or not base:
+        fail("no base branch: set base in the plan frontmatter or pass --base")
+    branch = names[0]
+    if branch in protected_branches(ctx, prefix) | {base}:
+        blocked(ctx, prefix, "protected branch", f"protected branch {branch}: set a separate task branch", "")
+    return branch
+
+
 def refuse_closed(ctx):
     """Exit before any side effect when the task is closed (its state write would be refused anyway)."""
     if ctx["task_state"].get("stage") == "closed":
@@ -129,11 +199,9 @@ def cmd_state(ctx, stage, note):
 
 
 def cmd_branch(ctx, branch, base):
-    branch = branch or ctx["plan"].get("branch") or ctx["task_state"].get("branch")
     base = base or ctx["plan"].get("base") or ctx["task_state"].get("base")
-    if not branch or not base:
-        die("branch and base are required (--branch/--base, plan frontmatter or state.json)")
     refuse_closed(ctx)
+    branch = resolve_branches(ctx, "BRANCH", base, branch)
     repo = ctx["repo_dir"]
     code, out, err = run(["git", "status", "--porcelain", "--untracked-files=no"], repo)
     if code:
@@ -157,23 +225,25 @@ def cmd_branch(ctx, branch, base):
 
 def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
     base = base or ctx["plan"].get("base") or ctx["task_state"].get("base") or "main"
+    refuse_closed(ctx)
+    expected = resolve_branches(ctx, "SHIP", base)
     title = title or ctx["plan"].get("title")
     if not title:
         die("title is required (--title or plan frontmatter)")
-    refuse_closed(ctx)
     repo = ctx["repo_dir"]
-    expected = ctx["plan"].get("branch") or ctx["task_state"].get("branch")
-    if expected:
-        code, out, err = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], repo)
-        current = out.strip()
-        if code:
-            blocked(ctx, "SHIP", "git rev-parse failed", "git rev-parse failed", err)
-        if current != expected:
-            blocked(ctx, "SHIP", "wrong branch", f"wrong branch: {repo} is on {current}, expected {expected}", "")
-    code, _, err = run(["git", "push", "-u", "origin", "HEAD"], repo)
+    ref = f"refs/heads/{expected}"
+    code, out, err = run(["git", "symbolic-ref", "--quiet", "HEAD"], repo)
+    if code not in (0, 1):  # 1: detached HEAD
+        blocked(ctx, "SHIP", "git symbolic-ref failed", "git symbolic-ref failed", err)
+    head = out.removesuffix("\n")
+    if head != ref:
+        current = head.removeprefix("refs/heads/") or "a detached HEAD"
+        blocked(ctx, "SHIP", "wrong branch", f"wrong branch: on {current}, expected {expected}: switch in {repo}", "")
+    code, _, err = run(["git", "push", "--no-follow-tags", "-u", "origin", f"{ref}:{ref}"], repo)
     if code:
         blocked(ctx, "SHIP", "git push failed", "git push failed", err)
-    cmd = ["gh", "pr", "create", "--draft", "--assignee", assignee or "@me", "--base", base, "--title", title]
+    cmd = ["gh", "pr", "create", "--draft", "--assignee", assignee or "@me", "--base", base, "--head", expected,
+           "--title", title]
     cmd += ["--body-file", body_file] if body_file else ["--body", body or ""]
     code, out, err = run(cmd, repo)
     if code and "already exists" in err:
