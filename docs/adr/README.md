@@ -22,6 +22,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0016](0016-ci-on-github-actions.md) | Run CI on GitHub Actions, on Linux, and fail on skipped tests | Accepted | quality |
 | [0017](0017-board-inbox-reply-channel.md) | Under agterm, agents ask the developer through the board Inbox | Accepted | structure |
 | [0018](0018-merged-closed-stages-and-board-actions.md) | Record merge as `merged`, add `closed`, and let the board act through flowy-state | Accepted | structure |
+| [0019](0019-commit-only-plan-files.md) | Commit only the paths in the task plan's Files table | Accepted | quality |
 
 ## Cost levers, by expected effect
 

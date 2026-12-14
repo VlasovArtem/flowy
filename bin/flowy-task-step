@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """flowy-task-step: the mechanical coordinator steps of a task (ADR 0006 subset, ADR 0013).
-Prints one result line per call and records progress in state.json/state.md through flowy-state.
+Prints the result of each call; branch, ship and state record progress in state.json/state.md through flowy-state.
 
   flowy-task-step branch --task-dir <dir> [--branch B] [--base B] [--repo DIR]
       switch to the task branch (created from origin/<base>), task stage -> implementation
   flowy-task-step ship --task-dir <dir> [--title T] [--body-file F | --body T] [--base B] [--assignee U]
                        [--repo DIR] [--no-cost]
       push, open a draft PR with gh, task stage -> pr-review with pr=<N>
+  flowy-task-step commit --task-dir <dir> --type T --summary S [--scope SC] [--ticket K] [--repo DIR]
+      commit the changes to the paths in the plan's Files table, and nothing else (ADR 0019)
   flowy-task-step state --task-dir <dir> <stage> [note...]
       set the task stage (and note)
 
@@ -18,10 +20,17 @@ and state.json, or is protected, ignoring case (the base, git.base/git.integrati
 flowy.yaml, main without that file).
 ship pushes only the task branch (no tags) and only while it is checked out. Except on a closed task: branch and ship exit 1 with
 `task <n> is closed` on stderr, print no result line and leave the stage unchanged.
+
+commit results: `COMMIT-OK sha=<sha> files=<n>` or `COMMIT-NONE` (nothing in scope changed), each followed by one
+`left <path>` per untracked file outside the scope, exit 0; `COMMIT-BLOCKED <reason>`, the detail and one path per
+line, exit 1. A blocked commit leaves HEAD, the index and the working tree as they were. commit never writes state
+and exits on a closed task as branch and ship do.
 """
-import argparse, json, os, pathlib, re, subprocess, sys
+import argparse, json, os, pathlib, re, shutil, subprocess, sys, tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import flowy_scope  # noqa: E402
 
 
 def die(msg, code=2):
@@ -110,9 +119,15 @@ def run(cmd, cwd):
     return r.returncode, r.stdout, r.stderr
 
 
-def blocked(ctx, prefix, short, what, err):
-    mark_blocked(ctx, f"{what}: {short_err(err)}" if err else what)
+def blocked(ctx, prefix, short, what, err, paths=()):
+    """Print the block and exit 1. With ctx["no_state"] the detail is printed instead of recorded in the state."""
+    detail = f"{what}: {short_err(err)}" if err else what
+    if not ctx.get("no_state"):
+        mark_blocked(ctx, detail)
     print(f"{prefix}-BLOCKED {short}")
+    if ctx.get("no_state"):
+        for line in (detail, *paths):
+            print(line)
     sys.exit(1)
 
 
@@ -205,6 +220,20 @@ def refuse_closed(ctx):
         sys.exit(1)
 
 
+def require_checked_out(ctx, prefix, branch):
+    """Block unless HEAD is the task branch; returns its full ref."""
+    repo = ctx["repo_dir"]
+    ref = f"refs/heads/{branch}"
+    code, out, err = run(["git", "symbolic-ref", "--quiet", "HEAD"], repo)
+    if code not in (0, 1):  # 1: detached HEAD
+        blocked(ctx, prefix, "git symbolic-ref failed", "git symbolic-ref failed", err)
+    head = out.removesuffix("\n")
+    if head != ref:
+        current = head.removeprefix("refs/heads/") or "a detached HEAD"
+        blocked(ctx, prefix, "wrong branch", f"wrong branch: on {current}, expected {branch}: switch in {repo}", "")
+    return ref
+
+
 def cmd_state(ctx, stage, note):
     fields = [f"stage={stage}"] + ([f"note={note}"] if note else [])
     code, _, err = call_flowy_state(ctx["feature_dir"], "task", ctx["task_n"], *fields)
@@ -247,14 +276,7 @@ def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
     if not title:
         die("title is required (--title or plan frontmatter)")
     repo = ctx["repo_dir"]
-    ref = f"refs/heads/{expected}"
-    code, out, err = run(["git", "symbolic-ref", "--quiet", "HEAD"], repo)
-    if code not in (0, 1):  # 1: detached HEAD
-        blocked(ctx, "SHIP", "git symbolic-ref failed", "git symbolic-ref failed", err)
-    head = out.removesuffix("\n")
-    if head != ref:
-        current = head.removeprefix("refs/heads/") or "a detached HEAD"
-        blocked(ctx, "SHIP", "wrong branch", f"wrong branch: on {current}, expected {expected}: switch in {repo}", "")
+    ref = require_checked_out(ctx, "SHIP", expected)
     code, _, err = run(["git", "push", "--no-follow-tags", "-u", "origin", f"{ref}:{ref}"], repo)
     if code:
         blocked(ctx, "SHIP", "git push failed", "git push failed", err)
@@ -279,19 +301,191 @@ def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
     print(f"SHIP-OK pr={pr} url={m.group(0)}")
 
 
+def commit_git(ctx, top, *args, literal=True):
+    """stdout of a git command run at the repo root; blocks when it fails.
+
+    Pathspecs are literal unless literal=False: git passes that setting on to hooks, where it breaks their globs.
+    """
+    flags = ["--literal-pathspecs"] if literal else []
+    r = subprocess.run(["git", *flags, *args], cwd=top, capture_output=True, stdin=subprocess.DEVNULL)
+    if r.returncode:
+        name = f"git {args[0]} failed"
+        blocked(ctx, "COMMIT", name, name, os.fsdecode(r.stderr or r.stdout))
+    return os.fsdecode(r.stdout)
+
+
+def git_paths(ctx, top, *args):
+    return {path for path in commit_git(ctx, top, *args).split("\0") if path}
+
+
+def check_scope(ctx, top, scope, staged, unstaged, untracked):
+    """Block on anything that must not be staged; returns the scope paths whose removal is already staged."""
+    def block(short, what, paths):
+        blocked(ctx, "COMMIT", short, what, "", sorted(paths))
+
+    outside = (staged | unstaged) - set(scope)
+    if outside:
+        block("changes outside the scope",
+              "tracked or staged changes outside the plan's Files table: get a row approved or undo them", outside)
+    staged_gone = git_paths(ctx, top, "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=D", "-z")
+    gone = staged_gone | git_paths(ctx, top, "diff", "--name-only", "--no-renames", "--diff-filter=D", "-z")
+    directories = [p for p in scope if (top / p).is_dir() and not (top / p).is_symlink()]
+    if directories:
+        block("directory in the scope", "a Files row must name a file, not a directory: fix the table", directories)
+    present = [p for p in scope if os.path.lexists(top / p) and not (p in staged_gone and "delete" in scope[p])]
+    ignored = git_paths(ctx, top, "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--",
+                        *present) if present else set()
+    if ignored:
+        block("ignored file in the scope", "a listed file is ignored by git: fix .gitignore or the table", ignored)
+    unlisted = [p for p in gone if "delete" not in scope[p]]
+    if unlisted:
+        block("removal not in the plan", "removed, but the row does not say deleted: fix the row or the file", unlisted)
+    moved = moved_outside(ctx, top, gone, untracked - set(scope))
+    if moved:
+        block("file moved outside the scope",
+              "a removed file has the content of an untracked file outside the scope: list both", moved)
+    return staged_gone
+
+
+def moved_outside(ctx, top, gone, candidates):
+    """Both names of each removed file whose non-empty content sits in an untracked file outside the scope."""
+    blobs = {}
+    for path in gone:
+        r = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"HEAD:{path}"], cwd=top,
+                           capture_output=True, text=True)
+        if r.returncode == 0:  # else: never committed
+            blob = r.stdout.strip()
+            if commit_git(ctx, top, "cat-file", "-s", blob).strip() != "0":
+                blobs.setdefault(blob, []).append(path)
+    files = sorted(p for p in candidates if (top / p).is_file() and not (top / p).is_symlink()) if blobs else []
+    found = set()
+    for i in range(0, len(files), 500):  # keeps the command line short
+        chunk = files[i:i + 500]
+        hashes = commit_git(ctx, top, "hash-object", "--", *chunk).split()  # no -w: nothing is stored
+        for path, blob in zip(chunk, hashes):
+            if blob in blobs:
+                found.update([path, *blobs[blob]])
+    return found
+
+
+def cmd_commit(ctx, ctype, scope_name, ticket, summary):
+    base = ctx["plan"].get("base") or ctx["task_state"].get("base") or "main"
+    refuse_closed(ctx)
+    ctx["no_state"] = True
+    sys.stdout.reconfigure(errors="surrogateescape")  # file names need not be UTF-8
+    branch = resolve_branches(ctx, "COMMIT", base)
+    ref = require_checked_out(ctx, "COMMIT", branch)
+    top = pathlib.Path(commit_git(ctx, ctx["repo_dir"], "rev-parse", "--show-toplevel").removesuffix("\n"))
+
+    def git_path(name):
+        return top / commit_git(ctx, top, "rev-parse", "--git-path", name).removesuffix("\n")
+
+    try:
+        plan_text = (ctx["task_dir"] / "0_plan.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as e:
+        blocked(ctx, "COMMIT", "plan not readable", "plan not readable, check 0_plan.md", e)
+    scope, errors = flowy_scope.parse_scope(plan_text)
+    if errors:
+        blocked(ctx, "COMMIT", "invalid scope", "\n".join(errors), "")
+
+    heads = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
+    if any(git_path(name).exists() for name in heads):
+        blocked(ctx, "COMMIT", "operation in progress",
+                "a merge, cherry-pick, revert or rebase is in progress: finish or abort it", "")
+    unmerged = {entry.partition("\t")[2] for entry in git_paths(ctx, top, "ls-files", "-u", "-z")}
+    if unmerged:
+        blocked(ctx, "COMMIT", "unmerged paths", "unmerged paths: resolve them first", "", sorted(unmerged))
+
+    staged = git_paths(ctx, top, "diff", "--cached", "--name-only", "--no-renames", "-z")
+    unstaged = git_paths(ctx, top, "diff", "--name-only", "--no-renames", "-z")
+    untracked = git_paths(ctx, top, "ls-files", "--others", "--exclude-standard", "-z")
+    staged_gone = check_scope(ctx, top, scope, staged, unstaged, untracked)
+    left = [f"left {path}" for path in sorted(untracked - set(scope))]
+    if not (staged | unstaged | untracked) & set(scope):
+        print("\n".join(["COMMIT-NONE", *left]))
+        return
+
+    old = commit_git(ctx, top, "rev-parse", "HEAD").strip()
+    index = git_path("index")
+    with tempfile.TemporaryDirectory() as tmp:
+        saved = shutil.copy2(index, pathlib.Path(tmp) / "index")
+        done = False
+        try:
+            files = commit_scope(ctx, top, scope, ((unstaged | untracked) & set(scope)) - staged_gone,
+                                 old, (ctype, scope_name, ticket, summary))
+            done = True
+        finally:
+            if not done:
+                undo_commit(top, ref, old, saved, index)
+    if not files:  # the staged change was undone in the working tree
+        print("\n".join(["COMMIT-NONE", *left]))
+        return
+    sha = commit_git(ctx, top, "rev-parse", "--short", "HEAD").strip()
+    print("\n".join([f"COMMIT-OK sha={sha} files={len(files)}", *left]))
+
+
+def commit_scope(ctx, top, scope, to_add, old, message):
+    """Stage `to_add` and commit; returns the committed paths, blocking when one is outside the scope."""
+    def require_inside(paths):
+        outside = paths - set(scope)
+        if outside:
+            blocked(ctx, "COMMIT", "changes outside the scope",
+                    "a path outside the plan's Files table got into the commit (a hook?)", "", sorted(outside))
+
+    if to_add:  # without paths `git add -A` stages everything
+        commit_git(ctx, top, "add", "-A", "--", *sorted(to_add))
+    staged = git_paths(ctx, top, "diff", "--cached", "--name-only", "--no-renames", "-z")
+    require_inside(staged)
+    if not staged:
+        return staged
+    ctype, scope_name, ticket, summary = message
+    code, out, err = run([str(HERE / "flowy-commit-msg"), f"--type={ctype}", f"--scope={scope_name}",
+                          f"--ticket={ticket}", f"--summary={summary}"], top)
+    if code:
+        blocked(ctx, "COMMIT", "commit message", "flowy-commit-msg failed", err)
+    commit_git(ctx, top, "commit", "-q", "-m", out.removesuffix("\n"), literal=False)
+    committed = git_paths(ctx, top, "diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "-z",
+                          old, "HEAD")
+    require_inside(committed)
+    removed = git_paths(ctx, top, "diff-tree", "--no-commit-id", "--name-only", "--no-renames", "--diff-filter=D",
+                        "-r", "-z", old, "HEAD")
+    unlisted = sorted(p for p in removed if "delete" not in scope[p])
+    if unlisted:
+        blocked(ctx, "COMMIT", "removal not in the plan",
+                "the commit removes a file whose row does not say deleted (a hook?)", "", unlisted)
+    return committed
+
+
+def undo_commit(top, ref, old, saved, index):
+    """Move the task branch back to `old` if it moved, and put the saved index back."""
+    code, out, _ = run(["git", "rev-parse", ref], top)
+    new = out.strip()
+    if code == 0 and new != old:
+        code, _, err = run(["git", "update-ref", ref, old, new], top)
+        if code:
+            print(f"flowy-task-step: could not move {ref} back to {old}: {short_err(err)}", file=sys.stderr)
+    shutil.copy2(saved, index)
+
+
 def main():
     ap = argparse.ArgumentParser(prog="flowy-task-step", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("branch", "ship", "state"):
+    for name in ("branch", "ship", "state", "commit"):
         p = sub.add_parser(name)
         p.add_argument("--task-dir", default=os.environ.get("FLOWY_TASK_DIR"))
         p.add_argument("--feature-dir")
         if name != "state":
             p.add_argument("--repo")
+        if name in ("branch", "ship"):
             p.add_argument("--base")
         if name == "branch":
             p.add_argument("--branch")
+        if name == "commit":
+            p.add_argument("--type", required=True)
+            p.add_argument("--scope", default="")
+            p.add_argument("--ticket", default="")
+            p.add_argument("--summary", required=True)
         if name == "ship":
             p.add_argument("--title")
             g = p.add_mutually_exclusive_group()
@@ -310,6 +504,8 @@ def main():
         cmd_state(ctx, a.stage, " ".join(a.note))
     elif a.cmd == "branch":
         cmd_branch(ctx, a.branch, a.base)
+    elif a.cmd == "commit":
+        cmd_commit(ctx, a.type, a.scope, a.ticket, a.summary)
     else:
         cmd_ship(ctx, a.title, a.body_file, a.body, a.base, a.assignee, not a.no_cost)
 
