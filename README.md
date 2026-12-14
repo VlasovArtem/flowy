@@ -85,7 +85,7 @@ After `git pull`, run `flowy doctor` and do the listed steps.
   docs/adr/   flowy's own architecture decisions
   trackers/   tracker adapters: jira, github, none
   adapters/   agent providers: claude, codex, openai
-  completions/ zsh completion (_flowy)
+  completions/ zsh completion (_flowy, _flowy-state)
   install     links skills/ and agents/ into ~/.claude
   workspaces/ gitignored here; each workspace is its own git repo
     my-service/
