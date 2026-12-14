@@ -1,6 +1,6 @@
 # Review (task coordinator)
 
-Check the active review engine first: `~/git/flowy/bin/flowy-review engine` (prints `revmux` or `builtin`; see `~/git/flowy/docs/runtime.md`). Core path: with `revmux`, run it directly in Bash with `--no-tui` and without `--notify`, then read `{{TASK_DIR}}/.run/revmux-<round>.json`; builtin reviewers are `reviewer` subagents (and `security-reviewer`) that review independently and once, and one verifier checks their critical/major findings. The agterm steps below apply only when `~/git/flowy/bin/flowy runtime` prints `agterm` (extension point).
+Check the active review engine first: `~/git/flowy/bin/flowy-review engine` (prints `revmux` or `builtin`; see `~/git/flowy/docs/runtime.md`). Core path: with `revmux`, run it directly in Bash with `--no-tui` and without `--notify`, then read `{{TASK_DIR}}/.run/revmux-<round>.json` and use its report only when it has `outcome: ok` (else see **Start (revmux)** item 2); builtin reviewers are `reviewer` subagents (and `security-reviewer`) that review independently and once, and one verifier checks their critical/major findings. The agterm steps below apply only when `~/git/flowy/bin/flowy runtime` prints `agterm` (extension point).
 
 | | fast | standard | heavy |
 |---|---|---|---|
@@ -19,7 +19,7 @@ When `flowy-review engine` prints `revmux`:
    ```
    `flowy-review run` converts `{{REVIEW}}` to the configured `revmux` profile, populates `{{TASK_DIR}}/.run/revmux` with `0_plan.md`, `0_specs.md`, repo guides, the diff command, and the caller-trace rules below (never writing to the service repo), and runs `revmux`.
    When a round starts, record `git rev-parse HEAD`: it is the next round's base-of-fixes.
-2. Wait for `REVMUX-DONE round=r1 ... report=<report.md> findings=<findings.json>` (also recorded in `{{TASK_DIR}}/.run/revmux-r1.json`). On `REVMUX-FAILED`, check the pane or fall back to builtin reviewers.
+2. Wait for `REVMUX-DONE round=r1 ... report=<report.md> findings=<findings.json>`, and proceed only when `{{TASK_DIR}}/.run/revmux-r1.json` has `outcome: ok` (revmux exiting 1 means findings; the wrapper handles that). A round failed on `REVMUX-FAILED`, a non-zero `flowy-review run` exit or no summary (exits before the round name is chosen write none): retry once with `--round r<k>-retry` and the same `--range` / `--accepted`; if that fails too, use the builtin review for the round. Never read a report from a failed round. The retry is not a new round for the 3-round limit. In agterm (see `flowy runtime`), if the pane is gone and no message arrived, read the summary; a missing one is a failed round.
 3. Read `report.md` (and `findings.json` if needed). `revmux` already performs multi-lens review, synthesis, and code verification — skip **Merge and verify** below and go straight to **Burden of proof**.
 4. For follow-up rounds on `heavy` after fixes: write the accepted findings to `{{TASK_DIR}}/.run/accepted-r<k>.md` and rerun with `--round r<k> --range <base-of-fixes>..HEAD --accepted {{TASK_DIR}}/.run/accepted-r<k>.md` (at most 3 rounds; stop when no critical/major remain). `flowy-review` automatically switches follow-up fix rounds (`r2+` with `--range`) to `final` (or `review.revmux.followup_profile`) instead of re-running `expert`.
 
