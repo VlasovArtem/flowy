@@ -120,11 +120,18 @@ class BoardSkillTest(unittest.TestCase):
     def test_skill_agterm_branch_uses_reply_board(self):
         rule = self.ask_rule()
         for needle in ("AskUserQuestion", "flowy runtime", "agterm", "--reply board", "--option",
-                       "agtermctl notify", "flowy-msg read", "124", "ANSWER <id>", "done <id>"):
+                       "flowy-msg read", "124", "ANSWER <id>", "done <id>"):
             self.assertIn(needle, rule)
         self.assertLess(rule.index("AskUserQuestion"), rule.index("--reply board"))
         plan = self.section(SKILL.read_text(), "## 3. Plan", "## 4. Task files")
         self.assertIn("AskUserQuestion", plan)
+
+    def test_skill_leaves_notify_to_flowy_state(self):
+        skill = " ".join(SKILL.read_text().split())
+        for needle in ("agtermctl notify", "notify, and wait"):
+            self.assertNotIn(needle, skill)
+        runtime = " ".join((ROOT / "docs" / "runtime.md").read_text().split())
+        self.assertRegex(runtime, r"flowy-state`? sends the notification")
 
     def test_skill_calls_check_msg(self):
         rule = self.ask_rule()

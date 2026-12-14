@@ -9,8 +9,10 @@ active feature's stages with its repo's pull requests.
 """
 from __future__ import annotations
 
+import os
 import pathlib
 import sys
+import threading
 import time
 
 from textual import work
@@ -52,6 +54,13 @@ class Board(App):
         self.drafts: set[tuple[str, int]] = set()  # (repo, PR number) of the open draft PRs
         self.failures: list[str] = []
         self.warnings: list[str] = []
+        # inside agterm the Inbox shows as this session's status, else new items ring the bell
+        self.in_agterm = (bool(agterm.ME) and os.environ.get("AGTERM_ENABLED") == "1"
+                          and os.environ.get("FLOWY_RUNTIME") != "harness")
+        self._status: str | None = None  # the last status agterm accepted
+        self._status_closed = False  # not `_closing`: Textual's MessagePump owns that name
+        self._status_lock = threading.Lock()
+        self._inbox_keys: set[tuple[str, str]] | None = None
 
     def on_mount(self) -> None:
         self.register_theme(FLOWY_THEME)
@@ -60,6 +69,26 @@ class Board(App):
         self.action_refresh()
         self.set_interval(5, self.action_refresh)
         self.set_interval(10, self.start_sync)
+
+    def signal_status(self, waiting: bool, live: dict[str, dict] | None = None) -> None:
+        """Show on the board's session whether the Inbox is waiting; call it off the UI thread."""
+        with self._status_lock:
+            if self._status_closed:
+                return
+            state = "blocked" if waiting else "idle"
+            # agterm may have reset the status (a keypress does), so the snapshot wins over the last write
+            info = (live or {}).get((agterm.ME or "").upper())
+            current = self._status if info is None else info["status"] or "idle"  # omitted when idle
+            if state == current or agterm.set_status(state):
+                self._status = state
+
+    def on_unmount(self) -> None:
+        if not self.in_agterm:
+            return
+        with self._status_lock:
+            self._status_closed = True
+            if self._status == "blocked":
+                agterm.set_status("idle")
 
     def action_refresh(self) -> None:
         if not self._loading:  # a slow load is not piled up on
@@ -73,13 +102,22 @@ class Board(App):
             features = ws["features"]
             ws["stale_after"] = features[0]["_stale_after"] if features else board_model.stale_after(ws["dir"])
             agterm.has_agterm(ws["name"])  # cached here, so jumping runs no subprocess on the UI thread
-        self.call_from_thread(self.apply, workspaces, *agterm.live_snapshot())
+        live, complete = agterm.live_snapshot()
+        if self.in_agterm:
+            waiting = bool(board_model.inbox_items([st for ws in workspaces for st in ws["features"]]))
+            self.signal_status(waiting, live)
+        self.call_from_thread(self.apply, workspaces, live, complete)
 
     def apply(self, workspaces: list[dict], live: dict[str, dict], complete: bool) -> None:
         self.workspaces = workspaces
         self.features = [st for ws in workspaces for st in ws["features"]]
         self.live, self.live_complete = live, complete
         self._loading = False
+        keys = {(str(i["st"]["_dir"]), i["need"].get("id") if i["need"] else f"task:{i['task']}")
+                for i in board_model.inbox_items(self.features)}
+        if not self.in_agterm and self._inbox_keys is not None and keys - self._inbox_keys:
+            self.bell()
+        self._inbox_keys = keys
         self.refresh_screens()
 
     @work(thread=True)
