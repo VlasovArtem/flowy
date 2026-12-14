@@ -19,6 +19,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0013](0013-state-json-is-the-source-of-truth.md) | state.json is the source of truth; board stages follow facts | Accepted | structure |
 | [0014](0014-update-refresh-only-on-ttys.md) | Run the update refresh only in interactive sessions | Accepted | structure |
 | [0015](0015-task-naming.md) | Derive task identifiers, sub-issue titles, and branch names from one task summary | Accepted | structure |
+| [0016](0016-ci-on-github-actions.md) | Run CI on GitHub Actions, on Linux, and fail on skipped tests | Accepted | quality |
 
 ## Cost levers, by expected effect
 
