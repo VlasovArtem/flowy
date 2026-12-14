@@ -22,12 +22,12 @@ class ParseScopeTest(unittest.TestCase):
 
     def test_refused_rows(self):
         bad = ["src/*.py", "a?.txt", "src/", "a.py, b.py", "the config files", "/etc/x", "../x",
-               "a b.txt", "a/../b.py", "./x.py", "a//b.py"]
+               "a b.txt", "a/../b.py", "./x.py", "a//b.py", "src/./new.py", "."]
         for cell in bad:
             with self.subTest(cell=cell):
                 self.assert_refused(cell, cell)
         # backticks do not make a path literal
-        for path in ("src/*.py", "a?.txt", "src/", "/etc/x", "../x", "./x.py", "a//b.py"):
+        for path in ("src/*.py", "a?.txt", "src/", "/etc/x", "../x", "./x.py", "a//b.py", "src/./new.py"):
             with self.subTest(backticked=path):
                 self.assert_refused(f"`{path}`", path)
         for cell in ("`a.py`, `b.py`", "`a.py` (new)", "the `a.py`"):
@@ -55,6 +55,17 @@ class ParseScopeTest(unittest.TestCase):
         other = "| File | Kind |\n|---|---|\n| other.py | new |\n"
         text = f"## Before\n{other}\n{plan('a.py')}\n{other}\n## After\n{other}"
         self.assertEqual(flowy_scope.parse_scope(text), ({"a.py": "new"}, []))
+
+    def test_only_an_exact_files_heading_is_the_scope(self):
+        other = "| File | Kind |\n|---|---|\n| other.py | new |\n"
+        for heading in ("## Filesystem", "## Files outside scope", "## files"):
+            with self.subTest(heading):
+                text = f"{heading}\n{other}\n{plan('a.py')}"
+                self.assertEqual(flowy_scope.parse_scope(text), ({"a.py": "new"}, []))
+                rows, errors = flowy_scope.parse_scope(f"{heading}\n{other}")
+                self.assertEqual(rows, {})
+                self.assertTrue(errors)
+        self.assertEqual(flowy_scope.parse_scope(f"## Files \t\n{other}"), ({"other.py": "new"}, []))
 
     def test_missing_or_empty_table_is_an_error(self):
         for name, text in (("empty plan", ""), ("no section", "# Task\n"), ("no table", "## Files\nnone\n"),

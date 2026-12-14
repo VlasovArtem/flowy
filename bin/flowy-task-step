@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """flowy-task-step: the mechanical coordinator steps of a task (ADR 0006 subset, ADR 0013).
-Prints one result line per call and records progress in state.json/state.md through flowy-state.
+Prints the result of each call; branch, ship and state record progress in state.json/state.md through flowy-state.
 
   flowy-task-step branch --task-dir <dir> [--branch B] [--base B] [--repo DIR]
       switch to the task branch (created from origin/<base>), task stage -> implementation
@@ -301,9 +301,13 @@ def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
     print(f"SHIP-OK pr={pr} url={m.group(0)}")
 
 
-def commit_git(ctx, top, *args):
-    """stdout of a git command run at the repo root with literal pathspecs; blocks when it fails."""
-    r = subprocess.run(["git", "--literal-pathspecs", *args], cwd=top, capture_output=True, stdin=subprocess.DEVNULL)
+def commit_git(ctx, top, *args, literal=True):
+    """stdout of a git command run at the repo root; blocks when it fails.
+
+    Pathspecs are literal unless literal=False: git passes that setting on to hooks, where it breaks their globs.
+    """
+    flags = ["--literal-pathspecs"] if literal else []
+    r = subprocess.run(["git", *flags, *args], cwd=top, capture_output=True, stdin=subprocess.DEVNULL)
     if r.returncode:
         name = f"git {args[0]} failed"
         blocked(ctx, "COMMIT", name, name, os.fsdecode(r.stderr or r.stdout))
@@ -439,10 +443,16 @@ def commit_scope(ctx, top, scope, to_add, old, message):
                           f"--ticket={ticket}", f"--summary={summary}"], top)
     if code:
         blocked(ctx, "COMMIT", "commit message", "flowy-commit-msg failed", err)
-    commit_git(ctx, top, "commit", "-q", "-m", out.removesuffix("\n"))
+    commit_git(ctx, top, "commit", "-q", "-m", out.removesuffix("\n"), literal=False)
     committed = git_paths(ctx, top, "diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "-z",
                           old, "HEAD")
     require_inside(committed)
+    removed = git_paths(ctx, top, "diff-tree", "--no-commit-id", "--name-only", "--no-renames", "--diff-filter=D",
+                        "-r", "-z", old, "HEAD")
+    unlisted = sorted(p for p in removed if "delete" not in scope[p])
+    if unlisted:
+        blocked(ctx, "COMMIT", "removal not in the plan",
+                "the commit removes a file whose row does not say deleted (a hook?)", "", unlisted)
     return committed
 
 

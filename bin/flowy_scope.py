@@ -5,9 +5,13 @@ A row names one literal repo-relative file, bare (no spaces) or in backticks; `[
 import re
 
 
-def section(text, heading):
-    """Lines of a `## heading` section (up to the next `## `)."""
-    m = re.search(rf"^##\s+{re.escape(heading)}[^\n]*\n(.*?)(?=^##\s|\Z)", text, re.M | re.S | re.I)
+def section(text, heading, exact=False):
+    """Lines of a `## heading` section (up to the next `## `).
+
+    By default the heading is a case-insensitive prefix; with exact=True the line must be `## heading` itself.
+    """
+    start = rf"^## {re.escape(heading)}[ \t]*$\n?" if exact else rf"(?i:^##\s+{re.escape(heading)})[^\n]*\n"
+    m = re.search(rf"{start}(.*?)(?=^##\s|\Z)", text, re.M | re.S)
     return m.group(1) if m else ""
 
 
@@ -35,7 +39,7 @@ def literal_path(cell):
         return None
     if re.search(r"[*?]", path) or path.startswith("./"):
         return None
-    if any(part in ("", "..") for part in path.split("/")):  # empty: also "", a leading or a trailing "/"
+    if any(part in ("", ".", "..") for part in path.split("/")):  # empty: also "", a leading or a trailing "/"
         return None
     return path
 
@@ -43,7 +47,7 @@ def literal_path(cell):
 def parse_scope(plan_text):
     """(rows, errors): rows maps path -> kind (lower case); each error quotes the refused cell."""
     rows, errors = {}, []
-    cells_list = table(section(plan_text, "Files"))
+    cells_list = table(section(plan_text, "Files", exact=True))
     for cells in cells_list:
         path = literal_path(cells[0])
         if path is None:

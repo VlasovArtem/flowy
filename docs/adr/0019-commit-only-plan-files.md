@@ -7,7 +7,7 @@ Supersedes: - | Superseded by: -
 
 ## Context
 The coordinator commits with `git add -A` (skills/flowy-task/coordinator.md:30, 37, 41) and the branch step ignores
-untracked files (bin/flowy-task-step:222), so an unrelated local file can enter a commit and stay in history.
+untracked files (`cmd_branch`'s `git status --untracked-files=no`), so an unrelated local file can enter a commit and stay in history.
 ADR 0006 (Proposed) planned a `commit` step in `flowy-task-step`. The Files table of `0_plan.md` is free text today;
 only `flowy-analyze` reads it.
 

@@ -1,4 +1,5 @@
 """`flowy-task-step commit`: only the paths in the plan's Files table are committed (ADR 0019)."""
+import os
 import shutil
 import subprocess
 import unittest
@@ -297,6 +298,21 @@ class TaskCommitTest(unittest.TestCase):
 
     # --- AC-4
 
+    def test_commit_hooks_do_not_get_literal_pathspecs(self):
+        self.start({"new.py": "new"})
+        self.write("new.py")
+        self.hook('[ -z "$GIT_LITERAL_PATHSPECS" ] || exit 1\n'
+                  '[ -n "$(git diff --cached --name-only -- \'*.py\')" ] || { echo "glob matched nothing"; exit 1; }\n')
+        old = self.head()
+        self.assert_ok(self.run_commit(), old, files=1)
+
+    def test_hook_removal_of_changed_row_is_rolled_back(self):
+        self.start({"edit.py": "changed", "new.py": "new"}, base={"edit.py": "old\n"})
+        self.write("edit.py", "new\n")
+        self.write("new.py")
+        self.hook("git rm --cached -q edit.py\n")
+        self.assert_blocked_untouched("edit.py")
+
     def test_missing_table_blocks(self):
         def no_section():
             (self.task / "0_plan.md").write_text(ts.PLAN)
@@ -514,12 +530,17 @@ class TaskCommitTest(unittest.TestCase):
         self.start({"new.py": "new"})
         self.write("new.py")
         self.hook("cat > /dev/null\n")
+        # git gives its hooks /dev/null itself, so read the stdin that `git commit` got
+        ts.write_executable(self.bindir / "git",
+                            f'case " $* " in *" commit "*) cat > /dev/null ;; esac\nexec "{ts.REAL_GIT}" "$@"\n')
         self.assertNotIn("AGTERM_SESSION_ID", self.env)
         old = self.head()
+        read_end, write_end = os.pipe()  # never written or closed: a hook that inherits it waits forever
+        self.addCleanup(os.close, write_end)
+        self.addCleanup(os.close, read_end)
         r = subprocess.run([str(BIN / "flowy-task-step"), "commit", "--task-dir", str(self.task),
                             "--repo", str(self.repo), *ARGS], cwd=self.repo, env=self.env,
-                           stdin=subprocess.DEVNULL, start_new_session=True,
-                           capture_output=True, text=True, timeout=60)
+                           stdin=read_end, start_new_session=True, capture_output=True, text=True, timeout=30)
         self.assert_ok((r.returncode, r.stdout, r.stderr), old, files=1)
 
 
