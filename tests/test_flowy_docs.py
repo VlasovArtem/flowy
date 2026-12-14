@@ -71,6 +71,25 @@ class DocsTest(unittest.TestCase):
         self.assertIn("flowy-state <feature-dir> phase fixing", fixer)
         self.assertNotIn("Update `state.md` (phase `fixing`)", fixer)
 
+    def test_coordinator_branch_safety(self):
+        coord = COORDINATOR.read_text()
+        branch = section(coord, "## 1. Branch", "## 2.")
+        ship = section(coord, "## 7. Ship", "## Never")
+        for text, token, command in ((branch, "BRANCH-BLOCKED", "flowy-task-step branch"),
+                                     (ship, "SHIP-BLOCKED", "flowy-task-step ship")):
+            with self.subTest(token):
+                self.assertIn(token, text)
+                self.assertIn(command, text)
+                self.assertRegex(text, r"(?i)\bstop\b")
+                self.assertRegex(text, r"(?i)\b(preserve|keep)\b[^.\n]{0,60}\breason\b")
+                self.assertRegex(text, r"(?i)\b(correct|fix)\b[^.\n]{0,80}\b(metadata|checkout)\b")
+                self.assertRegex(text, r"(?i)\b(retry|rerun)\b[^.\n]{0,80}(wrapper|flowy-task-step)")
+                self.assertRegex(text, r"(?i)\bnever\b[^.\n]{0,60}(push[^.\n]{0,30}(manually|by hand)|git push)")
+        self.assertIn("origin/{{BASE}}", branch)
+        self.assertRegex(branch, r"(?i)stacked")
+        self.assertRegex(ship, r"(?i)\bresum")
+        self.assertRegex(ship, r"(?i)\bonly (after|on|when)\b[^.\n]{0,40}(success|SHIP-OK)[^\n]{0,120}\bsync\b")
+
     def test_readme_links_canonical_stages_doc(self):
         text = README.read_text()
         self.assertIn("(docs/stages.md)", text)
