@@ -65,14 +65,18 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
   show                                         print state.json
 
 Every write also regenerates the Phase: line and the task table of state.md (when present) from
-state.json; all other text of state.md is left alone. Lock wait: FLOWY_STATE_LOCK_TIMEOUT seconds (5);
+state.json; all other text of state.md is left alone. A write that adds an Inbox item (a new or reworded
+need, or a task entering failed, blocked or stalled) also sends a notification: agtermctl notify in an
+agterm workspace, else osascript or notify-send. FLOWY_NOTIFY=off turns it off; a failure only warns on
+stderr and never fails the write. Lock wait: FLOWY_STATE_LOCK_TIMEOUT seconds (5);
 gh and github.token_cmd timeout for sync and close: FLOWY_GH_TIMEOUT seconds (10).
 """
-import datetime, fcntl, functools, hashlib, json, math, os, pathlib, re, shlex, shutil, subprocess, sys, time
+import copy, datetime, fcntl, functools, hashlib, json, math, os, pathlib, re, shlex, shutil, subprocess, sys, time
 import urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from flowy_github import TokenError, token_env  # noqa: E402
+import flowy_notify  # noqa: E402
 
 FEATURE_STAGES = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released", "closed"]
 TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "release-ready", "merged", "released",
@@ -578,6 +582,7 @@ def sync_feature(fdir, task_id=None, pr_states=None):
         if not path.exists():
             die("no state.json: run init first")
         st = json.loads(path.read_text())
+        before = copy.deepcopy(st)
         dirty = False
         md = fdir / "state.md"
         md_drift = False
@@ -625,6 +630,7 @@ def sync_feature(fdir, task_id=None, pr_states=None):
         except Exception as e:
             print(f"flowy-state: state.md not regenerated: {e}", file=sys.stderr)
     print("\n".join(changes) if changes else "ok")
+    flowy_notify.send(fdir, inbox_news(before, st))
 
 
 def load_pr_states(args):
@@ -900,8 +906,9 @@ def run_close(fdir, args):
         else:
             st["stage"] = derive_feature_stage(st["tasks"], st.get("stage"))
         (st if feature else st["tasks"][task])["close_reason"] = reason
-        write_state(fdir, st)
+        items = write_state(fdir, st)
         in_use = sessions_in_use(st, affected, feature)  # ownership may have changed during the gh calls
+    flowy_notify.send(fdir, items)  # never under the lock
     kept = {real_session_id(sid, live) for sid in in_use}
     for action in actions:
         if action[0] == "stop" and action[1].upper() not in kept:
@@ -909,9 +916,23 @@ def run_close(fdir, args):
     print("ok")
 
 
+def inbox_news(before, after):
+    """The Inbox items a write added; a state it cannot read never fails the write."""
+    try:
+        return flowy_notify.new_items(before, after)
+    except Exception:
+        return []
+
+
 def write_state(fdir, st):
-    """Write state.json and regenerate state.md; the caller holds the lock."""
+    """Write state.json and regenerate state.md; the caller holds the lock.
+
+    Returns the new Inbox items, for the caller to send after it releases the lock."""
     path = fdir / "state.json"
+    try:
+        before = json.loads(path.read_text())
+    except (OSError, ValueError):
+        before = None
     st["updated"] = now()
     md = fdir / "state.md"
     new_md = None
@@ -936,6 +957,7 @@ def write_state(fdir, st):
             mtmp.replace(md)
         except OSError as e:
             print(f"flowy-state: state.md not regenerated: {e}", file=sys.stderr)
+    return inbox_news(before, st)
 
 
 def main():
@@ -1116,8 +1138,9 @@ def main():
             req["status"] = "done"
         else:
             die(f"unknown command {cmd}")
-        write_state(fdir, st)
+        items = write_state(fdir, st)
     print(out)
+    flowy_notify.send(fdir, items)  # never under the lock
 
 
 if __name__ == "__main__":
