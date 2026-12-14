@@ -282,7 +282,7 @@ class ShipGateTest(GateFixture, unittest.TestCase):
                                 r"state --task-dir \{\{TASK_DIR\}\} failed \"<reason>\"")
 
     def test_adr_limits_package_only_exception_to_generate_steps(self):
-        adr = (ENGINE / "docs/adr/0020-ship-only-a-fully-validated-tree.md").read_text(encoding="utf-8")
+        adr = (ENGINE / "docs/adr/0021-ship-only-a-fully-validated-tree.md").read_text(encoding="utf-8")
 
         self.assertIn("A generate step with only `pkgs` is gated only when", adr)
         self.assertRegex(adr, r"`lint`, `build`, `unit` or `integration` entry with only `pkgs`.*needs a `run` command")

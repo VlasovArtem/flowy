@@ -1,4 +1,4 @@
-# 0020. Ship only a tree that every required check passed in full
+# 0021. Ship only a tree that every required check passed in full
 
 Status: Accepted
 Date: 2026-12-14
