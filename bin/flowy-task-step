@@ -268,6 +268,10 @@ def cmd_branch(ctx, branch, base):
     print(f"BRANCH-OK branch={branch} base={base}")
 
 
+def cmd_gate(ctx, base):
+    """Not implemented yet: prints nothing."""
+
+
 def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
     base = base or ctx["plan"].get("base") or ctx["task_state"].get("base") or "main"
     refuse_closed(ctx)
@@ -471,13 +475,13 @@ def main():
     ap = argparse.ArgumentParser(prog="flowy-task-step", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("branch", "ship", "state", "commit"):
+    for name in ("branch", "ship", "state", "commit", "gate"):
         p = sub.add_parser(name)
         p.add_argument("--task-dir", default=os.environ.get("FLOWY_TASK_DIR"))
         p.add_argument("--feature-dir")
         if name != "state":
             p.add_argument("--repo")
-        if name in ("branch", "ship"):
+        if name in ("branch", "ship", "gate"):
             p.add_argument("--base")
         if name == "branch":
             p.add_argument("--branch")
@@ -504,6 +508,8 @@ def main():
         cmd_state(ctx, a.stage, " ".join(a.note))
     elif a.cmd == "branch":
         cmd_branch(ctx, a.branch, a.base)
+    elif a.cmd == "gate":
+        cmd_gate(ctx, a.base)
     elif a.cmd == "commit":
         cmd_commit(ctx, a.type, a.scope, a.ticket, a.summary)
     else:
