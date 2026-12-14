@@ -1,6 +1,8 @@
 import json
 import os
 import pathlib
+import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -22,8 +24,27 @@ review: standard
 """
 
 
+OTHER = "feature/demo/other"
+DEPENDENCY = "feature/demo/2-dep"
+REAL_GIT = shutil.which("git")
+REMEDY = r"(?i)\b(fix|set|correct|switch|check|remove|repair|add|rename|align|use|pass)\b"
+
+
 def git(cwd, *args, check=True):
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=check)
+
+
+def plan_text(branch=BRANCH, base="main", title="Demo step"):
+    """PLAN with the given frontmatter values; None drops the line."""
+    text = PLAN
+    for key, old, new in (("branch", BRANCH, branch), ("base", "main", base), ("title", "Demo step", title)):
+        text = text.replace(f"{key}: {old}\n", "" if new is None else f"{key}: {new}\n")
+    return text
+
+
+def write_executable(path, script):
+    path.write_text("#!/bin/sh\n" + script)
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
 
 
 class TaskStepTest(unittest.TestCase):
@@ -55,9 +76,17 @@ class TaskStepTest(unittest.TestCase):
         self.bindir = self.root / "fakebin"
         self.bindir.mkdir()
         self.env["PATH"] = f"{self.bindir}{os.pathsep}{self.env['PATH']}"
+        self.env.pop("FLOWY_WS", None)
+        self.push_log = self.root / "push-calls.log"
+        self.gh_log = self.root / "gh-calls.log"
+        write_executable(self.bindir / "git",
+                         f'if [ "$1" = "push" ]; then echo "$*" >> "{self.push_log}"; fi\n'
+                         f'exec "{REAL_GIT}" "$@"\n')
+        self.fake_gh("echo https://github.com/o/r/pull/77\n")
         self.state("init", "--title", "Demo")
         subprocess.run([str(BIN / "flowy-state"), str(self.feature), "task", "3", "stage=todo"],
                        check=True, env=self.env, cwd=self.repo, capture_output=True)
+        self.clear_logs()
 
     def state(self, *args):
         subprocess.run([str(BIN / "flowy-state"), str(self.feature), *args], check=True,
@@ -72,9 +101,89 @@ class TaskStepTest(unittest.TestCase):
         return r.returncode, r.stdout, r.stderr
 
     def fake_gh(self, script):
-        p = self.bindir / "gh"
-        p.write_text("#!/bin/sh\n" + script)
-        p.chmod(p.stat().st_mode | stat.S_IEXEC)
+        write_executable(self.bindir / "gh", f'echo "$*" >> "{self.gh_log}"\n' + script)
+
+    def clear_logs(self):
+        self.push_log.unlink(missing_ok=True)
+        self.gh_log.unlink(missing_ok=True)
+
+    def calls(self, log):
+        return log.read_text().splitlines() if log.exists() else []
+
+    def write_plan(self, **values):
+        (self.task / "0_plan.md").write_text(plan_text(**values))
+
+    def write_config(self, text):
+        (self.root / "flowy.yaml").write_text(text)
+
+    def set_state_branch(self, value):
+        path = self.feature / "state.json"
+        st = json.loads(path.read_text())
+        st["tasks"]["3"]["branch"] = value
+        path.write_text(json.dumps(st))
+
+    def refs(self, repo):
+        out = git(repo, "show-ref").stdout
+        return {name: sha for sha, name in (line.split() for line in out.splitlines())}
+
+    def head_sha(self):
+        return git(self.repo, "rev-parse", "HEAD").stdout.strip()
+
+    def local_snapshot(self):
+        return (git(self.repo, "symbolic-ref", "--quiet", "HEAD", check=False).stdout, self.head_sha(),
+                self.refs(self.repo), git(self.repo, "status", "--porcelain", "--untracked-files=no").stdout)
+
+    def commit(self, name):
+        (self.repo / name).write_text(name + "\n")
+        git(self.repo, "add", name)
+        git(self.repo, "commit", "-q", "-m", name)
+
+    def publish(self, branch):
+        """Create <branch> with its own commit, push it and return to main."""
+        git(self.repo, "switch", "-q", "-c", branch)
+        self.commit(branch.replace("/", "-") + ".txt")
+        git(self.repo, "push", "-q", "origin", branch)
+        git(self.repo, "switch", "-q", "main")
+
+    def run_branch(self, *args):
+        return self.step("branch", "--task-dir", str(self.task), "--repo", str(self.repo), *args)
+
+    def run_ship(self, *args):
+        return self.step("ship", "--task-dir", str(self.task), "--repo", str(self.repo), "--no-cost", *args)
+
+    def assert_blocked(self, prefix, result, cause):
+        code, out, err = result
+        self.assertEqual(code, 1, out + err)
+        self.assertTrue(out.startswith(f"{prefix}-BLOCKED"), out + err)
+        for late in ("git switch failed", "git push failed", "wrong branch"):
+            self.assertNotIn(late, out)
+        t = self.task_state()
+        self.assertEqual(t["stage"], "blocked")
+        self.assertRegex(t["note"], cause)
+        self.assertRegex(t["note"], REMEDY)
+
+    def assert_setup_blocked(self, args, cause):
+        # a ref only origin has: it shows up locally if setup fetched before blocking
+        git(self.origin, "update-ref", "refs/heads/remote-only", "refs/heads/main")
+        before, remote = self.local_snapshot(), self.refs(self.origin)
+        self.clear_logs()
+        self.assert_blocked("BRANCH", self.run_branch(*args), cause)
+        self.assertEqual(self.local_snapshot(), before)
+        self.assertEqual(self.refs(self.origin), remote)
+        self.assertEqual((self.calls(self.push_log), self.calls(self.gh_log)), ([], []))
+
+    def assert_ship_blocked(self, args, cause):
+        before, remote = self.local_snapshot(), self.refs(self.origin)
+        self.clear_logs()
+        self.assert_blocked("SHIP", self.run_ship(*args), cause)
+        self.assertEqual(self.local_snapshot(), before)
+        self.assertEqual(self.refs(self.origin), remote)
+        self.assertEqual((self.calls(self.push_log), self.calls(self.gh_log)), ([], []))
+
+    def previous_branch_history(self):
+        """Give @{-1} something to expand to."""
+        git(self.repo, "switch", "-q", "-c", "previous")
+        git(self.repo, "switch", "-q", "main")
 
     def current_branch(self):
         return git(self.repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
@@ -147,8 +256,232 @@ class TaskStepTest(unittest.TestCase):
         git(self.repo, "add", "b.txt")
         git(self.repo, "commit", "-q", "-m", "work")
 
+    def test_branch_rejects_unsafe_metadata_without_checkout(self):
+        bad_names = ("bad..name", "HEAD", "refs/heads/x", "-x", "@{-1}")
+        cases = [("missing branch", {"branch": None}, None, [], r"(?i)branch"),
+                 ("missing base", {"base": None}, None, [], r"(?i)base"),
+                 ("blank CLI branch", {}, None, ["--branch", ""], r"(?i)branch"),
+                 ("non-string state branch", {"branch": None}, 5, [], r"(?i)branch"),
+                 ("CLI conflicts with plan", {}, None, ["--branch", OTHER], r"(?i)branch"),
+                 ("state conflicts with plan", {}, OTHER, [], r"(?i)branch")]
+        for name in bad_names:
+            cases.append((f"plan branch {name}", {"branch": name}, None, [], r"(?i)branch"))
+            cases.append((f"CLI branch {name}", {"branch": None}, None, [f"--branch={name}"], r"(?i)branch"))
+        for label, plan, state_branch, args, cause in cases:
+            with self.subTest(label):
+                self.setUp()
+                self.previous_branch_history()
+                self.write_plan(**plan)
+                if state_branch is not None:
+                    self.set_state_branch(state_branch)
+                self.assert_setup_blocked(args, cause)
+        with self.subTest("unwritable state"):
+            self.setUp()
+            self.write_plan(branch="bad..name")
+            (self.feature / "state.json").unlink()
+            code, out, err = self.run_branch()
+            self.assertEqual(code, 1, out + err)
+            self.assertIn("BRANCH-BLOCKED", out)
+            self.assertIn("could not record blocked", err)
+            self.assertEqual(self.current_branch(), "main")
+        for label, plan_branch, state_branch, args in (("plan only", BRANCH, None, []),
+                                                       ("state only", None, BRANCH, []),
+                                                       ("CLI only", None, None, ["--branch", BRANCH])):
+            with self.subTest(label):
+                self.setUp()
+                self.write_plan(branch=plan_branch)
+                if state_branch:
+                    self.set_state_branch(state_branch)
+                code, out, err = self.run_branch(*args)
+                self.assertEqual(code, 0, out + err)
+                self.assertEqual(self.current_branch(), BRANCH)
+
+    def test_ship_rejects_unsafe_metadata_before_push(self):
+        cases = [("no branch", {"branch": None}, None),
+                 ("no branch and no title", {"branch": None, "title": None}, None),
+                 ("non-string state branch", {"branch": None}, 5),
+                 ("state conflicts with plan", {}, OTHER)]
+        for name in ("bad..name", "HEAD", "refs/heads/x", "-x", "@{-1}"):
+            cases.append((f"plan branch {name}", {"branch": name}, None))
+            cases.append((f"state branch {name}", {"branch": None}, name))
+        for label, plan, state_branch in cases:
+            with self.subTest(label):
+                self.setUp()
+                self.previous_branch_history()
+                self._on_task_branch_with_commit()
+                self.write_plan(**plan)
+                if state_branch is not None:
+                    self.set_state_branch(state_branch)
+                args = [] if "no title" in label else ["--title", "t"]
+                self.assert_ship_blocked(args, r"(?i)branch")
+        for label, plan_branch, state_branch in (("plan only", BRANCH, None), ("state only", None, BRANCH)):
+            with self.subTest(label):
+                self.setUp()
+                self._on_task_branch_with_commit()
+                self.write_plan(branch=plan_branch)
+                if state_branch:
+                    self.set_state_branch(state_branch)
+                code, out, err = self.run_ship("--title", "t")
+                self.assertEqual(code, 0, out + err)
+                self.assertEqual(self.refs(self.origin)[f"refs/heads/{BRANCH}"], self.head_sha())
+
+    def test_workspace_protection_survives_base_override(self):
+        config = "git:\n  base: trunk\n  integration: develop\n"
+        cases = [("main to main", None, "main", "main", []),
+                 ("dependency is task and base", None, DEPENDENCY, DEPENDENCY, []),
+                 ("dependency is task and --base", None, DEPENDENCY, "main", ["--base", DEPENDENCY]),
+                 ("configured base", config, "trunk", "main", ["--base", OTHER]),
+                 ("configured integration", config, "develop", "main", ["--base", OTHER])]
+        for label, workspace, branch, base, args in cases:
+            for command in ("branch", "ship"):
+                with self.subTest(label, command=command):
+                    self.setUp()
+                    for name in (OTHER, DEPENDENCY, "trunk", "develop"):
+                        self.publish(name)
+                    if workspace:
+                        self.write_config(workspace)
+                        self.env["FLOWY_WS"] = "some-other-workspace"
+                    self.write_plan(branch=branch, base=base)
+                    cause = rf"(?i)(?=.*protect)(?=.*{re.escape(branch)})"
+                    if command == "branch":
+                        git(self.repo, "switch", "-q", "-c", "start")
+                        self.assert_setup_blocked(args, cause)
+                    else:
+                        git(self.repo, "switch", "-q", branch)
+                        self.commit("unpushed.txt")
+                        self.assert_ship_blocked(["--title", "t", *args], cause)
+
+    def test_workspace_config_errors_block(self):
+        def unreadable():
+            self.write_config("git:\n  base: main\n")
+            (self.root / "flowy.yaml").chmod(0)
+
+        cases = [("malformed YAML", lambda: self.write_config("git: [unclosed\n")),
+                 ("config is a directory", lambda: (self.root / "flowy.yaml").mkdir()),
+                 ("no git section", lambda: self.write_config("name: demo\n")),
+                 ("no git.base", lambda: self.write_config("git:\n  integration: develop\n")),
+                 ("invalid git.base", lambda: self.write_config("git:\n  base: bad..name\n")),
+                 ("invalid git.integration",
+                  lambda: self.write_config("git:\n  base: main\n  integration: refs/heads/x\n"))]
+        if os.geteuid() != 0:
+            cases.append(("unreadable file", unreadable))
+        cause = r"(?i)flowy\.yaml|config|workspace|git\.(base|integration)"
+        for label, arrange in cases:
+            for command in ("branch", "ship"):
+                with self.subTest(label, command=command):
+                    self.setUp()
+                    if command == "ship":
+                        self._on_task_branch_with_commit()
+                    arrange()
+                    if command == "branch":
+                        self.assert_setup_blocked([], cause)
+                    else:
+                        self.assert_ship_blocked(["--title", "t"], cause)
+        for command in ("branch", "ship"):
+            with self.subTest("absent config, main task with --base override", command=command):
+                self.setUp()
+                self.publish(OTHER)
+                self.write_plan(branch="main")
+                if command == "branch":
+                    git(self.repo, "switch", "-q", "-c", "start")
+                    self.assert_setup_blocked(["--base", OTHER], r"(?i)protect")
+                else:
+                    self.commit("unpushed.txt")
+                    self.assert_ship_blocked(["--title", "t", "--base", OTHER], r"(?i)protect")
+        with self.subTest("valid config without integration"):
+            self.setUp()
+            self.write_config("git:\n  base: trunk\n")
+            code, out, err = self.run_branch()
+            self.assertEqual(code, 0, out + err)
+            self.commit("work.txt")
+            code, out, err = self.run_ship("--title", "t")
+            self.assertEqual(code, 0, out + err)
+            self.assertIn("SHIP-OK pr=77", out)
+
+    def test_ship_rechecks_checkout_on_resume(self):
+        cases = [("detached HEAD", lambda: git(self.repo, "switch", "-q", "--detach"), re.escape(BRANCH)),
+                 ("another branch", lambda: git(self.repo, "switch", "-q", "main"), re.escape(BRANCH)),
+                 ("conflicting metadata", lambda: self.set_state_branch(OTHER), r"(?i)branch")]
+        for label, change, cause in cases:
+            with self.subTest(label):
+                self.setUp()
+                code, out, err = self.run_branch()
+                self.assertEqual(code, 0, out + err)
+                self.commit("work.txt")
+                change()
+                before, remote = self.local_snapshot(), self.refs(self.origin)
+                self.clear_logs()
+                code, out, err = self.run_ship("--title", "t")
+                self.assertEqual(code, 1, out + err)
+                self.assertTrue(out.startswith("SHIP-BLOCKED"), out + err)
+                t = self.task_state()
+                self.assertEqual(t["stage"], "blocked")
+                self.assertRegex(t["note"], cause)
+                self.assertEqual(self.local_snapshot(), before)
+                self.assertEqual(self.refs(self.origin), remote)
+                self.assertEqual((self.calls(self.push_log), self.calls(self.gh_log)), ([], []))
+
+    def _tag_with_follow_tags(self):
+        git(self.repo, "config", "push.followTags", "true")
+        git(self.repo, "tag", "-a", "-m", "local only", "local-tag")
+
+    def test_ship_stacked_branch_targets_dependency(self):
+        self.publish(DEPENDENCY)
+        self.write_plan(base=DEPENDENCY)
+        code, out, err = self.run_branch()
+        self.assertEqual(code, 0, out + err)
+        self.commit("work.txt")
+        before = self.refs(self.origin)
+        self.fake_gh("echo https://github.com/o/r/pull/78\n")
+        self.clear_logs()
+        code, out, err = self.run_ship()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("SHIP-OK pr=78", out)
+        self.assertEqual(self.refs(self.origin), {**before, f"refs/heads/{BRANCH}": self.head_sha()})
+        self.assertEqual(self.calls(self.gh_log),
+                         [f"pr create --draft --assignee @me --base {DEPENDENCY} --head {BRANCH} "
+                          "--title Demo step --body "])
+        upstream = git(self.repo, "rev-parse", "--abbrev-ref", f"{BRANCH}@{{upstream}}").stdout.strip()
+        self.assertEqual(upstream, f"origin/{BRANCH}")
+        t = self.task_state()
+        self.assertEqual((t["stage"], t["pr"], t["base"]), ("pr-review", 78, DEPENDENCY))
+
+    def test_ship_revalidates_after_pr_failure(self):
+        self._on_task_branch_with_commit()
+        self._tag_with_follow_tags()
+        before = self.refs(self.origin)
+        self.fake_gh("echo 'boom: no auth' >&2\nexit 1\n")
+        code, out, err = self.run_ship()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("SHIP-BLOCKED gh pr create failed", out)
+        self.assertIn("boom: no auth", self.task_state()["note"])
+        pushed = {**before, f"refs/heads/{BRANCH}": self.head_sha()}
+        self.assertEqual(self.refs(self.origin), pushed)
+
+        git(self.repo, "switch", "-q", "main")
+        self.clear_logs()
+        code, out, err = self.run_ship()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("SHIP-BLOCKED wrong branch", out)
+        self.assertEqual((self.calls(self.push_log), self.calls(self.gh_log)), ([], []))
+        self.assertEqual(self.refs(self.origin), pushed)
+
+        git(self.repo, "switch", "-q", BRANCH)
+        local = self.refs(self.repo)
+        self.fake_gh("echo 'a pull request for this branch already exists:' >&2\n"
+                     "echo https://github.com/o/r/pull/79 >&2\nexit 1\n")
+        code, out, err = self.run_ship()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("SHIP-OK pr=79", out)
+        t = self.task_state()
+        self.assertEqual((t["stage"], t["pr"]), ("pr-review", 79))
+        self.assertEqual(self.refs(self.origin), pushed)
+        self.assertEqual(self.refs(self.repo), local)
+
     def test_ship_pushes_creates_pr_and_sets_pr_review(self):
         self._on_task_branch_with_commit()
+        self._tag_with_follow_tags()
+        before = self.refs(self.origin)
         log = self.root / "gh.log"
         self.fake_gh(f'echo "$@" > "{log}"\necho https://github.com/o/r/pull/77\n')
         body = self.root / "body.md"
@@ -157,10 +490,14 @@ class TaskStepTest(unittest.TestCase):
                                    "--title", "My title", "--body-file", str(body), "--no-cost")
         self.assertEqual(code, 0, err)
         self.assertIn("SHIP-OK pr=77", out)
-        pushed = git(self.origin, "rev-parse", "--verify", f"refs/heads/{BRANCH}", check=False)
-        self.assertEqual(pushed.returncode, 0)
+        self.assertEqual(self.refs(self.origin), {**before, f"refs/heads/{BRANCH}": self.head_sha()})
+        self.assertEqual(self.calls(self.push_log),
+                         [f"push --no-follow-tags -u origin refs/heads/{BRANCH}:refs/heads/{BRANCH}"])
         self.assertEqual(log.read_text().strip(),
-                         f"pr create --draft --assignee @me --base main --title My title --body-file {body}")
+                         f"pr create --draft --assignee @me --base main --head {BRANCH} "
+                         f"--title My title --body-file {body}")
+        upstream = git(self.repo, "rev-parse", "--abbrev-ref", f"{BRANCH}@{{upstream}}").stdout.strip()
+        self.assertEqual(upstream, f"origin/{BRANCH}")
         t = self.task_state()
         self.assertEqual((t["stage"], t["pr"]), ("pr-review", 77))
 
