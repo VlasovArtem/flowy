@@ -10,6 +10,9 @@ STAGES_DOC = ROOT / "docs" / "stages.md"
 FEATURE_SKILL = ROOT / "skills" / "flowy-feature" / "SKILL.md"
 COORDINATOR = ROOT / "skills" / "flowy-task" / "coordinator.md"
 PR_FIXER = ROOT / "skills" / "flowy-pr-fixer" / "SKILL.md"
+TASK_FORM = ROOT / "skills" / "flowy-feature" / "forms" / "task_plan.md"
+TEMPLATER = ROOT / "skills" / "flowy-templater" / "SKILL.md"
+COMMIT = "flowy-task-step commit --task-dir {{TASK_DIR}} --repo"
 README = ROOT / "README.md"
 
 
@@ -89,6 +92,56 @@ class DocsTest(unittest.TestCase):
         self.assertRegex(branch, r"(?i)stacked")
         self.assertRegex(ship, r"(?i)\bresum")
         self.assertRegex(ship, r"(?i)\bonly (after|on|when)\b[^.\n]{0,40}(success|SHIP-OK)[^\n]{0,120}\bsync\b")
+
+    def test_coordinator_commits_only_through_step(self):
+        coord = COORDINATOR.read_text()
+        self.assertNotIn("git add", coord)
+        self.assertNotIn("git commit", coord)
+        for start, end, summary in (("## 3. RED", "## 4.", "failing tests for task {{N}}"),
+                                    ("## 5. Validate", "## 6.", "<task summary>"),
+                                    ("## 6. Review", "## 7.", "review fixes")):
+            with self.subTest(start):
+                body = section(coord, start, end)
+                self.assertIn(COMMIT, body)
+                self.assertIn(summary, body)
+
+    def test_docs_describe_resume_after_scope_change(self):
+        coord = " ".join(COORDINATOR.read_text().split())
+        self.assertIn("After the developer approves the change to the Files table, run the same commit command again.",
+                      coord)
+
+    def test_coordinator_checks_left_files(self):
+        coord = " ".join(COORDINATOR.read_text().split())
+        for phrase in ("Check every `left` line: a file that is task work means the plan's Files table is incomplete, "
+                       "so `ESCALATE` before the next phase.",
+                       "On `COMMIT-BLOCKED` for a path the plan does not list, `ESCALATE` with the printed paths.",
+                       "You never edit the Files table.",
+                       "Never stage, commit, clean, stash or reset by hand."):
+            with self.subTest(phrase):
+                self.assertIn(phrase, coord)
+
+    def test_orchestrator_needs_approval_for_new_paths(self):
+        rows = [ln for ln in FEATURE_SKILL.read_text().splitlines() if ln.startswith("| `ESCALATE <n>: <what>`")]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("a path missing from the task's Files table: add the row only after the developer approves it "
+                      "(`need`)", rows[0])
+
+    def test_task_plan_form_defines_files_notation(self):
+        form = TASK_FORM.read_text()
+        above = " ".join(section(form, "## Files", "| File |").split())
+        for phrase in ("One literal repo-relative file path per row, in backticks when it has a space; "
+                       "no globs or directories.",
+                       "Kind: `new`, `changed` or `deleted`.",
+                       "A rename is two rows (old `deleted`, new `new`).",
+                       "Generated files are listed like any other.",
+                       "Only these paths can be committed."):
+            with self.subTest(phrase):
+                self.assertIn(phrase, above)
+
+    def test_templater_apply_fills_files(self):
+        apply = " ".join(section(TEMPLATER.read_text(), "## apply", "## save").split())
+        self.assertIn("Fill the **Files** table with every file the task creates, changes or deletes, "
+                      "generated ones included", apply)
 
     def test_readme_links_canonical_stages_doc(self):
         text = README.read_text()
