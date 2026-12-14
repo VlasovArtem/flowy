@@ -1,0 +1,257 @@
+"""`flowy-task-step ship` pushes only a tree that passed every required step in full."""
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import unittest
+
+from tests.helpers import BIN
+from tests.test_flowy_evidence import BRANCH, ROWS, GateFixture
+
+REAL_GIT = shutil.which("git")
+ENGINE = BIN.parent
+UNIT = 'test "$(cat unit.txt)" = ok'
+INTEGRATION = 'test "$(cat shared.txt)" = v1'
+FILES = {"unit.txt": "ok\n", "shared.txt": "v1\n", "src.txt": "one\n", "gen.txt": "one\n"}
+ALL_STEPS = ("lint", "unit", "integration")
+
+
+def write_executable(path, script):
+    path.write_text("#!/bin/sh\n" + script)
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+
+
+class ShipGateTest(GateFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        for rel, text in FILES.items():
+            self.edit(rel, text)
+        self.git("add", "--", *FILES)
+        self.git("commit", "-q", "-m", "task files")
+        self.plan({**ROWS, **{rel: "changed" for rel in FILES}, "new.txt": "new"})
+        self.write_config({"lint": self.cmd("lint"), "unit": UNIT, "integration": INTEGRATION})
+
+        (self.feature / "state.json").unlink()
+        (self.feature / "state.md").write_text(
+            "# F\n\nPhase: running\n\n| Task | Phase | Branch | PR | Validation | Review | Cost |\n"
+            "|---|---|---|---|---|---|---|\n| 1 | todo | - | - | - | - | - |\n")
+        self.state("init", "--title", "F")
+        self.state("task", "1", "stage=implementation", f"branch={BRANCH}")
+
+        bindir = self.root / "fakebin"
+        bindir.mkdir()
+        self.push_log = self.root / "push-calls.log"
+        self.gh_log = self.root / "gh-calls.log"
+        write_executable(bindir / "git",
+                         f'if [ "$1" = "push" ]; then echo "$*" >> "{self.push_log}"; fi\n'
+                         f'exec "{REAL_GIT}" "$@"\n')
+        self.bindir = bindir
+        self.fake_gh("echo https://github.com/o/r/pull/77\n")
+        self.env["PATH"] = f"{bindir}{os.pathsep}{self.env['PATH']}"
+
+    # --- helpers
+
+    def state(self, *args):
+        r = self.run_tool("flowy-state", str(self.feature), *args)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def task_state(self):
+        return json.loads((self.feature / "state.json").read_text())["tasks"]["1"]
+
+    def fake_gh(self, script):
+        write_executable(self.bindir / "gh", f'echo "$*" >> "{self.gh_log}"\n' + script)
+
+    def calls(self, log):
+        return log.read_text().splitlines() if log.exists() else []
+
+    def clear_logs(self):
+        self.push_log.unlink(missing_ok=True)
+        self.gh_log.unlink(missing_ok=True)
+
+    def origin_refs(self):
+        return subprocess.run([REAL_GIT, "show-ref"], cwd=self.origin, env=self.env, capture_output=True,
+                              text=True, check=True).stdout
+
+    def commit(self):
+        r = self.run_tool("flowy-task-step", "commit", "--task-dir", str(self.task), "--repo", str(self.repo),
+                          "--type", "feat", "--scope", "gate", "--ticket", "1", "--summary", "change")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.startswith("COMMIT-OK "), r.stdout + r.stderr)
+
+    def ship(self):
+        r = self.run_tool("flowy-task-step", "ship", "--task-dir", str(self.task), "--repo", str(self.repo),
+                          "--no-cost")
+        return r.returncode, r.stdout.splitlines(), r.stderr
+
+    def run_all(self, *steps):
+        for step in steps or ALL_STEPS:
+            self.assert_run_passes(step)
+
+    def assert_ship_ok(self):
+        code, lines, err = self.ship()
+        self.assertEqual(code, 0, f"{lines} {err}")
+        self.assertIn("SHIP-OK pr=77 url=https://github.com/o/r/pull/77", lines, err)
+        head = self.git("rev-parse", "HEAD").strip()
+        self.assertIn(f"{head} refs/heads/{BRANCH}\n", self.origin_refs())
+        task = self.task_state()
+        self.assertEqual((task["stage"], task["pr"]), ("pr-review", 77))
+
+    def assert_ship_blocked(self, steps):
+        """Blocked for exactly `steps`, with no push and no gh call; returns {step: whole line}."""
+        before = self.origin_refs()
+        self.clear_logs()
+        code, lines, err = self.ship()
+        self.assertEqual(code, 1, f"{lines} {err}")
+        self.assertTrue(lines, err)
+        self.assertEqual(lines[0], "SHIP-BLOCKED validation: " + ", ".join(steps), f"{lines} {err}")
+        self.assertEqual((self.calls(self.push_log), self.calls(self.gh_log)), ([], []))
+        self.assertEqual(self.origin_refs(), before)
+        task = self.task_state()
+        self.assertEqual(task["stage"], "blocked")
+        self.assertIn("validation: " + ", ".join(steps), task["note"])
+        found = {line.partition(": ")[0]: line for line in lines[1:] if not line.startswith("left ")}
+        self.assertEqual(sorted(found), sorted(steps), lines)
+        return found
+
+    # --- tests
+
+    def test_unit_fix_that_breaks_integration_cannot_ship(self):
+        self.edit("unit.txt", "bad\n")
+        self.assert_run_passes("lint")
+        self.assert_run_passes("integration")
+        r = self.run_check("unit")
+        self.assertTrue(r.stdout.startswith("FAIL: unit"), r.stdout + r.stderr)
+
+        self.edit("unit.txt", "ok\n")
+        self.edit("shared.txt", "v2\n")
+        self.run_all("lint", "unit")
+        self.commit()
+
+        self.assert_ship_blocked(["integration"])
+
+        r = self.run_check("integration")
+        self.assertTrue(r.stdout.startswith("FAIL: integration"), r.stdout + r.stderr)
+
+    def test_edit_after_full_pass_blocks_ship(self):
+        self.edit("a.txt", "work\n")
+        self.run_all()
+        self.commit()
+        self.edit("a.txt", "review fix\n")
+        self.commit()
+
+        lines = self.assert_ship_blocked(list(ALL_STEPS))
+
+        for step, line in lines.items():
+            self.assertRegex(line, rf"^{step}: other code ")
+
+        self.run_all()
+        self.assert_ship_ok()
+
+    def test_generator_change_blocks_until_rerun(self):
+        self.write_config({"generate": [{"name": "gen", "run": "cp src.txt gen.txt"}], "lint": self.cmd("lint"),
+                           "unit": UNIT, "integration": INTEGRATION})
+        self.edit("src.txt", "two\n")
+        self.run_all()
+        self.assert_run_passes("gen")
+        self.assertEqual((self.repo / "gen.txt").read_text(), "two\n")
+        self.commit()
+
+        lines = self.assert_ship_blocked(["gen", *ALL_STEPS])
+
+        self.assertRegex(lines["gen"], r"^gen: changed during the run")
+        for step in ALL_STEPS:
+            self.assertRegex(lines[step], rf"^{step}: other code ")
+
+        self.run_all("gen", *ALL_STEPS)
+        self.assert_ship_ok()
+
+    def test_full_pass_then_identical_commit_ships(self):
+        self.edit("a.txt", "work\n")
+        self.edit("new.txt", "new\n")
+        self.run_all()
+        results = {step: self.result_path(step).read_bytes() for step in ALL_STEPS}
+
+        self.commit()
+
+        self.assertIn("new.txt", self.git("ls-tree", "--name-only", "HEAD").split())
+        self.assert_ship_ok()
+        self.assertEqual({step: self.result_path(step).read_bytes() for step in ALL_STEPS}, results)
+
+    def test_ship_blocks_without_results(self):
+        self.write_config({"lint": self.cmd("lint"), "unit": UNIT})
+        self.edit("a.txt", "work\n")
+        self.commit()
+        self.assertFalse((self.task / "validate" / "results").exists())
+
+        lines = self.assert_ship_blocked(["lint", "unit"])
+
+        env = {k: v for k, v in self.env.items() if k not in ("FLOWY_TASK_DIR", "FLOWY_WS")}
+        for step, line in lines.items():
+            self.assertRegex(line, rf"^{step}: no result \(run: .*\)$")
+            command = line.partition(" (run: ")[2][:-1]
+            self.assertIn("FLOWY_WS=", command)
+            self.assertIn("FLOWY_TASK_DIR=", command)
+            self.assertRegex(command, rf"flowy-run'? {step}$")
+            r = subprocess.run(["sh", "-c", command], cwd=self.root, env=env, capture_output=True, text=True,
+                               timeout=60)
+            self.assertTrue(r.stdout.startswith(f"PASS: {step}"), command + "\n" + r.stdout + r.stderr)
+
+        self.assert_ship_ok()
+
+    def test_gate_runs_on_pr_recovery(self):
+        self.edit("a.txt", "work\n")
+        self.run_all()
+        self.commit()
+        self.assert_ship_ok()
+        self.fake_gh("echo 'a pull request for this branch already exists:' >&2\n"
+                     "echo https://github.com/o/r/pull/77 >&2\nexit 1\n")
+        self.edit("a.txt", "more\n")
+        self.commit()
+
+        self.assert_ship_blocked(list(ALL_STEPS))
+
+    def test_uncommitted_validated_change_says_commit(self):
+        self.edit("a.txt", "work\n")
+        self.run_all()
+
+        lines = self.assert_ship_blocked(list(ALL_STEPS))
+
+        for step, line in lines.items():
+            self.assertRegex(line, rf"^{step}: not committed: run flowy-task-step commit")
+
+        self.commit()
+        self.assert_ship_ok()
+
+    def test_ship_blocks_without_merge_base(self):
+        self.write_config({"generate": [{"name": "gen", "run": "true"}], "lint": self.cmd("lint"),
+                           "unit": UNIT, "integration": INTEGRATION})
+        self.edit("a.txt", "work\n")
+        self.run_all("gen", *ALL_STEPS)
+        self.commit()
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+
+        lines = self.assert_ship_blocked(["generate"])
+
+        self.assertEqual(lines["generate"], "generate: no merge base with origin/main")
+
+    def test_validation_docs_require_full_pass(self):
+        def read(rel):
+            return (ENGINE / rel).read_text(encoding="utf-8")
+
+        skill = read("skills/flowy-validate/SKILL.md")
+        fixer = read("skills/flowy-validate/briefs/fixer.md")
+        coordinator = read("skills/flowy-task/coordinator.md")
+        ship = re.search(r"^## 7\. Ship\n(.*?)(?=^## |\Z)", coordinator, re.M | re.S)
+
+        self.assertIn("flowy-task-step gate", skill)
+        self.assertIn("flowy-task-step gate", fixer)
+        self.assertIsNotNone(ship, "coordinator.md has no `## 7. Ship` section")
+        self.assertIn("SHIP-BLOCKED validation", ship.group(1))
+        self.assertIn("`--rounds N` (default 3)", skill)
+        self.assertIn("ESCALATE", skill)
+
+
+if __name__ == "__main__":
+    unittest.main()
