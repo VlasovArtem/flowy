@@ -27,7 +27,7 @@ Set with `flowy-state <dir> task <n> stage=<name>` or `flowy-task-step state --t
 | `todo` | registered, not started | flowy-feature (step 4) |
 | `implementation` | branch, tests, code, validation | `flowy-task-step branch` |
 | `ai-review` | reviewers on the diff | `flowy-task-step state ... ai-review` |
-| `pr-review` | draft PR open, waiting for the developer | `flowy-task-step ship` (with `pr=<N>`); `sync` (PR open, for `todo` and `implementation`); flowy-pr-fixer rounds keep it |
+| `pr-review` | draft PR open, waiting for the developer | `flowy-task-step ship` (with `pr=<N>`); `sync` (PR open, for `todo`, `implementation` and a `failed` task noted `PR #N closed unmerged`, see "Open PR precedence"); flowy-pr-fixer rounds keep it |
 | `testing` | manual: the developer tests the change | by hand; preserved by `sync` while the PR is open |
 | `release-ready` | manual: ready to ship | by hand; preserved by `sync` while the PR is open |
 | `merged` | the PR is merged | `sync` |

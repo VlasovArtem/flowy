@@ -946,13 +946,15 @@ class SyncTest(unittest.TestCase):
         self.write_state({1: {"stage": "blocked", "pr": 1, "note": "fix failed"},
                           2: {"stage": "implementation", "pr": 2},
                           3: {"stage": "ai-review", "pr": 3, "session": "S2"}},
-                         md=md_for([(1, "blocked", "1"), (2, "implementation", "2"), (3, "ai-review", "3")]))
+                         md=md_for([(1, "blocked", "1"), (2, "implementation", "2"), (3, "ai-review", "3")])
+                         .replace("Phase: running", "Phase: planning"))
         self.gh({str(n): {"out": {"state": "OPEN"}} for n in (1, 2, 3)})
         self.sessions(["S1"])
         r = self.sync(agterm=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         md = (self.dir / "state.md").read_text()
         self.assertEqual(load_state_module().render_md(self.state(), md), md)
+        self.assertEqual([l for l in md.splitlines() if l.startswith("Phase:")], [f"Phase: {self.state()['phase']}"])
         rows = {c[1].strip(): c[2].strip() for c in (l.split("|") for l in md.splitlines())
                 if len(c) > 8 and c[1].strip() in ("1", "2", "3")}
         self.assertEqual(rows, {"1": "blocked", "2": "pr-review", "3": "stalled"})

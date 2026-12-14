@@ -114,7 +114,8 @@ def cell(c):
 REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 PR_URL_RE = re.compile(r"^https?://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/pull/(\d+)/?$")
 CLOSED_NOTE_RE = re.compile(r"PR #\S+ closed unmerged")  # the note sync writes
-# a local blocker, active review or manual stage outranks an open PR
+# a local blocker, active review or manual stage outranks an open PR; `failed` is kept
+# separately, at the branch in sync, unless its note is sync's own closed note
 KEEP_ON_OPEN_PR = ("pr-review", "testing", "release-ready", "ai-review", "blocked", "stalled")
 SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]*$")
 CLOSE_REASON = "closed from the flowy board"  # close without --reason
