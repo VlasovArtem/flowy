@@ -8,6 +8,10 @@ Subcommands:
   run [options]                 prepare revmux context under <task-dir>/.run/revmux and run revmux
                                 --accepted <file>: findings accepted in earlier rounds, copied to
                                 context/accepted-findings.md for a follow-up round to check
+                                Exit 0 only when this invocation produced a usable report.md and
+                                findings.json (revmux itself exiting 0 or 1), else 1. The summary
+                                <task-dir>/.run/revmux-<round>.json has outcome (ok | failed),
+                                reason and revmux's raw rc.
 
 Config in flowy.yaml (all optional):
   review:
@@ -42,6 +46,8 @@ DEFAULT_PROFILES = {
 }
 
 LEVELS = tuple(DEFAULT_PROFILES.keys())
+
+FAILED_ADVICE = "retry under a new --round name, then use the builtin review"
 
 CALLER_TRACE_NOTE = (
     "## Caller-trace (required)\n"
@@ -173,6 +179,65 @@ def notify_agterm(addr, message):
     )
 
 
+def snapshot(path):
+    """(mtime_ns, size) of a file, or None when it cannot be stat'ed."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size
+
+
+def check_report(path, before):
+    """(code, message) when the report is unusable, else None. `before` is its snapshot before the run."""
+    now = snapshot(path)
+    if now is None:
+        return "missing_report", f"{path.name} was not written"
+    if now == before:
+        return "stale_report", f"{path.name} was not rewritten by this run"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return "unreadable_report", f"{path.name} cannot be read: {exc}"
+    if not text.strip():
+        return "blank_report", f"{path.name} is blank"
+    return None
+
+
+def check_findings(path, before):
+    """(code, message) when the findings file is unusable, else None."""
+    now = snapshot(path)
+    if now is None:
+        return "missing_findings", f"{path.name} was not written"
+    if now == before:
+        return "stale_report", f"{path.name} was not rewritten by this run"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return "bad_findings", f"{path.name} cannot be parsed: {exc}"
+    if not isinstance(data, dict) or not isinstance(data.get("findings"), list):
+        return "bad_findings", f"{path.name} has no `findings` list"
+    return None
+
+
+def finish_round(notify, summary_file, summary, error):
+    """Write the summary, notify, and return the exit code. `error` is (code, message) or None."""
+    code, message = error or ("", "")
+    summary["outcome"] = "failed" if error else "ok"
+    summary["reason"] = f"{code}: {message}; {FAILED_ADVICE}" if error else ""
+    summary_file.write_text(json.dumps(summary, indent=2) + "\n")
+    head = f"round={summary['round']} level={summary['level']} profile={summary['profile']}"
+    if error:
+        notify_agterm(notify, f"REVMUX-FAILED {head} rc={summary['rc']} reason={code}")
+        print(f"flowy-review: {summary['reason']}", file=sys.stderr)
+        return 1
+    notify_agterm(
+        notify,
+        f"REVMUX-DONE {head} report={summary['report_md']} findings={summary['findings_json']}",
+    )
+    return 0
+
+
 def cmd_engine(args):
     cfg = load_review_config()
     print(resolve_engine(cfg))
@@ -232,6 +297,22 @@ def cmd_run(args):
     else:
         profile = level_to_profile(level, cfg)
 
+    summary_file = task_dir / ".run" / f"revmux-{round_name}.json"
+    if not args.dry_run:
+        # A summary left by an earlier invocation must not pass for this one.
+        summary_file.unlink(missing_ok=True)
+    summary = {
+        "engine": "revmux",
+        "level": level,
+        "profile": profile,
+        "task": task_name,
+        "round": round_name,
+        "rc": None,
+        "round_dir": "",
+        "report_md": "",
+        "findings_json": "",
+    }
+
     # Create revmux task/round skeleton via `revmux new`
     new_cmd = [
         rb,
@@ -240,13 +321,23 @@ def cmd_run(args):
         "--run", round_name,
         "new",
     ]
-    r = subprocess.run(new_cmd, capture_output=True, text=True)
-    if r.returncode != 0:
-        sys.exit(f"flowy-review: revmux new failed ({r.returncode}): {r.stderr.strip() or r.stdout.strip()}")
-    paths = json.loads(r.stdout)
+    new_error = ""
+    try:
+        r = subprocess.run(new_cmd, capture_output=True, text=True)
+        summary["rc"] = r.returncode
+        if r.returncode != 0:
+            new_error = f"revmux new failed ({r.returncode}): {r.stderr.strip() or r.stdout.strip()}"
+        else:
+            paths = json.loads(r.stdout)
+            round_dir = pathlib.Path(paths["round_dir"])
+            context_dir = pathlib.Path(paths["context"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        new_error = f"revmux new failed: {exc!r}"
+    if new_error:
+        if args.dry_run:
+            sys.exit(f"flowy-review: {new_error}")
+        return finish_round(args.notify, summary_file, summary, ("new_failed", new_error))
 
-    round_dir = pathlib.Path(paths["round_dir"])
-    context_dir = pathlib.Path(paths["context"])
     context_dir.mkdir(parents=True, exist_ok=True)
 
     diff_spec = args.range if args.range else f"origin/{base}...HEAD"
@@ -345,7 +436,6 @@ def cmd_run(args):
 
     report_md = round_dir / "report.md"
     findings_json = round_dir / "findings.json"
-    summary_file = task_dir / ".run" / f"revmux-{round_name}.json"
 
     if args.dry_run:
         out = {
@@ -362,32 +452,26 @@ def cmd_run(args):
         print(json.dumps(out, indent=2))
         return 0
 
-    proc = subprocess.run(cmd, cwd=repo)
-    summary = {
-        "engine": "revmux",
-        "level": level,
-        "profile": profile,
-        "task": task_name,
-        "round": round_name,
-        "rc": proc.returncode,
-        "round_dir": str(round_dir),
-        "report_md": str(report_md) if report_md.is_file() else "",
-        "findings_json": str(findings_json) if findings_json.is_file() else "",
-    }
-    summary_file.write_text(json.dumps(summary, indent=2) + "\n")
+    before_report, before_findings = snapshot(report_md), snapshot(findings_json)
+    exit_error = None
+    try:
+        rc = subprocess.run(cmd, cwd=repo).returncode
+        # revmux exits 1 when it has findings.
+        if rc not in (0, 1):
+            exit_error = ("revmux_exit", f"revmux exited with {rc}")
+    except OSError as exc:
+        rc = None
+        exit_error = ("revmux_exit", f"revmux could not run: {exc}")
 
-    if proc.returncode == 0:
-        notify_agterm(
-            args.notify,
-            f"REVMUX-DONE round={round_name} level={level} profile={profile} "
-            f"report={report_md} findings={findings_json}",
-        )
-    else:
-        notify_agterm(
-            args.notify,
-            f"REVMUX-FAILED round={round_name} level={level} profile={profile} rc={proc.returncode}",
-        )
-    return proc.returncode
+    report_error = check_report(report_md, before_report)
+    findings_error = check_findings(findings_json, before_findings)
+    summary.update(
+        rc=rc,
+        round_dir=str(round_dir),
+        report_md="" if report_error else str(report_md),
+        findings_json="" if findings_error else str(findings_json),
+    )
+    return finish_round(args.notify, summary_file, summary, exit_error or report_error or findings_error)
 
 
 def main():

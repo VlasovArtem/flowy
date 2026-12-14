@@ -103,6 +103,13 @@ class ReviewProtocolDocsTest(unittest.TestCase):
         self.assertIn("git rev-parse HEAD", start)
         self.assertIn("base-of-fixes", start)
 
+    def test_revmux_failed_round_retries_then_builtin(self):
+        start = heading_section(doc("skills/flowy-task/review.md"), "Start (revmux)")
+        for text in ("outcome: ok", "r<k>-retry", "same `--range` / `--accepted`",
+                     "Never read a report from a failed round", "use the builtin review for the round"):
+            with self.subTest(text=text):
+                self.assertIn(text, start)
+
     def test_delta_rounds_write_accepted_file(self):
         text = doc("skills/flowy-task/review.md")
         delta = text.split("### Delta rounds", 1)[1].split("\n## ", 1)[0]
