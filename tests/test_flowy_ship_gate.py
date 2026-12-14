@@ -219,7 +219,7 @@ class ShipGateTest(GateFixture, unittest.TestCase):
         lines = self.assert_ship_blocked(list(ALL_STEPS))
 
         for step, line in lines.items():
-            self.assertRegex(line, rf"^{step}: not committed: run flowy-task-step commit")
+            self.assertEqual(line, f"{step}: not committed: run flowy-task-step commit")
 
         self.commit()
         self.assert_ship_ok()
@@ -235,6 +235,57 @@ class ShipGateTest(GateFixture, unittest.TestCase):
         lines = self.assert_ship_blocked(["generate"])
 
         self.assertEqual(lines["generate"], "generate: no merge base with origin/main")
+
+    def test_malformed_commands_entry_is_a_gate_error(self):
+        self.edit("a.txt", "work\n")
+        self.commit()
+        self.write_config({"lint": True, "unit": UNIT})
+        before = self.origin_refs()
+        self.clear_logs()
+
+        code, lines, err = self.ship()
+
+        self.assertEqual(code, 1, f"{lines} {err}")
+        self.assertEqual(lines, ["SHIP-BLOCKED gate error"], err)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual((self.calls(self.push_log), self.calls(self.gh_log)), ([], []))
+        self.assertEqual(self.origin_refs(), before)
+        self.assertEqual(self.task_state()["stage"], "blocked")
+
+    def test_fixer_brief_gates_full_runs_only(self):
+        def read(rel):
+            return (ENGINE / rel).read_text(encoding="utf-8")
+
+        fixer = read("skills/flowy-validate/briefs/fixer.md")
+        skill = read("skills/flowy-validate/SKILL.md")
+        step2 = re.search(r"^## 2\. Write the fixer brief\n(.*?)(?=^## )", skill, re.M | re.S).group(1)
+
+        self.assertIn("Scope: {{SCOPE}}", fixer)
+        self.assertIn("{{SCOPE}}", step2)
+        full = re.search(r"^ *- `Scope: full` and all checks.*$", fixer, re.M)
+        partial = re.search(r"^ *- `Scope: touched` or a `Checks` subset.*$", fixer, re.M)
+        self.assertIsNotNone(full, "no rule for a full run")
+        self.assertIsNotNone(partial, "no rule for a touched or subset run")
+        self.assertIn("GATE-OK", full.group(0))
+        self.assertIn("the requested checks pass", partial.group(0))
+        self.assertIn("do not run `flowy-task-step gate`", partial.group(0))
+        self.assertIn("never run an excluded check", partial.group(0))
+        self.assertEqual(fixer.count("GATE-OK"), 1)
+
+    def test_coordinator_ends_review_fixes_with_a_full_run(self):
+        coordinator = (ENGINE / "skills/flowy-task/coordinator.md").read_text(encoding="utf-8")
+        review = re.search(r"^## 6\. Review.*?\n(.*?)(?=^## )", coordinator, re.M | re.S).group(1)
+        board = re.search(r"^- Board state goes only through.*$", coordinator, re.M).group(0)
+
+        self.assertIn("`--scope full`", review)
+        self.assertRegex(board, r"`SHIP-BLOCKED validation` is followed by validation `FAILED`.*"
+                                r"state --task-dir \{\{TASK_DIR\}\} failed \"<reason>\"")
+
+    def test_adr_limits_package_only_exception_to_generate_steps(self):
+        adr = (ENGINE / "docs/adr/0020-ship-only-a-fully-validated-tree.md").read_text(encoding="utf-8")
+
+        self.assertIn("A generate step with only `pkgs` is gated only when", adr)
+        self.assertRegex(adr, r"`lint`, `build`, `unit` or `integration` entry with only `pkgs`.*needs a `run` command")
 
     def test_validation_docs_require_full_pass(self):
         def read(rel):

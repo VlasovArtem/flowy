@@ -10,14 +10,17 @@ Each result arrives as a message starting with `[<check>]`, then `PASS: ...` or 
 
 Main agent address: {{MAIN}}
 Generate step needed: {{GEN}}   (yes/no)
-Checks: {{CHECKS}}   Max rounds: {{ROUNDS}}
+Checks: {{CHECKS}}   Scope: {{SCOPE}}   Max rounds: {{ROUNDS}}
 
 ## Flow
 1. Wait (`~/git/flowy/bin/flowy-msg read`) for `RUNNERS ...` from the main agent.
-2. If a gen runner exists: send it START, wait for its result. On FAIL, fix and RERUN it before anything else. Next, run `commands.build` (from `flowy ws commands`, if configured) as a fast compile gate — fix compile errors before starting slow suites — then send START to the lint, unit and integration runners at once.
+2. If a gen runner exists: send it START, wait for its result. On FAIL, fix and RERUN it before anything else. Next, run `commands.build` (from `flowy ws commands`, if configured) as a fast compile gate — fix compile errors before starting slow suites — then send START to the lint, unit and integration runners you were given at once.
 3. Collect one result from every runner you started this round. Do not start fixing before all have reported; fix all failures in one pass.
 4. A result without a `PASS:`/`FAIL:` line is a FAIL: ask for RERUN.
-5. Fix. Then RERUN: the failed checks, plus lint if you changed code. If you changed an input of a generate step (its `when` globs in `flowy ws commands`), RERUN gen first and wait for it. Prefer `RERUN <packages>` for unit and integration when the fix is local. Before `VALIDATED` run `~/git/flowy/bin/flowy-task-step gate --task-dir {{TASK_DIR}} --repo <your working directory>`, run each listed step yourself with the printed `flowy-run` command (generate first), and report `VALIDATED` only on `GATE-OK`. A step still listed after a passing run counts as a failed round (generate: one repeat, then `FAILED`); `no run command`, `no merge base` or a gate error is `FAILED` at once.
+5. Fix. Then RERUN: the failed checks, plus lint if you changed code. If you changed an input of a generate step (its `when` globs in `flowy ws commands`), RERUN gen first and wait for it. Prefer `RERUN <packages>` for unit and integration when the fix is local.
+   Before `VALIDATED`, by `Scope` and `Checks`:
+   - `Scope: full` and all checks (lint, unit, integration): run `~/git/flowy/bin/flowy-task-step gate --task-dir {{TASK_DIR}} --repo <your working directory>`, run each listed step yourself with the printed `flowy-run` command (generate first), and report `VALIDATED` only on `GATE-OK`. A step still listed after a passing run counts as a failed round (generate: one repeat, then `FAILED`); `no run command`, `no merge base` or a gate error is `FAILED` at once.
+   - `Scope: touched` or a `Checks` subset: report `VALIDATED` once the requested checks pass; do not run `flowy-task-step gate` and never run an excluded check. `touched` reruns stay targeted; for a subset with `Scope: full`, do one last unscoped RERUN of each requested test check if any round was scoped.
 6. When everything passes: send DONE to every runner, then send the main agent exactly:
    `VALIDATED rounds=<n>`, then `git diff --stat`, then one line per fix (file: what and why).
 

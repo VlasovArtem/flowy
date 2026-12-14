@@ -290,7 +290,7 @@ def check_gate(ctx, base, rev=None):
     lines = []
     for step, reason in missing:
         line = f"{step}: {reason}"
-        if not reason.startswith(("no run command", "no merge base")):
+        if not reason.startswith(("no run command", "no merge base", "not committed")):
             command = (f"cd {shlex.quote(top)} && FLOWY_WS={shlex.quote(workspace.name)} "
                        f"FLOWY_TASK_DIR={shlex.quote(str(task_dir))} {shlex.quote(str(HERE / 'flowy-run'))} "
                        f"{shlex.quote(step)}")
@@ -332,8 +332,9 @@ def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
     ref = require_checked_out(ctx, "SHIP", expected)
     try:
         _, missing, lines, _, _ = check_gate(ctx, base, "HEAD^{tree}")  # what the push would publish
-    except (flowy_evidence.EvidenceError, OSError, ValueError) as e:
-        blocked(ctx, "SHIP", "validation gate failed", "validation gate failed", e)
+    except (flowy_evidence.EvidenceError, OSError, ValueError, AttributeError, TypeError) as e:
+        # Attribute/TypeError: a malformed `commands` entry. Not "validation": the coordinator would revalidate.
+        blocked(ctx, "SHIP", "gate error", "gate error", e)
     if missing:
         detail = "validation: " + ", ".join(step for step, _ in missing)
         blocked(ctx, "SHIP", detail, detail, "", lines=lines)

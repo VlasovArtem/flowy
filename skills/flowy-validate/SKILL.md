@@ -12,13 +12,13 @@ Tools live in `~/git/flowy/bin`: `flowy-run` (runs one check, prints one PASS li
 ## Core path
 Run each check as `FLOWY_TASK_DIR=<task-dir> ~/git/flowy/bin/flowy-run <step>` in background Bash (independent checks in parallel, generate steps first; include `build` when configured). Give all failures in one batch to an `implementer` subagent with the filled `fixer.md` as its prompt (`model: opus` for `--fixer-model opus`), rerun the failed checks, and stop after `--rounds` (see `~/git/flowy/docs/runtime.md`). On the core path MAIN is `none`: this session decides `VALIDATED` or `FAILED` itself and counts `--rounds` from its own `flowy-run` reruns; the subagent only reports its fixes or `ESCALATE`. Steps 1, 2 and 5 and the rules apply as written.
 
-## Full pass before VALIDATED (`--scope full`)
+## Full pass before VALIDATED (`--scope full`, all checks)
 Targeted reruns are fine while fixing. After the last fix run `~/git/flowy/bin/flowy-task-step gate --task-dir <task-dir> --repo <repo>` and run every listed step with the printed command until it prints `GATE-OK`; `VALIDATED` needs `GATE-OK`. Run them yourself (under `flowy runtime` agterm the fixer does, not through a runner, whose package list `RERUN` keeps).
 - Generate steps first; if any changed a file, run them all again.
 - A failure here is a normal fix round under `--rounds`. A step `gate` still lists after its run exited 0 also counts as a failed round (a generate step gets one repeat, then `FAILED` with the gate lines).
 - A reason a run cannot clear (`no run command`, `no merge base`, a gate error) ends at once as `FAILED` with the reason.
 
-`--scope touched` and a `--checks` subset cannot satisfy `ship`.
+`--scope touched` and a `--checks` subset cannot satisfy `ship`: their `VALIDATED` means the requested checks passed, with no gate run and no excluded check.
 
 ## Extension point: `flowy runtime` agterm
 When `~/git/flowy/bin/flowy runtime` prints `agterm`, replace the core path by steps 3-4 below: runners are plain scripts (`flowy-runner`, no model) that wait for `START`, `RERUN [pkgs]` or `DONE` from the fixer companion, started with `flowy-spawn` (prints a session id; address is `<id>:left`), and the fixer talks to them with `flowy-msg`.
@@ -30,7 +30,7 @@ When `~/git/flowy/bin/flowy runtime` prints `agterm`, replace the core path by s
 - Read the `note` of every command you run (for example a lint that must never be swapped for another target).
 
 ## 2. Write the fixer brief
-Copy `briefs/fixer.md` to `<task-dir>/validate/fixer.md`, filling the `{{...}}` fields. Runners need no brief: they are plain scripts (`flowy-runner`), no model.
+Copy `briefs/fixer.md` to `<task-dir>/validate/fixer.md`, filling the `{{...}}` fields (`{{SCOPE}}` is the `--scope` value, `{{CHECKS}}` the `--checks` list; spawn runners and run checks only for that list). Runners need no brief: they are plain scripts (`flowy-runner`), no model.
 
 ## 3. Spawn with `flowy-spawn`, agterm only (fixer first, the runners need its address)
 ```sh

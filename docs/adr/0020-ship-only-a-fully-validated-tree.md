@@ -15,7 +15,8 @@ We will record every gate check run by `flowy-run` as a JSON file under `<task-d
 The tree is HEAD plus tracked changes plus the untracked files of the plan's Files table, written through a temporary copy of the index.
 `flowy-task-step ship` will push only when each configured `lint`, `build`, `unit`, `integration` and each applicable `generate` step has a full passing record whose two tree ids equal `HEAD^{tree}` and whose task and command match.
 A generate step therefore counts only when a rerun on the final tree changes nothing.
-A step with only `pkgs` is gated only when it has a `when` match, and its package run counts; which packages it covered is recorded, not checked.
+A generate step with only `pkgs` is gated only when it has a `when` match, and its package run counts; which packages it covered is recorded, not checked.
+A `lint`, `build`, `unit` or `integration` entry with only `pkgs` is always required and needs a `run` command.
 There is no override flag.
 
 ## Alternatives considered
