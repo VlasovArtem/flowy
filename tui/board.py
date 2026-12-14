@@ -61,6 +61,9 @@ class Board(App):
         self.set_interval(5, self.action_refresh)
         self.set_interval(10, self.start_sync)
 
+    def signal_status(self, waiting: bool) -> None:
+        """Show on the board's session whether the Inbox is waiting."""
+
     def action_refresh(self) -> None:
         if not self._loading:  # a slow load is not piled up on
             self._loading = True

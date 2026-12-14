@@ -90,6 +90,11 @@ def jump(sid: str | None, live: dict[str, dict]) -> bool:
     return agterm("session", "select", "--target", info.get("id") or sid, *window) is not None
 
 
+def set_status(state: str) -> bool:
+    """Set the status of the board's own session; False when agterm refuses."""
+    return False
+
+
 def webrev(path: pathlib.Path, title: str) -> tuple[int, str]:
     """Review path with annotate-document; blocks until the developer is done (call from a thread worker).
 
