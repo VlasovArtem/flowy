@@ -2,6 +2,7 @@
 import json
 import os
 import pathlib
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -11,12 +12,17 @@ from tests.helpers import BIN, write
 
 
 REVMUX_STUB = """#!/usr/bin/env python3
-import json, pathlib, sys
+import json, os, pathlib, signal, sys
+env = os.environ
 args = sys.argv[1:]
 def flag(name):
     i = args.index(name)
     return args[i + 1]
 if "new" in args:
+    new_rc = int(env.get("STUB_NEW_RC", "0"))
+    if new_rc:
+        print("stub: new failed", file=sys.stderr)
+        sys.exit(new_rc)
     tasks_dir = pathlib.Path(flag("--tasks-dir"))
     task = flag("--task")
     run = flag("--run")
@@ -33,8 +39,32 @@ if "new" in args:
         "context": str(ctx),
     }))
     sys.exit(0)
-sys.exit(0)
+round_dir = pathlib.Path(flag("--tasks-dir")) / flag("--task") / flag("--run")
+report = round_dir / "report.md"
+if "STUB_REPORT_BYTES" in env:
+    report.write_bytes(b"\\xff\\xfe\\x80 not utf-8")
+elif "STUB_REPORT" in env:
+    report.write_text(env["STUB_REPORT"])
+if "STUB_REPORT_MODE" in env:
+    report.chmod(int(env["STUB_REPORT_MODE"], 8))
+if "STUB_FINDINGS" in env:
+    (round_dir / "findings.json").write_text(env["STUB_FINDINGS"])
+sys.stdout.flush()
+if env.get("STUB_SIGNAL") == "TERM":
+    os.kill(os.getpid(), signal.SIGTERM)
+sys.exit(int(env.get("STUB_RC", "0")))
 """
+
+AGTERMCTL_STUB = """#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ["STUB_AGTERM_LOG"], "a") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\\n")
+"""
+
+REPORT = "# Report\nAll good.\n"
+NO_FINDINGS = '{"findings": []}'
+ONE_FINDING = '{"findings": [{"severity": "major", "issue": "x"}]}'
+GOOD = {"STUB_REPORT": REPORT, "STUB_FINDINGS": NO_FINDINGS}
 
 
 class FlowyReviewRunTest(unittest.TestCase):
@@ -56,6 +86,58 @@ class FlowyReviewRunTest(unittest.TestCase):
         self.stub = self.base / "revmux"
         self.stub.write_text(REVMUX_STUB)
         self.stub.chmod(self.stub.stat().st_mode | stat.S_IEXEC)
+
+        # Fake agtermctl first on PATH: records notifications, never reaches a real session.
+        self.fake_bin = self.base / "fakebin"
+        agtermctl = write(self.fake_bin, "agtermctl", AGTERMCTL_STUB)
+        agtermctl.chmod(agtermctl.stat().st_mode | stat.S_IEXEC)
+        self.agterm_log = self.base / "agtermctl.log"
+        self.summary_path = self.task_dir / ".run" / "revmux-r1.json"
+
+    def stub_environ(self, **stub_env):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("STUB_")}
+        env["FLOWY_REVMUX_BIN"] = str(self.stub)
+        env["PATH"] = f"{self.fake_bin}{os.pathsep}{env['PATH']}"
+        env["STUB_AGTERM_LOG"] = str(self.agterm_log)
+        env.update(stub_env)
+        return env
+
+    def run_real(self, *args, **stub_env):
+        """A non-dry run of round r1; returns (CompletedProcess, summary dict or None)."""
+        cmd = [
+            str(BIN / "flowy-review"),
+            "run",
+            "--task-dir", str(self.task_dir),
+            "--feature-dir", str(self.feature_dir),
+            "--workdir", str(self.repo),
+            "--base", "main",
+            "--round", "r1",
+            *args,
+        ]
+        r = subprocess.run(cmd, cwd=self.repo, env=self.stub_environ(**stub_env),
+                           capture_output=True, text=True, timeout=60)
+        summary = json.loads(self.summary_path.read_text()) if self.summary_path.is_file() else None
+        return r, summary
+
+    def reset_run(self):
+        shutil.rmtree(self.task_dir / ".run", ignore_errors=True)
+        self.agterm_log.unlink(missing_ok=True)
+
+    def notifications(self):
+        if not self.agterm_log.is_file():
+            return []
+        return [json.loads(line) for line in self.agterm_log.read_text().splitlines()]
+
+    def assert_failed(self, r, summary, code):
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIsNotNone(summary, r.stderr)
+        self.assertEqual(summary.get("outcome"), "failed", summary)
+        self.assertTrue(summary.get("reason", "").startswith(f"{code}:"), summary)
+
+    def assert_ok(self, r, summary):
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIsNotNone(summary, r.stderr)
+        self.assertEqual(summary.get("outcome"), "ok", summary)
 
     def run_dry(self, *extra_args):
         env = dict(os.environ)
@@ -130,6 +212,142 @@ class FlowyReviewRunTest(unittest.TestCase):
                 self.assertNotEqual(r.returncode, 0)
                 self.assertNotIn("unrecognized arguments", r.stderr)
                 self.assertIn(path.name, r.stderr)
+
+    def test_bad_report_fails(self):
+        cases = {
+            "no report": ({}, "missing_report"),
+            "blank report": ({"STUB_REPORT": "  \n"}, "blank_report"),
+            "non-utf8 report": ({"STUB_REPORT_BYTES": "bad"}, "unreadable_report"),
+            "mode 000 report": ({"STUB_REPORT": REPORT, "STUB_REPORT_MODE": "000"}, "unreadable_report"),
+        }
+        for name, (stub_env, code) in cases.items():
+            for rc in (0, 1):
+                with self.subTest(case=name, rc=rc):
+                    self.reset_run()
+                    r, summary = self.run_real(STUB_RC=str(rc), STUB_FINDINGS=NO_FINDINGS, **stub_env)
+                    self.assert_failed(r, summary, code)
+                    self.assertEqual(summary["report_md"], "")
+                    self.assertEqual(summary["rc"], rc)
+                    self.assertIn(f"flowy-review: {code}:", r.stderr)
+
+    def test_stale_output_fails(self):
+        cases = {
+            "nothing written": ({}, ("report_md",)),
+            "only findings rewritten": ({"STUB_FINDINGS": NO_FINDINGS}, ("report_md",)),
+            "only report rewritten": ({"STUB_REPORT": REPORT}, ("findings_json",)),
+        }
+        for name, (stub_env, empty_keys) in cases.items():
+            with self.subTest(case=name):
+                self.reset_run()
+                self.assert_ok(*self.run_real(**GOOD))
+                r, summary = self.run_real(**stub_env)
+                self.assert_failed(r, summary, "stale_report")
+                for key in empty_keys:
+                    self.assertEqual(summary[key], "", key)
+                stale_file = "findings.json" if empty_keys == ("findings_json",) else "report.md"
+                self.assertIn(stale_file, summary["reason"])
+
+    def test_bad_findings_fails(self):
+        cases = {
+            "absent": (None, "missing_findings"),
+            "invalid json": ("{oops", "bad_findings"),
+            "a list": ("[]", "bad_findings"),
+            "no findings key": ("{}", "bad_findings"),
+            "findings not a list": ('{"findings": 1}', "bad_findings"),
+        }
+        for name, (text, code) in cases.items():
+            with self.subTest(case=name):
+                self.reset_run()
+                stub_env = {"STUB_REPORT": REPORT}
+                if text is not None:
+                    stub_env["STUB_FINDINGS"] = text
+                r, summary = self.run_real(**stub_env)
+                self.assert_failed(r, summary, code)
+                self.assertEqual(summary["findings_json"], "")
+                self.assertTrue(summary["report_md"].endswith("report.md"), summary)
+                self.assertTrue(pathlib.Path(summary["report_md"]).is_file())
+
+    def test_unexpected_exit_fails(self):
+        cases = {
+            "exit 2": ({"STUB_RC": "2"}, 2),
+            "killed by SIGTERM": ({"STUB_SIGNAL": "TERM"}, -15),
+        }
+        for name, (stub_env, rc) in cases.items():
+            with self.subTest(case=name):
+                self.reset_run()
+                r, summary = self.run_real(**GOOD, **stub_env)
+                self.assert_failed(r, summary, "revmux_exit")
+                self.assertEqual(summary["rc"], rc)
+                # each file is judged on its own, whatever the exit code
+                self.assertTrue(summary["report_md"].endswith("report.md"), summary)
+                self.assertTrue(summary["findings_json"].endswith("findings.json"), summary)
+
+    def test_fresh_report_succeeds(self):
+        for rc, findings in ((0, NO_FINDINGS), (1, ONE_FINDING)):
+            with self.subTest(rc=rc):
+                self.reset_run()
+                r, summary = self.run_real(STUB_RC=str(rc), STUB_REPORT=REPORT, STUB_FINDINGS=findings)
+                self.assert_ok(r, summary)
+                self.assertEqual(summary["reason"], "")
+                self.assertEqual(summary["rc"], rc)
+                self.assertTrue(pathlib.Path(summary["report_md"]).is_file(), summary)
+                self.assertTrue(pathlib.Path(summary["findings_json"]).is_file(), summary)
+
+    def test_new_failure_writes_summary(self):
+        self.assert_ok(*self.run_real(**GOOD))
+        r, summary = self.run_real("--notify", "sess:pane", STUB_NEW_RC="2", **GOOD)
+        self.assert_failed(r, summary, "new_failed")
+        self.assertEqual(summary["rc"], 2)
+        self.assertEqual(summary["profile"], "comprehensive")
+        for key in ("round_dir", "report_md", "findings_json"):
+            self.assertEqual(summary[key], "", key)
+        self.assertIn("flowy-review: new_failed:", r.stderr)
+        sent = self.notifications()
+        self.assertEqual(len(sent), 1, sent)
+        self.assertIn("REVMUX-FAILED", sent[0][-1])
+        self.assertIn("reason=new_failed", sent[0][-1])
+
+    def test_notifications(self):
+        with self.subTest("ok run"):
+            self.assert_ok(*self.run_real("--notify", "sess:pane", **GOOD))
+            sent = self.notifications()
+            self.assertEqual(len(sent), 1, sent)
+            self.assertEqual(sent[0][:4], ["msg", "send", "--to", "sess:pane"])
+            message = sent[0][-1]
+            self.assertTrue(message.startswith("REVMUX-DONE "), message)
+            paths = dict(part.split("=", 1) for part in message.split() if "=" in part)
+            self.assertTrue(pathlib.Path(paths["report"]).is_file(), message)
+            self.assertTrue(pathlib.Path(paths["findings"]).is_file(), message)
+
+        with self.subTest("missing report"):
+            self.reset_run()
+            r, summary = self.run_real("--notify", "sess:pane", STUB_FINDINGS=NO_FINDINGS)
+            self.assert_failed(r, summary, "missing_report")
+            sent = self.notifications()
+            self.assertEqual(len(sent), 1, sent)
+            message = sent[0][-1]
+            self.assertTrue(message.startswith("REVMUX-FAILED "), message)
+            for part in ("round=r1", "level=standard", "profile=comprehensive", "rc=0", "reason=missing_report"):
+                self.assertIn(part, message.split())
+            self.assertNotIn("REVMUX-DONE", message)
+            self.assertNotIn(str(self.base.resolve()), message)
+            for text in ("report.md", "findings.json"):
+                self.assertNotIn(text, message)
+
+        for name, stub_env, rc in (("ok without notify", GOOD, 0), ("failed without notify", {}, 1)):
+            with self.subTest(name):
+                self.reset_run()
+                r, _ = self.run_real(**stub_env)
+                self.assertEqual(r.returncode, rc, r.stderr)
+                self.assertEqual(self.notifications(), [])
+
+    def test_dry_run_writes_no_summary(self):
+        before = '{"outcome": "ok", "sentinel": true}\n'
+        write(self.task_dir / ".run", "revmux-r1.json", before)
+        r, _ = self.run_real("--dry-run", "--notify", "sess:pane")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.summary_path.read_text(), before)
+        self.assertEqual(self.notifications(), [])
 
 
 if __name__ == "__main__":
