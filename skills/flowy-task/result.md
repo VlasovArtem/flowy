@@ -8,7 +8,7 @@ Status: DONE | FAILED | BLOCKED
 |---|---|
 
 ## Validation
-Rounds <n>; fixes: <one line each>. Final: lint PASS, unit PASS (<pkgs>), integration PASS (<pkgs>).
+Rounds <n>; fixes: <one line each>. Final: lint PASS, build PASS, unit PASS, integration PASS on tree <sha> (GATE-OK).
 
 ## Review (<level>)
 Accepted: <n> (fixed in <commit>). Dropped: <n> (reason). Minor follow-ups: ...
