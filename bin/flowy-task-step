@@ -6,7 +6,8 @@ Prints the result of each call; branch, ship and state record progress in state.
       switch to the task branch (created from origin/<base>), task stage -> implementation
   flowy-task-step ship --task-dir <dir> [--title T] [--body-file F | --body T] [--base B] [--assignee U]
                        [--repo DIR] [--no-cost]
-      push, open a draft PR with gh, task stage -> pr-review with pr=<N>
+      push, open a draft PR with gh, task stage -> pr-review with pr=<N>; first the gate (below) on HEAD's tree:
+      `SHIP-BLOCKED validation: <steps>` and the reason per step, without a push
   flowy-task-step commit --task-dir <dir> --type T --summary S [--scope SC] [--ticket K] [--repo DIR]
       commit the changes to the paths in the plan's Files table, and nothing else (ADR 0019)
   flowy-task-step state --task-dir <dir> <stage> [note...]
@@ -122,8 +123,11 @@ def run(cmd, cwd):
     return r.returncode, r.stdout, r.stderr
 
 
-def blocked(ctx, prefix, short, what, err, paths=()):
-    """Print the block and exit 1. With ctx["no_state"] the detail is printed instead of recorded in the state."""
+def blocked(ctx, prefix, short, what, err, paths=(), lines=()):
+    """Print the block and exit 1. With ctx["no_state"] the detail is printed instead of recorded in the state.
+
+    `lines` are printed in either case.
+    """
     detail = f"{what}: {short_err(err)}" if err else what
     if not ctx.get("no_state"):
         mark_blocked(ctx, detail)
@@ -131,6 +135,8 @@ def blocked(ctx, prefix, short, what, err, paths=()):
     if ctx.get("no_state"):
         for line in (detail, *paths):
             print(line)
+    for line in lines:
+        print(line)
     sys.exit(1)
 
 
@@ -271,19 +277,36 @@ def cmd_branch(ctx, branch, base):
     print(f"BRANCH-OK branch={branch} base={base}")
 
 
-def cmd_gate(ctx, base):
-    base = base or ctx["plan"].get("base") or ctx["task_state"].get("base") or "main"
+def check_gate(ctx, base, rev=None):
+    """(tree, [(step, reason)], one line per step, plan paths, repo top) for `rev`, default the working tree."""
     task_dir, features = ctx["task_dir"], ctx["feature_dir"].parent
     workspace = features.parent if features.name == "features" else None
     sys.stdout.reconfigure(errors="surrogateescape")  # file names need not be UTF-8
+    scope = flowy_evidence.scope_paths(task_dir)
+    top = flowy_evidence.git(ctx["repo_dir"], "rev-parse", "--show-toplevel").removesuffix("\n")
+    commands = flowy_evidence.load_commands(workspace / "flowy.yaml") if workspace else {}
+    tree = flowy_evidence.git(top, "rev-parse", rev).strip() if rev else flowy_evidence.tree_id(top, scope)
+    missing = flowy_evidence.evaluate(task_dir, top, tree, base, commands)
+    lines = []
+    for step, reason in missing:
+        line = f"{step}: {reason}"
+        if not reason.startswith(("no run command", "no merge base", "not committed")):
+            command = (f"cd {shlex.quote(top)} && FLOWY_WS={shlex.quote(workspace.name)} "
+                       f"FLOWY_TASK_DIR={shlex.quote(str(task_dir))} {shlex.quote(str(HERE / 'flowy-run'))} "
+                       f"{shlex.quote(step)}")
+            if not flowy_evidence.entry(commands, step).get("run"):
+                command += " PACKAGES (replace with the changed packages)"
+            line += f" (run: {command})"
+        lines.append(line)
+    return tree, missing, lines, scope, top
+
+
+def cmd_gate(ctx, base):
+    base = base or ctx["plan"].get("base") or ctx["task_state"].get("base") or "main"
     if not ctx["repo_dir"].is_dir():
         die(f"repo not found, pass --repo: {ctx['repo_dir']}")
-    scope = flowy_evidence.scope_paths(task_dir)
     try:
-        top = flowy_evidence.git(ctx["repo_dir"], "rev-parse", "--show-toplevel").removesuffix("\n")
-        commands = flowy_evidence.load_commands(workspace / "flowy.yaml") if workspace else {}
-        tree = flowy_evidence.tree_id(top, scope)
-        missing = flowy_evidence.evaluate(task_dir, top, tree, base, commands)
+        tree, missing, lines, scope, top = check_gate(ctx, base)
         untracked = flowy_evidence.git(top, "ls-files", "--others", "--exclude-standard", "-z")
     except (flowy_evidence.EvidenceError, OSError, ValueError) as e:
         die(short_err(e))
@@ -291,15 +314,7 @@ def cmd_gate(ctx, base):
         print("GATE-BLOCKED " + ", ".join(step for step, _ in missing))
     else:
         print(f"GATE-OK tree={tree}")
-    for step, reason in missing:
-        line = f"{step}: {reason}"
-        if not reason.startswith(("no run command", "no merge base")):
-            command = (f"cd {shlex.quote(top)} && FLOWY_WS={shlex.quote(workspace.name)} "
-                       f"FLOWY_TASK_DIR={shlex.quote(str(task_dir))} {shlex.quote(str(HERE / 'flowy-run'))} "
-                       f"{shlex.quote(step)}")
-            if not flowy_evidence.entry(commands, step).get("run"):
-                command += " PACKAGES (replace with the changed packages)"
-            line += f" (run: {command})"
+    for line in lines:
         print(line)
     for path in sorted(set(untracked.split("\0")) - set(scope) - {""}):
         print(f"left {path}")
@@ -315,6 +330,14 @@ def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
         die("title is required (--title or plan frontmatter)")
     repo = ctx["repo_dir"]
     ref = require_checked_out(ctx, "SHIP", expected)
+    try:
+        _, missing, lines, _, _ = check_gate(ctx, base, "HEAD^{tree}")  # what the push would publish
+    except (flowy_evidence.EvidenceError, OSError, ValueError, AttributeError, TypeError) as e:
+        # Attribute/TypeError: a malformed `commands` entry. Not "validation": the coordinator would revalidate.
+        blocked(ctx, "SHIP", "gate error", "gate error", e)
+    if missing:
+        detail = "validation: " + ", ".join(step for step, _ in missing)
+        blocked(ctx, "SHIP", detail, detail, "", lines=lines)
     code, _, err = run(["git", "push", "--no-follow-tags", "-u", "origin", f"{ref}:{ref}"], repo)
     if code:
         blocked(ctx, "SHIP", "git push failed", "git push failed", err)
