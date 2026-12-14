@@ -49,6 +49,15 @@ class DocsTest(unittest.TestCase):
         for needle in ("state.json", "flowy-state", "sync", "SessionEnd", "state.md"):
             self.assertIn(needle, text)
 
+    def test_stages_doc_states_open_pr_precedence(self):
+        text = STAGES_DOC.read_text()
+        self.assertIn("## Open PR precedence", text)
+        body = section(text, "## Open PR precedence", "\n## ")
+        for needle in ("blocked", "failed", "stalled", "ai-review", "merged", "PR #N closed unmerged",
+                       "stage=pr-review note="):
+            with self.subTest(needle):
+                self.assertIn(needle, body)
+
     def test_feature_skill_fixes_session_and_step_6(self):
         text = FEATURE_SKILL.read_text()
         self.assertIsNone(re.search(r"flowy-state\s+\S+\s+session=", text), "invalid flowy-state session= call")

@@ -27,7 +27,7 @@ Set with `flowy-state <dir> task <n> stage=<name>` or `flowy-task-step state --t
 | `todo` | registered, not started | flowy-feature (step 4) |
 | `implementation` | branch, tests, code, validation | `flowy-task-step branch` |
 | `ai-review` | reviewers on the diff | `flowy-task-step state ... ai-review` |
-| `pr-review` | draft PR open, waiting for the developer | `flowy-task-step ship` (with `pr=<N>`); `sync` (PR open); flowy-pr-fixer rounds keep it |
+| `pr-review` | draft PR open, waiting for the developer | `flowy-task-step ship` (with `pr=<N>`); `sync` (PR open, for `todo`, `implementation` and a `failed` task noted `PR #N closed unmerged`, see "Open PR precedence"); flowy-pr-fixer rounds keep it |
 | `testing` | manual: the developer tests the change | by hand; preserved by `sync` while the PR is open |
 | `release-ready` | manual: ready to ship | by hand; preserved by `sync` while the PR is open |
 | `merged` | the PR is merged | `sync` |
@@ -40,6 +40,23 @@ Set with `flowy-state <dir> task <n> stage=<name>` or `flowy-task-step state --t
 `stalled` applies to active tasks only (`implementation`, `ai-review`).
 
 `testing` and `release-ready` are notes for the developer: they no longer count towards the feature's `release-ready` (only `merged` and `released` do). `closed` tasks are ignored when the feature stage is derived.
+
+## Open PR precedence
+
+What `sync` does with a task, by its local stage and the state of its PR:
+
+| PR | Local stage | Result |
+|---|---|---|
+| open | `blocked`, `failed`, `stalled` | stage and note preserved |
+| open | `ai-review` | preserved; a dead session still gives `stalled` |
+| open | `todo`, `implementation` | `pr-review` |
+| open | `testing`, `release-ready`, `pr-review` | unchanged |
+| merged | any but `merged`, `released`, `closed` | `merged`, over local stages and liveness |
+| closed unmerged | any but `merged`, `released`, `closed` | `failed`, over local stages and liveness; an already `failed` task keeps its note |
+
+One exception: a `failed` task whose note is the one `sync` wrote, `PR #N closed unmerged`, returns to `pr-review` when the PR is open again.
+
+To recover a preserved task, run `flowy-state <dir> task <n> stage=pr-review note=` (`flowy-task-step ship` does the same).
 
 ## Feature phases
 

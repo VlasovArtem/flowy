@@ -5,10 +5,15 @@ import os
 import pathlib
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
 from tests.helpers import BIN
+from tests.test_flowy_docs import load_state_module
+
+sys.path.insert(0, str(BIN))
+from flowy_notify import new_items  # noqa: E402
 
 SCRIPT = str(BIN / "flowy-state")
 OLD = "2026-01-01T00:00:00"
@@ -759,7 +764,7 @@ class SyncTest(unittest.TestCase):
         r = self.sync()
         self.assertEqual(r.returncode, 0, r.stderr)
         tasks = self.state()["tasks"]
-        self.assertEqual([tasks[n]["stage"] for n in "123"], ["pr-review", "merged", "pr-review"])
+        self.assertEqual([tasks[n]["stage"] for n in "123"], ["pr-review", "merged", "failed"])
         self.assertEqual([tasks[n].get("note") or "" for n in "123"], ["", "", "tests broke"])
 
     def test_sync_pr_states_matches_url_pr_by_number(self):
@@ -771,6 +776,210 @@ class SyncTest(unittest.TestCase):
         tasks = self.state()["tasks"]
         self.assertEqual([tasks[n]["stage"] for n in "12"], ["merged", "failed"])
         self.assertEqual(tasks["2"]["note"], "PR #2 closed unmerged")
+
+
+    # 178: a local blocker, active review or manual stage outranks an open PR
+    def test_open_pr_stage_precedence(self):
+        closed = "PR #1 closed unmerged"
+        # name, task, agterm, live sessions, agtermctl fails, expected stage (None: record untouched)
+        rows = [
+            ("blocked with note", {"stage": "blocked", "note": "fix failed"}, False, [], False, None),
+            ("blocked", {"stage": "blocked"}, False, [], False, None),
+            ("failed with note", {"stage": "failed", "note": "tests broke"}, False, [], False, None),
+            ("failed", {"stage": "failed"}, False, [], False, None),
+            ("failed, edited closed note", {"stage": "failed", "note": closed + ", see log"}, False, [], False, None),
+            ("stalled", {"stage": "stalled", "note": "session s dead"}, False, [], False, None),
+            ("ai-review, no agterm", {"stage": "ai-review", "session": "S1"}, False, [], False, None),
+            ("ai-review, live", {"stage": "ai-review", "session": "S1"}, True, ["S1"], False, None),
+            ("ai-review, agtermctl fails", {"stage": "ai-review", "session": "S1"}, True, [], True, None),
+            ("todo", {"stage": "todo"}, False, [], False, "pr-review"),
+            ("implementation", {"stage": "implementation"}, False, [], False, "pr-review"),
+            ("implementation, dead session", {"stage": "implementation", "session": "S2"}, True, ["S1"], False,
+             "pr-review"),
+            ("testing", {"stage": "testing"}, False, [], False, None),
+            ("release-ready", {"stage": "release-ready"}, False, [], False, None),
+            ("pr-review", {"stage": "pr-review"}, False, [], False, None),
+            ("failed by sync", {"stage": "failed", "note": closed}, False, [], False, "pr-review"),
+        ]
+        self.gh({"1": {"out": {"state": "OPEN"}}})
+        for name, task, agterm, live, fails, expected in rows:
+            with self.subTest(name):
+                self.write_state({1: dict(task, pr=1)})
+                self.sessions(live)
+                flag = self.fake / "agterm_fail"
+                if fails:
+                    flag.write_text("")
+                elif flag.exists():
+                    flag.unlink()
+                r = self.sync(agterm=agterm)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                after = self.state()["tasks"]["1"]
+                if expected is None:
+                    self.assertEqual(after, dict(task, pr=1, updated=OLD))
+                else:
+                    self.assertEqual(after["stage"], expected)
+                    self.assertNotEqual(after["updated"], OLD)
+                if name == "failed by sync":
+                    self.assertNotIn("note", after)
+
+    def test_open_pr_ai_review_dead_session_stalls(self):
+        self.write_state({1: {"stage": "ai-review", "session": "S2", "pr": 1}})
+        self.gh({"1": {"out": {"state": "OPEN"}}})
+        self.sessions(["S1"])
+        r = self.sync(agterm=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        first = self.state()["tasks"]["1"]
+        self.assertEqual(first["stage"], "stalled")
+        self.assertIn("S2", first["note"])
+        self.assertIn("dead", first["note"])
+        r = self.sync(agterm=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        second = self.state()["tasks"]["1"]
+        self.assertEqual(second, first)
+        self.assertEqual(second["stage"], "stalled")
+
+    def test_merged_and_closed_override_local_stages(self):
+        locals_ = {1: {"stage": "blocked", "note": "fix failed"},
+                   2: {"stage": "failed", "note": "tests broke"},
+                   3: {"stage": "stalled", "note": "session s dead"},
+                   4: {"stage": "ai-review", "session": "S2"}}
+        cases = [("MERGED", {"state": "MERGED"}, "merged"),
+                 ("mergedAt", {"state": "CLOSED", "mergedAt": "2026-02-01T00:00:00Z"}, "merged"),
+                 ("CLOSED", {"state": "CLOSED", "mergedAt": None}, "failed")]
+        self.sessions(["S1"])
+        for name, out, expected in cases:
+            with self.subTest(name):
+                self.write_state({n: dict(t, pr=n) for n, t in locals_.items()})
+                self.gh({str(n): {"out": out} for n in locals_})
+                r = self.sync(agterm=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                tasks = self.state()["tasks"]
+                self.assertEqual([tasks[n]["stage"] for n in "1234"], [expected] * 4)
+                if expected == "failed":
+                    self.assertEqual(tasks["2"], dict(locals_[2], pr=2, updated=OLD))
+                    for n in "134":
+                        self.assertEqual(tasks[n]["note"], f"PR #{n} closed unmerged")
+        with self.subTest("terminal with OPEN"):
+            terminal = {1: {"stage": "merged", "pr": 1}, 2: {"stage": "released", "pr": 2},
+                        3: {"stage": "closed", "pr": 3}}
+            self.write_state(terminal)
+            self.gh({str(n): {"out": {"state": "OPEN"}} for n in terminal})
+            r = self.sync(agterm=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(self.state()["tasks"], {str(n): dict(t, updated=OLD) for n, t in terminal.items()})
+
+    def test_explicit_recovery_after_failed_fix_round(self):
+        def run(*args):
+            r = self._run_cli(str(self.dir), *args)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+        self.write_state({1: {"stage": "pr-review", "pr": 1}})
+        self.gh({"1": {"out": {"state": "OPEN"}}})
+        run("task", "1", "stage=blocked", "note=fix round failed")
+        run("sync")
+        task = self.state()["tasks"]["1"]
+        self.assertEqual((task["stage"], task.get("note")), ("blocked", "fix round failed"))
+        run("task", "1", "stage=pr-review", "note=")
+        run("sync")
+        task = self.state()["tasks"]["1"]
+        self.assertEqual((task["stage"], task.get("note") or ""), ("pr-review", ""))
+
+        with self.subTest("stalled with a live session stays stalled"):
+            self.write_state({1: {"stage": "stalled", "session": "S1", "pr": 1, "note": "session S1 dead"}})
+            self.sessions(["S1"])
+            r = self.sync(agterm=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(self.state()["tasks"]["1"]["stage"], "stalled")
+
+    def test_preserved_stages_in_task_and_pr_states_sync(self):
+        tasks = {1: {"stage": "blocked", "pr": 1, "note": "fix failed"},
+                 2: {"stage": "failed", "pr": 2, "note": "tests broke"},
+                 3: {"stage": "stalled", "pr": 3, "note": "session s dead"},
+                 4: {"stage": "ai-review", "pr": 4, "session": "S2"}}
+        original = {str(n): dict(t, updated=OLD) for n, t in tasks.items()}
+        self.gh({str(n): {"out": {"state": "OPEN"}} for n in tasks})
+        self.sessions(["S1"])
+        fdir = self._setup_workspace("myws", "feat")
+        for n in original:
+            with self.subTest(task=n):
+                self._write_state_at(fdir, tasks)
+                r = self._run_cli("myws", "feat", n, "sync", agterm=True, cwd=self._tmp.name)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                after = json.loads((fdir / "state.json").read_text())["tasks"]
+                if n == "4":
+                    self.assertEqual(after[n]["stage"], "stalled")
+                else:
+                    self.assertEqual(after[n], original[n])
+                self.assertEqual({k: v for k, v in after.items() if k != n},
+                                 {k: v for k, v in original.items() if k != n})
+        with self.subTest("--pr-states"):
+            self.write_state(tasks)
+            self._clear_logs()
+            r = self.sync(agterm=True, args=self.pr_states(json.dumps(
+                [{"number": n, "state": "OPEN", "mergedAt": None} for n in tasks])))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            after = self.state()["tasks"]
+            self.assertEqual({n: after[n] for n in "123"}, {n: original[n] for n in "123"})
+            self.assertEqual(after["4"]["stage"], "stalled")
+            self.assertEqual(self._gh_calls(), [])
+
+    def test_noop_sync_keeps_records_and_requests(self):
+        self.write_state({1: {"stage": "blocked", "pr": 1, "note": "fix failed"},
+                          2: {"stage": "failed", "pr": 2, "note": "tests broke"},
+                          3: {"stage": "stalled", "pr": 3, "note": "session s dead"},
+                          4: {"stage": "ai-review", "pr": 4, "session": "S1"}})
+        before = self.state()
+        before["requests"] = [{"id": "r1", "kind": "retry", "payload": {"task": 1}, "status": "open", "since": OLD}]
+        (self.dir / "state.json").write_text(json.dumps(before, indent=1) + "\n")
+        self.gh({str(n): {"out": {"state": "OPEN"}} for n in range(1, 5)})
+        self.sessions(["S1"])
+        for run in (1, 2):
+            with self.subTest(run=run):
+                r = self.sync(agterm=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                after = self.state()
+                self.assertEqual(after["tasks"], before["tasks"])
+                self.assertEqual(after["requests"], before["requests"])
+                self.assertEqual(new_items(before, after), [])
+
+    def test_sync_state_md_matches_rendered_state(self):
+        self.write_state({1: {"stage": "blocked", "pr": 1, "note": "fix failed"},
+                          2: {"stage": "implementation", "pr": 2},
+                          3: {"stage": "ai-review", "pr": 3, "session": "S2"}},
+                         md=md_for([(1, "blocked", "1"), (2, "implementation", "2"), (3, "ai-review", "3")])
+                         .replace("Phase: running", "Phase: planning"))
+        self.gh({str(n): {"out": {"state": "OPEN"}} for n in (1, 2, 3)})
+        self.sessions(["S1"])
+        r = self.sync(agterm=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        md = (self.dir / "state.md").read_text()
+        self.assertEqual(load_state_module().render_md(self.state(), md), md)
+        self.assertEqual([l for l in md.splitlines() if l.startswith("Phase:")], [f"Phase: {self.state()['phase']}"])
+        rows = {c[1].strip(): c[2].strip() for c in (l.split("|") for l in md.splitlines())
+                if len(c) > 8 and c[1].strip() in ("1", "2", "3")}
+        self.assertEqual(rows, {"1": "blocked", "2": "pr-review", "3": "stalled"})
+
+    def test_unknown_pr_state_makes_no_pr_change(self):
+        tasks = {1: {"stage": "blocked", "note": "fix failed"},
+                 2: {"stage": "ai-review", "session": "S1"},
+                 3: {"stage": "ai-review", "session": "S2"},
+                 4: {"stage": "implementation", "session": "S2"},
+                 5: {"stage": "implementation", "session": "S1"}}
+        with_pr = {n: dict(t, pr=n) for n, t in tasks.items()}
+        self.sessions(["S1"])
+        cases = (("gh fails", with_pr, {str(n): {"rc": 1} for n in tasks}, None),
+                 ("missing from --pr-states", with_pr, {}, "[]"),
+                 ("no pr", tasks, {}, None))
+        for name, recorded, gh, prs in cases:
+            with self.subTest(name):
+                self.write_state(recorded)
+                self.gh(gh)
+                r = self.sync(agterm=True, args=() if prs is None else self.pr_states(prs))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                after = self.state()["tasks"]
+                for n in (1, 2, 5):
+                    self.assertEqual(after[str(n)], dict(recorded[n], updated=OLD))
+                self.assertEqual([after[n]["stage"] for n in "34"], ["stalled", "stalled"])
 
 
 if __name__ == "__main__":
