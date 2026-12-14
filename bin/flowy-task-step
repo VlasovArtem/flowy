@@ -279,11 +279,15 @@ def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
     print(f"SHIP-OK pr={pr} url={m.group(0)}")
 
 
+def cmd_commit(ctx, ctype, scope, ticket, summary):
+    sys.exit(3)  # not implemented
+
+
 def main():
     ap = argparse.ArgumentParser(prog="flowy-task-step", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("branch", "ship", "state"):
+    for name in ("branch", "ship", "state", "commit"):
         p = sub.add_parser(name)
         p.add_argument("--task-dir", default=os.environ.get("FLOWY_TASK_DIR"))
         p.add_argument("--feature-dir")
@@ -292,6 +296,11 @@ def main():
             p.add_argument("--base")
         if name == "branch":
             p.add_argument("--branch")
+        if name == "commit":
+            p.add_argument("--type", required=True)
+            p.add_argument("--scope", default="")
+            p.add_argument("--ticket", default="")
+            p.add_argument("--summary", required=True)
         if name == "ship":
             p.add_argument("--title")
             g = p.add_mutually_exclusive_group()
@@ -310,6 +319,8 @@ def main():
         cmd_state(ctx, a.stage, " ".join(a.note))
     elif a.cmd == "branch":
         cmd_branch(ctx, a.branch, a.base)
+    elif a.cmd == "commit":
+        cmd_commit(ctx, a.type, a.scope, a.ticket, a.summary)
     else:
         cmd_ship(ctx, a.title, a.body_file, a.body, a.base, a.assignee, not a.no_cost)
 
