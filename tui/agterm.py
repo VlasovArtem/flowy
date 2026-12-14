@@ -92,7 +92,12 @@ def jump(sid: str | None, live: dict[str, dict]) -> bool:
 
 def set_status(state: str) -> bool:
     """Set the status of the board's own session; False when agterm refuses."""
-    return False
+    args = ["session", "status", state, "--target", ME]
+    if MY_WINDOW:
+        args += ["--window", MY_WINDOW]
+    if os.environ.get("AGTERM_PANE_ID"):
+        args += ["--pane-id", os.environ["AGTERM_PANE_ID"]]
+    return agterm(*args) is not None
 
 
 def webrev(path: pathlib.Path, title: str) -> tuple[int, str]:
