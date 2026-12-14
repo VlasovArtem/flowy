@@ -23,6 +23,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0017](0017-board-inbox-reply-channel.md) | Under agterm, agents ask the developer through the board Inbox | Accepted | structure |
 | [0018](0018-merged-closed-stages-and-board-actions.md) | Record merge as `merged`, add `closed`, and let the board act through flowy-state | Accepted | structure |
 | [0019](0019-commit-only-plan-files.md) | Commit only the paths in the task plan's Files table | Accepted | quality |
+| [0020](0020-ship-only-a-fully-validated-tree.md) | Ship only a tree that every required check passed in full | Accepted | quality |
 
 ## Cost levers, by expected effect
 
