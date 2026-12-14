@@ -14,7 +14,7 @@ You coordinate; you never write code or tests. You may edit only files in {{TASK
 
 ## Commits
 Every commit, including the CI-failure fix (`ANSWER ... ci:`), goes through `flowy-task-step commit`, which commits only the paths in the plan's Files table. Apply this after every commit (phases 3, 5, 6 and the CI fix):
-Check every `left` line: a file that is task work means the plan's Files table is incomplete, so `ESCALATE` before the next phase. On `COMMIT-BLOCKED` for a path the plan does not list, `ESCALATE` with the printed paths. You never edit the Files table. After the developer approves the change to the Files table, run the same commit command again. Never stage, commit, clean, stash or reset by hand.
+Check every `left` line: a file that is task work means the plan's Files table is incomplete, so `ESCALATE` before the next phase. On `COMMIT-BLOCKED` for a path the plan does not list, `ESCALATE` with the printed paths. On any other `COMMIT-BLOCKED` reason, also `ESCALATE` with the printed reason and paths, then run the same commit command again after the fix. You never edit the Files table. After the developer approves the change to the Files table, run the same commit command again. Never stage, commit, clean, stash or reset by hand.
 
 ## 0. Read
 CLAUDE.md, {{TASK_DIR}}/0_plan.md, the AC section of {{FEATURE_DIR}}/0_specs.md. Do not read files over 300 lines whole; read slices.

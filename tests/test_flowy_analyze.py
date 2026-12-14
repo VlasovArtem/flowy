@@ -1,5 +1,6 @@
 import json
 import pathlib
+import subprocess
 import unittest
 
 from tests.helpers import git_repo, run, write
@@ -119,6 +120,25 @@ class FlowyAnalyzeTest(unittest.TestCase):
         rc, out = self.analyze()
         self.assertEqual(rc, 1, out)
         self.assertIn("FAIL task 1: src/a b.py is marked changed but does not exist in the repo", out)
+
+    def test_analyze_accepts_symlink_to_directory(self):
+        (self.repo / "link").symlink_to("src")
+        write(self.feat, "tasks/1/0_plan.md", TASK.replace("`src/a.py`", "`link`"))
+        rc, out = self.analyze()
+        self.assertEqual(rc, 0, out)
+
+    def test_analyze_fails_ignored_untracked_path(self):
+        write(self.repo, ".gitignore", "src/a.py\n")
+        rc, out = self.analyze()
+        self.assertEqual(rc, 1, out)
+        self.assertTrue(any(x.startswith("FAIL task 1: src/a.py") and "ignored" in x for x in out), out)
+        write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": "merged"}}}))
+        rc, out = self.analyze()
+        self.assertEqual(rc, 0, out)
+        (self.feat / "state.json").unlink()
+        subprocess.run(["git", "add", "-f", "src/a.py"], cwd=self.repo, check=True)
+        rc, out = self.analyze()
+        self.assertEqual(rc, 0, out)
 
 
 if __name__ == "__main__":
