@@ -11,6 +11,9 @@ Prints the result of each call; branch, ship and state record progress in state.
       commit the changes to the paths in the plan's Files table, and nothing else (ADR 0019)
   flowy-task-step state --task-dir <dir> <stage> [note...]
       set the task stage (and note)
+  flowy-task-step gate --task-dir <dir> [--base B] [--repo DIR]
+      which required checks have no full pass on the current code: `GATE-OK tree=<sha>` (exit 0) or
+      `GATE-BLOCKED <steps>` and one reason per step (exit 1), then `left <path>` lines; never writes state
 
 --task-dir defaults to $FLOWY_TASK_DIR; --feature-dir overrides <task-dir>/../.. (tasks/<n> layout).
 Results: BRANCH-OK|BRANCH-BLOCKED, SHIP-OK|SHIP-BLOCKED, STATE-OK. A failing branch/ship sets the task
@@ -26,11 +29,11 @@ commit results: `COMMIT-OK sha=<sha> files=<n>` or `COMMIT-NONE` (nothing in sco
 line, exit 1. A blocked commit leaves HEAD, the index and the working tree as they were. commit never writes state
 and exits on a closed task as branch and ship do.
 """
-import argparse, json, os, pathlib, re, shutil, subprocess, sys, tempfile
+import argparse, json, os, pathlib, re, shlex, shutil, subprocess, sys, tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import flowy_scope  # noqa: E402
+import flowy_evidence, flowy_scope  # noqa: E401,E402
 
 
 def die(msg, code=2):
@@ -269,7 +272,38 @@ def cmd_branch(ctx, branch, base):
 
 
 def cmd_gate(ctx, base):
-    """Not implemented yet: prints nothing."""
+    base = base or ctx["plan"].get("base") or ctx["task_state"].get("base") or "main"
+    task_dir, features = ctx["task_dir"], ctx["feature_dir"].parent
+    workspace = features.parent if features.name == "features" else None
+    sys.stdout.reconfigure(errors="surrogateescape")  # file names need not be UTF-8
+    if not ctx["repo_dir"].is_dir():
+        die(f"repo not found, pass --repo: {ctx['repo_dir']}")
+    scope = flowy_evidence.scope_paths(task_dir)
+    try:
+        top = flowy_evidence.git(ctx["repo_dir"], "rev-parse", "--show-toplevel").removesuffix("\n")
+        commands = flowy_evidence.load_commands(workspace / "flowy.yaml") if workspace else {}
+        tree = flowy_evidence.tree_id(top, scope)
+        missing = flowy_evidence.evaluate(task_dir, top, tree, base, commands)
+        untracked = flowy_evidence.git(top, "ls-files", "--others", "--exclude-standard", "-z")
+    except (flowy_evidence.EvidenceError, OSError, ValueError) as e:
+        die(short_err(e))
+    if missing:
+        print("GATE-BLOCKED " + ", ".join(step for step, _ in missing))
+    else:
+        print(f"GATE-OK tree={tree}")
+    for step, reason in missing:
+        line = f"{step}: {reason}"
+        if not reason.startswith(("no run command", "no merge base")):
+            command = (f"cd {shlex.quote(top)} && FLOWY_WS={shlex.quote(workspace.name)} "
+                       f"FLOWY_TASK_DIR={shlex.quote(str(task_dir))} {shlex.quote(str(HERE / 'flowy-run'))} "
+                       f"{shlex.quote(step)}")
+            if not flowy_evidence.entry(commands, step).get("run"):
+                command += " PACKAGES (replace with the changed packages)"
+            line += f" (run: {command})"
+        print(line)
+    for path in sorted(set(untracked.split("\0")) - set(scope) - {""}):
+        print(f"left {path}")
+    sys.exit(1 if missing else 0)
 
 
 def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):

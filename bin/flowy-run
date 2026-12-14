@@ -3,6 +3,8 @@
 # `commands`, keep the full log, print a compact result: one PASS line, or FAIL + at most 60 relevant lines.
 # Checks: lint | unit [pkgs] | integration [pkgs] | <name of a commands.generate step> [pkgs]
 # A command is a string, or {run: <all>, pkgs: <with {pkgs}>}; {pkgs} gets the packages, shell-quoted.
+# With a task folder ($FLOWY_TASK_DIR/0_plan.md), a gate check (lint, build, unit, integration, a generate step) is
+# recorded with the tree it ran on in validate/results/ (flowy_evidence.py); a run that cannot be recorded fails.
 set -u
 FL=${${(%):-%x}:A:h:h}
 check=${1:?usage: flowy-run <check> [pkgs...]}; shift
@@ -12,7 +14,7 @@ mkdir -p "$logdir"
 log="$logdir/$check-$(date +%H%M%S).log"
 y="$("$FL/bin/flowy" ws dir 2>/dev/null)/flowy.yaml"
 [[ -f $y ]] || { echo "FAIL: $check (no flowy workspace for this repo)"; exit 2; }
-cmd=$(yq -o=json '.commands' "$y" | python3 -I -c '
+out=$(yq -o=json '.commands' "$y" | python3 -I -c '
 import json, shlex, sys
 c, pk = sys.argv[1], sys.argv[2:]
 cmds = json.load(sys.stdin) or {}
@@ -23,17 +25,42 @@ if e is None:
     sys.exit(1)
 if isinstance(e, str):
     e = {"run": e}
-if pk and e.get("pkgs"):
-    print(e["pkgs"].replace("{pkgs}", " ".join(map(shlex.quote, pk))))
+used = bool(pk and e.get("pkgs"))
+if used:
+    cmd = template = e["pkgs"]
+    cmd = cmd.replace("{pkgs}", " ".join(map(shlex.quote, pk)))
 elif e.get("run"):
-    print(e["run"])
+    cmd = template = e["run"]
 else:
     sys.exit(1)
+scope = "narrowed" if used and e.get("run") else "full"
+if not e.get("run"):
+    template = e["pkgs"]
+gate = c in ("lint", "build", "unit", "integration") or any(g.get("name") == c for g in cmds.get("generate") or [])
+sys.stdout.write("\0".join([cmd.rstrip("\n"), scope, "1" if gate else "", "1" if used else "", template]))
 ' "$check" "${pkgs[@]}") || { echo "FAIL: unknown check $check (not in commands of $y)"; exit 2; }
+parts=("${(@0)out}")
+cmd=$parts[1] scope=$parts[2] gate=$parts[3] used=$parts[4] template=$parts[5]
+tdir=${FLOWY_TASK_DIR:+${FLOWY_TASK_DIR:A}}
 cd "$(git rev-parse --show-toplevel)"
+evidence() {  # <start|finish> <args...>: prints the run id of start; FAIL and exit 2 when it cannot record
+  local res
+  res=$(python3 -I "$FL/bin/flowy_evidence.py" "$1" --task-dir "$tdir" --step "$check" --scope "$scope" "${@:2}" 2>&1) ||
+    { print -r -- "FAIL: $check (cannot record the result: ${res##*$'\n'})"; exit 2; }
+  print -r -- "$res"
+}
+run=
+if [[ -n $gate && -n $tdir && -f $tdir/0_plan.md ]]; then
+  packages=()
+  [[ -n $used ]] && packages=(--package=${^pkgs})
+  run=$(evidence start --command="$template" "${packages[@]}") || { print -r -- "$run"; exit 2; }
+fi
 start=$SECONDS
 print -r -- "\$ $cmd" >"$log"; zsh -c "$cmd" >>"$log" 2>&1; rc=$?
 dur=$((SECONDS - start))
+if [[ -n $run ]]; then
+  res=$(evidence finish --run "$run" --exit "$rc") || { print -r -- "$res"; exit 2; }
+fi
 python3 -I - "$check" "$rc" "$dur" "$log" <<'EOF'
 import re, sys, subprocess
 check, rc, dur, log = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
