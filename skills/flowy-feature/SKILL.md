@@ -104,7 +104,7 @@ Wait: `~/git/flowy/bin/flowy-msg read` (Bash timeout 285000; it waits 270 s so t
 | Message | You do |
 |---|---|
 | `QUESTION <n> <k>: <text>` | answer from specs/plan; product or scope questions go to the user (`need q-<n>-<k> "<text>" --task <n>`, on the board as in Asking the developer, `done` after; you raised it, so it is yours to answer, also after a resume). Reply `ANSWER <n> <k>: <text>` to its address |
-| `ESCALATE <n>: <what>` | a design problem: decide (update 0_plan.md) or ask the user, then reply |
+| `ESCALATE <n>: <what>` | a design problem: decide (update 0_plan.md) or ask the user, then reply; a path missing from the task's Files table: add the row only after the developer approves it (`need`) |
 | `TASK-RESULT <n> DONE\|FAILED\|BLOCKED pr=<url>` | verify (below) |
 | `ADD-TASK <rid>` | read the request from `requests` in `state.json`; add a row for task n (next free; claim it first with `mkdir $F/tasks/<n>` without `-p`, and if it exists take the next number) to the Tasks table of `1_plan.md`, `Depends on` from the request; write `tasks/<n>/0_plan.md` from the form; register it (`flowy-state $F task <n> stage=todo title="<title>" branch=<branch> base=<base>`); rerun `flowy-analyze`; `flowy-state $F request-done <rid>`; then the approval need for the changed plan (3.5: `approve-plan` plan review with webrev, else `plan-ok`); do not start task n until the changed plan is approved |
 | `REVISE-PLAN <rid>` | revise `1_plan.md` (and the affected task plans) per the request text; the plan review rules (3.4) apply to the change; `request-done <rid>`; then the approval need (3.5: `approve-plan` plan review with webrev, else `plan-ok`) |

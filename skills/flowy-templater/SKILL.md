@@ -17,7 +17,7 @@ Templates: `<ws>/templates/*.md`, where `<ws>` is the `FLOWY_WS_DIR` printed by 
 ## apply
 Input: the template name and the confirmed parameters (flowy-feature asked the user).
 1. `1_plan.md` from `../flowy-feature/forms/1_plan.md`: approach = "template <name>" + parameters, one task, risk tier and review level from the template frontmatter.
-2. `tasks/1/0_plan.md` from `../flowy-feature/forms/task_plan.md`: copy the template's **Steps** and **Tests** with the parameters substituted (derived names written out: snake_case, GoName, camelCase); **Review checklist** goes into the plan's review section; **Pitfalls** into risks.
+2. `tasks/1/0_plan.md` from `../flowy-feature/forms/task_plan.md`: copy the template's **Steps** and **Tests** with the parameters substituted (derived names written out: snake_case, GoName, camelCase); **Review checklist** goes into the plan's review section; **Pitfalls** into risks. Fill the **Files** table with every file the task creates, changes or deletes, generated ones included (the form's notation).
 3. Write the template's expected cost (`cost:` frontmatter) into `1_plan.md` as the budget.
 
 ## save
