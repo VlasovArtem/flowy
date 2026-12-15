@@ -98,11 +98,8 @@ class RedStepTest(unittest.TestCase):
         return out.splitlines()[0] if out.strip() else ""
 
     def snapshot(self):
-        files = {}
-        for sub in ("validate/results",):
-            d = self.task / sub
-            if d.exists():
-                files[sub] = sorted(p.name for p in d.rglob("*"))
+        files = {str(p.relative_to(self.task)): p.read_text() for p in sorted((self.task / "validate" / "results").rglob("*"))
+                 if p.is_file()}
         return (self.git("rev-parse", "HEAD"), (self.feature / "state.json").read_text(), files)
 
     # AC-8
@@ -154,13 +151,26 @@ class RedStepTest(unittest.TestCase):
         self.config({"unit": {"json": "/nonexistent/tool-for-red --json"}})
         code, out, _ = self.red()
         self.assertEqual(code, 3, out)
-        self.assertTrue(self.first(out).startswith("RED-UNJUDGED"), out)
+        self.assertEqual(self.first(out).split(":")[0], "RED-UNJUDGED cannot run", out)
+        self.assertIn("tool-for-red", self.first(out))
+        self.assertTrue(any(l.startswith("log ") for l in out.splitlines()), out)
+
+    def test_command_cannot_start_log_dir_is_file(self):
+        (self.task / "validate").mkdir()
+        (self.task / "validate" / "logs").write_text("not a directory")
+        self.fixture("out.json", failing("TestA"))
+        code, out, _ = self.red()
+        self.assertEqual(code, 3, out)
+        self.assertTrue(self.first(out).startswith("RED-UNJUDGED cannot run:"), out)
 
     def test_unreadable_output(self):
         self.fixture("out.json", "just some text\nno events\n")
         code, out, _ = self.red()
         self.assertEqual(code, 3, out)
         self.assertEqual(self.first(out), "RED-UNJUDGED unreadable output")
+        log = [l for l in out.splitlines() if l.startswith("log ")]
+        self.assertEqual(len(log), 1, out)
+        self.assertIn("no events", pathlib.Path(log[0][4:]).read_text())
 
     # AC-11
     def test_integration_kind(self):
@@ -178,6 +188,9 @@ class RedStepTest(unittest.TestCase):
     # AC-12
     def test_red_writes_nothing(self):
         self.fixture("out.json", passing("TestA") + "".join(failing(f"Extra{i}") for i in range(100)))
+        results = self.task / "validate" / "results"
+        results.mkdir(parents=True)
+        (results / "unit.json").write_text('{"status": "pass"}\n')
         before = self.snapshot()
         code, out, _ = self.red()
         self.assertEqual(code, 1, out)
@@ -215,12 +228,13 @@ class RedStepTest(unittest.TestCase):
         self.assertEqual(self.first(out), "RED-UNJUDGED no packages")
 
     def test_packages_are_shell_quoted(self):
-        self.config({"unit": {"json": self.cat("out.json") + " >/dev/null; echo {pkgs} >/dev/null; "
-                              + self.cat("out.json")}})
+        args = self.ctl / "args"
+        self.config({"unit": {"json": f"printf '%s\\n' {{pkgs}} > {shlex.quote(str(args))}; " + self.cat("out.json")}})
         self.fixture("out.json", failing("TestA"))
         code, out, _ = self.red("./a b", "./c")
         self.assertEqual(code, 0, out)
         self.assertEqual(self.first(out), "RED-OK")
+        self.assertEqual(args.read_text().splitlines(), ["./a b", "./c"])
 
     # AC-18
     def test_bad_commands_block(self):

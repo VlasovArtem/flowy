@@ -34,8 +34,10 @@ commit results: `COMMIT-OK sha=<sha> files=<n>` or `COMMIT-NONE` (nothing in sco
 line, exit 1. A blocked commit leaves HEAD, the index and the working tree as they were. commit never writes state
 and exits on a closed task as branch and ship do.
 
-red results: `RED-OK` (exit 0), `RED-INVALID <kind> <name>` (exit 1), `RED-UNJUDGED <reason>` (exit 3; no json command,
-no new tests, no packages, unreadable output, ...). The test output goes to <task-dir>/validate/logs/red-<kind>-*.log.
+red results: `RED-OK` (exit 0), `RED-INVALID <build|error|regress|passes|missing> [name]` (exit 1), `RED-UNJUDGED <reason>`
+(exit 3; no json command, no new tests, no packages, unreadable output, ...). The test output goes to
+<task-dir>/validate/logs/red-<kind>-*.log. red exits on a closed task as commit does: exit 1, `task <n> is closed` on
+stderr and no RED- line.
 """
 import argparse, json, os, pathlib, re, shlex, shutil, subprocess, sys, tempfile, time
 
@@ -374,7 +376,10 @@ def cmd_red(ctx, kind, pkgs):
     try:
         events = flowy_red.parse_events(text)
     except flowy_red.Unreadable:
-        unjudged("unreadable output")
+        reason = f"cannot run: {short_err(text)}" if rc in (126, 127) else "unreadable output"
+        print(f"{flowy_red.UNJUDGED} {reason}")
+        print(f"log {log}")
+        sys.exit(3)
     result, details = flowy_red.verdict(planned, events, rc)
     print(result)
     for line in details[:60]:

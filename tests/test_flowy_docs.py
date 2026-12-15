@@ -188,7 +188,7 @@ class DocsTest(unittest.TestCase):
     def test_config_docs_json_key(self):
         text = (ROOT / "docs" / "config.md").read_text()
         for needle in ("commands.unit.json", "commands.integration.json", "go test -json", "{pkgs}",
-                       "RED-OK", "RED-INVALID", "RED-UNJUDGED"):
+                       "RED-OK", "RED-INVALID <build|error|regress|passes|missing> [name]", "RED-UNJUDGED"):
             with self.subTest(needle):
                 self.assertIn(needle, text)
 
