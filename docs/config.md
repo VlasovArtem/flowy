@@ -50,9 +50,11 @@ commands:                           # everything the flow runs; nothing else is 
   unit:                             # ... or {run, pkgs, note}
     run: make test                  # the whole suite
     pkgs: go test {pkgs} -race      # scoped runs; {pkgs} gets the packages, shell-quoted
+    json: go test -json {pkgs} -race -short   # optional: the same tests as `go test -json` events (RED step)
   integration:                      # optional
     run: make test.integration
     pkgs: go test -v {pkgs} -count=1 -p 1
+    json: go test -json {pkgs} -count=1 -p 1  # optional, as under unit
   build: go build ./... && go vet ./...   # fast check before a rerun
   test_one: go test {pkgs} -run {name}    # one test while implementing
   packages: Go packages, e.g. ./internal/foo/...   # how to name a package (text for the agents)
@@ -114,6 +116,7 @@ In `commands`, `lint`, `build`, `unit`, `integration` and each matching `generat
 - `when` is matched against the files changed since the merge base with `origin/<base>`: `*` also crosses `/`, and `**/` matches zero or more folders. A `generate` step without `when` is always required; one with only `pkgs` is required only when its `when` matches.
 - With a task folder, `flowy-run` records each of these checks and the tree it ran on in `<task-dir>/validate/results/` (`<step>.json`; for a step that also has `run`, a run over some packages goes to `<step>.narrowed.json` and does not count as a full pass; for a step with only `pkgs`, the package run is the full run and counts).
 - A `generate` step must change nothing when rerun on the final code: a run that changes files does not count.
+- `commands.unit.json` / `commands.integration.json` (optional) is a command that prints the tests' events as `go test -json` does: one JSON object per line with `Action`, `Package`, `Test` and `Output`; `{pkgs}` is replaced by the shell-quoted packages. `flowy-run` and the gate ignore the key. `flowy-task-step red --kind unit|integration [pkgs...]` runs it before the code exists and judges the plan's new tests of that kind, printing one line: `RED-OK` (the new tests fail for the right reason, exit 0), `RED-INVALID <kind> <name>` (a new test passes or is missing, a build or setup error, or an existing test breaks; exit 1), or `RED-UNJUDGED <reason>` (no json command, no new tests, no packages, unreadable output, or a failing exit without a failing test; exit 3). It writes no state and no check result; its log is in `<task-dir>/validate/logs/`.
 
 ## Linked workspaces
 

@@ -16,6 +16,10 @@ Prints the result of each call; branch, ship and state record progress in state.
       which required checks have no full pass on the current code: `GATE-OK tree=<sha>` (exit 0) or
       `GATE-BLOCKED <steps>` and one reason per step (exit 1), then `left <path>` lines; never writes state
 
+  flowy-task-step red --task-dir <dir> [--kind unit|integration] [--feature-dir D] [--repo DIR] [pkgs...]
+      run commands.<kind>.json (test events, `{pkgs}` shell-quoted), judge the planned tests of that kind (ADR 0006):
+      one result line, then at most 60 detail lines and `log <path>`; never writes state or results
+
 --task-dir defaults to $FLOWY_TASK_DIR; --feature-dir overrides <task-dir>/../.. (tasks/<n> layout).
 Results: BRANCH-OK|BRANCH-BLOCKED, SHIP-OK|SHIP-BLOCKED, STATE-OK. A failing branch/ship sets the task
 to stage=blocked with a one-line note and exits 1. Both block before touching the repo or remote when the
@@ -29,12 +33,15 @@ commit results: `COMMIT-OK sha=<sha> files=<n>` or `COMMIT-NONE` (nothing in sco
 `left <path>` per untracked file outside the scope, exit 0; `COMMIT-BLOCKED <reason>`, the detail and one path per
 line, exit 1. A blocked commit leaves HEAD, the index and the working tree as they were. commit never writes state
 and exits on a closed task as branch and ship do.
+
+red results: `RED-OK` (exit 0), `RED-INVALID <kind> <name>` (exit 1), `RED-UNJUDGED <reason>` (exit 3; no json command,
+no new tests, no packages, unreadable output, ...). The test output goes to <task-dir>/validate/logs/red-<kind>-*.log.
 """
-import argparse, json, os, pathlib, re, shlex, shutil, subprocess, sys, tempfile
+import argparse, json, os, pathlib, re, shlex, shutil, subprocess, sys, tempfile, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import flowy_evidence, flowy_scope  # noqa: E401,E402
+import flowy_evidence, flowy_red, flowy_scope  # noqa: E401,E402
 
 
 def die(msg, code=2):
@@ -321,6 +328,61 @@ def cmd_gate(ctx, base):
     sys.exit(1 if missing else 0)
 
 
+def cmd_red(ctx, kind, pkgs):
+    refuse_closed(ctx)
+
+    def unjudged(reason):
+        print(f"{flowy_red.UNJUDGED} {reason}")
+        sys.exit(3)
+
+    features = ctx["feature_dir"].parent
+    workspace = features.parent if features.name == "features" else None
+    try:
+        commands = flowy_evidence.load_commands(workspace / "flowy.yaml") if workspace else {}
+    except (flowy_evidence.EvidenceError, OSError, ValueError) as e:
+        unjudged(short_err(e))
+    entry = commands.get(kind)
+    template = entry.get("json") if isinstance(entry, dict) else None
+    if not isinstance(template, str) or not template.strip():
+        unjudged("no json command")
+    try:
+        plan_text = (ctx["task_dir"] / "0_plan.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        unjudged(f"cannot read the plan: {short_err(e)}")
+    planned = flowy_red.planned_tests(plan_text, kind)
+    if not planned:
+        unjudged("no new tests")
+    if "{pkgs}" in template:
+        if not pkgs:
+            unjudged("no packages")
+        template = template.replace("{pkgs}", " ".join(shlex.quote(p) for p in pkgs))
+    top = ctx["repo_dir"]
+    if not top.is_dir():
+        unjudged(f"cannot run: repo not found: {top}")
+    code, out, _ = run(["git", "rev-parse", "--show-toplevel"], top)
+    if code == 0 and out.strip():
+        top = pathlib.Path(out.strip())
+    logs = ctx["task_dir"] / "validate" / "logs"
+    log = logs / f"red-{kind}-{time.strftime('%H%M%S')}-{os.getpid()}.log"
+    try:
+        logs.mkdir(parents=True, exist_ok=True)
+        with open(log, "wb") as f:
+            rc = subprocess.run(["zsh", "-c", template], cwd=top, stdout=f, stderr=subprocess.STDOUT).returncode
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        unjudged(f"cannot run: {short_err(e)}")
+    try:
+        events = flowy_red.parse_events(text)
+    except flowy_red.Unreadable:
+        unjudged("unreadable output")
+    result, details = flowy_red.verdict(planned, events, rc)
+    print(result)
+    for line in details[:60]:
+        print(line)
+    print(f"log {log}")
+    sys.exit({flowy_red.OK: 0, flowy_red.INVALID: 1}.get(result.split(" ")[0], 3))
+
+
 def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
     base = base or ctx["plan"].get("base") or ctx["task_state"].get("base") or "main"
     refuse_closed(ctx)
@@ -532,7 +594,7 @@ def main():
     ap = argparse.ArgumentParser(prog="flowy-task-step", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("branch", "ship", "state", "commit", "gate"):
+    for name in ("branch", "ship", "state", "commit", "gate", "red"):
         p = sub.add_parser(name)
         p.add_argument("--task-dir", default=os.environ.get("FLOWY_TASK_DIR"))
         p.add_argument("--feature-dir")
@@ -554,6 +616,9 @@ def main():
             g.add_argument("--body")
             p.add_argument("--assignee")
             p.add_argument("--no-cost", action="store_true")
+        if name == "red":
+            p.add_argument("--kind", choices=("unit", "integration"), default="unit")
+            p.add_argument("pkgs", nargs="*")
         if name == "state":
             p.add_argument("stage")
             p.add_argument("note", nargs="*")
@@ -567,6 +632,8 @@ def main():
         cmd_branch(ctx, a.branch, a.base)
     elif a.cmd == "gate":
         cmd_gate(ctx, a.base)
+    elif a.cmd == "red":
+        cmd_red(ctx, a.kind, a.pkgs)
     elif a.cmd == "commit":
         cmd_commit(ctx, a.type, a.scope, a.ticket, a.summary)
     else:
