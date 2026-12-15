@@ -111,9 +111,11 @@ def detect_commands(d):
         c = {"stack": "go",
              "lint": pick("lint.local", "lint") or "golangci-lint run ./...",
              "unit": {"run": pick("test.unit", "test") or "go test ./... -race -short",
-                      "pkgs": "go test {pkgs} -race -short"},
+                      "pkgs": "go test {pkgs} -race -short",
+                      "json": "go test -json {pkgs} -race -short"},
              "integration": {"run": pick("test.integration", "test.integration.full", "test.full") or "",
-                             "pkgs": "go test -v {pkgs} -count=1 -p 1"},
+                             "pkgs": "go test -v {pkgs} -count=1 -p 1",
+                             "json": "go test -v -json {pkgs} -count=1 -p 1"},
              "build": "go build ./... && go vet ./...", "test_one": "go test {pkgs} -run {name}",
              "packages": "Go packages, e.g. ./internal/foo/...",
              "permissions": ["Bash(go build *)", "Bash(go vet *)", "Bash(go test *)", "Bash(gofmt *)"]}
@@ -196,7 +198,7 @@ def yaml_cmd(key, v, ind="  "):
     if isinstance(v, str):
         return [f"{ind}{key}: {q(v)}"]
     lines = [f"{ind}{key}:"]
-    for k in ("run", "pkgs", "note"):
+    for k in ("run", "pkgs", "json", "note"):
         if v.get(k):
             lines.append(f"{ind}  {k}: {q(v[k])}")
     return lines

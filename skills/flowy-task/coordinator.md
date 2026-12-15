@@ -29,7 +29,10 @@ CLAUDE.md, {{TASK_DIR}}/0_plan.md, the AC section of {{FEATURE_DIR}}/0_specs.md.
 ## 3. RED
 1. `WRITE-TESTS` → wait for `TESTS-WRITTEN files=...`.
 2. Check against the plan's "Tests first" table: every row present, names match, no implementation beyond stubs. Wrong → `FIX-TESTS <what>`.
-3. `~/git/flowy/bin/flowy-run unit <touched pkgs>` (and `flowy-run integration <pkgs>` for integration rows). RED is valid only when it compiles, every new test fails on an assertion or "not implemented", and the old tests still pass. Otherwise send the details back.
+3. `~/git/flowy/bin/flowy-task-step red --task-dir {{TASK_DIR}} --repo <this session's working directory> [--kind integration] <touched pkgs>` (run it once per kind that has rows in the table). It prints one line:
+   - `RED-OK` → RED is valid.
+   - `RED-INVALID <reason>` → send the printed reason and details to the implementer as `FIX-TESTS` (a package aborted by panic: stubs must return errors, never panic).
+   - `RED-UNJUDGED` (no `json` command, no new tests, unreadable output) → fall back to `~/git/flowy/bin/flowy-run unit <touched pkgs>` (and `flowy-run integration <pkgs>` for integration rows). RED is valid only when it compiles, every new test fails on an assertion or "not implemented", and the old tests still pass. Otherwise send the details back.
    Cheap first check on the FAIL log it names: `~/git/flowy/bin/flowy-judge "Do the new tests fail on an assertion or 'not implemented', with no compile error, setup error or panic?" --context <log>`. `yes` → RED valid unless the PASS/FAIL line shows old tests failing; `no` or `unsure` → read the log slice yourself and decide as above (the judge never sends FIX-TESTS on its own).
 4. `~/git/flowy/bin/flowy-task-step commit --task-dir {{TASK_DIR}} --repo <this session's working directory> --type test --scope <scope> --ticket <KEY> --summary 'failing tests for task {{N}}'` (the subject comes from `git.commit` in flowy.yaml; never write it by hand).
 

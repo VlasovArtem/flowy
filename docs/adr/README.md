@@ -9,7 +9,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0003](0003-commands-provided-or-discovered.md) | Build, lint and test commands come from the service, not from stack presets | Proposed | structure |
 | [0004](0004-waits-inside-prompt-cache-window.md) | Model sessions wait inside the prompt-cache window | Accepted | cost |
 | [0005](0005-harness-mode-keeps-cost-split.md) | Harness mode keeps the cost split: the coordinator runs as its own Sonnet session | Accepted | cost |
-| [0006](0006-deterministic-coordinator-steps.md) | Deterministic coordinator steps run as scripts | Proposed | cost |
+| [0006](0006-deterministic-coordinator-steps.md) | Deterministic coordinator steps run as scripts | Accepted | cost |
 | [0007](0007-measure-cost-and-finding-yield.md) | Measure cost and finding yield per stage | Accepted | cost, quality |
 | [0008](0008-review-independent-reviewers-and-verifier.md) | Code review: independent reviewers plus a verifier, delta review after fixes | Accepted | cost, quality |
 | [0009](0009-spec-lint-before-planning.md) | A cheap spec check before planning | Accepted | quality |

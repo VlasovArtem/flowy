@@ -1,6 +1,134 @@
 #!/usr/bin/env python3
-"""Run unittest modules and print `go test -json`-shaped events (ADR 0006)."""
-import sys
+"""Run unittest modules and print `go test -json`-shaped events, one JSON object per line (ADR 0006).
 
-print("flowy-unittest-json: not implemented", file=sys.stderr)
-sys.exit(2)
+usage: flowy-unittest-json <module-or-test-name>...
+
+Events: {"Action": "run|pass|fail|skip", "Package": <test module>, "Test": "<Class>.<method>"}. A failing
+test adds "FailureKind": "assert" (AssertionError, NotImplementedError) or "error" (anything else, and any
+failure inside setUp, setUpClass or setUpModule). A module that cannot be imported prints
+{"Action": "build-fail", "ImportPath": <name>, "Output": <traceback>} and nothing runs.
+Exit 0 when every test passes or is skipped, 1 otherwise, 2 on a usage error."""
+import json
+import re
+import sys
+import traceback
+import unittest
+
+SETUP_FRAMES = {"setUp", "setUpClass", "setUpModule"}
+HOLDER = re.compile(r"^(?:setUp|tearDown)(Class|Module) \((.+)\)$")
+
+
+def emit(out, **event):
+    out.write(json.dumps(event) + "\n")
+    out.flush()
+
+
+def flatten(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from flatten(item)
+        else:
+            yield item
+
+
+def ident(test):
+    cls = type(test)
+    return cls.__module__, f"{cls.__qualname__}.{test._testMethodName}"
+
+
+def classify(err):
+    """`assert` for an AssertionError or NotImplementedError, `error` otherwise or when raised in a setup."""
+    exc_type, _, tb = err
+    if any(f.name in SETUP_FRAMES for f in traceback.extract_tb(tb)):
+        return "error"
+    return "assert" if issubclass(exc_type, (AssertionError, NotImplementedError)) else "error"
+
+
+class Result(unittest.TestResult):
+    def __init__(self, out, tests):
+        super().__init__()
+        self.buffer = True
+        self.out = out  # the real stdout: buffering swaps sys.stdout during a test
+        self.tests = tests
+        self.failed = False
+        self.outcome = None
+
+    def startTest(self, test):
+        package, name = ident(test)
+        emit(self.out, Action="run", Package=package, Test=name)
+        self.outcome = {"action": "pass", "kind": None, "output": ""}
+        super().startTest(test)
+
+    def stopTest(self, test):
+        super().stopTest(test)
+        package, name = ident(test)
+        o = self.outcome
+        event = {"Action": o["action"], "Package": package, "Test": name}
+        if o["action"] == "fail":
+            event["FailureKind"] = o["kind"]
+            event["Output"] = o["output"]
+            self.failed = True
+        emit(self.out, **event)
+
+    def record(self, kind, text):
+        o = self.outcome
+        o["action"] = "fail"
+        o["kind"] = "error" if "error" in (o["kind"], kind) else kind
+        o["output"] += text
+
+    def addFailure(self, test, err):
+        super().addFailure(test, err)
+        self.record(classify(err), "".join(traceback.format_exception(*err)))
+
+    def addSubTest(self, test, subtest, err):
+        super().addSubTest(test, subtest, err)
+        if err is not None:
+            self.record(classify(err), "".join(traceback.format_exception(*err)))
+
+    def addSkip(self, test, reason):
+        super().addSkip(test, reason)
+        if self.outcome["action"] == "pass":
+            self.outcome["action"] = "skip"
+
+    def addUnexpectedSuccess(self, test):
+        super().addUnexpectedSuccess(test)
+        self.record("assert", "unexpected success\n")
+
+    def addError(self, test, err):
+        holder = HOLDER.match(getattr(test, "description", "") or "")
+        if holder is None:
+            return self.addFailure(test, err)
+        scope, target = holder.groups()
+        text = "".join(traceback.format_exception(*err))
+        for t in self.tests:
+            package, name = ident(t)
+            cls = type(t)
+            if (f"{cls.__module__}.{cls.__qualname__}" if scope == "Class" else cls.__module__) != target:
+                continue
+            emit(self.out, Action="run", Package=package, Test=name)
+            emit(self.out, Action="fail", Package=package, Test=name, FailureKind="error", Output=text)
+        self.failed = True
+
+
+def main(names):
+    out = sys.stdout
+    if not names:
+        print(__doc__.splitlines()[2], file=sys.stderr)
+        return 2
+    sys.path.insert(0, "")
+    suite = unittest.defaultTestLoader.loadTestsFromNames(names)
+    tests = list(flatten(suite))
+    broken = [t for t in tests if isinstance(t, unittest.loader._FailedTest)]
+    if broken:
+        for t in broken:
+            exc = t._exception
+            emit(out, Action="build-fail", ImportPath=t._testMethodName,
+                 Output="".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
+        return 1
+    result = Result(out, tests)
+    unittest.TestSuite(tests).run(result)
+    return 1 if result.failed or not result.wasSuccessful() else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
