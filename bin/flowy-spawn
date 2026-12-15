@@ -44,6 +44,8 @@ task=$(cd "$repo" && cd "$FLOWY_TASK_DIR" && pwd)
 ws() { "$FL/bin/flowy" ws "$@" 2>/dev/null || true; }
 if [[ -n $role ]]; then
   provider=$(ws "agents.$role.provider"); model=$(ws "agents.$role.model"); effort=$(ws "agents.$role.effort")
+  # ws() hides stderr: show why the lookup failed (e.g. an override with no model) before the generic error.
+  [[ -n $provider ]] || "$FL/bin/flowy" ws "agents.$role.provider" >/dev/null || true
   [[ -n $provider ]] || { echo "flowy-spawn: agents.$role is not set in flowy.yaml" >&2; exit 2; }
   [[ $provider == none ]] && { echo "flowy-spawn: role $role is disabled (provider none)" >&2; exit 3; }
 else
@@ -121,6 +123,8 @@ launch=$dir/launch-${name//[^A-Za-z0-9._-]/_}.sh
   fi
   print -r -- "cd ${(q)repo}"
   print -r -- "export FLOWY_TASK_DIR=${(q)task} FLOWY_STEP=${(q)step} FLOWY_SPAWN=${(q)spawn_id}"
+  [[ -z ${FLOWY_AGENT:-} ]] || print -r -- "export FLOWY_AGENT=${(q)FLOWY_AGENT}"
+  [[ -z ${FLOWY_ORCHESTRATOR_AGENT:-} ]] || print -r -- "export FLOWY_ORCHESTRATOR_AGENT=${(q)FLOWY_ORCHESTRATOR_AGENT}"
   if [[ -n $cmd ]]; then
     print -r -- "$cmd"
   else
