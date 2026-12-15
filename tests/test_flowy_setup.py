@@ -27,6 +27,24 @@ class FlowySetupTest(unittest.TestCase):
         loader.exec_module(m)
         return m
 
+    # AC-14
+    def test_detect_go_json(self):
+        import pathlib
+        import tempfile
+        m = self._load()
+        with tempfile.TemporaryDirectory() as tmp:
+            d = pathlib.Path(tmp)
+            (d / "go.mod").write_text("module example.com/m\n")
+            (d / "Makefile").write_text("test.integration:\n\ttrue\n")
+            c = m.detect_commands(d)
+            self.assertEqual(c["unit"]["json"], "go test -json {pkgs} -race -short")
+            self.assertEqual(c["integration"]["json"], "go test -v -json {pkgs} -count=1 -p 1")
+            a = {"name": "t", "repo": "~/r", "trackers": [], "base": "main", "branch": "feature/{slug}",
+                 "budget": "15", "commands": c, "agents": dict(m.DEFAULT_AGENTS)}
+            text = m.render_yaml(a)
+            self.assertIn('json: "go test -json {pkgs} -race -short"', text)
+            self.assertIn('json: "go test -v -json {pkgs} -count=1 -p 1"', text)
+
     def test_zsh_completion_block_and_idempotence(self):
         import contextlib, io, os, pathlib, tempfile
         m = self._load()
