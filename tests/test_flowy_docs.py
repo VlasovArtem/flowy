@@ -185,6 +185,13 @@ class DocsTest(unittest.TestCase):
         for needle in ("linked_context", "linked-context.json", "flowy-linked context"):
             self.assertIn(needle, resume_skill)
 
+    def test_config_docs_json_key(self):
+        text = (ROOT / "docs" / "config.md").read_text()
+        for needle in ("commands.unit.json", "commands.integration.json", "go test -json", "{pkgs}",
+                       "RED-OK", "RED-INVALID <build|error|regress|passes|missing> [name]", "RED-UNJUDGED"):
+            with self.subTest(needle):
+                self.assertIn(needle, text)
+
 
 if __name__ == "__main__":
     unittest.main()
