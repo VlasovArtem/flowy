@@ -109,6 +109,19 @@ class HeadlessSpawnTest(unittest.TestCase):
     def make_fake_claude(self, name, body):
         return write_exec(self.base / "fake_bins" / name, body)
 
+    def test_spawn_launch_exports_agent_env(self):
+        r = self.spawn(
+            "--dry-run", "--name", "feat#1", "--step", "task-coordinator", "--role", "coordinator",
+            "--brief", str(self.brief),
+            extra_env={"FLOWY_AGENT": "claude", "FLOWY_ORCHESTRATOR_AGENT": "claude"},
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("export FLOWY_AGENT=claude", r.stdout)
+        self.assertIn("FLOWY_ORCHESTRATOR_AGENT=claude", r.stdout)
+        r = self.spawn("--dry-run", "--name", "feat#1", "--step", "task-coordinator", "--role", "coordinator",
+                       "--brief", str(self.brief))
+        self.assertNotIn("FLOWY_AGENT", r.stdout)
+
     def test_headless_launch_and_artifacts(self):
         capture_file = self.base / "capture.json"
         fake_claude = self.make_fake_claude(

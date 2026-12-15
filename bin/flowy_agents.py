@@ -297,3 +297,18 @@ def resolve_role_key(workspace_roles, global_roles, dotted_key, *, allowed_provi
             return None
         node = node[key]
     return node
+
+
+def provider_of(selector, accounts):
+    """Provider named by an account selector (`codex`, `codex_1`); None when unknown."""
+    raise NotImplementedError
+
+
+def resolve_key(roles, dotted_key):
+    """Resolve `agents.<role>[.<field>]` in already-merged roles; None when absent."""
+    raise NotImplementedError
+
+
+def override_roles(roles, selector, orch_selector, accounts):
+    """Apply FLOWY_AGENT / FLOWY_ORCHESTRATOR_AGENT; returns (roles, kept)."""
+    raise NotImplementedError
