@@ -4,7 +4,7 @@
 
 - Add `flowy-task-step red`: runs `commands.unit.json` / `commands.integration.json` and judges the plan's new tests from the events (`RED-OK`, `RED-INVALID <reason>`, `RED-UNJUDGED <reason>`). The coordinator's RED phase uses it and falls back to `flowy-run` and `flowy-judge` on `RED-UNJUDGED`.
 - Add `bin/flowy-unittest-json`, which prints `unittest` results as `go test -json`-shaped events with a `FailureKind`.
-- `flowy init` proposes `json` for the Go unit and integration commands; the implementer's stubs return errors and never panic.
+- `flowy workspace add` proposes `json` for the Go unit and integration commands; the implementer's stubs return errors and never panic.
 - Accept ADR 0006.
 
 ### Upgrade

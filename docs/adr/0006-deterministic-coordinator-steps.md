@@ -21,4 +21,4 @@ The coordinator keeps the decisions: what to send back to the implementer, `TEST
 ## Consequences
 - Good: fewer coordinator turns per task; the RED check cannot be fooled by a log that looks right; commits and state always follow the config.
 - Bad / cost: one more script to maintain; a runner without a JSON mode needs a small emitter (as `flowy-unittest-json`); until `json` is set, `red` returns `RED-UNJUDGED` and the judge path stays.
-- Follow-ups: 0003 discovery should propose `json` for more stacks (`flowy init` proposes it for Go); emitters for Jest and pytest; scripting `result.md` and the PR body.
+- Follow-ups: 0003 discovery should propose `json` for more stacks (`flowy workspace add` proposes it for Go); emitters for Jest and pytest; scripting `result.md` and the PR body.

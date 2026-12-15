@@ -211,6 +211,100 @@ class RunnerTest(RedHarness):
             ("setups", "B.test_b"): ("fail", "error"),
         })
 
+    # AC-10
+    def test_runner_skip_in_setup_class_and_module(self):
+        self.module("skipcls", """
+            import unittest
+
+            class A(unittest.TestCase):
+                @classmethod
+                def setUpClass(cls):
+                    raise unittest.SkipTest("nope")
+
+                def test_a1(self):
+                    pass
+
+                def test_a2(self):
+                    pass
+
+            class B(unittest.TestCase):
+                def test_b(self):
+                    pass
+        """)
+        code, events, err = self.run_runner("skipcls")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.final(events), {
+            ("skipcls", "A.test_a1"): ("skip", None),
+            ("skipcls", "A.test_a2"): ("skip", None),
+            ("skipcls", "B.test_b"): ("pass", None),
+        })
+        self.module("skipmod", """
+            import unittest
+
+            def setUpModule():
+                raise unittest.SkipTest("nope")
+
+            class A(unittest.TestCase):
+                def test_a(self):
+                    pass
+        """)
+        code, events, err = self.run_runner("skipmod")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.final(events), {("skipmod", "A.test_a"): ("skip", None)})
+
+    # AC-10
+    def test_runner_import_crash_is_build_fail(self):
+        self.module("syn", "def broken(:\n")
+        self.module("fine", MIXED)
+        code, events, err = self.run_runner("fine", "syn")
+        self.assertEqual(code, 1, err)
+        builds = [e for e in events if e["Action"] == "build-fail"]
+        self.assertEqual([b["ImportPath"] for b in builds], ["syn"], events)
+        self.assertIn("SyntaxError", builds[0]["Output"])
+
+    # AC-10
+    def test_runner_teardown_error_and_buffer_replay(self):
+        self.module("tear", """
+            import unittest
+
+            class A(unittest.TestCase):
+                @classmethod
+                def tearDownClass(cls):
+                    raise ValueError("td")
+
+                def test_a(self):
+                    print("noise out")
+                    self.assertEqual(1, 2)
+
+                def test_b(self):
+                    pass
+        """)
+        r = subprocess.run([sys.executable, str(RUNNER), "tear"], cwd=self.dir, capture_output=True, text=True,
+                           timeout=60)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        events = [json.loads(line) for line in r.stdout.splitlines()]  # every stdout line is JSON
+        self.assertNotIn("noise out", r.stderr)
+        self.assertEqual(self.final(events), {("tear", "A.test_a"): ("fail", "assert"),
+                                              ("tear", "A.test_b"): ("pass", None)})
+        ends = [e["Test"] for e in events if e["Action"] in ("pass", "fail", "skip")]
+        self.assertEqual(len(ends), len(set(ends)), "teardown error must not re-emit finished tests")
+
+    # AC-10
+    def test_runner_async_setup_is_error(self):
+        self.module("asy", """
+            import unittest
+
+            class A(unittest.IsolatedAsyncioTestCase):
+                async def asyncSetUp(self):
+                    self.assertEqual(1, 2)
+
+                async def test_a(self):
+                    pass
+        """)
+        code, events, err = self.run_runner("asy")
+        self.assertEqual(code, 1, err)
+        self.assertEqual(self.final(events), {("asy", "A.test_a"): ("fail", "error")})
+
     def test_runner_no_modules_given(self):
         code, events, err = self.run_runner()
         self.assertNotEqual(code, 0)
