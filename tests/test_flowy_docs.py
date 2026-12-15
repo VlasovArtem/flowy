@@ -14,6 +14,9 @@ TASK_FORM = ROOT / "skills" / "flowy-feature" / "forms" / "task_plan.md"
 TEMPLATER = ROOT / "skills" / "flowy-templater" / "SKILL.md"
 COMMIT = "flowy-task-step commit --task-dir {{TASK_DIR}} --repo"
 README = ROOT / "README.md"
+ADR_6 = ROOT / "docs" / "adr" / "0006-deterministic-coordinator-steps.md"
+ADR_INDEX = ROOT / "docs" / "adr" / "README.md"
+RUNTIME_DOC = ROOT / "docs" / "runtime.md"
 
 
 def load_state_module():
@@ -191,6 +194,33 @@ class DocsTest(unittest.TestCase):
                        "RED-OK", "RED-INVALID <build|error|regress|passes|missing> [name]", "RED-UNJUDGED"):
             with self.subTest(needle):
                 self.assertIn(needle, text)
+
+
+    # AC-13
+    def test_coordinator_red_phase(self):
+        body = section(COORDINATOR.read_text(), "## 3. RED", "## 4.")
+        for token in ("flowy-task-step red", "RED-INVALID", "RED-UNJUDGED", "flowy-judge", COMMIT,
+                      "failing tests for task {{N}}"):
+            with self.subTest(token):
+                self.assertIn(token, body)
+        self.assertLess(body.find("RED-UNJUDGED"), body.find("flowy-judge"))
+        self.assertLess(body.find("flowy-task-step red"), body.find("flowy-judge"))
+        self.assertRegex(" ".join(body.split()), r"(?i)stubs\b[^.\n]{0,40}\breturn[^.\n]{0,20}\berrors?\b")
+
+    # AC-15
+    def test_adr_0006_accepted(self):
+        adr = ADR_6.read_text()
+        self.assertRegex(adr, r"(?m)^Status: Accepted\b")
+        row = next(ln for ln in ADR_INDEX.read_text().splitlines() if ln.startswith("| [0006]"))
+        self.assertIn("| Accepted |", row)
+        for token in ("ADR 0019", "ADR 0013", "`red`"):
+            with self.subTest(token):
+                self.assertIn(token, adr)
+        self.assertNotIn("parsers are per runner", adr)
+        for path in (README, STAGES_DOC, RUNTIME_DOC):
+            with self.subTest(path.name):
+                self.assertIn("red", path.read_text())
+                self.assertRegex(path.read_text(), r"flowy-task-step[^\n]*\bred\b|`red`")
 
 
 if __name__ == "__main__":

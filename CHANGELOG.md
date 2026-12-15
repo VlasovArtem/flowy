@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.0 - 2026-12-15
+
+- Add `flowy-task-step red`: runs `commands.unit.json` / `commands.integration.json` and judges the plan's new tests from the events (`RED-OK`, `RED-INVALID <reason>`, `RED-UNJUDGED <reason>`). The coordinator's RED phase uses it and falls back to `flowy-run` and `flowy-judge` on `RED-UNJUDGED`.
+- Add `bin/flowy-unittest-json`, which prints `unittest` results as `go test -json`-shaped events with a `FailureKind`.
+- `flowy workspace add` proposes `json` for the Go unit and integration commands; the implementer's stubs return errors and never panic.
+- Accept ADR 0006.
+
+### Upgrade
+- Add `json` to `commands.unit` (and `commands.integration`) in `flowy.yaml` to enable `red`, e.g. `go test -json {pkgs} -race -short` or `python3 ~/git/flowy/bin/flowy-unittest-json {pkgs}`.
+
 ## 0.9.0 - 2026-12-09
 
 - Count Codex and agy (Antigravity) sessions in `cost.md`: readers for their local logs, matched to the spawned session, with `partial` snapshots for unfinished turns.

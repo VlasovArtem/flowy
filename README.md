@@ -176,7 +176,7 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 | `flowy-review` | Runs the code review: `revmux` when installed, else the builtin engine (`engine` prints which). |
 | `flowy-state` | Writes `state.json`, the machine-readable state the board reads (locked, atomic). Includes `sync` and `stall-branch <branch>` (used by the hooks). |
 | `flowy-state-hook.py` | PostToolUse (Bash `git push` / `gh pr create`) and SessionEnd hook: keeps the board state in step with the session through `flowy-state`. Best effort, no model, always exits 0. |
-| `flowy-task-step` | `branch`, `commit`, `ship`, `state`: the coordinator's mechanical steps (task branch, commit, push + draft PR, stage). `commit` commits only the plan's Files paths. Progress goes through `flowy-state`; a failure sets `blocked` with the error as the note, except a commit block, which writes no state. No model. |
+| `flowy-task-step` | `branch`, `commit`, `ship`, `state`, `red`: the coordinator's mechanical steps (task branch, commit, push + draft PR, stage, the RED verdict). `commit` commits only the plan's Files paths. Progress goes through `flowy-state`; a failure sets `blocked` with the error as the note, except a commit block and `red`, which write no state. No model. |
 | `flowy`, `flowy-setup.py` | `ws` (workspace of the current repo), `list`, `board`, `init`, `workspace add`, `workspace update <name>`, `doctor`, `runtime`, `doc-review`, `report [--since 30d]` (findings per stage and lens across the workspace). |
 | `flowy resume`, `flowy features` | Resume a saved feature on an available account and list active features in the current workspace. |
 | `flowy-pr-comments`, `flowy-pr-post` | Collect unresolved PR feedback, skipping items already handled. Post only the replies marked approved, and never resolve threads. |
@@ -237,7 +237,7 @@ The coordinator works through these phases:
 
 1. **Branch** from `origin/<base>`.
 2. **Implementer** companion (role `implementer`).
-3. **RED:** `WRITE-TESTS`. The coordinator checks the tests against the plan's table, then runs `flowy-run unit`. RED counts only if the code compiles and every new test fails on an assertion. It then commits `test(...): failing tests` with `flowy-task-step commit`, which commits only the plan's Files paths.
+3. **RED:** `WRITE-TESTS`. The coordinator checks the tests against the plan's table, then runs `flowy-task-step red`, which runs `commands.unit.json` (or `integration.json`) and judges the plan's new tests: `RED-OK`, `RED-INVALID <reason>` (sent back as `FIX-TESTS`) or `RED-UNJUDGED` (no `json` command or unreadable output: the coordinator falls back to `flowy-run unit` and `flowy-judge`). RED counts only if the code compiles and every new test fails on an assertion; stubs return errors, never panic. It then commits `test(...): failing tests` with `flowy-task-step commit`, which commits only the plan's Files paths.
 4. **GREEN:** `IMPLEMENT`. The implementer may change a test's expectations only after `TEST-CHANGE?` is approved.
 5. **Validate:** `flowy-validate --scope full`, then `flowy-task-step commit`, which commits only the plan's Files paths.
 6. **Review** at the plan's level (below). Fixes go through a fixer round and are committed as `review fixes`.
