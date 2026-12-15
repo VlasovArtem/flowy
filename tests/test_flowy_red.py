@@ -70,6 +70,19 @@ class RedVerdictTest(unittest.TestCase):
                 events = flowy_red.parse_events(text)
                 result, details = flowy_red.verdict(["foo.TestA"], events, 1)
                 self.assertEqual(result, "RED-INVALID build")
+                self.assertIn("undefined: Foo", "\n".join(details))
+
+    def test_build_marker_as_plain_line(self):
+        text = stream("foo_test.go:5:2: undefined: Foo", f"FAIL\t{PKG} [build failed]", ev("fail"))
+        result, details = flowy_red.verdict(["foo.TestA"], flowy_red.parse_events(text), 1)
+        self.assertEqual(result, "RED-INVALID build")
+        self.assertIn("undefined: Foo", "\n".join(details))
+
+    def test_build_fail_output_in_details(self):
+        lines = [json.dumps({"ImportPath": PKG, "Action": "build-fail", "Output": "link error: boom\n"})]
+        result, details = judge(["foo.TestA"], *lines)
+        self.assertEqual(result, "RED-INVALID build")
+        self.assertIn("build: link error: boom", details)
 
     def test_failed_build_shape(self):
         result, _ = judge(["foo.TestA"], ev("fail", FailedBuild=PKG))
@@ -155,6 +168,69 @@ class RedVerdictTest(unittest.TestCase):
         self.assertIn("passes foo.TestP", details)
         self.assertIn(f"regress {PKG}.TestOld", details)
         self.assertIn("missing foo.TestM", details)
+
+    def test_precedence_without_build(self):
+        base = passing("TestP") + failing("TestOld") + failing("TestF")
+        planned = ["foo.TestP", "foo.TestM", "foo.TestF"]
+        result, details = judge(planned, *base)
+        self.assertEqual(result, f"RED-INVALID regress {PKG}.TestOld")
+        self.assertIn("passes foo.TestP", details)
+        self.assertIn("missing foo.TestM", details)
+        result, _ = judge(planned, *(passing("TestP") + failing("TestF")))
+        self.assertEqual(result, "RED-INVALID passes foo.TestP")
+        result, details = judge(planned, *failing("TestF"))
+        self.assertTrue(result.startswith("RED-INVALID missing"))
+        self.assertIn("missing foo.TestM", details)
+
+    def test_children_of_planned_test(self):
+        lines = [ev("run", "TestX"), ev("run", "TestX/a"), out("TestX/a", "    foo_test.go:9: bad\n"),
+                 ev("fail", "TestX/a"), ev("fail", "TestX"), ev("fail")]
+        result, details = judge(["foo.TestX"], *lines)
+        self.assertEqual(result, "RED-OK")
+        self.assertNotIn("regress", details)
+        lines = [ev("run", "TestX"), ev("run", "TestX/a"), out("TestX/a", "panic: nil pointer dereference\n"),
+                 ev("fail", "TestX/a"), ev("fail", "TestX"), ev("fail")]
+        result, details = judge(["foo.TestX"], *lines)
+        self.assertEqual(result, "RED-INVALID error foo.TestX")
+        self.assertNotIn("regress", details)
+
+    def test_stub_panic_aborts_package(self):
+        stub = "panic: not implemented\n"
+        package_level = [ev("run", "TestA"), out(None, stub), out(None, f"FAIL\t{PKG}\t0.01s\n"), ev("fail")]
+        test_level = [ev("run", "TestA"), out("TestA", stub), ev("fail", "TestA"), ev("fail")]
+        for name, lines in (("package", package_level), ("test", test_level)):
+            with self.subTest(scope=name):
+                result, details = judge(["foo.TestA", "foo.TestB"], *lines)
+                self.assertEqual(result, "RED-INVALID missing foo.TestB")
+                self.assertIn(flowy_red.ABORTED, details)
+                self.assertNotIn("foo.TestA", details)
+
+    def test_package_stub_panic_is_failure(self):
+        lines = [ev("run", "TestA"), out(None, "panic: not implemented\n"), ev("fail")]
+        result, _ = judge(["foo.TestA"], *lines)
+        self.assertEqual(result, "RED-OK")
+
+    def test_unittest_error_is_not_abort(self):
+        lines = [ev("run", "TestX"), ev("fail", "TestX", FailureKind="error"), ev("fail")]
+        result, details = judge(["foo.TestX", "foo.TestY"], *lines)
+        self.assertEqual(result, "RED-INVALID error foo.TestX")
+        self.assertIn("missing foo.TestY", details)
+        self.assertNotIn(flowy_red.ABORTED, details)
+
+    def test_unfinished_unplanned_test_with_panic(self):
+        timeout = out(None, "panic: test timed out after 1s\n")
+        cases = {
+            "package": failing("TestA") + [ev("run", "TestOld"), timeout, ev("fail")],
+            "test": failing("TestA") + [ev("run", "TestOld"), out("TestOld", "panic: boom\n"), ev("fail")],
+        }
+        for name, lines in cases.items():
+            with self.subTest(scope=name):
+                result, details = judge(["foo.TestA"], *lines)
+                self.assertEqual(result, f"RED-INVALID regress {PKG}.TestOld")
+
+    def test_constants(self):
+        self.assertEqual((flowy_red.OK, flowy_red.INVALID, flowy_red.UNJUDGED),
+                         ("RED-OK", "RED-INVALID", "RED-UNJUDGED"))
 
     def test_error_before_regress(self):
         lines = (failing("TestOld") + [ev("run", "TestX"), out("TestX", "panic: boom\n"), ev("fail", "TestX")])
