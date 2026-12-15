@@ -179,8 +179,8 @@ def role_issues(roles):
         provider = settings.get("provider")
         if not isinstance(provider, str) or not provider or not provider.isprintable() or provider != provider.strip():
             yield f"agents.{role}.provider", "choose a provider for this role"
-        elif role in ROLE_PROVIDERS and provider not in ROLE_PROVIDERS[role]:
-            yield f"agents.{role}.provider", f"choose one of {', '.join(ROLE_PROVIDERS[role])}"
+        elif role in ROLE_PROVIDERS and provider not in native_providers(role):
+            yield f"agents.{role}.provider", f"choose one of {', '.join(native_providers(role))}"
         if provider == "openai" and role == "second_reviewer" and not settings.get("model"):
             yield f"agents.{role}.model", f"use {SECOND_REVIEWER_MODELS['openai']} or another OpenAI model ID"
         for field in ("model", "effort"):
@@ -197,8 +197,8 @@ def role_issues(roles):
                 yield f"agents.{role}.models", "must be a mapping of provider names to model IDs"
             else:
                 for prov, mod in models_map.items():
-                    if role in ROLE_PROVIDERS and prov not in ROLE_PROVIDERS[role]:
-                        yield f"agents.{role}.models.{prov}", f"choose one of {', '.join(ROLE_PROVIDERS[role])}"
+                    if role in ROLE_PROVIDERS and prov not in native_providers(role):
+                        yield f"agents.{role}.models.{prov}", f"choose one of {', '.join(native_providers(role))}"
                         continue
                     try:
                         flowy_models.model_id(mod, f"agents.{role}.models.{prov}", allow_empty=True)
@@ -337,8 +337,12 @@ def resolve_key(roles, dotted_key):
 def override_roles(roles, selector, orch_selector, accounts):
     """Apply FLOWY_AGENT / FLOWY_ORCHESTRATOR_AGENT to merged roles; returns (roles, kept).
 
-    `kept` lists (role, configured_provider) of roles that permit no override target.
-    Raises ValueError when a role has no model for the target provider.
+    `kept` lists (role, configured_provider) of roles left unchanged although a target was
+    selected: roles that permit no override target (override-only providers count as permitted
+    here), roles whose configured provider is not a CLI provider or openai (a malformed value, or
+    jev for judge), and a second_reviewer with no model for the target.
+    Raises ValueError when a role other than second_reviewer has no model for the target;
+    second_reviewer never raises. A role already on the target takes `models.<target>` if present.
     """
     out = {role: dict(settings) if isinstance(settings, dict) else settings for role, settings in roles.items()}
     kept = []
@@ -348,9 +352,19 @@ def override_roles(roles, selector, orch_selector, accounts):
         sel = orch_selector if role == "orchestrator" and orch_selector else selector
         target = provider_of(sel, accounts)
         current = settings.get("provider")
-        if target is None or current == "none" or current == target:
+        if target is None or current == "none":
             continue
-        if current not in flowy_accounts.PROVIDERS or target not in ROLE_PROVIDERS.get(role, ()):
+        if not isinstance(current, str):
+            kept.append((role, current))
+            continue
+        if current == target:
+            models_map = settings.get("models") if isinstance(settings.get("models"), dict) else {}
+            if models_map.get(target):
+                settings["model"] = models_map[target]
+            continue
+        is_jev_judge = role == "judge" and current == "jev"
+        non_cli = current not in flowy_accounts.PROVIDERS and not (role == "second_reviewer" and current == "openai")
+        if is_jev_judge or non_cli or target not in ROLE_PROVIDERS.get(role, ()):
             kept.append((role, current))
             continue
         models_map = settings.get("models") if isinstance(settings.get("models"), dict) else {}

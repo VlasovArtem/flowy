@@ -485,8 +485,8 @@ def load_global_roles():
 
 
 def apply_role_update(roles, defaults, role, provider, model=None):
-    if role not in ROLE_PROVIDERS or provider not in ROLE_PROVIDERS[role]:
-        allowed = ", ".join(ROLE_PROVIDERS.get(role, ()))
+    if role not in ROLE_PROVIDERS or provider not in flowy_agents.native_providers(role):
+        allowed = ", ".join(flowy_agents.native_providers(role) if role in ROLE_PROVIDERS else ())
         raise ValueError(f"{role}: choose one of {allowed}" if allowed else f"unknown workflow role {role!r}")
     previous = roles.get(role, defaults[role])
     if model is None:
@@ -564,7 +564,7 @@ def pick_workspace_roles_interactive(current, global_roles, effective_accounts, 
         role = names[choice - 1]
         is_override = role in overrides
         current_info = overrides[role] if is_override else inherited[role]
-        permitted = ROLE_PROVIDERS[role]
+        permitted = flowy_agents.native_providers(role)
         cur_prov = current_info.get("provider", permitted[0])
 
         prov_items = []
@@ -741,7 +741,7 @@ def workspace_roles(o, current, *, new=False, accounts=None):
             if choice == 0:
                 break
             role = names[choice - 1]
-            permitted = ROLE_PROVIDERS[role]
+            permitted = flowy_agents.native_providers(role)
             current_provider = roles[role]["provider"]
             options = [f"{provider} — {ROLE_PROVIDER_GUIDANCE[provider]}"
                        for provider in permitted]
@@ -967,7 +967,7 @@ def pick_global_roles(saved_agents, accounts, catalogs):
     roles = {}
     for role, settings in defaults.items():
         saved = saved_agents.get(role) or {}
-        if saved and saved.get("provider") in ROLE_PROVIDERS.get(role, ()):
+        if saved and saved.get("provider") in (flowy_agents.native_providers(role) if role in ROLE_PROVIDERS else ()):
             # Keep saved role unless its provider is no longer enabled and we have enabled providers
             if not enabled_list or saved.get("provider") in enabled_list or saved.get("provider") in ("none", "jev", "openai"):
                 merged = {**settings, **saved}
@@ -1001,7 +1001,7 @@ def pick_global_roles(saved_agents, accounts, catalogs):
         if choice == 0:
             break
         role = names[choice - 1]
-        permitted = ROLE_PROVIDERS[role]
+        permitted = flowy_agents.native_providers(role)
         cur_prov = roles[role]["provider"]
         prov_items = []
         for p in permitted:
