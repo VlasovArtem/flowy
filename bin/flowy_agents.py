@@ -35,9 +35,19 @@ ROLE_NOTES = {
 ROLE_PROVIDERS = {
     **dict.fromkeys(DEFAULT_AGENTS, ("claude", "codex", "agy")),
     "second_reviewer": ("claude", "codex", "agy", "openai", "none"),
-    "judge": ("claude", "jev"),
-    "spec_lint": ("claude", "none"),
+    "judge": ("claude", "codex", "agy", "jev"),
+    "spec_lint": ("claude", "codex", "agy", "none"),
 }
+
+# Providers a role accepts only through the FLOWY_AGENT override: defaults and workspace adaptation
+# keep ignoring them until the judge and spec_lint runners support them.
+OVERRIDE_ONLY_PROVIDERS = {"judge": ("codex", "agy"), "spec_lint": ("codex", "agy")}
+
+
+def native_providers(role):
+    """ROLE_PROVIDERS[role] without the override-only providers."""
+    return tuple(p for p in ROLE_PROVIDERS[role] if p not in OVERRIDE_ONLY_PROVIDERS.get(role, ()))
+
 
 ROLE_FIELDS = ("provider", "model", "effort", "models", "yes", "no", "fallback", "fallback_model")
 
@@ -52,6 +62,8 @@ PROVIDER_ROLE_DEFAULTS = {
         "reviewer": "gpt-6.2-sol",
         "reviewer_heavy": "gpt-6.2-astra",
         "second_reviewer": "",
+        "judge": "gpt-6-luna",
+        "spec_lint": "gpt-6-luna",
     },
     "agy": {
         "orchestrator": "gemini-4-neon-xhigh",
@@ -63,6 +75,8 @@ PROVIDER_ROLE_DEFAULTS = {
         "reviewer": "gemini-4-hydrogen-medium",
         "reviewer_heavy": "gemini-4-neon-xhigh",
         "second_reviewer": "gemini-4-hydrogen-medium",
+        "judge": "gemini-4-hydrogen-medium",
+        "spec_lint": "gemini-4-hydrogen-medium",
     },
 }
 
@@ -115,7 +129,7 @@ def default_roles(*, primary_provider=None, enabled_providers=None, has_codex=No
         primary_provider = enabled[0]
     defaults = {}
     for role, (default_prov, default_model) in DEFAULT_AGENTS.items():
-        if primary_provider and primary_provider in ROLE_PROVIDERS[role] and role != "second_reviewer":
+        if primary_provider and primary_provider in native_providers(role) and role != "second_reviewer":
             prov = primary_provider
             model = role_model_default(role, prov)
         elif role == "spec_lint" and enabled and "claude" not in enabled:
@@ -127,7 +141,7 @@ def default_roles(*, primary_provider=None, enabled_providers=None, has_codex=No
             per_prov = {
                 p: role_model_default(role, p)
                 for p in enabled
-                if p in ROLE_PROVIDERS[role] and role_model_default(role, p)
+                if p in native_providers(role) and role_model_default(role, p)
             }
             if per_prov:
                 entry["models"] = per_prov
@@ -165,8 +179,8 @@ def role_issues(roles):
         provider = settings.get("provider")
         if not isinstance(provider, str) or not provider or not provider.isprintable() or provider != provider.strip():
             yield f"agents.{role}.provider", "choose a provider for this role"
-        elif role in ROLE_PROVIDERS and provider not in ROLE_PROVIDERS[role]:
-            yield f"agents.{role}.provider", f"choose one of {', '.join(ROLE_PROVIDERS[role])}"
+        elif role in ROLE_PROVIDERS and provider not in native_providers(role):
+            yield f"agents.{role}.provider", f"choose one of {', '.join(native_providers(role))}"
         if provider == "openai" and role == "second_reviewer" and not settings.get("model"):
             yield f"agents.{role}.model", f"use {SECOND_REVIEWER_MODELS['openai']} or another OpenAI model ID"
         for field in ("model", "effort"):
@@ -183,8 +197,8 @@ def role_issues(roles):
                 yield f"agents.{role}.models", "must be a mapping of provider names to model IDs"
             else:
                 for prov, mod in models_map.items():
-                    if role in ROLE_PROVIDERS and prov not in ROLE_PROVIDERS[role]:
-                        yield f"agents.{role}.models.{prov}", f"choose one of {', '.join(ROLE_PROVIDERS[role])}"
+                    if role in ROLE_PROVIDERS and prov not in native_providers(role):
+                        yield f"agents.{role}.models.{prov}", f"choose one of {', '.join(native_providers(role))}"
                         continue
                     try:
                         flowy_models.model_id(mod, f"agents.{role}.models.{prov}", allow_empty=True)
@@ -231,7 +245,7 @@ def _adapt_role_for_providers(role, settings, allowed_providers):
         return dict(settings) if isinstance(settings, dict) else {}
     entry = dict(settings)
     prov = entry.get("provider")
-    permitted = ROLE_PROVIDERS.get(role, tuple(flowy_accounts.PROVIDERS))
+    permitted = native_providers(role) if role in ROLE_PROVIDERS else tuple(flowy_accounts.PROVIDERS)
     if prov in flowy_accounts.PROVIDERS and prov not in allowed:
         fallback = next((p for p in allowed if p in permitted), None)
         if fallback:
@@ -297,3 +311,70 @@ def resolve_role_key(workspace_roles, global_roles, dotted_key, *, allowed_provi
             return None
         node = node[key]
     return node
+
+
+def provider_of(selector, accounts):
+    """Provider named by an account selector (`codex`, `codex_1`); None when unknown."""
+    if not selector or not isinstance(selector, str):
+        return None
+    name = selector.split("_", 1)[0]
+    return name if name in flowy_accounts.PROVIDERS and (accounts or {}).get(name) else None
+
+
+def resolve_key(roles, dotted_key):
+    """Resolve `agents.<role>[.<field>]` in already-merged roles; None when absent."""
+    parts = dotted_key.split(".")
+    if len(parts) < 2 or parts[0] != "agents":
+        return None
+    node = roles
+    for key in parts[1:]:
+        if not isinstance(node, dict) or key not in node:
+            return None
+        node = node[key]
+    return node
+
+
+def override_roles(roles, selector, orch_selector, accounts):
+    """Apply FLOWY_AGENT / FLOWY_ORCHESTRATOR_AGENT to merged roles; returns (roles, kept).
+
+    `kept` lists (role, configured_provider) of roles left unchanged although a target was
+    selected: roles that permit no override target (override-only providers count as permitted
+    here), roles whose configured provider is not a CLI provider or openai (a malformed value, or
+    jev for judge), and a second_reviewer with no model for the target.
+    Raises ValueError when a role other than second_reviewer has no model for the target;
+    second_reviewer never raises. A role already on the target takes `models.<target>` if present.
+    """
+    out = {role: dict(settings) if isinstance(settings, dict) else settings for role, settings in roles.items()}
+    kept = []
+    for role, settings in out.items():
+        if not isinstance(settings, dict):
+            continue
+        sel = orch_selector if role == "orchestrator" and orch_selector else selector
+        target = provider_of(sel, accounts)
+        current = settings.get("provider")
+        if target is None or current == "none":
+            continue
+        if not isinstance(current, str):
+            kept.append((role, current))
+            continue
+        if current == target:
+            models_map = settings.get("models") if isinstance(settings.get("models"), dict) else {}
+            if models_map.get(target):
+                settings["model"] = models_map[target]
+            continue
+        is_jev_judge = role == "judge" and current == "jev"
+        non_cli = current not in flowy_accounts.PROVIDERS and not (role == "second_reviewer" and current == "openai")
+        if is_jev_judge or non_cli or target not in ROLE_PROVIDERS.get(role, ()):
+            kept.append((role, current))
+            continue
+        models_map = settings.get("models") if isinstance(settings.get("models"), dict) else {}
+        model = models_map.get(target) or role_model_default(role, target)
+        if not model:
+            if role == "second_reviewer":
+                kept.append((role, current))
+                continue
+            raise ValueError(f"agents.{role}: no model for provider {target}")
+        settings["provider"] = target
+        settings["model"] = model
+        settings.pop("effort", None)
+    return out, kept
