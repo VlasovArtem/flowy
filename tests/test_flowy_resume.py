@@ -306,6 +306,10 @@ class ResumeAgentFlagsTest(ResumeBase):
         self.assertEqual(dry.returncode, 0, dry.stderr)
         listed = {role for section in self.sections(dry.stdout).values() for role, _, _ in section["roles"]}
         self.assertTrue(listed <= {"orchestrator"}, listed)
+        self.assertNotIn("", dry.stdout.splitlines())
+        self.assertIn("phase: planning account=agy model=", dry.stdout)
+        self.assertIn("  claude: ", dry.stdout)
+        self.assertIn("  codex_1: ", dry.stdout)
 
     def test_resume_rejects_bad_selectors(self):
         feature = self.feature.name
@@ -338,6 +342,47 @@ class ResumeAgentFlagsTest(ResumeBase):
         result = self.flowy("resume", feature, "--agent=codex_1")
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertFalse(self.events.exists())
+
+    def test_valid_flag_overrides_stale_saved_selector(self):
+        self.env["FLOWY_TEST_CLAUDE_OK"] = "1"
+        for saved, flag in (({"agent": "codex_9"}, "--agent=claude"),
+                            ({"orchestrator_agent": "codex_9"}, "--orchestrator-agent=claude")):
+            with self.subTest(saved=saved):
+                self.save_handoff(self.feature, **saved)
+                result = self.flowy("resume", self.feature.name, flag)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_single_selector_failure_names_selector(self):
+        result = self.flowy("resume", self.feature.name, "--agent=claude")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("flowy resume: claude: usage limit or quota reached", result.stderr)
+
+    def test_null_agents_config_and_child_env_clean(self):
+        self.config.write_text(json.dumps({"repo": str(self.repo), "agents": None}))
+        self.env["FLOWY_AGENT"] = "stale"
+        self.env["FLOWY_ORCHESTRATOR_AGENT"] = "stale"
+        result = self.flowy("resume", self.feature.name)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        launch = self.launches()[-1]
+        self.assertIsNone(launch["flowy_agent"])
+        self.assertIsNone(launch["orchestrator_agent"])
+        result = self.flowy("resume", self.feature.name, "--agent=codex_1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        launch = self.launches()[-1]
+        self.assertEqual((launch["flowy_agent"], launch["orchestrator_agent"]), ("codex_1", "codex_1"))
+
+    def test_planner_not_promoted_when_only_orchestrator_selected(self):
+        self.env["FLOWY_TEST_CLAUDE_OK"] = "1"
+        self.env["FLOWY_TEST_PLAN_STATUS"] = "approved"
+        feature = self.workspace / "features" / "APP-53_orch_only"
+        feature.mkdir()
+        (feature / "state.md").write_text("Phase: plan\n\n## Next\nfinish the plan\n")
+        result = self.flowy("resume", feature.name, "--orchestrator-agent=codex_1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        handoff = json.loads((feature / ".run/resume-handoff.json").read_text())
+        self.assertEqual(handoff["phase"], "execution")
+        self.assertEqual(handoff["previous_resume"]["alias"], "codex_1")
+        self.assertEqual(handoff["resuming_agent"]["alias"], "claude")
 
     def test_resume_dry_run_lists_overrides(self):
         self.with_roles()
@@ -447,6 +492,7 @@ class ResumeAgentFlagsTest(ResumeBase):
         self.assertNotIn("kept ", result.stderr)
 
     def test_headless_with_override_exits_2(self):
+        # the flowy-spawn exit 2 itself is covered in test_flowy_spawn and test_flowy_agent_override
         self.with_roles()
         result = self.flowy("resume", self.feature.name, "--agent=codex_1")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -456,6 +502,10 @@ class ResumeAgentFlagsTest(ResumeBase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("--headless", result.stderr)
         result = self.flowy("resume", self.feature.name)
+        self.assertNotIn("--headless", result.stderr)
+        # the coordinator resolves from --agent, so a non-claude planning selector alone does not warn
+        result = self.flowy("resume", self.feature.name, "--agent=claude", "--orchestrator-agent=agy")
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("--headless", result.stderr)
 
     def test_same_selector_both_flags(self):

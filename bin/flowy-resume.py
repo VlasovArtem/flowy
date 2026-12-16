@@ -176,7 +176,7 @@ def phase_config(config, agents, execution, planning):
     for role, current in kept:
         selector = planning if role == "orchestrator" and planning else execution
         notices.append((role, current, flowy_agents.provider_of(selector, accounts)))
-    return {**config, "agents": {**config.get("agents", {}), **updated}}, overridden, sorted(notices)
+    return {**config, "agents": {**(config.get("agents") or {}), **updated}}, overridden, sorted(notices)
 
 
 def phase_lines(config, agents, execution, planning, phase):
@@ -299,6 +299,7 @@ def launch_command(provider, binary, workspace, handoff, model):
 
 def run_phase(workspace, repo, agents, home, config, handoff, checkpoint, execution=None, planning=None, roster=None):
     phase = checkpoint["phase"]
+    last_failure = None
     config = phase_config(config, roster or agents, execution, planning)[0]
     for alias, (provider, profile) in agents.items():
         env = flowy_accounts.account_environment(provider, profile, home)
@@ -313,6 +314,7 @@ def run_phase(workspace, repo, agents, home, config, handoff, checkpoint, execut
             checkpoint["account_checks"].append(selection)
             write_handoff(handoff, checkpoint)
             if unavailable:
+                last_failure = (alias, unavailable)
                 print(f"flowy: {target}: {unavailable}", file=sys.stderr)
                 if unavailable in ("CLI not installed", "profile directory missing", "sign-in required", "could not launch CLI"):
                     break
@@ -325,16 +327,21 @@ def run_phase(workspace, repo, agents, home, config, handoff, checkpoint, execut
             for variable, selector in (("FLOWY_AGENT", execution), ("FLOWY_ORCHESTRATOR_AGENT", planning)):
                 if selector:
                     env[variable] = selector
+                else:
+                    env.pop(variable, None)
             print(f"flowy: resuming {checkpoint['feature']} with {target} for {phase}", file=sys.stderr, flush=True)
             try:
                 result = subprocess.run(launch_command(provider, binary, workspace, handoff, model), cwd=repo, env=env)
             except OSError:
                 checkpoint.pop("resuming_agent")
                 selection["status"] = "could not launch CLI"
+                last_failure = (alias, "could not launch CLI")
                 write_handoff(handoff, checkpoint)
                 print(f"flowy: {target}: could not launch CLI", file=sys.stderr)
                 break
             return result.returncode
+    if last_failure and len(agents) == 1:
+        raise ValueError(f"{last_failure[0]}: {last_failure[1]}")
     raise ValueError(f"no selected agent passed its readiness check; checkpoint kept at {handoff}")
 
 
@@ -379,7 +386,8 @@ def resume(feature, workspace, repo, agents, home, config, selectors=(None, None
         _, _, kept = phase_config(config, agents, execution, planning)
         for line in kept_lines(kept):
             print(line, file=sys.stderr, flush=True)
-        if any(agents[sel][0] != "claude" for sel in (execution, planning) if sel):
+        coordinator = execution or planning
+        if coordinator and agents[coordinator][0] != "claude":
             print("flowy: warning: --headless supports only provider claude; flowy-spawn --headless exits 2 "
                   "while a non-claude provider override applies", file=sys.stderr, flush=True)
         result = run_phase(workspace, repo, phase_agents, home, config, handoff, checkpoint, execution, planning, roster)
@@ -403,6 +411,8 @@ def resume(feature, workspace, repo, agents, home, config, selectors=(None, None
         print("flowy: planning checkpoint saved; starting a fresh execution session", file=sys.stderr, flush=True)
         if execution:
             phase_agents = {execution: agents[execution]}
+        elif planning:
+            phase_agents = agents
         else:
             preferred = planner["alias"]
             phase_agents = {preferred: agents[preferred], **agents}
@@ -416,7 +426,7 @@ def main():
     parser.add_argument("--list-agents", action="store_true", help="list configured account selectors")
     parser.add_argument("--dry-run", action="store_true", help="show the checkpoint and candidates without contacting providers")
     parser.add_argument("--agent", help="choose an account such as codex or codex_1 (first Codex backup)")
-    parser.add_argument("--orchestrator-agent", help="choose the planning-phase account; defaults to --agent")
+    parser.add_argument("--orchestrator-agent", help="choose the planning-phase account; defaults to the saved value, then --agent")
     parser.add_argument("feature", nargs="?", help="saved feature folder or ticket prefix in the current workspace")
     args = parser.parse_args()
     if args.workspace_dir is None:
@@ -455,8 +465,9 @@ def main():
         selectors = resolve_selectors(
             select_agents(agents, args.agent, "--agent", workspace),
             select_agents(agents, args.orchestrator_agent, "--orchestrator-agent", workspace),
-            select_agents(agents, saved_agent, "saved agent", workspace),
-            select_agents(agents, saved_orch, "saved orchestrator agent", workspace))
+            select_agents(agents, saved_agent, "saved agent", workspace) if args.agent is None else None,
+            select_agents(agents, saved_orch, "saved orchestrator agent", workspace)
+            if args.orchestrator_agent is None else None)
         planning, execution = selectors[:2]
         text, state = read_state(feature)
         if is_finished(text, state):
@@ -471,13 +482,17 @@ def main():
         if args.dry_run:
             phase = work_phase(feature, text, state)
             print(f"Feature: {feature}\nCheckout: {repo}\nCheckpoint: {feature / '.run/resume-handoff.json'}\nPhase: {phase}")
-            if planning or execution:
-                for name in flowy_models.PHASES:
-                    print("\n".join(phase_lines(config, agents, execution, planning, name)))
-                return 0
-            for alias, (provider, profile) in agents.items():
-                choices = ", ".join(model or "profile default" for model in flowy_models.choices(config, provider, phase))
-                print(f"  {alias}: {flowy_accounts.display_profile(provider, profile, home)} ({choices})")
+            selected = bool(planning or execution)
+            for name in (flowy_models.PHASES if selected else (phase,)):
+                lines = phase_lines(config, agents, execution, planning, name) if selected else []
+                if lines:
+                    print("\n".join(lines))
+                    continue
+                if selected:
+                    print(f"candidates for {name}:")
+                for alias, (provider, profile) in agents.items():
+                    choices = ", ".join(model or "profile default" for model in flowy_models.choices(config, provider, name))
+                    print(f"  {alias}: {flowy_accounts.display_profile(provider, profile, home)} ({choices})")
             return 0
         return resume(feature, workspace, repo, agents, home, config, selectors)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as err:
