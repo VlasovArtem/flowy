@@ -19,6 +19,13 @@ import flowy_picker  # noqa: E402
 
 
 class FlowyGlobalAgentsTest(unittest.TestCase):
+    def test_judge_and_spec_lint_accept_codex_and_agy_natively(self):
+        for role in ("judge", "spec_lint"):
+            self.assertIn("codex", flowy_agents.native_providers(role))
+            self.assertIn("agy", flowy_agents.native_providers(role))
+        roles = {"judge": {"provider": "codex", "model": "m"}, "spec_lint": {"provider": "agy", "model": "m"}}
+        self.assertEqual(list(flowy_agents.role_issues(roles)), [])
+
     def test_save_load_and_workspace_override_precedence(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory).resolve()

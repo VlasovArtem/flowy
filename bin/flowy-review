@@ -126,6 +126,11 @@ def level_to_profile(level, cfg):
     return mapping[lvl]
 
 
+def agent_profile(level, cfg, env):
+    """(revmux profile, agent provider) for a review level and the FLOWY_AGENT override; stub."""
+    raise NotImplementedError
+
+
 def profile_to_level(profile, cfg):
     prof = profile.strip().lower()
     mapping = profile_map(cfg)

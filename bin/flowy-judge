@@ -102,7 +102,15 @@ def claude(model, state, q, choices, crit, key_env):
     return {"p": float(m.group(1))}
 
 
-PROVIDERS = {"jev": jev, "claude": claude}
+def codex(model, state, q, choices, crit, key_env):
+    raise RuntimeError("codex provider not implemented")
+
+
+def agy(model, state, q, choices, crit, key_env):
+    raise RuntimeError("agy provider not implemented")
+
+
+PROVIDERS = {"jev": jev, "claude": claude, "codex": codex, "agy": agy}
 
 
 def main():

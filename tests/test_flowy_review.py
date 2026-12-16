@@ -5,8 +5,10 @@ import pathlib
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tests.helpers import BIN, write
 
@@ -40,6 +42,13 @@ if "new" in args:
     }))
     sys.exit(0)
 round_dir = pathlib.Path(flag("--tasks-dir")) / flag("--task") / flag("--run")
+prof = flag("--profile")
+if env.get("STUB_PROFILE_LOG"):
+    with open(env["STUB_PROFILE_LOG"], "a") as log:
+        log.write(prof + "\\n")
+if prof in [p for p in env.get("STUB_BAD_PROFILES", "").split(",") if p]:
+    print("unknown profile: " + prof, file=sys.stderr)
+    sys.exit(2)
 report = round_dir / "report.md"
 if "STUB_REPORT_BYTES" in env:
     report.write_bytes(b"\\xff\\xfe\\x80 not utf-8")
@@ -65,6 +74,17 @@ REPORT = "# Report\nAll good.\n"
 NO_FINDINGS = '{"findings": []}'
 ONE_FINDING = '{"findings": [{"severity": "major", "issue": "x"}]}'
 GOOD = {"STUB_REPORT": REPORT, "STUB_FINDINGS": NO_FINDINGS}
+
+
+def load_review_module():
+    from importlib.machinery import SourceFileLoader
+    import importlib.util
+    loader = SourceFileLoader("flowy_review_mod", str(BIN / "flowy-review"))
+    spec = importlib.util.spec_from_loader("flowy_review_mod", loader)
+    mod = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(BIN))
+    loader.exec_module(mod)
+    return mod
 
 
 class FlowyReviewRunTest(unittest.TestCase):
@@ -348,6 +368,74 @@ class FlowyReviewRunTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.summary_path.read_text(), before)
         self.assertEqual(self.notifications(), [])
+
+    # --- FLOWY_AGENT override picks the revmux profile (AC-14)
+    @property
+    def home(self):
+        home = self.base / "home"
+        if not home.exists():
+            write(home, ".config/flowy/accounts.json", json.dumps({"codex": ["default"], "claude": ["default"]}))
+        return home
+
+    @property
+    def profile_log(self):
+        return self.base / "profiles.log"
+
+    def agent_env(self, **extra):
+        env = {"HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / ".config"),
+               "STUB_PROFILE_LOG": str(self.profile_log), **GOOD}
+        env.update(extra)
+        return env
+
+    def profiles_used(self):
+        return self.profile_log.read_text().split() if self.profile_log.exists() else []
+
+    def agent_profile(self, level, cfg, env):
+        mod = load_review_module()
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / ".config")}):
+            return mod.agent_profile(level, cfg, {"HOME": str(self.home), **env})
+
+    def test_review_profile_for_agent(self):
+        r, summary = self.run_real("--level", "standard", **self.agent_env(FLOWY_AGENT="codex"))
+        self.assert_ok(r, summary)
+        self.assertEqual(summary["profile"], "codex-only")
+        self.assertEqual(summary["agent"], "codex")
+        self.assertEqual(self.profiles_used(), ["codex-only"])
+
+    def test_review_profile_for_agent_unit(self):
+        self.assertEqual(self.agent_profile("standard", {}, {"FLOWY_AGENT": "codex"}), ("codex-only", "codex"))
+        # an account suffix selects the same provider; no prefix parsing of unknown selectors
+        self.assertEqual(self.agent_profile("standard", {}, {"FLOWY_AGENT": "codex_1"}), ("codex-only", "codex"))
+        self.assertEqual(self.agent_profile("standard", {}, {"FLOWY_AGENT": "nope"}), ("comprehensive", None))
+
+    def test_review_profiles_by_agent_config(self):
+        cfg = {"revmux": {"profiles_by_agent": {"codex": {"heavy": "x"}}}}
+        self.assertEqual(self.agent_profile("heavy", cfg, {"FLOWY_AGENT": "codex"}), ("x", "codex"))
+        # a level the agent map does not name keeps the agent default
+        self.assertEqual(self.agent_profile("standard", cfg, {"FLOWY_AGENT": "codex"}), ("codex-only", "codex"))
+
+    def test_review_unknown_profile_falls_back(self):
+        r, summary = self.run_real("--level", "standard",
+                                   **self.agent_env(FLOWY_AGENT="codex", STUB_BAD_PROFILES="codex-only"))
+        self.assert_ok(r, summary)
+        self.assertEqual(self.profiles_used(), ["codex-only", "comprehensive"])
+        self.assertEqual(summary["profile"], "comprehensive")
+        self.assertIn("codex-only", r.stderr)
+        self.assertIn("comprehensive", r.stderr)
+
+    def test_review_no_override_unchanged(self):
+        r, summary = self.run_real("--level", "standard", **self.agent_env())
+        self.assert_ok(r, summary)
+        self.assertEqual(summary["profile"], "comprehensive")
+        self.assertIsNone(summary.get("agent"))
+        self.assertEqual(self.profiles_used(), ["comprehensive"])
+        self.assertEqual(self.agent_profile("standard", {}, {}), ("comprehensive", None))
+
+    def test_explicit_profile_wins_over_agent(self):
+        r, summary = self.run_real("--level", "standard", "--profile", "expert",
+                                   **self.agent_env(FLOWY_AGENT="codex"))
+        self.assert_ok(r, summary)
+        self.assertEqual(self.profiles_used(), ["expert"])
 
 
 if __name__ == "__main__":

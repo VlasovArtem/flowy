@@ -54,3 +54,39 @@ def load_version_module():
     loader.exec_module(mod)
     return mod
 
+
+
+FAKE_CLI = """#!/usr/bin/env python3
+import json, pathlib, sys
+me = str(pathlib.Path(sys.argv[0]).resolve())
+stdin = sys.stdin.read() if "-" in sys.argv[1:] else ""
+with open(me + ".calls", "a") as f:
+    f.write(json.dumps({"argv": sys.argv[1:], "stdin": stdin}) + "\\n")
+ans, code = pathlib.Path(me + ".answer"), pathlib.Path(me + ".code")
+rc = int(code.read_text()) if code.exists() else 0
+if rc:
+    print("fake cli failure", file=sys.stderr)
+else:
+    sys.stdout.write(ans.read_text() if ans.exists() else "")
+sys.exit(rc)
+"""
+
+
+def fake_cli(path, answer="", code=0):
+    """An executable fake agent CLI: appends {argv, stdin} per call to `<path>.calls`, prints `answer`
+    (stdin is read only when the argv has a `-` argument), exits `code` (stderr text when non-zero)."""
+    p = pathlib.Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(FAKE_CLI)
+    p.chmod(0o755)
+    pathlib.Path(str(p) + ".answer").write_text(answer)
+    pathlib.Path(str(p) + ".code").write_text(str(code))
+    pathlib.Path(str(p) + ".calls").unlink(missing_ok=True)
+    return p
+
+
+def fake_calls(path):
+    """The calls recorded by a fake_cli: a list of {"argv": [...], "stdin": str}."""
+    import json
+    log = pathlib.Path(str(path) + ".calls")
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
