@@ -33,6 +33,13 @@ git:
   branch: feature/{ticket}/{slug}
   commit: "{type}({scope}): {ticket} | {summary}"   # optional commit subject; this is the default (see below)
 
+automation:                         # optional; unattended starts of flowy-feature (ADR 0024)
+  enabled: false                    # automation.enabled: `flowy automation poll` does nothing unless true
+  label: flowy-auto                 # open GitHub issues with this label are the backlog
+  max_concurrent: 1                 # most automation runs in progress at once
+  start_timeout: 600                # seconds to wait for a started run to register before giving up on it
+  interval: 900                     # seconds between polls; the value to put in the scheduler
+
 linked_workspaces:                  # optional; directional direct links to other Flowy workspaces
   - workspace: billing              # registered workspace name under workspaces/<name>/flowy.yaml
     context: event consumers        # optional planning hint
@@ -284,6 +291,8 @@ When the model answered but every finding was invalid, the line is `PASS no vali
 ## Commit subject (`bin/flowy-commit-msg`)
 
 `git.commit` is the template of every commit subject the flow makes (test commit, task commit, review fixes, PR-review fixes). Placeholders: `{type}` (`test`, `feat`, `fix`, ...), `{scope}`, `{ticket}` (the key, or the feature's short name without a ticket) and `{summary}`. Default: `{type}({scope}): {ticket} | {summary}`. An empty scope drops `({scope})`, an empty ticket drops `{ticket}` and the separator after it. An unknown placeholder is an error (exit 2). The skills call `flowy-commit-msg --type T --scope S --ticket K --summary X` and never compose the subject themselves; the script is the single place that applies the template. Example for a Jira repo that wants no scope: `commit: "{ticket} {type}: {summary}"`.
+
+`automation:` turns on `flowy automation poll`, a one-shot command that an external scheduler runs (there is no daemon). `interval` is the period to configure there: for example a launchd `StartInterval` of 900, or the cron line `*/15 * * * * ~/git/flowy/bin/flowy automation poll`. A run started by poll records `origin: automation` in its `state.json`, skips plan approval and appends a summary to `<workspace>/automation/log.jsonl`. Questions still go through needs, and PRs stay drafts.
 
 ## Workspace skills
 

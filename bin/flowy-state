@@ -3,7 +3,8 @@
 flowy-state <workspace> <feature> <command> ... : the machine-readable state of a feature (state.json),
 read by the flowy board TUI. Agents write it only through this script (locked, atomic).
 
-  init --title T [--ticket K] [--budget USD]   create state.json (keeps it if present); records repo
+  init --title T [--ticket K] [--budget USD] [--origin automation]
+                                               create state.json (keeps it if present); records repo
   orchestrator [session-id [pane-id]]          record the feature's orchestrator/coordinator session
                                                (aliases: coordinator, session; default: this agterm session);
                                                records when as top-level orchestrator_since
@@ -1041,6 +1042,8 @@ def main():
             die("no state.json: run init first")
         if cmd == "init":
             opts = dict(zip(args[::2], args[1::2]))
+            if "--origin" in opts and opts["--origin"] != "automation":
+                die("init --origin: only 'automation' is allowed")
             if st is None:
                 repo = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
                 st = {"feature": fdir.name, "title": opts.get("--title", fdir.name), "ticket": opts.get("--ticket"),
@@ -1050,6 +1053,8 @@ def main():
                 st["budget_usd"] = float(opts["--budget"])
             if "--title" in opts:
                 st["title"] = opts["--title"]
+            if "--origin" in opts:
+                st["origin"] = opts["--origin"]
             if not st.get("github_repo"):
                 gr = resolve_github_repo(fdir)
                 if gr:
