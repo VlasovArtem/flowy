@@ -319,6 +319,7 @@ def main():
     parser.add_argument("--list-agents", action="store_true", help="list configured account selectors")
     parser.add_argument("--dry-run", action="store_true", help="show the checkpoint and candidates without contacting providers")
     parser.add_argument("--agent", help="choose an account such as codex or codex_1 (first Codex backup)")
+    parser.add_argument("--orchestrator-agent", help="choose the planning-phase account; defaults to --agent")
     parser.add_argument("feature", nargs="?", help="saved feature folder or ticket prefix in the current workspace")
     args = parser.parse_args()
     if args.workspace_dir is None:
