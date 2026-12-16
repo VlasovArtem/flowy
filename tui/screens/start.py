@@ -5,7 +5,7 @@ from board_model import task_graph
 
 from .confirm import ConfirmDialog
 
-REFUSED = ("implementation", "ai-review", "pr-review", "testing", "release-ready", "merged", "released", "closed")
+REFUSED = ("blocked", "implementation", "ai-review", "pr-review", "testing", "release-ready", "merged", "released", "closed")
 
 
 def unmet(st: dict, n: int) -> list[tuple[str, str]]:

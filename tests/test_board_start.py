@@ -11,7 +11,7 @@ from tests.test_board_screens import (agterm, board, notes, open_task, screen_na
 if board is not None:
     from textual.widgets import Button, Static
 
-REFUSED = ("implementation", "ai-review", "pr-review", "testing", "release-ready", "merged", "released", "closed")
+REFUSED = ("blocked", "implementation", "ai-review", "pr-review", "testing", "release-ready", "merged", "released", "closed")
 STARTABLE = ("todo", "failed", "stalled")
 
 
@@ -107,6 +107,32 @@ class StartTests(BoardCase):
                 self.assertEqual(screen_name(pilot.app), "StartDialog")
                 self.assertNotIn("already requested", " ".join(notes(pilot.app)))
                 flowy.state.assert_not_called()
+
+    async def test_start_done_request_does_not_block(self):
+        tasks = {"2": {"stage": "todo", "title": "second"}}
+        with workspaces(spec(tasks, [start_request("r3", 2, status="done")])):
+            flowy = self.patched()
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_task(pilot, "2")
+                await pilot.press("s")
+                await settle(pilot)
+                self.assertEqual(screen_name(pilot.app), "StartDialog")
+                self.assertNotIn("already requested", " ".join(notes(pilot.app)))
+                flowy.state.assert_not_called()
+
+    async def test_start_busy(self):
+        tasks = {"2": {"stage": "todo", "title": "second"}}
+        with workspaces(spec(tasks)):
+            flowy = self.patched()
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_task(pilot, "2")
+                pilot.app.screen._starting = True
+                await pilot.press("s")
+                await settle(pilot)
+                self.assert_note(pilot.app, "start already running", "warning")
+                self.assertEqual(screen_name(pilot.app), "TaskScreen")
+                flowy.state.assert_not_called()
+                flowy.deliver.assert_not_called()
 
     async def test_start_unmet_deps_requires_force(self):
         def tasks(dep):
