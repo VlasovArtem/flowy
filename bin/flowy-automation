@@ -6,11 +6,12 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 
 FLOWY_HOME = pathlib.Path(__file__).resolve().parent.parent
-DURATION_RE = re.compile(r"^\d+[mh]$")
+DURATION_RE = re.compile(r"[1-9][0-9]*[mh]")
 DEFAULTS = {"enabled": False, "label": None, "max_concurrent": 1, "start_timeout": "30m", "interval": None}
 
 
@@ -31,8 +32,9 @@ def find_ws_dir(name):
 
 def load_config(ws_dir):
     """The `automation` block of <ws_dir>/flowy.yaml with defaults; validated only when enabled."""
+    yq_bin = shutil.which("yq") or die("yq is required to read flowy.yaml")
     r = subprocess.run(
-        ["yq", "-o=json", ".automation // {}", str(pathlib.Path(ws_dir) / "flowy.yaml")],
+        [yq_bin, "-o=json", ".automation // {}", str(pathlib.Path(ws_dir) / "flowy.yaml")],
         capture_output=True, text=True,
     )
     if r.returncode != 0:
@@ -51,10 +53,10 @@ def load_config(ws_dir):
     if isinstance(mc, bool) or not isinstance(mc, int) or mc < 1:
         die(f"automation.max_concurrent: must be an integer >= 1, got {mc!r}")
     st = cfg["start_timeout"]
-    if not isinstance(st, str) or not DURATION_RE.match(st):
+    if not isinstance(st, str) or not DURATION_RE.fullmatch(st):
         die(f"automation.start_timeout: must look like 30m or 2h, got {st!r}")
     iv = cfg["interval"]
-    if iv is not None and (not isinstance(iv, str) or not DURATION_RE.match(iv)):
+    if iv is not None and (not isinstance(iv, str) or not DURATION_RE.fullmatch(iv)):
         die(f"automation.interval: must look like 5m or 1h, got {iv!r}")
     return cfg
 
@@ -82,15 +84,16 @@ def cmd_log(ws_dir, n):
 
 
 def main(argv):
-    p = argparse.ArgumentParser(prog="flowy automation")
-    p.add_argument("--workspace")
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--workspace", default=argparse.SUPPRESS)
+    p = argparse.ArgumentParser(prog="flowy automation", parents=[common])
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("poll")
-    lp = sub.add_parser("log")
+    sub.add_parser("poll", parents=[common])
+    lp = sub.add_parser("log", parents=[common])
     lp.add_argument("-n", type=int, default=20)
-    sub.add_parser("bug")
+    sub.add_parser("bug", parents=[common])
     args = p.parse_args(argv)
-    ws_dir = find_ws_dir(args.workspace)
+    ws_dir = find_ws_dir(getattr(args, "workspace", None))
     if args.cmd == "log":
         return cmd_log(ws_dir, args.n)
     if args.cmd == "poll":

@@ -100,6 +100,37 @@ class LogTests(Base):
         self.assertEqual(raw.count("\n"), 1)
         self.assertEqual(json.loads(raw), {"event": "hello", "n": 1})
 
+    def test_append_blocks_while_lock_held(self):
+        import fcntl
+        import time
+        self.auto_dir.mkdir()
+        path = self.auto_dir / "log.jsonl"
+        path.write_text("")
+        code = LOADER + "m.append_log(sys.argv[2], {'event': 'late'})\n"
+        with open(path, "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            child = subprocess.Popen(
+                [sys.executable, "-I", "-c", code, str(self.script), str(self.auto_dir)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            time.sleep(1.0)
+            self.assertIsNone(child.poll(), "append_log must wait for the lock")
+            self.assertEqual(path.read_text(), "")
+            fcntl.flock(held, fcntl.LOCK_UN)
+        _, err = child.communicate(timeout=60)
+        self.assertEqual(child.returncode, 0, err)
+        self.assertEqual(json.loads(path.read_text()), {"event": "late"})
+
+    @unittest.skipUnless(HAS_YQ, "yq is required")
+    def test_workspace_flag_before_and_after_subcommand(self):
+        self.write_yaml("")
+        for args in (("--workspace", "demo", "log"), ("log", "--workspace", "demo"),
+                     ("poll", "--workspace", "demo"), ("bug", "--workspace", "demo"),
+                     ("log", "-n", "2", "--workspace", "demo")):
+            with self.subTest(args=args):
+                r = self.run_auto(*args)
+                self.assertEqual(r.returncode, 0, r.stderr)
+
     @unittest.skipUnless(HAS_YQ, "yq is required")
     def test_log_prints_last_n(self):
         self.write_yaml("")
@@ -143,6 +174,9 @@ class ConfigTests(Base):
             ("max_concurrent: x", "automation.max_concurrent"),
             ("start_timeout: 30x", "automation.start_timeout"),
             ("interval: -5m", "automation.interval"),
+            ("start_timeout: 0m", "automation.start_timeout"),
+            ("interval: 0h", "automation.interval"),
+            ("start_timeout: \"30m\\n\"", "automation.start_timeout"),
         ]
         for extra, key in cases:
             with self.subTest(extra=extra):
@@ -178,6 +212,18 @@ class ConfigTests(Base):
         self.assertEqual(cfg["start_timeout"], "30m")
         self.assertEqual(cfg["label"], "auto")
         self.assertTrue(cfg["enabled"])
+
+    def test_missing_yq_fails_clearly(self):
+        self.write_yaml("automation:\n  enabled: true\n  label: auto\n")
+        stubs = self.base / "noyq"
+        stubs.mkdir()
+        (stubs / "python3").symlink_to(shutil.which("python3"))
+        r = subprocess.run(
+            [str(self.script), "--workspace", "demo", "poll"], cwd=self.outside,
+            env={"PATH": str(stubs), "HOME": str(self.home)}, capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("yq is required", r.stderr)
 
     def test_unknown_workspace_fails(self):
         r = self.run_auto("--workspace", "missing", "poll")
