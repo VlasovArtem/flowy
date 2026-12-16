@@ -12,11 +12,6 @@ ARGS = ("--type", "test", "--scope", "x", "--ticket", "3", "--summary", "s")
 
 
 class TaskCommitTest(ts.GitFixtureMixin, unittest.TestCase):
-    step = ts.TaskStepTest.step
-    state = ts.TaskStepTest.state
-    task_state = ts.TaskStepTest.task_state
-    fake_gh = ts.TaskStepTest.fake_gh
-    clear_logs = ts.TaskStepTest.clear_logs
 
     # --- helpers
 

@@ -49,53 +49,94 @@ def write_executable(path, script):
 
 
 class GitFixtureMixin:
-    """Per-class git fixture template; `fresh()` gives each test or case its own copy."""
+    """Git fixture built once per class; `fresh()` gives each test or case its own copy."""
+
+    @staticmethod
+    def _build(root):
+        origin, repo = root / "origin.git", root / "repo"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+        git(repo, "config", "user.name", "T")
+        git(repo, "config", "user.email", "t@example.com")
+        git(repo, "config", "commit.gpgsign", "false")
+        (repo / "a.txt").write_text("one\n")
+        git(repo, "add", "a.txt")
+        git(repo, "commit", "-q", "-m", "init")
+        git(repo, "remote", "add", "origin", str(origin))
+        git(repo, "push", "-q", "-u", "origin", "main")
+        feature = root / "features" / "demo"
+        task = feature / "tasks" / "3"
+        task.mkdir(parents=True)
+        (task / "0_plan.md").write_text(PLAN)
+        (feature / "state.md").write_text(
+            "# Demo\n\nPhase: running\n\n| Task | Phase | Branch | PR | Validation | Review | Cost |\n"
+            "|---|---|---|---|---|---|---|\n| 3 | todo | - | - | - | - | - |\n")
+        env, bindir = GitFixtureMixin._env(root)
+        bindir.mkdir()
+        write_executable(bindir / "git",
+                         f'if [ "$1" = "push" ]; then echo "$*" >> "{root / "push-calls.log"}"; fi\n'
+                         f'exec "{REAL_GIT}" "$@"\n')
+        write_executable(bindir / "gh", f'echo "$*" >> "{root / "gh-calls.log"}"\necho https://github.com/o/r/pull/77\n')
+        subprocess.run([str(BIN / "flowy-state"), str(feature), "init", "--title", "Demo"], check=True,
+                       env=env, cwd=repo, capture_output=True)
+        subprocess.run([str(BIN / "flowy-state"), str(feature), "task", "3", "stage=todo"],
+                       check=True, env=env, cwd=repo, capture_output=True)
+        (root / "push-calls.log").unlink(missing_ok=True)
+        (root / "gh-calls.log").unlink(missing_ok=True)
+
+    @staticmethod
+    def _env(root):
+        env = {k: v for k, v in os.environ.items() if k not in ("AGTERM_SESSION_ID", "FLOWY_TASK_DIR")}
+        env["HOME"] = str(root)
+        bindir = root / "fakebin"
+        env["PATH"] = f"{bindir}{os.pathsep}{env['PATH']}"
+        env.pop("FLOWY_WS", None)
+        return env, bindir
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        tmpl = pathlib.Path(tempfile.mkdtemp(prefix="flowy-taskstep-")).resolve()
+        cls.addClassCleanup(shutil.rmtree, tmpl, ignore_errors=True)
+        cls._template = tmpl / "root"
+        cls._template.mkdir()
+        cls._build(cls._template)
 
     def setUp(self):
         self.fresh()
 
     def fresh(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = pathlib.Path(tmp.name).resolve()
-        self.origin = self.root / "origin.git"
-        self.repo = self.root / "repo"
-        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True)
-        subprocess.run(["git", "init", "-q", "-b", "main", str(self.repo)], check=True)
-        git(self.repo, "config", "user.name", "T")
-        git(self.repo, "config", "user.email", "t@example.com")
-        git(self.repo, "config", "commit.gpgsign", "false")
-        (self.repo / "a.txt").write_text("one\n")
-        git(self.repo, "add", "a.txt")
-        git(self.repo, "commit", "-q", "-m", "init")
-        git(self.repo, "remote", "add", "origin", str(self.origin))
-        git(self.repo, "push", "-q", "-u", "origin", "main")
-        self.feature = self.root / "features" / "demo"
+        base = pathlib.Path(tempfile.mkdtemp(prefix="flowy-taskstep-")).resolve()
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        root = base / "root"
+        shutil.copytree(self._template, root, symlinks=True)
+        old, new = str(self._template).encode(), str(root).encode()
+        for dirpath, dirnames, filenames in os.walk(root):
+            if pathlib.Path(dirpath).name == ".git" and "objects" in dirnames:
+                dirnames.remove("objects")
+            for name in filenames:
+                path = pathlib.Path(dirpath, name)
+                if path.is_symlink():
+                    continue
+                data = path.read_bytes()
+                if b"\0" in data or old not in data:
+                    continue
+                try:
+                    data.decode("utf-8")
+                except UnicodeDecodeError:
+                    continue
+                with open(path, "r+b") as f:  # in place: keeps the mode
+                    f.write(data.replace(old, new))
+                    f.truncate()
+        self.root = root
+        self.origin = root / "origin.git"
+        self.repo = root / "repo"
+        self.feature = root / "features" / "demo"
         self.task = self.feature / "tasks" / "3"
-        self.task.mkdir(parents=True)
-        (self.task / "0_plan.md").write_text(PLAN)
-        (self.feature / "state.md").write_text(
-            "# Demo\n\nPhase: running\n\n| Task | Phase | Branch | PR | Validation | Review | Cost |\n"
-            "|---|---|---|---|---|---|---|\n| 3 | todo | - | - | - | - | - |\n")
-        self.env = {k: v for k, v in os.environ.items() if k not in ("AGTERM_SESSION_ID", "FLOWY_TASK_DIR")}
-        self.env["HOME"] = str(self.root)
-        self.bindir = self.root / "fakebin"
-        self.bindir.mkdir()
-        self.env["PATH"] = f"{self.bindir}{os.pathsep}{self.env['PATH']}"
-        self.env.pop("FLOWY_WS", None)
-        self.push_log = self.root / "push-calls.log"
-        self.gh_log = self.root / "gh-calls.log"
-        write_executable(self.bindir / "git",
-                         f'if [ "$1" = "push" ]; then echo "$*" >> "{self.push_log}"; fi\n'
-                         f'exec "{REAL_GIT}" "$@"\n')
-        self.fake_gh("echo https://github.com/o/r/pull/77\n")
-        self.state("init", "--title", "Demo")
-        subprocess.run([str(BIN / "flowy-state"), str(self.feature), "task", "3", "stage=todo"],
-                       check=True, env=self.env, cwd=self.repo, capture_output=True)
-        self.clear_logs()
+        self.env, self.bindir = self._env(root)
+        self.push_log = root / "push-calls.log"
+        self.gh_log = root / "gh-calls.log"
 
-
-class TaskStepTest(GitFixtureMixin, unittest.TestCase):
     def state(self, *args):
         subprocess.run([str(BIN / "flowy-state"), str(self.feature), *args], check=True,
                        env=self.env, cwd=self.repo, capture_output=True)
@@ -137,6 +178,8 @@ class TaskStepTest(GitFixtureMixin, unittest.TestCase):
     def head_sha(self):
         return git(self.repo, "rev-parse", "HEAD").stdout.strip()
 
+
+class TaskStepTest(GitFixtureMixin, unittest.TestCase):
     def local_snapshot(self):
         return (git(self.repo, "symbolic-ref", "--quiet", "HEAD", check=False).stdout, self.head_sha(),
                 self.refs(self.repo), git(self.repo, "status", "--porcelain", "--untracked-files=no").stdout)
