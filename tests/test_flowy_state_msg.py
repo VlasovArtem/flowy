@@ -76,6 +76,48 @@ class CheckMsgTest(unittest.TestCase):
         self.ok("request-done", "r1")
         self.rejected("ADD-TASK r1")
 
+    def test_request_start_task(self):
+        self.ok("task", "2", "stage=todo")
+        self.assertEqual(self.ok("request", "start-task", json.dumps({"task": 2})), "r1")
+        self.assertEqual(self.ok("request", "start-task", json.dumps({"task": 2, "force": True})), "r2")
+        reqs = json.loads((self.dir / "state.json").read_text())["requests"]
+        self.assertEqual(len(reqs), 2)
+        self.assertEqual(reqs[0]["kind"], "start-task")
+        self.assertEqual(reqs[0]["status"], "open")
+        self.assertEqual(reqs[0]["payload"], {"task": 2})
+        self.assertIs(reqs[1]["payload"]["force"], True)
+
+    def test_request_start_task_invalid(self):
+        self.ok("task", "2", "stage=todo")
+        payloads = ['{"task": 9}', '{"task": "2"}', '{"task": true}', '{"task": 2.0}', "{}",
+                    '{"task": 2, "force": "yes"}', '{"task": 2, "force": 1}', "[2]", "not json"]
+        for payload in payloads:
+            with self.subTest(payload=payload):
+                r = self.st("request", "start-task", payload)
+                self.assertEqual(r.returncode, 2, f"{payload}: {r.stdout}{r.stderr}")
+                state = json.loads((self.dir / "state.json").read_text())
+                self.assertEqual(state.get("requests", []), [])
+
+    def test_check_msg_start_maps_kind(self):
+        self.ok("task", "2", "stage=todo")
+        self.ok("task", "3", "stage=failed")
+        self.assertEqual(self.ok("request", "start-task", json.dumps({"task": 2})), "r1")
+        self.assertEqual(self.ok("request", "retry", json.dumps({"task": 3})), "r2")
+        self.assertEqual(self.trusted("START r1"), "start-task r1")
+        self.assertIn("not start-task", self.rejected("START r2"))
+        self.rejected("RETRY r1")
+        self.assertIn("no request r3", self.rejected("START r3"))
+        for msg in ("start r1", "START-TASK r1", "START r1 x"):
+            self.assertEqual(self.rejected(msg), "unknown message", msg)
+
+    def test_check_msg_start_replay(self):
+        self.ok("task", "2", "stage=todo")
+        self.assertEqual(self.ok("request", "start-task", json.dumps({"task": 2})), "r1")
+        self.assertEqual(self.trusted("START r1"), "start-task r1")
+        self.assertEqual(self.trusted("START r1"), "start-task r1")
+        self.ok("request-done", "r1")
+        self.assertIn("not open", self.rejected("START r1"))
+
     def test_check_msg_closed(self):
         self.ok("task", "2", "stage=todo")
         self.ok("task", "3", "stage=todo")
