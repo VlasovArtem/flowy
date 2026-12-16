@@ -75,7 +75,7 @@ import copy, datetime, fcntl, functools, hashlib, json, math, os, pathlib, re, s
 import urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from flowy_github import TokenError, token_env  # noqa: E402
+from flowy_github import GitHubError, TokenError, run_gh as workspace_gh, token_env  # noqa: E402
 import flowy_notify  # noqa: E402
 
 FEATURE_STAGES = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released", "closed"]
@@ -335,39 +335,6 @@ def resolve_target(argv):
     die(f"no feature folder {cand.resolve()}")
 
 
-def resolve_gh_env(fdir, timeout):
-    """Return (env_or_None, ok) for gh subprocesses. Run without the lock; never prints token values."""
-    if fdir.parent.name != "features" or not (fdir.parent.parent / "flowy.yaml").is_file():
-        return None, True
-    try:
-        ws_env = dict(os.environ, FLOWY_WS=fdir.parent.parent.name)
-        r = subprocess.run([flowy_bin(), "ws", "github.token_cmd"], capture_output=True, text=True,
-                           env=ws_env, timeout=timeout)
-        if r.returncode != 0:
-            if r.returncode == 2 and "not set in" in r.stderr:
-                return None, True
-            print(f"flowy-state: github.token_cmd lookup failed: {r.stderr.strip() or f'exit {r.returncode}'}",
-                  file=sys.stderr)
-            return None, False
-        token_cmd = r.stdout.strip()
-        if not token_cmd:
-            return None, True
-        r = subprocess.run(token_cmd, shell=True, capture_output=True, text=True, timeout=timeout)
-        if r.returncode != 0:
-            print(f"flowy-state: github.token_cmd failed (exit {r.returncode})", file=sys.stderr)
-            return None, False
-        token = r.stdout.strip()
-        if not token:
-            print("flowy-state: github.token_cmd produced empty output", file=sys.stderr)
-            return None, False
-        env = dict(os.environ)
-        env["GH_TOKEN"] = token
-        return env, True
-    except (OSError, subprocess.TimeoutExpired) as e:
-        print(f"flowy-state: github.token_cmd unavailable: {e}", file=sys.stderr)
-        return None, False
-
-
 def valid_branch(b):
     if not isinstance(b, str) or not b or b.startswith("-") or "\0" in b:
         return False
@@ -477,21 +444,38 @@ def derive_feature_stage(tasks, current):
     return "in-progress"
 
 
-def fetch_pr_state(pr, repo_dir, env=None):
-    """MERGED / CLOSED / OPEN for a PR via gh, or None (warning on stderr) when unknown. Run without the lock."""
-    timeout = gh_timeout()
+def in_workspace(fdir):
+    return fdir.parent.name == "features" and (fdir.parent.parent / "flowy.yaml").is_file()
+
+
+def fetch_pr_state(pr, repo_dir, fdir=None, deadline=None):
+    """MERGED / CLOSED / OPEN for a PR via gh, or None (warning on stderr) when unknown. Run without the lock.
+    A feature of a workspace goes through the workspace's GitHub credential (flowy_github.run_gh) from repo_dir;
+    any other feature runs gh natively. `deadline` is a time.monotonic() end shared by the whole fetch."""
+    if deadline is None:
+        deadline = time.monotonic() + gh_timeout()
     if not repo_dir or not os.path.isdir(repo_dir):
         print(f"flowy-state: gh pr view {pr} skipped: repo {repo_dir!r} is not an existing directory", file=sys.stderr)
         return None
+    left = deadline - time.monotonic()
+    if left <= 0:
+        print(f"flowy-state: gh pr view {pr} unavailable: timed out", file=sys.stderr)
+        return None
+    argv = ["pr", "view", str(pr), "--json", "state,mergedAt"]
     try:
-        r = subprocess.run(["gh", "pr", "view", str(pr), "--json", "state,mergedAt"], capture_output=True,
-                           text=True, timeout=timeout, cwd=repo_dir, env=env)
+        if fdir is not None and in_workspace(fdir):
+            r = workspace_gh(argv, cwd=repo_dir, feature_dir=fdir, timeout=left)
+        else:
+            r = subprocess.run(["gh", *argv], capture_output=True, text=True, timeout=left, cwd=repo_dir)
         if r.returncode != 0:
-            print(f"flowy-state: gh pr view {pr} failed: {r.stderr.strip()}", file=sys.stderr)
+            print(f"flowy-state: gh pr view {pr} failed: {(r.stderr or '').strip()}", file=sys.stderr)
             return None
         data = json.loads(r.stdout)
         if not isinstance(data, dict):
             raise ValueError("not an object")
+    except GitHubError as e:
+        print(f"flowy-state: gh pr view {pr} unavailable: {e}", file=sys.stderr)
+        return None
     except (OSError, subprocess.TimeoutExpired, ValueError) as e:
         print(f"flowy-state: gh pr view {pr} unavailable: {e}", file=sys.stderr)
         return None
@@ -554,8 +538,8 @@ def sync_feature(fdir, task_id=None, pr_states=None):
     if pr_states is None:
         pr_tasks = [(n, t["pr"]) for n, t in target_snap.items() if t.get("pr") not in (None, "")]
         if pr_tasks:
-            gh_env, gh_ok = resolve_gh_env(fdir, gh_timeout())
-            prs = {n: fetch_pr_state(pr, st.get("repo"), env=gh_env) for n, pr in pr_tasks} if gh_ok else {}
+            end = time.monotonic() + gh_timeout()  # one bound for the whole fetch
+            prs = {n: fetch_pr_state(pr, st.get("repo"), fdir=fdir, deadline=end) for n, pr in pr_tasks}
         else:
             prs = {}
     else:

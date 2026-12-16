@@ -644,7 +644,7 @@ class SyncTest(unittest.TestCase):
 
         r = self._run_cli("myws", "feat", "sync", cwd=self._tmp.name)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(counter.read_text().strip(), "1")
+        self.assertEqual(counter.read_text().strip(), "2")  # once per gh call (two PRs)
         calls = self._gh_calls()
         self.assertEqual(sorted(c["pr"] for c in calls), ["201", "202"])
         self.assertTrue(all(c["gh_token"] == "ghp_secret_123" for c in calls), calls)

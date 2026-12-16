@@ -13,6 +13,7 @@ sys.path.insert(0, str(FL / "bin"))
 import flowy_version  # noqa: E402
 import flowy_accounts  # noqa: E402
 import flowy_agents  # noqa: E402
+import flowy_github  # noqa: E402
 import flowy_links  # noqa: E402
 import flowy_models  # noqa: E402
 import flowy_picker  # noqa: E402
@@ -1690,6 +1691,33 @@ def cookbook_lines():
     return [f"cookbook {n}: active" if why is None else f"cookbook {n}: inactive: {why}" for n, why in out]
 
 
+def github_access_probe(name, cfg):
+    """(ok, hint) of one read-only `gh repo view` under the workspace's github.token_cmd, or None when the
+    workspace sets none. Never returns raw credential, token-command or gh output."""
+    try:
+        if flowy_github._token_cmd_of(name, cfg) is None:
+            return None
+    except flowy_github.GitHubError as err:
+        return False, str(err)
+    repo = cfg["github"].get("repo")
+    if (not isinstance(repo, str) or not flowy_github.BARE_REPO_RE.match(repo) or repo.startswith("-")
+            or ".." in repo.split("/")):
+        return False, "set github.repo to OWNER/NAME in flowy.yaml (needed to verify github.token_cmd)"
+    checkout = expand(cfg["repo"]) if isinstance(cfg.get("repo"), str) and cfg["repo"] else FL
+    ambient = {k: os.environ.pop(k) for k in ("GH_HOST", "GH_REPO") if k in os.environ}
+    try:
+        r = flowy_github.run_gh(["repo", "view", f"github.com/{repo}", "--json", "nameWithOwner"],
+                                cwd=checkout if checkout.is_dir() else FL, workspace=name, timeout=10,
+                                stdin=subprocess.DEVNULL)
+    except flowy_github.GitHubError as err:
+        return False, str(err)
+    finally:
+        os.environ.update(ambient)
+    if r.returncode != 0:
+        return False, f"gh repo view {repo} failed (exit {r.returncode}); check the token's access to the repo"
+    return True, ""
+
+
 def cmd_doctor(o):
     pretty = sys.stdout.isatty()
     ok = True
@@ -1805,6 +1833,10 @@ def cmd_doctor(o):
         except (OSError, ValueError) as err:
             check(f"[{n}] agent_accounts in flowy.yaml", False, str(err))
         check(f"[{n}] repo {cfg.get('repo')}", cfg.get("repo") and expand(cfg["repo"]).is_dir(), "fix repo: in flowy.yaml")
+        if isinstance(cfg.get("github"), (dict, list, str)) and cfg.get("github"):
+            probe = github_access_probe(n, cfg)
+            if probe is not None:
+                check(f"[{n}] github access", *probe)
         if "linked_workspaces" in cfg and cfg.get("linked_workspaces") not in (None, []):
             res = flowy_links.resolve_linked_workspaces(y.parent, WSROOT, HOME, cfg=cfg)
             for d in res["diagnostics"]:
