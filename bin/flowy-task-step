@@ -293,7 +293,7 @@ def cmd_branch(ctx, branch, base):
 
 
 def worktrees(repo):
-    """{resolved path: branch ref or None} of `git worktree list --porcelain`."""
+    """({resolved path: branch ref or None}, "") of `git worktree list --porcelain`, or (None, stderr) on failure."""
     code, out, err = run(["git", "worktree", "list", "--porcelain"], repo)
     if code:
         return None, err
@@ -325,6 +325,12 @@ def cmd_worktree(ctx, base):
     listed, err = worktrees(repo)
     if listed is None:
         blocked(ctx, "WORKTREE", "git worktree list failed", "git worktree list failed", err)
+    stale = [p for p in listed if not p.is_dir()]  # deleted without `git worktree remove`
+    if stale:
+        run(["git", "worktree", "prune"], repo)
+        listed, err = worktrees(repo)
+        if listed is None:
+            blocked(ctx, "WORKTREE", "git worktree list failed", "git worktree list failed", err)
     ref = f"refs/heads/{branch}"
     created = False
     if path in listed:
@@ -358,17 +364,22 @@ def generate_worktree(ctx, ws_dir, path):
     config = ws_dir / "flowy.yaml"
     if not config.is_file():
         return
-    code, out, err = run(["yq", "-r", ".commands.generate // [] | .[].name", str(config)], path)
+    code, out, err = run(["yq", "-r", ".commands.generate // [] | .[] | select(.run) | .name", str(config)], path)
     if code:
-        run(["git", "worktree", "remove", "--force", str(path)], ctx["repo_dir"])
-        blocked(ctx, "WORKTREE", "workspace config", "workspace config: yq failed, fix flowy.yaml", err)
+        remove("workspace config: yq failed, fix flowy.yaml")
     env = {k: v for k, v in os.environ.items() if k != "FLOWY_TASK_DIR"}
+    env["FLOWY_WS"] = ws_dir.name
+
+    def remove(why):
+        code, _, rm_err = run(["git", "worktree", "remove", "--force", str(path)], ctx["repo_dir"])
+        detail = why if not code else f"{why}; could not remove {path}: {short_err(rm_err)}"
+        blocked(ctx, "WORKTREE", why, detail, "")
+
     for name in filter(None, out.splitlines()):
         r = subprocess.run([str(HERE / "flowy-run"), name], cwd=path, env=env, capture_output=True, text=True)
         if r.returncode:
             sys.stderr.write(r.stdout + r.stderr)
-            run(["git", "worktree", "remove", "--force", str(path)], ctx["repo_dir"])
-            blocked(ctx, "WORKTREE", f"generate step {name} failed", f"generate step {name} failed", "")
+            remove(f"generate step {name} failed")
     code, out, _ = run(["git", "status", "--porcelain", "--untracked-files=no"], path)
     if out.strip():
         print(f"flowy-task-step: warning: generate left tracked changes in {path}; branch will block on a dirty tree",

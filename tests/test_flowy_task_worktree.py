@@ -75,11 +75,14 @@ class Fixture:
         self.state("task", "3", "stage=todo", "title=Step")
         self.worktree_path = self.t / "flowy" / "workspaces" / ".worktrees" / "ws-demo-3"
 
-    def write_config(self, generate=None):
+    def write_config(self, generate=None, extra_steps=()):
         lines = [f"repo: {self.repo}", "git:", "  base: main", "agents:", "  coordinator:",
                  "    provider: claude", "    model: claude-sonnet-5-5", "    effort: high"]
+        if generate or extra_steps:
+            lines += ["commands:", "  generate:"]
         if generate:
-            lines += ["commands:", "  generate:", "    - name: gen", f"      run: {json.dumps(generate)}"]
+            lines += ["    - name: gen", f"      run: {json.dumps(generate)}"]
+        lines += list(extra_steps)
         self.ws_dir.mkdir(parents=True, exist_ok=True)
         (self.ws_dir / "flowy.yaml").write_text("\n".join(lines) + "\n")
 
@@ -223,6 +226,24 @@ class WorktreeTest(Fixture, unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue((self.worktree_path / "generated.txt").exists())
 
+    def test_worktree_deleted_dir_is_recreated(self):
+        self.write_config("echo x >> gen.log")
+        self.assertEqual(self.worktree().returncode, 0)
+        shutil.rmtree(self.worktree_path)
+        r = self.worktree()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, f"{self.worktree_path}\n")
+        self.assertTrue(self.worktree_path.is_dir())
+        self.assertEqual(git(self.worktree_path, "symbolic-ref", "HEAD").stdout.strip(), f"refs/heads/{BRANCH}")
+        self.assertEqual((self.worktree_path / "gen.log").read_text(), "x\n")
+        self.assertEqual(self.worktree_list().count(self.worktree_path.resolve()), 1)
+
+    def test_worktree_skips_pkgs_only_generate_step(self):
+        self.write_config("touch generated.txt", extra_steps=["    - name: gogen", "      pkgs: [./...]"])
+        r = self.worktree()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((self.worktree_path / "generated.txt").exists())
+
     def test_branch_step_in_worktree(self):
         r = self.worktree()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -261,8 +282,8 @@ class SpawnCwdTest(Fixture, unittest.TestCase):
                     "FLOWY_RUNTIME": "harness"}
         self.brief = self.task / "brief.md"
         self.brief.write_text("Coordinate task 3.\n")
-        self.w = self.t / "wt"
-        self.w.mkdir()
+        self.w = self.worktree_path  # deeper than T/repo: a --cwd-relative FLOWY_TASK_DIR would not resolve
+        self.w.mkdir(parents=True)
         self.relative_task = os.path.relpath(self.task, self.repo)
         self.claude = write_exec(self.t / "fake_bins" / "claude", "#!/bin/sh\nexit 0\n")
 
