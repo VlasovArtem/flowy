@@ -7,6 +7,7 @@ from unittest import mock
 
 from tests.board_case import BoardCase
 from tests.helpers import ROOT
+from tests.test_board_screens import workspaces
 
 sys.path.insert(0, str(ROOT / "tui"))
 try:
@@ -46,7 +47,7 @@ class BoardCaseTest(BoardCase):
 
     async def test_board_timers_off(self):
         self.assertEqual((board.Board.REFRESH_EVERY, board.Board.SYNC_EVERY), (0, 0))
-        with mock.patch.object(board.Board, "set_interval") as set_interval:
+        with workspaces({}), mock.patch.object(board.Board, "set_interval") as set_interval:
             async with board.Board().run_test():
                 pass
         set_interval.assert_not_called()
