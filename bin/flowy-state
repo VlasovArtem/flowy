@@ -13,7 +13,8 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
   link [issue=<n>] [repo=<owner/name>] [--force]
                                                record the feature's GitHub issue / repo (github_repo is
                                                resolved from the workspace when unset); --force overwrites
-  task <n> key=value ...                       set task fields: stage title issue pr branch base session note worktree
+  task <n> key=value ...                       set task fields: stage title issue pr branch base session note worktree depends
+                                               (depends=1,2: registered task numbers, no cycle; "" clears)
                                                (pr accepts a number or a GitHub PR URL; issue/pr "" clears)
                                                task stages: todo implementation ai-review pr-review
                                                testing release-ready merged released failed blocked
@@ -84,7 +85,7 @@ TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "r
 TERMINAL_TASK = ("merged", "released", "closed")
 PHASES = ["specs", "plan", "approved", "running", "waiting-review", "fixing", "merged", "synced", "done"]
 MD_COLUMNS = ["Task", "Phase", "Branch", "PR", "Validation", "Review", "Cost"]
-TASK_FIELDS = {"stage", "title", "issue", "pr", "branch", "base", "session", "note", "worktree"}
+TASK_FIELDS = {"stage", "title", "issue", "pr", "branch", "base", "session", "note", "worktree", "depends"}
 KNOWN_COMMANDS = {
     "init", "orchestrator", "coordinator", "session", "stage", "link",
     "task", "stall-branch", "phase", "need", "done", "release", "close", "sync", "show",
@@ -276,6 +277,41 @@ def parse_pos_int(val, field):
     if not re.fullmatch(r"[0-9]+", str(val)) or int(val) <= 0:
         raise ValueError(f"{field} must be a positive integer, got {val!r}")
     return int(val)
+
+
+def parse_depends(st, n, raw):
+    """`depends=1,2` of task n as a list of ints (exit 2 on an invalid value or a cycle)."""
+    if raw == "":
+        return []
+    parts = raw.split(",")
+    if not all(re.fullmatch(r"[0-9]+", p) for p in parts):
+        die("depends must be a comma-separated list of task numbers")
+    deps = [int(p) for p in parts]
+    for d in deps:
+        if deps.count(d) > 1:
+            die(f"depends: duplicate task {d}")
+    for d in deps:
+        if str(d) == str(n):
+            die(f"depends: task {n} cannot depend on itself")
+        if not is_task(st, d):
+            die(f"depends: unknown task {d} (register tasks in table order)")
+    graph = {k: t["depends"] for k, t in st["tasks"].items() if isinstance(t.get("depends"), list)}
+    graph[str(n)] = deps
+    marks = {}
+
+    def cyclic(k):
+        if marks.get(k) == 1:
+            return True
+        if marks.get(k) == 2:
+            return False
+        marks[k] = 1
+        hit = any(cyclic(str(d)) for d in graph.get(k, []) if str(d) in graph)
+        marks[k] = 2
+        return hit
+
+    if any(cyclic(k) for k in graph):
+        die(f"depends: cycle through task {n}")
+    return deps
 
 
 def parse_pr(val, github_repo):
@@ -1076,6 +1112,9 @@ def main():
                     die(f"expected key=value, got {kv!r}")
                 if k not in TASK_FIELDS:
                     die(f"unknown task field {k} ({' '.join(sorted(TASK_FIELDS))})")
+                if k == "depends":
+                    t[k] = parse_depends(st, args[0], v)
+                    continue
                 if k == "stage" and v not in TASK_STAGES:
                     die(f"task stage must be one of {' '.join(TASK_STAGES)}")
                 if k == "stage" and v in ("released", "closed"):
