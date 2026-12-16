@@ -4,6 +4,7 @@
 #                FLOWY_WS, FLOWY_WS_DIR, FLOWY_FEATURES, FLOWY_REPO lines; with a key prints one value
 #                (name, dir, features, repo, effective_agent_accounts, linked_workspaces, or a path such as github.repo).
 #                FLOWY_WS=<name> in the environment picks the workspace instead of the cwd.
+#   gh [--task-dir DIR] <issue|pr|repo ...>   the GitHub CLI under the owning workspace's github.token_cmd (docs/adr/0022)
 #   list         workspaces with their repos
 #   board        the board TUI over all workspaces
 #   init [--yes]                 interactive setup for global agents, workflow roles, skills and hooks
@@ -57,7 +58,7 @@ case ${1:-} in
       agents.*) exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" workspace-role "$d/flowy.yaml" "$2" ;;
       *) v=$(yq -r ".$2" "$d/flowy.yaml"); [ "$v" != null ] || die "$2 not set in $d/flowy.yaml"; echo "$v" ;;
     esac ;;
-  gh) echo "flowy: gh: not implemented" >&2; exit 2 ;;
+  gh) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_github.py" "$@" ;;
   list)
     for y in "$WSROOT"/*/flowy.yaml; do [ -f "$y" ] && printf '%-20s %s\n' "$(basename "$(dirname "$y")")" "$(yq -r .repo "$y")"; done ;;
   board) shift; exec "$FLOWY_HOME/tui/board" "$@" ;;

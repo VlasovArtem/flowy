@@ -77,7 +77,15 @@ case $profile in
   coordinator) allow+=(Read Grep Glob Edit Write Agent Skill SendMessage "Bash(agtermctl *)" "Bash(git *)" "Bash(gh *)" "Bash(ls *)" "Bash(cat *)" "Bash(wc *)" "Bash(mkdir *)" "Bash(date *)" "Bash(python3 *)") ;;
   implementer) allow+=(Read Grep Glob Edit Write "Bash(git status*)" "Bash(git diff*)" "Bash(git log*)" "Bash(git show*)" "Bash(ls *)" "Bash(wc *)") ;;
   fixer)       allow+=(Read Grep Glob Edit Write "Bash(git status*)" "Bash(git diff*)" "Bash(ls *)" "Bash(wc *)") ;;
-  reviewer)    allow+=(Read Grep Glob "Bash(git diff*)" "Bash(git log*)" "Bash(git show*)" "Bash(gh pr view*)" "Bash(gh api*)" "Bash(wc *)" "Bash(ls *)") ;;
+  reviewer)
+    # no engine-wide or rtk-wide grant: neither wrapper mutations nor deterministic Flowy write helpers are preapproved
+    base=("Bash(agtermctl msg *)" "Bash(agtermctl tree *)" "Bash($FL/bin/flowy-msg *)")
+    for gh_read in "pr view" "pr list" "pr checks" "issue view" "issue list" "repo view"; do
+      for gh_cmd in "$FL/bin/flowy" flowy; do
+        allow+=("Bash($gh_cmd gh $gh_read*)" "Bash(rtk $gh_cmd gh $gh_read*)")
+      done
+    done
+    allow+=(Read Grep Glob "Bash(git diff*)" "Bash(git log*)" "Bash(git show*)" "Bash(gh pr view*)" "Bash(gh api*)" "Bash(wc *)" "Bash(ls *)") ;;
   custom) ;;
   *) echo "flowy-spawn: unknown profile $profile" >&2; exit 2 ;;
 esac

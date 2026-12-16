@@ -503,11 +503,15 @@ class ReviewerProfileTest(unittest.TestCase):
 
     @staticmethod
     def approves(allow, command):
-        for entry in allow:
-            m = re.fullmatch(r"Bash\((.*)\)", entry, re.S)
-            if m and fnmatch.fnmatchcase(command, m.group(1)):
-                return entry
-        return None
+        """The matching entry, or None. Compound commands (&&, ||, ;, |) need every segment approved."""
+        patterns = [m.group(1) for e in allow if (m := re.fullmatch(r"Bash\((.*)\)", e, re.S))]
+        found = None
+        for seg in re.split(r"&&|\|\||;|\|", command):
+            seg = seg.strip()
+            found = next((p for p in patterns if fnmatch.fnmatchcase(seg, p)), None)
+            if found is None:
+                return None
+        return found
 
     def test_reviewer_profile_limits_authenticated_github_commands(self):
         allow = self.allowed()
