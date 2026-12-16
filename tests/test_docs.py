@@ -270,6 +270,14 @@ class BoardSkillTest(unittest.TestCase):
             self.assertIn(needle, row)
         self.assertLess(row.index("Tasks table"), row.index("flowy-analyze"))
 
+    def test_skill_registers_depends(self):
+        text = SKILL.read_text()
+        step4 = self.section(text, "## 4. Task files", "## 4b")
+        self.assertIn("depends=", step4)
+        self.assertIn("table order", step4)
+        self.assertIn("depends=", self.message_row("ADD-TASK <rid>"))
+        self.assertIn("depends", (ROOT / "docs" / "stages.md").read_text())
+
     def test_skill_closed_dependents(self):
         row = self.message_row("CLOSED <n>")
         for needle in ("not `merged|released|closed`", "remove n from task m's `Depends on`", "done dep-<m>"):

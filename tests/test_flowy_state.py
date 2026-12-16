@@ -90,6 +90,69 @@ class StateTest(unittest.TestCase):
         self.assertEqual(cells[-1], "x")
         self.assertIn("| Task | Phase | Branch | PR | Validation | Review | Cost | Note |", md)
 
+    def reg(self, *ns):
+        for n in ns:
+            r = self.st("task", str(n), "stage=todo")
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_task_depends_set(self):
+        self.init(MD)
+        self.reg(1, 2, 3)
+        r = self.st("task", "3", "depends=1,2")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        tasks = self.state()["tasks"]
+        self.assertEqual(tasks["3"]["depends"], [1, 2])
+        self.assertNotIn("depends", tasks["1"])
+        r = self.st("task", "3", "depends=2")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.state()["tasks"]["3"]["depends"], [2])
+        md = (self.dir / "state.md").read_text()
+        self.assertIn("| Task | Phase | Branch | PR | Validation | Review | Cost | Note |", md)
+
+    def test_task_depends_rejects_invalid(self):
+        self.init(MD)
+        self.reg(1, 2, 3)
+        self.assertEqual(self.st("task", "3", "depends=1").returncode, 0)
+        path = self.dir / "state.json"
+        for value in ("9", "3", "1,1", "-1", "a", "1,", "1,,2", "1.5", "2b"):
+            with self.subTest(depends=value):
+                before = path.read_bytes()
+                r = self.st("task", "3", f"depends={value}")
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertTrue(r.stderr.startswith("flowy-state:"), r.stderr)
+                self.assertEqual(path.read_bytes(), before)
+        before = path.read_bytes()
+        r = self.st("task", "3", "note=x", "depends=9")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertNotIn("note", self.state()["tasks"]["3"])
+
+    def test_task_depends_cycle(self):
+        self.init(MD)
+        self.reg(1, 2, 3)
+        self.assertEqual(self.st("task", "2", "depends=1").returncode, 0)
+        self.assertEqual(self.st("task", "3", "depends=2").returncode, 0)
+        path = self.dir / "state.json"
+        for value in ("3", "2"):
+            with self.subTest(depends=value):
+                before = path.read_bytes()
+                r = self.st("task", "1", f"depends={value}")
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn("cycle", r.stderr)
+                self.assertEqual(path.read_bytes(), before)
+        r = self.st("task", "1", "depends=")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_task_depends_clear(self):
+        self.init(MD)
+        self.reg(1, 2)
+        self.assertEqual(self.st("task", "2", "depends=1").returncode, 0)
+        r = self.st("task", "2", "depends=")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        t = self.state()["tasks"]["2"]
+        self.assertIn("depends", t)
+        self.assertEqual(t["depends"], [])
+
     def test_new_stages(self):
         self.init()
         for stage in ("failed", "blocked", "stalled"):
