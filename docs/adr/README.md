@@ -21,7 +21,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0015](0015-task-naming.md) | Derive task identifiers, sub-issue titles, and branch names from one task summary | Accepted | structure |
 | [0016](0016-ci-on-github-actions.md) | Run CI on GitHub Actions, on Linux, and fail on skipped tests | Accepted | quality |
 | [0017](0017-board-inbox-reply-channel.md) | Under agterm, agents ask the developer through the board Inbox | Accepted | structure |
-| [0018](0018-merged-closed-stages-and-board-actions.md) | Record merge as `merged`, add `closed`, and let the board act through flowy-state | Accepted | structure |
+| [0018](0018-merged-closed-stages-and-board-actions.md) | Record merge as `merged`, add `closed`, and let the board act through flowy-state | Superseded in part by 0023 | structure |
 | [0019](0019-commit-only-plan-files.md) | Commit only the paths in the task plan's Files table | Accepted | quality |
 | [0020](0020-signal-new-inbox-items.md) | flowy-state notifies when an Inbox item appears; the board shows the status | Accepted | structure |
 | [0021](0021-ship-only-a-fully-validated-tree.md) | Ship only a tree that every required check passed in full | Accepted | quality |
