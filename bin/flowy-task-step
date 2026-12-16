@@ -50,6 +50,7 @@ import argparse, json, os, pathlib, re, shlex, shutil, subprocess, sys, tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import flowy_evidence, flowy_red, flowy_scope  # noqa: E401,E402
+import flowy_github  # noqa: E402
 from flowy_github import GitHubError, run_gh  # noqa: E402
 
 
@@ -490,15 +491,20 @@ def cmd_red(ctx, kind, pkgs):
 
 
 def published_head(repo, branch):
-    """The head gh must use: the already pushed branch, owner-qualified when origin is a github.com remote."""
-    _, url, _ = run(["git", "remote", "get-url", "origin"], repo)
-    m = re.search(r"github\.com[:/]([^/\s]+)/", url)
+    """The head gh must use: the already pushed branch, owner-qualified when the push remote is a github.com
+    remote (host resolved as the runner does, ssh aliases included); a bare branch when the host is unknown."""
+    code, url, _ = run(["git", "remote", "get-url", "--push", "origin"], repo)
+    url = url.strip()
+    if code or flowy_github._remote_host(url) != flowy_github.GITHUB_COM:
+        return branch
+    m = (re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://(?:[^@/]*@)?[^/:]+(?::\d+)?/([^/]+)/", url)
+         or re.match(r"^(?:[^@/]+@)?[^/:]+:([^/]+)/", url))
     return f"{m.group(1)}:{branch}" if m else branch
 
 
 def create_pr(ctx, cmd, repo, head):
     """gh pr create under the credential of the workspace owning the task. With a configured credential --head is
-    passed (gh then neither pushes nor forks); a task outside any registered workspace resolves from the checkout."""
+    passed (gh then neither pushes nor forks); a task outside any registered workspace falls back to FLOWY_WS, then the checkout."""
     kw = dict(cwd=repo, allow_standalone=True, timeout=120, configured_args=["--head", head])
     try:
         return run_gh(cmd, feature_dir=str(ctx["feature_dir"]), task_dir=str(ctx["task_dir"]), **kw)

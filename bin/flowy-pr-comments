@@ -12,7 +12,7 @@ HOST = ("--hostname", "github.com")
 
 def gh(task, args, internal_api=False):
     """gh under the credential of the workspace owning the task artifact; a task outside any registered
-    workspace falls back to the checkout (a standalone checkout runs gh natively). Safe errors only."""
+    workspace falls back to FLOWY_WS, then the checkout (a standalone checkout runs gh natively). Safe errors only."""
     kw = dict(cwd=os.getcwd(), allow_standalone=True, timeout=120, configured_args=HOST if internal_api else ())
     try:
         try:

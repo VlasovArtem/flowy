@@ -171,7 +171,7 @@ class FeedbackBase(unittest.TestCase):
         e["FLOWY_WS"] = "wsB"  # stale ambient workspace
         e["GH_DEBUG"] = "api"
         e.update(extra)
-        return e
+        return {k: v for k, v in e.items() if v is not None}
 
     def script(self, name, *args, cwd=None, **extra):
         r = subprocess.run([str(self.home / "bin" / name), *args], cwd=cwd or self.repo_b, env=self.env(**extra),
@@ -296,6 +296,25 @@ class FeedbackTest(FeedbackBase):
         self.assertNotRegex(r.stdout + r.stderr, r"tok-ws")
         for name in ("comments.json", "comments.md"):
             self.assertNotRegex((self.pr / name).read_text(), r"tok-ws")
+
+    def test_standalone_task_runs_gh_natively(self):
+        free = self.repo("free")  # no workspace registers this checkout
+        task = self.base / "standalone" / "tasks" / "1"
+        task.mkdir(parents=True)
+        pr = task / "pr"
+        r = self.script("flowy-pr-comments", "5", str(task), cwd=free, FLOWY_WS=None)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([i["id"] for i in json.loads((pr / "comments.json").read_text())["items"]], ["10", "20"])
+        pr.mkdir(exist_ok=True)
+        (pr / "replies.json").write_text(json.dumps(REPLIES))
+        r = self.script("flowy-pr-post", "5", str(task), cwd=free, FLOWY_WS=None)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(set(json.loads((pr / "handled.json").read_text())), {"10", "9001", "20", "9002"})
+        calls = self.calls()
+        self.assertEqual(len(calls), 5)
+        for c in calls:
+            self.assertEqual((c["token"], c["cwd"]), ("", str(free)))
+        self.assertFalse(list(self.fake.glob("token-cwd-*.log")))
 
 
 if __name__ == "__main__":

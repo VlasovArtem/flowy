@@ -799,12 +799,35 @@ class TaskStepTest(unittest.TestCase):
         self.assertEqual(words[words.index("--assignee") + 1], "@me")
         self.assertEqual(words[words.index("--base") + 1], "main")
         head = words[words.index("--head") + 1]
-        self.assertTrue(head == BRANCH or head.endswith(":" + BRANCH), head)
+        self.assertEqual(head, BRANCH)  # the fixture's origin is a local path: no owner to qualify with
         self.assertNotIn("tok-owner", argv)
         # git push keeps the caller's environment and never sees the workspace credential
         (push,) = self.calls(self.push_log)
         self.assertTrue(push.endswith("|kept|"), push)
         self.assertNotIn("tok-", push)
+
+    def test_published_head_qualifies_github_origins_with_the_push_owner(self):
+        import importlib.machinery, importlib.util, unittest.mock
+        loader = importlib.machinery.SourceFileLoader("flowy_task_step_mod", str(BIN / "flowy-task-step"))
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(mod)
+        fake_ssh = self.root / "sshbin"
+        fake_ssh.mkdir()
+        write_executable(fake_ssh / "ssh", "echo hostname github.com\n")
+        env = {**os.environ, "PATH": f"{fake_ssh}{os.pathsep}{os.environ['PATH']}"}
+        cases = [("https://github.com/acme/repo.git", "acme"),
+                 ("git@github.com:acme/repo.git", "acme"),
+                 ("ssh://git@github.com:22/acme/repo.git", "acme"),
+                 ("ssh://git@ssh.github.com:443/acme/repo.git", "acme"),
+                 ("git@github-work:acme/repo.git", "acme"),  # ssh alias resolving to github.com
+                 ("https://gitlab.example.com/acme/repo.git", None),
+                 (str(self.origin), None)]
+        for url, owner in cases:
+            with self.subTest(url=url), unittest.mock.patch.dict(os.environ, env):
+                git(self.repo, "remote", "set-url", "origin", "https://github.com/fetch-owner/repo.git")
+                git(self.repo, "remote", "set-url", "--push", "origin", url)
+                want = f"{owner}:{BRANCH}" if owner else BRANCH
+                self.assertEqual(mod.published_head(self.repo, BRANCH), want)
 
     @unittest.skipUnless(HAS_YQ, "yq is required")
     def test_ship_blocked_note_is_safe_when_token_lookup_fails(self):

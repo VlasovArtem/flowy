@@ -11,7 +11,7 @@ HOST = ("--hostname", "github.com")
 
 def gh(task, args, internal_api=False):
     """gh under the credential of the workspace owning the task artifact; a task outside any registered
-    workspace falls back to the checkout (a standalone checkout runs gh natively). Safe errors only."""
+    workspace falls back to FLOWY_WS, then the checkout (a standalone checkout runs gh natively). Safe errors only."""
     kw = dict(cwd=os.getcwd(), allow_standalone=True, timeout=120, configured_args=HOST if internal_api else ())
     try:
         try:
@@ -52,9 +52,9 @@ for r in replies:
         url = f"repos/{repo}/pulls/{pr}/comments/{r['reply_to']}/replies"
     else:
         url = f"repos/{repo}/issues/{pr}/comments"
-    out = gh(task, ["api", url, "-f", "body=" + r["body"]], True)
+    resp = gh(task, ["api", url, "-f", "body=" + r["body"]], True)
     try:
-        new_id = json.loads(out)["id"]
+        new_id = json.loads(resp)["id"]
     except (ValueError, KeyError, TypeError):
         sys.exit("flowy-pr-post: GitHub did not return the new comment id")
     handled.update([r["id"], str(new_id)])
