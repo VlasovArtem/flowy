@@ -1700,7 +1700,7 @@ def github_access_probe(name, cfg):
     except flowy_github.GitHubError as err:
         return False, str(err)
     repo = cfg["github"].get("repo")
-    if (not isinstance(repo, str) or not flowy_github.BARE_REPO_RE.match(repo) or repo.startswith("-")
+    if (not isinstance(repo, str) or not flowy_github.BARE_REPO_RE.fullmatch(repo) or repo.startswith("-")
             or ".." in repo.split("/")):
         return False, "set github.repo to OWNER/NAME in flowy.yaml (needed to verify github.token_cmd)"
     checkout = expand(cfg["repo"]) if isinstance(cfg.get("repo"), str) and cfg["repo"] else FL
@@ -1711,6 +1711,8 @@ def github_access_probe(name, cfg):
                                 stdin=subprocess.DEVNULL)
     except flowy_github.GitHubError as err:
         return False, str(err)
+    except OSError:
+        return False, "gh could not be started"
     finally:
         os.environ.update(ambient)
     if r.returncode != 0:
@@ -1833,7 +1835,7 @@ def cmd_doctor(o):
         except (OSError, ValueError) as err:
             check(f"[{n}] agent_accounts in flowy.yaml", False, str(err))
         check(f"[{n}] repo {cfg.get('repo')}", cfg.get("repo") and expand(cfg["repo"]).is_dir(), "fix repo: in flowy.yaml")
-        if isinstance(cfg.get("github"), (dict, list, str)) and cfg.get("github"):
+        if cfg.get("github") is not None:
             probe = github_access_probe(n, cfg)
             if probe is not None:
                 check(f"[{n}] github access", *probe)

@@ -69,7 +69,8 @@ state.json; all other text of state.md is left alone. A write that adds an Inbox
 need, or a task entering failed, blocked or stalled) also sends a notification: agtermctl notify in an
 agterm workspace, else osascript or notify-send. FLOWY_NOTIFY=off turns it off; a failure only warns on
 stderr and never fails the write. Lock wait: FLOWY_STATE_LOCK_TIMEOUT seconds (5);
-gh and github.token_cmd timeout for sync and close: FLOWY_GH_TIMEOUT seconds (10).
+gh and github.token_cmd timeout for sync and close: FLOWY_GH_TIMEOUT seconds (10; one bound for the
+whole sync fetch, which skips terminal tasks).
 """
 import copy, datetime, fcntl, functools, hashlib, json, math, os, pathlib, re, shlex, shutil, subprocess, sys, time
 import urllib.parse
@@ -536,7 +537,8 @@ def sync_feature(fdir, task_id=None, pr_states=None):
     target_snap = {task_id: snap[task_id]} if task_id is not None else snap
     # lock-free facts
     if pr_states is None:
-        pr_tasks = [(n, t["pr"]) for n, t in target_snap.items() if t.get("pr") not in (None, "")]
+        pr_tasks = [(n, t["pr"]) for n, t in target_snap.items()
+                    if t.get("pr") not in (None, "") and t.get("stage") not in TERMINAL_TASK]
         if pr_tasks:
             end = time.monotonic() + gh_timeout()  # one bound for the whole fetch
             prs = {n: fetch_pr_state(pr, st.get("repo"), fdir=fdir, deadline=end) for n, pr in pr_tasks}

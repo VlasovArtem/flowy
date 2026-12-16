@@ -367,6 +367,17 @@ class SyncTest(unittest.TestCase):
                 self.assertEqual([(self.dir / f).read_bytes() for f in ("state.json", "state.md")], before)
                 self.assertFalse(self.gh_called())
 
+    def test_sync_does_not_fetch_terminal_tasks(self):
+        merged = {"out": {"state": "MERGED", "mergedAt": "2026-02-01T00:00:00Z"}}
+        tasks = {n: {"stage": "merged" if n % 2 else "closed", "pr": n} for n in range(1, 9)}
+        tasks[9] = {"stage": "pr-review", "pr": 99}
+        self.write_state(tasks)
+        self.gh({**{str(n): merged for n in range(1, 9)}, "99": merged})
+        r = self.sync()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([c["pr"] for c in self._gh_calls()], ["99"], "gh only for the non-terminal task")
+        self.assertEqual(self.state()["tasks"]["9"]["stage"], "merged")
+
     def test_all_closed_keeps_stage(self):
         for current in ("in-progress", "decomposition"):
             with self.subTest(current=current):
@@ -453,8 +464,7 @@ class SyncTest(unittest.TestCase):
         script = str(home_script) if home_script.exists() else SCRIPT
         return subprocess.run([script, *args], capture_output=True, text=True, env=e, cwd=cwd, timeout=30)
 
-    def _setup_workspace(self, ws="myws", feat="feat", token_cmd=None, token_lookup_rc=0, token_lookup_stderr="",
-                         malformed=False):
+    def _setup_workspace(self, ws="myws", feat="feat", token_cmd=None, token_lookup_rc=0, malformed=False):
         """A workspace registered under a private copy of the flowy home (so the shared runner finds it), with a
         real checkout of github.com/o/<ws> as its repo. token_lookup_rc != 0 or malformed makes flowy.yaml unreadable."""
         root = pathlib.Path(self._tmp.name)
@@ -615,7 +625,7 @@ class SyncTest(unittest.TestCase):
         row1 = next(l for l in (self.dir / "state.md").read_text().splitlines() if l.startswith("| 1 |"))
         self.assertIn("testing", row1)
 
-    def test_sync_uses_github_token_cmd_once_and_passes_gh_token(self):
+    def test_sync_runs_github_token_cmd_once_per_gh_call_and_passes_gh_token(self):
         counter = self.fake / "token_count"
         token_script = self.fake / "get_token.py"
         token_script.write_text(
@@ -653,7 +663,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(st["tasks"]["2"]["stage"], "pr-review")
 
     def test_sync_without_token_cmd_inherits_env(self):
-        # (a) Workspace where github.token_cmd is unset (exit 2 with "not set in")
+        # (a) Workspace with no github: key (no token command configured)
         fdir = self._setup_workspace("myws", "feat", token_cmd=None)
         self._write_state_at(fdir, {1: {"stage": "pr-review", "pr": 211}})
         self.gh({"211": {"out": {"state": "OPEN"}}})
@@ -739,7 +749,7 @@ class SyncTest(unittest.TestCase):
             ("exit-1", dict(token_cmd=str(fail_script)), {}),
             ("empty-output", dict(token_cmd=str(empty_script)), {}),
             ("timeout", dict(token_cmd=str(slow_script)), {"FLOWY_GH_TIMEOUT": "0.2"}),
-            ("lookup-error", dict(token_lookup_rc=2, token_lookup_stderr="flowy: invalid yaml"), {}),
+            ("lookup-error", dict(token_lookup_rc=2), {}),
         ]
         for label, ws_kwargs, extra_env in cases:
             with self.subTest(label):

@@ -450,6 +450,25 @@ class DoctorGithubAccessTest(unittest.TestCase):
             self.assertFalse((self.fake / f"count-w{label}").exists(), f"{label}: token command must not run")
         self.assertEqual(self.gh_calls(), [])
 
+    def test_doctor_malformed_github_values_fail(self):
+        for label, value in (("scalar", "github: yes"), ("emptystr", 'github: ""'), ("list", "github: [a]"),
+                             ("emptymap", "github: {}"), ("badcmd", "github:\n  token_cmd: 5")):
+            with self.subTest(label):
+                self.workspace(f"m{label}", [value])
+        r = self.doctor()
+        for label in ("scalar", "emptystr", "list", "emptymap", "badcmd"):
+            if label == "emptymap":
+                continue  # an empty mapping configures nothing
+            self.assertTrue(any(l.startswith("FAIL") for l in self.lines(r, f"m{label}")), (label, r.stdout))
+        self.assertEqual(self.gh_calls(), [])
+
+    def test_doctor_rejects_repo_with_trailing_newline(self):
+        self.workspace("nl", ["github:", '  repo: "o/r\\n"', f"  token_cmd: {self.token_script('nl', 'tok-nl')}"])
+        r = self.doctor()
+        self.assertTrue(any(l.startswith("FAIL") for l in self.lines(r, "nl")), r.stdout)
+        self.assertFalse((self.fake / "count-nl").exists())
+        self.assertEqual(self.gh_calls(), [])
+
     def test_doctor_malformed_config_is_a_configuration_error(self):
         self.workspace("broken", raw="repo: [unclosed\ngithub:\n  token_cmd: x\n")
         r = self.doctor()
