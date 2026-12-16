@@ -24,7 +24,7 @@ from .start import REFUSED, StartDialog
 
 FILES = {"p": ("0_plan.md", "plan"), "r": ("review.md", "review"), "o": ("result.md", "result"),
          "l": ("log.md", "log")}
-NEXT = {"todo": "press s to start the task (agterm), or start it from the feature's orchestrator",
+NEXT = {"todo": "press s to start the task, or start it from the feature's orchestrator",
         "implementation": "wait for the implementer; l shows the log",
         "ai-review": "wait for the reviewers; r shows the review",
         "pr-review": "review the PR (u), then merge it",
@@ -226,8 +226,11 @@ class TaskScreen(FeatureScreenBase):
                 self.app.call_from_thread(self.warn, f"request not recorded: {why}", "error")
                 return
             ok, error = headless.start_headless(st, n, rid)
-            message = f"task {n} started headless" if ok else f"task {n} not started: {error}"
-            self.app.call_from_thread(self.warn, message, "information" if ok else "error")
+            if ok and error:
+                self.app.call_from_thread(self.warn, f"task {n} started headless, but {error}", "warning")
+            else:
+                self.app.call_from_thread(self.warn, f"task {n} started headless" if ok else f"task {n} not started: {error}",
+                                          "information" if ok else "error")
             self.app.call_from_thread(self.app.action_refresh)
         finally:
             self._starting = False

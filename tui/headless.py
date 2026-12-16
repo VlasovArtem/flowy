@@ -22,6 +22,8 @@ def _pid(task_dir: pathlib.Path) -> tuple[bool, int | None]:
     path = run_dir(task_dir) / "coordinator.pid"
     try:
         text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return True, None
     except OSError:
         return False, None
     try:
@@ -39,7 +41,7 @@ def headless_alive(task_dir: pathlib.Path) -> int | None:
         os.kill(pid, 0)
     except PermissionError:
         return pid
-    except OSError:
+    except (OSError, OverflowError, ValueError):
         return None
     return pid
 
@@ -74,7 +76,9 @@ def _resolve(st: dict, n: int, feature_dir: pathlib.Path) -> tuple[str, str, str
 
 
 def _launch(st: dict, n: int, feature_dir: pathlib.Path, task_dir: pathlib.Path) -> str:
-    """Run steps a-e; return the error, or "" when the coordinator runs and its pid is recorded."""
+    """Resolve branch/base/review, create the worktree, fill the brief, clear a stale pr, start the coordinator.
+
+    Returns the error, or "" when the coordinator runs and its pid is recorded."""
     branch, base, review = _resolve(st, n, feature_dir)
     if not branch:
         return f"no branch for task {n}"
@@ -82,7 +86,8 @@ def _launch(st: dict, n: int, feature_dir: pathlib.Path, task_dir: pathlib.Path)
     done = subprocess.run([str(ROOT / "bin" / "flowy-task-step"), "worktree", "--task-dir", str(task_dir)],
                           capture_output=True, text=True, timeout=300, env=env)
     if done.returncode != 0:
-        return (done.stderr or "").strip() or f"worktree failed (exit {done.returncode})"
+        text = "\n".join(t.strip() for t in (done.stdout, done.stderr) if t and t.strip())
+        return text or f"worktree failed (exit {done.returncode})"
     out = [line.strip() for line in (done.stdout or "").splitlines() if line.strip()]
     worktree = out[-1] if out else ""
     if not worktree or not os.path.isdir(worktree):
@@ -97,6 +102,10 @@ def _launch(st: dict, n: int, feature_dir: pathlib.Path, task_dir: pathlib.Path)
                           capture_output=True, text=True, timeout=60, env=env)
     if done.returncode != 0:
         return (done.stderr or "").strip() or f"fill.sh failed (exit {done.returncode})"
+    if ((st.get("tasks") or {}).get(str(n)) or {}).get("pr"):  # a failed/stalled restart: the old PR is closed
+        cleared = agterm.run_flowy_state(feature_dir, "task", str(n), "pr=")
+        if cleared.returncode != 0:
+            return f"could not clear the stale pr: {(cleared.stderr or '').strip()}"
     argv = [str(ROOT / "bin" / "flowy-spawn"), "--headless", "--cwd", worktree, "--name",
             f"{st.get('feature') or feature_dir.name}#{n}", "--role", "coordinator", "--step", "task-coordinator",
             "--profile", "coordinator", "--brief", str(brief)]
@@ -127,15 +136,19 @@ def start_headless(st: dict, n: int, rid: str) -> tuple[bool, str]:
     if not error:
         try:
             done = agterm.run_flowy_state(feature_dir, "request-done", rid)
+            problem = "" if done.returncode == 0 else (done.stderr or "").strip() or f"exit {done.returncode}"
         except Exception as e:  # noqa: BLE001
-            return False, f"started but request not closed: {e}"
-        if done.returncode != 0:
-            return False, f"started but request not closed: {(done.stderr or '').strip()}"
-        return True, ""
+            problem = str(e) or type(e).__name__
+        # the coordinator runs: a warning, not a failure
+        return True, f"request {rid} not closed: {problem}" if problem else ""
     line = " ".join(error.split())[:300]
+    open_ = ""
     for args in (("request-done", rid), ("task", str(n), f"note={line}")):
         try:
-            agterm.run_flowy_state(feature_dir, *args)
+            done = agterm.run_flowy_state(feature_dir, *args)
+            if args[0] == "request-done" and done.returncode != 0:
+                open_ = f"; request {rid} still open"
         except Exception:  # noqa: BLE001 - the original error is what matters
-            pass
-    return False, error
+            if args[0] == "request-done":
+                open_ = f"; request {rid} still open"
+    return False, error + open_

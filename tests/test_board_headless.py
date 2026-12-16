@@ -168,6 +168,7 @@ class HeadlessTests(unittest.TestCase):
 
     def test_headless_launch_failure(self):
         cases = [("worktree", "branch is checked out elsewhere", 0),
+                 ("worktree-stderr", "stderr only failure", 0),
                  ("fill", "fill exploded", 0),
                  ("popen", "flowy-spawn", 1)]
         for step, text, popens in cases:
@@ -175,11 +176,19 @@ class HeadlessTests(unittest.TestCase):
                 launch = Launch(self)
                 if step == "popen":
                     launch.popen_error = FileNotFoundError("flowy-spawn")
+                elif step == "worktree":
+                    launch.run_results[step] = subprocess.CompletedProcess(
+                        [], 1, f"WORKTREE-BLOCKED {text}\ndetail line\n", "")
+                elif step == "worktree-stderr":
+                    launch.run_results["worktree"] = subprocess.CompletedProcess([], 1, "", text)
                 else:
                     launch.run_results[step] = subprocess.CompletedProcess([], 1, "", text)
                 ok, error = launch.start()
                 self.assertFalse(ok)
                 self.assertIn(text, error)
+                if step == "worktree":
+                    self.assertIn("WORKTREE-BLOCKED", error)
+                    self.assertIn("detail line", error)
                 self.assertEqual(len(launch.popens), 0)
                 self.assertFalse(launch.pid_file.exists())
                 self.assertIn((launch.F, "request-done", "r5"), launch.state_calls)
@@ -191,7 +200,7 @@ class HeadlessTests(unittest.TestCase):
                 self.assertNotIn("\n", notes_[0][3])
                 self.assertEqual(launch.stages(), [])
                 if step != "popen":
-                    self.assertEqual(len(launch.runs), 1 if step == "worktree" else 2)
+                    self.assertEqual(len(launch.runs), 2 if step == "fill" else 1)
 
     def test_headless_pid_write_failure_kills_group(self):
         launch = Launch(self)
@@ -204,6 +213,57 @@ class HeadlessTests(unittest.TestCase):
         self.assertIn((launch.F, "request-done", "r5"), launch.state_calls)
         self.assertEqual([c[1] for c in launch.state_calls if c[1] == "task"], ["task"])
         self.assertEqual(launch.stages(), [])
+
+    def test_headless_clears_stale_pr(self):
+        launch = Launch(self)
+        launch.st["tasks"]["2"]["pr"] = "https://x/1"
+        order = []
+        launch.state_calls = order
+        real = launch.popen
+        launch.popen = lambda a, **k: (order.append("popen"), real(a, **k))[1]
+        self.assertEqual(launch.start(), (True, ""))
+        self.assertEqual(order[:2], [(launch.F, "task", "2", "pr="), "popen"])
+        launch = Launch(self)
+        self.assertEqual(launch.start(), (True, ""))
+        self.assertEqual([c for c in launch.state_calls if c[1] == "task"], [])
+        launch = Launch(self)
+        launch.st["tasks"]["2"]["pr"] = "https://x/1"
+        launch.state = lambda f, cmd, *a, **k: (launch.state_calls.append((f, cmd, *a)),
+                                                state_result("", 1, "no"))[1]
+        ok, error = launch.start()
+        self.assertFalse(ok)
+        self.assertEqual(launch.popens, [])
+
+    def test_headless_failure_request_done_fails(self):
+        launch = Launch(self)
+        launch.popen_error = FileNotFoundError("flowy-spawn")
+        launch.state = lambda f, cmd, *a, **k: (launch.state_calls.append((f, cmd, *a)),
+                                                state_result("", 1 if cmd == "request-done" else 0, "bad"))[1]
+        ok, error = launch.start()
+        self.assertFalse(ok)
+        self.assertIn("flowy-spawn", error)
+        self.assertTrue(error.endswith("; request r5 still open"), error)
+
+    def test_headless_request_done_fails_after_launch(self):
+        launch = Launch(self)
+        launch.state = lambda f, cmd, *a, **k: (launch.state_calls.append((f, cmd, *a)),
+                                                state_result("", 1, "locked"))[1]
+        ok, text = launch.start()
+        self.assertTrue(ok)
+        self.assertIn("request r5 not closed", text)
+        self.assertIn("locked", text)
+        self.assertEqual([c for c in launch.state_calls if c[1] == "task"], [])
+
+    def test_headless_garbage_pid_reads_dead(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            T = pathlib.Path(tmp)
+            (T / ".run").mkdir()
+            pid = T / ".run" / "coordinator.pid"
+            for data in (b"\xff\xfe\x00", b"9" * 40):
+                with self.subTest(data=data):
+                    pid.write_bytes(data)
+                    self.assertIsNone(headless.headless_alive(T))
+                    self.assertEqual(headless.headless_status(T), headless.DEAD)
 
 
 def spec(tasks):
@@ -249,8 +309,8 @@ class HeadlessScreenTests(BoardCase):
                 popen.assert_not_called()
 
     async def test_start_outside_agterm_uses_headless(self):
-        for ok, error in ((True, ""), (False, "boom: no worktree")):
-            with self.subTest(ok=ok), workspaces(spec({"2": {"stage": "todo", "title": "second"}})):
+        for ok, error in ((True, ""), (False, "boom: no worktree"), (True, "request r9 not closed: x")):
+            with self.subTest(ok=ok, error=error), workspaces(spec({"2": {"stage": "todo", "title": "second"}})):
                 threads = []
 
                 def fake_start(st, n, rid):
@@ -272,9 +332,15 @@ class HeadlessScreenTests(BoardCase):
                         self.assertEqual(start.call_args.args[1:], (2, "r9"))
                         self.assertNotEqual(threads[0], threading.main_thread())
                         message = "task 2 started headless" if ok else error
+                        if ok and error:
+                            message = f"task 2 started headless, but {error}"
                         found = [n for n in pilot.app._notifications if message in n.message]
                         self.assertTrue(found, notes(pilot.app))
-                        self.assertEqual(found[0].severity, "information" if ok else "error")
+                        warned = ok and error
+                        self.assertEqual(found[0].severity,
+                                         "warning" if warned else "information" if ok else "error")
+                        if warned:
+                            self.assertIn(error, found[0].message)
 
 
 if __name__ == "__main__":

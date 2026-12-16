@@ -1,4 +1,6 @@
-"""The board's agtermctl and flowy-state calls, and the only place it writes files."""
+"""The board's agtermctl and flowy-state calls, and the only place it writes files.
+
+The one other writer is tui/headless.py, limited to tasks/<n>/.run/coordinator.{pid,log}."""
 from __future__ import annotations
 
 import contextlib
