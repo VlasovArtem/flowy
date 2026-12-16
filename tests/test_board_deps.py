@@ -105,6 +105,18 @@ class GraphTest(unittest.TestCase):
         self.assertEqual(g["tasks"]["2"]["wave"], 1)
         self.assertEqual(g["tasks"]["5"]["wave"], 2)
 
+    def test_plan_heading_suffix_and_escaped_pipe(self):
+        plan = ("## Tasks (2)\n| # | Task | Depends on | Base | Review | Branch |\n|---|---|---|---|---|---|\n"
+                "| 1 | a \\| b | - | main | fast | b1 |\n| 2 | t | 1 | main | fast | b2 |\n")
+        got = plan_tasks(plan)
+        self.assertEqual(got["1"]["deps"], [])
+        self.assertEqual(got["1"]["base"], "main")
+        self.assertIn("2", got)
+
+    def test_plan_deps_deduped(self):
+        g = task_graph(st({1: "todo", 2: "todo"}, chain_plan((1, "-"), (2, "1, 1"))))
+        self.assertEqual(g["tasks"]["2"]["deps"], ["1"])
+
     def test_waves_numeric_order(self):
         g = task_graph(st({10: "todo", 2: "todo", 1: "todo"}))
         self.assertEqual(g["waves"], [["1", "2", "10"]])
@@ -166,7 +178,8 @@ class FeatureScreenDepsTest(BoardCase):
                 self.assertIn("ready", r2)
                 self.assertIn("#2", r3)
                 self.assertIn("waits #2", r3)
-                self.assertIn("-", r4)
+                self.assertEqual(table(app).get_row("t:4")[4].plain, "-")
+                self.assertEqual(table(app).get_row("t:1")[4].plain, "-")
                 self.assertIn("ready", r4)
                 self.assertNotIn("#", r1)  # the task number cell has no "#": no deps shown
                 self.assertNotIn("ready", r1)
@@ -184,6 +197,13 @@ class FeatureScreenDepsTest(BoardCase):
                 self.assertIn("#2", r3)
                 self.assertIn("waits #2", r3)
                 self.assertIn("ready", row_of(pilot.app, "t:2"))
+
+    async def test_feature_screen_implementation_ready_cell_empty(self):
+        spec = feature({"1": task("merged"), "2": task("implementation", [1])})
+        with workspaces(spec):
+            async with board.Board().run_test(size=(160, 40)) as pilot:
+                await open_feature(pilot)
+                self.assertEqual(table(pilot.app).get_row("t:2")[5].plain, "")
 
     async def test_feature_screen_blocked_ready_cell(self):
         spec = feature({"1": task("failed"), "2": task("todo", [1])})

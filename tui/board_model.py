@@ -270,11 +270,11 @@ def _plan_table(plan_text: str) -> list[list[str]]:
     lines, rows, found = plan_text.splitlines(), [], False
     for line in lines:
         if not found:
-            found = re.match(r"##\s+Tasks\s*$", line) is not None
-        elif line.startswith("#"):
+            found = re.match(r"(?i)##\s+Tasks", line) is not None
+        elif re.match(r"##\s", line):
             break
         elif line.strip().startswith("|"):
-            rows.append([c.strip() for c in line.strip().strip("|").split("|")])
+            rows.append([c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))])
         elif rows:
             break
     return rows
@@ -302,7 +302,7 @@ def task_graph(st: dict, plan_text: str | None = None) -> dict:
     order = sorted(tasks, key=task_order)
     stage = {n: tasks[n].get("stage") for n in order}
     deps = {n: sorted({str(d) for d in tasks[n]["depends"] or []}, key=task_order) if "depends" in tasks[n]
-            else sorted(plan.get(n, {}).get("deps", []), key=task_order) for n in order}
+            else sorted(set(plan.get(n, {}).get("deps", [])), key=task_order) for n in order}
     done = {n for n in order if stage[n] in ("merged", "released")}
     open_ = [n for n in order if stage[n] not in ("merged", "released", "closed")]
     reasons: dict[str, str | None] = {}

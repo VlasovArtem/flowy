@@ -23,6 +23,7 @@ from .base import (GROUP_COLOR, BoardScreen, FeatureScreenBase, GroupedTable, He
                    orchestrator_session, repo_name, rich_text, session_cell)
 from .change_plan import ChangePlanDialog, has_number, report, send_request
 from .close import CloseDialog
+from .deps import DepsScreen
 from .task import TaskScreen
 
 GROUPS = {"failed": ("✕", "FAILED / ◆ BLOCKED / ⧖ STALLED", RED), "active": ("▶", "ACTIVE", GREEN),
@@ -206,8 +207,6 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
             self.app.push_screen(TaskScreen(self.st, cur[0]))
 
     def action_deps(self) -> None:
-        from .deps import DepsScreen
-
         self.app.push_screen(DepsScreen(self.st))
 
     def action_inbox(self) -> None:
