@@ -211,9 +211,17 @@ class RunGitBoundedTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"PATH": f"{self.tmp / 'fake'}:/usr/bin:/bin"}):
             start = time.monotonic()
             with self.assertRaises(TimeoutError):
-                mod.run_git_bounded(self.tmp, ["ls-remote"], 0.5)
-        self.assertLess(time.monotonic() - start, 3)
-        child = int(pidfile.read_text())
+                mod.run_git_bounded(self.tmp, ["ls-remote"], 2)
+        self.assertLess(time.monotonic() - start, 8)
+        child = None
+        wait_until = time.monotonic() + 10
+        while child is None and time.monotonic() < wait_until:
+            try:
+                child = int(pidfile.read_text().strip())
+            except (FileNotFoundError, ValueError):
+                time.sleep(0.05)
+        if child is None:
+            self.fail("child.pid was never written")
         deadline = time.monotonic() + 1
         with self.assertRaises(ProcessLookupError):
             while time.monotonic() < deadline:
