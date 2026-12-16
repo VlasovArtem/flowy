@@ -57,6 +57,7 @@ case ${1:-} in
       agents.*) exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" workspace-role "$d/flowy.yaml" "$2" ;;
       *) v=$(yq -r ".$2" "$d/flowy.yaml"); [ "$v" != null ] || die "$2 not set in $d/flowy.yaml"; echo "$v" ;;
     esac ;;
+  gh) echo "flowy: gh: not implemented" >&2; exit 2 ;;
   list)
     for y in "$WSROOT"/*/flowy.yaml; do [ -f "$y" ] && printf '%-20s %s\n' "$(basename "$(dirname "$y")")" "$(yq -r .repo "$y")"; done ;;
   board) shift; exec "$FLOWY_HOME/tui/board" "$@" ;;

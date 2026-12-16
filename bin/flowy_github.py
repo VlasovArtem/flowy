@@ -73,3 +73,13 @@ def token_env(ws_name, timeout=None):
         raise TokenError("github.token_cmd produced empty output")
     env["GH_TOKEN"] = token
     return env
+
+
+class GitHubError(Exception):
+    """Raised when workspace resolution or credential setup fails before GitHub is invoked."""
+
+
+def run_gh(args, *, cwd, workspace=None, feature_dir=None, task_dir=None, allow_standalone=False,
+           timeout=None, stdin=None, configured_args=()):
+    """Run `gh args` under the owning workspace's credential. Not implemented yet (stub)."""
+    raise GitHubError("not implemented")
