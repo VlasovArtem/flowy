@@ -2,6 +2,7 @@
 import json
 import os
 import pathlib
+import shutil
 import stat
 import subprocess
 import sys
@@ -435,6 +436,119 @@ class FlowyIssuesTest(unittest.TestCase):
         st_edit = self._state()
         self.assertEqual(st_edit.get("issue"), 101)
         self.assertEqual(st_edit["tasks"]["1"].get("issue"), 102)
+
+
+WS_TOKEN_SH = """#!/bin/sh
+f="$FAKE_DIR/count"
+n=$(cat "$f" 2>/dev/null || echo 0)
+n=$((n+1))
+echo "$n" > "$f"
+if [ "$(cat "$FAKE_DIR/fail-at" 2>/dev/null)" = "$n" ]; then
+  echo SENSITIVE-OUT
+  echo SENSITIVE-ERR >&2
+  exit 1
+fi
+echo "tok-ws-$n"
+"""
+
+WS_FAKE_GH = """#!/usr/bin/env python3
+import json, os, sys
+d = os.environ["FAKE_DIR"]
+args = sys.argv[1:]
+with open(os.path.join(d, "gh.log"), "a") as f:
+    f.write(json.dumps({"args": args, "token": os.environ.get("GH_TOKEN", "")}) + "\\n")
+if args[:2] == ["issue", "create"]:
+    cp = os.path.join(d, "issue-count")
+    n = int(open(cp).read()) if os.path.exists(cp) else 100
+    n += 1
+    open(cp, "w").write(str(n))
+    print(f"https://github.com/Owner/Target/issues/{n}")
+sys.exit(0)
+"""
+
+
+@unittest.skipUnless(shutil.which("yq"), "yq is required")
+class FlowyIssuesWorkspaceTokenTest(unittest.TestCase):
+    """Issue writes under a registered workspace (copied engine, real flowy and flowy-state, fake gh and token)."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = pathlib.Path(self._tmp.name).resolve()
+        self.home = self.root / "flowyhome"
+        shutil.copytree(BIN, self.home / "bin")
+        self.fake = self.root / "fake"
+        self.fake.mkdir()
+        self.outside = self.root / "outside"
+        self.outside.mkdir()
+        for name, body in (("gh", WS_FAKE_GH), ("token.sh", WS_TOKEN_SH)):
+            p = self.root / "tools" / name
+            p.parent.mkdir(exist_ok=True)
+            p.write_text(body)
+            p.chmod(p.stat().st_mode | stat.S_IXUSR)
+        (self.root / "tools" / "flowy").symlink_to(self.home / "bin" / "flowy")  # the copied engine wins on PATH
+        repo = self.root / "repo"
+        repo.mkdir()
+        for args in (["init", "-q", "-b", "main"], ["remote", "add", "origin", "https://github.com/Owner/Target.git"],
+                     ["-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-q", "--allow-empty", "-m", "i"]):
+            subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+        self.ws = self.home / "workspaces" / "myws"
+        self.fdir = self.ws / "features" / "demo-feat"
+        self.fdir.mkdir(parents=True)
+        (self.ws / "flowy.yaml").write_text(
+            f"repo: {repo}\ngithub:\n  repo: Owner/Target\n  token_cmd: {self.root / 'tools' / 'token.sh'}\n")
+        state = {"feature": "demo-feat", "title": "Demo feature", "phase": "running", "issue": 54,
+                 "github_repo": "Owner/Target", "tasks": {"1": {"phase": "planned", "branch": "feature/demo-feat/1-a"}}}
+        (self.fdir / "state.json").write_text(json.dumps(state))
+        (self.fdir / "state.md").write_text(STATE_MD_TEMPLATE.format(title="Demo feature"))
+        (self.fdir / "1_plan.md").write_text("## Tasks\n\n| # | Title |\n|---|---|\n| 1 | First task |\n")
+
+    def create(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("GH_", "FLOWY_", "FAKE_"))}
+        env.update(PATH=f"{self.root / 'tools'}{os.pathsep}{env['PATH']}", HOME=str(self.root),
+                   FAKE_DIR=str(self.fake), GH_TOKEN="ambient-token", FLOWY_WS="stale")
+        return subprocess.run([str(self.home / "bin" / "flowy-issues"), "create", str(self.fdir), "--ok"],
+                              cwd=self.outside, env=env, capture_output=True, text=True, timeout=60)
+
+    def calls(self):
+        p = self.fake / "gh.log"
+        return [json.loads(l) for l in p.read_text().splitlines()] if p.exists() else []
+
+    def state(self):
+        return json.loads((self.fdir / "state.json").read_text())
+
+    def test_issue_write_and_attach_use_workspace_token(self):
+        r = self.create()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = self.calls()
+        self.assertEqual([c["args"][:2] for c in calls], [["issue", "create"], ["issue", "edit"]])
+        # a fresh credential per gh call, never the ambient one, never in argv
+        self.assertEqual([c["token"] for c in calls], ["tok-ws-1", "tok-ws-2"])
+        for c in calls:
+            self.assertEqual(c["args"][c["args"].index("--repo") + 1], "Owner/Target")
+            self.assertNotIn(c["token"], " ".join(c["args"]))
+        self.assertEqual(calls[1]["args"][:3], ["issue", "edit", "101"])
+        self.assertEqual(calls[1]["args"][calls[1]["args"].index("--parent") + 1], "54")
+        self.assertNotIn("tok-ws", r.stdout + r.stderr)
+
+    def test_issue_attach_retry_reuses_recorded_issue(self):
+        (self.fake / "fail-at").write_text("2")  # the lookup before attaching fails
+        r = self.create()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("SENSITIVE", r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertTrue(r.stderr.strip())
+        self.assertEqual([c["args"][:2] for c in self.calls()], [["issue", "create"]])
+        self.assertEqual(self.state()["tasks"]["1"]["issue"], 101)
+
+        (self.fake / "fail-at").unlink()
+        r = self.create()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = self.calls()
+        self.assertEqual([c["args"][:2] for c in calls], [["issue", "create"], ["issue", "edit"]])
+        self.assertEqual(calls[1]["args"][:3], ["issue", "edit", "101"])
+        self.assertEqual(calls[1]["args"][calls[1]["args"].index("--repo") + 1], "Owner/Target")
+        self.assertEqual(self.state()["tasks"]["1"]["issue"], 101)
 
 
 if __name__ == "__main__":
