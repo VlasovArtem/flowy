@@ -19,6 +19,7 @@
 #   report [--since 30d]   findings per stage and lens across the workspace's features (bin/flowy-findings)
 #   version      print the installed flowy version (VERSION, plus +<sha> when HEAD is not the v<version> tag)
 #   upgrade-notes [--from V] [--to V]   the CHANGELOG.md `### Upgrade` steps in the range, oldest first
+#   automation <cmd>             automation mode: poll | log [-n N] | bug (bin/flowy-automation; --workspace or FLOWY_WS)
 #   doc-review   how the developer reviews a plan or ADR: `annotate-document <skill dir>` when the runtime
 #                is agterm and the agterm cookbook recipe annotate-document is installed (FLOWY_ANNOTATE=<dir>,
 #                else ~/.claude/skills/annotate-document, else ~/.claude/skills/webrev), else `claude`
@@ -96,5 +97,6 @@ case ${1:-} in
     if [ -n "$ad" ] && [ "$("$0" runtime 2>/dev/null)" = agterm ]; then echo "annotate-document $ad"; else echo claude; fi ;;
   version) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_version.py" version "$@" ;;
   upgrade-notes) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_version.py" upgrade-notes "$@" ;;
+  automation) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-automation" "$@" ;;
   *) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
