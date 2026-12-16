@@ -36,6 +36,8 @@ class Board(App):
         Binding("g", "refresh", "Refresh"),
         Binding("q", "quit", "Quit"),
     ]
+    REFRESH_EVERY = 5
+    SYNC_EVERY = 10
 
     def __init__(self) -> None:
         super().__init__()
