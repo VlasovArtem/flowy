@@ -98,5 +98,5 @@ case ${1:-} in
     if [ -n "$ad" ] && [ "$("$0" runtime 2>/dev/null)" = agterm ]; then echo "annotate-document $ad"; else echo claude; fi ;;
   version) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_version.py" version "$@" ;;
   upgrade-notes) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_version.py" upgrade-notes "$@" ;;
-  *) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

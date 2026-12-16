@@ -7,7 +7,7 @@ Supersedes: - | Superseded by: -
 
 ## Context
 
-`github.token_cmd` currently affects issue creation and documented tracker reads. PR shipping, feedback, and board reconciliation still inherit the active GitHub CLI account. Worktrees share a service repository and artifact-based helpers may run from another directory. Some trackers use a repository other than the workspace's default. Sync must continue to follow ADR 0013 on timeouts and lock scope.
+`github.token_cmd` currently affects issue creation, documented tracker reads, state close and board sync, each through its own per-caller lookup. PR shipping and feedback still inherit the active GitHub CLI account, and no shared runner enforces host, argument or timeout rules. Worktrees share a service repository and artifact-based helpers may run from another directory. Some trackers use a repository other than the workspace's default. Sync must continue to follow ADR 0013 on timeouts and lock scope.
 
 ## Decision
 

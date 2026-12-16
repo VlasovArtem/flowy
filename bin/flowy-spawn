@@ -18,7 +18,7 @@
 set -eu
 FL=${${(%):-%x}:A:h:h}
 name= model= role= provider= effort= step= brief= cmd= top=0 dry=0 profile=custom
-headless=0 resume= prompt_text=
+headless=0 resume= prompt_text= profile_given=0
 allow=()
 while (( $# )); do
   case $1 in
@@ -26,10 +26,12 @@ while (( $# )); do
     --step) step=$2; shift 2 ;; --brief) brief=$2; shift 2 ;;
     --exec) cmd=$2; shift 2 ;; --top) top=1; shift ;; --dry-run) dry=1; shift ;;
     --headless) headless=1; shift ;; --resume) resume=$2; shift 2 ;; --prompt) prompt_text=$2; shift 2 ;;
-    --profile) profile=$2; shift 2 ;; --allow) allow+=("$2"); shift 2 ;;
+    --profile) profile=$2; profile_given=1; shift 2 ;; --allow) allow+=("$2"); shift 2 ;;
     *) echo "flowy-spawn: unknown arg $1" >&2; exit 2 ;;
   esac
 done
+# a reviewer role without an explicit profile gets the restricted reviewer profile, never the broad custom one
+(( profile_given )) || [[ $role != (reviewer|reviewer_heavy|second_reviewer) ]] || profile=reviewer
 : ${name:?--name} ${step:?--step} ${FLOWY_TASK_DIR:?FLOWY_TASK_DIR must be set}
 if (( ! headless )) && [[ -n $resume || -n $prompt_text ]]; then
   echo "flowy-spawn: --resume and --prompt require --headless" >&2
@@ -85,7 +87,9 @@ case $profile in
         allow+=("Bash($gh_cmd gh $gh_read*)" "Bash(rtk $gh_cmd gh $gh_read*)")
       done
     done
-    allow+=(Read Grep Glob "Bash(git diff*)" "Bash(git log*)" "Bash(git show*)" "Bash(gh pr view*)" "Bash(gh api*)" "Bash(wc *)" "Bash(ls *)") ;;
+    allow+=(Read Grep Glob "Bash(git diff*)" "Bash(git log*)" "Bash(git show*)" "Bash(gh pr view*)" "Bash(gh api*)" "Bash(wc *)" "Bash(ls *)"
+         "Bash(rtk git diff*)" "Bash(rtk git log*)" "Bash(rtk git show*)" "Bash(rtk gh pr view*)" "Bash(rtk gh api*)"
+         "Bash(rtk ls *)" "Bash(rtk wc *)" "Bash($FL/bin/flowy-adr list*)") ;;
   custom) ;;
   *) echo "flowy-spawn: unknown profile $profile" >&2; exit 2 ;;
 esac
