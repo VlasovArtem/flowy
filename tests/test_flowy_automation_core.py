@@ -132,6 +132,35 @@ class LogTests(Base):
                 self.assertEqual(r.returncode, 0, r.stderr)
 
     @unittest.skipUnless(HAS_YQ, "yq is required")
+    def test_log_append_then_log_shows_it(self):
+        self.write_yaml("")
+        entry = {"ts": "2026-01-01T00:00:00Z", "feature": "f", "issue": "1", "approach": "a", "tasks": 2, "risk": "low"}
+        r = self.run_auto("--workspace", "demo", "log", "--append", json.dumps(entry))
+        self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+        r = self.run_auto("--workspace", "demo", "log")
+        self.assertEqual([json.loads(x) for x in r.stdout.splitlines()], [entry])
+
+    @unittest.skipUnless(HAS_YQ, "yq is required")
+    def test_log_append_fills_ts_and_honors_env_ws(self):
+        self.write_yaml("")
+        r = self.run_auto("log", "--append", '{"feature": "f"}', env={"FLOWY_WS": "demo"})
+        self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+        r = self.run_auto("log", env={"FLOWY_WS": "demo"})
+        rec = json.loads(r.stdout.splitlines()[0])
+        self.assertEqual(rec["feature"], "f")
+        self.assertRegex(rec["ts"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+
+    @unittest.skipUnless(HAS_YQ, "yq is required")
+    def test_log_append_rejects_bad_json(self):
+        self.write_yaml("")
+        for bad in ("not json", "[1, 2]", '"str"', "3", "null"):
+            with self.subTest(bad=bad):
+                r = self.run_auto("--workspace", "demo", "log", "--append", bad)
+                self.assertEqual(r.returncode, 2)
+                self.assertIn("flowy-automation:", r.stderr)
+        self.assertFalse((self.auto_dir / "log.jsonl").exists())
+
+    @unittest.skipUnless(HAS_YQ, "yq is required")
     def test_log_prints_last_n(self):
         self.write_yaml("")
         r = self.run_auto("--workspace", "demo", "log")

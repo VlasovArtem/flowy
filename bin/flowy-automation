@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """flowy-automation — automation mode: config, log, poll (stub), bug (stub)."""
 import argparse
+import datetime
 import fcntl
 import json
 import os
@@ -83,6 +84,19 @@ def cmd_log(ws_dir, n):
     return 0
 
 
+def cmd_log_append(ws_dir, raw):
+    try:
+        entry = json.loads(raw)
+    except ValueError as e:
+        die(f"--append: invalid JSON: {e}")
+    if not isinstance(entry, dict):
+        die("--append: JSON value must be an object")
+    if "ts" not in entry:
+        entry["ts"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    append_log(ws_dir / "automation", entry)
+    return 0
+
+
 def main(argv):
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--workspace", default=argparse.SUPPRESS)
@@ -91,9 +105,12 @@ def main(argv):
     sub.add_parser("poll", parents=[common])
     lp = sub.add_parser("log", parents=[common])
     lp.add_argument("-n", type=int, default=20)
+    lp.add_argument("--append", metavar="JSON", default=None)
     sub.add_parser("bug", parents=[common])
     args = p.parse_args(argv)
     ws_dir = find_ws_dir(getattr(args, "workspace", None))
+    if args.cmd == "log" and args.append is not None:
+        return cmd_log_append(ws_dir, args.append)
     if args.cmd == "log":
         return cmd_log(ws_dir, args.n)
     if args.cmd == "poll":
