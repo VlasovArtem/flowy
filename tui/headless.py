@@ -1,24 +1,141 @@
 """Starting a task's coordinator headless (detached) from the board outside agterm. No Textual here."""
 from __future__ import annotations
 
-import os  # noqa: F401
+import os
 import pathlib
-import signal  # noqa: F401
-import subprocess  # noqa: F401
+import signal
+import subprocess
 
-import agterm  # noqa: F401
+import agterm
+import board_model
+
+ROOT = agterm.ROOT
+DEAD = "exited without status, see coordinator.log"
+
+
+def run_dir(task_dir: pathlib.Path) -> pathlib.Path:
+    return task_dir / ".run"
+
+
+def _pid(task_dir: pathlib.Path) -> tuple[bool, int | None]:
+    """(a pid file exists, its pid or None when unreadable)."""
+    path = run_dir(task_dir) / "coordinator.pid"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return False, None
+    try:
+        return True, int(text.strip())
+    except ValueError:
+        return True, None
 
 
 def headless_alive(task_dir: pathlib.Path) -> int | None:
     """The coordinator's pid when it is alive, else None."""
-    return None
+    _, pid = _pid(task_dir)
+    if pid is None or pid <= 0:
+        return None
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return pid
+    except OSError:
+        return None
+    return pid
 
 
 def headless_status(task_dir: pathlib.Path) -> str | None:
     """The one-line status of a headless coordinator, or None when none was started."""
-    return None
+    run = run_dir(task_dir)
+    try:
+        lines = (run / "status").read_text(encoding="utf-8").strip().splitlines()
+    except OSError:
+        lines = []
+    if lines:
+        return lines[0].strip()
+    if (run / "questions.md").exists():
+        return f"questions waiting: {run / 'questions.md'}"
+    exists, _ = _pid(task_dir)
+    if not exists:
+        return None
+    pid = headless_alive(task_dir)
+    return f"running headless (pid {pid})" if pid is not None else DEAD
+
+
+def _resolve(st: dict, n: int, feature_dir: pathlib.Path) -> tuple[str, str, str]:
+    """(branch, base, review) of task n from state, else from the plan's Tasks table."""
+    try:
+        plan = board_model.plan_tasks((feature_dir / "1_plan.md").read_text(encoding="utf-8")).get(str(n)) or {}
+    except OSError:
+        plan = {}
+    task = (st.get("tasks") or {}).get(str(n)) or {}
+    return (task.get("branch") or plan.get("branch") or "", task.get("base") or plan.get("base") or "",
+            plan.get("review") or st.get("review") or "standard")
+
+
+def _launch(st: dict, n: int, feature_dir: pathlib.Path, task_dir: pathlib.Path) -> str:
+    """Run steps a-e; return the error, or "" when the coordinator runs and its pid is recorded."""
+    branch, base, review = _resolve(st, n, feature_dir)
+    if not branch:
+        return f"no branch for task {n}"
+    env = {**os.environ, "FLOWY_WS": st["_ws"], "FLOWY_TASK_DIR": str(task_dir)}
+    done = subprocess.run([str(ROOT / "bin" / "flowy-task-step"), "worktree", "--task-dir", str(task_dir)],
+                          capture_output=True, text=True, timeout=300, env=env)
+    if done.returncode != 0:
+        return (done.stderr or "").strip() or f"worktree failed (exit {done.returncode})"
+    out = [line.strip() for line in (done.stdout or "").splitlines() if line.strip()]
+    worktree = out[-1] if out else ""
+    if not worktree or not os.path.isdir(worktree):
+        return f"worktree not created: {worktree or 'no path printed'}"
+    run = run_dir(task_dir)
+    run.mkdir(parents=True, exist_ok=True)
+    brief = run / "coordinator.md"
+    skill = ROOT / "skills" / "flowy-task"
+    done = subprocess.run([str(skill / "scripts" / "fill.sh"), str(skill / "coordinator.md"), str(brief),
+                           f"TASK_DIR={task_dir}", f"FEATURE_DIR={feature_dir}", f"N={n}", f"BRANCH={branch}",
+                           f"BASE={base}", f"REVIEW={review}", "ORCH=headless"],
+                          capture_output=True, text=True, timeout=60, env=env)
+    if done.returncode != 0:
+        return (done.stderr or "").strip() or f"fill.sh failed (exit {done.returncode})"
+    argv = [str(ROOT / "bin" / "flowy-spawn"), "--headless", "--cwd", worktree, "--name",
+            f"{st.get('feature') or feature_dir.name}#{n}", "--role", "coordinator", "--step", "task-coordinator",
+            "--profile", "coordinator", "--brief", str(brief)]
+    with open(run / "coordinator.log", "ab") as log:
+        proc = subprocess.Popen(argv, cwd=worktree, env=env, stdin=subprocess.DEVNULL, stdout=log,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        (run / "coordinator.pid").write_text(str(proc.pid), encoding="utf-8")
+    except OSError as e:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        return f"could not record the coordinator pid: {e}"
+    return ""
 
 
 def start_headless(st: dict, n: int, rid: str) -> tuple[bool, str]:
-    """Create the worktree, fill the brief, launch the coordinator, close the request: (ok, error)."""
-    return False, "not implemented"
+    """Create the worktree, fill the brief, launch the coordinator, close the request: (ok, error).
+
+    Blocks: call from a thread worker. Sets no stage; the coordinator's branch step does."""
+    feature_dir = pathlib.Path(st["_dir"]).resolve()
+    task_dir = feature_dir / "tasks" / str(n)
+    try:
+        error = _launch(st, n, feature_dir, task_dir)
+    except Exception as e:  # noqa: BLE001 - any failure is reported as the task note
+        error = str(e) or type(e).__name__
+    if not error:
+        try:
+            done = agterm.run_flowy_state(feature_dir, "request-done", rid)
+        except Exception as e:  # noqa: BLE001
+            return False, f"started but request not closed: {e}"
+        if done.returncode != 0:
+            return False, f"started but request not closed: {(done.stderr or '').strip()}"
+        return True, ""
+    line = " ".join(error.split())[:300]
+    for args in (("request-done", rid), ("task", str(n), f"note={line}")):
+        try:
+            agterm.run_flowy_state(feature_dir, *args)
+        except Exception:  # noqa: BLE001 - the original error is what matters
+            pass
+    return False, error

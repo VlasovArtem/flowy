@@ -1,6 +1,8 @@
 """The Task screen: stage timeline, facts and file views."""
 from __future__ import annotations
 
+import pathlib
+
 from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
@@ -10,12 +12,13 @@ from textual.widgets import Footer, Static
 
 import agterm
 import board_links
+import headless
 from board_links import esc
 from board_model import DEFAULT_STALE_AFTER, TIMELINE, task_cost, task_is_stale, timeline
 from theme import BLUE, DIM, GREEN, YELLOW
 
 from .base import FeatureScreenBase, HeaderBar, repo_name, rich_text, session_cell
-from .change_plan import has_number, report, send_request
+from .change_plan import has_number, record_request, report, send_request
 from .close import CloseDialog
 from .start import REFUSED, StartDialog
 
@@ -83,6 +86,9 @@ class TaskScreen(FeatureScreenBase):
             yield Static("", id="next")
         yield Footer()
 
+    def _task_dir(self) -> pathlib.Path:
+        return self.st["_dir"] / "tasks" / self.n
+
     def task(self) -> dict:
         return (self.st.get("tasks") or {}).get(self.n) or {}
 
@@ -127,12 +133,14 @@ class TaskScreen(FeatureScreenBase):
         issue = board_links.task_cell({"issue": task["issue"]}, repo) if task.get("issue") else "-"
         sid = task.get("session")
         session = session_cell(self.app, sid) + (f"  {esc(str(sid)[:8])}" if sid else "")
-        cost = task_cost(self.st["_dir"] / "tasks" / self.n)
+        cost = task_cost(self._task_dir())
         values = {"PR": pr, "issue": issue, "branch": esc(task.get("branch") or "-"),
                   "base": esc(task.get("base") or "-"), "session": session,
                   "updated": esc(task.get("updated") or "-"), "cost": "-" if cost is None else f"${cost:.2f}"}
         if self._open_start:
             values["request"] = "start requested"
+        if (status := headless.headless_status(self._task_dir())) is not None:
+            values["headless"] = esc(status)
         return [f"[{DIM}]{label:<9}[/]{value}" for label, value in values.items()]
 
     def next_step(self, task: dict) -> str:
@@ -179,14 +187,14 @@ class TaskScreen(FeatureScreenBase):
 
     def action_start(self) -> None:
         stage = self.task().get("stage") or "todo"
-        if stage in REFUSED:
+        if headless.headless_alive(self._task_dir()) is not None:
+            self.warn("already running")
+        elif stage in REFUSED:
             self.warn(f"cannot start: task is {stage}")
         elif not has_number(self.n):
             self.warn("start: task has no number")
         elif rid := self.open_start():
             self.warn(f"start already requested ({rid})")
-        elif not agterm.has_agterm(self.st["_ws"]):
-            self.warn("needs agterm (plain terminal support: next task)")
         elif self._starting:
             self.warn("start already running")
         else:
@@ -196,7 +204,10 @@ class TaskScreen(FeatureScreenBase):
                 if confirmed:
                     self._starting = True
                     self.warn("starting task…", "information")
-                    self._start(self.st, int(self.n), bool(dialog.unmet))
+                    if agterm.has_agterm(self.st["_ws"]):
+                        self._start(self.st, int(self.n), bool(dialog.unmet))
+                    else:
+                        self._start_headless(self.st, int(self.n), bool(dialog.unmet))
 
             self.app.push_screen(dialog, chosen)
 
@@ -204,6 +215,20 @@ class TaskScreen(FeatureScreenBase):
     def _start(self, st: dict, n: int, force: bool) -> None:
         try:
             self.app.call_from_thread(report, self.app, st, *send_request(st, "start-task", {"task": n, "force": force}))
+        finally:
+            self._starting = False
+
+    @work(thread=True)
+    def _start_headless(self, st: dict, n: int, force: bool) -> None:
+        try:
+            rid, why = record_request(st, "start-task", {"task": n, "force": force})
+            if rid is None:
+                self.app.call_from_thread(self.warn, f"request not recorded: {why}", "error")
+                return
+            ok, error = headless.start_headless(st, n, rid)
+            message = f"task {n} started headless" if ok else f"task {n} not started: {error}"
+            self.app.call_from_thread(self.warn, message, "information" if ok else "error")
+            self.app.call_from_thread(self.app.action_refresh)
         finally:
             self._starting = False
 

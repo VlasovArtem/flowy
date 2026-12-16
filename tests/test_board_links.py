@@ -192,7 +192,7 @@ class BoardLinksTest(unittest.TestCase):
                         self.assertNotEqual(node.value, "gh", f"{where}: only tui/board_sync.py runs gh")
                     if name != "tui/agterm.py":
                         self.assertNotIn("flowy-state", node.value, f"{where}: only tui/agterm.py runs flowy-state")
-                if name != "tui/agterm.py":
+                if name not in ("tui/agterm.py", "tui/headless.py"):  # headless.py: .run/coordinator.pid and .log
                     self.assertIsNone(_write_call(node), f"{where}: only tui/agterm.py may write")
 
     def test_open_url_no_link_noop(self):
