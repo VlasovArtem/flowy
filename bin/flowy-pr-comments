@@ -3,12 +3,35 @@
 Writes <task-dir>/pr/comments.json and comments.md: unresolved review threads,
 review bodies and top-level comments, minus everything listed in
 <task-dir>/pr/handled.json. Prints a one-line summary."""
-import json, subprocess, sys, pathlib
+import json, os, sys, pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from flowy_github import GitHubError, run_gh  # noqa: E402
+
+HOST = ("--hostname", "github.com")
+
+
+def gh(task, args, internal_api=False):
+    """gh under the credential of the workspace owning the task artifact; a task outside any registered
+    workspace falls back to the checkout (a standalone checkout runs gh natively). Safe errors only."""
+    kw = dict(cwd=os.getcwd(), allow_standalone=True, timeout=120, configured_args=HOST if internal_api else ())
+    try:
+        try:
+            r = run_gh(args, task_dir=str(task), **kw)
+        except GitHubError as e:
+            if "is not under a registered workspace" not in str(e):
+                raise
+            r = run_gh(args, **kw)
+    except GitHubError as e:
+        sys.exit(f"{pathlib.Path(sys.argv[0]).name}: {e}")
+    if r.returncode != 0:
+        first = next((l for l in (r.stderr or "").splitlines() if l.strip()), "")
+        sys.exit(f"{pathlib.Path(sys.argv[0]).name}: gh {' '.join(args[:2])} failed (exit {r.returncode}): {first}")
+    return r.stdout
 
 pr, task = sys.argv[1], pathlib.Path(sys.argv[2])
 out = task / "pr"; out.mkdir(parents=True, exist_ok=True)
 handled = set(json.loads((out / "handled.json").read_text())) if (out / "handled.json").exists() else set()
-repo = subprocess.run(["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"], capture_output=True, text=True, check=True).stdout.strip()
+repo = gh(task, ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]).strip()
 owner, name = repo.split("/")
 q = """query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){
  url headRefName author{login}
@@ -16,8 +39,7 @@ q = """query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullReq
    comments(first:50){nodes{databaseId author{login} body createdAt url diffHunk}}}}
  reviews(first:50){nodes{databaseId author{login} state body submittedAt url}}
  comments(first:100){nodes{databaseId author{login} body createdAt url}}}}}"""
-r = subprocess.run(["gh", "api", "graphql", "-f", "query=" + q, "-F", f"o={owner}", "-F", f"n={name}", "-F", f"p={pr}"], capture_output=True, text=True, check=True)
-p = json.loads(r.stdout)["data"]["repository"]["pullRequest"]
+p = json.loads(gh(task, ["api", "graphql", "-f", "query=" + q, "-F", f"o={owner}", "-F", f"n={name}", "-F", f"p={pr}"], True))["data"]["repository"]["pullRequest"]
 
 def who(c):
     return c["author"]["login"] if c.get("author") else "?"

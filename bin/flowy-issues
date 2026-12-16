@@ -2,6 +2,7 @@
 """flowy-issues — plan and create native GitHub parent/sub-issues for a flowy feature."""
 import argparse
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -9,7 +10,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from flowy_github import TokenError, flowy_ws_get, token_env  # noqa: E402
+from flowy_github import GitHubError, flowy_ws_get, run_gh as workspace_gh  # noqa: E402
 
 REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 ISSUE_URL_RE = re.compile(r"/issues/(\d+)\b")
@@ -61,14 +62,6 @@ def resolve_labels(ws_dir):
     if not isinstance(labels, list) or any(not isinstance(x, str) or not x.strip() for x in labels):
         die("github.issue_labels must be a YAML list of non-empty strings")
     return labels
-
-
-def resolve_token_env(ws_name):
-    """Return env dict for `gh`, evaluating github.token_cmd if configured."""
-    try:
-        return token_env(ws_name)
-    except TokenError as e:
-        die(str(e))
 
 
 def parse_frontmatter(text):
@@ -191,11 +184,12 @@ def load_state(fdir):
         die(f"invalid JSON in {state_path}: {exc}")
 
 
-def run_gh(args, env):
-    gh_bin = shutil.which("gh", path=env.get("PATH"))
-    if not gh_bin:
-        die("gh CLI is not installed or not on PATH")
-    return subprocess.run([gh_bin, *args], capture_output=True, text=True, env=env)
+def run_gh(args, fdir):
+    """gh under the credential of the workspace owning the feature directory (evaluated per call)."""
+    try:
+        return workspace_gh(args, cwd=os.getcwd(), feature_dir=str(fdir), timeout=120)
+    except GitHubError as e:
+        die(str(e))
 
 
 def parse_issue_number(stdout):
@@ -255,9 +249,6 @@ def cmd_create(fdir, ok, parent_only):
     repo = resolve_repo(ws_name)
     labels = resolve_labels(ws_dir)
     tasks = load_tasks(fdir, state)
-    env = resolve_token_env(ws_name)
-    if not shutil.which("gh", path=env.get("PATH")):
-        die("gh CLI is not installed or not on PATH")
 
     lbl_args = label_flags(labels)
     p_issue = state.get("issue")
@@ -265,7 +256,7 @@ def cmd_create(fdir, ok, parent_only):
         p_title = state.get("title") or state.get("feature") or fdir.name
         r = run_gh(
             ["issue", "create", "--repo", repo, "--title", p_title, "--body", parent_body(fdir, state), *lbl_args],
-            env,
+            fdir,
         )
         if r.returncode != 0:
             die(f"gh issue create failed for parent: {r.stderr.strip()}")
@@ -291,7 +282,7 @@ def cmd_create(fdir, ok, parent_only):
                 body += "\n\n" + "\n\n".join(t["body_parts"])
             r = run_gh(
                 ["issue", "create", "--repo", repo, "--title", t["full_title"], "--body", body, *lbl_args],
-                env,
+                fdir,
             )
             if r.returncode != 0:
                 die(f"gh issue create failed for task {t['num']}: {r.stderr.strip()}")
@@ -305,7 +296,7 @@ def cmd_create(fdir, ok, parent_only):
 
         r_edit = run_gh(
             ["issue", "edit", str(sub_issue), "--repo", repo, "--parent", str(p_issue)],
-            env,
+            fdir,
         )
         if r_edit.returncode != 0:
             die(f"failed to attach sub-issue #{sub_issue} to parent #{p_issue}: {r_edit.stderr.strip()}")

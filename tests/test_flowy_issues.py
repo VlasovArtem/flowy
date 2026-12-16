@@ -11,8 +11,6 @@ import unittest
 
 from tests.helpers import BIN
 
-SCRIPT = str(BIN / "flowy-issues")
-
 FAKE_FLOWY = """#!/usr/bin/env python3
 import os, sys
 
@@ -35,15 +33,6 @@ if key == "github.token_cmd":
         print(out)
     sys.exit(rc)
 sys.exit(0)
-"""
-
-FAKE_YQ = """#!/usr/bin/env python3
-import os, sys
-
-out = os.environ.get("FAKE_YQ_OUT", "[]")
-rc = int(os.environ.get("FAKE_YQ_RC", "0"))
-print(out)
-sys.exit(rc)
 """
 
 FAKE_GH = """#!/usr/bin/env python3
@@ -96,30 +85,52 @@ Phase: running
 """
 
 
+@unittest.skipUnless(shutil.which("yq"), "yq is required")
 class FlowyIssuesTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = pathlib.Path(self._tmp.name).resolve()
-        self.ws = self.root / "myws"
+        # a registered workspace of a copied engine, so the shared runner resolves the owner
+        self.home = self.root / "flowyhome"
+        shutil.copytree(BIN, self.home / "bin")
+        self.script = str(self.home / "bin" / "flowy-issues")
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        for args in (["init", "-q", "-b", "main"], ["remote", "add", "origin", "https://github.com/VlasovArtem/flowy.git"],
+                     ["-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-q", "--allow-empty", "-m", "i"]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+        self.outside = self.root / "outside"
+        self.outside.mkdir()
+        self.ws = self.home / "workspaces" / "myws"
         self.fdir = self.ws / "features" / "demo-feat"
         self.fdir.mkdir(parents=True)
-        (self.ws / "flowy.yaml").write_text("name: myws\n")
+        self._write_config()
 
         self.bindir = self.root / "fakebin"
         self.bindir.mkdir()
         self._install_bin("flowy", FAKE_FLOWY)
-        self._install_bin("yq", FAKE_YQ)
         self._install_bin("gh", FAKE_GH)
 
-        # Ensure python3 is reachable even when PATH is restricted (e.g. no gh).
+        # Ensure python3 and the real yq are reachable even when PATH is restricted (e.g. no gh).
         py_dir = pathlib.Path(sys.executable).resolve().parent
-        self.base_path = f"{self.bindir}{os.pathsep}{py_dir}{os.pathsep}/usr/bin:/bin"
+        self.yq_dir = pathlib.Path(shutil.which("yq")).resolve().parent
+        self.base_path = f"{self.bindir}{os.pathsep}{py_dir}{os.pathsep}{self.yq_dir}{os.pathsep}/usr/bin:/bin"
 
         self.gh_log = self.root / "gh.log"
         self.flowy_log = self.root / "flowy.log"
         self.gh_counter = self.root / "gh_counter"
         self.gh_counter.write_text("100")
+
+    def _write_config(self, labels=None, token_cmd=None):
+        lines = [f"repo: {self.repo}", "github:"]
+        if labels:
+            lines.append(f"  issue_labels: {json.dumps(labels)}")
+        if token_cmd:
+            lines.append(f"  token_cmd: {json.dumps(token_cmd)}")
+        if len(lines) == 2:
+            lines.pop()
+        (self.ws / "flowy.yaml").write_text("\n".join(lines) + "\n")
 
     def _install_bin(self, name, content):
         p = self.bindir / name
@@ -164,22 +175,24 @@ class FlowyIssuesTest(unittest.TestCase):
             "FAKE_GH_COUNTER": str(self.gh_counter),
             "FAKE_REPO_OUT": "VlasovArtem/flowy",
             "FAKE_REPO_RC": "0",
-            "FAKE_YQ_OUT": "[]",
-            "FAKE_YQ_RC": "0",
         }
+        extra_env = dict(extra_env or {})
+        self._write_config(json.loads(extra_env.pop("FAKE_YQ_OUT", "[]")) or None,
+                           extra_env.pop("FAKE_TOKEN_CMD_OUT", None))
         if not with_gh:
             nogh = self.root / "fakebin-nogh"
             nogh.mkdir(exist_ok=True)
-            for name in ("flowy", "yq"):
+            for name in ("flowy",):
                 src = self.bindir / name
                 dst = nogh / name
                 dst.write_text(src.read_text())
                 dst.chmod(dst.stat().st_mode | stat.S_IXUSR)
-            env["PATH"] = f"{nogh}{os.pathsep}{pathlib.Path(sys.executable).resolve().parent}{os.pathsep}/usr/bin:/bin"
+            env["PATH"] = f"{nogh}{os.pathsep}{pathlib.Path(sys.executable).resolve().parent}{os.pathsep}{self.yq_dir}{os.pathsep}/usr/bin:/bin"
         if extra_env:
             env.update(extra_env)
         return subprocess.run(
-            [SCRIPT, *args],
+            [self.script, *args],
+            cwd=self.outside,
             capture_output=True,
             text=True,
             env=env,
