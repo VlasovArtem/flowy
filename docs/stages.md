@@ -22,7 +22,7 @@ Set with `flowy-state <dir> stage <name>`, or derived by `flowy-state <dir> sync
 
 Set with `flowy-state <dir> task <n> stage=<name>` or `flowy-task-step state --task-dir <dir> <name>`.
 
-**Dependencies.** `tasks.<n>.depends` is a list of task numbers, set with `flowy-state <dir> task <n> depends=1,2`. Every number must be a registered task (register tasks in table order), not the task itself, not repeated, and the graph must have no cycle; values are plain integers. An invalid value exits 2 and changes nothing. `depends=` (empty) stores `[]`. A task without the field makes the board fall back to the `Depends on` column of `1_plan.md`.
+**Dependencies.** `tasks.<n>.depends` is a list of task numbers, set with `flowy-state <dir> task <n> depends=1,2`. Every number must be a registered task (register tasks in table order), not the task itself, not repeated, and the graph must have no cycle; values are plain integers. An invalid value exits 2 and changes nothing. `depends=` (empty) stores `[]`. The cycle check covers stored `depends` only; tasks without the field are not in the graph. A task without the field makes the board fall back to the `Depends on` column of `1_plan.md`.
 
 | Stage | Meaning | Set by |
 |---|---|---|

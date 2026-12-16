@@ -276,6 +276,7 @@ class BoardSkillTest(unittest.TestCase):
         self.assertIn("depends=", step4)
         self.assertIn("table order", step4)
         self.assertIn("depends=", self.message_row("ADD-TASK <rid>"))
+        self.assertIn("depends=", self.message_row("REVISE-PLAN <rid>"))
         self.assertIn("depends", (ROOT / "docs" / "stages.md").read_text())
 
     def test_skill_closed_dependents(self):
