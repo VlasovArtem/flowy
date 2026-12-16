@@ -8,6 +8,7 @@ import threading
 import unittest
 from unittest import mock
 
+from tests.board_case import BoardCase
 from tests.helpers import write
 from tests.test_board_screens import (EVIL, SPACED, agterm, board, board_need, choose, highlight, notes, open_feature,
                                       open_task, plan_need, rendered, screen_name, settle, state_result, until,
@@ -177,7 +178,7 @@ def plan_files(fdir):
 
 
 @unittest.skipIf(board is None, "textual is not installed")
-class ActionsTest(unittest.IsolatedAsyncioTestCase):
+class ActionsTest(BoardCase):
     def assert_note(self, app, text, severity=None):
         found = [n for n in app._notifications if text in n.message]
         self.assertTrue(found, f"{text!r} not in {notes(app)}")

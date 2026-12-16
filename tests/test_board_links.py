@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 from tests import test_board_screens as screens
+from tests.board_case import BoardCase
 from tests.helpers import ROOT
 
 BOARD_LINKS_PATH = ROOT / "tui" / "board_links.py"
@@ -206,7 +207,7 @@ class BoardLinksTest(unittest.TestCase):
 
 
 @unittest.skipIf(screens.board is None, "textual is not installed")
-class BoardLinkRenderingTest(unittest.IsolatedAsyncioTestCase):
+class BoardLinkRenderingTest(BoardCase):
     async def test_feature_row_link(self):
         spec = {"alpha": {"linked": {"issue": 54, "github_repo": "owner/repo"},
                           "bad": {"issue": 55, "github_repo": "bad repo"}}}

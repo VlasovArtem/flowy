@@ -20,6 +20,11 @@ else:
 
 @unittest.skipIf(board is None, "textual is not installed")
 class BoardCaseTest(BoardCase):
+    @classmethod
+    def tearDownClass(cls):
+        # every test's cleanups have run: the class defaults are back
+        assert (board.Board.REFRESH_EVERY, board.Board.SYNC_EVERY) == (5, 10)
+
     async def test_loop_debug_off(self):
         self.assertFalse(asyncio.get_running_loop().get_debug())
 
@@ -45,5 +50,3 @@ class BoardCaseTest(BoardCase):
             async with board.Board().run_test():
                 pass
         set_interval.assert_not_called()
-        self.doCleanups()  # undo the BoardCase patches now: the class defaults are back
-        self.assertEqual((board.Board.REFRESH_EVERY, board.Board.SYNC_EVERY), (5, 10))

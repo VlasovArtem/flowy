@@ -69,8 +69,10 @@ class Board(App):
         self.theme = FLOWY_THEME.name
         self.push_screen(WorkspacesScreen())
         self.action_refresh()
-        self.set_interval(5, self.action_refresh)
-        self.set_interval(10, self.start_sync)
+        if self.REFRESH_EVERY:
+            self.set_interval(self.REFRESH_EVERY, self.action_refresh)
+        if self.SYNC_EVERY:
+            self.set_interval(self.SYNC_EVERY, self.start_sync)
 
     def signal_status(self, waiting: bool, live: dict[str, dict] | None = None) -> None:
         """Show on the board's session whether the Inbox is waiting; call it off the UI thread."""
