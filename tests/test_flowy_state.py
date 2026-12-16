@@ -879,6 +879,25 @@ class InitOriginTests(unittest.TestCase):
         self.assertEqual(self.state(), before)
         self.assertNotIn("origin", self.state())
 
+    def test_origin_rejected_on_existing_manual_state(self):
+        self.init()
+        before = self.state()
+        r = self.st("init", "--origin", "automation")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.state(), before)
+        self.assertNotIn("origin", self.state())
+
+    def test_origin_malformed_args_rejected(self):
+        r = self.st("init", "--title", "Demo", "--origin")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse((self.dir / "state.json").exists())
+        r = self.st("init", "--origin", "bogus", "--origin", "automation")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse((self.dir / "state.json").exists())
+        r = self.st("init", "--origin", "automation", "--origin", "automation")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse((self.dir / "state.json").exists())
+
     def test_origin_kept_on_resume_init(self):
         r = self.st("init", "--title", "Demo", "--origin", "automation")
         self.assertEqual(r.returncode, 0, r.stderr)

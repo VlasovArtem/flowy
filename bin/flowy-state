@@ -1042,8 +1042,16 @@ def main():
             die("no state.json: run init first")
         if cmd == "init":
             opts = dict(zip(args[::2], args[1::2]))
-            if "--origin" in opts and opts["--origin"] != "automation":
-                die("init --origin: only 'automation' is allowed")
+            if args.count("--origin") > 1:
+                die("init --origin: given more than once")
+            if "--origin" in args:
+                oi = args.index("--origin")
+                if oi + 1 >= len(args):
+                    die("init --origin: value missing")
+                if args[oi + 1] != "automation":
+                    die("init --origin: only 'automation' is allowed")
+                if st is not None and st.get("origin") != "automation":
+                    die("init --origin automation: state exists without origin automation")
             if st is None:
                 repo = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
                 st = {"feature": fdir.name, "title": opts.get("--title", fdir.name), "ticket": opts.get("--ticket"),

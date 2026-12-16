@@ -1,4 +1,5 @@
 """Doc/skill wiring checks for ADR 0009 (spec lint step)."""
+import os
 import pathlib
 import shutil
 import subprocess
@@ -481,17 +482,24 @@ class AutomationDocsTests(unittest.TestCase):
         text = SKILL.read_text()
         self.assertIn("--automation", text)
         self.assertIn("Automation runs", text)
-        return text[text.index("Automation runs"):]
+        start = text.index("## Automation runs")
+        end = text.find("\n## ", start + 5)
+        return text[start:end if end != -1 else len(text)]
 
     def test_skill_automation_branch(self):
         sec = self.automation_section()
         for needle in ("--automation", "origin automation", "needs"):
             self.assertIn(needle, sec)
-        for needle in ("flowy-automation log", "approved", "draft"):
+        for needle in ("flowy-automation log", "approved", "draft", "log --append",
+                       "FLOWY_WS=<ws>", "flowy-state $F show", "init --budget",
+                       "ts", "feature", "issue", "approach", "tasks", "risk",
+                       "--reply board", "defaults to no"):
             self.assertIn(needle, sec)
+        h = sec.index("init --budget")
         i = sec.index("stage decomposition")
         j = sec.index("status: approved")
         k = sec.index("flowy-automation log")
+        self.assertLess(h, i)
         self.assertLess(i, j)
         self.assertLess(j, k)
 
@@ -503,8 +511,16 @@ class AutomationDocsTests(unittest.TestCase):
     def test_config_documents_keys(self):
         text = (ROOT / "docs" / "config.md").read_text()
         self.assertIn("automation:", text)
+        a = text.index("\nautomation:")
+        b = text.index("\n\n", a)
+        block = text[a:b]
         for key in ("enabled", "label", "max_concurrent", "start_timeout", "interval"):
-            self.assertIn(key, text[text.index("automation:"):])
+            self.assertIn(key, block)
+        self.assertIn("start_timeout: 30m", block)
+        self.assertIn("interval: 15m", block)
+        self.assertIn("FLOWY_WS=<name>", text)
+        self.assertIn("StartInterval", text)
+        self.assertIn("PATH", text)
         self.assertIn("origin", (ROOT / "docs" / "stages.md").read_text())
 
     def test_adr_accepted_and_exception(self):
@@ -523,7 +539,7 @@ class AutomationDocsTests(unittest.TestCase):
             repo.mkdir()
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
             write(fh, "workspaces/ws/flowy.yaml", f"repo: {repo}\nautomation:\n  enabled: true\n")
-            env = dict(__import__("os").environ, FLOWY_WS="ws")
+            env = dict(os.environ, FLOWY_WS="ws")
             r = subprocess.run([str(fh / "bin" / "flowy"), "ws", "automation.enabled"], cwd=repo, env=env,
                                capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stderr)
