@@ -259,3 +259,13 @@ def budget_line(features: list[dict]) -> str:
 def task_cost(task_dir: pathlib.Path) -> float | None:
     """The task's cost from its cost snapshots; None when it has none."""
     return feature_cost(task_dir) if any(task_dir.glob("cost/*.json")) else None
+
+
+def plan_tasks(plan_text: str) -> dict[str, dict]:
+    """Not implemented yet."""
+    return {}
+
+
+def task_graph(st: dict, plan_text: str | None = None) -> dict:
+    """Not implemented yet."""
+    return {"tasks": {}, "waves": [], "blocked": {}}
