@@ -88,7 +88,7 @@ case $profile in
       done
     done
     allow+=(Read Grep Glob "Bash(git diff*)" "Bash(git log*)" "Bash(git show*)" "Bash(gh pr view*)" "Bash(gh api*)" "Bash(wc *)" "Bash(ls *)"
-         "Bash(rtk git diff*)" "Bash(rtk git log*)" "Bash(rtk git show*)" "Bash(rtk gh pr view*)" "Bash(rtk gh api*)"
+         "Bash(rtk git diff*)" "Bash(rtk git log*)" "Bash(rtk git show*)" "Bash(rtk gh pr view*)"
          "Bash(rtk ls *)" "Bash(rtk wc *)" "Bash($FL/bin/flowy-adr list*)") ;;
   custom) ;;
   *) echo "flowy-spawn: unknown profile $profile" >&2; exit 2 ;;

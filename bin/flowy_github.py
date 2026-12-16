@@ -123,11 +123,11 @@ class _Deadline:
         return rest if cap is None else min(cap, rest)
 
 
-def _proc(argv, deadline, what, *, cwd=None, cap=None):
+def _proc(argv, deadline, what, *, cwd=None, cap=None, env=None):
     """A finished subprocess bounded by the shared deadline; start failures and timeouts become GitHubError."""
     try:
         return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                              timeout=deadline.left(what, cap))
+                              timeout=deadline.left(what, cap), env=env)
     except subprocess.TimeoutExpired:
         raise GitHubError(f"{what} timed out")
     except OSError:
@@ -170,10 +170,20 @@ def _all_workspaces():
     return sorted(d.name for d in root.iterdir() if (d / "flowy.yaml").is_file())
 
 
-def _checkout_top(cwd, deadline):
-    """The main repo of the checkout or linked worktree at cwd, or None when cwd is not inside a git repo."""
+def _clean_git_env():
+    return {k: v for k, v in os.environ.items() if not (k.startswith("GIT_") and k in _REPO_GIT_VARS)}
+
+
+_REPO_GIT_VARS = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX",
+                  "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
+                  "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM"}
+
+
+def _checkout_top(cwd, deadline, clean_env=False):
+    """The main repo of the checkout or linked worktree at cwd, or None when cwd is not inside a git repo.
+    clean_env drops caller repo-local git variables (for probing registered paths)."""
     r = _proc(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], deadline,
-              "resolving the git checkout", cwd=cwd)
+              "resolving the git checkout", cwd=cwd, env=_clean_git_env() if clean_env else None)
     if r.returncode != 0 or not r.stdout.strip():
         return None
     return pathlib.Path(r.stdout.strip()).parent.resolve()
@@ -225,7 +235,7 @@ def resolve_workspace(cwd, workspace=None, feature_dir=None, task_dir=None, dead
         if path is None:
             broken.append(n)
             continue
-        if (_checkout_top(path, deadline) if path.is_dir() else None) == top or path == top:
+        if (_checkout_top(path, deadline, clean_env=True) if path.is_dir() else None) == top or path == top:
             found.append(n)
     if len(found) > 1:
         raise GitHubError(f"ambiguous: {', '.join(found)} all register {top}")
@@ -297,7 +307,7 @@ def _evaluate_token(name, cmd, repo, deadline):
     return token
 
 
-def _remote_host(url, deadline=None):
+def _remote_host(url, deadline=None, resolve_alias=True):
     """The host a remote URL names; ssh aliases and ssh.github.com resolve to the host they connect to."""
     url = url.strip()
     m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://(?:[^@/]*@)?([^/:]+)", url)
@@ -309,7 +319,7 @@ def _remote_host(url, deadline=None):
         if not m:
             return None
         host, ssh = m.group(1).lower(), True
-    if ssh and host != GITHUB_COM:
+    if ssh and resolve_alias and host != GITHUB_COM:
         if host == "ssh.github.com":
             return GITHUB_COM
         try:
@@ -385,7 +395,7 @@ def _values(flags, *names):
 def _host_of_repo_ref(ref):
     """Host a repo reference selects, or None for a bare OWNER/NAME (needs the effective host)."""
     if URL_RE.match(ref):
-        h = _remote_host(ref)
+        h = _remote_host(ref, resolve_alias=False)
         if not h:
             raise GitHubError(f"unsupported repository reference {ref!r}")
         return h

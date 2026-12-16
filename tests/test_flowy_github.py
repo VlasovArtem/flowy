@@ -378,6 +378,24 @@ class TokenHandlingTest(GhBase):
         self.assertTrue(task.exists())
 
 
+class GitEnvAndAliasTest(GhBase):
+    def test_registered_probe_ignores_caller_git_dir(self):
+        ra, rb = self.repo("a"), self.repo("b")
+        self.ws("a", ra)
+        self.ws("b", rb)
+        r = self.gh(ra, "pr", "view", "5", "-R", "o/a", env=self.env(GIT_DIR=str(ra / ".git")))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.calls()[-1]["token"], "tok-a-1")
+
+    def test_explicit_repo_url_does_not_resolve_ssh_alias(self):
+        ra = self.repo("a")
+        self.ws("a", ra)
+        make_exec(self.base / "fakebin" / "ssh", "#!/bin/sh\necho 'hostname github.com'\n")
+        r = self.gh(ra, "pr", "view", "5", "-R", "ssh://git@myalias/o/a")
+        self.assertNotEqual(r.returncode, 0)
+        self.no_gh_call()
+
+
 class HostAndCommandTest(GhBase):
     def configured(self, remote="https://github.com/o/{name}.git"):
         ra = self.repo("a", remote=remote)
@@ -531,6 +549,7 @@ class ReviewerProfileTest(unittest.TestCase):
             f"{flowy} gh issue edit 5 --add-label x", f"{flowy} gh pr view 5 && {flowy} gh pr create --head x",
             f"rtk {flowy} gh pr create --head x", "rtk gh pr create --title t", "gh pr create --title t",
             "flowy gh pr create --head x", f"{fl}/bin/flowy-issues create --title t",
+            "rtk gh api -X DELETE repos/o/a/issues/comments/1", "rtk gh api repos/o/a/issues/1/comments -f body=x",
             f"{fl}/bin/flowy-task-step ship", f"{fl}/bin/flowy-pr-post reply", f"{fl}/bin/flowy-state close",
         ]
         for c in writes:
