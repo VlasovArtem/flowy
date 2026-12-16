@@ -3,10 +3,12 @@ import fcntl
 import json
 import os
 import pathlib
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from tests.helpers import BIN
@@ -26,6 +28,18 @@ cfg = json.load(open(os.path.join(d, "gh.json")))
 pr = sys.argv[3] if sys.argv[1:3] == ["pr", "view"] else "?"
 with open(os.path.join(d, "gh_calls.jsonl"), "a") as log:
     log.write(json.dumps({"pr": pr, "gh_token": os.environ.get("GH_TOKEN")}) + "\\n")
+with open(os.path.join(d, "gh_meta.jsonl"), "a") as log:
+    lock_free = None
+    if os.environ.get("FAKE_LOCKFILE"):
+        import fcntl
+        with open(os.environ["FAKE_LOCKFILE"], "a") as lf:
+            try:
+                fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lock_free = True
+            except OSError:
+                lock_free = False
+    log.write(json.dumps({"pr": pr, "args": sys.argv[1:], "cwd": os.path.realpath(os.getcwd()),
+                          "gh_token": os.environ.get("GH_TOKEN"), "lock_free": lock_free}) + "\\n")
 c = cfg.get(pr, {})
 if c.get("run"):
     subprocess.run(c["run"], check=True)
@@ -427,7 +441,7 @@ class SyncTest(unittest.TestCase):
 
     def _run_cli(self, *args, env=None, agterm=False, cwd=None):
         e = dict(os.environ)
-        for k in ("AGTERM_ENABLED", "AGTERM_SOCKET", "FLOWY_GH_TIMEOUT", "GH_TOKEN"):
+        for k in ("AGTERM_ENABLED", "AGTERM_SOCKET", "FLOWY_GH_TIMEOUT", "GH_TOKEN", "FLOWY_WS", "GH_HOST", "GH_REPO"):
             e.pop(k, None)
         e["PATH"] = f"{self.fake}{os.pathsep}{e['PATH']}"
         e["FAKE_DIR"] = str(self.fake)
@@ -435,36 +449,47 @@ class SyncTest(unittest.TestCase):
         if agterm:
             e["AGTERM_ENABLED"] = "1"
         e.update(env or {})
-        return subprocess.run([SCRIPT, *args], capture_output=True, text=True, env=e, cwd=cwd, timeout=30)
+        home_script = pathlib.Path(self._tmp.name) / "flowyhome" / "bin" / "flowy-state"
+        script = str(home_script) if home_script.exists() else SCRIPT
+        return subprocess.run([script, *args], capture_output=True, text=True, env=e, cwd=cwd, timeout=30)
 
-    def _setup_workspace(self, ws="myws", feat="feat", token_cmd=None, token_lookup_rc=0, token_lookup_stderr=""):
+    def _setup_workspace(self, ws="myws", feat="feat", token_cmd=None, token_lookup_rc=0, token_lookup_stderr="",
+                         malformed=False):
+        """A workspace registered under a private copy of the flowy home (so the shared runner finds it), with a
+        real checkout of github.com/o/<ws> as its repo. token_lookup_rc != 0 or malformed makes flowy.yaml unreadable."""
         root = pathlib.Path(self._tmp.name)
-        ws_root = root / "workspaces" / ws
-        features_dir = ws_root / "features"
-        fdir = features_dir / feat
+        home = root / "flowyhome"
+        if not home.exists():
+            shutil.copytree(BIN, home / "bin")
+            (home / "workspaces").mkdir()
+        ws_root = home / "workspaces" / ws
+        fdir = ws_root / "features" / feat
         fdir.mkdir(parents=True, exist_ok=True)
-        (ws_root / "flowy.yaml").write_text(f"name: {ws}\n")
-        body = (
-            "#!/usr/bin/env python3\n"
-            "import os, sys\n"
-            f"if sys.argv[1:] == ['ws', 'features'] and os.environ.get('FLOWY_WS') == {ws!r}:\n"
-            f"    print({str(features_dir)!r})\n"
-            "    sys.exit(0)\n"
-            f"if sys.argv[1:] == ['ws', 'github.token_cmd'] and os.environ.get('FLOWY_WS') == {ws!r}:\n"
-            f"    if {token_lookup_rc!r} != 0:\n"
-            f"        print({token_lookup_stderr!r}, file=sys.stderr)\n"
-            f"        sys.exit({token_lookup_rc!r})\n"
-            f"    if {token_cmd!r} is None:\n"
-            "        print('github.token_cmd not set in flowy.yaml', file=sys.stderr)\n"
-            "        sys.exit(2)\n"
-            f"    print({token_cmd!r})\n"
-            "    sys.exit(0)\n"
-            "print('unknown workspace', file=sys.stderr)\n"
-            "sys.exit(2)\n"
-        )
-        p = self.fake / "flowy"
-        p.write_text(body)
-        p.chmod(p.stat().st_mode | stat.S_IEXEC)
+        repo = root / "repos" / ws
+        if not repo.exists():
+            repo.mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+            subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", f"https://github.com/o/{ws}.git"],
+                           check=True)
+        lines = [f"repo: {repo}"]
+        if token_cmd is not None:
+            lines += ["github:", "  repo: o/" + ws, f"  token_cmd: {json.dumps(token_cmd)}"]
+        text = "\n".join(lines) + "\n"
+        if token_lookup_rc != 0 or malformed:
+            text = "repo: [unclosed\n"
+        (ws_root / "flowy.yaml").write_text(text)
+        self.repos = getattr(self, "repos", {})
+        self.repos[ws] = repo.resolve()
+        # `flowy ws features` only maps <ws> <feature> to a folder; credentials go through the shared runner
+        fake_flowy = self.fake / "flowy"
+        known = {w.name: str(w / "features") for w in (home / "workspaces").iterdir()}
+        fake_flowy.write_text(
+            "#!/usr/bin/env python3\nimport os, sys\n"
+            f"known = {known!r}\n"
+            "if sys.argv[1:] == ['ws', 'features'] and os.environ.get('FLOWY_WS') in known:\n"
+            "    print(known[os.environ['FLOWY_WS']])\n    sys.exit(0)\n"
+            "sys.exit(2)\n")
+        fake_flowy.chmod(fake_flowy.stat().st_mode | stat.S_IEXEC)
         return fdir
 
     def _write_state_at(self, fdir, tasks, stage="in-progress", md=None, repo="default"):
@@ -745,6 +770,76 @@ class SyncTest(unittest.TestCase):
                 self.assertIn("pr-review", next(l for l in md_lines if l.startswith("| 1 |")))
                 self.assertIn("stalled", next(l for l in md_lines if l.startswith("| 2 |")))
 
+
+    # AC-4: the feature's own workspace credential, original repo cwd, lock-free fetch, per-task compare-and-set
+    def test_sync_uses_feature_workspace_and_preserves_timeout_and_cas(self):
+        fdir_a = self._setup_workspace("wsa", "feat", token_cmd="echo tok-a")
+        self._setup_workspace("wsb", "other", token_cmd="echo tok-b")
+        repo_a = self.repos["wsa"]
+        self._write_state_at(fdir_a, {1: {"stage": "pr-review", "pr": 401}, 2: {"stage": "pr-review", "pr": 402}},
+                             stage="in-progress", repo=str(repo_a),
+                             md=md_for([(1, "pr-review", "401"), (2, "pr-review", "402")]))
+        bump = ("import json,sys;p=sys.argv[1];s=json.load(open(p));s['tasks']['1']['note']='moved';"
+                "json.dump(s,open(p,'w'))")
+        merged = {"state": "MERGED", "mergedAt": "2026-02-01T00:00:00Z"}
+        self.gh({"401": {"out": merged, "run": [sys.executable, "-c", bump, str(fdir_a / "state.json")]},
+                 "402": {"out": merged}})
+        self._clear_logs()
+        (self.fake / "gh_meta.jsonl").unlink(missing_ok=True)
+        outside = pathlib.Path(self._tmp.name) / "elsewhere"
+        outside.mkdir()
+        r = self._run_cli("wsa", "feat", "sync", cwd=str(outside),
+                          env={"FLOWY_WS": "wsb", "FAKE_LOCKFILE": str(fdir_a / ".state.lock"),
+                               "GH_TOKEN": "ambient"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        meta = [json.loads(l) for l in (self.fake / "gh_meta.jsonl").read_text().splitlines()]
+        self.assertEqual(sorted(m["pr"] for m in meta), ["401", "402"])
+        for m in meta:
+            self.assertEqual(m["gh_token"], "tok-a")
+            self.assertEqual(m["cwd"], str(repo_a))
+            self.assertTrue(m["lock_free"], "GitHub must not be called while the state lock is held")
+        st = json.loads((fdir_a / "state.json").read_text())
+        self.assertEqual(st["tasks"]["1"]["stage"], "pr-review", "changed snapshot is not reconciled")
+        self.assertEqual(st["tasks"]["1"]["note"], "moved")
+        self.assertEqual(st["tasks"]["2"]["stage"], "merged")
+
+    def test_sync_timeout_terminates_token_command_descendants(self):
+        marker = self.fake / "descendant-ran"
+        fdir = self._setup_workspace("wsa", "feat", token_cmd=f"(sleep 1.5; touch {marker}) & sleep 30")
+        self._write_state_at(fdir, {1: {"stage": "pr-review", "pr": 411}}, repo=str(self.repos["wsa"]),
+                             md=md_for([(1, "pr-review", "411")]))
+        self.gh({"411": {"out": {"state": "MERGED", "mergedAt": "2026-02-01T00:00:00Z"}}})
+        self._clear_logs()
+        before = (fdir / "state.json").read_text()
+        start = time.monotonic()
+        r = self._run_cli("wsa", "feat", "sync", env={"FLOWY_GH_TIMEOUT": "0.5"}, cwd=self._tmp.name)
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("flowy-state:", r.stderr)
+        time.sleep(2.5)
+        self.assertFalse(marker.exists(), "the token command's descendants must be terminated")
+        self.assertFalse((self.fake / "gh_called").exists(), "gh must not run after the credential timed out")
+        st = json.loads((fdir / "state.json").read_text())
+        self.assertEqual(st["tasks"]["1"]["stage"], "pr-review")
+        self.assertEqual(json.loads(before)["tasks"], st["tasks"])
+
+    def test_sync_workspace_failures_leave_pr_facts_unknown(self):
+        secret = "ghp_unknown_facts_secret"
+        cases = [
+            ("unreadable-config", dict(malformed=True)),
+            ("token-fails", dict(token_cmd=f"echo {secret}; exit 1")),
+            ("gh-fails", dict(token_cmd=f"echo {secret}")),
+        ]
+        for label, kw in cases:
+            with self.subTest(label):
+                fdir = self._setup_workspace("wsa", f"feat_{label}", **kw)
+                self._write_state_at(fdir, {1: {"stage": "pr-review", "pr": 421}}, repo=str(self.repos["wsa"]))
+                self.gh({"421": {"rc": 1, "stderr": f"denied {secret}"}})
+                r = self._run_cli("wsa", f"feat_{label}", "sync", cwd=self._tmp.name)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertNotIn(secret, r.stdout + r.stderr)
+                self.assertNotIn(secret, (fdir / "state.json").read_text())
+                self.assertEqual(json.loads((fdir / "state.json").read_text())["tasks"]["1"]["stage"], "pr-review")
 
     # review r1
     def test_sync_closed_pr_keeps_failed_task_note(self):
