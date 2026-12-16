@@ -1,4 +1,6 @@
-"""The board's agtermctl and flowy-state calls, and the only place it writes files."""
+"""The board's agtermctl and flowy-state calls, and the only place it writes files.
+
+The one other writer is tui/headless.py, limited to tasks/<n>/.run/coordinator.{pid,log}."""
 from __future__ import annotations
 
 import contextlib
@@ -19,7 +21,7 @@ AGTERM = "agtermctl"
 SOCKET = ["--socket", os.environ["AGTERM_SOCKET"]] if os.environ.get("AGTERM_SOCKET") else []
 ME = os.environ.get("AGTERM_SESSION_ID")
 MY_WINDOW = os.environ.get("AGTERM_WINDOW_ID")
-ALLOWED_STATE_CMDS = {"sync", "release", "close", "answer", "request", "orchestrator"}
+ALLOWED_STATE_CMDS = {"sync", "release", "close", "answer", "request", "orchestrator", "request-done", "task"}
 ADDRESS_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]*")
 NEED_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")  # flowy-state's rule for need ids
 BRIEF_KINDS = {"answer", "request", "review"}

@@ -1,0 +1,347 @@
+"""Starting a task headless from the board outside agterm (key `s`, tui/headless.py)."""
+import contextlib
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+from tests.board_case import BoardCase
+from tests.helpers import ROOT, write
+from tests.test_board_screens import (agterm, board, notes, open_task, screen_name, screen_text, settle,
+                                      state_result, workspaces)
+
+sys.path.insert(0, str(ROOT / "tui"))
+import headless  # noqa: E402
+
+PLAN = ("# Plan\n\n## Tasks\n\n| # | Title | Deps | Base | Review | Branch |\n|---|---|---|---|---|---|\n"
+        "| 2 | a | - | main | standard | feature/x/2-a |\n")
+BRANCH = "feature/x/2-a"
+
+
+class FakePopen:
+    """Records args and kwargs; pid 4242."""
+    pid = 4242
+
+    def __init__(self, args, **kwargs):
+        self.args, self.kwargs = args, kwargs
+
+
+class Launch:
+    """A feature dir F with task 2, and the mocks around the headless start."""
+
+    def __init__(self, case, st_dir=None):
+        tmp = tempfile.TemporaryDirectory()
+        case.addCleanup(tmp.cleanup)
+        self.root = pathlib.Path(tmp.name).resolve()
+        self.F = self.root / "feat"
+        self.T = self.F / "tasks" / "2"
+        self.T.mkdir(parents=True)
+        (self.F / "1_plan.md").write_text(PLAN, encoding="utf-8")
+        self.worktree = self.root / "wt"
+        self.worktree.mkdir()
+        self.st = {"_dir": st_dir or self.F, "_ws": "alpha", "feature": "feat",
+                   "tasks": {"2": {"branch": BRANCH, "base": "main"}}}
+        self.runs, self.popens, self.state_calls, self.pid_seen = [], [], [], []
+        self.run_results = {}  # "worktree" / "fill" -> CompletedProcess
+        self.popen_error = None
+        self.pid_file = self.T / ".run" / "coordinator.pid"
+
+    def run(self, argv, **kwargs):
+        self.runs.append((list(argv), kwargs))
+        step = "worktree" if str(argv[0]).endswith("flowy-task-step") else "fill"
+        if step in self.run_results:
+            return self.run_results[step]
+        return subprocess.CompletedProcess(argv, 0, f"creating\n{self.worktree}\n" if step == "worktree" else "", "")
+
+    def popen(self, args, **kwargs):
+        if self.popen_error:
+            raise self.popen_error
+        self.popens.append(FakePopen(args, **kwargs))
+        return self.popens[-1]
+
+    def state(self, fdir, cmd, *args, **kwargs):
+        self.state_calls.append((fdir, cmd, *args))
+        self.pid_seen.append(self.pid_file.exists())
+        return state_result()
+
+    @contextlib.contextmanager
+    def patched(self):
+        with mock.patch.object(headless.subprocess, "run", side_effect=self.run), \
+                mock.patch.object(headless.subprocess, "Popen", side_effect=self.popen), \
+                mock.patch.object(agterm, "run_flowy_state", side_effect=self.state):
+            yield
+
+    def start(self, rid="r5"):
+        with self.patched():
+            return headless.start_headless(self.st, 2, rid)
+
+    def stages(self):
+        return [c for c in self.state_calls if c[1] == "stage"]
+
+
+class HeadlessTests(unittest.TestCase):
+    def test_headless_launch_argv_cwd_env(self):
+        bin_ = pathlib.Path(agterm.ROOT)
+        for relative in (False, True):
+            with self.subTest(relative=relative):
+                launch = Launch(self)
+                cwd = os.getcwd()
+                if relative:
+                    os.chdir(launch.root)
+                    self.addCleanup(os.chdir, cwd)
+                    launch.st["_dir"] = pathlib.Path("feat")
+                try:
+                    self.assertEqual(launch.start(), (True, ""))
+                finally:
+                    os.chdir(cwd)
+                F, T = launch.F, launch.T
+                self.assertEqual([argv for argv, _ in launch.runs], [
+                    [str(bin_ / "bin" / "flowy-task-step"), "worktree", "--task-dir", str(T)],
+                    [str(bin_ / "skills" / "flowy-task" / "scripts" / "fill.sh"),
+                     str(bin_ / "skills" / "flowy-task" / "coordinator.md"), str(T / ".run" / "coordinator.md"),
+                     f"TASK_DIR={T}", f"FEATURE_DIR={F}", "N=2", f"BRANCH={BRANCH}", "BASE=main",
+                     "REVIEW=standard", "ORCH=headless"]])
+                self.assertEqual(len(launch.popens), 1)
+                popen = launch.popens[0]
+                self.assertEqual(popen.args, [
+                    str(bin_ / "bin" / "flowy-spawn"), "--headless", "--cwd", str(launch.worktree), "--name",
+                    "feat#2", "--role", "coordinator", "--step", "task-coordinator", "--profile", "coordinator",
+                    "--brief", str(T / ".run" / "coordinator.md")])
+                self.assertEqual(str(popen.kwargs["cwd"]), str(launch.worktree))
+                self.assertIs(popen.kwargs["stdin"], subprocess.DEVNULL)
+                envs = [kwargs.get("env") for _, kwargs in launch.runs] + [popen.kwargs["env"]]
+                for env in envs:
+                    self.assertIsNotNone(env)
+                    self.assertEqual(env["FLOWY_TASK_DIR"], str(T))
+                    self.assertTrue(os.path.isabs(env["FLOWY_TASK_DIR"]))
+                    self.assertEqual(env["FLOWY_WS"], "alpha")
+                self.assertEqual(launch.stages(), [])
+
+    def test_headless_detached_pid(self):
+        launch = Launch(self)
+        self.assertEqual(launch.start(), (True, ""))
+        kwargs = launch.popens[0].kwargs
+        self.assertIs(kwargs["start_new_session"], True)
+        log = kwargs["stdout"]
+        self.assertEqual(pathlib.Path(log.name), launch.T / ".run" / "coordinator.log")
+        self.assertEqual(log.mode, "ab")
+        self.assertTrue(kwargs["stderr"] is log or kwargs["stderr"] == subprocess.STDOUT)
+        self.assertTrue(log.closed, "the parent closes its copy of the log")
+        self.assertEqual(launch.pid_file.read_text(encoding="utf-8").strip(), "4242")
+        self.assertEqual(launch.state_calls, [(launch.F, "request-done", "r5")])
+        self.assertEqual(launch.pid_seen, [True], "request-done runs after the pid file exists")
+
+    def test_headless_status_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            T = pathlib.Path(tmp)
+            run = T / ".run"
+            run.mkdir()
+            self.assertIsNone(headless.headless_status(T))
+            self.assertIsNone(headless.headless_alive(T))
+            with mock.patch.object(headless.os, "kill") as kill:
+                (run / "coordinator.pid").write_text("4242\n", encoding="utf-8")
+                self.assertEqual(headless.headless_status(T), "running headless (pid 4242)")
+                self.assertEqual(headless.headless_alive(T), 4242)
+                kill.assert_called_with(4242, 0)
+                (run / "questions.md").write_text("q\n", encoding="utf-8")
+                self.assertEqual(headless.headless_status(T), f"questions waiting: {T}/.run/questions.md")
+                (run / "status").write_text("DONE pr=https://x/1\nmore\n", encoding="utf-8")
+                self.assertEqual(headless.headless_status(T), "DONE pr=https://x/1")
+                (run / "status").unlink()
+                (run / "questions.md").unlink()
+                kill.side_effect = ProcessLookupError
+                self.assertEqual(headless.headless_status(T), "exited without status, see coordinator.log")
+                self.assertIsNone(headless.headless_alive(T))
+                kill.side_effect = PermissionError
+                self.assertEqual(headless.headless_alive(T), 4242)
+                kill.side_effect = None
+                (run / "coordinator.pid").write_text("not a pid", encoding="utf-8")
+                self.assertEqual(headless.headless_status(T), "exited without status, see coordinator.log")
+                self.assertIsNone(headless.headless_alive(T))
+                (run / "coordinator.pid").unlink()
+                self.assertIsNone(headless.headless_status(T))
+
+    def test_headless_launch_failure(self):
+        cases = [("worktree", "branch is checked out elsewhere", 0),
+                 ("worktree-stderr", "stderr only failure", 0),
+                 ("fill", "fill exploded", 0),
+                 ("popen", "flowy-spawn", 1)]
+        for step, text, popens in cases:
+            with self.subTest(step=step):
+                launch = Launch(self)
+                if step == "popen":
+                    launch.popen_error = FileNotFoundError("flowy-spawn")
+                elif step == "worktree":
+                    launch.run_results[step] = subprocess.CompletedProcess(
+                        [], 1, f"WORKTREE-BLOCKED {text}\ndetail line\n", "")
+                elif step == "worktree-stderr":
+                    launch.run_results["worktree"] = subprocess.CompletedProcess([], 1, "", text)
+                else:
+                    launch.run_results[step] = subprocess.CompletedProcess([], 1, "", text)
+                ok, error = launch.start()
+                self.assertFalse(ok)
+                self.assertIn(text, error)
+                if step == "worktree":
+                    self.assertIn("WORKTREE-BLOCKED", error)
+                    self.assertIn("detail line", error)
+                self.assertEqual(len(launch.popens), 0)
+                self.assertFalse(launch.pid_file.exists())
+                self.assertIn((launch.F, "request-done", "r5"), launch.state_calls)
+                notes_ = [c for c in launch.state_calls if c[1] == "task"]
+                self.assertEqual(len(notes_), 1)
+                self.assertEqual(notes_[0][:3], (launch.F, "task", "2"))
+                self.assertTrue(notes_[0][3].startswith("note="))
+                self.assertIn(text, notes_[0][3])
+                self.assertNotIn("\n", notes_[0][3])
+                self.assertEqual(launch.stages(), [])
+                if step != "popen":
+                    self.assertEqual(len(launch.runs), 2 if step == "fill" else 1)
+
+    def test_headless_pid_write_failure_kills_group(self):
+        launch = Launch(self)
+        with mock.patch.object(pathlib.Path, "write_text", side_effect=OSError("disk full")), \
+                mock.patch.object(headless.os, "killpg") as killpg:
+            ok, error = launch.start()
+        self.assertFalse(ok)
+        self.assertIn("disk full", error)
+        killpg.assert_called_once_with(4242, signal.SIGTERM)
+        self.assertIn((launch.F, "request-done", "r5"), launch.state_calls)
+        self.assertEqual([c[1] for c in launch.state_calls if c[1] == "task"], ["task"])
+        self.assertEqual(launch.stages(), [])
+
+    def test_headless_clears_stale_pr(self):
+        launch = Launch(self)
+        launch.st["tasks"]["2"]["pr"] = "https://x/1"
+        order = []
+        launch.state_calls = order
+        real = launch.popen
+        launch.popen = lambda a, **k: (order.append("popen"), real(a, **k))[1]
+        self.assertEqual(launch.start(), (True, ""))
+        self.assertEqual(order[:2], [(launch.F, "task", "2", "pr="), "popen"])
+        launch = Launch(self)
+        self.assertEqual(launch.start(), (True, ""))
+        self.assertEqual([c for c in launch.state_calls if c[1] == "task"], [])
+        launch = Launch(self)
+        launch.st["tasks"]["2"]["pr"] = "https://x/1"
+        launch.state = lambda f, cmd, *a, **k: (launch.state_calls.append((f, cmd, *a)),
+                                                state_result("", 1, "no"))[1]
+        ok, error = launch.start()
+        self.assertFalse(ok)
+        self.assertEqual(launch.popens, [])
+
+    def test_headless_failure_request_done_fails(self):
+        launch = Launch(self)
+        launch.popen_error = FileNotFoundError("flowy-spawn")
+        launch.state = lambda f, cmd, *a, **k: (launch.state_calls.append((f, cmd, *a)),
+                                                state_result("", 1 if cmd == "request-done" else 0, "bad"))[1]
+        ok, error = launch.start()
+        self.assertFalse(ok)
+        self.assertIn("flowy-spawn", error)
+        self.assertTrue(error.endswith("; request r5 still open"), error)
+
+    def test_headless_request_done_fails_after_launch(self):
+        launch = Launch(self)
+        launch.state = lambda f, cmd, *a, **k: (launch.state_calls.append((f, cmd, *a)),
+                                                state_result("", 1, "locked"))[1]
+        ok, text = launch.start()
+        self.assertTrue(ok)
+        self.assertIn("request r5 not closed", text)
+        self.assertIn("locked", text)
+        self.assertEqual([c for c in launch.state_calls if c[1] == "task"], [])
+
+    def test_headless_garbage_pid_reads_dead(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            T = pathlib.Path(tmp)
+            (T / ".run").mkdir()
+            pid = T / ".run" / "coordinator.pid"
+            for data in (b"\xff\xfe\x00", b"9" * 40):
+                with self.subTest(data=data):
+                    pid.write_bytes(data)
+                    self.assertIsNone(headless.headless_alive(T))
+                    self.assertEqual(headless.headless_status(T), headless.DEAD)
+
+
+def spec(tasks):
+    return {"alpha": {"feat": {"stage": "in-progress", "tasks": tasks, "requests": []}}}
+
+
+@unittest.skipIf(board is None, "textual is not installed")
+class HeadlessScreenTests(BoardCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        child = subprocess.Popen(["true"])
+        child.wait()
+        self.dead_pid = child.pid  # reaped: nothing runs under it
+
+    def patch_start(self):
+        stack = [mock.patch.object(agterm, "run_flowy_state", return_value=state_result("r9\n")),
+                 mock.patch.object(headless.subprocess, "Popen")]
+        started = [p.start() for p in stack]
+        for p in stack:
+            self.addCleanup(p.stop)
+        return started
+
+    async def test_headless_already_running(self):
+        with workspaces(spec({"2": {"stage": "todo", "title": "second"}})) as root:
+            run_dir = root / "alpha/features/feat/tasks/2/.run"
+            write(root, "alpha/features/feat/tasks/2/.run/coordinator.pid", str(os.getpid()))
+            state, popen = self.patch_start()
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_task(pilot, "2")
+                self.assertIn(f"running headless (pid {os.getpid()})", screen_text(pilot.app))
+                await pilot.press("s")
+                await settle(pilot)
+                self.assertTrue([n for n in pilot.app._notifications if "already running" in n.message],
+                                notes(pilot.app))
+                self.assertEqual(screen_name(pilot.app), "TaskScreen")
+                state.assert_not_called()
+                popen.assert_not_called()
+                (run_dir / "coordinator.pid").write_text(str(self.dead_pid), encoding="utf-8")
+                await pilot.press("s")
+                await settle(pilot)
+                self.assertEqual(screen_name(pilot.app), "StartDialog")
+                state.assert_not_called()
+                popen.assert_not_called()
+
+    async def test_start_outside_agterm_uses_headless(self):
+        for ok, error in ((True, ""), (False, "boom: no worktree"), (True, "request r9 not closed: x")):
+            with self.subTest(ok=ok, error=error), workspaces(spec({"2": {"stage": "todo", "title": "second"}})):
+                threads = []
+
+                def fake_start(st, n, rid):
+                    threads.append(threading.current_thread())
+                    return ok, error
+
+                with mock.patch("screens.task.record_request", return_value=("r9", "")) as record, \
+                        mock.patch.object(headless, "start_headless", side_effect=fake_start) as start:
+                    async with board.Board().run_test(size=(160, 50)) as pilot:
+                        await open_task(pilot, "2")
+                        await pilot.press("s")
+                        await settle(pilot)
+                        self.assertEqual(screen_name(pilot.app), "StartDialog")
+                        pilot.app.screen.query_one("#confirm").press()
+                        await settle(pilot)
+                        record.assert_called_once()
+                        self.assertEqual(record.call_args.args[1:], ("start-task", {"task": 2, "force": False}))
+                        start.assert_called_once()
+                        self.assertEqual(start.call_args.args[1:], (2, "r9"))
+                        self.assertNotEqual(threads[0], threading.main_thread())
+                        message = "task 2 started headless" if ok else error
+                        if ok and error:
+                            message = f"task 2 started headless, but {error}"
+                        found = [n for n in pilot.app._notifications if message in n.message]
+                        self.assertTrue(found, notes(pilot.app))
+                        warned = ok and error
+                        self.assertEqual(found[0].severity,
+                                         "warning" if warned else "information" if ok else "error")
+                        if warned:
+                            self.assertIn(error, found[0].message)
+
+
+if __name__ == "__main__":
+    unittest.main()
