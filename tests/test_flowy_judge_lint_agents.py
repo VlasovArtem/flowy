@@ -77,6 +77,10 @@ class FlowyJudgeAgentsTest(JudgeLintAgentsBase):
         self.assertEqual((code, out), (0, ["yes 0.85"]), err)
         (call,) = fake_calls(self.agy)
         self.assertIn("-p", call["argv"])
+        self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "m-agy")
+        for flag in ("--sandbox", "--disable-slash-commands"):
+            self.assertIn(flag, call["argv"])
+        self.assertEqual(call["argv"][call["argv"].index("--mode") + 1], "plan")
         self.assertTrue(any("some state" in a and "is it ok?" in a for a in call["argv"]), call["argv"])
 
     def test_judge_unparsable_codex_answer_is_unsure(self):
@@ -187,6 +191,10 @@ class FlowySpecLintAgentsTest(JudgeLintAgentsBase):
         self.assertEqual(code, 1, err)
         (call,) = fake_calls(self.agy)
         self.assertIn("-p", call["argv"])
+        self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "m-agy")
+        for flag in ("--sandbox", "--disable-slash-commands"):
+            self.assertIn(flag, call["argv"])
+        self.assertEqual(call["argv"][call["argv"].index("--mode") + 1], "plan")
         self.assertTrue(any("**AC-1** a" in a for a in call["argv"]))
         self.assertEqual(self.result()["findings"], FINDING)
 
@@ -209,6 +217,29 @@ class FlowySpecLintAgentsTest(JudgeLintAgentsBase):
         self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "m-fb")
         self.assertIn("fallback spec-lint: codex -> claude", err)
         self.assertEqual(self.result()["model"], "m-fb")
+
+    def test_spec_lint_codex_fallback_without_fallback_model(self):
+        # a claude-configured lint with `fallback: codex` and no fallback_model: codex gets its own default
+        # model (never None, never a Claude model), and the Claude default applies when claude is the fallback
+        self.configure(provider="claude", model="m-claude", fallback="codex")
+        self.set_answer(self.claude, "", code=1)
+        self.set_answer(self.codex, "[]")
+        code, _, err = self.lint()
+        self.assertEqual(code, 0, err)
+        (call,) = fake_calls(self.codex)
+        self.assertNotIn("None", call["argv"])
+        self.assertNotIn("m-claude", call["argv"])
+        self.assertNotIn("claude-haiku-5-5", call["argv"])
+        self.assertEqual(call["argv"][:2], ["exec", "-m"])
+
+    def test_spec_lint_codex_without_model_uses_codex_default(self):
+        self.configure(provider="codex")
+        self.set_answer(self.codex, "[]")
+        code, _, err = self.lint()
+        self.assertEqual(code, 0, err)
+        (call,) = fake_calls(self.codex)
+        self.assertNotIn("claude-haiku-5-5", call["argv"])
+        self.assertNotIn("None", call["argv"])
 
     def test_spec_lint_configured_codex_falls_back_to_claude(self):
         self.configure(provider="codex", model="m-codex", fallback_model="m-fb")

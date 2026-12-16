@@ -431,6 +431,35 @@ class FlowyReviewRunTest(unittest.TestCase):
         self.assertEqual(self.profiles_used(), ["comprehensive"])
         self.assertEqual(self.agent_profile("standard", {}, {}), ("comprehensive", None))
 
+    def test_followup_round_honours_agent_override(self):
+        self.assertEqual(self.agent_profile("heavy", {}, {"FLOWY_AGENT": "codex"}), ("codex-only", "codex"))
+        self.assertEqual(self.agent_profile("heavy", {}, {}), ("expert", None))
+        mod = load_review_module()
+        env = {"HOME": str(self.home), "FLOWY_AGENT": "codex"}
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / ".config")}):
+            self.assertEqual(mod.agent_profile("heavy", {}, env, followup=True), ("codex-only", "codex"))
+            cfg = {"revmux": {"profiles_by_agent": {"codex": {"followup": "fx"}}}}
+            self.assertEqual(mod.agent_profile("heavy", cfg, env, followup=True), ("fx", "codex"))
+            self.assertEqual(mod.agent_profile("heavy", {}, {"HOME": env["HOME"]}, followup=True), ("final", None))
+        self.summary_path = self.task_dir / ".run" / "revmux-r2.json"
+        r, summary = self.run_real("--level", "heavy", "--round", "r2", "--range", "abc123..HEAD",
+                                   **self.agent_env(FLOWY_AGENT="codex"))
+        self.assert_ok(r, summary)
+        self.assertEqual((summary["profile"], summary["agent"]), ("codex-only", "codex"))
+        self.assertEqual(self.profiles_used(), ["codex-only"])
+
+    def test_followup_without_override_and_bad_level_with_profile(self):
+        self.summary_path = self.task_dir / ".run" / "revmux-r2.json"
+        r, summary = self.run_real("--level", "heavy", "--round", "r2", "--range", "abc123..HEAD", **self.agent_env())
+        self.assert_ok(r, summary)
+        self.assertEqual(self.profiles_used(), ["final"])
+        self.assertIsNone(summary.get("agent"))
+        # an explicit --profile does not validate the level
+        self.reset_run()
+        self.summary_path = self.task_dir / ".run" / "revmux-r1.json"
+        r, summary = self.run_real("--level", "bogus", "--profile", "expert", **self.agent_env())
+        self.assert_ok(r, summary)
+
     def test_explicit_profile_wins_over_agent(self):
         r, summary = self.run_real("--level", "standard", "--profile", "expert",
                                    **self.agent_env(FLOWY_AGENT="codex"))

@@ -156,10 +156,21 @@ def fail(msg):
 def command(provider, model, prompt):
     """(argv, stdin) of one provider's run; the prompt goes on stdin except for agy's print mode."""
     if provider == "claude":
-        return [os.environ.get("FLOWY_CLAUDE_BIN", "claude"), "-p", "--model", model, "--tools", ""], prompt
+        return [os.environ.get("FLOWY_CLAUDE_BIN", "claude"), "-p", *(["--model", model] if model else []),
+                "--tools", ""], prompt
     if provider == "codex":
-        return [os.environ.get("FLOWY_CODEX_BIN", "codex"), "exec", "-m", model, "-"], prompt
-    return [os.environ.get("FLOWY_AGY_BIN", "agy"), "-p", prompt], None
+        return [os.environ.get("FLOWY_CODEX_BIN", "codex"), "exec", *(["-m", model] if model else []), "-"], prompt
+    return [os.environ.get("FLOWY_AGY_BIN", "agy"), *(["--model", model] if model else []),
+            "--sandbox", "--mode", "plan", "--disable-slash-commands", "-p", prompt], None
+
+
+def default_model(provider):
+    """The role's default model for a provider (claude -> the small DEFAULT_MODEL), '' when it has none."""
+    if provider == "claude":
+        return DEFAULT_MODEL
+    sys.path.insert(0, str(FL / "bin"))
+    import flowy_agents
+    return flowy_agents.role_model_default("spec_lint", provider)
 
 
 def attempt(provider, model, prompt, acs, d):
@@ -190,7 +201,7 @@ def main():
     d = pathlib.Path(a.dir)
     cfg = role_config(yaml_path(d.resolve()))
     provider = a.provider or cfg.get("provider") or "claude"
-    model = a.model or cfg.get("model") or DEFAULT_MODEL
+    model = a.model or cfg.get("model") or default_model(provider)
     if provider == "none":
         print("SKIP agents.spec_lint.provider is none")
         return 0
@@ -204,7 +215,7 @@ def main():
             tries.append((provider, cfg.get("fallback_model") or model))
     extra = cfg.get("fallback") or "claude"
     if extra not in [t[0] for t in tries] and extra in RUNNERS:
-        tries.append((extra, cfg.get("fallback_model") or (DEFAULT_MODEL if extra == "claude" else None)))
+        tries.append((extra, cfg.get("fallback_model") or default_model(extra)))
     try:
         spec = (d / "0_specs.md").read_text()
     except OSError as e:

@@ -9,12 +9,12 @@ Prints `yes <p>`, `no <p>` or `unsure <p>` (p = probability of yes); with --choi
 or `unsure <confidence>`. Exit: 0 yes (or a confident choice), 1 no, 2 unsure or error. An `unsure`
 always means: decide as you would without the judge.
 
-Config (flowy.yaml): agents.judge = {provider: jev | claude, model, yes: 0.7, no: 0.3, fallback: claude,
+Config (flowy.yaml): agents.judge = {provider: jev | claude | codex | agy, model, yes: 0.7, no: 0.3, fallback: claude,
 fallback_model, key_env: TYPESAFE_API_KEY}. Providers:
   jev     TypeSafe Jev (POST https://api.typesafe.ai/v1/systemone, Noul / Choice). Sends the context to TypeSafe.
   claude  `claude -p` on a small model (default claude-haiku-5-5).
   codex   `codex exec -m <model> -` (prompt on stdin), $FLOWY_CODEX_BIN.
-  agy     `agy -p <prompt>` (print mode), $FLOWY_AGY_BIN.
+  agy     `agy [--model M] --sandbox --mode plan --disable-slash-commands -p <prompt>` (print mode), $FLOWY_AGY_BIN.
 FLOWY_AGENT=<codex|codex_1|agy|...> runs the judge on that provider first; on failure the configured
 provider (with fallback_model) is tried, then `fallback`, and `fallback judge: <from> -> <to>` goes to stderr.
 Each judgement is appended to $FLOWY_TASK_DIR/judge.log when FLOWY_TASK_DIR is set."""
@@ -156,7 +156,9 @@ def codex(model, state, q, choices, crit, key_env):
 
 def agy(model, state, q, choices, crit, key_env):
     prompt, _ = build_prompt(state, q, choices, crit)
-    return parse_answer(run_cli("agy", [os.environ.get("FLOWY_AGY_BIN", "agy"), "-p", prompt], None), choices)
+    cmd = [os.environ.get("FLOWY_AGY_BIN", "agy")] + (["--model", model] if model else []) + \
+        ["--sandbox", "--mode", "plan", "--disable-slash-commands", "-p", prompt]
+    return parse_answer(run_cli("agy", cmd, None), choices)
 
 
 PROVIDERS = {"jev": jev, "claude": claude, "codex": codex, "agy": agy}
