@@ -4,6 +4,10 @@ Prints the result of each call; branch, ship and state record progress in state.
 
   flowy-task-step branch --task-dir <dir> [--branch B] [--base B] [--repo DIR]
       switch to the task branch (created from origin/<base>), task stage -> implementation
+  flowy-task-step worktree --task-dir <dir> [--base B] [--repo DIR]
+      one git worktree per task at <workspaces>/.worktrees/<ws>-<feature>-<n> on the task branch (from origin/<base>,
+      or the existing branch), the workspace commands.generate steps run there once; records tasks.<n>.worktree and
+      prints the path (idempotent). The developer's checkout is never switched
   flowy-task-step ship --task-dir <dir> [--title T] [--body-file F | --body T] [--base B] [--assignee U]
                        [--repo DIR] [--no-cost]
       push, open a draft PR with gh, task stage -> pr-review with pr=<N>; first the gate (below) on HEAD's tree:
@@ -26,6 +30,8 @@ to stage=blocked with a one-line note and exits 1. Both block before touching th
 repo dir is missing, or the task branch is missing, not a literal name, differs between --branch, the plan
 and state.json, or is protected, ignoring case (the base, git.base/git.integration of the workspace
 flowy.yaml, main without that file).
+worktree result: the path (exit 0), or `WORKTREE-BLOCKED <short>` and the detail (exit 1) without marking the task
+blocked; on a closed task it exits as branch does.
 ship pushes only the task branch (no tags) and only while it is checked out. Except on a closed task: branch and ship exit 1 with
 `task <n> is closed` on stderr, print no result line and leave the stage unchanged.
 
@@ -284,6 +290,89 @@ def cmd_branch(ctx, branch, base):
         fields.append(f"session={os.environ['AGTERM_SESSION_ID']}")
     set_state(ctx, *fields)
     print(f"BRANCH-OK branch={branch} base={base}")
+
+
+def worktrees(repo):
+    """{resolved path: branch ref or None} of `git worktree list --porcelain`."""
+    code, out, err = run(["git", "worktree", "list", "--porcelain"], repo)
+    if code:
+        return None, err
+    found, path = {}, None
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            path = pathlib.Path(line[9:]).resolve()
+            found[path] = None
+        elif line.startswith("branch ") and path is not None:
+            found[path] = line[7:]
+    return found, ""
+
+
+def cmd_worktree(ctx, base):
+    ctx["no_state"] = True
+    base = base or ctx["plan"].get("base") or ctx["task_state"].get("base")
+    refuse_closed(ctx)
+    branch = resolve_branches(ctx, "WORKTREE", base)
+    repo = ctx["repo_dir"]
+    feature_dir = ctx["feature_dir"]
+    if feature_dir.parent.name != "features":
+        blocked(ctx, "WORKTREE", "workspace not found", f"feature folder is not under <workspace>/features: {feature_dir}", "")
+    ws_dir = feature_dir.parent.parent
+    feature = re.sub(r"[^A-Za-z0-9._-]", "_", ctx["plan"].get("feature") or feature_dir.name)
+    path = (ws_dir.parent / ".worktrees" / f"{ws_dir.name}-{feature}-{ctx['task_n']}").resolve()
+    code, _, err = run(["git", "fetch", "origin"], repo)
+    if code:
+        blocked(ctx, "WORKTREE", "git fetch failed", "git fetch failed", err)
+    listed, err = worktrees(repo)
+    if listed is None:
+        blocked(ctx, "WORKTREE", "git worktree list failed", "git worktree list failed", err)
+    ref = f"refs/heads/{branch}"
+    created = False
+    if path in listed:
+        if listed[path] != ref:
+            on = (listed[path] or "a detached HEAD").removeprefix("refs/heads/")
+            blocked(ctx, "WORKTREE", "wrong branch in worktree",
+                    f"wrong branch in worktree {path}: on {on}, expected {branch}: git worktree remove {path}", "")
+    else:
+        if path.exists():
+            blocked(ctx, "WORKTREE", "path exists", f"path exists and is not a worktree of {repo}: {path}", "")
+        for other, other_ref in listed.items():
+            if other_ref == ref:
+                blocked(ctx, "WORKTREE", "branch checked out elsewhere",
+                        f"branch {branch} is checked out in {other}", "")
+        exists = run(["git", "show-ref", "--verify", "--quiet", ref], repo)[0] == 0
+        path.parent.mkdir(parents=True, exist_ok=True)
+        cmd = (["git", "worktree", "add", str(path), branch] if exists
+               else ["git", "worktree", "add", "-b", branch, str(path), f"origin/{base}"])
+        code, _, err = run(cmd, repo)
+        if code:
+            blocked(ctx, "WORKTREE", "git worktree add failed", "git worktree add failed", err)
+        created = True
+    if created:
+        generate_worktree(ctx, ws_dir, path)
+    set_state(ctx, f"worktree={path}")
+    print(path)
+
+
+def generate_worktree(ctx, ws_dir, path):
+    """Run the workspace's commands.generate steps in the new worktree; remove it when one fails."""
+    config = ws_dir / "flowy.yaml"
+    if not config.is_file():
+        return
+    code, out, err = run(["yq", "-r", ".commands.generate // [] | .[].name", str(config)], path)
+    if code:
+        run(["git", "worktree", "remove", "--force", str(path)], ctx["repo_dir"])
+        blocked(ctx, "WORKTREE", "workspace config", "workspace config: yq failed, fix flowy.yaml", err)
+    env = {k: v for k, v in os.environ.items() if k != "FLOWY_TASK_DIR"}
+    for name in filter(None, out.splitlines()):
+        r = subprocess.run([str(HERE / "flowy-run"), name], cwd=path, env=env, capture_output=True, text=True)
+        if r.returncode:
+            sys.stderr.write(r.stdout + r.stderr)
+            run(["git", "worktree", "remove", "--force", str(path)], ctx["repo_dir"])
+            blocked(ctx, "WORKTREE", f"generate step {name} failed", f"generate step {name} failed", "")
+    code, out, _ = run(["git", "status", "--porcelain", "--untracked-files=no"], path)
+    if out.strip():
+        print(f"flowy-task-step: warning: generate left tracked changes in {path}; branch will block on a dirty tree",
+              file=sys.stderr)
 
 
 def check_gate(ctx, base, rev=None):
@@ -599,13 +688,13 @@ def main():
     ap = argparse.ArgumentParser(prog="flowy-task-step", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("branch", "ship", "state", "commit", "gate", "red"):
+    for name in ("branch", "worktree", "ship", "state", "commit", "gate", "red"):
         p = sub.add_parser(name)
         p.add_argument("--task-dir", default=os.environ.get("FLOWY_TASK_DIR"))
         p.add_argument("--feature-dir")
         if name != "state":
             p.add_argument("--repo")
-        if name in ("branch", "ship", "gate"):
+        if name in ("branch", "worktree", "ship", "gate"):
             p.add_argument("--base")
         if name == "branch":
             p.add_argument("--branch")
@@ -635,6 +724,8 @@ def main():
         cmd_state(ctx, a.stage, " ".join(a.note))
     elif a.cmd == "branch":
         cmd_branch(ctx, a.branch, a.base)
+    elif a.cmd == "worktree":
+        cmd_worktree(ctx, a.base)
     elif a.cmd == "gate":
         cmd_gate(ctx, a.base)
     elif a.cmd == "red":

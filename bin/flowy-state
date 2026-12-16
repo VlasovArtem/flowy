@@ -13,7 +13,7 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
   link [issue=<n>] [repo=<owner/name>] [--force]
                                                record the feature's GitHub issue / repo (github_repo is
                                                resolved from the workspace when unset); --force overwrites
-  task <n> key=value ...                       set task fields: stage title issue pr branch base session note
+  task <n> key=value ...                       set task fields: stage title issue pr branch base session note worktree
                                                (pr accepts a number or a GitHub PR URL; issue/pr "" clears)
                                                task stages: todo implementation ai-review pr-review
                                                testing release-ready merged released failed blocked
@@ -84,7 +84,7 @@ TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "r
 TERMINAL_TASK = ("merged", "released", "closed")
 PHASES = ["specs", "plan", "approved", "running", "waiting-review", "fixing", "merged", "synced", "done"]
 MD_COLUMNS = ["Task", "Phase", "Branch", "PR", "Validation", "Review", "Cost"]
-TASK_FIELDS = {"stage", "title", "issue", "pr", "branch", "base", "session", "note"}
+TASK_FIELDS = {"stage", "title", "issue", "pr", "branch", "base", "session", "note", "worktree"}
 KNOWN_COMMANDS = {
     "init", "orchestrator", "coordinator", "session", "stage", "link",
     "task", "stall-branch", "phase", "need", "done", "release", "close", "sync", "show",

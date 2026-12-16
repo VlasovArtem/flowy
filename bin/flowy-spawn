@@ -11,6 +11,7 @@
 #                 the workspace adds its own entries from `permissions.<profile>` (build and test tools)
 #   --exec        a plain script session, no model (agterm only; rejected with --headless)
 #   --top         a top-level session after this one (its companions nest under it), not a companion
+#   --cwd DIR     run the session in DIR (a task worktree) instead of the git toplevel of the current directory
 #   --dry-run     print the launch script instead of starting the session
 #   --headless    run a synchronous `claude -p` session in harness mode, logging to .run/coordinator.log
 #   --resume ID   resume an existing headless Claude session ID (with --prompt or --brief)
@@ -18,7 +19,7 @@
 set -eu
 FL=${${(%):-%x}:A:h:h}
 name= model= role= provider= effort= step= brief= cmd= top=0 dry=0 profile=custom
-headless=0 resume= prompt_text=
+headless=0 resume= prompt_text= cwd=
 allow=()
 while (( $# )); do
   case $1 in
@@ -26,7 +27,7 @@ while (( $# )); do
     --step) step=$2; shift 2 ;; --brief) brief=$2; shift 2 ;;
     --exec) cmd=$2; shift 2 ;; --top) top=1; shift ;; --dry-run) dry=1; shift ;;
     --headless) headless=1; shift ;; --resume) resume=$2; shift 2 ;; --prompt) prompt_text=$2; shift 2 ;;
-    --profile) profile=$2; shift 2 ;; --allow) allow+=("$2"); shift 2 ;;
+    --cwd) cwd=$2; shift 2 ;; --profile) profile=$2; shift 2 ;; --allow) allow+=("$2"); shift 2 ;;
     *) echo "flowy-spawn: unknown arg $1" >&2; exit 2 ;;
   esac
 done
@@ -39,8 +40,14 @@ if (( ! dry && ! headless )); then
   rt=$("$FL/bin/flowy" runtime 2>&1) || { echo "flowy-spawn: $rt" >&2; exit 3; }
   [[ $rt == agterm ]] || { echo "flowy-spawn: runtime is $rt: companions need agterm; use a subagent (docs/runtime.md)" >&2; exit 3; }
 fi
-repo=$(git rev-parse --show-toplevel)
-task=$(cd "$repo" && cd "$FLOWY_TASK_DIR" && pwd)
+FLOWY_TASK_DIR=${FLOWY_TASK_DIR:A}
+if [[ -n $cwd ]]; then
+  [[ -d $cwd ]] || { echo "flowy-spawn: --cwd $cwd is not a directory" >&2; exit 2; }
+  repo=${cwd:A}
+else
+  repo=$(git rev-parse --show-toplevel)
+fi
+task=$(cd "$FLOWY_TASK_DIR" && pwd)
 ws() { "$FL/bin/flowy" ws "$@" 2>/dev/null || true; }
 if [[ -n $role ]]; then
   provider=$(ws "agents.$role.provider"); model=$(ws "agents.$role.model"); effort=$(ws "agents.$role.effort")
