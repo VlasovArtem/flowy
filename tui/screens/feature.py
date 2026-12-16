@@ -16,7 +16,7 @@ import board_links
 import board_sync
 from board_links import esc
 from board_model import (DEFAULT_STALE_AFTER, LABEL, feature_group, feature_header, needs_for, open_needs,
-                         stage_cell, task_group, task_order)
+                         stage_cell, task_graph, task_group, task_order)
 from theme import DIM, GREEN, RED, YELLOW
 
 from .base import (GROUP_COLOR, BoardScreen, FeatureScreenBase, GroupedTable, HeaderBar, group_heading,
@@ -27,17 +27,17 @@ from .task import TaskScreen
 
 GROUPS = {"failed": ("✕", "FAILED / ◆ BLOCKED / ⧖ STALLED", RED), "active": ("▶", "ACTIVE", GREEN),
           "merged": ("✓", "MERGED", YELLOW), "hidden": ("✕", "CLOSED", DIM)}
-HINT = "p plan · s specs · S sync now · a add task · e revise plan · f orchestrator · R release · x close task · X close feature"
+HINT = "p plan · s specs · S sync now · a add task · e revise plan · f orchestrator · R release · D deps · x close task · X close feature"
 
 
 CHIPS = (("p", "review plan"), ("s", "specs"), ("S", "sync now"), ("a", "add task"), ("e", "revise plan"),
-         ("f", "orchestrator session"), ("R", "release"), ("x", "close task"), ("X", "close feature"))
+         ("f", "orchestrator session"), ("R", "release"), ("D", "dependencies"), ("x", "close task"), ("X", "close feature"))
 CARD = ("issue", "orchestrator", "tasks", "cost", "phase", "updated")
 SHORT = 30  # below this height the chips collapse to one hint line
 
 
 class FeatureScreen(FeatureScreenBase, BoardScreen):
-    COLUMNS = ("", "#", "Task", "Stage", "PR", "Issue", "Session")
+    COLUMNS = ("", "#", "Task", "Stage", "Deps", "Ready", "PR", "Issue", "Session")
     TITLE_COLUMN = 2
     CSS = f"""
     FeatureScreen #title, FeatureScreen #hint {{ height: auto; padding: 0 1; }}
@@ -63,6 +63,7 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         Binding("e", "change_plan('revise')", "Revise plan", show=False),
         Binding("t", "retry", "Retry", show=False),
         Binding("R", "release", "Release", show=False),
+        Binding("D", "deps", "Dependencies", show=False),
         Binding("x", "close", "Close task", show=False),
         Binding("X", "close_feature", "Close feature", show=False),
         Binding("q", "app.quit", "Quit", show=False),
@@ -128,6 +129,8 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
     def rows(self) -> tuple[list[tuple[str, list[str]]], str | None]:
         """The table's rows and the first task's key."""
         tasks = self.st.get("tasks") or {}
+        graph = task_graph(self.st)["tasks"]
+        pad = [""] * (len(self.COLUMNS) - 3)
         groups: dict[str, list[str]] = {g: [] for g in GROUPS}
         for n in sorted(tasks, key=task_order):
             groups[task_group(tasks[n])].append(n)
@@ -138,19 +141,26 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
             if not numbers:
                 continue
             glyph, title, color = GROUPS[group]
-            rows.append((f"g:{group}", ["", "", group_heading(glyph, title, len(numbers), color), "", "", "", ""]))
+            rows.append((f"g:{group}", ["", "", group_heading(glyph, title, len(numbers), color), *pad]))
             for n in numbers:
                 first = first or f"t:{n}"
-                rows.append((f"t:{n}", self.task_row(n, tasks[n])))
+                rows.append((f"t:{n}", self.task_row(n, tasks[n], graph.get(n))))
                 if group == "failed":
-                    rows.append((f"g:hint:{n}", ["", "", self.retry_hint(tasks[n]), "", "", "", ""]))
+                    rows.append((f"g:hint:{n}", ["", "", self.retry_hint(tasks[n]), *pad]))
         return rows, f"t:{self.first_task}" if self.first_task else first
 
     def retry_hint(self, task: dict) -> str:
         closes = [f"{label} #{esc(task[key])}" for key, label in (("pr", "PR"), ("issue", "issue")) if task.get(key)]
         return f"[{DIM}]t retry · x close" + (f" (closes {' and '.join(closes)})" if closes else "") + "[/]"
 
-    def task_row(self, n: str, task: dict) -> list[str]:
+    def ready_cell(self, task: dict, node: dict | None) -> str:
+        status = (node or {}).get("status") or ""
+        if task.get("stage") not in ("todo", "failed", "stalled") or not status:
+            return ""
+        color = GREEN if status == "ready" else RED if status.startswith("blocked") else DIM
+        return f"[{color}]{esc(status)}[/]"
+
+    def task_row(self, n: str, task: dict, node: dict | None = None) -> list[str]:
         repo = repo_name(self.st)
         stage = stage_cell(task, self.app.live, self.app.live_complete,
                            self.st.get("_stale_after", DEFAULT_STALE_AFTER))
@@ -160,7 +170,8 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         title = esc(task.get("title") or "-")
         if failed and task.get("note"):
             title += f" [{DIM}]· {esc(' '.join(str(task['note']).split()))}[/]"
-        return [dot, esc(n), title, stage, *links, session_cell(self.app, task.get("session"))]
+        deps = " ".join(f"#{esc(d)}" for d in (node or {}).get("deps") or []) or f"[{DIM}]-[/]"
+        return [dot, esc(n), title, stage, deps, self.ready_cell(task, node), *links, session_cell(self.app, task.get("session"))]
 
     def current(self) -> tuple[str, dict] | None:
         key = self.current_key()
@@ -193,6 +204,11 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         cur = self.current()
         if cur:
             self.app.push_screen(TaskScreen(self.st, cur[0]))
+
+    def action_deps(self) -> None:
+        from .deps import DepsScreen
+
+        self.app.push_screen(DepsScreen(self.st))
 
     def action_inbox(self) -> None:
         from .inbox import InboxScreen  # the inbox opens this screen, so it imports this module
