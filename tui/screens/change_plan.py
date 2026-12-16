@@ -18,7 +18,7 @@ from board_model import task_order
 from .base import orchestrator_session, rich_text, session_cell
 from .close import failure, run_state
 
-VERBS = {"add-task": "ADD-TASK", "revise-plan": "REVISE-PLAN", "retry": "RETRY"}
+VERBS = {"add-task": "ADD-TASK", "revise-plan": "REVISE-PLAN", "retry": "RETRY", "start-task": "START"}
 KINDS = {"add": "add-task", "revise": "revise-plan"}
 WHAT_HAPPENS = ("\nWHAT HAPPENS\n"
                 "The board writes nothing itself. It records the request and sends it to the orchestrator via "
@@ -33,18 +33,26 @@ def has_number(n: str) -> bool:
     return n.isdecimal() and str(int(n)) == n
 
 
+def record_request(st: dict, kind: str, payload: dict) -> tuple[str | None, str]:
+    """Record the request in state: (id, "") or (None, why it was not recorded). Blocks: call from a thread worker."""
+    done, why = run_state(st, "request", kind, json.dumps(payload))
+    if done is None or done.returncode != 0:
+        return None, why or failure(done)
+    rid = done.stdout.strip()
+    if not re.fullmatch(r"r[0-9]+", rid):
+        return None, "no request id was returned"
+    return rid, ""
+
+
 def send_request(st: dict, kind: str, payload: dict, new_session: bool = False) -> tuple[str | None, str, bool]:
     """Record the request and deliver it, or start a plan-only session for it: (id or None, why, delivered).
 
     why tells why it was not recorded, or, with an id, why the planner did not start.
 
     Blocks: call from a thread worker. Only the id goes into the message."""
-    done, why = run_state(st, "request", kind, json.dumps(payload))
-    if done is None or done.returncode != 0:
-        return None, why or failure(done), False
-    rid = done.stdout.strip()
-    if not re.fullmatch(r"r[0-9]+", rid):
-        return None, "no request id was returned", False
+    rid, why = record_request(st, kind, payload)
+    if rid is None:
+        return None, why, False
     if new_session:
         sid, error = agterm.plan_request(st, rid)
         return rid, error, sid is not None

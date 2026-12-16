@@ -1,0 +1,190 @@
+"""Starting a task from the board's task screen under agterm (key `s`). Needs textual; skipped without it."""
+import json
+import pathlib
+import unittest
+from unittest import mock
+
+from tests.board_case import BoardCase
+from tests.test_board_screens import (agterm, board, notes, open_task, screen_name, screen_text, settle,
+                                      state_result, workspaces)
+
+if board is not None:
+    from textual.widgets import Button, Static
+
+REFUSED = ("blocked", "implementation", "ai-review", "pr-review", "testing", "release-ready", "merged", "released", "closed")
+STARTABLE = ("todo", "failed", "stalled")
+
+
+def spec(tasks, requests=()):
+    return {"alpha": {"feat": {"stage": "in-progress", "tasks": tasks, "requests": list(requests)}}}
+
+
+def start_request(rid, task, status="open", force=False):
+    return {"id": rid, "kind": "start-task", "status": status, "payload": {"task": task, "force": force}}
+
+
+def dialog_text(app):
+    return "\n".join(w.render().plain for w in app.screen.query(Static))
+
+
+@unittest.skipIf(board is None, "textual is not installed")
+class StartTests(BoardCase):
+    def patched(self, root=None, rid="r7", has=True):
+        """Patch flowy-state (it writes the recorded request into state.json) and deliver; yields the mocks."""
+        calls = []
+
+        def run_state(fdir, *args, **kwargs):
+            calls.append(args)
+            if args[:2] == ("request", "start-task") and root is not None:
+                path = pathlib.Path(fdir) / "state.json"
+                state = json.loads(path.read_text(encoding="utf-8"))
+                state.setdefault("requests", []).append(
+                    {"id": rid, "kind": "start-task", "status": "open", "payload": json.loads(args[2])})
+                path.write_text(json.dumps(state), encoding="utf-8")
+            return state_result(f"{rid}\n")
+
+        stack = [mock.patch.object(agterm, "has_agterm", return_value=has),
+                 mock.patch.object(agterm, "run_flowy_state", side_effect=run_state),
+                 mock.patch.object(agterm, "deliver", return_value=True)]
+        started = [p.start() for p in stack]
+        for p in stack:
+            self.addCleanup(p.stop)
+        return mock.Mock(state=started[1], deliver=started[2], calls=calls)
+
+    def assert_note(self, app, text, severity=None):
+        found = [n for n in app._notifications if text in n.message]
+        self.assertTrue(found, f"{text!r} not in {notes(app)}")
+        if severity:
+            self.assertEqual(found[0].severity, severity)
+
+    async def confirm(self, pilot):
+        pilot.app.screen.query_one("#confirm", Button).press()
+        await settle(pilot)
+
+    async def test_start_agterm_records_and_delivers(self):
+        with workspaces(spec({"2": {"stage": "todo", "title": "second"}})) as root:
+            flowy = self.patched(root)
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_task(pilot, "2")
+                await pilot.press("s")
+                await settle(pilot)
+                self.assertEqual(screen_name(pilot.app), "StartDialog")
+                await self.confirm(pilot)
+                flowy.state.assert_called_once()
+                fdir, cmd, kind, payload = flowy.state.call_args.args
+                self.assertEqual((pathlib.Path(fdir), cmd, kind), (root / "alpha/features/feat", "request", "start-task"))
+                self.assertEqual(payload, '{"task": 2, "force": false}')
+                flowy.deliver.assert_called_once()
+                self.assertEqual(flowy.deliver.call_args.args[1], "START r7")
+                kwargs = flowy.deliver.call_args.kwargs
+                self.assertEqual((kwargs["brief_kind"], kwargs["brief_ref"]), ("request", "r7"))
+                self.assertEqual(screen_name(pilot.app), "TaskScreen")
+                await pilot.press("g")
+                await settle(pilot)
+                self.assertIn("start requested", screen_text(pilot.app))
+                self.assertEqual([(r["kind"], r["status"], r["payload"]["task"])
+                                  for r in pilot.app.screen.st["requests"]], [("start-task", "open", 2)])
+
+    async def test_start_twice_shows_existing(self):
+        tasks = {"2": {"stage": "todo", "title": "second"}, "4": {"stage": "todo", "title": "fourth"}}
+        with workspaces(spec(tasks, [start_request("r3", 2), start_request("r5", 4, status="done")])):
+            flowy = self.patched(has=False)  # the existing request is reported before the agterm check
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_task(pilot, "2")
+                await pilot.press("s")
+                await settle(pilot)
+                self.assert_note(pilot.app, "start already requested (r3)", "warning")
+                self.assertEqual(screen_name(pilot.app), "TaskScreen")
+                flowy.state.assert_not_called()
+                flowy.deliver.assert_not_called()
+        # a request for another task does not block: task 4's open request leaves task 2 startable
+        with workspaces(spec(tasks, [start_request("r6", 4)])):
+            flowy = self.patched()
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_task(pilot, "2")
+                await pilot.press("s")
+                await settle(pilot)
+                self.assertEqual(screen_name(pilot.app), "StartDialog")
+                self.assertNotIn("already requested", " ".join(notes(pilot.app)))
+                flowy.state.assert_not_called()
+
+    async def test_start_done_request_does_not_block(self):
+        tasks = {"2": {"stage": "todo", "title": "second"}}
+        with workspaces(spec(tasks, [start_request("r3", 2, status="done")])):
+            flowy = self.patched()
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_task(pilot, "2")
+                await pilot.press("s")
+                await settle(pilot)
+                self.assertEqual(screen_name(pilot.app), "StartDialog")
+                self.assertNotIn("already requested", " ".join(notes(pilot.app)))
+                flowy.state.assert_not_called()
+
+    async def test_start_busy(self):
+        tasks = {"2": {"stage": "todo", "title": "second"}}
+        with workspaces(spec(tasks)):
+            flowy = self.patched()
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_task(pilot, "2")
+                pilot.app.screen._starting = True
+                await pilot.press("s")
+                await settle(pilot)
+                self.assert_note(pilot.app, "start already running", "warning")
+                self.assertEqual(screen_name(pilot.app), "TaskScreen")
+                flowy.state.assert_not_called()
+                flowy.deliver.assert_not_called()
+
+    async def test_start_unmet_deps_requires_force(self):
+        def tasks(dep):
+            return {"1": {"stage": dep, "title": "first"}, "2": {"stage": "todo", "title": "second", "depends": [1]}}
+
+        with workspaces(spec(tasks("todo"))) as root:
+            flowy = self.patched(root)
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_task(pilot, "2")
+                await pilot.press("s")
+                await settle(pilot)
+                self.assertEqual(screen_name(pilot.app), "StartDialog")
+                text = dialog_text(pilot.app)
+                self.assertIn("#1", text)
+                self.assertIn("start anyway", text)
+                pilot.app.screen.query_one("#cancel", Button).press()
+                await settle(pilot)
+                self.assertEqual(screen_name(pilot.app), "TaskScreen")
+                flowy.state.assert_not_called()
+                flowy.deliver.assert_not_called()
+                await pilot.press("s")
+                await settle(pilot)
+                await self.confirm(pilot)
+                self.assertEqual(flowy.state.call_args.args[3], '{"task": 2, "force": true}')
+        with workspaces(spec(tasks("merged"))) as root:
+            flowy = self.patched(root)
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_task(pilot, "2")
+                await pilot.press("s")
+                await settle(pilot)
+                self.assertEqual(screen_name(pilot.app), "StartDialog")
+                self.assertNotIn("start anyway", dialog_text(pilot.app).lower())
+                await self.confirm(pilot)
+                self.assertEqual(flowy.state.call_args.args[3], '{"task": 2, "force": false}')
+
+    async def test_start_refused_stages(self):
+        for stage in (*REFUSED, *STARTABLE):
+            with self.subTest(stage), workspaces(spec({"2": {"stage": stage, "title": "second"}})):
+                flowy = self.patched()
+                async with board.Board().run_test(size=(160, 50)) as pilot:
+                    pilot.app.show_released = True  # closed tasks are hidden otherwise
+                    await open_task(pilot, "2")
+                    await pilot.press("s")
+                    await settle(pilot)
+                    if stage in REFUSED:
+                        self.assert_note(pilot.app, f"cannot start: task is {stage}", "warning")
+                        self.assertEqual(screen_name(pilot.app), "TaskScreen")
+                    else:
+                        self.assertEqual(screen_name(pilot.app), "StartDialog")
+                    flowy.state.assert_not_called()
+                    flowy.deliver.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
