@@ -48,8 +48,13 @@ def write_executable(path, script):
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
 
 
-class TaskStepTest(unittest.TestCase):
+class GitFixtureMixin:
+    """Per-class git fixture template; `fresh()` gives each test or case its own copy."""
+
     def setUp(self):
+        self.fresh()
+
+    def fresh(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = pathlib.Path(tmp.name).resolve()
@@ -89,6 +94,8 @@ class TaskStepTest(unittest.TestCase):
                        check=True, env=self.env, cwd=self.repo, capture_output=True)
         self.clear_logs()
 
+
+class TaskStepTest(GitFixtureMixin, unittest.TestCase):
     def state(self, *args):
         subprocess.run([str(BIN / "flowy-state"), str(self.feature), *args], check=True,
                        env=self.env, cwd=self.repo, capture_output=True)
@@ -270,14 +277,14 @@ class TaskStepTest(unittest.TestCase):
             cases.append((f"CLI branch {name}", {"branch": None}, None, [f"--branch={name}"], r"(?i)branch"))
         for label, plan, state_branch, args, cause in cases:
             with self.subTest(label):
-                self.setUp()
+                self.fresh()
                 self.previous_branch_history()
                 self.write_plan(**plan)
                 if state_branch is not None:
                     self.set_state_branch(state_branch)
                 self.assert_setup_blocked(args, cause)
         with self.subTest("unwritable state"):
-            self.setUp()
+            self.fresh()
             self.write_plan(branch="bad..name")
             (self.feature / "state.json").unlink()
             code, out, err = self.run_branch()
@@ -289,7 +296,7 @@ class TaskStepTest(unittest.TestCase):
                                                        ("state only", None, BRANCH, []),
                                                        ("CLI only", None, None, ["--branch", BRANCH])):
             with self.subTest(label):
-                self.setUp()
+                self.fresh()
                 self.write_plan(branch=plan_branch)
                 if state_branch:
                     self.set_state_branch(state_branch)
@@ -307,7 +314,7 @@ class TaskStepTest(unittest.TestCase):
             cases.append((f"state branch {name}", {"branch": None}, name))
         for label, plan, state_branch in cases:
             with self.subTest(label):
-                self.setUp()
+                self.fresh()
                 self.previous_branch_history()
                 self._on_task_branch_with_commit()
                 self.write_plan(**plan)
@@ -317,7 +324,7 @@ class TaskStepTest(unittest.TestCase):
                 self.assert_ship_blocked(args, r"(?i)branch")
         for label, plan_branch, state_branch in (("plan only", BRANCH, None), ("state only", None, BRANCH)):
             with self.subTest(label):
-                self.setUp()
+                self.fresh()
                 self._on_task_branch_with_commit()
                 self.write_plan(branch=plan_branch)
                 if state_branch:
@@ -338,7 +345,7 @@ class TaskStepTest(unittest.TestCase):
                 with self.subTest(label, command=command):
                     if workspace and not HAS_YQ:
                         self.skipTest("yq is required")
-                    self.setUp()
+                    self.fresh()
                     for name in (OTHER, DEPENDENCY, "trunk", "develop"):
                         self.publish(name)
                     if workspace:
@@ -374,7 +381,7 @@ class TaskStepTest(unittest.TestCase):
                 with self.subTest(label, command=command):
                     if not HAS_YQ:
                         self.skipTest("yq is required")
-                    self.setUp()
+                    self.fresh()
                     if command == "ship":
                         self._on_task_branch_with_commit()
                     arrange()
@@ -384,7 +391,7 @@ class TaskStepTest(unittest.TestCase):
                         self.assert_ship_blocked(["--title", "t"], cause)
         for command in ("branch", "ship"):
             with self.subTest("absent config, main task with --base override", command=command):
-                self.setUp()
+                self.fresh()
                 self.publish(OTHER)
                 self.write_plan(branch="main")
                 if command == "branch":
@@ -396,7 +403,7 @@ class TaskStepTest(unittest.TestCase):
         with self.subTest("valid config without integration"):
             if not HAS_YQ:
                 self.skipTest("yq is required")
-            self.setUp()
+            self.fresh()
             self.write_config("git:\n  base: trunk\n")
             code, out, err = self.run_branch()
             self.assertEqual(code, 0, out + err)
@@ -424,7 +431,7 @@ class TaskStepTest(unittest.TestCase):
                 with self.subTest(label, command=command):
                     if workspace and not HAS_YQ:
                         self.skipTest("yq is required")
-                    self.setUp()
+                    self.fresh()
                     if workspace:
                         self.write_config(workspace)
                     self.assert_protected(command, branch, args)
@@ -438,11 +445,11 @@ class TaskStepTest(unittest.TestCase):
         for label, workspace, name in cases:
             for command in ("branch", "ship"):
                 with self.subTest(label, command=command):
-                    self.setUp()
+                    self.fresh()
                     self.write_config(workspace)
                     self.assert_protected(command, name)
             with self.subTest(label, command="other branch"):
-                self.setUp()
+                self.fresh()
                 self.write_config(workspace)
                 code, out, err = self.run_branch()
                 self.assertEqual(code, 0, out + err)
@@ -454,7 +461,7 @@ class TaskStepTest(unittest.TestCase):
                  "git:\n  base: main\n  integration: []\n"]
         for workspace in cases:
             with self.subTest(workspace):
-                self.setUp()
+                self.fresh()
                 self.write_config(workspace)
                 self.assert_setup_blocked([], r"git\.(base|integration)")
 
@@ -465,7 +472,7 @@ class TaskStepTest(unittest.TestCase):
         for key, workspace in cases:
             for command in ("branch", "ship"):
                 with self.subTest(key, command=command):
-                    self.setUp()
+                    self.fresh()
                     self.write_config(workspace)
                     if command == "branch":
                         self.assert_setup_blocked([], rf"duplicate.*{key}")
@@ -477,7 +484,7 @@ class TaskStepTest(unittest.TestCase):
         for label in ("missing", "a-file"):
             for command in ("branch", "ship"):
                 with self.subTest(label, command=command):
-                    self.setUp()
+                    self.fresh()
                     repo = self.root / label
                     if label == "a-file":
                         repo.write_text("x\n")
@@ -496,7 +503,7 @@ class TaskStepTest(unittest.TestCase):
                  ("conflicting metadata", lambda: self.set_state_branch(OTHER), r"(?i)branch")]
         for label, change, cause in cases:
             with self.subTest(label):
-                self.setUp()
+                self.fresh()
                 code, out, err = self.run_branch()
                 self.assertEqual(code, 0, out + err)
                 self.commit("work.txt")
@@ -676,6 +683,34 @@ class TaskStepTest(unittest.TestCase):
         note = self.task_state()["note"]
         self.assertTrue("rejected" in note or "failed to push" in note, note)
         self.assertNotRegex(note, r"^git push failed: To ")
+
+    def test_fixture_copy_is_independent(self):
+        template_origin = self._template / "origin.git"
+        template_refs = self.refs(template_origin)
+        self.publish("feature/demo/extra")
+        (self.feature / "state.json").write_text('{"edited": true}')
+        old_root = self.root
+        self.fresh()
+        self.assertNotEqual(self.root, old_root)
+        self.assertEqual(self.refs(template_origin), template_refs)
+        self.assertNotIn("edited", (self.feature / "state.json").read_text())
+        self.assertEqual(json.loads((self.feature / "state.json").read_text())["repo"], str(self.repo))
+        self.assertEqual(git(self.repo, "remote", "get-url", "origin").stdout.strip(), str(self.origin))
+        for name in ("git", "gh"):
+            text = (self.bindir / name).read_text()
+            self.assertIn(str(self.root), text)
+            self.assertNotIn(str(self._template), text)
+
+    def test_fixture_cleanup(self):
+        roots = []
+        for _ in range(2):
+            self.fresh()
+            roots.append(self.root.parent)
+        self.doCleanups()
+        for r in roots:
+            self.assertFalse(r.exists(), r)
+        self.assertTrue(self._template.exists())
+
 
     def _close_task(self):
         path = self.feature / "state.json"
