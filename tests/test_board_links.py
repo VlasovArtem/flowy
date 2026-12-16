@@ -175,7 +175,8 @@ class BoardLinksTest(unittest.TestCase):
         agterm_tree = ast.parse((ROOT / "tui" / "agterm.py").read_text(encoding="utf-8"))
         allowed = next(ast.literal_eval(n.value) for n in agterm_tree.body
                        if isinstance(n, ast.Assign) and n.targets[0].id == "ALLOWED_STATE_CMDS")
-        self.assertEqual(allowed, {"sync", "release", "close", "answer", "request", "orchestrator"})
+        self.assertEqual(allowed, {"sync", "release", "close", "answer", "request", "orchestrator", "request-done",
+                                   "task"})
         paths = sorted((ROOT / "tui").rglob("*.py"))
         self.assertLessEqual({"agterm.py", "board.py", "board_model.py", "board_links.py", "board_sync.py"},
                              {p.name for p in paths})
