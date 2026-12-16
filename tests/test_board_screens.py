@@ -1924,7 +1924,7 @@ class DesignTest(BoardCase):
                                 ("x", "close"), ("u", "open link"), ("h", "released")],
             "FeatureScreen": [("⏎", "open task"), ("esc", "back"), ("j", "task session"), ("d", "diff"),
                               ("u", "open link"), ("g", "refresh")],
-            "TaskScreen": [("esc", "back"), ("j", "jump to session"), ("u", "open pr"), ("F", "fix pr comments"),
+            "TaskScreen": [("esc", "back"), ("j", "jump to session"), ("u", "open pr"), ("s", "start"), ("F", "fix pr comments"),
                            ("x", "close task"), ("g", "refresh")],
             "InboxScreen": [("⏎", "answer / open review"), ("j", "jump to session"), ("esc", "back")],
         }

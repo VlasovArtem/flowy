@@ -15,11 +15,13 @@ from board_model import DEFAULT_STALE_AFTER, TIMELINE, task_cost, task_is_stale,
 from theme import BLUE, DIM, GREEN, YELLOW
 
 from .base import FeatureScreenBase, HeaderBar, repo_name, rich_text, session_cell
+from .change_plan import has_number, report, send_request
 from .close import CloseDialog
+from .start import REFUSED, StartDialog
 
 FILES = {"p": ("0_plan.md", "plan"), "r": ("review.md", "review"), "o": ("result.md", "result"),
          "l": ("log.md", "log")}
-NEXT = {"todo": "start the task from the feature's orchestrator",
+NEXT = {"todo": "press s to start the task (agterm), or start it from the feature's orchestrator",
         "implementation": "wait for the implementer; l shows the log",
         "ai-review": "wait for the reviewers; r shows the review",
         "pr-review": "review the PR (u), then merge it",
@@ -27,9 +29,9 @@ NEXT = {"todo": "start the task from the feature's orchestrator",
         "release-ready": "merge the PR (u), then release the feature",
         "merged": "release the feature",
         "released": "nothing, the task is released",
-        "failed": "read the log (l) and the note, then retry or close",
+        "failed": "read the log (l) and the note, then retry or close, or s to start it again",
         "blocked": "answer what the task waits for",
-        "stalled": "check the session (j) and resume the task",
+        "stalled": "check the session (j) and resume the task, or s to start it again",
         "closed": "nothing, the task is closed"}
 
 
@@ -51,6 +53,7 @@ class TaskScreen(FeatureScreenBase):
         Binding("escape", "app.pop_screen", "Back"),
         Binding("j", "jump", "Jump to session"),
         Binding("u", "open_link", "Open PR"),
+        Binding("s", "start", "Start"),
         Binding("F", "fix_pr", "Fix PR comments"),
         Binding("x", "close", "Close task"),
         *(Binding(key, f"view('{name}')", title.capitalize(), show=False) for key, (name, title) in FILES.items()),
@@ -62,6 +65,8 @@ class TaskScreen(FeatureScreenBase):
         super().__init__(st)
         self.n = n
         self._spawning = False
+        self._starting = False
+        self._open_start: str | None = None
 
     def compose(self) -> ComposeResult:
         yield HeaderBar()
@@ -83,6 +88,7 @@ class TaskScreen(FeatureScreenBase):
 
     def refresh_data(self) -> None:
         self.reload()
+        self._open_start = self.open_start(reload=False)
         task = self.task()
         self.query_one(HeaderBar).show(self.st["_ws"], self.st["feature"],
                                        f"#{self.n} {task.get('title') or '-'}")
@@ -125,6 +131,8 @@ class TaskScreen(FeatureScreenBase):
         values = {"PR": pr, "issue": issue, "branch": esc(task.get("branch") or "-"),
                   "base": esc(task.get("base") or "-"), "session": session,
                   "updated": esc(task.get("updated") or "-"), "cost": "-" if cost is None else f"${cost:.2f}"}
+        if self._open_start:
+            values["request"] = "start requested"
         return [f"[{DIM}]{label:<9}[/]{value}" for label, value in values.items()]
 
     def next_step(self, task: dict) -> str:
@@ -158,6 +166,46 @@ class TaskScreen(FeatureScreenBase):
             self.app.call_from_thread(self.warn, message, "information" if sid else "error")
         finally:
             self._spawning = False
+
+    def open_start(self, reload: bool = True) -> str | None:
+        """The id of the start request for this task that the orchestrator has not handled yet."""
+        if reload:
+            self.reload()
+        if not has_number(self.n):
+            return None
+        return next((r.get("id") for r in self.st.get("requests") or []
+                     if r.get("kind") == "start-task" and r.get("status") == "open"
+                     and (r.get("payload") or {}).get("task") == int(self.n)), None)
+
+    def action_start(self) -> None:
+        stage = self.task().get("stage") or "todo"
+        if stage in REFUSED:
+            self.warn(f"cannot start: task is {stage}")
+        elif not has_number(self.n):
+            self.warn("start: task has no number")
+        elif rid := self.open_start():
+            self.warn(f"start already requested ({rid})")
+        elif not agterm.has_agterm(self.st["_ws"]):
+            self.warn("needs agterm (plain terminal support: next task)")
+        elif self._starting:
+            self.warn("start already running")
+        else:
+            dialog = StartDialog(self.st, int(self.n))
+
+            def chosen(confirmed: bool | None) -> None:
+                if confirmed:
+                    self._starting = True
+                    self.warn("starting task…", "information")
+                    self._start(self.st, int(self.n), bool(dialog.unmet))
+
+            self.app.push_screen(dialog, chosen)
+
+    @work(thread=True)
+    def _start(self, st: dict, n: int, force: bool) -> None:
+        try:
+            self.app.call_from_thread(report, self.app, st, *send_request(st, "start-task", {"task": n, "force": force}))
+        finally:
+            self._starting = False
 
     def action_view(self, name: str) -> None:
         self.view_file(self.st["_dir"] / "tasks" / self.n / name, "text" if name == "log.md" else "markdown")
