@@ -1,7 +1,11 @@
 """Doc/skill wiring checks for ADR 0009 (spec lint step)."""
+import pathlib
+import shutil
+import subprocess
+import tempfile
 import unittest
 
-from tests.helpers import ROOT, load_version_module, run
+from tests.helpers import BIN, ROOT, load_version_module, run, write
 
 SKILL = ROOT / "skills" / "flowy-feature" / "SKILL.md"
 FORM = ROOT / "skills" / "flowy-feature" / "forms" / "0_specs.md"
@@ -470,6 +474,60 @@ class VersionDocsTest(unittest.TestCase):
         lines = [l for l in text.splitlines() if l.strip()]
         self.assertLessEqual(len(lines), 3)
         self.assertIn("runtime.md", text)
+
+
+class AutomationDocsTests(unittest.TestCase):
+    def automation_section(self):
+        text = SKILL.read_text()
+        self.assertIn("--automation", text)
+        self.assertIn("Automation runs", text)
+        return text[text.index("Automation runs"):]
+
+    def test_skill_automation_branch(self):
+        sec = self.automation_section()
+        for needle in ("--automation", "origin automation", "needs"):
+            self.assertIn(needle, sec)
+        for needle in ("flowy-automation log", "approved", "draft"):
+            self.assertIn(needle, sec)
+        i = sec.index("stage decomposition")
+        j = sec.index("status: approved")
+        k = sec.index("flowy-automation log")
+        self.assertLess(i, j)
+        self.assertLess(j, k)
+
+    def test_skill_suppresses_handoffs(self):
+        sec = self.automation_section().lower()
+        self.assertIn("no hand-off", sec)
+        self.assertIn("one session", sec)
+
+    def test_config_documents_keys(self):
+        text = (ROOT / "docs" / "config.md").read_text()
+        self.assertIn("automation:", text)
+        for key in ("enabled", "label", "max_concurrent", "start_timeout", "interval"):
+            self.assertIn(key, text[text.index("automation:"):])
+        self.assertIn("origin", (ROOT / "docs" / "stages.md").read_text())
+
+    def test_adr_accepted_and_exception(self):
+        adr = (ROOT / "docs" / "adr" / "0024-automation-mode.md").read_text()
+        self.assertIn("Status: Accepted", adr)
+        self.assertIn("ADR 0011", adr)
+        self.assertIn("failure key", adr)
+        self.assertIn("draft PRs", adr)
+
+    def test_ws_lookup_prints_true(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            fh = base / "flowy"
+            shutil.copytree(BIN, fh / "bin")
+            repo = base / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            write(fh, "workspaces/ws/flowy.yaml", f"repo: {repo}\nautomation:\n  enabled: true\n")
+            env = dict(__import__("os").environ, FLOWY_WS="ws")
+            r = subprocess.run([str(fh / "bin" / "flowy"), "ws", "automation.enabled"], cwd=repo, env=env,
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.strip(), "true")
 
 
 if __name__ == "__main__":

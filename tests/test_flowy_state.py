@@ -856,5 +856,38 @@ class StateTest(unittest.TestCase):
         self.assertEqual(st["orchestrator"], {"session": "S1", "pane": "p1"})
 
 
+class InitOriginTests(unittest.TestCase):
+    # reuse StateTest's helpers without inheriting (and rerunning) its tests
+    setUp = StateTest.setUp
+    st = StateTest.st
+    state = StateTest.state
+    init = StateTest.init
+
+    def test_origin_persisted(self):
+        r = self.st("init", "--title", "Demo", "--origin", "automation")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.state()["origin"], "automation")
+
+    def test_unknown_origin_rejected(self):
+        r = self.st("init", "--title", "Demo", "--origin", "Automation")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse((self.dir / "state.json").exists())
+        self.init()
+        before = self.state()
+        r = self.st("init", "--origin", "bogus")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.state(), before)
+        self.assertNotIn("origin", self.state())
+
+    def test_origin_kept_on_resume_init(self):
+        r = self.st("init", "--title", "Demo", "--origin", "automation")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.st("init", "--budget", "5")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        st = self.state()
+        self.assertEqual(st["origin"], "automation")
+        self.assertEqual(st["budget_usd"], 5.0)
+
+
 if __name__ == "__main__":
     unittest.main()
