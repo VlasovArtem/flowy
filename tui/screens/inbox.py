@@ -87,7 +87,7 @@ class InboxScreen(BoardScreen):
 
     def compose(self) -> ComposeResult:
         yield HeaderBar()
-        with Horizontal():
+        with Horizontal(id="panes"):
             with Vertical(id="inbox-list"):
                 table = GroupedTable("Answer / open review")
                 table.show_header = False

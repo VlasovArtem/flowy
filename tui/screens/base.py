@@ -111,6 +111,12 @@ class FlowyScreen(Screen):
     def refresh_data(self) -> None:
         raise NotImplementedError
 
+    def on_resize(self, event: events.Resize) -> None:
+        """Textual sends a resize to the screens, not the app: the app's narrow class follows from here."""
+        fit = getattr(self.app, "fit_layout", None)
+        if fit:
+            fit(event.size.width)
+
     def warn(self, message: str, severity: str = "warning") -> None:
         """Notify with plain text: dynamic values are never parsed as markup."""
         self.notify(message, severity=severity, markup=False)
