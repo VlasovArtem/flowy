@@ -24,6 +24,21 @@ from pathlib import Path
 
 OK, FAIL, ERROR, SKIP, TIMEOUT = "OK", "FAIL", "ERROR", "SKIP", "TIMEOUT"
 
+# Test-file stems known to be slow, in submission priority (submitted first, in this order, so they
+# overlap the rest; actual start order depends on -j).
+SLOW_FIRST = (
+    "test_flowy_automation_poll",
+    "test_flowy_task_step",
+    "test_board_screens",
+    "test_flowy_task_commit",
+    "test_flowy_ship_gate",
+    "test_board_actions",
+    "test_flowy_state_close",
+    "test_flowy_state_sync",
+    "test_flowy_task_worktree",
+    "test_flowy_update_check",
+)
+
 lock = threading.Lock()
 live = {}  # pid -> Popen
 stopping = False
@@ -125,6 +140,14 @@ def on_signal(signum, _frame):
     os._exit(128 + signum)
 
 
+def order_files(files):
+    """Submission order only: ranked slow stems first (rank order), the rest sorted."""
+    by_stem = {f.stem: f for f in files}
+    ranked = [by_stem[s] for s in SLOW_FIRST if s in by_stem]
+    ranked_set = set(ranked)
+    return ranked + [f for f in files if f not in ranked_set]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("-j", type=positive_int, default=min(os.cpu_count() or 1, 8), help="parallel files")
@@ -145,7 +168,7 @@ def main():
     print("logs: %s" % log_dir, flush=True)
 
     tests_dir = Path(args.tests_dir).resolve()
-    files = sorted(tests_dir.glob("test*.py"))
+    files = order_files(sorted(tests_dir.glob("test*.py")))
     if not files:
         print("no test files found in %s" % tests_dir)
         return 1

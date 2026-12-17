@@ -44,6 +44,30 @@ tests/run-parallel
 
 Plain `python3 -m unittest discover -s tests -t .` still works, but it is slower and can exit 0 with skipped tests, so release verification needs `tests/run-parallel` (skip-free).
 
+### Running tests locally
+
+One-time setup of the shared virtualenv, used by every checkout and worktree through its absolute interpreter (Python 3.11+):
+
+```sh
+python3 -m venv /Users/avlasov/git/flowy/.venv
+/Users/avlasov/git/flowy/.venv/bin/python -m pip install textual
+```
+
+Install Textual (and any other package the tests import): without it the board tests skip, and a skip fails the suite.
+
+These mirror `commands.unit` (full), `commands.pkgs` (focused) and `commands.test_one` (single) in the separately tracked workspace `flowy.yaml`:
+
+```sh
+# Full unit suite, one process per file, slow files first
+/Users/avlasov/git/flowy/.venv/bin/python tests/run-parallel
+
+# Focused: a package or module
+/Users/avlasov/git/flowy/.venv/bin/python -m unittest tests.test_run_parallel
+
+# Single test
+/Users/avlasov/git/flowy/.venv/bin/python -m unittest tests.test_run_parallel.RunParallelTest.test_all_ok
+```
+
 ## 5. Commit, push, and tag
 
 1. Commit the release files on `main` and push:
