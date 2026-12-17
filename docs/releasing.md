@@ -42,7 +42,7 @@ Run the test suite (including `tests/test_docs.py`, which checks that `VERSION` 
 tests/run-parallel
 ```
 
-Plain `python3 -m unittest discover -s tests -t .` still works, only slower.
+Plain `python3 -m unittest discover -s tests -t .` still works, but it is slower and can exit 0 with skipped tests, so release verification needs `tests/run-parallel` (skip-free).
 
 ## 5. Commit, push, and tag
 

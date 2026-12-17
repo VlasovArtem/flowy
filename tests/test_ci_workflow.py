@@ -1,4 +1,4 @@
-"""The CI workflow: its settings, and the behaviour of its "Tools" and "Tests" step scripts."""
+"""The CI workflow: its settings, the behaviour of the "Tools" step script, and the shape of the "Tests" step."""
 import json
 import os
 import pathlib
@@ -67,8 +67,7 @@ class CiWorkflowTest(unittest.TestCase):
         self.assertEqual(self.job().get("runs-on"), "ubuntu-24.04")
         self.assertEqual(self.job().get("timeout-minutes"), 15)
         run = self.step("Tests").get("run", "")
-        self.assertIn("tests/run-parallel", run)
-        self.assertNotIn("discover", run)
+        self.assertEqual(run.strip(), "tests/run-parallel")
 
     def test_tools_step_fails_on_missing_tool(self):
         stubs = {t: "exit 0" for t in TOOLS}
