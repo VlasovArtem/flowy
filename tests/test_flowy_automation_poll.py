@@ -305,7 +305,7 @@ class LimitTests(Base):
         self.addCleanup(alive.wait)
         self.auto_dir.mkdir(parents=True)
         closed = {"issue": 3, "pid": 999999, "session": "s3", "started": 1, "dir": str(self.runs_dir / "3")}
-        running = {"issue": 1, "pid": alive.pid, "session": "s1", "started": 2, "dir": str(self.runs_dir / "1")}
+        running = {"issue": 1, "pid": alive.pid, "session": "s1", "started": int(time.time()), "dir": str(self.runs_dir / "1")}
         (self.auto_dir / "runs.json").write_text(json.dumps({"1": running, "3": closed}))
         self.set_pages([[issue(1), issue(2, created="2026-01-02T00:00:00Z")]])  # 3 is closed: not listed
         r = self.poll()
