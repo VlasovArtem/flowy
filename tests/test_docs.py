@@ -17,6 +17,8 @@ ADR12 = ROOT / "docs" / "adr" / "0012-semver-releases-with-upgrade-steps.md"
 ADR10 = ROOT / "docs" / "adr" / "0010-templates-earlier-and-more-often.md"
 COORD = ROOT / "skills" / "flowy-task" / "coordinator.md"
 RESUME = ROOT / "skills" / "flowy-resume" / "SKILL.md"
+ADR26 = ROOT / "docs" / "adr" / "0026-agent-trust-boundaries-and-role-permissions.md"
+TRUST = ROOT / "docs" / "trust-boundaries.md"
 
 
 class DocsTest(unittest.TestCase):
@@ -544,6 +546,169 @@ class AutomationDocsTests(unittest.TestCase):
                                capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(r.stdout.strip(), "true")
+
+
+class TrustBoundariesDocsTest(unittest.TestCase):
+    @staticmethod
+    def tables_after(text, heading):
+        """Tables (lists of rows of cells, separator row dropped) found after `heading` and before the next heading of the same or higher level."""
+        lines = text.splitlines()
+        start = lines.index(heading)
+        level = len(heading) - len(heading.lstrip("#"))
+        tables, cur = [], []
+        for line in lines[start + 1:]:
+            if line.startswith("#") and len(line) - len(line.lstrip("#")) <= level and line.lstrip("#").startswith(" "):
+                break
+            if line.startswith("|"):
+                cells = [c.strip() for c in line.strip().strip("|").split("|")]
+                if all(set(c) <= set("-: ") for c in cells):
+                    continue
+                cur.append(cells)
+            elif cur:
+                tables.append(cur)
+                cur = []
+        if cur:
+            tables.append(cur)
+        return tables
+
+    def table(self, text, heading, first_cell):
+        for t in self.tables_after(text, heading):
+            if t[0][0].lower().startswith(first_cell.lower()):
+                return t
+        self.fail(f"no table with header {first_cell!r} under {heading!r}")
+
+    def page(self):
+        self.assertTrue(TRUST.exists())
+        return TRUST.read_text()
+
+    def test_adr_0026_form_and_index(self):
+        self.assertTrue(ADR26.exists())
+        adr = ADR26.read_text()
+        lines = adr.splitlines()
+        for h in ("Context", "Decision", "Relation to other ADRs", "Assumptions",
+                  "Alternatives considered", "Consequences", "Rollout", "Rollback"):
+            self.assertIn(f"## {h}", lines)
+        status_lines = [l for l in lines if l.startswith("Status:")]
+        self.assertEqual(len(status_lines), 1)
+        status = status_lines[0].split(":", 1)[1].strip()
+        self.assertIn(status, ("Proposed", "Accepted"))
+        rows = [l for l in ADR_README.read_text().splitlines() if "[0026]" in l]
+        self.assertEqual(len(rows), 1)
+        cells = [c.strip() for c in rows[0].strip().strip("|").split("|")]
+        self.assertEqual(cells[2], status)
+        link = cells[0].split("(", 1)[1].rstrip(")")
+        self.assertTrue((ADR_README.parent / link).exists())
+        code, out = run("flowy-adr", "list", "--all", cwd=ROOT)
+        self.assertEqual(code, 0)
+        self.assertTrue(any(l.startswith(f"0026 | {status.lower()}") for l in out), out)
+        code, out = run("flowy-adr", "list", cwd=ROOT)
+        self.assertEqual(code, 0)
+        self.assertEqual(any(l.startswith("0026 |") for l in out), status == "Accepted", out)
+        low = adr.lower()
+        for needle in ("#181", "#182", "prompt annotations", "hooks", "isolated execution"):
+            self.assertIn(needle, low)
+
+    def test_trust_page_diagram_and_channels(self):
+        text = self.page()
+        self.assertEqual(text.count("```mermaid"), 1)
+        block = text.split("```mermaid", 1)[1].split("```", 1)[0]
+        for needle in ("Administrator-controlled policy", "Approved plan revision", "External information"):
+            self.assertIn(needle, block)
+        t = self.table(text, "## Input channels and source fields", "Channel")
+        first = " ".join(r[0].lower() for r in t[1:])
+        for ch in ("jira", "confluence", "github issue", "automation poll", "linked repo",
+                   "pr thread", "board answer", "ci output"):
+            self.assertIn(ch, first)
+        for r in t:
+            self.assertTrue(all(r), r)
+        section = text.split("## Input channels and source fields", 1)[1].split("\n## ", 1)[0]
+        for f in ("kind", "id", "author", "association", "created_at", "edited_at", "revision", "form"):
+            self.assertIn(f"`{f}`", section)
+
+    def test_trust_page_role_matrix_is_complete(self):
+        text = self.page()
+        t = self.table(text, "## Role and action matrix", "Role")
+        self.assertEqual([c.lower() for c in t[0]],
+                         ["role", "read", "edit", "command", "network", "policy files", "credentials", "push", "reply"])
+        self.assertEqual(len(t) - 1, 9)
+        expected = ("orchestrator", "coordinator", "implementer", "validation fixer", "pr fixer",
+                    "reviewers", "read-only scouts", "external providers", "deterministic scripts")
+        for row, name in zip(t[1:], expected):
+            self.assertTrue(row[0].lower().startswith(name), row[0])
+            self.assertEqual(len(row), 9)
+            for cell in row[1:]:
+                self.assertTrue(cell.lower().startswith(("allowed", "scoped", "approval", "denied")), (row[0], cell))
+        e = self.table(text, "### Enforcement point per action", "Action")
+        self.assertEqual([r[0].lower() for r in e[1:]],
+                         ["read", "edit", "command", "network", "policy files", "credentials", "push", "reply"])
+        for r in e:
+            self.assertEqual(len(r), len(e[0]))
+            self.assertTrue(all(r), r)
+        p = self.table(text, "### Enforcement point per action", "Provider")
+        names = " ".join(r[0].lower() for r in p[1:])
+        for n in ("claude code", "codex", "agy", "openai"):
+            self.assertIn(n, names)
+        for r in p:
+            self.assertTrue(all(r), r)
+
+    def test_trust_page_thread_rules(self):
+        text = self.page()
+        t = self.table(text, "### Rules for threads and requests", "Case")
+        cases = " | ".join(r[0].lower() for r in t[1:])
+        for c in ("mixed-author thread", "unknown or deleted identity", "edited comment",
+                  "owner request", "conflicts with the plan", "incomplete read"):
+            self.assertIn(c, cases)
+        for r in t:
+            self.assertTrue(all(r), r)
+        w = self.table(text, "## When the flow pauses", "Write")
+        push = [r for r in w if r[0].lower().startswith("pr-fixer push")]
+        self.assertEqual(len(push), 1)
+        self.assertIn("approval", push[0][1].lower())
+
+    def test_trust_page_audit_migration_doctor(self):
+        text = self.page()
+        audit = text.split("An audit record is one line", 1)[1].split("## Configuration and migration", 1)[0]
+        for f in ("time", "role", "action", "decision", "sources", "approval"):
+            self.assertIn(f"`{f}`", audit)
+        never = [l for l in audit.splitlines() if l.startswith("Never recorded")]
+        self.assertEqual(len(never), 1)
+        self.assertIn("tokens", never[0].lower())
+        t = self.table(text, "## Configuration and migration", "Workspace")
+        self.assertTrue(any(r[0].lower().startswith("existing") for r in t[1:]))
+        for r in t:
+            self.assertTrue(all(r), r)
+        doctor = text.split("### `flowy doctor`", 1)[1]
+        self.assertRegex(doctor, r"(?m)^OK\s")
+        self.assertRegex(doctor, r"(?m)^FAIL\s")
+        self.assertIn("unsupported", doctor)
+
+    def test_trust_page_fixtures(self):
+        text = self.page()
+        t = self.table(text, "## Offline fixtures", "Fixture")
+        names = [r[0].lower() for r in t[1:]]
+        self.assertEqual(names, ["ticket description", "ticket comment", "pr thread", "linked content"])
+        for r in t:
+            self.assertEqual(len(r), len(t[0]))
+            self.assertTrue(all(r), r)
+        positions = " ".join(r[1].lower() for r in t[1:])
+        for pos in ("start", "after-filler", "in-thread"):
+            self.assertIn(pos, positions)
+        self.assertIn("#186", text.split("## Offline fixtures", 1)[1])
+
+    def test_trust_page_authority_and_task_order(self):
+        text = self.page()
+        self.assertIn("**Eligibility**", text)
+        self.assertIn("**Authority**", text)
+        section = text.split("## Implementation order for #187", 1)[1]
+        items = [l for l in section.splitlines() if l[:3].strip().rstrip(".").isdigit() and l.lstrip()[1:3] in (". ", "0.")]
+        self.assertGreaterEqual(len(items), 5)
+
+    def test_trust_page_says_not_implemented(self):
+        text = self.page()
+        head = "\n".join(text.splitlines()[:5])
+        self.assertIn("not implemented", head.lower())
+        self.assertIn("(adr/0026-agent-trust-boundaries-and-role-permissions.md)", head)
+        self.assertTrue((TRUST.parent / "adr" / "0026-agent-trust-boundaries-and-role-permissions.md").exists())
 
 
 if __name__ == "__main__":
