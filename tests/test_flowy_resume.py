@@ -2,6 +2,7 @@ import fcntl
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -23,12 +24,17 @@ event = {"provider": name, "probe": probe, "args": args, "cwd": os.getcwd(),
          "profile": os.environ.get("CODEX_HOME"), "home": os.environ.get("HOME")}
 if not probe:
     event["handoff"] = os.environ.get("FLOWY_RESUME_HANDOFF")
+    event["flowy_agent"] = os.environ.get("FLOWY_AGENT")
+    event["orchestrator_agent"] = os.environ.get("FLOWY_ORCHESTRATOR_AGENT")
 with open(os.environ["FLOWY_TEST_EVENTS"], "a") as out:
     out.write(json.dumps(event) + "\n")
-if probe and (name == "claude" or name == "codex" and not event["profile"]):
+claude_ok = bool(os.environ.get("FLOWY_TEST_CLAUDE_OK"))
+if probe and (name == "claude" and not claude_ok or name == "codex" and not event["profile"]):
     print("Usage limit reached", file=sys.stderr)
     sys.exit(1)
-if probe and name == "codex":
+if probe and name == "claude":
+    print(json.dumps({"result": "FLOWY_READY"}))
+elif probe and name == "codex":
     print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "FLOWY_READY"}}))
     print(json.dumps({"type": "turn.completed"}))
 elif probe:
@@ -61,8 +67,7 @@ class FinishedTest(unittest.TestCase):
                 self.assertIs(module.is_finished("Phase: running\n", data), expected)
 
 
-@unittest.skipUnless(shutil.which("yq"), "workspace commands require yq")
-class FlowyResumeTest(unittest.TestCase):
+class ResumeBase(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -70,6 +75,7 @@ class FlowyResumeTest(unittest.TestCase):
         self.engine = self.root / "engine"
         shutil.copytree(ROOT / "bin", self.engine / "bin")
         shutil.copytree(ROOT / "skills", self.engine / "skills")
+        shutil.copytree(ROOT / "adapters", self.engine / "adapters")
         self.home = self.root / "home"
         self.backup = self.home / ".codex-backup"
         self.backup.mkdir(parents=True)
@@ -109,6 +115,8 @@ class FlowyResumeTest(unittest.TestCase):
     def agent_events(self):
         return [json.loads(line) for line in self.events.read_text().splitlines()]
 
+@unittest.skipUnless(shutil.which("yq"), "workspace commands require yq")
+class FlowyResumeTest(ResumeBase):
     def test_checkpoint_and_fallback_to_first_ready_account(self):
         result = self.flowy("resume", "APP-42")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -214,3 +222,316 @@ class FlowyResumeTest(unittest.TestCase):
         self.assertEqual(handoff["resuming_agent"]["model"], "gpt-6.2-sol")
         events = self.agent_events()
         self.assertIn("gpt-6.2-sol", events[-1]["args"])
+
+
+ROLES = {
+    "orchestrator": {"provider": "claude", "model": "opus"},
+    "runner": {"provider": "claude", "model": "sonnet"},
+    "implementer": {"provider": "claude", "model": "sonnet"},
+    "judge": {"provider": "jev", "model": "jev-1.14.0"},
+    "second_reviewer": {"provider": "none", "model": ""},
+}
+PHASE_LINE = re.compile(r"^phase: (\w+) account=(\S+) model=(\S+)$")
+ROLE_LINE = re.compile(r"^  (\w+): (\w+)/(\S+)$")
+
+
+@unittest.skipUnless(shutil.which("yq"), "workspace commands require yq")
+class ResumeAgentFlagsTest(ResumeBase):
+    """--agent / --orchestrator-agent: per-phase accounts, env, handoff round-trip, notices."""
+
+    def setUp(self):
+        super().setUp()
+        self.planning = self.workspace / "features" / "APP-50_planning"
+        self.planning.mkdir()
+        (self.planning / "state.md").write_text("Phase: plan\n\n## Next\nfinish the plan\n")
+
+    def with_roles(self, roles=None):
+        self.config.write_text(json.dumps({"repo": str(self.repo), "agents": roles or ROLES}))
+
+    def save_handoff(self, feature, **data):
+        path = feature / ".run" / "resume-handoff.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(data) if isinstance(data, dict) else data)
+        return path
+
+    def sections(self, stdout):
+        """phase -> (account, model, role lines [(role, provider, model)], other indented lines)."""
+        result, current = {}, None
+        for line in stdout.splitlines():
+            match = PHASE_LINE.match(line)
+            if match:
+                current = match[1]
+                result[current] = {"account": match[2], "model": match[3], "roles": [], "other": []}
+            elif current and line.startswith("  "):
+                role = ROLE_LINE.match(line)
+                (result[current]["roles"].append(role.groups()) if role else result[current]["other"].append(line))
+        return result
+
+    def launches(self):
+        return [event for event in self.agent_events() if not event["probe"]]
+
+    def test_resume_precedence_table(self):
+        cases = (
+            # flags, saved (agent, orchestrator_agent), expected (planning, execution)
+            (("--orchestrator-agent=agy", "--agent=codex_1"), {}, ("agy", "codex_1")),
+            (("--agent=codex_1",), {}, ("codex_1", "codex_1")),
+            (("--agent=codex_1",), {"orchestrator_agent": "agy"}, ("agy", "codex_1")),
+            ((), {"agent": "codex_1"}, ("codex_1", "codex_1")),
+            ((), {"agent": "codex_1", "orchestrator_agent": "agy"}, ("agy", "codex_1")),
+            (("--orchestrator-agent=agy",), {"agent": "codex_1", "orchestrator_agent": "codex"}, ("agy", "codex_1")),
+            (("--agent=agy",), {"agent": "codex_1"}, ("agy", "agy")),
+            (("--orchestrator-agent=claude",), {"agent": "codex_1"}, ("claude", "codex_1")),
+        )
+        for flags, saved, (planning, execution) in cases:
+            with self.subTest(flags=flags, saved=saved):
+                self.save_handoff(self.planning, **saved)
+                result = self.flowy("resume", self.planning.name, "--dry-run", *flags)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                sections = self.sections(result.stdout)
+                self.assertEqual(sections["planning"]["account"], planning)
+                self.assertEqual(sections["execution"]["account"], execution)
+        self.assertFalse(self.events.exists())
+
+    def test_orchestrator_agent_only_leaves_execution(self):
+        self.with_roles()
+        result = self.flowy("resume", self.feature.name, "--orchestrator-agent=claude")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        handoff = json.loads(self.handoff.read_text())
+        self.assertEqual([check["agent"] for check in handoff["account_checks"]], ["claude", "codex", "codex_1"])
+        self.assertEqual(handoff["resuming_agent"]["alias"], "codex_1")
+        launch = self.launches()[-1]
+        self.assertIsNone(launch["flowy_agent"])
+        self.assertEqual(launch["orchestrator_agent"], "claude")
+        dry = self.flowy("resume", self.feature.name, "--dry-run", "--orchestrator-agent=agy")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        listed = {role for section in self.sections(dry.stdout).values() for role, _, _ in section["roles"]}
+        self.assertTrue(listed <= {"orchestrator"}, listed)
+        self.assertNotIn("", dry.stdout.splitlines())
+        self.assertIn("phase: planning account=agy model=", dry.stdout)
+        self.assertIn("  claude: ", dry.stdout)
+        self.assertIn("  codex_1: ", dry.stdout)
+
+    def test_resume_rejects_bad_selectors(self):
+        feature = self.feature.name
+        (self.engine / "adapters/agents/agy").unlink()
+        cases = (
+            ("unknown agent", ("--agent=nope",), None),
+            ("unknown orchestrator", ("--orchestrator-agent=nope",), None),
+            ("empty agent", ("--agent=",), None),
+            ("empty orchestrator", ("--orchestrator-agent=",), None),
+            ("stale saved agent", (), {"agent": "codex_9"}),
+            ("stale saved orchestrator", (), {"orchestrator_agent": "codex_9"}),
+            ("agent without adapter", ("--agent=agy",), None),
+            ("orchestrator without adapter", ("--orchestrator-agent=agy",), None),
+            ("saved without adapter", (), {"agent": "agy"}),
+        )
+        for name, flags, saved in cases:
+            with self.subTest(name):
+                if self.handoff.exists():
+                    self.handoff.unlink()
+                if saved:
+                    self.save_handoff(self.feature, **saved)
+                result = self.flowy("resume", feature, *flags)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("available selectors", result.stderr)
+                self.assertIn("codex_1", result.stderr)
+                self.assertFalse(self.events.exists())
+        self.env["FLOWY_CODEX_BIN"] = str(self.root / "missing-codex")
+        if self.handoff.exists():
+            self.handoff.unlink()
+        result = self.flowy("resume", feature, "--agent=codex_1")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertFalse(self.events.exists())
+
+    def test_valid_flag_overrides_stale_saved_selector(self):
+        self.env["FLOWY_TEST_CLAUDE_OK"] = "1"
+        for saved, flag in (({"agent": "codex_9"}, "--agent=claude"),
+                            ({"orchestrator_agent": "codex_9"}, "--orchestrator-agent=claude")):
+            with self.subTest(saved=saved):
+                self.save_handoff(self.feature, **saved)
+                result = self.flowy("resume", self.feature.name, flag)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_single_selector_failure_names_selector(self):
+        result = self.flowy("resume", self.feature.name, "--agent=claude")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("flowy resume: claude: usage limit or quota reached", result.stderr)
+
+    def test_null_agents_config_and_child_env_clean(self):
+        self.config.write_text(json.dumps({"repo": str(self.repo), "agents": None}))
+        self.env["FLOWY_AGENT"] = "stale"
+        self.env["FLOWY_ORCHESTRATOR_AGENT"] = "stale"
+        result = self.flowy("resume", self.feature.name)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        launch = self.launches()[-1]
+        self.assertIsNone(launch["flowy_agent"])
+        self.assertIsNone(launch["orchestrator_agent"])
+        result = self.flowy("resume", self.feature.name, "--agent=codex_1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        launch = self.launches()[-1]
+        self.assertEqual((launch["flowy_agent"], launch["orchestrator_agent"]), ("codex_1", "codex_1"))
+
+    def test_planner_not_promoted_when_only_orchestrator_selected(self):
+        self.env["FLOWY_TEST_CLAUDE_OK"] = "1"
+        self.env["FLOWY_TEST_PLAN_STATUS"] = "approved"
+        feature = self.workspace / "features" / "APP-53_orch_only"
+        feature.mkdir()
+        (feature / "state.md").write_text("Phase: plan\n\n## Next\nfinish the plan\n")
+        result = self.flowy("resume", feature.name, "--orchestrator-agent=codex_1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        handoff = json.loads((feature / ".run/resume-handoff.json").read_text())
+        self.assertEqual(handoff["phase"], "execution")
+        self.assertEqual(handoff["previous_resume"]["alias"], "codex_1")
+        self.assertEqual(handoff["resuming_agent"]["alias"], "claude")
+
+    def test_resume_dry_run_lists_overrides(self):
+        self.with_roles()
+        result = self.flowy("resume", self.planning.name, "--dry-run", "--agent=codex_1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertIn("phase: planning account=codex_1 model=gpt-6.2-astra", lines)
+        self.assertIn("phase: execution account=codex_1 model=gpt-6-luna", lines)
+        sections = self.sections(result.stdout)
+        for phase in ("planning", "execution"):
+            self.assertEqual(sections[phase]["roles"], [("implementer", "codex", "gpt-6-luna"),
+                                                        ("orchestrator", "codex", "gpt-6.2-astra"),
+                                                        ("runner", "codex", "gpt-6-luna")])
+        self.assertEqual(lines.count("  kept judge: jev (does not permit codex)"), 2)
+        self.assertNotIn("kept", result.stderr)
+        self.assertFalse(self.events.exists())
+        self.assertFalse((self.planning / ".run/resume-handoff.json").exists())
+
+    def test_handoff_saves_and_reuses_agents(self):
+        result = self.flowy("resume", self.feature.name, "--agent=codex_1", "--orchestrator-agent=agy")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        handoff = json.loads(self.handoff.read_text())
+        self.assertEqual((handoff["agent"], handoff["orchestrator_agent"]), ("codex_1", "agy"))
+        result = self.flowy("resume", self.feature.name, "--agent=agy")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        handoff = json.loads(self.handoff.read_text())
+        self.assertEqual((handoff["agent"], handoff["orchestrator_agent"]), ("agy", "agy"))
+        result = self.flowy("resume", self.feature.name)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        launch = self.launches()[-1]
+        self.assertEqual((launch["provider"], launch["flowy_agent"], launch["orchestrator_agent"]), ("agy", "agy", "agy"))
+        for name, content in (("legacy", json.dumps({"resuming_agent": {"alias": "agy"}})), ("corrupt", "{not json"),
+                              ("list", "[]")):
+            with self.subTest(name):
+                self.handoff.write_text(content)
+                result = self.flowy("resume", self.feature.name)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                handoff = json.loads(self.handoff.read_text())
+                self.assertIsNone(handoff.get("agent"))
+                self.assertIsNone(handoff.get("orchestrator_agent"))
+                self.assertIsNone(self.launches()[-1]["flowy_agent"])
+
+    def test_resume_execution_env_after_planning(self):
+        self.env["FLOWY_TEST_PLAN_STATUS"] = "approved"
+        cases = (
+            ("split", ("--agent=codex_1", "--orchestrator-agent=agy"), "agy", "codex_1", "agy"),
+            ("agent only", ("--agent=codex_1",), "codex_1", "codex_1", "codex_1"),
+        )
+        for name, flags, planner, executor, orchestrator in cases:
+            with self.subTest(name):
+                feature = self.workspace / "features" / f"APP-51_{name.replace(' ', '_')}"
+                feature.mkdir()
+                (feature / "state.md").write_text("Phase: plan\n\n## Next\nfinish the plan\n")
+                self.events.write_text("")
+                result = self.flowy("resume", feature.name, *flags)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                events = self.agent_events()
+                self.assertEqual([event["probe"] for event in events], [True, False, True, False])
+                self.assertEqual([event["provider"].split("_")[0] for event in events[1::2]],
+                                 [planner.split("_")[0], executor.split("_")[0]])
+                for launch in events[1::2]:
+                    self.assertEqual((launch["flowy_agent"], launch["orchestrator_agent"]), (executor, orchestrator))
+                handoff = json.loads((feature / ".run/resume-handoff.json").read_text())
+                self.assertEqual(handoff["phase"], "execution")
+                self.assertEqual(handoff["resuming_agent"]["alias"], executor)
+                self.assertEqual(handoff["previous_resume"]["alias"], planner)
+
+    def test_claude_planner_then_codex_execution(self):
+        self.env["FLOWY_TEST_CLAUDE_OK"] = "1"
+        self.env["FLOWY_TEST_PLAN_STATUS"] = "approved"
+        cases = (
+            ("codex execution", ("--orchestrator-agent=claude", "--agent=codex_1"), 4),
+            ("equal selector", ("--orchestrator-agent=claude", "--agent=claude"), 2),
+            ("claude execution", ("--agent=claude",), 2),
+            ("no execution selector", ("--orchestrator-agent=claude",), 2),
+        )
+        for name, flags, count in cases:
+            with self.subTest(name):
+                feature = self.workspace / "features" / f"APP-52_{name.replace(' ', '_')}"
+                feature.mkdir()
+                (feature / "state.md").write_text("Phase: plan\n\n## Next\nfinish the plan\n")
+                self.events.write_text("")
+                result = self.flowy("resume", feature.name, *flags)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                events = self.agent_events()
+                self.assertEqual(len(events), count)
+                handoff = json.loads((feature / ".run/resume-handoff.json").read_text())
+                if count == 4:
+                    self.assertEqual([event["provider"] for event in events], ["claude", "claude", "codex", "codex"])
+                    self.assertEqual(handoff["phase"], "execution")
+                    self.assertEqual(handoff["resuming_agent"]["alias"], "codex_1")
+                    self.assertEqual(handoff["previous_resume"]["alias"], "claude")
+                else:
+                    self.assertEqual(handoff["phase"], "planning")
+                    self.assertEqual(handoff["resuming_agent"]["alias"], "claude")
+
+    def test_resume_prints_kept_roles(self):
+        self.with_roles()
+        result = self.flowy("resume", self.feature.name, "--agent=codex_1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        kept = [line for line in result.stderr.splitlines() if line.startswith("kept ")]
+        self.assertEqual(kept, ["kept judge: jev (does not permit codex)"])
+        self.assertLess(result.stderr.index(kept[0]), result.stderr.index("flowy: resuming"))
+        self.assertNotIn("kept", result.stdout)
+        self.with_roles({"orchestrator": ROLES["orchestrator"]})
+        result = self.flowy("resume", self.feature.name, "--agent=codex_1")
+        self.assertNotIn("kept ", result.stderr)
+
+    def test_headless_with_override_exits_2(self):
+        # the flowy-spawn exit 2 itself is covered in test_flowy_spawn and test_flowy_agent_override
+        self.with_roles()
+        result = self.flowy("resume", self.feature.name, "--agent=codex_1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--headless supports only provider claude", result.stderr)
+        self.env["FLOWY_TEST_CLAUDE_OK"] = "1"
+        result = self.flowy("resume", self.feature.name, "--agent=claude")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("--headless", result.stderr)
+        result = self.flowy("resume", self.feature.name)
+        self.assertNotIn("--headless", result.stderr)
+        # the coordinator resolves from --agent, so a non-claude planning selector alone does not warn
+        result = self.flowy("resume", self.feature.name, "--agent=claude", "--orchestrator-agent=agy")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("--headless", result.stderr)
+
+    def test_same_selector_both_flags(self):
+        self.with_roles()
+        both = self.flowy("resume", self.planning.name, "--dry-run", "--agent=codex_1", "--orchestrator-agent=codex_1")
+        alone = self.flowy("resume", self.planning.name, "--dry-run", "--agent=codex_1")
+        self.assertEqual(both.returncode, 0, both.stderr)
+        self.assertEqual(both.stdout, alone.stdout)
+        self.assertIn("phase: planning account=codex_1", both.stdout)
+
+    def test_orchestrator_agent_claude_agent_codex(self):
+        self.with_roles()
+        dry = self.flowy("resume", self.planning.name, "--dry-run", "--orchestrator-agent=claude", "--agent=codex_1")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        sections = self.sections(dry.stdout)
+        self.assertEqual(sections["planning"]["account"], "claude")
+        self.assertEqual(sections["execution"]["account"], "codex_1")
+        for phase in ("planning", "execution"):
+            roles = {role: (provider, model) for role, provider, model in sections[phase]["roles"]}
+            self.assertEqual(roles["runner"], ("codex", "gpt-6-luna"))
+            self.assertEqual(roles["implementer"], ("codex", "gpt-6-luna"))
+            self.assertNotIn("orchestrator", roles)
+        self.env["FLOWY_TEST_CLAUDE_OK"] = "1"
+        self.env["FLOWY_TEST_PLAN_STATUS"] = "draft"
+        result = self.flowy("resume", self.planning.name, "--orchestrator-agent=claude", "--agent=codex_1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        launches = self.launches()
+        self.assertEqual([event["provider"] for event in launches], ["claude"])
+        self.assertEqual((launches[0]["flowy_agent"], launches[0]["orchestrator_agent"]), ("codex_1", "claude"))
