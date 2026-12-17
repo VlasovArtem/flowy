@@ -44,6 +44,21 @@ tests/run-parallel
 
 Plain `python3 -m unittest discover -s tests -t .` still works, but it is slower and can exit 0 with skipped tests, so release verification needs `tests/run-parallel` (skip-free).
 
+### Running tests locally
+
+Use the shared virtualenv (`/Users/avlasov/git/flowy/.venv`, Python 3.11+) for every command below; no per-checkout setup is needed.
+
+```sh
+# Full unit suite, one process per file, slow files first
+/Users/avlasov/git/flowy/.venv/bin/python tests/run-parallel
+
+# Focused: only the packages you changed
+/Users/avlasov/git/flowy/.venv/bin/python -m unittest {pkgs}
+
+# Single test module
+/Users/avlasov/git/flowy/.venv/bin/python -m unittest {pkgs}.{name}
+```
+
 ## 5. Commit, push, and tag
 
 1. Commit the release files on `main` and push:
