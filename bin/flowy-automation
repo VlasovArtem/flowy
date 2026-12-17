@@ -97,6 +97,23 @@ def cmd_log_append(ws_dir, raw):
     return 0
 
 
+def list_issues(label, repo, env=None):
+    """Open, non-PR issues of `repo` with `label`, oldest first. Not implemented yet."""
+    return []
+
+
+def launch_run(n, ws_dir=None, cfg=None):
+    """Start the automation run of issue n; returns its runs.json entry. Not implemented yet."""
+    raise NotImplementedError("launch_run")
+
+
+def cmd_poll(ws_dir):
+    cfg = load_config(ws_dir)
+    if not cfg["enabled"]:
+        return 0
+    return 0  # not implemented yet
+
+
 def main(argv):
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--workspace", default=argparse.SUPPRESS)
@@ -114,8 +131,7 @@ def main(argv):
     if args.cmd == "log":
         return cmd_log(ws_dir, args.n)
     if args.cmd == "poll":
-        load_config(ws_dir)  # poll behaviour: task 2
-        return 0
+        return cmd_poll(ws_dir)
     return 0  # bug: stub
 
 
