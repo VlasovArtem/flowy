@@ -29,6 +29,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0023](0023-start-tasks-from-board-and-run-ready-tasks-in-parallel.md) | Start tasks from the board and run ready tasks in parallel | Accepted | structure |
 | [0024](0024-automation-mode.md) | Run automation as a one-shot poll with an explicit origin marker | Accepted | structure |
 | [0025](0025-test-writing-rules.md) | Write tests that run fast, alone and in parallel | Accepted | quality |
+| [0026](0026-agent-trust-boundaries-and-role-permissions.md) | Give authority only to recorded approvals and enforce role permissions outside the model | Proposed | structure |
 
 ## Cost levers, by expected effect
 
