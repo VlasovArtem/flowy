@@ -10,7 +10,7 @@
 - `flowy-pr-post` answers exactly the comments handed over: one reply per item, ending with a `<!-- flowy-reply ids -->` marker, so a second reply in a thread is posted and a lost confirmation is not answered twice.
 
 ### Upgrade
-- A /flowy-pr-fixer round in progress must be started again (the format of pr/comments.json changed).
+- A /flowy-pr-fixer round in progress must be started again (the format of pr/comments.json changed). Comments answered together by one reply before the upgrade can show up once more; approve an empty reply to close them.
 - Add `json` to `commands.unit` (and `commands.integration`) in `flowy.yaml` to enable `red`, e.g. `go test -json {pkgs} -race -short` or `python3 ~/git/flowy/bin/flowy-unittest-json {pkgs}`.
 
 ## 0.9.0 - 2026-12-09

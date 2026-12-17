@@ -6,22 +6,28 @@ read of this PR (comments.json) are answered; the thread to answer comes from th
 the marker `<!-- flowy-reply <answered ids> -->`. Never resolves threads."""
 import json, os, sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from flowy_github import GitHubError, run_gh  # noqa: E402
+from flowy_github import GitHubError, GitHubTimeout, run_gh  # noqa: E402
 
 HOST = ("--hostname", "github.com")
 
 
-def gh(task, args, internal_api=False):
+def gh(task, args, internal_api=False, unsure=False):
     """gh under the credential of the workspace owning the task artifact; a task outside any registered
     workspace falls back to FLOWY_WS, then the checkout (a standalone checkout runs gh natively). Safe errors only."""
     kw = dict(cwd=os.getcwd(), allow_standalone=True, timeout=120, configured_args=HOST if internal_api else ())
     try:
         try:
             r = run_gh(args, task_dir=str(task), **kw)
+        except GitHubTimeout:
+            raise
         except GitHubError as e:
             if "is not under a registered workspace" not in str(e):
                 raise
             r = run_gh(args, **kw)
+    except GitHubTimeout:
+        if unsure:
+            unknown()
+        sys.exit(f"{pathlib.Path(sys.argv[0]).name}: gh {' '.join(args[:2])} timed out")
     except GitHubError as e:
         sys.exit(f"{pathlib.Path(sys.argv[0]).name}: {e}")
     if r.returncode != 0:
@@ -31,6 +37,14 @@ def gh(task, args, internal_api=False):
 NAME = pathlib.Path(sys.argv[0]).name
 pr, task = sys.argv[1], pathlib.Path(sys.argv[2])
 out = task / "pr"
+
+
+def unknown():
+    """A post whose outcome is unknown: the reply may be on the PR. Only a new read tells; a plain re-run is refused."""
+    tmp = out / "comments.json.tmp"
+    tmp.write_text(json.dumps(dict(read, complete=False, reason="not-finished", items=[]), indent=1))
+    os.replace(tmp, out / "comments.json")
+    sys.exit(f"{NAME}: the reply may have been posted; run flowy-pr-comments again before posting")
 
 
 def refuse(why):
@@ -49,6 +63,8 @@ replies = json.loads((out / "replies.json").read_text())
 hf = out / "handled.json"
 handled = set(json.loads(hf.read_text())) if hf.exists() else set()
 repo = gh(task, ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]).strip()
+if read.get("repo") != repo:
+    refuse(f"comments.json was read from {read.get('repo')}, not {repo}")
 
 
 def save():  # atomic: an interrupted run keeps every acknowledged reply
@@ -66,7 +82,8 @@ for r in replies:
         stale.append(r["id"])  # its comments changed or it is not from this read
         continue
     closed = [item["id"], *item["comment_ids"]]
-    if not r.get("body"):
+    body = (r.get("body") or "").rstrip()
+    if not body:
         handled.update(closed)
         save()
         continue
@@ -74,12 +91,12 @@ for r in replies:
         url = f"repos/{repo}/pulls/{pr}/comments/{item['reply_to']}/replies"
     else:
         url = f"repos/{repo}/issues/{pr}/comments"
-    text = r["body"].rstrip() + "\n\n<!-- flowy-reply " + ",".join(item["comment_ids"]) + " -->"
-    resp = gh(task, ["api", url, "-f", "body=" + text], True)
+    text = body + "\n\n<!-- flowy-reply " + ",".join(item["comment_ids"]) + " -->"
+    resp = gh(task, ["api", url, "-f", "body=" + text], True, unsure=True)
     try:
         new_id = json.loads(resp)["id"]
     except (ValueError, KeyError, TypeError):
-        sys.exit(f"{NAME}: GitHub did not return the new comment id")
+        unknown()
     handled.update([*closed, str(new_id)])
     save()
     posted += 1

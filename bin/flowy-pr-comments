@@ -4,7 +4,7 @@ Reads every page of review threads, reviews and top-level comments and writes <t
 comments.json: the open comments, grouped in items (a thread, a review or a top-level comment). A comment is open
 when it is neither listed in <task-dir>/pr/handled.json nor named by a flowy reply marker of the acting account.
 Before the first request the old feedback is replaced by an "incomplete" marker (`complete` false), so a read that
-fails or stops early never leaves old feedback behind. Exit 0: complete read; 1: refused before reading;
+fails or stops early never leaves old feedback behind. Exit 0: complete read; 1: refused, or a credential or configuration error at any request (the incomplete marker stays);
 3: incomplete read (the reason is printed). Prints a one-line summary."""
 import hashlib, json, os, re, sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -178,7 +178,7 @@ def record(kind, node, thread=None):
         complete = not uce["pageInfo"]["hasNextPage"]
     author, body = acct(node.get("author")), node.get("body") or ""
     created = node.get("submittedAt") if kind == "review" else node.get("createdAt")
-    rev = hashlib.sha256(json.dumps([body, edited, author, editors, complete], sort_keys=True).encode()).hexdigest()
+    rev = hashlib.sha256(body.encode()).hexdigest()
     return {"kind": kind, "id": cid, "thread": thread, "author": author, "association": node.get("authorAssociation"),
             "created_at": created, "edited_at": edited, "editors": editors, "editors_complete": complete,
             "revision": "sha256:" + rev, "body": body, "url": node.get("url")}
@@ -198,7 +198,7 @@ def marker_ids(body):
 def read_all(task, pr, owner, name, limit):
     session = {"task": task}
     base = dict(o=owner, n=name, p=pr)
-    data = query(session, HEAD % "" + "viewer{" + ACCT + "} repository(owner:$o,name:$n){pullRequest(number:$p){"
+    data = query(session, HEAD % "" + "viewer{__typename login databaseId} repository(owner:$o,name:$n){pullRequest(number:$p){"
                  "url headRefName author{" + ACCT + "} " + " ".join(LISTS[k] % "" for k in LISTS) + "}}}", **base)
     acting = acct(data.get("viewer"))
     if not acting or acting["id"] is None:

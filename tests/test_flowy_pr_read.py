@@ -2,6 +2,8 @@
 import importlib.util
 import json
 import re
+import subprocess
+import sys
 import unittest
 from importlib.machinery import SourceFileLoader
 
@@ -69,6 +71,11 @@ class ReadTest(ReadBase):
         self.assertIn("after=RC1", fvals(calls[3]))
         self.assertIn("after=CC1", fvals(calls[4]))
         self.assertTrue(any("p=5" in c["fields"] for c in calls[:1]))
+        # `viewer` is a User, not an Actor: GitHub rejects inline fragments on Bot, Organization, Mannequin in it
+        q = next(v for v in fvals(calls[0]) if v.startswith("query="))
+        sel = re.search(r"viewer\{([^{}]*)\}", q).group(1)
+        self.assertNotIn("...", sel)
+        self.assertEqual(sel.split(), ["__typename", "login", "databaseId"])
 
     def test_page_limit_and_repeated_cursor(self):
         # the same cursor again is a loop
@@ -185,6 +192,45 @@ class ReadTest(ReadBase):
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertIs(self.collected()["complete"], True)
 
+    def test_skip_rules(self):
+        owner_note = cnode(41, "note", DEV)
+        cases = [
+            ("resolved thread", dict(threads=[thread("T1", [cnode(10, "x")], resolved=True)]), set()),
+            ("approved review", dict(reviews=[review(30, "lgtm", state="APPROVED")]), set()),
+            ("empty review", dict(reviews=[review(31, "  ")]), set()),
+            ("owner note", dict(comments=[owner_note]), set()),
+            ("owner /fix", dict(comments=[cnode(42, "/fix x", DEV)]), {"42"}),
+            ("owner /fixture", dict(comments=[cnode(43, "/fixture x", DEV)]), set()),
+            ("all together", dict(threads=[thread("T1", [cnode(10, "x")], resolved=True)],
+                                  reviews=[review(30, "lgtm", state="APPROVED"), review(31, "  ")],
+                                  comments=[owner_note, cnode(42, "/fix x", DEV), cnode(43, "/fixture x", DEV)]),
+             {"42"}),
+        ]
+        for name, kw, want in cases:
+            with self.subTest(name):
+                self.reset_fake()
+                self.put(graphql(**kw))
+                r = self.collect()
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.open_ids(), want)
+
+    def test_timeout_is_an_incomplete_read(self):
+        loader = SourceFileLoader("flowy_pr_comments_t", str(BIN / "flowy-pr-comments"))
+        spec = importlib.util.spec_from_loader("flowy_pr_comments_t", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+
+        def boom(*a, **k):
+            raise mod.GitHubTimeout(1)
+        old = mod.run_gh
+        mod.run_gh = boom
+        try:
+            with self.assertRaises(mod.Incomplete) as cm:
+                mod.gh(self.task, ["api", "graphql"])
+        finally:
+            mod.run_gh = old
+        self.assertEqual(cm.exception.reason, "request-failed")
+
     def test_failed_credential_leaves_marker(self):
         r = self.collect()
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -255,6 +301,66 @@ class PostTest(ReadBase):
         self.assertEqual([[a for a in c["args"] if a.startswith("repos/")] for c in self.posts()],
                          [["repos/o/other/pulls/5/comments/10/replies"]])
 
+    def test_whitespace_reply_is_no_reply(self):
+        self.one_thread(cnode(10, "one"))
+        self.assertEqual(self.collect().returncode, 0)
+        item = self.item_of("10")
+        (self.pr / "replies.json").write_text(json.dumps([self.reply(item, " \n ")]))
+        r = self.post()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.posts(), [])
+        self.assertEqual(self.handled(), {item["id"], "10"})
+
+    def test_comments_of_another_repo_are_refused(self):
+        self.assertEqual(self.collect().returncode, 0)
+        self.write_replies([REPLIES[0]])
+        d = self.collected()
+        d["repo"] = "o/elsewhere"
+        (self.pr / "comments.json").write_text(json.dumps(d))
+        r = self.post()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.posts(), [])
+        self.assertIn("run flowy-pr-comments again", r.stderr)
+        self.assertFalse((self.pr / "handled.json").exists())
+
+    def test_unconfirmed_post_needs_a_new_read(self):
+        self.one_thread(cnode(10, "please"))
+        self.assertEqual(self.collect().returncode, 0)
+        item = self.item_of("10")
+        (self.pr / "replies.json").write_text(json.dumps([self.reply(item, "ok")]))
+        r = self.post(FAKE_GH_POST="noid")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("the reply may have been posted; run flowy-pr-comments again before posting", r.stderr)
+        self.assertIs(self.collected()["complete"], False)
+        self.assertFalse([p for p in self.pr.iterdir() if p.name.endswith(".tmp")])
+        # a plain re-run is refused and posts nothing
+        r = self.post()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(len(self.posts()), 1)
+        self.assertIn("run flowy-pr-comments again", r.stderr)
+
+    def test_post_timeout_needs_a_new_read(self):
+        self.one_thread(cnode(10, "please"))
+        self.assertEqual(self.collect().returncode, 0)
+        item = self.item_of("10")
+        (self.pr / "replies.json").write_text(json.dumps([self.reply(item, "ok")]))
+        code = ("import sys, runpy; sys.path.insert(0, %r); import flowy_github as g\n"
+                "orig = g.run_gh\n"
+                "def run(args, **k):\n"
+                "    if args[:1] == ['api']:\n"
+                "        raise g.GitHubTimeout(1)\n"
+                "    return orig(args, **k)\n"
+                "g.run_gh = run\n"
+                "sys.argv = ['flowy-pr-post', '5', %r]\n"
+                "runpy.run_path(%r, run_name='__main__')\n") % (
+                    str(self.home / "bin"), str(self.task), str(self.home / "bin" / "flowy-pr-post"))
+        r = subprocess.run([sys.executable, "-I", "-c", code], cwd=self.repo_b, env=self.env(),
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("the reply may have been posted; run flowy-pr-comments again before posting", r.stderr)
+        self.assertIs(self.collected()["complete"], False)
+        self.assertNotIn("Traceback", r.stderr)
+
     def test_second_round_reply_is_posted(self):
         self.one_thread(cnode(10, "first"))
         self.assertEqual(self.collect().returncode, 0)
@@ -272,6 +378,9 @@ class PostTest(ReadBase):
         items = self.collected()["items"]
         self.assertEqual([i["comment_ids"] for i in items], [["12"]])
         self.assertEqual(items[0]["reply_to"], 10)
+        md = (self.pr / "comments.md").read_text().splitlines()
+        self.assertIn("(already answered)", next(l for l in md if "first" in l and l.startswith("**")))
+        self.assertNotIn("(already answered)", next(l for l in md if "and another thing" in l))
         (self.pr / "replies.json").write_text(json.dumps([self.reply(items[0], "second answer")]))
         r = self.post()
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -302,17 +411,19 @@ class PostTest(ReadBase):
         self.assertFalse((self.pr / "handled.json").exists() and self.handled(), "nothing is recorded")
 
         cases = [
-            ("by the acting account", cnode(9001, "ok\n\n<!-- flowy-reply 10 -->", DEV), False),
-            ("crlf and spaces around the line", cnode(9001, "ok\r\n\r\n  <!-- flowy-reply 10 -->  \r\n", DEV), False),
-            ("by another account", cnode(9001, "ok\n\n<!-- flowy-reply 10 -->", REV), True),
-            ("in the middle of a text", cnode(9001, "see <!-- flowy-reply 10 --> here", DEV), True),
+            ("by the acting account", cnode(9001, "ok\n\n<!-- flowy-reply 10 -->", DEV), set()),
+            ("crlf and spaces around the line", cnode(9001, "ok\r\n\r\n  <!-- flowy-reply 10 -->  \r\n", DEV), set()),
+            ("by another account", cnode(9001, "ok\n\n<!-- flowy-reply 10 -->", REV), {"10", "9001"}),
+            ("in the middle of a text", cnode(9001, "see <!-- flowy-reply 10 --> here", DEV), {"10", "9001"}),
+            ("marker line followed by more text",
+             cnode(9001, "ok\n\n<!-- flowy-reply 10 -->\n\nbut please also do X", DEV), {"10", "9001"}),
         ]
-        for name, reply, still_open in cases:
+        for name, reply, want in cases:
             with self.subTest(name):
                 self.one_thread(cnode(10, "please"), reply)
                 r = self.collect()
                 self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertEqual("10" in self.open_ids(), still_open)
+                self.assertEqual(self.open_ids(), want)
 
     def test_stale_reply_is_named(self):
         self.put(graphql(threads=[thread("T1", [cnode(10, "a")]), thread("T2", [cnode(14, "b")]),
