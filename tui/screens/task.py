@@ -15,7 +15,7 @@ import agterm
 import board_links
 import headless
 from board_links import esc
-from board_model import DEFAULT_STALE_AFTER, TIMELINE, task_cost, task_graph, task_is_stale, timeline
+from board_model import DEFAULT_STALE_AFTER, LABEL, TIMELINE, task_cost, task_graph, task_is_stale, timeline
 from theme import BLUE, DIM, GREEN, YELLOW
 
 from .base import FeatureScreenBase, HeaderBar, repo_name, rich_text, session_cell
@@ -136,13 +136,21 @@ class TaskScreen(FeatureScreenBase):
                 lines.append(f"[b]{heading}:[/] none")
                 continue
             lines.append(f"[b]{heading}:[/]" + (" " + ", ".join(unresolved) if unresolved else ""))
-            options += [Option(Text(f"#{n} {tasks[n].get('title') or '-'} {tasks[n].get('stage') or 'todo'}"),
+            options += [Option(Text(f"{heading} #{n} {tasks[n].get('title') or '-'} {self.stage_label(tasks[n])}"),
                                id=f"{heading}:{n}") for n in known]
         self.box("#deps_text", lines)
         deps = self.query_one("#deps", OptionList)
+        kept = deps.get_option_at_index(deps.highlighted).id if deps.highlighted is not None else None
         deps.clear_options()
         deps.add_options(options)
         deps.display = bool(options)
+        if options:
+            deps.highlighted = next((i for i, o in enumerate(options) if o.id == kept), None) if kept else None
+
+    @staticmethod
+    def stage_label(task: dict) -> str:
+        stage = task.get("stage") or "todo"
+        return LABEL.get(stage) or stage
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         event.stop()

@@ -1,5 +1,6 @@
 """The Task screen's dependency lists: blocked-by and blocks, clickable, Esc back (tui/screens/task.py)."""
 import sys
+import unittest
 
 from tests.board_case import BoardCase
 from tests.helpers import ROOT
@@ -41,6 +42,7 @@ def deps_text(app):
     return app.screen.query_one("#deps_text", Static).render().plain
 
 
+@unittest.skipIf(board is None, "textual is not installed")
 class TaskDepsTest(BoardCase):
     async def test_lists_blocked_by_and_blocks(self):
         with workspaces(spec(CHAIN)):
@@ -48,11 +50,11 @@ class TaskDepsTest(BoardCase):
                 await open_task(pilot, "2")
                 await settle(pilot)
                 text = screen_text(pilot.app)
-                for expected in ("Blocked by", "#1", "first task", "merged", "Blocks", "#3"):
+                for expected in ("Blocked by", "#1", "first task", "Merged", "Blocks", "#3"):
                     self.assertIn(expected, text)
                 self.assertEqual(len(prompts(pilot.app)), 2)
-                self.assertIn("#1 first task merged", prompts(pilot.app)[0])
-                self.assertIn("#3 third task", prompts(pilot.app)[1])
+                self.assertIn("Blocked by #1 first task Merged", prompts(pilot.app)[0])
+                self.assertIn("Blocks #3 third task To Do", prompts(pilot.app)[1])
 
     async def test_enter_opens_other_task_and_escape_returns(self):
         with workspaces(spec(CHAIN)):
@@ -103,3 +105,19 @@ class TaskDepsTest(BoardCase):
                 await pilot.press("enter")
                 await pilot.pause()
                 self.assertEqual(task_screen(pilot.app).n, "2")
+
+    async def test_highlight_survives_refresh(self):
+        with workspaces(spec(CHAIN)):
+            async with board.Board().run_test(size=(140, 50)) as pilot:
+                await open_task(pilot, "2")
+                await settle(pilot)
+                deps = pilot.app.screen.query_one("#deps", OptionList)
+                deps.focus()
+                deps.highlighted = 1
+                await pilot.pause()
+                pilot.app.refresh_screens()
+                await settle(pilot)
+                self.assertEqual(pilot.app.screen.query_one("#deps", OptionList).highlighted, 1)
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertEqual(task_screen(pilot.app).n, "3")
