@@ -24,7 +24,8 @@ from pathlib import Path
 
 OK, FAIL, ERROR, SKIP, TIMEOUT = "OK", "FAIL", "ERROR", "SKIP", "TIMEOUT"
 
-# Test-file stems known to be slow, in start order; run first so they overlap the rest.
+# Test-file stems known to be slow, in submission priority (submitted first, in this order, so they
+# overlap the rest; actual start order depends on -j).
 SLOW_FIRST = (
     "test_flowy_automation_poll",
     "test_flowy_task_step",

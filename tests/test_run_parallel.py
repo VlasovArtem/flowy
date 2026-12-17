@@ -215,17 +215,21 @@ class RunParallelTest(unittest.TestCase):
         self.assertGreaterEqual(len(ranked), 3)
         present = [ranked[2], ranked[0]]  # ranked[1] stays absent; creation order != rank order
         unknown = ["test_b_unknown", "test_a_unknown", "testalpha"]  # incl. a non-underscore name
+        marker = self.tmp / "started.txt"
         for stem in present + unknown:
-            self.module(stem + ".py", PASSING)
-        r = self.run_runner("-j", "1")
+            self.module(
+                stem + ".py",
+                "import os, unittest\n"
+                "with open(os.environ['MARKER'], 'a') as f:\n"
+                "    f.write(%r + '\\n')\n" % stem + PASSING,
+            )
+        r = self.run_runner("-j", "1", env=self.env(MARKER=str(marker)))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        started = [ln.split()[0] for ln in r.stdout.splitlines() if ln.startswith("pkg.")]
-        expected = ["pkg." + s for s in (ranked[0], ranked[2])] + [
-            "pkg.test_a_unknown", "pkg.test_b_unknown", "pkg.testalpha"
-        ]
+        started = marker.read_text().split()
+        expected = [ranked[0], ranked[2], "test_a_unknown", "test_b_unknown", "testalpha"]
         self.assertEqual(started, expected, r.stdout)
         self.assertEqual(len(started), len(set(started)))
-        self.assertNotIn("pkg." + ranked[1], r.stdout)
+        self.assertNotIn(ranked[1], started)
 
     def test_sigterm_kills_children(self):
         pidfile = self.tmp / "child.pid"
