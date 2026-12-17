@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""flowy-automation — automation mode: config, log, poll (stub), bug (stub)."""
+import argparse
+import datetime
+import fcntl
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+
+FLOWY_HOME = pathlib.Path(__file__).resolve().parent.parent
+DURATION_RE = re.compile(r"[1-9][0-9]*[mh]")
+DEFAULTS = {"enabled": False, "label": None, "max_concurrent": 1, "start_timeout": "30m", "interval": None}
+
+
+def die(msg, code=2):
+    sys.stderr.write(f"flowy-automation: {msg}\n")
+    sys.exit(code)
+
+
+def find_ws_dir(name):
+    name = name or os.environ.get("FLOWY_WS", "")
+    if not name:
+        die("no workspace: pass --workspace or set FLOWY_WS")
+    ws_dir = FLOWY_HOME / "workspaces" / name
+    if not (ws_dir / "flowy.yaml").is_file():
+        die(f"no workspace {name}")
+    return ws_dir
+
+
+def load_config(ws_dir):
+    """The `automation` block of <ws_dir>/flowy.yaml with defaults; validated only when enabled."""
+    yq_bin = shutil.which("yq") or die("yq is required to read flowy.yaml")
+    r = subprocess.run(
+        [yq_bin, "-o=json", ".automation // {}", str(pathlib.Path(ws_dir) / "flowy.yaml")],
+        capture_output=True, text=True,
+    )
+    if r.returncode != 0:
+        die(f"cannot read flowy.yaml: {r.stderr.strip()}")
+    raw = json.loads(r.stdout or "{}")
+    if not isinstance(raw, dict):
+        die("automation: must be a mapping")
+    cfg = {**DEFAULTS, **{k: v for k, v in raw.items() if v is not None}}
+    cfg["enabled"] = cfg["enabled"] is True
+    if not cfg["enabled"]:
+        return cfg
+    label = cfg["label"]
+    if not isinstance(label, str) or not label.strip():
+        die("automation.label: required, a non-empty string")
+    mc = cfg["max_concurrent"]
+    if isinstance(mc, bool) or not isinstance(mc, int) or mc < 1:
+        die(f"automation.max_concurrent: must be an integer >= 1, got {mc!r}")
+    st = cfg["start_timeout"]
+    if not isinstance(st, str) or not DURATION_RE.fullmatch(st):
+        die(f"automation.start_timeout: must look like 30m or 2h, got {st!r}")
+    iv = cfg["interval"]
+    if iv is not None and (not isinstance(iv, str) or not DURATION_RE.fullmatch(iv)):
+        die(f"automation.interval: must look like 5m or 1h, got {iv!r}")
+    return cfg
+
+
+def append_log(auto_dir, entry):
+    auto_dir = pathlib.Path(auto_dir)
+    auto_dir.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(entry) + "\n"
+    with open(auto_dir / "log.jsonl", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            f.write(line)
+            f.flush()
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def cmd_log(ws_dir, n):
+    path = ws_dir / "automation" / "log.jsonl"
+    if not path.is_file() or n <= 0:
+        return 0
+    for line in path.read_text().splitlines()[-n:]:
+        print(line)
+    return 0
+
+
+def cmd_log_append(ws_dir, raw):
+    try:
+        entry = json.loads(raw)
+    except ValueError as e:
+        die(f"--append: invalid JSON: {e}")
+    if not isinstance(entry, dict):
+        die("--append: JSON value must be an object")
+    if "ts" not in entry:
+        entry["ts"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    append_log(ws_dir / "automation", entry)
+    return 0
+
+
+def main(argv):
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--workspace", default=argparse.SUPPRESS)
+    p = argparse.ArgumentParser(prog="flowy automation", parents=[common])
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("poll", parents=[common])
+    lp = sub.add_parser("log", parents=[common])
+    lp.add_argument("-n", type=int, default=20)
+    lp.add_argument("--append", metavar="JSON", default=None)
+    sub.add_parser("bug", parents=[common])
+    args = p.parse_args(argv)
+    ws_dir = find_ws_dir(getattr(args, "workspace", None))
+    if args.cmd == "log" and args.append is not None:
+        return cmd_log_append(ws_dir, args.append)
+    if args.cmd == "log":
+        return cmd_log(ws_dir, args.n)
+    if args.cmd == "poll":
+        load_config(ws_dir)  # poll behaviour: task 2
+        return 0
+    return 0  # bug: stub
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
