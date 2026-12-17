@@ -47,11 +47,21 @@ def fields():
             k, v = argv[i + 1].split("=", 1)
             out[k] = v
     return out
+def raw_fields():
+    out = []
+    for i, a in enumerate(argv):
+        if a in ("-f", "-F", "--field", "--raw-field") and i + 1 < len(argv) and "=" in argv[i + 1]:
+            out.append(tuple(argv[i + 1].split("=", 1)))
+    return out
 def draft_states():
     d = os.environ.get("FAKE_DRAFT_DIR", "")
     return sorted(json.load(open(f)).get("state", "?") for f in glob.glob(d + "/*.json"))
 def list_issues(paged):
-    items = [{"number": i["number"], "title": i["title"], "body": i["body"], "state": "open"} for i in st["issues"]]
+    want_state = fields().get("state", "open")
+    want_label = fields().get("labels")
+    items = [{"number": i["number"], "title": i["title"], "body": i["body"], "state": i.get("state", "open")}
+             for i in st["issues"]
+             if want_state in ("all", i.get("state", "open")) and (not want_label or want_label in i.get("labels", []))]
     st["events"].append("issue-list")
     save()
     if paged:
@@ -59,7 +69,7 @@ def list_issues(paged):
             print(json.dumps(items[k:k + 2]))
     else:
         print(json.dumps(items))
-def create_issue(title, body, url):
+def create_issue(title, body, url, labels=()):
     if st.get("fail_create"):
         st["events"].append("issue-create-failed")
         save()
@@ -67,7 +77,7 @@ def create_issue(title, body, url):
         sys.exit(1)
     n = 100 + len(st["issues"])
     st["events"].append("issue-create states=" + ",".join(draft_states()))
-    st["issues"].append({"number": n, "title": title, "body": body})
+    st["issues"].append({"number": n, "title": title, "body": body, "labels": list(labels), "state": "open"})
     save()
     if url:
         print(f"https://github.com/o/r/issues/{n}")
@@ -102,7 +112,7 @@ elif argv[:1] == ["api"]:
         label_create(f.get("name", "")) if post else label_list()
     elif path.endswith("/issues"):
         if post:
-            create_issue(f.get("title"), f.get("body", ""), False)
+            create_issue(f.get("title"), f.get("body", ""), False, [v for k, v in raw_fields() if k == "labels[]"])
         else:
             list_issues("--paginate" in argv)
     else:
@@ -215,11 +225,36 @@ class FailureTests(BugBase):
         self.assertIsNone(self.m.run_failure(fresh, self.cfg))
 
     def test_blocked_not_failure(self):
-        entry = self.make_run(tasks={"1": {"stage": "blocked", "note": "needs input"}, "2": {"stage": "todo"}})
-        state = json.loads((self.ws_dir / "features" / "f1" / "state.json").read_text())
-        state["inbox"] = [{"kind": "need", "text": "which db?"}]
-        (self.ws_dir / "features" / "f1" / "state.json").write_text(json.dumps(state))
+        entry = self.make_run(pid=dead_pid(), tasks={"1": {"stage": "todo"}}, phase="running")
+        path = self.ws_dir / "features" / "f1" / "state.json"
+        state = json.loads(path.read_text())
+        self.assertEqual(self.failure(entry)[0], "process")
+        state["needs"] = [{"id": "q1", "text": "which db?"}]
+        path.write_text(json.dumps(state))
         self.assertIsNone(self.m.run_failure(entry, self.cfg))
+        state["needs"] = []
+        state["tasks"] = {"1": {"stage": "blocked", "note": "needs input"}, "2": {"stage": "todo"}}
+        path.write_text(json.dumps(state))
+        self.assertIsNone(self.m.run_failure(entry, self.cfg))
+
+    def test_closed_feature_not_failure(self):
+        entry = self.make_run(pid=dead_pid(), phase="running")
+        for stage in ("closed", "released"):
+            path = self.ws_dir / "features" / "f1" / "state.json"
+            state = json.loads(path.read_text())
+            state["stage"] = stage
+            path.write_text(json.dumps(state))
+            self.assertIsNone(self.m.run_failure(entry, self.cfg), stage)
+
+    def test_undecodable_log(self):
+        entry = self.make_run(pid=dead_pid(), phase="running")
+        (self.runs_dir / "7" / ".run" / "coordinator.log").write_bytes(b"ok\nbad \xe2\x82\n")
+        self.assertEqual(self.failure(entry)[0], "process")
+
+    def test_all_failures_listed(self):
+        entry = self.make_run(tasks={"1": {"stage": "failed", "note": "x"}, "3": {"stage": "failed", "note": "z"}})
+        self.assertEqual(list(self.m.run_failures(entry, self.cfg)), [("task-1", "x"), ("task-3", "z")])
+        self.assertEqual(tuple(self.m.run_failure(entry, self.cfg)), ("task-1", "x"))
 
 
 class DraftTests(BugBase):
@@ -241,7 +276,7 @@ class DraftTests(BugBase):
         self.poll_drafts()
         self.assertEqual([f.name for f in self.drafts()], [f"7-{key1}.json"])
         # a second distinct failure of the same feature gets its own draft; the first is kept
-        self.write_state("f1", {"1": {"stage": "pr-review"}, "2": {"stage": "failed", "note": "y"}})
+        self.write_state("f1", {"1": {"stage": "failed", "note": "x"}, "2": {"stage": "failed", "note": "y"}})
         self.poll_drafts()
         key2 = failure_key("task-2", "y")
         self.assertEqual(sorted(f.name for f in self.drafts()), sorted([f"7-{key1}.json", f"7-{key2}.json"]))
@@ -262,6 +297,7 @@ class DraftTests(BugBase):
         self.assertEqual(self.draft(path)["number"], 5)
 
 
+@unittest.skipUnless(P.HAS_YQ, "yq is required")
 class ApproveTests(BugBase):
     def setUp(self):
         super().setUp()
@@ -283,7 +319,7 @@ class ApproveTests(BugBase):
         self.bugs_dir.mkdir(parents=True, exist_ok=True)
         d = {"id": f"{n}-{key}", "issue": n, "key": key, "source": source, "detail": detail,
              "title": f"Automation failure: issue #{n} {source}",
-             "body": f"Run for #{n} failed ({source}): {detail}\n\nautomation-failure-key: {key}\n",
+             "body": f"Run for #{n} failed ({source}): {detail}\n\nautomation-issue: {n}\nautomation-failure-key: {key}\n",
              "state": state}
         (self.bugs_dir / f"{n}-{key}.json").write_text(json.dumps(d))
         return d
@@ -301,6 +337,8 @@ class ApproveTests(BugBase):
         self.assertIn("states=filing", creates[0])  # `filing` written before the create call
         self.assertEqual(len(gh["issues"]), 1)
         self.assertIn(f"automation-failure-key: {d['key']}", gh["issues"][0]["body"])
+        self.assertIn("automation-issue: 7", gh["issues"][0]["body"])
+        self.assertIn("automation-bug", gh["issues"][0]["labels"])
         after = self.read_draft(d)
         self.assertEqual(after["state"], "filed")
         self.assertEqual(int(after["number"]), gh["issues"][0]["number"])
@@ -328,7 +366,10 @@ class ApproveTests(BugBase):
         d2 = self.add_draft(n=8, detail="lost", state="filing")
         others = [{"number": 1, "title": "a", "body": "no marker"}, {"number": 2, "title": "b", "body": "none"},
                   {"number": 3, "title": "c", "body": "nope"},
-                  {"number": 41, "title": "dup", "body": f"text\nautomation-failure-key: {d2['key']}\n"}]
+                  {"number": 41, "title": "dup", "state": "closed", "labels": ["automation-bug"],
+                   "body": f"text\nautomation-issue: 8\nautomation-failure-key: {d2['key']}\n"},
+                  {"number": 42, "title": "other issue", "state": "open", "labels": ["automation-bug"],
+                   "body": f"automation-issue: 9\nautomation-failure-key: {d2['key']}\n"}]
         self.set_gh(labels=["automation-bug"], issues=others)
         r = self.bug("approve", d2["id"])
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -379,8 +420,36 @@ class ListTests(BugBase):
         r = self.bug("list", "--state", "filed")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual([l.split()[0] for l in r.stdout.splitlines()], ["8-bbbbbbbbbbbb"])
+        r = self.bug("list", "--state", "filing")
+        self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
         r = self.bug("list", "--state", "draft")
         self.assertEqual([l.split()[0] for l in r.stdout.splitlines()], ["7-aaaaaaaaaaaa"])
+
+
+class UnreadableTests(BugBase):
+    def test_bad_json_reported(self):
+        self.bugs_dir.mkdir(parents=True)
+        (self.bugs_dir / "7-bad.json").write_text("{nope")
+        r = self.bug("list")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("ignoring unreadable", r.stderr)
+
+
+@unittest.skipUnless(P.HAS_YQ, "yq is required")
+class PollWiringTests(BugBase):
+    def test_poll_saves_one_draft_and_frees_slot(self):
+        self.write_yaml("  enabled: true\n  label: auto\n  max_concurrent: 1\n")
+        alive = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(alive.kill)
+        self.addCleanup(alive.wait)
+        self.make_run(pid=alive.pid, tasks={"1": {"stage": "failed", "note": "x"}})
+        self.set_pages([[P.issue(7), P.issue(8, created="2026-01-02T00:00:00Z")]])
+        for _ in range(2):
+            r = self.poll()
+            self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([f.name for f in self.drafts()], [f"7-{failure_key('task-1', 'x')}.json"])
+        self.assertEqual(len(self.spawn_calls()), 1)
+        self.assertIn("8", sorted(self.runs_json()))
 
 
 if __name__ == "__main__":

@@ -152,14 +152,15 @@ def pid_alive(pid):
 FAILING_PHASES = ("", "specs", "plan", "approved", "running")
 LABEL = "automation-bug"
 MARKER = "automation-failure-key:"
+ISSUE_MARKER = "automation-issue:"
 
 
 def duration_seconds(text):
     return int(text[:-1]) * (3600 if text.endswith("h") else 60)
 
 
-def run_failure(entry, cfg):
-    """(source, detail) of the unresolved terminal failure of a run, or None (current state only)."""
+def run_failures(entry, cfg):
+    """Yield every (source, detail) unresolved terminal failure of a run (current state only)."""
     run_dir = pathlib.Path(entry.get("dir") or "")
     feature_file = run_dir / "feature"
     name = feature_file.read_text().strip() if feature_file.is_file() else ""
@@ -167,30 +168,41 @@ def run_failure(entry, cfg):
         started = entry.get("started")
         limit = duration_seconds(cfg.get("start_timeout") or "30m")
         if isinstance(started, (int, float)) and time.time() - started > limit:
-            return ("timeout", f"no feature started within {cfg.get('start_timeout') or '30m'}")
-        return None
+            yield ("timeout", f"no feature started within {cfg.get('start_timeout') or '30m'}")
+        return
     state = {}
     state_path = pathlib.Path(cfg["ws_dir"]) / "features" / name / "state.json"
     try:
         state = json.loads(state_path.read_text())
     except (OSError, ValueError):
         state = {}
-    tasks = state.get("tasks") if isinstance(state, dict) else None
+    if not isinstance(state, dict) or state.get("stage") in ("closed", "released"):
+        return
+    tasks = state.get("tasks")
+    blocked = False
     if isinstance(tasks, dict):
         for tid in sorted(tasks, key=lambda t: (len(str(t)), str(t))):
             t = tasks[tid]
             if isinstance(t, dict) and t.get("stage") == "failed":
-                return (f"task-{tid}", str(t.get("note") or "task failed"))
-    phase = state.get("phase") or "" if isinstance(state, dict) else ""
-    if not pid_alive(entry.get("pid")) and phase in FAILING_PHASES:
+                yield (f"task-{tid}", str(t.get("note") or "task failed"))
+            if isinstance(t, dict) and t.get("stage") == "blocked":
+                blocked = True
+    needs = state.get("needs")
+    open_need = isinstance(needs, list) and any(not (isinstance(n, dict) and n.get("answer")) for n in needs)
+    phase = state.get("phase") or ""
+    if not pid_alive(entry.get("pid")) and phase in FAILING_PHASES and not open_need and not blocked:
         lines = []
         try:
-            lines = (run_dir / ".run" / "coordinator.log").read_text().splitlines()
+            lines = (run_dir / ".run" / "coordinator.log").read_text(errors="replace").splitlines()
         except OSError:
             pass
         lines = [ln.strip() for ln in lines if ln.strip()]
-        return ("process", lines[-1] if lines else "coordinator exited")
-    return None
+        yield ("process", lines[-1] if lines else "coordinator exited")
+
+
+def run_failure(entry, cfg):
+    """The first unresolved failure of a run, or None."""
+    return next(run_failures(entry, cfg), None)
 
 
 def failure_key(source, detail):
@@ -204,21 +216,26 @@ def save_drafts(cfg):
     for n, entry in sorted(runs.items()):
         if not isinstance(entry, dict):
             continue
-        f = run_failure(entry, cfg)
-        if not f:
+        try:
+            failures = list(run_failures(entry, cfg))
+        except Exception as e:
+            sys.stderr.write(f"flowy-automation: bug drafts: run #{n}: {e}\n")
             continue
-        source, detail = f
-        key = failure_key(source, detail)
-        draft_id = f"{n}-{key}"
-        path = auto_dir / "bugs" / f"{draft_id}.json"
-        if path.exists():
-            continue
-        title = f"Automation failure: issue #{n} {source}"
-        body = (f"The automation run for issue #{n} failed ({source}).\n\n"
-                f"Detail: {detail}\n\n{MARKER} {key}\n")
-        write_json_atomic(path, {"id": draft_id, "issue": int(n) if str(n).isdigit() else n, "key": key,
-                                 "source": source, "detail": detail, "title": title, "body": body,
-                                 "state": "draft"})
+        for source, detail in failures:
+            try:
+                key = failure_key(source, detail)
+                draft_id = f"{n}-{key}"
+                path = auto_dir / "bugs" / f"{draft_id}.json"
+                if path.exists():
+                    continue
+                title = f"Automation failure: issue #{n} {source}"
+                body = (f"The automation run for issue #{n} failed ({source}).\n\n"
+                        f"Detail: {detail}\n\n{ISSUE_MARKER} {n}\n{MARKER} {key}\n")
+                write_json_atomic(path, {"id": draft_id, "issue": int(n) if str(n).isdigit() else n, "key": key,
+                                         "source": source, "detail": detail, "title": title, "body": body,
+                                         "state": "draft"})
+            except Exception as e:
+                sys.stderr.write(f"flowy-automation: bug drafts: run #{n}: {e}\n")
 
 
 def bug_drafts(auto_dir):
@@ -227,22 +244,32 @@ def bug_drafts(auto_dir):
         try:
             d = json.loads(p.read_text())
         except ValueError:
+            sys.stderr.write(f"flowy-automation: ignoring unreadable {p}\n")
             continue
         if isinstance(d, dict):
             out.append(d)
     return out
 
 
-def gh_json(gh_bin, env, args, stdin=None):
-    r = subprocess.run([gh_bin, *args], capture_output=True, text=True, env=env)
+def gh_json(ws_dir, repo_path, args):
+    sys.path.insert(0, str(FLOWY_HOME / "bin"))
+    from flowy_github import run_gh
+    r = run_gh(args, cwd=repo_path, workspace=ws_dir.name, timeout=120)
     if r.returncode != 0:
-        raise RuntimeError(f"gh {args[0]} failed: {r.stderr.strip()}")
+        raise RuntimeError(f"gh {args[0]} failed: {(r.stderr or '').strip()}")
     vals = parse_json_stream(r.stdout)
     return [i for v in vals for i in (v if isinstance(v, list) else [v])]
 
 
 def cmd_bug_approve(ws_dir, draft_id):
     auto_dir = ws_dir / "automation"
+    auto_dir.mkdir(parents=True, exist_ok=True)
+    with open(auto_dir / "bugs.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _bug_approve_locked(ws_dir, auto_dir, draft_id)
+
+
+def _bug_approve_locked(ws_dir, auto_dir, draft_id):
     path = auto_dir / "bugs" / f"{draft_id}.json"
     if not path.is_file():
         die(f"no bug draft {draft_id}", 1)
@@ -252,24 +279,28 @@ def cmd_bug_approve(ws_dir, draft_id):
     gh_repo = yq_value(ws_dir, ".github.repo")
     if not gh_repo:
         die("flowy.yaml needs `github.repo` to file bugs", 1)
+    repo_path = os.path.expanduser(yq_value(ws_dir, ".repo")) or str(ws_dir)
     d["state"] = "filing"
     write_json_atomic(path, d)
     try:
-        sys.path.insert(0, str(FLOWY_HOME / "bin"))
-        from flowy_github import token_env
-        env = token_env(ws_dir.name)
-        gh_bin = shutil.which("gh", path=env.get("PATH")) or die("gh CLI is not installed or not on PATH", 1)
-        issues = gh_json(gh_bin, env, ["api", "-X", "GET", f"repos/{gh_repo}/issues", "-f", "state=all",
-                                       "-f", f"labels={LABEL}", "-f", "per_page=100", "--paginate"])
+        issues = gh_json(ws_dir, repo_path, ["api", "-X", "GET", f"repos/{gh_repo}/issues", "-f", "state=all",
+                                             "-f", f"labels={LABEL}", "-f", "per_page=100", "--paginate"])
         marker = f"{MARKER} {d['key']}"
-        found = next((i for i in issues if isinstance(i, dict) and marker in (i.get("body") or "")), None)
+        issue_marker = f"{ISSUE_MARKER} {d['issue']}"
+
+        def matches(i):
+            lines = [ln.strip() for ln in ((i.get("body") or "") if isinstance(i, dict) else "").splitlines()]
+            return marker in lines and issue_marker in lines
+
+        found = next((i for i in issues if matches(i)), None)
         if found is None:
-            labels = gh_json(gh_bin, env, ["api", "-X", "GET", f"repos/{gh_repo}/labels", "-f", "per_page=100",
-                                           "--paginate"])
+            labels = gh_json(ws_dir, repo_path, ["api", "-X", "GET", f"repos/{gh_repo}/labels", "-f", "per_page=100",
+                                                 "--paginate"])
             if not any(isinstance(lb, dict) and lb.get("name") == LABEL for lb in labels):
-                gh_json(gh_bin, env, ["api", "-X", "POST", f"repos/{gh_repo}/labels", "-f", f"name={LABEL}"])
-            created = gh_json(gh_bin, env, ["api", "-X", "POST", f"repos/{gh_repo}/issues", "-f", f"title={d['title']}",
-                                            "-f", f"body={d['body']}", "-f", f"labels[]={LABEL}"])
+                gh_json(ws_dir, repo_path, ["api", "-X", "POST", f"repos/{gh_repo}/labels", "-f", f"name={LABEL}"])
+            created = gh_json(ws_dir, repo_path, ["api", "-X", "POST", f"repos/{gh_repo}/issues",
+                                                  "-f", f"title={d['title']}", "-f", f"body={d['body']}",
+                                                  "-f", f"labels[]={LABEL}"])
             found = created[0]
         d["number"] = found["number"]
     except Exception as e:
@@ -406,6 +437,7 @@ def cmd_poll(ws_dir):
         repo_path = os.path.expanduser(yq_value(ws_dir, ".repo"))
         if not gh_repo or not repo_path:
             die("flowy.yaml needs `repo` and `github.repo` for automation")
+        cfg["ws_dir"], cfg["auto_dir"] = ws_dir, auto_dir
         try:
             runs = adopt_orphans(auto_dir, load_runs(auto_dir))
             sys.path.insert(0, str(FLOWY_HOME / "bin"))
@@ -413,10 +445,13 @@ def cmd_poll(ws_dir):
             issues = list_issues(cfg["label"], gh_repo, token_env(ws_dir.name))
         except Exception as e:
             sys.stderr.write(f"flowy-automation: poll: {e}\n")
+            try:
+                save_drafts(cfg)
+            except Exception as e2:
+                sys.stderr.write(f"flowy-automation: poll: bug drafts: {e2}\n")
             return 1
-        cfg["ws_dir"], cfg["auto_dir"] = ws_dir, auto_dir
-        # a live process keeps its slot unless a task failed (a start timeout alone does not free it)
-        running = sum(1 for e in runs.values() if pid_alive(e.get("pid")) and (run_failure(e, cfg) or ("",))[0] in ("", "timeout"))
+        # a run with an unresolved failure (task, process or start timeout) frees its slot
+        running = sum(1 for e in runs.values() if pid_alive(e.get("pid")) and run_failure(e, cfg) is None)
         slots = cfg["max_concurrent"] - running
         failed = False
         for it in issues:
@@ -453,7 +488,7 @@ def main(argv):
     bp = sub.add_parser("bug", parents=[common])
     bsub = bp.add_subparsers(dest="bug_cmd")
     bl = bsub.add_parser("list", parents=[common])
-    bl.add_argument("--state", choices=["draft", "filed"], default=None)
+    bl.add_argument("--state", choices=["draft", "filing", "filed"], default=None)
     ba = bsub.add_parser("approve", parents=[common])
     ba.add_argument("id")
     args = p.parse_args(argv)
