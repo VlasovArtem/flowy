@@ -28,6 +28,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0022](0022-workspace-github-credentials.md) | Resolve GitHub CLI credentials for the owning workspace | Accepted | quality |
 | [0023](0023-start-tasks-from-board-and-run-ready-tasks-in-parallel.md) | Start tasks from the board and run ready tasks in parallel | Accepted | structure |
 | [0024](0024-automation-mode.md) | Run automation as a one-shot poll with an explicit origin marker | Accepted | structure |
+| [0025](0025-test-writing-rules.md) | Write tests that run fast, alone and in parallel | Accepted | quality |
 
 ## Cost levers, by expected effect
 
