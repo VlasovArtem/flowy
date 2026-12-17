@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from tests.helpers import BIN
@@ -40,7 +41,8 @@ name=; prev=
 for a in "$@"; do [[ $prev == --name ]] && name=$a; prev=$a; done
 echo "$* | ws=${FLOWY_WS:-} | dir=${FLOWY_TASK_DIR:-} | cwd=$PWD | pid=$$" >> "$FAKE_SPAWN_LOG"
 for f in ${FAKE_SPAWN_FAIL:-}; do [[ $f == "$name" ]] && { echo "spawn failed" >&2; exit 1; }; done
-echo "sess-$name" > "$FLOWY_TASK_DIR/coordinator.session"
+mkdir -p "$FLOWY_TASK_DIR/.run"
+echo "sess-$name" > "$FLOWY_TASK_DIR/.run/coordinator.session"
 [[ -n ${FAKE_SPAWN_SLEEP:-} ]] && exec sleep 60
 exit 0
 """
@@ -201,6 +203,7 @@ class StartTests(Base):
         self.assertIn("--name gh-7", call)
         self.assertIn("--role coordinator", call)
         self.assertIn("--step orchestrator", call)
+        self.assertIn("--profile coordinator", call)
         self.assertIn(f"--cwd {self.repo}", call)
         self.assertIn("ws=demo", call)
         self.assertIn(f"dir={run_dir.resolve()}", call)
@@ -215,6 +218,26 @@ class StartTests(Base):
         self.assertEqual(entry["session"], "sess-gh-7")
         self.assertEqual(entry["dir"], str(run_dir.resolve()))
         self.assertIsInstance(entry["started"], (int, float))
+
+    def test_launch_does_not_block_poll(self):
+        self.write_yaml()
+        self.set_pages([[issue(7)]])
+        t0 = time.monotonic()
+        r = self.poll(FAKE_SPAWN_SLEEP="1")  # spawn stays alive 60s after writing the session
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertLess(time.monotonic() - t0, 15)
+
+    def test_repo_tilde_expanded(self):
+        (self.home / "r").mkdir()
+        (self.ws_dir / "flowy.yaml").write_text(
+            "repo: ~/r\ngithub:\n  repo: o/r\nautomation:\n  enabled: true\n  label: auto\n"
+        )
+        self.set_pages([[issue(7)]])
+        r = self.poll()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        call = self.spawn_calls()[0]
+        self.assertIn(f"--cwd {self.home / 'r'}", call)
+        self.assertIn(f"cwd={(self.home / 'r').resolve()}", call)
 
     def test_second_poll_idempotent(self):
         self.write_yaml()
@@ -289,6 +312,20 @@ class LimitTests(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.spawn_calls(), [])
         self.assertEqual(self.runs_json(), {"1": running, "3": closed})
+
+
+@unittest.skipUnless(HAS_YQ, "yq is required")
+class DeadEntryTests(Base):
+    def test_dead_pid_entry_does_not_use_slot(self):
+        self.write_yaml("  enabled: true\n  label: auto\n  max_concurrent: 1\n")
+        self.auto_dir.mkdir(parents=True)
+        dead = {"issue": 3, "pid": 999999, "session": "s3", "started": 1, "dir": str(self.runs_dir / "3")}
+        (self.auto_dir / "runs.json").write_text(json.dumps({"3": dead}))
+        self.set_pages([[issue(5)]])
+        r = self.poll()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(self.spawn_calls()), 1)
+        self.assertEqual(sorted(self.runs_json()), ["3", "5"])
 
 
 @unittest.skipUnless(HAS_YQ, "yq is required")
