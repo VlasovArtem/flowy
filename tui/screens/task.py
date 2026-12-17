@@ -8,13 +8,14 @@ from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, HorizontalScroll, VerticalScroll
-from textual.widgets import Footer, Static
+from textual.widgets import Footer, OptionList, Static
+from textual.widgets.option_list import Option
 
 import agterm
 import board_links
 import headless
 from board_links import esc
-from board_model import DEFAULT_STALE_AFTER, TIMELINE, task_cost, task_is_stale, timeline
+from board_model import DEFAULT_STALE_AFTER, TIMELINE, task_cost, task_graph, task_is_stale, timeline
 from theme import BLUE, DIM, GREEN, YELLOW
 
 from .base import FeatureScreenBase, HeaderBar, repo_name, rich_text, session_cell
@@ -51,6 +52,8 @@ class TaskScreen(FeatureScreenBase):
     #facts, #files, #note, #next {{ height: auto; padding: 0 1; border: round $panel; }}
     #facts {{ width: 1fr; }}
     #files {{ width: 42; margin-left: 1; }}
+    #deps_text {{ height: auto; padding: 0 1; }}
+    #deps {{ height: auto; max-height: 10; }}
     """
     BINDINGS = [
         Binding("escape", "app.pop_screen", "Back"),
@@ -82,6 +85,8 @@ class TaskScreen(FeatureScreenBase):
             with Horizontal(id="boxes"):
                 yield Static("", id="facts")
                 yield Static("", id="files")
+            yield Static("", id="deps_text")
+            yield OptionList(id="deps")
             yield Static("", id="note")
             yield Static("", id="next")
         yield Footer()
@@ -110,11 +115,40 @@ class TaskScreen(FeatureScreenBase):
         self.box("#files", [f"[b {DIM}]FILES[/]",
                             *(f"[b]{key}[/]  {name}" for key, (name, _title) in FILES.items()),
                             f"[b]d[/]  diff [{DIM}]· origin/{esc(task.get('base') or 'master')}…branch[/]"])
+        self.show_deps()
         note = self.query_one("#note", Static)
         note.display = bool(task.get("note"))
         if note.display:
             self.box("#note", [f"[b {DIM}]NOTE[/]", esc(task["note"])])
         self.box("#next", [f"[b {DIM}]NEXT[/]", self.next_step(task)])
+
+    def show_deps(self) -> None:
+        """Direct blocked-by and blocks lists: resolvable entries are options, the rest is plain text."""
+        graph = task_graph(self.st)["tasks"]
+        tasks = self.st.get("tasks") or {}
+        blocked_by = (graph.get(self.n) or {}).get("deps") or []
+        blocks = [n for n, g in graph.items() if self.n in (g.get("deps") or [])]
+        options, lines = [], []
+        for heading, numbers in (("Blocked by", blocked_by), ("Blocks", blocks)):
+            known = [n for n in numbers if n in tasks]
+            unresolved = [f"{esc(n)} (unresolved)" for n in numbers if n not in tasks]
+            if not numbers:
+                lines.append(f"[b]{heading}:[/] none")
+                continue
+            lines.append(f"[b]{heading}:[/]" + (" " + ", ".join(unresolved) if unresolved else ""))
+            options += [Option(Text(f"#{n} {tasks[n].get('title') or '-'} {tasks[n].get('stage') or 'todo'}"),
+                               id=f"{heading}:{n}") for n in known]
+        self.box("#deps_text", lines)
+        deps = self.query_one("#deps", OptionList)
+        deps.clear_options()
+        deps.add_options(options)
+        deps.display = bool(options)
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        if event.option.disabled or not event.option.id:
+            return
+        self.app.push_screen(TaskScreen(self.st, event.option.id.split(":", 1)[1]))
 
     def box(self, selector: str, lines: list[str]) -> None:
         self.query_one(selector, Static).update(rich_text("\n".join(lines)))
