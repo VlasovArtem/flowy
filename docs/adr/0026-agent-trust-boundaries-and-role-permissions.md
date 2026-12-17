@@ -1,9 +1,9 @@
 # 0026. Give authority only to recorded approvals and enforce role permissions outside the model
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-17
 Feature: 190_agent-trust-boundaries
-Supersedes: - | Superseded by: -
+Supersedes: 0019 (in part: the commit scope is read from the approval, not from the live Files table) (narrows ADR 0024) | Superseded by: -
 
 ## Context
 flowy feeds text written by other people (tickets, PR comments, linked repos, documents) to sessions that edit code, run Bash, push and reply. The input channels and today's gaps are listed in [trust boundaries](../trust-boundaries.md).
@@ -19,8 +19,8 @@ We will hold the capability to push and reply in a few scripts, and confine agen
 1. **Authority.** We will treat all external text as data. It can be *eligible* to suggest a fix inside the approved scope; it never has *authority* to change the scope. Only administrator-controlled policy and an approval recorded for one exact revision have authority. A summary of external text is still external text.
 2. **Eligible authors.** The PR fixer will act without asking only on comments by the PR owner or an account in `review.trusted_authors` (default empty). The PR owner counts only when it is the account the workspace acts as. The text of other comments goes to the developer, not to the fixer, until the developer selects it.
 3. **Scope.** The scope is what the developer approved: the ACs and the list of paths per task. The approval stores a copy, and scripts read the copy, never the live plan files. A new file, dependency, command, network host, policy change or authentication change needs a new approval, also when the PR owner asks with `/fix`.
-4. **Remote writes.** Only flowy scripts will push or post. They decide from recorded approvals and evidence, not from which agent calls them. The first push needs the plan approval (or the automation record of point 6) and the gate of ADR 0021. Every PR-fixer push needs one approval covering the commit and the replies; a change to either voids it.
-5. **Approvals.** Only the board or `flowy approve`, run by the developer outside agent sessions, will write an approval. The approving program builds what it shows from Git and the files themselves, not from an agent's summary. `flowy-state answer` is not an approval.
+4. **Remote writes.** Only flowy scripts will push or post. They decide from recorded approvals and evidence, not from which agent calls them. The first push needs the plan approval (or the automation record of point 6) and the gate of ADR 0021. A later push by the task's own coordinator, such as a CI fix, is covered by the same approval while the PR is a draft. Every PR-fixer push needs one approval covering the destination, the commit and the replies; a change to any of them voids it. Closing a PR or issue and deleting a branch need an approval of the exact list of actions.
+5. **Approvals.** Only the board or `flowy approve`, run by the developer outside agent sessions, will write an approval. The one other authority record is that of an automation run (point 6); it is not an approval. The approving program builds what it shows from Git and the files themselves, not from an agent's summary. `flowy-state answer` is not an approval.
 6. **Automation.** For a run started by the poll (ADR 0024) the label is the authority, and only for a draft PR. The poll records the run, and a script stores the planned paths once, before any implementer starts; `ship` reads that record instead of a plan approval. Such a run cannot touch policy files, files that run code, or dependency manifests, and cannot push a PR-fixer round.
 7. **Enforcement.** Scripts guard remote writes; the sandbox guards files, network and credentials; hooks and deny rules give early, readable refusals. Prompt labels mark the source of text and are never counted as enforcement.
 8. **Unavailable enforcement.** `trust.mode: enforce` will refuse to start a role whose required protection is missing. `trust.mode: report` will start it without the sandbox limits, warn and write an audit record. Remote writes through the scripts fail closed in both modes.
@@ -31,7 +31,7 @@ The role matrix, thread rules, audit record, doctor output and fixtures in [trus
 - 0013: `state.json` stays the source of truth for progress. Approvals are kept apart because agents can write `state.json`; it stores only the approval id.
 - 0017: board answers work as before for questions. A plan or push approval is a separate record that the board writes.
 - 0019 and 0021: scoped commit and the ship gate stay. The commit scope is read from the approval instead of the live task plan.
-- 0022: unchanged. Tokens stay inside one `gh` process.
+- 0022: tokens stay inside one `gh` process, and the caller still chooses the repository. Two things change: `flowy gh` is split into a read and a write command, and scripts outside the sandbox take the workspace only from the registered workspaces, not from an argument, `FLOWY_WS` or the checkout.
 - 0024: narrowed by point 6. The skipped plan approval stays.
 
 ## Assumptions
@@ -62,7 +62,7 @@ The role matrix, thread rules, audit record, doctor output and fixtures in [trus
 
 ## Rollout
 1. Verification of the assumptions, then scripts: approval records, the PR-fixer push gate and author filter. They need no provider support and apply to every workspace.
-2. Labelling and audit records in every workspace.
+2. Labelling, audit records and the `trust` settings in every workspace.
 3. Sandbox, deny rules and hooks in `report` mode. Existing workspaces stay in `report` until the developer changes them; workspaces created after the release start in `enforce` when the sandbox check passes.
 
 ## Rollback

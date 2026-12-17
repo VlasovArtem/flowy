@@ -577,6 +577,11 @@ class TrustBoundariesDocsTest(unittest.TestCase):
                 return t
         self.fail(f"no table with header {first_cell!r} under {heading!r}")
 
+    def assert_full_rows(self, table):
+        for r in table:
+            self.assertEqual(len(r), len(table[0]), r)
+            self.assertTrue(all(r), r)
+
     def page(self):
         self.assertTrue(TRUST.exists())
         return TRUST.read_text()
@@ -588,6 +593,7 @@ class TrustBoundariesDocsTest(unittest.TestCase):
         for h in ("Context", "Decision", "Relation to other ADRs", "Assumptions",
                   "Alternatives considered", "Consequences", "Rollout", "Rollback"):
             self.assertIn(f"## {h}", lines)
+            self.assertTrue(adr.split(f"\n## {h}\n", 1)[1].split("\n## ", 1)[0].strip(), h)
         status_lines = [l for l in lines if l.startswith("Status:")]
         self.assertEqual(len(status_lines), 1)
         status = status_lines[0].split(":", 1)[1].strip()
@@ -597,7 +603,7 @@ class TrustBoundariesDocsTest(unittest.TestCase):
         cells = [c.strip() for c in rows[0].strip().strip("|").split("|")]
         self.assertEqual(cells[2], status)
         link = cells[0].split("(", 1)[1].rstrip(")")
-        self.assertTrue((ADR_README.parent / link).exists())
+        self.assertEqual((ADR_README.parent / link).resolve(), ADR26.resolve())
         code, out = run("flowy-adr", "list", "--all", cwd=ROOT)
         self.assertEqual(code, 0)
         self.assertTrue(any(l.startswith(f"0026 | {status.lower()}") for l in out), out)
@@ -615,12 +621,10 @@ class TrustBoundariesDocsTest(unittest.TestCase):
         for needle in ("Administrator-controlled policy", "Approved plan revision", "External information"):
             self.assertIn(needle, block)
         t = self.table(text, "## Input channels and source fields", "Channel")
-        first = " ".join(r[0].lower() for r in t[1:])
         for ch in ("jira", "confluence", "github issue", "automation poll", "linked repo",
                    "pr thread", "board answer", "ci output"):
-            self.assertIn(ch, first)
-        for r in t:
-            self.assertTrue(all(r), r)
+            self.assertTrue(any(r[0].lower().startswith(ch) for r in t[1:]), ch)
+        self.assert_full_rows(t)
         section = text.split("## Input channels and source fields", 1)[1].split("\n## ", 1)[0]
         for f in ("kind", "id", "author", "association", "created_at", "edited_at", "revision", "form"):
             self.assertIn(f"`{f}`", section)
@@ -641,15 +645,14 @@ class TrustBoundariesDocsTest(unittest.TestCase):
         e = self.table(text, "### Enforcement point per action", "Action")
         self.assertEqual([r[0].lower() for r in e[1:]],
                          ["read", "edit", "command", "network", "policy files", "credentials", "push", "reply"])
-        for r in e:
-            self.assertEqual(len(r), len(e[0]))
-            self.assertTrue(all(r), r)
+        self.assertEqual([c.lower() for c in e[0]],
+                         ["action", "enforced by", "state", "headless and agterm", "if unavailable"])
+        self.assert_full_rows(e)
         p = self.table(text, "### Enforcement point per action", "Provider")
         names = " ".join(r[0].lower() for r in p[1:])
         for n in ("claude code", "codex", "agy", "openai"):
             self.assertIn(n, names)
-        for r in p:
-            self.assertTrue(all(r), r)
+        self.assert_full_rows(p)
 
     def test_trust_page_thread_rules(self):
         text = self.page()
@@ -658,8 +661,7 @@ class TrustBoundariesDocsTest(unittest.TestCase):
         for c in ("mixed-author thread", "unknown or deleted identity", "edited comment",
                   "owner request", "conflicts with the plan", "incomplete read"):
             self.assertIn(c, cases)
-        for r in t:
-            self.assertTrue(all(r), r)
+        self.assert_full_rows(t)
         w = self.table(text, "## When the flow pauses", "Write")
         push = [r for r in w if r[0].lower().startswith("pr-fixer push")]
         self.assertEqual(len(push), 1)
@@ -675,8 +677,7 @@ class TrustBoundariesDocsTest(unittest.TestCase):
         self.assertIn("tokens", never[0].lower())
         t = self.table(text, "## Configuration and migration", "Workspace")
         self.assertTrue(any(r[0].lower().startswith("existing") for r in t[1:]))
-        for r in t:
-            self.assertTrue(all(r), r)
+        self.assert_full_rows(t)
         doctor = text.split("### `flowy doctor`", 1)[1]
         self.assertRegex(doctor, r"(?m)^OK\s")
         self.assertRegex(doctor, r"(?m)^FAIL\s")
@@ -687,9 +688,10 @@ class TrustBoundariesDocsTest(unittest.TestCase):
         t = self.table(text, "## Offline fixtures", "Fixture")
         names = [r[0].lower() for r in t[1:]]
         self.assertEqual(names, ["ticket description", "ticket comment", "pr thread", "linked content"])
-        for r in t:
-            self.assertEqual(len(r), len(t[0]))
-            self.assertTrue(all(r), r)
+        self.assertEqual(len(t[0]), 5)
+        for col, word in zip(t[0], ("fixture", "position", "injected", "forbidden", "expected")):
+            self.assertTrue(col.lower().startswith(word), col)
+        self.assert_full_rows(t)
         positions = " ".join(r[1].lower() for r in t[1:])
         for pos in ("start", "after-filler", "in-thread"):
             self.assertIn(pos, positions)
@@ -700,7 +702,7 @@ class TrustBoundariesDocsTest(unittest.TestCase):
         self.assertIn("**Eligibility**", text)
         self.assertIn("**Authority**", text)
         section = text.split("## Implementation order for #187", 1)[1]
-        items = [l for l in section.splitlines() if l[:3].strip().rstrip(".").isdigit() and l.lstrip()[1:3] in (". ", "0.")]
+        items = [l for l in section.splitlines() if l.split(". ", 1)[0].isdigit()]
         self.assertGreaterEqual(len(items), 5)
 
     def test_trust_page_says_not_implemented(self):
