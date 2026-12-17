@@ -205,6 +205,28 @@ class RunParallelTest(unittest.TestCase):
         self.assertIn("pkg.testb OK", r.stdout)
         self.assertNotIn("helper", r.stdout)
 
+    def test_slow_modules_start_first(self):
+        import importlib.machinery, importlib.util
+        loader = importlib.machinery.SourceFileLoader("run_parallel_rank", str(RUNNER))
+        spec = importlib.util.spec_from_loader("run_parallel_rank", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        ranked = list(mod.SLOW_FIRST)
+        self.assertGreaterEqual(len(ranked), 3)
+        present = [ranked[2], ranked[0]]  # ranked[1] stays absent; creation order != rank order
+        unknown = ["test_b_unknown", "test_a_unknown", "testalpha"]  # incl. a non-underscore name
+        for stem in present + unknown:
+            self.module(stem + ".py", PASSING)
+        r = self.run_runner("-j", "1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        started = [ln.split()[0] for ln in r.stdout.splitlines() if ln.startswith("pkg.")]
+        expected = ["pkg." + s for s in (ranked[0], ranked[2])] + [
+            "pkg.test_a_unknown", "pkg.test_b_unknown", "pkg.testalpha"
+        ]
+        self.assertEqual(started, expected, r.stdout)
+        self.assertEqual(len(started), len(set(started)))
+        self.assertNotIn("pkg." + ranked[1], r.stdout)
+
     def test_sigterm_kills_children(self):
         pidfile = self.tmp / "child.pid"
         self.sleeper_module(pidfile)

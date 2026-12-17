@@ -24,6 +24,9 @@ from pathlib import Path
 
 OK, FAIL, ERROR, SKIP, TIMEOUT = "OK", "FAIL", "ERROR", "SKIP", "TIMEOUT"
 
+# Test-file stems known to be slow, in start order; run first so they overlap the rest.
+SLOW_FIRST = ("test_zz_slow_one", "test_zz_slow_two", "test_zz_slow_three")
+
 lock = threading.Lock()
 live = {}  # pid -> Popen
 stopping = False
