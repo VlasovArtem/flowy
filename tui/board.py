@@ -25,7 +25,7 @@ import agterm  # noqa: E402
 import board_model  # noqa: E402
 import board_sync  # noqa: E402
 from screens import WorkspacesScreen  # noqa: E402
-from theme import FLOWY_THEME, SHARED_CSS  # noqa: E402
+from theme import FLOWY_THEME, NARROW_COLS, SHARED_CSS  # noqa: E402
 
 
 class Board(App):
@@ -67,12 +67,17 @@ class Board(App):
     def on_mount(self) -> None:
         self.register_theme(FLOWY_THEME)
         self.theme = FLOWY_THEME.name
+        self.fit_layout(self.size.width)
         self.push_screen(WorkspacesScreen())
         self.action_refresh()
         if self.REFRESH_EVERY:
             self.set_interval(self.REFRESH_EVERY, self.action_refresh)
         if self.SYNC_EVERY:
             self.set_interval(self.SYNC_EVERY, self.start_sync)
+
+    def fit_layout(self, width: int) -> None:
+        """Stack the panes below NARROW_COLS columns (the `-narrow` class; the CSS is in theme.py)."""
+        self.set_class(width < NARROW_COLS, "-narrow")
 
     def signal_status(self, waiting: bool, live: dict[str, dict] | None = None) -> None:
         """Show on the board's session whether the Inbox is waiting; call it off the UI thread."""

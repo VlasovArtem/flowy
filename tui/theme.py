@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from textual.theme import Theme
 
+NARROW_COLS = 80  # below this many columns the board stacks its panes
+
 RED, GREEN, YELLOW, BLUE, DIM = "#ff7b72", "#7ee787", "#e3b341", "#6cb6ff", "#8b93a1"
 
 FLOWY_THEME = Theme(name="flowy", background="#0f1115", surface="#161a21", panel="#2a303b", foreground="#d6d9de",
@@ -29,4 +31,21 @@ DataTable {{ width: 1fr; height: 1fr; }}
 .dialog .buttons {{ height: auto; align-horizontal: right; }}
 /* here, not in the dialogs' DEFAULT_CSS: app CSS beats it whatever the selector */
 CloseDialog > .dialog {{ border: solid $error; }}
+/* narrow terminals (below NARROW_COLS): the Board app carries -narrow; panes stack, dialogs take the width */
+.-narrow #panel {{ width: 1fr; height: 8; min-height: 3; border-left: none; border-top: solid $panel; }}
+.-narrow .dialog {{ width: 100%; max-width: 100%; padding: 0 1; }}
+.-narrow .dialog Button {{ min-width: 8; }}
+.-narrow ConfirmDialog > VerticalScroll {{ width: 100%; max-width: 100%; padding: 0 1; }}
+/* here, not in the screens' CSS: that is scoped under the screen, which sits below the app that has -narrow */
+.-narrow #panes {{ layout: vertical; }}
+.-narrow #main {{ width: 100%; height: 1fr; }}
+.-narrow #inbox-list {{ width: 100%; height: 1fr; }}
+.-narrow #inbox-right {{ width: 100%; height: 8; min-height: 3; border-left: none; border-top: solid $panel; }}
+.-narrow #boxes {{ layout: vertical; }}
+.-narrow #facts {{ width: 100%; }}
+.-narrow #files {{ width: 100%; margin-left: 0; }}
+.-narrow #card {{ grid-size: 1; grid-columns: 1fr; grid-rows: auto; margin: 0; padding: 0; border: none; }}
+.-narrow #legend {{ display: none; }}
+.-narrow FeatureScreen #hint {{ height: 1; text-wrap: nowrap; text-overflow: ellipsis; }}
+.-narrow HeaderBar #status {{ max-width: 50%; }}
 """

@@ -87,7 +87,7 @@ class InboxScreen(BoardScreen):
 
     def compose(self) -> ComposeResult:
         yield HeaderBar()
-        with Horizontal():
+        with Horizontal(id="panes"):
             with Vertical(id="inbox-list"):
                 table = GroupedTable("Answer / open review")
                 table.show_header = False
@@ -114,11 +114,18 @@ class InboxScreen(BoardScreen):
                 rows.append((key, self.item_row(item)))
         self.fill(rows, next(iter(self.items), None), height=2)
 
+    def item_width(self) -> int:
+        """The cells a list line has: the table's width less the cell padding and the scrollbar (ITEM_WIDTH at 52)."""
+        t = self.query_one(GroupedTable)
+        if not t.size.width:
+            return ITEM_WIDTH
+        return max(t.size.width - 2 * t.cell_padding - t.styles.scrollbar_size_vertical, TEXT_ROOM)
+
     def item_row(self, item: dict) -> list[str]:
         """Two lines no wider than the list: where it is and its id, then its text, age and marker.
 
         A delivery error is shortened to fit; the panel has the id and the error in full."""
-        need = item["need"]
+        need, room = item["need"], self.item_width()
         where = item["feature"] + (f" #{item['task']}" if item["task"] else "")
         if need:
             name, text, marker = need["id"], need.get("text") or need["id"], item["marker"]
@@ -128,15 +135,15 @@ class InboxScreen(BoardScreen):
             task = item["st"]["tasks"][item["task"]]
             name, text, marker = task.get("title") or "-", task.get("note") or "", LABEL[task["stage"]]
         if need:  # a long id is cut too, but the feature keeps some of its name
-            where = _cut(where, max(ITEM_WIDTH - cell_len(f" · {name}"), TEXT_ROOM))
-        first = _cut(f"{where} · {name}", ITEM_WIDTH)
+            where = _cut(where, max(room - cell_len(f" · {name}"), TEXT_ROOM))
+        first = _cut(f"{where} · {name}", room)
         age, text, marker = _age(item["since"]), " ".join(text.split()), " ".join((marker or "").split())
         if marker.startswith("not delivered"):
             kept = min(cell_len(text), TEXT_ROOM) + cell_len(" · ") if text else 0
-            marker = _cut(marker, ITEM_WIDTH - cell_len(f"{age} · ") - kept)
+            marker = _cut(marker, room - cell_len(f"{age} · ") - kept)
         tail = " · ".join(filter(None, (age, marker)))
-        second = f"{_cut(text, ITEM_WIDTH - cell_len(f' · {tail}'))} · {tail}" if text else tail
-        return [esc(first) + "\n" + esc(_cut(second, ITEM_WIDTH))]
+        second = f"{_cut(text, room - cell_len(f' · {tail}'))} · {tail}" if text else tail
+        return [esc(first) + "\n" + esc(_cut(second, room))]
 
     def current(self) -> dict | None:
         return self.items.get(self.current_key())

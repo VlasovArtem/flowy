@@ -64,7 +64,7 @@ class WorkspacesScreen(BoardScreen):
 
     def compose(self) -> ComposeResult:
         yield HeaderBar()
-        with Horizontal():
+        with Horizontal(id="panes"):
             with Vertical(id="main"):
                 yield BoardTable("Open")
                 yield Static(rich_text(LEGEND), id="legend")
