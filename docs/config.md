@@ -149,7 +149,7 @@ In `commands`, `lint`, `build`, `unit`, `integration` and each matching `generat
 - **Both values must match.** An entry is `{login: <name>, id: <number>}`. A comment author matches only when the login (ignoring case) and the numeric id are both the same, so a renamed or re-registered account does not inherit trust. The id must be a positive integer; `true` and `"123"` are refused.
 - **Bots** are listed the same way. The `[bot]` suffix of the login is optional (`ci-bot` matches `ci-bot[bot]`). A bot that is not listed is withheld.
 - **Default:** empty. Without the key, only the PR owner's comments are used.
-- **Find the id:** open `https://api.github.com/users/<name>` and copy the `id` field.
+- **Find the id:** open `https://api.github.com/users/<name>` and copy the `id` field. For a bot, use `https://api.github.com/users/<name>[bot]`.
 - **Checked by `flowy doctor`:** a `trusted_authors`, `trust` or `review` value of the wrong shape is reported as `FAIL`, and `trust.mode: enforce` is noted as not applied yet.
 
 `trust.mode` and `trust.network` are accepted and checked, but have no effect before #273. PR comments are filtered by this list once the collector uses it.

@@ -20,11 +20,10 @@ MODES = ("report", "enforce")
 SOURCE_KEYS = ("kind", "id", "author", "revision")
 FIELDS = ("time", "feature", "task", "session", "role", "provider", "runtime", "action", "target", "decision",
           "rule", "enforced_by", "sources", "approval")
-DEFAULTS = {"role": "pr-fixer", "action": "read", "enforced_by": "flowy-pr-comments"}
-MARKER_RE = re.compile(r"^<!-- flowy-reply [0-9]+(,[0-9]+)* -->$")
+MARKER_RE = re.compile(r"^<!-- flowy-reply [0-9]{1,20}(,[0-9]{1,20})* -->$")
 HOST_RE = re.compile(r"^(\*\.)?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$")
 MAX_EDITS = 50
-AUTHOR_HINT = "{login: <name>, id: <number>}; the id is in https://api.github.com/users/<name>"
+AUTHOR_HINT = "{login: <name>, id: <number>}; the id is in https://api.github.com/users/<name> (for a bot <name>[bot])"
 
 
 class TrustError(Exception):
@@ -55,7 +54,7 @@ def problems(cfg):
             network = trust.get("network")
             if network is not None and not (
                     isinstance(network, list)
-                    and all(isinstance(h, str) and HOST_RE.match(h) for h in network)):
+                    and all(isinstance(h, str) and HOST_RE.fullmatch(h) for h in network)):
                 found.append(("trust.network", "must be a list of host names such as example.com or *.example.com"))
     review = cfg.get("review")
     if review is not None:
@@ -66,6 +65,7 @@ def problems(cfg):
             if authors is not None:
                 ok = isinstance(authors, list) and all(
                     isinstance(a, dict) and isinstance(a.get("login"), str) and a["login"].strip()
+                    and a["login"] == a["login"].strip()
                     and _valid_id(a.get("id")) for a in authors)
                 if not ok:
                     found.append(("review.trusted_authors", f"must be a list of {AUTHOR_HINT}"))
@@ -144,8 +144,8 @@ def judge(comment, pr_owner_id, acting_id, trusted):
         return "deny", "own-post"
     if not known:
         return "deny", "unknown-author"
-    editors = comment.get("editors") or []
-    if (not comment.get("editors_complete", True) or len(editors) > MAX_EDITS
+    editors = comment.get("editors")
+    if (comment.get("editors_complete") is not True or not isinstance(editors, list) or len(editors) > MAX_EDITS
             or any(not _known_id(e) or e["id"] != author["id"] for e in editors)):
         return "deny", "edited-by-other"
     if pr_owner_id is not None and acting_id is not None and author["id"] == pr_owner_id == acting_id:
@@ -174,7 +174,7 @@ def audit_record(**fields):
             record[key] = fields.get(key)
         else:
             value = fields.get(key)
-            record[key] = DEFAULTS.get(key, "unknown") if value in (None, "") else value
+            record[key] = "unknown" if value in (None, "") else value
     return record
 
 
@@ -234,9 +234,14 @@ def append_audit(trust_dir, records):
     try:
         os.fchmod(fd, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX)
-        view = memoryview(data)
-        while view:
-            view = view[os.write(fd, view):]
+        size = os.fstat(fd).st_size
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view):]
+        except BaseException:
+            os.ftruncate(fd, size)
+            raise
     finally:
         os.close(fd)
 

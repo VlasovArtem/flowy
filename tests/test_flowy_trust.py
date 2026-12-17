@@ -65,6 +65,11 @@ class JudgeTest(unittest.TestCase):
             ("listed bot without suffix", comment(author=bot_listed), ("allow", "trusted-author")),
             ("unlisted bot", comment(author={"login": "x[bot]", "id": 5, "type": "Bot"}), ("deny", "unlisted-bot")),
             ("unlisted user", comment(author=dave), ("deny", "unlisted-author")),
+            ("editors incomplete, author", comment(author=CAROL, complete=False), ("deny", "edited-by-other")),
+            ("editors incomplete, owner", comment(complete=False), ("deny", "edited-by-other")),
+            ("editors_complete missing", {"body": "x", "author": CAROL, "editors": []}, ("deny", "edited-by-other")),
+            ("editors None", {"body": "x", "author": CAROL, "editors": None, "editors_complete": True},
+             ("deny", "edited-by-other")),
         ]
         for name, c, expected in rows:
             with self.subTest(name):
@@ -80,6 +85,9 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(flowy_trust.answered_ids(f"{MARK}\nmore"), [])
         self.assertEqual(flowy_trust.answered_ids("no marker"), [])
         self.assertEqual(flowy_trust.answered_ids(""), [])
+        huge = "<!-- flowy-reply " + "9" * 5000 + " -->"
+        self.assertEqual(flowy_trust.answered_ids(f"x\n{huge}"), [])
+        self.assertIsNone(flowy_trust.MARKER_RE.match(huge))
 
     def test_owner_needs_acting_account(self):
         for name, owner, author in (
@@ -154,6 +162,9 @@ class SettingsTest(unittest.TestCase):
             ("authors: id string", authors([{"login": "alice", "id": "123"}]), "review.trusted_authors"),
             ("authors: id 0", authors([{"login": "alice", "id": 0}]), "review.trusted_authors"),
             ("authors: id -1", authors([{"login": "alice", "id": -1}]), "review.trusted_authors"),
+            ("authors: login with spaces", authors([{"login": " alice ", "id": 1}]), "review.trusted_authors"),
+            ("authors: login with newline", authors([{"login": "alice\n", "id": 1}]), "review.trusted_authors"),
+            ("network: trailing newline", {"trust": {"network": ["a.com\n"]}}, "trust.network"),
         ]
         for name, cfg, setting in refused:
             with self.subTest(name):
@@ -186,7 +197,13 @@ FIELDS = ["time", "feature", "task", "session", "role", "provider", "runtime", "
 CHILD = """
 import sys
 sys.path.insert(0, sys.argv[1])
+import fcntl
 import flowy_trust
+_flock = fcntl.flock
+def flock(fd, op):
+    sys.stdout.write("locking\\n"); sys.stdout.flush()
+    return _flock(fd, op)
+fcntl.flock = flock
 sys.stdout.write("ready\\n"); sys.stdout.flush()
 n = int(sys.argv[3])
 for i in range(n):
@@ -219,6 +236,7 @@ class AuditTest(unittest.TestCase):
         for key in ("feature", "task", "target", "decision", "rule"):
             self.assertEqual(empty[key], "unknown", key)
         self.assertIsNone(empty["approval"])
+        self.assertEqual(empty, {**{k: "unknown" for k in FIELDS}, "sources": [], "approval": None})
         self.assertEqual(empty["sources"], [])
         incomplete = flowy_trust.audit_record(rule="incomplete-read", decision="deny")
         self.assertEqual(incomplete["sources"], [])
@@ -267,8 +285,8 @@ class AuditTest(unittest.TestCase):
             fcntl.flock(held, fcntl.LOCK_EX)
             blocked = child(1, "blocked")
             self.assertEqual(blocked.stdout.readline().strip(), "ready")
-            with self.assertRaises(subprocess.TimeoutExpired):
-                blocked.wait(timeout=0.5)
+            self.assertEqual(blocked.stdout.readline().strip(), "locking")  # just before the blocking flock
+            self.assertIsNone(blocked.poll())
             self.assertEqual(len(self.lines()), before)
             fcntl.flock(held, fcntl.LOCK_UN)
         self.assertEqual(blocked.wait(timeout=30), 0)
@@ -284,6 +302,55 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(target.read_text(), "two")
         self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
         self.assertEqual(sorted(p.name for p in target.parent.iterdir()), ["pr-5.json"])
+
+
+class SessionTest(unittest.TestCase):
+    def fake_home(self, directory, script):
+        home = Path(directory).resolve()
+        (home / "bin").mkdir()
+        flowy = home / "bin" / "flowy"
+        flowy.write_text(script)
+        flowy.chmod(0o755)
+        return home
+
+    def fields(self, home, env, workspace="ws1"):
+        with patch.object(flowy_github, "HOME", home), patch.dict(os.environ, env, clear=True):
+            return flowy_trust.session_fields(workspace)
+
+    def test_session_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = self.fake_home(directory, '#!/bin/sh\n[ "$1" = runtime ] || exit 3\necho "ws=$FLOWY_WS" >&2\n'
+                                  'case "$FLOWY_WS" in ws1) echo harness;; *) exit 1;; esac\n')
+            got = self.fields(home, {"CLAUDE_CODE_SESSION_ID": "sess-1", "PATH": os.environ["PATH"]})
+            self.assertEqual(got, {"session": "sess-1", "provider": "claude", "runtime": "harness"})
+            got = self.fields(home, {"PATH": os.environ["PATH"]})
+            self.assertEqual(got, {"session": "unknown", "provider": "unknown", "runtime": "harness"})
+            got = self.fields(home, {"PATH": os.environ["PATH"], "FLOWY_WS": "other"}, workspace="ws1")
+            self.assertEqual(got["runtime"], "harness", "FLOWY_WS of the owning workspace must be passed")
+            got = self.fields(home, {"PATH": os.environ["PATH"]}, workspace="ws2")
+            self.assertEqual(got["runtime"], "unknown")
+        with tempfile.TemporaryDirectory() as directory:
+            home = self.fake_home(directory, "#!/bin/sh\necho harness\nexit 2\n")
+            self.assertEqual(self.fields(home, {"PATH": os.environ["PATH"]})["runtime"], "unknown")
+        with tempfile.TemporaryDirectory() as directory:
+            home = self.fake_home(directory, "#!/bin/sh\necho harness\n")
+            real_run = subprocess.run
+
+            def timeout(*a, **k):
+                raise subprocess.TimeoutExpired(a[0], 30)
+
+            with patch.object(flowy_trust.subprocess, "run", timeout):
+                self.assertEqual(self.fields(home, {"PATH": os.environ["PATH"]})["runtime"], "unknown")
+            self.assertIs(flowy_trust.subprocess.run, real_run)
+
+    def test_workspace_config_unknown_workspace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            (home / "workspaces").mkdir()
+            with patch.object(flowy_github, "HOME", home):
+                with self.assertRaises(flowy_trust.TrustError) as caught:
+                    flowy_trust.workspace_config("nope")
+            self.assertIn("nope", str(caught.exception))
 
 
 class LocateTest(unittest.TestCase):
