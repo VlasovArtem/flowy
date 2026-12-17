@@ -9,7 +9,7 @@ Arguments: PR number (default: the PR of the current branch), optional `--model 
 
 ## 1. Locate
 0. Task folders are in the flowy workspace, outside the repo. Run `~/git/flowy/bin/flowy ws` in the repo first. It prints the workspace (`FLOWY_WS_DIR`) and `FLOWY_FEATURES=<absolute path>`; `<features>` below means that path. Write it out literally in every command (shell variables do not persist between commands). If `flowy ws` fails, stop and tell the user the repo has no flowy workspace (`flowy list`).
-1. `gh pr view <pr> --json number,headRefName,baseRefName,isDraft,state`. Closed/merged → stop.
+1. `~/git/flowy/bin/flowy gh pr view <pr> --json number,headRefName,baseRefName,isDraft,state` (the account follows the workspace; see [GitHub credentials](~/git/flowy/docs/config.md#github-credentials)). Closed/merged → stop.
 2. Task folder: the `tasks/<n>` whose `0_plan.md` frontmatter has `branch: <headRefName>` (`grep -l "branch: <head>" <features>/*/tasks/*/0_plan.md`). None (PR not from flowy-task) → create `<features>/pr-<n>/tasks/1/` with a two-line `0_plan.md` (PR title and link) and say so.
 3. `git fetch origin && git switch <head> && git pull --ff-only`. Tracked changes in the working tree → stop and ask.
 4. `~/git/flowy/bin/flowy-pr-comments <pr> <task-dir>` (skips resolved threads, already handled items and the PR owner's own comments; an owner comment starting with `/fix` is kept as an instruction). 0 items → report "nothing open" and stop.

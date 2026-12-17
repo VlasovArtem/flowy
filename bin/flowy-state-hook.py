@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Claude Code hook: keeps the board state of a feature in step with the session. Best effort, no model calls.
 
-  PostToolUse (Bash `git push` / `gh pr create`)  -> flowy-state <feature> sync
+  PostToolUse (Bash `git push` / `flowy gh pr create` / legacy `gh pr create`)  -> flowy-state <feature> sync
   SessionEnd                                      -> flowy-state <feature> stall-branch <branch>
 
 The feature is the one with a task registered on the current branch of the hook's cwd (or of `git -C <dir>`).
@@ -63,6 +63,17 @@ def qualifying_dir(command, cwd):
             continue
         if rest[0] == "gh":
             args = [a for a in rest[1:] if not a.startswith("-")][:2]
+            if args == ["pr", "create"]:
+                return cwd
+        elif os.path.basename(rest[0]) == "flowy" and len(rest) > 1 and rest[1] == "gh":
+            args, j = [], 2
+            while j < len(rest) and len(args) < 2:
+                if rest[j] == "--task-dir":
+                    j += 2
+                    continue
+                if not rest[j].startswith("-"):
+                    args.append(rest[j])
+                j += 1
             if args == ["pr", "create"]:
                 return cwd
         elif rest[0] == "git":

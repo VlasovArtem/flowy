@@ -14,7 +14,7 @@ Phase: specs | plan | approved | running | waiting-review | fixing | merged | sy
 
 ## Verify checklist (per task, from step 5)
 - [ ] `result.md` read; `git diff --stat <base>...<branch>` matches the plan's files
-- [ ] `gh pr checks <pr>` green
+- [ ] `~/git/flowy/bin/flowy gh pr checks <pr>` green
 - [ ] every AC of the task has a named test
 
 ## Next

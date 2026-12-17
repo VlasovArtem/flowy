@@ -15,7 +15,7 @@ repo: ~/code/my-service             # the service repo; worktrees of it resolve 
 
 github:
   repo: owner/my-service            # also enables the flowy-feature issue-creation offer and flowy-state link
-  token_cmd: gh auth token -u me    # optional: when another gh account is active
+  token_cmd: gh auth token -u me    # optional: when another gh account is active (see GitHub credentials below)
   issue_labels: []                  # optional (github.issue_labels): list of labels for flowy-issues
 
 trackers:                           # in order; the first whose `match` fits the ticket key wins
@@ -118,6 +118,17 @@ In `commands`, `lint`, `build`, `unit`, `integration` and each matching `generat
 - With a task folder, `flowy-run` records each of these checks and the tree it ran on in `<task-dir>/validate/results/` (`<step>.json`; for a step that also has `run`, a run over some packages goes to `<step>.narrowed.json` and does not count as a full pass; for a step with only `pkgs`, the package run is the full run and counts).
 - A `generate` step must change nothing when rerun on the final code: a run that changes files does not count.
 - `commands.unit.json` / `commands.integration.json` (optional) is a command that prints the tests' events as `go test -json` does: one JSON object per line with `Action`, `Package`, `Test` and `Output`; `{pkgs}` is replaced by the shell-quoted packages. `flowy-run` and the gate ignore the key. A Python repo that uses `unittest` sets `json: python3 ~/git/flowy/bin/flowy-unittest-json {pkgs}`, where `{pkgs}` are test module names (`tests.test_foo`) and the runner puts the working directory on the import path. It prints `Action` `run|pass|fail|skip` per `Class.method` (with `Package` the test module), adds `FailureKind` `assert` (AssertionError, NotImplementedError) or `error` (any other exception, or any failure in `setUp`, `setUpClass` or `setUpModule`) to a failure, prints a `build-fail` event for a module that cannot be imported, and exits 0 when all tests pass or are skipped, else 1. `flowy-task-step red --kind unit|integration [pkgs...]` runs it before the code exists and judges the plan's new tests of that kind, printing one line: `RED-OK` (the new tests fail for the right reason, exit 0), `RED-INVALID <build|error|regress|passes|missing> [name]` (a new test passes, is missing or crashes, a build or setup error, or an existing test breaks; exit 1), or `RED-UNJUDGED <reason>` (no json command, no new tests, no packages, unreadable output, a failing exit without a failing test, ...; exit 3). It writes no state and no check result; its log is in `<task-dir>/validate/logs/`.
+
+## GitHub credentials
+
+`flowy gh [--task-dir DIR] <pr|issue|repo|api ...>` runs the GitHub CLI under the account of the workspace that owns the work. Workflow prompts, `flowy-issues`, `flowy-task-step ship`, `flowy-pr-comments`, `flowy-pr-post`, state close and board sync all share this resolution. `github.token_cmd` is the only setting involved.
+
+- **Owner precedence:** a task or feature artifact (`--task-dir`, or the feature directory a script passes) selects its registered workspace first; then `FLOWY_WS`; then the workspace of the current checkout or worktree. The artifact owner never changes the repository or the working directory: the caller still picks the target with `-R`, a PR URL, or the repo it runs in. A bare PR number runs against the caller's own checkout, so pass the saved PR URL, or run in the task's recorded service repo.
+- **Token command:** `github.token_cmd` is a shell command evaluated for each invocation, privately, from the registered service checkout (its working directory), never from a worktree or the caller's directory. Its output becomes `GH_TOKEN` for that one `gh` process only. Flowy never exports it to sessions, companions or launchers, and the global `gh` login is left unchanged.
+- **Targets:** configured credentials apply to github.com only (including SSH remotes that resolve to it). A host flag, a non-github.com repository reference or remote is refused. Only the supported built-in commands run: `auth` and `extension` commands are not exposed.
+- **Absent setting:** when `github.token_cmd` is not set, or the call is from a checkout outside any workspace, `gh` runs natively with the ambient login, environment, arguments and exit status unchanged.
+- **Failures are safe:** a workspace that cannot be found, a failing, timed-out or empty token command, an unsupported host and similar problems exit with an error that names the workspace and never prints the token. A configuration error never falls back to the ambient account.
+- **Check:** `flowy doctor` runs a read-only GitHub access check through `flowy gh` for each workspace with `github.token_cmd`.
 
 ## Linked workspaces
 

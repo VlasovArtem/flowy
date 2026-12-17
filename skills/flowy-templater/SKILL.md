@@ -22,7 +22,7 @@ Input: the template name and the confirmed parameters (flowy-feature asked the u
 
 ## save
 Input: a finished task folder (merged or at least approved PR). Ask the user before writing.
-1. Read `0_plan.md`, `log.md`, `review.md`, `cost.md` of the task and the PR diff stat (`gh pr view <n> --json files`). Use the `locator` agent for files over 300 lines; do not read big diffs yourself.
+1. Read `0_plan.md`, `log.md`, `review.md`, `cost.md` of the task and the PR diff stat (`~/git/flowy/bin/flowy gh --task-dir <task-dir> pr view <pr-url> --json files`). Pass the saved PR URL when the task records one; the task context selects the workspace credential only and never retargets the PR. When only a number is known, run it in the task's recorded service repo. See [GitHub credentials](~/git/flowy/docs/config.md#github-credentials). Use the `locator` agent for files over 300 lines; do not read big diffs yourself.
 2. Generalise: what varies becomes a **Parameter** (with values and default, "ask" when it must be confirmed); what stays is **Steps**; tests become **Tests**; review findings and fixer fixes become **Pitfalls** and **Review checklist** items.
 3. Anchor steps on code structure ("after the current last sibling"), never on line numbers.
 4. `--update <template>`: only append pitfalls/checklist items and refresh `cost`; show the diff to the user first.
