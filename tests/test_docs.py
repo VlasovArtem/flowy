@@ -420,7 +420,7 @@ class VersionDocsTest(unittest.TestCase):
         self.assertIn("Status: Accepted", adr)
         rows = [l for l in ADR_README.read_text().splitlines() if "[0023]" in l]
         self.assertTrue(rows)
-        self.assertIn("| Accepted |", rows[0])
+        self.assertRegex(rows[0], r"\| (Accepted|Superseded in part by \d{4}) \|")
 
     def test_adr_0002_accepted(self):
         adr = (ROOT / "docs" / "adr" / "0002-claude-code-harness-with-cookbooks.md").read_text()
@@ -613,6 +613,26 @@ class TrustBoundariesDocsTest(unittest.TestCase):
         low = adr.lower()
         for needle in ("#181", "#182", "prompt annotations", "hooks", "isolated execution"):
             self.assertIn(needle, low)
+
+    def test_adr_0027_accepted_and_supersedes_in_part(self):
+        adr27 = ROOT / "docs" / "adr" / "0027-durable-events-and-task-queue-tick.md"
+        text = adr27.read_text()
+        self.assertIn("\nStatus: Accepted\n", text)
+        self.assertIn("Supersedes: 0004 (in part", text)
+        rows = [l for l in ADR_README.read_text().splitlines() if "[0027]" in l]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("| Accepted |", rows[0])
+        code, out = run("flowy-adr", "list", cwd=ROOT)
+        self.assertEqual(code, 0)
+        self.assertTrue(any(l.startswith("0027 | accepted") for l in out), out)
+        for n, stem in (("0004", "0004-waits-inside-prompt-cache-window"),
+                        ("0011", "0011-short-orchestrator-context"),
+                        ("0023", "0023-start-tasks-from-board-and-run-ready-tasks-in-parallel")):
+            head = (ROOT / "docs" / "adr" / f"{stem}.md").read_text().split("\n## ", 1)[0]
+            self.assertIn("Superseded by: 0027 (in part)", head, n)
+            row = [l for l in ADR_README.read_text().splitlines() if f"[{n}]" in l]
+            self.assertEqual(len(row), 1)
+            self.assertIn("Superseded in part by 0027", row[0], n)
 
     def test_trust_page_diagram_and_channels(self):
         text = self.page()

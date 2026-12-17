@@ -1,9 +1,9 @@
 # 0027. Record agent events in the feature folder and run ready tasks from a one-shot tick
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-17
 Feature: #180 (#182 events, #185 scheduling, #158 scripted step 5)
-Supersedes: - (on acceptance: 0004, 0011 and 0023 in part, see "Relation to other ADRs") | Superseded by: -
+Supersedes: 0004 (in part: the orchestrator's wait loop in step 5 under `runner: tick`), 0011 (in part: the hand-over after each task), 0023 (in part: who launches coordinators and the start rules, now `claim-next`) | Superseded by: -
 
 ## Context
 - `flowy-msg read` removes a message from the pane's mailbox when it prints it (`agtermctl msg read --ack`, `bin/flowy-msg:38,42`). If the reading session dies, or its Bash call is killed, before it acts, the message is gone. Delivery is at most once.

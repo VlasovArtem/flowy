@@ -2,6 +2,7 @@
 
 Status: Accepted
 Date: 2026-12-04
+Supersedes: - | Superseded by: 0027 (in part)
 
 ## Context
 The orchestrator is one long Opus session for the whole feature: specs, plan rounds, approval, analyze, then a wait-verify loop per task. Each turn re-reads everything before it, so the later tasks of a multi-task feature are the most expensive turns of the run, though they need only `state.md`, the task plan and the result. `state.md` already holds a resume point (`Next`) and the skill resumes from it. The read guard (`read_guard.models`, default `[opus]`) keeps large files out of Opus sessions only; Sonnet sessions may read files whole.
