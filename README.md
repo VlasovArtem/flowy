@@ -241,7 +241,7 @@ The coordinator works through these phases:
 4. **GREEN:** `IMPLEMENT`. The implementer may change a test's expectations only after `TEST-CHANGE?` is approved.
 5. **Validate:** `flowy-validate --scope full`, then `flowy-task-step commit`, which commits only the plan's Files paths.
 6. **Review** at the plan's level (below). Fixes go through a fixer round and are committed as `review fixes`.
-7. **Ship:** push, `flowy gh pr create --draft --assignee @me` under the workspace's GitHub account (see [GitHub credentials](docs/config.md#github-credentials)), write `result.md`, render cost, send `TASK-RESULT n DONE pr=<url>`.
+7. **Ship:** `flowy-task-step ship` pushes and opens the draft PR under the workspace's GitHub account (see [GitHub credentials](docs/config.md#github-credentials)), write `result.md`, render cost, send `TASK-RESULT n DONE pr=<url>`.
 
 Messages to the orchestrator are `PROGRESS`, `QUESTION`/`ANSWER`, `ESCALATE` and `TASK-RESULT`. The orchestrator checks the result against `git diff --stat`, CI (`flowy gh pr checks`) and an AC→test mapping, then sends `CLOSE`.
 

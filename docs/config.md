@@ -121,14 +121,14 @@ In `commands`, `lint`, `build`, `unit`, `integration` and each matching `generat
 
 ## GitHub credentials
 
-`flowy gh [--task-dir DIR] <pr|issue|repo|api ...>` runs the GitHub CLI under the account of the workspace that owns the work. Workflow prompts, `flowy-issues`, `flowy-task-step ship`, `flowy-pr-comments`, `flowy-pr-post`, state close and board sync all share this resolution. `github.token_cmd` is the only setting involved.
+`flowy gh [--task-dir DIR] <issue|pr|repo ...>` runs the GitHub CLI under the account of the workspace that owns the work. Supported verbs: `issue view|list|create|edit`, `pr view|list|create|checks`, `repo view`. Workflow prompts, `flowy-issues`, `flowy-task-step ship`, `flowy-pr-comments` and `flowy-pr-post` use this resolution; state close, board sync and `flowy doctor` still use the legacy `token_env` / `resolve_gh_env` handling and are covered by a follow-up. `github.token_cmd` is the only setting involved.
 
 - **Owner precedence:** a task or feature artifact (`--task-dir`, or the feature directory a script passes) selects its registered workspace first; then `FLOWY_WS`; then the workspace of the current checkout or worktree. The artifact owner never changes the repository or the working directory: the caller still picks the target with `-R`, a PR URL, or the repo it runs in. A bare PR number runs against the caller's own checkout, so pass the saved PR URL, or run in the task's recorded service repo.
 - **Token command:** `github.token_cmd` is a shell command evaluated for each invocation, privately, from the registered service checkout (its working directory), never from a worktree or the caller's directory. Its output becomes `GH_TOKEN` for that one `gh` process only. Flowy never exports it to sessions, companions or launchers, and the global `gh` login is left unchanged.
 - **Targets:** configured credentials apply to github.com only (including SSH remotes that resolve to it). A host flag, a non-github.com repository reference or remote is refused. Only the supported built-in commands run: `auth` and `extension` commands are not exposed.
-- **Absent setting:** when `github.token_cmd` is not set, or the call is from a checkout outside any workspace, `gh` runs natively with the ambient login, environment, arguments and exit status unchanged.
+- **Absent setting:** when `github.token_cmd` is not set in a resolved workspace, `gh` runs natively with the ambient login, environment, arguments and exit status unchanged. `flowy gh` itself needs a registered workspace, `FLOWY_WS` or `--task-dir`; the standalone-checkout fallback (a checkout no workspace registers) applies only to scripts that opt in: `flowy-task-step ship`, `flowy-pr-comments` and `flowy-pr-post`.
 - **Failures are safe:** a workspace that cannot be found, a failing, timed-out or empty token command, an unsupported host and similar problems exit with an error that names the workspace and never prints the token. A configuration error never falls back to the ambient account.
-- **Check:** `flowy doctor` runs a read-only GitHub access check through `flowy gh` for each workspace with `github.token_cmd`.
+- **Check:** a read-only GitHub access check in `flowy doctor` is planned as a follow-up.
 
 ## Linked workspaces
 

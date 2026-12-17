@@ -152,26 +152,46 @@ class PermissionsTest(unittest.TestCase):
 
 
 class AuditTest(unittest.TestCase):
-    # exemptions: files that run `gh` directly under a credential from the shared `token_env` helper
-    DIRECT_GH_OK = {"bin/flowy_github.py", "bin/flowy-state", "tui/board_sync.py"}
+    # the shared runner may spawn gh; the only other direct call sites are these known legacy ones, which still run
+    # under the `token_env` credential until Task 3 lands on main (follow-up): (file, line fragment)
+    RUNNER = "bin/flowy_github.py"
+    DISPLAY_ONLY = (("bin/flowy-state", '" ".join(["gh", *(f\'"{a}"\''),)  # renders a planned action, runs nothing
+    LEGACY_GH = (("bin/flowy-state", 'subprocess.run(["gh", "pr", "view", str(pr)'),
+                 ("bin/flowy-state", 'subprocess.run(["gh", *argv]'),
+                 ("tui/board_sync.py", 'run(["gh", "pr", "list"'))
+    LIST_FORM = re.compile(r"""\[\s*["']gh["']\s*[,\]]|\(\s*["']gh["']\s*,\s*["'](pr|issue|repo|api)\b""")
+    SHELL_FORM = re.compile(r"(?<!flowy )(?:(?:^|[;&|(\s])gh\s+(?:pr|issue|repo|api)\b|[\"']gh\s+(?:pr|issue|repo|api)\b)")  # non-.py only
+    PERMISSION = re.compile(r"Bash\([^)]*\)")
 
-    # 4
-    def test_runtime_github_calls_use_shared_runner(self):
-        direct = re.compile(r"""\[\s*["']gh["']\s*[,\]]""")
-        offenders = []
+    def _direct_sites(self):
+        sites = []
         files = [p for d in ("bin", "tui") for p in (ROOT / d).rglob("*")
                  if p.is_file() and "__pycache__" not in p.parts and p.suffix in ("", ".py")]
         for p in files:
             rel = str(p.relative_to(ROOT))
             try:
-                src = p.read_text()
+                lines = p.read_text().splitlines() or [""]
             except UnicodeDecodeError:
                 continue
-            if direct.search(src) and rel not in self.DIRECT_GH_OK:
-                offenders.append(rel)
+            for n, line in enumerate(lines, 1):
+                code = self.PERMISSION.sub("", line)  # permission strings are not invocations
+                is_py = p.suffix == ".py" or "python" in lines[0]  # Python messages may mention `gh pr ...`
+                shell = not is_py and not code.lstrip().startswith("#") and self.SHELL_FORM.search(code)
+                if self.LIST_FORM.search(code) or shell:
+                    sites.append((rel, n, line))
+        return sites
+
+    # 4
+    def test_runtime_github_calls_use_shared_runner(self):
+        offenders = [f"{rel}:{n}" for rel, n, line in self._direct_sites()
+                     if rel != self.RUNNER
+                     and not any(rel == f and frag in line for f, frag in self.LEGACY_GH + self.DISPLAY_ONLY)]
         self.assertEqual(offenders, [], "direct `gh` process invocation outside the shared runner")
-        for rel in sorted(self.DIRECT_GH_OK - {"bin/flowy_github.py"}):
-            self.assertIn("token_env", text(rel), f"{rel} may run gh directly only with the shared token_env")
+        # every known legacy site still exists (drop the entry when it is migrated) and uses the shared token_env
+        sites = self._direct_sites()
+        for f, frag in self.LEGACY_GH:
+            self.assertTrue(any(rel == f and frag in line for rel, _, line in sites), f"stale legacy entry {f}: {frag}")
+            self.assertIn("token_env", text(f), f"{f} may run gh directly only with the shared token_env")
         self.assertIn("run_gh", text("bin/flowy_github.py"))
         for rel in ("bin/flowy-task-step", "bin/flowy-issues", "bin/flowy-pr-comments", "bin/flowy-pr-post"):
             self.assertIn("flowy_github", text(rel), rel)
@@ -199,7 +219,7 @@ class AuditTest(unittest.TestCase):
         self.assertIsNotNone(m, "docs/config.md needs a `## GitHub ...` section")
         sec = m.group(1).lower()
         for needle in ("token_cmd", "working directory", "flowy_ws", "task", "github.com", "host", "not set",
-                       "error", "flowy doctor", "flowy gh"):
+                       "error", "flowy gh"):
             self.assertIn(needle, sec, f"config GitHub section must cover {needle!r}")
         for rel in ("trackers/github.md", "skills/flowy-feature/SKILL.md", "skills/flowy-pr-fixer/SKILL.md",
                     "skills/flowy-templater/SKILL.md"):
