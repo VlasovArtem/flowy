@@ -9,10 +9,14 @@ Prints `yes <p>`, `no <p>` or `unsure <p>` (p = probability of yes); with --choi
 or `unsure <confidence>`. Exit: 0 yes (or a confident choice), 1 no, 2 unsure or error. An `unsure`
 always means: decide as you would without the judge.
 
-Config (flowy.yaml): agents.judge = {provider: jev | claude, model, yes: 0.7, no: 0.3, fallback: claude,
+Config (flowy.yaml): agents.judge = {provider: jev | claude | codex | agy, model, yes: 0.7, no: 0.3, fallback: claude,
 fallback_model, key_env: TYPESAFE_API_KEY}. Providers:
   jev     TypeSafe Jev (POST https://api.typesafe.ai/v1/systemone, Noul / Choice). Sends the context to TypeSafe.
   claude  `claude -p` on a small model (default claude-haiku-5-5).
+  codex   `codex exec -m <model> -` (prompt on stdin), $FLOWY_CODEX_BIN.
+  agy     `agy [--model M] --sandbox --mode plan --disable-slash-commands -p <prompt>` (print mode), $FLOWY_AGY_BIN.
+FLOWY_AGENT=<codex|codex_1|agy|...> runs the judge on that provider first; on failure the configured
+provider (with fallback_model) is tried, then `fallback`, and `fallback judge: <from> -> <to>` goes to stderr.
 Each judgement is appended to $FLOWY_TASK_DIR/judge.log when FLOWY_TASK_DIR is set."""
 import argparse, datetime, json, os, pathlib, re, subprocess, sys, urllib.error, urllib.request
 
@@ -43,6 +47,36 @@ def config():
     cfg.setdefault("yes", 0.7)
     cfg.setdefault("no", 0.3)
     return cfg
+
+
+def accounts():
+    sys.path.insert(0, str(FL / "bin"))
+    import flowy_accounts
+    home = pathlib.Path.home()
+    try:
+        y = ws("dir")
+        cfg = {}
+        if y:
+            r = subprocess.run(["yq", "-o=json", ".agent_accounts // {}", f"{y}/flowy.yaml"], capture_output=True, text=True)
+            cfg = {"agent_accounts": json.loads(r.stdout or "{}") or {}}
+        return flowy_accounts.workspace_accounts(cfg, home)
+    except (OSError, ValueError):
+        return {}
+
+
+def apply_override(cfg):
+    """(cfg with FLOWY_AGENT applied to the judge role, configured (provider, model)); cfg unchanged when no override."""
+    configured = (cfg["provider"], cfg.get("model"))
+    selector = os.environ.get("FLOWY_AGENT")
+    if not selector:
+        return cfg, configured
+    sys.path.insert(0, str(FL / "bin"))
+    import flowy_agents
+    try:
+        roles, _ = flowy_agents.override_roles({"judge": dict(cfg)}, selector, None, accounts())
+    except ValueError:
+        return cfg, configured
+    return roles["judge"], configured
 
 
 def build_state(files, text):
@@ -77,20 +111,17 @@ def jev(model, state, q, choices, crit, key_env):
     return {"p": float(a["noul"]), "tokens": tokens}
 
 
-def claude(model, state, q, choices, crit, key_env):
+def build_prompt(state, q, choices, crit):
     if choices:
         opts = "\n".join(f"- {c}: {crit.get(c, '')}" for c in choices)
         ask = (f"{q}\nOptions:\n{opts}\nAnswer with one line: <option> <confidence 0-1>. Nothing else.")
     else:
         hints = f"\nYes means: {crit['true']}\nNo means: {crit['false']}" if crit else ""
         ask = f"{q}{hints}\nAnswer with one number: the probability (0-1) that the answer is yes. Nothing else."
-    prompt = f"{state}\n\n===== QUESTION =====\n{ask}"
-    r = subprocess.run([os.environ.get("FLOWY_CLAUDE_BIN", "claude"), "-p", "--model", model or "claude-haiku-5-5",
-                        "--tools", ""], input=prompt, capture_output=True, text=True, timeout=180,
-                       env={**os.environ, "FLOWY_STATE_HOOK": "off"})
-    out = r.stdout.strip()
-    if r.returncode:
-        raise RuntimeError(f"claude exit {r.returncode}: {(r.stderr or out)[:300]}")
+    return f"{state}\n\n===== QUESTION =====\n{ask}", ask
+
+
+def parse_answer(out, choices):
     if choices:
         m = re.search(r"([\w.-]+)\s+([01](?:\.\d+)?)", out)
         if not m or m.group(1) not in choices:
@@ -102,7 +133,35 @@ def claude(model, state, q, choices, crit, key_env):
     return {"p": float(m.group(1))}
 
 
-PROVIDERS = {"jev": jev, "claude": claude}
+def run_cli(name, cmd, stdin):
+    r = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=180,
+                       env={**os.environ, "FLOWY_STATE_HOOK": "off"})
+    if r.returncode:
+        raise RuntimeError(f"{name} exit {r.returncode}: {(r.stderr or r.stdout.strip())[:300]}")
+    return r.stdout.strip()
+
+
+def claude(model, state, q, choices, crit, key_env):
+    prompt, _ = build_prompt(state, q, choices, crit)
+    out = run_cli("claude", [os.environ.get("FLOWY_CLAUDE_BIN", "claude"), "-p", "--model",
+                             model or "claude-haiku-5-5", "--tools", ""], prompt)
+    return parse_answer(out, choices)
+
+
+def codex(model, state, q, choices, crit, key_env):
+    prompt, _ = build_prompt(state, q, choices, crit)
+    cmd = [os.environ.get("FLOWY_CODEX_BIN", "codex"), "exec"] + (["-m", model] if model else []) + ["-"]
+    return parse_answer(run_cli("codex", cmd, prompt), choices)
+
+
+def agy(model, state, q, choices, crit, key_env):
+    prompt, _ = build_prompt(state, q, choices, crit)
+    cmd = [os.environ.get("FLOWY_AGY_BIN", "agy")] + (["--model", model] if model else []) + \
+        ["--sandbox", "--mode", "plan", "--disable-slash-commands", "-p", prompt]
+    return parse_answer(run_cli("agy", cmd, None), choices)
+
+
+PROVIDERS = {"jev": jev, "claude": claude, "codex": codex, "agy": agy}
 
 
 def main():
@@ -131,11 +190,21 @@ def main():
     if not state.strip():
         sys.exit("flowy-judge: give --context or --text")
 
-    tries = [(o.provider or cfg["provider"], o.model or (cfg.get("model") if not o.provider else None))]
-    if cfg.get("fallback") and cfg["fallback"] != tries[0][0]:
+    configured = (cfg["provider"], cfg.get("model"))
+    if o.provider:
+        tries = [(o.provider, o.model)]
+    else:
+        cfg, configured = apply_override(cfg)
+        tries = [(cfg["provider"], o.model or cfg.get("model"))]
+        if tries[0][0] != configured[0]:
+            tries.append((configured[0], cfg.get("fallback_model") or configured[1]))
+    if cfg.get("fallback") and cfg["fallback"] not in [t[0] for t in tries]:
         tries.append((cfg["fallback"], cfg.get("fallback_model")))
-    res, errors, used = None, [], None
+    res, errors, used, previous = None, [], None, None
     for prov, model in tries:
+        if used is None and errors:
+            print(f"fallback judge: {previous} -> {prov}", file=sys.stderr)
+        previous = prov
         if prov not in PROVIDERS:
             errors.append(f"unknown provider {prov}"); continue
         try:

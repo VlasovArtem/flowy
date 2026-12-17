@@ -164,22 +164,20 @@ class OverrideRolesTest(unittest.TestCase):
         self.assertEqual(out["reviewer"], roles["reviewer"])
         self.assertEqual(out["implementer"]["provider"], "codex")
 
-    def test_override_only_providers_rejected_without_override(self):
+    def test_judge_and_spec_lint_providers_accepted_natively(self):
         for role in ("judge", "spec_lint"):
             roles = base_roles()
             roles[role] = {"provider": "codex", "model": "gpt-6-luna"}
-            issues = list(flowy_agents.role_issues(roles))
-            self.assertIn(f"agents.{role}.provider", [path for path, _ in issues], role)
+            self.assertEqual(list(flowy_agents.role_issues(roles)), [], role)
             roles[role] = {"provider": "claude", "model": "m", "models": {"codex": "x"}}
-            issues = list(flowy_agents.role_issues(roles))
-            self.assertIn(f"agents.{role}.models.codex", [path for path, _ in issues], role)
+            self.assertEqual(list(flowy_agents.role_issues(roles)), [], role)
 
-    def test_setup_apply_role_update_rejects_override_only(self):
+    def test_setup_apply_role_update_accepted_natively(self):
         setup = load_setup()
         for role in ("judge", "spec_lint"):
             roles = base_roles()
-            with self.assertRaises(ValueError):
-                setup.apply_role_update(roles, flowy_agents.default_roles(), role, "codex")
+            setup.apply_role_update(roles, flowy_agents.default_roles(), role, "codex")
+            self.assertEqual(roles[role]["provider"], "codex", role)
 
     def test_provider_of(self):
         self.assertEqual(flowy_agents.provider_of("codex", ACCOUNTS), "codex")

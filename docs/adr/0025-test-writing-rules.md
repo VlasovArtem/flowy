@@ -1,4 +1,4 @@
-# 0022. Write tests that run fast, alone and in parallel
+# 0025. Write tests that run fast, alone and in parallel
 
 Status: Accepted
 Date: 2026-12-16

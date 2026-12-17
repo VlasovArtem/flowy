@@ -1,4 +1,4 @@
-"""Tests for tests/run-parallel (ADR 0022): runner behaviour against stub test packages."""
+"""Tests for tests/run-parallel (ADR 0025): runner behaviour against stub test packages."""
 import os
 import signal
 import subprocess
@@ -254,14 +254,14 @@ class RunParallelTest(unittest.TestCase):
     def test_runner_is_executable(self):
         self.assertTrue(os.access(RUNNER, os.X_OK))
 
-    def test_adr_0022_listed(self):
-        adr = (ROOT / "docs" / "adr" / "0022-test-writing-rules.md").read_text()
+    def test_adr_0025_listed(self):
+        adr = (ROOT / "docs" / "adr" / "0025-test-writing-rules.md").read_text()
         self.assertIn("Status: Accepted", adr)
         for n in range(1, 7):
             self.assertRegex(adr, r"(?m)^%d\. " % n)
         readme = (ROOT / "docs" / "adr" / "README.md").read_text()
         self.assertIn(
-            "| [0022](0022-test-writing-rules.md) | Write tests that run fast, alone and in parallel | Accepted | quality |",
+            "| [0025](0025-test-writing-rules.md) | Write tests that run fast, alone and in parallel | Accepted | quality |",
             readme,
         )
 

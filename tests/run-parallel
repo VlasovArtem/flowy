@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run each test file as its own unittest process, N at a time (ADR 0022).
+"""Run each test file as its own unittest process, N at a time (ADR 0025).
 
 Every `test*.py` file in the tests dir runs as `python -m unittest <pkg>.<stem>`
 from the dir's parent, with its output in `<log-dir>/<stem>.log`. Results per file:
