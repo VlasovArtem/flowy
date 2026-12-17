@@ -714,6 +714,7 @@ class InboxTest(BoardCase):
                     sent.state.reset_mock()
                     sent.deliver.reset_mock()
                     await open_row(pilot, "n:feat:approve-plan")
+                    await settle(pilot)
                     self.assertEqual([c[0] for c in calls], ["1_plan.md", "0016-x.md"])
                     for call in calls:
                         self.assertIsNot(call[1], threading.main_thread())
@@ -746,6 +747,7 @@ class InboxTest(BoardCase):
                     await open_inbox(pilot)
                     pilot.app.clear_notifications()
                     await open_row(pilot, "n:feat:approve-plan")
+                    await settle(pilot)
                     self.assertEqual(len(calls), files)
                     self.assertFalse((fdir / "reviews").exists())
                     sent.state.assert_not_called()
@@ -760,12 +762,14 @@ class InboxTest(BoardCase):
             async with board.Board().run_test() as pilot:
                 await open_inbox(pilot)
                 await open_row(pilot, "n:feat:approve-plan")
+                await settle(pilot)
                 await self.assert_note(pilot, "state is locked", "error")
                 sent.deliver.assert_not_called()
         with self.plan_feature(results, has=False) as (fdir, sent, calls):
             async with board.Board().run_test() as pilot:
                 await open_inbox(pilot)
                 await open_row(pilot, "n:feat:approve-plan")
+                await settle(pilot)
                 await self.assert_note(pilot, "needs agterm")
                 self.assertEqual(calls, [])
                 sent.state.assert_not_called()

@@ -707,8 +707,7 @@ class ActionsTest(BoardCase):
                 await choose_writer(pilot, ORCHESTRATOR)
                 self.assertNotEqual(shown_statics(app), new, "WHAT HAPPENS follows the choice")
                 self.assertEqual(app.screen.query_one("#send", Button).label.plain, "Send to orchestrator ⌃s")
-                await tap(pilot, "escape")
-                await tap(pilot, "e")  # revising keeps today's routing: no choice of writer
+                await tap(pilot, "escape", "e")  # revising keeps today's routing: no choice of writer
                 self.assertFalse([b for b in app.screen.query(RadioButton)
                                   if all(a.display for a in b.ancestors_with_self)])
 
