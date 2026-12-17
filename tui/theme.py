@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from textual.theme import Theme
 
+NARROW_COLS = 80  # below this many columns the board stacks its panes
+
 RED, GREEN, YELLOW, BLUE, DIM = "#ff7b72", "#7ee787", "#e3b341", "#6cb6ff", "#8b93a1"
 
 FLOWY_THEME = Theme(name="flowy", background="#0f1115", surface="#161a21", panel="#2a303b", foreground="#d6d9de",

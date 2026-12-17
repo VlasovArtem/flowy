@@ -2208,5 +2208,231 @@ class DesignTest(BoardCase):
                 self.assertIn("…", shown)
 
 
+NARROW_SIZES = ((45, 30), (79, 30), (80, 30), (45, 24), (40, 20), (30, 15))
+
+
+def layout_overflow(app, width, height=None):
+    """The widgets of the screen that reach past the terminal's width (and height)."""
+    bad = []
+    for w in app.screen.walk_children():
+        r = w.region
+        # the footer and the task's timeline scroll sideways on purpose
+        if any(isinstance(a, Footer) or a.id == "timeline" for a in w.ancestors_with_self):
+            continue
+        if r.area and (r.right > width or (height is not None and r.bottom > height)):
+            bad.append((w, r))
+    return bad
+
+
+@unittest.skipIf(board is None, "textual is not installed")
+class NarrowLayoutTest(BoardCase):
+    """Below theme.NARROW_COLS columns the panes stack; at and above it the wide layout stays."""
+
+    FEATURE_SPEC = {"alpha": {"feat": {"stage": "in-progress", "tasks": {"1": {"stage": "todo", "title": "task 1"}},
+                                       "needs": [board_need()]}}}
+
+    def test_narrow_threshold(self):
+        import theme
+        self.assertEqual(theme.NARROW_COLS, 80)
+
+    async def test_workspaces_narrow_stacks_panel(self):
+        with workspaces({"alpha": {"feat": {}}}):
+            async with board.Board().run_test(size=(45, 24)) as pilot:
+                await settle(pilot)
+                app = pilot.app
+                t, panel = table(app), app.screen.query_one("#panel")
+                self.assertTrue(app.has_class("-narrow"))
+                self.assertGreaterEqual(panel.region.y, t.region.bottom)
+                self.assertGreaterEqual(panel.region.height, 3)
+                self.assertLessEqual(panel.region.bottom, 24)
+                self.assertGreaterEqual(app.screen.query_one("#main").region.height, 5)
+                self.assertIs(app.focused, t)
+                await pilot.press("tab")
+                await pilot.pause()
+                self.assertIsNot(app.focused, t)
+                self.assertTrue(panel in app.focused.ancestors_with_self or app.focused is panel)
+
+    async def test_inbox_narrow_stacks_detail(self):
+        with workspaces({"alpha": {"feat": {"needs": [board_need(options=["Soft", "Hard"])]}}}):
+            async with board.Board().run_test(size=(45, 24)) as pilot:
+                await open_inbox(pilot)
+                app = pilot.app
+                self.assertEqual(screen_name(app), "InboxScreen")
+                left, right = app.screen.query_one("#inbox-list"), app.screen.query_one("#inbox-right")
+                self.assertGreaterEqual(right.region.y, left.region.bottom)
+                self.assertEqual(left.region.width, 45)
+                await open_row(pilot, "n:feat:q1")
+                self.assertEqual(len(forms(app)), 1)
+                self.assertEqual(layout_overflow(app, 45), [])
+
+    async def test_task_feature_narrow(self):
+        with workspaces(self.FEATURE_SPEC):
+            async with board.Board().run_test(size=(45, 24)) as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                self.assertEqual(screen_name(app), "FeatureScreen")
+                card = app.screen.query_one("#card")
+                self.assertEqual(len({c.region.x for c in card.children}), 1)
+                self.assertGreaterEqual(table(app).region.height - 1, 3)
+                self.assertEqual(layout_overflow(app, 45), [])
+                await open_row(pilot, "t:1")
+                self.assertEqual(screen_name(app), "TaskScreen")
+                boxes = app.screen.query_one("#boxes")
+                self.assertEqual(len({c.region.x for c in boxes.children}), 1)
+                self.assertGreater(app.screen.query_one("#files").region.y, app.screen.query_one("#facts").region.y)
+                self.assertEqual(layout_overflow(app, 45), [])
+
+    async def test_dialogs_fit_narrow(self):
+        spec = {"alpha": {"feat": {"stage": "release-ready", "tasks": {"1": {"stage": "merged"}}}}}
+        with workspaces(spec), mock.patch.object(agterm, "has_agterm", return_value=True), \
+                mock.patch.object(agterm, "run_flowy_state", return_value=state_result("expect abc\n")):
+            async with board.Board().run_test(size=(40, 20)) as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                for key, name in (("R", "ConfirmDialog"), ("X", "CloseDialog"), ("a", "ChangePlanDialog")):
+                    await pilot.press(key)
+                    await settle(pilot)
+                    with self.subTest(name):
+                        self.assertEqual(screen_name(app), name)
+                        self.assertEqual(layout_overflow(app, 40), [])
+                        for button in app.screen.query(Button):
+                            self.assertLessEqual(button.region.bottom, 20, button)
+                    await pilot.press("escape")
+                    await pilot.pause()
+
+    async def test_wide_layout_unchanged(self):
+        spec = {"alpha": {"feat": {"stage": "in-progress", "tasks": {"1": {"stage": "todo", "title": "task 1"}},
+                                   "needs": [board_need()]}}}
+        for size in ((80, 30), (160, 40)):
+            with self.subTest(size=size), workspaces(spec):
+                async with board.Board().run_test(size=size) as pilot:
+                    await settle(pilot)
+                    app = pilot.app
+                    self.assertFalse(app.has_class("-narrow"))
+                    self.assertEqual(app.screen.query_one("#panel").region.width, 40)
+                    self.assertEqual(app.screen.query_one("#main").region.y, app.screen.query_one("#panel").region.y)
+                    await pilot.press("i")
+                    await pilot.pause()
+                    left, right = app.screen.query_one("#inbox-list"), app.screen.query_one("#inbox-right")
+                    self.assertEqual(left.region.width, 52)
+                    self.assertEqual(left.region.y, right.region.y)
+                    await open_row(pilot, "n:feat:q1")
+                    self.assertEqual(len(forms(app)), 1)
+                    await pilot.press("escape")
+                    await pilot.pause()
+                    await pilot.press("escape")
+                    await pilot.pause()
+                    await pilot.press("enter")
+                    await pilot.pause()
+                    await highlight(pilot, "f:feat")
+                    await pilot.press("enter")
+                    await pilot.pause()
+                    self.assertEqual(screen_name(app), "FeatureScreen")
+                    columns = {c.region.x for c in app.screen.query_one("#card").children}
+                    self.assertEqual(len(columns), 4)
+                    await open_row(pilot, "t:1")
+                    self.assertEqual(screen_name(app), "TaskScreen")
+                    self.assertEqual(app.screen.query_one("#files").region.width, 42)
+                    self.assertEqual(app.screen.query_one("#files").region.y,
+                                     app.screen.query_one("#facts").region.y)
+
+    async def test_resize_switches_layout_keeps_state(self):
+        spec = {"alpha": {"feat": {}, "other": {}}, "beta": {"feat": {}}}
+        with workspaces(spec):
+            async with board.Board().run_test(size=(79, 30)) as pilot:
+                await settle(pilot)
+                app = pilot.app
+                await highlight(pilot, "beta")
+                self.assertTrue(app.has_class("-narrow"))
+                self.assertGreaterEqual(app.screen.query_one("#panel").region.y, table(app).region.bottom)
+                await pilot.resize_terminal(80, 30)
+                await settle(pilot)
+                self.assertFalse(app.has_class("-narrow"))
+                self.assertEqual(app.screen.query_one("#panel").region.width, 40)
+                self.assertEqual(table(app).cursor_row, table(app).get_row_index("beta"))
+                await pilot.resize_terminal(79, 30)
+                await settle(pilot)
+                self.assertTrue(app.has_class("-narrow"))
+                self.assertEqual(table(app).cursor_row, table(app).get_row_index("beta"))
+                t = table(app)
+                title = t.columns[list(t.columns)[1]].get_render_width(t)
+                self.assertLessEqual(title, t.size.width)
+        with workspaces({"alpha": {"feat": {"needs": [board_need(options=["Soft", "Hard"])]}}}):
+            async with board.Board().run_test(size=(79, 30)) as pilot:
+                await open_inbox(pilot)
+                app = pilot.app
+                await open_row(pilot, "n:feat:q1")
+                note = app.screen.query_one(AnswerForm).query(Input).first()
+                note.value = "kept text"
+                await pilot.resize_terminal(80, 30)
+                await settle(pilot)
+                self.assertFalse(app.has_class("-narrow"))
+                self.assertEqual(len(forms(app)), 1)
+                self.assertEqual(app.screen.query_one(AnswerForm).query(Input).first().value, "kept text")
+                await pilot.resize_terminal(79, 30)
+                await settle(pilot)
+                self.assertEqual(app.screen.query_one(AnswerForm).query(Input).first().value, "kept text")
+
+    async def test_min_and_below_min(self):
+        with workspaces(self.FEATURE_SPEC):
+            async with board.Board().run_test(size=(40, 20)) as pilot:
+                await open_feature(pilot)
+                self.assertEqual(layout_overflow(pilot.app, 40), [])
+                await open_row(pilot, "t:1")
+                self.assertEqual(layout_overflow(pilot.app, 40), [])
+                await pilot.press("escape")
+                await pilot.press("i")
+                await pilot.pause()
+                self.assertEqual(layout_overflow(pilot.app, 40), [])
+        with workspaces(self.FEATURE_SPEC):
+            async with board.Board().run_test(size=(30, 15)) as pilot:
+                await open_feature(pilot)
+                await open_row(pilot, "t:1")
+                await pilot.press("q")
+
+    async def test_narrow_long_and_empty_content(self):
+        long = "long-" * 24
+        spec = {"alpha": {long: {"stage": "in-progress", "needs": [board_need(text=long)],
+                                 "tasks": {"1": {"stage": "todo", "title": long}}}}}
+        with workspaces(spec):
+            async with board.Board().run_test(size=(45, 24)) as pilot:
+                await settle(pilot)
+                app = pilot.app
+                self.assertEqual(layout_overflow(app, 45), [])
+                await pilot.press("i")
+                await pilot.pause()
+                self.assertEqual(layout_overflow(app, 45), [])
+                await pilot.press("escape")
+                await pilot.press("enter")
+                await pilot.pause()
+                await highlight(pilot, f"f:{long}")
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertEqual(layout_overflow(app, 45), [])
+                await open_row(pilot, "t:1")
+                self.assertEqual(screen_name(app), "TaskScreen")
+                self.assertEqual(layout_overflow(app, 45), [])
+        with workspaces({}):  # zero workspaces
+            async with board.Board().run_test(size=(45, 24)) as pilot:
+                await settle(pilot)
+                self.assertEqual(layout_overflow(pilot.app, 45), [])
+                await pilot.press("i")
+                await pilot.pause()
+        with workspaces({"alpha": {"feat": {}}}):  # zero items, zero tasks and files
+            async with board.Board().run_test(size=(45, 24)) as pilot:
+                await open_inbox(pilot)
+                self.assertEqual(layout_overflow(pilot.app, 45), [])
+                await pilot.press("escape")
+                await open_feature(pilot)
+                self.assertEqual(screen_name(pilot.app), "FeatureScreen")
+                self.assertEqual(layout_overflow(pilot.app, 45), [])
+
+    def test_readme_documents_narrow(self):
+        text = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("Narrow terminals", text)
+        section = text.split("Narrow terminals", 1)[1]
+        self.assertIn("80", section[:1500])
+
+
 if __name__ == "__main__":
     unittest.main()
