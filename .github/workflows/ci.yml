@@ -36,15 +36,9 @@ jobs:
           shellcheck --version
           python3 -c 'import textual; print("textual", textual.__version__)'
 
-      # a skipped test means a missing tool, and unittest still reports OK
       - name: Tests
         shell: bash
-        run: |
-          python3 -m unittest discover -s tests -t . 2>&1 | tee "$RUNNER_TEMP/unittest.log"
-          if grep -qE '^OK \(.*skipped=[0-9]+' "$RUNNER_TEMP/unittest.log"; then
-            echo "::error::tests were skipped; every test must run in CI"
-            exit 1
-          fi
+        run: tests/run-parallel
 
       - name: Lint
         shell: bash

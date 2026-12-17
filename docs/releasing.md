@@ -39,8 +39,10 @@ git log --oneline $(git describe --tags --abbrev=0)..HEAD
 Run the test suite (including `tests/test_docs.py`, which checks that `VERSION` matches the newest `CHANGELOG.md` entry and that `### Upgrade` is present):
 
 ```sh
-python3 -m unittest discover -s tests
+tests/run-parallel
 ```
+
+Plain `python3 -m unittest discover -s tests -t .` still works, but it is slower and can exit 0 with skipped tests, so release verification needs `tests/run-parallel` (skip-free).
 
 ## 5. Commit, push, and tag
 
