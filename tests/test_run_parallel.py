@@ -103,16 +103,68 @@ class RunParallelTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertRegex(r.stdout, r"pkg\.test_a ERROR ")
 
-    def test_timeout(self):
+    def sleeper_module(self, pidfile):
+        """Stub test that records its own and a same-group grandchild's pid, then sleeps."""
         self.module(
             "test_a.py",
-            "import time, unittest\nclass T(unittest.TestCase):\n    def test_x(self):\n        time.sleep(60)\n",
+            "import os, subprocess, sys, time, unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_x(self):\n"
+            "        g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            "        open(%r + '.tmp', 'w').write('%%d %%d' %% (os.getpid(), g.pid))\n"
+            "        os.rename(%r + '.tmp', %r)\n"
+            "        time.sleep(60)\n" % (str(pidfile), str(pidfile), str(pidfile)),
         )
+
+    def test_timeout(self):
+        pidfile = self.tmp / "child.pid"
+        self.sleeper_module(pidfile)
         start = time.monotonic()
-        r = self.run_runner("--timeout", "2")
-        self.assertLess(time.monotonic() - start, 10)
+        r = self.run_runner("--timeout", "3")
+        self.assertLess(time.monotonic() - start, 15)
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertRegex(r.stdout, r"pkg\.test_a TIMEOUT ")
+        pids = [int(x) for x in pidfile.read_text().split()]
+        self.assertEqual(len(pids), 2)
+        for pid in pids:
+            self.assertTrue(wait_for(lambda: not pid_alive(pid), 5), "pid %d still alive" % pid)
+
+    def test_passing_test_printing_fake_summary_is_ok(self):
+        self.module(
+            "test_a.py",
+            "import sys, unittest\nclass T(unittest.TestCase):\n    def test_x(self):\n"
+            "        sys.stderr.write('Ran 9 tests in 0.0s\\n\\nFAILED (failures=1)\\n')\n",
+        )
+        r = self.run_runner()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertRegex(r.stdout, r"pkg\.test_a OK ")
+
+    def test_unwritable_log_is_error_and_loop_continues(self):
+        self.module("test_a.py", PASSING)
+        self.module("test_b.py", PASSING)
+        self.logs.mkdir()
+        (self.logs / "test_a.log").mkdir()
+        r = self.run_runner()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"pkg\.test_a ERROR ")
+        self.assertRegex(r.stdout, r"pkg\.test_b OK ")
+        self.assertIn("summary:", r.stdout)
+
+    def test_color_env_does_not_break_classification(self):
+        self.module("test_a.py", PASSING)
+        r = self.run_runner(env=self.env(FORCE_COLOR="1", PYTHON_COLORS="1"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"pkg\.test_a OK ")
+
+    def test_classify_zero_tests_is_error(self):
+        import importlib.machinery, importlib.util
+        loader = importlib.machinery.SourceFileLoader("run_parallel_mod", str(RUNNER))
+        spec = importlib.util.spec_from_loader("run_parallel_mod", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        self.assertEqual(mod.classify("Ran 0 tests in 0.000s\n\nOK\n", 0), "ERROR")
+        self.assertEqual(mod.classify("Ran 1 test in 0.000s\n\nOK\n", 0), "OK")
+        self.assertEqual(mod.classify("Ran 2 tests in 0.0s\n\nOK (skipped=1)\n", 0), "SKIP")
 
     def test_bad_options(self):
         self.module("test_a.py", PASSING)
@@ -155,23 +207,17 @@ class RunParallelTest(unittest.TestCase):
 
     def test_sigterm_kills_children(self):
         pidfile = self.tmp / "child.pid"
-        self.module(
-            "test_a.py",
-            "import os, time, unittest\n"
-            "class T(unittest.TestCase):\n"
-            "    def test_x(self):\n"
-            "        open(%r + '.tmp', 'w').write(str(os.getpid()))\n"
-            "        os.rename(%r + '.tmp', %r)\n"
-            "        time.sleep(60)\n" % (str(pidfile), str(pidfile), str(pidfile)),
-        )
+        self.sleeper_module(pidfile)
         p = subprocess.Popen(self.args(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=self.env())
         self.addCleanup(p.kill)
         self.addCleanup(p.stdout.close)
         self.assertTrue(wait_for(pidfile.exists), "child never started")
-        pid = int(pidfile.read_text())
+        pids = [int(x) for x in pidfile.read_text().split()]
+        self.assertEqual(len(pids), 2)
         p.send_signal(signal.SIGTERM)
         self.assertEqual(p.wait(timeout=30), 143)
-        self.assertTrue(wait_for(lambda: not pid_alive(pid), 5), "child still alive")
+        for pid in pids:
+            self.assertTrue(wait_for(lambda: not pid_alive(pid), 5), "pid %d still alive" % pid)
 
     def test_skip_fails(self):
         self.module(

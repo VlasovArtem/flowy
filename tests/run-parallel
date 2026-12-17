@@ -54,8 +54,10 @@ def classify(log_text, returncode):
         return ERROR
     if "NO TESTS RAN" in log_text:
         return ERROR
-    ran = list(re.finditer(r"(?m)^Ran \d+ tests? in ", log_text))
+    ran = list(re.finditer(r"(?m)^Ran (\d+) tests? in ", log_text))
     summary = None
+    if ran and int(ran[-1].group(1)) == 0:
+        return ERROR  # Python 3.11 prints "Ran 0 tests" then OK
     if ran:
         summary = re.search(r"(?m)^(OK|FAILED)( \(.*\))?$", log_text[ran[-1].end():])
     if summary is None:
@@ -73,32 +75,43 @@ def kill_group(pid):
 
 
 def run_one(module, cwd, log_path, timeout):
+    """Run one module; return (module, result, seconds, log_path)."""
     start = time.monotonic()
-    with open(log_path, "wb") as log:
-        with lock:
-            if stopping:
-                return module, ERROR, 0.0
-            proc = subprocess.Popen(
-                [sys.executable, "-m", "unittest", module],
-                cwd=cwd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
-            )
-            live[proc.pid] = proc
-        try:
-            try:
-                proc.wait(timeout=timeout)
-                timed_out = False
-            except subprocess.TimeoutExpired:
-                kill_group(proc.pid)
-                proc.wait()
-                timed_out = True
-        finally:
+    try:
+        with open(log_path, "wb") as log:
             with lock:
-                live.pop(proc.pid, None)
-    seconds = time.monotonic() - start
-    if timed_out:
-        return module, TIMEOUT, seconds
-    text = Path(log_path).read_text(errors="replace")
-    return module, classify(text, proc.returncode), seconds
+                if stopping:
+                    return module, ERROR, 0.0, log_path
+                proc = subprocess.Popen(
+                    [sys.executable, "-m", "unittest", module],
+                    cwd=cwd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+                    env={**os.environ, "PYTHON_COLORS": "0"},
+                )
+                live[proc.pid] = proc
+            try:
+                try:
+                    proc.wait(timeout=timeout)
+                    timed_out = False
+                except subprocess.TimeoutExpired:
+                    kill_group(proc.pid)
+                    proc.wait()
+                    timed_out = True
+            finally:
+                with lock:
+                    live.pop(proc.pid, None)
+        seconds = time.monotonic() - start
+        if timed_out:
+            return module, TIMEOUT, seconds, log_path
+        text = Path(log_path).read_text(errors="replace")
+        return module, classify(text, proc.returncode), seconds, log_path
+    except OSError as exc:
+        try:
+            with open(log_path, "a") as log:
+                log.write("run-parallel: %s\n" % exc)
+        except OSError:
+            pass
+        print("run-parallel: %s: %s" % (module, exc), flush=True)
+        return module, ERROR, time.monotonic() - start, log_path
 
 
 def on_signal(signum, _frame):
@@ -149,13 +162,15 @@ def main():
             for f in files
         ]
         for future in as_completed(futures):
-            module, result, seconds = future.result()
+            module, result, seconds, log_path = future.result()
             counts[result] = counts.get(result, 0) + 1
             print("%s %s %.1fs" % (module, result, seconds), flush=True)
             if result != OK:
-                log_path = log_dir / (module.split(".", 1)[1] + ".log")
                 print("  log: %s" % log_path)
-                lines = log_path.read_text(errors="replace").splitlines()
+                try:
+                    lines = Path(log_path).read_text(errors="replace").splitlines()
+                except OSError:
+                    lines = []
                 print("\n".join(lines[-200:]), flush=True)
             if seconds > args.budget:
                 if in_ci:
