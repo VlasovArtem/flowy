@@ -152,6 +152,23 @@ def run_failed(entry):
     return False  # failure detection: task 4
 
 
+def run_failure(entry, cfg):
+    """(source, detail) of the unresolved terminal failure of a run, or None. Stub: task 4."""
+    return None
+
+
+def save_drafts(cfg):
+    """Save one bug draft per unresolved failure of the runs in runs.json. Stub: task 4."""
+    return None
+
+
+def cmd_bug(args):
+    if not getattr(args, "bug_cmd", None):
+        return 0
+    sys.stderr.write("flowy-automation: bug: not implemented\n")
+    return 1
+
+
 def load_runs(auto_dir):
     path = auto_dir / "runs.json"
     if not path.is_file():
@@ -300,7 +317,12 @@ def main(argv):
     lp = sub.add_parser("log", parents=[common])
     lp.add_argument("-n", type=int, default=20)
     lp.add_argument("--append", metavar="JSON", default=None)
-    sub.add_parser("bug", parents=[common])
+    bp = sub.add_parser("bug", parents=[common])
+    bsub = bp.add_subparsers(dest="bug_cmd")
+    bl = bsub.add_parser("list", parents=[common])
+    bl.add_argument("--state", choices=["draft", "filed"], default=None)
+    ba = bsub.add_parser("approve", parents=[common])
+    ba.add_argument("id")
     args = p.parse_args(argv)
     ws_dir = find_ws_dir(getattr(args, "workspace", None))
     if args.cmd == "log" and args.append is not None:
@@ -309,7 +331,8 @@ def main(argv):
         return cmd_log(ws_dir, args.n)
     if args.cmd == "poll":
         return cmd_poll(ws_dir)
-    return 0  # bug: stub
+    args.ws_dir = ws_dir
+    return cmd_bug(args)
 
 
 if __name__ == "__main__":
