@@ -3,7 +3,7 @@
 Status: Accepted
 Date: 2026-12-09
 Feature: board-redesign
-Supersedes: 0013 (in part: "Merge means `released`" and "the board stays read-only and offline") | Superseded by: -
+Supersedes: 0013 (in part: "Merge means `released`" and "the board stays read-only and offline") | Superseded by: 0023 (in part)
 
 ## Context
 ADR 0013 made `state.json` the source of truth and had `sync` map a merged PR to `released`. Nothing is released at merge: a feature ships when the developer decides, so `released` hides the "merged, not shipped" state the board most needs to show (`docs/stages.md`, `bin/flowy-state:174-185`, `:259-262`). There is also no stage for "we decided not to do this": abandoned work stays `failed` or `todo` forever. ADR 0013 kept the board read-only and offline, so every `gh` read came from per-PR `gh pr view` calls in `sync` (`bin/flowy-state:188-211`), triggered only by hooks and agents; GitHub state lags and a polling board would hit rate limits with one call per PR.

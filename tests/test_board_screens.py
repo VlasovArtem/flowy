@@ -12,6 +12,7 @@ from unittest import mock
 
 from rich.cells import cell_len
 
+from tests.board_case import BoardCase
 from tests.helpers import ROOT, write
 
 sys.path.insert(0, str(ROOT / "tui"))
@@ -141,10 +142,10 @@ def statics_saying(app, text):
 
 
 async def until(pilot, condition):
-    for _ in range(200):
+    for _ in range(800):
         if condition():
             return True
-        await pilot.pause(0.02)
+        await pilot.pause(0.005)
     return False
 
 
@@ -271,7 +272,7 @@ def sending(state=None, delivered=True, has=True):
 
 
 @unittest.skipIf(board is None, "textual is not installed")
-class InboxTest(unittest.IsolatedAsyncioTestCase):
+class InboxTest(BoardCase):
     async def assert_note(self, pilot, text, severity=None):
         found = [n for n in pilot.app._notifications if text in n.message]
         self.assertTrue(found, f"{text!r} not in {notes(pilot.app)}")
@@ -772,7 +773,7 @@ class InboxTest(unittest.IsolatedAsyncioTestCase):
 
 
 @unittest.skipIf(board is None, "textual is not installed")
-class SyncHeaderTest(unittest.IsolatedAsyncioTestCase):
+class SyncHeaderTest(BoardCase):
     async def test_result_shown_literally_and_cleared(self):
         with workspaces({"alpha": {"a": {"stage": "todo"}}}):
             async with board.Board().run_test() as pilot:
@@ -850,7 +851,7 @@ class SyncHeaderTest(unittest.IsolatedAsyncioTestCase):
 
 
 @unittest.skipIf(board is None, "textual is not installed")
-class ScreensTest(unittest.IsolatedAsyncioTestCase):
+class ScreensTest(BoardCase):
     async def test_workspaces_screen_enter_opens_workspace(self):
         spec = {"alpha": {"a-feat": {"stage": "planning"}}, "beta": {"b-feat": {"stage": "todo"}}}
         with workspaces(spec):
@@ -973,6 +974,7 @@ class ScreensTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("closed", note.message)
 
     async def test_screens_without_agterm(self):
+        self.real_live_snapshot()
         spec = {"alpha": {"f": {"stage": "in-progress", "orchestrator": {"session": "abc", "status": "active"},
                                 "tasks": {"1": {"stage": "implementation", "session": "abc",
                                                 "updated": "2020-01-01T00:00:00"}}}}}
@@ -1049,6 +1051,7 @@ class ScreensTest(unittest.IsolatedAsyncioTestCase):
                 jump.assert_not_called()
 
     async def test_detail_shows_live_orchestrator_status(self):
+        self.real_live_snapshot()
         def running(*args):
             if args[:2] == ("window", "list"):
                 return {"result": {"windows": []}}
@@ -1065,6 +1068,7 @@ class ScreensTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("orchestrator: \u25b6 running", detail)
 
     async def test_exited_session_in_partial_snapshot_is_closed(self):
+        self.real_live_snapshot()
         def partial(*args):
             if args[:2] == ("window", "list"):
                 return {"result": {"windows": [{"id": "w1", "open": True}, {"id": "w2", "open": True}]}}
@@ -1866,7 +1870,7 @@ def fully_visible(app, widget):
 
 
 @unittest.skipIf(board is None, "textual is not installed")
-class DesignTest(unittest.IsolatedAsyncioTestCase):
+class DesignTest(BoardCase):
     async def test_theme_and_no_palette(self):
         with workspaces({"alpha": {"feat": {}}}):
             async with board.Board().run_test() as pilot:
@@ -1920,7 +1924,7 @@ class DesignTest(unittest.IsolatedAsyncioTestCase):
                                 ("x", "close"), ("u", "open link"), ("h", "released")],
             "FeatureScreen": [("⏎", "open task"), ("esc", "back"), ("j", "task session"), ("d", "diff"),
                               ("u", "open link"), ("g", "refresh")],
-            "TaskScreen": [("esc", "back"), ("j", "jump to session"), ("u", "open pr"), ("F", "fix pr comments"),
+            "TaskScreen": [("esc", "back"), ("j", "jump to session"), ("u", "open pr"), ("s", "start"), ("F", "fix pr comments"),
                            ("x", "close task"), ("g", "refresh")],
             "InboxScreen": [("⏎", "answer / open review"), ("j", "jump to session"), ("esc", "back")],
         }

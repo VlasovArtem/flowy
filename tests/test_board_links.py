@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 from tests import test_board_screens as screens
+from tests.board_case import BoardCase
 from tests.helpers import ROOT
 
 BOARD_LINKS_PATH = ROOT / "tui" / "board_links.py"
@@ -174,10 +175,12 @@ class BoardLinksTest(unittest.TestCase):
         agterm_tree = ast.parse((ROOT / "tui" / "agterm.py").read_text(encoding="utf-8"))
         allowed = next(ast.literal_eval(n.value) for n in agterm_tree.body
                        if isinstance(n, ast.Assign) and n.targets[0].id == "ALLOWED_STATE_CMDS")
-        self.assertEqual(allowed, {"sync", "release", "close", "answer", "request", "orchestrator"})
+        self.assertEqual(allowed, {"sync", "release", "close", "answer", "request", "orchestrator", "request-done",
+                                   "task"})
         paths = sorted((ROOT / "tui").rglob("*.py"))
         self.assertLessEqual({"agterm.py", "board.py", "board_model.py", "board_links.py", "board_sync.py"},
                              {p.name for p in paths})
+        writes = []
         for path in paths:
             name = path.relative_to(ROOT).as_posix()
             tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -190,8 +193,11 @@ class BoardLinksTest(unittest.TestCase):
                         self.assertNotEqual(node.value, "gh", f"{where}: only tui/board_sync.py runs gh")
                     if name != "tui/agterm.py":
                         self.assertNotIn("flowy-state", node.value, f"{where}: only tui/agterm.py runs flowy-state")
-                if name != "tui/agterm.py":
+                if name == "tui/headless.py":  # only the pid write_text and the coordinator.log append open
+                    writes.extend(w for w in [_write_call(node)] if w)
+                elif name != "tui/agterm.py":
                     self.assertIsNone(_write_call(node), f"{where}: only tui/agterm.py may write")
+        self.assertEqual(sorted(writes), ["open", "write_text"], "headless.py: one pid write, one log open")
 
     def test_open_url_no_link_noop(self):
         self.assertIsNone(self.bl.primary_url("feature", {}))
@@ -206,7 +212,7 @@ class BoardLinksTest(unittest.TestCase):
 
 
 @unittest.skipIf(screens.board is None, "textual is not installed")
-class BoardLinkRenderingTest(unittest.IsolatedAsyncioTestCase):
+class BoardLinkRenderingTest(BoardCase):
     async def test_feature_row_link(self):
         spec = {"alpha": {"linked": {"issue": 54, "github_repo": "owner/repo"},
                           "bad": {"issue": 55, "github_repo": "bad repo"}}}

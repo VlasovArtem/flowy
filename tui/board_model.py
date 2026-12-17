@@ -107,6 +107,10 @@ def load_features(ws_dir: pathlib.Path | None = None) -> list[dict]:
             thresholds[ws] = stale_after(ws)
         st["_stale_after"] = thresholds[ws]
         st["_cost"] = feature_cost(d)
+        try:
+            st["_plan"] = (d / "1_plan.md").read_text()
+        except (OSError, ValueError):
+            st["_plan"] = ""
         out.append(st)
     return out
 
@@ -259,3 +263,87 @@ def budget_line(features: list[dict]) -> str:
 def task_cost(task_dir: pathlib.Path) -> float | None:
     """The task's cost from its cost snapshots; None when it has none."""
     return feature_cost(task_dir) if any(task_dir.glob("cost/*.json")) else None
+
+
+def _plan_table(plan_text: str) -> list[list[str]]:
+    """The cell lists of the first markdown table under `## Tasks` (header and separator rows included)."""
+    lines, rows, found = plan_text.splitlines(), [], False
+    for line in lines:
+        if not found:
+            found = re.match(r"(?i)##\s+Tasks", line) is not None
+        elif re.match(r"##\s", line):
+            break
+        elif line.strip().startswith("|"):
+            rows.append([c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))])
+        elif rows:
+            break
+    return rows
+
+
+def plan_tasks(plan_text: str) -> dict[str, dict]:
+    """{n: {deps, base, review, branch}} from the Tasks table of 1_plan.md; {} when it has none."""
+    out = {}
+    for cells in _plan_table(plan_text or ""):
+        if not cells[0].isdigit():
+            continue
+        cells = [*cells, "", "", "", "", "", ""]
+        out[cells[0]] = {"deps": re.findall(r"\d+", cells[2]), "base": cells[3], "review": cells[4],
+                         "branch": cells[5]}
+    return out
+
+
+def task_graph(st: dict, plan_text: str | None = None) -> dict:
+    """Dependencies, readiness and waves of the tasks: {tasks: {n: {deps, status, wave}}, waves, blocked}.
+
+    A task's deps come from its `depends` in state, else from the plan's Tasks table. Merged and released tasks
+    satisfy a dependency, closed ones block it. status: "" (not open), ready, "waits #a, #b", "blocked: <why>"."""
+    tasks = st.get("tasks") or {}
+    plan = plan_tasks(st.get("_plan", "") if plan_text is None else plan_text)
+    order = sorted(tasks, key=task_order)
+    stage = {n: tasks[n].get("stage") for n in order}
+    deps = {n: sorted({str(d) for d in tasks[n]["depends"] or []}, key=task_order) if "depends" in tasks[n]
+            else sorted(set(plan.get(n, {}).get("deps", [])), key=task_order) for n in order}
+    done = {n for n in order if stage[n] in ("merged", "released")}
+    open_ = [n for n in order if stage[n] not in ("merged", "released", "closed")]
+    reasons: dict[str, str | None] = {}
+
+    def reason(n: str, seen: tuple = ()) -> str | None:
+        """Why the open task n can never start (failed, blocked, stalled, closed or unknown dep), or None."""
+        if n in reasons:
+            return reasons[n]
+        found = None
+        for d in deps[n]:
+            if d not in tasks:
+                found = f"#{d} unknown"
+            elif stage[d] in (*BLOCKED_TASK_STAGES, "closed"):
+                found = f"#{d} {stage[d]}"
+            elif d not in done and d not in seen and d != n:
+                found = reason(d, (*seen, n))
+            if found:
+                break
+        reasons[n] = found
+        return found
+
+    blocked = {n: r for n in open_ if (r := reason(n))}
+    waves, placed = [], set(done)
+    left = [n for n in open_ if n not in blocked]
+    while left:
+        layer = [n for n in left if all(d in placed for d in deps[n])]
+        if not layer:
+            break
+        waves.append(layer)
+        placed.update(layer)
+        left = [n for n in left if n not in layer]
+    blocked.update({n: "cycle" for n in left})
+    wave_of = {n: i for i, layer in enumerate(waves, 1) for n in layer}
+    out = {}
+    for n in order:
+        if n not in open_:
+            status = ""
+        elif n in blocked:
+            status = f"blocked: {blocked[n]}"
+        else:
+            waiting = [d for d in deps[n] if d not in done]
+            status = f"waits {', '.join('#' + d for d in waiting)}" if waiting else "ready"
+        out[n] = {"deps": deps[n], "status": status, "wave": wave_of.get(n)}
+    return {"tasks": out, "waves": waves, "blocked": {n: blocked[n] for n in sorted(blocked, key=task_order)}}

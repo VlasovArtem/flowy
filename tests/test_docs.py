@@ -270,6 +270,36 @@ class BoardSkillTest(unittest.TestCase):
             self.assertIn(needle, row)
         self.assertLess(row.index("Tasks table"), row.index("flowy-analyze"))
 
+    def test_skill_registers_depends(self):
+        text = SKILL.read_text()
+        step4 = self.section(text, "## 4. Task files", "## 4b")
+        self.assertIn("depends=", step4)
+        self.assertIn("table order", step4)
+        self.assertIn("depends=", self.message_row("ADD-TASK <rid>"))
+        self.assertIn("depends=", self.message_row("REVISE-PLAN <rid>"))
+        self.assertIn("depends", (ROOT / "docs" / "stages.md").read_text())
+
+    def test_skill_start_row(self):
+        row = self.message_row("START <rid>")
+        for needle in ("start-task", "todo", "failed", "stalled", "merged", "released", "force",
+                       "max_parallel_tasks", "request-done <rid>", "note"):
+            self.assertIn(needle, row)
+        self.assertTrue("stays open" in row or "keep the request open" in row)
+
+    def test_skill_step5_parallel_adopt_handover(self):
+        text = SKILL.read_text()
+        step5 = self.section(text, "## 5. Run the tasks", "## 6. Report")
+        heading = step5.splitlines()[0]
+        self.assertNotIn("one at a time", heading)
+        for needle in ("max_parallel_tasks", "flowy ws planning", "flowy-task-step worktree", "--cwd", "adopt",
+                       ".run/coordinator.pid", ".run/questions.md", "never relaunch", "no coordinator", "queued"):
+            self.assertIn(needle, step5)
+        spawns = [l for l in step5.splitlines() if "flowy-spawn --top" in l or "flowy-spawn --headless" in l]
+        self.assertTrue(spawns)
+        for line in spawns:
+            self.assertIn("--cwd", line)
+        self.assertIn("START", self.ask_rule())
+
     def test_skill_closed_dependents(self):
         row = self.message_row("CLOSED <n>")
         for needle in ("not `merged|released|closed`", "remove n from task m's `Depends on`", "done dep-<m>"):
@@ -369,8 +399,21 @@ class VersionDocsTest(unittest.TestCase):
 
     def test_runtime_doc_lists_board_messages(self):
         text = (ROOT / "docs" / "runtime.md").read_text()
-        for s in ("ANSWER", "REVIEW", "ADD-TASK", "REVISE-PLAN", "RETRY", "CLOSED", "check-msg"):
+        for s in ("ANSWER", "REVIEW", "ADD-TASK", "REVISE-PLAN", "RETRY", "START", "CLOSED", "check-msg"):
             self.assertIn(s, text)
+
+    def test_config_max_parallel_tasks(self):
+        config = (ROOT / "docs" / "config.md").read_text()
+        block = config[config.index("\nplanning:"):config.index("\nadr:")]
+        self.assertRegex(block, r"max_parallel_tasks:\s*2\b")
+        runtime = (ROOT / "docs" / "runtime.md").read_text()
+        for s in ("max_parallel_tasks", "START", "worktree", "git worktree remove"):
+            self.assertIn(s, runtime)
+        adr = (ROOT / "docs" / "adr" / "0023-start-tasks-from-board-and-run-ready-tasks-in-parallel.md").read_text()
+        self.assertIn("Status: Accepted", adr)
+        rows = [l for l in ADR_README.read_text().splitlines() if "[0023]" in l]
+        self.assertTrue(rows)
+        self.assertIn("| Accepted |", rows[0])
 
     def test_adr_0002_accepted(self):
         adr = (ROOT / "docs" / "adr" / "0002-claude-code-harness-with-cookbooks.md").read_text()
