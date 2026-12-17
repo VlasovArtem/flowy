@@ -52,6 +52,10 @@ def leak():
 
 
 if args[:2] == ["repo", "view"]:
+    rx = os.path.join(d, "repo.exit")
+    if os.path.exists(rx):
+        print("boom repo view", file=sys.stderr)
+        sys.exit(int(open(rx).read().split()[0]))
     given = [args[i + 1] for i in range(len(args) - 1) if args[i] in ("-R", "--repo")]
     if given:
         print(given[0].split("github.com/")[-1])
@@ -62,11 +66,25 @@ if args[:2] == ["repo", "view"]:
 if args[:1] == ["api"] and "graphql" in args:
     if mode == "graphql":
         leak()
-    sys.stdout.write(open(os.path.join(d, "graphql.json")).read())
+    kp = os.path.join(d, "gql-count")
+    k = (int(open(kp).read()) if os.path.exists(kp) else 0) + 1
+    open(kp, "w").write(str(k))
+    xp = os.path.join(d, f"graphql.{k}.exit")
+    if os.path.exists(xp):
+        lines = open(xp).read().split("\\n")
+        sys.stderr.write("\\n".join(lines[1:]) + "\\n")
+        sys.exit(int(lines[0]))
+    fp = os.path.join(d, f"graphql.{k}.json")
+    if not os.path.exists(fp):
+        fp = os.path.join(d, "graphql.json")
+    sys.stdout.write(open(fp).read())
     sys.exit(0)
 if args[:1] == ["api"]:
     if mode == "post":
         leak()
+    if os.environ.get("FAKE_GH_POST") == "noid":
+        print("{}")
+        sys.exit(0)
     cp = os.path.join(d, "post-count")
     n = int(open(cp).read()) if os.path.exists(cp) else 0
     n += 1
@@ -90,17 +108,54 @@ fi
 echo "tok-{name}-$n"
 """
 
-GRAPHQL = {"data": {"repository": {"pullRequest": {
-    "url": "https://github.com/o/other/pull/5", "headRefName": "feature/x", "author": {"login": "dev"},
-    "reviewThreads": {"nodes": [{
-        "id": "T1", "isResolved": False, "isOutdated": False, "path": "a.py", "line": 3, "originalLine": 3,
-        "comments": {"nodes": [{"databaseId": 10, "author": {"login": "rev"}, "body": "please fix",
-                                "createdAt": "2026-01-01T00:00:00Z", "url": "https://github.com/o/other/pull/5#r10",
-                                "diffHunk": "@@ -1 +1 @@"}]}}]},
-    "reviews": {"nodes": []},
-    "comments": {"nodes": [{"databaseId": 20, "author": {"login": "rev"}, "body": "also this",
-                            "createdAt": "2026-01-02T00:00:00Z", "url": "https://github.com/o/other/pull/5#c20"}]},
-}}}}
+def acct(login, db_id, typ="User"):
+    return {"__typename": typ, "login": login, "databaseId": db_id}
+
+
+DEV = acct("dev", 1)
+REV = acct("rev", 2)
+PR_URL = "https://github.com/o/other/pull/5"
+
+
+def page(nodes, nxt=None):
+    return {"pageInfo": {"hasNextPage": nxt is not None, "endCursor": nxt}, "nodes": list(nodes)}
+
+
+def cnode(cid, body="body", author=REV, at="2026-01-01T00:00:00Z", assoc="NONE", hunk="@@ -1 +1 @@"):
+    return {"databaseId": cid, "author": author, "authorAssociation": assoc, "body": body, "createdAt": at,
+            "url": f"{PR_URL}#r{cid}", "diffHunk": hunk, "lastEditedAt": None,
+            "userContentEdits": {"pageInfo": {"hasNextPage": False}, "nodes": []}}
+
+
+def thread(tid, comments, nxt=None, resolved=False, outdated=False, path="a.py", line=3):
+    return {"id": tid, "isResolved": resolved, "isOutdated": outdated, "path": path, "line": line,
+            "originalLine": line, "comments": page(comments, nxt)}
+
+
+def review(rid, body, state="COMMENTED", author=REV, at="2026-01-03T00:00:00Z"):
+    n = cnode(rid, body, author, at)
+    n.pop("diffHunk")
+    n.pop("createdAt")
+    n.update({"state": state, "submittedAt": at, "url": f"{PR_URL}#pullrequestreview-{rid}"})
+    return n
+
+
+def graphql(threads=(), reviews=(), comments=(), viewer=DEV, owner=DEV, nxt_threads=None, nxt_reviews=None,
+            nxt_comments=None):
+    return {"data": {"viewer": viewer, "repository": {"pullRequest": {
+        "url": PR_URL, "headRefName": "feature/x", "author": owner,
+        "reviewThreads": page(threads, nxt_threads), "reviews": page(reviews, nxt_reviews),
+        "comments": page(comments, nxt_comments)}}}}
+
+
+def more(path, nodes, nxt=None):
+    """A further page: the same path as page 1 and only its own list."""
+    if path[0] == "node":
+        return {"data": {"node": {"comments": page(nodes, nxt)}}}
+    return {"data": {"repository": {"pullRequest": {path[0]: page(nodes, nxt)}}}}
+
+
+GRAPHQL = graphql(threads=[thread("T1", [cnode(10, "please fix")])], comments=[cnode(20, "also this", at="2026-01-02T00:00:00Z")])
 
 REPLIES = [
     {"id": "10", "kind": "thread", "reply_to": 10, "body": "done one", "approved": True},
@@ -163,7 +218,9 @@ class FeedbackBase(unittest.TestCase):
         return d
 
     def env(self, **extra):
-        e = {k: v for k, v in os.environ.items() if not k.startswith(("GH_", "FLOWY_", "FAKE_"))}
+        # a run inside an agent session, a shell and CI behave the same
+        e = {k: v for k, v in os.environ.items()
+             if not k.startswith(("GH_", "FLOWY_", "FAKE_", "CLAUDECODE", "CLAUDE_CODE_", "CODEX_SANDBOX", "AGTERM_"))}
         e.pop("GITHUB_TOKEN", None)
         e["PATH"] = f"{self.base / 'fakebin'}{os.pathsep}{e['PATH']}"
         e["HOME"] = str(self.base)
@@ -185,9 +242,51 @@ class FeedbackBase(unittest.TestCase):
     def posts(self):
         return [c for c in self.calls() if c["args"][:1] == ["api"] and "graphql" not in c["args"]]
 
-    def write_replies(self, replies=REPLIES):
-        self.pr.mkdir(parents=True, exist_ok=True)
-        (self.pr / "replies.json").write_text(json.dumps(replies))
+    def put(self, data, k=None):
+        """The answer of the k-th GraphQL call of a collect (the default answer when k is None)."""
+        name = "graphql.json" if k is None else f"graphql.{k}.json"
+        (self.fake / name).write_text(data if isinstance(data, str) else json.dumps(data))
+
+    def put_exit(self, k, code, err=""):
+        (self.fake / f"graphql.{k}.exit").write_text(f"{code}\n{err}")
+
+    def reset_fake(self):
+        for p in list(self.fake.glob("graphql.*")) + [self.fake / n for n in ("repo.exit", "gh.log", "gql-count")]:
+            p.unlink(missing_ok=True)
+        self.put(GRAPHQL)
+
+    def collect(self, task=None, **extra):
+        """flowy-pr-comments for PR 5; the k of the numbered GraphQL answers counts from 1 for each collect."""
+        (self.fake / "gql-count").unlink(missing_ok=True)
+        return self.script("flowy-pr-comments", "5", str(task or self.task), **extra)
+
+    def post(self, task=None, **extra):
+        return self.script("flowy-pr-post", "5", str(task or self.task), **extra)
+
+    def collected(self, pr=None):
+        return json.loads(((pr or self.pr) / "comments.json").read_text())
+
+    def item_ids(self, pr=None):
+        return {i["id"] for i in self.collected(pr)["items"]}
+
+    def open_ids(self, pr=None):
+        return {c for i in self.collected(pr)["items"] for c in i["comment_ids"]}
+
+    def item_of(self, comment_id, pr=None):
+        return next(i for i in self.collected(pr)["items"] if comment_id in i["comment_ids"])
+
+    def reply(self, item, body, approved=True):
+        r = {"id": item["id"], "kind": item["kind"], "body": body, "approved": approved}
+        if item["kind"] == "thread":
+            r["reply_to"] = item["reply_to"]
+        return r
+
+    def write_replies(self, replies=REPLIES, pr=None):
+        """Replies written by the key of their item (its first comment id); the item ids come from comments.json."""
+        pr = pr or self.pr
+        pr.mkdir(parents=True, exist_ok=True)
+        by_first = {i["comment_ids"][0]: i["id"] for i in self.collected(pr)["items"]}
+        (pr / "replies.json").write_text(json.dumps([dict(r, id=by_first.get(r["id"], r["id"])) for r in replies]))
 
     def handled(self):
         return set(json.loads((self.pr / "handled.json").read_text()))
@@ -218,7 +317,8 @@ class FeedbackTest(FeedbackBase):
         self.assertEqual((self.fake / "token-cwd-wsA.log").read_text().split(), [str(self.repo_a)] * 2)
         self.assertFalse((self.fake / "token-cwd-wsB.log").exists())
         data = json.loads((self.pr / "comments.json").read_text())
-        self.assertEqual([i["id"] for i in data["items"]], ["10", "20"])
+        self.assertEqual([i["comment_ids"] for i in data["items"]], [["10"], ["20"]])
+        self.assertTrue(data["complete"])
         self.assertEqual(data["owner"], "dev")
 
         # approved replies post with the workspace token to the checkout-selected repo; unapproved never does
@@ -232,29 +332,34 @@ class FeedbackTest(FeedbackBase):
         self.assertEqual(after[0]["args"][:2], ["repo", "view"])
         urls = [[a for a in c["args"][1:] if a.startswith("repos/")] for c in self.posts()]
         self.assertEqual(urls, [["repos/o/other/pulls/5/comments/10/replies"], ["repos/o/other/issues/5/comments"]])
-        self.assertEqual([c["fields"] for c in self.posts()], [["body=done one"], ["body=done two"]])
+        self.assertEqual([c["fields"] for c in self.posts()],
+                         [["body=done one\n\n<!-- flowy-reply 10 -->"], ["body=done two\n\n<!-- flowy-reply 20 -->"]])
         self.assertNotIn("never post this", json.dumps(self.calls()))
-        self.assertEqual(self.handled(), {"10", "9001", "20", "9002"})
+        self.assertEqual(self.handled(), {"10", "9001", "20", "9002"} | self.item_ids())
 
     def test_reply_retry_skips_recorded_success(self):
+        r = self.collect()  # tokens 1 and 2
+        self.assertEqual(r.returncode, 0, r.stderr)
         self.write_replies([REPLIES[0], REPLIES[1]])
-        # token 1: repo view, 2: first reply, 3: second reply
-        (self.fake / "fail-at").write_text("3")
+        # token 3: repo view, 4: first reply, 5: second reply
+        (self.fake / "fail-at").write_text("5")
         r = self.script("flowy-pr-post", "5", str(self.task))
         self.assertNotEqual(r.returncode, 0)
         self.assertNotIn("SENSITIVE", r.stdout + r.stderr)
         self.assertNotIn("Traceback", r.stderr)
         self.assertEqual(len(self.posts()), 1)
         # the acknowledged first reply is durable, parseable, and left no temp file behind
-        self.assertEqual(self.handled(), {"10", "9001"})
-        self.assertEqual(sorted(p.name for p in self.pr.iterdir()), ["handled.json", "replies.json"])
+        self.assertEqual(self.handled(), {"10", "9001", self.item_of("10")["id"]})
+        self.assertEqual(sorted(p.name for p in self.pr.iterdir()),
+                         ["comments.json", "comments.md", "handled.json", "replies.json"])
 
         (self.fake / "fail-at").unlink()
         r = self.script("flowy-pr-post", "5", str(self.task))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("posted 1 replies", r.stdout)
-        self.assertEqual([c["fields"] for c in self.posts()], [["body=done one"], ["body=done two"]])
-        self.assertEqual(self.handled(), {"10", "9001", "20", "9002"})
+        self.assertEqual([c["fields"] for c in self.posts()],
+                         [["body=done one\n\n<!-- flowy-reply 10 -->"], ["body=done two\n\n<!-- flowy-reply 20 -->"]])
+        self.assertEqual(self.handled(), {"10", "9001", "20", "9002"} | self.item_ids())
 
     def test_token_stays_out_of_diagnostics_argv_and_artifacts(self):
         def assert_safe(r, where):
@@ -278,6 +383,8 @@ class FeedbackTest(FeedbackBase):
         r = self.script("flowy-pr-comments", "5", str(self.task), FAKE_GH_LEAK="graphql")
         self.assertNotEqual(r.returncode, 0)
         assert_safe(r, "graphql failure")
+        r = self.collect()
+        self.assertEqual(r.returncode, 0, r.stderr)
         self.write_replies([REPLIES[0]])
         r = self.script("flowy-pr-post", "5", str(self.task), FAKE_GH_LEAK="post")
         self.assertNotEqual(r.returncode, 0)
@@ -304,12 +411,12 @@ class FeedbackTest(FeedbackBase):
         pr = task / "pr"
         r = self.script("flowy-pr-comments", "5", str(task), cwd=free, FLOWY_WS=None)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual([i["id"] for i in json.loads((pr / "comments.json").read_text())["items"]], ["10", "20"])
-        pr.mkdir(exist_ok=True)
-        (pr / "replies.json").write_text(json.dumps(REPLIES))
+        self.assertEqual([i["comment_ids"] for i in self.collected(pr)["items"]], [["10"], ["20"]])
+        self.write_replies(pr=pr)
         r = self.script("flowy-pr-post", "5", str(task), cwd=free, FLOWY_WS=None)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(set(json.loads((pr / "handled.json").read_text())), {"10", "9001", "20", "9002"})
+        self.assertEqual(set(json.loads((pr / "handled.json").read_text())),
+                         {"10", "9001", "20", "9002"} | self.item_ids(pr))
         calls = self.calls()
         self.assertEqual(len(calls), 5)
         for c in calls:

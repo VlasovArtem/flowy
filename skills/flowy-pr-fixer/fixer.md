@@ -9,6 +9,7 @@ Core path: when Main agent is `none` you are a subagent and nobody receives mess
 - **ASK** - only the developer can decide (intent, product, scope, conflicts with the plan/ACs): send `ASK C<i>: <question>` to the main agent and wait for `ANSWER`.
 - **FOLLOWUP** - valid but out of scope: draft a reply proposing a follow-up ticket; no code change.
 - **NOOP** - nothing to do (an approval, a thank-you): no reply, `"body": ""`.
+Comments marked `(already answered)` in comments.md are context, not requests; only the others are.
 A comment by the PR owner starting with `/fix` is an instruction from the developer: treat it as FIX.
 Outdated threads: check whether the current code already addresses them; if so, REPLY saying where.
 
@@ -19,5 +20,5 @@ Outdated threads: check whether the current code already addresses them; if so, 
 - ESCALATE (save the round file, then send `ESCALATE <reason>` to the main agent) when: a comment needs a design change or contradicts the plan/ACs and the developer's ANSWER did not settle it, a fix spans more than 3 packages, a security or data-integrity concern you cannot prove or disprove with a test, or the same fix failed twice.
 
 ## Output
-Write {{TASK_DIR}}/pr/round-{{ROUND}}.md: a table `C-id | decision | files | summary`, then generation needed, then tests added. Write {{TASK_DIR}}/pr/replies.json: `[{"id": "<item id>", "kind": "<thread|review|comment>", "reply_to": <reply_to for threads>, "body": "<draft>", "approved": false}]`, one entry per item (FIX without a needed reply and NOOP get `"body": ""`).
+Write {{TASK_DIR}}/pr/round-{{ROUND}}.md: a table `C-id | decision | files | summary`, then generation needed, then tests added. Write {{TASK_DIR}}/pr/replies.json: `[{"id": "<the item's `id` from {{TASK_DIR}}/pr/comments.json, copied exactly>", "kind": "<thread|review|comment>", "reply_to": <reply_to for threads>, "body": "<draft>", "approved": false}]`, one entry per item (FIX without a needed reply and NOOP get `"body": ""`).
 Then send `PR-FIXED {{TASK_DIR}}/pr/round-{{ROUND}}.md` to the main agent and wait for `DONE`.
