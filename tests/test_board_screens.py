@@ -166,17 +166,17 @@ async def open_feature(pilot, name="feat"):
     """Workspaces -> the first workspace -> the feature's screen."""
     await settle(pilot)
     await pilot.press("enter")
-    await settle(pilot)
+    await pilot.pause()
     await highlight(pilot, f"f:{name}")
     await pilot.press("enter")
-    await settle(pilot)
+    await pilot.pause()
 
 
 async def open_task(pilot, n="1"):
     await open_feature(pilot)
     await highlight(pilot, f"t:{n}")
     await pilot.press("enter")
-    await settle(pilot)
+    await pilot.pause()
 
 
 ADDR = "ASKER-1:left"
@@ -199,13 +199,13 @@ async def open_inbox(pilot):
     """Workspaces -> the first workspace's inbox."""
     await settle(pilot)
     await pilot.press("i")
-    await settle(pilot)
+    await pilot.pause()
 
 
 async def open_row(pilot, key):
     await highlight(pilot, key)
     await pilot.press("enter")
-    await settle(pilot)
+    await pilot.pause()
 
 
 def forms(app):
@@ -292,11 +292,11 @@ class InboxTest(BoardCase):
                         await settle(pilot)
                     self.assertEqual(screen_name(app), name)
                     await pilot.press("i")
-                    await settle(pilot)
+                    await pilot.pause()
                     self.assertEqual(screen_name(app), "InboxScreen", name)
                     self.assertIn("n:feat:q1", keys(app))
                     await pilot.press("escape")
-                    await settle(pilot)
+                    await pilot.pause()
                     self.assertEqual(screen_name(app), name)
 
     async def test_inbox_lists_groups_and_header(self):
@@ -377,7 +377,7 @@ class InboxTest(BoardCase):
                 await open_inbox(pilot)
                 await highlight(pilot, "n:feat:q1")
                 await pilot.press("j")
-                await settle(pilot)
+                await pilot.pause()
                 jump.assert_called_once()
                 self.assertEqual(jump.call_args.args[0], "ASKER-1")  # the pane is not part of the session id
 
@@ -402,7 +402,7 @@ class InboxTest(BoardCase):
                         jump.reset_mock()
                         await highlight(pilot, key)
                         await pilot.press("j")
-                        await settle(pilot)
+                        await pilot.pause()
                         jump.assert_called_once()
                         self.assertEqual(jump.call_args.args[0], sid)
 
@@ -566,13 +566,13 @@ class InboxTest(BoardCase):
                 self.assertTrue(form_has_focus(app))
                 app.screen.query_one("#note", Input).focus()
                 await pilot.press("j")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertEqual(input_value(app, "#note"), "j")
                 jump.assert_not_called()
                 self.assertFalse(app._notifications)
 
                 await pilot.press("escape")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertEqual(screen_name(app), "InboxScreen")
                 self.assertIs(app.focused, table(app))
 
@@ -592,7 +592,7 @@ class InboxTest(BoardCase):
                     self.assertIn(part, static_text(app))
 
                 await pilot.press("escape")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertEqual(screen_name(app), "WorkspacesScreen")
 
     async def test_inbox_inline_other_and_leave(self):
@@ -603,7 +603,7 @@ class InboxTest(BoardCase):
                 app = pilot.app
                 await open_row(pilot, "n:feat:q1")
                 await pilot.press("escape")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertEqual(screen_name(app), "InboxScreen")
                 sent.state.assert_not_called()
                 sent.deliver.assert_not_called()
@@ -673,8 +673,7 @@ class InboxTest(BoardCase):
                 await pilot.press("ctrl+s")
                 self.assertTrue(await until(pilot, entered.is_set))
                 self.assertTrue(app.screen.query_one("#send", Button).disabled)
-                await pilot.press("ctrl+s")
-                await pilot.press("escape")
+                await pilot.press("ctrl+s", "escape")
                 await highlight(pilot, "n:feat:q2")
                 await highlight(pilot, "n:feat:q1")
                 await pilot.press("enter")
@@ -715,6 +714,7 @@ class InboxTest(BoardCase):
                     sent.state.reset_mock()
                     sent.deliver.reset_mock()
                     await open_row(pilot, "n:feat:approve-plan")
+                    await settle(pilot)
                     self.assertEqual([c[0] for c in calls], ["1_plan.md", "0016-x.md"])
                     for call in calls:
                         self.assertIsNot(call[1], threading.main_thread())
@@ -747,6 +747,7 @@ class InboxTest(BoardCase):
                     await open_inbox(pilot)
                     pilot.app.clear_notifications()
                     await open_row(pilot, "n:feat:approve-plan")
+                    await settle(pilot)
                     self.assertEqual(len(calls), files)
                     self.assertFalse((fdir / "reviews").exists())
                     sent.state.assert_not_called()
@@ -761,12 +762,14 @@ class InboxTest(BoardCase):
             async with board.Board().run_test() as pilot:
                 await open_inbox(pilot)
                 await open_row(pilot, "n:feat:approve-plan")
+                await settle(pilot)
                 await self.assert_note(pilot, "state is locked", "error")
                 sent.deliver.assert_not_called()
         with self.plan_feature(results, has=False) as (fdir, sent, calls):
             async with board.Board().run_test() as pilot:
                 await open_inbox(pilot)
                 await open_row(pilot, "n:feat:approve-plan")
+                await settle(pilot)
                 await self.assert_note(pilot, "needs agterm")
                 self.assertEqual(calls, [])
                 sent.state.assert_not_called()
@@ -791,7 +794,7 @@ class SyncHeaderTest(BoardCase):
                     self.assertIn("warn " + EVIL, text)
                     if screen == "WorkspacesScreen":
                         await pilot.press("enter")
-                        await settle(pilot)
+                        await pilot.pause()
                 app.on_sync_result(board_sync.TickResult())
                 await settle(pilot)
                 text = header_text(app)
@@ -864,7 +867,7 @@ class ScreensTest(BoardCase):
                 self.assertEqual([rendered(c).plain for c in table(app).get_row_at(0)[2:6]],
                                  ["◆ 0", "▶ 1", "○ 0", "✓ 0"])
                 await pilot.press("enter")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertEqual(screen_name(app), "WorkspaceScreen")
                 self.assertIn("f:a-feat", keys(app))
                 self.assertNotIn("f:b-feat", keys(app))
@@ -879,11 +882,11 @@ class ScreensTest(BoardCase):
                 app = pilot.app
                 self.assertEqual(workspace_names(app), ["alpha", "beta"])
                 await pilot.press("exclamation_mark")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertEqual(workspace_names(app), ["beta"])
                 self.assertIn("pick a database", app.screen.query_one("#side", Static).render().plain)
                 await pilot.press("exclamation_mark")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertEqual(workspace_names(app), ["alpha", "beta"])
 
     async def test_workspace_screen_groups_and_hidden(self):
@@ -902,7 +905,7 @@ class ScreensTest(BoardCase):
                 await settle(pilot)
                 app = pilot.app
                 await pilot.press("enter")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertEqual(keys(app), ["g:blocked", "f:stuck", "g:processing", "f:proc",
                                              "g:open", "f:open", "g:ready", "f:ready"])
                 for group, heading in (("blocked", "◆ BLOCKED (1)"), ("processing", "▶ PROCESSING (1)"),
@@ -910,13 +913,13 @@ class ScreensTest(BoardCase):
                     self.assertEqual(heading_text(app, f"g:{group}").plain.strip(), heading)
                 self.assertEqual(cell(app, "f:proc", TASKS).plain, "2/4")
                 await pilot.press("h")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertLessEqual({"f:shipped", "f:dropped"}, set(keys(app)))
                 await pilot.press("h")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertFalse({"f:shipped", "f:dropped"} & set(keys(app)))
                 await pilot.press("escape")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertEqual(screen_name(app), "WorkspacesScreen")
 
     async def test_stale_marker_kept(self):
@@ -929,7 +932,7 @@ class ScreensTest(BoardCase):
             async with board.Board().run_test() as pilot:
                 await settle(pilot)
                 await pilot.press("enter")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertIn("stale?", cell(pilot.app, "f:old", STAGE).plain)
                 self.assertNotIn("stale?", cell(pilot.app, "f:fine", STAGE).plain)
 
@@ -945,7 +948,7 @@ class ScreensTest(BoardCase):
                         side = app.screen.query_one("#side", Static).render()
                         self.assertIn("[/] " + payload, side.plain)
                         await pilot.press("enter")
-                        await settle(pilot)
+                        await pilot.pause()
                         self.assertEqual(screen_name(app), "WorkspaceScreen")
                         title = cell(app, "f:evil", FEATURE)
                         self.assertEqual(title.plain, f"evil {payload}")  # no ticket: the feature name leads
@@ -964,10 +967,10 @@ class ScreensTest(BoardCase):
                 await settle(pilot)
                 app = pilot.app
                 await pilot.press("enter")
-                await settle(pilot)
+                await pilot.pause()
                 await highlight(pilot, f"f:{EVIL}")
                 await pilot.press("j")
-                await settle(pilot)
+                await pilot.pause()
                 note = list(app._notifications)[-1]
                 self.assertFalse(note.markup)
                 self.assertIn(EVIL, note.message)
@@ -985,7 +988,7 @@ class ScreensTest(BoardCase):
                 self.assertEqual(screen_name(app), "WorkspacesScreen")
                 self.assertEqual(workspace_names(app), ["alpha"])
                 await pilot.press("enter")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertEqual(screen_name(app), "WorkspaceScreen")
                 self.assertEqual(cell(app, "f:f", SESSION).plain, "-")
                 self.assertNotIn("stale?", cell(app, "f:f", STAGE).plain)
@@ -1010,7 +1013,7 @@ class ScreensTest(BoardCase):
                 await settle(pilot)
                 app = pilot.app
                 await pilot.press("exclamation_mark")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertEqual(workspace_names(app), ["ws-blocked", "ws-failed", "ws-stalled"])
                 for stage in ("blocked", "failed", "stalled"):
                     await highlight(pilot, f"ws-{stage}")
@@ -1026,13 +1029,13 @@ class ScreensTest(BoardCase):
                 await settle(pilot)
                 app = pilot.app
                 await pilot.press("h")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertIn("inbox 0", header_text(app))
                 side = app.screen.query_one("#side", Static).render().plain
                 self.assertNotIn("old question", side)
                 self.assertNotIn("shipped", side)
                 await pilot.press("exclamation_mark")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertEqual(workspace_names(app), [])
 
     async def test_jump_without_agterm(self):
@@ -1042,7 +1045,7 @@ class ScreensTest(BoardCase):
             async with board.Board().run_test() as pilot:
                 await settle(pilot)
                 await pilot.press("enter")
-                await settle(pilot)
+                await pilot.pause()
                 for key in ("j", "f"):
                     pilot.app.clear_notifications()
                     await pilot.press(key)
@@ -1063,7 +1066,7 @@ class ScreensTest(BoardCase):
             async with board.Board().run_test() as pilot:
                 await settle(pilot)
                 await pilot.press("enter")
-                await settle(pilot)
+                await pilot.pause()
                 detail = pilot.app.screen.query_one("#detail", Static).render().plain
                 self.assertIn("orchestrator: \u25b6 running", detail)
 
@@ -1083,7 +1086,7 @@ class ScreensTest(BoardCase):
             async with board.Board().run_test() as pilot:
                 await settle(pilot)
                 await pilot.press("enter")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertIn("closed", cell(pilot.app, "f:gone", SESSION).plain)
                 self.assertEqual(cell(pilot.app, "f:unseen", SESSION).plain, "-")
 
@@ -1095,7 +1098,7 @@ class ScreensTest(BoardCase):
                 await settle(pilot)
                 app = pilot.app
                 await pilot.press("enter")
-                await settle(pilot)
+                await pilot.pause()
 
                 def selected():
                     return app.screen.current_key()
@@ -1159,10 +1162,10 @@ class ScreensTest(BoardCase):
                 for text in ("broken", "Failed", "#7", "#8"):
                     self.assertIn(text, failed)
                 await pilot.press("h")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertIn("t:5", keys(app))
                 await pilot.press("h")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertNotIn("t:5", keys(app))
 
     async def test_feature_screen_headings_and_hint_not_selectable(self):
@@ -1194,13 +1197,13 @@ class ScreensTest(BoardCase):
                     self.assertEqual(overlay.call_args.args[:2], (fdir / name, "markdown"))
                 await highlight(pilot, "t:1")
                 await pilot.press("enter")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertEqual(screen_name(app), "TaskScreen")
                 await pilot.press("escape")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertEqual(screen_name(app), "FeatureScreen")
                 await pilot.press("escape")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertEqual(screen_name(app), "WorkspaceScreen")
 
     async def test_feature_keys_failures_and_placeholders(self):
@@ -1322,7 +1325,7 @@ class ScreensTest(BoardCase):
                         if text != "no PR yet":
                             self.assertNotIn("no PR yet", " ".join(notes(app)))
                         await pilot.press("enter")
-                        await settle(pilot)
+                        await pilot.pause()
                     open_url.assert_not_called()
 
     async def test_release_ready_next_hint(self):
@@ -1372,14 +1375,14 @@ class ScreensTest(BoardCase):
                 self.assertIn("Testing", " ".join(row_texts(app)))
                 await highlight(pilot, "t:1")
                 await pilot.press("enter")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertIn("last change: feat: task 1: testing", header_text(app))
                 set_stage("merged")
                 await pilot.press("g")
                 await settle(pilot)
                 self.assertIn("✓ Testing", static_text(app))
                 await pilot.press("escape")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertIn("MERGED (1)", " ".join(row_texts(app)))
 
     # ---------- Task screen ----------
@@ -1455,7 +1458,7 @@ class ScreensTest(BoardCase):
                 self.assertEqual((path.suffix, kind, content, mode, dir_mode),
                                  (".diff", "text", "+added line\n", 0o600, 0o700))
                 await pilot.press("u")
-                await settle(pilot)
+                await pilot.pause()
                 open_url.assert_called_once_with("https://github.com/owner/repo/pull/7")
 
     async def test_task_screen_diff_failure(self):
@@ -1501,7 +1504,7 @@ class ScreensTest(BoardCase):
                         shown += [rendered(c) for c in table(app).get_row("t:1")]
                         await highlight(pilot, "t:1")
                         await pilot.press("enter")
-                        await settle(pilot)
+                        await pilot.pause()
                         self.assertEqual(screen_name(app), "TaskScreen")
                         self.assertIn(payload, static_text(app))
                         shown += [w.render() for w in app.screen.query(Static)]
@@ -1539,7 +1542,7 @@ class ScreensTest(BoardCase):
                 box = app.screen.query_one(Input)
                 self.assertFalse(box.display)
                 await pilot.press("slash")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertTrue(box.display)
                 self.assertTrue(box.has_focus)
                 await pilot.press("E", "T")
@@ -1548,7 +1551,7 @@ class ScreensTest(BoardCase):
                 self.assertTrue(box.display and box.has_focus)
                 self.assertEqual(box.value, "ET")
                 await pilot.press("enter")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertEqual(screen_name(app), "WorkspacesScreen")
                 self.assertEqual(workspace_names(app), ["beta"])
                 self.assertTrue(table(app).has_focus)
@@ -1556,12 +1559,12 @@ class ScreensTest(BoardCase):
                 await settle(pilot)
                 self.assertEqual(workspace_names(app), [])
                 await pilot.press("exclamation_mark")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertEqual(workspace_names(app), ["beta"])
                 await pilot.press("slash")
-                await settle(pilot)
+                await pilot.pause()
                 await pilot.press("escape")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertEqual(workspace_names(app), ["alpha", "beta"])
                 self.assertFalse(box.display)
                 self.assertTrue(table(app).has_focus)
@@ -1577,7 +1580,7 @@ class ScreensTest(BoardCase):
                 await settle(pilot)
                 app = pilot.app
                 await pilot.press("enter", "h")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertIn("●", cell(app, "f:stuck", 0).plain)
                 self.assertNotIn("●", cell(app, "f:shipped", 0).plain)
                 self.assertIn("1 open features · inbox 2", header_text(app))
@@ -1596,7 +1599,7 @@ class ScreensTest(BoardCase):
                 await settle(pilot)
                 app = pilot.app
                 await pilot.press("enter")
-                await settle(pilot)
+                await pilot.pause()
                 await highlight(pilot, "f:ship")
                 await pilot.press("R")
                 await settle(pilot)
@@ -1629,7 +1632,7 @@ class ScreensTest(BoardCase):
                 legend = app.screen.query_one("#legend")
                 self.assertTrue(fully_visible(app, legend), legend.region)
                 await pilot.press("slash")
-                await settle(pilot)
+                await pilot.pause()
                 for selector in ("#legend", "#filter"):
                     widget = app.screen.query_one(selector)
                     self.assertTrue(fully_visible(app, widget), f"{selector}: {widget.region}")
@@ -1789,7 +1792,7 @@ class ScreensTest(BoardCase):
                 self.assertNotIn("(open)", shown)
                 self.assertNotIn("draft", await show({("other/repo", 149)}))
                 await pilot.press("escape")
-                await settle(pilot)
+                await pilot.pause()
                 await open_row(pilot, "t:2")
                 shown = await show({("owner/repo", 149)})
                 self.assertIn("merged", shown)
@@ -1941,16 +1944,16 @@ class DesignTest(BoardCase):
 
                 await check("WorkspacesScreen")
                 await pilot.press("enter")
-                await settle(pilot)
+                await pilot.pause()
                 await check("WorkspaceScreen")
                 await pilot.press("enter")
-                await settle(pilot)
+                await pilot.pause()
                 await check("FeatureScreen")
                 await pilot.press("enter")
-                await settle(pilot)
+                await pilot.pause()
                 await check("TaskScreen")
                 await pilot.press("escape", "i")
-                await settle(pilot)
+                await pilot.pause()
                 await check("InboxScreen")
 
     async def test_hidden_bindings_still_work(self):
@@ -1964,7 +1967,7 @@ class DesignTest(BoardCase):
                 await settle(pilot)
                 overlay.assert_called_once()
                 await pilot.press("i")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertEqual(screen_name(pilot.app), "InboxScreen")
                 await pilot.press("q")  # not in the Inbox footer
                 await pilot.pause()
@@ -1982,14 +1985,14 @@ class DesignTest(BoardCase):
                 await settle(pilot)
                 app = pilot.app
                 await pilot.press("enter")
-                await settle(pilot)
+                await pilot.pause()
                 self.assert_headings(app, {"g:blocked": ("◆ BLOCKED (1)", red),
                                            "g:processing": ("▶ PROCESSING (2)", green),
                                            "g:open": ("○ OPEN (1)", plain),
                                            "g:ready": ("✓ READY (1)", yellow)})
                 await highlight(pilot, "f:stuck")
                 await pilot.press("enter")
-                await settle(pilot)
+                await pilot.pause()
                 self.assert_headings(app, {"g:failed": ("✕ FAILED / ◆ BLOCKED / ⧖ STALLED (1)", red),
                                            "g:active": ("▶ ACTIVE (1)", green),
                                            "g:merged": ("✓ MERGED (1)", yellow)})
@@ -2019,7 +2022,7 @@ class DesignTest(BoardCase):
                 await settle(pilot)
                 app = pilot.app
                 await pilot.press("enter")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertEqual(table(app).max_scroll_x, 0)
                 shown = region_text(app, table(app).region)
                 for key, money in (("f:cheap", "$0.00 / $15"), ("f:dear", "$54.60 / $300")):
@@ -2029,12 +2032,12 @@ class DesignTest(BoardCase):
 
                 await highlight(pilot, "f:dear")
                 await pilot.press("enter")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertEqual(table(app).max_scroll_x, 0)
                 self.assert_shortened(app, "t:1", region_text(app, table(app).region))
 
                 await pilot.press("i")
-                await settle(pilot)
+                await pilot.pause()
                 self.assertEqual(table(app).max_scroll_x, 0)
                 shown = region_text(app, table(app).region)
                 first, second = row_lines(app, "t:dear:1")
@@ -2109,10 +2112,10 @@ class DesignTest(BoardCase):
                                 for widget in (app.screen.query_one(Switch), app.screen.query_one(Input)):
                                     self.assertTrue(fully_visible(app, widget), widget)
                         await pilot.press("escape")
-                        await settle(pilot)
+                        await pilot.pause()
                     with self.subTest("answer"):
                         await pilot.press("i")
-                        await settle(pilot)
+                        await pilot.pause()
                         await open_row(pilot, "n:feat:q1")
                         self.assertEqual(screen_name(app), "InboxScreen")
                         form = app.screen.query_one(AnswerForm)
@@ -2188,7 +2191,7 @@ class DesignTest(BoardCase):
                         self.assertEqual(dialog.styles.border_top[1].hex, app.get_css_variables()[colour])
                         self.assertEqual(dialog.region.width, 100)
                     await pilot.press("escape")
-                    await settle(pilot)
+                    await pilot.pause()
 
     async def test_header_long_crumbs_keep_status(self):
         ws, name = "customer-service-" + "w" * 40, "adr-0005-headless-coordinator-" + "f" * 40
