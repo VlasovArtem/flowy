@@ -66,3 +66,5 @@ bin/flowy-release --push
 ```sh
 gh release create vX.Y.Z --title "flowy X.Y.Z" --notes-from-tag
 ```
+
+This manual command is run by the maintainer with their own authenticated `gh` login. It is not a workspace workflow command and does not use `github.token_cmd`; see [GitHub credentials](config.md#github-credentials).

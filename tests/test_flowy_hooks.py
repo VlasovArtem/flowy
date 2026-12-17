@@ -190,6 +190,37 @@ class HooksTest(unittest.TestCase):
         self.assertSilentOk(self.hook(self.post("git push")))
         self.assertEqual(self.state_log(), [])
 
+    # 2b
+    def test_hook_accepts_new_and_legacy_pr_create_only(self):
+        self.feature("x", {"1": {"stage": "implementation", "branch": "feature/x/1-a"}})
+        flowy = "~/git/flowy/bin/flowy"
+        task = "/ws/features/f/tasks/1"
+        creates = ("gh pr create --draft", "flowy gh pr create --draft --title t", f"{flowy} gh pr create",
+                   "/opt/flowy/bin/flowy gh pr create", "rtk flowy gh pr create", f"rtk {flowy} gh pr create",
+                   f"{flowy} gh --task-dir {task} pr create --draft", f"flowy gh --task-dir {task} pr create",
+                   f"command {flowy} gh pr create", "FOO=1 flowy gh pr create", "git add . && flowy gh pr create",
+                   f"'{flowy}' gh pr create")
+        reads = ("flowy gh pr view 1", f"{flowy} gh pr list", f"{flowy} gh --task-dir {task} pr view 5",
+                 "flowy gh issue create --title t", "flowy gh pr checks 3", "flowy gh api repos/o/r/pulls",
+                 "flowy gh repo view", "flowy gh auth login", "flowy gh", "flowy gh --task-dir",
+                 "flowy pr create", "flowy ws pr create", "flowy-state pr create", "echo flowy gh pr create",
+                 "flowy gh pr view create", "flowy gh pr createx", "git commit -m 'flowy gh pr create'",
+                 "rtk flowy gh pr view 2")
+        for cmd in creates:
+            with self.subTest(cmd=cmd):
+                (self.fake / "state.log").unlink(missing_ok=True)
+                self.assertSilentOk(self.hook(self.post(cmd)))
+                self.assertEqual(self.state_log(), [f"{self.features / 'x'} sync"])
+        for cmd in reads:
+            with self.subTest(cmd=cmd):
+                (self.fake / "state.log").unlink(missing_ok=True)
+                self.assertSilentOk(self.hook(self.post(cmd)))
+                self.assertEqual(self.state_log(), [])
+        # existing Git push behavior is unchanged
+        (self.fake / "state.log").unlink(missing_ok=True)
+        self.assertSilentOk(self.hook(self.post("git push")))
+        self.assertEqual(self.state_log(), [f"{self.features / 'x'} sync"])
+
     # 3
     def test_session_end_stalls_only_active_branch_task(self):
         br = "feature/x/1-a"

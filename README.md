@@ -175,7 +175,7 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 | `flowy-spec-lint` | Haiku check of a feature's `0_specs.md` before planning (vague, missing, conflicting ACs; at most 10). Writes `spec-lint.json`; exit 0/1/2 for none/findings/error. See docs/config.md. |
 | `flowy-review` | Runs the code review: `revmux` when installed, else the builtin engine (`engine` prints which). |
 | `flowy-state` | Writes `state.json`, the machine-readable state the board reads (locked, atomic). Includes `sync` and `stall-branch <branch>` (used by the hooks). |
-| `flowy-state-hook.py` | PostToolUse (Bash `git push` / `gh pr create`) and SessionEnd hook: keeps the board state in step with the session through `flowy-state`. Best effort, no model, always exits 0. |
+| `flowy-state-hook.py` | PostToolUse (Bash `git push` / `flowy gh pr create` / legacy `gh pr create`) and SessionEnd hook: keeps the board state in step with the session through `flowy-state`. Best effort, no model, always exits 0. |
 | `flowy-task-step` | `branch`, `commit`, `ship`, `state`, `red`: the coordinator's mechanical steps (task branch, commit, push + draft PR, stage, the RED verdict). `commit` commits only the plan's Files paths. Progress goes through `flowy-state`; a failure sets `blocked` with the error as the note, except a commit block and `red`, which write no state. No model. |
 | `flowy`, `flowy-setup.py` | `ws` (workspace of the current repo), `list`, `board`, `init`, `workspace add`, `workspace update <name>`, `doctor`, `runtime`, `doc-review`, `report [--since 30d]` (findings per stage and lens across the workspace). |
 | `flowy resume`, `flowy features` | Resume a saved feature on an available account and list active features in the current workspace. |
@@ -186,7 +186,7 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 - **PreToolUse (Read)** runs `flowy-read-guard.py` to enforce the 300-line rule.
 - **UserPromptSubmit** runs `flowy-fresh-guard.py`: blocks `/flowy-feature` in a session with prior chat.
 - **Stop / SessionEnd** run `flowy-cost.py record`. A session is linked to a task by the `FLOWY_TASK_DIR` and `FLOWY_STEP` env vars that `flowy-spawn` sets. The orchestrator links itself by echoing `FLOWY-BIND=<features>/<feature> step=orchestrator`.
-- **PostToolUse (Bash, async)** runs `flowy-state-hook.py`: after `git push` or `gh pr create` on a task branch it runs `flowy-state <feature> sync`. Sync only reconciles PRs already recorded on the task (`flowy-task-step ship` records the number); it does not discover a PR created by hand. **SessionEnd** also runs it: the task on that branch goes to `stalled` through `stall-branch` (only `implementation` and `ai-review`, only the same agterm session). `FLOWY_STATE_HOOK=off` disables it (set for helper `claude -p` calls).
+- **PostToolUse (Bash, async)** runs `flowy-state-hook.py`: after `git push`, `flowy gh pr create` (installed path or bare) or the legacy `gh pr create` on a task branch it runs `flowy-state <feature> sync`. Sync only reconciles PRs already recorded on the task (`flowy-task-step ship` records the number); it does not discover a PR created by hand. **SessionEnd** also runs it: the task on that branch goes to `stalled` through `stall-branch` (only `implementation` and `ai-review`, only the same agterm session). `FLOWY_STATE_HOOK=off` disables it (set for helper `claude -p` calls).
 
 ## Steps in detail
 
@@ -241,9 +241,9 @@ The coordinator works through these phases:
 4. **GREEN:** `IMPLEMENT`. The implementer may change a test's expectations only after `TEST-CHANGE?` is approved.
 5. **Validate:** `flowy-validate --scope full`, then `flowy-task-step commit`, which commits only the plan's Files paths.
 6. **Review** at the plan's level (below). Fixes go through a fixer round and are committed as `review fixes`.
-7. **Ship:** push, `gh pr create --draft --assignee @me`, write `result.md`, render cost, send `TASK-RESULT n DONE pr=<url>`.
+7. **Ship:** `flowy-task-step ship` pushes and opens the draft PR under the workspace's GitHub account (see [GitHub credentials](docs/config.md#github-credentials)), write `result.md`, render cost, send `TASK-RESULT n DONE pr=<url>`.
 
-Messages to the orchestrator are `PROGRESS`, `QUESTION`/`ANSWER`, `ESCALATE` and `TASK-RESULT`. The orchestrator checks the result against `git diff --stat`, CI (`gh pr checks`) and an AC→test mapping, then sends `CLOSE`.
+Messages to the orchestrator are `PROGRESS`, `QUESTION`/`ANSWER`, `ESCALATE` and `TASK-RESULT`. The orchestrator checks the result against `git diff --stat`, CI (`flowy gh pr checks`) and an AC→test mapping, then sends `CLOSE`.
 
 ### 5. Validation (`flowy-validate`)
 - Works out the generate steps from the diff: `api/*.yaml` → `openapi`, `//go:generate` sources → `mocks` / `gogen`.
