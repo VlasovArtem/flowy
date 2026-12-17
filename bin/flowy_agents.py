@@ -39,9 +39,8 @@ ROLE_PROVIDERS = {
     "spec_lint": ("claude", "codex", "agy", "none"),
 }
 
-# Providers a role accepts only through the FLOWY_AGENT override: defaults and workspace adaptation
-# keep ignoring them until the judge and spec_lint runners support them.
-OVERRIDE_ONLY_PROVIDERS = {"judge": ("codex", "agy"), "spec_lint": ("codex", "agy")}
+# Providers a role accepts only through the FLOWY_AGENT override; none now that judge and spec_lint run on codex/agy.
+OVERRIDE_ONLY_PROVIDERS = {}
 
 
 def native_providers(role):

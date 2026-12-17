@@ -195,9 +195,9 @@ class FlowySpecLintTest(unittest.TestCase):
         self.assertFalse((self.tmp / "argv").exists())
 
     def test_provider_unsupported_errors(self):
-        code, out, err = self.run_lint("--provider", "codex")
+        code, out, err = self.run_lint("--provider", "openai")
         self.assertEqual(code, 2)
-        self.assertEqual(err.strip(), "ERROR provider codex not supported (claude | none)")
+        self.assertEqual(err.strip(), "ERROR provider openai not supported (claude | codex | agy | none)")
         self.assertFalse((self.tmp / "argv").exists())
 
     def test_script_is_executable(self):

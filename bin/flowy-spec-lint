@@ -9,14 +9,18 @@ non-functional case not covered) or conflict (two ACs, or an AC and the scope, d
 Prints one line per finding and writes <feature-dir>/spec-lint.json (only on success).
 Exit: 0 no findings (or SKIP), 1 findings, 2 error.
 
-Config (flowy.yaml): agents.spec_lint = {provider: claude | none, model}. It is read from
-<feature-dir>/../../flowy.yaml when the feature sits in a `features/` folder, else from the workspace.
-Env: FLOWY_CLAUDE_BIN (default claude), FLOWY_SPEC_LINT_TIMEOUT (seconds, default 180)."""
+Config (flowy.yaml): agents.spec_lint = {provider: claude | codex | agy | none, model, fallback, fallback_model}.
+It is read from <feature-dir>/../../flowy.yaml when the feature sits in a `features/` folder, else from the workspace.
+FLOWY_AGENT=<codex|agy|...> runs the check on that provider first; a failed run (or unparsable answer) is retried on
+the configured provider with fallback_model, then on `fallback` (default claude), with a
+`fallback spec-lint: <from> -> <to>` line on stderr.
+Env: FLOWY_CLAUDE_BIN, FLOWY_CODEX_BIN, FLOWY_AGY_BIN (defaults claude, codex, agy), FLOWY_SPEC_LINT_TIMEOUT (seconds, default 180)."""
 import argparse, datetime, json, os, pathlib, re, subprocess, sys
 
 FL = pathlib.Path(__file__).resolve().parent.parent
 KINDS = ("vague", "missing", "conflict")
 MAX = 10
+RUNNERS = ("claude", "codex", "agy")
 DEFAULT_MODEL = "claude-haiku-5-5"
 AC = re.compile(r"\bAC-\d+\b")
 
@@ -61,6 +65,37 @@ def role_config(path):
         except (OSError, ValueError):
             cfg = {}
     return cfg
+
+
+def role_accounts(path):
+    sys.path.insert(0, str(FL / "bin"))
+    import flowy_accounts
+    cfg = {}
+    if path:
+        try:
+            r = subprocess.run(["yq", "-o=json", ".agent_accounts // {}", str(path)], capture_output=True, text=True)
+            parsed = json.loads(r.stdout) if r.returncode == 0 else {}
+            cfg = {"agent_accounts": parsed if isinstance(parsed, dict) else {}}
+        except (OSError, ValueError):
+            cfg = {}
+    try:
+        return flowy_accounts.workspace_accounts(cfg, pathlib.Path.home())
+    except (OSError, ValueError):
+        return {}
+
+
+def override(provider, model, cfg, path):
+    """(provider, model) after FLOWY_AGENT is applied to the spec_lint role; unchanged when it does not apply."""
+    selector = os.environ.get("FLOWY_AGENT")
+    if not selector:
+        return provider, model
+    import flowy_agents
+    try:
+        roles, _ = flowy_agents.override_roles({"spec_lint": {**cfg, "provider": provider, "model": model}},
+                                               selector, None, role_accounts(path))
+    except ValueError:
+        return provider, model
+    return roles["spec_lint"]["provider"], roles["spec_lint"]["model"]
 
 
 def section(text, title):
@@ -118,6 +153,45 @@ def fail(msg):
     sys.exit(2)
 
 
+def command(provider, model, prompt):
+    """(argv, stdin) of one provider's run; the prompt goes on stdin except for agy's print mode."""
+    if provider == "claude":
+        return [os.environ.get("FLOWY_CLAUDE_BIN", "claude"), "-p", *(["--model", model] if model else []),
+                "--tools", ""], prompt
+    if provider == "codex":
+        return [os.environ.get("FLOWY_CODEX_BIN", "codex"), "exec", *(["-m", model] if model else []), "-"], prompt
+    return [os.environ.get("FLOWY_AGY_BIN", "agy"), *(["--model", model] if model else []),
+            "--sandbox", "--mode", "plan", "--disable-slash-commands", "-p", prompt], None
+
+
+def default_model(provider):
+    """The role's default model for a provider (claude -> the small DEFAULT_MODEL), '' when it has none."""
+    if provider == "claude":
+        return DEFAULT_MODEL
+    sys.path.insert(0, str(FL / "bin"))
+    import flowy_agents
+    return flowy_agents.role_model_default("spec_lint", provider)
+
+
+def attempt(provider, model, prompt, acs, d):
+    """(findings, dropped) from one provider run; RuntimeError(message) when the run or its answer is unusable."""
+    argv, stdin = command(provider, model, prompt)
+    try:
+        r = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=timeout(),
+                           env={**os.environ, "FLOWY_TASK_DIR": str(d.resolve()), "FLOWY_STEP": "spec-lint",
+                                "FLOWY_STATE_HOOK": "off"})
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("model call timed out")
+    except OSError as e:
+        raise RuntimeError(f"cannot run model: {e}")
+    if r.returncode != 0:
+        raise RuntimeError(f"model exited {r.returncode}: {r.stderr[:200]}")
+    try:
+        return validate(extract(r.stdout), acs)
+    except ValueError as e:
+        raise RuntimeError(str(e))
+
+
 def main():
     ap = argparse.ArgumentParser(prog="flowy-spec-lint")
     ap.add_argument("dir")
@@ -127,34 +201,40 @@ def main():
     d = pathlib.Path(a.dir)
     cfg = role_config(yaml_path(d.resolve()))
     provider = a.provider or cfg.get("provider") or "claude"
-    model = a.model or cfg.get("model") or DEFAULT_MODEL
+    model = a.model or cfg.get("model") or default_model(provider)
     if provider == "none":
         print("SKIP agents.spec_lint.provider is none")
         return 0
-    if provider != "claude":
-        fail(f"provider {provider} not supported (claude | none)")
+    if provider not in RUNNERS:
+        fail(f"provider {provider} not supported ({' | '.join(RUNNERS)} | none)")
+    # Tries: the FLOWY_AGENT override, the configured provider (fallback_model), then `fallback` (default claude).
+    tries = [(provider, model)]
+    if not a.provider:
+        tries = [override(provider, model, cfg, yaml_path(d.resolve()))]
+        if tries[0][0] != provider:
+            tries.append((provider, cfg.get("fallback_model") or model))
+    extra = cfg.get("fallback") or "claude"
+    if extra not in [t[0] for t in tries] and extra in RUNNERS:
+        tries.append((extra, cfg.get("fallback_model") or default_model(extra)))
     try:
         spec = (d / "0_specs.md").read_text()
     except OSError as e:
         fail(f"cannot read 0_specs.md: {e}")
     acs = set(AC.findall(section(spec, "Acceptance criteria")))
     prompt = PROMPT + strip_section(spec, "Spec lint")
-    try:
-        r = subprocess.run([os.environ.get("FLOWY_CLAUDE_BIN", "claude"), "-p", "--model", model, "--tools", ""],
-                           input=prompt, capture_output=True, text=True,
-                           timeout=timeout(),
-                           env={**os.environ, "FLOWY_TASK_DIR": str(d.resolve()), "FLOWY_STEP": "spec-lint",
-                                "FLOWY_STATE_HOOK": "off"})
-    except subprocess.TimeoutExpired:
-        fail("model call timed out")
-    except OSError as e:
-        fail(f"cannot run model: {e}")
-    if r.returncode != 0:
-        fail(f"model exited {r.returncode}: {r.stderr[:200]}")
-    try:
-        findings, dropped = validate(extract(r.stdout), acs)
-    except ValueError as e:
-        fail(str(e))
+    errors, result = [], None
+    for i, (prov, mdl) in enumerate(tries):
+        if i:
+            print(f"fallback spec-lint: {tries[i - 1][0]} -> {prov}", file=sys.stderr)
+        try:
+            result = attempt(prov, mdl, prompt, acs, d)
+            model = mdl
+            break
+        except RuntimeError as e:
+            errors.append(str(e))
+    if result is None:
+        fail(" | ".join(errors))
+    findings, dropped = result
     out = d / "spec-lint.json"
     tmp = d / "spec-lint.json.tmp"
     try:
