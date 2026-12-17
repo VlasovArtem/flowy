@@ -216,13 +216,22 @@ class ConfigTests(Base):
                 self.assertEqual(r.returncode, 2, r.stderr)
                 self.assertIn(key, r.stderr)
 
+    def enabled_poll_setup(self):
+        """poll with an enabled config lists issues: needs github.repo and a gh that prints no issues."""
+        gh = self.base / "stubs" / "gh"
+        gh.write_text("#!/bin/sh\necho '[]'\n")
+        gh.chmod(0o755)
+        (self.base / "repo").mkdir(exist_ok=True)
+
     def test_valid_enabled_config(self):
-        self.write_yaml("automation:\n  enabled: true\n  label: auto\n  max_concurrent: 3\n  start_timeout: 2h\n  interval: 5m\n")
+        self.enabled_poll_setup()
+        self.write_yaml("github:\n  repo: o/r\nautomation:\n  enabled: true\n  label: auto\n  max_concurrent: 3\n  start_timeout: 2h\n  interval: 5m\n")
         r = self.poll()
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_workspace_from_env_no_git(self):
-        self.write_yaml("automation:\n  enabled: true\n  label: auto\n")
+        self.enabled_poll_setup()
+        self.write_yaml("github:\n  repo: o/r\nautomation:\n  enabled: true\n  label: auto\n")
         for args, env in ((("poll",), {"FLOWY_WS": "demo"}), (("--workspace", "demo", "poll"), {})):
             r = self.run_auto(*args, env=env)
             self.assertEqual(r.returncode, 0, r.stderr)

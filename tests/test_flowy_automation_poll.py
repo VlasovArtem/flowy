@@ -203,7 +203,7 @@ class StartTests(Base):
         self.assertIn("--step orchestrator", call)
         self.assertIn(f"--cwd {self.repo}", call)
         self.assertIn("ws=demo", call)
-        self.assertIn(f"dir={run_dir}", call)
+        self.assertIn(f"dir={run_dir.resolve()}", call)
         self.assertIn(f"cwd={self.repo.resolve()}", call)
         pid = int(call.rsplit("pid=", 1)[-1])
         run = json.loads((run_dir / "run.json").read_text())
@@ -213,7 +213,7 @@ class StartTests(Base):
         self.assertEqual(entry["issue"], 7)
         self.assertEqual(entry["pid"], pid)
         self.assertEqual(entry["session"], "sess-gh-7")
-        self.assertEqual(entry["dir"], str(run_dir))
+        self.assertEqual(entry["dir"], str(run_dir.resolve()))
         self.assertIsInstance(entry["started"], (int, float))
 
     def test_second_poll_idempotent(self):
