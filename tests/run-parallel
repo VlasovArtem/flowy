@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Run each test file as its own unittest process, N at a time (ADR 0022).
+
+Every `test*.py` file in the tests dir runs as `python -m unittest <pkg>.<stem>`
+from the dir's parent, with its output in `<log-dir>/<stem>.log`. Results per file:
+OK, FAIL, ERROR (import error, no tests, crash, no summary), SKIP (a skipped test
+fails the run, ADR 0016) and TIMEOUT. Exit 0 only when every file is OK.
+
+A file over the time budget only warns. The timeout kill is best-effort for
+grandchildren that start their own session: only the child's process group is killed.
+"""
+import argparse
+import math
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+OK, FAIL, ERROR, SKIP, TIMEOUT = "OK", "FAIL", "ERROR", "SKIP", "TIMEOUT"
+
+lock = threading.Lock()
+live = {}  # pid -> Popen
+stopping = False
+
+
+def positive_int(text):
+    value = int(text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError("must be an integer > 0")
+    return value
+
+
+def finite_float(minimum, strict):
+    def parse(text):
+        value = float(text)
+        if not math.isfinite(value) or value < minimum or (strict and value == minimum):
+            raise argparse.ArgumentTypeError(
+                "must be a finite number %s %g" % (">" if strict else ">=", minimum)
+            )
+        return value
+
+    return parse
+
+
+def classify(log_text, returncode):
+    """Result for a finished (not timed out) child, from its log and exit code."""
+    if "_FailedTest" in log_text or "Failed to import test module" in log_text:
+        return ERROR
+    if "NO TESTS RAN" in log_text:
+        return ERROR
+    ran = list(re.finditer(r"(?m)^Ran \d+ tests? in ", log_text))
+    summary = None
+    if ran:
+        summary = re.search(r"(?m)^(OK|FAILED)( \(.*\))?$", log_text[ran[-1].end():])
+    if summary is None:
+        return ERROR
+    if returncode == 0 and summary.group(1) == "OK":
+        return SKIP if "skipped=" in (summary.group(2) or "") else OK
+    return FAIL
+
+
+def kill_group(pid):
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def run_one(module, cwd, log_path, timeout):
+    start = time.monotonic()
+    with open(log_path, "wb") as log:
+        with lock:
+            if stopping:
+                return module, ERROR, 0.0
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "unittest", module],
+                cwd=cwd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+            )
+            live[proc.pid] = proc
+        try:
+            try:
+                proc.wait(timeout=timeout)
+                timed_out = False
+            except subprocess.TimeoutExpired:
+                kill_group(proc.pid)
+                proc.wait()
+                timed_out = True
+        finally:
+            with lock:
+                live.pop(proc.pid, None)
+    seconds = time.monotonic() - start
+    if timed_out:
+        return module, TIMEOUT, seconds
+    text = Path(log_path).read_text(errors="replace")
+    return module, classify(text, proc.returncode), seconds
+
+
+def on_signal(signum, _frame):
+    global stopping
+    with lock:
+        stopping = True
+        pids = list(live)
+    for pid in pids:
+        kill_group(pid)
+    sys.stdout.flush()
+    os._exit(128 + signum)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("-j", type=positive_int, default=min(os.cpu_count() or 1, 8), help="parallel files")
+    parser.add_argument("--tests-dir", default=str(Path(__file__).resolve().parent))
+    parser.add_argument("--log-dir", default=None)
+    parser.add_argument("--timeout", type=finite_float(0, True), default=600.0, help="seconds per file")
+    parser.add_argument("--budget", type=finite_float(0, False), default=60.0, help="warn over this many seconds")
+    args = parser.parse_args()
+
+    if args.log_dir is None:
+        log_dir = Path(tempfile.mkdtemp(prefix="flowy-tests-"))
+    else:
+        log_dir = Path(args.log_dir)
+        try:
+            log_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            parser.error("cannot create --log-dir %s: %s" % (log_dir, exc))
+    print("logs: %s" % log_dir, flush=True)
+
+    tests_dir = Path(args.tests_dir).resolve()
+    files = sorted(tests_dir.glob("test*.py"))
+    if not files:
+        print("no test files found in %s" % tests_dir)
+        return 1
+
+    signal.signal(signal.SIGINT, on_signal)
+    signal.signal(signal.SIGTERM, on_signal)
+
+    in_ci = bool(os.environ.get("GITHUB_ACTIONS"))
+    counts = {}
+    with ThreadPoolExecutor(max_workers=args.j) as pool:
+        futures = [
+            pool.submit(run_one, "%s.%s" % (tests_dir.name, f.stem), str(tests_dir.parent),
+                        log_dir / (f.stem + ".log"), args.timeout)
+            for f in files
+        ]
+        for future in as_completed(futures):
+            module, result, seconds = future.result()
+            counts[result] = counts.get(result, 0) + 1
+            print("%s %s %.1fs" % (module, result, seconds), flush=True)
+            if result != OK:
+                log_path = log_dir / (module.split(".", 1)[1] + ".log")
+                print("  log: %s" % log_path)
+                lines = log_path.read_text(errors="replace").splitlines()
+                print("\n".join(lines[-200:]), flush=True)
+            if seconds > args.budget:
+                if in_ci:
+                    print("::warning::%s took %.1fs, over the %gs budget" % (module, seconds, args.budget), flush=True)
+                else:
+                    print("WARN %s over budget: %.1fs > %gs" % (module, seconds, args.budget), flush=True)
+
+    print("summary: " + ", ".join("%s=%d" % (k, counts[k]) for k in sorted(counts)))
+    return 0 if counts.get(OK, 0) == len(files) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
