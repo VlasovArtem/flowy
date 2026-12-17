@@ -3,7 +3,7 @@
 Status: Accepted
 Date: 2026-12-14
 Feature: 176_scoped-commits
-Supersedes: - | Superseded by: -
+Supersedes: - | Superseded by: 0026 (in part)
 
 ## Context
 The coordinator commits with `git add -A` (skills/flowy-task/coordinator.md:30, 37, 41) and the branch step ignores

@@ -22,14 +22,14 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0016](0016-ci-on-github-actions.md) | Run CI on GitHub Actions, on Linux, and fail on skipped tests | Accepted | quality |
 | [0017](0017-board-inbox-reply-channel.md) | Under agterm, agents ask the developer through the board Inbox | Accepted | structure |
 | [0018](0018-merged-closed-stages-and-board-actions.md) | Record merge as `merged`, add `closed`, and let the board act through flowy-state | Superseded in part by 0023 | structure |
-| [0019](0019-commit-only-plan-files.md) | Commit only the paths in the task plan's Files table | Accepted | quality |
+| [0019](0019-commit-only-plan-files.md) | Commit only the paths in the task plan's Files table | Superseded in part by 0026 | quality |
 | [0020](0020-signal-new-inbox-items.md) | flowy-state notifies when an Inbox item appears; the board shows the status | Accepted | structure |
 | [0021](0021-ship-only-a-fully-validated-tree.md) | Ship only a tree that every required check passed in full | Accepted | quality |
 | [0022](0022-workspace-github-credentials.md) | Resolve GitHub CLI credentials for the owning workspace | Accepted | quality |
 | [0023](0023-start-tasks-from-board-and-run-ready-tasks-in-parallel.md) | Start tasks from the board and run ready tasks in parallel | Accepted | structure |
 | [0024](0024-automation-mode.md) | Run automation as a one-shot poll with an explicit origin marker | Accepted | structure |
 | [0025](0025-test-writing-rules.md) | Write tests that run fast, alone and in parallel | Accepted | quality |
-| [0026](0026-agent-trust-boundaries-and-role-permissions.md) | Give authority only to recorded approvals and enforce role permissions outside the model | Proposed | structure |
+| [0026](0026-agent-trust-boundaries-and-role-permissions.md) | Give authority only to recorded approvals and enforce role permissions outside the model | Accepted | structure |
 
 ## Cost levers, by expected effect
 
