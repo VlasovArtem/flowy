@@ -255,6 +255,7 @@ class AuditTest(unittest.TestCase):
         procs = [child(25, str(i)) for i in range(4)]
         for p in procs:
             self.assertEqual(p.wait(timeout=60), 0)
+            p.stdout.close()
         rows = self.lines()
         self.assertEqual(len(rows), 200)
         for i in range(0, 200, 2):
@@ -271,6 +272,7 @@ class AuditTest(unittest.TestCase):
             self.assertEqual(len(self.lines()), before)
             fcntl.flock(held, fcntl.LOCK_UN)
         self.assertEqual(blocked.wait(timeout=30), 0)
+        blocked.stdout.close()
         self.assertEqual(len(self.lines()), before + 2)
 
     def test_write_private_mode(self):
