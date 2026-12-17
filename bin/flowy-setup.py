@@ -17,6 +17,7 @@ import flowy_links  # noqa: E402
 import flowy_models  # noqa: E402
 import flowy_picker  # noqa: E402
 import flowy_skills  # noqa: E402
+import flowy_trust  # noqa: E402
 SETTINGS = HOME / ".claude" / "settings.json"
 TTY = sys.stdin.isatty()
 
@@ -1812,6 +1813,11 @@ def cmd_doctor(o):
                 check(f"[{n}] linked_workspaces ({target})", False, f"{d['message']}; {d['hint']}")
             if not res["diagnostics"] and res["links"]:
                 check(f"[{n}] linked_workspaces ({len(res['links'])})", True)
+        trust_problems = flowy_trust.problems(cfg)
+        for setting, message in trust_problems:
+            check(f"[{n}] {setting}", False, message)
+        if not trust_problems and (cfg.get("trust") or {}).get("mode") == "enforce":
+            note(f"[{n}] trust.mode: enforce is not applied yet (sandbox: #273)")
         configured_roles = cfg.get("agents", {})
         problems = list(role_issues(configured_roles))
         for field, hint in problems:
@@ -1848,7 +1854,8 @@ def cmd_doctor(o):
         runtime = forced or rt
         if (runtime == "harness" or runtime == "auto" and not has_agterm) and provs & {"codex", "agy", "openai"}:
             note(f"[{n}] harness uses its own reviewers; external workflow companions need agterm")
-        rev_engine = ((cfg.get("review") or {}).get("engine") or "auto").lower()
+        review_cfg = cfg.get("review") if isinstance(cfg.get("review"), dict) else {}
+        rev_engine = str(review_cfg.get("engine") or "auto").lower()
         has_revmux = bool(shutil.which("revmux"))
         if rev_engine == "revmux":
             check(f"[{n}] revmux CLI", has_revmux, "install revmux, or set review.engine: auto|builtin")

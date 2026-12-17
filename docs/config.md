@@ -101,6 +101,11 @@ review:
     auto_exit: 3s                   # TUI auto-exit delay when running in a TTY
     no_tui: false                   # true to always pass --no-tui
     args: []                        # extra CLI flags passed to revmux (e.g. ["--stagger-delay=5s"])
+  trusted_authors: []               # optional; accounts whose PR comments the fixer may act on besides the PR owner:
+                                    # [{login: alice, id: 12345}, {login: ci-bot, id: 678}] (see Trusted authors)
+trust:                              # optional; checked by `flowy doctor`
+  mode: report                      # report | enforce; no effect before #273
+  network: []                       # host names such as example.com or *.example.com; no effect before #273
 planning:                           # optional; flowy-feature steps 3.4, 4b and 5 (defaults shown)
   rounds:    {low: 0, medium: 2, high: 3}   # plan review -> revise rounds; delta review from round 2
   reviewers: {low: 0, medium: 1, high: 2}   # parallel plan reviewers, one lens each
@@ -136,6 +141,18 @@ In `commands`, `lint`, `build`, `unit`, `integration` and each matching `generat
 - **Absent setting:** when `github.token_cmd` is not set in a resolved workspace, `gh` runs natively with the ambient login, environment, arguments and exit status unchanged. `flowy gh` itself needs a registered workspace, `FLOWY_WS` or `--task-dir`; the standalone-checkout fallback (a checkout no workspace registers) applies only to scripts that opt in: `flowy-task-step ship`, `flowy-pr-comments` and `flowy-pr-post`.
 - **Failures are safe:** a workspace that cannot be found, a failing, timed-out or empty token command, an unsupported host and similar problems exit with an error that names the workspace and never prints the token. A configuration error never falls back to the ambient account.
 - **Check:** a read-only GitHub access check in `flowy doctor` is planned as a follow-up.
+
+## Trusted authors
+
+`review.trusted_authors` lists the accounts, besides the PR owner, whose PR comments the PR fixer may act on (ADR 0026). The PR owner counts only when it is the account the workspace acts as. Everyone else is withheld.
+
+- **Both values must match.** An entry is `{login: <name>, id: <number>}`. A comment author matches only when the login (ignoring case) and the numeric id are both the same, so a renamed or re-registered account does not inherit trust. The id must be a positive integer; `true` and `"123"` are refused.
+- **Bots** are listed the same way. The `[bot]` suffix of the login is optional (`ci-bot` matches `ci-bot[bot]`). A bot that is not listed is withheld.
+- **Default:** empty. Without the key, only the PR owner's comments are used.
+- **Find the id:** open `https://api.github.com/users/<name>` and copy the `id` field. For a bot, use `https://api.github.com/users/<name>[bot]`.
+- **Checked by `flowy doctor`:** a `trusted_authors`, `trust` or `review` value of the wrong shape is reported as `FAIL`, and `trust.mode: enforce` is noted as not applied yet.
+
+`trust.mode` and `trust.network` are accepted and checked, but have no effect before #273. PR comments are filtered by this list once the collector uses it.
 
 ## Linked workspaces
 
