@@ -30,6 +30,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0024](0024-automation-mode.md) | Run automation as a one-shot poll with an explicit origin marker | Accepted | structure |
 | [0025](0025-test-writing-rules.md) | Write tests that run fast, alone and in parallel | Accepted | quality |
 | [0026](0026-agent-trust-boundaries-and-role-permissions.md) | Give authority only to recorded approvals and enforce role permissions outside the model | Accepted | structure |
+| [0027](0027-durable-events-and-task-queue-tick.md) | Record agent events in the feature folder and run ready tasks from a one-shot tick | Proposed | structure |
 
 ## Cost levers, by expected effect
 
