@@ -114,6 +114,12 @@ async def press(pilot, *key):
     await settle(pilot)
 
 
+async def tap(pilot, *key):
+    """Keys that start no worker (navigation, opening a dialog): one pause is enough."""
+    await pilot.press(*key)
+    await pilot.pause()
+
+
 async def click_close(pilot, reason=""):
     pilot.app.screen.query_one(Input).value = reason
     button(pilot.app, "Close").press()
@@ -271,7 +277,7 @@ class ActionsTest(BoardCase):
                     await opener(pilot)
                     await press(pilot, key)
                     self.assertEqual(screen_name(pilot.app), "CloseDialog")
-                    await press(pilot, "escape")
+                    await tap(pilot, "escape")
                     self.assertEqual(screen_name(pilot.app), below)
                     self.assertEqual(len(flowy.calls), 1)
                     self.assertIn("--dry-run", flowy.calls[0])
@@ -493,18 +499,18 @@ class ActionsTest(BoardCase):
             async with board.Board().run_test(size=(160, 50)) as pilot:
                 await open_feature(pilot)
                 app = pilot.app
-                await press(pilot, "R")
+                await tap(pilot, "R")
                 self.assertEqual(screen_name(app), "ConfirmDialog")
                 text = dialog_text(app)
                 self.assertIn("Release feat?", text)
                 self.assertIn("task 1", text)
                 for kept in ("task 2", "task 3"):
                     self.assertNotIn(kept, text)
-                await press(pilot, "escape")
+                await tap(pilot, "escape")
                 self.assertEqual(screen_name(app), "FeatureScreen")
                 self.assertEqual(flowy.calls, [])
 
-                await press(pilot, "R")
+                await tap(pilot, "R")
                 confirm_button(app).press()
                 await settle(pilot)
                 self.assertEqual(flowy.calls, [("release",)])
@@ -521,7 +527,7 @@ class ActionsTest(BoardCase):
             with self.subTest(name), workspaces(READY), actions(runs=[result]):
                 async with board.Board().run_test(size=(160, 50)) as pilot:
                     await open_feature(pilot)
-                    await press(pilot, "R")
+                    await tap(pilot, "R")
                     confirm_button(pilot.app).press()
                     await settle(pilot)
                     self.assert_note(pilot.app, shown, "error")
@@ -530,7 +536,7 @@ class ActionsTest(BoardCase):
         with workspaces(SPEC), actions() as flowy:
             async with board.Board().run_test(size=(160, 50)) as pilot:
                 await open_feature(pilot)
-                await press(pilot, "R")
+                await tap(pilot, "R")
                 self.assertEqual(screen_name(pilot.app), "FeatureScreen")
                 self.assert_note(pilot.app, "not release-ready")
                 self.assertEqual(flowy.calls, [])
@@ -548,7 +554,7 @@ class ActionsTest(BoardCase):
         with workspaces(READY), actions(has=False) as flowy:
             async with board.Board().run_test(size=(160, 50)) as pilot:
                 await open_feature(pilot)
-                await press(pilot, "R")
+                await tap(pilot, "R")
                 confirm_button(pilot.app).press()
                 await settle(pilot)
                 self.assertEqual(flowy.calls, [("release",)])
@@ -572,7 +578,7 @@ class ActionsTest(BoardCase):
             async with board.Board().run_test(size=(200, 70)) as pilot:
                 await open_feature(pilot)
                 app = pilot.app
-                await press(pilot, "a")
+                await tap(pilot, "a")
                 self.assertEqual(screen_name(app), "ChangePlanDialog")
                 text = dialog_text(app)
                 self.assertIn("Who writes the task plan", text)
@@ -591,7 +597,7 @@ class ActionsTest(BoardCase):
             async with board.Board().run_test(size=(200, 70)) as pilot:
                 await open_feature(pilot)
                 app = pilot.app
-                await press(pilot, "a")
+                await tap(pilot, "a")
                 _, options = depends_list(app)
                 self.assertEqual([value for value, _ in options], [1, 2, 3, 4])
                 for value, label in options:
@@ -613,7 +619,7 @@ class ActionsTest(BoardCase):
             async with board.Board().run_test(size=(200, 70)) as pilot:
                 await open_feature(pilot)
                 app = pilot.app
-                await press(pilot, "e")
+                await tap(pilot, "e")
                 self.assertEqual(screen_name(app), "ChangePlanDialog")
                 await fill_revise(pilot, " ")
                 await press(pilot, "ctrl+s")
@@ -631,7 +637,7 @@ class ActionsTest(BoardCase):
                     await open_feature(pilot)
                     await press(pilot, key)
                     self.assertEqual(screen_name(pilot.app), "ChangePlanDialog")
-                    await press(pilot, "escape")
+                    await tap(pilot, "escape")
                     self.assertEqual(screen_name(pilot.app), "FeatureScreen")
                     flowy.state.assert_not_called()
                     flowy.deliver.assert_not_called()
@@ -645,7 +651,7 @@ class ActionsTest(BoardCase):
             with self.subTest(name), workspaces(PLAN_SPEC), requests([result]) as flowy:
                 async with board.Board().run_test(size=(200, 70)) as pilot:
                     await open_feature(pilot)
-                    await press(pilot, "a")
+                    await tap(pilot, "a")
                     await fill_add(pilot)
                     await press(pilot, "ctrl+s")
                     self.assert_note(pilot.app, shown, "error")
@@ -665,7 +671,7 @@ class ActionsTest(BoardCase):
                 async with board.Board().run_test(size=(200, 70)) as pilot:
                     await open_feature(pilot)
                     app = pilot.app
-                    await press(pilot, "a")
+                    await tap(pilot, "a")
                     default_orchestrator = bool(live)
                     self.assertEqual(radio(app, ORCHESTRATOR).value, default_orchestrator)
                     self.assertEqual(radio(app, NEW_SESSION).value, not default_orchestrator)
@@ -696,13 +702,13 @@ class ActionsTest(BoardCase):
             async with board.Board().run_test(size=(200, 70)) as pilot:
                 await open_feature(pilot)
                 app = pilot.app
-                await press(pilot, "a")
+                await tap(pilot, "a")
                 new = shown_statics(app)
                 await choose_writer(pilot, ORCHESTRATOR)
                 self.assertNotEqual(shown_statics(app), new, "WHAT HAPPENS follows the choice")
                 self.assertEqual(app.screen.query_one("#send", Button).label.plain, "Send to orchestrator ⌃s")
-                await press(pilot, "escape")
-                await press(pilot, "e")  # revising keeps today's routing: no choice of writer
+                await tap(pilot, "escape")
+                await tap(pilot, "e")  # revising keeps today's routing: no choice of writer
                 self.assertFalse([b for b in app.screen.query(RadioButton)
                                   if all(a.display for a in b.ancestors_with_self)])
 
@@ -710,7 +716,7 @@ class ActionsTest(BoardCase):
         with workspaces(PLAN_SPEC), requests(planner=(None, f"spawn boom {EVIL}")) as flowy:
             async with board.Board().run_test(size=(200, 70)) as pilot:
                 await open_feature(pilot)
-                await press(pilot, "a")
+                await tap(pilot, "a")
                 await fill_add(pilot)
                 await press(pilot, "ctrl+s")
                 self.assert_note(pilot.app, f"r1 recorded, planner not started: spawn boom {EVIL}", "error")
@@ -722,7 +728,7 @@ class ActionsTest(BoardCase):
         with workspaces(PLAN_SPEC), requests(delivered=False) as flowy:
             async with board.Board().run_test(size=(200, 70)) as pilot:
                 await open_feature(pilot)
-                await press(pilot, "e")
+                await tap(pilot, "e")
                 await fill_revise(pilot)
                 await press(pilot, "ctrl+s")
                 self.assert_note(pilot.app, "r1 recorded but not delivered", "error")
@@ -740,11 +746,11 @@ class ActionsTest(BoardCase):
             before = plan_files(fdir)
             async with board.Board().run_test(size=(200, 70)) as pilot:
                 await open_feature(pilot)
-                await press(pilot, "a")
+                await tap(pilot, "a")
                 await choose_writer(pilot, ORCHESTRATOR)
                 await fill_add(pilot, depends=(2,))
                 await press(pilot, "ctrl+s")
-                await press(pilot, "e")
+                await tap(pilot, "e")
                 await fill_revise(pilot)
                 await press(pilot, "ctrl+s")
             self.assertEqual(plan_files(fdir), before)
@@ -801,7 +807,7 @@ class ActionsTest(BoardCase):
                         await press(pilot, "t")
                         self.assert_note(app, f"retry: task {n} has no number", "warning")
                 flowy.state.assert_not_called()
-                await press(pilot, "a")
+                await tap(pilot, "a")
                 self.assertEqual([value for value, _ in depends_list(app)[1]], [1])
 
     async def test_what_happens_by_mode(self):
@@ -812,11 +818,10 @@ class ActionsTest(BoardCase):
         with workspaces(PLAN_SPEC), requests():
             async with board.Board().run_test(size=(200, 70)) as pilot:
                 await open_feature(pilot)
-                await press(pilot, "a")
+                await tap(pilot, "a")
                 self.assertIn("writes tasks/<n>/0_plan.md", shown(pilot.app))
                 self.assertNotIn("revises 1_plan.md", shown(pilot.app))
-                await press(pilot, "escape")
-                await press(pilot, "e")
+                await tap(pilot, "escape", "e")
                 self.assertIn("revises 1_plan.md and asks you to approve it", shown(pilot.app))
                 self.assertIn("The board writes nothing itself", shown(pilot.app))
                 self.assertNotIn("0_plan.md", shown(pilot.app))
@@ -939,21 +944,20 @@ class ActionsTest(BoardCase):
                             self.assert_note(app, "needs agterm", "warning")
 
                 await open_feature(pilot)
-                await press(pilot, "escape")
+                await tap(pilot, "escape")
                 await refused("f", "j")  # Workspace
-                await press(pilot, "enter")
+                await tap(pilot, "enter")
                 await highlight(pilot, "t:4")
                 await refused("a", "e", "t", "f", "j")
                 self.assertEqual(screen_name(app), "FeatureScreen")
-                await press(pilot, "enter")
+                await tap(pilot, "enter")
                 await refused("F", "j")
-                await press(pilot, "escape")
-                await press(pilot, "i")
+                await tap(pilot, "escape", "i")
                 await highlight(pilot, "n:feat:q1")
                 await refused("j")
-                await press(pilot, "enter")
+                await tap(pilot, "enter")
                 await refused("ctrl+s")  # Inbox answer
-                await press(pilot, "escape")
+                await tap(pilot, "escape")
                 await highlight(pilot, "n:feat:approve-plan")
                 await refused("enter")
             flowy.state.assert_not_called()
