@@ -1,86 +1,349 @@
 #!/usr/bin/env python3
 """flowy-pr-comments <pr> <task-dir> : collect the PR feedback that still needs an answer.
-Writes <task-dir>/pr/comments.json and comments.md: unresolved review threads,
-review bodies and top-level comments, minus everything listed in
-<task-dir>/pr/handled.json. Prints a one-line summary."""
-import json, os, sys, pathlib
+Reads every page of review threads, reviews and top-level comments and writes <task-dir>/pr/comments.md and
+comments.json: the open comments, grouped in items (a thread, a review or a top-level comment). A comment is open
+when it is neither listed in <task-dir>/pr/handled.json nor named by a flowy reply marker of the acting account.
+Before the first request the old feedback is replaced by an "incomplete" marker (`complete` false), so a read that
+fails or stops early never leaves old feedback behind. Exit 0: complete read; 1: refused before reading;
+3: incomplete read (the reason is printed). Prints a one-line summary."""
+import hashlib, json, os, re, sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from flowy_github import GitHubError, run_gh  # noqa: E402
+from flowy_github import GitHubError, GitHubTimeout, run_gh  # noqa: E402
 
 HOST = ("--hostname", "github.com")
+NAME = pathlib.Path(sys.argv[0]).name
+MAX_PAGES = 100
+# the same rule as flowy-pr-post writes; one place in task 3
+MARKER_LINE = re.compile(r"<!-- flowy-reply ([0-9]+(?:,[0-9]+)*) -->")
+FIX = re.compile(r"^\s*/fix(\s|$)")
+
+ACCT = "__typename login ... on User{databaseId} ... on Bot{databaseId} ... on Organization{databaseId} ... on Mannequin{databaseId}"
+PAGE = "pageInfo{hasNextPage endCursor}"
+EDITS = f"lastEditedAt userContentEdits(first:50){{pageInfo{{hasNextPage}} nodes{{editor{{{ACCT}}}}}}}"
+COMMENT = f"databaseId author{{{ACCT}}} authorAssociation body createdAt url {EDITS}"
+THREAD_COMMENTS = f"comments(first:50%s){{{PAGE} nodes{{{COMMENT} diffHunk}}}}"
+LISTS = {
+    "reviewThreads": "reviewThreads(first:50%s){" + PAGE + " nodes{id isResolved isOutdated path line originalLine "
+                     + THREAD_COMMENTS.replace("%s", "") + "}}",
+    "reviews": f"reviews(first:100%s){{{PAGE} nodes{{databaseId author{{{ACCT}}} authorAssociation state body "
+               f"submittedAt url {EDITS}}}}}",
+    "comments": f"comments(first:100%s){{{PAGE} nodes{{{COMMENT}}}}}",
+}
+HEAD = "query($o:String!,$n:String!,$p:Int!%s){"
+
+
+class Incomplete(Exception):
+    def __init__(self, reason, detail=""):
+        super().__init__(reason)
+        self.reason, self.detail = reason, detail
+
+
+def page_limit(value):
+    """Pages read per list: at most 100; FLOWY_TEST_PAGE_LIMIT (tests) can only lower it."""
+    try:
+        return max(1, min(int(value), MAX_PAGES))
+    except (TypeError, ValueError):
+        return MAX_PAGES
 
 
 def gh(task, args, internal_api=False):
     """gh under the credential of the workspace owning the task artifact; a task outside any registered
-    workspace falls back to FLOWY_WS, then the checkout (a standalone checkout runs gh natively). Safe errors only."""
+    workspace falls back to FLOWY_WS, then the checkout (a standalone checkout runs gh natively). Safe errors only.
+    A gh that fails or times out is an incomplete read; a credential or configuration error exits 1."""
     kw = dict(cwd=os.getcwd(), allow_standalone=True, timeout=120, configured_args=HOST if internal_api else ())
     try:
         try:
             r = run_gh(args, task_dir=str(task), **kw)
+        except GitHubTimeout:
+            raise
         except GitHubError as e:
             if "is not under a registered workspace" not in str(e):
                 raise
             r = run_gh(args, **kw)
+    except GitHubTimeout:
+        raise Incomplete("request-failed", f"{NAME}: gh {' '.join(args[:2])} timed out")
     except GitHubError as e:
-        sys.exit(f"{pathlib.Path(sys.argv[0]).name}: {e}")
+        sys.exit(f"{NAME}: {e}")
     if r.returncode != 0:
         first = next((l for l in (r.stderr or "").splitlines() if l.strip()), "")
-        sys.exit(f"{pathlib.Path(sys.argv[0]).name}: gh {' '.join(args[:2])} failed (exit {r.returncode}): {first}")
+        raise Incomplete("request-failed", f"{NAME}: gh {' '.join(args[:2])} failed (exit {r.returncode}): {first}")
     return r.stdout
 
-pr, task = sys.argv[1], pathlib.Path(sys.argv[2])
-out = task / "pr"; out.mkdir(parents=True, exist_ok=True)
-handled = set(json.loads((out / "handled.json").read_text())) if (out / "handled.json").exists() else set()
-repo = gh(task, ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]).strip()
-owner, name = repo.split("/")
-q = """query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){
- url headRefName author{login}
- reviewThreads(first:100){nodes{id isResolved isOutdated path line originalLine
-   comments(first:50){nodes{databaseId author{login} body createdAt url diffHunk}}}}
- reviews(first:50){nodes{databaseId author{login} state body submittedAt url}}
- comments(first:100){nodes{databaseId author{login} body createdAt url}}}}}"""
-p = json.loads(gh(task, ["api", "graphql", "-f", "query=" + q, "-F", f"o={owner}", "-F", f"n={name}", "-F", f"p={pr}"], True))["data"]["repository"]["pullRequest"]
 
-def who(c):
-    return c["author"]["login"] if c.get("author") else "?"
+def write_atomic(path, text):
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
 
-items = []
-for t in p["reviewThreads"]["nodes"]:
-    cs = t["comments"]["nodes"]
-    if t["isResolved"] or not cs:
-        continue
-    if str(cs[-1]["databaseId"]) in handled:
-        continue  # we answered last; nothing new in the thread
-    items.append({"kind": "thread", "id": str(cs[0]["databaseId"]), "reply_to": cs[0]["databaseId"], "thread_id": t["id"],
-                  "path": t["path"], "line": t["line"] or t["originalLine"], "outdated": t["isOutdated"],
-                  "hunk": (cs[0].get("diffHunk") or "")[-800:], "url": cs[0]["url"],
-                  "comments": [{"author": who(c), "body": c["body"], "at": c["createdAt"]} for c in cs]})
-owner_login = who(p)
 
-def from_owner(c):  # the developer's own notes are not feedback, unless they ask the fixer
-    return who(c) == owner_login and not c["body"].lstrip().startswith("/fix")
+def write_marker(out, pr, reason):
+    """The feedback files of an unfinished or failed read: nothing is handed over."""
+    write_atomic(out / "comments.json", json.dumps(
+        {"complete": False, "reason": reason, "pr": pr, "items": [], "withheld": []}, indent=1))
+    write_atomic(out / "comments.md", f"# PR feedback: #{pr}\n\nThe read is incomplete ({reason}). "
+                 "Nothing is handed over; run flowy-pr-comments again.\n")
 
-for rv in p["reviews"]["nodes"]:
-    if rv["state"] == "APPROVED":
-        continue  # approvals (with or without a summary) need no answer
-    if rv["body"].strip() and str(rv["databaseId"]) not in handled and not from_owner(rv):
-        items.append({"kind": "review", "id": str(rv["databaseId"]), "state": rv["state"], "url": rv["url"],
-                      "comments": [{"author": who(rv), "body": rv["body"], "at": rv["submittedAt"]}]})
-for c in p["comments"]["nodes"]:
-    if str(c["databaseId"]) not in handled and not from_owner(c):
-        items.append({"kind": "comment", "id": str(c["databaseId"]), "url": c["url"],
-                      "comments": [{"author": who(c), "body": c["body"], "at": c["createdAt"]}]})
-(out / "comments.json").write_text(json.dumps({"pr": pr, "url": p["url"], "branch": p["headRefName"], "owner": who(p), "items": items}, indent=1))
-md = [f"# Open PR feedback: #{pr} ({p['headRefName']})", ""]
-for i, it in enumerate(items, 1):
-    where = ""
-    if it["kind"] == "thread":
-        where = " `" + f"{it['path']}:{it['line']}" + "`" + (" (outdated)" if it["outdated"] else "")
-    md.append(f"## C{i} · {it['kind']} · id {it['id']}{where}")
-    if it["kind"] == "thread" and it["hunk"]:
-        md += ["```diff", it["hunk"], "```"]
-    for c in it["comments"]:
-        md.append(f"**{c['author']}** ({c['at'][:16]}): " + c["body"].strip().replace("\n", "\n> "))
-    md.append("")
-(out / "comments.md").write_text("\n".join(md))
-print(f"{len(items)} open items ({sum(i['kind'] == 'thread' for i in items)} threads) -> {out / 'comments.md'}")
+
+def query(session, q, **variables):
+    """One GraphQL request; the answer's `data`. String variables with -f, the PR number with -F."""
+    args = ["api", "graphql", "-f", "query=" + q]
+    for k, v in variables.items():
+        args += ["-F", f"{k}={v}"] if k == "p" else ["-f", f"{k}={v}"]
+    try:
+        ans = json.loads(gh(session["task"], args, True))
+    except ValueError:
+        raise Incomplete("bad-answer")
+    if not isinstance(ans, dict):
+        raise Incomplete("bad-answer")
+    if ans.get("errors"):
+        raise Incomplete("graphql-errors")
+    if not isinstance(ans.get("data"), dict):
+        raise Incomplete("bad-answer")
+    return ans["data"]
+
+
+def read_list(container, key):
+    """(nodes, pageInfo) of one list; null nodes, a missing pageInfo or a wrong shape end the read."""
+    lst = container.get(key) if isinstance(container, dict) else None
+    if lst is None:
+        raise Incomplete("null-node")
+    if not isinstance(lst, dict):
+        raise Incomplete("bad-answer")
+    info = lst.get("pageInfo")
+    if not isinstance(info, dict) or not isinstance(info.get("hasNextPage"), bool):
+        raise Incomplete("no-page-info")
+    nodes = lst.get("nodes")
+    if not isinstance(nodes, list):
+        raise Incomplete("bad-answer")
+    if any(not isinstance(n, dict) for n in nodes):
+        raise Incomplete("null-node")
+    return nodes, info
+
+
+def follow(nodes, info, fetch, limit):
+    """Read the further pages of one list: `fetch(after)` returns (nodes, info). Stops on a repeated cursor and
+    at the page limit."""
+    used, pages = set(), 1
+    while info["hasNextPage"]:
+        cur = info.get("endCursor")
+        if not isinstance(cur, str) or not cur:
+            raise Incomplete("no-page-info")
+        if cur in used:
+            raise Incomplete("repeated-cursor")
+        if pages >= limit:
+            raise Incomplete("page-limit")
+        used.add(cur)
+        more, info = fetch(cur)
+        nodes = nodes + more
+        pages += 1
+    return nodes
+
+
+def pull_request(data):
+    repo = data.get("repository")
+    pr = repo.get("pullRequest") if isinstance(repo, dict) else None
+    if not isinstance(pr, dict):
+        raise Incomplete("no-pull-request")
+    return pr
+
+
+def acct(a):
+    if a is None:
+        return None
+    if not isinstance(a, dict):
+        raise Incomplete("bad-answer")
+    i = a.get("databaseId")
+    return {"login": a.get("login"), "id": i if isinstance(i, int) and not isinstance(i, bool) else None,
+            "type": a.get("__typename")}
+
+
+def record(kind, node, thread=None):
+    """One normalised comment, used by the trust filter as it is."""
+    cid = node.get("databaseId")
+    if not isinstance(cid, int) or isinstance(cid, bool):
+        raise Incomplete("bad-answer")
+    edited = node.get("lastEditedAt")
+    uce = node.get("userContentEdits")
+    editors, complete = [], True
+    if uce is None:
+        if edited is not None:
+            raise Incomplete("edit-history")
+    else:
+        if not isinstance(uce, dict) or not isinstance((uce.get("pageInfo") or {}).get("hasNextPage"), bool) \
+                or not isinstance(uce.get("nodes"), list):
+            raise Incomplete("edit-history")
+        if any(not isinstance(n, dict) for n in uce["nodes"]):
+            raise Incomplete("null-node")
+        editors = [acct(n.get("editor")) for n in uce["nodes"]]
+        complete = not uce["pageInfo"]["hasNextPage"]
+    author, body = acct(node.get("author")), node.get("body") or ""
+    created = node.get("submittedAt") if kind == "review" else node.get("createdAt")
+    rev = hashlib.sha256(json.dumps([body, edited, author, editors, complete], sort_keys=True).encode()).hexdigest()
+    return {"kind": kind, "id": cid, "thread": thread, "author": author, "association": node.get("authorAssociation"),
+            "created_at": created, "edited_at": edited, "editors": editors, "editors_complete": complete,
+            "revision": "sha256:" + rev, "body": body, "url": node.get("url")}
+
+
+def login(a):
+    return a["login"] if a and a.get("login") else "?"
+
+
+def marker_ids(body):
+    """The ids named by a flowy-reply marker that is the last non-blank line of the body, else None."""
+    lines = [l.strip() for l in body.replace("\r\n", "\n").replace("\r", "\n").split("\n") if l.strip()]
+    m = MARKER_LINE.fullmatch(lines[-1]) if lines else None
+    return m.group(1).split(",") if m else None
+
+
+def read_all(task, pr, owner, name, limit):
+    session = {"task": task}
+    base = dict(o=owner, n=name, p=pr)
+    data = query(session, HEAD % "" + "viewer{" + ACCT + "} repository(owner:$o,name:$n){pullRequest(number:$p){"
+                 "url headRefName author{" + ACCT + "} " + " ".join(LISTS[k] % "" for k in LISTS) + "}}}", **base)
+    acting = acct(data.get("viewer"))
+    if not acting or acting["id"] is None:
+        raise Incomplete("no-acting-account")
+    p = pull_request(data)
+    lists = {k: read_list(p, k) for k in LISTS}
+
+    def fetch_list(key):
+        def fetch(after):
+            q = HEAD % ",$after:String!" + "repository(owner:$o,name:$n){pullRequest(number:$p){" + LISTS[key] % ",after:$after" + "}}}"
+            return read_list(pull_request(query(session, q, after=after, **base)), key)
+        return fetch
+
+    threads = follow(*lists["reviewThreads"], fetch_list("reviewThreads"), limit)
+    thread_comments = []
+    for t in threads:
+        nodes, info = read_list(t, "comments")
+
+        def fetch(after, tid=t.get("id")):
+            q = ("query($t:ID!,$after:String!){node(id:$t){... on PullRequestReviewThread{"
+                 + THREAD_COMMENTS % ",after:$after" + "}}}")
+            node = query(session, q, t=tid, after=after).get("node")
+            if not isinstance(node, dict):
+                raise Incomplete("null-node")
+            return read_list(node, "comments")
+        thread_comments.append(follow(nodes, info, fetch, limit))
+    reviews = follow(*lists["reviews"], fetch_list("reviews"), limit)
+    comments = follow(*lists["comments"], fetch_list("comments"), limit)
+    return p, acting, threads, thread_comments, reviews, comments
+
+
+def build(p, acting, threads, thread_comments, reviews, comments, handled):
+    owner = acct(p.get("author"))
+    recs = []  # (record, container) in the order of the read
+    th = []
+    for t, cs in zip(threads, thread_comments):
+        rs = [record("thread", c, t.get("id")) for c in cs]
+        th.append((t, rs))
+        recs += rs
+    rv = [record("review", n) for n in reviews]
+    tc = [record("comment", n) for n in comments]
+    recs += rv + tc
+
+    answered, own = set(), set()
+    for r in recs:  # flowy's own replies, by the acting account: never feedback, and they close what they name
+        if r["author"] and r["author"]["id"] == acting["id"]:
+            ids = marker_ids(r["body"])
+            if ids:
+                own.add(r["id"])
+                answered.update(ids)
+
+    def is_open(r):
+        return r["id"] not in own and str(r["id"]) not in handled and str(r["id"]) not in answered
+
+    def from_owner(r):  # the developer's own notes are not feedback, unless they ask the fixer
+        return bool(owner) and bool(r["author"]) and r["author"]["login"] == owner["login"] and not FIX.match(r["body"])
+
+    def entry(r, open_):
+        return {"id": str(r["id"]), "author": login(r["author"]), "body": r["body"], "at": r["created_at"],
+                "open": open_, "author_id": r["author"]["id"] if r["author"] else None,
+                "author_type": r["author"]["type"] if r["author"] else None,
+                "association": r["association"], "edited_at": r["edited_at"], "editors": r["editors"],
+                "editors_complete": r["editors_complete"], "revision": r["revision"], "url": r["url"]}
+
+    def make(kind, rs, **extra):
+        opens = [r for r in rs if is_open(r)]
+        ids = [str(r["id"]) for r in opens]
+        newest = max(r["id"] for r in opens)
+        item = {"kind": kind, "id": f"{newest}-{hashlib.sha256(','.join(ids).encode()).hexdigest()[:6]}",
+                "comment_ids": ids}
+        item.update(extra)
+        item["comments"] = [entry(r, is_open(r)) for r in rs]
+        return item
+
+    items = []
+    for t, rs in th:
+        if t.get("isResolved") or not rs or not any(is_open(r) for r in rs):
+            continue
+        first = t["comments"]["nodes"][0] if t["comments"]["nodes"] else {}
+        items.append(make("thread", rs, reply_to=rs[0]["id"], thread_id=t.get("id"), path=t.get("path"),
+                          line=t.get("line") or t.get("originalLine"), outdated=bool(t.get("isOutdated")),
+                          hunk=(first.get("diffHunk") or "")[-800:], url=rs[0]["url"]))
+    for r, n in zip(rv, reviews):
+        if n.get("state") == "APPROVED" or not r["body"].strip() or not is_open(r) or from_owner(r):
+            continue  # approvals (with or without a summary) need no answer
+        items.append(make("review", [r], state=n.get("state"), url=r["url"]))
+    for r in tc:
+        if is_open(r) and not from_owner(r):
+            items.append(make("comment", [r], url=r["url"]))
+    return items, owner
+
+
+def render(pr, branch, items):
+    md = [f"# Open PR feedback: #{pr} ({branch})", ""]
+    for i, it in enumerate(items, 1):
+        where = ""
+        if it["kind"] == "thread":
+            where = " `" + f"{it['path']}:{it['line']}" + "`" + (" (outdated)" if it["outdated"] else "")
+        md.append(f"## C{i} · {it['kind']} · id {it['id']}{where}")
+        if it["kind"] == "thread" and it["hunk"]:
+            md += ["```diff", it["hunk"], "```"]
+        for c in it["comments"]:
+            mark = "" if c["open"] else " (already answered)"
+            md.append(f"**{c['author']}** ({(c['at'] or '')[:16]}){mark}: " + c["body"].strip().replace("\n", "\n> "))
+        md.append("")
+    return "\n".join(md)
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit(f"usage: {NAME} <pr> <task-dir>")
+    pr, task = sys.argv[1], pathlib.Path(sys.argv[2])
+    if not re.fullmatch(r"[0-9]+", pr):
+        sys.exit(f"{NAME}: the PR number must be digits")
+    out = task / "pr"
+    out.mkdir(parents=True, exist_ok=True)
+    write_marker(out, pr, "not-finished")  # before the first request: no path leaves old feedback behind
+    try:
+        handled = set(json.loads((out / "handled.json").read_text())) if (out / "handled.json").exists() else set()
+    except (ValueError, OSError):
+        sys.exit(f"{NAME}: cannot read {out / 'handled.json'}")
+    limit = page_limit(os.environ.get("FLOWY_TEST_PAGE_LIMIT"))
+    try:
+        try:
+            repo = gh(task, ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]).strip()
+            if repo.count("/") != 1:
+                raise Incomplete("bad-answer")
+            owner, name = repo.split("/")
+            p, acting, threads, tcs, reviews, comments = read_all(task, pr, owner, name, limit)
+            items, pr_owner = build(p, acting, threads, tcs, reviews, comments, handled)
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError) as e:
+            raise Incomplete("bad-answer", f"{NAME}: unexpected answer ({type(e).__name__})")
+    except Incomplete as e:
+        write_marker(out, pr, e.reason)
+        print(f"incomplete read: {e.reason}", file=sys.stderr)
+        if e.detail:
+            print(e.detail, file=sys.stderr)
+        sys.exit(3)
+    branch = p.get("headRefName")
+    write_atomic(out / "comments.md", render(pr, branch, items))
+    write_atomic(out / "comments.json", json.dumps(
+        {"complete": True, "reason": None, "pr": pr, "repo": repo, "url": p.get("url"), "branch": branch,
+         "owner": login(pr_owner), "pr_owner": pr_owner, "acting": acting, "items": items, "withheld": []}, indent=1))
+    print(f"{len(items)} open items ({sum(i['kind'] == 'thread' for i in items)} threads) -> {out / 'comments.md'}")
+
+
+if __name__ == "__main__":
+    main()

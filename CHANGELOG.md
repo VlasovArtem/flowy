@@ -6,8 +6,11 @@
 - Add `bin/flowy-unittest-json`, which prints `unittest` results as `go test -json`-shaped events with a `FailureKind`.
 - `flowy workspace add` proposes `json` for the Go unit and integration commands; the implementer's stubs return errors and never panic.
 - Accept ADR 0006.
+- `flowy-pr-comments` reads every page of review threads, reviews and comments, or says it did not (`comments.json` has `complete` and `reason`, exit 3, and no old feedback stays beside an incomplete read).
+- `flowy-pr-post` answers exactly the comments handed over: one reply per item, ending with a `<!-- flowy-reply ids -->` marker, so a second reply in a thread is posted and a lost confirmation is not answered twice.
 
 ### Upgrade
+- A /flowy-pr-fixer round in progress must be started again (the format of pr/comments.json changed).
 - Add `json` to `commands.unit` (and `commands.integration`) in `flowy.yaml` to enable `red`, e.g. `go test -json {pkgs} -race -short` or `python3 ~/git/flowy/bin/flowy-unittest-json {pkgs}`.
 
 ## 0.9.0 - 2026-12-09

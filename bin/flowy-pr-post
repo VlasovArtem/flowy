@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """flowy-pr-post <pr> <task-dir> : post the approved replies from <task-dir>/pr/replies.json
-([{"id": "...", "kind": "thread|review|comment", "reply_to": 123, "body": "...", "approved": true}])
-and add the item ids plus the new comment ids to handled.json. Never resolves threads."""
+([{"id": "<item id of comments.json>", "kind": "thread|review|comment", "reply_to": 123, "body": "...", "approved": true}])
+and add the item ids, the answered comment ids and the new comment ids to handled.json. Only items of a complete
+read of this PR (comments.json) are answered; the thread to answer comes from the item and every reply ends with
+the marker `<!-- flowy-reply <answered ids> -->`. Never resolves threads."""
 import json, os, sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from flowy_github import GitHubError, run_gh  # noqa: E402
@@ -26,8 +28,23 @@ def gh(task, args, internal_api=False):
         first = next((l for l in (r.stderr or "").splitlines() if l.strip()), "")
         sys.exit(f"{pathlib.Path(sys.argv[0]).name}: gh {' '.join(args[:2])} failed (exit {r.returncode}): {first}")
     return r.stdout
+NAME = pathlib.Path(sys.argv[0]).name
 pr, task = sys.argv[1], pathlib.Path(sys.argv[2])
 out = task / "pr"
+
+
+def refuse(why):
+    sys.exit(f"{NAME}: {why}; run flowy-pr-comments again")
+
+
+try:
+    read = json.loads((out / "comments.json").read_text())
+except (OSError, ValueError):
+    refuse("no readable comments.json")
+if not isinstance(read, dict) or read.get("complete") is not True or str(read.get("pr")) != pr \
+        or not isinstance(read.get("items"), list):
+    refuse(f"comments.json is not a complete read of PR #{pr}")
+items = {i["id"]: i for i in read["items"]}
 replies = json.loads((out / "replies.json").read_text())
 hf = out / "handled.json"
 handled = set(json.loads(hf.read_text())) if hf.exists() else set()
@@ -40,25 +57,34 @@ def save():  # atomic: an interrupted run keeps every acknowledged reply
     os.replace(tmp, hf)
 
 
-posted = 0
+posted, stale = 0, []
 for r in replies:
     if not r.get("approved") or r["id"] in handled:
         continue
+    item = items.get(r["id"])
+    if item is None:
+        stale.append(r["id"])  # its comments changed or it is not from this read
+        continue
+    closed = [item["id"], *item["comment_ids"]]
     if not r.get("body"):
-        handled.add(r["id"])
+        handled.update(closed)
         save()
         continue
-    if r["kind"] == "thread":
-        url = f"repos/{repo}/pulls/{pr}/comments/{r['reply_to']}/replies"
+    if item["kind"] == "thread":
+        url = f"repos/{repo}/pulls/{pr}/comments/{item['reply_to']}/replies"
     else:
         url = f"repos/{repo}/issues/{pr}/comments"
-    resp = gh(task, ["api", url, "-f", "body=" + r["body"]], True)
+    text = r["body"].rstrip() + "\n\n<!-- flowy-reply " + ",".join(item["comment_ids"]) + " -->"
+    resp = gh(task, ["api", url, "-f", "body=" + text], True)
     try:
         new_id = json.loads(resp)["id"]
     except (ValueError, KeyError, TypeError):
-        sys.exit("flowy-pr-post: GitHub did not return the new comment id")
-    handled.update([r["id"], str(new_id)])
+        sys.exit(f"{NAME}: GitHub did not return the new comment id")
+    handled.update([*closed, str(new_id)])
     save()
     posted += 1
-save()
 print(f"posted {posted} replies")
+if stale:
+    for i in stale:
+        print(f"{NAME}: not posted: {i} (not an item of the last read)", file=sys.stderr)
+    sys.exit(f"{NAME}: {len(stale)} reply(ies) not posted; run flowy-pr-comments again")
