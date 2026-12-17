@@ -77,6 +77,7 @@ class LinkedWorkflowTest(unittest.TestCase):
         self.engine = self.root / "engine"
         shutil.copytree(ROOT / "bin", self.engine / "bin")
         shutil.copytree(ROOT / "skills", self.engine / "skills")
+        shutil.copytree(ROOT / "adapters", self.engine / "adapters")
         self.home = self.root / "home"
         self.backup = self.home / ".codex-backup"
         self.backup.mkdir(parents=True)

@@ -11,7 +11,8 @@ Subcommands:
                                 Exit 0 only when this invocation produced a usable report.md and
                                 findings.json (revmux itself exiting 0 or 1), else 1. The summary
                                 <task-dir>/.run/revmux-<round>.json has outcome (ok | failed),
-                                reason and revmux's raw rc.
+                                reason and revmux's raw rc. With FLOWY_AGENT set the summary also records
+                                `agent` (the selector's provider); an unknown profile falls back to the level one.
 
 Config in flowy.yaml (all optional):
   review:
@@ -23,6 +24,9 @@ Config in flowy.yaml (all optional):
         standard: comprehensive
         heavy: expert
       followup_profile: final   # profile used on follow-up fix rounds (r2+ with --range)
+      profiles_by_agent:        # profile when FLOWY_AGENT overrides the agent (provider of the selector)
+        codex:                  # default for codex: codex-only (all levels and follow-ups)
+          heavy: expert-codex   # keys: fast | standard | heavy | followup
       verify_fast: false        # pass --no-verify on fast reviews unless true
       auto_exit: 3s             # TUI auto-exit delay when running in a TTY
       no_tui: false             # always pass --no-tui
@@ -124,6 +128,54 @@ def level_to_profile(level, cfg):
     if lvl not in mapping:
         sys.exit(f"flowy-review: unknown review level '{level}' (expected {' | '.join(LEVELS)})")
     return mapping[lvl]
+
+
+AGENT_DEFAULT_PROFILES = {"codex": "codex-only"}
+UNKNOWN_PROFILE = re.compile(r"unknown profile|profile\b.*\bnot found|no such profile", re.I)
+
+
+def agent_profile(level, cfg, env, followup=False):
+    """(revmux profile, provider) for a review level under the FLOWY_AGENT override.
+
+    followup=True is a follow-up fix round: the base is `review.revmux.followup_profile` (default final) and the
+    per-agent key is `followup` instead of the level.
+
+    Provider comes from the account selector (`codex`, `codex_1`); (level profile, None) without an override
+    or when the selector names no known account. `review.revmux.profiles_by_agent.<provider>.<level>` wins,
+    then the provider default (codex -> codex-only), then the level profile. Accounts: cfg["agent_accounts"]
+    (the workspace's) when present, else the global registry under env HOME."""
+    rm = cfg.get("revmux") if isinstance(cfg.get("revmux"), dict) else {}
+    base = str(rm.get("followup_profile") or "final") if followup else level_to_profile(level, cfg)
+    selector = env.get("FLOWY_AGENT")
+    if not selector:
+        return base, None
+    sys.path.insert(0, str(FL / "bin"))
+    import flowy_accounts
+    import flowy_agents
+    home = pathlib.Path(env.get("HOME") or pathlib.Path.home())
+    try:
+        accounts = flowy_accounts.workspace_accounts({"agent_accounts": cfg.get("agent_accounts") or {}}, home)
+    except (OSError, ValueError):
+        accounts = {}
+    agent = flowy_agents.provider_of(selector, accounts)
+    if agent is None:
+        return base, None
+    by_agent = rm.get("profiles_by_agent") if isinstance(rm.get("profiles_by_agent"), dict) else {}
+    levels = by_agent.get(agent) if isinstance(by_agent.get(agent), dict) else {}
+    key = "followup" if followup else level.strip().lower()
+    return str(levels.get(key) or AGENT_DEFAULT_PROFILES.get(agent) or base), agent
+
+
+def workspace_accounts_cfg(cwd=None):
+    rc, ws_dir, _ = run_capture(str(FL / "bin" / "flowy"), "ws", "dir", cwd=cwd)
+    if rc != 0 or not ws_dir:
+        return {}
+    rc, out, _ = run_capture("yq", "-o=json", ".agent_accounts // {}", str(pathlib.Path(ws_dir) / "flowy.yaml"))
+    try:
+        data = json.loads(out) if rc == 0 and out else {}
+    except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def profile_to_level(profile, cfg):
@@ -290,12 +342,15 @@ def cmd_run(args):
     round_name = args.round or next_round_name(tasks_dir / task_name)
 
     is_followup = bool(args.range and round_name != "r1")
+    agent = None
+    fallback_profile = None
     if args.profile:
         profile = args.profile
-    elif is_followup:
-        profile = str(rm_cfg.get("followup_profile") or "final")
     else:
-        profile = level_to_profile(level, cfg)
+        agent_cfg = {**cfg, "agent_accounts": workspace_accounts_cfg(repo) if os.environ.get("FLOWY_AGENT") else {}}
+        profile, agent = agent_profile(level, agent_cfg, os.environ, followup=is_followup)
+        fallback_profile = (str(rm_cfg.get("followup_profile") or "final") if is_followup
+                            else level_to_profile(level, cfg))
 
     summary_file = task_dir / ".run" / f"revmux-{round_name}.json"
     if not args.dry_run:
@@ -307,6 +362,7 @@ def cmd_run(args):
         "profile": profile,
         "task": task_name,
         "round": round_name,
+        **({"agent": agent} if agent else {}),
         "rc": None,
         "round_dir": "",
         "report_md": "",
@@ -455,7 +511,23 @@ def cmd_run(args):
     before_report, before_findings = snapshot(report_md), snapshot(findings_json)
     exit_error = None
     try:
-        rc = subprocess.run(cmd, cwd=repo).returncode
+        if agent and profile != fallback_profile:
+            # stderr is teed so an unknown profile name can be told from other failures
+            proc = subprocess.Popen(cmd, cwd=repo, stderr=subprocess.PIPE, text=True, errors="replace")
+            err_text = []
+            for line in proc.stderr:
+                sys.stderr.write(line)
+                err_text.append(line)
+            rc = proc.wait()
+            if rc not in (0, 1) and UNKNOWN_PROFILE.search("".join(err_text)):
+                print(f"flowy-review: revmux does not know profile '{profile}'; using '{fallback_profile}'",
+                      file=sys.stderr)
+                cmd[cmd.index("--profile") + 1] = fallback_profile
+                pathlib.Path(paths["task_file"]).write_text(task_md.replace(f"`{profile}`", f"`{fallback_profile}`"))
+                profile = summary["profile"] = fallback_profile
+                rc = subprocess.run(cmd, cwd=repo).returncode
+        else:
+            rc = subprocess.run(cmd, cwd=repo).returncode
         # revmux exits 1 when it has findings.
         if rc not in (0, 1):
             exit_error = ("revmux_exit", f"revmux exited with {rc}")

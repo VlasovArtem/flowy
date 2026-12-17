@@ -50,6 +50,8 @@ import argparse, json, os, pathlib, re, shlex, shutil, subprocess, sys, tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import flowy_evidence, flowy_red, flowy_scope  # noqa: E401,E402
+import flowy_github  # noqa: E402
+from flowy_github import GitHubError, run_gh  # noqa: E402
 
 
 def die(msg, code=2):
@@ -488,6 +490,30 @@ def cmd_red(ctx, kind, pkgs):
     sys.exit({flowy_red.OK: 0, flowy_red.INVALID: 1}.get(result.split(" ")[0], 3))
 
 
+def published_head(repo, branch):
+    """The head gh must use: the already pushed branch, owner-qualified when the push remote is a github.com
+    remote (host resolved as the runner does, ssh aliases included); a bare branch when the host is unknown."""
+    code, url, _ = run(["git", "remote", "get-url", "--push", "origin"], repo)
+    url = url.strip()
+    if code or flowy_github._remote_host(url) != flowy_github.GITHUB_COM:
+        return branch
+    m = (re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://(?:[^@/]*@)?[^/:]+(?::\d+)?/([^/]+)/", url)
+         or re.match(r"^(?:[^@/]+@)?[^/:]+:([^/]+)/", url))
+    return f"{m.group(1)}:{branch}" if m else branch
+
+
+def create_pr(ctx, cmd, repo, head):
+    """gh pr create under the credential of the workspace owning the task. With a configured credential --head is
+    passed (gh then neither pushes nor forks); a task outside any registered workspace falls back to FLOWY_WS, then the checkout."""
+    kw = dict(cwd=repo, allow_standalone=True, timeout=120, configured_args=["--head", head])
+    try:
+        return run_gh(cmd, feature_dir=str(ctx["feature_dir"]), task_dir=str(ctx["task_dir"]), **kw)
+    except GitHubError as e:
+        if "is not under a registered workspace" not in str(e):
+            raise
+        return run_gh(cmd, **kw)
+
+
 def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
     base = base or ctx["plan"].get("base") or ctx["task_state"].get("base") or "main"
     refuse_closed(ctx)
@@ -508,10 +534,14 @@ def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
     code, _, err = run(["git", "push", "--no-follow-tags", "-u", "origin", f"{ref}:{ref}"], repo)
     if code:
         blocked(ctx, "SHIP", "git push failed", "git push failed", err)
-    # no --head: gh takes the checked-out branch (verified above) with its fork owner
-    cmd = ["gh", "pr", "create", "--draft", "--assignee", assignee or "@me", "--base", base, "--title", title]
+    head = published_head(repo, expected)
+    cmd = ["pr", "create", "--draft", "--assignee", assignee or "@me", "--base", base, "--title", title]
     cmd += ["--body-file", body_file] if body_file else ["--body", body or ""]
-    code, out, err = run(cmd, repo)
+    try:
+        r = create_pr(ctx, cmd, repo, head)
+    except GitHubError as e:
+        blocked(ctx, "SHIP", "gh pr create failed", "gh pr create failed", e)
+    code, out, err = r.returncode, r.stdout or "", r.stderr or ""
     if code and "already exists" in err:
         out, code = err, 0  # recovery: the PR exists, take its URL from gh's message
     if code:

@@ -11,13 +11,7 @@ FORBIDDEN = {"clean", "stash", "reset", "checkout", "restore"}
 ARGS = ("--type", "test", "--scope", "x", "--ticket", "3", "--summary", "s")
 
 
-class TaskCommitTest(unittest.TestCase):
-    setUp = ts.TaskStepTest.setUp
-    step = ts.TaskStepTest.step
-    state = ts.TaskStepTest.state
-    task_state = ts.TaskStepTest.task_state
-    fake_gh = ts.TaskStepTest.fake_gh
-    clear_logs = ts.TaskStepTest.clear_logs
+class TaskCommitTest(ts.GitFixtureMixin, unittest.TestCase):
 
     # --- helpers
 
@@ -177,7 +171,7 @@ class TaskCommitTest(unittest.TestCase):
         for name, change in (("edit", lambda: self.write("a.txt", "two\n")),
                              ("delete", lambda: (self.repo / "a.txt").unlink())):
             with self.subTest(name):
-                self.setUp()
+                self.fresh()
                 self.start({"new.py": "new"})
                 self.write("new.py")
                 change()
@@ -215,7 +209,7 @@ class TaskCommitTest(unittest.TestCase):
                  directory_row, ignored_row, content_moved_outside, merge]
         for n, case in enumerate(cases):
             with self.subTest(getattr(case, "__name__", n)):
-                self.setUp()
+                self.fresh()
                 self.start({"new.py": "new", "kept.py": "changed", "gone.py": "deleted"},
                            base={"kept.py": "kept\n", "gone.py": "gone\n", ".gitignore": "*.log\n"})
                 self.write("new.py")
@@ -256,7 +250,7 @@ class TaskCommitTest(unittest.TestCase):
 
         for case in (wrong_branch, protected_in_plan, scope_block, workspace_config, repo_not_found):
             with self.subTest(case.__name__):
-                self.setUp()
+                self.fresh()
                 repo = case()
                 state, old = (self.feature / "state.json").read_bytes(), self.head()
                 self.assert_blocked(self.run_commit(repo))
@@ -266,7 +260,7 @@ class TaskCommitTest(unittest.TestCase):
     def test_hook_failure_restores_index(self):
         for linked in (False, True):
             with self.subTest(linked_worktree=linked):
-                self.setUp()
+                self.fresh()
                 self.start({"new.py": "new", "a.txt": "changed"})
                 if linked:
                     self.git("switch", "-q", "main")
@@ -334,7 +328,7 @@ class TaskCommitTest(unittest.TestCase):
         for case, named in ((no_section, None), (header_only, None), (bad_row, "src/*.py"),
                             (directory_row, "pkg"), (ignored_file, "x.log")):
             with self.subTest(case.__name__):
-                self.setUp()
+                self.fresh()
                 self.start({"new.py": "new"}, base={".gitignore": "*.log\n"})
                 self.write("new.py")
                 case()
@@ -376,7 +370,7 @@ class TaskCommitTest(unittest.TestCase):
             self.assertEqual(self.untracked(), {"unrelated.txt"})
         for name in ("kept.py", "kept.log"):  # the second one is ignored once it is untracked
             with self.subTest("git rm --cached", name=name):
-                self.setUp()
+                self.fresh()
                 self.start({name: "deleted"}, base={name: "kept\n", ".gitignore": "*.log\n"})
                 self.git("rm", "-q", "--cached", name)
                 old = self.head()
@@ -408,7 +402,7 @@ class TaskCommitTest(unittest.TestCase):
             self.git("mv", "old.py", "moved.py")
             self.assert_blocked_untouched("moved.py")
         with self.subTest("plain mv"):
-            self.setUp()
+            self.fresh()
             self.start({"old.py": "deleted"}, base={"old.py": "old\n"})
             (self.repo / "old.py").rename(self.repo / "moved.py")
             self.write("scratch.txt", "content git has never seen\n")
@@ -416,7 +410,7 @@ class TaskCommitTest(unittest.TestCase):
             self.assert_blocked_untouched("old.py", "moved.py")
             self.assertEqual(self.git("count-objects", "-v").stdout, objects)
         with self.subTest("empty files are not a rename"):
-            self.setUp()
+            self.fresh()
             self.start({"empty.py": "deleted"}, base={"empty.py": ""})
             (self.repo / "empty.py").unlink()
             self.write("other-empty", "")
@@ -428,7 +422,7 @@ class TaskCommitTest(unittest.TestCase):
         for name, remove in (("unstaged", lambda: (self.repo / "gone.py").unlink()),
                              ("staged", lambda: self.git("rm", "-q", "gone.py"))):
             with self.subTest(name):
-                self.setUp()
+                self.fresh()
                 self.start({"gone.py": "changed"}, base={"gone.py": "gone\n"})
                 remove()
                 self.assert_blocked_untouched("gone.py")
@@ -469,7 +463,7 @@ class TaskCommitTest(unittest.TestCase):
 
         for case in (merge, cherry_pick, revert, squash_conflict, rebase):
             with self.subTest(case.__name__):
-                self.setUp()
+                self.fresh()
                 self.start({"clash.py": "changed", "new.py": "new"})
                 self.write("new.py")
                 marker = case()
