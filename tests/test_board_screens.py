@@ -2336,6 +2336,15 @@ class NarrowLayoutTest(BoardCase):
                     self.assertEqual(app.screen.query_one("#files").region.y,
                                      app.screen.query_one("#facts").region.y)
 
+    @staticmethod
+    def title_width(app):
+        t = table(app)
+        return t.columns[list(t.columns)[1]].get_render_width(t)
+
+    def assert_title_fits(self, app):
+        t = table(app)
+        self.assertLessEqual(self.title_width(app), t.size.width)
+
     async def test_resize_switches_layout_keeps_state(self):
         spec = {"alpha": {"feat": {}, "other": {}}, "beta": {"feat": {}}}
         with workspaces(spec):
@@ -2345,18 +2354,21 @@ class NarrowLayoutTest(BoardCase):
                 await highlight(pilot, "beta")
                 self.assertTrue(app.has_class("-narrow"))
                 self.assertGreaterEqual(app.screen.query_one("#panel").region.y, table(app).region.bottom)
+                self.assert_title_fits(app)
+                narrow_title = self.title_width(app)
                 await pilot.resize_terminal(80, 30)
                 await settle(pilot)
                 self.assertFalse(app.has_class("-narrow"))
                 self.assertEqual(app.screen.query_one("#panel").region.width, 40)
                 self.assertEqual(table(app).cursor_row, table(app).get_row_index("beta"))
+                self.assert_title_fits(app)
+                self.assertNotEqual(self.title_width(app), narrow_title)  # refilled for the new width
                 await pilot.resize_terminal(79, 30)
                 await settle(pilot)
                 self.assertTrue(app.has_class("-narrow"))
                 self.assertEqual(table(app).cursor_row, table(app).get_row_index("beta"))
-                t = table(app)
-                title = t.columns[list(t.columns)[1]].get_render_width(t)
-                self.assertLessEqual(title, t.size.width)
+                self.assert_title_fits(app)
+                self.assertEqual(self.title_width(app), narrow_title)
         with workspaces({"alpha": {"feat": {"needs": [board_need(options=["Soft", "Hard"])]}}}):
             async with board.Board().run_test(size=(79, 30)) as pilot:
                 await open_inbox(pilot)
@@ -2426,6 +2438,89 @@ class NarrowLayoutTest(BoardCase):
                 await open_feature(pilot)
                 self.assertEqual(screen_name(pilot.app), "FeatureScreen")
                 self.assertEqual(layout_overflow(pilot.app, 45), [])
+
+    # ---------- review round 1 ----------
+    async def test_feature_narrow_keeps_task_rows(self):
+        """AC-12: the card and the key chips leave the task table at least 3 rows, also at 30+ rows and with an open need."""
+        for size in ((45, 30), (79, 30), (40, 20)):
+            with self.subTest(size=size), workspaces(self.FEATURE_SPEC):
+                async with board.Board().run_test(size=size) as pilot:
+                    await open_feature(pilot)
+                    app = pilot.app
+                    self.assertEqual(screen_name(app), "FeatureScreen")
+                    self.assertGreaterEqual(table(app).region.height - 1, 3)
+                    self.assertFalse(app.screen.query_one("#chips").display)
+                    self.assertTrue(app.screen.query_one("#hint").display)
+                    self.assertEqual(len({c.region.x for c in app.screen.query_one("#card").children}), 1)
+        with workspaces(self.FEATURE_SPEC):  # wide and tall: the chips stay; a resize on the screen switches them
+            async with board.Board().run_test(size=(120, 40)) as pilot:
+                await open_feature(pilot)
+                self.assertTrue(pilot.app.screen.query_one("#chips").display)
+                await pilot.resize_terminal(79, 40)
+                await settle(pilot)
+                self.assertFalse(pilot.app.screen.query_one("#chips").display)
+                self.assertGreaterEqual(table(pilot.app).region.height - 1, 3)
+                await pilot.resize_terminal(120, 40)
+                await settle(pilot)
+                self.assertTrue(pilot.app.screen.query_one("#chips").display)
+
+    async def test_workspaces_narrow_table_rows(self):
+        """AC-1/AC-7: the table itself (not #main) shows at least 5 rows; the legend does not take them."""
+        spec = {f"ws{i}": {"feat": {}} for i in range(6)}
+        for size in ((45, 24), (40, 20)):
+            with self.subTest(size=size), workspaces(spec):
+                async with board.Board().run_test(size=size) as pilot:
+                    await settle(pilot)
+                    app = pilot.app
+                    t = table(app)
+                    self.assertGreaterEqual(t.region.height - 1, 5)
+                    self.assertGreaterEqual(app.screen.query_one("#panel").region.height, 3)
+                    self.assertLessEqual(app.screen.query_one("#panel").region.bottom, size[1])
+                    self.assertFalse(app.screen.query_one("#legend").display)
+        with workspaces(spec):  # wide: the legend stays
+            async with board.Board().run_test(size=(120, 40)) as pilot:
+                await settle(pilot)
+                self.assertTrue(pilot.app.screen.query_one("#legend").display)
+
+    async def test_resize_under_pushed_screen_restyles_screens_below(self):
+        """A resize while a screen is pushed must not leave the screens below in the old layout after esc."""
+        spec = {"alpha": {"feat": {"needs": [board_need(options=["Soft", "Hard"])]}}}
+        for first, second, stacked_after in (((80, 30), (60, 30), True), ((60, 30), (80, 30), False)):
+            with self.subTest(first=first), workspaces(spec):
+                async with board.Board().run_test(size=first) as pilot:
+                    await open_inbox(pilot)
+                    app = pilot.app
+                    await pilot.resize_terminal(*second)
+                    await settle(pilot)
+                    await pilot.press("escape")
+                    await settle(pilot)
+                    self.assertEqual(screen_name(app), "WorkspacesScreen")
+                    panel, t = app.screen.query_one("#panel"), table(app)
+                    if stacked_after:
+                        self.assertGreaterEqual(panel.region.y, t.region.bottom)
+                    else:
+                        self.assertEqual(panel.region.width, 40)
+                        self.assertEqual(panel.region.y, app.screen.query_one("#main").region.y)
+
+    async def test_status_does_not_starve_crumbs(self):
+        with workspaces({"alpha": {"feat": {}}}):
+            async with board.Board().run_test(size=(45, 24)) as pilot:
+                await settle(pilot)
+                crumbs, status = header(pilot.app).query_one("#crumbs"), header(pilot.app).query_one("#status")
+                self.assertGreaterEqual(crumbs.region.width, status.region.width)
+
+    async def test_inbox_rows_fit_narrow_list(self):
+        """The item's two lines are cut to the list's width, so the age and marker are not clipped."""
+        need = board_need(text="a rather long question about deleting the rows of the table?")
+        with workspaces({"alpha": {"a-long-feature-name": {"needs": [need]}}}):
+            async with board.Board().run_test(size=(45, 24)) as pilot:
+                await open_inbox(pilot)
+                app = pilot.app
+                t = table(app)
+                key = next(k for k in keys(app) if k.startswith("n:"))
+                lines = rendered(t.get_row(key)[0]).plain.split("\n")
+                self.assertLessEqual(max(cell_len(line) for line in lines), t.size.width - 2)
+                self.assertRegex(lines[1], r"\d+[smhd]")
 
     def test_readme_documents_narrow(self):
         text = (ROOT / "README.md").read_text(encoding="utf-8")

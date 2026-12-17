@@ -34,7 +34,7 @@ HINT = "p plan · s specs · S sync now · a add task · e revise plan · f orch
 CHIPS = (("p", "review plan"), ("s", "specs"), ("S", "sync now"), ("a", "add task"), ("e", "revise plan"),
          ("f", "orchestrator session"), ("R", "release"), ("D", "dependencies"), ("x", "close task"), ("X", "close feature"))
 CARD = ("issue", "orchestrator", "tasks", "cost", "phase", "updated")
-SHORT = 30  # below this height the chips collapse to one hint line
+SHORT = 30  # below this height, or on a narrow terminal, the chips collapse to one hint line
 
 
 class FeatureScreen(FeatureScreenBase, BoardScreen):
@@ -110,11 +110,18 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
                 "updated": esc(info["updated"])}
         for name, value in card.items():
             self.query_one(f"#card-{name}", Static).update(rich_text(value))
-        short = self.app.size.height < SHORT
+        self.fit_card()
+        short = self.app.size.height < SHORT or self.app.has_class("-narrow")
         self.query_one("#chips").display = not short
         self.query_one("#hint").display = short
         self.fill(*self.rows())
         self.show_change()
+
+    def fit_card(self) -> None:
+        """On a narrow terminal the one-column card drops its last pair, so the task table keeps its rows."""
+        narrow = self.app.has_class("-narrow")
+        for widget in self.query_one("#card").children[-2:]:  # the last pair: label and value
+            widget.display = not narrow
 
     def show_change(self) -> None:
         box = self.query_one("#change", Static)

@@ -106,13 +106,15 @@ class FlowyScreen(Screen):
     """A screen that rebuilds from the app's model when it resumes."""
 
     def on_screen_resume(self) -> None:
+        # a resize while a screen above was shown changed the app's -narrow class; restyle this one before it fills
+        self.update_node_styles(animate=False)
         self.refresh_data()
 
     def refresh_data(self) -> None:
         raise NotImplementedError
 
     def on_resize(self, event: events.Resize) -> None:
-        """Textual sends a resize to the screens, not the app: the app's narrow class follows from here."""
+        """Textual forwards the app's Resize to the screens: the app's narrow class follows from here."""
         fit = getattr(self.app, "fit_layout", None)
         if fit:
             fit(event.size.width)
