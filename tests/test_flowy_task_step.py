@@ -719,6 +719,142 @@ class TaskStepTest(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertEqual((self.feature / "state.json").read_text(), before)
 
+    # --- workspace GitHub credential
+
+    def register_workspace(self, token_cmd=True):
+        """Copy the engine, register workspace `owner` (repo = self.repo) and a stale `stale` one, move the feature into
+        `owner`, and replace the fake git/gh with logging ones. Returns the copied flowy-task-step."""
+        home = self.root / "flowyhome"
+        if not home.exists():
+            shutil.copytree(BIN, home / "bin")
+            for name in ("owner", "stale"):
+                (home / "workspaces" / name / "features").mkdir(parents=True)
+            stale_repo = self.root / "stale-repo"
+            stale_repo.mkdir()
+            git(stale_repo, "init", "-q", "-b", "main")
+            write_executable(self.root / "owner-token.sh",
+                             f'n=$(cat "{self.root}/count" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "{self.root}/count"\n'
+                             f'if [ "$(cat "{self.root}/fail-at" 2>/dev/null)" = "$n" ]; then\n'
+                             "  echo SENSITIVE-OUT; echo SENSITIVE-ERR >&2; exit 1\nfi\n"
+                             'echo "tok-owner-$n"\n')
+            write_executable(self.root / "stale-token.sh", "echo tok-stale-1\n")
+            (home / "workspaces" / "stale" / "flowy.yaml").write_text(
+                f"repo: {stale_repo}\ngithub:\n  token_cmd: {self.root}/stale-token.sh\n")
+            shutil.move(str(self.feature), str(home / "workspaces" / "owner" / "features" / "demo"))
+            self.feature = home / "workspaces" / "owner" / "features" / "demo"
+            self.task = self.feature / "tasks" / "3"
+            write_executable(self.bindir / "git",
+                             f'if [ "$1" = "push" ]; then echo "$*|$KEEP|$GH_TOKEN" >> "{self.push_log}"; fi\n'
+                             f'exec "{REAL_GIT}" "$@"\n')
+            write_executable(self.bindir / "gh",
+                             f'echo "$GH_TOKEN|$(pwd -P)|$*" >> "{self.gh_log}"\n'
+                             'case "$SHIP_GH" in\n'
+                             '  exists) echo "a pull request for branch \\"x\\" already exists:" >&2; '
+                             'echo https://github.com/o/r/pull/79 >&2; exit 1;;\n'
+                             '  leak) echo "out $GH_TOKEN"; echo "boom $GH_TOKEN" >&2; exit 1;;\n'
+                             '  fail) echo "boom: no auth" >&2; exit 1;;\n'
+                             "esac\necho https://github.com/o/r/pull/77\n")
+        github = f"github:\n  token_cmd: {self.root}/owner-token.sh\n" if token_cmd else ""
+        (home / "workspaces" / "owner" / "flowy.yaml").write_text(f"repo: {self.repo}\ngit:\n  base: main\n{github}")
+        self.env.update(KEEP="kept", GH_HOST="github.com", FLOWY_WS="stale", GH_TOKEN="")
+        return home / "bin" / "flowy-task-step"
+
+    def ship_from_elsewhere(self, script, **extra):
+        outside = self.root / "outside"
+        outside.mkdir(exist_ok=True)
+        r = subprocess.run([str(script), "ship", "--task-dir", str(self.task), "--repo", str(self.repo), "--no-cost"],
+                           cwd=outside, env={**self.env, **extra}, capture_output=True, text=True, timeout=60)
+        return r.returncode, r.stdout, r.stderr
+
+    def gh_entries(self):
+        return [line.split("|", 2) for line in self.calls(self.gh_log)]
+
+    @unittest.skipUnless(HAS_YQ, "yq is required")
+    def test_ship_uses_workspace_token_and_preserves_pr_recovery(self):
+        self._on_task_branch_with_commit()
+        # unconfigured workspace: native argv, no head override, no credential
+        script = self.register_workspace(token_cmd=False)
+        code, out, err = self.ship_from_elsewhere(script, SHIP_GH="fail")
+        self.assertEqual(code, 1, out + err)
+        (token, cwd, argv), = self.gh_entries()
+        self.assertEqual((token, cwd), ("", str(self.repo)))
+        self.assertEqual(argv.rstrip(), "pr create --draft --assignee @me --base main --title Demo step --body")
+        self.state("task", "3", "stage=implementation", "note=")
+        self.clear_logs()
+
+        # configured: the owner's credential, in the selected checkout, with an explicit published head
+        script = self.register_workspace(token_cmd=True)
+        code, out, err = self.ship_from_elsewhere(script, SHIP_GH="exists")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("SHIP-OK pr=79", out)
+        t = self.task_state()
+        self.assertEqual((t["stage"], t["pr"]), ("pr-review", 79))
+        (token, cwd, argv), = self.gh_entries()
+        self.assertEqual(token, "tok-owner-1")
+        self.assertNotIn("stale", token)
+        self.assertEqual(cwd, str(self.repo))
+        words = argv.split()
+        self.assertEqual(words[:2], ["pr", "create"])
+        self.assertIn("--draft", words)
+        self.assertEqual(words[words.index("--assignee") + 1], "@me")
+        self.assertEqual(words[words.index("--base") + 1], "main")
+        head = words[words.index("--head") + 1]
+        self.assertEqual(head, BRANCH)  # the fixture's origin is a local path: no owner to qualify with
+        self.assertNotIn("tok-owner", argv)
+        # git push keeps the caller's environment and never sees the workspace credential
+        (push,) = self.calls(self.push_log)
+        self.assertTrue(push.endswith("|kept|"), push)
+        self.assertNotIn("tok-", push)
+
+    def test_published_head_qualifies_github_origins_with_the_push_owner(self):
+        import importlib.machinery, importlib.util, unittest.mock
+        loader = importlib.machinery.SourceFileLoader("flowy_task_step_mod", str(BIN / "flowy-task-step"))
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(mod)
+        fake_ssh = self.root / "sshbin"
+        fake_ssh.mkdir()
+        write_executable(fake_ssh / "ssh", "echo hostname github.com\n")
+        env = {**os.environ, "PATH": f"{fake_ssh}{os.pathsep}{os.environ['PATH']}"}
+        cases = [("https://github.com/acme/repo.git", "acme"),
+                 ("git@github.com:acme/repo.git", "acme"),
+                 ("ssh://git@github.com:22/acme/repo.git", "acme"),
+                 ("ssh://git@ssh.github.com:443/acme/repo.git", "acme"),
+                 ("git@github-work:acme/repo.git", "acme"),  # ssh alias resolving to github.com
+                 ("https://gitlab.example.com/acme/repo.git", None),
+                 (str(self.origin), None)]
+        for url, owner in cases:
+            with self.subTest(url=url), unittest.mock.patch.dict(os.environ, env):
+                git(self.repo, "remote", "set-url", "origin", "https://github.com/fetch-owner/repo.git")
+                git(self.repo, "remote", "set-url", "--push", "origin", url)
+                want = f"{owner}:{BRANCH}" if owner else BRANCH
+                self.assertEqual(mod.published_head(self.repo, BRANCH), want)
+
+    @unittest.skipUnless(HAS_YQ, "yq is required")
+    def test_ship_blocked_note_is_safe_when_token_lookup_fails(self):
+        self._on_task_branch_with_commit()
+        script = self.register_workspace(token_cmd=True)
+        (self.root / "fail-at").write_text("1")
+        code, out, err = self.ship_from_elsewhere(script)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("SHIP-BLOCKED", out)
+        t = self.task_state()
+        self.assertEqual(t["stage"], "blocked")
+        self.assertRegex(t["note"], r"owner")
+        self.assertRegex(t["note"], r"token_cmd")
+        for text in (t["note"], out, err, (self.feature / "state.md").read_text()):
+            self.assertNotIn("SENSITIVE", text)
+        self.assertEqual(self.gh_entries(), [])
+        # gh echoing the credential on failure: the note, output and state stay clean
+        (self.root / "fail-at").unlink()
+        self.state("task", "3", "stage=implementation", "note=")
+        code, out, err = self.ship_from_elsewhere(script, SHIP_GH="leak")
+        self.assertEqual(code, 1, out + err)
+        t = self.task_state()
+        self.assertEqual(t["stage"], "blocked")
+        for text in (t["note"], out, err, (self.feature / "state.json").read_text(),
+                     (self.feature / "state.md").read_text()):
+            self.assertNotRegex(text, r"tok-owner")
+
 
 if __name__ == "__main__":
     unittest.main()
