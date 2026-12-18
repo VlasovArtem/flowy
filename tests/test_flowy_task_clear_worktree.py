@@ -1,5 +1,6 @@
 """Tests for `flowy-task-step clear-worktree` (remove a finished task's git worktree, keep its branch)."""
 import json
+import os
 import shutil
 import subprocess
 import unittest
@@ -67,7 +68,9 @@ class ClearTest(Fixture, unittest.TestCase):
         self.add_worktree()
         (self.w / "mine.txt").write_text("mine\n")
         before = self.task_state()
-        self.assert_refused(self.clear(), before, "dirty")
+        r = self.clear()
+        self.assert_refused(r, before, "dirty")
+        self.assertIn("CLEAR-BLOCKED dirty", r.stdout)
         self.assertEqual((self.w / "mine.txt").read_text(), "mine\n")
 
     def test_force_removes_dirty(self):
@@ -92,6 +95,47 @@ class ClearTest(Fixture, unittest.TestCase):
             with self.subTest(extra=extra):
                 self.assert_refused(self.clear(*extra), before, "not a worktree")
                 self.assertEqual((other / "keep.txt").read_text(), "keep\n")
+
+    def test_clean_submodule_refusal_offers_force(self):
+        self.add_worktree()
+        lib = self.t / "lib"
+        git(self.t, "init", "-q", str(lib))
+        git(lib, "commit", "-q", "--allow-empty", "-m", "lib")
+        git(self.w, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib), "lib")
+        git(self.w, "commit", "-q", "-m", "add lib")
+        before = self.task_state()
+        r = self.clear()
+        self.assert_refused(r, before, "submodules")
+        self.assertTrue(r.stdout.startswith("CLEAR-BLOCKED dirty"), r.stdout)
+        self.assertTrue(self.w.is_dir())
+        self.assert_cleared(self.clear("--force"))
+
+    def test_failure_with_force_is_an_error(self):
+        self.add_worktree()
+        git(self.repo, "worktree", "lock", str(self.w))
+        before = self.task_state()
+        r = self.clear("--force")
+        self.assert_refused(r, before, "git worktree remove failed")
+        self.assertNotIn("CLEAR-BLOCKED", r.stdout)
+        self.assertTrue(self.w.is_dir())
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores directory permissions")
+    def test_partial_removal_reports_residual_path(self):
+        self.add_worktree()
+        kept = self.w / "kept"
+        kept.mkdir()
+        (kept / "f.txt").write_text("f\n")
+        git(self.w, "add", "kept/f.txt")
+        git(self.w, "commit", "-q", "-m", "add f")
+        kept.chmod(0o500)
+        self.addCleanup(lambda: kept.exists() and kept.chmod(0o700))
+        before = self.task_state()
+        r = self.clear()
+        self.assert_refused(r, before, "partially removed")
+        self.assertIn(str(self.w.resolve()), r.stderr)
+        self.assertNotIn("CLEAR-BLOCKED", r.stdout)
+        self.assertNotIn(self.w.resolve(), self.worktree_list())
+        self.assertTrue((kept / "f.txt").exists())
 
     def test_no_recorded_worktree_noop(self):
         self.set_stage("merged")

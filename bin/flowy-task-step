@@ -23,6 +23,9 @@ Prints the result of each call; branch, ship and state record progress in state.
       the text of the open start-task request <rid> as a fenced data block for the coordinator brief (nothing when
       it has none); exit 1 when the request does not exist, is not start-task, is not open or is for another task;
       never writes state
+  flowy-task-step clear-worktree --task-dir <dir> [--force]
+      remove the recorded worktree of a merged, released or closed task and clear tasks.<n>.worktree; the branch is
+      kept. The path must be in `git worktree list`; a missing directory is pruned. Never marks the task blocked
   flowy-task-step gate --task-dir <dir> [--base B] [--repo DIR]
       which required checks have no full pass on the current code: `GATE-OK tree=<sha>` (exit 0) or
       `GATE-BLOCKED <steps>` and one reason per step (exit 1), then `left <path>` lines; never writes state
@@ -53,6 +56,12 @@ red results: `RED-OK` (exit 0), `RED-INVALID <build|error|regress|passes|missing
 (exit 3; no json command, no new tests, no packages, unreadable output, ...). The test output goes to
 <task-dir>/validate/logs/red-<kind>-*.log. red exits on a closed task as commit does: exit 1, `task <n> is closed` on
 stderr and no RED- line.
+
+clear-worktree results (exit 0): `no worktree`, `worktree removed: <path>` or `worktree missing, record cleared:
+<path>`. Without --force, uncommitted changes give `CLEAR-BLOCKED dirty worktree` and a `git worktree remove` refusal
+gives `CLEAR-BLOCKED dirty worktree: <git's reason>` (stdout, exit 1); the board then offers --force. Other failures
+exit 1 on stderr, including a partial removal (registration gone, files left at the named path, not deleted). It runs
+on a closed task.
 """
 import argparse, json, os, pathlib, re, shlex, shutil, subprocess, sys, tempfile, time
 
@@ -860,7 +869,16 @@ def cmd_clear_worktree(ctx, force):
             sys.exit(1)
     code, _, err = run(["git", "worktree", "remove", *(["--force"] if force else []), str(path)], repo)
     if code:
-        die(f"git worktree remove failed: {short_err(err)}", 1)
+        reason = short_err(err)
+        after, _ = worktrees(repo)
+        if after is not None and path.exists():
+            if path not in after:
+                die(f"worktree partially removed: git dropped its registration but files remain at {path} "
+                    f"({reason})", 1)
+            if not force:  # git's own refusals, e.g. a populated submodule with a clean status
+                print(f"CLEAR-BLOCKED dirty worktree: {reason}")
+                sys.exit(1)
+        die(f"git worktree remove failed: {reason}", 1)
     set_state(ctx, "worktree=")
     print(f"worktree removed: {path}")
 

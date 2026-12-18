@@ -256,8 +256,11 @@ class TaskScreen(FeatureScreenBase):
             self.warn(output or "worktree cleared", "information")
             self.app.action_refresh()
         elif not force and "CLEAR-BLOCKED dirty" in done.stdout and self.app.screen is self:
-            self._confirm_clear("The worktree has uncommitted changes. Force remove?",
-                                [self.task().get("worktree") or "", "Uncommitted changes are lost."],
+            reason = done.stdout.partition("CLEAR-BLOCKED dirty worktree:")[2].strip()
+            title = "git refused to remove the worktree" if reason else "The worktree has uncommitted changes"
+            self._confirm_clear(f"{title}. Force remove?",
+                                [self.task().get("worktree") or "", *([reason] if reason else []),
+                                 "Uncommitted changes are lost."],
                                 "force remove", force=True)
         else:
             self.warn(f"worktree not cleared: {output or f'exit {done.returncode}'}", "error")

@@ -1,4 +1,5 @@
 """The Task screen's worktree fact and the "clear worktree" action (tui/screens/task.py)."""
+import pathlib
 import subprocess
 import sys
 import tempfile
@@ -54,18 +55,31 @@ class WorktreeFactsTest(BoardCase):
                 await settle(pilot)
                 self.assertEqual(worktree_row(pilot.app).split()[:2], ["worktree", "-"])
 
+    async def test_missing_dir_shows_missing(self):
+        with tempfile.TemporaryDirectory() as tree:
+            gone = str(pathlib.Path(tree) / "gone")
+            with workspaces(spec({"stage": "merged", "worktree": gone})):
+                async with board.Board().run_test(size=(200, 50)) as pilot:
+                    await open_task(pilot)
+                    await settle(pilot)
+                    row = worktree_row(pilot.app).replace("\n", "")
+                    self.assertIn("missing", row)
+                    self.assertNotIn("exists", row)
+
 
 @unittest.skipIf(board is None, "textual is not installed")
 class ClearActionTest(BoardCase):
-    def fake_script(self):
-        """Fail every clear-worktree run as dirty, recording its argv; other commands run for real."""
+    def fake_script(self, blocked="CLEAR-BLOCKED dirty worktree"):
+        """Fail a clear-worktree run without --force as blocked, recording argv; other commands run for real."""
         calls, real = [], subprocess.run
 
         def run(cmd, *args, **kwargs):
             if "clear-worktree" not in cmd:
                 return real(cmd, *args, **kwargs)
             calls.append([str(c) for c in cmd])
-            return subprocess.CompletedProcess(cmd, 1, "CLEAR-BLOCKED dirty worktree\n", "")
+            if "--force" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, "worktree removed\n", "")
+            return subprocess.CompletedProcess(cmd, 1, blocked + "\n", "")
 
         patcher = mock.patch.object(subprocess, "run", run)
         patcher.start()
@@ -94,6 +108,26 @@ class ClearActionTest(BoardCase):
             self.assertIn("--task-dir", calls[0])
             self.assertNotIn("--force", calls[0])
             self.assertEqual(state.read_text(), before)
+
+    async def test_confirmed_force_reruns_once_with_force(self):
+        reason = "fatal: working trees containing submodules cannot be moved or removed"
+        with tempfile.TemporaryDirectory() as tree, workspaces(spec({"stage": "merged", "worktree": tree})):
+            calls = self.fake_script(f"CLEAR-BLOCKED dirty worktree: {reason}")
+            async with board.Board().run_test(size=(140, 50)) as pilot:
+                await open_task(pilot)
+                await settle(pilot)
+                await pilot.press("w")
+                await pilot.pause()
+                await pilot.click("#confirm")
+                await settle(pilot)
+                shown = " ".join(str(s.render()) for s in pilot.app.screen.query(Static))
+                self.assertIn("submodules", shown)
+                await pilot.click("#confirm")
+                await settle(pilot)
+                self.assertIsInstance(pilot.app.screen, TaskScreen)
+            self.assertEqual(len(calls), 2, calls)
+            self.assertNotIn("--force", calls[0])
+            self.assertIn("--force", calls[1])
 
     async def test_action_refused_for_running_stage(self):
         with tempfile.TemporaryDirectory() as tree, \
