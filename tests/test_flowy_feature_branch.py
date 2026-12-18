@@ -1,0 +1,254 @@
+"""bin/flowy-task-step: the feature branch epic/<feature> and base resolution (ADR 0027, subprocess tests)."""
+import json
+import subprocess
+import unittest
+
+from tests.helpers import BIN
+from tests.test_flowy_task_step import (BRANCH, DEPENDENCY, HAS_YQ, REAL_GIT, GitFixtureMixin, git, plan_text,
+                                        write_executable)
+
+EPIC = "epic/demo"
+
+
+@unittest.skipUnless(HAS_YQ, "yq is required to read flowy.yaml")
+class FeatureBranchTest(GitFixtureMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.github(self._testMethodName != "test_no_github_repo_keeps_base")
+
+    def github(self, on):
+        if on:
+            self.write_config("git:\n  base: main\n")
+            self.state("link", "repo=o/r")
+
+    def run_branch(self, *args, task=None):
+        return self.step("branch", "--task-dir", str(task or self.task), "--repo", str(self.repo), *args)
+
+    def run_worktree(self, *args):
+        return self.step("worktree", "--task-dir", str(self.task), "--repo", str(self.repo), *args)
+
+    def origin_ref(self, name):
+        r = git(self.origin, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}", check=False)
+        return r.stdout.strip() or None
+
+    def feature_state(self):
+        return json.loads((self.feature / "state.json").read_text())
+
+    def feature_cmd(self, *args):
+        r = subprocess.run([str(BIN / "flowy-state"), str(self.feature), "feature", *args], cwd=self.repo,
+                           env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def commit_and_push(self, branch, name, start="main"):
+        """Publish <branch> as <start> plus one commit; no local branch is left behind."""
+        git(self.repo, "switch", "-q", "-c", "tmp-publish", start)
+        (self.repo / name).write_text(name + "\n")
+        git(self.repo, "add", name)
+        git(self.repo, "commit", "-q", "-m", name)
+        git(self.repo, "push", "-q", "origin", f"tmp-publish:refs/heads/{branch}")
+        git(self.repo, "switch", "-q", "main")
+        git(self.repo, "branch", "-q", "-D", "tmp-publish")
+
+    def local_branches(self):
+        return git(self.repo, "for-each-ref", "--format=%(refname)", "refs/heads").stdout.split()
+
+    def sha(self, ref):
+        return git(self.repo, "rev-parse", ref).stdout.strip()
+
+    def assert_branch_ok(self, result, base, branch=BRANCH):
+        code, out, err = result
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(f"BRANCH-OK branch={branch} base={base}", out.splitlines())
+
+    def assert_blocked_without_branch(self, result, cause):
+        code, out, err = result
+        self.assertEqual(code, 1, out + err)
+        self.assertTrue(out.startswith("BRANCH-BLOCKED"), out + err)
+        self.assertRegex(self.task_state().get("note", ""), cause)
+        self.assertNotIn(f"refs/heads/{BRANCH}", self.local_branches())
+        self.assertNotIn("branch", self.feature_state())
+
+    def test_branch_creates_feature_branch_from_base(self):
+        self.assertIsNone(self.origin_ref(EPIC))
+        self.assert_branch_ok(self.run_branch(), EPIC)
+        self.assertIsNotNone(self.origin_ref(EPIC))
+        self.assertEqual(self.origin_ref(EPIC), self.origin_ref("main"))
+        self.assertEqual(self.feature_state().get("branch"), EPIC)
+        self.assertEqual(self.task_state().get("base"), EPIC)
+        self.assertEqual(self.sha(BRANCH), self.origin_ref(EPIC))
+        self.assertNotIn(f"refs/heads/{EPIC}", self.local_branches())
+        self.assertIn("base: main\n", (self.task / "0_plan.md").read_text())
+
+    def test_branch_reuses_feature_branch_ahead_of_base(self):
+        self.commit_and_push(EPIC, "epic.txt")
+        before = self.origin_ref(EPIC)
+        self.assertNotEqual(before, self.origin_ref("main"))
+        self.assert_branch_ok(self.run_branch(), EPIC)
+        self.assertEqual(self.origin_ref(EPIC), before)
+        self.assertEqual(self.sha(BRANCH), before)
+        self.assertEqual(self.feature_state().get("branch"), EPIC)
+
+    def test_branch_blocks_feature_branch_not_based_on_git_base(self):
+        tree = git(self.origin, "hash-object", "-w", "-t", "tree", "/dev/null").stdout.strip()
+        orphan = git(self.origin, "-c", "user.name=T", "-c", "user.email=t@example.com",
+                     "commit-tree", tree, "-m", "orphan").stdout.strip()
+        git(self.origin, "update-ref", f"refs/heads/{EPIC}", orphan)
+        before = self.refs(self.origin)
+        self.assert_blocked_without_branch(self.run_branch(), r"(?i)not based on main")
+        self.assertEqual(self.refs(self.origin), before)
+
+    def test_branch_blocks_when_feature_branch_push_fails(self):
+        hook = self.origin / "hooks" / "pre-receive"
+        hook.parent.mkdir(exist_ok=True)
+        write_executable(hook, 'while read old new ref; do\n'
+                               '  case "$ref" in refs/heads/epic/*) echo "no epics" >&2; exit 1;; esac\n'
+                               'done\n')
+        self.assert_blocked_without_branch(self.run_branch(), r"(?i)feature branch.*push")
+        self.assertIsNone(self.origin_ref(EPIC))
+
+    def test_branch_tolerates_lost_push_race(self):
+        marker = self.root / "raced"
+        write_executable(
+            self.bindir / "git",
+            f'if [ "$1" = "push" ]; then\n'
+            f'  case "$*" in *refs/heads/{EPIC}*)\n'
+            f'    if [ ! -e "{marker}" ]; then\n'
+            f'      : > "{marker}"\n'
+            f'      "{REAL_GIT}" -C "{self.origin}" update-ref refs/heads/{EPIC} refs/heads/main\n'
+            f'      echo " ! [rejected] {EPIC} (fetch first)" >&2\n'
+            f'      exit 1\n'
+            f'    fi;;\n'
+            f'  esac\n'
+            f'fi\n'
+            f'exec "{REAL_GIT}" "$@"\n')
+        self.assert_branch_ok(self.run_branch(), EPIC)
+        self.assertTrue(marker.exists(), "the push of the feature branch was never attempted")
+        self.assertEqual(self.feature_state().get("branch"), EPIC)
+        self.assertEqual(self.origin_ref(EPIC), self.origin_ref("main"))
+
+    def test_worktree_ensures_feature_branch(self):
+        code, out, err = self.run_worktree()
+        self.assertEqual(code, 0, out + err)
+        path = out.strip().splitlines()[-1]
+        self.assertIsNotNone(self.origin_ref(EPIC))
+        self.assertEqual(self.origin_ref(EPIC), self.origin_ref("main"))
+        self.assertEqual(self.feature_state().get("branch"), EPIC)
+        self.assertEqual(git(path, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip(), BRANCH)
+        self.assertEqual(git(path, "merge-base", "--is-ancestor", f"origin/{EPIC}", "HEAD", check=False).returncode, 0)
+        self.assertFalse(self.task_state().get("base"))
+
+    def test_ship_targets_recorded_feature_branch(self):
+        self.assert_branch_ok(self.run_branch(), EPIC)
+        (self.repo / "work.txt").write_text("work\n")
+        git(self.repo, "add", "work.txt")
+        git(self.repo, "commit", "-q", "-m", "work")
+        self.state("task", "3", "base=main")  # ship must resolve the feature branch itself
+        self.clear_logs()
+        code, out, err = self.step("ship", "--task-dir", str(self.task), "--repo", str(self.repo), "--no-cost")
+        self.assertEqual(code, 0, out + err)
+        created = [line for line in self.calls(self.gh_log) if line.startswith("pr create")]
+        self.assertEqual(len(created), 1, created)
+        self.assertIn(f"--base {EPIC} ", created[0])
+        self.assertEqual(self.task_state()["base"], EPIC)
+
+    def test_dependency_task_keeps_dependency_base(self):
+        self.commit_and_push(DEPENDENCY, "dep.txt")
+        self.state("task", "2", "stage=todo", f"branch={DEPENDENCY}")
+        self.state("task", "3", "depends=2")
+        self.write_plan(base=DEPENDENCY)
+        self.assert_branch_ok(self.run_branch(), DEPENDENCY)
+        self.assertEqual(self.task_state()["base"], DEPENDENCY)
+        self.assertIsNone(self.origin_ref(EPIC))
+        self.assertNotIn("branch", self.feature_state())
+
+    def test_dependency_wins_when_plan_base_is_git_base(self):
+        self.state("task", "2", "stage=todo")
+        self.state("task", "3", "depends=2")
+        self.assert_branch_ok(self.run_branch(), "main")
+        self.assertEqual(self.task_state()["base"], "main")
+        self.assertIsNone(self.origin_ref(EPIC))
+
+    def test_in_flight_feature_gets_no_feature_branch(self):
+        self.state("task", "2", "stage=implementation", "branch=feature/demo/2-x")
+        self.assert_branch_ok(self.run_branch(), "main")
+        self.assertEqual(self.task_state()["base"], "main")
+        self.assertIsNone(self.origin_ref(EPIC))
+        self.assertNotIn("branch", self.feature_state())
+
+    def test_registered_base_is_not_rewritten(self):
+        self.state("task", "3", "base=main")
+        git(self.origin, "update-ref", f"refs/heads/{EPIC}", "refs/heads/main")
+        self.feature_cmd(f"branch={EPIC}")
+        self.state("task", "3", "stage=todo")
+        self.assertEqual(self.task_state()["base"], "main")
+        self.assert_branch_ok(self.run_branch(), EPIC)
+        self.assertEqual(self.task_state()["base"], EPIC)
+
+    def test_feature_branch_accepted_as_explicit_base(self):
+        git(self.origin, "update-ref", f"refs/heads/{EPIC}", "refs/heads/main")
+        self.feature_cmd(f"branch={EPIC}")
+        self.assert_branch_ok(self.run_branch("--base", EPIC), EPIC)
+        self.assertEqual(self.task_state()["base"], EPIC)
+
+    def test_feature_branch_refused_as_task_branch(self):
+        self.feature_cmd(f"branch={EPIC}")
+        git(self.origin, "update-ref", f"refs/heads/{EPIC}", "refs/heads/main")
+        self.write_plan(branch=EPIC)
+        common = ["--task-dir", str(self.task), "--repo", str(self.repo)]
+        for command, extra in (("branch", []), ("worktree", []), ("ship", ["--no-cost"]),
+                               ("commit", ["--type", "feat", "--summary", "x"])):
+            with self.subTest(command=command):
+                code, out, err = self.step(command, *common, *extra)
+                self.assertEqual(code, 1, out + err)
+                self.assertTrue(out.startswith(f"{command.upper()}-BLOCKED"), out + err)
+                self.assertRegex(out, r"(?i)protected")
+        self.assertNotIn(f"refs/heads/{EPIC}", self.local_branches())
+
+    def test_stacked_task_branch_equal_to_feature_branch_is_refused(self):
+        self.commit_and_push(DEPENDENCY, "dep.txt")
+        self.feature_cmd(f"branch={EPIC}")
+        for name in (EPIC, "EPIC/demo"):
+            with self.subTest(branch=name):
+                (self.task / "0_plan.md").write_text(plan_text(branch=name, base=DEPENDENCY))
+                code, out, err = self.run_branch()
+                self.assertEqual(code, 1, out + err)
+                self.assertTrue(out.startswith("BRANCH-BLOCKED"), out + err)
+                self.assertRegex(self.task_state().get("note", ""), r"(?i)protected")
+                self.assertNotIn(f"refs/heads/{name}", self.local_branches())
+
+    def test_no_github_repo_keeps_base(self):
+        before = self.refs(self.origin)
+        self.assert_branch_ok(self.run_branch(), "main")
+        self.assertEqual(self.task_state()["base"], "main")
+        self.assertEqual(self.refs(self.origin), before)
+        self.assertNotIn("branch", self.feature_state())
+
+    def test_feature_branch_and_task_branch_coexist(self):
+        self.assert_branch_ok(self.run_branch(), EPIC)
+        refs = self.refs(self.repo)
+        self.assertIn(f"refs/remotes/origin/{EPIC}", refs)
+        self.assertIn(f"refs/heads/{BRANCH}", refs)
+
+    def test_protection_reads_feature_branch_from_state_json(self):
+        self.feature_cmd("branch=release/x")
+        self.write_plan(branch="release/x")
+        code, out, err = self.run_branch()
+        self.assertEqual(code, 1, out + err)
+        self.assertTrue(out.startswith("BRANCH-BLOCKED"), out + err)
+        self.assertRegex(self.task_state().get("note", ""), r"(?i)protected")
+        self.assertNotIn("refs/heads/release/x", self.local_branches())
+
+    def test_registered_todo_tasks_do_not_block_feature_branch(self):
+        for n in ("1", "2", "3"):
+            self.state("task", n, "stage=todo", f"branch=feature/demo/{n}-step", "base=main")
+        first = self.feature / "tasks" / "1"
+        first.mkdir()
+        (first / "0_plan.md").write_text(
+            plan_text(branch="feature/demo/1-step").replace("task: 3\n", "task: 1\n"))
+        self.assert_branch_ok(self.run_branch(task=first), EPIC, branch="feature/demo/1-step")
+        self.assertIsNotNone(self.origin_ref(EPIC))
+        self.assertEqual(self.feature_state()["tasks"]["1"]["base"], EPIC)
+
+
+if __name__ == "__main__":
+    unittest.main()

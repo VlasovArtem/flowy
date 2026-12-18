@@ -179,6 +179,33 @@ class StateLinksTest(unittest.TestCase):
                 self.assertNotEqual(r.returncode, 0)
                 self.assertEqual(self.raw(), before)
 
+    def test_feature_sets_branch_and_pr(self):
+        self.init()
+        r = self.st("feature", "branch=epic/feat", "pr=12")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.state().get("branch"), self.state().get("pr")), ("epic/feat", 12))
+        self.assertEqual(self.st("link", "repo=VlasovArtem/flowy").returncode, 0)
+        r = self.st("feature", "pr=https://github.com/VlasovArtem/flowy/pull/13")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.state().get("branch"), self.state().get("pr")), ("epic/feat", 13))
+        r = self.st("feature", "branch=", "pr=")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("branch", self.state())
+        self.assertNotIn("pr", self.state())
+        self.assertEqual(self.row_pr(), "-")
+
+    def test_feature_rejects_bad_input(self):
+        self.init()
+        r = self.st("feature", "pr=12")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        before = self.raw()
+        for args in (("color=red",), ("branch=a..b",), ("pr=x",), (), ("branch=epic/a", "pr=0")):
+            with self.subTest(args=args):
+                r = self.st("feature", *args)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("flowy-state:", r.stderr)
+                self.assertEqual(self.raw(), before)
+
 
 if __name__ == "__main__":
     unittest.main()
