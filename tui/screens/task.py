@@ -245,23 +245,49 @@ class TaskScreen(FeatureScreenBase):
         elif self._starting:
             self.warn("start already running")
         else:
-            dialog = StartDialog(self.st, int(self.n))
+            self._starting = True  # until the gate answers
+            self._gate_start(self.st, int(self.n))
 
-            def chosen(confirmed: bool | None) -> None:
-                if confirmed:
-                    payload = {"task": int(self.n), "force": bool(dialog.unmet)}
-                    if text := dialog.text.strip():
-                        payload["text"] = text
-                    if not dialog.worktree:
-                        payload["worktree"] = False
-                    self._starting = True
-                    self.warn("starting task…", "information")
-                    if agterm.has_agterm(self.st["_ws"]):
-                        self._start(self.st, int(self.n), payload)
-                    else:
-                        self._start_headless(self.st, int(self.n), payload)
+    @work(thread=True)
+    def _gate_start(self, st: dict, n: int) -> None:
+        """The start gate (it may write state), then the dialog; a refusal is only shown."""
+        try:
+            why = self._gate_refusal(st, n)
+        finally:
+            self._starting = False
+        if why:
+            self.app.call_from_thread(self.warn, why)
+        else:
+            self.app.call_from_thread(self.confirm_start)
 
-            self.app.push_screen(dialog, chosen)
+    def _gate_refusal(self, st: dict, n: int) -> str:
+        """headless.start_gate, with a crash reported as a refusal. Blocks: call from a thread worker."""
+        try:
+            return headless.start_gate(st, n)
+        except Exception as e:  # noqa: BLE001 - an unhandled worker error would exit the app
+            return f"start gate failed: {e}"
+
+    def confirm_start(self) -> None:
+        if self.app.screen is not self:  # the developer moved on while the gate ran
+            return
+        self.reload()
+        dialog = StartDialog(self.st, int(self.n))
+
+        def chosen(confirmed: bool | None) -> None:
+            if confirmed:
+                payload = {"task": int(self.n), "force": bool(dialog.unmet)}
+                if text := dialog.text.strip():
+                    payload["text"] = text
+                if not dialog.worktree:
+                    payload["worktree"] = False
+                self._starting = True
+                self.warn("starting task…", "information")
+                if agterm.has_agterm(self.st["_ws"]):
+                    self._start(self.st, int(self.n), payload)
+                else:
+                    self._start_headless(self.st, int(self.n), payload)
+
+        self.app.push_screen(dialog, chosen)
 
     def shared_folder_conflict(self, st: dict, worktree: bool) -> str | None:
         """Why the current folder cannot be shared with the other running coordinators, else None.
@@ -312,6 +338,10 @@ class TaskScreen(FeatureScreenBase):
         try:
             with _start_lock:
                 if why := self.shared_folder_conflict(st, payload.get("worktree", True)):
+                    self.app.call_from_thread(self.warn, why)
+                    return
+                # the dialog may have been open for long; no orchestrator re-gates a headless start
+                if why := self._gate_refusal(st, n):
                     self.app.call_from_thread(self.warn, why)
                     return
                 rid, why = record_request(st, "start-task", payload)

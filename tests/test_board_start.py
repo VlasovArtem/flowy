@@ -8,10 +8,12 @@ import unittest
 from unittest import mock
 
 from tests.board_case import BoardCase
+from tests.test_flowy_task_worktree import HAS_YQ
 from tests.test_board_screens import (agterm, board, notes, open_task, screen_name, screen_text, settle,
                                       state_result, workspaces)
 
 if board is not None:
+    import headless
     from textual.widgets import Button, Input, Static, Switch
 
 REFUSED = ("blocked", "implementation", "ai-review", "pr-review", "testing", "release-ready", "merged", "released", "closed")
@@ -32,7 +34,7 @@ def dialog_text(app):
 
 @unittest.skipIf(board is None, "textual is not installed")
 class StartTests(BoardCase):
-    def patched(self, root=None, rid="r7", has=True):
+    def patched(self, root=None, rid="r7", has=True, real_gate=False):
         """Patch flowy-state (it writes the recorded request into state.json) and deliver; yields the mocks."""
         calls = []
 
@@ -49,6 +51,8 @@ class StartTests(BoardCase):
         stack = [mock.patch.object(agterm, "has_agterm", return_value=has),
                  mock.patch.object(agterm, "run_flowy_state", side_effect=run_state),
                  mock.patch.object(agterm, "deliver", return_value=True)]
+        if real_gate:
+            self.real_start_gate()
         started = [p.start() for p in stack]
         for p in stack:
             self.addCleanup(p.stop)
@@ -273,6 +277,61 @@ class StartTests(BoardCase):
                 await self.start_with(pilot, worktree=False)
                 self.assertFalse([n for n in pilot.app._notifications if "current folder" in n.message])
                 self.assertEqual(self.sent(flowy)["worktree"], False)
+
+    @unittest.skipUnless(HAS_YQ, "yq is required")
+    async def test_gate_refusal_shown_in_dialog_no_request(self):
+        tasks = {"1": {"stage": "merged", "title": "first"}, "3": {"stage": "merged", "title": "third"},
+                 "2": {"stage": "todo", "title": "second", "base": "main", "depends": [1, 3]}}
+        with workspaces(spec(tasks)) as root:
+            flowy = self.patched(root, real_gate=True)
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_task(pilot, "2")
+                await pilot.press("s")
+                await settle(pilot)
+                self.assert_note(pilot.app, "multiple dependencies not supported yet", "warning")
+                self.assertEqual(screen_name(pilot.app), "TaskScreen")
+                flowy.state.assert_not_called()
+                flowy.deliver.assert_not_called()
+                state = json.loads((root / "alpha/features/feat/state.json").read_text(encoding="utf-8"))
+                self.assertFalse(state.get("requests"))
+
+    @unittest.skipUnless(HAS_YQ, "yq is required")
+    async def test_one_dep_default_start_unchanged(self):
+        tasks = {"1": {"stage": "merged", "title": "first"},
+                 "2": {"stage": "todo", "title": "second", "base": "main", "depends": [1]}}
+        with workspaces(spec(tasks)) as root:
+            flowy = self.patched(root, real_gate=True)
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await self.start_with(pilot)
+                self.assertEqual(self.sent(flowy), {"task": 2, "force": False})
+
+    async def test_headless_confirm_reruns_gate_before_recording(self):
+        with workspaces(spec({"2": {"stage": "todo", "title": "second"}})) as root:
+            flowy = self.patched(root, has=False)
+            with mock.patch.object(headless, "start_gate", side_effect=["", "no longer startable"]), \
+                    mock.patch.object(headless, "start_headless", return_value=(True, "")) as launch:
+                async with board.Board().run_test(size=(160, 50)) as pilot:
+                    await self.start_with(pilot)
+                    self.assert_note(pilot.app, "no longer startable", "warning")
+                    flowy.state.assert_not_called()
+                    launch.assert_not_called()
+
+    async def test_gate_exception_shown_as_warning(self):
+        with workspaces(spec({"2": {"stage": "todo", "title": "second"}})):
+            flowy = self.patched()
+            with mock.patch.object(headless, "start_gate", side_effect=RuntimeError("boom")):
+                async with board.Board().run_test(size=(160, 50)) as pilot:
+                    await open_task(pilot, "2")
+                    await pilot.press("s")
+                    await settle(pilot)
+                    self.assert_note(pilot.app, "start gate failed: boom", "warning")
+                    self.assertEqual(screen_name(pilot.app), "TaskScreen")
+                    flowy.state.assert_not_called()
+
+    def test_resolve_takes_the_base_from_state_on_disk(self):
+        with workspaces(spec({"2": {"stage": "todo", "title": "second", "base": "dev"}})) as root:
+            st = {"tasks": {"2": {"stage": "todo"}}}  # loaded before the gate filled the base
+            self.assertEqual(headless._resolve(st, 2, root / "alpha/features/feat")[1], "dev")
 
     def dead_pid(self):
         import subprocess
