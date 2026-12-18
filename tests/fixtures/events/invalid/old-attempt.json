@@ -1,0 +1,19 @@
+{
+ "v": "1.0",
+ "id": "old-attempt-1",
+ "feature": "feat",
+ "task": "1",
+ "attempt": 9,
+ "type": "blocked",
+ "producer": {
+  "role": "coordinator",
+  "session": "headless"
+ },
+ "ts": "2026-12-18T10:00:00",
+ "data": {
+  "text": "x"
+ },
+ "refs": [
+  "result.md"
+ ]
+}

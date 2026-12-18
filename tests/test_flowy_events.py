@@ -1,0 +1,318 @@
+"""flowy-state event / events / event-done / attempt and bin/flowy_events.py (run as a subprocess)."""
+import hashlib
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from tests.helpers import BIN, ROOT, git_repo
+
+sys.path.insert(0, str(BIN))
+import flowy_events  # noqa: E402
+
+SCRIPT = str(BIN / "flowy-state")
+FIXTURES = ROOT / "tests" / "fixtures" / "events"
+REPO_NAME = "acme/widgets"
+BRANCH = "feature/x"
+REV = "0123456789abcdef0123456789abcdef01234567"
+INVALID_FIELDS = {
+    "unknown-major": "v",
+    "missing-field": "attempt",
+    "bad-id": "id",
+    "bad-ref": "refs",
+    "bad-pr": "data.pr",
+    "multiline-text": "data.text",
+    "wrong-feature": "feature",
+    "old-attempt": "attempt",
+}
+
+
+def fixture(kind, name):
+    return json.loads((FIXTURES / kind / f"{name}.json").read_text())
+
+
+def event(id_="e-1", type_="blocked", data=None, **extra):
+    e = {"v": "1.0", "id": id_, "feature": "feat", "task": "1", "attempt": 1, "type": type_,
+         "producer": {"role": "coordinator", "session": "headless"}, "ts": "2026-12-18T10:00:00",
+         "data": {"text": "stuck"} if data is None else data}
+    e.update(extra)
+    return e
+
+
+class EventCase(unittest.TestCase):
+    def setUp(self):
+        self.repo_tmp = git_repo()
+        self.addCleanup(self.repo_tmp.cleanup)
+        self.repo = self.repo_tmp.name
+        self.git("checkout", "-q", "-b", BRANCH)
+        self.commit()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = pathlib.Path(tmp.name) / "feat"
+        self.dir.mkdir()
+        self.env = dict(os.environ, FLOWY_NOTIFY="off", FLOWY_STATE_LOCK_TIMEOUT="30")
+        self.ok("init", "--title", "Feat")
+        self.ok("task", "1", "stage=implementation", f"branch={BRANCH}")
+        self.patch_state(repo=self.repo, github_repo=REPO_NAME)
+        self.patch_task("1", attempt=1)
+
+    def git(self, *args):
+        cmd = ["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+               "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args]
+        return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self):
+        self.git("commit", "-q", "--allow-empty", "-m", "c")
+        return self.git("rev-parse", "HEAD")
+
+    def state(self):
+        return json.loads((self.dir / "state.json").read_text())
+
+    def patch_state(self, **fields):
+        st = self.state()
+        st.update(fields)
+        (self.dir / "state.json").write_text(json.dumps(st))
+
+    def patch_task(self, n, **fields):
+        st = self.state()
+        st["tasks"].setdefault(n, {"stage": "implementation"}).update(fields)
+        (self.dir / "state.json").write_text(json.dumps(st))
+
+    def cmd(self, *args):
+        return subprocess.run([SCRIPT, str(self.dir), *args], cwd=self.repo, env=self.env,
+                              capture_output=True, text=True, timeout=60)
+
+    def ok(self, *args):
+        r = self.cmd(*args)
+        self.assertEqual(r.returncode, 0, f"{args}: {r.stderr}")
+        return r.stdout.splitlines()
+
+    def send(self, e):
+        return self.cmd("event", json.dumps(e, ensure_ascii=False))
+
+    def accept(self, e):
+        r = self.send(e)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), [f"ok {e['id']}"])
+
+    def refuse(self, e, field):
+        before = self.snapshot()
+        r = self.send(e)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertRegex(r.stderr, rf"^flowy-state: event: {field.replace('.', chr(92) + '.')}: [^\n]+; [^\n]+")
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual(self.snapshot(), before)
+
+    def snapshot(self):
+        log = self.dir / "events.jsonl"
+        return (self.dir / "state.json").read_bytes(), log.read_bytes() if log.exists() else None
+
+    def log_lines(self):
+        log = self.dir / "events.jsonl"
+        return log.read_text().splitlines() if log.exists() else []
+
+    def rows(self, *args):
+        return [json.loads(line) for line in self.ok("events", *args)]
+
+
+class TestEnvelope(EventCase):
+    def test_valid_fixtures_accepted(self):
+        names = sorted(p.stem for p in (FIXTURES / "valid").glob("*.json"))
+        self.assertEqual(len(names), 6)
+        for count, name in enumerate(names, 1):
+            with self.subTest(name):
+                self.accept(fixture("valid", name))
+                self.assertEqual(len(self.log_lines()), count)
+
+    def test_invalid_fixtures_refused(self):
+        names = sorted(p.stem for p in (FIXTURES / "invalid").glob("*.json"))
+        self.assertEqual(names, sorted(INVALID_FIELDS))
+        for name in names:
+            with self.subTest(name):
+                self.refuse(fixture("invalid", name), INVALID_FIELDS[name])
+
+    def test_schema_matches_validator(self):
+        schema = json.loads((ROOT / "docs" / "event.schema.json").read_text())
+        self.assertEqual(sorted(schema["required"]), sorted(flowy_events.REQUIRED))
+        self.assertEqual(sorted(schema["properties"]["type"]["enum"]), sorted(flowy_events.TYPES))
+        self.assertEqual(sorted(flowy_events.TYPES), ["blocked", "done", "escalate", "failed", "question"])
+        self.assertIs(schema["additionalProperties"], True)
+
+    def test_unknown_fields_and_minor_version_kept(self):
+        self.accept(fixture("valid", "unknown-fields"))
+        logged = json.loads(self.log_lines()[0])
+        self.assertEqual(logged["v"], "1.7")
+        self.assertEqual(logged["x_envelope"], "kept")
+        self.assertEqual(logged["data"]["x_extra"], {"a": [1, 2]})
+
+    def test_error_format_and_no_write(self):
+        self.accept(event())
+        self.refuse(event("e-2", v="2.0"), "v")
+
+
+class TestDelivery(EventCase):
+    def test_replay_is_noop(self):
+        self.accept(event())
+        before = self.snapshot()
+        r = self.send(event(ts="2026-12-19T00:00:00", producer={"role": "other", "session": "s2"}, refs=["a.md"]))
+        self.assertEqual((r.returncode, r.stdout.splitlines()), (0, ["duplicate e-1"]), r.stderr)
+        self.assertEqual(self.snapshot(), before)
+        # a replay is recognised before the attempt and closed checks
+        self.patch_task("1", attempt=2, stage="closed")
+        r = self.send(event())
+        self.assertEqual((r.returncode, r.stdout.splitlines()), (0, ["duplicate e-1"]), r.stderr)
+        self.assertEqual(len(self.log_lines()), 1)
+
+    def test_event_done_survives_restart(self):
+        self.accept(event())
+        self.ok("event-done", "e-1")
+        self.ok("event-done", "e-1")
+        self.assertEqual(self.state()["tasks"]["1"]["handled"], ["e-1"])
+        self.assertEqual(self.ok("events"), [])
+        rows = self.rows("--all")
+        self.assertEqual([(r["id"], r["status"]) for r in rows], [("e-1", "handled")])
+
+    def test_refuses_unknown_closed_old_attempt(self):
+        self.refuse(event(task="7"), "task")
+        self.refuse(event(attempt=2), "attempt")
+        self.patch_task("1", stage="closed")
+        self.refuse(event(), "task")
+        self.assertEqual(self.log_lines(), [])
+
+    def test_feature_mismatch_refused(self):
+        self.refuse(fixture("invalid", "wrong-feature"), "feature")
+        self.assertEqual(self.log_lines(), [])
+
+    def test_done_on_moved_branch_is_stale(self):
+        head = self.git("rev-parse", "HEAD")
+        self.accept(event("d-1", "done", {"revision": head, "pr": 3}))
+        self.assertEqual([r["status"] for r in self.rows()], ["new"])
+        self.commit()
+        before = self.snapshot()
+        rows = self.rows()
+        self.assertEqual([r["status"] for r in rows], ["stale"])
+        self.assertTrue(rows[0]["reason"])
+        self.assertEqual(self.snapshot(), before)
+
+    def test_unresolved_branch_is_stale(self):
+        self.patch_task("1", branch="feature/gone")
+        self.accept(event("d-1", "done", {"revision": REV, "pr": 3}))
+        rows = self.rows()
+        self.assertEqual([r["status"] for r in rows], ["stale"])
+        self.assertTrue(rows[0]["reason"])
+
+    def test_order_and_old_attempt_stale(self):
+        self.accept(event("b"))
+        self.accept(event("a", data={"text": "second"}))
+        rows = self.rows()
+        self.assertEqual([(r["id"], r["status"]) for r in rows], [("b", "new"), ("a", "new")])
+        self.assertNotIn("reason", rows[0])
+        self.ok("attempt", "1")
+        rows = self.rows()
+        self.assertEqual([(r["id"], r["status"]) for r in rows], [("b", "stale"), ("a", "stale")])
+        self.assertTrue(all(r["reason"] for r in rows))
+
+    def test_same_id_other_payload_refused(self):
+        self.accept(event())
+        self.refuse(event(data={"text": "something else"}), "id")
+        self.refuse(event(type_="failed"), "id")
+
+    def test_question_resume_done(self):
+        self.accept(event("q-1", "question", {"text": "which?", "k": 1}))
+        self.ok("event-done", "q-1")
+        self.accept(event("d-1", "done", {"revision": self.git("rev-parse", "HEAD"), "pr": 3}))
+        self.assertEqual([(r["id"], r["status"]) for r in self.rows()], [("d-1", "new")])
+
+    def test_attempt_starts_at_one(self):
+        self.patch_task("2")
+        self.assertEqual(self.ok("attempt", "2"), ["1"])
+        self.assertEqual(self.ok("attempt", "2"), ["2"])
+        self.assertEqual(self.state()["tasks"]["2"]["attempt"], 2)
+        self.patch_task("2", stage="closed")
+        for n in ("2", "7"):
+            before = self.snapshot()
+            r = self.cmd("attempt", n)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertEqual(self.snapshot(), before)
+
+
+class TestLegacy(EventCase):
+    def run_file(self, name, text):
+        p = self.dir / "tasks" / "1" / ".run" / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        return "legacy-t1-" + hashlib.sha256(p.read_bytes()).hexdigest()[:12]
+
+    def test_status_without_event_is_legacy(self):
+        status_id = self.run_file("status", "DONE pr=3\nmore\n")
+        self.assertEqual(self.rows(), [{"id": status_id, "task": "1", "attempt": "legacy", "type": "legacy",
+                                        "status": "legacy", "data": {"file": "status", "text": "DONE pr=3"}}])
+        question_id = self.run_file("questions.md", "q" * 2500 + "\n")
+        rows = {r["data"]["file"]: r for r in self.rows()}
+        self.assertEqual(sorted(rows), ["questions.md", "status"])
+        self.assertEqual(rows["questions.md"]["id"], question_id)
+        self.assertEqual(rows["questions.md"]["data"]["text"], "q" * 2000)
+        # a task with any event, of any attempt, has no legacy rows
+        self.accept(event())
+        self.ok("attempt", "1")
+        self.assertEqual([r["id"] for r in self.rows("--all")], ["e-1"])
+
+    def test_legacy_row_is_done_once(self):
+        legacy_id = self.run_file("status", "BLOCKED no token\n")
+        self.ok("event-done", legacy_id)
+        self.assertEqual(self.state()["tasks"]["1"]["handled"], [legacy_id])
+        self.assertEqual(self.ok("events"), [])
+        before = self.snapshot()
+        r = self.cmd("event-done", "no-such-id")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.snapshot(), before)
+
+
+class TestLimits(EventCase):
+    def test_text_limit_2000(self):
+        self.accept(event(data={"text": "é" * 2000}))
+        self.refuse(event("e-2", data={"text": "é" * 2001}), "data.text")
+
+    def test_event_size_and_control_chars(self):
+        big = {"text": "x", **{f"k{i}": "y" * 1900 for i in range(10)}}
+        self.refuse(event(data=big), "[^:]+")
+        self.refuse(event(data={"text": "a\tb"}), "data.text")
+        self.refuse(event(data={"text": "a\x7fb"}), "data.text")
+
+    def test_id_pr_refs_validation(self):
+        self.refuse(event("a b"), "id")
+        self.refuse(event("x" * 101), "id")
+        for pr in ("https://github.com/other/repo/pull/3", True, 0, "", "0", 1.5):
+            with self.subTest(pr=pr):
+                self.refuse(event("d-1", "done", {"revision": REV, "pr": pr}), "data.pr")
+        self.refuse(event(refs=["/etc/passwd"]), "refs")
+        self.refuse(event("d-1", "done", {"revision": "abc", "pr": 3}), "data.revision")
+        self.refuse(event("q-1", "question", {"text": "?", "k": 0}), "data.k")
+        self.patch_state(github_repo=None)
+        self.refuse(event("d-1", "done", {"revision": REV, "pr": "https://github.com/acme/widgets/pull/3"}), "data.pr")
+
+    def test_credentials_refused(self):
+        token = "ghp_" + "a1" * 18
+        self.refuse(event(data={"text": f"use {token}"}), "data.text")
+        self.refuse(event(data={"text": "x", "deep": [{"k": token}]}), "[^:]+")
+        self.refuse(event(data={"text": "x", "deep": {token: 1}}), "[^:]+")
+        r = self.send(event(data={"text": f"use {token}"}))
+        self.assertNotIn(token, r.stdout + r.stderr)
+        self.accept(event(data={"text": "the AKIA prefix"}))
+
+    def test_concurrent_events_append_whole_lines(self):
+        ids = [f"c-{i}" for i in range(8)]
+        procs = [subprocess.Popen([SCRIPT, str(self.dir), "event", json.dumps(event(i, data={"text": i * 300}))],
+                                  env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                 for i in ids]
+        for p in procs:
+            _, err = p.communicate(timeout=60)
+            self.assertEqual(p.returncode, 0, err)
+        self.assertEqual(sorted(json.loads(line)["id"] for line in self.log_lines()), ids)
+
+
+if __name__ == "__main__":
+    unittest.main()
