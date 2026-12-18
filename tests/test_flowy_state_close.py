@@ -236,6 +236,37 @@ class CloseTest(unittest.TestCase):
         self.assertEqual(self.closed_sessions(), [])
         self.assertEqual((self.dir / "state.json").read_text(), before)
 
+    def test_feature_close_closes_open_feature_pr(self):
+        self.write_state(pr=7)
+        self.gh(pr={"7": "OPEN"})
+        lines, _ = self.dry_run()
+        self.assertIn("gh pr close 7 -R o/r", lines)
+        r = self.close()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(["pr", "close", "7", "-R", "o/r"], self.gh_log())
+
+        self.write_state(pr=7)
+        self.gh(pr={"7": "MERGED"})
+        lines, _ = self.dry_run()
+        self.assertNotIn("gh pr close 7 -R o/r", lines)
+
+    def test_feature_close_delete_branch_deletes_epic(self):
+        self.write_state(pr=7, branch="epic/f")
+        self.gh(pr={"7": "OPEN"})
+        epic = "delete branch epic/f (remote o/r)"
+        lines, _ = self.dry_run("--delete-branch")
+        self.assertIn(epic, lines)
+        self.assertLess(lines.index("gh pr close 7 -R o/r"), lines.index(epic))
+        plain, _ = self.dry_run()
+        self.assertNotIn(epic, plain)
+
+    def test_task_close_ignores_feature_pr(self):
+        self.write_state(pr=7, branch="epic/f")
+        self.gh(pr={"7": "OPEN"})
+        lines, _ = self.dry_run("--task", "1", "--delete-branch")
+        self.assertFalse([l for l in lines if "epic/f" in l or "pr close 7" in l], lines)
+        self.assertNotIn("7", [c[2] for c in self.gh_log() if c[:1] == ["pr"]])
+
     def test_close_dry_run_task_only(self):
         self.write_state()
         lines, _ = self.dry_run("--task", "2", "--delete-branch")

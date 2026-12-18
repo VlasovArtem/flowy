@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+"""flowy-feature-pr <feature-dir> — open or reuse the draft pull request of a feature branch."""
+import sys
+
+sys.stderr.write("flowy-feature-pr: not implemented\n")
+sys.exit(3)
