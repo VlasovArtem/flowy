@@ -24,9 +24,9 @@ if args[:2] == ["pr", "view"]:
     state = cfg["view"].get(args[2])
     if state is None:
         sys.exit("not found")
-    print(json.dumps({"state": state}))
+    print(json.dumps({"state": state, "headRefOid": cfg["head"]}))
 elif args[:2] == ["pr", "list"]:
-    print(json.dumps([{"number": n} for n in cfg["list"]]))
+    print(json.dumps([{"number": n, "isCrossRepository": n in cfg["forks"]} for n in cfg["list"]]))
 elif args[:2] == ["pr", "create"]:
     with open(args[args.index("--body-file") + 1]) as src, open(os.path.join(d, "body.md"), "w") as dst:
         dst.write(src.read())
@@ -81,8 +81,9 @@ class FeaturePrTest(unittest.TestCase):
     def push_branch(self):
         self.git(self.repo, "push", "-q", "origin", "main:refs/heads/epic/f")
 
-    def gh(self, view=None, found=(), fail_create=0, number=42):
-        cfg = {"view": view or {}, "list": list(found), "fail_create": fail_create, "next": number}
+    def gh(self, view=None, found=(), fail_create=0, number=42, head="", forks=()):
+        cfg = {"view": view or {}, "list": list(found), "fail_create": fail_create, "next": number, "head": head,
+               "forks": list(forks)}
         (self.fake / "gh.json").write_text(json.dumps(cfg))
 
     def tasks(self):
@@ -158,6 +159,63 @@ class FeaturePrTest(unittest.TestCase):
         self.assertIn("FEATURE-PR-OK #7", r.stdout)
         self.assertEqual(self.calls("create"), [])
         self.assertEqual(self.state()["pr"], 7)
+
+    def head_sha(self):
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, check=True, capture_output=True,
+                              text=True, timeout=30).stdout.strip()
+
+    def test_reuses_merged_pr_after_branch_deleted(self):
+        self.gh(view={"7": "MERGED"}, head=self.head_sha())
+        self.write_state(pr=7)
+        r = self.run_pr()
+        self.assert_ok(r)
+        self.assertIn("FEATURE-PR-OK #7", r.stdout)
+        self.assertEqual(self.calls("create"), [])
+
+    def test_reuses_merged_pr_when_branch_unchanged(self):
+        self.push_branch()
+        self.gh(view={"7": "MERGED"}, head=self.head_sha())
+        self.write_state(pr=7)
+        r = self.run_pr()
+        self.assert_ok(r)
+        self.assertIn("FEATURE-PR-OK #7", r.stdout)
+        self.assertEqual(self.calls("create"), [])
+
+    def test_merged_pr_with_new_commits_opens_a_new_one(self):
+        old = self.head_sha()
+        self.git(self.repo, "-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-q", "--allow-empty", "-m", "l")
+        self.push_branch()
+        self.gh(view={"7": "MERGED"}, head=old)
+        self.write_state(pr=7)
+        r = self.run_pr()
+        self.assert_ok(r)
+        self.assertEqual(len(self.calls("create")), 1)
+        self.assertEqual(self.state()["pr"], 42)
+
+    def test_ignores_fork_pr_found_by_head(self):
+        self.push_branch()
+        self.gh(found=[9], forks=[9])
+        self.write_state()
+        self.assert_ok(self.run_pr())
+        self.assertEqual(len(self.calls("create")), 1)
+        self.assertEqual(self.state()["pr"], 42)
+
+    def test_unset_git_base_reported(self):
+        self.push_branch()
+        (self.fdir.parent.parent / "flowy.yaml").write_text(f"repo: {self.repo}\ngithub:\n  repo: o/r\n")
+        self.write_state()
+        r = self.run_pr()
+        self.assert_failed(r)
+        self.assertIn("git.base is not set", r.stdout)
+
+    def test_git_base_lookup_error_reported(self):
+        self.push_branch()
+        (self.root / "flowyhome" / "bin" / "flowy").write_text("#!/bin/sh\necho 'flowy: boom' >&2\nexit 1\n")
+        self.write_state()
+        r = self.run_pr()
+        self.assert_failed(r)
+        self.assertIn("flowy: boom", r.stdout)
+        self.assertNotIn("not set", r.stdout)
 
     def test_closed_recorded_pr_opens_a_new_one(self):
         self.push_branch()

@@ -59,6 +59,12 @@ class DocsTest(unittest.TestCase):
         for s in ("flowy-feature-pr", "Closes #", "rerun"):
             self.assertIn(s, report)
 
+    def test_step6_syncs_before_merged_check(self):
+        text = SKILL.read_text()
+        step6 = text[text.index("## 6. Report"):]
+        self.assertLess(step6.index("flowy-state <features>/<feature> sync"), step6.index("flowy-feature-pr <features>"))
+        self.assertIn("flowy-state $F sync", step6)
+
     def test_step5_and_coordinator_state_feature_base(self):
         text = SKILL.read_text()
         step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]

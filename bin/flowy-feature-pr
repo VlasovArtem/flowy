@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from flowy_github import GitHubError, _clean_git_env, flowy_ws_get, run_gh  # noqa: E402
+from flowy_github import GitHubError, _clean_git_env, run_flowy_ws, run_gh  # noqa: E402
 
 PR_URL_RE = re.compile(r"/pull/(\d+)\b")
 FLOWY_STATE = pathlib.Path(__file__).resolve().parent / "flowy-state"
@@ -24,6 +24,34 @@ class Failed(Exception):
 
 def first_line(r):
     return (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[0]
+
+
+def origin_sha(checkout, branch):
+    """The sha of the branch on origin, None when origin does not have it."""
+    try:
+        r = subprocess.run(["git", "-C", checkout, "ls-remote", "--exit-code", "origin", f"refs/heads/{branch}"],
+                           capture_output=True, text=True, env=_clean_git_env(), timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Failed(f"git ls-remote failed: {e}")
+    if r.returncode == 2:
+        return None
+    if r.returncode != 0:
+        raise Failed(f"git ls-remote failed for {branch}: {first_line(r)}")
+    return r.stdout.split()[0]
+
+
+def git_base(ws_name):
+    try:
+        r = run_flowy_ws(ws_name, "git.base", timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Failed(f"flowy ws git.base failed: {e}")
+    if r.returncode != 0 and "not set in" in r.stderr:
+        raise Failed("git.base is not set in flowy.yaml")
+    if r.returncode != 0:
+        raise Failed(f"flowy ws git.base failed: {first_line(r)}")
+    if not r.stdout.strip():
+        raise Failed("flowy ws git.base returned nothing")
+    return r.stdout.strip()
 
 
 def open_pr(fdir):
@@ -79,27 +107,24 @@ def open_pr(fdir):
             raise Failed(f"opened #{number} but recording failed: {first_line(r)}")
 
     recorded = state.get("pr")
+    view = {}
     if recorded:
-        view = gh_json("pr", "view", str(recorded), "-R", repo, "--json", "state")
-        if view.get("state") in ("OPEN", "MERGED"):
+        view = gh_json("pr", "view", str(recorded), "-R", repo, "--json", "state,headRefOid")
+        if view.get("state") == "OPEN":
             return f"FEATURE-PR-OK #{recorded} reused"
 
-    # only now: a merged feature PR is reused above even after GitHub deleted its branch
-    ws_dir = fdir.resolve().parent.parent
-    code, base = flowy_ws_get(ws_dir.name, "git.base")
-    if code != 0 or not base:
-        raise Failed("git.base is not set in flowy.yaml")
-    try:
-        r = subprocess.run(["git", "-C", checkout, "ls-remote", "--exit-code", "origin", f"refs/heads/{branch}"],
-                           capture_output=True, text=True, env=_clean_git_env(), timeout=120)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise Failed(f"git ls-remote failed: {e}")
-    if r.returncode == 2:
+    sha = origin_sha(checkout, branch)
+    # a merged PR covers the branch only while it holds nothing newer (or GitHub deleted it); "ahead of
+    # git.base" would not tell, a squash merge leaves the branch ahead for good
+    if view.get("state") == "MERGED" and sha in (None, view.get("headRefOid")):
+        return f"FEATURE-PR-OK #{recorded} reused"
+    if sha is None:
         raise Failed(f"feature branch {branch} is not on origin")
-    if r.returncode != 0:
-        raise Failed(f"git ls-remote failed for {branch}: {first_line(r)}")
+    base = git_base(fdir.resolve().parent.parent.name)
 
-    found = gh_json("pr", "list", "-R", repo, "--head", branch, "--base", base, "--state", "open", "--json", "number")
+    found = gh_json("pr", "list", "-R", repo, "--head", branch, "--base", base, "--state", "open",
+                    "--json", "number,isCrossRepository")
+    found = [p for p in found if not p.get("isCrossRepository")]  # --head also matches a fork's branch
     if found:
         number = found[0]["number"]
         record(number)

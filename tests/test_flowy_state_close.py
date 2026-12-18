@@ -456,6 +456,14 @@ class CloseTest(unittest.TestCase):
         self.assertEqual(len(tokens), len(self.gh_log()))
         self.assertNotIn("sekret-token", r.stdout + r.stderr)
 
+    def test_release_uses_workspace_token(self):
+        self.workspace(github_token_cmd="echo sekret-token")
+        self.write_state({1: {"stage": "merged"}}, stage="release-ready", branch="epic/demo", pr=7)
+        self.gh(pr={"7": "MERGED"})
+        r = self.run_state("release")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.fake / "tokens.log").read_text().splitlines(), ["sekret-token"])
+
     def test_close_token_cmd_failure(self):
         self.workspace(github_token_cmd="exit 3")
         self.write_state()

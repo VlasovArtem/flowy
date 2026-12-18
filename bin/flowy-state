@@ -55,7 +55,8 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                (event, event-done and attempt refuse with exit 1)
   release                                      ship: every merged task and the feature become released
                                                (all tasks must be merged, released or closed; a recorded
-                                               feature PR must be merged, else exit 1)
+                                               feature PR must be merged, and a feature branch needs
+                                               one, else exit 1)
   close [--task <n>] [--reason T] [--delete-branch] [--dry-run | --expect <hash>]
                                                close a feature (or one task): close its open PRs (a feature
                                                close also its feature PR and, with --delete-branch, branch) and issues on
@@ -82,7 +83,7 @@ state.json; all other text of state.md is left alone. A write that adds an Inbox
 need, or a task entering failed, blocked or stalled) also sends a notification: agtermctl notify in an
 agterm workspace, else osascript or notify-send. FLOWY_NOTIFY=off turns it off; a failure only warns on
 stderr and never fails the write. Lock wait: FLOWY_STATE_LOCK_TIMEOUT seconds (5);
-gh and github.token_cmd timeout for sync and close: FLOWY_GH_TIMEOUT seconds (10).
+gh and github.token_cmd timeout for sync, release and close: FLOWY_GH_TIMEOUT seconds (10).
 """
 import copy, datetime, fcntl, functools, hashlib, json, math, os, pathlib, re, shlex, shutil, subprocess, sys, time
 import urllib.parse
@@ -866,7 +867,7 @@ def check_close_fields(st, repo, affected, feature, delete_branch):
 
 
 def github_env(fdir):
-    """The environment for close's gh calls: the account of the feature's workspace (github.token_cmd)."""
+    """The environment for close's and release's gh calls: the account of the feature's workspace (github.token_cmd)."""
     if fdir.parent.name != "features" or not (fdir.parent.parent / "flowy.yaml").is_file():
         return None
     try:
@@ -898,13 +899,19 @@ def view_state(kind, number, repo, env):
 
 
 def check_feature_pr_merged(fdir):
-    """Exit 1 unless the recorded feature PR is merged. Reads only, run without the lock."""
+    """Exit 1 unless the recorded feature PR is merged, or when a feature branch with a task to ship has none.
+    Reads only, run without the lock."""
     path = fdir / "state.json"
     if not path.exists():
         return
     st = json.loads(path.read_text())
     pr = st.get("pr")
-    if pr in (None, "") or st.get("stage") == "closed":
+    if st.get("stage") == "closed":
+        return
+    if pr in (None, ""):
+        if st.get("branch") and any(t.get("stage") != "closed" for t in (st.get("tasks") or {}).values()):
+            print(f"feature branch {st['branch']} has no feature PR: run flowy-feature-pr first", file=sys.stderr)
+            sys.exit(1)
         return
     repo = st.get("github_repo") or resolve_github_repo(fdir)
     if not isinstance(repo, str) or not REPO_RE.fullmatch(repo):

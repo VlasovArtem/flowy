@@ -634,7 +634,7 @@ class StateTest(unittest.TestCase):
         self.assertEqual([(self.dir / f).read_bytes() for f in ("state.json", "state.md")], before)
 
 
-    def release_with_feature_pr(self, pr, state=None):
+    def release_with_feature_pr(self, pr, state=None, branch=None):
         """`release` of a releasable feature with the recorded feature PR `pr`, against a fake gh; returns
         (result, gh calls)."""
         self.init(MD)
@@ -643,6 +643,8 @@ class StateTest(unittest.TestCase):
         st["github_repo"] = "o/r"
         if pr is not None:
             st["pr"] = pr
+        if branch:
+            st["branch"] = branch
         (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
         fake = self.dir / "fake"
         fake.mkdir()
@@ -674,6 +676,13 @@ class StateTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(calls, [])
         self.assertEqual(self.state()["stage"], "released")
+
+    def test_release_refused_when_feature_pr_never_opened(self):
+        r, calls = self.release_with_feature_pr(None, branch="epic/f")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("feature branch epic/f has no feature PR: run flowy-feature-pr first", r.stderr)
+        self.assertEqual(calls, [])
+        self.assertEqual((self.dir / "state.json").read_bytes(), self.before)
 
     NO_AGTERM = {"AGTERM_SESSION_ID": None, "AGTERM_PANE_ID": None}
 
