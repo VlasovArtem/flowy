@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "flowy event",
-  "description": "One line of <feature>/events.jsonl. bin/flowy_events.py also limits the event to 16384 bytes, refuses control characters and credentials in every string, and checks a PR URL against the repo.",
+  "description": "One line of <feature>/events.jsonl. bin/flowy_events.py also limits the event to 16384 bytes, refuses control characters and credentials in every string, and checks a PR URL against the repo. Every string and key is limited to 2000 characters.",
   "type": "object",
   "additionalProperties": true,
   "required": [
@@ -27,12 +27,12 @@
     "feature": {
       "type": "string",
       "maxLength": 2000,
-      "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$"
     },
     "task": {
       "type": "string",
       "maxLength": 2000,
-      "pattern": "^[^\\u0000-\\u001f\\u007f]*$",
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
       "minLength": 1
     },
     "attempt": {
@@ -54,18 +54,23 @@
     "ts": {
       "type": "string",
       "maxLength": 2000,
-      "pattern": "^[^\\u0000-\\u001f\\u007f]*$",
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
       "minLength": 1
     },
     "data": {
-      "type": "object"
+      "type": "object",
+      "properties": {
+        "pr": {
+          "$ref": "#/$defs/pr"
+        }
+      }
     },
     "refs": {
       "type": "array",
       "items": {
         "type": "string",
         "maxLength": 2000,
-        "pattern": "^(?!/)(?!(.*/)?\\.\\.(/|$))[^\\u0000-\\u001f\\u007f]*$",
+        "pattern": "^(?!/)(?!(.*/)?\\.\\.(/|$))[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
         "minLength": 1
       }
     }
@@ -94,23 +99,10 @@
                 "type": "string",
                 "pattern": "^[0-9a-f]{40}$"
               },
-              "pr": {
-                "anyOf": [
-                  {
-                    "type": "integer",
-                    "minimum": 1
-                  },
-                  {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 2000
-                  }
-                ]
-              },
               "note": {
                 "type": "string",
                 "maxLength": 2000,
-                "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+                "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$"
               }
             }
           }
@@ -141,21 +133,8 @@
               "text": {
                 "type": "string",
                 "maxLength": 2000,
-                "pattern": "^[^\\u0000-\\u001f\\u007f]*$",
+                "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
                 "minLength": 1
-              },
-              "pr": {
-                "anyOf": [
-                  {
-                    "type": "integer",
-                    "minimum": 1
-                  },
-                  {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 2000
-                  }
-                ]
               }
             }
           }
@@ -184,7 +163,7 @@
               "text": {
                 "type": "string",
                 "maxLength": 2000,
-                "pattern": "^[^\\u0000-\\u001f\\u007f]*$",
+                "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
                 "minLength": 1
               },
               "k": {
@@ -217,7 +196,7 @@
               "text": {
                 "type": "string",
                 "maxLength": 2000,
-                "pattern": "^[^\\u0000-\\u001f\\u007f]*$",
+                "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
                 "minLength": 1
               }
             }
@@ -225,5 +204,20 @@
         }
       }
     }
-  ]
+  ],
+  "$defs": {
+    "pr": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 1
+        },
+        {
+          "type": "string",
+          "maxLength": 2000,
+          "pattern": "^(0*[1-9][0-9]*|https?://github\\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/0*[1-9][0-9]*/?)$"
+        }
+      ]
+    }
+  }
 }

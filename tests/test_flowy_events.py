@@ -1,12 +1,18 @@
 """flowy-state event / events / event-done / attempt and bin/flowy_events.py (run as a subprocess)."""
+import contextlib
 import hashlib
+import importlib.machinery
+import importlib.util
+import io
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from tests.helpers import BIN, ROOT, git_repo
 
@@ -148,6 +154,40 @@ class TestEnvelope(EventCase):
         self.assertEqual(logged["x_envelope"], "kept")
         self.assertEqual(logged["data"]["x_extra"], {"a": [1, 2]})
 
+    def test_done_note_must_be_a_string(self):
+        for note in (1, None, ["a"], {"a": "b"}):
+            with self.subTest(note=note):
+                self.refuse(event("d-1", "done", {"revision": REV, "pr": 3, "note": note}), "data.note")
+
+    def test_schema_pr_definition(self):
+        schema = json.loads((ROOT / "docs" / "event.schema.json").read_text())
+        self.assertEqual(schema["properties"]["data"]["properties"]["pr"], {"$ref": "#/$defs/pr"})
+        number, text = schema["$defs"]["pr"]["anyOf"]
+        self.assertEqual((number["type"], number["minimum"]), ("integer", 1))
+        for good in ("3", "https://github.com/acme/widgets/pull/3"):
+            self.assertRegex(good, text["pattern"])
+        for bad in (fixture("invalid", "bad-pr")["data"]["pr"], "0", ""):
+            self.assertNotRegex(bad, text["pattern"])
+        self.assertEqual(json.dumps(schema).count('"pr": {'), 1 + 1)  # $defs and the one use
+        self.assertIn("2000 characters", schema["description"])
+
+    def test_schema_patterns_refuse_control_characters(self):
+        def patterns(node):
+            if isinstance(node, dict):
+                if "u007f" in repr(node.get("pattern", "")) or "\x7f" in repr(node.get("pattern", "")):
+                    yield node["pattern"]
+                for v in node.values():
+                    yield from patterns(v)
+            elif isinstance(node, list):
+                for v in node:
+                    yield from patterns(v)
+
+        found = list(patterns(json.loads((ROOT / "docs" / "event.schema.json").read_text())))
+        self.assertTrue(found)
+        for pattern in found:
+            for char in ("\x7f", "\x85", "\x9f", "\u2028", "\u2029"):
+                self.assertIsNone(re.search(pattern, f"a{char}b"), (pattern, char))
+
     def test_error_format_and_no_write(self):
         self.accept(event())
         self.refuse(event("e-2", v="2.0"), "v")
@@ -239,6 +279,41 @@ class TestDelivery(EventCase):
             self.assertEqual(self.snapshot(), before)
 
 
+    def test_old_attempt_new_id_refused(self):
+        self.ok("attempt", "1")
+        self.refuse(event("new-id", attempt=1), "attempt")
+
+    def test_partial_line_is_skipped_and_next_event_accepted(self):
+        (self.dir / "events.jsonl").write_text('{"id":"cut')
+        self.accept(event())
+        r = self.cmd("events")
+        self.assertEqual([json.loads(line)["id"] for line in r.stdout.splitlines()], ["e-1"], r.stderr)
+        self.assertIn("events.jsonl line 1 skipped", r.stderr)
+
+    def test_short_write_is_truncated_away(self):
+        self.accept(event())
+        before = (self.dir / "events.jsonl").read_bytes()
+        write = os.write
+        with mock.patch.object(flowy_events.os, "write", lambda fd, data: write(fd, data[:10])):
+            with self.assertRaises(flowy_events.EventError):
+                flowy_events.append(self.dir, event("e-2"))
+        self.assertEqual((self.dir / "events.jsonl").read_bytes(), before)
+
+    def test_git_env_does_not_redirect_the_revision(self):
+        other = git_repo()
+        self.addCleanup(other.cleanup)
+        self.accept(event("d-1", "done", {"revision": self.git("rev-parse", "HEAD"), "pr": 3}))
+        self.env["GIT_DIR"] = str(pathlib.Path(other.name) / ".git")
+        self.assertEqual([r["status"] for r in self.rows()], ["new"])
+
+    def test_sender_status_and_reason_are_not_listed(self):
+        self.accept(event(status="handled", reason="sender says"))
+        row = self.rows()[0]
+        self.assertEqual(row["status"], "new")
+        self.assertNotIn("reason", row)
+        self.assertEqual(json.loads(self.log_lines()[0])["reason"], "sender says")
+
+
 class TestLegacy(EventCase):
     def run_file(self, name, text):
         p = self.dir / "tasks" / "1" / ".run" / name
@@ -271,6 +346,31 @@ class TestLegacy(EventCase):
         self.assertEqual(self.snapshot(), before)
 
 
+    def test_event_logged_during_listing_hides_the_legacy_row(self):
+        self.run_file("status", "DONE pr=3\n")
+        self.accept(event())
+        loader = importlib.machinery.SourceFileLoader("flowy_state_script", SCRIPT)
+        script = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(script)
+        read = script.flowy_events.read_events
+        calls = []
+
+        def first_read_misses_the_event(fdir):
+            calls.append(fdir)
+            return [] if len(calls) == 1 else read(fdir)
+
+        out = io.StringIO()
+        with mock.patch.object(script.flowy_events, "read_events", first_read_misses_the_event):
+            with contextlib.redirect_stdout(out):
+                script.list_events(self.dir, self.dir / "state.json", False)
+        self.assertEqual(out.getvalue(), "")
+
+    def test_merged_task_has_no_legacy_row(self):
+        self.run_file("status", "DONE pr=3\n")
+        self.patch_task("1", stage="merged")
+        self.assertEqual(self.ok("events"), [])
+
+
 class TestLimits(EventCase):
     def test_text_limit_2000(self):
         self.accept(event(data={"text": "é" * 2000}))
@@ -281,6 +381,18 @@ class TestLimits(EventCase):
         self.refuse(event(data=big), "[^:]+")
         self.refuse(event(data={"text": "a\tb"}), "data.text")
         self.refuse(event(data={"text": "a\x7fb"}), "data.text")
+
+    def test_unicode_control_characters_refused(self):
+        for char in ("\x80", "\x85", "\x9f", "\u2028", "\u2029"):
+            with self.subTest(char=repr(char)):
+                self.refuse(event(data={"text": f"a{char}b"}), "data.text")
+
+    def test_each_credential_pattern_refused(self):
+        secrets = ("github_" + "pat_" + "a1" * 12, "sk-" + "ant-" + "a1" * 12, "AK" + "IA" + "A1" * 8,
+                   "-----BEGIN " + "RSA PRIVATE" + " KEY-----")
+        for i, secret in enumerate(secrets):
+            with self.subTest(pattern=i):
+                self.refuse(event(data={"text": f"use {secret}"}), "data.text")
 
     def test_id_pr_refs_validation(self):
         self.refuse(event("a b"), "id")

@@ -10,7 +10,7 @@ MAX_BYTES = 16384
 ID_RE = re.compile(r"[A-Za-z0-9._-]{1,100}")
 VERSION_RE = re.compile(r"1\.[0-9]+")
 REVISION_RE = re.compile(r"[0-9a-f]{40}")
-CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 SECRET_RE = re.compile(r"ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,}"
                        r"|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----")
 NO_LEGACY_STAGES = ("merged", "released", "closed")
@@ -108,6 +108,8 @@ def validate(event, feature, parse_pr, github_repo):
             raise EventError("data.revision", "not a commit id", "send 40 lowercase hex digits")
         if "pr" not in data:
             raise EventError("data.pr", "missing", "add the pull request")
+        if "note" in data and not isinstance(data["note"], str):
+            raise EventError("data.note", "not a string", "send one line of text or leave it out")
     elif not isinstance(data.get("text"), str) or not data["text"]:
         raise EventError("data.text", "missing", "add one line of text")
     if event["type"] == "question" and (type(data.get("k")) is not int or data["k"] < 1):
@@ -158,6 +160,7 @@ def append(fdir, event):
         if size and os.pread(fd, 1, size - 1) != b"\n":
             line = b"\n" + line
         if os.write(fd, line) != len(line):
+            os.ftruncate(fd, size)
             raise EventError("event", "partly written", "free disk space and send it again")
     finally:
         os.close(fd)

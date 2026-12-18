@@ -85,7 +85,7 @@ import copy, datetime, fcntl, functools, hashlib, json, math, os, pathlib, re, s
 import urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from flowy_github import TokenError, token_env  # noqa: E402
+from flowy_github import TokenError, _clean_git_env, token_env  # noqa: E402
 import flowy_notify  # noqa: E402
 import flowy_events  # noqa: E402
 
@@ -361,7 +361,7 @@ def branch_revision(repo, branch):
         return None
     try:
         r = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"],
-                           capture_output=True, text=True, timeout=10)
+                           capture_output=True, text=True, timeout=10, env=_clean_git_env())
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
     return r.stdout.strip() if r.returncode == 0 else None
@@ -373,10 +373,14 @@ def list_events(fdir, st_path, show_all):
     resolve = functools.lru_cache(maxsize=None)(functools.partial(branch_revision, st.get("repo")))
     for e in events:
         status, reason = flowy_events.status_of(e, st, resolve)
+        e = {k: v for k, v in e.items() if k not in ("status", "reason")}  # only ours are shown
         if status != "handled" or show_all:
             print(json.dumps({**e, "status": status, **({"reason": reason} if reason else {})}))
-    for row in flowy_events.legacy_rows(fdir, st, events):
-        if row["id"] not in st["tasks"][row["task"]].get("handled", []):
+    rows = flowy_events.legacy_rows(fdir, st, events)
+    # an event may have been logged since the first read: its task has no legacy rows
+    seen = [e.get("task") for e in flowy_events.read_events(fdir)] if rows else []
+    for row in rows:
+        if row["task"] not in seen and row["id"] not in st["tasks"][row["task"]].get("handled", []):
             print(json.dumps(row))
 
 
