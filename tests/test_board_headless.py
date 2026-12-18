@@ -51,6 +51,7 @@ class Launch:
         self.runs, self.popens, self.state_calls, self.pid_seen = [], [], [], []
         self.run_results = {}  # "worktree" / "fill" -> CompletedProcess
         self.popen_error = None
+        self.attempt_out = "1\n"
         self.pid_file = self.T / ".run" / "coordinator.pid"
 
     def run(self, argv, **kwargs):
@@ -69,7 +70,7 @@ class Launch:
     def state(self, fdir, cmd, *args, **kwargs):
         self.state_calls.append((fdir, cmd, *args))
         self.pid_seen.append(self.pid_file.exists())
-        return state_result()
+        return state_result(self.attempt_out if cmd == "attempt" else "")
 
     @contextlib.contextmanager
     def patched(self):
@@ -117,7 +118,7 @@ class HeadlessTests(unittest.TestCase):
                     [str(bin_ / "skills" / "flowy-task" / "scripts" / "fill.sh"),
                      str(bin_ / "skills" / "flowy-task" / "coordinator.md"), str(T / ".run" / "coordinator.md"),
                      f"TASK_DIR={T}", f"FEATURE_DIR={F}", "N=2", f"BRANCH={BRANCH}", "BASE=main",
-                     "REVIEW=standard", "ORCH=headless", "DEV_NOTE="]])
+                     "REVIEW=standard", "ORCH=headless", "ATTEMPT=1", "DEV_NOTE="]])
                 self.assertEqual(len(launch.popens), 1)
                 popen = launch.popens[0]
                 self.assertEqual(popen.args, [
@@ -236,15 +237,16 @@ class HeadlessTests(unittest.TestCase):
         real = launch.popen
         launch.popen = lambda a, **k: (order.append("popen"), real(a, **k))[1]
         self.assertEqual(launch.start(), (True, ""))
-        self.assertEqual([c for c in order if c != (launch.F, "task", "2", "run_in=worktree")][:2],
-                         [(launch.F, "task", "2", "pr="), "popen"])
+        self.assertEqual([c for c in order if c != (launch.F, "task", "2", "run_in=worktree")][:3],
+                         [(launch.F, "attempt", "2"), (launch.F, "task", "2", "pr="), "popen"])
         launch = Launch(self)
         self.assertEqual(launch.start(), (True, ""))
         self.assertEqual(launch.task_calls(), [])
         launch = Launch(self)
         launch.st["tasks"]["2"]["pr"] = "https://x/1"
-        launch.state = lambda f, cmd, *a, **k: (launch.state_calls.append((f, cmd, *a)),
-                                                state_result("", 1, "no"))[1]
+        launch.state = lambda f, cmd, *a, **k: (
+            launch.state_calls.append((f, cmd, *a)),
+            state_result("1\n") if cmd == "attempt" else state_result("", 1, "no"))[1]
         ok, error = launch.start()
         self.assertFalse(ok)
         self.assertEqual(launch.popens, [])
@@ -261,13 +263,46 @@ class HeadlessTests(unittest.TestCase):
 
     def test_headless_request_done_fails_after_launch(self):
         launch = Launch(self)
-        launch.state = lambda f, cmd, *a, **k: (launch.state_calls.append((f, cmd, *a)),
-                                                state_result("", 1, "locked"))[1]
+        launch.state = lambda f, cmd, *a, **k: (
+            launch.state_calls.append((f, cmd, *a)),
+            state_result("", 1, "locked") if cmd == "request-done"
+            else state_result("1\n" if cmd == "attempt" else ""))[1]
         ok, text = launch.start()
         self.assertTrue(ok)
         self.assertIn("request r5 not closed", text)
         self.assertIn("locked", text)
         self.assertEqual(launch.task_calls(), [])
+
+    def test_board_launch_increments_attempt(self):
+        for worktree in (True, False):
+            with self.subTest(worktree=worktree):
+                launch = Launch(self)
+                launch.attempt_out = "3\n"
+                payload = {"task": 2, "force": False, "worktree": worktree}
+                self.assertEqual(launch.start(payload=payload), (True, ""))
+                self.assertEqual([c for c in launch.state_calls if c[1] == "attempt"],
+                                 [(launch.F, "attempt", "2")])
+                self.assertIn("ATTEMPT=3", launch.fill_argv())
+                self.assertTrue(launch.fill_argv()[-1].startswith("DEV_NOTE="))
+        launch = Launch(self)
+        launch.state = lambda f, cmd, *a, **k: (
+            launch.state_calls.append((f, cmd, *a)),
+            state_result("", 1, "task 2 is closed") if cmd == "attempt" else state_result())[1]
+        ok, error = launch.start()
+        self.assertFalse(ok)
+        self.assertIn("task 2 is closed", error)
+        self.assertEqual([argv for argv, _ in launch.runs if str(argv[0]).endswith("fill.sh")], [])
+        self.assertEqual(launch.popens, [])
+
+    def test_attempt_is_allowed_from_board(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"FLOWY_NOTIFY": "off"}):
+            fdir = pathlib.Path(tmp) / "feat"
+            fdir.mkdir()
+            for args in (("init", "--title", "Feat"), ("task", "2", "stage=todo")):
+                subprocess.run([str(ROOT / "bin" / "flowy-state"), str(fdir), *args], check=True,
+                               capture_output=True, text=True, timeout=60)
+            done = agterm.run_flowy_state(fdir, "attempt", "2")
+            self.assertEqual((done.returncode, done.stdout), (0, "1\n"), done.stderr)
 
     def test_headless_garbage_pid_reads_dead(self):
         with tempfile.TemporaryDirectory() as tmp:
