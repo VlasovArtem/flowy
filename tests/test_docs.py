@@ -24,6 +24,14 @@ CONFIG_DOC = ROOT / "docs" / "config.md"
 ADR29 = ROOT / "docs" / "adr" / "0029-feature-branch-and-task-links.md"
 
 
+def tracker_paragraph(step4):
+    start = step4.find("Tracker issues:")
+    if start == -1:
+        return ""
+    end = step4.find("\n\n", start)
+    return step4[start:end if end != -1 else len(step4)]
+
+
 class DocsTest(unittest.TestCase):
     def test_skill_runs_spec_lint_before_template(self):
         text = SKILL.read_text()
@@ -121,11 +129,76 @@ class DocsTest(unittest.TestCase):
     def test_github_issue_links_skills_and_tracker(self):
         skill = SKILL.read_text()
         step4 = skill[skill.index("## 4. Task files"):skill.index("## 4b. Analyze")]
-        for needle in ("flowy-issues plan", "flowy-issues create", "--ok", "github.repo", "AskUserQuestion"):
+        for needle in ("flowy-issues plan", "flowy-issues create", "--ok", "github.repo"):
             self.assertIn(needle, step4)
         tracker = (ROOT / "trackers" / "github.md").read_text()
         for needle in ("flowy-issues plan", "flowy-issues create", "--ok", "Closes #", "Part of #"):
             self.assertIn(needle, tracker)
+
+    def step4(self):
+        skill = SKILL.read_text()
+        return skill[skill.index("## 4. Task files"):skill.index("## 4b. Analyze")]
+
+    def test_github_issues_always_created_step4(self):
+        para = tracker_paragraph(self.step4())
+        self.assertTrue(para, "step 4 has no 'Tracker issues:' paragraph")
+        for needle in ("flowy-issues plan", "flowy-issues create", "--ok", "github.repo", "without asking"):
+            self.assertIn(needle, para)
+        for needle in ("AskUserQuestion", "ask the developer", "after approval"):
+            self.assertNotIn(needle, para)
+
+    def test_github_issues_no_consent_text(self):
+        readme = (ROOT / "README.md").read_text().splitlines()
+        self.assertFalse([l for l in readme if "tracker subtasks need the developer's OK" in l])
+        principle = [l for l in readme if l.startswith("- **Keep the developer in control.**")]
+        self.assertEqual(len(principle), 1)
+        self.assertNotIn("tracker subtasks", principle[0])
+        self.assertTrue([l for l in readme if "PR comments" in l and "developer's OK" in l])
+
+        tracker = (ROOT / "trackers" / "github.md").read_text().splitlines()
+        bullet = [l for l in tracker if l.startswith(("- **Issues**", "- **Subtasks**"))]
+        self.assertEqual(len(bullet), 1)
+        self.assertIn("always", bullet[0])
+        self.assertNotIn("only after the user agrees", bullet[0])
+
+        others = [l for l in SKILL.read_text().splitlines() if l.startswith("- Things others see")]
+        self.assertEqual(len(others), 1)
+        self.assertNotIn("tracker subtasks", others[0])
+        self.assertIn("PR comments", others[0])
+
+    def test_issue_rerun_promise_is_limited(self):
+        tracker = (ROOT / "trackers" / "github.md").read_text()
+        for name, text in (("step 4", tracker_paragraph(self.step4())), ("github.md", tracker)):
+            with self.subTest(where=name):
+                for needle in ("`issue create failed for ", "`failed to attach ", "timeout", "`orphan issue",
+                               "`flowy-state failed", "find the issue on GitHub", "link issue=<n>",
+                               "task <n> issue=<m>"):
+                    self.assertIn(needle, text)
+                self.assertLess(text.index("Only after `issue create failed for "), text.index("a rerun creates only"))
+
+    def test_skill_quotes_issue_errors(self):
+        para = tracker_paragraph(self.step4())
+        for needle in ("`issue create failed for parent: ...`", "`issue create failed for task <n>: ...`"):
+            self.assertIn(needle, para)
+        self.assertNotIn("error says", para)
+
+    def test_ticket_issue_is_the_parent(self):
+        tracker = (ROOT / "trackers" / "github.md").read_text()
+        bullet = next(l for l in tracker.splitlines() if l.startswith("- **Issues**"))
+        for name, text in (("step 4", tracker_paragraph(self.step4())), ("github.md", bullet)):
+            with self.subTest(where=name):
+                for needle in ("link issue=<ticket number>", "without `#`", "GitHub issue of `github.repo`",
+                               "`state.json` has no `issue`"):
+                    self.assertIn(needle, text)
+                link = text.index("link issue=<ticket number>")
+                self.assertLess(link, text.index("flowy-issues plan"))
+                self.assertLess(link, text.index("flowy-issues create"))
+
+    def test_skill_issues_only_with_github_repo(self):
+        para = tracker_paragraph(self.step4())
+        self.assertTrue(para, "step 4 has no 'Tracker issues:' paragraph")
+        for needle in ("github.repo", "resolvable", "Without a resolvable", "create no issues", "Other trackers"):
+            self.assertIn(needle, para)
 
     def test_github_issue_links_docs_and_adr_0014(self):
         coord = (ROOT / "skills" / "flowy-task" / "coordinator.md").read_text()
@@ -312,6 +385,19 @@ class BoardSkillTest(unittest.TestCase):
             self.assertIn(needle, row)
         for first in ("done task-<n>", "agtermctl session close"):
             self.assertLess(row.index(first), row.index("run it again"))
+
+    def test_skill_added_tasks_get_issues(self):
+        command = "flowy-issues create <features>/<feature> --ok"
+        row = self.message_row("ADD-TASK <rid>")
+        session = self.section(SKILL.read_text(), "### Plan-only session", "## 6. Report")
+        for name, text in (("ADD-TASK", row), ("Plan-only session", session)):
+            with self.subTest(where=name):
+                self.assertIn(command, text)
+                after = text[:text.index(command)]
+                for needle in ("stage=todo" if name == "ADD-TASK" else "request-done <rid>",
+                               "approved", "GitHub repo"):
+                    self.assertIn(needle, after)
+                self.assertIn("as in step 4", text[text.index(command):])
 
     def test_skill_add_task_updates_plan(self):
         row = self.message_row("ADD-TASK <rid>")
@@ -537,7 +623,7 @@ class AutomationDocsTests(unittest.TestCase):
         for needle in ("flowy-automation log", "approved", "draft", "log --append",
                        "FLOWY_WS=<ws>", "flowy-state $F show", "init --budget",
                        "ts", "feature", "issue", "approach", "tasks", "risk",
-                       "--reply board", "defaults to no"):
+                       "--reply board"):
             self.assertIn(needle, sec)
         h = sec.index("init --budget")
         i = sec.index("stage decomposition")
@@ -546,6 +632,13 @@ class AutomationDocsTests(unittest.TestCase):
         self.assertLess(h, i)
         self.assertLess(i, j)
         self.assertLess(j, k)
+
+    def test_skill_automation_creates_issues(self):
+        sec = self.automation_section()
+        for needle in ("flowy-issues create", "without asking"):
+            self.assertIn(needle, sec)
+        for needle in ("defaults to no", "do not create tracker subtasks"):
+            self.assertNotIn(needle, sec)
 
     def test_skill_suppresses_handoffs(self):
         sec = self.automation_section().lower()

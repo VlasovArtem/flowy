@@ -109,7 +109,7 @@ A worked example is in [flow.mmd](flow.mmd), a Mermaid sequence diagram of one t
 
 - **Cut cost.** The strong model only plans and checks. Cheaper models do the coding and reviewing, and scripts run the checks. Every session's tokens are written to `cost.md`.
 - **Keep quality.** Each acceptance criterion (`AC-n`) is traced through the plan, the tests and the review. Tests are written first. Review uses two models, and findings are settled by evidence.
-- **Keep the developer in control.** The developer approves the plan, tracker subtasks, and PR replies. The flow never merges, force-pushes or marks a PR ready.
+- **Keep the developer in control.** The developer approves the plan and PR replies. The flow never merges, force-pushes or marks a PR ready.
 
 ## Overview
 
@@ -326,7 +326,7 @@ Set per workspace in `agents:` (see [docs/config.md](docs/config.md)). The same 
 ## Safety rules
 
 - The flow never merges, force-pushes, pushes to the base or integration branch, rebases shared branches or touches tags.
-- PR comments and tracker subtasks need the developer's OK first.
+- PR comments and Jira subtasks need the developer's OK first; GitHub issues for a feature are always created (#244).
 - Credentials live only in the workspace's `.env.*` files (gitignored) or env vars. No token or DSN is written to a message or report.
 - Integration tests run only inside flowy-validate.
 
