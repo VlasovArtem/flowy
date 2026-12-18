@@ -1217,8 +1217,7 @@ def main():
                     die(usage)
                 if k in fields:
                     die(f"feature {k}: given more than once")
-                if k == "branch" and v and (not re.fullmatch(r"[A-Za-z0-9._][A-Za-z0-9._/-]*", v)
-                                            or ".." in v or "//" in v or v.endswith(("/", ".lock"))):
+                if k == "branch" and v and not valid_branch(v):
                     die(f"branch is not a valid branch name: {v!r}")
                 if k == "pr":
                     try:

@@ -1,9 +1,10 @@
-"""bin/flowy-task-step: the feature branch epic/<feature> and base resolution (ADR 0027, subprocess tests)."""
+"""bin/flowy-task-step: the feature branch epic/<feature> and base resolution (feature-branch ADR, subprocess tests)."""
 import json
+import re
 import subprocess
 import unittest
 
-from tests.helpers import BIN
+from tests.helpers import BIN, ROOT
 from tests.test_flowy_task_step import (BRANCH, DEPENDENCY, HAS_YQ, REAL_GIT, GitFixtureMixin, git, plan_text,
                                         write_executable)
 
@@ -230,8 +231,9 @@ class FeatureBranchTest(GitFixtureMixin, unittest.TestCase):
         self.assertIn(f"refs/heads/{BRANCH}", refs)
 
     def test_protection_reads_feature_branch_from_state_json(self):
+        self.commit_and_push(DEPENDENCY, "dep.txt")
         self.feature_cmd("branch=release/x")
-        self.write_plan(branch="release/x")
+        (self.task / "0_plan.md").write_text(plan_text(branch="release/x", base=DEPENDENCY))
         code, out, err = self.run_branch()
         self.assertEqual(code, 1, out + err)
         self.assertTrue(out.startswith("BRANCH-BLOCKED"), out + err)
@@ -248,6 +250,104 @@ class FeatureBranchTest(GitFixtureMixin, unittest.TestCase):
         self.assert_branch_ok(self.run_branch(task=first), EPIC, branch="feature/demo/1-step")
         self.assertIsNotNone(self.origin_ref(EPIC))
         self.assertEqual(self.feature_state()["tasks"]["1"]["base"], EPIC)
+
+    def test_branch_reuses_feature_branch_when_base_advanced(self):
+        git(self.origin, "update-ref", f"refs/heads/{EPIC}", "refs/heads/main")
+        before = self.origin_ref(EPIC)
+        self.commit_and_push("main", "later.txt")
+        self.assertNotEqual(self.origin_ref("main"), before)
+        self.assert_branch_ok(self.run_branch(), EPIC)
+        self.assertEqual(self.origin_ref(EPIC), before)
+        self.assertEqual(self.sha(BRANCH), before)
+
+    def assert_current_task_in_flight(self, field):
+        self.state("task", "3", field)
+        self.assert_branch_ok(self.run_branch(), "main")
+        self.assertIsNone(self.origin_ref(EPIC))
+        self.assertNotIn("branch", self.feature_state())
+
+    def test_current_task_with_pr_keeps_base(self):
+        self.assert_current_task_in_flight("pr=5")
+
+    def test_current_task_with_worktree_keeps_base(self):
+        self.assert_current_task_in_flight(f"worktree={self.root / 'old-worktree'}")
+
+    def test_feature_branch_deleted_on_origin_is_created_again(self):
+        self.commit_and_push(EPIC, "epic.txt")
+        git(self.repo, "fetch", "-q", "origin")
+        self.feature_cmd(f"branch={EPIC}")
+        git(self.origin, "update-ref", "-d", f"refs/heads/{EPIC}")
+        self.assertIn(f"refs/remotes/origin/{EPIC}", self.refs(self.repo))
+        self.assert_branch_ok(self.run_branch(), EPIC)
+        self.assertEqual(self.origin_ref(EPIC), self.origin_ref("main"))
+        self.assertEqual(self.sha(BRANCH), self.origin_ref("main"))
+
+    def test_feature_branch_push_sends_no_tags(self):
+        git(self.repo, "config", "push.followTags", "true")
+        git(self.repo, "tag", "-a", "-m", "local", "local-only")
+        self.assert_branch_ok(self.run_branch(), EPIC)
+        self.assertNotIn("refs/tags/local-only", self.refs(self.origin))
+
+    def test_task_blocked_on_feature_push_does_not_count_as_started(self):
+        self.state("task", "1", "stage=todo", "branch=feature/demo/1-step")
+        first = self.feature / "tasks" / "1"
+        first.mkdir()
+        (first / "0_plan.md").write_text(
+            plan_text(branch="feature/demo/1-step").replace("task: 3\n", "task: 1\n"))
+        hook = self.origin / "hooks" / "pre-receive"
+        hook.parent.mkdir(exist_ok=True)
+        write_executable(hook, 'exit 1\n')
+        code, out, err = self.run_branch(task=first)
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(self.feature_state()["tasks"]["1"]["stage"], "blocked")
+        hook.unlink()
+        self.assert_branch_ok(self.run_branch(), EPIC)
+
+    def test_blocked_task_with_a_task_branch_counts_as_started(self):
+        for where in ("local", "origin"):
+            with self.subTest(where=where):
+                self.fresh()
+                self.github(True)
+                self.state("task", "2", "stage=blocked", "branch=feature/demo/2-x")
+                if where == "local":
+                    git(self.repo, "branch", "feature/demo/2-x")
+                else:
+                    git(self.origin, "update-ref", "refs/heads/feature/demo/2-x", "refs/heads/main")
+                self.assert_branch_ok(self.run_branch(), "main")
+                self.assertIsNone(self.origin_ref(EPIC))
+
+    def test_gate_resolves_the_same_base_as_ship(self):
+        self.write_config("git:\n  base: main\ncommands:\n  generate:\n"
+                          "    - {name: gen, run: 'true', when: 'epic*'}\n")
+        self.commit_and_push(EPIC, "epic.txt")
+        self.assert_branch_ok(self.run_branch(), EPIC)
+        self.state("task", "3", "base=main")
+        code, out, err = self.step("gate", "--task-dir", str(self.task), "--repo", str(self.repo))
+        self.assertEqual(code, 0, out + err)
+        self.assertTrue(out.startswith("GATE-OK"), out + err)
+
+    def test_coordinator_commands_pass_no_base(self):
+        text = (ROOT / "skills" / "flowy-task" / "coordinator.md").read_text()
+        commands = re.findall(r"`(~/git/flowy/bin/flowy-task-step (?:branch|ship) [^`]*)`", text)
+        self.assertEqual({c.split()[1] for c in commands}, {"branch", "ship"}, commands)
+        for command in commands:
+            self.assertNotIn("--base", command)
+
+    def test_worktree_branch_ship_without_base_targets_feature_branch(self):
+        code, out, err = self.run_worktree()
+        self.assertEqual(code, 0, out + err)
+        path = out.strip().splitlines()[-1]
+        common = ["--task-dir", str(self.task), "--repo", path]
+        self.assert_branch_ok(self.step("branch", *common, "--branch", BRANCH), EPIC)
+        (self.root / path / "work.txt").write_text("work\n")
+        git(path, "add", "work.txt")
+        git(path, "commit", "-q", "-m", "work")
+        self.clear_logs()
+        code, out, err = self.step("ship", *common, "--no-cost")
+        self.assertEqual(code, 0, out + err)
+        created = [line for line in self.calls(self.gh_log) if line.startswith("pr create")]
+        self.assertEqual(len(created), 1, created)
+        self.assertIn(f"--base {EPIC} ", created[0])
 
 
 if __name__ == "__main__":

@@ -194,6 +194,12 @@ class StateLinksTest(unittest.TestCase):
         self.assertNotIn("pr", self.state())
         self.assertEqual(self.row_pr(), "-")
 
+    def test_feature_accepts_any_git_branch_name(self):
+        self.init()
+        r = self.st("feature", "branch=epic/feat#1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.state().get("branch"), "epic/feat#1")
+
     def test_feature_rejects_bad_input(self):
         self.init()
         r = self.st("feature", "pr=12")

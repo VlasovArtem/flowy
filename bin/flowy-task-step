@@ -43,12 +43,12 @@ Prints the result of each call; branch, ship and state record progress in state.
 
 branch, worktree, gate, ship and commit without --base take the base from state.json, else the plan's Tasks table,
 else the task plan, else git.base (gate, ship and commit fall back to main).
-Feature branch (ADR 0027): on a GitHub repo, a task without depends whose base is git.base uses epic/<feature>
-instead. branch and worktree create it on origin from origin/<git.base>, or reuse it when it contains
-origin/<git.base>, and record it with `flowy-state feature`; a feature with tasks already started and no recorded
-feature branch keeps git.base. BRANCH-BLOCKED reasons: `feature branch not based`, `feature branch push failed`,
-`feature branch not recorded`. ship, gate and commit use the recorded branch and never create it. It is protected
-like git.base. --base is taken literally.
+Feature branch (the feature-branch ADR): on a GitHub repo, a task without depends whose base is git.base uses
+epic/<feature> instead. branch and worktree create it on origin from origin/<git.base>, or reuse it when it shares
+history with origin/<git.base>, and record it with `flowy-state feature`; a feature with tasks already started and
+no recorded feature branch keeps git.base. BRANCH-BLOCKED reasons: `feature branch not based`, `feature branch push
+failed`, `feature branch not recorded`, `git ls-remote failed`. ship, gate and commit use the recorded branch and
+never create it. It is protected like git.base. --base is taken literally, for that call only.
 --task-dir defaults to $FLOWY_TASK_DIR; --feature-dir overrides <task-dir>/../.. (tasks/<n> layout).
 Results: BRANCH-OK|BRANCH-BLOCKED, SHIP-OK|SHIP-BLOCKED, STATE-OK, START-GATE-OK|START-GATE-REFUSED. A failing branch/ship sets the task
 to stage=blocked with a one-line note and exits 1. Both block before touching the repo or remote when the
@@ -276,7 +276,7 @@ def feature_branch_name(ctx):
 
 
 def uses_feature_branch(ctx):
-    """Only tasks without a dependency, on a GitHub repo, are based on the feature branch (ADR 0027)."""
+    """Only tasks without a dependency, on a GitHub repo, are based on the feature branch (the feature-branch ADR)."""
     return bool(ctx["state"].get("github_repo") and not ctx["task_state"].get("depends") and ctx["repo_dir"].is_dir())
 
 
@@ -286,6 +286,17 @@ def effective_base(ctx, prefix, base, strict=True):
         return base
     git = workspace_git(ctx, prefix, strict)
     return ctx["state"]["branch"] if git and base == git["base"] else base
+
+
+def task_started(task, repo):
+    """Has this other task begun work? A blocked one only if it got a PR, a worktree or its task branch."""
+    stage = task.get("stage") or "todo"
+    if stage not in ("todo", "closed", "blocked") or task.get("pr") or task.get("worktree"):
+        return True
+    branch = task.get("branch")
+    return bool(stage == "blocked" and branch and any(
+        run(["git", "show-ref", "--verify", "--quiet", f"{ref}/{branch}"], repo)[0] == 0
+        for ref in ("refs/heads", "refs/remotes/origin")))
 
 
 def ensure_feature_branch(ctx, prefix, base):
@@ -302,18 +313,24 @@ def ensure_feature_branch(ctx, prefix, base):
         blocked(ctx, prefix, "protected branch", f"protected branch {name}: set a separate task branch", "")
 
     def remote_state():
-        if run(["git", "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{name}"], repo)[0]:
+        # ask origin itself: a plain fetch keeps the tracking ref of a deleted branch
+        code, _, err = run(["git", "ls-remote", "--exit-code", "origin", f"refs/heads/{name}"], repo)
+        if code == 2:
             return "missing"
-        code = run(["git", "merge-base", "--is-ancestor", f"origin/{base}", f"origin/{name}"], repo)[0]
+        if code:
+            blocked(ctx, prefix, "git ls-remote failed", "git ls-remote failed", err)
+        code = run(["git", "merge-base", f"origin/{base}", f"origin/{name}"], repo)[0]
         return "not-based" if code else "ok"
 
     found = remote_state()
     if found == "missing":
+        # the current task counts by pr or worktree only: its stage is blocked after a failed creation
+        own = ctx["task_state"]
         others = (t for n, t in (ctx["state"].get("tasks") or {}).items() if n != ctx["task_n"])
-        if not recorded and any((t.get("stage") or "todo") not in ("todo", "closed") or t.get("pr")
-                                or t.get("worktree") for t in others):
+        if not recorded and (own.get("pr") or own.get("worktree") or any(task_started(t, repo) for t in others)):
             return base
-        code, _, err = run(["git", "push", "origin", f"refs/remotes/origin/{base}:refs/heads/{name}"], repo)
+        code, _, err = run(["git", "push", "--no-follow-tags", "origin",
+                            f"refs/remotes/origin/{base}:refs/heads/{name}"], repo)
         if code:
             run(["git", "fetch", "origin"], repo)  # a parallel task may have pushed it first
             found = remote_state()
@@ -323,7 +340,8 @@ def ensure_feature_branch(ctx, prefix, base):
             found = "ok"
     if found == "not-based":
         blocked(ctx, prefix, "feature branch not based",
-                f"feature branch {name} is not based on {base}: rebase it onto origin/{base} or delete it", "")
+                f"feature branch {name} is not based on {base} (no common history): delete it or recreate it "
+                f"from origin/{base}", "")
     if not recorded:
         code, _, err = call_flowy_state(ctx["feature_dir"], "feature", f"branch={name}")
         if code:
@@ -539,10 +557,8 @@ def write_run_files(ctx, type_, data, pr):
 
 def cmd_branch(ctx, branch, base):
     explicit = base is not None
-    raw = base = base or base_for(ctx)
+    base = base or base_for(ctx)
     refuse_closed(ctx)
-    if not explicit:
-        base = effective_base(ctx, "BRANCH", raw)
     branch = resolve_branches(ctx, "BRANCH", base, branch)
     repo = ctx["repo_dir"]
     code, out, err = run(["git", "status", "--porcelain", "--untracked-files=no"], repo)
@@ -554,7 +570,7 @@ def cmd_branch(ctx, branch, base):
     if code:
         blocked(ctx, "BRANCH", "git fetch failed", "git fetch failed", err)
     if not explicit:
-        base = ensure_feature_branch(ctx, "BRANCH", raw)
+        base = ensure_feature_branch(ctx, "BRANCH", base)
     exists = run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], repo)[0] == 0
     cmd = ["git", "switch", branch] if exists else ["git", "switch", "-c", branch, f"origin/{base}"]
     code, _, err = run(cmd, repo)
@@ -585,10 +601,8 @@ def worktrees(repo):
 def cmd_worktree(ctx, base):
     ctx["no_state"] = True
     explicit = base is not None
-    raw = base = base or base_for(ctx)
+    base = base or base_for(ctx)
     refuse_closed(ctx)
-    if not explicit:
-        base = effective_base(ctx, "WORKTREE", raw)
     branch = resolve_branches(ctx, "WORKTREE", base)
     repo = ctx["repo_dir"]
     feature_dir = ctx["feature_dir"]
@@ -601,7 +615,7 @@ def cmd_worktree(ctx, base):
     if code:
         blocked(ctx, "WORKTREE", "git fetch failed", "git fetch failed", err)
     if not explicit:
-        base = ensure_feature_branch(ctx, "WORKTREE", raw)
+        base = ensure_feature_branch(ctx, "WORKTREE", base)
     listed, err = worktrees(repo)
     if listed is None:
         blocked(ctx, "WORKTREE", "git worktree list failed", "git worktree list failed", err)
