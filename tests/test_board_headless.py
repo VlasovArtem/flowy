@@ -328,6 +328,24 @@ class HeadlessTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(launch.popens, [])
 
+    def test_launch_refused_when_checkout_run_in_cannot_be_recorded(self):
+        for worktree, was in ((False, None), (True, "checkout")):
+            with self.subTest(worktree=worktree, was=was):
+                launch = Launch(self)
+                if was:
+                    launch.st["tasks"]["2"]["run_in"] = was
+
+                def state(fdir, cmd, *args, **kwargs):
+                    launch.state_calls.append((fdir, cmd, *args))
+                    failed = any(str(a).startswith("run_in=") for a in args)
+                    return subprocess.CompletedProcess([], int(failed), "", "locked" if failed else "")
+
+                launch.state = state
+                ok, error = launch.start(payload={"task": 2, "force": False, "worktree": worktree})
+                self.assertFalse(ok)
+                self.assertIn("could not record run_in: locked", error)
+                self.assertEqual(launch.popens, [])
+
     def dev_note(self, launch):
         notes_ = [a for a in launch.fill_argv() if a.startswith("DEV_NOTE=")]
         self.assertEqual(len(notes_), 1)

@@ -2,6 +2,8 @@
 import json
 import os
 import pathlib
+import sys
+import threading
 import unittest
 from unittest import mock
 
@@ -277,6 +279,80 @@ class StartTests(BoardCase):
         child = subprocess.Popen(["true"])
         child.wait()
         return child.pid
+
+    def change_state(self, root, change):
+        path = root / "alpha/features/feat/state.json"
+        state = json.loads(path.read_text(encoding="utf-8"))
+        change(state)
+        path.write_text(json.dumps(state), encoding="utf-8")
+
+    async def test_start_in_flight_counts_as_running(self):
+        tasks = {"2": {"stage": "todo", "title": "second"}, "3": {"stage": "todo", "title": "third"}}
+        cases = (  # (other request status, its worktree, the new start's worktree, refused)
+            ("open", True, False, True), ("open", False, False, True), ("open", False, True, True),
+            ("open", True, True, False), ("done", False, False, False), ("failed", False, True, False))
+        for status, other, mine, refused in cases:
+            with self.subTest(status=status, other=other, mine=mine), workspaces(spec(tasks)) as root:
+                flowy = self.patched(root)
+                request = start_request("r3", 3, status=status)
+                if not other:
+                    request["payload"]["worktree"] = False
+                async with board.Board().run_test(size=(160, 50)) as pilot:
+                    await open_task(pilot, "2")
+                    await pilot.press("s")
+                    await settle(pilot)
+                    # recorded after the screen loaded its state
+                    self.change_state(root, lambda s: s["requests"].append(request))
+                    pilot.app.screen.query_one("#worktree", Switch).value = mine
+                    await self.confirm(pilot)
+                    if refused:
+                        self.assert_note(pilot.app, "current folder", "warning")
+                        flowy.state.assert_not_called()
+                        flowy.deliver.assert_not_called()
+                    else:
+                        self.assertEqual(self.sent(flowy)["task"], 2)
+
+    async def test_incomplete_snapshot_refuses_when_session_missing(self):
+        tasks = {"2": {"stage": "todo", "title": "second"},
+                 "3": {"stage": "implementation", "title": "third", "session": "SID-3"}}
+        for complete in (False, True):
+            with self.subTest(complete=complete), workspaces(spec(tasks)) as root:
+                flowy = self.patched(root)
+                with mock.patch.object(agterm, "live_snapshot", return_value=({}, complete)):
+                    async with board.Board().run_test(size=(160, 50)) as pilot:
+                        await self.start_with(pilot, worktree=False)
+                        if complete:
+                            self.assertEqual(self.sent(flowy)["worktree"], False)
+                        else:
+                            self.assert_note(pilot.app, "cannot verify running coordinators", "warning")
+                            flowy.state.assert_not_called()
+
+    async def test_check_runs_off_the_ui_thread_and_holds_until_recorded(self):
+        tasks = {"2": {"stage": "todo", "title": "second"},
+                 "3": {"stage": "implementation", "title": "third", "session": "SID-3"}}
+        with workspaces(spec(tasks)) as root:
+            flowy = self.patched(root)
+            checked, recorded = [], []
+            record = flowy.state.side_effect
+
+            def snapshot():
+                checked.append((threading.current_thread() is threading.main_thread(), task_screen._start_lock.locked()))
+                return {}, True
+
+            def run_state(*args, **kwargs):
+                recorded.append(task_screen._start_lock.locked())
+                return record(*args, **kwargs)
+
+            flowy.state.side_effect = run_state
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_task(pilot, "2")
+                await pilot.press("s")
+                await settle(pilot)
+                task_screen = sys.modules[type(pilot.app.screen_stack[-2]).__module__]
+                with mock.patch.object(agterm, "live_snapshot", side_effect=snapshot):
+                    await self.confirm(pilot)
+            self.assertEqual(checked[0], (False, True))
+            self.assertEqual(recorded, [True])
 
     async def test_worktree_start_refused_while_checkout_coordinator_alive(self):
         tasks = {"2": {"stage": "todo", "title": "second"}}
