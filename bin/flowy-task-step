@@ -18,7 +18,8 @@ Prints the result of each call; branch, ship and state record progress in state.
       set the task stage (and note)
   flowy-task-step dev-note --task-dir <dir> --rid <rid>
       the text of the open start-task request <rid> as a fenced data block for the coordinator brief (nothing when
-      it has none); exit 1 when the request does not exist, is not start-task or is not open; never writes state
+      it has none); exit 1 when the request does not exist, is not start-task, is not open or is for another task;
+      never writes state
   flowy-task-step gate --task-dir <dir> [--base B] [--repo DIR]
       which required checks have no full pass on the current code: `GATE-OK tree=<sha>` (exit 0) or
       `GATE-BLOCKED <steps>` and one reason per step (exit 1), then `left <path>` lines; never writes state
@@ -736,6 +737,8 @@ def cmd_dev_note(ctx, rid):
         die(f"request {rid} is not start-task", 1)
     if req.get("status") != "open":
         die(f"request {rid} is not open", 1)
+    if str((req.get("payload") or {}).get("task")) != ctx["task_n"]:
+        die(f"request {rid} is not for task {ctx['task_n']}", 1)
     text = ((req.get("payload") or {}).get("text") or "").strip()
     if not text:
         return

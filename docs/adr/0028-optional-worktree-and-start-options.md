@@ -1,6 +1,9 @@
 # 0028. Optional worktree, start options and a shared start gate
 
 Status: Accepted
+Date: 2026-12-18
+Feature: 243_improve-task-page
+Supersedes: 0023 (in part: the `start-task` payload, a worktree for every coordinator, manual worktree removal), 0018 (in part: the board also runs `clear-worktree`) | Superseded by: -
 
 ## Context
 ADR 0023 says every coordinator runs in its own worktree, fixes the `start-task` payload as `{task, force}` and leaves worktree removal manual. Issue #243 asks for free text on start, an in-place start, worktree clearing after merge, and start refusals.

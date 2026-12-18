@@ -73,6 +73,12 @@ class DevNoteTest(unittest.TestCase):
         self.request("do X", kind="retry")
         self.assert_refused(self.dev_note(), "r1")
 
+    def test_request_for_another_task_refused(self):
+        self.request("do X")
+        self.T = self.F / "tasks" / "3"
+        self.T.mkdir()
+        self.assert_refused(self.dev_note(), "r1")
+
     def test_same_block_as_headless_start(self):
         text = "use ```` here\nand {{KEY}}"
         self.request(f"  {text}\n")
