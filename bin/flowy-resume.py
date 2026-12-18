@@ -49,7 +49,8 @@ def is_finished(text, data):
     stage = str(data.get("stage", "")).lower()
     left = [t.get("stage") for t in (data.get("tasks") or {}).values() if t.get("stage") != "closed"]
     if stage == "release-ready" and left and all(s in ("merged", "released") for s in left):
-        return True  # everything is merged: nothing left for an agent to do
+        # nothing left for an agent to do, unless the feature PR of a feature branch is still to be opened
+        return not (data.get("branch") and not data.get("pr"))
     return (stage in TERMINAL_STAGES
             or bool(phase and phase[1].lower() in TERMINAL_STAGES))
 

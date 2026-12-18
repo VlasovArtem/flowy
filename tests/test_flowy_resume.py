@@ -66,6 +66,14 @@ class FinishedTest(unittest.TestCase):
                 data = {"stage": stage, "tasks": {str(n): {"stage": s} for n, s in enumerate(tasks, 1)}}
                 self.assertIs(module.is_finished("Phase: running\n", data), expected)
 
+    def test_resume_feature_branch_without_pr_is_not_finished(self):
+        loader = SourceFileLoader("flowy_resume", str(ROOT / "bin" / "flowy-resume.py"))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader("flowy_resume", loader))
+        loader.exec_module(module)
+        data = {"stage": "release-ready", "branch": "epic/f", "tasks": {"1": {"stage": "merged"}}}
+        self.assertIs(module.is_finished("Phase: waiting-review\n", data), False)
+        self.assertIs(module.is_finished("Phase: waiting-review\n", dict(data, pr=7)), True)
+
 
 class ResumeBase(unittest.TestCase):
     def setUp(self):

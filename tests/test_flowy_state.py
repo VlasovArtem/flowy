@@ -13,6 +13,7 @@ import unittest
 from importlib.machinery import SourceFileLoader
 
 from tests.helpers import BIN
+from tests.test_flowy_state_close import FAKE_GH
 
 SCRIPT = str(BIN / "flowy-state")
 
@@ -632,6 +633,56 @@ class StateTest(unittest.TestCase):
         self.assertIn("feature is closed", r.stderr)
         self.assertEqual([(self.dir / f).read_bytes() for f in ("state.json", "state.md")], before)
 
+
+    def release_with_feature_pr(self, pr, state=None, branch=None):
+        """`release` of a releasable feature with the recorded feature PR `pr`, against a fake gh; returns
+        (result, gh calls)."""
+        self.init(MD)
+        self.put_state(["merged", "closed"], "release-ready")
+        st = self.state()
+        st["github_repo"] = "o/r"
+        if pr is not None:
+            st["pr"] = pr
+        if branch:
+            st["branch"] = branch
+        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        fake = self.dir / "fake"
+        fake.mkdir()
+        gh = fake / "gh"
+        gh.write_text(FAKE_GH)
+        gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+        (fake / "gh.json").write_text(json.dumps({"pr": {str(pr): state} if state else {}}))
+        self.before = (self.dir / "state.json").read_bytes()
+        r = self.st("release", env={"PATH": f"{fake}{os.pathsep}{os.environ['PATH']}", "FAKE_DIR": str(fake)})
+        log = fake / "gh.log"
+        return r, [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
+
+    def test_release_requires_merged_feature_pr(self):
+        r, _ = self.release_with_feature_pr(7, "OPEN")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("feature PR #7 is OPEN", r.stderr)
+        self.assertEqual((self.dir / "state.json").read_bytes(), self.before)
+
+    def test_release_with_merged_feature_pr(self):
+        r, calls = self.release_with_feature_pr(7, "MERGED")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([c[:3] for c in calls], [["pr", "view", "7"]])
+        st = self.state()
+        self.assertEqual(st["stage"], "released")
+        self.assertEqual(st["tasks"]["1"]["stage"], "released")
+
+    def test_release_without_feature_pr_unchanged(self):
+        r, calls = self.release_with_feature_pr(None)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(calls, [])
+        self.assertEqual(self.state()["stage"], "released")
+
+    def test_release_refused_when_feature_pr_never_opened(self):
+        r, calls = self.release_with_feature_pr(None, branch="epic/f")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("feature branch epic/f has no feature PR: run flowy-feature-pr first", r.stderr)
+        self.assertEqual(calls, [])
+        self.assertEqual((self.dir / "state.json").read_bytes(), self.before)
 
     NO_AGTERM = {"AGTERM_SESSION_ID": None, "AGTERM_PANE_ID": None}
 

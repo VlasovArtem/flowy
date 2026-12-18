@@ -279,6 +279,8 @@ Review comments stay with flowy-pr-fixer, which posts replies only after the dev
 The first version (per-task `0_testing.md` with `DT-xx` scenarios, run by a workspace skill) was removed. The redesign, per-endpoint Hurl scenarios with reusable preconditions, is tracked in [#1](https://github.com/VlasovArtem/flowy/issues/1).
 
 ### 9. Report and reuse
+For a feature with a feature branch, `flowy-feature-pr` first opens the draft feature PR `epic/<feature>` -> `git.base`; the developer merges it, and `release` waits for that merge (it also refuses while the feature PR is not opened yet).
+
 `flowy-cost.py render $FLOWY_FEATURES/<feature>` produces the cost per task and the feature total, checked against the budget. Sessions that were spawned but not counted (Codex, unpriced models) are listed, and the total is then a lower bound. `flowy report --since 30d` shows findings per stage and lens across features and flags lenses that never found an accepted critical/major. The orchestrator stops and asks if the total goes over 1.5 × budget. `flowy-templates offer` suggests `flowy-templater save` for a finished low/medium-risk single-task feature without an accepted critical/major finding, and `save --update` when a near miss of a template was planned; `save` turns what varied into parameters and review findings into pitfalls and checklist items.
 
 ## Files per feature
