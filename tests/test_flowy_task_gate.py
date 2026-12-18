@@ -1,0 +1,165 @@
+"""Tests for `flowy-task-step start-gate` and the shared base resolver (feature 243, task 4)."""
+import json
+import subprocess
+import unittest
+
+from tests.test_flowy_task_worktree import BRANCH, HAS_YQ, PLAN, Fixture, git
+
+REFUSAL = "multiple dependencies not supported yet"
+
+
+@unittest.skipUnless(HAS_YQ, "yq is required")
+class GateTest(Fixture, unittest.TestCase):
+    def setUp(self):
+        self.make_fixture()
+        for n in ("1", "2"):
+            self.state("task", n, "stage=merged", f"title=dep{n}")
+
+    def step(self, cmd, *args):
+        return subprocess.run([str(self.fh / "bin" / "flowy-task-step"), cmd, "--task-dir", str(self.task), *args],
+                              cwd=self.t, env=self.env, capture_output=True, text=True, timeout=60)
+
+    def assert_passes(self):
+        r = self.step("start-gate")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn(REFUSAL, self.task_state().get("note") or "")
+
+    def assert_refused(self, *args):
+        before = self.task_state()
+        r = self.step("start-gate", *args)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(REFUSAL, r.stderr)
+        after = self.task_state()
+        self.assertIn(REFUSAL, after.get("note") or "")
+        for key in ("note", "updated"):
+            before.pop(key, None)
+            after.pop(key, None)
+        self.assertEqual(after, before)
+
+    def plan_table(self, depends="", base=""):
+        (self.feature / "1_plan.md").write_text(
+            "# Plan\n\n## Tasks\n\n| # | Title | Depends on | Base | Review | Branch |\n|---|---|---|---|---|---|\n"
+            f"| 3 | Step | {depends} | {base} | standard | {BRANCH} |\n")
+
+    def frontmatter_base(self, base):
+        line = f"base: {base}\n" if base else ""
+        (self.task / "0_plan.md").write_text(PLAN.replace("base: main\n", line))
+
+    def git_base(self, name):
+        config = self.ws_dir / "flowy.yaml"
+        line = f"  base: {name}\n" if name else "  integration: main\n"
+        config.write_text(config.read_text().replace("  base: main\n", line))
+
+    def push_branch(self, name):
+        """origin/<name> with one commit of its own; returns its sha."""
+        git(self.repo, "switch", "-q", "-c", name, "main")
+        (self.repo / f"{name}.txt").write_text(name)
+        git(self.repo, "add", f"{name}.txt")
+        git(self.repo, "commit", "-q", "-m", name)
+        git(self.repo, "push", "-q", "origin", name)
+        sha = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        git(self.repo, "switch", "-q", "main")
+        git(self.repo, "branch", "-q", "-D", name)
+        return sha
+
+    def test_two_distinct_deps_refused(self):
+        self.frontmatter_base("")
+        self.plan_table(base="main")  # a base that a passing gate would fill
+        self.state("task", "3", "depends=1,2")
+        self.assert_refused()
+        self.assertFalse(self.task_state().get("base"))
+
+    def test_two_distinct_deps_from_plan_table_refused(self):
+        self.plan_table(depends="1, 2")
+        self.assert_refused()
+
+    def test_duplicate_dep_counts_once(self):
+        self.plan_table(depends="1, 1")
+        self.assert_passes()
+
+    def test_unresolved_dep_not_counted(self):
+        self.plan_table(depends="1, 9")
+        self.assert_passes()
+
+    def test_unset_base_filled_from_plan(self):
+        self.git_base("trunk")
+        for source in ("table", "frontmatter"):
+            with self.subTest(source):
+                self.state("task", "3", "base=")
+                self.frontmatter_base("main" if source == "frontmatter" else "")
+                self.plan_table(base="main" if source == "table" else "")
+                self.assert_passes()
+                self.assertEqual(self.task_state().get("base"), "main")
+
+    def test_set_base_kept(self):
+        self.plan_table(base="main")
+        self.state("task", "3", "base=dev")
+        self.assert_passes()
+        self.assertEqual(self.task_state()["base"], "dev")
+
+    def test_falls_back_to_git_base(self):
+        self.git_base("trunk")
+        self.frontmatter_base("")
+        self.assert_passes()
+        self.assertEqual(self.task_state().get("base"), "trunk")
+
+    def test_unresolvable_base_refused_with_note(self):
+        self.git_base("")
+        self.frontmatter_base("")
+        r = self.step("start-gate")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        task = self.task_state()
+        self.assertIn("base", task.get("note") or "")
+        self.assertFalse(task.get("base"))
+        self.assertEqual(task["stage"], "todo")
+        self.assertFalse((self.task / ".run").exists())
+
+    def test_applies_without_ticket(self):
+        for issue in ("", "7"):
+            with self.subTest(issue=issue):
+                self.state("task", "3", f"issue={issue}", "base=", "note=", "depends=")
+                self.assert_passes()
+                self.assertEqual(self.task_state().get("base"), "main")
+                self.state("task", "3", "depends=1,2")
+                self.assert_refused()
+
+    def test_force_does_not_bypass(self):
+        self.state("task", "3", "depends=1,2")
+        self.assert_refused("--force")
+
+    def test_closed_task_refused_without_state_change(self):
+        path = self.feature / "state.json"  # flowy-state only closes through `close`
+        state = json.loads(path.read_text())
+        state["tasks"]["3"]["stage"] = "closed"
+        path.write_text(json.dumps(state))
+        before = self.task_state()
+        r = self.step("start-gate")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("task 3 is closed", r.stderr)
+        self.assertEqual(self.task_state(), before)
+
+    def test_worktree_unaffected_by_two_merged_deps(self):
+        self.state("task", "3", "depends=1,2")
+        r = self.step("worktree")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn(REFUSAL, self.task_state().get("note") or "")
+
+    def test_branch_and_worktree_use_state_base_first(self):
+        sha = self.push_branch("dev")
+        self.state("task", "3", "base=dev")
+        with self.subTest("worktree"):
+            r = self.step("worktree")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            head = git(self.worktree_path, "rev-parse", "HEAD").stdout.strip()
+            git(self.repo, "worktree", "remove", "--force", str(self.worktree_path))
+            git(self.repo, "branch", "-q", "-D", BRANCH)
+            self.assertEqual(head, sha)
+        with self.subTest("branch"):
+            r = self.step("branch")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("base=dev", r.stdout)
+            self.assertEqual(git(self.repo, "rev-parse", "HEAD").stdout.strip(), sha)
+
+
+if __name__ == "__main__":
+    unittest.main()

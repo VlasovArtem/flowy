@@ -751,7 +751,7 @@ def main():
     ap = argparse.ArgumentParser(prog="flowy-task-step", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("branch", "worktree", "ship", "state", "commit", "gate", "red", "dev-note"):
+    for name in ("branch", "worktree", "ship", "state", "commit", "gate", "red", "dev-note", "start-gate"):
         p = sub.add_parser(name)
         p.add_argument("--task-dir", default=os.environ.get("FLOWY_TASK_DIR"))
         p.add_argument("--feature-dir")
@@ -776,6 +776,8 @@ def main():
         if name == "red":
             p.add_argument("--kind", choices=("unit", "integration"), default="unit")
             p.add_argument("pkgs", nargs="*")
+        if name == "start-gate":
+            p.add_argument("--force", action="store_true")
         if name == "dev-note":
             p.add_argument("--rid", required=True)
         if name == "state":
@@ -799,6 +801,8 @@ def main():
         cmd_commit(ctx, a.type, a.scope, a.ticket, a.summary)
     elif a.cmd == "dev-note":
         cmd_dev_note(ctx, a.rid)
+    elif a.cmd == "start-gate":
+        die("start-gate: not implemented")
     else:
         cmd_ship(ctx, a.title, a.body_file, a.body, a.base, a.assignee, not a.no_cost)
 

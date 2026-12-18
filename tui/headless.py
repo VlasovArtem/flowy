@@ -76,6 +76,13 @@ def _resolve(st: dict, n: int, feature_dir: pathlib.Path) -> tuple[str, str, str
             plan.get("review") or st.get("review") or "standard")
 
 
+def start_gate(st: dict, n: int) -> str:
+    """Run `flowy-task-step start-gate` for task n: "" when the task may start, else the refusal.
+
+    Not implemented yet: passes everything. Blocks: call from a thread worker."""
+    return ""
+
+
 def _dev_note(text: str) -> str:
     """The start request's text as a fenced data block that the text cannot close, or ""."""
     if not text:
