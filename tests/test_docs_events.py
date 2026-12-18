@@ -103,6 +103,16 @@ class DocsEventsTests(unittest.TestCase):
                 self.assertIn(needle, text)
         self.assertNotIn("A refused report: stop", text)
 
+    def test_coordinator_stops_on_a_closed_or_replaced_refusal(self):
+        self.assertIn("or one saying the task is closed or the attempt was replaced "
+                      "(these carry no `stop:`): stop, do nothing else.", read(COORD))
+
+    def test_step5_adoption_answers_a_handled_question(self):
+        adopt = next(line for line in step5().splitlines() if line.startswith("Adopt board-started coordinators"))
+        self.assertIn("When `$T/.run/questions.md` exists and `events` has no unhandled row for the task", adopt)
+        self.assertIn("read the task's last handled `question` or `escalate` row with `flowy-state $F events --all` "
+                      "and answer it by resuming the saved session.", adopt)
+
     def test_worked_example_shows_events(self):
         flow = read(ROOT / "flow.mmd")
         self.assertNotIn("PROGRESS", flow)
