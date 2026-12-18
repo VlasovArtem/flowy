@@ -19,6 +19,9 @@ COORD = ROOT / "skills" / "flowy-task" / "coordinator.md"
 RESUME = ROOT / "skills" / "flowy-resume" / "SKILL.md"
 ADR26 = ROOT / "docs" / "adr" / "0026-agent-trust-boundaries-and-role-permissions.md"
 TRUST = ROOT / "docs" / "trust-boundaries.md"
+GITHUB_TRACKER = ROOT / "trackers" / "github.md"
+CONFIG_DOC = ROOT / "docs" / "config.md"
+ADR29 = ROOT / "docs" / "adr" / "0029-feature-branch-and-task-links.md"
 
 
 class DocsTest(unittest.TestCase):
@@ -49,6 +52,45 @@ class DocsTest(unittest.TestCase):
         rows = [l for l in ADR_README.read_text().splitlines() if "[0009]" in l]
         self.assertTrue(rows)
         self.assertIn("| Accepted |", rows[0])
+
+    def test_step6_runs_feature_pr_script(self):
+        text = SKILL.read_text()
+        report = text[text.index("## 6. Report"):]
+        for s in ("flowy-feature-pr", "Closes #", "rerun"):
+            self.assertIn(s, report)
+
+    def test_step6_syncs_before_merged_check(self):
+        text = SKILL.read_text()
+        step6 = text[text.index("## 6. Report"):]
+        self.assertLess(step6.index("flowy-state <features>/<feature> sync"), step6.index("flowy-feature-pr <features>"))
+        self.assertIn("flowy-state $F sync", step6)
+
+    def test_step5_and_coordinator_state_feature_base(self):
+        text = SKILL.read_text()
+        step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]
+        for name, doc in (("SKILL.md step 5", step5), ("coordinator.md", COORD.read_text())):
+            for s in ("epic/<feature>", "feature PR"):
+                self.assertIn(s, doc, name)
+
+    def test_github_tracker_mentions_feature_pr(self):
+        text = GITHUB_TRACKER.read_text()
+        lines = [l for l in text.splitlines() if "feature PR" in l]
+        self.assertTrue(lines)
+        self.assertTrue(any("Closes #<n>" in l for l in lines), lines)
+
+    def test_config_documents_feature_branch(self):
+        text = CONFIG_DOC.read_text()
+        for s in ("epic/<feature>", "feature PR"):
+            self.assertIn(s, text)
+
+    def test_adr_0029_accepted(self):
+        code, out = run("flowy-adr", "list", cwd=ROOT)
+        self.assertEqual(code, 0)
+        self.assertTrue(any(l.startswith("0029 | accepted") for l in out), out)
+        self.assertIn("\nStatus: Accepted\n", ADR29.read_text())
+        rows = [l for l in ADR_README.read_text().splitlines() if "[0029]" in l]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("| Accepted | structure |", rows[0])
 
     def test_templater_records_misses(self):
         text = TEMPLATER.read_text()

@@ -32,6 +32,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0026](0026-agent-trust-boundaries-and-role-permissions.md) | Give authority only to recorded approvals and enforce role permissions outside the model | Accepted | structure |
 | [0027](0027-durable-events-and-task-queue-tick.md) | Record agent events in the feature folder and run ready tasks from a one-shot tick | Accepted | structure |
 | [0028](0028-optional-worktree-and-start-options.md) | Optional worktree, start options and a shared start gate | Accepted | structure |
+| [0029](0029-feature-branch-and-task-links.md) | Create issues always, verify the task link at ship, and base tasks on a feature branch | Accepted | structure |
 
 ## Cost levers, by expected effect
 
