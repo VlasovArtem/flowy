@@ -49,7 +49,6 @@ sequenceDiagram
     C->>RN: flowy-run unit (RED check)
     RN-->>C: FAIL on assertions only ✓
     C->>C: commit "test(...): failing tests"
-    C-->>O: PROGRESS 1: red
     C->>I: IMPLEMENT
     I-->>C: IMPLEMENTED files=...
     C->>I: close
@@ -81,7 +80,8 @@ sequenceDiagram
 
     C->>GH: push, gh pr create --draft --assignee @me
     C->>C: result.md, flowy-cost render
-    C-->>O: TASK-RESULT 1 DONE pr=#812
+    C->>C: flowy-task-step report done
+    C-->>O: EVENT #lt;id#gt;
     O->>GH: gh pr checks #812 (CI green)
     O->>O: verify diff stat + AC → test mapping
     O->>C: CLOSE 1

@@ -2,7 +2,7 @@
 
 Canonical reference (ADR 0013). The skills, the README and the board point here; keep this the only table.
 
-**Source of truth.** `state.json` of a feature is the single source of truth. Agents and hooks write it only through `~/git/flowy/bin/flowy-state` (locked, atomic). Every write regenerates the `Phase:` line and the task table of `state.md`; its free-text sections (`AC → task`, `Verify checklist`, `Next`) are edited by hand and never touched. The board (`tui/board.py`) writes state only through `flowy-state` (`sync`, `release`, `close`, `answer`, `request`, `orchestrator`); it appends `stale?` to a stage for display only.
+**Source of truth.** `state.json` of a feature is the single source of truth. Agents and hooks write it only through `~/git/flowy/bin/flowy-state` (locked, atomic). Every write regenerates the `Phase:` line and the task table of `state.md`; its free-text sections (`AC → task`, `Verify checklist`, `Next`) are edited by hand and never touched. The board (`tui/board.py`) writes state only through `flowy-state` (`sync`, `release`, `close`, `answer`, `request`, `orchestrator`, `attempt`, `request-done`, `task`); it appends `stale?` to a stage for display only.
 
 `state.json` also carries `origin`: `automation` when the feature was started by `flowy automation poll` (set once by `flowy-state init --origin automation` and kept on every later `init`; absent for a feature a developer started). Only this marker lets flowy-feature skip plan approval.
 
@@ -25,6 +25,8 @@ Set with `flowy-state <dir> stage <name>`, or derived by `flowy-state <dir> sync
 Set with `flowy-state <dir> task <n> stage=<name>` or `flowy-task-step state --task-dir <dir> <name>`.
 
 **Dependencies.** `tasks.<n>.depends` is a list of task numbers, set with `flowy-state <dir> task <n> depends=1,2`. Every number must be a registered task (register tasks in table order), not the task itself, not repeated, and the graph must have no cycle; values are plain integers. An invalid value exits 2 and changes nothing. `depends=` (empty) stores `[]`. The cycle check covers stored `depends` only; tasks without the field are not in the graph. A task without the field makes the board fall back to the `Depends on` column of `1_plan.md`.
+
+**Attempts and events.** `tasks.<n>.attempt` counts the coordinator launches of a task (`flowy-state <dir> attempt <n>`, run before every launch; a `--resume` keeps the number). Coordinators record what happened with `flowy-task-step report`, which appends a task event to `events.jsonl` ([runtime.md](runtime.md#events)). `tasks.<n>.handled` lists the event ids the orchestrator processed (`flowy-state <dir> event-done <id>`). An event never sets a stage by itself.
 
 | Stage | Meaning | Set by |
 |---|---|---|

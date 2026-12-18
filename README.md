@@ -241,9 +241,9 @@ The coordinator works through these phases:
 4. **GREEN:** `IMPLEMENT`. The implementer may change a test's expectations only after `TEST-CHANGE?` is approved.
 5. **Validate:** `flowy-validate --scope full`, then `flowy-task-step commit`, which commits only the plan's Files paths.
 6. **Review** at the plan's level (below). Fixes go through a fixer round and are committed as `review fixes`.
-7. **Ship:** `flowy-task-step ship` pushes and opens the draft PR under the workspace's GitHub account (see [GitHub credentials](docs/config.md#github-credentials)), write `result.md`, render cost, send `TASK-RESULT n DONE pr=<url>`.
+7. **Ship:** `flowy-task-step ship` pushes and opens the draft PR under the workspace's GitHub account (see [GitHub credentials](docs/config.md#github-credentials)), write `result.md`, render cost, `flowy-task-step report done`.
 
-Messages to the orchestrator are `PROGRESS`, `QUESTION`/`ANSWER`, `ESCALATE` and `TASK-RESULT`. The orchestrator checks the result against `git diff --stat`, CI (`flowy gh pr checks`) and an AC→test mapping, then sends `CLOSE`.
+The coordinator reports with `flowy-task-step report` (`done`, `failed`, `blocked`, `question`, `escalate`), which records a task event ([docs/runtime.md](docs/runtime.md#events)); the orchestrator reads `flowy-state events` and answers a question with `ANSWER`. The orchestrator checks the result against `git diff --stat`, CI (`flowy gh pr checks`) and an AC→test mapping, then sends `CLOSE`.
 
 ### 5. Validation (`flowy-validate`)
 - Works out the generate steps from the diff: `api/*.yaml` → `openapi`, `//go:generate` sources → `mocks` / `gogen`.

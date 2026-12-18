@@ -30,6 +30,7 @@ Checks: {{CHECKS}}   Scope: {{SCOPE}}   Max rounds: {{ROUNDS}}
 - Check fixture defaults before changing assertions (for example, new domain rows default to status pending).
 - Run `commands.build` (from `flowy ws commands`) before each RERUN.
 - Do not commit, push, or touch files outside what the failures need.
+- Never run `flowy-task-step report` or `flowy-state … event|event-done|attempt`; only the coordinator reports.
 
 ## Stop conditions (send to the main agent, then DONE to runners)
 - The same failure survives two of your fixes, or a fix needs a design change → `ESCALATE <check>: <reason>`, with the failing lines.
