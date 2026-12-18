@@ -14,6 +14,7 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
   link [issue=<n>] [repo=<owner/name>] [--force]
                                                record the feature's GitHub issue / repo (github_repo is
                                                resolved from the workspace when unset); --force overwrites
+  feature branch=<name> pr=<n|url>             record the feature branch and the feature pull request ("" clears)
   task <n> key=value ...                       set task fields: stage title issue pr branch base session note worktree depends run_in
                                                (depends=1,2: registered task numbers, no cycle; "" clears)
                                                (pr accepts a number or a GitHub PR URL; issue/pr "" clears)
@@ -96,8 +97,9 @@ TERMINAL_TASK = ("merged", "released", "closed")
 PHASES = ["specs", "plan", "approved", "running", "waiting-review", "fixing", "merged", "synced", "done"]
 MD_COLUMNS = ["Task", "Phase", "Branch", "PR", "Validation", "Review", "Cost"]
 TASK_FIELDS = {"stage", "title", "issue", "pr", "branch", "base", "session", "note", "worktree", "depends", "run_in"}
+FEATURE_FIELDS = {"branch", "pr"}
 KNOWN_COMMANDS = {
-    "init", "orchestrator", "coordinator", "session", "stage", "link",
+    "init", "orchestrator", "coordinator", "session", "stage", "link", "feature",
     "task", "stall-branch", "phase", "need", "done", "release", "close", "sync", "show",
     "event", "events", "event-done", "attempt",
 }
@@ -1201,6 +1203,38 @@ def main():
                 gr = resolve_github_repo(fdir)
                 if gr:
                     st["github_repo"] = gr
+                    changed = True
+            if not changed:
+                return
+        elif cmd == "feature":
+            usage = "feature branch=<name> pr=<n|url>"
+            if not args:
+                die(usage)
+            fields = {}
+            for a in args:
+                k, sep, v = a.partition("=")
+                if not sep or k not in FEATURE_FIELDS:
+                    die(usage)
+                if k in fields:
+                    die(f"feature {k}: given more than once")
+                if k == "branch" and v and not valid_branch(v):
+                    die(f"branch is not a valid branch name: {v!r}")
+                if k == "pr":
+                    try:
+                        v = parse_pr(v, st.get("github_repo"))
+                    except ValueError as e:
+                        die(str(e))
+                fields[k] = v
+            if st.get("stage") == "closed":
+                print("feature is closed", file=sys.stderr)
+                sys.exit(1)
+            changed = False
+            for k, v in fields.items():
+                if v == "" and k in st:
+                    del st[k]
+                    changed = True
+                elif v != "" and st.get(k) != v:
+                    st[k] = v
                     changed = True
             if not changed:
                 return
