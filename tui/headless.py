@@ -148,9 +148,13 @@ def _launch(st: dict, n: int, feature_dir: pathlib.Path, task_dir: pathlib.Path,
     run.mkdir(parents=True, exist_ok=True)
     brief = run / "coordinator.md"
     skill = ROOT / "skills" / "flowy-task"
+    counted = agterm.run_flowy_state(feature_dir, "attempt", str(n))
+    if counted.returncode != 0:
+        return (counted.stderr or "").strip() or f"attempt failed (exit {counted.returncode})"
     done = subprocess.run([str(skill / "scripts" / "fill.sh"), str(skill / "coordinator.md"), str(brief),
                            f"TASK_DIR={task_dir}", f"FEATURE_DIR={feature_dir}", f"N={n}", f"BRANCH={branch}",
                            f"BASE={base}", f"REVIEW={review}", "ORCH=headless",
+                           f"ATTEMPT={counted.stdout.strip()}",
                            # last: fill.sh replaces in order, so {{KEY}} inside the text stays literal
                            f"DEV_NOTE={_dev_note((payload.get('text') or '').strip())}"],
                           capture_output=True, text=True, timeout=60, env=env)

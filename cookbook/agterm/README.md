@@ -18,7 +18,7 @@ agtermctl session new --name flowy-board --command "$HOME/git/flowy/bin/flowy bo
 ```
 
 ## How it works
-`flowy runtime` is the extension point. When it prints `agterm`, the skills spawn companions with `flowy-spawn`, wait for results with `flowy-msg read` (a 270 s wait that keeps the model's prompt cache warm) and receive messages such as `TASK-RESULT` and `REVMUX-DONE`. The step-by-step mapping is in [docs/runtime.md](../../docs/runtime.md).
+`flowy runtime` is the extension point. When it prints `agterm`, the skills spawn companions with `flowy-spawn`, wait for results with `flowy-msg read` (a 270 s wait that keeps the model's prompt cache warm) and receive messages such as `EVENT <id>` and `REVMUX-DONE`. The step-by-step mapping is in [docs/runtime.md](../../docs/runtime.md).
 
 ## Scripts
 Every file in `bin/` that refers to agterm:
