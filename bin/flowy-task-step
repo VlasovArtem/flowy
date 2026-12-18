@@ -757,11 +757,17 @@ def main():
         if name == "state":
             p.add_argument("stage")
             p.add_argument("note", nargs="*")
+    p = sub.add_parser("dev-note")
+    p.add_argument("--task-dir", default=os.environ.get("FLOWY_TASK_DIR"))
+    p.add_argument("--feature-dir")
+    p.add_argument("--rid", required=True)
     a = ap.parse_args()
     if not a.task_dir:
         die("--task-dir (or FLOWY_TASK_DIR) is required")
     ctx = resolve_context(a.task_dir, a.feature_dir, getattr(a, "repo", None))
-    if a.cmd == "state":
+    if a.cmd == "dev-note":
+        die("dev-note: not implemented")
+    elif a.cmd == "state":
         cmd_state(ctx, a.stage, " ".join(a.note))
     elif a.cmd == "branch":
         cmd_branch(ctx, a.branch, a.base)
