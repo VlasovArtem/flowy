@@ -1928,7 +1928,7 @@ class DesignTest(BoardCase):
             "FeatureScreen": [("⏎", "open task"), ("esc", "back"), ("j", "task session"), ("d", "diff"),
                               ("u", "open link"), ("g", "refresh")],
             "TaskScreen": [("esc", "back"), ("j", "jump to session"), ("u", "open pr"), ("s", "start"), ("F", "fix pr comments"),
-                           ("x", "close task"), ("g", "refresh")],
+                           ("x", "close task"), ("w", "clear worktree"), ("g", "refresh")],
             "InboxScreen": [("⏎", "answer / open review"), ("j", "jump to session"), ("esc", "back")],
         }
         spec = {"alpha": {"feat": {"tasks": {"1": {"stage": "todo"}}, "needs": [board_need()]}}}

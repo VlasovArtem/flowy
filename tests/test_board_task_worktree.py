@@ -32,7 +32,7 @@ def worktree_row(app):
     lines = text.splitlines()
     start = next((i for i, line in enumerate(lines) if line.startswith("worktree")), None)
     assert start is not None, f"no worktree row in:\n{text}"
-    return "".join(lines[start:])
+    return "\n".join(lines[start:])
 
 
 @unittest.skipIf(board is None, "textual is not installed")
@@ -42,7 +42,7 @@ class WorktreeFactsTest(BoardCase):
             async with board.Board().run_test(size=(200, 50)) as pilot:
                 await open_task(pilot)
                 await settle(pilot)
-                row = worktree_row(pilot.app)
+                row = worktree_row(pilot.app).replace("\n", "")  # undo wrapping
                 self.assertIn(tree, row)
                 self.assertIn("exists", row)
                 self.assertNotIn("missing", row)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import subprocess
 import threading
@@ -24,6 +25,7 @@ from theme import BLUE, DIM, GREEN, YELLOW
 from .base import FeatureScreenBase, HeaderBar, repo_name, rich_text, session_cell
 from .change_plan import has_number, record_request, report, send_request
 from .close import CloseDialog
+from .confirm import ConfirmDialog
 from .start import REFUSED, StartDialog
 
 FILES = {"p": ("0_plan.md", "plan"), "r": ("review.md", "review"), "o": ("result.md", "result"),
@@ -79,6 +81,7 @@ class TaskScreen(FeatureScreenBase):
         self.n = n
         self._spawning = False
         self._starting = False
+        self._clearing = False
         self._open_start: str | None = None
 
     def compose(self) -> ComposeResult:
@@ -184,13 +187,20 @@ class TaskScreen(FeatureScreenBase):
         session = session_cell(self.app, sid) + (f"  {esc(str(sid)[:8])}" if sid else "")
         cost = task_cost(self._task_dir())
         values = {"PR": pr, "issue": issue, "branch": esc(task.get("branch") or "-"),
-                  "base": esc(task.get("base") or "-"), "session": session,
+                  "base": esc(task.get("base") or "-"), "worktree": self.worktree_cell(task), "session": session,
                   "updated": esc(task.get("updated") or "-"), "cost": "-" if cost is None else f"${cost:.2f}"}
         if self._open_start:
             values["request"] = "start requested"
         if (status := headless.headless_status(self._task_dir())) is not None:
             values["headless"] = esc(status)
         return [f"[{DIM}]{label:<9}[/]{value}" for label, value in values.items()]
+
+    @staticmethod
+    def worktree_cell(task: dict) -> str:
+        path = task.get("worktree")
+        if not path:
+            return "-"
+        return f"{esc(path)} [{DIM}]· {'exists' if os.path.isdir(path) else 'missing'}[/]"
 
     def next_step(self, task: dict) -> str:
         stage, pr = task.get("stage") or "todo", task.get("pr")
@@ -204,7 +214,53 @@ class TaskScreen(FeatureScreenBase):
         self.app.push_screen(CloseDialog(self.st, self.n))
 
     def action_clear_worktree(self) -> None:
-        self.warn("not implemented")
+        self.reload()
+        task = self.task()
+        stage = task.get("stage") or "todo"
+        if stage not in ("merged", "released", "closed"):
+            self.warn(f"cannot clear the worktree: task is {stage}")
+        elif not task.get("worktree"):
+            self.warn("no worktree")
+        elif self._clearing:
+            self.warn("worktree removal already running")
+        else:
+            self._confirm_clear(f"Clear the worktree of task #{self.n}?",
+                                [task["worktree"], "The branch is kept."], "clear", force=False)
+
+    def _confirm_clear(self, title: str, lines: list[str], label: str, force: bool) -> None:
+        def chosen(confirmed: bool | None) -> None:
+            if confirmed and not self._clearing:
+                self._clearing = True
+                self._clear_worktree(self.st, force)
+
+        self.app.push_screen(ConfirmDialog(title, lines, label), chosen)
+
+    @work(thread=True)
+    def _clear_worktree(self, st: dict, force: bool) -> None:
+        argv = [str(headless.ROOT / "bin" / "flowy-task-step"), "clear-worktree", "--task-dir",
+                str(pathlib.Path(st["_dir"]).resolve() / "tasks" / self.n), *(["--force"] if force else [])]
+        try:
+            try:
+                done = subprocess.run(argv, capture_output=True, text=True, timeout=300,
+                                      env={**os.environ, "FLOWY_WS": st["_ws"]})
+            except (OSError, subprocess.SubprocessError) as e:
+                self.app.call_from_thread(self.warn, f"worktree not cleared: {e}", "error")
+                return
+        finally:
+            self._clearing = False
+        self.app.call_from_thread(self._cleared, done, force)
+
+    def _cleared(self, done: subprocess.CompletedProcess, force: bool) -> None:
+        output = "\n".join(t.strip() for t in (done.stdout, done.stderr) if t and t.strip())
+        if done.returncode == 0:
+            self.warn(output or "worktree cleared", "information")
+            self.app.action_refresh()
+        elif not force and "CLEAR-BLOCKED dirty" in done.stdout and self.app.screen is self:
+            self._confirm_clear("The worktree has uncommitted changes. Force remove?",
+                                [self.task().get("worktree") or "", "Uncommitted changes are lost."],
+                                "force remove", force=True)
+        else:
+            self.warn(f"worktree not cleared: {output or f'exit {done.returncode}'}", "error")
 
     def action_fix_pr(self) -> None:
         if not self.task().get("pr"):
