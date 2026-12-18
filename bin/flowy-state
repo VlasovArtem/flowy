@@ -54,9 +54,11 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
   attempt <n>                                  start the next attempt of a task, prints its number
                                                (event, event-done and attempt refuse with exit 1)
   release                                      ship: every merged task and the feature become released
-                                               (all tasks must be merged, released or closed)
+                                               (all tasks must be merged, released or closed; a recorded
+                                               feature PR must be merged, else exit 1)
   close [--task <n>] [--reason T] [--delete-branch] [--dry-run | --expect <hash>]
-                                               close a feature (or one task): close its open PRs and issues on
+                                               close a feature (or one task): close its open PRs (a feature
+                                               close also its feature PR and, with --delete-branch, branch) and issues on
                                                GitHub, post the reason (default: closed from the flowy board), set closed, stop its sessions.
                                                --dry-run prints the actions and `expect <hash>`; a real run needs
                                                --expect and exits 3 when the actions changed since. Order: gh
@@ -839,8 +841,9 @@ def real_session_id(sid, live):
 def check_close_fields(st, repo, affected, feature, delete_branch):
     """Every value close would pass to a command, validated before any command runs (exit 2).
     A repo is required only when an action needs one; `branch` is passed to a command only with delete_branch."""
-    records = [st["tasks"][n] for n in affected] + ([{"issue": st.get("issue")}] if feature else [])
-    keys = ("issue", "branch") if delete_branch else ("issue",)
+    records = [st["tasks"][n] for n in affected] + (
+        [{"issue": st.get("issue"), "pr": st.get("pr"), "branch": st.get("branch")}] if feature else [])
+    keys = ("issue", "branch") if delete_branch else ("issue",)  # a feature record's pr counts via queries_pr
     if st.get("github_repo") or any(queries_pr(r) or any(r.get(k) not in (None, "") for k in keys) for r in records):
         if not isinstance(repo, str) or not REPO_RE.fullmatch(repo):
             die(f"github_repo invalid: {repo}")
@@ -894,6 +897,28 @@ def view_state(kind, number, repo, env):
     sys.exit(1)
 
 
+def check_feature_pr_merged(fdir):
+    """Exit 1 unless the recorded feature PR is merged. Reads only, run without the lock."""
+    path = fdir / "state.json"
+    if not path.exists():
+        return
+    st = json.loads(path.read_text())
+    pr = st.get("pr")
+    if pr in (None, "") or st.get("stage") == "closed":
+        return
+    repo = st.get("github_repo") or resolve_github_repo(fdir)
+    if not isinstance(repo, str) or not REPO_RE.fullmatch(repo):
+        die(f"github_repo invalid: {repo}")
+    try:
+        pr = str(parse_pr(str(pr), repo))
+    except ValueError:
+        die(f"pr invalid: {pr}")
+    state = view_state("pr", pr, repo, github_env(fdir))
+    if state != "MERGED":
+        print(f"feature PR #{pr} is {state}: merge it before release", file=sys.stderr)
+        sys.exit(1)
+
+
 def plan_close(st, fdir, task, delete_branch, env, confirming):
     """(actions a close would run now, live sessions); reads only (gh view, session liveness).
     `confirming`: this is the --expect run, so a newly merged PR is a changed plan (exit 3)."""
@@ -932,7 +957,12 @@ def plan_close(st, fdir, task, delete_branch, env, confirming):
             actions.append(("branch", t["branch"], repo))
         close_issue(t.get("issue"), not feature)
     if feature:
-        close_issue(records[-1]["issue"], True)
+        fr = records[-1]
+        close_issue(fr["issue"], True)
+        if fr["pr"] not in (None, "") and view_state("pr", fr["pr"], repo, env()) == "OPEN":
+            actions.append(("gh", ["pr", "close", fr["pr"], "-R", repo]))
+        if delete_branch and fr["branch"]:  # after the PR close
+            actions.append(("branch", fr["branch"], repo))
     live = fetch_live_sessions()
     if live is None:
         actions.append(("skip-sessions",))
@@ -1132,6 +1162,8 @@ def main():
             die("no state.json: run init first")
         list_events(fdir, path, args == ["--all"])
         return
+    if cmd == "release":
+        check_feature_pr_merged(fdir)  # gh runs without the lock
     with open(fdir / ".state.lock", "w") as lock:
         lock_exclusive(lock)
         st = json.loads(path.read_text()) if path.exists() else None

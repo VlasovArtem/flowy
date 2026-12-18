@@ -1,6 +1,137 @@
 #!/usr/bin/env python3
-"""flowy-feature-pr <feature-dir> — open or reuse the draft pull request of a feature branch."""
-import sys
+"""flowy-feature-pr <feature-dir> — open or reuse the draft pull request of a feature branch into git.base.
 
-sys.stderr.write("flowy-feature-pr: not implemented\n")
-sys.exit(3)
+Results: FEATURE-PR-OK #<n> (exit 0), FEATURE-PR-SKIP <why> (exit 0), FEATURE-PR-FAILED <why> (exit 1).
+The feature stage is never changed; the PR number is recorded with `flowy-state <feature-dir> feature pr=<n>`."""
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from flowy_github import GitHubError, _clean_git_env, flowy_ws_get, run_gh  # noqa: E402
+
+PR_URL_RE = re.compile(r"/pull/(\d+)\b")
+FLOWY_STATE = pathlib.Path(__file__).resolve().parent / "flowy-state"
+
+
+class Failed(Exception):
+    pass
+
+
+def first_line(r):
+    return (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[0]
+
+
+def open_pr(fdir):
+    """The result line of a successful run; raises Failed."""
+    try:
+        state = json.loads((fdir / "state.json").read_text())
+    except (OSError, ValueError) as e:
+        raise Failed(f"cannot read state.json: {e}")
+    branch = state.get("branch")
+    if not branch:
+        return "FEATURE-PR-SKIP no feature branch"
+    if state.get("stage") == "closed":
+        raise Failed("feature is closed")
+    repo = state.get("github_repo")
+    if not repo:
+        raise Failed("github_repo is not recorded in state.json")
+
+    tasks = sorted((state.get("tasks") or {}).items(),
+                   key=lambda kv: (not kv[0].isdigit(), int(kv[0]) if kv[0].isdigit() else 0, kv[0]))
+    shipped = []
+    for num, task in tasks:
+        stage = task.get("stage") or "todo"
+        if stage == "closed":
+            continue
+        if stage not in ("merged", "released"):
+            raise Failed(f"task {num} is {stage}")
+        shipped.append(task)
+    if not shipped:
+        raise Failed("nothing to ship")
+
+    checkout = state.get("repo")
+    if not checkout or not os.path.isdir(checkout):
+        raise Failed(f"repo directory is missing: {checkout}")
+
+    def gh(*args):
+        try:
+            return run_gh(list(args), cwd=checkout, feature_dir=str(fdir), timeout=120)
+        except GitHubError as e:
+            raise Failed(str(e))
+
+    def gh_json(*args):
+        r = gh(*args)
+        if r.returncode != 0:
+            raise Failed(f"gh {args[0]} {args[1]}: {first_line(r)}")
+        try:
+            return json.loads(r.stdout)
+        except ValueError:
+            raise Failed(f"gh {args[0]} {args[1]}: unexpected output")
+
+    def record(number):
+        r = subprocess.run([str(FLOWY_STATE), str(fdir), "feature", f"pr={number}"], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise Failed(f"opened #{number} but recording failed: {first_line(r)}")
+
+    recorded = state.get("pr")
+    if recorded:
+        view = gh_json("pr", "view", str(recorded), "-R", repo, "--json", "state")
+        if view.get("state") in ("OPEN", "MERGED"):
+            return f"FEATURE-PR-OK #{recorded} reused"
+
+    # only now: a merged feature PR is reused above even after GitHub deleted its branch
+    ws_dir = fdir.resolve().parent.parent
+    code, base = flowy_ws_get(ws_dir.name, "git.base")
+    if code != 0 or not base:
+        raise Failed("git.base is not set in flowy.yaml")
+    try:
+        r = subprocess.run(["git", "-C", checkout, "ls-remote", "--exit-code", "origin", f"refs/heads/{branch}"],
+                           capture_output=True, text=True, env=_clean_git_env(), timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Failed(f"git ls-remote failed: {e}")
+    if r.returncode == 2:
+        raise Failed(f"feature branch {branch} is not on origin")
+    if r.returncode != 0:
+        raise Failed(f"git ls-remote failed for {branch}: {first_line(r)}")
+
+    found = gh_json("pr", "list", "-R", repo, "--head", branch, "--base", base, "--state", "open", "--json", "number")
+    if found:
+        number = found[0]["number"]
+        record(number)
+        return f"FEATURE-PR-OK #{number} reused"
+
+    issues = [state["issue"]] if state.get("issue") else []
+    issues += sorted(int(t["issue"]) for t in shipped if t.get("issue"))
+    with tempfile.TemporaryDirectory() as tmp:
+        body = pathlib.Path(tmp) / "body.md"
+        body.write_text("".join(f"Closes #{n}\n" for n in issues))
+        r = gh("pr", "create", "-R", repo, "--draft", "--base", base, "--head", branch,
+               "--title", state.get("feature") or fdir.resolve().name, "--body-file", str(body))
+    if r.returncode != 0:
+        raise Failed(f"gh pr create: {first_line(r)}")
+    m = PR_URL_RE.search(r.stdout)
+    if not m:
+        raise Failed(f"gh pr create: no pull request number in {r.stdout.strip()!r}")
+    number = int(m.group(1))
+    record(number)
+    return f"FEATURE-PR-OK #{number} {r.stdout.strip().splitlines()[-1]}"
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.stderr.write("usage: flowy-feature-pr <feature-dir>\n")
+        sys.exit(2)
+    try:
+        print(open_pr(pathlib.Path(sys.argv[1]).resolve()))
+    except Failed as e:
+        print(f"FEATURE-PR-FAILED {e}")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
