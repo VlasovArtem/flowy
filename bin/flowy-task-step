@@ -29,7 +29,8 @@ Prints the result of each call; branch, ship and state record progress in state.
   flowy-task-step report <done|failed|blocked|question|escalate> --task-dir <dir> --attempt N --orch <addr|headless>
                          [--feature-dir D] [--repo DIR] [--text T] [--note T] [--k K] [--pr URL|N]
       one event through `flowy-state event` (ADR 0027): done sends HEAD and the PR (--pr, else tasks.<n>.pr);
-      failed, blocked and escalate need --text, question --text --k. A busy state lock is retried 3 times. Prints
+      failed, blocked and escalate need --text, question --text --k; --note is the optional note of done only
+      (--text is for the other types). A busy state lock is retried 3 times. Prints
       `REPORTED <id>`; a refusal exits 1 and writes nothing. headless writes .run/status or .run/questions.md,
       else `EVENT <id>` is sent to <addr> with flowy-msg (a failed send only warns)
   flowy-task-step gate --task-dir <dir> [--base B] [--repo DIR]
@@ -396,13 +397,15 @@ def cmd_report(ctx, a):
     if (ctx["task_dir"] / "result.md").is_file():
         event["refs"] = ["result.md"]
     for delay in (0.5, 1, 2, None):
-        code, _, err = call_flowy_state(ctx["feature_dir"], "event", json.dumps(event))
+        code, out, err = call_flowy_state(ctx["feature_dir"], "event", json.dumps(event))
         if not code or delay is None or "lock busy" not in err:
             break
         time.sleep(delay)
     if code:
         sys.stderr.write(err)
         sys.exit(1)
+    if out.startswith("duplicate "):
+        refuse_replaced(ctx, attempt)
     if headless:
         write_run_files(ctx, a.type, data, pr)
     else:
@@ -410,6 +413,15 @@ def cmd_report(ctx, a):
         if code:
             print(f"flowy-task-step: warning: could not notify {a.orch}: {short_err(err)}", file=sys.stderr)
     print(f"REPORTED {event_id}")
+
+
+def refuse_replaced(ctx, attempt):
+    """flowy-state answers `duplicate` before its closed and attempt checks: make them here, on fresh state."""
+    task = (read_state(ctx["feature_dir"]).get("tasks") or {}).get(ctx["task_n"], {})
+    if task.get("stage") == "closed":
+        die(f"task {ctx['task_n']} is closed", 1)
+    if task.get("attempt", 0) != attempt:
+        die(f"the task is at attempt {task.get('attempt', 0)}: this attempt was replaced", 1)
 
 
 def write_run_files(ctx, type_, data, pr):

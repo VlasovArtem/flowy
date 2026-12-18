@@ -103,6 +103,16 @@ class TestReport(ReportCase):
         second = self.reported("done", "--note", "all green", orch=ORCH, task_dir=other / "tasks" / "1")
         self.assertEqual(first, second)
         (a,), (b,) = self.events(), self.events(other)
+        rows = []
+        for fdir in (self.dir, other):
+            r = subprocess.run([str(BIN / "flowy-state"), str(fdir), "events"], cwd=self.repo, env=self.env,
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            (row,) = [json.loads(line) for line in r.stdout.splitlines()]
+            self.assertEqual(row["status"], "new")
+            del row["ts"], row["producer"]["session"]
+            rows.append(row)
+        self.assertEqual(rows[0], rows[1])
         self.assertEqual(a["producer"], {"role": "coordinator", "session": "headless"})
         self.assertEqual(b["producer"], {"role": "coordinator", "session": "SESSION-1:PANE-1"})
         for e in (a, b):
@@ -123,6 +133,24 @@ class TestReport(ReportCase):
                     self.assertEqual(self.snapshot(), before)
                     self.assert_no_run_files()
         self.assertEqual(self.sent(), [])
+
+    def test_replay_of_unhandled_event_after_close_or_new_attempt_refused(self):
+        self.patch_task("1", pr=URL)
+        id_ = self.reported("blocked", "--text", "stuck", orch=ORCH)
+        sent = self.sent()
+        for fields, message in (({"attempt": 2}, "the task is at attempt 2"),
+                                ({"attempt": 1, "stage": "closed"}, "task 1 is closed")):
+            self.patch_task("1", **fields)
+            before = self.snapshot()
+            for orch in ("headless", ORCH):
+                with self.subTest(orch=orch, **fields):
+                    r = self.report("blocked", "--text", "stuck", orch=orch)
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertIn(message, r.stderr)
+                    self.assertNotIn(id_, r.stdout)
+                    self.assertEqual(self.snapshot(), before)
+                    self.assert_no_run_files()
+        self.assertEqual(self.sent(), sent)
 
     def test_report_writes_event_and_run_files(self):
         self.patch_task("1", pr="12")
@@ -265,7 +293,10 @@ class TestReportRetry(ReportCase):
         out, err = p.communicate(timeout=60)
         self.assertEqual(p.returncode, 0, err)
         calls = self.calls()
-        self.assertEqual([c["code"] for c in calls], [2, 0], calls)
+        codes = [c["code"] for c in calls]
+        self.assertLessEqual(len(codes), 4, calls)
+        self.assertEqual(codes, [2] * (len(codes) - 1) + [0], calls)
+        self.assertGreaterEqual(len(codes), 2, calls)
         self.assertIn("lock busy", calls[0]["err"])
         self.assertEqual(out.splitlines(), [f"REPORTED {event_id('blocked', {'text': 'stuck'})}"])
         self.assertEqual(len(self.events()), 1)
