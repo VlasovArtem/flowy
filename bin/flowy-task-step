@@ -15,6 +15,8 @@ Prints the result of each call; branch, ship and state record progress in state.
                        [--repo DIR] [--no-cost]
       push, open a draft PR with gh, task stage -> pr-review with pr=<N>; first the gate (below) on HEAD's tree:
       `SHIP-BLOCKED validation: <steps>` and the reason per step, without a push
+      With `github_repo` in state.json ship requires an open task `issue` and appends the missing `Closes #`/`Part of #`
+      lines to the PR body; `SHIP-BLOCKED` names the cause
   flowy-task-step commit --task-dir <dir> --type T --summary S [--scope SC] [--ticket K] [--repo DIR]
       commit the changes to the paths in the plan's Files table, and nothing else (ADR 0019)
   flowy-task-step state --task-dir <dir> <stage> [note...]
@@ -679,13 +681,66 @@ def published_head(repo, branch):
 def create_pr(ctx, cmd, repo, head):
     """gh pr create under the credential of the workspace owning the task. With a configured credential --head is
     passed (gh then neither pushes nor forks); a task outside any registered workspace falls back to FLOWY_WS, then the checkout."""
-    kw = dict(cwd=repo, allow_standalone=True, timeout=120, configured_args=["--head", head])
+    return gh_task(ctx, cmd, repo, 120, ["--head", head])
+
+
+def gh_task(ctx, cmd, repo, timeout, configured_args=()):
+    """run_gh under the task's workspace credential, with create_pr's fallback for an unregistered task."""
+    kw = dict(cwd=repo, allow_standalone=True, timeout=timeout, configured_args=configured_args)
     try:
         return run_gh(cmd, feature_dir=str(ctx["feature_dir"]), task_dir=str(ctx["task_dir"]), **kw)
     except GitHubError as e:
         if "is not under a registered workspace" not in str(e):
             raise
         return run_gh(cmd, **kw)
+
+
+def task_link(ctx):
+    """(repo, task issue, feature issue) of a GitHub feature, None without `github_repo`."""
+    repo = ctx["state"].get("github_repo")
+    if not repo:
+        return None
+    return repo, ctx["task_state"].get("issue"), ctx["state"].get("issue")
+
+
+def verify_task_issue(ctx, repo, issue):
+    """Block unless the task issue exists and is open."""
+    if not issue:
+        short = f"task {ctx['task_n']} has no issue; run flowy-issues create"
+        blocked(ctx, "SHIP", short, short, "")
+
+    def stop(cause, err=""):
+        short = f"task issue #{issue} {cause}"
+        blocked(ctx, "SHIP", short, short, err)
+
+    try:
+        timeout = float(os.environ.get("FLOWY_ISSUE_VIEW_TIMEOUT") or 30)
+        r = gh_task(ctx, ["issue", "view", str(issue), "-R", repo, "--json", "state"], ctx["repo_dir"], timeout)
+    except (GitHubError, ValueError) as e:
+        stop("lookup failed" + (": timed out" if "timed out" in str(e) else ""), e)
+    if r.returncode:
+        if re.search(r"(?i)could not resolve to an? (issue|pullrequest)|not found|no issue", r.stderr or ""):
+            stop("not found")
+        stop("lookup failed", r.stderr or f"gh exit {r.returncode}")
+    try:
+        state = json.loads(r.stdout)["state"]
+    except (ValueError, KeyError, TypeError):
+        state = None
+    if state == "CLOSED":
+        stop("is closed")
+    if state != "OPEN":
+        stop("lookup failed: unexpected output")
+
+
+def linked_body(body_text, issue, parent):
+    """body_text with the missing `Closes #<issue>` / `Part of #<parent>` lines appended."""
+    missing = []
+    for keyword, pattern, number in (("Closes", "closes", issue), ("Part of", r"part\s+of", parent)):
+        if number and not re.search(rf"(?i)\b{pattern}\s+(?:#|https?://\S+/issues/){number}(?!\d)", body_text):
+            missing.append(f"{keyword} #{number}")
+    if not missing:
+        return body_text
+    return body_text.rstrip("\n") + "\n\n" + "\n".join(missing) + "\n"
 
 
 def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
@@ -705,16 +760,32 @@ def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
     if missing:
         detail = "validation: " + ", ".join(step for step, _ in missing)
         blocked(ctx, "SHIP", detail, detail, "", lines=lines)
+    link = task_link(ctx)
+    if link:
+        verify_task_issue(ctx, link[0], link[1])
     code, _, err = run(["git", "push", "--no-follow-tags", "-u", "origin", f"{ref}:{ref}"], repo)
     if code:
         blocked(ctx, "SHIP", "git push failed", "git push failed", err)
     head = published_head(repo, expected)
     cmd = ["pr", "create", "--draft", "--assignee", assignee or "@me", "--base", base, "--title", title]
-    cmd += ["--body-file", body_file] if body_file else ["--body", body or ""]
+    temp_body = None
     try:
-        r = create_pr(ctx, cmd, repo, head)
-    except GitHubError as e:
-        blocked(ctx, "SHIP", "gh pr create failed", "gh pr create failed", e)
+        if link:
+            try:
+                text = pathlib.Path(body_file).read_text(encoding="utf-8") if body_file else body or ""
+            except (OSError, UnicodeError) as e:
+                blocked(ctx, "SHIP", "body file unreadable", "body file unreadable", e)
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".md", delete=False, encoding="utf-8") as f:
+                temp_body = body_file = f.name
+                f.write(linked_body(text, link[1], link[2]))
+        cmd += ["--body-file", body_file] if body_file else ["--body", body or ""]
+        try:
+            r = create_pr(ctx, cmd, repo, head)
+        except GitHubError as e:
+            blocked(ctx, "SHIP", "gh pr create failed", "gh pr create failed", e)
+    finally:
+        if temp_body:
+            pathlib.Path(temp_body).unlink(missing_ok=True)
     code, out, err = r.returncode, r.stdout or "", r.stderr or ""
     if code and "already exists" in err:
         out, code = err, 0  # recovery: the PR exists, take its URL from gh's message
