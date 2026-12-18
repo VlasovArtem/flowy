@@ -298,6 +298,79 @@ class FlowyIssuesTest(unittest.TestCase):
         self.assertNotIn("issue", st["tasks"]["1"])
         self.assertNotIn("issue", st["tasks"]["2"])
 
+    def _creates(self):
+        return [c["argv"] for c in self._gh_calls() if c["argv"][:2] == ["issue", "create"]]
+
+    def test_partial_failure_rerun_creates_only_missing(self):
+        self._init_feature(tasks={str(n): {"phase": "planned"} for n in (1, 2, 3)})
+        self._write_plan([("1", "First task"), ("2", "Second task"), ("3", "Third task")])
+        r1 = self._run("create", str(self.fdir), "--ok", extra_env={"FAKE_GH_FAIL_CREATE_CALL": "103"})
+        self.assertNotEqual(r1.returncode, 0)
+        self.assertIn("task 2", r1.stderr)
+        st = self._state()
+        self.assertEqual(st["issue"], 101)
+        self.assertEqual(st["tasks"]["1"]["issue"], 102)
+        self.assertNotIn("issue", st["tasks"]["2"])
+
+        # The failed call consumed number 103; hand it out again on the rerun.
+        self.gh_counter.write_text("102")
+        self.gh_log.unlink()
+        r2 = self._run("create", str(self.fdir), "--ok")
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        titles = [argv[argv.index("--title") + 1] for argv in self._creates()]
+        self.assertEqual(titles, ["[demo-feat#2] Second task", "[demo-feat#3] Third task"])
+        st = self._state()
+        self.assertEqual(st["issue"], 101)
+        self.assertEqual(st["tasks"]["1"]["issue"], 102)
+        self.assertEqual(st["tasks"]["2"]["issue"], 103)
+        self.assertEqual(st["tasks"]["3"]["issue"], 104)
+
+    def test_single_task_no_ticket_creates_parent_and_sub_issue(self):
+        self._init_feature(title="Solo feature",
+                           tasks={"1": {"phase": "planned", "branch": "feature/demo-feat/1-solo"}})
+        before = self._state()
+        self.assertNotIn("ticket", before)
+        self.assertNotIn("issue", before)
+        self._write_plan([("1", "Solo task")])
+        r = self._run("create", str(self.fdir), "--ok")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        creates = self._creates()
+        self.assertEqual(len(creates), 2)
+        parent, sub = creates
+        self.assertEqual(parent[parent.index("--title") + 1], "Solo feature")
+        self.assertEqual(sub[sub.index("--title") + 1], "[demo-feat#1] Solo task")
+        self.assertIn("Part of #101", sub[sub.index("--body") + 1])
+        edits = [c["argv"] for c in self._gh_calls() if c["argv"][:2] == ["issue", "edit"]]
+        self.assertEqual(edits, [["issue", "edit", "102", "--repo", "VlasovArtem/flowy", "--parent", "101"]])
+        st = self._state()
+        self.assertEqual(st["issue"], 101)
+        self.assertEqual(st["tasks"]["1"]["issue"], 102)
+
+    def test_zero_tasks_creates_parent_only(self):
+        self._init_feature()
+        st = self._state()
+        st["tasks"] = {}
+        (self.fdir / "state.json").write_text(json.dumps(st, indent=2) + "\n")
+        self._write_plan([])
+        r = self._run("create", str(self.fdir), "--ok")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = self._gh_calls()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["argv"][:2], ["issue", "create"])
+        st = self._state()
+        self.assertEqual(st["issue"], 101)
+        self.assertEqual(st["tasks"], {})
+
+    def test_no_github_repo_creates_nothing(self):
+        self._init_feature()
+        self._write_plan([("1", "First task"), ("2", "Second task")])
+        r = self._run("create", str(self.fdir), "--ok",
+                      extra_env={"FAKE_REPO_RC": "1", "FAKE_REPO_OUT": ""})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("repo", r.stderr.lower())
+        self.assertEqual(self._gh_calls(), [])
+        self.assertNotIn("issue", self._state())
+
     def test_create_issue_labels(self):
         self._init_feature(tasks={"1": {"phase": "planned"}})
         self._write_plan([("1", "First task")])

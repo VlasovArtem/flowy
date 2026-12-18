@@ -21,6 +21,14 @@ ADR26 = ROOT / "docs" / "adr" / "0026-agent-trust-boundaries-and-role-permission
 TRUST = ROOT / "docs" / "trust-boundaries.md"
 
 
+def tracker_paragraph(step4):
+    start = step4.find("Tracker issues:")
+    if start == -1:
+        return ""
+    end = step4.find("\n\n", start)
+    return step4[start:end if end != -1 else len(step4)]
+
+
 class DocsTest(unittest.TestCase):
     def test_skill_runs_spec_lint_before_template(self):
         text = SKILL.read_text()
@@ -79,11 +87,48 @@ class DocsTest(unittest.TestCase):
     def test_github_issue_links_skills_and_tracker(self):
         skill = SKILL.read_text()
         step4 = skill[skill.index("## 4. Task files"):skill.index("## 4b. Analyze")]
-        for needle in ("flowy-issues plan", "flowy-issues create", "--ok", "github.repo", "AskUserQuestion"):
+        for needle in ("flowy-issues plan", "flowy-issues create", "--ok", "github.repo"):
             self.assertIn(needle, step4)
         tracker = (ROOT / "trackers" / "github.md").read_text()
         for needle in ("flowy-issues plan", "flowy-issues create", "--ok", "Closes #", "Part of #"):
             self.assertIn(needle, tracker)
+
+    def step4(self):
+        skill = SKILL.read_text()
+        return skill[skill.index("## 4. Task files"):skill.index("## 4b. Analyze")]
+
+    def test_github_issues_always_created_step4(self):
+        para = tracker_paragraph(self.step4())
+        self.assertTrue(para, "step 4 has no 'Tracker issues:' paragraph")
+        for needle in ("flowy-issues plan", "flowy-issues create", "--ok", "github.repo", "without asking"):
+            self.assertIn(needle, para)
+        for needle in ("AskUserQuestion", "ask the developer", "after approval"):
+            self.assertNotIn(needle, para)
+
+    def test_github_issues_no_consent_text(self):
+        readme = (ROOT / "README.md").read_text().splitlines()
+        self.assertFalse([l for l in readme if "tracker subtasks need the developer's OK" in l])
+        principle = [l for l in readme if l.startswith("- **Keep the developer in control.**")]
+        self.assertEqual(len(principle), 1)
+        self.assertNotIn("tracker subtasks", principle[0])
+        self.assertTrue([l for l in readme if "PR comments" in l and "developer's OK" in l])
+
+        tracker = (ROOT / "trackers" / "github.md").read_text().splitlines()
+        bullet = [l for l in tracker if l.startswith(("- **Issues**", "- **Subtasks**"))]
+        self.assertEqual(len(bullet), 1)
+        self.assertIn("always", bullet[0])
+        self.assertNotIn("only after the user agrees", bullet[0])
+
+        others = [l for l in SKILL.read_text().splitlines() if l.startswith("- Things others see")]
+        self.assertEqual(len(others), 1)
+        self.assertNotIn("tracker subtasks", others[0])
+        self.assertIn("PR comments", others[0])
+
+    def test_skill_issues_only_with_github_repo(self):
+        para = tracker_paragraph(self.step4())
+        self.assertTrue(para, "step 4 has no 'Tracker issues:' paragraph")
+        for needle in ("github.repo", "resolvable", "Without a resolvable", "create no issues", "Other trackers"):
+            self.assertIn(needle, para)
 
     def test_github_issue_links_docs_and_adr_0014(self):
         coord = (ROOT / "skills" / "flowy-task" / "coordinator.md").read_text()
@@ -495,7 +540,7 @@ class AutomationDocsTests(unittest.TestCase):
         for needle in ("flowy-automation log", "approved", "draft", "log --append",
                        "FLOWY_WS=<ws>", "flowy-state $F show", "init --budget",
                        "ts", "feature", "issue", "approach", "tasks", "risk",
-                       "--reply board", "defaults to no"):
+                       "--reply board"):
             self.assertIn(needle, sec)
         h = sec.index("init --budget")
         i = sec.index("stage decomposition")
@@ -504,6 +549,13 @@ class AutomationDocsTests(unittest.TestCase):
         self.assertLess(h, i)
         self.assertLess(i, j)
         self.assertLess(j, k)
+
+    def test_skill_automation_creates_issues(self):
+        sec = self.automation_section()
+        for needle in ("flowy-issues create", "without asking"):
+            self.assertIn(needle, sec)
+        for needle in ("defaults to no", "do not create tracker subtasks"):
+            self.assertNotIn(needle, sec)
 
     def test_skill_suppresses_handoffs(self):
         sec = self.automation_section().lower()
