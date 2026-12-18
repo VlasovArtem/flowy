@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import subprocess
 import threading
 
 from rich.text import Text
@@ -67,6 +68,7 @@ class TaskScreen(FeatureScreenBase):
         Binding("s", "start", "Start"),
         Binding("F", "fix_pr", "Fix PR comments"),
         Binding("x", "close", "Close task"),
+        Binding("w", "clear_worktree", "Clear worktree"),
         *(Binding(key, f"view('{name}')", title.capitalize(), show=False) for key, (name, title) in FILES.items()),
         Binding("d", "diff", "Diff", show=False),
         Binding("q", "app.quit", "Quit", show=False),
@@ -200,6 +202,9 @@ class TaskScreen(FeatureScreenBase):
     # ---------- actions ----------
     def action_close(self) -> None:
         self.app.push_screen(CloseDialog(self.st, self.n))
+
+    def action_clear_worktree(self) -> None:
+        self.warn("not implemented")
 
     def action_fix_pr(self) -> None:
         if not self.task().get("pr"):
