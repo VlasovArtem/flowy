@@ -75,7 +75,7 @@ def _resolve(st: dict, n: int, feature_dir: pathlib.Path) -> tuple[str, str, str
             plan.get("review") or st.get("review") or "standard")
 
 
-def _launch(st: dict, n: int, feature_dir: pathlib.Path, task_dir: pathlib.Path) -> str:
+def _launch(st: dict, n: int, feature_dir: pathlib.Path, task_dir: pathlib.Path, payload: dict) -> str:
     """Resolve branch/base/review, create the worktree, fill the brief, clear a stale pr, start the coordinator.
 
     Returns the error, or "" when the coordinator runs and its pid is recorded."""
@@ -123,14 +123,14 @@ def _launch(st: dict, n: int, feature_dir: pathlib.Path, task_dir: pathlib.Path)
     return ""
 
 
-def start_headless(st: dict, n: int, rid: str) -> tuple[bool, str]:
+def start_headless(st: dict, n: int, rid: str, payload: dict) -> tuple[bool, str]:
     """Create the worktree, fill the brief, launch the coordinator, close the request: (ok, error).
 
     Blocks: call from a thread worker. Sets no stage; the coordinator's branch step does."""
     feature_dir = pathlib.Path(st["_dir"]).resolve()
     task_dir = feature_dir / "tasks" / str(n)
     try:
-        error = _launch(st, n, feature_dir, task_dir)
+        error = _launch(st, n, feature_dir, task_dir, payload)
     except Exception as e:  # noqa: BLE001 - any failure is reported as the task note
         error = str(e) or type(e).__name__
     if not error:

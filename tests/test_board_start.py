@@ -1,5 +1,6 @@
 """Starting a task from the board's task screen under agterm (key `s`). Needs textual; skipped without it."""
 import json
+import os
 import pathlib
 import unittest
 from unittest import mock
@@ -9,7 +10,7 @@ from tests.test_board_screens import (agterm, board, notes, open_task, screen_na
                                       state_result, workspaces)
 
 if board is not None:
-    from textual.widgets import Button, Static
+    from textual.widgets import Button, Input, Static, Switch
 
 REFUSED = ("blocked", "implementation", "ai-review", "pr-review", "testing", "release-ready", "merged", "released", "closed")
 STARTABLE = ("todo", "failed", "stalled")
@@ -184,6 +185,121 @@ class StartTests(BoardCase):
                         self.assertEqual(screen_name(pilot.app), "StartDialog")
                     flowy.state.assert_not_called()
                     flowy.deliver.assert_not_called()
+
+
+    async def start_with(self, pilot, text=None, worktree=None):
+        await open_task(pilot, "2")
+        await pilot.press("s")
+        await settle(pilot)
+        self.assertEqual(screen_name(pilot.app), "StartDialog")
+        if text is not None:
+            pilot.app.screen.query_one("#text", Input).value = text
+        if worktree is not None:
+            pilot.app.screen.query_one("#worktree", Switch).value = worktree
+        await self.confirm(pilot)
+
+    def sent(self, flowy):
+        return json.loads(flowy.state.call_args.args[3])
+
+    async def test_dialog_text_is_trimmed_and_sent(self):
+        with workspaces(spec({"2": {"stage": "todo", "title": "second"}})) as root:
+            flowy = self.patched(root)
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await self.start_with(pilot, text="  do X  ")
+                self.assertEqual(self.sent(flowy), {"task": 2, "force": False, "text": "do X"})
+
+    async def test_whitespace_text_is_empty(self):
+        with workspaces(spec({"2": {"stage": "todo", "title": "second"}})) as root:
+            flowy = self.patched(root)
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await self.start_with(pilot, text="   ")
+                self.assertEqual(self.sent(flowy), {"task": 2, "force": False})
+                self.assertNotIn("worktree", self.sent(flowy))
+
+    async def test_switch_default_is_on_and_off_records_worktree_false(self):
+        with workspaces(spec({"2": {"stage": "todo", "title": "second"}})) as root:
+            flowy = self.patched(root)
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_task(pilot, "2")
+                await pilot.press("s")
+                await settle(pilot)
+                self.assertIs(pilot.app.screen.query_one("#worktree", Switch).value, True)
+                self.assertIs(pilot.app.screen.worktree, True)
+                pilot.app.screen.query_one("#worktree", Switch).value = False
+                self.assertIs(pilot.app.screen.worktree, False)
+                pilot.app.screen.query_one("#text", Input).value = " hi "
+                self.assertEqual(pilot.app.screen.text.strip(), "hi")
+                await self.confirm(pilot)
+                self.assertEqual(self.sent(flowy), {"task": 2, "force": False, "text": "hi", "worktree": False})
+
+    def other_coordinator(self, root, run_in=None, pid=None):
+        feature = root / "alpha/features/feat"
+        state = json.loads((feature / "state.json").read_text(encoding="utf-8"))
+        state["tasks"]["3"] = {"stage": "implementation", "title": "third", **({"run_in": run_in} if run_in else {})}
+        (feature / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        run = feature / "tasks/3/.run"
+        run.mkdir(parents=True, exist_ok=True)
+        (run / "coordinator.pid").write_text(str(pid or os.getpid()), encoding="utf-8")
+
+    async def test_checkout_refused_while_other_coordinator_runs(self):
+        tasks = {"2": {"stage": "todo", "title": "second"}}
+        with workspaces(spec(tasks)) as root:
+            self.other_coordinator(root, run_in="worktree")
+            flowy = self.patched(root)
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await self.start_with(pilot, worktree=False)
+                self.assert_note(pilot.app, "current folder", "warning")
+                flowy.state.assert_not_called()
+                flowy.deliver.assert_not_called()
+        with workspaces(spec(tasks)) as root:  # a live agterm session counts as a running coordinator
+            feature = root / "alpha/features/feat"
+            state = json.loads((feature / "state.json").read_text(encoding="utf-8"))
+            state["tasks"]["3"] = {"stage": "implementation", "title": "third", "session": "SID-3"}
+            (feature / "state.json").write_text(json.dumps(state), encoding="utf-8")
+            flowy = self.patched(root)
+            live = {"SID-3": {"id": "SID-3", "status": "running", "window": None, "foreground": ["claude"],
+                              "commandWait": False}}
+            with mock.patch.object(agterm, "live_snapshot", return_value=(live, True)):
+                async with board.Board().run_test(size=(160, 50)) as pilot:
+                    await self.start_with(pilot, worktree=False)
+                    self.assert_note(pilot.app, "current folder", "warning")
+                    flowy.state.assert_not_called()
+        with workspaces(spec(tasks)) as root:  # a dead pid does not
+            self.other_coordinator(root, run_in="worktree", pid=self.dead_pid())
+            flowy = self.patched(root)
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await self.start_with(pilot, worktree=False)
+                self.assertFalse([n for n in pilot.app._notifications if "current folder" in n.message])
+                self.assertEqual(self.sent(flowy)["worktree"], False)
+
+    def dead_pid(self):
+        import subprocess
+        child = subprocess.Popen(["true"])
+        child.wait()
+        return child.pid
+
+    async def test_worktree_start_refused_while_checkout_coordinator_alive(self):
+        tasks = {"2": {"stage": "todo", "title": "second"}}
+        with workspaces(spec(tasks)) as root:
+            self.other_coordinator(root, run_in="checkout")
+            flowy = self.patched(root)
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await self.start_with(pilot)
+                self.assertTrue([n for n in pilot.app._notifications if n.severity == "warning"], notes(pilot.app))
+                flowy.state.assert_not_called()
+                flowy.deliver.assert_not_called()
+        with workspaces(spec(tasks)) as root:  # a worktree coordinator does not block a worktree start
+            self.other_coordinator(root, run_in="worktree")
+            flowy = self.patched(root)
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await self.start_with(pilot)
+                self.assertEqual(self.sent(flowy), {"task": 2, "force": False})
+        with workspaces(spec(tasks)) as root:  # a finished checkout task does not block
+            self.other_coordinator(root, run_in="checkout", pid=self.dead_pid())
+            flowy = self.patched(root)
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await self.start_with(pilot)
+                self.assertEqual(self.sent(flowy), {"task": 2, "force": False})
 
 
 if __name__ == "__main__":

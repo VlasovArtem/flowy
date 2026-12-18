@@ -247,27 +247,27 @@ class TaskScreen(FeatureScreenBase):
                     self._starting = True
                     self.warn("starting task…", "information")
                     if agterm.has_agterm(self.st["_ws"]):
-                        self._start(self.st, int(self.n), bool(dialog.unmet))
+                        self._start(self.st, int(self.n), {"task": int(self.n), "force": bool(dialog.unmet)})
                     else:
-                        self._start_headless(self.st, int(self.n), bool(dialog.unmet))
+                        self._start_headless(self.st, int(self.n), {"task": int(self.n), "force": bool(dialog.unmet)})
 
             self.app.push_screen(dialog, chosen)
 
     @work(thread=True)
-    def _start(self, st: dict, n: int, force: bool) -> None:
+    def _start(self, st: dict, n: int, payload: dict) -> None:
         try:
-            self.app.call_from_thread(report, self.app, st, *send_request(st, "start-task", {"task": n, "force": force}))
+            self.app.call_from_thread(report, self.app, st, *send_request(st, "start-task", payload))
         finally:
             self._starting = False
 
     @work(thread=True)
-    def _start_headless(self, st: dict, n: int, force: bool) -> None:
+    def _start_headless(self, st: dict, n: int, payload: dict) -> None:
         try:
-            rid, why = record_request(st, "start-task", {"task": n, "force": force})
+            rid, why = record_request(st, "start-task", payload)
             if rid is None:
                 self.app.call_from_thread(self.warn, f"request not recorded: {why}", "error")
                 return
-            ok, error = headless.start_headless(st, n, rid)
+            ok, error = headless.start_headless(st, n, rid, payload)
             if ok and error:
                 self.app.call_from_thread(self.warn, f"task {n} started headless, but {error}", "warning")
             else:

@@ -29,3 +29,11 @@ class StartDialog(ConfirmDialog):
         lines.append("The board writes nothing itself: it records a request and sends START <rid> "
                      "to the orchestrator.")
         super().__init__(f"Start task #{n}", lines, "Start anyway" if self.unmet else "Start")
+
+    @property
+    def text(self) -> str:
+        return ""
+
+    @property
+    def worktree(self) -> bool:
+        return True
