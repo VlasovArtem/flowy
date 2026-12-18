@@ -14,7 +14,7 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
   link [issue=<n>] [repo=<owner/name>] [--force]
                                                record the feature's GitHub issue / repo (github_repo is
                                                resolved from the workspace when unset); --force overwrites
-  task <n> key=value ...                       set task fields: stage title issue pr branch base session note worktree depends
+  task <n> key=value ...                       set task fields: stage title issue pr branch base session note worktree depends run_in
                                                (depends=1,2: registered task numbers, no cycle; "" clears)
                                                (pr accepts a number or a GitHub PR URL; issue/pr "" clears)
                                                task stages: todo implementation ai-review pr-review
@@ -37,7 +37,7 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
   request <kind> <json>                        record a change request, prints its id (r<k>). Kinds:
                                                add-task {"title","what","depends_on":[n,...]},
                                                revise-plan {"text"}, retry {"task":n} (failed, blocked or
-                                               stalled task), start-task {"task":n,"force":bool}
+                                               stalled task), start-task {"task":n,"force":bool,"text"?:str<=2000,"worktree"?:bool}
   request-done <rid>                           mark a request done
   check-msg "<message>"                        the ADR 0017 trust rule: is this board message backed by
                                                state.json? Prints `<kind> <id>` (exit 0) or the reason
@@ -86,7 +86,7 @@ TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "r
 TERMINAL_TASK = ("merged", "released", "closed")
 PHASES = ["specs", "plan", "approved", "running", "waiting-review", "fixing", "merged", "synced", "done"]
 MD_COLUMNS = ["Task", "Phase", "Branch", "PR", "Validation", "Review", "Cost"]
-TASK_FIELDS = {"stage", "title", "issue", "pr", "branch", "base", "session", "note", "worktree", "depends"}
+TASK_FIELDS = {"stage", "title", "issue", "pr", "branch", "base", "session", "note", "worktree", "depends", "run_in"}
 KNOWN_COMMANDS = {
     "init", "orchestrator", "coordinator", "session", "stage", "link",
     "task", "stall-branch", "phase", "need", "done", "release", "close", "sync", "show",
@@ -237,6 +237,11 @@ def check_request(st, kind, raw):
             die("start-task: task must be an existing task number")
         if type(payload.get("force", False)) is not bool:
             die("start-task: force must be true or false")
+        text = payload.get("text", "")
+        if not isinstance(text, str) or len(text.strip()) > 2000:
+            die("start-task: text must be a string of at most 2000 characters")
+        if type(payload.get("worktree", True)) is not bool:
+            die("start-task: worktree must be true or false")
     return payload
 
 
@@ -1136,6 +1141,8 @@ def main():
                     continue
                 if k == "stage" and v not in TASK_STAGES:
                     die(f"task stage must be one of {' '.join(TASK_STAGES)}")
+                if k == "run_in" and v not in ("worktree", "checkout"):
+                    die("run_in must be worktree or checkout")
                 if k == "stage" and v in ("released", "closed"):
                     die("use release / close")
                 try:

@@ -1,7 +1,9 @@
 """The Task screen: stage timeline, facts and file views."""
 from __future__ import annotations
 
+import json
 import pathlib
+import threading
 
 from rich.text import Text
 from textual import work
@@ -37,6 +39,9 @@ NEXT = {"todo": "press s to start the task, or start it from the feature's orche
         "blocked": "answer what the task waits for",
         "stalled": "check the session (j) and resume the task, or s to start it again",
         "closed": "nothing, the task is closed"}
+
+# held from the shared-folder check until the request is recorded, so two starts cannot both pass it
+_start_lock = threading.Lock()
 
 
 class TaskScreen(FeatureScreenBase):
@@ -244,30 +249,76 @@ class TaskScreen(FeatureScreenBase):
 
             def chosen(confirmed: bool | None) -> None:
                 if confirmed:
+                    payload = {"task": int(self.n), "force": bool(dialog.unmet)}
+                    if text := dialog.text.strip():
+                        payload["text"] = text
+                    if not dialog.worktree:
+                        payload["worktree"] = False
                     self._starting = True
                     self.warn("starting task…", "information")
                     if agterm.has_agterm(self.st["_ws"]):
-                        self._start(self.st, int(self.n), bool(dialog.unmet))
+                        self._start(self.st, int(self.n), payload)
                     else:
-                        self._start_headless(self.st, int(self.n), bool(dialog.unmet))
+                        self._start_headless(self.st, int(self.n), payload)
 
             self.app.push_screen(dialog, chosen)
 
-    @work(thread=True)
-    def _start(self, st: dict, n: int, force: bool) -> None:
+    def shared_folder_conflict(self, st: dict, worktree: bool) -> str | None:
+        """Why the current folder cannot be shared with the other running coordinators, else None.
+
+        A current-folder start needs no other coordinator; a worktree start needs none in the current folder.
+        A coordinator is running, or about to run while its start request is open. Call before this start's
+        request is recorded. Blocks: call from a thread worker."""
+        unknown = "cannot verify running coordinators"
         try:
-            self.app.call_from_thread(report, self.app, st, *send_request(st, "start-task", {"task": n, "force": force}))
+            state = json.loads((st["_dir"] / "state.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return f"{unknown}: state.json unreadable"
+        starting = {str(p.get("task")) for r in state.get("requests") or []
+                    if r.get("kind") == "start-task" and r.get("status") == "open"
+                    and (p := r.get("payload") or {}) and (not worktree or p.get("worktree") is False)}
+        others = {k: t for k, t in (state.get("tasks") or {}).items()
+                  if k != self.n and t.get("stage") not in ("merged", "released", "closed")
+                  and (not worktree or t.get("run_in") == "checkout" or k in starting)}
+        live, complete = (agterm.live_snapshot() if any(t.get("session") for t in others.values())
+                          else ({}, True))
+        unseen = None
+        for k, t in others.items():
+            sid = t.get("session")
+            info = agterm.live_info(sid, live) if sid else None
+            if (k in starting or headless.headless_alive(st["_dir"] / "tasks" / k) is not None
+                    or agterm.is_live(info)):
+                if worktree:
+                    return f"cannot start: task {k} is running in the current folder"
+                return f"cannot start in the current folder: task {k} is running"
+            if sid and info is None and not complete:
+                unseen = k
+        return f"{unknown}: the session of task {unseen} may be live" if unseen else None
+
+    @work(thread=True)
+    def _start(self, st: dict, n: int, payload: dict) -> None:
+        try:
+            with _start_lock:
+                if why := self.shared_folder_conflict(st, payload.get("worktree", True)):
+                    self.app.call_from_thread(self.warn, why)
+                    return
+                sent = send_request(st, "start-task", payload)
+            self.app.call_from_thread(report, self.app, st, *sent)
         finally:
             self._starting = False
 
     @work(thread=True)
-    def _start_headless(self, st: dict, n: int, force: bool) -> None:
+    def _start_headless(self, st: dict, n: int, payload: dict) -> None:
         try:
-            rid, why = record_request(st, "start-task", {"task": n, "force": force})
+            with _start_lock:
+                if why := self.shared_folder_conflict(st, payload.get("worktree", True)):
+                    self.app.call_from_thread(self.warn, why)
+                    return
+                rid, why = record_request(st, "start-task", payload)
             if rid is None:
                 self.app.call_from_thread(self.warn, f"request not recorded: {why}", "error")
                 return
-            ok, error = headless.start_headless(st, n, rid)
+            ok, error = headless.start_headless(st, n, rid, payload)
             if ok and error:
                 self.app.call_from_thread(self.warn, f"task {n} started headless, but {error}", "warning")
             else:
