@@ -22,6 +22,12 @@ class FeatureBranchTest(GitFixtureMixin, unittest.TestCase):
             self.write_config("git:\n  base: main\n")
             self.state("link", "repo=o/r")
 
+    def open_task_issue(self):
+        """ship on a GitHub feature needs an open task issue."""
+        self.state("task", "3", "issue=12")
+        self.fake_gh("""case "$1 $2" in "issue view") echo '{"state":"OPEN"}';; """
+                     """*) echo https://github.com/o/r/pull/77;; esac\n""")
+
     def run_branch(self, *args, task=None):
         return self.step("branch", "--task-dir", str(task or self.task), "--repo", str(self.repo), *args)
 
@@ -144,6 +150,7 @@ class FeatureBranchTest(GitFixtureMixin, unittest.TestCase):
         git(self.repo, "add", "work.txt")
         git(self.repo, "commit", "-q", "-m", "work")
         self.state("task", "3", "base=main")  # ship must resolve the feature branch itself
+        self.open_task_issue()
         self.clear_logs()
         code, out, err = self.step("ship", "--task-dir", str(self.task), "--repo", str(self.repo), "--no-cost")
         self.assertEqual(code, 0, out + err)
@@ -342,6 +349,7 @@ class FeatureBranchTest(GitFixtureMixin, unittest.TestCase):
         (self.root / path / "work.txt").write_text("work\n")
         git(path, "add", "work.txt")
         git(path, "commit", "-q", "-m", "work")
+        self.open_task_issue()
         self.clear_logs()
         code, out, err = self.step("ship", *common, "--no-cost")
         self.assertEqual(code, 0, out + err)

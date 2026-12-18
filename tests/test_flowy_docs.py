@@ -105,6 +105,12 @@ class DocsTest(unittest.TestCase):
         self.assertRegex(ship, r"(?i)\bresum")
         self.assertRegex(ship, r"(?i)\bonly (after|on|when)\b[^.\n]{0,40}(success|SHIP-OK)[^\n]{0,120}\bsync\b")
 
+    def test_coordinator_ship_verifies_task_link(self):
+        ship = section(COORDINATOR.read_text(), "## 7. Ship", "## Never")
+        self.assertIn("Closes #", ship)
+        self.assertIn("Part of #", ship)
+        self.assertRegex(ship, r"(?i)ship[^.\n]{0,80}(verif|check)[^.\n]{0,80}issue")
+
     def test_coordinator_commits_only_through_step(self):
         coord = COORDINATOR.read_text()
         self.assertNotIn("git add", coord)
