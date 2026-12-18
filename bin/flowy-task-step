@@ -43,6 +43,12 @@ Prints the result of each call; branch, ship and state record progress in state.
 
 branch, worktree, gate, ship and commit without --base take the base from state.json, else the plan's Tasks table,
 else the task plan, else git.base (gate, ship and commit fall back to main).
+Feature branch (ADR 0027): on a GitHub repo, a task without depends whose base is git.base uses epic/<feature>
+instead. branch and worktree create it on origin from origin/<git.base>, or reuse it when it contains
+origin/<git.base>, and record it with `flowy-state feature`; a feature with tasks already started and no recorded
+feature branch keeps git.base. BRANCH-BLOCKED reasons: `feature branch not based`, `feature branch push failed`,
+`feature branch not recorded`. ship, gate and commit use the recorded branch and never create it. It is protected
+like git.base. --base is taken literally.
 --task-dir defaults to $FLOWY_TASK_DIR; --feature-dir overrides <task-dir>/../.. (tasks/<n> layout).
 Results: BRANCH-OK|BRANCH-BLOCKED, SHIP-OK|SHIP-BLOCKED, STATE-OK, START-GATE-OK|START-GATE-REFUSED. A failing branch/ship sets the task
 to stage=blocked with a one-line note and exits 1. Both block before touching the repo or remote when the
@@ -190,19 +196,39 @@ def literal_branch(name, repo):
     return code == 0 and out.removesuffix("\n") == name
 
 
-def protected_branches(ctx, prefix):
-    """git.base and git.integration of the workspace owning features/<feature>; main without a flowy.yaml."""
-    def fail(what, err=""):
-        blocked(ctx, prefix, "workspace config", f"workspace config: {what}, fix flowy.yaml", err)
+class ConfigError(Exception):
+    pass
 
+
+def workspace_git(ctx, prefix, strict=True):
+    """{"base", "integration"} of the workspace owning features/<feature>; main and None without a flowy.yaml.
+
+    An unreadable config blocks, or returns None with strict=False.
+    """
+    if "git" not in ctx:
+        try:
+            ctx["git"] = read_workspace_git(ctx)
+        except ConfigError as e:
+            if not strict:
+                return None
+            what, err = e.args
+            blocked(ctx, prefix, "workspace config", f"workspace config: {what}, fix flowy.yaml", err)
+    return ctx["git"]
+
+
+def read_workspace_git(ctx):
+    def fail(what, err=""):
+        raise ConfigError(what, err)
+
+    default = {"base": "main", "integration": None}
     features = ctx["feature_dir"].parent
     if features.name != "features":
-        return {"main"}
+        return default
     config = features.parent / "flowy.yaml"
     try:
         config.lstat()
     except FileNotFoundError:
-        return {"main"}
+        return default
     except OSError as e:
         fail("unreadable", e)
     code, out, err = run(["yq", "-o=json", ".git", str(config)], ctx["feature_dir"])
@@ -221,7 +247,7 @@ def protected_branches(ctx, prefix):
         fail("not parsed", e)
     if not isinstance(git, dict) or git.get("base") in (None, ""):
         fail("git.base missing")
-    names = set()
+    names = {"base": None, "integration": None}
     for key in ("base", "integration"):
         name = git.get(key)
         if name in (None, "") and key == "integration":
@@ -233,8 +259,77 @@ def protected_branches(ctx, prefix):
             name = out.removesuffix("\n")
         if not literal_branch(name, ctx["repo_dir"]):
             fail(f"git.{key} is not a branch name")
-        names.add(name)
+        names[key] = name
     return names
+
+
+def protected_branches(ctx, prefix):
+    """git.base, git.integration (main without a flowy.yaml) and the recorded feature branch."""
+    names = {n for n in workspace_git(ctx, prefix).values() if n}
+    if ctx["state"].get("branch"):
+        names.add(ctx["state"]["branch"])
+    return names
+
+
+def feature_branch_name(ctx):
+    return f"epic/{ctx['state'].get('feature') or ctx['feature_dir'].name}"
+
+
+def uses_feature_branch(ctx):
+    """Only tasks without a dependency, on a GitHub repo, are based on the feature branch (ADR 0027)."""
+    return bool(ctx["state"].get("github_repo") and not ctx["task_state"].get("depends") and ctx["repo_dir"].is_dir())
+
+
+def effective_base(ctx, prefix, base, strict=True):
+    """The recorded feature branch in place of git.base, else `base`. No network, no writes."""
+    if not uses_feature_branch(ctx) or not ctx["state"].get("branch"):
+        return base
+    git = workspace_git(ctx, prefix, strict)
+    return ctx["state"]["branch"] if git and base == git["base"] else base
+
+
+def ensure_feature_branch(ctx, prefix, base):
+    """For a task based on git.base: create or reuse the feature branch on origin, record it and return it.
+
+    The caller has just fetched origin. A feature already in flight without a feature branch keeps `base`.
+    """
+    if not uses_feature_branch(ctx) or base != workspace_git(ctx, prefix)["base"]:
+        return base
+    repo = ctx["repo_dir"]
+    recorded = ctx["state"].get("branch")
+    name = recorded or feature_branch_name(ctx)
+    if ctx["branch"].casefold() == name.casefold():
+        blocked(ctx, prefix, "protected branch", f"protected branch {name}: set a separate task branch", "")
+
+    def remote_state():
+        if run(["git", "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{name}"], repo)[0]:
+            return "missing"
+        code = run(["git", "merge-base", "--is-ancestor", f"origin/{base}", f"origin/{name}"], repo)[0]
+        return "not-based" if code else "ok"
+
+    found = remote_state()
+    if found == "missing":
+        others = (t for n, t in (ctx["state"].get("tasks") or {}).items() if n != ctx["task_n"])
+        if not recorded and any((t.get("stage") or "todo") not in ("todo", "closed") or t.get("pr")
+                                or t.get("worktree") for t in others):
+            return base
+        code, _, err = run(["git", "push", "origin", f"refs/remotes/origin/{base}:refs/heads/{name}"], repo)
+        if code:
+            run(["git", "fetch", "origin"], repo)  # a parallel task may have pushed it first
+            found = remote_state()
+            if found == "missing":
+                blocked(ctx, prefix, "feature branch push failed", "feature branch push failed", err)
+        else:
+            found = "ok"
+    if found == "not-based":
+        blocked(ctx, prefix, "feature branch not based",
+                f"feature branch {name} is not based on {base}: rebase it onto origin/{base} or delete it", "")
+    if not recorded:
+        code, _, err = call_flowy_state(ctx["feature_dir"], "feature", f"branch={name}")
+        if code:
+            blocked(ctx, prefix, "feature branch not recorded", "feature branch not recorded", err)
+        ctx["state"]["branch"] = name
+    return name
 
 
 def resolve_branches(ctx, prefix, base, explicit=None):
@@ -260,6 +355,7 @@ def resolve_branches(ctx, prefix, base, explicit=None):
     if not isinstance(base, str) or not base:
         fail("no base branch: set base in the plan frontmatter or pass --base")
     branch = names[0]
+    ctx["branch"] = branch
     protected = protected_branches(ctx, prefix) | {base}
     if branch.casefold() in {name.casefold() for name in protected}:  # refs ignore case on some filesystems
         blocked(ctx, prefix, "protected branch", f"protected branch {branch}: set a separate task branch", "")
@@ -442,8 +538,11 @@ def write_run_files(ctx, type_, data, pr):
 
 
 def cmd_branch(ctx, branch, base):
-    base = base or base_for(ctx)
+    explicit = base is not None
+    raw = base = base or base_for(ctx)
     refuse_closed(ctx)
+    if not explicit:
+        base = effective_base(ctx, "BRANCH", raw)
     branch = resolve_branches(ctx, "BRANCH", base, branch)
     repo = ctx["repo_dir"]
     code, out, err = run(["git", "status", "--porcelain", "--untracked-files=no"], repo)
@@ -454,6 +553,8 @@ def cmd_branch(ctx, branch, base):
     code, _, err = run(["git", "fetch", "origin"], repo)
     if code:
         blocked(ctx, "BRANCH", "git fetch failed", "git fetch failed", err)
+    if not explicit:
+        base = ensure_feature_branch(ctx, "BRANCH", raw)
     exists = run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], repo)[0] == 0
     cmd = ["git", "switch", branch] if exists else ["git", "switch", "-c", branch, f"origin/{base}"]
     code, _, err = run(cmd, repo)
@@ -483,8 +584,11 @@ def worktrees(repo):
 
 def cmd_worktree(ctx, base):
     ctx["no_state"] = True
-    base = base or base_for(ctx)
+    explicit = base is not None
+    raw = base = base or base_for(ctx)
     refuse_closed(ctx)
+    if not explicit:
+        base = effective_base(ctx, "WORKTREE", raw)
     branch = resolve_branches(ctx, "WORKTREE", base)
     repo = ctx["repo_dir"]
     feature_dir = ctx["feature_dir"]
@@ -496,6 +600,8 @@ def cmd_worktree(ctx, base):
     code, _, err = run(["git", "fetch", "origin"], repo)
     if code:
         blocked(ctx, "WORKTREE", "git fetch failed", "git fetch failed", err)
+    if not explicit:
+        base = ensure_feature_branch(ctx, "WORKTREE", raw)
     listed, err = worktrees(repo)
     if listed is None:
         blocked(ctx, "WORKTREE", "git worktree list failed", "git worktree list failed", err)
@@ -585,11 +691,14 @@ def check_gate(ctx, base, rev=None):
 
 
 def cmd_gate(ctx, base):
+    explicit = base is not None
     base = base or base_or_main(ctx)
     if not base:
         die(ctx["config_error"])
     if not ctx["repo_dir"].is_dir():
         die(f"repo not found, pass --repo: {ctx['repo_dir']}")
+    if not explicit:
+        base = effective_base(ctx, "GATE", base, strict=False)
     try:
         tree, missing, lines, scope, top = check_gate(ctx, base)
         untracked = flowy_evidence.git(top, "ls-files", "--others", "--exclude-standard", "-z")
@@ -689,8 +798,11 @@ def create_pr(ctx, cmd, repo, head):
 
 
 def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
+    explicit = base is not None
     base = base or base_or_main(ctx)
     refuse_closed(ctx)
+    if not explicit:
+        base = effective_base(ctx, "SHIP", base)
     expected = resolve_branches(ctx, "SHIP", base)
     title = title or ctx["plan"].get("title")
     if not title:
@@ -804,6 +916,7 @@ def cmd_commit(ctx, ctype, scope_name, ticket, summary):
     base = base_or_main(ctx)
     refuse_closed(ctx)
     ctx["no_state"] = True
+    base = effective_base(ctx, "COMMIT", base)
     sys.stdout.reconfigure(errors="surrogateescape")  # file names need not be UTF-8
     branch = resolve_branches(ctx, "COMMIT", base)
     ref = require_checked_out(ctx, "COMMIT", branch)
