@@ -100,6 +100,8 @@ class ClearTest(Fixture, unittest.TestCase):
         self.add_worktree()
         lib = self.t / "lib"
         git(self.t, "init", "-q", str(lib))
+        for k, v in (("user.name", "T"), ("user.email", "t@example.com"), ("commit.gpgsign", "false")):
+            git(lib, "config", k, v)
         git(lib, "commit", "-q", "--allow-empty", "-m", "lib")
         git(self.w, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib), "lib")
         git(self.w, "commit", "-q", "-m", "add lib")
