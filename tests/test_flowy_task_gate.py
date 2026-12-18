@@ -1,10 +1,14 @@
 """Tests for `flowy-task-step start-gate` and the shared base resolver (feature 243, task 4)."""
+import importlib.machinery
+import importlib.util
 import json
 import shutil
 import subprocess
+import sys
 import unittest
+from unittest import mock
 
-from tests.test_flowy_task_worktree import BRANCH, HAS_YQ, PLAN, ROOT, Fixture, git
+from tests.test_flowy_task_worktree import BRANCH, HAS_YQ, PLAN, ROOT, Fixture, git, write_exec
 
 REFUSAL = "multiple dependencies not supported yet"
 
@@ -139,6 +143,67 @@ class GateTest(Fixture, unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("task 3 is closed", r.stderr)
         self.assertEqual(self.task_state(), before)
+
+    def test_gate_ship_commit_default_base_is_the_resolved_one(self):
+        loader = importlib.machinery.SourceFileLoader("flowy_task_step", str(self.fh / "bin" / "flowy-task-step"))
+        script = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        with mock.patch.object(sys, "path", list(sys.path)), mock.patch.object(sys, "dont_write_bytecode", True):
+            loader.exec_module(script)
+        self.state("task", "3", "base=dev")
+        ctx = script.resolve_context(self.task)
+
+        class Seen(Exception):
+            pass
+
+        calls = {"gate": ("check_gate", 1, lambda base: script.cmd_gate(ctx, base)),
+                 "ship": ("resolve_branches", 2, lambda base: script.cmd_ship(ctx, "t", None, "", base, None, False)),
+                 "commit": ("resolve_branches", 2, lambda base: script.cmd_commit(ctx, "feat", "", "", "s"))}
+        for name, (target, index, call) in calls.items():
+            def capture(*args, _index=index, **kwargs):
+                raise Seen(args[_index])
+
+            with self.subTest(name), mock.patch.object(script, target, side_effect=capture), \
+                    mock.patch.object(sys, "stdout"):
+                with self.assertRaises(Seen) as caught:
+                    call(None)
+                self.assertEqual(caught.exception.args[0], "dev")
+                if name != "commit":  # commit takes no --base
+                    with self.assertRaises(Seen) as caught:
+                        call("other")
+                    self.assertEqual(caught.exception.args[0], "other")
+
+    def test_plan_table_base_wins_over_frontmatter(self):
+        self.plan_table(base="dev")
+        self.assert_passes()
+        self.assertEqual(self.task_state().get("base"), "dev")
+
+    def test_yq_failure_reported_as_such(self):
+        self.frontmatter_base("")
+        write_exec(self.t / "fake" / "yq", "#!/bin/sh\necho broken >&2\nexit 1\n")
+        self.env["PATH"] = f"{self.t / 'fake'}:{self.env['PATH']}"
+        r = self.step("start-gate")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("workspace config: yq failed", r.stderr)
+        self.assertNotIn("no base branch", r.stderr)
+        r = self.step("branch")
+        self.assertIn("BRANCH-BLOCKED workspace config", r.stdout, r.stderr)
+
+    def test_unregistered_task_refused_without_creating_it(self):
+        other = self.feature / "tasks" / "4"
+        other.mkdir()
+        (other / "0_plan.md").write_text(PLAN.replace("task: 3", "task: 4"))
+        r = subprocess.run([str(self.fh / "bin" / "flowy-task-step"), "start-gate", "--task-dir", str(other)],
+                           cwd=self.t, env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("START-GATE-REFUSED task 4 is not registered", r.stdout)
+        self.assertIn("task 4 is not registered", r.stderr)
+        self.assertNotIn("4", json.loads((self.feature / "state.json").read_text())["tasks"])
+
+    def test_refusal_prints_result_line(self):
+        self.state("task", "3", "depends=1,2")
+        r = self.step("start-gate")
+        self.assertIn(f"START-GATE-REFUSED {REFUSAL}", r.stdout)
+        self.assertIn(REFUSAL, r.stderr)
 
     def test_worktree_unaffected_by_two_merged_deps(self):
         self.state("task", "3", "depends=1,2")

@@ -251,15 +251,21 @@ class TaskScreen(FeatureScreenBase):
     @work(thread=True)
     def _gate_start(self, st: dict, n: int) -> None:
         """The start gate (it may write state), then the dialog; a refusal is only shown."""
-        why = "start gate failed"
         try:
-            why = headless.start_gate(st, n)
+            why = self._gate_refusal(st, n)
         finally:
             self._starting = False
         if why:
             self.app.call_from_thread(self.warn, why)
         else:
             self.app.call_from_thread(self.confirm_start)
+
+    def _gate_refusal(self, st: dict, n: int) -> str:
+        """headless.start_gate, with a crash reported as a refusal. Blocks: call from a thread worker."""
+        try:
+            return headless.start_gate(st, n)
+        except Exception as e:  # noqa: BLE001 - an unhandled worker error would exit the app
+            return f"start gate failed: {e}"
 
     def confirm_start(self) -> None:
         if self.app.screen is not self:  # the developer moved on while the gate ran
@@ -332,6 +338,10 @@ class TaskScreen(FeatureScreenBase):
         try:
             with _start_lock:
                 if why := self.shared_folder_conflict(st, payload.get("worktree", True)):
+                    self.app.call_from_thread(self.warn, why)
+                    return
+                # the dialog may have been open for long; no orchestrator re-gates a headless start
+                if why := self._gate_refusal(st, n):
                     self.app.call_from_thread(self.warn, why)
                     return
                 rid, why = record_request(st, "start-task", payload)

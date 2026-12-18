@@ -10,7 +10,7 @@ Prints the result of each call; branch, ship and state record progress in state.
       prints the path (idempotent). The developer's checkout is never switched
   flowy-task-step start-gate --task-dir <dir> [--force]
       may the task start: exit 1 with the reason on stderr and as the task note when it depends on 2+ distinct
-      registered tasks (--force does not bypass this) or has no base; else fills an unset state base
+      registered tasks (--force does not bypass this), has no base or is not registered; else fills an unset state base
   flowy-task-step ship --task-dir <dir> [--title T] [--body-file F | --body T] [--base B] [--assignee U]
                        [--repo DIR] [--no-cost]
       push, open a draft PR with gh, task stage -> pr-review with pr=<N>; first the gate (below) on HEAD's tree:
@@ -31,9 +31,10 @@ Prints the result of each call; branch, ship and state record progress in state.
       run commands.<kind>.json (test events, `{pkgs}` shell-quoted), judge the planned tests of that kind (ADR 0006):
       one result line, then at most 60 detail lines and `log <path>`; never writes state or results
 
-branch and worktree without --base take the base from state.json, else the plan, else git.base.
+branch, worktree, gate, ship and commit without --base take the base from state.json, else the plan's Tasks table,
+else the task plan, else git.base (gate, ship and commit fall back to main).
 --task-dir defaults to $FLOWY_TASK_DIR; --feature-dir overrides <task-dir>/../.. (tasks/<n> layout).
-Results: BRANCH-OK|BRANCH-BLOCKED, SHIP-OK|SHIP-BLOCKED, STATE-OK. A failing branch/ship sets the task
+Results: BRANCH-OK|BRANCH-BLOCKED, SHIP-OK|SHIP-BLOCKED, STATE-OK, START-GATE-OK|START-GATE-REFUSED. A failing branch/ship sets the task
 to stage=blocked with a one-line note and exits 1. Both block before touching the repo or remote when the
 repo dir is missing, or the task branch is missing, not a literal name, differs between --branch, the plan
 and state.json, or is protected, ignoring case (the base, git.base/git.integration of the workspace
@@ -238,6 +239,8 @@ def resolve_branches(ctx, prefix, base, explicit=None):
             fail(f"invalid branch name {name!r}: set a plain branch name")
     if len(set(names)) > 1:
         fail(f"branch conflict: align --branch, plan and state.json ({', '.join(dict.fromkeys(names))})")
+    if not base and ctx.get("config_error"):
+        blocked(ctx, prefix, "workspace config", ctx["config_error"], "")
     if not isinstance(base, str) or not base:
         fail("no base branch: set base in the plan frontmatter or pass --base")
     branch = names[0]
@@ -284,41 +287,52 @@ def board_model():
 
 
 def config_base(ctx):
-    """git.base of the workspace owning the feature, "" when it has none."""
+    """git.base of the workspace owning the feature, "" when it has none; a yq failure sets ctx["config_error"]."""
     features = ctx["feature_dir"].parent
     config = features.parent / "flowy.yaml"
     if features.name != "features" or not config.is_file():
         return ""
     code, out, _ = run(["yq", "-r", '.git.base // ""', str(config)], ctx["feature_dir"])
-    return "" if code else out.strip()
+    if code:
+        ctx["config_error"] = "workspace config: yq failed, fix flowy.yaml"
+        return ""
+    return out.strip()
 
 
 def base_for(ctx):
-    """The task's base branch: state.json, else the plan (task frontmatter, Tasks table), else git.base; or ""."""
-    base = ctx["task_state"].get("base") or ctx["plan"].get("base")
+    """The task's base branch: state.json, else the plan (Tasks table, task frontmatter), else git.base; or ""."""
+    base = ctx["task_state"].get("base")
     if not base and (text := plan_text(ctx)):
         base = (board_model().plan_tasks(text).get(ctx["task_n"]) or {}).get("base")
-    return base or config_base(ctx)
+    return base or ctx["plan"].get("base") or config_base(ctx)
+
+
+def base_or_main(ctx):
+    """base_for, with main as the last fallback; "" when the workspace config cannot be read."""
+    return base_for(ctx) or ("" if ctx.get("config_error") else "main")
 
 
 def cmd_start_gate(ctx):
     """Exit 0 when the task may start, filling an unset state base; else 1 with the reason as the task note."""
     refuse_closed(ctx)
 
-    def refuse(why):
-        set_state(ctx, f"note={why}")
+    def refuse(why, record=True):
+        if record:
+            set_state(ctx, f"note={why}")
+        print(f"START-GATE-REFUSED {why}")
         print(why, file=sys.stderr)
         sys.exit(1)
 
     tasks = ctx["state"].get("tasks") or {}
-    if ctx["task_n"] in tasks:
-        graph = board_model().task_graph(ctx["state"], plan_text(ctx))["tasks"]
-        deps = (graph.get(ctx["task_n"]) or {}).get("deps") or []
-        if len([d for d in deps if d in tasks and d != ctx["task_n"]]) > 1:
-            refuse("multiple dependencies not supported yet")
+    if ctx["task_n"] not in tasks:  # a state write would create it
+        refuse(f"task {ctx['task_n']} is not registered", record=False)
+    graph = board_model().task_graph(ctx["state"], plan_text(ctx))["tasks"]
+    deps = (graph.get(ctx["task_n"]) or {}).get("deps") or []
+    if len([d for d in deps if d in tasks and d != ctx["task_n"]]) > 1:
+        refuse("multiple dependencies not supported yet")
     base = base_for(ctx)
     if not base:
-        refuse("no base branch: set base in the plan or git.base in flowy.yaml")
+        refuse(ctx.get("config_error") or "no base branch: set base in the plan or git.base in flowy.yaml")
     if not ctx["task_state"].get("base"):
         code, _, err = call_flowy_state(ctx["feature_dir"], "task", ctx["task_n"], f"base={base}")
         if code:
@@ -479,7 +493,9 @@ def check_gate(ctx, base, rev=None):
 
 
 def cmd_gate(ctx, base):
-    base = base or ctx["plan"].get("base") or ctx["task_state"].get("base") or "main"
+    base = base or base_or_main(ctx)
+    if not base:
+        die(ctx["config_error"])
     if not ctx["repo_dir"].is_dir():
         die(f"repo not found, pass --repo: {ctx['repo_dir']}")
     try:
@@ -581,7 +597,7 @@ def create_pr(ctx, cmd, repo, head):
 
 
 def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
-    base = base or ctx["plan"].get("base") or ctx["task_state"].get("base") or "main"
+    base = base or base_or_main(ctx)
     refuse_closed(ctx)
     expected = resolve_branches(ctx, "SHIP", base)
     title = title or ctx["plan"].get("title")
@@ -693,7 +709,7 @@ def moved_outside(ctx, top, gone, candidates):
 
 
 def cmd_commit(ctx, ctype, scope_name, ticket, summary):
-    base = ctx["plan"].get("base") or ctx["task_state"].get("base") or "main"
+    base = base_or_main(ctx)
     refuse_closed(ctx)
     ctx["no_state"] = True
     sys.stdout.reconfigure(errors="surrogateescape")  # file names need not be UTF-8

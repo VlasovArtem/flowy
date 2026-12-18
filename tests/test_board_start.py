@@ -13,6 +13,7 @@ from tests.test_board_screens import (agterm, board, notes, open_task, screen_na
                                       state_result, workspaces)
 
 if board is not None:
+    import headless
     from textual.widgets import Button, Input, Static, Switch
 
 REFUSED = ("blocked", "implementation", "ai-review", "pr-review", "testing", "release-ready", "merged", "released", "closed")
@@ -303,6 +304,34 @@ class StartTests(BoardCase):
             async with board.Board().run_test(size=(160, 50)) as pilot:
                 await self.start_with(pilot)
                 self.assertEqual(self.sent(flowy), {"task": 2, "force": False})
+
+    async def test_headless_confirm_reruns_gate_before_recording(self):
+        with workspaces(spec({"2": {"stage": "todo", "title": "second"}})) as root:
+            flowy = self.patched(root, has=False)
+            with mock.patch.object(headless, "start_gate", side_effect=["", "no longer startable"]), \
+                    mock.patch.object(headless, "start_headless", return_value=(True, "")) as launch:
+                async with board.Board().run_test(size=(160, 50)) as pilot:
+                    await self.start_with(pilot)
+                    self.assert_note(pilot.app, "no longer startable", "warning")
+                    flowy.state.assert_not_called()
+                    launch.assert_not_called()
+
+    async def test_gate_exception_shown_as_warning(self):
+        with workspaces(spec({"2": {"stage": "todo", "title": "second"}})):
+            flowy = self.patched()
+            with mock.patch.object(headless, "start_gate", side_effect=RuntimeError("boom")):
+                async with board.Board().run_test(size=(160, 50)) as pilot:
+                    await open_task(pilot, "2")
+                    await pilot.press("s")
+                    await settle(pilot)
+                    self.assert_note(pilot.app, "start gate failed: boom", "warning")
+                    self.assertEqual(screen_name(pilot.app), "TaskScreen")
+                    flowy.state.assert_not_called()
+
+    def test_resolve_takes_the_base_from_state_on_disk(self):
+        with workspaces(spec({"2": {"stage": "todo", "title": "second", "base": "dev"}})) as root:
+            st = {"tasks": {"2": {"stage": "todo"}}}  # loaded before the gate filled the base
+            self.assertEqual(headless._resolve(st, 2, root / "alpha/features/feat")[1], "dev")
 
     def dead_pid(self):
         import subprocess
