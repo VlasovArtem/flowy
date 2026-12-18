@@ -53,3 +53,5 @@ Follow ~/.claude/skills/flowy-task/review.md. Fixes go through a fixer round (fl
 
 ## Never
 Merge, force-push, rebase shared branches, push to the base or integration branch, touch tags, or post PR comments.
+
+{{DEV_NOTE}}
