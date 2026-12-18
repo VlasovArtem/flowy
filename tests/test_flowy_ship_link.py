@@ -4,6 +4,7 @@ import os
 import pathlib
 import shutil
 import stat
+import subprocess
 import time
 import unittest
 
@@ -121,6 +122,13 @@ esac
         self.assertEqual(code, 0, f"{lines} {err}")
         self.assertIn("SHIP-OK pr=77 url=https://github.com/o/r/pull/77", lines, err)
 
+    def ship_from_elsewhere(self, body_file, stdin=None):
+        """Ship with a cwd that is not --repo."""
+        r = subprocess.run([str(self.home / "bin" / "flowy-task-step"), "ship", "--task-dir", str(self.task),
+                            "--repo", str(self.repo), "--no-cost", "--title", "t", "--body-file", body_file],
+                           cwd=self.root, env=self.env, input=stdin, capture_output=True, text=True, timeout=60)
+        return r.returncode, r.stdout.splitlines(), r.stderr
+
     def shipped_body(self, body):
         self.assert_ship_ok(self.ship_body(body))
         return self.pr_body.read_text()
@@ -177,6 +185,40 @@ esac
 
         self.assert_unchanged_after_check(f"Closes https://github.com/o/r/issues/{TASK}\n"
                                           f"part of https://github.com/o/r/issues/{PARENT}\n")
+
+    def test_other_repo_url_does_not_count(self):
+        self.link()
+
+        body = self.shipped_body(f"Closes https://github.com/other/lib/issues/{TASK}\n"
+                                 f"Part of https://github.com/other/lib/issues/{PARENT}\n")
+
+        self.assertEqual((body.count(CLOSES), body.count(PART_OF)), (1, 1), body)
+
+    def test_relative_body_file_resolves_in_repo(self):
+        self.link()
+        rel = self.repo / ".git" / "pr-body.md"
+        rel.write_text("Relative summary\n")
+
+        self.assert_ship_ok(self.ship_from_elsewhere(".git/pr-body.md"))
+
+        self.assertIn("Relative summary", self.pr_body.read_text())
+
+    def test_body_file_dash_reads_stdin(self):
+        self.link()
+
+        self.assert_ship_ok(self.ship_from_elsewhere("-", "From stdin\n"))
+
+        body = self.pr_body.read_text()
+        for part in ("From stdin", CLOSES, PART_OF):
+            self.assertIn(part, body)
+
+    def test_unreadable_body_file_blocks_before_push(self):
+        self.link()
+
+        code, lines, err = self.ship("--body-file", str(self.root / "no-such-body.md"))
+
+        self.assertEqual((code, lines[:1]), (1, ["SHIP-BLOCKED body file unreadable"]), err)
+        self.assertEqual((self.create_calls(), self.calls(self.push_log)), ([], []))
 
     def test_wrong_issue_number_does_not_count(self):
         self.link()
@@ -257,6 +299,25 @@ esac
         self.assertIn("-R o/r", views[0])
         self.assertIn("--json state", views[0])
         self.assertLess(calls.index(views[0]), calls.index(self.create_calls()[0]))
+
+    def test_unexpected_view_output_blocks(self):
+        self.link()
+        for view in ("exit 0", "echo not-json", """echo '{"state":"MERGED"}'"""):
+            with self.subTest(view=view):
+                self.fake_gh(view=view)
+
+                line, note = self.assert_link_blocked()
+
+                self.assertIn("unexpected output", line)
+                self.assertIn("unexpected output", note)
+
+    def test_bad_timeout_value_falls_back(self):
+        self.link()
+        for value in ("30s", "0", "-1", "inf", "nan"):
+            with self.subTest(value=value):
+                self.env["FLOWY_ISSUE_VIEW_TIMEOUT"] = value
+
+                self.assert_ship_ok(self.ship_body("x\n"))
 
     # --- unchanged behaviour, the caller's file and the lookup (AC-13)
 
