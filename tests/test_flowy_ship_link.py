@@ -1,0 +1,322 @@
+"""`flowy-task-step ship` requires an open task issue on GitHub features and links it from the PR body."""
+import json
+import os
+import pathlib
+import shutil
+import stat
+import time
+import unittest
+
+from tests.test_flowy_evidence import BRANCH, ROWS, GateFixture
+
+REAL_GIT = shutil.which("git")
+UNIT = 'test "$(cat unit.txt)" = ok'
+INTEGRATION = 'test "$(cat shared.txt)" = v1'
+FILES = {"unit.txt": "ok\n", "shared.txt": "v1\n", "src.txt": "one\n", "gen.txt": "one\n"}
+ALL_STEPS = ("lint", "unit", "integration")
+PARENT, TASK = 50, 51
+CLOSES, PART_OF = f"Closes #{TASK}", f"Part of #{PARENT}"
+OPEN_ISSUE = """echo '{"state":"OPEN"}'"""
+
+
+def write_executable(path, script):
+    path.write_text("#!/bin/sh\n" + script)
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+
+
+class ShipLinkTest(GateFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        for rel, text in FILES.items():
+            self.edit(rel, text)
+        self.git("add", "--", *FILES)
+        self.git("commit", "-q", "-m", "task files")
+        self.plan({**ROWS, **{rel: "changed" for rel in FILES}, "new.txt": "new"})
+        self.write_config({"lint": self.cmd("lint"), "unit": UNIT, "integration": INTEGRATION})
+
+        (self.feature / "state.json").unlink()
+        (self.feature / "state.md").write_text(
+            "# F\n\nPhase: running\n\n| Task | Phase | Branch | PR | Validation | Review | Cost |\n"
+            "|---|---|---|---|---|---|---|\n| 1 | todo | - | - | - | - | - |\n")
+        self.state("init", "--title", "F")
+        self.state("task", "1", "stage=implementation", f"branch={BRANCH}")
+
+        bindir = self.root / "fakebin"
+        bindir.mkdir()
+        self.push_log = self.root / "push-calls.log"
+        self.gh_log = self.root / "gh-calls.log"
+        self.token_log = self.root / "gh-token.log"
+        self.body_file = self.root / "body.txt"
+        self.pr_body = self.root / "pr-body.txt"
+        self.pr_body_path = self.root / "pr-body-path.txt"
+        write_executable(bindir / "git",
+                         f'if [ "$1" = "push" ]; then echo "$*" >> "{self.push_log}"; fi\n'
+                         f'exec "{REAL_GIT}" "$@"\n')
+        self.bindir = bindir
+        self.fake_gh()
+        self.env["PATH"] = f"{bindir}{os.pathsep}{self.env['PATH']}"
+
+        self.edit("a.txt", "work\n")
+        self.run_all()
+        self.commit()
+
+    # --- helpers
+
+    def state(self, *args):
+        r = self.run_tool("flowy-state", str(self.feature), *args)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def task_state(self):
+        return json.loads((self.feature / "state.json").read_text())["tasks"]["1"]
+
+    def link(self, parent=PARENT, task=TASK):
+        self.state("link", "repo=o/r", *([f"issue={parent}"] if parent else []))
+        if task:
+            self.state("task", "1", f"issue={task}")
+
+    def fake_gh(self, view=OPEN_ISSUE, create="echo https://github.com/o/r/pull/77"):
+        write_executable(self.bindir / "gh", f'''echo "$*" >> "{self.gh_log}"
+case "$1 $2" in
+"issue view")
+  echo "$GH_TOKEN" >> "{self.token_log}"
+  {view}
+  ;;
+"pr create")
+  while [ $# -gt 0 ]; do
+    case "$1" in
+    --body-file) printf '%s' "$2" > "{self.pr_body_path}"; cp "$2" "{self.pr_body}" ;;
+    --body) printf '%s' "$2" > "{self.pr_body}" ;;
+    esac
+    shift
+  done
+  {create}
+  ;;
+esac
+''')
+
+    def calls(self, log):
+        return log.read_text().splitlines() if log.exists() else []
+
+    def commit(self):
+        r = self.run_tool("flowy-task-step", "commit", "--task-dir", str(self.task), "--repo", str(self.repo),
+                          "--type", "feat", "--scope", "gate", "--ticket", "1", "--summary", "change")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.startswith("COMMIT-OK "), r.stdout + r.stderr)
+
+    def run_all(self):
+        for step in ALL_STEPS:
+            self.assert_run_passes(step)
+
+    def ship(self, *extra):
+        r = self.run_tool("flowy-task-step", "ship", "--task-dir", str(self.task), "--repo", str(self.repo),
+                          "--no-cost", "--title", "t", *extra)
+        return r.returncode, r.stdout.splitlines(), r.stderr
+
+    def ship_body(self, body):
+        self.body_file.write_text(body)
+        return self.ship("--body-file", str(self.body_file))
+
+    def assert_ship_ok(self, result):
+        code, lines, err = result
+        self.assertEqual(code, 0, f"{lines} {err}")
+        self.assertIn("SHIP-OK pr=77 url=https://github.com/o/r/pull/77", lines, err)
+
+    def shipped_body(self, body):
+        self.assert_ship_ok(self.ship_body(body))
+        return self.pr_body.read_text()
+
+    def view_calls(self):
+        return [line for line in self.calls(self.gh_log) if line.startswith("issue view ")]
+
+    def create_calls(self):
+        return [line for line in self.calls(self.gh_log) if line.startswith("pr create ")]
+
+    def assert_unchanged_after_check(self, body):
+        self.assertEqual(self.shipped_body(body).encode(), body.encode())
+        self.assertEqual(len(self.view_calls()), 1, self.calls(self.gh_log))
+
+    def assert_link_blocked(self):
+        """Blocked with nothing pushed and no PR; returns (first stdout line, task note)."""
+        code, lines, err = self.ship_body("Summary only\n")
+        self.assertEqual(code, 1, f"{lines} {err}")
+        self.assertTrue(lines, err)
+        self.assertTrue(lines[0].startswith("SHIP-BLOCKED "), f"{lines} {err}")
+        self.assertEqual((self.create_calls(), self.calls(self.push_log)), ([], []))
+        task = self.task_state()
+        self.assertEqual(task["stage"], "blocked")
+        return lines[0], task["note"]
+
+    # --- the link lines (AC-4)
+
+    def test_appends_both_missing_lines(self):
+        self.link()
+
+        body = self.shipped_body("Summary only\n")
+
+        self.assertEqual((body.count("Summary only"), body.count(CLOSES), body.count(PART_OF)), (1, 1, 1), body)
+
+    def test_appends_only_missing_line(self):
+        self.link()
+
+        body = self.shipped_body(f"Summary\n\n{CLOSES}\n")
+
+        self.assertEqual((body.count(CLOSES), body.count(PART_OF)), (1, 1), body)
+
+    def test_complete_body_unchanged(self):
+        self.link()
+
+        self.assert_unchanged_after_check(f"Summary\n\n{CLOSES}\n{PART_OF}\n\n")
+
+    def test_case_insensitive_match(self):
+        self.link()
+
+        self.assert_unchanged_after_check(f"closes #{TASK}\nPART OF #{PARENT}\n")
+
+    def test_issue_url_form_counts(self):
+        self.link()
+
+        self.assert_unchanged_after_check(f"Closes https://github.com/o/r/issues/{TASK}\n"
+                                          f"part of https://github.com/o/r/issues/{PARENT}\n")
+
+    def test_wrong_issue_number_does_not_count(self):
+        self.link()
+        original = "Closes #510\nPart of #5\nCloses #52\n"
+
+        body = self.shipped_body(original)
+
+        self.assertTrue(body.startswith(original.rstrip("\n")), body)
+        added = body[len(original.rstrip("\n")):].split("\n")
+        self.assertIn(CLOSES, added, body)
+        self.assertIn(PART_OF, added, body)
+
+    def test_no_feature_issue_only_closes(self):
+        self.link(parent=None)
+
+        body = self.shipped_body("Summary only\n")
+
+        self.assertEqual(body.count(CLOSES), 1, body)
+        self.assertNotIn("Part of", body)
+
+    def test_inline_body_gets_lines(self):
+        self.link()
+
+        self.assert_ship_ok(self.ship("--body", "text"))
+
+        body = self.pr_body.read_text()
+        for part in ("text", CLOSES, PART_OF):
+            self.assertIn(part, body)
+
+    # --- the task issue (AC-5)
+
+    def test_no_task_issue_blocks(self):
+        self.link(task=None)
+
+        line, note = self.assert_link_blocked()
+
+        for text in (line, note):
+            self.assertIn("no issue", text)
+            self.assertIn("flowy-issues create", text)
+
+    def test_closed_issue_blocks(self):
+        self.link()
+        self.fake_gh(view="""echo '{"state":"CLOSED"}'""")
+
+        line, note = self.assert_link_blocked()
+
+        for text in (line, note):
+            self.assertIn(f"#{TASK}", text)
+            self.assertIn("closed", text)
+
+    def test_missing_issue_blocks(self):
+        self.link()
+        self.fake_gh(view="echo 'Could not resolve to an issue' >&2; exit 1")
+
+        line, _ = self.assert_link_blocked()
+
+        self.assertIn(f"#{TASK}", line)
+        self.assertRegex(line, "not found|missing")
+
+    def test_lookup_failure_blocks_with_error(self):
+        self.link()
+        self.fake_gh(view="echo 'network down' >&2; exit 1")
+
+        line, note = self.assert_link_blocked()
+
+        self.assertIn("network down", f"{line}\n{note}")
+        self.assertIn(f"#{TASK}", f"{line}\n{note}")
+
+    def test_issue_checked_with_view_open_state(self):
+        self.link()
+
+        self.assert_ship_ok(self.ship_body("x\n"))
+
+        calls = self.calls(self.gh_log)
+        views = self.view_calls()
+        self.assertEqual(len(views), 1, calls)
+        self.assertTrue(views[0].startswith(f"issue view {TASK} "), views)
+        self.assertIn("-R o/r", views[0])
+        self.assertIn("--json state", views[0])
+        self.assertLess(calls.index(views[0]), calls.index(self.create_calls()[0]))
+
+    # --- unchanged behaviour, the caller's file and the lookup (AC-13)
+
+    def test_no_github_repo_unchanged(self):
+        self.state("task", "1", f"issue={TASK}")
+        self.assertNotIn("github_repo", json.loads((self.feature / "state.json").read_text()))
+
+        body = self.shipped_body("x")
+
+        self.assertEqual(body, "x")
+        self.assertEqual(self.view_calls(), [])
+
+    def test_caller_body_file_not_mutated(self):
+        self.link()
+
+        self.assert_ship_ok(self.ship_body("Summary only\n"))
+
+        self.assertEqual(self.body_file.read_text(), "Summary only\n")
+        self.assertNotEqual(self.pr_body_path.read_text(), str(self.body_file))
+
+    def test_temp_body_removed_after_ship(self):
+        self.link()
+
+        self.assert_ship_ok(self.ship_body("Summary only\n"))
+
+        first = pathlib.Path(self.pr_body_path.read_text())
+        self.assertNotEqual(first, self.body_file)
+        self.assertFalse(first.exists(), first)
+
+        self.pr_body_path.unlink()
+        self.fake_gh(create="echo boom >&2; exit 1")
+        code, lines, err = self.ship_body("Summary only\n")
+        self.assertEqual((code, lines[:1]), (1, ["SHIP-BLOCKED gh pr create failed"]), err)
+        second = pathlib.Path(self.pr_body_path.read_text())
+        self.assertNotEqual(second, self.body_file)
+        self.assertFalse(second.exists(), second)
+
+    def test_lookup_uses_workspace_credential(self):
+        head = {**self.config_head(), "github": {"token_cmd": "echo tok123"}}
+        self.config_head = lambda: head
+        self.write_config({"lint": self.cmd("lint"), "unit": UNIT, "integration": INTEGRATION})
+        self.run_all()
+        self.link()
+        self.env["GH_HOST"] = "github.com"  # a credential needs a github.com target; origin is a local path
+
+        self.assert_ship_ok(self.ship_body("x\n"))
+
+        self.assertEqual(self.calls(self.token_log), ["tok123"], self.calls(self.gh_log))
+
+    def test_lookup_timeout_blocks(self):
+        self.link()
+        self.fake_gh(view="exec sleep 30")
+        self.env["FLOWY_ISSUE_VIEW_TIMEOUT"] = "1"
+        start = time.monotonic()
+
+        line, note = self.assert_link_blocked()
+
+        self.assertLess(time.monotonic() - start, 20)
+        self.assertIn("timed out", f"{line}\n{note}")
+
+
+if __name__ == "__main__":
+    unittest.main()
