@@ -31,6 +31,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0025](0025-test-writing-rules.md) | Write tests that run fast, alone and in parallel | Accepted | quality |
 | [0026](0026-agent-trust-boundaries-and-role-permissions.md) | Give authority only to recorded approvals and enforce role permissions outside the model | Accepted | structure |
 | [0027](0027-durable-events-and-task-queue-tick.md) | Record agent events in the feature folder and run ready tasks from a one-shot tick | Accepted | structure |
+| [0028](0028-optional-worktree-and-start-options.md) | Optional worktree, start options and a shared start gate | Accepted | structure |
 
 ## Cost levers, by expected effect
 
