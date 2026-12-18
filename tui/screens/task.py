@@ -244,14 +244,39 @@ class TaskScreen(FeatureScreenBase):
 
             def chosen(confirmed: bool | None) -> None:
                 if confirmed:
+                    payload = {"task": int(self.n), "force": bool(dialog.unmet)}
+                    if text := dialog.text.strip():
+                        payload["text"] = text
+                    if not dialog.worktree:
+                        payload["worktree"] = False
+                    if why := self.shared_folder_conflict(dialog.worktree):
+                        self.warn(why)
+                        return
                     self._starting = True
                     self.warn("starting task…", "information")
                     if agterm.has_agterm(self.st["_ws"]):
-                        self._start(self.st, int(self.n), {"task": int(self.n), "force": bool(dialog.unmet)})
+                        self._start(self.st, int(self.n), payload)
                     else:
-                        self._start_headless(self.st, int(self.n), {"task": int(self.n), "force": bool(dialog.unmet)})
+                        self._start_headless(self.st, int(self.n), payload)
 
             self.app.push_screen(dialog, chosen)
+
+    def shared_folder_conflict(self, worktree: bool) -> str | None:
+        """Why the current folder cannot be shared with the other running coordinators, else None.
+
+        A current-folder start needs no other coordinator; a worktree start needs none in the current folder."""
+        others = {k: t for k, t in (self.st.get("tasks") or {}).items()
+                  if k != self.n and t.get("stage") not in ("merged", "released", "closed")
+                  and (not worktree or t.get("run_in") == "checkout")}
+        live = agterm.live_snapshot()[0] if any(t.get("session") for t in others.values()) else {}
+        for k, t in others.items():
+            sid = t.get("session")
+            if (headless.headless_alive(self.st["_dir"] / "tasks" / k) is not None
+                    or sid and agterm.is_live(agterm.live_info(sid, live))):
+                if worktree:
+                    return f"cannot start: task {k} is running in the current folder"
+                return f"cannot start in the current folder: task {k} is running"
+        return None
 
     @work(thread=True)
     def _start(self, st: dict, n: int, payload: dict) -> None:
