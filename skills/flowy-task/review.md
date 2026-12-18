@@ -58,7 +58,7 @@ No new fix commit → no further round. There are at most 3 rounds; stop when a 
 - A finding reported by both reviewers still goes to the verifier.
 - Severity disagreement: the higher wins.
 - Every ACCEPTED critical/major is fixed test-first. Minor: fix if cheap, else list as follow-up.
-- Still open after the last round → `flowy-task-step report blocked` with the evidence in `--text`.
+- Still open after the last round → keep the full evidence in review.md or result.md and run `flowy-task-step report blocked`; `--text` is a one-line, credential-free summary of at most 2,000 characters.
 
 ## review.md
 Each finding, in these columns: `severity | file:line | reviewer | status | verdict | proof | resolution` (resolution: commit or reason). Also append each to the feature's ledger (ADR 0007): `~/git/flowy/bin/flowy-findings add {{FEATURE_DIR}} --stage review-r<k> --task {{N}} --reviewer <reviewer> --lens <lens> --model <model> --severity <s> --status <accepted|rejected|dropped> [--proven] [--verdict <confirmed|refuted|unsettled>]` (`--proven` when a test reproduced it; `--verdict` for the findings the verifier saw).

@@ -39,14 +39,15 @@ class DocsEventsTests(unittest.TestCase):
         self.assertEqual(len(blocks), 2, "the core and the agterm launch blocks of step 5")
         for block, command in blocks + fill_blocks(read(MANUAL)):
             with self.subTest(command=command):
-                passed = set(re.findall(r"(?<!\S)([A-Z_]+)=", command))
+                passed = set(re.findall(r"(?<![^\s\"'])([A-Z_]+)=", command))
                 self.assertIn("ATTEMPT", passed)
                 self.assertEqual(placeholders - passed, set(), "unfilled placeholders are silent in fill.sh")
                 self.assertIn("ATTEMPT=$A", command)
                 self.assertIn(ATTEMPT_LINE, block)
                 self.assertLess(block.index(ATTEMPT_LINE), block.index("fill.sh"))
         manual = read(MANUAL)
-        for needle in ("attempt", "ATTEMPT=", "events"):
+        for needle in ("`~/git/flowy/bin/flowy-state <feature folder> attempt <n>`",
+                       "`ATTEMPT=<the printed number>`", "events"):
             with self.subTest(manual=needle):
                 self.assertIn(needle, manual)
 
@@ -78,6 +79,49 @@ class DocsEventsTests(unittest.TestCase):
 
     def test_step5_event_done_before_reply(self):
         self.assertIn("Run `event-done` before any reply that asks the coordinator to report again.", step5())
+
+    def test_step5_wait_reads_events_on_every_return(self):
+        wait = next(line for line in step5().splitlines() if line.startswith("Wait: "))
+        self.assertIn("On every return of the wait, including exit 124, run `~/git/flowy/bin/flowy-state $F events` "
+                      "and handle every unhandled row", wait)
+        self.assertIn("at the latest before you declare a stall", wait)
+
+    def test_coordinator_done_uses_the_shipped_pr(self):
+        text = read(COORD)
+        self.assertIn("`done [--pr <N>]`", text)
+        self.assertIn("`report done` with no `--pr` (it uses `tasks.<n>.pr`", text)
+        self.assertNotIn("--pr <url", text)
+
+    def test_coordinator_stops_only_on_a_stop_refusal(self):
+        text = read(COORD)
+        for needle in ("A refused report whose fix starts with `stop:`",
+                       "stop, do nothing else.",
+                       "Any other refusal: fix the named field (`lock busy`: wait) and report again",
+                       "never write the `.run` files or message the orchestrator yourself",
+                       "`--text` is one line, at most 2,000 characters"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, text)
+        self.assertNotIn("A refused report: stop", text)
+
+    def test_worked_example_shows_events(self):
+        flow = read(ROOT / "flow.mmd")
+        self.assertNotIn("PROGRESS", flow)
+        self.assertNotIn("TASK-RESULT", flow)
+        self.assertRegex(flow, r"C->>C: flowy-task-step report done\n\s*C-->>O: EVENT #lt;id#gt;\n")
+
+    def test_resume_keeps_the_attempt(self):
+        text = step5()
+        self.assertIn("`--resume` keeps the attempt.", text)
+        resumes = [b for b in re.findall(r"^```sh\n(.*?)^```", text, re.M | re.S) if "--resume" in b]
+        self.assertEqual(len(resumes), 1)
+        self.assertNotIn("attempt", resumes[0].lower())
+
+    def test_answered_question_is_handled_before_the_relay(self):
+        sentence = ("first `event-done` the unhandled `question` event of task n with `data.k` = k, "
+                    "then relay `ANSWER <n> <k>: <text>` to it, then `done <id>`")
+        for path in (FEATURE, SKILLS / "flowy-resume" / "SKILL.md"):
+            with self.subTest(path=path.parent.name):
+                self.assertIn(sentence, read(path))
 
     def test_docs_legacy_reconciliation(self):
         runtime = read(RUNTIME)

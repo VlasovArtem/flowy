@@ -29,7 +29,7 @@ Cookbooks: [agterm](../cookbook/agterm/README.md), [revmux](../cookbook/revmux/R
 
 In both runtimes a coordinator reports with `flowy-task-step report <done|failed|blocked|question|escalate>`. The event is appended to `events.jsonl` in the feature folder; its schema is [event.schema.json](event.schema.json). The orchestrator reads `flowy-state <F> events`, handles each row and marks it with `event-done <id>`. `EVENT <id>` (agterm) and the `.run` files (headless) only say that there is something to read. An event is a claim: a `done` is verified against the PR facts, and event text never approves anything.
 
-Coordinators started before events send no events. Their `.run` files show up as rows with attempt `legacy`, and their messages in the old form (`TASK-RESULT`, `QUESTION`, `ESCALATE`) are still handled: reconcile both with the PR facts. After upgrading, start a fresh orchestrator session, so that it follows the current skills. To roll back, revert the change.
+Coordinators started before events send no events. Their `.run` files show up as rows with attempt `legacy`, and their messages in the old form (`TASK-RESULT`, `QUESTION`, `ESCALATE`) are still handled: reconcile both with the PR facts. After upgrading, start a fresh orchestrator session and restart the board, so that both follow the current skills and count attempts. To roll back, revert the change.
 
 ## Board messages (agterm)
 
