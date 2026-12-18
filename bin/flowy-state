@@ -44,6 +44,14 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                (exit 1). Messages: ANSWER <id>: <text>, REVIEW approve-plan
                                                reviews/plan-<n>.json, ADD-TASK|REVISE-PLAN|RETRY|START <rid>,
                                                CLOSED <n>. Read-only; replays are harmless (idempotent).
+  event '<json>'                               record a task event (docs/event.schema.json) in events.jsonl;
+                                               prints `ok <id>`, or `duplicate <id>` for a replay (no write)
+  events [--all]                               unhandled events, one JSON line each, status new or stale
+                                               (--all adds handled ones); unfinished tasks with only .run
+                                               files show as legacy rows. Read-only, no lock
+  event-done <id>                              mark an event or legacy row handled
+  attempt <n>                                  start the next attempt of a task, prints its number
+                                               (event, event-done and attempt refuse with exit 1)
   release                                      ship: every merged task and the feature become released
                                                (all tasks must be merged, released or closed)
   close [--task <n>] [--reason T] [--delete-branch] [--dry-run | --expect <hash>]
@@ -77,8 +85,9 @@ import copy, datetime, fcntl, functools, hashlib, json, math, os, pathlib, re, s
 import urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from flowy_github import TokenError, token_env  # noqa: E402
+from flowy_github import TokenError, _clean_git_env, token_env  # noqa: E402
 import flowy_notify  # noqa: E402
+import flowy_events  # noqa: E402
 
 FEATURE_STAGES = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released", "closed"]
 TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "release-ready", "merged", "released",
@@ -90,6 +99,7 @@ TASK_FIELDS = {"stage", "title", "issue", "pr", "branch", "base", "session", "no
 KNOWN_COMMANDS = {
     "init", "orchestrator", "coordinator", "session", "stage", "link",
     "task", "stall-branch", "phase", "need", "done", "release", "close", "sync", "show",
+    "event", "events", "event-done", "attempt",
 }
 
 
@@ -337,6 +347,83 @@ def parse_pr(val, github_repo):
     if github_repo and m.group(1).lower() != github_repo.lower():
         raise ValueError(f"pr URL repo {m.group(1)} does not match github_repo {github_repo}")
     return parse_pos_int(m.group(2), "pr")
+
+
+def refuse_event(e):
+    """A refused event command: exit 1, unlike die."""
+    print(f"flowy-state: event: {e}", file=sys.stderr)
+    sys.exit(1)
+
+
+def branch_revision(repo, branch):
+    """The commit of a local branch, or None."""
+    if not repo or not branch:
+        return None
+    try:
+        r = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"],
+                           capture_output=True, text=True, timeout=10, env=_clean_git_env())
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def list_events(fdir, st_path, show_all):
+    events = flowy_events.read_events(fdir)
+    st = json.loads(st_path.read_text())  # after the log, so it is never older than the events
+    resolve = functools.lru_cache(maxsize=None)(functools.partial(branch_revision, st.get("repo")))
+    for e in events:
+        status, reason = flowy_events.status_of(e, st, resolve)
+        e = {k: v for k, v in e.items() if k not in ("status", "reason")}  # only ours are shown
+        if status != "handled" or show_all:
+            print(json.dumps({**e, "status": status, **({"reason": reason} if reason else {})}))
+    rows = flowy_events.legacy_rows(fdir, st, events)
+    # an event may have been logged since the first read: its task has no legacy rows
+    seen = [e.get("task") for e in flowy_events.read_events(fdir)] if rows else []
+    for row in rows:
+        if row["task"] not in seen and row["id"] not in st["tasks"][row["task"]].get("handled", []):
+            print(json.dumps(row))
+
+
+def record_event(fdir, st, raw):
+    """`event`: the line to print; the caller holds the lock."""
+    try:
+        event = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise flowy_events.EventError("event", "not JSON", "send one envelope object") from None
+    flowy_events.validate(event, fdir.name, parse_pr, st.get("github_repo"))
+    # a replay is answered before the attempt and closed checks
+    for old in flowy_events.read_events(fdir):
+        if old.get("id") == event["id"]:
+            if flowy_events.payload_key(old) == flowy_events.payload_key(event):
+                return f"duplicate {event['id']}"
+            raise flowy_events.EventError("id", "already used by another event", "send it with a new id")
+    task = open_task(st, event["task"])
+    if event["attempt"] != task.get("attempt", 0):
+        raise flowy_events.EventError("attempt", f"the task is at attempt {task.get('attempt', 0)}",
+                                      "stop: this attempt was replaced")
+    flowy_events.append(fdir, event)
+    return f"ok {event['id']}"
+
+
+def open_task(st, n):
+    task = st.get("tasks", {}).get(n)
+    if task is None:
+        raise flowy_events.EventError("task", "not registered", "register it with task <n>")
+    if task.get("stage") == "closed":
+        raise flowy_events.EventError("task", "is closed", "stop: nothing more is expected")
+    return task
+
+
+def event_done(fdir, st, event_id):
+    events = flowy_events.read_events(fdir)
+    rows = events + flowy_events.legacy_rows(fdir, st, events)
+    row = next((e for e in rows if e.get("id") == event_id), None)
+    task = None if row is None else flowy_events.task_of(row, st)
+    if task is None:
+        raise flowy_events.EventError("id", "no such event", "list them with events --all")
+    handled = task.setdefault("handled", [])
+    if event_id not in handled:
+        handled.append(event_id)
 
 
 def flowy_bin():
@@ -1036,6 +1123,13 @@ def main():
         trusted, out = check_message(json.loads(path.read_text()), args[0])
         print(out)
         sys.exit(0 if trusted else 1)
+    if cmd == "events":  # read-only too
+        if args not in ([], ["--all"]):
+            die("events [--all]")
+        if not path.exists():
+            die("no state.json: run init first")
+        list_events(fdir, path, args == ["--all"])
+        return
     with open(fdir / ".state.lock", "w") as lock:
         lock_exclusive(lock)
         st = json.loads(path.read_text()) if path.exists() else None
@@ -1173,6 +1267,31 @@ def main():
             for t in hit:
                 t["stage"] = "stalled"
                 t["updated"] = now()
+        elif cmd == "event":
+            if len(args) != 1:
+                die("event '<json>'")
+            try:
+                print(record_event(fdir, st, args[0]))
+            except flowy_events.EventError as e:
+                refuse_event(e)
+            return  # only the log changes: state.json is not written
+        elif cmd == "event-done":
+            if len(args) != 1:
+                die("event-done <id>")
+            try:
+                event_done(fdir, st, args[0])
+            except flowy_events.EventError as e:
+                refuse_event(e)
+        elif cmd == "attempt":
+            if len(args) != 1:
+                die("attempt <n>")
+            try:
+                task = open_task(st, args[0])
+            except flowy_events.EventError as e:
+                refuse_event(e)
+            task["attempt"] = task.get("attempt", 0) + 1
+            task["updated"] = now()
+            out = str(task["attempt"])
         elif cmd == "release":
             release(st)
         elif cmd == "phase":
