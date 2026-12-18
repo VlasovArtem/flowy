@@ -13,7 +13,6 @@ from tests.test_board_screens import (agterm, board, notes, open_task, screen_na
                                       state_result, workspaces)
 
 if board is not None:
-    import headless
     from textual.widgets import Button, Input, Static, Switch
 
 REFUSED = ("blocked", "implementation", "ai-review", "pr-review", "testing", "release-ready", "merged", "released", "closed")
@@ -51,8 +50,8 @@ class StartTests(BoardCase):
         stack = [mock.patch.object(agterm, "has_agterm", return_value=has),
                  mock.patch.object(agterm, "run_flowy_state", side_effect=run_state),
                  mock.patch.object(agterm, "deliver", return_value=True)]
-        if not real_gate:  # most specs set no base: the real gate would refuse them
-            stack.append(mock.patch.object(headless, "start_gate", return_value=""))
+        if real_gate:
+            self.real_start_gate()
         started = [p.start() for p in stack]
         for p in stack:
             self.addCleanup(p.stop)

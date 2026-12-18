@@ -245,23 +245,43 @@ class TaskScreen(FeatureScreenBase):
         elif self._starting:
             self.warn("start already running")
         else:
-            dialog = StartDialog(self.st, int(self.n))
+            self._starting = True  # until the gate answers
+            self._gate_start(self.st, int(self.n))
 
-            def chosen(confirmed: bool | None) -> None:
-                if confirmed:
-                    payload = {"task": int(self.n), "force": bool(dialog.unmet)}
-                    if text := dialog.text.strip():
-                        payload["text"] = text
-                    if not dialog.worktree:
-                        payload["worktree"] = False
-                    self._starting = True
-                    self.warn("starting task…", "information")
-                    if agterm.has_agterm(self.st["_ws"]):
-                        self._start(self.st, int(self.n), payload)
-                    else:
-                        self._start_headless(self.st, int(self.n), payload)
+    @work(thread=True)
+    def _gate_start(self, st: dict, n: int) -> None:
+        """The start gate (it may write state), then the dialog; a refusal is only shown."""
+        why = "start gate failed"
+        try:
+            why = headless.start_gate(st, n)
+        finally:
+            self._starting = False
+        if why:
+            self.app.call_from_thread(self.warn, why)
+        else:
+            self.app.call_from_thread(self.confirm_start)
 
-            self.app.push_screen(dialog, chosen)
+    def confirm_start(self) -> None:
+        if self.app.screen is not self:  # the developer moved on while the gate ran
+            return
+        self.reload()
+        dialog = StartDialog(self.st, int(self.n))
+
+        def chosen(confirmed: bool | None) -> None:
+            if confirmed:
+                payload = {"task": int(self.n), "force": bool(dialog.unmet)}
+                if text := dialog.text.strip():
+                    payload["text"] = text
+                if not dialog.worktree:
+                    payload["worktree"] = False
+                self._starting = True
+                self.warn("starting task…", "information")
+                if agterm.has_agterm(self.st["_ws"]):
+                    self._start(self.st, int(self.n), payload)
+                else:
+                    self._start_headless(self.st, int(self.n), payload)
+
+        self.app.push_screen(dialog, chosen)
 
     def shared_folder_conflict(self, st: dict, worktree: bool) -> str | None:
         """Why the current folder cannot be shared with the other running coordinators, else None.

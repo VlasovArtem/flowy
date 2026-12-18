@@ -1,6 +1,7 @@
 """Starting a task's coordinator headless (detached) from the board outside agterm. No Textual here."""
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import re
@@ -72,15 +73,29 @@ def _resolve(st: dict, n: int, feature_dir: pathlib.Path) -> tuple[str, str, str
     except OSError:
         plan = {}
     task = (st.get("tasks") or {}).get(str(n)) or {}
-    return (task.get("branch") or plan.get("branch") or "", task.get("base") or plan.get("base") or "",
+    try:  # the start gate may have filled the base after st was loaded
+        state = json.loads((feature_dir / "state.json").read_text(encoding="utf-8"))
+        base = ((state.get("tasks") or {}).get(str(n)) or {}).get("base")
+    except (OSError, ValueError):
+        base = None
+    return (task.get("branch") or plan.get("branch") or "", base or task.get("base") or plan.get("base") or "",
             plan.get("review") or st.get("review") or "standard")
 
 
 def start_gate(st: dict, n: int) -> str:
     """Run `flowy-task-step start-gate` for task n: "" when the task may start, else the refusal.
 
-    Not implemented yet: passes everything. Blocks: call from a thread worker."""
-    return ""
+    Blocks: call from a thread worker."""
+    argv = [str(ROOT / "bin" / "flowy-task-step"), "start-gate", "--task-dir",
+            str(pathlib.Path(st["_dir"]).resolve() / "tasks" / str(n))]
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=60,
+                              env={**os.environ, "FLOWY_WS": st["_ws"]})
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"start gate failed: {e}"
+    if done.returncode == 0:
+        return ""
+    return (done.stderr or "").strip() or f"start gate failed (exit {done.returncode})"
 
 
 def _dev_note(text: str) -> str:

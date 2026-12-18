@@ -1,9 +1,10 @@
 """Tests for `flowy-task-step start-gate` and the shared base resolver (feature 243, task 4)."""
 import json
+import shutil
 import subprocess
 import unittest
 
-from tests.test_flowy_task_worktree import BRANCH, HAS_YQ, PLAN, Fixture, git
+from tests.test_flowy_task_worktree import BRANCH, HAS_YQ, PLAN, ROOT, Fixture, git
 
 REFUSAL = "multiple dependencies not supported yet"
 
@@ -12,6 +13,7 @@ REFUSAL = "multiple dependencies not supported yet"
 class GateTest(Fixture, unittest.TestCase):
     def setUp(self):
         self.make_fixture()
+        shutil.copytree(ROOT / "tui", self.fh / "tui")
         for n in ("1", "2"):
             self.state("task", n, "stage=merged", f"title=dep{n}")
 
