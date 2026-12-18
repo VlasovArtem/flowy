@@ -26,6 +26,13 @@ Prints the result of each call; branch, ship and state record progress in state.
   flowy-task-step clear-worktree --task-dir <dir> [--force]
       remove the recorded worktree of a merged, released or closed task and clear tasks.<n>.worktree; the branch is
       kept. The path must be in `git worktree list`; a missing directory is pruned. Never marks the task blocked
+  flowy-task-step report <done|failed|blocked|question|escalate> --task-dir <dir> --attempt N --orch <addr|headless>
+                         [--feature-dir D] [--repo DIR] [--text T] [--note T] [--k K] [--pr URL|N]
+      one event through `flowy-state event` (ADR 0027): done sends HEAD and the PR (--pr, else tasks.<n>.pr);
+      failed, blocked and escalate need --text, question --text --k; --note is the optional note of done only
+      (--text is for the other types). A busy state lock is retried 3 times. Prints
+      `REPORTED <id>`; a refusal exits 1 and writes nothing. headless writes .run/status or .run/questions.md,
+      else `EVENT <id>` is sent to <addr> with flowy-msg (a failed send only warns)
   flowy-task-step gate --task-dir <dir> [--base B] [--repo DIR]
       which required checks have no full pass on the current code: `GATE-OK tree=<sha>` (exit 0) or
       `GATE-BLOCKED <steps>` and one reason per step (exit 1), then `left <path>` lines; never writes state
@@ -63,7 +70,7 @@ gives `CLEAR-BLOCKED dirty worktree: <git's reason>` (stdout, exit 1); the board
 exit 1 on stderr, including a partial removal (registration gone, files left at the named path, not deleted). It runs
 on a closed task.
 """
-import argparse, json, os, pathlib, re, shlex, shutil, subprocess, sys, tempfile, time
+import argparse, hashlib, json, os, pathlib, re, shlex, shutil, subprocess, sys, tempfile, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -356,6 +363,82 @@ def cmd_state(ctx, stage, note):
         sys.stderr.write(err)
         sys.exit(code)
     print(f"STATE-OK task={ctx['task_n']} stage={stage}")
+
+
+def pr_url(pr, github_repo):
+    pr = "" if pr is None else str(pr).strip()
+    return f"https://github.com/{github_repo}/pull/{pr}" if github_repo and re.fullmatch(r"[0-9]+", pr) else pr
+
+
+def cmd_report(ctx, a):
+    n, attempt, headless = ctx["task_n"], a.attempt, a.orch == "headless"
+    pr = pr_url(a.pr or ctx["task_state"].get("pr"), ctx["state"].get("github_repo"))
+    text, note = (" ".join((s or "").split()) for s in (a.text, a.note))
+    if a.type == "done":
+        if not pr:
+            die("done needs a pull request: pass --pr", 1)
+        code, out, err = run(["git", "rev-parse", "HEAD"], ctx["repo_dir"])
+        if code:
+            die(f"git rev-parse HEAD failed: {short_err(err)}", 1)
+        data = {"revision": out.strip(), "pr": pr, **({"note": note} if note else {})}
+    else:
+        data = {"text": text, **({"k": a.k} if a.type == "question" and a.k is not None else {})}
+    digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:12]
+    base = event_id = f"t{n}-a{attempt}-{a.type}-{digest}"
+    suffix = 1
+    while event_id in ctx["task_state"].get("handled", []):
+        suffix += 1
+        event_id = f"{base}-{suffix}"
+    session = "headless" if headless else \
+        f"{os.environ.get('AGTERM_SESSION_ID', '')}:{os.environ.get('AGTERM_PANE_ID', '')}"
+    event = {"v": "1.0", "id": event_id, "feature": ctx["feature_dir"].name, "task": n, "attempt": attempt,
+             "type": a.type, "producer": {"role": "coordinator", "session": session},
+             "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "data": data}
+    if (ctx["task_dir"] / "result.md").is_file():
+        event["refs"] = ["result.md"]
+    for delay in (0.5, 1, 2, None):
+        code, out, err = call_flowy_state(ctx["feature_dir"], "event", json.dumps(event))
+        if not code or delay is None or "lock busy" not in err:
+            break
+        time.sleep(delay)
+    if code:
+        sys.stderr.write(err)
+        sys.exit(1)
+    if out.startswith("duplicate "):
+        refuse_replaced(ctx, attempt)
+    if headless:
+        write_run_files(ctx, a.type, data, pr)
+    else:
+        code, _, err = run([str(HERE / "flowy-msg"), "send", a.orch, f"EVENT {event_id}"], None)
+        if code:
+            print(f"flowy-task-step: warning: could not notify {a.orch}: {short_err(err)}", file=sys.stderr)
+    print(f"REPORTED {event_id}")
+
+
+def refuse_replaced(ctx, attempt):
+    """flowy-state answers `duplicate` before its closed and attempt checks: make them here, on fresh state."""
+    task = (read_state(ctx["feature_dir"]).get("tasks") or {}).get(ctx["task_n"], {})
+    if task.get("stage") == "closed":
+        die(f"task {ctx['task_n']} is closed", 1)
+    if task.get("attempt", 0) != attempt:
+        die(f"the task is at attempt {task.get('attempt', 0)}: this attempt was replaced", 1)
+
+
+def write_run_files(ctx, type_, data, pr):
+    """What a headless orchestrator reads in <task-dir>/.run."""
+    run_dir = ctx["task_dir"] / ".run"
+    run_dir.mkdir(exist_ok=True)
+    if type_ in ("done", "failed", "blocked"):
+        (run_dir / "status").write_text(f"{type_.upper()} pr={pr or '-'}\n")
+        return
+    k = f" {data['k']}" if type_ == "question" else ""
+    line = f"{type_.upper()} {ctx['task_n']}{k}: {data['text']}"
+    path = run_dir / "questions.md"
+    old = path.read_text(encoding="utf-8") if path.exists() else ""
+    if line not in old.split("\n"):
+        sep = "\n" if old and not old.endswith("\n") else ""
+        with path.open("a", encoding="utf-8") as f:
+            f.write(f"{sep}{line}\n")
 
 
 def cmd_branch(ctx, branch, base):
@@ -887,8 +970,8 @@ def main():
     ap = argparse.ArgumentParser(prog="flowy-task-step", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("branch", "worktree", "ship", "state", "commit", "gate", "red", "dev-note", "start-gate",
-                 "clear-worktree"):
+    for name in ("branch", "worktree", "ship", "state", "report", "commit", "gate", "red", "dev-note",
+                 "start-gate", "clear-worktree"):
         p = sub.add_parser(name)
         p.add_argument("--task-dir", default=os.environ.get("FLOWY_TASK_DIR"))
         p.add_argument("--feature-dir")
@@ -919,6 +1002,14 @@ def main():
             p.add_argument("--force", action="store_true")
         if name == "dev-note":
             p.add_argument("--rid", required=True)
+        if name == "report":
+            p.add_argument("type", choices=("done", "failed", "blocked", "question", "escalate"))
+            p.add_argument("--attempt", type=int, required=True)
+            p.add_argument("--orch", required=True)
+            p.add_argument("--text")
+            p.add_argument("--note")
+            p.add_argument("--k", type=int)
+            p.add_argument("--pr")
         if name == "state":
             p.add_argument("stage")
             p.add_argument("note", nargs="*")
@@ -928,6 +1019,8 @@ def main():
     ctx = resolve_context(a.task_dir, a.feature_dir, getattr(a, "repo", None))
     if a.cmd == "state":
         cmd_state(ctx, a.stage, " ".join(a.note))
+    elif a.cmd == "report":
+        cmd_report(ctx, a)
     elif a.cmd == "branch":
         cmd_branch(ctx, a.branch, a.base)
     elif a.cmd == "worktree":
