@@ -289,6 +289,9 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         finally:
             self._retrying = False
 
+    def refresh_cleanup_status(self) -> None:
+        """Run `cleanup --status` in a thread worker, then reload. Not implemented yet."""
+
     def action_release(self) -> None:
         self.release_feature(self.st)
 
