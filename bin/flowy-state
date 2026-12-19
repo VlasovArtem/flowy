@@ -70,6 +70,10 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                falls back to the workspace's github.repo. A merged PR on an
                                                affected task not staged merged/released/closed exits 1 on
                                                --dry-run (run sync, or task <n> stage=merged) and 3 on --expect.
+  cleanup --dry-run [--json]                   print what the workspace's `cleanup:` settings would delete for merged and
+                                               released tasks (action delete, blocked or gone) and `hash <sha256>`.
+                                               Deletes nothing and writes no state; exits 1 when a git or GitHub call
+                                               failed, 2 outside a workspace or when origin is not github.repo
   [<task>] sync [--pr-states FILE]             reconcile state.json with GitHub PRs, session liveness,
                                                feature stage, and state.md (gh, github.token_cmd, and
                                                agtermctl run lock-free; optional <task> scopes to one task);
@@ -90,6 +94,7 @@ import urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from flowy_github import TokenError, _clean_git_env, token_env  # noqa: E402
+import flowy_cleanup  # noqa: E402
 import flowy_notify  # noqa: E402
 import flowy_events  # noqa: E402
 
@@ -103,7 +108,7 @@ TASK_FIELDS = {"stage", "title", "issue", "pr", "branch", "base", "session", "no
 FEATURE_FIELDS = {"branch", "pr"}
 KNOWN_COMMANDS = {
     "init", "orchestrator", "coordinator", "session", "stage", "link", "feature",
-    "task", "stall-branch", "phase", "need", "done", "release", "close", "sync", "show",
+    "task", "stall-branch", "phase", "need", "done", "release", "close", "cleanup", "sync", "show",
     "event", "events", "event-done", "attempt",
 }
 
@@ -1094,6 +1099,53 @@ def run_close(fdir, args):
     print("ok")
 
 
+def cleanup_git(repo):
+    """git(argv) -> (rc, out, err) in the service repo, never prompting."""
+    env = dict(_clean_git_env(), GIT_TERMINAL_PROMPT="0")
+
+    def git(argv):
+        try:
+            r = subprocess.run(["git", "-C", str(repo), *argv], capture_output=True, text=True, timeout=60, env=env)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return -1, "", str(e)
+        return r.returncode, r.stdout, r.stderr
+    return git
+
+
+def update_state(fdir, fn):
+    """Read-modify-write of state.json under the lock; the Inbox items are sent after it."""
+    path = fdir / "state.json"
+    with open(fdir / ".state.lock", "w") as lock:
+        lock_exclusive(lock)
+        st = json.loads(path.read_text())
+        fn(st)
+        items = write_state(fdir, st)
+    flowy_notify.send(fdir, items)
+
+
+def run_cleanup(fdir, args):
+    if set(args) - {"--dry-run", "--json"} or "--dry-run" not in args:
+        die("cleanup --dry-run [--json]")
+    path = fdir / "state.json"
+    if not path.exists():
+        die("no state.json: run init first")
+    st = json.loads(path.read_text())
+    repo = st.get("repo")
+    if not repo or not pathlib.Path(repo).expanduser().is_dir():
+        die(f"the service repo is missing: {repo}")
+    settings = flowy_cleanup.load_settings(fdir)
+    deps = flowy_cleanup.Deps(flowy_cleanup.make_gh(fdir, run_gh, gh_timeout()),
+                              cleanup_git(pathlib.Path(repo).expanduser()), fetch_live_sessions(),
+                              functools.partial(update_state, fdir))
+    try:
+        result = flowy_cleanup.plan(fdir, st, settings, deps)
+    except flowy_cleanup.Refused as e:
+        die(str(e))
+    print(flowy_cleanup.as_json(result, settings) if "--json" in args else flowy_cleanup.render(result))
+    if result.failed:
+        sys.exit(1)
+
+
 def inbox_news(before, after):
     """The Inbox items a write added; a state it cannot read never fails the write."""
     try:
@@ -1152,6 +1204,9 @@ def main():
         return
     if cmd == "close":
         run_close(fdir, args)
+        return
+    if cmd == "cleanup":  # reads only, without the state lock
+        run_cleanup(fdir, args)
         return
     path = fdir / "state.json"
     if cmd == "check-msg":  # read-only, and writes are atomic: no lock

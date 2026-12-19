@@ -1,13 +1,38 @@
 #!/usr/bin/env python3
-"""Cleanup of merged tasks: settings, safety rules and the dry-run plan (deletes nothing)."""
+"""Cleanup of merged tasks: settings, safety rules and the dry-run plan (deletes nothing).
+
+A branch is `delete` only when every check passes; anything that cannot be checked is `blocked`."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import functools
+import hashlib
+import json
+import pathlib
+import re
+import subprocess
+import urllib.parse
+from dataclasses import asdict, dataclass, field
+
+from flowy_github import TokenError, _remote_host, token_env
+
+DISPOSABLE = ("__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache", ".mypy_cache", "node_modules", ".venv",
+              "build", "dist", "target")
+FLAGS = ("delete_worktree", "delete_local_branch", "delete_remote_branch", "auto")
+BRANCH_KINDS = (("local_branch", "delete_local_branch"), ("remote_branch", "delete_remote_branch"))
+CLEANED_STAGES = ("merged", "released")
+FINISHED_STAGES = (*CLEANED_STAGES, "closed")
+REPO_RE = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
+OID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+STACKED_LATE = "stacked PR merged after its base"
 
 
 class Refused(Exception):
     """The whole plan is refused (AC-24); the text is safe to print."""
+
+
+class Blocked(Exception):
+    """One item cannot be deleted; the text is the reason."""
 
 
 @dataclass
@@ -16,9 +41,14 @@ class Settings:
     delete_local_branch: bool = False
     delete_remote_branch: bool = False
     auto: bool = False
-    interval_minutes: int = 0
-    disposable: list = field(default_factory=list)
+    interval_minutes: int = 10
+    disposable: list = field(default_factory=lambda: list(DISPOSABLE))
     warnings: list = field(default_factory=list)
+
+    def public(self):
+        values = asdict(self)
+        del values["warnings"]
+        return values
 
 
 @dataclass
@@ -48,16 +78,433 @@ class Deps:
     update_state: object = None
 
 
+# workspace config
+
+def _workspace_config(fdir):
+    """The owning workspace's flowy.yaml as a dict, None when fdir is not in a workspace's features folder."""
+    path = fdir.parent.parent / "flowy.yaml"
+    if fdir.parent.name != "features" or not path.is_file():
+        return None
+    try:
+        r = subprocess.run(["yq", "-o=json", ".", str(path)], capture_output=True, text=True, timeout=30)
+        config = json.loads(r.stdout or "null") if r.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        config = None
+    if not isinstance(config, dict):
+        raise ValueError(f"cannot read {path}")
+    return config
+
+
 def load_settings(fdir):
-    return Settings()
+    settings = Settings()
+    try:
+        config = _workspace_config(pathlib.Path(fdir))
+    except ValueError as e:
+        settings.warnings.append(f"cleanup: {e}")
+        return settings
+    section = (config or {}).get("cleanup")
+    if section is None:
+        return settings
+    if not isinstance(section, dict):
+        settings.warnings.append("cleanup: not a mapping, using the defaults")
+        return settings
+    for key in FLAGS:
+        if key in section:
+            if isinstance(section[key], bool):
+                setattr(settings, key, section[key])
+            else:
+                settings.warnings.append(f"cleanup.{key}: not a boolean, read as false")
+    if "interval_minutes" in section:
+        value = section["interval_minutes"]
+        if type(value) is int and value > 0:
+            settings.interval_minutes = value
+        else:
+            settings.warnings.append("cleanup.interval_minutes: not a positive integer, using 10")
+    if "disposable" in section:
+        value = section["disposable"]
+        if isinstance(value, list) and all(isinstance(v, str) for v in value):
+            settings.disposable = value
+        else:
+            settings.warnings.append("cleanup.disposable: not a list of strings, using the default")
+    return settings
+
+
+# GitHub access
+
+def _redact_token_error(error):
+    """A TokenError without the command's stderr, which may hold secrets."""
+    return re.sub(r"(\(exit -?\d+\)):.*", r"\1", str(error), flags=re.S)
 
 
 def make_gh(fdir, run_gh, timeout=None):
     """gh(argv, body=None) under the owning workspace's token; a token failure is a failed call, redacted."""
+    @functools.cache
+    def env():
+        try:
+            return token_env(fdir.parent.parent.name, timeout=timeout), ""
+        except TokenError as e:
+            return None, _redact_token_error(e)
+
     def gh(argv, body=None):
-        return False, "", "not implemented"
+        values, error = env()
+        if values is None:
+            return False, "", error
+        ok, out, err = run_gh(argv, values, body)
+        token = values.get("GH_TOKEN")
+        if token:
+            out, err = out.replace(token, "***"), err.replace(token, "***")
+        return ok, out, err
     return gh
 
 
+def _first_line(text):
+    line = (text.strip().splitlines() or ["no error text"])[0]
+    return re.sub(r"://[^/@\s]+@", "://***@", line)
+
+
+def _repo_of_url(url):
+    """OWNER/NAME of a github.com remote URL (ssh host aliases resolved), else None."""
+    url = url.strip()
+    if _remote_host(url) != "github.com":
+        return None
+    path = urllib.parse.urlsplit(url).path if "://" in url else url.split(":", 1)[-1]
+    path = path.strip("/").removesuffix(".git")
+    return path if REPO_RE.fullmatch(path) else None
+
+
+def _github_repo(config, st, git):
+    """The repo to work on; refuses when the workspace, the state and `origin` do not agree."""
+    github = config.get("github")
+    configured = github.get("repo") if isinstance(github, dict) else None
+    repo = configured or st.get("github_repo")
+    if not isinstance(repo, str) or not REPO_RE.fullmatch(repo):
+        raise Refused("no usable github.repo for this workspace")
+    if st.get("github_repo") and str(st["github_repo"]).casefold() != repo.casefold():
+        raise Refused("state.json github_repo differs from the workspace github.repo")
+    for argv in (["config", "--get", "remote.origin.url"], ["remote", "get-url", "origin"]):
+        rc, out, _ = git(argv)
+        found = _repo_of_url(out) if rc == 0 else None
+        if found:
+            break
+    if not found or found.casefold() != repo.casefold():
+        raise Refused(f"the origin remote of the repo does not match {repo}")
+    return repo
+
+
+class Facts:
+    """Read-only git and GitHub facts for one plan; a failed call raises Blocked and marks the plan failed."""
+
+    def __init__(self, repo, deps):
+        self.repo = repo
+        self.deps = deps
+        self.failed = False
+        self._cache = {}
+
+    def fail(self, what, error):
+        self.failed = True
+        raise Blocked(f"{what} failed: {_first_line(error)}")
+
+    def _cached(self, key, read):
+        if key not in self._cache:
+            try:
+                self._cache[key] = (read(), None)
+            except Blocked as e:
+                self._cache[key] = (None, e)
+        value, error = self._cache[key]
+        if error:
+            raise error
+        return value
+
+    def git(self, *argv):
+        rc, out, err = self.deps.git(list(argv))
+        if rc != 0:
+            self.fail(f"git {argv[0]}", err)
+        return out
+
+    def _json(self, what, argv, kind):
+        ok, out, err = self.deps.gh(argv)
+        if not ok:
+            self.fail(what, err)
+        try:
+            data = json.loads(out)
+        except ValueError:
+            data = None
+        if not isinstance(data, kind):
+            self.fail(what, "unexpected output")
+        return data
+
+    def local_heads(self):
+        """{branch: tip}, by exact name (a case-insensitive disk would resolve `Main` to `main`)."""
+        def read():
+            out = self.git("for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/")
+            return {ref.removeprefix("refs/heads/"): sha
+                    for sha, ref in (line.split(" ", 1) for line in out.splitlines())}
+        return self._cached("heads", read)
+
+    def checked_out(self):
+        def read():
+            out = self.git("worktree", "list", "--porcelain")
+            prefix = "branch refs/heads/"
+            return {line.removeprefix(prefix).casefold() for line in out.splitlines() if line.startswith(prefix)}
+        return self._cached("worktrees", read)
+
+    def default_branch(self):
+        def read():
+            name = self._json("repo read", ["api", f"repos/{self.repo}"], dict).get("default_branch")
+            if not isinstance(name, str) or not name:
+                self.fail("repo read", "no default branch")
+            return name
+        return self._cached("default", read)
+
+    def remote_branch(self, branch):
+        """(tip, protected) on GitHub, None when the branch does not exist."""
+        def read():
+            ref = urllib.parse.quote(branch, safe="/")
+            ok, out, err = self.deps.gh(["api", f"repos/{self.repo}/branches/{ref}"])
+            if not ok:
+                if "HTTP 404" in err:
+                    return None
+                self.fail("branch protection read", err)
+            try:
+                data = json.loads(out)
+                name, sha, protected = data["name"], data["commit"]["sha"], data["protected"]
+            except (ValueError, KeyError, TypeError):
+                self.fail("branch protection read", "unexpected output")
+            if name != branch or not isinstance(protected, bool) or not OID_RE.fullmatch(str(sha)):
+                self.fail("branch protection read", "unexpected output")
+            return sha, protected
+        return self._cached(("remote", branch), read)
+
+    def has_open_pr(self, branch):
+        def read():
+            return any(self._json("open PR list", ["pr", "list", "-R", self.repo, "--state", "open", side, branch,
+                                                   "--json", "number"], list)
+                       for side in ("--head", "--base"))
+        return self._cached(("open", branch), read)
+
+    def pr(self, number):
+        def read():
+            fields = "state,headRefName,headRefOid,baseRefName,mergeCommit,isCrossRepository,url"
+            return self._json(f"PR #{number} read", ["pr", "view", number, "-R", self.repo, "--json", fields], dict)
+        return self._cached(("pr", number), read)
+
+    def has_commit(self, oid):
+        rc, _, _ = self.deps.git(["cat-file", "-e", f"{oid}^{{commit}}"])
+        return rc == 0
+
+    def contains(self, head, number, commit):
+        """True when `commit` is `head` of PR `number` or an ancestor of it."""
+        if commit == head:
+            return True
+        if not self.has_commit(head):
+            self.git("fetch", "--no-tags", "origin", f"refs/pull/{number}/head")
+            if not self.has_commit(head):
+                self.fail(f"fetch of PR #{number}", "its head commit is still missing")
+        if not self.has_commit(commit):
+            return False  # every ancestor of `head` is here
+        rc, _, err = self.deps.git(["merge-base", "--is-ancestor", commit, head])
+        if rc not in (0, 1):
+            self.fail("git merge-base", err)
+        return rc == 0
+
+
+# safety rules
+
+def _task_order(n):
+    return (0, int(n), "") if n.isdigit() else (1, 0, n)
+
+
+def _planned_base(path):
+    """`base:` of a task plan's front matter, None without a plan; an unreadable plan blocks."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeError):
+        raise Blocked(f"cannot read the plan of task {path.parent.name}")
+    if not lines or lines[0].strip() != "---":
+        return None
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        key, sep, value = line.partition(":")
+        if sep and key == "base":
+            return value.split(" #")[0].strip().strip("\"'")
+    return None
+
+
+def _check_unfinished_tasks(fdir, tasks, branch):
+    numbers = set(tasks) | {p.parent.name for p in fdir.glob("tasks/*/0_plan.md")}
+    for n in sorted(numbers, key=_task_order):
+        task = tasks.get(n) or {}
+        if task.get("stage") in FINISHED_STAGES:
+            continue
+        used = (task.get("base"), task.get("branch"), _planned_base(fdir / "tasks" / n / "0_plan.md"))
+        if branch.casefold() in {str(u).casefold() for u in used if u}:
+            raise Blocked(f"used by unfinished task {n}")
+
+
+def _check_name(facts, branch):
+    if branch.startswith("-") or "@{" in branch or facts.deps.git(["check-ref-format", f"refs/heads/{branch}"])[0]:
+        raise Blocked("not a valid branch name")
+
+
+def _check_not_protected(ctx, branch):
+    facts = ctx["facts"]
+    if ctx["git_error"]:
+        raise Blocked(ctx["git_error"])
+    if branch.casefold() in ctx["protected"]:
+        raise Blocked("protected branch name")
+    if branch.casefold() == facts.default_branch().casefold():
+        raise Blocked("the repo default branch")
+    remote = facts.remote_branch(branch)
+    if remote and remote[1]:
+        raise Blocked("protected on GitHub")
+    if branch.casefold() in facts.checked_out():
+        raise Blocked("checked out in a worktree")
+    _check_unfinished_tasks(ctx["fdir"], ctx["tasks"], branch)
+    if facts.has_open_pr(branch):
+        raise Blocked("head or base of an open PR")
+
+
+def _pr_number(repo, raw):
+    value = str(raw or "").strip()
+    url = re.fullmatch(r"https://github\.com/([^/]+/[^/]+)/pull/(\d+)/?", value)
+    if url and url[1].casefold() == repo.casefold():
+        return url[2]
+    if re.fullmatch(r"[1-9]\d*", value):
+        return value
+    raise Blocked("no PR recorded" if not value else "the recorded PR is not a PR of this repo")
+
+
+def _merged_pr(facts, branch, raw):
+    """(number, data) of the task's PR, checked to be the merged PR of `branch` in this repo."""
+    number = _pr_number(facts.repo, raw)
+    data = facts.pr(number)
+    if data.get("state") != "MERGED":
+        raise Blocked(f"PR #{number} is not merged")
+    if data.get("headRefName") != branch:
+        raise Blocked(f"PR #{number} has another head branch")
+    url = f"https://github.com/{facts.repo}/pull/{number}"
+    if data.get("isCrossRepository") is not False or str(data.get("url")).casefold() != url.casefold():
+        raise Blocked(f"PR #{number} comes from a fork or another repo")
+    if not OID_RE.fullmatch(str(data.get("headRefOid"))):
+        raise Blocked(f"PR #{number} has no head commit")
+    return number, data
+
+
+def _check_base_chain(ctx, number, data):
+    """The PR reaches epic/<feature> or git.base, directly or through merged task PRs (AC-7)."""
+    facts, seen = ctx["facts"], set()
+    while data.get("baseRefName") not in ctx["targets"]:
+        base = data.get("baseRefName")
+        parents = [t for t in ctx["tasks"].values() if t.get("branch") == base]
+        if not base or base in seen or len(parents) != 1:
+            raise Blocked(f"PR #{number} base {base} is not allowed")
+        seen.add(base)
+        parent_number, parent = _merged_pr(facts, base, parents[0].get("pr"))
+        merge = (data.get("mergeCommit") or {}).get("oid")
+        if not OID_RE.fullmatch(str(merge)):
+            raise Blocked(f"PR #{number} has no merge commit")
+        if not facts.contains(parent["headRefOid"], parent_number, merge):
+            raise Blocked(STACKED_LATE)
+        number, data = parent_number, parent
+
+
+def _tip(facts, kind, branch):
+    """The branch tip, None when it is already gone."""
+    if kind == "local_branch":
+        return facts.local_heads().get(branch)
+    remote = facts.remote_branch(branch)
+    return remote[0] if remote else None
+
+
+def _branch_item(ctx, n, task, kind):
+    facts, branch = ctx["facts"], str(task["branch"])
+    item = Item(n, kind, branch, None, "blocked")
+    try:
+        _check_name(facts, branch)
+        item.sha = _tip(facts, kind, branch)
+        if item.sha is None:
+            item.action = "gone"
+            return item
+        _check_not_protected(ctx, branch)
+        number, data = _merged_pr(facts, branch, task.get("pr"))
+        _check_base_chain(ctx, number, data)
+        if not facts.contains(data["headRefOid"], number, item.sha):
+            raise Blocked(f"the branch tip is not contained in the head of PR #{number}")
+        item.action = "delete"
+    except Blocked as e:
+        item.reason = str(e)
+    return item
+
+
+# the plan
+
+def _git_names(config):
+    """(git.base, git.integration or None); Blocked when they cannot be told."""
+    git = config.get("git")
+    if not isinstance(git, dict):
+        raise Blocked("workspace config: git.base is missing")
+    base, integration = git.get("base"), git.get("integration")
+    for name in (base, *([integration] if integration not in (None, "") else [])):
+        if not (type(name) is int or isinstance(name, str) and name):
+            raise Blocked("workspace config: git.base or git.integration is not a branch name")
+    return str(base), str(integration) if integration not in (None, "") else None
+
+
+def _context(fdir, st, config, facts):
+    feature_branch = f"epic/{st.get('feature') or fdir.name}"
+    ctx = {"fdir": fdir, "tasks": st.get("tasks") or {}, "facts": facts, "git_error": "",
+           "protected": set(), "targets": {feature_branch}}
+    try:
+        base, integration = _git_names(config)
+    except Blocked as e:
+        ctx["git_error"] = str(e)
+        return ctx
+    ctx["targets"].add(base)
+    ctx["protected"] = {str(n).casefold() for n in (base, integration, "main", st.get("branch")) if n}
+    return ctx
+
+
+def _digest(items, settings):
+    rows = sorted(json.dumps([i.task, i.kind, i.target, i.sha, i.action, i.ignored]) for i in items)
+    payload = json.dumps({"items": rows, "settings": settings.public()}, sort_keys=True)
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
 def plan(fdir, st, settings, deps, previous=None):
-    return Plan()
+    """What cleanup would do now. Reads only, apart from fetching a missing PR head. `previous` is not used yet."""
+    fdir = pathlib.Path(fdir)
+    try:
+        config = _workspace_config(fdir)
+    except ValueError as e:
+        raise Refused(f"workspace config: {e}")
+    if config is None:
+        raise Refused(f"{fdir} is not in the features folder of a workspace")
+    facts = Facts(_github_repo(config, st, deps.git), deps)
+    ctx = _context(fdir, st, config, facts)
+    kinds = [kind for kind, setting in BRANCH_KINDS if getattr(settings, setting)]
+    items = [_branch_item(ctx, n, task, kind)
+             for n, task in sorted(ctx["tasks"].items(), key=lambda kv: _task_order(kv[0]))
+             if task.get("stage") in CLEANED_STAGES and task.get("branch")
+             for kind in kinds]
+    return Plan(items, list(settings.warnings), _digest(items, settings), facts.failed)
+
+
+def render(result):
+    """The dry run as text; the last line is `hash <sha256>`."""
+    def clean(text):
+        return "".join(c if c.isprintable() else "?" for c in str(text))
+
+    lines = [f"warning: {clean(w)}" for w in result.warnings]
+    for i in result.items:
+        owner = f"task {i.task}" if i.task is not None else "feature"
+        parts = [i.action, owner, i.kind, i.target, (i.sha or "")[:12]]
+        lines.append(clean(" ".join(p for p in parts if p) + (f": {i.reason}" if i.reason else "")))
+    return "\n".join([*lines, f"hash {result.hash}"])
+
+
+def as_json(result, settings):
+    return json.dumps({"hash": result.hash, "settings": settings.public(), "warnings": result.warnings,
+                       "items": [asdict(i) for i in result.items]})
