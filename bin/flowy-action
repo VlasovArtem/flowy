@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+"""Run one action of a scripted task (ADR 0033). Not implemented yet."""
+import sys
+
+print("flowy-action: not implemented", file=sys.stderr)
+sys.exit(2)

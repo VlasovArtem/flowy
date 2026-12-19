@@ -118,10 +118,11 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(actions[0]["findings"], [issue])
 
     def test_not_wired(self):
-        allowed = {ROOT / "bin" / name for name in ("flowy_flow.py", "flowy_events.py", "flowy-state")}
+        launcher = {ROOT / "bin" / name for name in ("flowy-action", "flowy_actions.py")}
+        allowed = {ROOT / "bin" / name for name in ("flowy_flow.py", "flowy_events.py", "flowy-state")} | launcher
         callers = [ROOT / "bin" / name for name in
                    ("flowy-task-step", "flowy-spawn", "flowy-automation", "flowy-state-hook.py")]
-        for path in callers:
+        for path in [*callers, *launcher]:
             self.assertTrue(path.is_file(), str(path))
         for folder in ("bin", "adapters", "tui", "skills"):
             for path in (ROOT / folder).rglob("*"):
@@ -130,6 +131,8 @@ class FlowTest(unittest.TestCase):
                 text = path.read_bytes()
                 if path not in allowed:
                     self.assertNotIn(b"flowy_flow", text, str(path))
+                if path not in launcher:
+                    self.assertNotIn(b"flowy-action", text, str(path))
+                    self.assertNotIn(b"flowy_actions", text, str(path))
                 if folder != "bin" or path in callers:
                     self.assertNotIn(b"flow-start", text, str(path))
-                    self.assertNotIn(b"flowy-action", text, str(path))

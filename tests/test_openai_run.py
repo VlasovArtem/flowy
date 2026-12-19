@@ -107,6 +107,15 @@ class OpenAiRunTest(unittest.TestCase):
                 self.assertEqual(self.requests, [])
                 self.assertFalse(out.exists())
 
+    def test_output_path_with_spaces(self):
+        out = self.base / "it's an out dir" / "find ings.md"
+
+        r = self.run_adapter(f"{out}  ")
+
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(out.is_file(), r.stdout)
+        self.assertEqual(out.read_text(), "REVIEW OK\n")
+
     def test_defaults(self):
         # a file called `none` must never be read as the accepted findings
         write(self.repo, "none", "NONE_FILE_BODY\n")
