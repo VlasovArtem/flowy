@@ -11,10 +11,11 @@ import json
 import pathlib
 import re
 import subprocess
+import sys
 import urllib.parse
 from dataclasses import asdict, dataclass, field
 
-from flowy_github import TokenError, _remote_host, token_env
+from flowy_github import GITHUB_COM, TokenError, _remote_host, token_env
 
 DISPOSABLE = ("__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache", ".mypy_cache", "node_modules", ".venv",
               "build", "dist", "target")
@@ -141,7 +142,8 @@ def make_gh(fdir, run_gh, timeout=None):
     @functools.cache
     def env():
         try:
-            return token_env(fdir.parent.parent.name, timeout=timeout), ""
+            # the origin was checked against github.com: an exported GH_HOST must not redirect the calls
+            return dict(token_env(fdir.parent.parent.name, timeout=timeout), GH_HOST=GITHUB_COM), ""
         except TokenError as e:
             return None, _redact_token_error(e)
 
@@ -182,7 +184,9 @@ def _github_repo(config, st, git):
     if st.get("github_repo") and str(st["github_repo"]).casefold() != repo.casefold():
         raise Refused("state.json github_repo differs from the workspace github.repo")
     for argv in (["config", "--get", "remote.origin.url"], ["remote", "get-url", "origin"]):
-        rc, out, _ = git(argv)
+        rc, out, err = git(argv)
+        if rc < 0:
+            raise Refused(f"git {argv[0]} failed: {_first_line(err)}")
         found = _repo_of_url(out) if rc == 0 else None
         if found:
             break
@@ -220,6 +224,13 @@ class Facts:
         if rc != 0:
             self.fail(f"git {argv[0]}", err)
         return out
+
+    def probe(self, *argv):
+        """(rc, out, err) of a git call whose non-zero exit is an answer; a timeout or a kill is a failed call."""
+        rc, out, err = self.deps.git(list(argv))
+        if rc < 0:
+            self.fail(f"git {argv[0]}", err or f"killed by signal {-rc}")
+        return rc, out, err
 
     def _json(self, what, argv, kind):
         ok, out, err = self.deps.gh(argv)
@@ -262,7 +273,8 @@ class Facts:
             ref = urllib.parse.quote(branch, safe="/")
             ok, out, err = self.deps.gh(["api", f"repos/{self.repo}/branches/{ref}"])
             if not ok:
-                if "HTTP 404" in err:
+                # a repo the token cannot see answers `Not Found (HTTP 404)`: that proves nothing
+                if "Branch not found" in err and "HTTP 404" in err:
                     return None
                 self.fail("branch protection read", err)
             try:
@@ -289,8 +301,7 @@ class Facts:
         return self._cached(("pr", number), read)
 
     def has_commit(self, oid):
-        rc, _, _ = self.deps.git(["cat-file", "-e", f"{oid}^{{commit}}"])
-        return rc == 0
+        return self.probe("cat-file", "-e", f"{oid}^{{commit}}")[0] == 0
 
     def contains(self, head, number, commit):
         """True when `commit` is `head` of PR `number` or an ancestor of it."""
@@ -302,7 +313,7 @@ class Facts:
                 self.fail(f"fetch of PR #{number}", "its head commit is still missing")
         if not self.has_commit(commit):
             return False  # every ancestor of `head` is here
-        rc, _, err = self.deps.git(["merge-base", "--is-ancestor", commit, head])
+        rc, _, err = self.probe("merge-base", "--is-ancestor", commit, head)
         if rc not in (0, 1):
             self.fail("git merge-base", err)
         return rc == 0
@@ -333,19 +344,35 @@ def _planned_base(path):
     return None
 
 
+def _table_tasks(fdir):
+    """The Tasks table of 1_plan.md, {} without one; an unreadable plan blocks."""
+    # imported here: flowy-state imports this module for every command, board_model is needed by cleanup only
+    sys.path.append(str(pathlib.Path(__file__).resolve().parent.parent / "tui"))
+    from board_model import plan_tasks  # the one parser of the plan's Tasks table
+
+    try:
+        return plan_tasks((fdir / "1_plan.md").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeError):
+        raise Blocked("cannot read 1_plan.md")
+
+
 def _check_unfinished_tasks(fdir, tasks, branch):
-    numbers = set(tasks) | {p.parent.name for p in fdir.glob("tasks/*/0_plan.md")}
+    table = _table_tasks(fdir)
+    numbers = set(tasks) | set(table) | {p.parent.name for p in fdir.glob("tasks/*/0_plan.md")}
     for n in sorted(numbers, key=_task_order):
         task = tasks.get(n) or {}
         if task.get("stage") in FINISHED_STAGES:
             continue
-        used = (task.get("base"), task.get("branch"), _planned_base(fdir / "tasks" / n / "0_plan.md"))
+        used = (task.get("base"), task.get("branch"), (table.get(n) or {}).get("base"),
+                _planned_base(fdir / "tasks" / n / "0_plan.md"))
         if branch.casefold() in {str(u).casefold() for u in used if u}:
             raise Blocked(f"used by unfinished task {n}")
 
 
 def _check_name(facts, branch):
-    if branch.startswith("-") or "@{" in branch or facts.deps.git(["check-ref-format", f"refs/heads/{branch}"])[0]:
+    if branch.startswith("-") or "@{" in branch or facts.probe("check-ref-format", f"refs/heads/{branch}")[0]:
         raise Blocked("not a valid branch name")
 
 
@@ -441,24 +468,53 @@ def _branch_item(ctx, n, task, kind):
 
 # the plan
 
-def _git_names(config):
-    """(git.base, git.integration or None); Blocked when they cannot be told."""
-    git = config.get("git")
-    if not isinstance(git, dict):
+def _yq(path, *args):
+    try:
+        r = subprocess.run(["yq", *args, str(path)], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        r = None
+    if r is None or r.returncode != 0:
+        raise Blocked("workspace config: yq failed")
+    return r.stdout
+
+
+def _git_names(fdir, facts):
+    """(git.base, git.integration or None), read as `read_workspace_git` in flowy-task-step does; else Blocked."""
+    path = fdir.parent.parent / "flowy.yaml"
+
+    def unique(pairs):
+        keys = [k for k, _ in pairs]
+        for k in keys:
+            if keys.count(k) > 1:
+                raise Blocked(f"workspace config: duplicate key {k}")
+        return dict(pairs)
+
+    try:
+        git = json.loads(_yq(path, "-o=json", "--expression=.git"), object_pairs_hook=unique)
+    except ValueError:
+        raise Blocked("workspace config: git not parsed")
+    if not isinstance(git, dict) or git.get("base") in (None, ""):
         raise Blocked("workspace config: git.base is missing")
-    base, integration = git.get("base"), git.get("integration")
-    for name in (base, *([integration] if integration not in (None, "") else [])):
-        if not (type(name) is int or isinstance(name, str) and name):
-            raise Blocked("workspace config: git.base or git.integration is not a branch name")
-    return str(base), str(integration) if integration not in (None, "") else None
+    names = {"base": None, "integration": None}
+    for key in names:
+        name = git.get(key)
+        if name in (None, "") and key == "integration":
+            continue
+        if type(name) in (int, float):  # an unquoted 007 is a name: take the YAML text
+            name = _yq(path, "-r", f"--expression=.git.{key}").removesuffix("\n")
+        if (not isinstance(name, str) or name == "HEAD" or name.startswith(("refs/", "-"))
+                or facts.probe("check-ref-format", "--branch", name)[1].removesuffix("\n") != name):
+            raise Blocked(f"workspace config: git.{key} is not a branch name")
+        names[key] = name
+    return names["base"], names["integration"]
 
 
-def _context(fdir, st, config, facts):
+def _context(fdir, st, facts):
     feature_branch = f"epic/{st.get('feature') or fdir.name}"
     ctx = {"fdir": fdir, "tasks": st.get("tasks") or {}, "facts": facts, "git_error": "",
            "protected": set(), "targets": {feature_branch}}
     try:
-        base, integration = _git_names(config)
+        base, integration = _git_names(fdir, facts)
     except Blocked as e:
         ctx["git_error"] = str(e)
         return ctx
@@ -483,7 +539,7 @@ def plan(fdir, st, settings, deps, previous=None):
     if config is None:
         raise Refused(f"{fdir} is not in the features folder of a workspace")
     facts = Facts(_github_repo(config, st, deps.git), deps)
-    ctx = _context(fdir, st, config, facts)
+    ctx = _context(fdir, st, facts)
     kinds = [kind for kind, setting in BRANCH_KINDS if getattr(settings, setting)]
     items = [_branch_item(ctx, n, task, kind)
              for n, task in sorted(ctx["tasks"].items(), key=lambda kv: _task_order(kv[0]))

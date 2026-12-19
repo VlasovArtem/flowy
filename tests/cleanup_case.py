@@ -2,6 +2,7 @@
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,9 @@ d = os.environ["FAKE_DIR"]
 args = sys.argv[1:]
 with open(os.path.join(d, "gh.log"), "a") as f:
     f.write(json.dumps(args) + "\\n")
+if os.environ.get("GH_HOST", "github.com") != "github.com":
+    print("gh: Not Found (HTTP 404)", file=sys.stderr)
+    sys.exit(1)
 cfg = json.load(open(os.path.join(d, "gh.json")))
 joined = " ".join(args)
 for key, message in cfg.get("fail", {}).items():
@@ -87,24 +91,57 @@ class CleanupCase(unittest.TestCase):
 
     base = "main"
 
+    @classmethod
+    def setUpClass(cls):
+        """The fake tools, both repos and the workspace folder, built once per class (ADR 0025)."""
+        super().setUpClass()
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls._template = pathlib.Path(tmp.name).resolve()
+        builder = cls()
+        builder._paths(cls._template)
+        builder._build()
+
     def setUp(self):
+        self.fresh()
+
+    def fresh(self):
+        """This test's own copy of the template."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.tmp = pathlib.Path(tmp.name).resolve()
-        self.fake = self.tmp / "fake"
+        root = pathlib.Path(tmp.name).resolve() / "root"
+        shutil.copytree(self._template, root, symlinks=True)
+        self._paths(root)
+        config = self.repo / ".git" / "config"  # the only copied file that holds an absolute path
+        config.write_text(config.read_text().replace(str(self._template), str(root)))
+        self.configure()
+        self.tasks = {}
+        self.gh_cfg = {"default_branch": self.base, "origin": str(self.origin), "prs": {}, "open": [],
+                       "protected": [], "fail": {}}
+        self.ws_values = {"github.repo": REPO}
+        self.save()
+
+    def _paths(self, root):
+        self.tmp = root
+        self.fake = root / "fake"
+        self.origin = root / "origin.git"
+        self.repo = root / "repo"
+        self.ws = root / "workspaces" / "ws"
+        self.fdir = self.ws / "features" / "F"
+        self.env = {k: v for k, v in os.environ.items()
+                    if k not in AGENT_VARS and k != "XDG_CONFIG_HOME"
+                    and not k.startswith(("GIT_", "AGTERM", "FLOWY_", "GH_", "GITHUB_"))}
+        self.env.update(PATH=f"{self.fake}{os.pathsep}{os.environ['PATH']}", FAKE_DIR=str(self.fake),
+                        HOME=str(root / "home"), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                        GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t",
+                        GIT_COMMITTER_EMAIL="t@example.com")
+
+    def _build(self):
+        (self.tmp / "home").mkdir()
         self.fake.mkdir()
         for name, text in (("gh", FAKE_GH), ("flowy", FAKE_FLOWY)):
             (self.fake / name).write_text(text)
             (self.fake / name).chmod(0o755)
-        self.env = {k: v for k, v in os.environ.items()
-                    if k not in AGENT_VARS and not k.startswith(("GIT_", "AGTERM", "FLOWY_", "GH_", "GITHUB_"))}
-        self.env.update(PATH=f"{self.fake}{os.pathsep}{os.environ['PATH']}", FAKE_DIR=str(self.fake),
-                        GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t",
-                        GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t",
-                        GIT_COMMITTER_EMAIL="t@example.com")
-
-        self.origin = self.tmp / "origin.git"
-        self.repo = self.tmp / "repo"
         self.git("init", "-q", "--bare", "-b", self.base, str(self.origin), cwd=self.tmp)
         self.git("init", "-q", "-b", self.base, str(self.repo), cwd=self.tmp)
         self.git("remote", "add", "origin", ORIGIN_URL)
@@ -113,16 +150,7 @@ class CleanupCase(unittest.TestCase):
         self.push(self.base)
         self.git("branch", "epic/F", self.base)
         self.push("epic/F")
-
-        self.ws = self.tmp / "workspaces" / "ws"
-        self.fdir = self.ws / "features" / "F"
         self.fdir.mkdir(parents=True)
-        self.configure()
-        self.tasks = {}
-        self.gh_cfg = {"default_branch": self.base, "origin": str(self.origin), "prs": {}, "open": [],
-                       "protected": [], "fail": {}}
-        self.ws_values = {"github.repo": REPO}
-        self.save()
 
     # git
 
@@ -195,8 +223,7 @@ class CleanupCase(unittest.TestCase):
     def save(self):
         (self.fake / "gh.json").write_text(json.dumps(self.gh_cfg))
         (self.fake / "ws.json").write_text(json.dumps(self.ws_values))
-        if hasattr(self, "fdir"):
-            (self.fdir / "state.json").write_text(json.dumps(self.state()))
+        (self.fdir / "state.json").write_text(json.dumps(self.state()))
 
     # running
 
@@ -217,10 +244,10 @@ class CleanupCase(unittest.TestCase):
         self.configure(cleanup=cleanup or dict(ALL_ON))
         return flowy_cleanup.load_settings(self.fdir)
 
-    def plan(self, settings=None):
+    def plan(self, settings=None, deps=None):
         settings = settings or self.settings()
         self.save()
-        return flowy_cleanup.plan(self.fdir, self.state(), settings, self.deps())
+        return flowy_cleanup.plan(self.fdir, self.state(), settings, deps or self.deps())
 
     def items(self, plan, task):
         """{kind: item} of one task; both branch kinds must be there."""

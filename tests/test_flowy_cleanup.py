@@ -193,6 +193,79 @@ class RulesTest(CleanupCase):
                 self.assert_actions(plan, 1, "blocked")
                 self.assertTrue(plan.failed)
 
+    def test_invisible_repo_404_blocked(self):
+        """GitHub answers `Not Found` for a repo the token cannot see: that is not a gone branch."""
+        self.merged_task(1)
+        self.gh_cfg["fail"] = {"repos/o/r/branches/": "gh: Not Found (HTTP 404)"}
+        plan = self.plan(self.settings(delete_remote_branch=True))
+        self.assertEqual(["blocked"], [i.action for i in plan.items], plan.items)
+        self.assertTrue(plan.failed)
+
+    def test_tasks_table_base_kept(self):
+        for n in (1, 2):
+            self.merged_task(n)
+        self.task(3, "feature/F/3", stage="todo")  # base only in the table
+        (self.fdir / "1_plan.md").write_text(
+            "## Tasks\n\n| # | Title | Depends | Base | Review | Branch |\n|---|---|---|---|---|---|\n"
+            "| 3 | c | 1 | feature/F/1 | light | feature/F/3 |\n"
+            "| 4 | d | 2 | feature/F/2 | light | feature/F/4 |\n")  # not in state.json yet
+        plan = self.plan()
+        self.assert_actions(plan, 1, "blocked", "unfinished task 3")
+        self.assert_actions(plan, 2, "blocked", "unfinished task 4")
+
+    def test_uncheckable_kept(self):
+        self.merged_task(1)
+        settings = self.settings()
+
+        def failing(command, rc):
+            deps = self.deps()
+            real = deps.git
+            deps.git = lambda argv: (rc, "", "boom") if argv[0] == command else real(argv)
+            return deps
+
+        for command, rc in (("worktree", 128), ("for-each-ref", 128), ("check-ref-format", -1), ("cat-file", -1)):
+            with self.subTest(command):
+                if command == "cat-file":  # probed only when the tip is not the PR head
+                    self.pr(11, "feature/F/1", self.git("rev-parse", "epic/F"))
+                plan = self.plan(settings, failing(command, rc))
+                self.assertEqual("blocked", self.items(plan, 1)["local_branch"].action)
+                self.assertIn(f"git {command} failed: boom", self.items(plan, 1)["local_branch"].reason)
+                self.assertTrue(plan.failed)
+        self.pr(11, "feature/F/1", self.git("rev-parse", "feature/F/1"))
+
+        with self.subTest("unreadable task plan"):
+            self.task(2, "feature/F/2", stage="todo")
+            (self.fdir / "tasks" / "2").mkdir(parents=True)
+            (self.fdir / "tasks" / "2" / "0_plan.md").write_bytes(b"\xff\xfe")
+            self.assert_actions(self.plan(settings), 1, "blocked", "cannot read the plan of task 2")
+            shutil.rmtree(self.fdir / "tasks")
+            del self.tasks["2"]
+
+        with self.subTest("unreadable 1_plan.md"):
+            (self.fdir / "1_plan.md").write_bytes(b"\xff\xfe")
+            self.assert_actions(self.plan(settings), 1, "blocked", "cannot read 1_plan.md")
+            (self.fdir / "1_plan.md").unlink()
+
+        with self.subTest("PR of another repo"):
+            self.tasks["1"]["pr"] = "https://github.com/x/y/pull/11"
+            self.assert_actions(self.plan(settings), 1, "blocked", "not a PR of this repo")
+            self.tasks["1"]["pr"] = "11"
+
+        with self.subTest("no git.base"):
+            self.configure(cleanup=ALL_ON, git={"integration": "Integ"})
+            plan = self.plan(flowy_cleanup.load_settings(self.fdir))
+            self.assert_actions(plan, 1, "blocked", "git.base is missing")
+
+    def test_git_names_as_task_step_reads_them(self):
+        self.merged_task(1, branch="0012")
+        for git, reason in (("  base: main\n  integration: 0012\n", "protected branch name"),
+                            ("  base: develop\n  base: main\n", "duplicate key base")):
+            with self.subTest(reason):
+                (self.ws / "flowy.yaml").write_text(
+                    "github: {repo: o/r}\ncleanup: {delete_local_branch: true, delete_remote_branch: true}\n"
+                    "git:\n" + git)
+                self.assert_actions(self.plan(flowy_cleanup.load_settings(self.fdir)), 1, "blocked", reason)
+
     def test_bad_ref_name_refused(self):
         self.merged_task(1)
         for n, name in enumerate(("-x", "a..b"), 2):
@@ -232,12 +305,14 @@ class ProtectedNamesTest(CleanupCase):
         self.merged_task(3, branch="integ")
         self.pr(14, "develop", self.git("rev-parse", "develop"))
         self.task(4, "develop", pr=14)
+        self.pr(15, "epic/F", self.git("rev-parse", "epic/F"))
+        self.task(5, "epic/F", pr=15)  # the recorded feature branch
         self.gh_cfg["default_branch"] = "trunk"
         self.configure(cleanup=ALL_ON, git={"base": "develop", "integration": "Integ"})
         plan = self.plan(flowy_cleanup.load_settings(self.fdir))
         self.assert_actions(plan, 1, "delete")
-        for n in (2, 3, 4):
-            self.assert_actions(plan, n, "blocked")
+        for n in (2, 3, 4, 5):
+            self.assert_actions(plan, n, "blocked", "protected branch name")
 
 
 class CliTest(CleanupCase):
@@ -256,6 +331,14 @@ class CliTest(CleanupCase):
         self.assertEqual(2, r.returncode)
         self.assertIn("--dry-run", r.stderr)
         self.assertEqual(before[0], self.refs())
+
+    def test_exported_gh_host_ignored(self):
+        self.merged_task(1)
+        self.configure(cleanup=ALL_ON)
+        self.env["GH_HOST"] = "ghe.example.com"
+        r = self.cli("--dry-run", "--json")
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertEqual(["delete", "delete"], [i["action"] for i in json.loads(r.stdout)["items"]], r.stdout)
 
     def test_dry_run_json_shape(self):
         self.merged_task(1)
