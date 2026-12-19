@@ -55,7 +55,8 @@ class FlowTest(unittest.TestCase):
             self.assertFalse(valid(dict(sample, **bad)))
         rules = {r["if"]["properties"]["type"]["const"]: r["then"]["properties"]["data"]
                  for r in schema["allOf"]}
-        for typ, key, kind in (("checks-passed", "result", "string"),
+        for typ, key, kind in (("fixed", "unresolved", "array"),
+                               ("checks-passed", "result", "string"),
                                ("checks-failed", "failed", "array"),
                                ("review-done", "findings", "array"),
                                ("verified", "verdicts", "array"),
@@ -89,6 +90,32 @@ class FlowTest(unittest.TestCase):
 
     def test_limits(self):
         self.replay("limits")
+
+    def test_malformed_snapshot(self):
+        for name in ("commit", "fix", "review fixed"):
+            with self.subTest(name):
+                c = deepcopy(next(c for c in CASES if c["name"] == name))
+                if name == "commit":
+                    c["task"]["reviewed"] = "false"
+                elif name == "fix":
+                    c["task"]["open"][0]["failures"] = []
+                else:
+                    c["event"]["data"] = {}
+                with self.assertRaises(ValueError):
+                    decide(c["task"], c["event"], c["config"])
+
+    def test_heavy_handoff(self):
+        c = next(c for c in CASES if c["name"] == "carry unresolved")
+        task, actions = decide(c["task"], c["event"], c["config"])
+        issue = c["task"]["open"][0]["issues"][0]
+        for i, typ in enumerate(["checks-passed"] * 3 + ["committed"] + ["review-done"] * 2):
+            event = dict(c["event"], type=typ, id=f"next{i}", action=task["open"][0]["id"],
+                         data={"result": "GATE-OK", "findings": []})
+            task, actions = decide(task, event, c["config"])
+            if typ == "committed":
+                self.assertEqual([a.get("prior") for a in actions], [[issue], [issue]])
+        self.assertEqual(actions[0]["kind"], "verify")
+        self.assertEqual(actions[0]["findings"], [issue])
 
     def test_no_runtime_imports(self):
         for folder in ("bin", "adapters", "tui"):

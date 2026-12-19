@@ -134,7 +134,8 @@
       "type": "string",
       "maxLength": 2000,
       "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
-      "minLength": 1
+      "minLength": 1,
+      "description": "Open action ID, except claim-next uses the claim-next sentinel and answered uses the waiting task continuation.id (original interrupted action, not the decider ID)."
     }
   },
   "allOf": [
@@ -145,7 +146,7 @@
     {"if": {"properties": {"type": {"const": "red-unjudged"}}}, "then": {"properties": {"data": {"type": "object", "required": ["text"], "properties": {"text": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}}}}}},
     {"if": {"properties": {"type": {"const": "red-invalid"}}}, "then": {"properties": {"data": {"type": "object", "required": ["reason"], "properties": {"reason": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}}}}}},
     {"if": {"properties": {"type": {"const": "checks-passed"}}}, "then": {"properties": {"data": {"type": "object", "required": ["result"], "properties": {"result": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}}}}}},
-    {"if": {"properties": {"type": {"const": "checks-failed"}}}, "then": {"properties": {"data": {"type": "object", "required": ["failed"], "properties": {"failed": {"type": "array", "items": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}, "minItems": 1}}}}}},
+    {"if": {"properties": {"type": {"const": "checks-failed"}}}, "then": {"properties": {"data": {"type": "object", "required": ["failed"], "properties": {"failed": {"type": "array", "items": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}, "minItems": 1}, "generators": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Generator names included in failed, only for the full gate. Rerun serially."}}}}}},
     {"if": {"properties": {"type": {"const": "review-done"}}}, "then": {"properties": {"data": {"type": "object", "required": ["findings"], "properties": {"findings": {"type": "array", "items": {"type": "object", "required": ["id", "severity"], "properties": {"id": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}, "severity": {"type": "string", "enum": ["minor", "major", "critical"]}, "protected": {"type": "boolean"}}}, "minItems": 0}}}}}},
     {"if": {"properties": {"type": {"const": "verified"}}}, "then": {"properties": {"data": {"type": "object", "required": ["verdicts"], "properties": {"verdicts": {"type": "array", "items": {"type": "object", "required": ["id", "verdict"], "properties": {"id": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}, "verdict": {"type": "string", "enum": ["CONFIRMED", "REFUTED", "UNSETTLED"]}, "path": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}}}, "minItems": 0}}}}}},
     {"if": {"properties": {"type": {"const": "answered"}}}, "then": {"properties": {"data": {"type": "object", "required": ["answer"], "properties": {"answer": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}}}}}},
@@ -153,7 +154,8 @@
     {"if": {"properties": {"type": {"const": "shipped"}}}, "then": {"properties": {"data": {"type": "object", "required": ["pr"], "properties": {"pr": {"$ref": "#/$defs/pr"}}}}}},
     {"if": {"properties": {"type": {"const": "agent-exited"}}}, "then": {"properties": {"data": {"type": "object", "required": ["code"], "properties": {"code": {"type": "integer"}}}}}},
     {"if": {"properties": {"type": {"const": "final-checked"}}}, "then": {"properties": {"data": {"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}}}}},
-    {"if": {"properties": {"type": {"const": "claim-next"}}}, "then": {"properties": {"action": {"const": "claim-next"}, "data": {"type": "object"}}}}
+    {"if": {"properties": {"type": {"const": "claim-next"}}}, "then": {"properties": {"action": {"const": "claim-next"}, "data": {"type": "object"}}}},
+    {"if": {"properties": {"type": {"const": "fixed"}}}, "then": {"properties": {"data": {"type": "object", "required": ["unresolved"], "properties": {"unresolved": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 2000}, "description": "Open finding IDs. Empty for CI and validation fixes."}, "resolutions": {"type": "array", "items": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 2000}, "test": {"type": "string", "minLength": 1, "maxLength": 2000}, "passed": {"type": "boolean"}, "proof": {"type": "string", "pattern": "^\\S+:[1-9][0-9]*$"}}}}}}}}}
   ],
   "$defs": {
     "pr": {
