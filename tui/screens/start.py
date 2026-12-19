@@ -64,9 +64,7 @@ class StartDialog(ConfirmDialog):
             with Horizontal(id="mode"):
                 yield self._worktree
                 yield Static("new worktree (off = current folder)")
-            with Horizontal():
-                yield Button("Cancel", id="cancel")
-                yield Button(Text(self.label), id="confirm", variant="primary")
+            yield from self.compose_buttons()
 
     @property
     def text(self) -> str:

@@ -18,6 +18,7 @@ from textual.widgets import Button, Static
 from theme import NARROW_COLS
 
 from .close import TIMEOUT, failure, run_state
+from .confirm import HINT, ButtonRow
 
 
 NOT_WRITTEN = "the cleanup status was not written"  # flowy-state's stderr when state.json kept the old one
@@ -115,6 +116,7 @@ class CleanupDialog(ModalScreen[bool]):
 
     DEFAULT_CSS = """
     CleanupDialog { align: center middle; }
+    CleanupDialog .hint { width: 100%; text-align: right; color: $text-muted; }
     CleanupDialog #busy, CleanupDialog #error-box { display: none; }
     CleanupDialog #error-box { height: auto; max-height: 5; }
     CleanupDialog #error { color: $error; }
@@ -145,9 +147,10 @@ class CleanupDialog(ModalScreen[bool]):
                 yield Static("", id="busy")
                 with VerticalScroll(id="error-box"):
                     yield Static("", id="error")
-                with Horizontal(classes="buttons"):
-                    yield Button("Cancel", id="cancel")
-                    yield Button("Clean up", id="confirm", variant="error", disabled=True)
+                yield Static(HINT, classes="hint")
+                with ButtonRow(classes="buttons"):
+                    yield Button("Cancel Esc", id="cancel")
+                    yield Button("Clean up ⌃s", id="confirm", variant="error", disabled=True)
 
     def on_mount(self) -> None:
         self.reload()

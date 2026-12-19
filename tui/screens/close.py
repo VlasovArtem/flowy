@@ -18,6 +18,8 @@ from textual.widgets import Button, Input, Static, Switch
 import agterm
 from board_model import task_order
 
+from .confirm import HINT, ButtonRow
+
 CLOSE_REASON = "closed from the flowy board"
 KEPT = ("merged", "released")
 # a close runs one gh call after another, each with its own timeout inside flowy-state
@@ -67,6 +69,7 @@ class CloseDialog(ModalScreen):
 
     DEFAULT_CSS = """
     CloseDialog { align: center middle; }
+    CloseDialog .hint { width: 100%; text-align: right; color: $text-muted; }
     CloseDialog #switch-row { height: auto; }
     CloseDialog #switch-label { padding: 1; width: auto; }
     CloseDialog #busy, CloseDialog #error-box { display: none; }
@@ -119,9 +122,10 @@ class CloseDialog(ModalScreen):
                     yield Static("delete the branch (remote)", id="switch-label")
                 yield Static("Reason")
                 yield Input(placeholder=CLOSE_REASON)
-                with Horizontal(classes="buttons"):
-                    yield Button("Cancel", id="cancel")
-                    yield Button(Text(label), id="close", variant="error", disabled=True)
+                yield Static(HINT, classes="hint")
+                with ButtonRow(classes="buttons"):
+                    yield Button("Cancel Esc", id="cancel")
+                    yield Button(Text(f"{label} ⌃s"), id="close", variant="error", disabled=True)
 
     def on_mount(self) -> None:
         self.show_tasks(self.st.get("tasks") or {})
@@ -140,7 +144,8 @@ class CloseDialog(ModalScreen):
         if self.task_number is not None:
             return
         count = sum(t.get("stage") not in (*KEPT, "closed") for t in tasks.values())
-        self.query_one("#close", Button).label = Text(f"Close feature and {count} tasks")
+        self.query_one("#close", Button).label = Text(f"Close feature and {count} tasks ⌃s")
+        self.query_one(ButtonRow).fit()
         kept = [f"  task {n} · {tasks[n].get('title') or '-'} ({tasks[n]['stage']})"
                 for n in sorted(tasks, key=task_order) if tasks[n].get("stage") in KEPT]
         self.show("#kept", "\n".join(["KEPT", *kept]) if kept else "")

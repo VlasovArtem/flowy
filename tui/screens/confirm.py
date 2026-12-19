@@ -1,12 +1,31 @@
 """A yes / no dialog."""
 from __future__ import annotations
 
+from rich.cells import cell_len
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
+
+
+HINT = "⏎ focused button"
+
+
+class ButtonRow(Horizontal):
+    """A row of buttons that stacks them when their labels do not fit side by side."""
+
+    DEFAULT_CSS = "ButtonRow.-stack { layout: vertical; }"
+
+    def fit(self) -> None:
+        """Call after a label changes; a resize calls it by itself."""
+        # a button is its label plus padding, at least 16 columns wide
+        needed = sum(max(cell_len(b.label.plain) + 2, 16) for b in self.query(Button))
+        self.set_class(needed > self.size.width > 0, "-stack")
+
+    def on_resize(self) -> None:
+        self.fit()
 
 
 class ConfirmDialog(ModalScreen[bool]):
@@ -17,8 +36,9 @@ class ConfirmDialog(ModalScreen[bool]):
     ConfirmDialog > VerticalScroll { width: 90; max-width: 95%; height: auto; max-height: 90%; padding: 1 2;
         background: $surface; border: solid $primary; }
     ConfirmDialog Horizontal { height: auto; align-horizontal: right; }
+    ConfirmDialog .hint { width: 100%; text-align: right; color: $text-muted; }
     """
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    BINDINGS = [Binding("escape", "cancel", "Cancel"), Binding("ctrl+s", "confirm", "Confirm")]
 
     def __init__(self, title: str, lines: list[str], label: str) -> None:
         super().__init__()
@@ -29,12 +49,19 @@ class ConfirmDialog(ModalScreen[bool]):
         with VerticalScroll():
             yield Static(Text(self.heading + "\n"))
             yield Static(Text("\n".join(self.lines) + "\n"))
-            with Horizontal():
-                yield Button("Cancel", id="cancel")
-                yield Button(Text(self.label), id="confirm", variant="primary")
+            yield from self.compose_buttons()
+
+    def compose_buttons(self) -> ComposeResult:
+        yield Static(HINT, classes="hint")
+        with ButtonRow():
+            yield Button("Cancel Esc", id="cancel")
+            yield Button(Text(f"{self.label} ⌃s"), id="confirm", variant="primary")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.dismiss(event.button.id == "confirm")
+
+    def action_confirm(self) -> None:
+        self.dismiss(True)
 
     def action_cancel(self) -> None:
         self.dismiss(False)
