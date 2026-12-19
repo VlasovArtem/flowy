@@ -1,0 +1,175 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Offline task event 1.1",
+  "description": "ADR 0032 step 1. Not admitted by the model event runtime.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "v",
+    "id",
+    "feature",
+    "task",
+    "attempt",
+    "type",
+    "producer",
+    "ts",
+    "data",
+    "action"
+  ],
+  "properties": {
+    "v": {
+      "type": "string",
+      "const": "1.1"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{1,100}$"
+    },
+    "feature": {
+      "type": "string",
+      "maxLength": 2000,
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$"
+    },
+    "task": {
+      "type": "string",
+      "maxLength": 2000,
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
+      "minLength": 1
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "type": {
+      "enum": [
+        "agent-exited",
+        "answered",
+        "blocked",
+        "branch-ready",
+        "checks-failed",
+        "checks-passed",
+        "ci-failed",
+        "ci-passed",
+        "claim-next",
+        "committed",
+        "decided",
+        "final-checked",
+        "fixed",
+        "generated",
+        "implemented",
+        "question",
+        "red-invalid",
+        "red-ok",
+        "red-unjudged",
+        "review-done",
+        "shipped",
+        "step-failed",
+        "tests-written",
+        "verified"
+      ]
+    },
+    "producer": {
+      "type": "object"
+    },
+    "ts": {
+      "type": "string",
+      "maxLength": 2000,
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
+      "minLength": 1
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "pr": {
+          "$ref": "#/$defs/pr"
+        },
+        "left": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 2000,
+            "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "out_of_plan": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 2000,
+            "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "cause": {
+          "type": "string",
+          "maxLength": 2000,
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
+          "minLength": 1
+        },
+        "unresolved": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 2000,
+            "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
+            "minLength": 1
+          },
+          "minItems": 0
+        }
+      }
+    },
+    "refs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 2000,
+        "pattern": "^(?!/)(?!(.*/)?\\.\\.(/|$))[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
+        "minLength": 1
+      }
+    },
+    "action": {
+      "type": "string",
+      "maxLength": 2000,
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
+      "minLength": 1,
+      "description": "Open action ID, except claim-next uses the claim-next sentinel and answered uses the waiting task continuation.id (original interrupted action, not the decider ID)."
+    }
+  },
+  "allOf": [
+    {"if": {"properties": {"type": {"const": "question"}}}, "then": {"properties": {"data": {"type": "object", "required": ["k", "text"], "properties": {"k": {"type": "integer", "minimum": 1}, "text": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}, "kind": {"type": "string", "enum": ["question", "test-change"]}}}}}},
+    {"if": {"properties": {"type": {"const": "blocked"}}}, "then": {"properties": {"data": {"type": "object", "required": ["text"], "properties": {"text": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}}}}}},
+    {"if": {"properties": {"type": {"const": "step-failed"}}}, "then": {"properties": {"data": {"type": "object", "required": ["text"], "properties": {"text": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}}}}}},
+    {"if": {"properties": {"type": {"const": "ci-failed"}}}, "then": {"properties": {"data": {"type": "object", "required": ["text"], "properties": {"text": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}}}}}},
+    {"if": {"properties": {"type": {"const": "red-unjudged"}}}, "then": {"properties": {"data": {"type": "object", "required": ["text"], "properties": {"text": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}}}}}},
+    {"if": {"properties": {"type": {"const": "red-invalid"}}}, "then": {"properties": {"data": {"type": "object", "required": ["reason"], "properties": {"reason": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}}}}}},
+    {"if": {"properties": {"type": {"const": "checks-passed"}}}, "then": {"properties": {"data": {"type": "object", "required": ["result"], "properties": {"result": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}}}}}},
+    {"if": {"properties": {"type": {"const": "checks-failed"}}}, "then": {"properties": {"data": {"type": "object", "required": ["failed"], "properties": {"failed": {"type": "array", "items": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}, "minItems": 1}, "generators": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Generator names included in failed, only for the full gate. Rerun serially."}}}}}},
+    {"if": {"properties": {"type": {"const": "review-done"}}}, "then": {"properties": {"data": {"type": "object", "required": ["findings"], "properties": {"findings": {"type": "array", "items": {"type": "object", "required": ["id", "severity"], "properties": {"id": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}, "severity": {"type": "string", "enum": ["minor", "major", "critical"]}, "protected": {"type": "boolean"}}}, "minItems": 0}}}}}},
+    {"if": {"properties": {"type": {"const": "verified"}}}, "then": {"properties": {"data": {"type": "object", "required": ["verdicts"], "properties": {"verdicts": {"type": "array", "items": {"type": "object", "required": ["id", "verdict"], "properties": {"id": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}, "verdict": {"type": "string", "enum": ["CONFIRMED", "REFUTED", "UNSETTLED"]}, "path": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}}}, "minItems": 0}}}}}},
+    {"if": {"properties": {"type": {"const": "answered"}}}, "then": {"properties": {"data": {"type": "object", "required": ["answer"], "properties": {"answer": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}}}}}},
+    {"if": {"properties": {"type": {"const": "decided"}}}, "then": {"properties": {"data": {"type": "object", "required": ["decision"], "properties": {"decision": {"type": "string", "enum": ["ask", "plan", "allow", "refuse", "valid", "invalid", "fail"]}, "answer": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}, "reason": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}}, "allOf": [{"if": {"properties": {"decision": {"const": "invalid"}}}, "then": {"required": ["reason"]}}, {"if": {"properties": {"decision": {"const": "plan"}}}, "then": {"required": ["answer"]}}]}}}},
+    {"if": {"properties": {"type": {"const": "shipped"}}}, "then": {"properties": {"data": {"type": "object", "required": ["pr"], "properties": {"pr": {"$ref": "#/$defs/pr"}}}}}},
+    {"if": {"properties": {"type": {"const": "agent-exited"}}}, "then": {"properties": {"data": {"type": "object", "required": ["code"], "properties": {"code": {"type": "integer"}}}}}},
+    {"if": {"properties": {"type": {"const": "final-checked"}}}, "then": {"properties": {"data": {"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}}}}},
+    {"if": {"properties": {"type": {"const": "claim-next"}}}, "then": {"properties": {"action": {"const": "claim-next"}, "data": {"type": "object"}}}},
+    {"if": {"properties": {"type": {"const": "fixed"}}}, "then": {"properties": {"data": {"type": "object", "required": ["unresolved"], "properties": {"unresolved": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 2000}, "description": "Open finding IDs. Empty for CI and validation fixes."}, "resolutions": {"type": "array", "items": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 2000}, "test": {"type": "string", "minLength": 1, "maxLength": 2000}, "passed": {"type": "boolean"}, "proof": {"type": "string", "pattern": "^\\S+:[1-9][0-9]*$"}}}}}}}}}
+  ],
+  "$defs": {
+    "pr": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 1
+        },
+        {
+          "type": "string",
+          "maxLength": 2000,
+          "pattern": "^(0*[1-9][0-9]*|https?://github\\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/0*[1-9][0-9]*/?)$"
+        }
+      ]
+    }
+  }
+}
