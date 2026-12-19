@@ -141,7 +141,7 @@ launch=$dir/launch-${name//[^A-Za-z0-9._-]/_}.sh
     print -r -- "#!/bin/zsh -l"
   fi
   print -r -- "cd ${(q)repo}"
-  print -r -- "export FLOWY_TASK_DIR=${(q)task} FLOWY_STEP=${(q)step} FLOWY_SPAWN=${(q)spawn_id}"
+  print -r -- "export FLOWY_TASK_DIR=${(q)task} FLOWY_STEP=${(q)step} FLOWY_SPAWN=${(q)spawn_id} FLOWY_AGENT_SESSION=1"
   [[ -z ${FLOWY_AGENT:-} ]] || print -r -- "export FLOWY_AGENT=${(q)FLOWY_AGENT}"
   [[ -z ${FLOWY_ORCHESTRATOR_AGENT:-} ]] || print -r -- "export FLOWY_ORCHESTRATOR_AGENT=${(q)FLOWY_ORCHESTRATOR_AGENT}"
   if [[ -n $cmd ]]; then

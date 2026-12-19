@@ -74,6 +74,11 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                released tasks (action delete, blocked or gone) and `hash <sha256>`.
                                                Deletes nothing and writes no state; exits 1 when a git or GitHub call
                                                failed, 2 outside a workspace or when origin is not github.repo
+  cleanup --expect <hash>                      re-plan and delete the local branches (remote branches are
+                                               logged as skipped; worktrees are not planned yet), one line per action in
+                                               <feature>/cleanup.log. Exits 1 when a git or GitHub call failed,
+                                               2 inside an agent session or while another cleanup runs, 3 when the
+                                               plan differs from the dry run (nothing is deleted)
   [<task>] sync [--pr-states FILE]             reconcile state.json with GitHub PRs, session liveness,
                                                feature stage, and state.md (gh, github.token_cmd, and
                                                agtermctl run lock-free; optional <task> scopes to one task);
@@ -1124,25 +1129,59 @@ def update_state(fdir, fn):
 
 
 def run_cleanup(fdir, args):
-    if set(args) - {"--dry-run", "--json"} or "--dry-run" not in args:
-        die("cleanup --dry-run [--json]")
+    usage = "cleanup --dry-run [--json] | cleanup --expect <hash>"
+    expect = None
+    if len(args) == 2 and args[0] == "--expect":
+        expect = args[1]
+        marker = flowy_cleanup.agent_session(os.environ)
+        if marker:
+            die(f"cleanup --expect is refused inside an agent session ({marker} is set); "
+                "run it from your own terminal")
+    elif set(args) - {"--dry-run", "--json"} or "--dry-run" not in args:
+        die(usage)
     path = fdir / "state.json"
     if not path.exists():
         die("no state.json: run init first")
-    st = json.loads(path.read_text())
-    repo = st.get("repo")
-    if not repo or not pathlib.Path(repo).expanduser().is_dir():
-        die(f"the service repo is missing: {repo}")
     settings = flowy_cleanup.load_settings(fdir)
-    deps = flowy_cleanup.Deps(flowy_cleanup.make_gh(fdir, run_gh, gh_timeout()),
-                              cleanup_git(pathlib.Path(repo).expanduser()), fetch_live_sessions(),
-                              functools.partial(update_state, fdir))
+    secrets = {os.environ.get(name) for name in ("GH_TOKEN", "GITHUB_TOKEN")}
+
+    def plan():
+        st = json.loads(path.read_text())
+        repo = st.get("repo")
+        if not repo or not pathlib.Path(repo).expanduser().is_dir():
+            die(f"the service repo is missing: {repo}")
+        deps = flowy_cleanup.Deps(flowy_cleanup.make_gh(fdir, run_gh, gh_timeout(), secrets),
+                                  cleanup_git(pathlib.Path(repo).expanduser()), fetch_live_sessions(),
+                                  functools.partial(update_state, fdir))
+        return flowy_cleanup.plan(fdir, st, settings, deps), deps
+
     try:
-        result = flowy_cleanup.plan(fdir, st, settings, deps)
+        if expect is None:
+            result, _ = plan()
+            print(flowy_cleanup.as_json(result, settings) if "--json" in args else flowy_cleanup.render(result))
+            failed = result.failed
+        else:
+            with flowy_cleanup.locked(fdir):  # held from the re-plan to the last deletion
+                result, deps = plan()
+                if result.hash != expect:
+                    if not result.failed:
+                        changed_since_dry_run()
+                    # a failed call changes the hash too: report it, not a changed plan; delete nothing
+                    log = flowy_cleanup.open_log(fdir, secrets)
+                    for item in result.items:
+                        if item.reason in result.errors:
+                            log(item, "failed", item.reason)
+                    for error in dict.fromkeys(result.errors):
+                        print(f"flowy-state: {flowy_cleanup.render_error(error, secrets)}", file=sys.stderr)
+                    sys.exit(1)
+                for warning in result.warnings:
+                    print(f"warning: {warning}", file=sys.stderr)
+                done = flowy_cleanup.execute(fdir, result, deps, flowy_cleanup.open_log(fdir, secrets))
+                print(flowy_cleanup.render_results(done, secrets))
+                failed = result.failed or any(r.result == "failed" for r in done)
     except flowy_cleanup.Refused as e:
         die(str(e))
-    print(flowy_cleanup.as_json(result, settings) if "--json" in args else flowy_cleanup.render(result))
-    if result.failed:
+    if failed:
         sys.exit(1)
 
 
@@ -1205,7 +1244,7 @@ def main():
     if cmd == "close":
         run_close(fdir, args)
         return
-    if cmd == "cleanup":  # reads only, without the state lock
+    if cmd == "cleanup":  # never holds the state lock across git or gh calls
         run_cleanup(fdir, args)
         return
     path = fdir / "state.json"

@@ -29,10 +29,11 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0023](0023-start-tasks-from-board-and-run-ready-tasks-in-parallel.md) | Start tasks from the board and run ready tasks in parallel (start options: see 0028) | Superseded in part by 0027 | structure |
 | [0024](0024-automation-mode.md) | Run automation as a one-shot poll with an explicit origin marker | Accepted | structure |
 | [0025](0025-test-writing-rules.md) | Write tests that run fast, alone and in parallel | Accepted | quality |
-| [0026](0026-agent-trust-boundaries-and-role-permissions.md) | Give authority only to recorded approvals and enforce role permissions outside the model | Accepted | structure |
+| [0026](0026-agent-trust-boundaries-and-role-permissions.md) | Give authority only to recorded approvals and enforce role permissions outside the model | Superseded in part by 0030 | structure |
 | [0027](0027-durable-events-and-task-queue-tick.md) | Record agent events in the feature folder and run ready tasks from a one-shot tick | Accepted | structure |
 | [0028](0028-optional-worktree-and-start-options.md) | Optional worktree, start options and a shared start gate | Accepted | structure |
 | [0029](0029-feature-branch-and-task-links.md) | Create issues always, verify the task link at ship, and base tasks on a feature branch | Accepted | structure |
+| [0030](0030-safe-and-automatic-feature-cleanup.md) | Delete only what the merged PR contains, and let the board clean automatically on opt-in | Accepted | structure |
 
 ## Cost levers, by expected effect
 

@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
-"""Cleanup of merged tasks: settings, safety rules and the dry-run plan (deletes nothing).
+"""Cleanup of merged tasks: settings, safety rules, the dry-run plan and its execution.
 
 A branch is `delete` only when every check passes; anything that cannot be checked is `blocked`."""
 
 from __future__ import annotations
 
+import contextlib
+import datetime
+import fcntl
 import functools
 import hashlib
 import json
+import os
 import pathlib
 import re
 import subprocess
 import sys
+import time
 import urllib.parse
 from dataclasses import asdict, dataclass, field
 
@@ -26,6 +31,8 @@ FINISHED_STAGES = (*CLEANED_STAGES, "closed")
 REPO_RE = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 OID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 STACKED_LATE = "stacked PR merged after its base"
+AGENT_VARS = ("FLOWY_AGENT_SESSION", "CLAUDECODE", "CODEX_SANDBOX", "CODEX_THREAD_ID")
+GITHUB_TOKEN_RE = re.compile(r"\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+")
 
 
 class Refused(Exception):
@@ -69,6 +76,14 @@ class Plan:
     warnings: list = field(default_factory=list)
     hash: str = ""
     failed: bool = False  # a git or GitHub call failed (AC-16)
+    errors: list = field(default_factory=list)  # one sanitized reason per failed call
+
+
+@dataclass
+class Result:
+    item: Item
+    result: str  # deleted, gone, skipped or failed
+    error: str = ""
 
 
 @dataclass
@@ -137,8 +152,10 @@ def _redact_token_error(error):
     return re.sub(r"(\(exit -?\d+\)):.*", r"\1", str(error), flags=re.S)
 
 
-def make_gh(fdir, run_gh, timeout=None):
-    """gh(argv, body=None) under the owning workspace's token; a token failure is a failed call, redacted."""
+def make_gh(fdir, run_gh, timeout=None, secrets=None):
+    """gh(argv, body=None) under the owning workspace's token; a token failure is a failed call, redacted.
+
+    The token is added to the set `secrets`, for the log to redact."""
     @functools.cache
     def env():
         try:
@@ -154,14 +171,23 @@ def make_gh(fdir, run_gh, timeout=None):
         ok, out, err = run_gh(argv, values, body)
         token = values.get("GH_TOKEN")
         if token:
+            if secrets is not None:
+                secrets.add(token)
             out, err = out.replace(token, "***"), err.replace(token, "***")
         return ok, out, err
     return gh
 
 
+def redact(text, secrets=()):
+    """`text` without URL credentials, GitHub tokens and the values of `secrets`."""
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "***")
+    return GITHUB_TOKEN_RE.sub("***", re.sub(r"://[^/@\s]+@", "://***@", text))
+
+
 def _first_line(text):
-    line = (text.strip().splitlines() or ["no error text"])[0]
-    return re.sub(r"://[^/@\s]+@", "://***@", line)
+    return redact((text.strip().splitlines() or ["no error text"])[0])
 
 
 def _repo_of_url(url):
@@ -202,11 +228,14 @@ class Facts:
         self.repo = repo
         self.deps = deps
         self.failed = False
+        self.errors = []
         self._cache = {}
 
     def fail(self, what, error):
         self.failed = True
-        raise Blocked(f"{what} failed: {_first_line(error)}")
+        reason = f"{what} failed: {_first_line(error)}"
+        self.errors.append(reason)
+        raise Blocked(reason)
 
     def _cached(self, key, read):
         if key not in self._cache:
@@ -256,8 +285,24 @@ class Facts:
         def read():
             out = self.git("worktree", "list", "--porcelain")
             prefix = "branch refs/heads/"
-            return {line.removeprefix(prefix).casefold() for line in out.splitlines() if line.startswith(prefix)}
+            listed = {line.removeprefix(prefix) for line in out.splitlines() if line.startswith(prefix)}
+            return {branch.casefold() for branch in listed | self._in_operation()}
         return self._cached("worktrees", read)
+
+    def _in_operation(self):
+        """Branches under a rebase or bisect in any worktree: listed as `detached`, but still in use."""
+        common = pathlib.Path(self.git("rev-parse", "--path-format=absolute", "--git-common-dir").rstrip("\n"))
+        found = set()
+        for gitdir in (common, *common.glob("worktrees/*")):
+            for name in ("rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START"):
+                try:
+                    value = (gitdir / name).read_text(encoding="utf-8").strip()
+                except FileNotFoundError:
+                    continue
+                except (OSError, UnicodeError) as e:
+                    self.fail("rebase and bisect state read", str(e))
+                found.add(value.removeprefix("refs/heads/"))
+        return found
 
     def default_branch(self):
         def read():
@@ -545,22 +590,123 @@ def plan(fdir, st, settings, deps, previous=None):
              for n, task in sorted(ctx["tasks"].items(), key=lambda kv: _task_order(kv[0]))
              if task.get("stage") in CLEANED_STAGES and task.get("branch")
              for kind in kinds]
-    return Plan(items, list(settings.warnings), _digest(items, settings), facts.failed)
+    return Plan(items, list(settings.warnings), _digest(items, settings), facts.failed, list(facts.errors))
+
+
+def _printable(text):
+    return "".join(c if c.isprintable() else "?" for c in str(text))
 
 
 def render(result):
     """The dry run as text; the last line is `hash <sha256>`."""
-    def clean(text):
-        return "".join(c if c.isprintable() else "?" for c in str(text))
-
-    lines = [f"warning: {clean(w)}" for w in result.warnings]
+    lines = [f"warning: {_printable(w)}" for w in result.warnings]
     for i in result.items:
         owner = f"task {i.task}" if i.task is not None else "feature"
         parts = [i.action, owner, i.kind, i.target, (i.sha or "")[:12]]
-        lines.append(clean(" ".join(p for p in parts if p) + (f": {i.reason}" if i.reason else "")))
+        lines.append(_printable(" ".join(p for p in parts if p) + (f": {i.reason}" if i.reason else "")))
     return "\n".join([*lines, f"hash {result.hash}"])
 
 
 def as_json(result, settings):
     return json.dumps({"hash": result.hash, "settings": settings.public(), "warnings": result.warnings,
                        "items": [asdict(i) for i in result.items]})
+
+
+# execution
+
+def agent_session(env):
+    """The variable of `env` that marks an agent session, else None."""
+    return next((name for name in AGENT_VARS if env.get(name)), None)
+
+
+@contextlib.contextmanager
+def locked(fdir):
+    """The feature's cleanup lock, never waited for; it is not .state.lock (AC-21, AC-26)."""
+    run = pathlib.Path(fdir) / ".run"
+    lock = None
+    try:
+        run.mkdir(exist_ok=True)
+        lock = open(run / "cleanup.lock", "w")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as e:
+        if lock:
+            lock.close()
+        if isinstance(e, BlockingIOError):
+            raise Refused("feature is busy: another cleanup is running")
+        raise Refused(f"cannot lock: {e}")
+    with lock:  # the body stays outside the try: its errors are not lock errors
+        yield
+
+
+def open_log(fdir, secrets=(), auto=False):
+    """log(item, result, error="") appends one line to <fdir>/cleanup.log with `secrets` redacted.
+
+    A write failure is a warning: the deletion has happened and is still reported (AC-19)."""
+    path = pathlib.Path(fdir) / "cleanup.log"
+
+    def log(item, result, error=""):
+        entry = {"ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                 "task": item.task, "kind": item.kind, "target": item.target, "result": result, "sha": item.sha,
+                 "error": error, "auto": auto}
+        entry = {k: redact(v, secrets) if isinstance(v, str) else v for k, v in entry.items()}
+        try:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(entry) + "\n")
+        except OSError as e:
+            print(f"flowy-state: cannot write cleanup.log: {e}", file=sys.stderr)
+    return log
+
+
+def _delete_local_branch(item, deps):
+    """(result, error) of one compare-and-delete; `update-ref` does not refuse a checked-out branch."""
+    try:
+        facts = Facts(None, deps)  # fresh: the plan's worktree list may be stale
+        if item.target not in facts.local_heads():
+            return "gone", ""
+        if item.target.casefold() in facts.checked_out():
+            return "skipped", "checked out in a worktree"
+    except Blocked as e:
+        return "failed", str(e)
+    # --no-deref: a symbolic branch must not take its target with it
+    rc, _, err = deps.git(["update-ref", "--no-deref", "-d", f"refs/heads/{item.target}", item.sha])
+    if rc != 0:
+        return "failed", f"git update-ref failed: {_first_line(err)}"
+    return "deleted", ""
+
+
+def execute(fdir, planned, deps, log, budget=None, auto=False):
+    """Delete what `planned` allows, logging each action; returns one Result per item handled.
+
+    `fdir` and `auto` are not used here: `log` carries both. `budget` (seconds) stops between items."""
+    deadline = None if budget is None else time.monotonic() + budget
+    results = []
+    for item in planned.items:
+        if deadline is not None and time.monotonic() >= deadline:
+            break
+        if item.action == "gone":
+            results.append(Result(item, "gone"))
+            continue
+        if item.action != "delete":
+            result, error = "skipped", item.reason
+        elif item.kind == "local_branch":
+            result, error = _delete_local_branch(item, deps)
+        else:
+            result, error = "skipped", f"deleting a {item.kind} is not supported yet"
+        log(item, result, error)
+        results.append(Result(item, result, error))
+    return results
+
+
+def render_error(error, secrets=()):
+    """A failure reason that is safe to print."""
+    return _printable(redact(error, secrets))
+
+
+def render_results(results, secrets=()):
+    """What `execute` did, one line per item."""
+    def line(r):
+        i = r.item
+        owner = f"task {i.task}" if i.task is not None else "feature"
+        parts = [r.result, owner, i.kind, i.target, (i.sha or "")[:12]]
+        return _printable(redact(" ".join(p for p in parts if p) + (f": {r.error}" if r.error else ""), secrets))
+    return "\n".join(map(line, results)) or "nothing to clean up"

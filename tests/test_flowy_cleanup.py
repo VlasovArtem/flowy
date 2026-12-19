@@ -1,10 +1,15 @@
 """bin/flowy_cleanup.py and `flowy-state cleanup --dry-run`: settings, safety rules, plan and hash."""
+import contextlib
+import datetime
+import io
 import json
 import re
 import shutil
+import subprocess
+import time
 import unittest
 
-from tests.cleanup_case import ALL_ON, CleanupCase, flowy_cleanup
+from tests.cleanup_case import AGENT_VARS, ALL_ON, SCRIPT, CleanupCase, flowy_cleanup
 
 DISPOSABLE = ["__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache", ".mypy_cache", "node_modules", ".venv",
               "build", "dist", "target"]
@@ -403,6 +408,297 @@ class CliTest(CleanupCase):
         self.assertEqual(2, r.returncode, r.stdout)
         self.assertIn("origin", r.stderr)
         self.assertNotIn("hash ", r.stdout)
+
+
+class ExecuteCase(CleanupCase):
+    def heads(self):
+        return self.git("for-each-ref", "--format=%(refname:short)", "refs/heads/").splitlines()
+
+    def log_lines(self):
+        path = self.fdir / "cleanup.log"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def dry_hash(self):
+        r = self.cli("--dry-run")
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        return r.stdout.split()[-1]
+
+
+class ExecuteCliTest(ExecuteCase):
+    def test_cli_expect_executes(self):
+        sha = self.merged_task(1)
+        self.configure(cleanup=ALL_ON)
+        r = self.cli("--expect", self.dry_hash())
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertNotIn("feature/F/1", self.heads())
+        # remote deletion is not implemented yet: reported as skipped, never as done
+        self.assertEqual(sha, self.git("rev-parse", "refs/heads/feature/F/1", cwd=self.origin))
+        results = {e["kind"]: e["result"] for e in self.log_lines()}
+        self.assertEqual({"local_branch": "deleted", "remote_branch": "skipped"}, results)
+        self.assertRegex(r.stdout, r"deleted .*local_branch feature/F/1")
+        self.assertRegex(r.stdout, r"skipped .*remote_branch feature/F/1")
+
+    def test_rerun_reports_nothing_left(self):
+        self.merged_task(1)
+        self.configure(cleanup={"delete_local_branch": True})
+        r = self.cli("--expect", self.dry_hash())
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        before, logged = self.refs(), self.log_lines()
+        r = self.cli("--expect", self.dry_hash())
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"gone .*local_branch feature/F/1")
+        self.assertNotIn("deleted", r.stdout)
+        self.assertEqual(before, self.refs())
+        self.assertEqual([], [e for e in self.log_lines()[len(logged):] if e["result"] == "deleted"])
+
+    def test_changed_plan_deletes_nothing(self):
+        self.merged_task(1)
+        self.merged_task(2)
+        self.configure(cleanup=ALL_ON)
+        digest = self.dry_hash()
+        self.git("switch", "-q", "feature/F/1")
+        self.commit("after the dry run")
+        self.git("switch", "-q", self.base)
+        before = self.refs()
+        r = self.cli("--expect", digest)
+        self.assertEqual(3, r.returncode, r.stdout + r.stderr)
+        self.assertEqual(before, self.refs())
+        self.assertEqual([], self.log_lines())
+
+    def test_failed_read_on_replan_exits_1_not_changed(self):
+        self.merged_task(1)
+        self.merged_task(2)
+        self.configure(cleanup={"delete_local_branch": True})
+        digest = self.dry_hash()
+        self.env["GH_TOKEN"] = "s3cret-token"
+        self.ws_values["github.token_cmd"] = "echo s3cret-token"
+        self.gh_cfg["fail"] = {"pr view 11": "HTTP 401: bad credentials $TOKEN"}
+        before = self.refs()
+        r = self.cli("--expect", digest)
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertIn("HTTP 401", r.stderr)
+        self.assertNotIn("changed since", r.stderr)
+        self.assertEqual(before, self.refs())
+        entries = self.log_lines()
+        self.assertEqual([("1", "failed")], [(e["task"], e["result"]) for e in entries])
+        self.assertIn("HTTP 401", entries[0]["error"])
+        self.assertNotIn("s3cret", r.stdout + r.stderr + (self.fdir / "cleanup.log").read_text())
+
+    def test_expect_with_failed_pr_read_exits_1(self):
+        self.merged_task(1)
+        self.merged_task(2)
+        self.configure(cleanup={"delete_local_branch": True})
+        self.gh_cfg["fail"] = {"pr view 11": "HTTP 502"}
+        dry = self.cli("--dry-run")  # exits 1, so not dry_hash()
+        self.assertEqual(1, dry.returncode, dry.stdout + dry.stderr)
+        r = self.cli("--expect", dry.stdout.split()[-1])
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertIn("feature/F/1", self.heads())
+        self.assertNotIn("feature/F/2", self.heads())
+        self.assertEqual({"1": "skipped", "2": "deleted"}, {e["task"]: e["result"] for e in self.log_lines()})
+
+    def test_expect_with_failed_deletion_exits_1(self):
+        self.merged_task(1)
+        self.configure(cleanup={"delete_local_branch": True})
+        digest = self.dry_hash()
+        (self.repo / ".git" / "refs" / "heads" / "feature" / "F" / "1.lock").touch()
+        r = self.cli("--expect", digest)
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertIn("feature/F/1", self.heads())
+        self.assertEqual(["failed"], [e["result"] for e in self.log_lines()])
+
+    def test_lock_error_is_refused(self):
+        self.merged_task(1)
+        self.configure(cleanup=ALL_ON)
+        digest = self.dry_hash()
+        (self.fdir / ".run").write_text("not a folder")
+        r = self.cli("--expect", digest)
+        self.assertEqual(2, r.returncode, r.stdout + r.stderr)
+        self.assertIn("cannot lock", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("feature/F/1", self.heads())
+
+    def test_execute_refused_per_agent_marker(self):
+        self.merged_task(1)
+        self.configure(cleanup=ALL_ON)
+        digest = self.dry_hash()
+        before = self.refs()
+        for name in AGENT_VARS:
+            with self.subTest(name):
+                self.env[name] = "1"
+                try:
+                    r = self.cli("--expect", digest)
+                    self.assertEqual(2, r.returncode, r.stdout + r.stderr)
+                    self.assertIn("agent session", r.stderr)
+                    self.assertIn(name, r.stderr)
+                    self.assertEqual(before, self.refs())
+                    self.assertEqual(digest, self.dry_hash())
+                    self.assertEqual(name, flowy_cleanup.agent_session(self.env))
+                finally:
+                    del self.env[name]
+        self.assertIsNone(flowy_cleanup.agent_session(self.env))
+
+    def test_flowy_agent_selector_not_refused(self):
+        self.merged_task(1)
+        self.configure(cleanup=ALL_ON)
+        self.env["FLOWY_AGENT"] = "codex"
+        self.assertIsNone(flowy_cleanup.agent_session(self.env))
+        r = self.cli("--expect", self.dry_hash())
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertNotIn("feature/F/1", self.heads())
+
+    def test_state_writes_not_blocked_during_cleanup(self):
+        self.merged_task(1)
+        self.configure(cleanup=ALL_ON)
+        digest = self.dry_hash()
+        self.gh_cfg["hang"] = "pr view"
+        self.save()
+        command = [SCRIPT, str(self.fdir), "cleanup", "--expect", digest]
+        release = self.fake / "release"
+        first = subprocess.Popen(command, cwd=self.tmp, env=self.env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 30
+            while not (self.fake / "hanging").exists():
+                self.assertIsNone(first.poll(), "cleanup ended before it reached gh")
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.02)
+            r = subprocess.run([SCRIPT, str(self.fdir), "task", "1", "note=x"], cwd=self.tmp, env=self.env,
+                               capture_output=True, text=True, timeout=20)
+            self.assertEqual(0, r.returncode, r.stderr)
+            self.assertEqual("x", json.loads((self.fdir / "state.json").read_text())["tasks"]["1"]["note"])
+            r = subprocess.run(command, cwd=self.tmp, env=self.env, capture_output=True, text=True, timeout=20)
+            self.assertEqual(2, r.returncode, r.stdout + r.stderr)
+            self.assertIn("feature is busy", r.stderr)
+            self.assertIn("feature/F/1", self.heads())
+        finally:
+            release.touch()
+            out, err = first.communicate(timeout=60)
+        self.assertEqual(0, first.returncode, out + err)
+        self.assertNotIn("feature/F/1", self.heads())
+
+
+class ExecuteTest(ExecuteCase):
+    def test_log_line_per_action_with_sha_redacted(self):
+        deleted = self.merged_task(1)
+        kept = self.merged_task(2)
+        self.gh_cfg["open"] = [{"number": 99, "headRefName": "feature/F/2", "baseRefName": "epic/F"}]
+        failed = self.merged_task(3)
+        settings = self.settings(delete_local_branch=True)
+        deps = self.deps()
+        real = deps.git
+
+        def git(argv):
+            if argv[0] == "update-ref" and "refs/heads/feature/F/3" in argv:
+                return 128, "", "fatal: https://x-access-token:s3cret-token@github.com/o/r s3cret-token"
+            return real(argv)
+
+        deps.git = git
+        planned = self.plan(settings, deps)
+        log = flowy_cleanup.open_log(self.fdir, secrets=("s3cret-token",))
+        results = flowy_cleanup.execute(self.fdir, planned, deps, log)
+        self.assertEqual(["deleted", "skipped", "failed"], [r.result for r in results], results)
+        self.assertNotIn("feature/F/1", self.heads())
+        self.assertIn("feature/F/2", self.heads())
+        self.assertIn("feature/F/3", self.heads())
+        entries = self.log_lines()
+        self.assertEqual([("1", "local_branch", "feature/F/1", "deleted", deleted),
+                          ("2", "local_branch", "feature/F/2", "skipped", kept),
+                          ("3", "local_branch", "feature/F/3", "failed", failed)],
+                         [(e["task"], e["kind"], e["target"], e["result"], e["sha"]) for e in entries])
+        for entry in entries:
+            stamp = datetime.datetime.fromisoformat(entry["ts"].replace("Z", "+00:00"))
+            self.assertEqual(datetime.timedelta(0), stamp.utcoffset(), entry)
+        self.assertNotIn("s3cret", (self.fdir / "cleanup.log").read_text())
+
+    def test_log_append_only_and_write_failure(self):
+        self.merged_task(1)
+        settings = self.settings(delete_local_branch=True)
+        path = self.fdir / "cleanup.log"
+        old = '{"old": 1}\n'
+        path.write_text(old)
+        deps = self.deps()
+        flowy_cleanup.execute(self.fdir, self.plan(settings, deps), deps, flowy_cleanup.open_log(self.fdir))
+        text = path.read_text()
+        self.assertTrue(text.startswith(old), text)
+        self.assertEqual(2, len(text.splitlines()), text)
+
+        self.merged_task(2)
+        path.unlink()
+        path.mkdir()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            results = flowy_cleanup.execute(self.fdir, self.plan(settings, deps), deps,
+                                            flowy_cleanup.open_log(self.fdir))
+        self.assertIn("cleanup.log", err.getvalue())
+        self.assertEqual(["deleted"], [r.result for r in results if r.item.task == "2"], results)
+        self.assertNotIn("feature/F/2", self.heads())
+
+    def test_size_change_keeps_hash(self):
+        self.merged_task(1)
+        settings = self.settings()
+        scratch = [self.repo / "untracked.bin", self.fdir / "notes.bin"]
+        for path in scratch:
+            path.write_bytes(b"x")
+        first = self.plan(settings).hash
+        for path in scratch:
+            path.write_bytes(b"x" * 100_000)
+        self.assertEqual(first, self.plan(settings).hash)
+
+    def test_moved_or_checked_out_after_plan_is_kept(self):
+        self.merged_task(1)
+        self.merged_task(2)
+        settings = self.settings(delete_local_branch=True)
+        deps = self.deps()
+        planned = self.plan(settings, deps)
+        self.git("switch", "-q", "feature/F/1")
+        moved = self.commit("after the plan")
+        self.git("switch", "-q", self.base)
+        self.git("worktree", "add", "-q", str(self.tmp / "wt"), "feature/F/2")
+        results = flowy_cleanup.execute(self.fdir, planned, deps, flowy_cleanup.open_log(self.fdir))
+        self.assertEqual(["failed", "skipped"], [r.result for r in results], results)
+        self.assertIn("checked out", results[1].error)
+        self.assertEqual(moved, self.git("rev-parse", "feature/F/1"))
+        self.assertIn("feature/F/2", self.heads())
+
+    def test_symbolic_branch_keeps_its_target(self):
+        sha = self.merged_task(1)
+        self.git("branch", "keep", sha)
+        self.git("symbolic-ref", "refs/heads/feature/F/1", "refs/heads/keep")
+        self.assertEqual(sha, self.git("rev-parse", "refs/heads/keep"))
+        settings = self.settings(delete_local_branch=True)
+        deps = self.deps()
+        flowy_cleanup.execute(self.fdir, self.plan(settings, deps), deps, flowy_cleanup.open_log(self.fdir))
+        self.assertEqual(sha, self.git("rev-parse", "refs/heads/keep"))
+        self.assertNotIn("feature/F/1", self.heads())
+
+    def test_rebased_or_bisected_branch_counts_as_checked_out(self):
+        self.merged_task(1)
+        self.merged_task(2)
+        settings = self.settings(delete_local_branch=True)
+        deps = self.deps()
+        planned = self.plan(settings, deps)
+        rebasing, bisecting = self.tmp / "wt1", self.tmp / "wt2"
+        self.git("worktree", "add", "-q", str(rebasing), "feature/F/1")
+        with self.assertRaises(RuntimeError):  # stops at the exec, on a detached HEAD
+            self.git("rebase", "-q", "--exec", "false", "HEAD~1", cwd=rebasing)
+        self.git("worktree", "add", "-q", str(bisecting), "feature/F/2")
+        self.git("bisect", "start", cwd=bisecting)
+        self.git("switch", "-q", "--detach", cwd=bisecting)
+        self.assertNotIn("branch refs/heads/feature/", self.git("worktree", "list", "--porcelain"))
+        results = flowy_cleanup.execute(self.fdir, planned, deps, flowy_cleanup.open_log(self.fdir))
+        self.assertEqual(["skipped", "skipped"], [r.result for r in results], results)
+        self.assertEqual(["blocked", "blocked"], [i.action for i in self.plan(settings, deps).items])
+        self.assertLessEqual({"feature/F/1", "feature/F/2"}, set(self.heads()))
+
+    def test_already_gone_at_deletion_is_gone(self):
+        self.merged_task(1)
+        self.task(2, "feature/F/1", pr=11)
+        settings = self.settings(delete_local_branch=True)
+        deps = self.deps()
+        results = flowy_cleanup.execute(self.fdir, self.plan(settings, deps), deps,
+                                        flowy_cleanup.open_log(self.fdir))
+        self.assertEqual(["deleted", "gone"], [r.result for r in results], results)
 
 
 if __name__ == "__main__":

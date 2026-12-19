@@ -20,9 +20,9 @@ AGENT_VARS = ("CLAUDECODE", "CODEX_SANDBOX", "CODEX_THREAD_ID", "FLOWY_AGENT_SES
 ALL_ON = {"delete_worktree": True, "delete_local_branch": True, "delete_remote_branch": True}
 
 # data-driven from gh.json: {"default_branch": b, "prs": {n: {...}}, "open": [{number, headRefName, baseRefName}],
-# "protected": [b], "fail": {"<substring of the joined args>": stderr, "$TOKEN" is replaced by GH_TOKEN}}
+# "protected": [b], "hang": "<substring>" (waits for the file `release`), "fail": {"<substring of the joined args>": stderr, "$TOKEN" is replaced by GH_TOKEN}}
 FAKE_GH = """#!/usr/bin/env python3
-import json, os, subprocess, sys, urllib.parse
+import json, os, subprocess, sys, time, urllib.parse
 d = os.environ["FAKE_DIR"]
 args = sys.argv[1:]
 with open(os.path.join(d, "gh.log"), "a") as f:
@@ -32,6 +32,11 @@ if os.environ.get("GH_HOST", "github.com") != "github.com":
     sys.exit(1)
 cfg = json.load(open(os.path.join(d, "gh.json")))
 joined = " ".join(args)
+if cfg.get("hang") and cfg["hang"] in joined:
+    open(os.path.join(d, "hanging"), "w").close()
+    deadline = time.time() + 30
+    while not os.path.exists(os.path.join(d, "release")) and time.time() < deadline:
+        time.sleep(0.02)
 for key, message in cfg.get("fail", {}).items():
     if joined.endswith(key[:-1]) if key.endswith("$") else key in joined:
         print(message.replace("$TOKEN", os.environ.get("GH_TOKEN", "")), file=sys.stderr)
