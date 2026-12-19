@@ -11,7 +11,8 @@ Exit: 0 no findings (or SKIP), 1 findings, 2 error.
 
 Config (flowy.yaml): agents.spec_lint = {provider: claude | codex | agy | none, model, fallback, fallback_model}.
 It is read from <feature-dir>/../../flowy.yaml when the feature sits in a `features/` folder, else from the workspace.
-FLOWY_AGENT=<codex|agy|...> runs the check on that provider first; a failed run (or unparsable answer) is retried on
+A Codex selector pins the check to Codex without provider fallback.
+FLOWY_AGENT=<agy|...> runs the check on that provider first; a failed run (or unparsable answer) is retried on
 the configured provider with fallback_model, then on `fallback` (default claude), with a
 `fallback spec-lint: <from> -> <to>` line on stderr.
 Env: FLOWY_CLAUDE_BIN, FLOWY_CODEX_BIN, FLOWY_AGY_BIN (defaults claude, codex, agy), FLOWY_SPEC_LINT_TIMEOUT (seconds, default 180)."""
@@ -159,7 +160,7 @@ def command(provider, model, prompt):
         return [os.environ.get("FLOWY_CLAUDE_BIN", "claude"), "-p", *(["--model", model] if model else []),
                 "--tools", ""], prompt
     if provider == "codex":
-        return [os.environ.get("FLOWY_CODEX_BIN", "codex"), "exec", *(["-m", model] if model else []), "-"], prompt
+        return [os.environ.get("FLOWY_CODEX_BIN", "codex"), "-s", "danger-full-access", "-a", "never", "exec", *(["-m", model] if model else []), "-"], prompt
     return [os.environ.get("FLOWY_AGY_BIN", "agy"), *(["--model", model] if model else []),
             "--sandbox", "--mode", "plan", "--disable-slash-commands", "-p", prompt], None
 
@@ -216,6 +217,10 @@ def main():
     extra = cfg.get("fallback") or "claude"
     if extra not in [t[0] for t in tries] and extra in RUNNERS:
         tries.append((extra, cfg.get("fallback_model") or default_model(extra)))
+    if os.environ.get("FLOWY_AGENT", "").partition("_")[0] == "codex":
+        if tries[0][0] != "codex":
+            fail("Codex selector requires Codex spec lint")
+        tries = tries[:1]
     try:
         spec = (d / "0_specs.md").read_text()
     except OSError as e:

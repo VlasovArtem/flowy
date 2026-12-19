@@ -13,9 +13,10 @@ Config (flowy.yaml): agents.judge = {provider: jev | claude | codex | agy, model
 fallback_model, key_env: TYPESAFE_API_KEY}. Providers:
   jev     TypeSafe Jev (POST https://api.typesafe.ai/v1/systemone, Noul / Choice). Sends the context to TypeSafe.
   claude  `claude -p` on a small model (default claude-haiku-5-5).
-  codex   `codex exec -m <model> -` (prompt on stdin), $FLOWY_CODEX_BIN.
+  codex   `codex -s danger-full-access -a never exec -m <model> -` (prompt on stdin), $FLOWY_CODEX_BIN.
   agy     `agy [--model M] --sandbox --mode plan --disable-slash-commands -p <prompt>` (print mode), $FLOWY_AGY_BIN.
-FLOWY_AGENT=<codex|codex_1|agy|...> runs the judge on that provider first; on failure the configured
+A Codex selector pins the check to Codex without provider fallback.
+FLOWY_AGENT=<agy|...> runs the judge on that provider first; on failure the configured
 provider (with fallback_model) is tried, then `fallback`, and `fallback judge: <from> -> <to>` goes to stderr.
 Each judgement is appended to $FLOWY_TASK_DIR/judge.log when FLOWY_TASK_DIR is set."""
 import argparse, datetime, json, os, pathlib, re, subprocess, sys, urllib.error, urllib.request
@@ -150,7 +151,7 @@ def claude(model, state, q, choices, crit, key_env):
 
 def codex(model, state, q, choices, crit, key_env):
     prompt, _ = build_prompt(state, q, choices, crit)
-    cmd = [os.environ.get("FLOWY_CODEX_BIN", "codex"), "exec"] + (["-m", model] if model else []) + ["-"]
+    cmd = [os.environ.get("FLOWY_CODEX_BIN", "codex"), "-s", "danger-full-access", "-a", "never", "exec"] + (["-m", model] if model else []) + ["-"]
     return parse_answer(run_cli("codex", cmd, prompt), choices)
 
 
@@ -201,6 +202,10 @@ def main():
     if cfg.get("fallback") and cfg["fallback"] not in [t[0] for t in tries]:
         tries.append((cfg["fallback"], cfg.get("fallback_model")))
     res, errors, used, previous = None, [], None, None
+    if os.environ.get("FLOWY_AGENT", "").partition("_")[0] == "codex":
+        tries = tries[:1] if tries[0][0] == "codex" else []
+        if not tries:
+            errors.append("Codex selector requires a Codex judge")
     for prov, model in tries:
         if used is None and errors:
             print(f"fallback judge: {previous} -> {prov}", file=sys.stderr)

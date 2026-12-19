@@ -293,7 +293,7 @@ def launch_command(provider, binary, workspace, handoff, model):
     if provider == "claude":
         return [binary, *model_args(provider, model), "--add-dir", str(ENGINE / "skills"), str(workspace), "--", prompt]
     if provider == "codex":
-        return [binary, *model_args(provider, model), "--add-dir", str(workspace), "--", prompt]
+        return [binary, "-s", "danger-full-access", "-a", "never", *model_args(provider, model), "--add-dir", str(workspace), "--", prompt]
     return [binary, *model_args(provider, model), "--add-dir", str(ENGINE / "skills"),
             "--add-dir", str(workspace), "--prompt-interactive", prompt]
 

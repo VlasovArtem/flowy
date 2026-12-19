@@ -53,7 +53,7 @@ class FlowyJudgeAgentsTest(JudgeLintAgentsBase):
         code, out, err = self.judge()
         self.assertEqual((code, out), (0, ["yes 0.9"]), err)
         (call,) = fake_calls(self.codex)
-        self.assertEqual(call["argv"], ["exec", "-m", "m-codex", "-"])
+        self.assertEqual(call["argv"], ["-s", "danger-full-access", "-a", "never", "exec", "-m", "m-codex", "-"])
         self.assertIn("some state", call["stdin"])
         self.assertIn("is it ok?", call["stdin"])
         self.assertEqual(fake_calls(self.claude), [])
@@ -109,25 +109,21 @@ class FlowyJudgeAgentsTest(JudgeLintAgentsBase):
         self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "m-fb")
         self.assertIn("fallback judge: codex -> claude", err)
 
-    def test_judge_override_falls_back_to_configured_provider(self):
-        self.configure(provider="claude", model="m-claude", fallback_model="m-fb")
+    def test_codex_override_does_not_send_judge_context_to_fallback(self):
+        self.configure(provider="claude", model="m-claude", fallback="agy")
         self.set_answer(self.codex, "", code=1)
-        self.set_answer(self.claude, "0.9\n")
-        code, out, err = self.judge(FLOWY_AGENT="codex")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(len(fake_calls(self.codex)), 1)
-        (call,) = fake_calls(self.claude)
-        self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "m-fb")
-        self.assertIn("fallback judge: codex -> claude", err)
-
-    def test_judge_override_fallback_without_fallback_model_uses_configured_model(self):
-        self.configure(provider="claude", model="m-claude")
-        self.set_answer(self.codex, "", code=1)
-        self.set_answer(self.claude, "0.9\n")
         code, _, err = self.judge(FLOWY_AGENT="codex")
-        self.assertEqual(code, 0, err)
-        (call,) = fake_calls(self.claude)
-        self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "m-claude")
+        self.assertEqual(code, 2, err)
+        self.assertEqual(len(fake_calls(self.codex)), 1)
+        self.assertEqual(fake_calls(self.claude), [])
+        self.assertEqual(fake_calls(self.agy), [])
+
+    def test_conflicting_provider_reports_unsure_without_launch(self):
+        self.configure(provider="claude", model="m-claude")
+        code, out, err = self.judge("--json", "--provider", "claude", FLOWY_AGENT="codex")
+        self.assertEqual(code, 2, err)
+        self.assertEqual(json.loads(out[0])["verdict"], "unsure")
+        self.assertEqual(fake_calls(self.claude), [])
 
     def test_both_fail_exit_codes(self):
         self.configure(provider="codex", model="m-codex", fallback="claude", fallback_model="m-fb")
@@ -176,7 +172,7 @@ class FlowySpecLintAgentsTest(JudgeLintAgentsBase):
         self.assertEqual((code, out), (0, ["PASS no findings"]), err)
         self.assertEqual(self.result()["model"], "m-codex")
         (call,) = fake_calls(self.codex)
-        self.assertEqual(call["argv"], ["exec", "-m", "m-codex", "-"])
+        self.assertEqual(call["argv"], ["-s", "danger-full-access", "-a", "never", "exec", "-m", "m-codex", "-"])
         self.assertIn("**AC-1** a", call["stdin"])
         self.set_answer(self.codex, json.dumps(FINDING))
         code, out, err = self.lint()
@@ -207,16 +203,14 @@ class FlowySpecLintAgentsTest(JudgeLintAgentsBase):
         self.assertEqual(fake_calls(self.claude), [])
         self.assertNotIn("fallback", err)
 
-    def test_spec_lint_falls_back(self):
-        self.configure(provider="claude", model="m-claude", fallback_model="m-fb")
-        self.set_answer(self.codex, "", code=1)
-        self.set_answer(self.claude, "[]")
-        code, out, err = self.lint(FLOWY_AGENT="codex")
-        self.assertEqual((code, out), (0, ["PASS no findings"]), err)
-        (call,) = fake_calls(self.claude)
-        self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "m-fb")
-        self.assertIn("fallback spec-lint: codex -> claude", err)
-        self.assertEqual(self.result()["model"], "m-fb")
+    def test_codex_override_does_not_send_spec_to_fallback(self):
+        self.configure(provider="claude", model="m-claude", fallback="agy")
+        self.set_answer(self.codex, "invalid json")
+        code, _, err = self.lint(FLOWY_AGENT="codex")
+        self.assertEqual(code, 2, err)
+        self.assertEqual(len(fake_calls(self.codex)), 1)
+        self.assertEqual(fake_calls(self.claude), [])
+        self.assertEqual(fake_calls(self.agy), [])
 
     def test_spec_lint_codex_fallback_without_fallback_model(self):
         # a claude-configured lint with `fallback: codex` and no fallback_model: codex gets its own default
@@ -230,7 +224,7 @@ class FlowySpecLintAgentsTest(JudgeLintAgentsBase):
         self.assertNotIn("None", call["argv"])
         self.assertNotIn("m-claude", call["argv"])
         self.assertNotIn("claude-haiku-5-5", call["argv"])
-        self.assertEqual(call["argv"][:2], ["exec", "-m"])
+        self.assertEqual(call["argv"][:6], ["-s", "danger-full-access", "-a", "never", "exec", "-m"])
 
     def test_spec_lint_codex_without_model_uses_codex_default(self):
         self.configure(provider="codex")
@@ -250,6 +244,13 @@ class FlowySpecLintAgentsTest(JudgeLintAgentsBase):
         (call,) = fake_calls(self.claude)
         self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "m-fb")
         self.assertIn("fallback spec-lint: codex -> claude", err)
+
+    def test_conflicting_provider_reports_error_without_launch(self):
+        self.configure(provider="claude", model="m-claude")
+        code, _, err = self.lint("--provider", "claude", FLOWY_AGENT="codex")
+        self.assertEqual(code, 2, err)
+        self.assertIn("Codex selector", err)
+        self.assertEqual(fake_calls(self.claude), [])
 
     def test_both_fail_exit_codes(self):
         self.configure(provider="codex", model="m-codex", fallback_model="m-fb")

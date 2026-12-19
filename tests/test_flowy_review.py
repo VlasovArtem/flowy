@@ -414,14 +414,13 @@ class FlowyReviewRunTest(unittest.TestCase):
         # a level the agent map does not name keeps the agent default
         self.assertEqual(self.agent_profile("standard", cfg, {"FLOWY_AGENT": "codex"}), ("codex-only", "codex"))
 
-    def test_review_unknown_profile_falls_back(self):
+    def test_missing_codex_profile_does_not_launch_mixed_review(self):
         r, summary = self.run_real("--level", "standard",
                                    **self.agent_env(FLOWY_AGENT="codex", STUB_BAD_PROFILES="codex-only"))
-        self.assert_ok(r, summary)
-        self.assertEqual(self.profiles_used(), ["codex-only", "comprehensive"])
-        self.assertEqual(summary["profile"], "comprehensive")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.profiles_used(), ["codex-only"])
+        self.assertEqual(summary["profile"], "codex-only")
         self.assertIn("codex-only", r.stderr)
-        self.assertIn("comprehensive", r.stderr)
 
     def test_review_no_override_unchanged(self):
         r, summary = self.run_real("--level", "standard", **self.agent_env())
