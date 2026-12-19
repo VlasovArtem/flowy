@@ -186,7 +186,15 @@ class ActivationTest(BoardCase):
             offsets = {key: (2, row_y(table(app), key)) for key in inert}
             if table(app).show_header:
                 offsets["column header"] = (2, 0)
-            offsets["empty area"] = (2, table(app).region.height - 2)
+            t = table(app)
+            below = row_y(t, keys(app)[-1]) + t.ordered_rows[-1].height
+            if below < t.region.height:
+                offsets["below the rows"] = (2, below)
+            right = column_x(t, len(t.ordered_columns)) + 1
+            if right < t.region.width:
+                offsets["right of the columns"] = (right, row_y(t, second))
+            if cls is not WorkspacesScreen:  # its table is exactly as large as its rows and columns
+                self.assertTrue({"below the rows", "right of the columns"} & set(offsets), "no empty area to click")
             opened.reset_mock()
             for name, offset in offsets.items():
                 with self.subTest(screen=cls.__name__, click=name):

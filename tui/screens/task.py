@@ -12,7 +12,7 @@ from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, HorizontalScroll, VerticalScroll
+from textual.containers import Horizontal, HorizontalScroll, Vertical, VerticalScroll
 from textual.widgets import Footer, OptionList, Static
 from textual.widgets.option_list import Option
 
@@ -23,7 +23,7 @@ from board_links import esc
 from board_model import DEFAULT_STALE_AFTER, LABEL, TIMELINE, task_cost, task_graph, task_is_stale, timeline
 from theme import BLUE, DIM, GREEN, YELLOW
 
-from .base import FeatureScreenBase, HeaderBar, repo_name, rich_text, session_cell
+from .base import ClickAction, FeatureScreenBase, HeaderBar, repo_name, rich_text, session_cell
 from .change_plan import has_number, record_request, report, send_request
 from .close import CloseDialog, fresh_tasks
 from .confirm import ConfirmDialog
@@ -97,7 +97,11 @@ class TaskScreen(FeatureScreenBase):
                     yield Static("", classes="step")
             with Horizontal(id="boxes"):
                 yield Static("", id="facts")
-                yield Static("", id="files")
+                with Vertical(id="files"):
+                    yield Static(rich_text(f"[b {DIM}]FILES[/]"))
+                    for key, (name, _title) in FILES.items():
+                        yield ClickAction(f"view('{name}')", rich_text(f"[b]{key}[/]  {name}"))
+                    yield ClickAction("diff", id="diff-line")
             yield Static("", id="deps_text")
             yield OptionList(id="deps")
             yield Static("", id="note")
@@ -125,9 +129,7 @@ class TaskScreen(FeatureScreenBase):
             widget.update(text)
             widget.set_class(state == "current", "-now")
         self.box("#facts", self.facts(task))
-        self.box("#files", [f"[b {DIM}]FILES[/]",
-                            *(f"[b]{key}[/]  {name}" for key, (name, _title) in FILES.items()),
-                            f"[b]d[/]  diff [{DIM}]· origin/{esc(task.get('base') or 'master')}…branch[/]"])
+        self.box("#diff-line", [f"[b]d[/]  diff [{DIM}]· origin/{esc(task.get('base') or 'master')}…branch[/]"])
         self.show_deps()
         note = self.query_one("#note", Static)
         note.display = bool(task.get("note"))

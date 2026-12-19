@@ -23,7 +23,8 @@ from board_model import (DEFAULT_STALE_AFTER, LABEL, feature_group, feature_head
                          stage_cell, task_graph, task_group, task_order)
 from theme import DIM, GREEN, RED, YELLOW
 
-from .base import (GROUP_COLOR, BoardScreen, FeatureScreenBase, GroupedTable, HeaderBar, group_heading,
+from .actions import ActionsDialog
+from .base import (GROUP_COLOR, BoardScreen, ClickAction, FeatureScreenBase, GroupedTable, HeaderBar, group_heading,
                    orchestrator_session, repo_name, rich_text, session_cell)
 from .change_plan import ChangePlanDialog, has_number, report, send_request
 from .cleanup import NOT_WRITTEN, CleanupDialog
@@ -144,6 +145,7 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         border: round $panel; }}
     #chips {{ height: auto; padding: 0 1; }}
     #chips > Static {{ width: auto; padding: 0 1; border: round $panel; }}
+    FeatureScreen #hint {{ height: 1; text-wrap: nowrap; text-overflow: ellipsis; }}
     #change {{ height: auto; margin: 0 1; padding: 0 1; border: round {GREEN}; }}
     """
     BINDINGS = [
@@ -168,6 +170,7 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         Binding("c", "cleanup", "Cleanup", show=False),
         Binding("L", "view_log", "Cleanup log", show=False),
         Binding("q", "app.quit", "Quit", show=False),
+        Binding("m", "actions", "Actions", show=False),
     ]
 
     BUSY_RETRY = 5.0  # seconds before `--status` is tried again while another cleanup holds the feature
@@ -188,9 +191,10 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
                 yield Static(rich_text(f"[{DIM}]{name}[/]"))
                 yield Static("", id=f"card-{name}")
         with ItemGrid(id="chips", min_column_width=27):
+            actions = self.key_actions()
             for key, label in CHIPS:
-                yield Static(rich_text(f"[b]{key}[/] {label}"))
-        yield Static(Text(HINT), id="hint")
+                yield ClickAction(actions[key], rich_text(f"[b]{key}[/] {label}"))
+        yield ClickAction("actions", Text(f"m Actions · {HINT}"), id="hint")
         yield Static("", id="cleanup-settings", markup=False)
         yield GroupedTable("Open task")
         yield Static("", id="detail")
@@ -355,6 +359,18 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         return Text.assemble(head, question, tail)
 
     # ---------- actions ----------
+    def key_actions(self) -> dict[str, str]:
+        return {b.key: b.action for b in self.BINDINGS}
+
+    def action_actions(self) -> None:
+        actions = self.key_actions()
+
+        async def chosen(action: str | None) -> None:
+            if action:
+                await self.run_action(action)
+
+        self.app.push_screen(ActionsDialog([(key, label, actions[key]) for key, label in CHIPS]), chosen)
+
     def action_open(self) -> None:
         cur = self.current()
         if cur:

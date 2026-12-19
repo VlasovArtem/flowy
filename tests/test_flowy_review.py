@@ -115,7 +115,7 @@ class FlowyReviewRunTest(unittest.TestCase):
         self.summary_path = self.task_dir / ".run" / "revmux-r1.json"
 
     def stub_environ(self, **stub_env):
-        env = {k: v for k, v in os.environ.items() if not k.startswith("STUB_")}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("STUB_") and k != "FLOWY_AGENT"}
         env["FLOWY_REVMUX_BIN"] = str(self.stub)
         env["PATH"] = f"{self.fake_bin}{os.pathsep}{env['PATH']}"
         env["STUB_AGTERM_LOG"] = str(self.agterm_log)
