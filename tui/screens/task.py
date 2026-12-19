@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import subprocess
 import threading
 
@@ -31,20 +32,18 @@ from .start import REFUSED, StartDialog
 FILES = {"p": ("0_plan.md", "plan"), "r": ("review.md", "review"), "o": ("result.md", "result"),
          "l": ("log.md", "log")}
 NEXT = {"todo": "press s to start the task, or start it from the feature's orchestrator",
-        "implementation": "wait for the implementer; l shows the log",
+        "implementation": "wait for the implementer; l shows the log; s to continue if its session is gone",
         "ai-review": "wait for the reviewers; r shows the review",
         "pr-review": "review the PR (u), then merge it",
         "testing": "test the change, then merge",
         "release-ready": "merge the PR (u), then release the feature",
         "merged": "release the feature",
         "released": "nothing, the task is released",
-        "failed": "read the log (l) and the note, then retry or close, or s to start it again",
-        "blocked": "answer what the task waits for",
-        "stalled": "check the session (j) and resume the task, or s to start it again",
+        "failed": "read the log (l) and the note, then retry or close, or s to continue",
+        "blocked": "answer what the task waits for, or s to continue",
+        "stalled": "check the session (j) and resume the task, or s to continue",
         "closed": "nothing, the task is closed"}
 
-# refused whether or not the task is running; the rest of REFUSED is checked after the running check
-FINISHED = ("pr-review", "testing", "release-ready", "merged", "released", "closed")
 DUPLICATE = "start already requested"
 
 # held from the running check and the shared-folder check until the request is recorded, so two starts cannot both pass them
@@ -322,26 +321,26 @@ class TaskScreen(FeatureScreenBase):
     def action_start(self) -> None:
         self.reload()
         stage = self.task().get("stage") or "todo"
-        if stage in FINISHED:
+        if stage in REFUSED:
             self.warn(f"cannot start: task is {stage}")
         elif self._starting:
             self.warn("start already running")
         else:
             self._starting = True  # until the checks and the gate answer
-            self._gate_start(self.st, stage)
+            self._gate_start(self.st)
 
     @work(thread=True)
-    def _gate_start(self, st: dict, stage: str) -> None:
+    def _gate_start(self, st: dict) -> None:
         """The running check and the start gate (it may write state), then the dialog; a refusal is only shown."""
         running, why = None, ""
         try:
             running = self.running_state(st)
             if running:
                 why = self.running_refusal(running)
-            elif stage in REFUSED:
-                why = f"cannot start: task is {stage}"
             elif not has_number(self.n):
                 why = "start: task has no number"
+            elif any(re.fullmatch(rf"q-{self.n}-\d+", str(need.get("id"))) for need in st.get("needs") or []):
+                why = "answer its question in the Inbox first"
             elif rid := self.open_start():
                 why = f"start already requested ({rid})"
             else:
