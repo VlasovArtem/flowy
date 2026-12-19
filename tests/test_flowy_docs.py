@@ -229,5 +229,31 @@ class DocsTest(unittest.TestCase):
                 self.assertRegex(path.read_text(), r"flowy-task-step[^\n]*\bred\b|`red`")
 
 
+    # resume-agent-flags AC-11
+    def test_docs_name_flags(self):
+        config_doc = section((ROOT / "docs" / "config.md").read_text(), "\n## Resume a feature\n", "\n## ")
+        resume_skill = (ROOT / "skills" / "flowy-resume" / "SKILL.md").read_text()
+        for name, text in (("docs/config.md", config_doc), ("flowy-resume skill", resume_skill)):
+            for flag in ("--agent", "--orchestrator-agent", "--list-agents"):
+                with self.subTest(doc=name, flag=flag):
+                    self.assertRegex(text, re.escape(flag) + r"(?![\w-])")
+            with self.subTest(doc=name, default="--agent"):
+                self.assertRegex(text, r"(?i)--orchestrator-agent[^\n]{0,200}?\bdefaults?\b[^\n]{0,40}?--agent(?![\w-])")
+
+    def test_completion_orchestrator_agent(self):
+        text = (ROOT / "completions" / "_flowy").read_text()
+        resume = section(text, "\n    resume)", ";;")
+        self.assertRegex(resume, r"'--orchestrator-agent=\[[^\]]+\]:[^:']+:_flowy_resume_agents'")
+
+    def test_changelog_unreleased(self):
+        text = (ROOT / "CHANGELOG.md").read_text()
+        self.assertRegex(text, r"(?m)^## Unreleased$")
+        self.assertLess(text.index("## Unreleased"), text.index("## 0.10.0"))
+        entry = section(text, "## Unreleased", "\n## ")
+        for flag in ("--agent", "--orchestrator-agent"):
+            with self.subTest(flag):
+                self.assertRegex(entry, re.escape(flag) + r"(?![\w-])")
+
+
 if __name__ == "__main__":
     unittest.main()
