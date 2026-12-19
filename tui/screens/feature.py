@@ -1,6 +1,8 @@
 """The Feature screen: its tasks grouped Failed / Active / Merged, and sync now."""
 from __future__ import annotations
 
+import functools
+import pathlib
 import subprocess
 import time
 
@@ -14,6 +16,7 @@ from textual.widgets import Footer, Static
 import agterm
 import board_links
 import board_sync
+import flowy_cleanup
 from board_links import esc
 from board_model import (DEFAULT_STALE_AFTER, LABEL, feature_group, feature_header, needs_for, open_needs,
                          stage_cell, task_graph, task_group, task_order)
@@ -22,28 +25,51 @@ from theme import DIM, GREEN, RED, YELLOW
 from .base import (GROUP_COLOR, BoardScreen, FeatureScreenBase, GroupedTable, HeaderBar, group_heading,
                    orchestrator_session, repo_name, rich_text, session_cell)
 from .change_plan import ChangePlanDialog, has_number, report, send_request
-from .close import CloseDialog
+from .cleanup import CleanupDialog
+from .close import TIMEOUT, CloseDialog, failure, run_state
 from .deps import DepsScreen
 from .task import TaskScreen
 
 GROUPS = {"failed": ("✕", "FAILED / ◆ BLOCKED / ⧖ STALLED", RED), "active": ("▶", "ACTIVE", GREEN),
           "merged": ("✓", "MERGED", YELLOW), "hidden": ("✕", "CLOSED", DIM)}
-HINT = "p plan · s specs · S sync now · a add task · e revise plan · f orchestrator · R release · D deps · x close task · X close feature"
+HINT = ("p plan · s specs · S sync · a add · e revise · f orch · R release · D deps · x close task · X close feature"
+        " · c cleanup · L log")
 
 
 CHIPS = (("p", "review plan"), ("s", "specs"), ("S", "sync now"), ("a", "add task"), ("e", "revise plan"),
-         ("f", "orchestrator session"), ("R", "release"), ("D", "dependencies"), ("x", "close task"), ("X", "close feature"))
-CARD = ("issue", "orchestrator", "tasks", "cost", "phase", "updated")
+         ("f", "orchestrator session"), ("R", "release"), ("D", "dependencies"), ("x", "close task"), ("X", "close feature"),
+         ("c", "cleanup"), ("L", "log"))
+CARD = ("issue", "orchestrator", "tasks", "cost", "phase", "cleanup", "updated")
 SHORT = 30  # below this height, or on a narrow terminal, the chips collapse to one hint line
 
 
+@functools.lru_cache(maxsize=32)
+def _load_settings(fdir: pathlib.Path, _stamp: int | None):
+    try:
+        text = (fdir.parent.parent / "flowy.yaml").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        text = ""
+    # without the section these are the defaults: no yq process on the UI thread
+    return flowy_cleanup.load_settings(fdir) if "cleanup" in text else flowy_cleanup.Settings()
+
+
+def cleanup_settings(fdir: pathlib.Path):
+    """The workspace's cleanup settings, read again only after flowy.yaml changed."""
+    try:
+        stamp = (fdir.parent.parent / "flowy.yaml").stat().st_mtime_ns
+    except OSError:
+        stamp = None
+    return _load_settings(fdir, stamp)
+
+
 class FeatureScreen(FeatureScreenBase, BoardScreen):
-    COLUMNS = ("", "#", "Task", "Stage", "Deps", "Ready", "PR", "Issue", "Session")
+    COLUMNS = ("", "#", "Task", "Stage", "Deps", "Ready", "PR", "Issue", "Session", "Cleanup")
     TITLE_COLUMN = 2
     CSS = f"""
-    FeatureScreen #title, FeatureScreen #hint {{ height: auto; padding: 0 1; }}
+    FeatureScreen #title, FeatureScreen #hint, FeatureScreen #cleanup-settings {{ height: auto; padding: 0 1; }}
     #card {{ grid-size: 4; grid-columns: 14 1fr 14 1fr; grid-rows: 1; height: auto; margin: 0 1; padding: 0 1;
         border: round $panel; }}
+    FeatureScreen #cleanup-settings.compact {{ height: 1; text-wrap: nowrap; text-overflow: ellipsis; }}
     #chips {{ height: auto; padding: 0 1; }}
     #chips > Static {{ width: auto; padding: 0 1; border: round $panel; }}
     #change {{ height: auto; margin: 0 1; padding: 0 1; border: round {GREEN}; }}
@@ -67,6 +93,8 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         Binding("D", "deps", "Dependencies", show=False),
         Binding("x", "close", "Close task", show=False),
         Binding("X", "close_feature", "Close feature", show=False),
+        Binding("c", "cleanup", "Cleanup", show=False),
+        Binding("L", "view_log", "Cleanup log", show=False),
         Binding("q", "app.quit", "Quit", show=False),
     ]
 
@@ -74,6 +102,10 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         super().__init__(st)
         self.first_task = task  # selected when the screen opens
         self._retrying = False
+        self._cleanup_known = False  # recorded statuses show only after this screen refreshed them
+
+    def on_mount(self) -> None:
+        self.refresh_cleanup_status()
 
     def compose(self) -> ComposeResult:
         yield HeaderBar()
@@ -86,6 +118,7 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
             for key, label in CHIPS:
                 yield Static(rich_text(f"[b]{key}[/] {label}"))
         yield Static(Text(HINT), id="hint")
+        yield Static("", id="cleanup-settings", markup=False)
         yield GroupedTable("Open task")
         yield Static("", id="detail")
         yield Static("", id="change", markup=False)
@@ -107,6 +140,7 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         card = {"issue": f"{issue} [{DIM}]{esc(repo or '')}[/]" if issue else "-",
                 "orchestrator": session_cell(self.app, sid) + (f" [{DIM}]{esc(str(sid)[:8])}[/]" if sid else ""),
                 "tasks": info["tasks"], "cost": info["cost"], "phase": esc(info["phase"]),
+                "cleanup": self.cleanup_cell(st, reason=True),
                 "updated": esc(info["updated"])}
         for name, value in card.items():
             self.query_one(f"#card-{name}", Static).update(rich_text(value))
@@ -114,14 +148,24 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         short = self.app.size.height < SHORT or self.app.has_class("-narrow")
         self.query_one("#chips").display = not short
         self.query_one("#hint").display = short
+        settings = cleanup_settings(st["_dir"])
+        values = " · ".join(f"{name}: {str(getattr(settings, name)).lower()}" for name in flowy_cleanup.FLAGS)
+        line = self.query_one("#cleanup-settings", Static)
+        line.set_class(short, "compact")
+        # the narrow card has no cleanup pair, so the status leads this line
+        status = rich_text(self.cleanup_cell(st) + " · ") if self.app.has_class("-narrow") else Text()
+        line.update(Text.assemble("cleanup ", status, f"{values} · change in flowy.yaml"))
         self.fill(*self.rows())
         self.show_change()
 
     def fit_card(self) -> None:
-        """On a narrow terminal the one-column card drops its last pair, so the task table keeps its rows."""
+        """On a narrow terminal the one-column card drops its last pairs, so the task table keeps its rows:
+        cleanup and updated, and phase too when the terminal is also short."""
         narrow = self.app.has_class("-narrow")
-        for widget in self.query_one("#card").children[-2:]:  # the last pair: label and value
-            widget.display = not narrow
+        dropped = 0 if not narrow else 6 if self.app.size.height < SHORT else 4  # widgets: a label and a value each
+        cells = self.query_one("#card").children
+        for i, widget in enumerate(cells):
+            widget.display = i < len(cells) - dropped
 
     def show_change(self) -> None:
         box = self.query_one("#change", Static)
@@ -179,7 +223,16 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         if failed and task.get("note"):
             title += f" [{DIM}]· {esc(' '.join(str(task['note']).split()))}[/]"
         deps = " ".join(f"#{esc(d)}" for d in (node or {}).get("deps") or []) or f"[{DIM}]-[/]"
-        return [dot, esc(n), title, stage, deps, self.ready_cell(task, node), *links, session_cell(self.app, task.get("session"))]
+        return [dot, esc(n), title, stage, deps, self.ready_cell(task, node), *links, session_cell(self.app, task.get("session")),
+                self.cleanup_cell(task) if task.get("stage") in flowy_cleanup.CLEANED_STAGES else ""]
+
+    def cleanup_cell(self, owner: dict, reason: bool = False) -> str:
+        """The markup of the cleanup status of a task or the feature, `unknown` until it was refreshed."""
+        record = (owner.get("cleanup") if self._cleanup_known else None) or {}
+        status = record.get("status") or "unknown"
+        color = {"blocked": RED, "pending": YELLOW, "done": GREEN}.get(status, DIM)
+        why = " ".join(str(record.get("reason") or "").split()) if reason else ""
+        return f"[{color}]{esc(status)}[/]" + (f" [{DIM}]· {esc(why)}[/]" if why else "")
 
     def current(self) -> tuple[str, dict] | None:
         key = self.current_key()
@@ -290,7 +343,38 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
             self._retrying = False
 
     def refresh_cleanup_status(self) -> None:
-        """Run `cleanup --status` in a thread worker, then reload. Not implemented yet."""
+        """Run `cleanup --status` in a thread worker, then reload."""
+        self._cleanup_status(self.st)
+
+    @work(thread=True)
+    def _cleanup_status(self, st: dict) -> None:
+        done, why = run_state(st, "cleanup", "--status", timeout=TIMEOUT)
+        self.app.call_from_thread(self._status_read, done, why)
+
+    def _status_read(self, done: subprocess.CompletedProcess | None, why: str) -> None:
+        if not done or done.returncode != 0:
+            self.app.notify(f"cleanup status: {why or failure(done)}", severity="warning", markup=False)
+        if done and done.returncode in (0, 1):  # exit 1: written, with the failed items blocked
+            self._cleanup_known = True
+            self.app.action_refresh()
+
+    def action_view_log(self) -> None:
+        self.view_file(self.st["_dir"] / "cleanup.log", "text")
+
+    def action_cleanup(self) -> None:
+        tasks = (self.st.get("tasks") or {}).values()
+        if not flowy_cleanup.has_targets(cleanup_settings(self.st["_dir"])):
+            self.warn("nothing to clean: every cleanup target is off in flowy.yaml")
+        elif self.st.get("stage") != "released" and \
+                not any(t.get("stage") in flowy_cleanup.CLEANED_STAGES for t in tasks):
+            self.warn("nothing to clean: no merged tasks")
+        else:
+            self.app.push_screen(CleanupDialog(self.st), self._cleaned)
+
+    def _cleaned(self, ran: bool | None) -> None:
+        if ran:
+            self._cleanup_known = True
+            self.app.action_refresh()
 
     def action_release(self) -> None:
         self.release_feature(self.st)
