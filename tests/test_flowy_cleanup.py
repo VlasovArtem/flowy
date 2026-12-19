@@ -1293,5 +1293,265 @@ class WorktreeTest(ExecuteCase):
         self.assertEqual(tip, self.git("rev-parse", "feature/F/1"))
 
 
+class StatusCase(ExecuteCase):
+    def auto_cli(self, *args, fdir=None, save=False):
+        return self.cli("--auto", *args, fdir=fdir, save=save)
+
+    def status(self, fdir=None):
+        """({task: status or None}, feature status or None) as recorded in state.json."""
+        st = self.read_state(fdir)
+        return ({n: (t.get("cleanup") or {}).get("status") for n, t in st["tasks"].items()},
+                (st.get("cleanup") or {}).get("status"))
+
+    def refresh(self, **cleanup):
+        """`--status` under the `cleanup` settings, over the state as it is on disk."""
+        self.configure(cleanup=cleanup or dict(ALL_ON))
+        r = self.cli("--status", save=False)
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        return self.status()
+
+    def gh_calls(self):
+        path = self.fake / "gh.log"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+class StatusTest(StatusCase):
+    def test_status_per_task_and_feature(self):
+        item = flowy_cleanup.Item
+        sha = "a" * 40
+        on = flowy_cleanup.Settings(delete_local_branch=True)
+
+        def of(items, tasks, settings=on, results=()):
+            planned = flowy_cleanup.Plan(items=items, sessions={n: "" for n in tasks})
+            records, feature = flowy_cleanup.status_of(planned, list(results), settings, None)
+            return {n: r["status"] for n, r in records.items()}, feature
+
+        delete = item("1", "local_branch", "b1", sha, "delete")
+        gone = item("2", "local_branch", "b2", None, "gone")
+        blocked = item("3", "local_branch", "b3", sha, "blocked", "protected branch name")
+
+        tasks, feature = of([], ["1", "2"], flowy_cleanup.Settings())
+        self.assertEqual(({"1": "off", "2": "off"}, "off"), (tasks, feature["status"]))
+        tasks, feature = of([], [])
+        self.assertEqual(({}, "done"), (tasks, feature["status"]))
+        tasks, feature = of([gone], ["2", "4"])  # task 4 has nothing to delete
+        self.assertEqual(({"2": "done", "4": "done"}, "done"), (tasks, feature["status"]))
+        tasks, feature = of([delete, gone], ["1", "2"])
+        self.assertEqual(({"1": "pending", "2": "done"}, "pending"), (tasks, feature["status"]))
+        tasks, feature = of([delete, gone, blocked], ["1", "2", "3"])
+        self.assertEqual({"1": "pending", "2": "done", "3": "blocked"}, tasks)
+        self.assertEqual("blocked", feature["status"])
+        self.assertIn("protected branch name", feature["reason"])
+        for result, status in (("deleted", "done"), ("gone", "done"), ("skipped", "blocked"),
+                               ("failed", "blocked")):
+            with self.subTest(result):
+                error = "why" if status == "blocked" else ""
+                tasks, feature = of([delete], ["1"], results=[flowy_cleanup.Result(delete, result, error)])
+                self.assertEqual(({"1": status}, status), (tasks, feature["status"]))
+
+        # the feature branch counts for the feature only
+        own = item(None, "local_branch", "epic/F", sha, "delete")
+        tasks, feature = of([gone, own], ["2"])
+        self.assertEqual(({"2": "done"}, "pending"), (tasks, feature["status"]))
+
+        # written by --status; only merged and released tasks have one; an unchanged status is not rewritten
+        self.merged_task(1)
+        self.merged_task(2, stage="released")
+        self.merged_task(3, stage="closed")
+        self.merged_task(4, stage="pr-review")
+        self.save()
+        before = self.refs()
+        self.assertEqual(({"1": "pending", "2": "pending", "3": None, "4": None}, "pending"), self.refresh())
+        self.assertEqual(before, self.refs())
+        st = self.read_state()
+        record = st["tasks"]["1"]["cleanup"]
+        self.assertTrue(record["fingerprint"])
+        self.assertLessEqual({"status", "reason", "fingerprint", "items"}, set(record))
+        st["updated"] = "2000-01-01T00:00:00Z"
+        (self.fdir / "state.json").write_text(json.dumps(st))
+        self.refresh()
+        self.assertEqual(st, self.read_state())
+        self.assertEqual(({"1": "off", "2": "off", "3": None, "4": None}, "off"),
+                         self.refresh(delete_local_branch=False))
+
+    def test_settings_change_reopens_done(self):
+        self.merged_task(1)
+        self.save()
+        self.assertEqual(({"1": "done"}, "done"), self.refresh(delete_worktree=True))
+        first = self.read_state()["cleanup"]["fingerprint"]
+        self.assertEqual(({"1": "pending"}, "pending"),
+                         self.refresh(delete_worktree=True, delete_remote_branch=True))
+        self.assertNotEqual(first, self.read_state()["cleanup"]["fingerprint"])
+
+        self.feature_pr = 50
+        self.pr(50, "epic/F", self.git("rev-parse", "epic/F"), base=self.base, state="OPEN")
+        self.merge("feature/F/1", "epic/F")
+        self.configure(cleanup=ALL_ON)
+        r = self.cli("--expect", self.dry_hash())
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertEqual(({"1": "done"}, "done"), self.refresh())
+        before = self.read_state()["cleanup"]["fingerprint"]
+        self.pr(50, "epic/F", self.git("rev-parse", "epic/F"), base=self.base)
+        (self.fake / "gh.json").write_text(json.dumps(self.gh_cfg))
+        self.assertEqual(({"1": "done"}, "pending"), self.refresh())
+        self.assertNotEqual(before, self.read_state()["cleanup"]["fingerprint"])
+
+
+class AutoTest(StatusCase):
+    def test_auto_pass_respects_setting_and_logs_automatic(self):
+        self.merged_task(1)
+        self.save()
+        other = self.feature("G", 70)
+        self.configure(cleanup={**ALL_ON, "auto": False})
+        before = self.refs()
+        for fdir in (self.fdir, other):
+            r = self.auto_cli(fdir=fdir)
+            self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+            self.assertEqual(({"1": "pending"}, "pending"), self.status(fdir))
+            self.assertFalse((fdir / "cleanup.log").exists())
+        self.assertEqual(before, self.refs())
+
+        self.configure(cleanup={**ALL_ON, "auto": True})
+        for fdir, name in ((self.fdir, "F"), (other, "G")):
+            r = self.auto_cli("--budget", "30", fdir=fdir)
+            self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+            self.assertNotIn(f"feature/{name}/1", self.heads())
+            entries = [json.loads(line) for line in (fdir / "cleanup.log").read_text().splitlines()]
+            self.assertEqual([("deleted", True)] * 2, [(e["result"], e["auto"]) for e in entries])
+            self.assertEqual(({"1": "done"}, "done"), self.status(fdir))
+
+    def test_auto_blocks_on_non_disposable_ignored_file(self):
+        self.ignore(".env", "__pycache__/")
+        for n in (1, 2):
+            self.merged_task(n)
+        trees = {n: self.worktree(n) for n in (1, 2)}
+        (trees[1] / ".env").write_text("SECRET=1\n")
+        (trees[2] / "__pycache__").mkdir()
+        (trees[2] / "__pycache__" / "x.pyc").write_text("x")
+        self.configure(cleanup={**ALL_ON, "auto": True})
+        r = self.auto_cli(save=True)
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertTrue((trees[1] / ".env").is_file())
+        self.assertIn("feature/F/1", self.heads())
+        self.assertFalse(trees[2].exists())
+        self.assertNotIn("feature/F/2", self.heads())
+        self.assertEqual(({"1": "blocked", "2": "done"}, "blocked"), self.status())
+        self.assertIn("ignored", self.read_state()["tasks"]["1"]["cleanup"]["reason"])
+
+        calls = len(self.log_lines())
+        r = self.auto_cli()
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertEqual(calls, len(self.log_lines()), "the same block is logged once")
+
+    def test_auto_rechecks_merged_pr(self):
+        self.merged_task(1, pr_extra={"state": "OPEN"})
+        self.configure(cleanup={**ALL_ON, "auto": True})
+        self.save()
+        before = self.refs()
+        r = self.auto_cli()
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertEqual(before, self.refs())
+        self.assertEqual(({"1": "blocked"}, "blocked"), self.status())
+        self.assertIn("not merged", self.read_state()["tasks"]["1"]["cleanup"]["reason"])
+
+    def test_interval_backoff_counts_gh_calls(self):
+        self.merged_task(1, pr_extra={"state": "OPEN"})
+        self.configure(cleanup={**ALL_ON, "auto": True})
+        self.save()
+
+        def run(code=0):
+            start = len(self.gh_calls())
+            r = self.auto_cli()
+            self.assertEqual(code, r.returncode, r.stdout + r.stderr)
+            return self.gh_calls()[start:]
+
+        self.assertTrue(run())
+        item = self.read_state()["tasks"]["1"]["cleanup"]["items"]["remote_branch"]
+        self.assertLessEqual({"tip", "pr", "settings_hash", "reason", "blocked_by"}, set(item))
+        self.assertEqual(("11", "rule"), (str(item["pr"]), item["blocked_by"]))
+        for _ in range(2):
+            self.assertEqual([], run())
+        self.assertEqual(({"1": "blocked"}, "blocked"), self.status())
+        self.assertEqual(2, len(self.log_lines()), "one line per blocked item")
+
+        self.configure(cleanup={**ALL_ON, "auto": True, "disposable": ["x"]})  # other settings: read again
+        self.assertTrue(run())
+        self.git("switch", "-q", "feature/F/1")  # another local tip: read again
+        self.commit("more")
+        self.git("switch", "-q", self.base)
+        self.assertTrue(run())
+
+        self.gh_cfg["fail"] = {"pr view 11": "HTTP 500: boom"}
+        (self.fake / "gh.json").write_text(json.dumps(self.gh_cfg))
+        self.configure(cleanup={**ALL_ON, "auto": True})
+        for _ in range(3):
+            self.assertIn(["pr", "view"], [c[:2] for c in run(code=1)])
+        item = self.read_state()["tasks"]["1"]["cleanup"]["items"]["remote_branch"]
+        self.assertEqual("error", item["blocked_by"])
+
+    def test_rule_block_is_read_again_after_a_day(self):
+        self.merged_task(1, pr_extra={"state": "OPEN"})
+        settings = self.settings()
+        deps = self.deps()
+        planned = self.plan(settings, deps)
+        records, _ = flowy_cleanup.status_of(planned, [], settings, None)
+        previous = self.state()
+        previous["tasks"]["1"]["cleanup"] = records["1"]
+        now = time.time()
+        for later, reads in ((3600, False), (25 * 3600, True)):
+            with self.subTest(later):
+                start = len(self.gh_calls())
+                with mock.patch.object(flowy_cleanup.time, "time", return_value=now + later):
+                    again = flowy_cleanup.plan(self.fdir, self.state(), settings, deps,
+                                               previous=previous)
+                self.assertEqual(reads, len(self.gh_calls()) > start)
+                self.assertEqual(["blocked", "blocked"], [i.action for i in again.items])
+
+    def test_time_budget_stops_between_items(self):
+        for n in (1, 2):
+            self.merged_task(n)
+        settings = self.settings(delete_local_branch=True)
+        deps = self.deps()
+        planned = self.plan(settings, deps)
+        clock = [0.0]
+        real = deps.git
+
+        def git(argv):
+            if argv[0] == "update-ref":
+                clock[0] = 100.0  # the first deletion uses up the budget
+            return real(argv)
+
+        deps.git = git
+        with mock.patch.object(flowy_cleanup.time, "monotonic", lambda: clock[0]):
+            results = flowy_cleanup.execute(self.fdir, planned, deps, flowy_cleanup.open_log(self.fdir),
+                                            budget=10, auto=True)
+        self.assertEqual(["deleted"], [r.result for r in results], results)
+        self.assertIn("feature/F/2", self.heads())
+        records, feature = flowy_cleanup.status_of(planned, results, settings, None)
+        self.assertEqual(("done", "pending", "pending"),
+                         (records["1"]["status"], records["2"]["status"], feature["status"]))
+
+        self.configure(cleanup={**ALL_ON, "auto": True})
+        before = self.refs()
+        r = self.auto_cli("--budget", "0", save=True)
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertEqual(before, self.refs())
+        self.assertEqual(({"1": "done", "2": "pending"}, "pending"), self.status())
+
+    def test_auto_refused_per_agent_marker(self):
+        self.merged_task(1)
+        self.configure(cleanup={**ALL_ON, "auto": True})
+        self.save()
+        before = (self.refs(), (self.fdir / "state.json").read_text())
+        for marker in AGENT_VARS:
+            with self.subTest(marker), mock.patch.dict(self.env, {marker: "1"}):
+                r = self.auto_cli()
+                self.assertEqual(2, r.returncode, r.stdout + r.stderr)
+                self.assertIn("agent session", r.stderr)
+                self.assertIn(marker, r.stderr)
+                self.assertEqual(before, (self.refs(), (self.fdir / "state.json").read_text()))
+                self.assertFalse((self.fdir / "cleanup.log").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

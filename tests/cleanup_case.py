@@ -308,7 +308,29 @@ class CleanupCase(unittest.TestCase):
             if reason:
                 self.assertIn(reason, item.reason)
 
-    def cli(self, *args, fdir=None):
-        self.save()
+    def feature(self, name, pr, stage="released", task_stage="released", pr_state="MERGED"):
+        """Another feature of the workspace: one task whose branch is the head of PR `pr` into epic/<name>.
+
+        Returns its folder. Call `save` first: it writes gh.json from `gh_cfg`."""
+        epic, branch = f"epic/{name}", f"feature/{name}/1"
+        self.git("branch", epic, self.base)
+        self.push(epic)
+        sha = self.branch(branch, start=epic)
+        self.pr(pr, branch, sha, base=epic, state=pr_state)
+        (self.fake / "gh.json").write_text(json.dumps(self.gh_cfg))
+        fdir = self.ws / "features" / name
+        fdir.mkdir(parents=True)
+        (fdir / "state.json").write_text(json.dumps({
+            "feature": name, "stage": stage, "repo": str(self.repo), "github_repo": REPO, "branch": epic,
+            "tasks": {"1": {"stage": task_stage, "branch": branch, "pr": str(pr)}}}))
+        return fdir
+
+    def read_state(self, fdir=None):
+        return json.loads(((fdir or self.fdir) / "state.json").read_text())
+
+    def cli(self, *args, fdir=None, save=True):
+        """`flowy-state <fdir> cleanup`; `save=False` keeps what an earlier run wrote to state.json."""
+        if save:
+            self.save()
         return subprocess.run([SCRIPT, str(fdir or self.fdir), "cleanup", *args], cwd=self.tmp, env=self.env,
                               capture_output=True, text=True, timeout=60)

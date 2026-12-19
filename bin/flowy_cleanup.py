@@ -831,6 +831,11 @@ def plan(fdir, st, settings, deps, previous=None):
                 list(settings.disposable), {n: _session(task) for n, task in tasks}, facts.repo)
 
 
+def status_of(planned, results, settings, previous):
+    """({task: record}, feature record); a record is {status, reason, fingerprint, items}."""
+    return {}, {"status": "", "reason": "", "fingerprint": "", "items": {}}
+
+
 def _printable(text):
     return "".join(c if c.isprintable() else "?" for c in str(text))
 
