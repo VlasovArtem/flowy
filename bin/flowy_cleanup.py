@@ -72,6 +72,13 @@ class Plan:
 
 
 @dataclass
+class Result:
+    item: Item
+    result: str  # deleted, gone, skipped or failed
+    error: str = ""
+
+
+@dataclass
 class Deps:
     gh: object  # gh(argv, body=None) -> (ok, out, err)
     git: object  # git(argv) -> (rc, out, err), in the service repo
@@ -564,3 +571,22 @@ def render(result):
 def as_json(result, settings):
     return json.dumps({"hash": result.hash, "settings": settings.public(), "warnings": result.warnings,
                        "items": [asdict(i) for i in result.items]})
+
+
+# execution
+
+def agent_session(env):
+    """The variable of `env` that marks an agent session, else None."""
+    return None
+
+
+def open_log(fdir, secrets=(), auto=False):
+    """log(item, result, error="") appends one line to <fdir>/cleanup.log with `secrets` redacted."""
+    def log(item, result, error=""):
+        return None
+    return log
+
+
+def execute(fdir, planned, deps, log, budget=None, auto=False):
+    """Delete what `planned` allows; returns one Result per item. Not implemented yet."""
+    return []
