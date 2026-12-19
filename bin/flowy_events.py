@@ -7,6 +7,7 @@ TYPES = ("done", "failed", "blocked", "question", "escalate")
 REQUIRED = ("v", "id", "feature", "task", "attempt", "type", "producer", "ts", "data")
 MAX_TEXT = 2000
 MAX_BYTES = 16384
+MAX_DEPTH = 32  # of nested objects and arrays; the reducer copies its input recursively
 ID_RE = re.compile(r"[A-Za-z0-9._-]{1,100}")
 VERSION_RE = re.compile(r"1\.[0-9]+")
 REVISION_RE = re.compile(r"[0-9a-f]{40}")
@@ -56,6 +57,17 @@ def check_strings(event):
         elif isinstance(value, list):
             # refs[0] is reported as refs
             todo.extend((path, v) for v in value)
+
+
+def check_depth(value, field):
+    """Raise EventError when `value` nests more than MAX_DEPTH objects and arrays (iterative)."""
+    todo = [(value, 1)]
+    while todo:
+        value, depth = todo.pop()
+        if isinstance(value, (dict, list)):
+            if depth > MAX_DEPTH:
+                raise EventError(field, "nested too deeply", f"use at most {MAX_DEPTH} levels")
+            todo.extend((v, depth + 1) for v in (value.values() if isinstance(value, dict) else value))
 
 
 def check_pr(pr, parse_pr, github_repo):
@@ -207,6 +219,7 @@ def _matches(value, schema, root):
 def validate_action(event, feature, parse_pr, github_repo):
     """Raise EventError unless `event` is a valid 1.1 envelope of `feature`."""
     check_strings(event)
+    check_depth(event, "event")
     schema = json.loads(SCHEMA_PATH.read_text())
     check_schema(event, schema, schema, "")
     if event["feature"] != feature:

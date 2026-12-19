@@ -194,6 +194,8 @@ class FlowStateTest(EventCase):
         self.assertEqual(r.stdout.splitlines(), ["valid"])
         self.assertEqual(self.snapshot(), before)
         self.assertEqual([e["id"] for e in self.action_events()], [first["id"]])
+        self.decide()
+        self.duplicate(first, first["id"])  # a retry that comes after the decision
 
     def test_event_refusals(self):
         self.start()
@@ -261,8 +263,11 @@ class FlowStateTest(EventCase):
         tests = self.action("tests")
         self.step("question", tests, {"k": 1, "text": "which?"})
         self.assertEqual(self.flow()["step"], "decider")
-        self.assertEqual(self.step("decided", self.action("decider"), {"decision": "ask"}), [])
+        decider = self.action("decider")
+        self.refuse(self.make("answered", tests, {"answer": "early"}), "action")  # still with the decider
+        self.assertEqual(self.step("decided", decider, {"decision": "ask"}), [])
         self.assertEqual(self.flow()["step"], "waiting")
+        self.refuse(self.make("answered", decider, {"answer": "yes"}), "action")
         answer = self.make("answered", tests, {"answer": "yes"})
         self.assertNotEqual(answer["id"], flowy_events.action_event_id("1", 2, tests))
         self.accept(answer)
@@ -270,12 +275,7 @@ class FlowStateTest(EventCase):
         self.assertEqual([(a["kind"], a.get("answer")) for a in actions], [("tests", "yes")])
         self.assertNotEqual(actions[0]["id"], tests)
         self.assertEqual(self.flow()["step"], "tests")
-        before = self.snapshot()
-        r = self.send(dict(answer, id="second-answer"))
-        self.assertIn(r.returncode, (0, 1), r.stderr)
-        if r.returncode == 0:
-            self.assertEqual(r.stdout.splitlines(), [f"duplicate {answer['id']}"])
-        self.assertEqual(self.snapshot(), before)
+        self.duplicate(dict(answer, id="second-answer"), answer["id"])
 
     # AC-3
 
@@ -487,8 +487,83 @@ class FlowStateTest(EventCase):
             flow = self.flow("2")
             self.assertEqual((flow["step"], flow["open"], flow["reason"]), ("blocked", [], "invalid event data"))
             self.assertEqual([x["id"] for x in flow["before"]["open"]], [fix])
+            self.assertEqual(self.decisions(e["id"])[0]["reason"], "invalid event data")
             self.assertIn(e["id"], self.task("2")["handled"])
             self.assertIsNone(self.decide("2"))
+
+    def test_agent_exited_is_admitted_and_retried(self):
+        self.start()
+        action = self.action("branch")
+        actions = self.step("agent-exited", action, {"code": 1})
+        self.assertEqual([a["kind"] for a in actions], ["branch"])
+        self.assertNotEqual(actions[0]["id"], action)
+
+    def test_deep_nesting(self):
+        deep = 1
+        for _ in range(900):
+            deep = [deep]
+        self.start()
+        e = self.make("branch-ready", self.action("branch"), {"x": deep})
+        self.refuse_both(e, "event")
+        self.patch_task("2", attempt=0)
+        before = self.snapshot()
+        r = self.cmd("flow-start", "2", "--config", json.dumps(dict(CONFIG, extra=deep)))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual(self.snapshot(), before)
+
+        # a line already in the log blocks the flow instead of failing every decide
+        with open(self.dir / "events.jsonl", "a") as log:
+            log.write(json.dumps(e) + "\n")
+        self.assertEqual(self.decide(), [])
+        self.assertEqual((self.flow()["step"], self.flow()["reason"]), ("blocked", "invalid event data"))
+        self.assertIn(e["id"], self.task()["handled"])
+
+    def test_corrupt_optional_fields(self):
+        self.start()
+        e = self.make("agent-exited", self.action("branch"), {"code": 1})
+        self.accept(e)
+        good = self.flow()
+        bad = {"retries": [1], "continuation": "x"}
+        bad.update({k: {} for k in ("failures", "findings", "prior", "unresolved", "queued", "resolutions")})
+        for key, value in bad.items():
+            with self.subTest(key):
+                self.patch_task("1", flow=dict(good, **{key: value}))
+                before = self.snapshot()
+                r = self.cmd("decide", "1")
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn(key, r.stderr)
+                self.assertEqual(self.snapshot(), before)
+
+    def test_config_error_names_the_field(self):
+        cases = {"checks": {k: v for k, v in CONFIG.items() if k != "checks"},
+                 "timeout": dict(CONFIG, timeout=0), "max_actions": dict(CONFIG, max_actions="5"),
+                 "reviewers": dict(CONFIG, reviewers=["a", "a"]), "level": dict(CONFIG, level="x")}
+        for key, config in cases.items():
+            with self.subTest(key):
+                r = self.cmd("flow-start", "1", "--config", json.dumps(config))
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn(f"config.{key}", r.stderr)
+
+    def test_decision_line_repair_fails(self):
+        module = load_state_script()
+        self.start()
+        self.accept(self.make("branch-ready", self.action("branch")))
+        self.crash_on_decision_line(module)
+        log = self.dir / "events.jsonl"
+        log.chmod(0o444)
+        self.addCleanup(log.chmod, 0o644)
+        commands = {"decide": ["decide", "1"], "flow-start": ["flow-start", "1", "--config", json.dumps(CONFIG)]}
+        for name, args in commands.items():
+            with self.subTest(name):
+                if name == "flow-start":
+                    self.ok("attempt", "1")
+                before = self.snapshot()
+                r = self.cmd(*args)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+                self.assertRegex(r.stderr, rf"^flowy-state: {name}: ")
+                self.assertEqual(self.snapshot(), before)
 
     # AC-17
 
@@ -500,6 +575,9 @@ class FlowStateTest(EventCase):
         self.accept(old_event("old-1"))
         self.accept(old_event("old-2", v="1.1"))
         self.refuse(old_event("old-3", v="1.1", action="a"), "action")
+        before = self.snapshot()
+        self.assertEqual(self.ok("event", "--check", json.dumps(old_event("old-4"))), ["valid"])
+        self.assertEqual(self.snapshot(), before)
         for args in ((), ("--all",)):
             with self.subTest(args=args):
                 self.assertEqual([r["id"] for r in self.rows(*args)], ["old-1", "old-2"])

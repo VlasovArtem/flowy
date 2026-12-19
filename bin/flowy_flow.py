@@ -74,8 +74,27 @@ RESULTS = {kind: types if kind == "decider" else types + ("question", "blocked",
            }.items()}
 
 
+def _named(condition, field, problem):
+    if not condition:
+        raise ValueError(f"{field}: {problem}")
+
+
 def check(task, config):
     """Raise ValueError when the stored task or config is not a valid `decide` input."""
+    _named(isinstance(config, dict), "config", "not an object")
+    for key in ("max_actions", "timeout"):
+        _named(type(config.get(key)) is int and config[key] > 0, f"config.{key}", "not a positive integer")
+    for key in ("checks", "reviewers"):
+        names = config.get(key)
+        _named(isinstance(names, list) and names and all(map(_text, names)) and len(set(names)) == len(names),
+               f"config.{key}", "not a list of unique names")
+    _named(config.get("level", "standard") in ("fast", "standard", "heavy"), "config.level",
+           "not fast, standard or heavy")
+    _named(isinstance(task, dict), "task", "not an object")
+    _named(isinstance(task.get("retries", {}), dict), "task.retries", "not an object")
+    _named(isinstance(task.get("continuation"), (dict, type(None))), "task.continuation", "not an object")
+    for key in ("failures", "findings", "prior", "unresolved", "queued", "resolutions"):
+        _named(isinstance(task.get(key, []), list), f"task.{key}", "not a list")
     try:
         event = {"v": "1.1", "type": "claim-next", "id": "check", "action": "claim-next", "ts": "check",
                  "feature": task["feature"], "task": task["task"], "attempt": task["attempt"],

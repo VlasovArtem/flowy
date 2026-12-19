@@ -50,7 +50,8 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                prints `ok <id>`, or `duplicate <id>` for a replay (no write)
                                                A task with an active flow takes 1.1 events
                                                (docs/event-1.1.schema.json), one per open action
-  event --check '<json>'                       the same checks, prints `valid` and appends nothing
+  event --check '<json>'                       the same checks, prints `valid` (or `duplicate <id>` when one is
+                                               already logged) and appends nothing
   flow-start <n> --config <json>               start the flow of a task at a new attempt, prints the
                                                actions (docs/runtime.md, Scripted flow)
   decide <n>                                   apply the oldest unhandled 1.1 event to the flow, prints the
@@ -500,14 +501,17 @@ def decision_line(n, flow):
             "task": n, "attempt": flow.get("attempt"), **last, "ts": now()}
 
 
-def repair_decision_line(fdir, n, flow, events):
+def repair_decision_line(cmd, fdir, n, flow, events):
     """Add the line of the last decision when a crash after the state write left it out."""
     last = flow.get("last") if isinstance(flow, dict) else None
     if not isinstance(last, dict) or not isinstance(last.get("event"), str):
         return
     line_id = f"decision-{last['event']}"
     if not any(e.get("type") == "decision" and e.get("id") == line_id for e in events):
-        flowy_events.append(fdir, decision_line(n, flow))
+        try:
+            flowy_events.append(fdir, decision_line(n, flow))
+        except (OSError, flowy_events.EventError) as e:
+            refuse_flow(cmd, f"decision line not written: {e}")
 
 
 def flow_start(fdir, st, n, raw_config):
@@ -522,13 +526,17 @@ def flow_start(fdir, st, n, raw_config):
         config = json.loads(raw_config)
     except (ValueError, RecursionError):
         refuse_flow("flow-start", "config is not JSON")
+    try:
+        flowy_events.check_depth(config, "config")
+    except flowy_events.EventError as e:
+        refuse_flow("flow-start", e)
     old = task.get("attempt", 0)
     flow = {"feature": fdir.name, "task": n, "attempt": old + 1, "step": "start", "open": [], "count": 0}
     try:
         flowy_flow.check(flow, config)
     except ValueError as e:
         refuse_flow("flow-start", f"invalid config: {e}")
-    repair_decision_line(fdir, n, task.get("flow"), flowy_events.read_events(fdir))
+    repair_decision_line("flow-start", fdir, n, task.get("flow"), flowy_events.read_events(fdir))
     event = {"v": "1.1", "id": flowy_events.action_event_id(n, old + 1, "claim-next"), "feature": fdir.name,
              "task": n, "attempt": old + 1, "type": "claim-next", "producer": {"role": "flowy-state"},
              "ts": now(), "action": "claim-next", "data": {}}
@@ -554,7 +562,7 @@ def decide_next(fdir, st, n):
     except ValueError as e:
         refuse_flow("decide", f"stored flow of task {n}: {e}")
     events = flowy_events.read_events(fdir)
-    repair_decision_line(fdir, n, stored, events)
+    repair_decision_line("decide", fdir, n, stored, events)
     handled = task.get("handled", [])
     event = next((e for e in events if e.get("task") == n and "action" in e and e.get("type") != "decision"
                   and e.get("id") not in handled), None)
@@ -572,7 +580,7 @@ def decide_next(fdir, st, n):
     else:
         try:
             new, actions = flowy_flow.decide(flow, event, config)
-        except ValueError:
+        except (ValueError, RecursionError):
             new = dict(flow, step="blocked", reason="invalid event data", open=[])
         new["config"] = config
         if new["step"] in ("blocked", "failed"):

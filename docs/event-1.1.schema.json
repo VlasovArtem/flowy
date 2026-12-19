@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Offline task event 1.1",
+  "title": "Task event 1.1",
   "description": "ADR 0032. Admitted by flowy-state event for tasks with an active flow.",
   "type": "object",
   "additionalProperties": true,
