@@ -1,0 +1,269 @@
+"""Fixture for the cleanup tests: a real git repo with a bare origin, a flowy workspace and a fake gh."""
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from tests.helpers import BIN
+
+sys.path.insert(0, str(BIN))
+import flowy_cleanup  # noqa: E402
+
+SCRIPT = str(BIN / "flowy-state")
+REPO = "o/r"
+ORIGIN_URL = f"https://github.com/{REPO}.git"
+AGENT_VARS = ("CLAUDECODE", "CODEX_SANDBOX", "CODEX_THREAD_ID", "FLOWY_AGENT_SESSION")
+ALL_ON = {"delete_worktree": True, "delete_local_branch": True, "delete_remote_branch": True}
+
+# data-driven from gh.json: {"default_branch": b, "prs": {n: {...}}, "open": [{number, headRefName, baseRefName}],
+# "protected": [b], "fail": {"<substring of the joined args>": stderr, "$TOKEN" is replaced by GH_TOKEN}}
+FAKE_GH = """#!/usr/bin/env python3
+import json, os, subprocess, sys, urllib.parse
+d = os.environ["FAKE_DIR"]
+args = sys.argv[1:]
+with open(os.path.join(d, "gh.log"), "a") as f:
+    f.write(json.dumps(args) + "\\n")
+if os.environ.get("GH_HOST", "github.com") != "github.com":
+    print("gh: Not Found (HTTP 404)", file=sys.stderr)
+    sys.exit(1)
+cfg = json.load(open(os.path.join(d, "gh.json")))
+joined = " ".join(args)
+for key, message in cfg.get("fail", {}).items():
+    if joined.endswith(key[:-1]) if key.endswith("$") else key in joined:
+        print(message.replace("$TOKEN", os.environ.get("GH_TOKEN", "")), file=sys.stderr)
+        sys.exit(1)
+
+def opt(name):
+    for i, a in enumerate(args):
+        if a == name:
+            return args[i + 1]
+        if a.startswith(name + "="):
+            return a.split("=", 1)[1]
+    return None
+
+if args[:2] == ["pr", "view"]:
+    pr = cfg.get("prs", {}).get(args[2].rstrip("/").rsplit("/", 1)[-1])
+    if pr is None:
+        print("GraphQL: Could not resolve to a PullRequest", file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps(pr))
+elif args[:2] == ["pr", "list"]:
+    head, base = opt("--head") or opt("-H"), opt("--base") or opt("-B")
+    print(json.dumps([p for p in cfg.get("open", [])
+                      if (head is None or p["headRefName"] == head) and (base is None or p["baseRefName"] == base)]))
+elif args[0] == "api":
+    path = next(a for a in args[1:] if a.startswith("repos/"))
+    if path == "repos/o/r":
+        print(json.dumps({"default_branch": cfg["default_branch"]}))
+    elif path.startswith("repos/o/r/branches/"):
+        name = urllib.parse.unquote(path[len("repos/o/r/branches/"):])
+        r = subprocess.run(["git", "-C", cfg["origin"], "rev-parse", "--verify", "-q", "--end-of-options",
+                            "refs/heads/" + name], capture_output=True, text=True)
+        if r.returncode != 0:
+            print("gh: Branch not found (HTTP 404)", file=sys.stderr)
+            sys.exit(1)
+        print(json.dumps({"name": name, "protected": name in cfg.get("protected", []),
+                          "commit": {"sha": r.stdout.strip()}}))
+    else:
+        sys.exit(1)
+else:
+    sys.exit(1)
+"""
+
+# `flowy ws <key>` answered from ws.json; a missing key fails like bin/flowy does
+FAKE_FLOWY = """#!/usr/bin/env python3
+import json, os, sys
+d, name = os.environ["FAKE_DIR"], os.environ.get("FLOWY_WS", "")
+val = json.load(open(os.path.join(d, "ws.json"))).get(sys.argv[-1])
+if not val:
+    print(f"flowy: {sys.argv[-1]} not set in {name}/flowy.yaml", file=sys.stderr)
+    sys.exit(2)
+print(val)
+"""
+
+
+class CleanupCase(unittest.TestCase):
+    """`self.base` is git.base and the repo default branch; the main checkout stays on it."""
+
+    base = "main"
+
+    @classmethod
+    def setUpClass(cls):
+        """The fake tools, both repos and the workspace folder, built once per class (ADR 0025)."""
+        super().setUpClass()
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls._template = pathlib.Path(tmp.name).resolve()
+        builder = cls()
+        builder._paths(cls._template)
+        builder._build()
+
+    def setUp(self):
+        self.fresh()
+
+    def fresh(self):
+        """This test's own copy of the template."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = pathlib.Path(tmp.name).resolve() / "root"
+        shutil.copytree(self._template, root, symlinks=True)
+        self._paths(root)
+        config = self.repo / ".git" / "config"  # the only copied file that holds an absolute path
+        config.write_text(config.read_text().replace(str(self._template), str(root)))
+        self.configure()
+        self.tasks = {}
+        self.gh_cfg = {"default_branch": self.base, "origin": str(self.origin), "prs": {}, "open": [],
+                       "protected": [], "fail": {}}
+        self.ws_values = {"github.repo": REPO}
+        self.save()
+
+    def _paths(self, root):
+        self.tmp = root
+        self.fake = root / "fake"
+        self.origin = root / "origin.git"
+        self.repo = root / "repo"
+        self.ws = root / "workspaces" / "ws"
+        self.fdir = self.ws / "features" / "F"
+        self.env = {k: v for k, v in os.environ.items()
+                    if k not in AGENT_VARS and k != "XDG_CONFIG_HOME"
+                    and not k.startswith(("GIT_", "AGTERM", "FLOWY_", "GH_", "GITHUB_"))}
+        self.env.update(PATH=f"{self.fake}{os.pathsep}{os.environ['PATH']}", FAKE_DIR=str(self.fake),
+                        HOME=str(root / "home"), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                        GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t",
+                        GIT_COMMITTER_EMAIL="t@example.com")
+
+    def _build(self):
+        (self.tmp / "home").mkdir()
+        self.fake.mkdir()
+        for name, text in (("gh", FAKE_GH), ("flowy", FAKE_FLOWY)):
+            (self.fake / name).write_text(text)
+            (self.fake / name).chmod(0o755)
+        self.git("init", "-q", "--bare", "-b", self.base, str(self.origin), cwd=self.tmp)
+        self.git("init", "-q", "-b", self.base, str(self.repo), cwd=self.tmp)
+        self.git("remote", "add", "origin", ORIGIN_URL)
+        self.git("config", f"url.{self.origin}.insteadOf", ORIGIN_URL)
+        self.commit("init")
+        self.push(self.base)
+        self.git("branch", "epic/F", self.base)
+        self.push("epic/F")
+        self.fdir.mkdir(parents=True)
+
+    # git
+
+    def git(self, *args, cwd=None):
+        r = subprocess.run(["git", *args], cwd=cwd or self.repo, env=self.env, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"git {' '.join(args)}: {r.stderr}")
+        return r.stdout.strip()
+
+    def commit(self, name):
+        (self.repo / name.replace("/", "_")).write_text(name + "\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", name)
+        return self.git("rev-parse", "HEAD")
+
+    def push(self, branch):
+        self.git("push", "-q", "-f", "origin", f"refs/heads/{branch}:refs/heads/{branch}")
+
+    def branch(self, name, start="epic/F", push=True):
+        """A branch with one commit of its own; returns its tip."""
+        self.git("switch", "-q", "-c", name, start)
+        sha = self.commit(f"work on {name} {len(self.tasks)}")
+        self.git("switch", "-q", self.base)
+        if push:
+            self.push(name)
+        return sha
+
+    def merge(self, head, into):
+        """`git merge --no-ff head` on `into`, pushed; returns the merge commit."""
+        self.git("switch", "-q", into)
+        self.git("merge", "-q", "--no-ff", "-m", f"merge {head}", head)
+        sha = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", self.base)
+        self.push(into)
+        return sha
+
+    def refs(self):
+        return (self.git("for-each-ref"), self.git("for-each-ref", cwd=self.origin),
+                self.git("worktree", "list", "--porcelain"))
+
+    # workspace, state and GitHub data
+
+    def configure(self, cleanup=None, git=None):
+        cfg = {"git": git or {"base": self.base}, "github": {"repo": REPO}, "repo": str(self.repo)}
+        if cleanup is not None:
+            cfg["cleanup"] = cleanup
+        (self.ws / "flowy.yaml").write_text(json.dumps(cfg))  # JSON is YAML
+
+    def pr(self, n, head, sha, base="epic/F", **extra):
+        self.gh_cfg["prs"][str(n)] = {
+            "state": "MERGED", "headRefName": head, "headRefOid": sha, "baseRefName": base,
+            "mergeCommit": {"oid": sha}, "isCrossRepository": False,
+            "url": f"https://github.com/{REPO}/pull/{n}", **extra}
+
+    def task(self, n, branch, stage="merged", pr=None, **fields):
+        self.tasks[str(n)] = {"stage": stage, "branch": branch, **({"pr": str(pr)} if pr else {}), **fields}
+
+    def merged_task(self, n, branch=None, stage="merged", pr_extra=None, **fields):
+        """A task whose branch tip is the head of its merged PR into epic/F."""
+        branch = branch or f"feature/F/{n}"
+        sha = self.branch(branch)
+        self.pr(10 + n, branch, sha, **(pr_extra or {}))
+        self.task(n, branch, stage=stage, pr=10 + n, **fields)
+        return sha
+
+    def state(self):
+        return {"feature": "F", "stage": "in-progress", "repo": str(self.repo), "github_repo": REPO,
+                "branch": "epic/F", "tasks": self.tasks}
+
+    def save(self):
+        (self.fake / "gh.json").write_text(json.dumps(self.gh_cfg))
+        (self.fake / "ws.json").write_text(json.dumps(self.ws_values))
+        (self.fdir / "state.json").write_text(json.dumps(self.state()))
+
+    # running
+
+    def deps(self):
+        def gh(argv, body=None):
+            r = subprocess.run([str(self.fake / "gh"), *argv], input=body, env=self.env, capture_output=True,
+                               text=True, timeout=30)
+            return r.returncode == 0, r.stdout, r.stderr.strip()
+
+        def git(argv):
+            r = subprocess.run(["git", *argv], cwd=self.repo, env=self.env, capture_output=True, text=True,
+                               timeout=30)
+            return r.returncode, r.stdout, r.stderr
+
+        return flowy_cleanup.Deps(gh, git, None, lambda fn: None)
+
+    def settings(self, **cleanup):
+        self.configure(cleanup=cleanup or dict(ALL_ON))
+        return flowy_cleanup.load_settings(self.fdir)
+
+    def plan(self, settings=None, deps=None):
+        settings = settings or self.settings()
+        self.save()
+        return flowy_cleanup.plan(self.fdir, self.state(), settings, deps or self.deps())
+
+    def items(self, plan, task):
+        """{kind: item} of one task; both branch kinds must be there."""
+        found = {i.kind: i for i in plan.items if i.task == str(task)}
+        self.assertEqual({"local_branch", "remote_branch"}, set(found), f"task {task}: {plan.items}")
+        return found
+
+    def assert_actions(self, plan, task, action, reason=None):
+        for item in self.items(plan, task).values():
+            self.assertEqual(action, item.action, f"task {task}: {item}")
+            if action == "blocked":
+                self.assertTrue(item.reason, item)
+            if reason:
+                self.assertIn(reason, item.reason)
+
+    def cli(self, *args, fdir=None):
+        self.save()
+        return subprocess.run([SCRIPT, str(fdir or self.fdir), "cleanup", *args], cwd=self.tmp, env=self.env,
+                              capture_output=True, text=True, timeout=60)

@@ -106,6 +106,14 @@ review:
 trust:                              # optional; checked by `flowy doctor`
   mode: report                      # report | enforce; no effect before #273
   network: []                       # host names such as example.com or *.example.com; no effect before #273
+cleanup:                            # optional; removal of merged tasks' leftovers (see Cleanup)
+  delete_worktree: false            # true | false; anything else is reported and read as false
+  delete_local_branch: false
+  delete_remote_branch: false
+  auto: false                       # for the board's automatic pass
+  interval_minutes: 10              # minutes between automatic passes
+  disposable: [__pycache__, "*.pyc", .pytest_cache, .ruff_cache, .mypy_cache, node_modules, .venv, build, dist, target]
+                                    # glob patterns of ignored files that may go with a worktree
 planning:                           # optional; flowy-feature steps 3.4, 4b and 5 (defaults shown)
   rounds:    {low: 0, medium: 2, high: 3}   # plan review -> revise rounds; delta review from round 2
   reviewers: {low: 0, medium: 1, high: 2}   # parallel plan reviewers, one lens each
@@ -133,9 +141,15 @@ In `commands`, `lint`, `build`, `unit`, `integration` and each matching `generat
 - A `generate` step must change nothing when rerun on the final code: a run that changes files does not count.
 - `commands.unit.json` / `commands.integration.json` (optional) is a command that prints the tests' events as `go test -json` does: one JSON object per line with `Action`, `Package`, `Test` and `Output`; `{pkgs}` is replaced by the shell-quoted packages. `flowy-run` and the gate ignore the key. A Python repo that uses `unittest` sets `json: python3 ~/git/flowy/bin/flowy-unittest-json {pkgs}`, where `{pkgs}` are test module names (`tests.test_foo`) and the runner puts the working directory on the import path. It prints `Action` `run|pass|fail|skip` per `Class.method` (with `Package` the test module), adds `FailureKind` `assert` (AssertionError, NotImplementedError) or `error` (any other exception, or any failure in `setUp`, `setUpClass` or `setUpModule`) to a failure, prints a `build-fail` event for a module that cannot be imported, and exits 0 when all tests pass or are skipped, else 1. `flowy-task-step red --kind unit|integration [pkgs...]` runs it before the code exists and judges the plan's new tests of that kind, printing one line: `RED-OK` (the new tests fail for the right reason, exit 0), `RED-INVALID <build|error|regress|passes|missing> [name]` (a new test passes, is missing or crashes, a build or setup error, or an existing test breaks; exit 1), or `RED-UNJUDGED <reason>` (no json command, no new tests, no packages, unreadable output, a failing exit without a failing test, ...; exit 3). It writes no state and no check result; its log is in `<task-dir>/validate/logs/`.
 
+## Cleanup
+
+`flowy-state <feature> cleanup --dry-run [--json]` shows what would be deleted for `merged` and `released` tasks. It deletes nothing; deletion, the worktree target, status, log and the automatic pass are not available yet. Settings come only from this `cleanup:` section, with no per-feature override.
+
+A branch is listed as `delete` only when its PR is merged in `github.repo` from that branch into `epic/<feature>`, `git.base` or a chain of merged task PRs, its tip is in the PR head, and it is not protected (`git.base`, `git.integration`, `main`, the recorded feature branch, the default branch, GitHub protection), checked out in a worktree, used by an open PR or by an unfinished task. Anything that cannot be checked is `blocked`.
+
 ## GitHub credentials
 
-`flowy gh [--task-dir DIR] <issue|pr|repo ...>` runs the GitHub CLI under the account of the workspace that owns the work. Supported verbs: `issue view|list|create|edit`, `pr view|list|create|checks`, `repo view`. Workflow prompts, `flowy-issues`, `flowy-task-step ship`, `flowy-pr-comments` and `flowy-pr-post` use this resolution; state close, board sync and `flowy doctor` still use the legacy `token_env` / `resolve_gh_env` handling and are covered by a follow-up. `github.token_cmd` is the only setting involved.
+`flowy gh [--task-dir DIR] <issue|pr|repo ...>` runs the GitHub CLI under the account of the workspace that owns the work. Supported verbs: `issue view|list|create|edit`, `pr view|list|create|checks`, `repo view`. Workflow prompts, `flowy-issues`, `flowy-task-step ship`, `flowy-pr-comments` and `flowy-pr-post` use this resolution; state close, `flowy-state cleanup`, board sync and `flowy doctor` still use the legacy `token_env` / `resolve_gh_env` handling and are covered by a follow-up. `github.token_cmd` is the only setting involved.
 
 - **Owner precedence:** a task or feature artifact (`--task-dir`, or the feature directory a script passes) selects its registered workspace first; then `FLOWY_WS`; then the workspace of the current checkout or worktree. The artifact owner never changes the repository or the working directory: the caller still picks the target with `-R`, a PR URL, or the repo it runs in. A bare PR number runs against the caller's own checkout, so pass the saved PR URL, or run in the task's recorded service repo.
 - **Token command:** `github.token_cmd` is a shell command evaluated for each invocation, privately, from the registered service checkout (its working directory), never from a worktree or the caller's directory. Its output becomes `GH_TOKEN` for that one `gh` process only. Flowy never exports it to sessions, companions or launchers, and the global `gh` login is left unchanged.
