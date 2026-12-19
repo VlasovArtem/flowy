@@ -5,7 +5,7 @@
 - `flowy resume --agent=<selector>` now moves the whole flow to that agent, not only the top session: roles read through `flowy ws agents.*`, `flowy-spawn` companions, `flowy-judge`, `flowy-spec-lint` and the revmux profile (`review.revmux.profiles_by_agent`).
 - Add `flowy resume --orchestrator-agent=<selector>` for planning and the `orchestrator` role; it defaults to `--agent`. Selectors are those of `flowy resume --list-agents`, and both values are saved in the resume handoff.
 - `judge` and `spec_lint` accept `codex` and `agy`.
-- `flowy-spawn --headless` stays Claude-only, and a backup account such as `codex_1` applies to the top session only.
+- `flowy-spawn --headless` stays Claude-only. Companions get the provider of a backup account such as `codex_1` but use its default profile; subprocesses of the top session (`codex exec` in `flowy-judge` and `flowy-spec-lint`) inherit the backup account's environment.
 
 ### Upgrade
 - none

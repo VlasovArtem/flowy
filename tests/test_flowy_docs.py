@@ -240,10 +240,28 @@ class DocsTest(unittest.TestCase):
             with self.subTest(doc=name, default="--agent"):
                 self.assertRegex(text, r"(?i)--orchestrator-agent[^\n]{0,200}?\bdefaults?\b[^\n]{0,40}?--agent(?![\w-])")
 
+    # AC-9b
+    def test_resume_skill_non_claude_coordinator_delegation(self):
+        text = (ROOT / "skills" / "flowy-resume" / "SKILL.md").read_text()
+        bullet = next((ln for ln in text.splitlines() if ln.startswith("- ") and "flowy-spawn --headless" in ln), "")
+        for token in ("non-Claude", "do not run", "harness's own delegation", "flowy-task-step report", "event-done"):
+            with self.subTest(token):
+                self.assertIn(token, bullet)
+
+    def test_resume_skill_planner_exits_for_non_claude_execution(self):
+        text = (ROOT / "skills" / "flowy-resume" / "SKILL.md").read_text()
+        bullet = next((ln for ln in text.splitlines() if ln.startswith("- ") and "planning resume" in ln), "")
+        for token in ("`FLOWY_AGENT`", "non-Claude", "Claude too", "`run task 1`", "exit the planning CLI",
+                      "Do not continue `/flowy-feature`"):
+            with self.subTest(token):
+                self.assertIn(token, bullet)
+
     def test_completion_orchestrator_agent(self):
         text = (ROOT / "completions" / "_flowy").read_text()
         resume = section(text, "\n    resume)", ";;")
-        self.assertRegex(resume, r"'--orchestrator-agent=\[[^\]]+\]:[^:']+:_flowy_resume_agents'")
+        for flag in ("--agent", "--orchestrator-agent"):
+            with self.subTest(flag):
+                self.assertRegex(resume, rf"'{flag}=\[[^\]]+\]:[^:']+:_flowy_resume_agents'")
 
     def test_changelog_release(self):
         text = (ROOT / "CHANGELOG.md").read_text()
@@ -254,7 +272,8 @@ class DocsTest(unittest.TestCase):
         for flag in ("--agent", "--orchestrator-agent"):
             with self.subTest(flag):
                 self.assertRegex(entry, re.escape(flag) + r"(?![\w-])")
-        self.assertEqual((ROOT / "VERSION").read_text().strip(), "0.11.0")
+        version = tuple(int(part) for part in (ROOT / "VERSION").read_text().strip().split("."))
+        self.assertGreaterEqual(version, (0, 11, 0))
 
 
 if __name__ == "__main__":

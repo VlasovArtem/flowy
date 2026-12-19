@@ -232,14 +232,14 @@ Both accept the selectors printed by `flowy resume --list-agents`. Their values 
 | planning | `--orchestrator-agent`, saved `orchestrator_agent`, `--agent`, saved `agent`, the workspace's account order |
 | execution | `--agent`, saved `agent`, the workspace's account order |
 
-An unknown, empty or no longer configured selector, or one whose provider has no adapter or installed CLI, stops the resume with exit 2 before any provider call. When planning ends and the execution agent differs from a Claude planner, Flowy starts a fresh execution session on it.
+An unknown, empty or no longer configured selector, or one whose provider has no adapter or installed CLI, stops the resume with exit 2 before any provider call. After a Claude planner, Flowy starts a fresh execution session automatically only when the execution selector names a non-Claude provider and the plan is ready. When it names another Claude account, such as `claude_1`, run `flowy resume` again to start execution on it.
 
 The session gets `FLOWY_AGENT` (execution selector) and `FLOWY_ORCHESTRATOR_AGENT` (planning selector), each only when set, and agterm companions inherit both. While they are set, `flowy ws agents.<role>` applies them:
 
 - An overridden role takes `models.<provider>`, else the provider's default model for that role, and drops `effort`. A role with no model for the provider is an error. A `model` set for another provider is not reused.
 - A role already on that provider keeps its settings, with `models.<provider>` taking precedence over `model`.
-- `none` roles stay `none`. A `jev` judge, a role that does not permit the provider, and a `second_reviewer` without a model for it keep their configured provider; `flowy resume` prints `kept <role>: <provider> (does not permit <X>)` on stderr. `--dry-run` lists the overridden and kept roles for each phase.
-- `flowy-judge` and `flowy-spec-lint` run on the chosen provider first. If that fails, they try the configured provider with `fallback_model`, then `fallback` (default `claude`), and print `fallback <judge|spec-lint>: <from> -> <to>`.
+- `none` roles stay `none`. A `jev` judge, a role that does not permit the provider, and a `second_reviewer` without a model for it keep their configured provider; `flowy resume` prints `kept <role>: <provider> (does not permit <X>)` on stderr. `--dry-run` lists the overridden and kept roles for each phase that has a selected account; with no execution selector, only the execution candidates are printed, without role lines.
+- `flowy-judge` and `flowy-spec-lint` run on the chosen provider first. If that fails, they try the configured provider with `fallback_model`, then `fallback`, and print `fallback <judge|spec-lint>: <from> -> <to>`. `flowy-spec-lint` defaults `fallback` to `claude`; `flowy-judge` uses it only when configured.
 - `flowy-review` with the revmux engine picks `review.revmux.profiles_by_agent.<provider>.<fast|standard|heavy|followup>`. Without that key, codex uses `codex-only` and other providers use the level's profile. A profile revmux does not know falls back to the level's profile.
 
 `flowy doctor` and `flowy init` ignore both variables. Without the flags or saved values, nothing changes.
@@ -248,7 +248,7 @@ Limits:
 
 - Resumed sessions use the harness runtime, so the override reaches skills that read `flowy ws agents.*`, harness delegation and agterm launches.
 - `flowy-spawn --headless` supports only `claude`. With a non-Claude override it exits 2, `flowy resume` warns before launch, and the skill uses the harness's own delegation.
-- A backup account such as `codex_1` applies to the top session only; spawned companions use the provider's default profile.
+- A backup account such as `codex_1` selects its profile for the top session. Spawned companions get the provider but use its default profile. Subprocesses of the top session, such as `codex exec` in `flowy-judge` and `flowy-spec-lint`, inherit its environment and so use the backup profile.
 
 ### Resume models
 
