@@ -45,6 +45,10 @@ class Blocked(Exception):
     """One item cannot be deleted; the text is the reason."""
 
 
+class Failed(Blocked):
+    """Blocked because a call or a read failed, not because a rule refused."""
+
+
 @dataclass
 class Settings:
     delete_worktree: bool = False
@@ -80,6 +84,7 @@ class Plan:
     failed: bool = False  # a git or GitHub call failed (AC-16)
     errors: list = field(default_factory=list)  # one sanitized reason per failed call
     disposable: list = field(default_factory=list)  # ignored files the automatic pass may delete
+    sessions: dict = field(default_factory=dict)  # {task: the recorded session at plan time}
 
 
 @dataclass
@@ -93,7 +98,7 @@ class Result:
 class Deps:
     gh: object  # gh(argv, body=None) -> (ok, out, err)
     git: object  # git(argv) -> (rc, out, err), in the service repo
-    live_sessions: object = None
+    live_sessions: object = None  # () -> the live sessions, None when unknown; read again at each recheck
     update_state: object = None
 
 
@@ -246,7 +251,7 @@ class Facts:
         self.failed = True
         reason = f"{what} failed: {_first_line(error)}"
         self.errors.append(reason)
-        raise Blocked(reason)
+        raise Failed(reason)
 
     def _cached(self, key, read):
         if key not in self._cache:
@@ -423,6 +428,10 @@ def process_cwds() -> list[tuple[int, str]] | None:
     return found or None
 
 
+def _session(task):
+    return str(task.get("session") or "").upper()
+
+
 def live_state(fdir, n, task, live_sessions):
     """'live', 'idle' or 'unknown': whether an agent of task `n` is running.
 
@@ -440,12 +449,16 @@ def live_state(fdir, n, task, live_sessions):
         return "live"
     except (OSError, ValueError, OverflowError):
         return "unknown"
-    session = str(task.get("session") or "").upper()
+    session = _session(task)
     if not session:
         return "idle"
     if live_sessions is None:
         return "unknown"
     return "live" if session in {str(s).upper() for s in live_sessions} else "idle"
+
+
+def _live(deps):
+    return deps.live_sessions() if deps.live_sessions else None
 
 
 def _agent_reason(state):
@@ -465,20 +478,11 @@ def _in_use(fdir, n, task, live_sessions, path):
     return ""
 
 
-def _run_git(argv):
-    try:
-        r = subprocess.run(["git", *argv], capture_output=True, text=True, timeout=60,
-                           env=dict(_clean_git_env(), GIT_TERMINAL_PROMPT="0"))
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return -1, "", str(e)
-    return r.returncode, r.stdout, r.stderr
-
-
-def ignored_files(path, git=_run_git) -> list[str]:
+def ignored_files(path, git) -> list[str]:
     """The git-ignored files of the worktree at `path`, sorted; Blocked when they cannot be listed."""
     rc, out, err = git(["-C", str(path), "ls-files", "--others", "--ignored", "--exclude-standard", "-z"])
     if rc != 0:
-        raise Blocked(f"git ls-files failed: {_first_line(err)}")
+        raise Failed(f"git ls-files failed: {_first_line(err)}")
     return sorted(name for name in out.split("\0") if name)
 
 
@@ -488,12 +492,14 @@ def is_disposable(name, patterns):
                for part in name.rstrip("/").split("/") for pattern in patterns)
 
 
-def _clean_status(git, path):
-    rc, out, err = git(["-C", str(path), "status", "--porcelain", "--untracked-files=normal"])
-    if rc != 0:
-        raise Blocked(f"git status failed: {_first_line(err)}")
-    if out.strip():
+def _clean_status(facts, path):
+    if facts.git("-C", str(path), "status", "--porcelain", "--untracked-files=normal").strip():
         raise Blocked("dirty worktree")
+
+
+def _ignored(facts, path):
+    """`ignored_files` through `facts`, so a failed call marks the plan failed."""
+    return ignored_files(path, lambda argv: (0, facts.git(*argv), ""))
 
 
 def _expected_path(fdir, n):
@@ -505,7 +511,7 @@ def _expected_path(fdir, n):
 
 
 def _worktree_item(ctx, n, task):
-    facts, fdir, live = ctx["facts"], ctx["fdir"], ctx["facts"].deps.live_sessions
+    facts, fdir, live = ctx["facts"], ctx["fdir"], ctx["live"]
     path = pathlib.Path(str(task["worktree"])).resolve()
     item = Item(n, "worktree", str(path), None, "blocked")
     try:
@@ -529,7 +535,7 @@ def _worktree_item(ctx, n, task):
         reason = _in_use(fdir, n, task, live, path)
         if reason:
             raise Blocked(reason)
-        _clean_status(facts.deps.git, path)
+        _clean_status(facts, path)
         if ctx["git_error"]:
             raise Blocked(ctx["git_error"])
         _check_name(facts, branch)
@@ -537,7 +543,7 @@ def _worktree_item(ctx, n, task):
         _check_base_chain(ctx, number, data)
         if not OID_RE.fullmatch(str(item.sha)) or not facts.contains(data["headRefOid"], number, item.sha):
             raise Blocked(f"the worktree HEAD is not contained in the head of PR #{number}")
-        item.ignored = ignored_files(path, facts.deps.git)
+        item.ignored = _ignored(facts, path)
         item.action = "delete"
     except Blocked as e:
         item.reason = str(e)
@@ -737,7 +743,7 @@ def _git_names(fdir, facts):
 def _context(fdir, st, facts):
     feature_branch = f"epic/{st.get('feature') or fdir.name}"
     ctx = {"fdir": fdir, "tasks": st.get("tasks") or {}, "facts": facts, "git_error": "",
-           "protected": set(), "targets": {feature_branch}, "released": set()}
+           "protected": set(), "targets": {feature_branch}, "released": set(), "live": _live(facts.deps)}
     try:
         base, integration = _git_names(fdir, facts)
     except Blocked as e:
@@ -780,7 +786,7 @@ def plan(fdir, st, settings, deps, previous=None):
             items.append(worktrees[n])
         if not task.get("branch"):
             continue
-        busy = _agent_reason(live_state(fdir, n, task, deps.live_sessions))
+        busy = _agent_reason(live_state(fdir, n, task, ctx["live"]))
         keeper = kept.get(str(task["branch"]).casefold())
         for kind in kinds:
             item = _branch_item(ctx, n, task, kind)
@@ -789,7 +795,7 @@ def plan(fdir, st, settings, deps, previous=None):
                 item.reason = f"the worktree of task {keeper} is kept" if keeper is not None else busy
             items.append(item)
     return Plan(items, list(settings.warnings), _digest(items, settings), facts.failed, list(facts.errors),
-                list(settings.disposable))
+                list(settings.disposable), {n: _session(task) for n, task in tasks})
 
 
 def _printable(text):
@@ -861,11 +867,20 @@ def _task_record(fdir, n):
     try:
         task = json.loads((fdir / "state.json").read_text())["tasks"][n]
     except (OSError, ValueError, KeyError, TypeError) as e:
-        raise Blocked(f"cannot read the task in state.json: {e}")
+        raise Failed(f"cannot read the task in state.json: {e}")
     return task
 
 
-def _delete_local_branch(fdir, item, deps):
+def _busy_now(fdir, n, task, live_sessions, session):
+    """Why the branch or the worktree record of `task` must be kept, "" when no agent has it.
+
+    `session` is the one recorded at plan time: a change means the task was resumed since then."""
+    if _session(task) != session:
+        return "the recorded session changed since the plan"
+    return _agent_reason(live_state(fdir, n, task, live_sessions))
+
+
+def _delete_local_branch(fdir, item, deps, session):
     """(result, error) of one compare-and-delete; `update-ref` does not refuse a checked-out branch."""
     try:
         facts = Facts(None, deps)  # fresh: the plan's worktree list may be stale
@@ -873,7 +888,7 @@ def _delete_local_branch(fdir, item, deps):
             return "gone", ""
         if item.target.casefold() in facts.checked_out():
             return "skipped", "checked out in a worktree"
-        busy = _agent_reason(live_state(fdir, item.task, _task_record(fdir, item.task), deps.live_sessions))
+        busy = _busy_now(fdir, item.task, _task_record(fdir, item.task), _live(deps), session)
         if busy:
             return "skipped", busy
     except Blocked as e:
@@ -895,11 +910,30 @@ def _clear_worktree(item, deps):
         deps.update_state(clear)
     except (OSError, ValueError, KeyError, TypeError) as e:
         return f"the worktree record was not cleared: {_first_line(str(e))}"
+    except SystemExit:  # flowy-state exits when .state.lock stays busy
+        return "the worktree record was not cleared: state.json is locked"
     return ""
 
 
-def _remove_worktree(fdir, item, deps, auto, disposable):
-    """(result, error) of one removal, with every check repeated right before it; never forced."""
+def _remove_tree(facts, path):
+    """`git worktree remove`, never forced; "" or what a half done removal left behind."""
+    try:
+        facts.git("worktree", "remove", str(path))
+    except Failed as e:
+        rc, out, _ = facts.deps.git(["worktree", "list", "--porcelain"])
+        listed = {pathlib.Path(line.removeprefix("worktree ")).resolve()
+                  for line in out.splitlines() if line.startswith("worktree ")}
+        if rc == 0 and path.exists() and path not in listed:
+            return f"worktree partially removed: git dropped its registration but files remain at {path} ({e})"
+        raise
+    return ""
+
+
+def _remove_worktree(fdir, item, deps, auto, disposable, session):
+    """(result, error) of one removal, never forced.
+
+    Right before it the task record, the worktree entry, the live sessions, the agent and process checks,
+    the dirty state and the ignored files are checked again."""
     path = pathlib.Path(item.target)
     try:
         facts = Facts(None, deps)
@@ -907,7 +941,7 @@ def _remove_worktree(fdir, item, deps, auto, disposable):
         if task.get("stage") not in CLEANED_STAGES or str(pathlib.Path(str(task.get("worktree"))).resolve()) != item.target:
             return "skipped", "the task changed since the plan"
         if item.action == "gone":
-            busy = _agent_reason(live_state(fdir, item.task, task, deps.live_sessions))
+            busy = _busy_now(fdir, item.task, task, _live(deps), session)
             if busy:
                 return "skipped", busy
             if path.exists():
@@ -918,18 +952,22 @@ def _remove_worktree(fdir, item, deps, auto, disposable):
         entry = facts.worktrees().get(path)
         if entry is None or entry["branch"] != f"refs/heads/{task.get('branch')}" or entry["head"] != item.sha:
             return "skipped", "the worktree changed since the plan"
-        busy = _in_use(fdir, item.task, task, deps.live_sessions, path)
+        live = _live(deps)
+        busy = (_busy_now(fdir, item.task, task, live, session)
+                or _in_use(fdir, item.task, task, live, path))
         if busy:
             return "skipped", busy
-        _clean_status(deps.git, path)
-        ignored = ignored_files(path, deps.git)
+        _clean_status(facts, path)
+        ignored = _ignored(facts, path)
         if ignored != item.ignored:
             return "skipped", "the ignored files changed since the plan"
         if auto and not all(is_disposable(name, disposable) for name in ignored):
             return "skipped", "ignored files not in cleanup.disposable"
-        facts.git("worktree", "remove", str(path))
+        error = _remove_tree(facts, path)
+        if error:
+            return "failed", error
     except Blocked as e:
-        return ("failed" if " failed: " in str(e) else "skipped"), str(e)
+        return ("failed" if isinstance(e, Failed) else "skipped"), str(e)
     return "deleted", _clear_worktree(item, deps)
 
 
@@ -950,11 +988,12 @@ def execute(fdir, planned, deps, log, budget=None, auto=False):
         if item.action == "blocked":
             result, error = "skipped", item.reason
         elif item.kind == "worktree":
-            result, error = _remove_worktree(fdir, item, deps, auto, planned.disposable)
+            result, error = _remove_worktree(fdir, item, deps, auto, planned.disposable,
+                                             planned.sessions.get(item.task, ""))
         elif item.task in kept:
             result, error = "skipped", "the worktree of the task is kept"
         elif item.kind == "local_branch":
-            result, error = _delete_local_branch(fdir, item, deps)
+            result, error = _delete_local_branch(fdir, item, deps, planned.sessions.get(item.task, ""))
         else:
             result, error = "skipped", f"deleting a {item.kind} is not supported yet"
         if item.kind == "worktree" and result not in ("deleted", "gone"):

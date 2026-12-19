@@ -74,9 +74,10 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                released tasks (action delete, blocked or gone) and `hash <sha256>`.
                                                Deletes nothing and writes no state; exits 1 when a git or GitHub call
                                                failed, 2 outside a workspace or when origin is not github.repo
-  cleanup --expect <hash>                      re-plan and delete the local branches (remote branches are
-                                               logged as skipped; worktrees are not planned yet), one line per action in
-                                               <feature>/cleanup.log. Exits 1 when a git or GitHub call failed,
+  cleanup --expect <hash>                      re-plan and remove the task worktrees, then the local branches
+                                               (docs/runtime.md, Task worktrees; remote branches are logged as
+                                               skipped), one line per action in <feature>/cleanup.log. Exits 1 when a
+                                               git or GitHub call failed or a removal was not recorded,
                                                2 inside an agent session or while another cleanup runs, 3 when the
                                                plan differs from the dry run (nothing is deleted)
   [<task>] sync [--pr-states FILE]             reconcile state.json with GitHub PRs, session liveness,
@@ -1105,12 +1106,17 @@ def run_close(fdir, args):
 
 
 def cleanup_git(repo):
-    """git(argv) -> (rc, out, err) in the service repo, never prompting."""
+    """git(argv) -> (rc, out, err) in the service repo, never prompting.
+
+    `worktree remove` has no timeout: a kill would leave the tree half deleted. File names that are not
+    UTF-8 come through as surrogates, which `os.fsencode` turns back into the same bytes."""
     env = dict(_clean_git_env(), GIT_TERMINAL_PROMPT="0")
 
     def git(argv):
         try:
-            r = subprocess.run(["git", "-C", str(repo), *argv], capture_output=True, text=True, timeout=60, env=env)
+            r = subprocess.run(["git", "-C", str(repo), *argv], capture_output=True, encoding="utf-8",
+                               errors="surrogateescape", env=env,
+                               timeout=None if argv[:2] == ["worktree", "remove"] else 60)
         except (OSError, subprocess.TimeoutExpired) as e:
             return -1, "", str(e)
         return r.returncode, r.stdout, r.stderr
@@ -1151,7 +1157,7 @@ def run_cleanup(fdir, args):
         if not repo or not pathlib.Path(repo).expanduser().is_dir():
             die(f"the service repo is missing: {repo}")
         deps = flowy_cleanup.Deps(flowy_cleanup.make_gh(fdir, run_gh, gh_timeout(), secrets),
-                                  cleanup_git(pathlib.Path(repo).expanduser()), fetch_live_sessions(),
+                                  cleanup_git(pathlib.Path(repo).expanduser()), fetch_live_sessions,
                                   functools.partial(update_state, fdir))
         return flowy_cleanup.plan(fdir, st, settings, deps), deps
 
@@ -1178,7 +1184,9 @@ def run_cleanup(fdir, args):
                     print(f"warning: {warning}", file=sys.stderr)
                 done = flowy_cleanup.execute(fdir, result, deps, flowy_cleanup.open_log(fdir, secrets))
                 print(flowy_cleanup.render_results(done, secrets))
-                failed = result.failed or any(r.result == "failed" for r in done)
+                # a removal whose record could not be cleared is `deleted` with an error
+                failed = result.failed or any(r.result == "failed" or (r.result == "deleted" and r.error)
+                                              for r in done)
     except flowy_cleanup.Refused as e:
         die(str(e))
     if failed:
