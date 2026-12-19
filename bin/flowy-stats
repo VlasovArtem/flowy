@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+"""flowy-stats --ws-dir <dir> [--json] [--board-pid <pid>]: read-only statistics of one workspace."""
+from __future__ import annotations
+
+import pathlib
+import subprocess
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from flowy_cleanup import process_cwds  # noqa: E402
+
+
+def ps_rows() -> list[tuple[int, int, str]] | None:
+    """(pid, resident bytes, command) of the running processes, None when they cannot be listed."""
+    return None
+
+
+def collect(ws_dir: pathlib.Path, board_pid: int | None = None) -> dict:
+    """The statistics of the workspace at `ws_dir`; a value that cannot be read is None."""
+    return {}
+
+
+def main(argv: list[str] | None = None) -> int:
+    print("flowy-stats: not implemented", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
