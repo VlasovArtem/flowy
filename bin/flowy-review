@@ -12,7 +12,7 @@ Subcommands:
                                 findings.json (revmux itself exiting 0 or 1), else 1. The summary
                                 <task-dir>/.run/revmux-<round>.json has outcome (ok | failed),
                                 reason and revmux's raw rc. With FLOWY_AGENT set the summary also records
-                                `agent` (the selector's provider); an unknown profile falls back to the level one.
+                                `agent` (the selector's provider); an unknown Codex profile fails instead of starting a mixed review.
 
 Config in flowy.yaml (all optional):
   review:
@@ -511,7 +511,7 @@ def cmd_run(args):
     before_report, before_findings = snapshot(report_md), snapshot(findings_json)
     exit_error = None
     try:
-        if agent and profile != fallback_profile:
+        if agent and agent != "codex" and profile != fallback_profile:
             # stderr is teed so an unknown profile name can be told from other failures
             proc = subprocess.Popen(cmd, cwd=repo, stderr=subprocess.PIPE, text=True, errors="replace")
             err_text = []

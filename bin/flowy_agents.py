@@ -342,7 +342,7 @@ def override_roles(roles, selector, orch_selector, accounts):
     `kept` lists (role, configured_provider) of roles left unchanged although a target was
     selected: roles that permit no override target (override-only providers count as permitted
     here), roles whose configured provider is not a CLI provider or openai (a malformed value, or
-    jev for judge), and a second_reviewer with no model for the target.
+    jev for a non-Codex override), and a second_reviewer with no model for the target.
     Raises ValueError when a role other than second_reviewer has no model for the target;
     second_reviewer never raises. A role already on the target takes `models.<target>` if present.
     """
@@ -364,13 +364,16 @@ def override_roles(roles, selector, orch_selector, accounts):
             if models_map.get(target):
                 settings["model"] = models_map[target]
             continue
-        is_jev_judge = role == "judge" and current == "jev"
-        non_cli = current not in flowy_accounts.PROVIDERS and not (role == "second_reviewer" and current == "openai")
-        if is_jev_judge or non_cli or target not in ROLE_PROVIDERS.get(role, ()):
+        supported_source = (current in flowy_accounts.PROVIDERS
+                            or (role == "second_reviewer" and current == "openai")
+                            or (role == "judge" and current == "jev" and target == "codex"))
+        if not supported_source or target not in ROLE_PROVIDERS.get(role, ()):
             kept.append((role, current))
             continue
         models_map = settings.get("models") if isinstance(settings.get("models"), dict) else {}
         model = models_map.get(target) or role_model_default(role, target)
+        if not model and role == "second_reviewer" and target == "codex":
+            model = role_model_default("reviewer", target)
         if not model:
             if role == "second_reviewer":
                 kept.append((role, current))

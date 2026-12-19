@@ -239,6 +239,8 @@ Before checking accounts, Flowy saves `<feature>/.run/resume-handoff.json` with 
 
 ### Choosing the agent
 
+**Codex permissions.** Flowy starts Codex sessions, companions and judge and spec-lint subprocesses with `-s danger-full-access -a never`. They can access the filesystem and network with the permissions of your account and run commands without approval. Use only in trusted workspaces. The readiness probe stays read-only. This leaves your global Codex settings and existing sessions unchanged.
+
 - `--agent=<selector>` moves the whole flow to that account's provider: the top session and the roles it starts.
 - `--orchestrator-agent=<selector>` chooses the account for the planning phase and the `orchestrator` role only. It defaults to `--agent`.
 
@@ -255,9 +257,10 @@ The session gets `FLOWY_AGENT` (execution selector) and `FLOWY_ORCHESTRATOR_AGEN
 
 - An overridden role takes `models.<provider>`, else the provider's default model for that role, and drops `effort`. A role with no model for the provider is an error. A `model` set for another provider is not reused.
 - A role already on that provider keeps its settings, with `models.<provider>` taking precedence over `model`.
-- `none` roles stay `none`. A `jev` judge, a role that does not permit the provider, and a `second_reviewer` without a model for it keep their configured provider; `flowy resume` prints `kept <role>: <provider> (does not permit <X>)` on stderr. `--dry-run` lists the overridden and kept roles for each phase that has a selected account; with no execution selector, only the execution candidates are printed, without role lines.
-- `flowy-judge` and `flowy-spec-lint` run on the chosen provider first. If that fails, they try the configured provider with `fallback_model`, then `fallback`, and print `fallback <judge|spec-lint>: <from> -> <to>`. `flowy-spec-lint` defaults `fallback` to `claude`; `flowy-judge` uses it only when configured.
-- `flowy-review` with the revmux engine picks `review.revmux.profiles_by_agent.<provider>.<fast|standard|heavy|followup>`. Without that key, codex uses `codex-only` and other providers use the level's profile. A profile revmux does not know falls back to the level's profile.
+- `none` roles stay `none`. A `jev` judge under a non-Codex selector, a role that does not permit the provider, and a `second_reviewer` without a model for it keep their configured provider; `flowy resume` prints `kept <role>: <provider> (does not permit <X>)` on stderr. `--dry-run` lists the overridden and kept roles for each phase that has a selected account; with no execution selector, only the execution candidates are printed, without role lines.
+- A Codex selector also moves a `jev` judge to Codex and uses the Codex reviewer model for a second reviewer without a Codex model. The judge and spec lint report errors without retrying on another provider.
+- For other selectors, `flowy-judge` and `flowy-spec-lint` run on the chosen provider first. If that fails, they try the configured provider with `fallback_model`, then `fallback`, and print `fallback <judge|spec-lint>: <from> -> <to>`. `flowy-spec-lint` defaults `fallback` to `claude`; `flowy-judge` uses it only when configured.
+- `flowy-review` with the revmux engine picks `review.revmux.profiles_by_agent.<provider>.<fast|standard|heavy|followup>`. Without that key, codex uses `codex-only` and other providers use the level's profile. An unknown Codex profile fails the review. Other providers fall back to the level's profile.
 
 `flowy doctor` and `flowy init` ignore both variables. Without the flags or saved values, nothing changes.
 
@@ -302,7 +305,7 @@ The workflow role wizard uses keyboard model suggestions and supports custom mod
 | Provider | What runs | Roles | Notes |
 |---|---|---|---|
 | `claude` | a Claude Code session (`claude --model ... --permission-mode auto --allowedTools ...`) | all | Cost is tracked in `cost.md`. |
-| `codex` | a Codex CLI session (`codex --approve-for-me -m ...`) | reviewers; implementer/fixer possible | Its sandbox may not reach the agterm socket, so it answers through files (the reviewer briefs do). Cost is read from its session logs ([Cost](#cost-costmd)). |
+| `codex` | a Codex CLI session (`codex -s danger-full-access -a never -m ...`) | reviewers; implementer/fixer possible | The CLI can access the agterm socket. Reviewer briefs still use files. Cost is read from its session logs ([Cost](#cost-costmd)). |
 | `agy` | a sandboxed Antigravity CLI session | `second_reviewer` | Writes findings through the file named in the brief, without agterm messages. Cost is read from its transcripts ([Cost](#cost-costmd)). |
 | `openai` | one Responses API call with the brief, CLAUDE.md/AGENTS.md, plan, specs and diff | reviewers only | Needs `OPENAI_API_KEY` (or `FLOWY_OPENAI_KEY_ENV`); writes the file named on the brief's `OUTPUT:` line. Takes `RANGE:` and `ACCEPTED:` lines for delta rounds. |
 | `none` | nothing | `second_reviewer` | The review skips the second reviewer. |

@@ -41,8 +41,6 @@ class OverrideRolesTest(unittest.TestCase):
         self.assertEqual(out["docs_writer"], roles["docs_writer"])
         self.assertIn(("docs_writer", "claude"), kept)
         for role, settings in out.items():
-            if role == "second_reviewer":
-                continue  # codex has no second_reviewer model: unchanged (see test_second_reviewer_without_model_kept)
             if "codex" in flowy_agents.ROLE_PROVIDERS.get(role, ()):
                 self.assertEqual(settings["provider"], "codex", role)
                 self.assertTrue(settings["model"], role)
@@ -121,19 +119,20 @@ class OverrideRolesTest(unittest.TestCase):
         roles = base_roles()
         roles["judge"] = {"provider": "jev", "model": "jev-1.14.0"}
         out, kept = flowy_agents.override_roles(roles, "codex", None, ACCOUNTS)
-        self.assertIn(("judge", "jev"), kept)
-        self.assertEqual(out["judge"]["provider"], "jev")
+        self.assertNotIn(("judge", "jev"), kept)
+        self.assertEqual(out["judge"]["provider"], "codex")
+        self.assertEqual(out["judge"]["model"], flowy_agents.role_model_default("judge", "codex"))
         # claude judge is overridden once ROLE_PROVIDERS permits codex for it
         out, _ = flowy_agents.override_roles(base_roles(), "codex", None, ACCOUNTS)
         self.assertEqual(out["judge"]["provider"], "codex")
         self.assertEqual(out["spec_lint"]["provider"], "codex")
 
-    def test_second_reviewer_without_model_kept(self):
+    def test_second_reviewer_uses_codex_default(self):
         roles = base_roles()
-        before = copy.deepcopy(roles["second_reviewer"])
         out, kept = flowy_agents.override_roles(roles, "codex", None, ACCOUNTS)
-        self.assertEqual(out["second_reviewer"], before)
-        self.assertIn(("second_reviewer", before["provider"]), kept)
+        self.assertEqual(out["second_reviewer"]["provider"], "codex")
+        self.assertEqual(out["second_reviewer"]["model"], "gpt-6.2-sol")
+        self.assertNotIn("second_reviewer", [r for r, _ in kept])
 
     def test_second_reviewer_with_model_overridden(self):
         roles = base_roles()
@@ -266,7 +265,8 @@ class OverrideCliTest(unittest.TestCase):
     def test_spawn_dry_run_uses_override_adapter(self):
         r = self.spawn({"FLOWY_AGENT": "codex"})
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("exec codex", r.stdout)  # adapters/agents/codex output
+        self.assertIn("exec codex -s danger-full-access -a never", r.stdout)
+        self.assertNotIn("--approve-for-me", r.stdout)
         self.assertIn("gpt-custom-codex", r.stdout)
         self.assertNotIn("claude-sonnet-5-5", r.stdout)
 

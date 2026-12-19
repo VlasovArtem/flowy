@@ -148,7 +148,7 @@ No session has a GitHub host in its network list, because a host is allowed for 
 | Provider | Hooks | Sandbox | Result |
 |---|---|---|---|
 | Claude Code | yes, also for subagents | macOS, Linux, WSL2; must be set to refuse when unavailable and to allow no unsandboxed retry | can meet the matrix |
-| codex | flowy's hooks do not run | workspace-write through `--approve-for-me`; network behaviour to verify | reviewer roles after verification; otherwise unsupported |
+| codex | flowy's hooks do not run | `-s danger-full-access -a never` gives the CLI the user’s filesystem and network access without approval | the CLI does not enforce the role limits above |
 | agy | none | `--sandbox`; limits to verify | reviewer roles after verification; otherwise unsupported |
 | openai | not needed | not needed: one API call, no tools | meets the matrix; the adapter writes the output file |
 

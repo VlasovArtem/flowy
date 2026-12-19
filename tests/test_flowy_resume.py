@@ -200,6 +200,11 @@ class FlowyResumeTest(ResumeBase):
                 self.assertEqual([event["probe"] for event in events], [True, False, True, False])
                 for event, model in zip(events, [planner, planner, executor, executor]):
                     self.assertIn(model, event["args"])
+                    if alias == "codex_1" and not event["probe"]:
+                        self.assertEqual(event["args"][:4], ["-s", "danger-full-access", "-a", "never"])
+                        self.assertEqual(event["flowy_agent"], alias)
+                    else:
+                        self.assertNotIn("danger-full-access", event["args"])
                 handoff = json.loads((feature / ".run/resume-handoff.json").read_text())
                 self.assertEqual(handoff["phase"], "execution")
                 self.assertEqual(handoff["previous_resume"]["model"], planner)
@@ -402,9 +407,10 @@ class ResumeAgentFlagsTest(ResumeBase):
         sections = self.sections(result.stdout)
         for phase in ("planning", "execution"):
             self.assertEqual(sections[phase]["roles"], [("implementer", "codex", "gpt-6-luna"),
+                                                        ("judge", "codex", "gpt-6-luna"),
                                                         ("orchestrator", "codex", "gpt-6.2-astra"),
                                                         ("runner", "codex", "gpt-6-luna")])
-        self.assertEqual(lines.count("  kept judge: jev (does not permit codex)"), 2)
+        self.assertNotIn("kept judge", result.stdout)
         self.assertNotIn("kept", result.stderr)
         self.assertFalse(self.events.exists())
         self.assertFalse((self.planning / ".run/resume-handoff.json").exists())
@@ -489,14 +495,14 @@ class ResumeAgentFlagsTest(ResumeBase):
 
     def test_resume_prints_kept_roles(self):
         self.with_roles()
-        result = self.flowy("resume", self.feature.name, "--agent=codex_1")
+        result = self.flowy("resume", self.feature.name, "--agent=agy")
         self.assertEqual(result.returncode, 0, result.stderr)
         kept = [line for line in result.stderr.splitlines() if line.startswith("kept ")]
-        self.assertEqual(kept, ["kept judge: jev (does not permit codex)"])
+        self.assertEqual(kept, ["kept judge: jev (does not permit agy)"])
         self.assertLess(result.stderr.index(kept[0]), result.stderr.index("flowy: resuming"))
         self.assertNotIn("kept", result.stdout)
         self.with_roles({"orchestrator": ROLES["orchestrator"]})
-        result = self.flowy("resume", self.feature.name, "--agent=codex_1")
+        result = self.flowy("resume", self.feature.name, "--agent=agy")
         self.assertNotIn("kept ", result.stderr)
 
     def test_headless_with_override_exits_2(self):

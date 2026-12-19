@@ -5,9 +5,13 @@ description: Orchestrates a feature or fix in a repo with a flowy workspace, fro
 
 # flowy-feature (orchestrator)
 
-Arguments: a ticket (a key matching one of the workspace's `trackers`, or its URL) or a short idea text; optional `--type feature|fix|bugfix` (default from the ticket), `--name <short-name>` (without a ticket), `--review fast|standard|heavy` (override), `--plan-only`, `--automation` (unattended run started by `flowy automation poll`, see "Automation runs").
+Arguments: a ticket (a key matching one of the workspace's `trackers`, or its URL) or a short idea text; optional `--agent=<selector>`, `--orchestrator-agent=<selector>`, `--type feature|fix|bugfix` (default from the ticket), `--name <short-name>` (without a ticket), `--review fast|standard|heavy` (override), `--plan-only`, `--automation` (unattended run started by `flowy automation poll`, see "Automation runs").
 
 **Runtime:** the core path is Claude Code: subagents, background Bash, AskUserQuestion; each task coordinator runs as its own headless session via `flowy-spawn --headless`. Run `~/git/flowy/bin/flowy runtime` first: when it prints `agterm`, the optional agterm cookbook replaces single steps (companion sessions, `flowy-msg`, dialogs); the mapping is in `~/git/flowy/docs/runtime.md`. The workflow below is the same either way.
+
+## Agent selection
+For a direct invocation with `--agent`, validate the selector against `flowy resume --list-agents`. Use it for every phase, including spec lint, template matching, reviews and spawned sessions. The planning selector defaults to that same value unless explicitly overridden. Preserve inherited selectors on resume. Set both variables in **each** shell call, e.g. `export FLOWY_AGENT=codex FLOWY_ORCHESTRATOR_AGENT=codex`. Carry the selectors into the handoff brief and pass both flags to `flowy resume`. A skill invocation cannot change the permissions or provider of the already running session.
+For Codex, use Codex agents for delegated work and the Codex review profile for every round. Do not retry with another provider. Use the harness's native delegation when agterm is unavailable. The Claude-only headless launch examples below do not apply to Codex.
 
 ## Rules for this session
 - **Feature folders live outside the repo** in the flowy workspace. Run `~/git/flowy/bin/flowy ws` in the repo first. It prints the workspace (`FLOWY_WS_DIR`) and `FLOWY_FEATURES=<absolute path>`; `<features>` below means that path. Write it out literally in every command (shell variables do not persist between commands). If `flowy ws` fails, stop and tell the user the repo has no flowy workspace (`flowy list`). Never write flow files into the repo.
