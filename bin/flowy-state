@@ -124,6 +124,7 @@ KNOWN_COMMANDS = {
     "init", "orchestrator", "coordinator", "session", "stage", "link", "feature",
     "task", "stall-branch", "phase", "need", "done", "release", "close", "cleanup", "sync", "show",
     "event", "events", "event-done", "attempt",
+    "flow-start", "decide",
 }
 
 
@@ -1534,6 +1535,8 @@ def main():
             except flowy_events.EventError as e:
                 refuse_event(e)
             return  # only the log changes: state.json is not written
+        elif cmd in ("flow-start", "decide"):
+            die("not implemented")
         elif cmd == "event-done":
             if len(args) != 1:
                 die("event-done <id>")

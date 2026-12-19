@@ -124,6 +124,31 @@ def validate(event, feature, parse_pr, github_repo):
         raise EventError("event", f"over {MAX_BYTES} bytes", "shorten it or point to a file in refs")
 
 
+def check_schema(value, schema, root, path):
+    """Raise EventError unless `value` matches `schema`; ValueError on an unknown keyword."""
+    return None
+
+
+def validate_action(event, feature, parse_pr, github_repo):
+    """Raise EventError unless `event` is a valid 1.1 envelope of `feature`."""
+    return None
+
+
+def active_flow(task):
+    """The task's flow when it belongs to the current attempt and the task is open, else None."""
+    return None
+
+
+def open_action(task, action_id):
+    """The open action with this id, or None."""
+    return None
+
+
+def action_event_id(n, attempt, action, slot="result"):
+    """The only event id an action's slot accepts."""
+    return ""
+
+
 def payload_key(event):
     """What makes two events with one id the same delivery."""
     return json.dumps([event.get(k) for k in ("feature", "task", "attempt", "type", "data")], sort_keys=True)

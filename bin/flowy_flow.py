@@ -52,6 +52,14 @@ def _validate(task, event, config):
     _require(config.get("level", "standard") in ("fast", "standard", "heavy"))
 
 
+RESULTS = {}  # action kind -> event types an agent or script may report for it
+
+
+def check(task, config):
+    """Raise ValueError when the stored task or config is not a valid `decide` input."""
+    return None
+
+
 def decide(task, event, config):
     """Raise ValueError for malformed structures. Block unmatched transitions."""
     try:
