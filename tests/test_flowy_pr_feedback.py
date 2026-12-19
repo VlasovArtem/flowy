@@ -213,7 +213,8 @@ class FeedbackBase(unittest.TestCase):
         script = make_exec(self.base / "tokens" / f"{name}.sh", TOKEN_SH.format(name=name))
         d = self.home / "workspaces" / name
         d.mkdir(parents=True)
-        (d / "flowy.yaml").write_text(f"repo: {repo}\ngithub:\n  token_cmd: {script}\n")
+        (d / "flowy.yaml").write_text(f"repo: {repo}\ngithub:\n  token_cmd: {script}\n"
+                                      "review:\n  trusted_authors: [{login: rev, id: 2}]\n")
         (d / "features").mkdir()
         return d
 
@@ -409,16 +410,24 @@ class FeedbackTest(FeedbackBase):
         task = self.base / "standalone" / "tasks" / "1"
         task.mkdir(parents=True)
         pr = task / "pr"
+        # the collector needs a registered workspace for its policy
         r = self.script("flowy-pr-comments", "5", str(task), cwd=free, FLOWY_WS=None)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual([i["comment_ids"] for i in self.collected(pr)["items"]], [["10"], ["20"]])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(pr.exists())
+
+        pr.mkdir()
+        (pr / "comments.json").write_text(json.dumps({
+            "complete": True, "reason": None, "pr": "5", "repo": "o/free", "withheld": [], "items": [
+                {"id": "10-aaaaaa", "kind": "thread", "reply_to": 10, "comment_ids": ["10"]},
+                {"id": "20-bbbbbb", "kind": "comment", "comment_ids": ["20"]}]}))
         self.write_replies(pr=pr)
         r = self.script("flowy-pr-post", "5", str(task), cwd=free, FLOWY_WS=None)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(set(json.loads((pr / "handled.json").read_text())),
                          {"10", "9001", "20", "9002"} | self.item_ids(pr))
         calls = self.calls()
-        self.assertEqual(len(calls), 5)
+        self.assertEqual(len(calls), 3)
         for c in calls:
             self.assertEqual((c["token"], c["cwd"]), ("", str(free)))
         self.assertFalse(list(self.fake.glob("token-cwd-*.log")))
