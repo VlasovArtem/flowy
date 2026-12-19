@@ -76,7 +76,7 @@ Every handoff and every summary keeps these fields: `kind`, `id` (or URL), `auth
 | GitHub issue (`flowy gh issue view`) | orchestrator, explorer | raw JSON; no data rule | labelled block built by a script |
 | Automation poll (`flowy-automation`) | unattended orchestrator | data rule present; the label is the only gate (ADR 0024) | who applied the label, in the audit record |
 | Linked repo (`flowy-linked`) | orchestrator, reviewers | pinned SHA and path; no data rule | labelled block; the SHA is the revision |
-| PR thread, review, comment (`flowy-pr-comments`) | PR fixer | all fields, every page, author filter; comments of other authors are withheld; no labelled block | labelled block |
+| PR thread, review, comment (`flowy-pr-comments`) | PR fixer | every page, author filter; `comments.json` gets the text and selected fields of allowed comments and only id, kind and author of withheld ones; the full source records of the open comments are kept under `trust/`; no labelled block | labelled block |
 | Board answer (`flowy-state`) | orchestrator, coordinator | checked against `state.json` (ADR 0017) | unchanged; an answer is developer input, its text is still never run as a command |
 | CI output (`flowy gh pr checks`) | orchestrator, coordinator | status, and error text written by the orchestrator | labelled block; a log can contain text from the PR |
 

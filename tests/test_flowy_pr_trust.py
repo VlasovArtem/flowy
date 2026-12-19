@@ -232,6 +232,8 @@ class FilterTest(TrustBase):
         self.assertEqual((item["path"], item["line"]), ("src/x.py", 7))
         self.assertIn("HUNKTEXT", item["hunk"])
         self.assert_not_eligible(self.entry(item, "10"))
+        self.assertTrue(item["url"].endswith("#r11"), item["url"])
+        self.assertNotIn("#r10", self.fixer_text(r))
         self.assertTrue(any("not eligible" in l and "10" in l and "stranger" in l for l in self.md().splitlines()))
         self.assertIn("src/x.py:7", self.md())
         self.assertIn("HUNKTEXT", self.md())
@@ -254,6 +256,18 @@ class FilterTest(TrustBase):
         self.assertNotIn("stranger", self.md())
         self.assertNotIn("listed earlier", self.md())
         self.assertNotIn("WITHHELD-", self.fixer_text(r))
+
+    def test_summary_names_the_newly_withheld_ids(self):
+        older = cnode(20, bad(20), EVE)
+        r = self.run_ok(comments=[older])
+        self.assertIn("new withheld ids: 20", r.stdout.splitlines())
+        data = dict(threads=[thread("T1", [cnode(10, bad(10), EVE)])], comments=[older])
+        r = self.run_ok(**data)
+        self.assertIn("new withheld ids: 10", r.stdout.splitlines())
+        for w in self.collected()["withheld"]:
+            self.assertEqual(set(w), {"id", "kind", "author"})
+        r = self.run_ok(**data)
+        self.assertNotIn("new withheld ids", r.stdout)
 
     def test_audit_line_per_judged_comment(self):
         data = dict(comments=[cnode(20, "allowed body text"), cnode(21, bad(21), EVE)])
@@ -367,6 +381,7 @@ class FilterTest(TrustBase):
 
         shutil.rmtree(self.ws_a / "trust")
         (self.trust / "audit.jsonl").mkdir(parents=True)
+        self.put(graphql(comments=[cnode(20, "some text"), cnode(21, bad(21), EVE)]))
         r = self.collect()
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertNotIn("Traceback", r.stderr)
@@ -374,6 +389,13 @@ class FilterTest(TrustBase):
         data = self.collected()
         self.assertEqual((data["complete"], data["reason"], data["items"]), (False, "records-failed", []))
         self.assertNotIn("some text", self.fixer_text(r))
+
+        # the failed run kept no ids, so the comment is still new after the repair
+        (self.trust / "audit.jsonl").rmdir()
+        r = self.run_ok(comments=[cnode(20, "some text"), cnode(21, bad(21), EVE)])
+        self.assertIn("1 withheld (1 new)", r.stdout)
+        (self.trust / "audit.jsonl").unlink()
+        (self.trust / "audit.jsonl").mkdir()
 
         # an incomplete read whose audit line cannot be written says so and stays an incomplete read
         (self.fake / "repo.exit").write_text("1")

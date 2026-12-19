@@ -389,7 +389,8 @@ def feedback_path(place, pr):
 
 
 def save_records(place, pr, repo, judged):
-    """Keep the full read and the audit lines in the trust folder; the number of newly withheld comments."""
+    """Keep the audit lines and the full read in the trust folder; the ids of the newly withheld comments.
+    The read is replaced last: after a failure the earlier ids remain, so the next run still counts them as new."""
     flowy_trust.ensure_trust_dir(place.trust_dir)
     path = feedback_path(place, pr)
     path.parent.mkdir(mode=0o700, exist_ok=True)
@@ -398,13 +399,13 @@ def save_records(place, pr, repo, judged):
         seen = {c["id"] for c in json.loads(path.read_text())["comments"]}
     except (OSError, ValueError, KeyError, TypeError):
         seen = set()  # no earlier read that can be used: everything is new
-    flowy_trust.write_private(path, json.dumps(
-        {"pr": pr, "repo": repo, "read_at": now(), "comments": [saved_comment(r) for r in judged]}, indent=1))
     if judged:
         flowy_trust.append_audit(place.trust_dir, audit_lines(place, f"{repo}#{pr}", [
             (r["decision"], r["rule"], [{"kind": r["kind"], "id": r["id"], "author": safe_login(r["author"]),
                                          "revision": r["revision"]}]) for r in judged]))
-    return sum(r["decision"] == "deny" and r["id"] not in seen for r in judged)
+    flowy_trust.write_private(path, json.dumps(
+        {"pr": pr, "repo": repo, "read_at": now(), "comments": [saved_comment(r) for r in judged]}, indent=1))
+    return [r["id"] for r in judged if r["decision"] == "deny" and r["id"] not in seen]
 
 
 def clean(text):
@@ -501,7 +502,9 @@ def main():
          "owner": safe_login(pr_owner), "pr_owner": printable(pr_owner), "acting": printable(acting),
          "items": items, "withheld": withheld}, indent=1))
     print(f"{len(items)} open items ({sum(i['kind'] == 'thread' for i in items)} threads), "
-          f"{len(withheld)} withheld ({new} new) -> {out / 'comments.md'}")
+          f"{len(withheld)} withheld ({len(new)} new) -> {out / 'comments.md'}")
+    if new:
+        print(f"new withheld ids: {', '.join(map(str, new))}")
     if withheld:
         command = shlex.join([str(pathlib.Path(__file__).resolve()), "--show", pr, str(task.resolve())])
         print(f"withheld text, for your own terminal: {command}")

@@ -16,7 +16,8 @@ Outdated threads: check whether the current code already addresses them; if so, 
 ## Comments you cannot see
 Only comments of allowed authors are handed to you.
 - An entry marked `not eligible` (also listed under `Withheld`) gets no row and no reply.
-- Never open the `trust/` folder of the workspace, never follow the `url` of such an entry and never fetch it with `gh`.
+- An entry marked `reply by flowy` is context: no action, row or reply.
+- Never open the `trust/` folder of the workspace. Do not read PR comments from GitHub yourself (no `url` from comments.json, no `gh` or `flowy gh` call that returns comments): comments.md is the only source of comment text.
 - When an allowed comment does not itself state the change (a bare `/fix`, "agreed", also when its item is marked `after_withheld` in comments.json), use ASK; do not guess what it refers to.
 
 ## Rules

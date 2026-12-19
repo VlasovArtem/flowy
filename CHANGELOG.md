@@ -8,7 +8,7 @@
 - Accept ADR 0006.
 - `flowy-pr-comments` reads every page of review threads, reviews and comments, or says it did not (`comments.json` has `complete` and `reason`, exit 3, and no old feedback stays beside an incomplete read).
 - `flowy-pr-post` answers exactly the comments handed over: one reply per item, ending with a `<!-- flowy-reply ids -->` marker, so a second reply in a thread is posted and a lost confirmation is not answered twice.
-- `flowy-pr-comments` hands the fixer only comments by the PR owner (the account the workspace acts as) and by accounts in `review.trusted_authors`. Others are listed by id, kind and author; their text goes to `<workspace>/trust/<feature>/`, and quotes of it are removed.
+- `flowy-pr-comments` hands the fixer only comments by the PR owner (the account the workspace acts as) and by accounts in `review.trusted_authors`. Others are listed by id, kind and author; their text goes to `<workspace>/trust/<feature>/`, and quoted lines (`>`) that repeat a line of it (12 characters or more) are replaced by `> [withheld]`.
 - Add `flowy-pr-comments --show <pr> <task-dir>`, which prints the withheld comments on your own terminal.
 - Each judged PR comment is logged in `trust/<feature>/audit.jsonl`, and `flowy doctor` checks `trust` and `review.trusted_authors`.
 
