@@ -1387,6 +1387,11 @@ def main():
                 die("request <kind> <json>")
             payload = check_request(st, args[0], args[1])
             requests = st.setdefault("requests", [])
+            if args[0] == "start-task":
+                for r in requests:
+                    if (r.get("kind") == "start-task" and r.get("status") == "open"
+                            and (r.get("payload") or {}).get("task") == payload["task"]):
+                        die(f"start already requested ({r['id']})")
             out = f"r{len(requests) + 1}"
             requests.append({"id": out, "kind": args[0], "payload": payload, "status": "open", "since": now()})
         elif cmd == "request-done":

@@ -43,6 +43,10 @@ NEXT = {"todo": "press s to start the task, or start it from the feature's orche
         "stalled": "check the session (j) and resume the task, or s to start it again",
         "closed": "nothing, the task is closed"}
 
+# refused whether or not the task is running; the rest of REFUSED is checked after the running check
+FINISHED = ("pr-review", "testing", "release-ready", "merged", "released", "closed")
+DUPLICATE = "start already requested"
+
 # held from the shared-folder check until the request is recorded, so two starts cannot both pass it
 _start_lock = threading.Lock()
 
@@ -296,30 +300,62 @@ class TaskScreen(FeatureScreenBase):
                      if r.get("kind") == "start-task" and r.get("status") == "open"
                      and (r.get("payload") or {}).get("task") == int(self.n)), None)
 
+    def running_state(self, st: dict) -> tuple[str, str | None] | None:
+        """("live", session or None for a headless pid), ("unknown", session), or None when not running.
+
+        Blocks: call from a thread worker."""
+        if headless.headless_alive(st["_dir"] / "tasks" / self.n) is not None:
+            return "live", None
+        try:
+            state = json.loads((st["_dir"] / "state.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = st
+        sid = ((state.get("tasks") or {}).get(self.n) or {}).get("session")
+        if not sid or not agterm.has_agterm(st["_ws"]):
+            return None
+        live, complete = agterm.live_snapshot()
+        info = agterm.live_info(sid, live)
+        if agterm.is_live(info):
+            return "live", sid
+        return ("unknown", sid) if info is None and not complete else None
+
+    def running_refusal(self, running: tuple[str, str | None]) -> str:
+        if running[0] == "live":
+            return "already running"
+        return f"cannot verify: the session of task {self.n} may be live"
+
     def action_start(self) -> None:
+        self.reload()
         stage = self.task().get("stage") or "todo"
-        if headless.headless_alive(self._task_dir()) is not None:
-            self.warn("already running")
-        elif stage in REFUSED:
+        if stage in FINISHED:
             self.warn(f"cannot start: task is {stage}")
-        elif not has_number(self.n):
-            self.warn("start: task has no number")
-        elif rid := self.open_start():
-            self.warn(f"start already requested ({rid})")
         elif self._starting:
             self.warn("start already running")
         else:
-            self._starting = True  # until the gate answers
-            self._gate_start(self.st, int(self.n))
+            self._starting = True  # until the checks and the gate answer
+            self._gate_start(self.st, stage)
 
     @work(thread=True)
-    def _gate_start(self, st: dict, n: int) -> None:
-        """The start gate (it may write state), then the dialog; a refusal is only shown."""
+    def _gate_start(self, st: dict, stage: str) -> None:
+        """The running check and the start gate (it may write state), then the dialog; a refusal is only shown."""
+        running, why = None, ""
         try:
-            why = self._gate_refusal(st, n)
+            running = self.running_state(st)
+            if running:
+                why = self.running_refusal(running)
+            elif stage in REFUSED:
+                why = f"cannot start: task is {stage}"
+            elif not has_number(self.n):
+                why = "start: task has no number"
+            elif rid := self.open_start(reload=False):
+                why = f"start already requested ({rid})"
+            else:
+                why = self._gate_refusal(st, int(self.n))
         finally:
             self._starting = False
-        if why:
+        if running and running[0] == "live" and running[1]:
+            self.app.call_from_thread(self.jump_task, {"session": running[1]})
+        elif why:
             self.app.call_from_thread(self.warn, why)
         else:
             self.app.call_from_thread(self.confirm_start)
@@ -389,10 +425,16 @@ class TaskScreen(FeatureScreenBase):
     def _start(self, st: dict, n: int, payload: dict) -> None:
         try:
             with _start_lock:
+                if running := self.running_state(st):
+                    self.app.call_from_thread(self.warn, self.running_refusal(running))
+                    return
                 if why := self.shared_folder_conflict(st, payload.get("worktree", True)):
                     self.app.call_from_thread(self.warn, why)
                     return
                 sent = send_request(st, "start-task", payload)
+            if sent[0] is None and DUPLICATE in sent[1]:
+                self.app.call_from_thread(self.warn, sent[1][sent[1].index(DUPLICATE):])
+                return
             self.app.call_from_thread(report, self.app, st, *sent)
         finally:
             self._starting = False
@@ -401,6 +443,9 @@ class TaskScreen(FeatureScreenBase):
     def _start_headless(self, st: dict, n: int, payload: dict) -> None:
         try:
             with _start_lock:
+                if running := self.running_state(st):
+                    self.app.call_from_thread(self.warn, self.running_refusal(running))
+                    return
                 if why := self.shared_folder_conflict(st, payload.get("worktree", True)):
                     self.app.call_from_thread(self.warn, why)
                     return
@@ -410,7 +455,10 @@ class TaskScreen(FeatureScreenBase):
                     return
                 rid, why = record_request(st, "start-task", payload)
             if rid is None:
-                self.app.call_from_thread(self.warn, f"request not recorded: {why}", "error")
+                if DUPLICATE in why:
+                    self.app.call_from_thread(self.warn, why[why.index(DUPLICATE):])
+                else:
+                    self.app.call_from_thread(self.warn, f"request not recorded: {why}", "error")
                 return
             ok, error = headless.start_headless(st, n, rid, payload)
             if ok and error:
