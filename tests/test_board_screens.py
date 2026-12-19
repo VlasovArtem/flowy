@@ -446,7 +446,7 @@ class InboxTest(BoardCase):
                                  "Session gone? The board starts a new session and passes the answer in its brief."):
                         self.assertIn(part, shown)
                     self.assertEqual([b.label.plain for b in form.query(Button)],
-                                     ["Jump to session", "Send answer ⌃s"])
+                                     ["Jump to session j", "Send answer ⌃s"])
                     choose(app, label)
                     app.screen.query_one("#note", Input).value = note
                     await settle(pilot)
@@ -1606,7 +1606,7 @@ class ScreensTest(BoardCase):
                 self.assertEqual(screen_name(app), "ConfirmDialog")
                 self.assertIn("Release ship?", static_text(app))
                 flowy.state.assert_not_called()
-                next(b for b in app.screen.query(Button) if b.label.plain == "Release").press()
+                next(b for b in app.screen.query(Button) if b.label.plain == "Release ⌃s").press()
                 await settle(pilot)
                 self.assertEqual(screen_name(app), "WorkspaceScreen")
                 self.assertEqual([c.args for c in flowy.state.call_args_list],
