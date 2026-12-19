@@ -731,6 +731,8 @@ def sync_feature(fdir, task_id=None, pr_states=None):
             proposed[n] = ("merged", None)
         elif stage in ("implementation", "ai-review") and coordinator_running(fdir, n, session, live):
             continue  # it is at work (also on a continued task): no failed, pr-review or stalled
+        elif live is None and session and stage in ("implementation", "ai-review") and pr_state in ("CLOSED", "OPEN"):
+            continue  # liveness unknown: the recorded session may be at work
         elif pr_state == "CLOSED":
             if stage != "failed":  # an already failed task keeps its own note
                 proposed[n] = ("failed", f"PR #{pr_number(t['pr'])} closed unmerged")

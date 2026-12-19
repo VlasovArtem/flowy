@@ -241,6 +241,19 @@ class DocsTest(unittest.TestCase):
         branch = section(coord, "## 1. Branch", "## 2.")
         self.assertRegex(branch, r"(?i)\bcontinue\b[^\n]{0,120}\bkeep\b")
         self.assertRegex(coord, r"(?i)\bskip\b[^.\n]{0,40}\bfinished\b")
+        self.assertRegex(coord, r"no second PR while the `Continue:` block names a PR")
+        self.assertRegex(coord, r"`PR: -`[^\n]{0,80}\(phase 7\)[^\n]{0,40}\bmust run\b")
+        self.assertRegex(row, r"start refused[^|]*?closed unmerged[^|]*?pr=\\?\"\\?\"")
+
+    def test_skill_retry_has_no_continue_note(self):
+        skill = FEATURE_SKILL.read_text()
+        row = next(ln for ln in skill.splitlines() if ln.startswith("| `RETRY <rid>`"))
+        self.assertIn('`CONTINUE_NOTE=""`', row)
+        self.assertRegex(row, r"rm -f[^`]*questions\.prev\.md")
+        for block in [b for b in re.findall(r"```sh\n(.*?)```", skill, re.S) if "fill.sh" in b]:
+            self.assertRegex(block, r'continue-note[^\n]*#[^\n]*RETRY[^\n]*CONTINUE_NOTE=""')
+        failed = next(ln for ln in skill.splitlines() if ln.startswith("FAILED/BLOCKED (or headless exit"))
+        self.assertRegex(failed, r'`retry` \u2192[^.]*CONTINUE_NOTE=""')
 
     # AC-15
     def test_adr_0006_accepted(self):

@@ -60,7 +60,7 @@ What `sync` does with a task, by its local stage and the state of its PR:
 | open | `todo`, `implementation` | `pr-review`; `implementation` with a running coordinator is preserved |
 | open | `testing`, `release-ready`, `pr-review` | unchanged |
 | merged | any but `merged`, `released`, `closed` | `merged`, over local stages and liveness |
-| closed unmerged | any but `merged`, `released`, `closed` | `failed`, over local stages and liveness; an already `failed` task keeps its note |
+| closed unmerged | any but `merged`, `released`, `closed` | `failed`, over local stages; `implementation` and `ai-review` with a running coordinator are preserved; an already `failed` task keeps its note |
 
 One exception: a `failed` task whose note is the one `sync` wrote, `PR #N closed unmerged`, returns to `pr-review` when the PR is open again.
 

@@ -287,6 +287,17 @@ class TaskStepTest(GitFixtureMixin, unittest.TestCase):
                     self.assertIn("BRANCH-BLOCKED", out)
                     self.assertIn("dirty working tree", self.task_state()["note"])
 
+    def test_start_gate_refusal_keeps_a_closed_pr_out(self):
+        for n in ("1", "2"):
+            self.state("task", n, "stage=todo")
+        for note, pr in (("PR #7 closed unmerged", None), ("waits for review", 7)):
+            with self.subTest(note):
+                self.state("task", "3", "depends=1,2", "pr=7", f"note={note}")
+                code, out, err = self.step("start-gate", "--task-dir", str(self.task))
+                self.assertEqual(code, 1, out + err)
+                self.assertIn("START-GATE-REFUSED", out)
+                self.assertEqual(str(self.task_state().get("pr") or ""), str(pr or ""))
+
     def test_branch_failure_sets_blocked(self):
         git(self.repo, "remote", "remove", "origin")
         code, out, _ = self.step("branch", "--task-dir", str(self.task), "--repo", str(self.repo))

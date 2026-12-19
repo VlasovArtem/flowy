@@ -93,7 +93,7 @@ class DevNoteTest(unittest.TestCase):
         out = self.continue_note(stage="stalled", attempt=2, pr=7, note=note, branch="fix/x/2-a",
                                  base="release-9", run_in="checkout")
         for needle in ("stalled", "fix/x/2-a", "release-9", "checkout", str(self.T / "log.md"),
-                       str(self.T / "review.md"), "git log release-9..HEAD", "git status"):
+                       str(self.T / "review.md"), "git log origin/release-9..HEAD", "git status"):
             with self.subTest(needle):
                 self.assertIn(needle, out)
         self.assertRegex(out, r"(?i)attempt\D{0,5}2\b")
@@ -113,6 +113,13 @@ class DevNoteTest(unittest.TestCase):
         (self.T / ".run" / "questions.prev.md").write_text("q\n", encoding="utf-8")
         self.assertIn(str(self.T / ".run" / "questions.prev.md"),
                       self.continue_note(stage="stalled", attempt=2))
+
+    def test_continue_note_leaves_no_placeholder_in_the_note(self):
+        for note in ("a {{DEV_NOTE}} b", "a {{{DEV_NOTE}} b", "a {{{{DEV_NOTE}} b"):
+            with self.subTest(note):
+                out = self.continue_note(stage="stalled", attempt=2, note=note)
+                self.assertIn("DEV_NOTE", out)
+                self.assertNotIn("{{", out)
 
     def test_continue_note_only_for_a_continue(self):
         self.assertEqual(self.continue_note(stage="todo", attempt=1), "")

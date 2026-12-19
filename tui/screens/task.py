@@ -44,8 +44,6 @@ NEXT = {"todo": "press s to start the task, or start it from the feature's orche
         "stalled": "check the session (j) and resume the task, or s to continue",
         "closed": "nothing, the task is closed"}
 
-# refused whether or not the task is running; the rest of REFUSED is checked after the running check
-FINISHED = ("pr-review", "testing", "release-ready", "merged", "released", "closed")
 DUPLICATE = "start already requested"
 
 # held from the running check and the shared-folder check until the request is recorded, so two starts cannot both pass them
@@ -323,24 +321,22 @@ class TaskScreen(FeatureScreenBase):
     def action_start(self) -> None:
         self.reload()
         stage = self.task().get("stage") or "todo"
-        if stage in FINISHED:
+        if stage in REFUSED:
             self.warn(f"cannot start: task is {stage}")
         elif self._starting:
             self.warn("start already running")
         else:
             self._starting = True  # until the checks and the gate answer
-            self._gate_start(self.st, stage)
+            self._gate_start(self.st)
 
     @work(thread=True)
-    def _gate_start(self, st: dict, stage: str) -> None:
+    def _gate_start(self, st: dict) -> None:
         """The running check and the start gate (it may write state), then the dialog; a refusal is only shown."""
         running, why = None, ""
         try:
             running = self.running_state(st)
             if running:
                 why = self.running_refusal(running)
-            elif stage in REFUSED:
-                why = f"cannot start: task is {stage}"
             elif not has_number(self.n):
                 why = "start: task has no number"
             elif any(re.fullmatch(rf"q-{self.n}-\d+", str(need.get("id"))) for need in st.get("needs") or []):

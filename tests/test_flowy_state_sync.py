@@ -859,6 +859,17 @@ class SyncTest(unittest.TestCase):
                 if expected == stage:
                     self.assertEqual(after, dict(task, updated=OLD))
 
+    def test_sync_unknown_liveness_keeps_task_with_session(self):
+        self.gh({"1": {"out": {"state": "OPEN"}}, "2": {"out": {"state": "CLOSED", "mergedAt": None}}})
+        for stage in ("implementation", "ai-review"):
+            for pr in (1, 2):
+                with self.subTest(stage=stage, pr=pr):
+                    task = {"stage": stage, "session": "S1", "pr": pr}
+                    self.write_state({1: task})
+                    r = self.sync()  # no agterm: the session may be live
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertEqual(self.state()["tasks"]["1"], dict(task, updated=OLD))
+
     def test_open_pr_ai_review_dead_session_stalls(self):
         self.write_state({1: {"stage": "ai-review", "session": "S2", "pr": 1}})
         self.gh({"1": {"out": {"state": "OPEN"}}})
