@@ -1,4 +1,5 @@
-"""The board's automatic cleanup: which features a pass visits, its interval, its env and its header line."""
+"""The board's cleanup: the automatic pass (features, interval, env, header line) and the feature page
+(settings line, status, dialog, log)."""
 import asyncio
 import contextlib
 import fcntl
@@ -16,7 +17,7 @@ from unittest import mock
 from tests.board_case import BoardCase, board
 from tests.cleanup_case import AGENT_VARS, ALL_ON, CleanupCase, flowy_cleanup
 from tests.helpers import ROOT, write
-from tests.test_board_screens import (EVIL, cell, keys, notes, open_feature, screen_name, settle, statics_saying,
+from tests.test_board_screens import (EVIL, cell, keys, highlight, notes, open_feature, screen_name, settle, statics_saying,
                                       until, workspaces)
 
 sys.path.insert(0, str(ROOT / "tui"))
@@ -26,7 +27,9 @@ import board_sync  # noqa: E402
 
 try:
     from rich.table import Table
+    from textual.geometry import Region
     from textual.widgets import Button, DataTable, Static
+    from screens.feature import FeatureScreen
 except ImportError:
     pass
 
@@ -242,6 +245,46 @@ def one_merged():
     return spec({"7": {"stage": "merged", "title": "first"}})
 
 
+def recorded_done():
+    """one_merged() with a `done` status already recorded."""
+    record = {"status": "done", "reason": "", "items": {}}
+    return {"alpha": {"feat": {"tasks": {"7": {"stage": "merged", "title": "first", "cleanup": record}},
+                               "cleanup": record}}}
+
+
+def write_status(fdir, status):
+    path = pathlib.Path(fdir) / "state.json"
+    st = json.loads(path.read_text())
+    record = {"status": status, "reason": "", "items": {}}
+    st["cleanup"] = st["tasks"]["7"]["cleanup"] = record
+    path.write_text(json.dumps(st))
+
+
+def status_writer(*answers, gate=None):
+    """Fake `agterm.run_flowy_state`: call N takes answers[N] (the last repeats): (recorded status or None,
+    finished process). .calls records each call."""
+    seen = mock.Mock(calls=[])
+
+    def run_state(fdir, *args, **kwargs):
+        seen.calls.append(args)
+        status, done = answers[min(len(seen.calls), len(answers)) - 1]
+        if gate:
+            gate.wait(10)
+        if status:
+            write_status(fdir, status)
+        return done
+
+    seen.patch = mock.patch.object(agterm, "run_flowy_state", side_effect=run_state)
+    return seen
+
+
+def on_screen(app, selector):
+    """What the widget really draws, without blanks: clipped text is missing."""
+    w = app.screen.query_one(selector)
+    strips = w.render_lines(Region(0, 0, w.size.width, w.size.height))
+    return "".join("".join(seg.text for seg in strip).strip() for strip in strips).replace(" ", "")
+
+
 def item(kind, target, task="7", action="delete", reason="", ignored=()):
     return {"task": task, "kind": kind, "target": target, "sha": "a" * 40, "action": action, "reason": reason,
             "ignored": list(ignored)}
@@ -446,7 +489,10 @@ class FeaturePageTest(BoardCase):
             path.write_text(json.dumps(st))
             return finished()
 
-        with workspaces(spec(tasks)) as root, mock.patch.object(agterm, "run_flowy_state", side_effect=run_state):
+        for task in tasks.values():
+            task["cleanup"] = {"status": "off", "reason": "", "items": {}}
+        recorded = {"alpha": {"feat": {"tasks": tasks, "cleanup": {"status": "off", "reason": "", "items": {}}}}}
+        with workspaces(recorded) as root, mock.patch.object(agterm, "run_flowy_state", side_effect=run_state):
             write(root, "alpha/flowy.yaml", TARGETS_ON)
             async with board.Board().run_test(size=(220, 50)) as pilot:
                 try:
@@ -473,7 +519,8 @@ class FeaturePageTest(BoardCase):
     async def test_feature_page_reports_a_failed_status_refresh(self):
         self.real_cleanup_status()
         busy = f"flowy-state: feature is busy {EVIL}"
-        with workspaces(one_merged()) as root, flowy_state(runs=[finished(code=2, stderr=busy + "\n")]) as flowy:
+        with workspaces(recorded_done()) as root, \
+                flowy_state(runs=[finished(code=2, stderr=busy + "\n")]) as flowy:
             write(root, "alpha/flowy.yaml", TARGETS_ON)
             async with board.Board().run_test(size=(200, 50)) as pilot:
                 await open_feature(pilot)
@@ -526,6 +573,192 @@ class FeaturePageTest(BoardCase):
                     self.assertEqual("FeatureScreen", screen_name(pilot.app))
                     self.assert_note(pilot.app, why)
                     self.assertEqual([], flowy.calls)
+
+    async def test_run_results_are_shown(self):
+        items = [item("local_branch", "feature/feat/local"),
+                 item("remote_branch", "feature/feat/kept", action="blocked", reason="open PR")]
+        blocked = f"skipped task 7 remote_branch feature/feat/kept {'a' * 12}: open PR"
+        lines = [f"failed task 7 local_branch feature/feat/local {'a' * 12}: {EVIL}",
+                 "skipped task 7 worktree /x: the worktree changed since the plan",
+                 "deleted task 7 worktree /y: the record could not be cleared"]
+        clean = "deleted task 7 local_branch feature/feat/ok"
+        out = "\n".join([*lines, blocked, clean]) + "\n"
+        runs = [finished(out, code=1, stderr="flowy-state: boom\n")]
+        with workspaces(one_merged()) as root, flowy_state([dry(items)], runs):
+            write(root, "alpha/flowy.yaml", TARGETS_ON)
+            async with board.Board().run_test(size=(200, 60)) as pilot:
+                await open_feature(pilot)
+                await key(pilot, "c")
+                await key(pilot, "ctrl+s")
+                error = static(pilot.app, "#error")
+                for text in (*lines, "flowy-state: boom"):
+                    self.assertIn(text, error)
+                self.assertNotIn(blocked, error)
+                self.assertNotIn(clean, error)
+
+        for name, out, severity in (("skipped", f"{lines[1]}\n{blocked}\n", "warning"),
+                                    ("only blocked", blocked + "\n", "information")):
+            with self.subTest(name), workspaces(one_merged()) as root, flowy_state([dry(items)], [finished(out)]):
+                write(root, "alpha/flowy.yaml", TARGETS_ON)
+                async with board.Board().run_test(size=(200, 60)) as pilot:
+                    await open_feature(pilot)
+                    await key(pilot, "c")
+                    await key(pilot, "ctrl+s")
+                    self.assertEqual("FeatureScreen", screen_name(pilot.app))
+                    self.assert_note(pilot.app, "cleaned up", severity)
+                    said = "\n".join(notes(pilot.app))
+                    self.assertEqual(name == "skipped", lines[1] in said, said)
+                    self.assertNotIn(blocked, said)
+
+    async def test_narrow_dialog_shows_targets_reasons_and_ignored_files(self):
+        items = [item("worktree", "/srv/worktrees/feat-7-long-name", ignored=["secret.env"]),
+                 item("local_branch", "feature/feat/kept", action="blocked", reason="open PR 12")]
+        for width in (45, 50):
+            with self.subTest(width), workspaces(one_merged()) as root, flowy_state([dry(items)]):
+                write(root, "alpha/flowy.yaml", TARGETS_ON)
+                async with board.Board().run_test(size=(width, 60)) as pilot:
+                    await open_feature(pilot)
+                    await key(pilot, "c")
+                    drawn = on_screen(pilot.app, "#items")
+                    for text in ("/srv/worktrees/feat-7-long-name", "secret.env", "feature/feat/kept", "openPR12"):
+                        self.assertIn(text, drawn)
+
+    async def test_reopened_page_joins_the_running_status_refresh(self):
+        self.real_cleanup_status()
+        release = threading.Event()
+        state = status_writer(("done", finished()), gate=release)
+        with workspaces(one_merged()) as root, state.patch:
+            write(root, "alpha/flowy.yaml", TARGETS_ON)
+            async with board.Board().run_test(size=(200, 50)) as pilot:
+                try:
+                    await open_feature(pilot)
+                    self.assertTrue(await until(pilot, lambda: state.calls))
+                    await pilot.press("escape")
+                    await highlight(pilot, "f:feat")
+                    await pilot.press("enter")
+                    await pilot.pause()
+                    self.assertEqual("unknown", static(pilot.app, "#card-cleanup").strip())
+                finally:
+                    release.set()
+                self.assertTrue(await until(pilot, lambda: "done" in static(pilot.app, "#card-cleanup")),
+                                static(pilot.app, "#card-cleanup"))
+                self.assertEqual([STATUS], state.calls)
+
+    async def test_busy_status_refresh_is_retried(self):
+        self.real_cleanup_status()
+        busy = finished(code=2, stderr="flowy-state: feature is busy: another cleanup is running\n")
+        state = status_writer((None, busy), (None, busy), ("done", finished()))
+        with workspaces(one_merged()) as root, state.patch, \
+                mock.patch.object(FeatureScreen, "BUSY_RETRY", 0.05):
+            write(root, "alpha/flowy.yaml", TARGETS_ON)
+            async with board.Board().run_test(size=(200, 50)) as pilot:
+                await open_feature(pilot)
+                self.assertTrue(await until(pilot, lambda: "done" in static(pilot.app, "#card-cleanup")),
+                                static(pilot.app, "#card-cleanup"))
+                self.assertEqual([STATUS] * 3, state.calls)
+                self.assertEqual(1, len([n for n in notes(pilot.app) if "busy" in n]))
+
+    async def test_status_not_written_stays_unknown(self):
+        self.real_cleanup_status()
+        done = finished(code=1, stderr="flowy-state: the cleanup status was not written: state.json is locked\n")
+        with workspaces(recorded_done()) as root, flowy_state(runs=[done]):
+            write(root, "alpha/flowy.yaml", TARGETS_ON)
+            async with board.Board().run_test(size=(200, 50)) as pilot:
+                await open_feature(pilot)
+                await settle(pilot)
+                self.assertEqual("unknown", static(pilot.app, "#card-cleanup").strip())
+
+    async def test_status_after_a_cleanup(self):
+        unwritten = "flowy-state: the cleanup status was not written: state.json is locked\n"
+        for name, done, refreshes in (("clean", finished(), 0), ("not written", finished(stderr=unwritten), 1),
+                                      ("failed", finished(code=1, stderr="boom\n"), 1)):
+            state = status_writer(("done", done))
+            with self.subTest(name), workspaces(one_merged()) as root, state.patch, \
+                    mock.patch.object(FeatureScreen, "refresh_cleanup_status") as refresh:
+                write(root, "alpha/flowy.yaml", TARGETS_ON)
+                plan = dry([item("local_branch", "feature/feat/local")])
+                async with board.Board().run_test(size=(200, 60)) as pilot:
+                    await open_feature(pilot)
+                    refresh.reset_mock()
+                    with flowy_state([plan]):
+                        await key(pilot, "c")
+                    await key(pilot, "ctrl+s")
+                    if name == "failed":
+                        await key(pilot, "escape")
+                    self.assertEqual("FeatureScreen", screen_name(pilot.app))
+                    self.assertEqual(refreshes, refresh.call_count)
+                    self.assertEqual("unknown" if refreshes else "done",
+                                     static(pilot.app, "#card-cleanup").strip())
+
+    async def test_nothing_left_to_clean(self):
+        items = [item("local_branch", "feature/feat/local", action="gone")]
+        with workspaces(one_merged()) as root, flowy_state([dry(items)]) as flowy:
+            write(root, "alpha/flowy.yaml", TARGETS_ON)
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_feature(pilot)
+                await key(pilot, "c")
+                self.assertEqual("FeatureScreen", screen_name(pilot.app))
+                self.assert_note(pilot.app, "nothing left to clean")
+                self.assertEqual([DRY], flowy.calls)
+
+    async def test_edited_settings_are_reread_and_the_status_refreshed(self):
+        self.real_cleanup_status()
+        state = status_writer(("done", finished()), ("pending", finished()))
+        with workspaces(one_merged()) as root, state.patch:
+            write(root, "alpha/flowy.yaml", TARGETS_ON)
+            async with board.Board().run_test(size=(200, 50)) as pilot:
+                await open_feature(pilot)
+                await settle(pilot)
+                write(root, "alpha/flowy.yaml", YAML + "cleanup:\n  auto: true\n")
+                pilot.app.action_refresh()
+                self.assertTrue(await until(pilot, lambda: "pending" in static(pilot.app, "#card-cleanup")),
+                                static(pilot.app, "#card-cleanup"))
+                self.assertRegex(static(pilot.app, "#cleanup-settings"), r"\bauto: true\b")
+                self.assertEqual([STATUS] * 2, state.calls)
+
+    async def test_settings_warnings_are_shown(self):
+        with workspaces(one_merged()) as root, flowy_state([dry([])]) as flowy:
+            write(root, "alpha/flowy.yaml", YAML + "cleanup:\n  delete_worktree: \"yes\"\n")
+            async with board.Board().run_test(size=(200, 50)) as pilot:
+                await open_feature(pilot)
+                self.assertIn("delete_worktree: not a boolean", static(pilot.app, "#cleanup-settings"))
+                await key(pilot, "c")
+                self.assert_note(pilot.app, "not a boolean", "warning")
+                self.assertFalse([n for n in notes(pilot.app) if "is off" in n])
+                self.assertEqual([], flowy.calls)
+
+    async def test_warned_settings_are_read_again(self):
+        warned = flowy_cleanup.Settings(warnings=["cleanup: cannot read"])
+        with workspaces(one_merged()) as root:
+            write(root, "alpha/flowy.yaml", TARGETS_ON)
+            async with board.Board().run_test(size=(200, 50)) as pilot:
+                with mock.patch.object(flowy_cleanup, "load_settings", return_value=warned) as load:
+                    await open_feature(pilot)
+                    before = load.call_count
+                    pilot.app.screen.refresh_data()
+                    self.assertGreater(load.call_count, before)
+
+    async def test_compact_settings_line_shows_every_flag(self):
+        for size in ((80, 24), (45, 24), (45, 50)):
+            with self.subTest(size=size), workspaces(one_merged()) as root:
+                write(root, "alpha/flowy.yaml", TARGETS_ON)
+                async with board.Board().run_test(size=size) as pilot:
+                    await open_feature(pilot)
+                    drawn = on_screen(pilot.app, "#cleanup-settings")
+                    for text in ("worktree:on", "local:on", "remote:on", "auto:off", "flowy.yaml"):
+                        self.assertIn(text, drawn)
+
+    async def test_legacy_feature_runs_no_status_refresh(self):
+        self.real_cleanup_status()
+        with workspaces(one_merged()) as root, flowy_state() as flowy:
+            async with board.Board().run_test(size=(200, 50)) as pilot:
+                await open_feature(pilot)
+                await settle(pilot)
+                flowy.calls.clear()
+                pilot.app.screen.st["legacy"] = True
+                pilot.app.screen.refresh_cleanup_status()
+                await settle(pilot)
+                self.assertEqual([], flowy.calls)
 
 
 if __name__ == "__main__":

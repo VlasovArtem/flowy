@@ -5,6 +5,7 @@ import functools
 import pathlib
 import subprocess
 import time
+from dataclasses import dataclass
 
 from rich.text import Text
 from textual import work
@@ -25,7 +26,7 @@ from theme import DIM, GREEN, RED, YELLOW
 from .base import (GROUP_COLOR, BoardScreen, FeatureScreenBase, GroupedTable, HeaderBar, group_heading,
                    orchestrator_session, repo_name, rich_text, session_cell)
 from .change_plan import ChangePlanDialog, has_number, report, send_request
-from .cleanup import CleanupDialog
+from .cleanup import NOT_WRITTEN, CleanupDialog
 from .close import TIMEOUT, CloseDialog, failure, run_state
 from .deps import DepsScreen
 from .task import TaskScreen
@@ -43,23 +44,95 @@ CARD = ("issue", "orchestrator", "tasks", "cost", "phase", "cleanup", "updated")
 SHORT = 30  # below this height, or on a narrow terminal, the chips collapse to one hint line
 
 
-@functools.lru_cache(maxsize=32)
-def _load_settings(fdir: pathlib.Path, _stamp: int | None):
-    try:
-        text = (fdir.parent.parent / "flowy.yaml").read_text(encoding="utf-8")
-    except (OSError, ValueError):
-        text = ""
-    # without the section these are the defaults: no yq process on the UI thread
-    return flowy_cleanup.load_settings(fdir) if "cleanup" in text else flowy_cleanup.Settings()
+SHORT_FLAGS = {"delete_worktree": "worktree", "delete_local_branch": "local", "delete_remote_branch": "remote",
+               "auto": "auto"}
+_settings: dict = {}  # {feature dir: (flowy.yaml mtime, settings)}, only of settings read without a warning
 
 
 def cleanup_settings(fdir: pathlib.Path):
-    """The workspace's cleanup settings, read again only after flowy.yaml changed."""
+    """The workspace's cleanup settings, read again only after flowy.yaml changed or when they had a warning."""
+    path = fdir.parent.parent / "flowy.yaml"
     try:
-        stamp = (fdir.parent.parent / "flowy.yaml").stat().st_mtime_ns
+        stamp = path.stat().st_mtime_ns
     except OSError:
         stamp = None
-    return _load_settings(fdir, stamp)
+    cached = _settings.get(fdir)
+    if cached and cached[0] == stamp:
+        return cached[1]
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        text = ""
+    # without the section these are the defaults: no yq process on the UI thread
+    settings = flowy_cleanup.load_settings(fdir) if "cleanup" in text else flowy_cleanup.Settings()
+    if settings.warnings:
+        _settings.pop(fdir, None)
+    else:
+        _settings[fdir] = stamp, settings
+    return settings
+
+
+@dataclass
+class StatusRefresh:
+    """The cleanup status refresh of one feature, shared by every page opened on it."""
+    known: bool = False  # the recorded statuses may be shown
+    running: bool = False  # a `--status` run or the wait to retry it
+    busy: bool = False  # waiting for another cleanup to end
+    again: bool = False  # what the running refresh reads is already out of date
+    settings: flowy_cleanup.Settings | None = None  # as last shown on a page
+
+
+def status_refresh(app, fdir: pathlib.Path) -> StatusRefresh:
+    return app.__dict__.setdefault("cleanup_refreshes", {}).setdefault(fdir, StatusRefresh())
+
+
+def page_open(app, fdir: pathlib.Path) -> bool:
+    return any(isinstance(s, FeatureScreen) and s.st["_dir"] == fdir for s in app.screen_stack)
+
+
+def start_status_refresh(app, st: dict) -> None:
+    """Run `cleanup --status` in a worker of the app, so it outlives the page; join the one that runs."""
+    state = status_refresh(app, st["_dir"])
+    if not state.running:
+        state.running, state.again = True, False
+        _run_status(app, st)
+
+
+def _run_status(app, st: dict) -> None:
+    app.run_worker(functools.partial(_read_status, app, st), thread=True)
+
+
+def _read_status(app, st: dict) -> None:
+    done, why = run_state(st, "cleanup", "--status", timeout=TIMEOUT)
+    app.call_from_thread(_status_read, app, st, done, why)
+
+
+def _retry_status(app, st: dict) -> None:
+    state = status_refresh(app, st["_dir"])
+    if page_open(app, st["_dir"]):
+        state.again = False
+        _run_status(app, st)
+    else:
+        state.running = state.busy = False
+
+
+def _status_read(app, st: dict, done: subprocess.CompletedProcess | None, why: str) -> None:
+    state = status_refresh(app, st["_dir"])
+    failed = not done or done.returncode != 0
+    busy = done is not None and failed and "feature is busy" in done.stderr
+    if failed and not (busy and state.busy):  # the retries of a busy feature warn once
+        app.notify(f"cleanup status: {why or failure(done)}", severity="warning", markup=False)
+    if busy and page_open(app, st["_dir"]):
+        state.busy = True
+        app.set_timer(FeatureScreen.BUSY_RETRY, functools.partial(_retry_status, app, st))
+        return
+    state.running = state.busy = False
+    if state.again:
+        start_status_refresh(app, st)
+    elif done and done.returncode in (0, 1):  # exit 1: written, with the failed items blocked
+        state.known = NOT_WRITTEN not in done.stderr
+        app.refresh_screens()
+        app.action_refresh()
 
 
 class FeatureScreen(FeatureScreenBase, BoardScreen):
@@ -69,7 +142,6 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
     FeatureScreen #title, FeatureScreen #hint, FeatureScreen #cleanup-settings {{ height: auto; padding: 0 1; }}
     #card {{ grid-size: 4; grid-columns: 14 1fr 14 1fr; grid-rows: 1; height: auto; margin: 0 1; padding: 0 1;
         border: round $panel; }}
-    FeatureScreen #cleanup-settings.compact {{ height: 1; text-wrap: nowrap; text-overflow: ellipsis; }}
     #chips {{ height: auto; padding: 0 1; }}
     #chips > Static {{ width: auto; padding: 0 1; border: round $panel; }}
     #change {{ height: auto; margin: 0 1; padding: 0 1; border: round {GREEN}; }}
@@ -98,11 +170,12 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         Binding("q", "app.quit", "Quit", show=False),
     ]
 
+    BUSY_RETRY = 5.0  # seconds before `--status` is tried again while another cleanup holds the feature
+
     def __init__(self, st: dict, task: str | None = None) -> None:
         super().__init__(st)
         self.first_task = task  # selected when the screen opens
         self._retrying = False
-        self._cleanup_known = False  # recorded statuses show only after this screen refreshed them
 
     def on_mount(self) -> None:
         self.refresh_cleanup_status()
@@ -127,6 +200,7 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
     def refresh_data(self) -> None:
         self.reload()
         st = self.st
+        settings = self.check_settings()
         info = feature_header(st)
         repo = repo_name(st)
         issue = board_links.feature_cell({**st, "github_repo": repo})
@@ -148,15 +222,35 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         short = self.app.size.height < SHORT or self.app.has_class("-narrow")
         self.query_one("#chips").display = not short
         self.query_one("#hint").display = short
-        settings = cleanup_settings(st["_dir"])
-        values = " · ".join(f"{name}: {str(getattr(settings, name)).lower()}" for name in flowy_cleanup.FLAGS)
+        if short:
+            values = " ".join(f"{SHORT_FLAGS[name]}:{'on' if getattr(settings, name) else 'off'}"
+                              for name in flowy_cleanup.FLAGS) + " flowy.yaml"
+        else:
+            values = " · ".join(f"{name}: {str(getattr(settings, name)).lower()}"
+                                for name in flowy_cleanup.FLAGS) + " · change in flowy.yaml"
+        values += "".join(f" · {w}" for w in settings.warnings)
         line = self.query_one("#cleanup-settings", Static)
-        line.set_class(short, "compact")
         # the narrow card has no cleanup pair, so the status leads this line
-        status = rich_text(self.cleanup_cell(st) + " · ") if self.app.has_class("-narrow") else Text()
-        line.update(Text.assemble("cleanup ", status, f"{values} · change in flowy.yaml"))
+        # no separators there: with them the line takes a third row from the task table at 40 columns
+        status = rich_text(self.cleanup_cell(st) + " ") if self.app.has_class("-narrow") else Text()
+        line.update(Text.assemble("cleanup ", status, values))
         self.fill(*self.rows())
         self.show_change()
+
+    def check_settings(self) -> flowy_cleanup.Settings:
+        """The settings to show; when they changed, the recorded statuses are stale and are read again."""
+        settings = cleanup_settings(self.st["_dir"])
+        state = status_refresh(self.app, self.st["_dir"])
+        previous, state.settings = state.settings, settings
+        if previous is not None and previous != settings:
+            self.invalidate_status()
+        return settings
+
+    def invalidate_status(self) -> None:
+        """Show `unknown` until a status read that starts from now has answered."""
+        state = status_refresh(self.app, self.st["_dir"])
+        state.known, state.again = False, state.running
+        self.refresh_cleanup_status()
 
     def fit_card(self) -> None:
         """On a narrow terminal the one-column card drops its last pairs, so the task table keeps its rows:
@@ -228,7 +322,7 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
 
     def cleanup_cell(self, owner: dict, reason: bool = False) -> str:
         """The markup of the cleanup status of a task or the feature, `unknown` until it was refreshed."""
-        record = (owner.get("cleanup") if self._cleanup_known else None) or {}
+        record = (owner.get("cleanup") if status_refresh(self.app, self.st["_dir"]).known else None) or {}
         status = record.get("status") or "unknown"
         color = {"blocked": RED, "pending": YELLOW, "done": GREEN}.get(status, DIM)
         why = " ".join(str(record.get("reason") or "").split()) if reason else ""
@@ -343,38 +437,33 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
             self._retrying = False
 
     def refresh_cleanup_status(self) -> None:
-        """Run `cleanup --status` in a thread worker, then reload."""
-        self._cleanup_status(self.st)
-
-    @work(thread=True)
-    def _cleanup_status(self, st: dict) -> None:
-        done, why = run_state(st, "cleanup", "--status", timeout=TIMEOUT)
-        self.app.call_from_thread(self._status_read, done, why)
-
-    def _status_read(self, done: subprocess.CompletedProcess | None, why: str) -> None:
-        if not done or done.returncode != 0:
-            self.app.notify(f"cleanup status: {why or failure(done)}", severity="warning", markup=False)
-        if done and done.returncode in (0, 1):  # exit 1: written, with the failed items blocked
-            self._cleanup_known = True
-            self.app.action_refresh()
+        """Run `cleanup --status` in a thread worker, then reload; a legacy row has no state.json to write."""
+        if not self.st.get("legacy"):
+            start_status_refresh(self.app, self.st)
 
     def action_view_log(self) -> None:
         self.view_file(self.st["_dir"] / "cleanup.log", "text")
 
     def action_cleanup(self) -> None:
         tasks = (self.st.get("tasks") or {}).values()
-        if not flowy_cleanup.has_targets(cleanup_settings(self.st["_dir"])):
-            self.warn("nothing to clean: every cleanup target is off in flowy.yaml")
+        settings = cleanup_settings(self.st["_dir"])
+        if not flowy_cleanup.has_targets(settings):
+            self.warn("; ".join(settings.warnings) or "nothing to clean: every cleanup target is off in flowy.yaml")
         elif self.st.get("stage") != "released" and \
                 not any(t.get("stage") in flowy_cleanup.CLEANED_STAGES for t in tasks):
             self.warn("nothing to clean: no merged tasks")
         else:
-            self.app.push_screen(CleanupDialog(self.st), self._cleaned)
+            dialog = CleanupDialog(self.st)
+            self.app.push_screen(dialog, lambda ran: self._cleaned(ran, dialog.recorded))
 
-    def _cleaned(self, ran: bool | None) -> None:
-        if ran:
-            self._cleanup_known = True
-            self.app.action_refresh()
+    def _cleaned(self, ran: bool | None, recorded: bool) -> None:
+        if not ran:
+            return
+        if recorded:
+            status_refresh(self.app, self.st["_dir"]).known = True
+        else:
+            self.invalidate_status()
+        self.app.action_refresh()
 
     def action_release(self) -> None:
         self.release_feature(self.st)

@@ -15,7 +15,12 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
+from theme import NARROW_COLS
+
 from .close import TIMEOUT, failure, run_state
+
+
+NOT_WRITTEN = "the cleanup status was not written"  # flowy-state's stderr when state.json kept the old one
 
 
 def printable(value) -> str:
@@ -57,23 +62,51 @@ def listed(items: list[dict]) -> list[dict]:
     return [i for i in items if i["action"] != "gone" or i["kind"] == "worktree"]
 
 
-def items_table(items: list[dict], sizes: dict[str, str]) -> Table:
-    table = Table(box=box.SIMPLE_HEAD, expand=True, pad_edge=False)
-    table.add_column("TASK", no_wrap=True)
-    table.add_column("KIND", no_wrap=True)
-    table.add_column("PATH OR BRANCH", ratio=1, overflow="fold")
-    table.add_column("SIZE", no_wrap=True)
-    table.add_column("ACTION", no_wrap=True)
+def owner(item: dict) -> str:
+    return "feature" if item.get("task") is None else printable(item["task"])
+
+
+def blocked_prefixes(items: list[dict]) -> set[str]:
+    """How the run's `skipped` line starts for each item the dry-run already listed as blocked."""
+    return {" ".join(filter(None, ["skipped", "feature" if i.get("task") is None else f"task {owner(i)}",
+                                   printable(i["kind"]), printable(i.get("target") or "")]))
+            for i in items if i["action"] == "blocked"}
+
+
+def unfinished(stdout: str, blocked: set[str]) -> list[str]:
+    """The result lines of a run that did not delete cleanly, without the known blocked items."""
+    return [line for line in stdout.splitlines()
+            if line.startswith("failed ") or (line.startswith("deleted ") and ": " in line)
+            or (line.startswith("skipped ")
+                and not any(line == p or line.startswith((f"{p} ", f"{p}:")) for p in blocked))]
+
+
+def items_table(items: list[dict], sizes: dict[str, str], narrow: bool = False) -> Table:
+    """One row per item; on a narrow terminal each is a block of full-width lines, so nothing is cut off."""
+    if narrow:
+        table = Table(box=None, show_header=False, expand=True, pad_edge=False)
+        table.add_column(overflow="fold")
+    else:
+        table = Table(box=box.SIMPLE_HEAD, expand=True, pad_edge=False)
+        table.add_column("TASK", no_wrap=True)
+        table.add_column("KIND", no_wrap=True)
+        table.add_column("PATH OR BRANCH", ratio=1, overflow="fold")
+        table.add_column("SIZE", no_wrap=True)
+        table.add_column("ACTION", no_wrap=True)
     for item in items:
         target = [printable(item.get("target"))]
         if item.get("reason"):
             target.append(f"  {printable(item['reason'])}")
         if item.get("ignored"):
             target.append(f"  ignored files, deleted too: {', '.join(map(printable, item['ignored']))}")
-        task = item.get("task")
         size = sizes.get(item.get("target"), "") if item["kind"] == "worktree" else ""
-        table.add_row(Text("feature" if task is None else printable(task)), Text(printable(item["kind"])),
-                      Text("\n".join(target)), Text(size), Text(printable(item["action"])))
+        kind, action = printable(item["kind"]), printable(item["action"])
+        if narrow:
+            who = owner(item) if item.get("task") is None else f"task {owner(item)}"
+            head = " · ".join(filter(None, [who, kind, size, action]))
+            table.add_row(Text("\n".join([head, *target, ""])))
+        else:
+            table.add_row(Text(owner(item)), Text(kind), Text("\n".join(target)), Text(size), Text(action))
     return table
 
 
@@ -98,6 +131,9 @@ class CleanupDialog(ModalScreen[bool]):
         self.digest: str | None = None  # of the dry-run on screen
         self.running = False
         self.ran = False
+        self.recorded = False  # the last run ended cleanly and wrote the status
+        self.items: list[dict] = []
+        self.sizes: dict[str, str] = {}
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
@@ -127,6 +163,7 @@ class CleanupDialog(ModalScreen[bool]):
     def reload(self) -> None:
         """Run the dry-run again; until it answers there is no hash to confirm."""
         self.digest = None
+        self.items = []
         self.query_one("#confirm", Button).disabled = True
         self.show("#items", "loading…")
         self.show("#error", "")
@@ -154,11 +191,19 @@ class CleanupDialog(ModalScreen[bool]):
             self.app.notify("\n".join(["nothing left to clean", *warnings]), markup=False)
             self.dismiss(self.ran)
             return
-        self.show("#items", items_table(items, sizes))
+        self.items, self.sizes = items, sizes
+        self.show_items()
         self.show("#error", "\n".join(filter(None, [*warnings, done.stderr.strip()])))
         if any(i["action"] != "blocked" for i in items):
             self.digest = plan["hash"]
             self.query_one("#confirm", Button).disabled = False
+
+    def show_items(self) -> None:
+        if self.items:
+            self.show("#items", items_table(self.items, self.sizes, self.app.size.width < NARROW_COLS))
+
+    def on_resize(self) -> None:
+        self.show_items()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "confirm":
@@ -194,13 +239,22 @@ class CleanupDialog(ModalScreen[bool]):
         self.set_running(False)
         # a timeout or exit 1 may have deleted some of the items
         self.ran = self.ran or done is None or done.returncode in (0, 1)
+        self.recorded = bool(done) and done.returncode == 0 and NOT_WRITTEN not in done.stderr
         if done and done.returncode == 0:
-            self.app.notify(f"cleaned up {self.st['feature']}", markup=False)
+            skipped = unfinished(done.stdout, blocked_prefixes(self.items))
+            if skipped:
+                self.app.notify("\n".join([f"cleaned up {self.st['feature']}, but not everything:", *skipped]),
+                                severity="warning", markup=False)
+            else:
+                self.app.notify(f"cleaned up {self.st['feature']}", markup=False)
             if done.stderr.strip():  # e.g. the log could not be written
                 self.app.notify(done.stderr.strip()[-300:], severity="warning", markup=False)
             self.dismiss(True)
         elif done and done.returncode == 3:
             self.notify("plan changed since dry-run: review it again", severity="warning", markup=False)
             self.reload()
+        elif done and done.returncode == 1:
+            lines = [*unfinished(done.stdout, blocked_prefixes(self.items)), done.stderr.strip()]
+            self.show("#error", "\n".join(filter(None, lines)) or failure(done))
         else:
             self.show("#error", why or failure(done))
