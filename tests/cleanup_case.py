@@ -20,7 +20,7 @@ AGENT_VARS = ("CLAUDECODE", "CODEX_SANDBOX", "CODEX_THREAD_ID", "FLOWY_AGENT_SES
 ALL_ON = {"delete_worktree": True, "delete_local_branch": True, "delete_remote_branch": True}
 
 # data-driven from gh.json: {"default_branch": b, "prs": {n: {...}}, "open": [{number, headRefName, baseRefName}],
-# "protected": [b], "hang": "<substring>" (waits for the file `release`), "fail": {"<substring of the joined args>": stderr, "$TOKEN" is replaced by GH_TOKEN}}
+# "protected": [b], "reject": [b] (updateRefs of these is refused), "hang": "<substring>" (waits for the file `release`), "fail": {"<substring of the joined args>": stderr, "$TOKEN" is replaced by GH_TOKEN}}
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, subprocess, sys, time, urllib.parse
 d = os.environ["FAKE_DIR"]
@@ -60,9 +60,26 @@ elif args[:2] == ["pr", "list"]:
     head, base = opt("--head") or opt("-H"), opt("--base") or opt("-B")
     print(json.dumps([p for p in cfg.get("open", [])
                       if (head is None or p["headRefName"] == head) and (base is None or p["baseRefName"] == base)]))
+elif args[:2] == ["api", "graphql"]:
+    body = sys.stdin.read()
+    with open(os.path.join(d, "graphql.log"), "a") as f:
+        f.write(json.dumps(body) + "\\n")
+    update = json.loads(body)["variables"]["input"]
+    ok = update["repositoryId"] == "R_node"
+    for ref in update["refUpdates"]:
+        branch = ref["name"].removeprefix("refs/heads/")
+        ok = ok and branch not in cfg.get("reject", []) and ref["afterOid"] == "0" * 40 and subprocess.run(
+            ["git", "-C", cfg["origin"], "update-ref", "-d", ref["name"], ref["beforeOid"]],
+            capture_output=True).returncode == 0
+    if not ok:
+        print("gh: Ref update refused (updateRefs)", file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps({"data": {"updateRefs": {"clientMutationId": None}}}))
 elif args[0] == "api":
     path = next(a for a in args[1:] if a.startswith("repos/"))
-    if path == "repos/o/r":
+    if path == "repos/o/r" and opt("--jq") == ".node_id":
+        print("R_node")
+    elif path == "repos/o/r":
         print(json.dumps({"default_branch": cfg["default_branch"]}))
     elif path.startswith("repos/o/r/branches/"):
         name = urllib.parse.unquote(path[len("repos/o/r/branches/"):])
@@ -121,6 +138,7 @@ class CleanupCase(unittest.TestCase):
         config.write_text(config.read_text().replace(str(self._template), str(root)))
         self.configure()
         self.tasks = {}
+        self.feature_pr = None  # the number of the feature PR, as `pr` in state.json
         self.gh_cfg = {"default_branch": self.base, "origin": str(self.origin), "prs": {}, "open": [],
                        "protected": [], "fail": {}}
         self.ws_values = {"github.repo": REPO}
@@ -223,7 +241,8 @@ class CleanupCase(unittest.TestCase):
 
     def state(self):
         return {"feature": "F", "stage": "in-progress", "repo": str(self.repo), "github_repo": REPO,
-                "branch": "epic/F", "tasks": self.tasks}
+                "branch": "epic/F", "tasks": self.tasks,
+                **({"pr": str(self.feature_pr)} if self.feature_pr else {})}
 
     def save(self):
         (self.fake / "gh.json").write_text(json.dumps(self.gh_cfg))

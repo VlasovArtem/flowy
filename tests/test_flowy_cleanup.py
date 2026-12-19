@@ -719,6 +719,155 @@ class ExecuteTest(ExecuteCase):
         self.assertEqual(["deleted", "gone"], [r.result for r in results], results)
 
 
+class RemoteTest(ExecuteCase):
+    """Remote task branches and the feature branch."""
+
+    def origin_heads(self):
+        return self.git("for-each-ref", "--format=%(refname:short)", "refs/heads/", cwd=self.origin).splitlines()
+
+    def origin_tip(self, branch):
+        return self.git("rev-parse", f"refs/heads/{branch}", cwd=self.origin)
+
+    def advance_origin(self, branch):
+        """One more commit on `branch` of the origin only, made by someone else."""
+        tip = self.origin_tip(branch)
+        sha = self.git("commit-tree", f"{tip}^{{tree}}", "-p", tip, "-m", "more", cwd=self.origin)
+        self.git("update-ref", f"refs/heads/{branch}", sha, cwd=self.origin)
+        return sha
+
+    def graphql_bodies(self):
+        path = self.fake / "graphql.log"
+        return [json.loads(json.loads(line)) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def run_cleanup(self, deps=None, **cleanup):
+        """(plan, {(task, kind): result}) of one plan and its execution."""
+        deps = deps or self.deps()
+        planned = self.plan(self.settings(**cleanup), deps)
+        results = flowy_cleanup.execute(self.fdir, planned, deps, flowy_cleanup.open_log(self.fdir))
+        return planned, {(r.item.task, r.item.kind): r for r in results}
+
+    def feature_items(self, planned):
+        return {i.kind: i for i in planned.items if i.task is None}
+
+    def test_extra_commits_kept_remote(self):
+        for n in (1, 2, 3):
+            self.merged_task(n)
+        ahead = self.advance_origin("feature/F/1")  # ahead of the PR head before the plan
+        deps = self.deps()
+        real = deps.gh
+        moved = []
+
+        def gh(argv, body=None):
+            if argv[:2] == ["api", "graphql"] and "feature/F/2" in body:
+                moved.append(self.advance_origin("feature/F/2"))  # moves after every check
+            return real(argv, body)
+
+        deps.gh = gh
+        planned = self.plan(self.settings(delete_remote_branch=True), deps)
+        self.assertEqual(["blocked", "delete", "delete"], [i.action for i in planned.items], planned.items)
+        self.git("update-ref", "-d", "refs/heads/feature/F/3", cwd=self.origin)  # gone after the plan
+        results = flowy_cleanup.execute(self.fdir, planned, deps, flowy_cleanup.open_log(self.fdir))
+        self.assertEqual(["skipped", "failed", "gone"], [r.result for r in results], results)
+        self.assertEqual(1, len(moved), "the refusal must come from updateRefs")
+        self.assertIn("refused", results[1].error)
+        self.assertEqual(ahead, self.origin_tip("feature/F/1"))
+        self.assertEqual(moved[0], self.origin_tip("feature/F/2"))
+        self.assertIn(("2", "failed"), [(e["task"], e["result"]) for e in self.log_lines()])
+
+    def test_remote_protected_kept(self):
+        kept = self.merged_task(1)
+        self.merged_task(2)
+        self.gh_cfg["protected"] = ["feature/F/1"]
+        planned, results = self.run_cleanup(delete_remote_branch=True)
+        item = self.remote_item(planned, "1")
+        self.assertEqual("blocked", item.action, item)
+        self.assertIn("protected", item.reason)
+        self.assertEqual(kept, self.origin_tip("feature/F/1"))
+        self.assertEqual("deleted", results["2", "remote_branch"].result, results)
+        self.assertNotIn("feature/F/2", self.origin_heads())
+        self.assertEqual(1, len(self.graphql_bodies()))
+
+    def remote_item(self, planned, task):
+        return next(i for i in planned.items if i.task == task and i.kind == "remote_branch")
+
+    def test_epic_branch_only_after_feature_pr_merged(self):
+        self.merged_task(1)
+        head = self.git("rev-parse", "epic/F")
+        self.feature_pr = 20
+        self.pr(20, "epic/F", head, base=self.base, state="OPEN")
+        planned, _ = self.run_cleanup()
+        self.assertNotIn("delete", [i.action for i in self.feature_items(planned).values()], planned.items)
+        self.assertIn("epic/F", self.heads())
+        self.assertIn("epic/F", self.origin_heads())
+
+        self.merge("epic/F", self.base)
+        self.pr(20, "epic/F", head, base=self.base)
+        uses = {"open PR": lambda: self.gh_cfg.update(open=[{"number": 50, "headRefName": "x",
+                                                             "baseRefName": "epic/F"}]),
+                "unfinished task": lambda: self.task(7, "feature/F/7", stage="implementation", base="epic/F")}
+        for name, use in uses.items():
+            with self.subTest(name):
+                use()
+                planned, _ = self.run_cleanup()
+                items = self.feature_items(planned)
+                self.assertEqual({"local_branch", "remote_branch"}, set(items), planned.items)
+                self.assertEqual(["blocked", "blocked"], [i.action for i in items.values()], items)
+                self.assertIn("epic/F", self.heads())
+                self.assertIn("epic/F", self.origin_heads())
+                self.gh_cfg["open"] = []
+                self.tasks.pop("7", None)
+
+        planned, results = self.run_cleanup(delete_local_branch=True)
+        self.assertEqual(["local_branch"], list(self.feature_items(planned)))
+        self.assertEqual("deleted", results[None, "local_branch"].result, results)
+        self.assertNotIn("epic/F", self.heads())
+        self.assertIn("epic/F", self.origin_heads())
+
+        planned, results = self.run_cleanup(delete_remote_branch=True)
+        self.assertEqual(None, planned.items[-1].task, "task branches come first")
+        self.assertEqual("deleted", results["1", "remote_branch"].result, results)
+        self.assertEqual("deleted", results[None, "remote_branch"].result, results)
+        self.assertNotIn("epic/F", self.origin_heads())
+        self.assertIn(self.base, self.origin_heads())
+
+        planned, _ = self.run_cleanup()
+        self.assertEqual(["gone", "gone"], [i.action for i in self.feature_items(planned).values()], planned.items)
+
+    def test_failed_delete_others_continue_exit_nonzero(self):
+        for n in (1, 2, 3):
+            self.merged_task(n)
+        self.gh_cfg["reject"] = ["feature/F/2"]
+        self.configure(cleanup=ALL_ON)
+        r = self.cli("--expect", self.dry_hash())
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertEqual({"feature/F/2"}, {b for b in self.origin_heads() if b.startswith("feature/")})
+        self.assertEqual([], [b for b in self.heads() if b.startswith("feature/")])
+        remote = {e["task"]: e for e in self.log_lines() if e["kind"] == "remote_branch"}
+        self.assertEqual({"1": "deleted", "2": "failed", "3": "deleted"},
+                         {task: e["result"] for task, e in remote.items()})
+        self.assertIn("refused", remote["2"]["error"])
+        self.assertRegex(r.stdout, r"failed .*remote_branch feature/F/2")
+        # a refused compare-and-delete must never fall back to an unconditional delete
+        self.assertNotIn("DELETE", (self.fake / "gh.log").read_text())
+
+    def test_graphql_values_passed_as_variables(self):
+        branch, sha, calls = 'feature/F/a"b\'c){x}', "a" * 40, []
+
+        def gh(argv, body=None):
+            calls.append((argv, body))
+            return True, '{"data": {}}', ""
+
+        self.assertEqual(("deleted", ""), flowy_cleanup.delete_remote("R_node", branch, sha, gh))
+        self.assertEqual([["api", "graphql", "--input", "-"]], [argv for argv, _ in calls])
+        body = json.loads(calls[0][1])
+        self.assertEqual({"query", "variables"}, set(body))
+        self.assertIn("updateRefs", body["query"])
+        for value in (branch, sha, "R_node"):
+            self.assertNotIn(value, body["query"])
+        self.assertEqual({"input": {"repositoryId": "R_node", "refUpdates": [
+            {"name": f"refs/heads/{branch}", "beforeOid": sha, "afterOid": "0" * 40}]}}, body["variables"])
+
+
 class WorktreeTest(ExecuteCase):
     def wt_task(self, n, path=None, **fields):
         """A merged task with a clean worktree."""
