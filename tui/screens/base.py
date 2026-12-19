@@ -84,6 +84,8 @@ class ClickAction(Static):
     async def _on_click(self, event: events.Click) -> None:
         if event.button == 1:
             event.stop()
+            if event.chain > 1:  # the first click of a double-click has run it
+                return
             await self.screen.run_action(self.click_action)
 
 
@@ -218,7 +220,7 @@ class BoardTable(DataTable):
             return
         event.prevent_default()  # DataTable selects even from right of the last column
         event.stop()
-        if event.button != 1 or meta.get("out_of_bounds") or row >= self.row_count:
+        if event.button != 1 or event.chain > 1 or meta.get("out_of_bounds") or row >= self.row_count:
             return
         self.move_cursor(row=row)
         self.action_select_cursor()
@@ -245,8 +247,8 @@ class GroupedTable(BoardTable):
 
     def _on_click(self, event: events.Click) -> None:
         row = event.style.meta.get("row", -1)  # -1 is the column header
-        if row >= 0 and self.is_heading(row):
-            event.prevent_default()  # DataTable would move to the next row and may select it
+        if 0 <= row < self.row_count and self.is_heading(row):
+            event.prevent_default()  # BoardTable would move to the nearest selectable row and open it
             event.stop()
 
 

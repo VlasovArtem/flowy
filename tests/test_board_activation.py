@@ -4,14 +4,16 @@ from unittest import mock
 
 from tests.board_case import BoardCase
 from tests.helpers import write
-from tests.test_board_screens import (board, fully_visible, highlight, keys, open_feature, open_inbox, open_task,
-                                      region_text, screen_name, settle, statics_saying, table, workspaces)
+from tests.test_board_screens import (board, board_need, form_has_focus, fully_visible, highlight, keys, open_feature,
+                                      open_inbox, open_task, region_text, screen_name, settle, statics_saying, table,
+                                      workspaces)
 
 if board is not None:
     import agterm
     from textual.widgets import OptionList
     from screens.actions import ActionsDialog
-    from screens.base import FeatureScreenBase
+    from screens.answer import AnswerForm
+    from screens.base import FeatureScreenBase, GroupedTable
     from screens.feature import CHIPS, FeatureScreen
     from screens.inbox import InboxScreen
     from screens.task import TaskScreen
@@ -115,49 +117,117 @@ class ActivationTest(BoardCase):
                         self.assertIn(text, words(region_text(app, options.region)))
 
     async def test_chip_activation_parity(self):
-        for key, label in CHIPS:
-            method, args = ACTIONS[key]
-            text = f"{key} {label}"
-            for way in ("key", "chip", "menu click", "menu enter"):
-                size = (120, 40) if way in ("key", "chip") else (80, 24)
-                with self.subTest(key=key, way=way), workspaces(FEATURE_SPEC), mocked_actions() as mocks:
-                    async with board.Board().run_test(size=size) as pilot:
-                        await open_feature(pilot)
-                        app = pilot.app
-                        if way == "key":
-                            await pilot.press(key)
-                        elif way == "chip":
-                            found = statics_saying(app, text)
-                            self.assertEqual(len(found), 1)
-                            await click_widget(pilot, found[0])
-                        else:
-                            options = await open_menu(self, pilot)
-                            index = option_index(options, text)
-                            if way == "menu click":
-                                line = await show_option(pilot, options, index)
-                                content = options.content_region
-                                await pilot.click(offset=(content.x + 2, content.y + line))
-                            else:
-                                self.assertIs(app.focused, options)
-                                options.highlighted = index
-                                await pilot.press("enter")
-                        await settle(pilot)
-                        self.assertEqual(calls(mocks), [(method, args)])
-                        self.assertEqual(screen_name(app), "FeatureScreen")
+        for size, ways in (((120, 40), ("key", "chip")), ((80, 24), ("menu click", "menu enter", "menu key"))):
+            with workspaces(FEATURE_SPEC), mocked_actions() as mocks:
+                async with board.Board().run_test(size=size) as pilot:
+                    await open_feature(pilot)
+                    app = pilot.app
+                    for key, label in CHIPS:
+                        method, args = ACTIONS[key]
+                        text = f"{key} {label}"
+                        for way in ways:
+                            with self.subTest(key=key, way=way):
+                                for m in mocks.values():
+                                    m.reset_mock()
+                                if way == "key":
+                                    await pilot.press(key)
+                                elif way == "chip":
+                                    found = statics_saying(app, text)
+                                    self.assertEqual(len(found), 1)
+                                    await click_widget(pilot, found[0])
+                                else:
+                                    options = await open_menu(self, pilot)
+                                    index = option_index(options, text)
+                                    if way == "menu click":
+                                        line = await show_option(pilot, options, index)
+                                        content = options.content_region
+                                        await pilot.click(offset=(content.x + 2, content.y + line))
+                                    elif way == "menu key":
+                                        await pilot.press(key)
+                                    else:
+                                        self.assertIs(app.focused, options)
+                                        options.highlighted = index
+                                        await pilot.press("enter")
+                                await settle(pilot)
+                                self.assertEqual(calls(mocks), [(method, args)])
+                                self.assertEqual(screen_name(app), "FeatureScreen")
+
+    async def test_menu_cancel_and_repeated_input(self):
         with workspaces(FEATURE_SPEC), mocked_actions() as mocks:
             async with board.Board().run_test(size=(80, 24)) as pilot:
                 await open_feature(pilot)
-                await open_menu(self, pilot)
-                await pilot.press("escape")
+                app = pilot.app
+                for way in ("escape", "Esc Cancel"):
+                    with self.subTest(way=way):
+                        options = await open_menu(self, pilot)
+                        if way == "escape":
+                            await pilot.press("escape")
+                        else:
+                            options.highlighted = option_index(options, way)
+                            await pilot.press("enter")
+                        await settle(pilot)
+                        self.assertEqual(screen_name(app), "FeatureScreen")
+                        self.assertEqual(calls(mocks), [])
+                for second in ("select", "escape"):
+                    with self.subTest(queued=second):
+                        mocks["action_sync_now"].reset_mock()
+                        options = await open_menu(self, pilot)
+                        dialog = app.screen
+                        options.highlighted = option_index(options, "S sync now")
+                        options.action_select()
+                        if second == "select":
+                            options.action_select()  # queued before the first one is handled
+                        await settle(pilot)
+                        if second == "escape":
+                            dialog.action_cancel()  # an Esc that was already on its way to the menu
+                            await settle(pilot)
+                        self.assertEqual(screen_name(app), "FeatureScreen")
+                        self.assertEqual(calls(mocks), [("action_sync_now", ())])
+
+    async def test_only_a_single_primary_click_runs_a_chip(self):
+        with workspaces(FEATURE_SPEC), mocked_actions() as mocks:
+            async with board.Board().run_test(size=(120, 40)) as pilot:
+                await open_feature(pilot)
+                chip = statics_saying(pilot.app, "S sync now")[0]
+                offset = (chip.region.x + 2, chip.region.y + 1)
+                await pilot.click(offset=offset, button=3)
                 await settle(pilot)
-                self.assertEqual(screen_name(pilot.app), "FeatureScreen")
                 self.assertEqual(calls(mocks), [])
-                options = await open_menu(self, pilot)
-                options.highlighted = option_index(options, "Esc Cancel")
-                await pilot.press("enter")
+                await pilot.click(offset=offset, times=2)
                 await settle(pilot)
-                self.assertEqual(screen_name(pilot.app), "FeatureScreen")
-                self.assertEqual(calls(mocks), [])
+                self.assertEqual(calls(mocks), [("action_sync_now", ())])
+
+    async def test_double_click_opens_one_level(self):
+        with workspaces({"alpha": {"one": {}}}):
+            async with board.Board().run_test(size=(160, 40)) as pilot:
+                await settle(pilot)
+                app = pilot.app
+                depth = len(app.screen_stack)
+                await pilot.click(table(app), offset=(2, row_y(table(app), "alpha")), times=2)
+                await settle(pilot)
+                self.assertEqual(len(app.screen_stack), depth + 1)
+
+    async def test_stale_click_past_the_last_row(self):
+        with workspaces(FEATURE_SPEC):
+            async with board.Board().run_test(size=(120, 40)) as pilot:
+                await open_feature(pilot)
+                t = table(pilot.app)
+                event = mock.Mock(button=1, chain=1)
+                event.style.meta = {"row": t.row_count, "column": 0}
+                GroupedTable._on_click(t, event)  # the row was there when the click was forwarded
+
+    async def test_one_click_on_another_question_focuses_its_form(self):
+        needs = [board_need("q1", "first question"), board_need("q2", "second question")]
+        with workspaces({"alpha": {"feat": {"needs": needs}}}):
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_inbox(pilot)
+                app = pilot.app
+                await highlight(pilot, "n:feat:q1")
+                await pilot.click(table(app), offset=(2, row_y(table(app), "n:feat:q2")))
+                await settle(pilot)
+                self.assertTrue(form_has_focus(app))
+                self.assertEqual(app.screen.current_key(), "n:feat:q2")
+                self.assertIn("second question", words(region_text(app, app.screen.query_one(AnswerForm).region)))
 
     async def check_table(self, pilot, cls, first, second, target, inert):
         """One click on `second` (a row, again, another cell) opens it once; a click on `inert` does nothing.
@@ -203,6 +273,12 @@ class ActivationTest(BoardCase):
                     self.assertEqual(opened.call_count, 0)
                     self.assertIs(app.screen, source)
                     self.assertEqual(source.current_key(), first)
+            with self.subTest(screen=cls.__name__, click="secondary button"):
+                await pilot.click(table(app), offset=(2, row_y(table(app), second)), button=3)
+                await settle(pilot)
+                self.assertEqual(opened.call_count, 0)
+                self.assertIs(app.screen, source)
+                self.assertEqual(source.current_key(), first)
 
     async def test_single_click_navigation(self):
         size = (160, 40)

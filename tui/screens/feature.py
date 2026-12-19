@@ -140,12 +140,12 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
     COLUMNS = ("", "#", "Task", "Stage", "Deps", "Ready", "PR", "Issue", "Session", "Cleanup")
     TITLE_COLUMN = 2
     CSS = f"""
-    FeatureScreen #title, FeatureScreen #hint, FeatureScreen #cleanup-settings {{ height: auto; padding: 0 1; }}
+    FeatureScreen #title, FeatureScreen #cleanup-settings {{ height: auto; padding: 0 1; }}
     #card {{ grid-size: 4; grid-columns: 14 1fr 14 1fr; grid-rows: 1; height: auto; margin: 0 1; padding: 0 1;
         border: round $panel; }}
     #chips {{ height: auto; padding: 0 1; }}
     #chips > Static {{ width: auto; padding: 0 1; border: round $panel; }}
-    FeatureScreen #hint {{ height: 1; text-wrap: nowrap; text-overflow: ellipsis; }}
+    FeatureScreen #hint {{ height: 1; padding: 0 1; text-wrap: nowrap; text-overflow: ellipsis; }}
     #change {{ height: auto; margin: 0 1; padding: 0 1; border: round {GREEN}; }}
     """
     BINDINGS = [
