@@ -36,6 +36,19 @@ def _script():
     return module
 
 
+def read_suggestion(ws_dir: pathlib.Path, board_pid: int) -> str:
+    """The stats role's suggestions, or why there are none. Blocks: call from a worker."""
+    argv = [sys.executable, str(SCRIPT), "suggest", "--ws-dir", str(ws_dir), "--board-pid", str(board_pid)]
+    try:
+        # no timeout here: the script limits the model call, and killing it would leave the model running
+        done = subprocess.run(argv, capture_output=True, text=True, errors="replace")
+    except OSError as e:
+        return f"flowy-stats failed: {e}"
+    if done.returncode != 0:
+        return done.stderr.strip()[-300:] or f"flowy-stats exit {done.returncode}"
+    return done.stdout.strip()
+
+
 def read_stats(ws_dir: pathlib.Path, board_pid: int) -> tuple[dict | None, str]:
     """(statistics, "") of the workspace, or (None, why). Blocks: call from a worker."""
     argv = [sys.executable, str(SCRIPT), "--ws-dir", str(ws_dir), "--json", "--board-pid", str(board_pid)]
@@ -52,6 +65,7 @@ class StatsScreen(FlowyScreen):
     BINDINGS = [
         Binding("escape", "app.pop_screen", "Back"),
         Binding("g", "reread", "Refresh"),
+        Binding("s", "suggest", "Suggest"),
         Binding("q", "app.quit", "Quit", show=False),
     ]
 
@@ -59,11 +73,13 @@ class StatsScreen(FlowyScreen):
         super().__init__()
         self.ws = ws
         self._reading = False
+        self._suggesting = False
 
     def compose(self) -> ComposeResult:
         yield HeaderBar()
         with VerticalScroll():
             yield Static("", id="stats", markup=False)
+            yield Static("", id="suggestion", markup=False)
         yield Footer()
 
     def on_mount(self) -> None:
@@ -88,3 +104,19 @@ class StatsScreen(FlowyScreen):
         self._reading = False
         if self.is_attached:
             self.query_one("#stats", Static).update(Text(why if data is None else _script().stats_text(data)))
+
+    def action_suggest(self) -> None:
+        if not self._suggesting:
+            self._suggesting = True
+            self.query_one("#suggestion", Static).update(Text("\nasking for suggestions…"))
+            self._suggest()
+
+    @work(thread=True)
+    def _suggest(self) -> None:
+        text = read_suggestion(board_model.WORKSPACES / self.ws, os.getpid())
+        self.app.call_from_thread(self._show_suggestion, text)
+
+    def _show_suggestion(self, text: str) -> None:
+        self._suggesting = False
+        if self.is_attached:
+            self.query_one("#suggestion", Static).update(Text(f"\nsuggestions\n{text}"))

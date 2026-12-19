@@ -21,6 +21,7 @@ DEFAULT_AGENTS = {
     "second_reviewer": ("codex", ""),
     "judge": ("claude", "claude-haiku-5-5"),
     "spec_lint": ("claude", "claude-haiku-5-5"),
+    "stats": ("claude", "claude-haiku-5-5"),
 }
 
 ROLE_NOTES = {
@@ -30,6 +31,7 @@ ROLE_NOTES = {
     "second_reviewer": "standard and heavy review; none to skip",
     "judge": "flowy-judge yes/no checks; jev = TypeSafe Jev (sends context to TypeSafe)",
     "spec_lint": "flowy-spec-lint: Haiku check of 0_specs.md before planning; none to skip",
+    "stats": "suggestions from the statistics, only on request; none to skip",
 }
 
 ROLE_PROVIDERS = {
@@ -37,6 +39,7 @@ ROLE_PROVIDERS = {
     "second_reviewer": ("claude", "codex", "agy", "openai", "none"),
     "judge": ("claude", "codex", "agy", "jev"),
     "spec_lint": ("claude", "codex", "agy", "none"),
+    "stats": ("claude", "none"),
 }
 
 # Providers a role accepts only through the FLOWY_AGENT override; none now that judge and spec_lint run on codex/agy.
@@ -131,7 +134,7 @@ def default_roles(*, primary_provider=None, enabled_providers=None, has_codex=No
         if primary_provider and primary_provider in native_providers(role) and role != "second_reviewer":
             prov = primary_provider
             model = role_model_default(role, prov)
-        elif role == "spec_lint" and enabled and "claude" not in enabled:
+        elif role in ("spec_lint", "stats") and enabled and "claude" not in enabled:
             prov, model = "none", ""
         else:
             prov, model = default_prov, default_model

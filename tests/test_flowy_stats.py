@@ -349,7 +349,9 @@ class SuggestTest(StatsCase):
         }
         for name, (cli, message) in failures.items():
             with self.subTest(name):
-                code, out, err = self.run_suggest(cli, FLOWY_STATS_TIMEOUT="1")
+                # macOS can take over 1 s to first run a new script: only the timeout case gets the short limit
+                limit = "1" if name == "timeout" else "30"
+                code, out, err = self.run_suggest(cli, FLOWY_STATS_TIMEOUT=limit)
                 self.assertEqual(code, 1, err)
                 self.assertIn(message, err)
                 self.assertNotIn("Traceback", err)
