@@ -364,6 +364,23 @@ class Facts:
         return rc == 0
 
 
+# task worktrees
+
+def process_cwds() -> list[tuple[int, str]] | None:
+    """(pid, working directory) of the running processes, None when they cannot be listed."""
+    return None
+
+
+def live_state(fdir, n, task, live_sessions):
+    """'live', 'idle' or 'unknown': whether an agent of task `n` is running."""
+    return "unknown"
+
+
+def ignored_files(path) -> list[str]:
+    """The git-ignored files of the worktree at `path`."""
+    return []
+
+
 # safety rules
 
 def _task_order(n):

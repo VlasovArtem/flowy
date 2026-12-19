@@ -230,6 +230,21 @@ class CleanupCase(unittest.TestCase):
         (self.fake / "ws.json").write_text(json.dumps(self.ws_values))
         (self.fdir / "state.json").write_text(json.dumps(self.state()))
 
+    def worktree_path(self, n):
+        """The expected path of task `n`'s worktree."""
+        return self.ws.parent / ".worktrees" / f"ws-F-{n}"
+
+    def worktree(self, n, path=None):
+        """A worktree on the branch of task `n`, recorded in the task."""
+        path = path or self.worktree_path(n)
+        self.git("worktree", "add", "-q", str(path), self.tasks[str(n)]["branch"])
+        self.tasks[str(n)]["worktree"] = str(path)
+        return path
+
+    def ignore(self, *patterns):
+        (self.repo / ".git" / "info").mkdir(exist_ok=True)
+        (self.repo / ".git" / "info" / "exclude").write_text("".join(p + "\n" for p in patterns))
+
     # running
 
     def deps(self):
@@ -243,7 +258,13 @@ class CleanupCase(unittest.TestCase):
                                timeout=30)
             return r.returncode, r.stdout, r.stderr
 
-        return flowy_cleanup.Deps(gh, git, None, lambda fn: None)
+        def update_state(fn):
+            path = self.fdir / "state.json"
+            st = json.loads(path.read_text())
+            fn(st)
+            path.write_text(json.dumps(st))
+
+        return flowy_cleanup.Deps(gh, git, None, update_state)
 
     def settings(self, **cleanup):
         self.configure(cleanup=cleanup or dict(ALL_ON))
