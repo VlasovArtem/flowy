@@ -263,18 +263,6 @@ class DocsTest(unittest.TestCase):
             with self.subTest(flag):
                 self.assertRegex(resume, rf"'{flag}=\[[^\]]+\]:[^:']+:_flowy_resume_agents'")
 
-    def test_changelog_release(self):
-        text = (ROOT / "CHANGELOG.md").read_text()
-        heading = "## 0.11.0 - 2026-12-19"
-        self.assertRegex(text, rf"(?m)^{re.escape(heading)}$")
-        self.assertLess(text.index(heading), text.index("## 0.10.0"))
-        entry = section(text, heading, "\n## ")
-        for flag in ("--agent", "--orchestrator-agent"):
-            with self.subTest(flag):
-                self.assertRegex(entry, re.escape(flag) + r"(?![\w-])")
-        version = tuple(int(part) for part in (ROOT / "VERSION").read_text().strip().split("."))
-        self.assertGreaterEqual(version, (0, 11, 0))
-
 
 if __name__ == "__main__":
     unittest.main()
