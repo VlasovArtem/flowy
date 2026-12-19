@@ -121,6 +121,34 @@ class PassTest(PassCase):
                                 run=lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "[]", ""))
         self.assertEqual(["sync"], [c.args[1] for c in state.call_args_list])
 
+    def test_stop_ends_the_pass_before_the_next_feature(self):
+        self.merged_task(1)
+        self.configure(cleanup=AUTO)
+        self.save()
+        self.feature("G", 70)
+        cleaner = board_sync.Cleaner()
+        calls = []
+
+        def run(argv, **kwargs):
+            calls.append(argv)
+            cleaner.stop.set()
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        cleaner.try_pass(self.loaded("F", "G"), run=run, now=0)
+        self.assertEqual(1, len(calls))
+
+    def test_warnings_of_settings_and_successful_calls_are_reported(self):
+        self.merged_task(1)
+        self.configure(cleanup={**ALL_ON, "auto": "yes"})
+        self.save()
+        self.feature("G", 70)
+        settings = flowy_cleanup.load_settings(self.fdir)
+        stderr = f"warning: {settings.warnings[0]}\nflowy-state: cannot write cleanup.log: denied\n"
+        result = board_sync.run_cleanup_pass(self.loaded("F", "G"), Recorder(0, stderr), 0)
+        self.assertEqual([], result.failures)
+        self.assertEqual([settings.warnings[0], "F: flowy-state: cannot write cleanup.log: denied",
+                          "G: flowy-state: cannot write cleanup.log: denied"], result.warnings)
+
     def test_overlapping_pass_is_skipped(self):
         self.merged_task(1)
         self.configure(cleanup=AUTO)
@@ -162,6 +190,15 @@ class BoardTest(BoardCase):
             self.assertFalse(any("sync failed" in line for line in lines), lines)
             app.on_cleanup_result(board_sync.CleanupResult())
             self.assertNotIn("cleanup", app.sync_status())
+
+    async def test_cleanup_warnings_are_shown_and_quitting_stops_the_pass(self):
+        app = board.Board()
+        with mock.patch.object(app, "refresh_screens"):
+            app.on_cleanup_result(board_sync.CleanupResult(warnings=["F: careful"]))
+            self.assertIn("cleanup warning: F: careful", app.sync_status().splitlines())
+        app.in_agterm = False
+        app.on_unmount()
+        self.assertTrue(app.cleaner.stop.is_set())
 
     async def test_board_runs_the_pass_on_a_timer(self):
         called = asyncio.Event()
