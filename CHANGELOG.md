@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.11.0 - 2026-12-19
+
+- Codex runs with full access. Flowy starts Codex sessions, companions, the judge and the spec lint with `-s danger-full-access -a never` instead of `--approve-for-me`: they use the filesystem and network with the permissions of your account and never ask for approval. The readiness probe stays read-only.
+- A Codex selector (`FLOWY_AGENT=codex`, `flowy resume --agent codex`) keeps the whole flow on Codex. `flowy-judge` and `flowy-spec-lint` report an error instead of trying another provider, a `jev` judge moves to Codex, a second reviewer without a Codex model gets the Codex reviewer model, and an unknown Codex review profile fails the review. Other selectors keep their fallbacks.
+- `/flowy-feature` accepts `--agent=<selector>` and `--orchestrator-agent=<selector>`.
+- Accept ADR 0032 (an event-driven task coordinator without `flowy-msg`) and add its first part, `bin/flowy_flow.py` with event schema 1.1. Nothing uses it yet, so running tasks work as before.
+
+### Upgrade
+- Before you use Codex with flowy again, read "Codex permissions" in `docs/config.md`, and use it only in workspaces you trust. This also applies when Codex is set only for a role such as `second_reviewer`. To keep Codex out of a workspace, set its roles to another provider in `flowy.yaml`.
+- If you run flowy with a Codex selector and set your own Codex profiles in `review.revmux.profiles_by_agent.codex`, check that revmux knows each one; an unknown profile now fails the review.
+- Restart running Codex sessions to apply the new permissions; sessions that are already open keep the old ones.
+
 ## 0.10.0 - 2026-12-19
 
 - Start and continue tasks from the board. Review dependencies, pass a note and choose a worktree or the current checkout. Independent tasks can run in parallel in agterm. Harness mode uses a separate headless coordinator.
