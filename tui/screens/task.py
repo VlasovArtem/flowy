@@ -24,7 +24,7 @@ from theme import BLUE, DIM, GREEN, YELLOW
 
 from .base import FeatureScreenBase, HeaderBar, repo_name, rich_text, session_cell
 from .change_plan import has_number, record_request, report, send_request
-from .close import CloseDialog
+from .close import CloseDialog, fresh_tasks
 from .confirm import ConfirmDialog
 from .start import REFUSED, StartDialog
 
@@ -43,7 +43,11 @@ NEXT = {"todo": "press s to start the task, or start it from the feature's orche
         "stalled": "check the session (j) and resume the task, or s to start it again",
         "closed": "nothing, the task is closed"}
 
-# held from the shared-folder check until the request is recorded, so two starts cannot both pass it
+# refused whether or not the task is running; the rest of REFUSED is checked after the running check
+FINISHED = ("pr-review", "testing", "release-ready", "merged", "released", "closed")
+DUPLICATE = "start already requested"
+
+# held from the running check and the shared-folder check until the request is recorded, so two starts cannot both pass them
 _start_lock = threading.Lock()
 
 
@@ -109,7 +113,7 @@ class TaskScreen(FeatureScreenBase):
 
     def refresh_data(self) -> None:
         self.reload()
-        self._open_start = self.open_start(reload=False)
+        self._open_start = self.open_start()
         task = self.task()
         self.query_one(HeaderBar).show(self.st["_ws"], self.st["feature"],
                                        f"#{self.n} {task.get('title') or '-'}")
@@ -286,43 +290,77 @@ class TaskScreen(FeatureScreenBase):
         finally:
             self._spawning = False
 
-    def open_start(self, reload: bool = True) -> str | None:
+    def open_start(self) -> str | None:
         """The id of the start request for this task that the orchestrator has not handled yet."""
-        if reload:
-            self.reload()
         if not has_number(self.n):
             return None
         return next((r.get("id") for r in self.st.get("requests") or []
                      if r.get("kind") == "start-task" and r.get("status") == "open"
                      and (r.get("payload") or {}).get("task") == int(self.n)), None)
 
+    def running_state(self, st: dict) -> tuple[str, str | None, dict[str, dict]] | None:
+        """("live", session or None for a headless pid, snapshot), ("unknown", session, snapshot), or None
+        when not running. The snapshot is the one that gave the answer (empty for a headless pid).
+
+        Blocks: call from a thread worker."""
+        if headless.headless_alive(st["_dir"] / "tasks" / self.n) is not None:
+            return "live", None, {}
+        sid = (fresh_tasks(st).get(self.n) or {}).get("session")
+        if not sid or not agterm.has_agterm(st["_ws"]):
+            return None
+        live, complete = agterm.live_snapshot()
+        info = agterm.live_info(sid, live)
+        if agterm.is_live(info):
+            return "live", sid, live
+        return ("unknown", sid, live) if info is None and not complete else None
+
+    def running_refusal(self, running: tuple[str, str | None, dict[str, dict]]) -> str:
+        if running[0] == "live":
+            return "already running"
+        return f"cannot verify: the session of task {self.n} may be live"
+
     def action_start(self) -> None:
+        self.reload()
         stage = self.task().get("stage") or "todo"
-        if headless.headless_alive(self._task_dir()) is not None:
-            self.warn("already running")
-        elif stage in REFUSED:
+        if stage in FINISHED:
             self.warn(f"cannot start: task is {stage}")
-        elif not has_number(self.n):
-            self.warn("start: task has no number")
-        elif rid := self.open_start():
-            self.warn(f"start already requested ({rid})")
         elif self._starting:
             self.warn("start already running")
         else:
-            self._starting = True  # until the gate answers
-            self._gate_start(self.st, int(self.n))
+            self._starting = True  # until the checks and the gate answer
+            self._gate_start(self.st, stage)
 
     @work(thread=True)
-    def _gate_start(self, st: dict, n: int) -> None:
-        """The start gate (it may write state), then the dialog; a refusal is only shown."""
+    def _gate_start(self, st: dict, stage: str) -> None:
+        """The running check and the start gate (it may write state), then the dialog; a refusal is only shown."""
+        running, why = None, ""
         try:
-            why = self._gate_refusal(st, n)
+            running = self.running_state(st)
+            if running:
+                why = self.running_refusal(running)
+            elif stage in REFUSED:
+                why = f"cannot start: task is {stage}"
+            elif not has_number(self.n):
+                why = "start: task has no number"
+            elif rid := self.open_start():
+                why = f"start already requested ({rid})"
+            else:
+                why = self._gate_refusal(st, int(self.n))
         finally:
             self._starting = False
-        if why:
+        if running and running[0] == "live" and running[1]:
+            self.app.call_from_thread(self._jump_running, running[1], running[2])
+        elif why:
             self.app.call_from_thread(self.warn, why)
         else:
             self.app.call_from_thread(self.confirm_start)
+
+    def _jump_running(self, sid: str, live: dict[str, dict]) -> None:
+        """Select the session found running; the board's cached snapshot may not have it yet."""
+        if self.app.screen is not self:  # the developer moved on while the check ran
+            return
+        if not agterm.jump(sid.split(":")[0], live):
+            self.warn(f"could not select session {sid[:8]}", "error")
 
     def _gate_refusal(self, st: dict, n: int) -> str:
         """headless.start_gate, with a crash reported as a refusal. Blocks: call from a thread worker."""
@@ -389,10 +427,16 @@ class TaskScreen(FeatureScreenBase):
     def _start(self, st: dict, n: int, payload: dict) -> None:
         try:
             with _start_lock:
+                if running := self.running_state(st):
+                    self.app.call_from_thread(self.warn, self.running_refusal(running))
+                    return
                 if why := self.shared_folder_conflict(st, payload.get("worktree", True)):
                     self.app.call_from_thread(self.warn, why)
                     return
                 sent = send_request(st, "start-task", payload)
+            if sent[0] is None and DUPLICATE in sent[1]:
+                self.app.call_from_thread(self.warn, sent[1][sent[1].index(DUPLICATE):])
+                return
             self.app.call_from_thread(report, self.app, st, *sent)
         finally:
             self._starting = False
@@ -401,6 +445,9 @@ class TaskScreen(FeatureScreenBase):
     def _start_headless(self, st: dict, n: int, payload: dict) -> None:
         try:
             with _start_lock:
+                if running := self.running_state(st):
+                    self.app.call_from_thread(self.warn, self.running_refusal(running))
+                    return
                 if why := self.shared_folder_conflict(st, payload.get("worktree", True)):
                     self.app.call_from_thread(self.warn, why)
                     return
@@ -410,7 +457,10 @@ class TaskScreen(FeatureScreenBase):
                     return
                 rid, why = record_request(st, "start-task", payload)
             if rid is None:
-                self.app.call_from_thread(self.warn, f"request not recorded: {why}", "error")
+                if DUPLICATE in why:
+                    self.app.call_from_thread(self.warn, why[why.index(DUPLICATE):])
+                else:
+                    self.app.call_from_thread(self.warn, f"request not recorded: {why}", "error")
                 return
             ok, error = headless.start_headless(st, n, rid, payload)
             if ok and error:
