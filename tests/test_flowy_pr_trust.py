@@ -515,7 +515,7 @@ class TextTest(unittest.TestCase):
         self.assertIn("not implemented", head.lower())
 
     def test_upgrade_note(self):
-        section = re.search(r"^## .*?(?=^## |\Z)", self.read("CHANGELOG.md"), re.S | re.M).group(0)
+        section = re.search(r"^## 0\.10\.0 .*?(?=^## |\Z)", self.read("CHANGELOG.md"), re.S | re.M).group(0)
         upgrade = section.split("### Upgrade", 1)[1]
         for want in ("review.trusted_authors", "login", "id:", "registered workspace"):
             self.assertIn(want, upgrade)
