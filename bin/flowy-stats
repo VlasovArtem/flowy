@@ -227,6 +227,11 @@ def stats_text(data: dict) -> str:
     return "\n".join(lines)
 
 
+def suggest(stats: dict, role_cfg: dict, run) -> tuple[bool, str]:
+    """(True, the stats role's suggestions) or (False, why); `run` is called like subprocess.run."""
+    return False, "not implemented"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="flowy-stats", description="Statistics of one workspace (read-only).")
     parser.add_argument("--ws-dir", required=True, type=pathlib.Path)
