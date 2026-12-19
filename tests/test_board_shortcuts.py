@@ -27,7 +27,6 @@ TASKS = {"1": {"stage": "todo", "title": "first"},
 SPEC = {"alpha": {"feat": {"stage": "in-progress", "tasks": TASKS,
                            "needs": [board_need(options=["Soft", "Hard"])]}}}
 SIZES = ((40, 20), (80, 24), (120, 40))
-ORCH = {"alpha": {"feat": {"stage": "in-progress", "tasks": TASKS, "orchestrator": {"session": "ORCH-1"}}}}
 
 
 def dialogs():
@@ -77,6 +76,12 @@ async def push(pilot, make, results=None):
     return app.screen
 
 
+async def dismiss(pilot):
+    """Back to the feature page."""
+    pilot.app.screen.dismiss()
+    await settle(pilot)
+
+
 async def activate(pilot, way, button_id, key):
     """Use the button by a click, its key, or Enter while it has the focus."""
     app = pilot.app
@@ -121,17 +126,17 @@ class ShortcutTest(BoardCase):
 
     async def test_dialog_shortcut_labels(self):
         for size in SIZES:
-            for name, (make, labels) in dialogs().items():
-                spec, live = (ORCH, session_info("ORCH-1")) if name == "revise" else (SPEC, {})
-                with self.subTest(size=size, dialog=name), workspaces(spec), effects(), \
-                        mock.patch.object(agterm, "live_snapshot", return_value=(live, True)):
-                    async with board.Board().run_test(size=size) as pilot:
-                        await open_feature(pilot)
-                        screen = await push(pilot, make)
-                        self.assertEqual({b.id for b in screen.query(Button)}, set(labels))
-                        for button_id, label in labels.items():
-                            await self.assert_shown(pilot, screen.query_one(f"#{button_id}", Button), label)
-                        await self.assert_hint(pilot, HINT)
+            with workspaces(SPEC), effects():
+                async with board.Board().run_test(size=size) as pilot:
+                    await open_feature(pilot)
+                    for name, (make, labels) in dialogs().items():
+                        with self.subTest(size=size, dialog=name):
+                            screen = await push(pilot, make)
+                            self.assertEqual({b.id for b in screen.query(Button)}, set(labels))
+                            for button_id, label in labels.items():
+                                await self.assert_shown(pilot, screen.query_one(f"#{button_id}", Button), label)
+                            await self.assert_hint(pilot, HINT)
+                        await dismiss(pilot)
             with self.subTest(size=size, dialog="answer"), workspaces(SPEC), effects():
                 async with board.Board().run_test(size=size) as pilot:
                     await open_inbox(pilot)
@@ -143,33 +148,70 @@ class ShortcutTest(BoardCase):
                     await self.assert_hint(pilot, HINT)
                     await self.assert_hint(pilot, "Esc list")
 
+    async def test_buttons_stay_in_a_row_when_they_fit(self):
+        """A narrow dialog lowers the buttons' min width: the labels alone decide whether they stack."""
+        with workspaces(SPEC), effects():
+            async with board.Board().run_test(size=(48, 30)) as pilot:
+                await open_feature(pilot)
+                screen = await push(pilot, dialogs()["close feature"][0])
+                cancel, close = screen.query_one("#cancel"), screen.query_one("#close")
+                self.assertEqual(cancel.region.y, close.region.y, (cancel.region, close.region))
+
     async def test_dialog_activation_parity(self):
         for name, (make, labels) in dialogs().items():
             submit = next(i for i in ("confirm", "close", "send") if i in labels)
-            for way in ("click", "key", "enter"):
-                for button_id, key in ((submit, "ctrl+s"), ("cancel", "escape")):
-                    with self.subTest(dialog=name, way=way, button=button_id), workspaces(SPEC), effects() as fx:
-                        async with board.Board().run_test(size=(120, 40)) as pilot:
-                            await open_feature(pilot)
-                            app = pilot.app
-                            results = []
-                            await push(pilot, make, results)
-                            fill(app, name)
-                            await pilot.pause()
-                            fx.state.reset_mock()
-                            await activate(pilot, way, button_id, key)
-                            self.assertEqual(screen_name(app), "FeatureScreen")
-                            self.assertEqual(len(results), 1, results)
-                            runs = [c.args[1] for c in fx.state.call_args_list if "--dry-run" not in c.args]
-                            submitted = button_id == submit
-                            if name in ("confirm", "start"):
-                                self.assertEqual(results, [submitted])
-                                self.assertEqual(runs, [])
-                            else:
-                                command = {"close task": "close", "close feature": "close", "cleanup": "cleanup",
-                                           "add": "request", "revise": "request"}[name]
-                                self.assertEqual(runs, [command] if submitted else [])
+            with workspaces(SPEC), effects() as fx:
+                async with board.Board().run_test(size=(120, 40)) as pilot:
+                    await open_feature(pilot)
+                    app = pilot.app
+                    for way in ("click", "key", "enter"):
+                        for button_id, key in ((submit, "ctrl+s"), ("cancel", "escape")):
+                            with self.subTest(dialog=name, way=way, button=button_id):
+                                app.clear_notifications()  # a toast would take the click
+                                results = []
+                                await push(pilot, make, results)
+                                fill(app, name)
+                                await pilot.pause()
+                                fx.state.reset_mock()
+                                fx.deliver.reset_mock()
+                                await activate(pilot, way, button_id, key)
+                                self.assertEqual(screen_name(app), "FeatureScreen")
+                                self.assertEqual(len(results), 1, results)
+                                runs = [c.args[1] for c in fx.state.call_args_list if "--dry-run" not in c.args]
+                                submitted = button_id == submit
+                                if not submitted:
+                                    self.assertNotIn(True, results)
+                                    fx.state.assert_not_called()
+                                    fx.deliver.assert_not_called()
+                                if name in ("confirm", "start"):
+                                    self.assertEqual(results, [submitted])
+                                    self.assertEqual(runs, [])
+                                else:
+                                    command = {"close task": "close", "close feature": "close",
+                                               "cleanup": "cleanup", "add": "request", "revise": "request"}[name]
+                                    self.assertEqual(runs, [command] if submitted else [])
         await self.check_answer_parity()
+
+    async def test_mode_button_parity(self):
+        """a / e, a click and a focused Enter switch the mode of the open change-plan dialog."""
+        with workspaces(SPEC), effects() as fx:
+            async with board.Board().run_test(size=(120, 40)) as pilot:
+                await open_feature(pilot)
+                screen = await push(pilot, dialogs()["add"][0])
+                fx.state.reset_mock()
+                for way in ("click", "key", "enter"):
+                    for mode, key, field in (("revise", "e", "text"), ("add", "a", "title")):
+                        with self.subTest(way=way, mode=mode):
+                            screen.query_one("#cancel", Button).focus()  # a text field would take the key
+                            await pilot.pause()
+                            await activate(pilot, way, f"{mode}-mode", key)
+                            self.assertIs(pilot.app.screen, screen)
+                            self.assertEqual(screen.mode, mode)
+                            self.assertEqual(screen.focused.id, field)
+                            self.assertEqual({n: screen.query_one(f"#{n}").display for n in ("add", "revise")},
+                                             {"add": mode == "add", "revise": mode == "revise"})
+                fx.state.assert_not_called()
+                fx.deliver.assert_not_called()
 
     async def check_answer_parity(self):
         for way in ("click", "key", "enter"):
@@ -184,20 +226,21 @@ class ShortcutTest(BoardCase):
                     await activate(pilot, way, "send", "ctrl+s")
                     sent.state.assert_called_once()
                     sent.deliver.assert_called_once()
-            with self.subTest(button="jump", way=way), workspaces(SPEC), effects() as fx, \
-                    mock.patch.object(agterm, "live_snapshot",
-                                      return_value=(session_info(ADDR.split(":")[0]), True)):
-                async with board.Board().run_test(size=(120, 40)) as pilot:
-                    await open_inbox(pilot)
-                    await open_row(pilot, "n:feat:q1")
-                    await activate(pilot, way, "jump", "j")
-                    fx.jump.assert_called_once()
-                    fx.state.assert_not_called()
+        with workspaces(SPEC), effects() as fx, \
+                mock.patch.object(agterm, "live_snapshot", return_value=(session_info(ADDR.split(":")[0]), True)):
+            async with board.Board().run_test(size=(120, 40)) as pilot:
+                await open_inbox(pilot)
+                await open_row(pilot, "n:feat:q1")
+                for way in ("click", "key", "enter"):
+                    with self.subTest(button="jump", way=way):
+                        fx.jump.reset_mock()
+                        await activate(pilot, way, "jump", "j")
+                        fx.jump.assert_called_once()
+                        fx.state.assert_not_called()
 
     async def test_disabled_and_typing(self):
         await self.check_pending_dry_run()
         await self.check_sending()
-        await self.check_focused_cancel()
         await self.check_typing()
 
     async def check_pending_dry_run(self):
@@ -264,22 +307,6 @@ class ShortcutTest(BoardCase):
                     await settle(pilot)
                     self.assertEqual(len(calls), 1, calls)
 
-    async def check_focused_cancel(self):
-        for name, (make, _) in dialogs().items():
-            with self.subTest(cancel=name), workspaces(SPEC), effects() as fx:
-                async with board.Board().run_test(size=(120, 40)) as pilot:
-                    await open_feature(pilot)
-                    results = []
-                    await push(pilot, make, results)
-                    fill(pilot.app, name)
-                    await pilot.pause()
-                    fx.state.reset_mock()
-                    await activate(pilot, "enter", "cancel", "escape")
-                    self.assertEqual(screen_name(pilot.app), "FeatureScreen")
-                    self.assertNotIn(True, results)
-                    fx.state.assert_not_called()
-                    fx.deliver.assert_not_called()
-
     async def type_into(self, pilot, selector):
         field = pilot.app.screen.query_one(selector)
         field.focus()
@@ -289,19 +316,21 @@ class ShortcutTest(BoardCase):
         self.assertEqual(field.text if isinstance(field, TextArea) else field.value, "aej", selector)
 
     async def check_typing(self):
-        for name, selectors in (("start", ("#text",)), ("close task", ("Input",)), ("add", ("#title", "#what")),
-                                ("revise", ("#text",))):
-            with self.subTest(typing=name), workspaces(SPEC), effects() as fx:
-                async with board.Board().run_test(size=(120, 40)) as pilot:
-                    await open_feature(pilot)
-                    screen = await push(pilot, dialogs()[name][0])
-                    fx.state.reset_mock()
-                    for selector in selectors:
-                        await self.type_into(pilot, selector)
-                    self.assertIs(pilot.app.screen, screen)
-                    if name in ("add", "revise"):
-                        self.assertEqual(screen.mode, name)
-                    fx.state.assert_not_called()
+        with workspaces(SPEC), effects() as fx:
+            async with board.Board().run_test(size=(120, 40)) as pilot:
+                await open_feature(pilot)
+                for name, selectors in (("start", ("#text",)), ("close task", ("Input",)), ("add", ("#title", "#what")),
+                                        ("revise", ("#text",))):
+                    with self.subTest(typing=name):
+                        screen = await push(pilot, dialogs()[name][0])
+                        fx.state.reset_mock()
+                        for selector in selectors:
+                            await self.type_into(pilot, selector)
+                        self.assertIs(pilot.app.screen, screen)
+                        if name in ("add", "revise"):
+                            self.assertEqual(screen.mode, name)
+                        fx.state.assert_not_called()
+                    await dismiss(pilot)
         with self.subTest(typing="answer"), workspaces(SPEC), effects() as fx, \
                 mock.patch.object(agterm, "live_snapshot", return_value=(session_info(ADDR.split(":")[0]), True)):
             async with board.Board().run_test(size=(120, 40)) as pilot:

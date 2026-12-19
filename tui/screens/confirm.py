@@ -20,8 +20,9 @@ class ButtonRow(Horizontal):
 
     def fit(self) -> None:
         """Call after a label changes; a resize calls it by itself."""
-        # a button is its label plus padding, at least 16 columns wide
-        needed = sum(max(cell_len(b.label.plain) + 2, 16) for b in self.query(Button))
+        # a button is its label plus padding, at least its min-width wide (narrow dialogs lower it)
+        needed = sum(max(cell_len(b.label.plain) + 2, int(b.styles.min_width.value) if b.styles.min_width else 0)
+                     for b in self.query(Button))
         self.set_class(needed > self.size.width > 0, "-stack")
 
     def on_resize(self) -> None:

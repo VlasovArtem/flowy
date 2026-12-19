@@ -2139,7 +2139,7 @@ class DesignTest(BoardCase):
         spec = {"alpha": {"feat": {"stage": "in-progress", "tasks": {"1": {"stage": "todo"}}}}}
         dry = state_result("".join(f"gh issue close {n} -R owner/repo\n" for n in range(40)) + "expect abc\n")
         failed = state_result("".join(f"FAILED gh issue close {n}\n" for n in range(20)), code=1)
-        for size in ((143, 34), (100, 30)):
+        for size in ((143, 34), (100, 30), (40, 20)):
             release = threading.Event()
 
             def run_state(fdir, *args, **kwargs):
@@ -2157,6 +2157,8 @@ class DesignTest(BoardCase):
                     app = pilot.app
                     for selector in ("#busy", "#error-box"):  # no blank rows while there is nothing to show
                         self.assertEqual(app.screen.query_one(selector).region.height, 0, selector)
+                    preview = app.screen.query_one(".body")
+                    self.assertGreaterEqual(preview.region.height, 5, "the preview of the actions")
                     await pilot.press("ctrl+s")
                     await pilot.pause()
                     try:
@@ -2170,6 +2172,7 @@ class DesignTest(BoardCase):
                     self.assertIn("FAILED gh issue close 0", region_text(app, app.screen.region))
                     box = error.parent
                     self.assertTrue(fully_visible(app, box), f"failure at {box.region}")
+                    self.assertGreaterEqual(preview.region.height, 3, "the preview under the error")
                     box.scroll_end(animate=False, immediate=True)
                     await pilot.pause()
                     self.assertIn("FAILED gh issue close 19", region_text(app, box.region))

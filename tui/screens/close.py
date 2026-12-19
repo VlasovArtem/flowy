@@ -17,6 +17,7 @@ from textual.widgets import Button, Input, Static, Switch
 
 import agterm
 from board_model import task_order
+from theme import NARROW_COLS
 
 from .confirm import HINT, ButtonRow
 
@@ -77,6 +78,11 @@ class CloseDialog(ModalScreen):
     CloseDialog #error { color: $error; }
     CloseDialog #title { color: $error; text-style: bold; }
     CloseDialog #kept { display: none; border: round $panel; padding: 0 1; }
+    /* narrow: one-row controls, so the preview and a failure both fit */
+    CloseDialog.-tight Switch { border: none; height: 1; }
+    CloseDialog.-tight #switch-label { padding: 0 1; }
+    CloseDialog.-tight Input { border: none; height: 1; }
+    CloseDialog.-tight Button.-style-default { border: none; height: 1; min-height: 1; }
     """
     BINDINGS = [
         Binding("escape", "cancel", "Cancel"),
@@ -130,6 +136,9 @@ class CloseDialog(ModalScreen):
     def on_mount(self) -> None:
         self.show_tasks(self.st.get("tasks") or {})
         self.reload()
+
+    def on_resize(self) -> None:
+        self.set_class(self.app.size.width < NARROW_COLS, "-tight")
 
     def show(self, selector: str, content: str | Table) -> None:
         widget = self.query_one(selector, Static)
