@@ -1,6 +1,6 @@
 # 0032. Run each task with a scripted, event-driven coordinator and remove flowy-msg
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-19
 Feature: event-driven-coordinator (#180; #181 transitions, #183 recovery, #158 and #185 scheduling)
 Supersedes: 0004 (the rest of it: no model session waits), 0005 (the coordinator as its own model session), 0006 (in part: its rejection of a scripted coordinator), 0017 (in part: delivery by message), 0027 (in part: who reports, points 7 and 9, and the phases of point 10) | Superseded by: -
@@ -69,7 +69,7 @@ Work the model coordinator does today moves as follows:
 The coordinator is written in Python, standard library only, like `flowy-state` and `flowy_events.py`. This settles #191 for this component only. Transitions are tested with JSON fixtures of events and expected actions, so a later port can reuse them.
 
 ## Rollout
-`planning.runner: model|tick` (0027 point 10) defaults to `model`. Each task records its runner when it starts and keeps it until it ends, so a running task is never migrated.
+`planning.runner: model|tick` (0027 point 10) defaults to `model`. Each task records its runner when it starts and keeps it until it ends, so a running task is never migrated. The superseded ADRs keep applying to tasks on `model` until step 7.
 1. `decide`, the event types and the fixtures. Nothing calls them yet.
 2. The launcher, with a result file for every provider, and recovery tests that kill it at each point.
 3. `flowy tick` runs one task on the core path. The model orchestrator still starts tasks; it sees only the task's final events.

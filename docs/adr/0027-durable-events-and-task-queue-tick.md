@@ -3,7 +3,7 @@
 Status: Accepted
 Date: 2026-12-17
 Feature: #180 (#182 events, #185 scheduling, #158 scripted step 5)
-Supersedes: 0004 (in part: the orchestrator's wait loop in step 5 under `runner: tick`), 0011 (in part: the hand-over after each task), 0023 (in part: who launches coordinators and the start rules, now `claim-next`) | Superseded by: -
+Supersedes: 0004 (in part: the orchestrator's wait loop in step 5 under `runner: tick`), 0011 (in part: the hand-over after each task), 0023 (in part: who launches coordinators and the start rules, now `claim-next`) | Superseded by: 0032 (in part: who reports, points 7 and 9, and the phases of point 10)
 
 ## Context
 - `flowy-msg read` removes a message from the pane's mailbox when it prints it (`agtermctl msg read --ack`, `bin/flowy-msg:38,42`). If the reading session dies, or its Bash call is killed, before it acts, the message is gone. Delivery is at most once.

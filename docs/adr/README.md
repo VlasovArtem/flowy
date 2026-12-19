@@ -7,9 +7,9 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0001](0001-bounded-plan-review-and-analyze.md) | Bounded plan-review loop and an analyze step before tasks run | Accepted | quality |
 | [0002](0002-claude-code-harness-with-cookbooks.md) | flowy is a Claude Code feature harness; agterm, revmux and webrev are optional cookbooks | Accepted | structure |
 | [0003](0003-commands-provided-or-discovered.md) | Build, lint and test commands come from the service, not from stack presets | Proposed | structure |
-| [0004](0004-waits-inside-prompt-cache-window.md) | Model sessions wait inside the prompt-cache window | Superseded in part by 0027 | cost |
-| [0005](0005-harness-mode-keeps-cost-split.md) | Harness mode keeps the cost split: the coordinator runs as its own Sonnet session | Accepted | cost |
-| [0006](0006-deterministic-coordinator-steps.md) | Deterministic coordinator steps run as scripts | Accepted | cost |
+| [0004](0004-waits-inside-prompt-cache-window.md) | Model sessions wait inside the prompt-cache window | Superseded in part by 0027 and 0032 | cost |
+| [0005](0005-harness-mode-keeps-cost-split.md) | Harness mode keeps the cost split: the coordinator runs as its own Sonnet session | Superseded in part by 0032 | cost |
+| [0006](0006-deterministic-coordinator-steps.md) | Deterministic coordinator steps run as scripts | Superseded in part by 0032 | cost |
 | [0007](0007-measure-cost-and-finding-yield.md) | Measure cost and finding yield per stage | Accepted | cost, quality |
 | [0008](0008-review-independent-reviewers-and-verifier.md) | Code review: independent reviewers plus a verifier, delta review after fixes | Accepted | cost, quality |
 | [0009](0009-spec-lint-before-planning.md) | A cheap spec check before planning | Accepted | quality |
@@ -20,7 +20,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0014](0014-update-refresh-only-on-ttys.md) | Run the update refresh only in interactive sessions | Accepted | structure |
 | [0015](0015-task-naming.md) | Derive task identifiers, sub-issue titles, and branch names from one task summary | Accepted | structure |
 | [0016](0016-ci-on-github-actions.md) | Run CI on GitHub Actions, on Linux, and fail on skipped tests | Accepted | quality |
-| [0017](0017-board-inbox-reply-channel.md) | Under agterm, agents ask the developer through the board Inbox | Accepted | structure |
+| [0017](0017-board-inbox-reply-channel.md) | Under agterm, agents ask the developer through the board Inbox | Superseded in part by 0032 | structure |
 | [0018](0018-merged-closed-stages-and-board-actions.md) | Record merge as `merged`, add `closed`, and let the board act through flowy-state | Superseded in part by 0023 | structure |
 | [0019](0019-commit-only-plan-files.md) | Commit only the paths in the task plan's Files table | Superseded in part by 0026 | quality |
 | [0020](0020-signal-new-inbox-items.md) | flowy-state notifies when an Inbox item appears; the board shows the status | Accepted | structure |
@@ -30,10 +30,10 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0024](0024-automation-mode.md) | Run automation as a one-shot poll with an explicit origin marker | Accepted | structure |
 | [0025](0025-test-writing-rules.md) | Write tests that run fast, alone and in parallel | Accepted | quality |
 | [0026](0026-agent-trust-boundaries-and-role-permissions.md) | Give authority only to recorded approvals and enforce role permissions outside the model | Accepted | structure |
-| [0027](0027-durable-events-and-task-queue-tick.md) | Record agent events in the feature folder and run ready tasks from a one-shot tick | Accepted | structure |
+| [0027](0027-durable-events-and-task-queue-tick.md) | Record agent events in the feature folder and run ready tasks from a one-shot tick | Superseded in part by 0032 | structure |
 | [0028](0028-optional-worktree-and-start-options.md) | Optional worktree, start options and a shared start gate | Accepted | structure |
 | [0029](0029-feature-branch-and-task-links.md) | Create issues always, verify the task link at ship, and base tasks on a feature branch | Accepted | structure |
-| [0032](0032-event-driven-task-coordinator.md) | Run each task with a scripted, event-driven coordinator and remove flowy-msg | Proposed | structure |
+| [0032](0032-event-driven-task-coordinator.md) | Run each task with a scripted, event-driven coordinator and remove flowy-msg | Accepted | structure |
 
 ## Cost levers, by expected effect
 

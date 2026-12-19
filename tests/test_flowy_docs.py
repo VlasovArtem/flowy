@@ -218,7 +218,7 @@ class DocsTest(unittest.TestCase):
         adr = ADR_6.read_text()
         self.assertRegex(adr, r"(?m)^Status: Accepted\b")
         row = next(ln for ln in ADR_INDEX.read_text().splitlines() if ln.startswith("| [0006]"))
-        self.assertIn("| Accepted |", row)
+        self.assertIn("| Superseded in part by 0032 |", row)
         for token in ("ADR 0019", "ADR 0013", "`red`"):
             with self.subTest(token):
                 self.assertIn(token, adr)
