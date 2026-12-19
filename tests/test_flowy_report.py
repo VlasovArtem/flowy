@@ -50,7 +50,8 @@ class ReportCase(EventCase):
         self.tmp = pathlib.Path(tmp.name)
         self.agtermctl = fake_cli(self.tmp / "stubs" / "agtermctl")
         self.env.update(PATH=f"{self.tmp / 'stubs'}{os.pathsep}{os.environ['PATH']}", FLOWY_RUNTIME="agterm",
-                        AGTERM_ENABLED="1", AGTERM_SESSION_ID="SESSION-1", AGTERM_PANE_ID="PANE-1")
+                        AGTERM_ENABLED="1", AGTERM_SESSION_ID="SESSION-1", AGTERM_PANE_ID="PANE-1",
+                        AGTERM_WINDOW_ID="WINDOW-1", AGTERM_SOCKET=str(self.tmp / "control socket"))
         self.task_dir = self.make_task_dir(self.dir)
         self.head = self.git("rev-parse", "HEAD")
 
@@ -91,7 +92,12 @@ class ReportCase(EventCase):
         return [c["argv"] for c in fake_calls(self.agtermctl)]
 
     def nudge(self, id_):
-        return ["msg", "send", "--to", ORCH, f"EVENT {id_}"]
+        return ["msg", "send", "--to", ORCH, f"EVENT {id_}", "--socket", self.env["AGTERM_SOCKET"]]
+
+    def status_call(self, kind, session="SESSION-1"):
+        state = ["completed", "--auto-reset"] if kind == "done" else ["blocked"]
+        return ["session", "status", *state, "--target", session, "--pane-id", "PANE-1",
+                "--window", "WINDOW-1", "--socket", self.env["AGTERM_SOCKET"]]
 
 
 class TestReport(ReportCase):
@@ -219,6 +225,7 @@ class TestReport(ReportCase):
                             ("question", ("--text", "why", "--k", "1")), ("escalate", ("--text", "help"))):
             with self.subTest(type=type_):
                 expected.append(self.nudge(self.reported(type_, *args, orch=ORCH)))
+                expected.append(self.status_call(type_))
                 self.assertEqual(self.sent(), expected)
                 self.assert_no_run_files()
         self.assertEqual(len(self.events()), 5)
@@ -254,7 +261,8 @@ class TestReport(ReportCase):
         self.env["AGTERM_SESSION_ID"] = "SESSION-2"
         self.assertEqual(self.reported("blocked", "--text", "stuck", orch=ORCH), id_)
         self.assertEqual(self.log_lines(), log)
-        self.assertEqual(self.sent(), [self.nudge(id_)] * 3)
+        self.assertEqual(self.sent(), [self.nudge(id_), self.status_call("blocked")] * 2 +
+                         [self.nudge(id_), self.status_call("blocked", "SESSION-2")])
 
 
 class TestReportRetry(ReportCase):

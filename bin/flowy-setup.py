@@ -12,6 +12,7 @@ WSROOT = FL / "workspaces"
 sys.path.insert(0, str(FL / "bin"))
 import flowy_version  # noqa: E402
 import flowy_accounts  # noqa: E402
+import flowy_agterm  # noqa: E402
 import flowy_agents  # noqa: E402
 import flowy_links  # noqa: E402
 import flowy_models  # noqa: E402
@@ -1209,6 +1210,18 @@ def cmd_init(o):
     except (OSError, ValueError) as err:
         print(f"flowy: {account_path}: {err}", file=sys.stderr)
         return 2
+    if getattr(o, "agterm", False):
+        if o.skills_for or o.agent_role or o.zsh_completion:
+            print("flowy: use --agterm separately from regular init options", file=sys.stderr)
+            return 2
+        profiles = overrides or saved or {p: ["default"] for p in flowy_accounts.PROVIDERS
+                                          if flowy_accounts.executable_for(p)}
+        lines, failed = flowy_agterm.integration(FL, HOME, profiles, apply=o.yes)
+        for line in lines:
+            print(line)
+        if not o.yes:
+            print("Preview only. Repeat with --yes to install missing agterm integrations.")
+        return int(failed)
     if TTY and not o.yes:
         try:
             return interactive_init_wizard(o, saved, saved_agents, overrides)
@@ -1869,8 +1882,17 @@ def cmd_doctor(o):
 
     if pretty:
         print(flowy_picker.dim("│"))
-    section("Local Agent Accounts")
     local_accounts = flowy_accounts.merge_accounts(global_accounts, *workspace_accounts.values())
+    if has_agterm or forced == "agterm" or shutil.which("agtermctl"):
+        section("Optional agterm integration")
+        for line in flowy_agterm.diagnostics():
+            note(line)
+        lines, _ = flowy_agterm.integration(FL, HOME, local_accounts or {
+            p: ["default"] for p in flowy_accounts.PROVIDERS if flowy_accounts.executable_for(p)})
+        for line in lines:
+            note(line)
+        note("flowy init --agterm previews installation. Select workspace-only profiles with --<provider>-account.")
+    section("Local Agent Accounts")
     if pretty:
         statuses = flowy_picker.run_with_spinner(
             "Scanning local agent accounts...",
@@ -1927,6 +1949,7 @@ def main():
     ap = argparse.ArgumentParser(prog="flowy")
     sp = ap.add_subparsers(dest="cmd", required=True)
     p = sp.add_parser("init"); p.add_argument("--yes", action="store_true")
+    p.add_argument("--agterm", action="store_true", help="preview optional agterm hooks and skill links, apply with --yes")
     p.add_argument("--zsh-completion", action="store_true", help="add zsh completion to .zshrc without asking")
     p.add_argument("--agent-role", action="append", metavar="ROLE:PROVIDER[:MODEL]",
                    help="configure a global workflow role (repeatable)")

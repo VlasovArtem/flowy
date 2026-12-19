@@ -144,6 +144,12 @@ launch=$dir/launch-${name//[^A-Za-z0-9._-]/_}.sh
   print -r -- "export FLOWY_TASK_DIR=${(q)task} FLOWY_STEP=${(q)step} FLOWY_SPAWN=${(q)spawn_id} FLOWY_AGENT_SESSION=1"
   [[ -z ${FLOWY_AGENT:-} ]] || print -r -- "export FLOWY_AGENT=${(q)FLOWY_AGENT}"
   [[ -z ${FLOWY_ORCHESTRATOR_AGENT:-} ]] || print -r -- "export FLOWY_ORCHESTRATOR_AGENT=${(q)FLOWY_ORCHESTRATOR_AGENT}"
+  if (( ! headless )); then
+    # Keep the lifecycle outside the provider sandbox, including adapters using exec.
+    print -r -- "${(q)FL}/bin/flowy-status active"
+    print -r -- "trap '${(q)FL}/bin/flowy-status idle' EXIT"
+    print -r -- "("
+  fi
   if [[ -n $cmd ]]; then
     print -r -- "$cmd"
   else
@@ -159,6 +165,9 @@ launch=$dir/launch-${name//[^A-Za-z0-9._-]/_}.sh
     else
       FLOWY_CLAUDE_HEADLESS=0 FLOWY_CLAUDE_RESUME= FLOWY_CLAUDE_SESSION_ID= "$FL/adapters/agents/$provider" "${brief:A}" "$model" "$effort" "${base[@]}" "${allow[@]}"
     fi
+  fi
+  if (( ! headless )); then
+    print -r -- ")"
   fi
 } > "$launch"
 chmod +x "$launch"
@@ -199,5 +208,7 @@ if (( headless )); then
   exit "$rc"
 fi
 if (( top )); then place=(--after "$AGTERM_SESSION_ID"); else place=(--parent "$AGTERM_SESSION_ID"); fi
+[[ -z ${AGTERM_SOCKET:-} ]] || place+=(--socket "$AGTERM_SOCKET")
+[[ -z ${AGTERM_WINDOW_ID:-} ]] || place+=(--window "$AGTERM_WINDOW_ID")
 out=$(agtermctl session new "${place[@]}" --no-select --wait --name "$name" --cwd "$repo" --json --command "$launch")
 print -r -- "$out" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print((d.get("result") or {}).get("id") or d)'

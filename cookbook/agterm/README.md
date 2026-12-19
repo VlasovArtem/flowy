@@ -9,7 +9,7 @@ Every flowy role (coordinator, implementer, fixer, validation runners, reviewers
 - macOS (agterm is a macOS terminal).
 
 ## Setup
-Install agterm and start flowy from one of its sessions. Nothing else to configure: `flowy runtime` prints `agterm` when both requirements hold. Force a choice in `flowy.yaml` with `runtime: auto | agterm | harness`, or for one shell with `FLOWY_RUNTIME=harness`. With `runtime: agterm` and no agterm, flowy stops with an error instead of falling back.
+Install agterm and start flowy from one of its sessions. With automatic detection, `flowy runtime` prints `agterm` when `agtermctl` is on PATH and `AGTERM_ENABLED=1`. Force a choice in `flowy.yaml` with `runtime: auto | agterm | harness`, or for one shell with `FLOWY_RUNTIME=harness`. With `runtime: agterm` and no agterm, flowy stops with an error instead of falling back.
 
 Start the board in its own session:
 
@@ -17,12 +17,24 @@ Start the board in its own session:
 agtermctl session new --name flowy-board --command "$HOME/git/flowy/bin/flowy board"
 ```
 
+## Optional status hooks and skill
+
+Run `flowy doctor` to check the session, socket, hooks and skill links. These diagnostics are advisory. Run `flowy init --agterm` for a preview and `flowy init --agterm --yes` to apply it. Restart the affected agent clients to pick up changes.
+
+The installer uses the adapters bundled in `/Applications/agterm.app`. Keep the app there. Existing hook registrations are preserved. When adding entries to a config, the installer saves a backup beside it. Resolve custom or broken registrations through agterm’s **Help → Install Agent Status Hooks**. The lightweight [flowy-agterm skill](flowy-agterm/SKILL.md) loads on demand. Regular init skips this optional skill.
+
+The default selection covers saved global accounts, including backups, or installed CLIs when no accounts are saved. Doctor also checks workspace profiles. To target specific profiles, repeat the account flags, for example `flowy init --agterm --codex-account default --codex-account ~/.codex-work --yes`. These flags leave the saved account order unchanged. OpenCode is detected separately and uses its v1 or v2 plugin when installed.
+
+`flowy-status` targets the calling session and pane. A companion starts blinking active and returns to idle on process exit. During a peer wait the indicator stays active without blinking. Sending a coordinator question, escalation, failure or blocked event signals blocked. Sending a done event signals completed until visited. Native hooks also report turn and permission changes and can supersede these signals. Status is advisory. Use the durable task state and messages to decide what to do next.
+
 ## How it works
 `flowy runtime` is the extension point. When it prints `agterm`, the skills spawn companions with `flowy-spawn`, wait for results with `flowy-msg read` (a 270 s wait that keeps the model's prompt cache warm) and receive messages such as `EVENT <id>` and `REVMUX-DONE`. The step-by-step mapping is in [docs/runtime.md](../../docs/runtime.md).
 
 ## Scripts
-Every file in `bin/` that refers to agterm:
+These scripts in `bin/` handle agterm sessions and setup.
+
 - `flowy`: detects the runtime (`flowy runtime`) and opens the board; jumps to sessions through agtermctl.
+- `flowy-status` updates the calling session and pane. Use `waiting` for a peer and `blocked` for human attention.
 - `flowy-msg`: sends and waits for messages between sessions (`agtermctl msg`).
 - `flowy-spawn`: starts a tagged companion session and prints its id.
 - `flowy-review`: `notify_agterm` posts a notification when a review finishes.
@@ -31,8 +43,8 @@ Every file in `bin/` that refers to agterm:
 - `flowy-state-hook.py`: Claude Code PostToolUse/SessionEnd hook; syncs the board after `git push`, `flowy gh pr create` (installed path or bare) or the legacy `gh pr create` and marks the active task stalled on session end. It always exits 0 and makes no model calls.
 - `flowy-task-step`: the coordinator's mechanical steps (`branch`, `commit`, `ship`, `state`); `branch` records the agterm session in `state.json`; `commit` commits only the plan's Files paths.
 - `flowy-runner`: the plain-script validation runner that runs in a companion.
-- `flowy-setup.py`: the `runtime` setting in `flowy.yaml` and the agterm availability check in `flowy setup`.
+- `flowy-setup.py` and `flowy_agterm.py` handle `flowy init --agterm` and the optional checks in `flowy doctor`.
 
 ## Limits
 - External `second_reviewer` providers (Codex, Agy, OpenAI) run as companion sessions, and their sandboxes may not reach the agterm socket, so they answer through files.
-- Without agterm, `flowy-msg` and `flowy-spawn` refuse with exit 3 and the core runtime uses subagents instead.
+- In harness mode, `flowy-msg` and companion launches exit with code 3. The coordinator can still run through `flowy-spawn --headless` and delegate to subagents.

@@ -7,6 +7,7 @@
 #   gh [--task-dir DIR] <issue|pr|repo ...>   the GitHub CLI under the owning workspace's github.token_cmd (docs/adr/0022)
 #   list         workspaces with their repos
 #   board        the board TUI over all workspaces
+#   init --agterm [--yes]       preview or install optional agterm hooks and skill links
 #   init [--yes]                 interactive setup for global agents, workflow roles, skills and hooks
 #   workspace add [flags]        create a workspace, including its agent account order (--help for flags)
 #   workspace update <name>      update a workspace using its current settings (--help for flags)
