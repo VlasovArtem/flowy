@@ -1,6 +1,15 @@
 # Changelog
 
-## 0.10.0 - 2026-12-15
+## 0.10.0 - 2026-12-19
+
+- Start and continue tasks from the board. Review dependencies, pass a note and choose a worktree or the current checkout. Independent tasks can run in parallel in agterm. Harness mode uses a separate headless coordinator.
+- Preview cleanup of merged worktrees and branches, with optional automatic cleanup and checks for local changes, running agents and ignored files. View workspace statistics and request model suggestions from the board.
+- Add optional agterm status hooks, OpenCode plugin detection, companion status updates and an on-demand skill. `flowy doctor` reports socket, session and profile setup.
+- Choose separate agent accounts for the whole flow and the orchestrator on resume. Use the workspace GitHub account for issue and PR operations.
+- Create GitHub parent and task issues automatically, base independent tasks on a feature branch and require the feature PR to merge before release.
+- Add opt-in automation for labeled GitHub issues, run logs and bug drafts. Automated starts skip human plan approval. Filing a bug still requires approval.
+- Record coordinator events durably. Guard task branches, restrict coordinator commits to planned paths, verify validation results before shipping and preserve blocked tasks during sync.
+- Improve board navigation, attention signals and narrow layouts. Limit follow-up reviews to changed areas and account for long prompts in cost estimates.
 
 - Add `flowy-task-step red`: runs `commands.unit.json` / `commands.integration.json` and judges the plan's new tests from the events (`RED-OK`, `RED-INVALID <reason>`, `RED-UNJUDGED <reason>`). The coordinator's RED phase uses it and falls back to `flowy-run` and `flowy-judge` on `RED-UNJUDGED`.
 - Add `bin/flowy-unittest-json`, which prints `unittest` results as `go test -json`-shaped events with a `FailureKind`.
@@ -13,6 +22,8 @@
 - Each judged PR comment is logged in `trust/<feature>/audit.jsonl`, and `flowy doctor` checks `trust` and `review.trusted_authors`.
 
 ### Upgrade
+- Run `flowy init` to refresh skill links and hooks, then `flowy doctor`. For optional agterm integration, preview `flowy init --agterm`, apply with `flowy init --agterm --yes` and restart affected agent clients.
+- Check the workspace GitHub account and its issue permissions before starting a feature. Flowy now creates GitHub task issues without a separate confirmation.
 - A /flowy-pr-fixer round in progress must be started again (the format of pr/comments.json changed). Comments answered together by one reply before the upgrade can show up once more; approve an empty reply to close them.
 - PR comments by others are withheld until their account is listed in `flowy.yaml`, under `review:`, as `review.trusted_authors`, for example `trusted_authors: [{login: alice, id: 12345}]` (the id is in `https://api.github.com/users/<name>`).
 - Keep using the same task folder for a PR.

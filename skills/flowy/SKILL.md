@@ -15,6 +15,8 @@ read-guard, cost and board-state hooks and the engine folder to `~/.claude/setti
 that summary to the user and run `flowy init --yes` only after they agree. Then `flowy doctor`.
 Optional tools (agterm, revmux, webrev) are cookbooks: `flowy runtime` and `flowy-review engine` show what is used, and without them flowy runs on Claude Code alone. See `~/git/flowy/docs/runtime.md` and `~/git/flowy/cookbook/*/README.md`.
 
+For agterm session setup, preview `flowy init --agterm` and apply with `--yes`. For companion control or status questions, load only `~/git/flowy/cookbook/agterm/flowy-agterm/SKILL.md` on demand.
+
 ## Add a workspace
 1. In the service repo, preview: `~/git/flowy/bin/flowy workspace add --yes --print`. It detects the
    GitHub repo, base branch, stack and commands (Go, Flutter, Node, Python, Rust; first-level folders for a monorepo).

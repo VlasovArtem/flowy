@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Best effort. Never fall back to the user's selected session.
+set -u
+case ${1:-} in
+  active) set -- active --blink ;;
+  waiting) set -- active ;;  # a peer, no human attention needed
+  blocked|idle) set -- "$1" ;;
+  completed) set -- completed --auto-reset ;;
+  *) echo "usage: flowy-status active|waiting|blocked|completed|idle" >&2; exit 2 ;;
+esac
+[[ ${AGTERM_ENABLED:-} == 1 && -n ${AGTERM_SESSION_ID:-} && ${FLOWY_RUNTIME:-} != harness ]] || exit 0
+set -- "$@" --target "$AGTERM_SESSION_ID"
+[[ -z ${AGTERM_PANE_ID:-} ]] || set -- "$@" --pane-id "$AGTERM_PANE_ID"
+[[ -z ${AGTERM_WINDOW_ID:-} ]] || set -- "$@" --window "$AGTERM_WINDOW_ID"
+[[ -z ${AGTERM_SOCKET:-} ]] || set -- "$@" --socket "$AGTERM_SOCKET"
+agtermctl session status "$@" </dev/null >/dev/null 2>&1 || true

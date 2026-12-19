@@ -37,7 +37,9 @@ Or let Claude do it: run `/flowy` in the service repo; it previews the detected 
 
 `flowy init` links skills for Claude Code, Codex, and Agy and lets you choose global primaries and backups. Any workspace can replace the whole global order with its own selection. Use `flowy doctor` to recheck the effective selections. [Agent account setup](docs/config.md#agent-accounts)
 
-If an agent runs out of quota, pause its session and run `flowy resume <feature>` from the service repo. Flowy saves a handoff, checks the configured accounts in order, and starts a fresh session with the first ready account using the workspace's configured `agents` models (`orchestrator` for planning, `runner`/`coordinator` for execution, or provider defaults). Use `--agent=codex` to choose primary Codex or `--agent=codex_1` to choose its first backup. Tab completion offers active features from the current workspace. [Resume details](docs/config.md#resume-a-feature)
+If an agent runs out of quota, pause its session and run `flowy resume <feature>` from the service repo. Flowy saves a handoff, checks the configured accounts in order, and starts a fresh session with the first ready account using the workspace's configured `agents` models (`orchestrator` for planning, `runner`/`coordinator` for execution, or provider defaults). Tab completion offers active features from the current workspace. [Resume details](docs/config.md#resume-a-feature)
+
+Run `flowy resume --list-agents` to see account names. Use `--agent=codex` for the whole flow or `--agent=codex_1` for the first Codex backup. To choose a separate account for planning and the orchestrator, add `--orchestrator-agent=<selector>`. Flowy saves both choices for the next resume. [Agent selection order](docs/config.md#choosing-the-agent)
 
 `flowy workspace add` detects the GitHub repo, the base branch and the stack (Go, Flutter, Node, Python, Rust; first-level folders for a monorepo) and writes `workspaces/<name>/flowy.yaml` as a new git repo. Every question has a flag (`flowy workspace add --help`), and `--print` shows the config without writing it. All keys are described in [docs/config.md](docs/config.md).
 
@@ -45,11 +47,11 @@ Then start a feature in the service repo: `/flowy-feature PROJ-123` (or a GitHub
 
 ### Optional tools: agterm and revmux
 
-flowy uses these tools when they are installed and falls back to the harness when they are not. Nothing has to be configured; `flowy doctor` prints which path is active.
+By default, flowy detects the runtime and review engine automatically. Run `flowy doctor` to see which tools are active. Companion sessions work without the optional [agterm status hooks and skill](#agterm-status-hooks-and-skill).
 
 | | Installed | Not installed (fallback) |
 |---|---|---|
-| **agterm** (`agtermctl` on PATH, session inside agterm) | every role in its own pane; messages via `bin/flowy-msg` (`agtermctl msg`); the board can jump to sessions | **harness mode:** the Claude Code session runs the orchestrator and coordinator steps itself and delegates to subagents (`implementer`, `reviewer`, `security-reviewer`) through the Agent tool; checks run with `flowy-run` in Bash; approvals via AskUserQuestion |
+| **agterm** (`agtermctl` on PATH, session inside agterm) | every role in its own pane; messages via `bin/flowy-msg` (`agtermctl msg`); the board can jump to sessions | **harness mode:** the orchestrator starts a separate headless Claude Code coordinator, which delegates to subagents and runs checks with `flowy-run`. The orchestrator handles approvals through AskUserQuestion |
 | **annotate-document** (agterm cookbook recipe [annotate-document](https://github.com/umputun/agterm/tree/master/cookbook/annotate-document), installed in `~/.claude/skills/annotate-document`; needs agterm) | the plan and ADR drafts open as a page: notes on any line, the orchestrator's open questions and review findings as cards; a clean submit approves | AskUserQuestion: approve / request changes / I edited the file |
 | **revmux** (`revmux` on PATH) | `bin/flowy-review run` does the review: the flowy level maps to a revmux profile (fast → `focused` with `--no-verify`, standard → `comprehensive`, heavy → `expert`, follow-up fix rounds → `final`) | builtin review: independent reviewers, one verifier and the burden-of-proof steps |
 
@@ -59,6 +61,22 @@ flowy runtime                     # agterm | harness
 ```
 
 Force either one in `flowy.yaml` (`runtime: auto | agterm | harness`, `review.engine: auto | revmux | builtin`) or for one shell with `FLOWY_RUNTIME=harness`. The step-by-step mapping is in [docs/runtime.md](docs/runtime.md). Setup per tool: [cookbook/agterm](cookbook/agterm/README.md), [cookbook/revmux](cookbook/revmux/README.md), [cookbook/webrev](cookbook/webrev/README.md).
+
+#### agterm status hooks and skill
+
+Run these commands from an agterm session on macOS. Regular `flowy init` skips this optional setup.
+
+```sh
+flowy init --agterm          # preview missing hooks, plugins and skill links
+flowy init --agterm --yes    # install the missing components
+flowy doctor                 # check the session, pane, socket and registrations
+```
+
+Restart affected agent clients after installation. The installer uses the adapters in `/Applications/agterm.app` for Claude Code, Codex and Agy. It also detects OpenCode and selects its v1 or v2 status plugin. For backup accounts and workspace-specific profiles, see the [agterm cookbook](cookbook/agterm/README.md#optional-status-hooks-and-skill).
+
+A blinking **active** indicator means work is underway. A steady **active** indicator during `flowy-msg read` means the agent is waiting for a peer. **Blocked** signals that a question, permission request or problem needs attention. **Completed** marks a finished turn or a coordinator’s done report. Check the board for the task’s recorded stage.
+
+Status updates run outside the model. Agents can load the short `flowy-agterm` skill on demand without adding the full agterm manual to every request.
 
 ## Versions and upgrading
 
@@ -142,6 +160,7 @@ flowchart LR
 | `flowy-task` | role `coordinator`, top-level session | Coordinator for one task: branch, test-first implementation, validation, review, draft PR. It never writes code itself. |
 | `flowy-validate` | coordinator / pr-fixer | Generation, lint, unit and integration tests in script runners, with one fixer (role `fixer`, `escalation` when stuck). |
 | `flowy-pr-fixer` | main session | Collects open review threads, a fixer fixes code or drafts replies, the change is validated and pushed, and replies are posted after approval. |
+| [`flowy-agterm`](cookbook/agterm/flowy-agterm/SKILL.md) | optional, inside agterm | Guides agents through companion sessions, messaging and status updates. |
 | `flowy` | main session | Setup and help: install, add a workspace, change models or trackers. |
 
 A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `flowy init`), for steps that need knowledge of the service (its API, DB or deploy target).
@@ -163,6 +182,7 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 | `flowy-spawn` | Starts a tagged companion: an agent session for a role (`--role`, provider and model from `agents:` in flowy.yaml, launched by `adapters/agents/<provider>`) or `--exec` for a plain script. `--top` starts a top-level session. Prints the session id; the address is `<id>:left`. Logs every session to `<task>/.run/sessions.jsonl` and sets `FLOWY_SPAWN` so its cost snapshot can be matched. |
 | `flowy-run` | Runs one check from `commands:` in flowy.yaml (`lint`, `unit`, `integration`, or a `generate` step). Prints one PASS line, or FAIL plus at most 60 lines. The full log goes to `<task>/validate/logs/`. |
 | `flowy-msg` | `send` / `read` between sessions; works only when `flowy runtime` is `agterm` (exit 3 otherwise). `read` waits 270 s so a waiting model session keeps its prompt cache. |
+| `flowy-status` | Updates the calling agterm session and pane. Accepts `active`, `waiting`, `blocked`, `completed` or `idle`. |
 | `flowy-analyze` | Checks the plan and task files before any task runs (AC coverage, tasks, dependencies, files). No model. |
 | `flowy-commit-msg` | Renders the commit subject from `git.commit` in flowy.yaml (`{type} {scope} {ticket} {summary}`; empty scope or ticket is dropped). Used by the coordinator and the PR fixer. No model. |
 | `flowy-adr` | `dir`, `list [--all]`, `next`: the repo's ADR folder, its accepted ADRs and the next number. No model. |
@@ -178,7 +198,7 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 | `flowy-state` | Writes `state.json`, the machine-readable state the board reads (locked, atomic). Includes `sync` and `stall-branch <branch>` (used by the hooks). |
 | `flowy-state-hook.py` | PostToolUse (Bash `git push` / `flowy gh pr create` / legacy `gh pr create`) and SessionEnd hook: keeps the board state in step with the session through `flowy-state`. Best effort, no model, always exits 0. |
 | `flowy-task-step` | `branch`, `commit`, `ship`, `state`, `red`: the coordinator's mechanical steps (task branch, commit, push + draft PR, stage, the RED verdict). `commit` commits only the plan's Files paths. Progress goes through `flowy-state`; a failure sets `blocked` with the error as the note, except a commit block and `red`, which write no state. No model. |
-| `flowy`, `flowy-setup.py` | `ws` (workspace of the current repo), `list`, `board`, `init`, `workspace add`, `workspace update <name>`, `doctor`, `runtime`, `doc-review`, `report [--since 30d]` (findings per stage and lens across the workspace). |
+| `flowy`, `flowy-setup.py` | `ws` (workspace of the current repo), `list`, `board`, `init`, `init --agterm`, `workspace add`, `workspace update <name>`, `doctor`, `runtime`, `doc-review`, `report [--since 30d]` (findings per stage and lens across the workspace). |
 | `flowy resume`, `flowy features` | Resume a saved feature on an available account and list active features in the current workspace. |
 | `flowy-pr-comments`, `flowy-pr-post` | Collect unresolved PR feedback of the PR owner and `review.trusted_authors`, skipping items already handled; the rest is withheld (`--show` prints it on your terminal). Post only the replies marked approved, and never resolve threads. |
 
@@ -225,14 +245,14 @@ Change it per workspace with `planning:` in flowy.yaml. The caller-trace questio
 **Approval:** with annotate-document the plan and the ADR drafts open as pages (see [Optional tools](#optional-tools-agterm-and-revmux)); otherwise AskUserQuestion. `--plan-only` stops after the task files and analyze.
 
 ### 3. Task files
-Each task is one PR, testable and reviewable on its own, under about 400 changed lines, and based on the base branch where possible. Each task gets `tasks/<n>/0_plan.md`: exact files, anchors, a "Tests first" table (names, scenarios, expected values) and generation steps. The implementer can work from it without exploring the code.
+Each task gets one independently reviewable PR, usually under 400 changed lines. On GitHub, Flowy reuses or creates a parent issue and creates task issues automatically. Independent tasks branch from `epic/<feature>`. A stacked task can branch from its dependency. Each task gets `tasks/<n>/0_plan.md`: exact files, anchors, a "Tests first" table (names, scenarios, expected values) and generation steps. The implementer can work from it without exploring the code.
 
 **Analyze** (before any task runs): `bin/flowy-analyze` checks AC coverage from the specs to the plan, the task plans and their test rows, the task list against the task folders, dependencies (no cycles), and that `changed` files exist in the repo. For tasks not merged, released or closed, the Files table must have rows, each one literal file path (no globs, directories or multiple paths). It is a script with no model and always runs. For medium and high risk multi-task features, analyst `reviewer` agents in tasks mode then check the task plans against the code: anchors and callers, two tasks changing the same file, order of migrations and contracts (1-task features skip the LLM analyst since plan review already covered the scope). A finding that changes the approach goes back to approval.
 
 ### 4. Task run (`flowy-task`, coordinator)
-flowy-feature fills `coordinator.md` and starts the coordinator with `flowy-spawn --top`.
+`flowy-feature` fills `coordinator.md` for each ready task. In agterm, it starts coordinators with `flowy-spawn --top`, each in its own worktree. Set `planning.max_parallel_tasks` in `flowy.yaml` to limit concurrent coordinators (default 2). Harness mode runs one coordinator at a time with `flowy-spawn --headless`. You can also [start or continue a task from the board](#starting-and-continuing-tasks).
 
-**Short orchestrator context.** The orchestrator ends its session after plan approval and analyze, and again after each task is verified, and continues in a fresh one from `state.md` (it holds the next step, the AC → task map and the per-task checklist). In agterm it starts the next session itself; in harness mode it tells you to run `/flowy-feature <feature>` again (or continue after `/compact`). Later tasks then cost no more than the first ([ADR 0011](docs/adr/0011-short-orchestrator-context.md)).
+**Orchestrator handoff.** The orchestrator records the next step, acceptance criteria and verification checklist in `state.md`. It waits for all running coordinators before handing off to a fresh session. In agterm it starts that session itself. In harness mode it prompts you to run `/flowy-feature <feature>` again or continue after `/compact`. See [task worktrees](docs/runtime.md#task-worktrees) and [ADR 0011](docs/adr/0011-short-orchestrator-context.md).
 
 The coordinator works through these phases:
 
@@ -242,7 +262,7 @@ The coordinator works through these phases:
 4. **GREEN:** `IMPLEMENT`. The implementer may change a test's expectations only after `TEST-CHANGE?` is approved.
 5. **Validate:** `flowy-validate --scope full`, then `flowy-task-step commit`, which commits only the plan's Files paths.
 6. **Review** at the plan's level (below). Fixes go through a fixer round and are committed as `review fixes`.
-7. **Ship:** `flowy-task-step ship` pushes and opens the draft PR under the workspace's GitHub account (see [GitHub credentials](docs/config.md#github-credentials)), write `result.md`, render cost, `flowy-task-step report done`.
+7. **Ship.** For GitHub features, `flowy-task-step ship` requires an open task issue. It pushes and opens the draft PR under the [workspace’s GitHub account](docs/config.md#github-credentials), linking the task and parent issues. The coordinator writes `result.md`, renders the cost report and runs `flowy-task-step report done`.
 
 The coordinator reports with `flowy-task-step report` (`done`, `failed`, `blocked`, `question`, `escalate`), which records a task event ([docs/runtime.md](docs/runtime.md#events)); the orchestrator reads `flowy-state events` and answers a question with `ANSWER`. The orchestrator checks the result against `git diff --stat`, CI (`flowy gh pr checks`) and an AC→test mapping, then sends `CLOSE`.
 
@@ -346,6 +366,26 @@ Set per workspace in `agents:` (see [docs/config.md](docs/config.md)). The same 
 
 Requirements: see Install.
 
+### Optional automation from GitHub issues
+
+Automation is off by default. In a workspace with `repo` and `github.repo` configured, add this block to `flowy.yaml`. The label is required. Choose one reserved for reviewed issues.
+
+```yaml
+automation:
+  enabled: true
+  label: flowy-auto
+```
+
+**Applying this label to an open issue authorizes a run without human plan approval.** Limit who can apply it. PRs still open as drafts.
+
+```sh
+flowy automation poll --workspace my-service       # check once and start eligible work
+flowy automation log --workspace my-service        # inspect recent runs
+flowy automation bug list --workspace my-service   # review proposed bug reports
+```
+
+Replace `my-service` with the workspace name. Schedule `poll` with cron or launchd for repeated checks. Bug reports require approval before filing. See [automation mode](docs/adr/0024-automation-mode.md).
+
 ## Board (`flowy board`)
 
 A terminal board (Textual) of every feature and task and the stage it is in. It drills down from workspaces to features to tasks, and its Inbox collects what waits on you. It writes state only through `flowy-state` (your answers, sync) and sends your answers to the asking session ([ADR 0017](docs/adr/0017-board-inbox-reply-channel.md)). Start it in its own agterm session:
@@ -380,6 +420,22 @@ A merged PR makes its task `merged`; `released` is set only by `flowy-state <fea
 - **Sessions:** `f` jumps to the orchestrator (Workspace and Feature), `j` to the selected row's session. `S` on the Feature screen runs `flowy-state sync` now.
 - **Inbox:** a question's answer form is shown beside the list (`enter` moves to it; pick an option or type, add a note, `ctrl+s` sends, `esc` returns to the list); `enter` also opens a plan review, and a failed task's feature; items without a board reply are answered in the session. The answer is recorded in `state.json` first, then sent to the session that asked.
 - **Actions:** on the Feature screen `x` closes the selected task (the feature when no task row is selected), `X` closes the feature, `R` releases a release-ready feature (on the Workspace screen `R` releases and `x` closes the selected feature), `a` asks the orchestrator for a new task, `e` asks it to revise the plan and `t` asks it to retry a failed, blocked or stalled task. On the Feature screen `c` cleans up what merged tasks left (only after you confirm the listed items) and `L` opens the cleanup log ([docs/runtime.md](docs/runtime.md)). The Task screen has `x` to close the task and `F` to start `/flowy-pr-fixer` on its PR in a new session. `a`, `e` and `t` are recorded with `flowy-state request` before they are sent; the board writes no plan file. The add-task dialog asks who writes the plan: the orchestrator, or a new plan-only session (one at a time per feature) that plans that task, gets it approved and ends. Outside agterm, actions that need sessions or messages show `needs agterm`.
+
+### Starting and continuing tasks
+
+Open a task and press **`s`**. The board offers **Start** for a new task or **Continue** to pick up previous work in a fresh session. It checks for a running coordinator and shows unmet dependencies before you confirm. You can include a note for the coordinator.
+
+- Leave **new worktree** enabled to isolate the task. Turn it off to use the current checkout, which requires exclusive use while the coordinator runs. Continue keeps the recorded folder.
+- With agterm, the board sends the request to the orchestrator. In harness mode, the board starts a headless coordinator.
+- Press **`w`** on a merged, released or closed task to review and confirm worktree removal. The task branch is kept.
+
+### Cleanup and statistics
+
+On the **Feature** screen, press **`c`** to preview cleanup. From the terminal, run `flowy-state <feature> cleanup --dry-run` and review the plan before applying it with `flowy-state <feature> cleanup --expect <hash>`. Check the listed ignored files because removing a worktree also deletes them. Automatic cleanup is off by default. See [cleanup settings](docs/config.md) before enabling it.
+
+On the **Workspace** screen, press **`t`** for statistics. Press **`s`** there to request model suggestions from the configured stats agent. This step makes a model call.
+
+### Board layout and state
 
 **Narrow terminals.** Below 80 columns (`NARROW_COLS` in `tui/theme.py`, a phone-width session) the board stacks its panes: on the Workspaces screen the side panel goes under the table, in the Inbox the answer form and details go under the list, on the Task screen the facts and files boxes stack, the Feature card becomes one column (without its `cleanup` and `updated` lines, and without `phase` too under 30 rows; the cleanup status then leads the settings line) and its key chips collapse to one hint line, the Workspaces legend is hidden, and dialogs take the full width. At 80 columns and wider the layout is unchanged. The board needs at least 40 columns; below that it still runs, but lines are cut. Resizing switches the layout live and keeps the cursor and any text you typed.
 

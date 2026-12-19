@@ -16,16 +16,24 @@ if [ "$rt" != agterm ]; then
   echo "flowy-msg: runtime is $rt, not agterm: no session messaging. Run this step as a subagent (docs/harness-mode.md) and ask the user with AskUserQuestion." >&2
   exit 3
 fi
+socket=()
+if [[ -n ${AGTERM_SOCKET:-} ]]; then socket=(--socket "$AGTERM_SOCKET"); fi
 case ${1:-} in
   send)
     shift
     if [ "${1:-}" = --stdin ]; then
       [ $# -ge 2 ] || { echo "flowy-msg: send --stdin <to>" >&2; exit 2; }
-      exec agtermctl msg send --stdin --to "$2"
+      exec agtermctl msg send --stdin --to "$2" ${socket[@]+"${socket[@]}"}
     fi
     [ $# -ge 2 ] || { echo "flowy-msg: send <to> <text>" >&2; exit 2; }
     to=$1; shift
-    exec agtermctl msg send --to "$to" "$*" ;;
+    agtermctl msg send --to "$to" "$*" ${socket[@]+"${socket[@]}"}
+    # Only a coordinator's structured report changes its own status.
+    if [[ $* =~ ^EVENT[[:space:]]t[0-9]+-a[0-9]+-(question|blocked|failed|escalate|done)-[0-9a-f]{12}(-[0-9]+)?$ ]]; then
+      state=blocked
+      [[ ${BASH_REMATCH[1]} != "done" ]] || state=completed
+      "$FL/bin/flowy-status" "$state"
+    fi ;;
   read)
     shift; t=270; all=0
     while [ $# -gt 0 ]; do
@@ -35,11 +43,16 @@ case ${1:-} in
         *) echo "flowy-msg: read [--timeout S] [--all]" >&2; exit 2 ;;
       esac
     done
-    [ "$all" = 1 ] && exec agtermctl msg read --ack --wait --timeout "$t"
+    "$FL/bin/flowy-status" waiting
+    trap '"$FL/bin/flowy-status" active' EXIT
+    if [ "$all" = 1 ]; then
+      agtermctl msg read --ack --wait --timeout "$t" ${socket[@]+"${socket[@]}"}
+      exit 0
+    fi
     end=$(( $(date +%s) + t ))
     while :; do
       left=$(( end - $(date +%s) )); [ "$left" -ge 1 ] || exit 124
-      rc=0; out=$(agtermctl msg read --ack --wait --timeout "$left") || rc=$?
+      rc=0; out=$(agtermctl msg read --ack --wait --timeout "$left" ${socket[@]+"${socket[@]}"}) || rc=$?
       [ "$rc" = 0 ] || exit "$rc"
       # a message is a header line "ID from SENDER" plus its body; drop those whose body starts with PROGRESS
       kept=$(printf '%s\n' "$out" | awk '
