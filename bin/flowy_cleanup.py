@@ -900,6 +900,11 @@ def _delete_local_branch(fdir, item, deps, session):
     return "deleted", ""
 
 
+def delete_remote(repo_node_id, branch, sha, gh):
+    """(result, error) of one compare-and-delete of `branch` on GitHub."""
+    return "failed", "not implemented"
+
+
 def _clear_worktree(item, deps):
     """Empty `tasks.<n>.worktree` if it still names the removed path; "" or why it could not be done."""
     def clear(st):
