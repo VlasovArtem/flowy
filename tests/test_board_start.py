@@ -228,6 +228,24 @@ class StartTests(BoardCase):
                         flowy.state.assert_not_called()
                         flowy.deliver.assert_not_called()
 
+    async def test_start_live_session_jumps_with_fresh_snapshot(self):
+        task = {"stage": "todo", "title": "second", "session": "SID-2"}
+        for selected in (True, False):
+            with self.subTest(selected=selected), workspaces(spec({"2": task})):
+                self.patched()
+                with mock.patch.object(agterm, "live_snapshot", return_value=({}, True)), \
+                        mock.patch.object(agterm, "jump", return_value=selected) as jump:
+                    async with board.Board().run_test(size=(160, 50)) as pilot:
+                        await open_task(pilot, "2")
+                        # the session appears only after the board has loaded
+                        with mock.patch.object(agterm, "live_snapshot", return_value=(self.live("SID-2"), True)):
+                            await pilot.press("s")
+                            await settle(pilot)
+                        jump.assert_called_once_with("SID-2", self.live("SID-2"))
+                        self.assertNotIn("no live session", " ".join(notes(pilot.app)))
+                        if not selected:
+                            self.assert_note(pilot.app, "could not select session", "error")
+
     async def test_start_unknown_session_refused(self):
         task = {"stage": "todo", "title": "second", "session": "SID-2"}
         for complete in (False, True):
@@ -265,6 +283,8 @@ class StartTests(BoardCase):
                                 write(root, "alpha/features/feat/tasks/2/.run/coordinator.pid", str(os.getpid()))
                             with mock.patch.object(agterm, "live_snapshot", return_value=snapshot):
                                 await self.confirm(pilot)
+                            self.assert_note(pilot.app, "may be live" if has and not live else "already running",
+                                             "warning")
                             flowy.state.assert_not_called()
                             flowy.deliver.assert_not_called()
                             launch.assert_not_called()

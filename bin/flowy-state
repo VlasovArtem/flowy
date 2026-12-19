@@ -39,6 +39,7 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                add-task {"title","what","depends_on":[n,...]},
                                                revise-plan {"text"}, retry {"task":n} (failed, blocked or
                                                stalled task), start-task {"task":n,"force":bool,"text"?:str<=2000,"worktree"?:bool}
+                                               (refused, exit 2, while another start-task request for the task is open)
   request-done <rid>                           mark a request done
   check-msg "<message>"                        the ADR 0017 trust rule: is this board message backed by
                                                state.json? Prints `<kind> <id>` (exit 0) or the reason
