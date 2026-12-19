@@ -2,6 +2,7 @@
 
 Status: Accepted
 Date: 2026-12-04
+Supersedes: - | Superseded by: 0032 (under `runner: tick`; in full after its rollout step 7)
 
 ## Context
 flowy's cost model is "the strong model plans and checks, cheaper models do the rest". In agterm mode the coordinator is a top-level Sonnet session (`flowy-spawn --top --role coordinator`). In harness mode (docs/harness-mode.md) the orchestrator runs the coordinator brief itself, phase by phase, so the whole task - branch, RED/GREEN checks, validation loop, review, PR - runs on Opus, and its context keeps growing for every task of the feature. Opus costs 2× Sonnet per token (`pricing.json`: $4 vs $2 input, $20 vs $10 output). A subagent cannot be the coordinator, because subagents cannot start subagents of their own (the implementer, the fixer, the reviewers).

@@ -3,7 +3,7 @@
 Status: Accepted
 Date: 2026-12-09
 Feature: board-redesign
-Supersedes: - | Superseded by: -
+Supersedes: - | Superseded by: 0032 (in part: delivery by message, under `runner: tick`)
 
 ## Context
 Under agterm several orchestrator and coordinator sessions run at once. Each asks the developer with AskUserQuestion in its own session (`skills/flowy-feature/SKILL.md` steps 1.2, 1.6, 2, 3.5, 5), so questions wait unseen in sessions the developer is not looking at, and a question in a session that died is lost. The needs in `state.json` (`flowy-state need`) already tell the board that something waits, but carry no options and no address to answer to. Messaging between sessions already exists (`bin/flowy-msg`, ADR 0004 waits), and plan review already uses annotate-document (webrev) when `flowy doc-review` picks it. ADR 0002 keeps agterm optional.
