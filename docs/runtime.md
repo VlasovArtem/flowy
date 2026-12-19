@@ -31,6 +31,15 @@ In both runtimes a coordinator reports with `flowy-task-step report <done|failed
 
 Coordinators started before events send no events. Their `.run` files show up as rows with attempt `legacy`, and their messages in the old form (`TASK-RESULT`, `QUESTION`, `ESCALATE`) are still handled: reconcile both with the PR facts. After upgrading, start a fresh orchestrator session and restart the board, so that both follow the current skills and count attempts. To roll back, revert the change.
 
+### Scripted flow
+
+Nothing calls these commands yet: coordinators, the board, hooks and automation keep using the events above ([ADR 0032](adr/0032-event-driven-task-coordinator.md), [ADR 0033](adr/0033-own-action-processes-and-continue-scripted-tasks.md)).
+
+- `flowy-state <F> flow-start <n> --config <json>` stores the flow of a task as `tasks.<n>.flow` at a new attempt and prints its first action. The config holds `timeout`, `max_actions`, `checks`, `reviewers` and optionally `level`. It is refused (exit 1) while the task has an active flow, one whose attempt is the task's.
+- While the flow is active, the task takes only 1.1 events ([event-1.1.schema.json](event-1.1.schema.json)): one per open action and one `answered` per waiting question, each with the id `flowy_events.action_event_id` gives for it. A second one prints `duplicate <id>`. `event --check` runs the same checks and appends nothing.
+- `flowy-state <F> decide <n>` applies the oldest unhandled event to the flow and saves flow, handled id and new actions in one write, then appends a `decision` line; a line a crash left out is added by the next `decide` or `flow-start`. An event whose action is no longer open is marked handled with a `refused` decision line. A blocked or failed flow keeps the flow from before that decision as `before`.
+- `events` does not list the 1.1 events and decision lines of a task with a flow, and `event-done` refuses them.
+
 ## Board messages (agterm)
 
 Under agterm the developer answers from the board ([ADR 0017](adr/0017-board-inbox-reply-channel.md)). The asker records a need with `--reply board` and waits with `flowy-msg read`; the board records the answer or request with `flowy-state`, then sends one of these messages. The core runtime asks with AskUserQuestion and sends none.

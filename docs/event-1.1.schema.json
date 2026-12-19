@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Offline task event 1.1",
-  "description": "ADR 0032 step 1. Not admitted by the model event runtime.",
+  "description": "ADR 0032. Admitted by flowy-state event for tasks with an active flow.",
   "type": "object",
   "additionalProperties": true,
   "required": [

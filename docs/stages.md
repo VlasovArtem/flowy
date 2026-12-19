@@ -28,6 +28,8 @@ Set with `flowy-state <dir> task <n> stage=<name>` or `flowy-task-step state --t
 
 **Attempts and events.** `tasks.<n>.attempt` counts the coordinator launches of a task (`flowy-state <dir> attempt <n>`, run before every launch; a `--resume` keeps the number). Coordinators record what happened with `flowy-task-step report`, which appends a task event to `events.jsonl` ([runtime.md](runtime.md#events)). `tasks.<n>.handled` lists the event ids the orchestrator processed (`flowy-state <dir> event-done <id>`). An event never sets a stage by itself.
 
+**Scripted flow.** `tasks.<n>.flow` is the state of a task run by `flowy-state <dir> flow-start` and `decide` ([runtime.md](runtime.md#scripted-flow)): its attempt, step, open actions and config. It is active while its attempt equals `tasks.<n>.attempt`. `decide` never changes the stage of the task, and nothing calls these commands yet.
+
 | Stage | Meaning | Set by |
 |---|---|---|
 | `todo` | registered, not started | flowy-feature (step 4) |

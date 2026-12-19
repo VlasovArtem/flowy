@@ -1,4 +1,4 @@
-"""ADR 0032 step 1. Pure transitions over decoded JSON, with no runtime users.
+"""ADR 0032. Pure transitions over decoded JSON; flowy-state stores and applies them.
 
 Start with feature, task, attempt, step="start", open=[], count=0. Keep the
 returned task (including counters and continuations) for the next event.
@@ -52,12 +52,37 @@ def _validate(task, event, config):
     _require(config.get("level", "standard") in ("fast", "standard", "heavy"))
 
 
-RESULTS = {}  # action kind -> event types an agent or script may report for it
+# action kind -> event types an agent or script may report for it (agent-exited: only the launcher)
+RESULTS = {kind: types if kind == "decider" else types + ("question", "blocked", "step-failed")
+           for kind, types in {
+               "branch": ("branch-ready",),
+               "tests": ("tests-written",),
+               "red": ("red-ok", "red-invalid", "red-unjudged"),
+               "commit-tests": ("committed",),
+               "commit": ("committed",),
+               "implement": ("implemented",),
+               "generate": ("generated",),
+               "check": ("checks-passed", "checks-failed"),
+               "gate": ("checks-passed", "checks-failed"),
+               "fix": ("fixed",),
+               "review": ("review-done",),
+               "verify": ("verified",),
+               "ship": ("shipped",),
+               "ci": ("ci-passed", "ci-failed"),
+               "final": ("final-checked",),
+               "decider": ("decided",),
+           }.items()}
 
 
 def check(task, config):
     """Raise ValueError when the stored task or config is not a valid `decide` input."""
-    return None
+    try:
+        event = {"v": "1.1", "type": "claim-next", "id": "check", "action": "claim-next", "ts": "check",
+                 "feature": task["feature"], "task": task["task"], "attempt": task["attempt"],
+                 "data": {}, "producer": {}}
+        _validate(task, event, config)
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("invalid task, event or config structure") from exc
 
 
 def decide(task, event, config):

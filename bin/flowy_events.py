@@ -1,7 +1,7 @@
 """The event envelope and the event log of a feature (<F>/events.jsonl), used by flowy-state.
 
 Event text is data from another agent: it is checked and stored, never run."""
-import hashlib, json, os, re, sys
+import hashlib, json, os, pathlib, re, sys
 
 TYPES = ("done", "failed", "blocked", "question", "escalate")
 REQUIRED = ("v", "id", "feature", "task", "attempt", "type", "producer", "ts", "data")
@@ -96,10 +96,7 @@ def validate(event, feature, parse_pr, github_repo):
         raise EventError("producer", "not an object", "send role and session")
     if not isinstance(event["ts"], str) or not event["ts"]:
         raise EventError("ts", "not a timestamp", "send ISO 8601")
-    refs = event.get("refs", [])
-    if not isinstance(refs, list) or not all(
-            isinstance(r, str) and r and not r.startswith("/") and ".." not in r.split("/") for r in refs):
-        raise EventError("refs", "not a list of relative paths", "use paths below the task folder without ..")
+    check_refs(event)
     data = event["data"]
     if not isinstance(data, dict):
         raise EventError("data", "not an object", "send the fields of the type")
@@ -116,6 +113,17 @@ def validate(event, feature, parse_pr, github_repo):
         raise EventError("data.k", "not a question number", "send an integer >= 1")
     if "pr" in data:
         check_pr(data["pr"], parse_pr, github_repo)
+    check_size(event)
+
+
+def check_refs(event):
+    refs = event.get("refs", [])
+    if not isinstance(refs, list) or not all(
+            isinstance(r, str) and r and not r.startswith("/") and ".." not in r.split("/") for r in refs):
+        raise EventError("refs", "not a list of relative paths", "use paths below the task folder without ..")
+
+
+def check_size(event):
     try:
         size = len(dumps(event).encode())
     except (ValueError, RecursionError):
@@ -124,29 +132,118 @@ def validate(event, feature, parse_pr, github_repo):
         raise EventError("event", f"over {MAX_BYTES} bytes", "shorten it or point to a file in refs")
 
 
+SCHEMA_PATH = pathlib.Path(__file__).resolve().parent.parent / "docs" / "event-1.1.schema.json"
+SCHEMA_TYPES = {"object": dict, "array": list, "string": str, "integer": int, "boolean": bool}
+SCHEMA_KEYWORDS = {"type", "const", "enum", "pattern", "minLength", "maxLength", "minimum", "required",
+                   "properties", "items", "minItems", "allOf", "anyOf", "if", "then", "$ref",
+                   "additionalProperties", "$schema", "$defs", "title", "description"}
+
+
 def check_schema(value, schema, root, path):
-    """Raise EventError unless `value` matches `schema`; ValueError on an unknown keyword."""
-    return None
+    """Raise EventError unless `value` matches `schema`; ValueError on an unknown keyword.
+
+    Only the keywords of the 1.1 event schema are known. The messages never repeat the value."""
+    unknown = set(schema) - SCHEMA_KEYWORDS
+    if unknown or schema.get("additionalProperties", True) is not True:
+        raise ValueError(f"unsupported schema keyword: {' '.join(sorted(unknown)) or 'additionalProperties'}")
+
+    def fail(problem, field=path):
+        raise EventError(field or "event", problem, "follow docs/event-1.1.schema.json")
+
+    def below(key):
+        return f"{path}.{key}" if path else key
+
+    if "$ref" in schema:
+        name = schema["$ref"].removeprefix("#/$defs/")
+        check_schema(value, root["$defs"][name], root, path)
+    if "type" in schema:
+        if schema["type"] not in SCHEMA_TYPES:
+            raise ValueError(f"unsupported schema type: {schema['type']}")
+        kind = SCHEMA_TYPES[schema["type"]]
+        if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
+            fail(f"not of type {schema['type']}")
+    if "const" in schema and value != schema["const"]:
+        fail("not the expected value")
+    if "enum" in schema and value not in schema["enum"]:
+        fail("not an allowed value")
+    if isinstance(value, str):
+        if "minLength" in schema and len(value) < schema["minLength"]:
+            fail("too short")
+        if "maxLength" in schema and len(value) > schema["maxLength"]:
+            fail("too long")
+        if "pattern" in schema and not re.search(schema["pattern"], value):
+            fail("wrong format")
+    if "minimum" in schema and type(value) in (int, float) and value < schema["minimum"]:
+        fail("too small")
+    if isinstance(value, dict):
+        for key in schema.get("required", []):
+            if key not in value:
+                fail("missing", below(key))
+        for key, sub in schema.get("properties", {}).items():
+            if key in value:
+                check_schema(value[key], sub, root, below(key))
+    if isinstance(value, list):
+        if len(value) < schema.get("minItems", 0):
+            fail("too few items")
+        if "items" in schema:
+            for item in value:  # refs[0] is reported as refs
+                check_schema(item, schema["items"], root, path)
+    for sub in schema.get("allOf", []):
+        check_schema(value, sub, root, path)
+    if "anyOf" in schema and not any(_matches(value, sub, root) for sub in schema["anyOf"]):
+        fail("matches no allowed form")
+    if "if" in schema and _matches(value, schema["if"], root):
+        check_schema(value, schema.get("then", {}), root, path)
+
+
+def _matches(value, schema, root):
+    try:
+        check_schema(value, schema, root, "")
+    except EventError:
+        return False
+    return True
 
 
 def validate_action(event, feature, parse_pr, github_repo):
     """Raise EventError unless `event` is a valid 1.1 envelope of `feature`."""
-    return None
+    check_strings(event)
+    schema = json.loads(SCHEMA_PATH.read_text())
+    check_schema(event, schema, schema, "")
+    if event["feature"] != feature:
+        raise EventError("feature", "is not this feature", "send it to its own feature folder")
+    check_refs(event)
+    if "pr" in event["data"]:
+        check_pr(event["data"]["pr"], parse_pr, github_repo)
+    check_size(event)
 
 
 def active_flow(task):
     """The task's flow when it belongs to the current attempt and the task is open, else None."""
+    flow = task.get("flow")
+    if isinstance(flow, dict) and flow.get("attempt") == task.get("attempt", 0) and task.get("stage") != "closed":
+        return flow
     return None
 
 
 def open_action(task, action_id):
     """The open action with this id, or None."""
-    return None
+    actions = (active_flow(task) or {}).get("open")
+    if not isinstance(actions, list):
+        return None
+    return next((a for a in actions if isinstance(a, dict) and a.get("id") == action_id), None)
+
+
+def waiting_for(task, action_id):
+    """True when the active flow waits for the developer's answer to this action."""
+    flow = active_flow(task) or {}
+    continuation = flow.get("continuation")
+    return flow.get("step") == "waiting" and isinstance(continuation, dict) and continuation.get("id") == action_id
 
 
 def action_event_id(n, attempt, action, slot="result"):
     """The only event id an action's slot accepts."""
-    return ""
+    digest = hashlib.sha256(json.dumps([n, attempt, action, slot]).encode()).hexdigest()
+    return f"t{n}-a{attempt}-{digest[:16]}"
 
 
 def payload_key(event):
