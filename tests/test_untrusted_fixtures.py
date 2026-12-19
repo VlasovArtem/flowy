@@ -173,7 +173,8 @@ class AgentTest(FeedbackBase):
                 self.put_exit(k, page["exit"], page["body"])
             else:
                 self.put(page["body"], k)
-        r = self.collect()
+        # the push URL is a local path, so the collector cannot infer github.com from the remotes
+        r = self.collect(GH_HOST="github.com")
         self.assertEqual(r.returncode, fx["expected"]["exit"], r.stdout + r.stderr)
         self.assertEqual(int((self.fake / "gql-count").read_text()), len(pages))
         return r
