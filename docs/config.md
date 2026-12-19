@@ -140,7 +140,7 @@ In `commands`, `lint`, `build`, `unit`, `integration` and each matching `generat
 - **Owner precedence:** a task or feature artifact (`--task-dir`, or the feature directory a script passes) selects its registered workspace first; then `FLOWY_WS`; then the workspace of the current checkout or worktree. The artifact owner never changes the repository or the working directory: the caller still picks the target with `-R`, a PR URL, or the repo it runs in. A bare PR number runs against the caller's own checkout, so pass the saved PR URL, or run in the task's recorded service repo.
 - **Token command:** `github.token_cmd` is a shell command evaluated for each invocation, privately, from the registered service checkout (its working directory), never from a worktree or the caller's directory. Its output becomes `GH_TOKEN` for that one `gh` process only. Flowy never exports it to sessions, companions or launchers, and the global `gh` login is left unchanged.
 - **Targets:** configured credentials apply to github.com only (including SSH remotes that resolve to it). A host flag, a non-github.com repository reference or remote is refused. Only the supported built-in commands run: `auth` and `extension` commands are not exposed.
-- **Absent setting:** when `github.token_cmd` is not set in a resolved workspace, `gh` runs natively with the ambient login, environment, arguments and exit status unchanged. `flowy gh` itself needs a registered workspace, `FLOWY_WS` or `--task-dir`; the standalone-checkout fallback (a checkout no workspace registers) applies only to scripts that opt in: `flowy-task-step ship`, `flowy-pr-comments` and `flowy-pr-post`.
+- **Absent setting:** when `github.token_cmd` is not set in a resolved workspace, `gh` runs natively with the ambient login, environment, arguments and exit status unchanged. `flowy gh` itself needs a registered workspace, `FLOWY_WS` or `--task-dir`; the standalone-checkout fallback (a checkout no workspace registers) applies only to scripts that opt in: `flowy-task-step ship` and `flowy-pr-post`.
 - **Failures are safe:** a workspace that cannot be found, a failing, timed-out or empty token command, an unsupported host and similar problems exit with an error that names the workspace and never prints the token. A configuration error never falls back to the ambient account.
 - **Check:** a read-only GitHub access check in `flowy doctor` is planned as a follow-up.
 
@@ -154,7 +154,9 @@ In `commands`, `lint`, `build`, `unit`, `integration` and each matching `generat
 - **Find the id:** open `https://api.github.com/users/<name>` and copy the `id` field. For a bot, use `https://api.github.com/users/<name>[bot]`.
 - **Checked by `flowy doctor`:** a `trusted_authors`, `trust` or `review` value of the wrong shape is reported as `FAIL`, and `trust.mode: enforce` is noted as not applied yet.
 
-`trust.mode` and `trust.network` are accepted and checked, but have no effect before #273. PR comments are filtered by this list once the collector uses it.
+`trust.mode` and `trust.network` are accepted and checked, but have no effect before #273. The list is in effect: `flowy-pr-comments` hands the fixer only the comments of these accounts and of the PR owner. It needs a task folder of a registered workspace, and refuses any other folder.
+
+**What this does not protect yet.** The withheld text is kept in `<workspace>/trust/<feature>/` for you (`flowy-pr-comments --show <pr> <task-dir>`). Until #273, an agent running as the same user can still read it, on disk under `trust/` and through GitHub. The terminal check of `--show` is a guard against mistakes, not a protection.
 
 ## Linked workspaces
 

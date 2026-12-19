@@ -3,19 +3,31 @@
 Reads every page of review threads, reviews and top-level comments and writes <task-dir>/pr/comments.md and
 comments.json: the open comments, grouped in items (a thread, a review or a top-level comment). A comment is open
 when it is neither listed in <task-dir>/pr/handled.json nor named by a flowy reply marker of the acting account.
+Only comments the trust rules allow (ADR 0026, flowy_trust) are handed over; of the others the files carry id, kind
+and author, and the text goes to <workspace>/trust/<feature>/ for the developer, with one audit line per comment.
+`flowy-pr-comments --show <pr> <task-dir>` prints that withheld text on the developer's own terminal.
+<task-dir> must be features/<feature>/tasks/<n> of a registered workspace.
 Before the first request the old feedback is replaced by an "incomplete" marker (`complete` false), so a read that
-fails or stops early never leaves old feedback behind. Exit 0: complete read; 1: refused, or a credential or configuration error at any request (the incomplete marker stays);
-3: incomplete read (the reason is printed). Prints a one-line summary."""
-import hashlib, json, os, re, sys, pathlib
+fails or stops early never leaves old feedback behind.
+Exit 0: complete read; 3: incomplete read (the reason is printed); 1: refused, a credential or configuration error at
+any request, invalid trust settings (invalid-settings) or records that cannot be written (records-failed), and the
+incomplete marker stays. Prints a summary line, and the `--show` command when comments were withheld."""
+import datetime, hashlib, json, os, re, shlex, sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import flowy_trust  # noqa: E402
 from flowy_github import GitHubError, GitHubTimeout, run_gh  # noqa: E402
 
 HOST = ("--hostname", "github.com")
 NAME = pathlib.Path(sys.argv[0]).name
 MAX_PAGES = 100
-# the same rule as flowy-pr-post writes; one place in task 3
-MARKER_LINE = re.compile(r"<!-- flowy-reply ([0-9]+(?:,[0-9]+)*) -->")
 FIX = re.compile(r"^\s*/fix(\s|$)")
+LOGIN = re.compile(r"[A-Za-z0-9-]+(\[bot\])?")
+QUOTE = re.compile(r"^(\s*>)+")
+QUOTE_MIN = 12  # shorter lines of a withheld comment are too common to remove from quotes
+AGENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_SANDBOX")
+ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-_])?")
+# C0 and C1 controls without newline and tab, and the bidirectional marks, embeddings, overrides and isolates
+CONTROLS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
 ACCT = "__typename login ... on User{databaseId} ... on Bot{databaseId} ... on Organization{databaseId} ... on Mannequin{databaseId}"
 PAGE = "pageInfo{hasNextPage endCursor}"
@@ -47,19 +59,11 @@ def page_limit(value):
 
 
 def gh(task, args, internal_api=False):
-    """gh under the credential of the workspace owning the task artifact; a task outside any registered
-    workspace falls back to FLOWY_WS, then the checkout (a standalone checkout runs gh natively). Safe errors only.
+    """gh under the credential of the workspace owning the task artifact. Safe errors only.
     A gh that fails or times out is an incomplete read; a credential or configuration error exits 1."""
-    kw = dict(cwd=os.getcwd(), allow_standalone=True, timeout=120, configured_args=HOST if internal_api else ())
     try:
-        try:
-            r = run_gh(args, task_dir=str(task), **kw)
-        except GitHubTimeout:
-            raise
-        except GitHubError as e:
-            if "is not under a registered workspace" not in str(e):
-                raise
-            r = run_gh(args, **kw)
+        r = run_gh(args, task_dir=str(task), cwd=os.getcwd(), allow_standalone=True, timeout=120,
+                   configured_args=HOST if internal_api else ())
     except GitHubTimeout:
         raise Incomplete("request-failed", f"{NAME}: gh {' '.join(args[:2])} timed out")
     except GitHubError as e:
@@ -184,15 +188,14 @@ def record(kind, node, thread=None):
             "revision": "sha256:" + rev, "body": body, "url": node.get("url")}
 
 
-def login(a):
-    return a["login"] if a and a.get("login") else "?"
+def safe_login(a):
+    """A login is printed only when it looks like one."""
+    value = a.get("login") if a else None
+    return value if isinstance(value, str) and LOGIN.fullmatch(value) else "unknown"
 
 
-def marker_ids(body):
-    """The ids named by a flowy-reply marker that is the last non-blank line of the body, else None."""
-    lines = [l.strip() for l in body.replace("\r\n", "\n").replace("\r", "\n").split("\n") if l.strip()]
-    m = MARKER_LINE.fullmatch(lines[-1]) if lines else None
-    return m.group(1).split(",") if m else None
+def printable(a):
+    return dict(a, login=safe_login(a)) if a else None
 
 
 def read_all(task, pr, owner, name, limit):
@@ -230,68 +233,105 @@ def read_all(task, pr, owner, name, limit):
     return p, acting, threads, thread_comments, reviews, comments
 
 
-def build(p, acting, threads, thread_comments, reviews, comments, handled):
+def quote_form(line):
+    return " ".join(QUOTE.sub("", line).split()).casefold()
+
+
+def strip_quotes(body, withheld_lines):
+    """`body` with every quoted line that repeats a withheld line replaced."""
+    lines = body.splitlines()
+    out = ["> [withheld]" if l.lstrip().startswith(">") and quote_form(l) in withheld_lines else l for l in lines]
+    return body if out == lines else "\n".join(out)
+
+
+def order(r):
+    return (r["created_at"] or "", r["id"])
+
+
+def build(p, acting, threads, thread_comments, reviews, comments, handled, trusted):
+    """(items, withheld, judged, owner). `judged` are the open feedback comments, allowed and withheld, with their
+    full text: it is for the trust folder only. `items` and `withheld` are built for the task folder and take the
+    text of allowed comments only."""
     owner = acct(p.get("author"))
-    recs = []  # (record, container) in the order of the read
-    th = []
-    for t, cs in zip(threads, thread_comments):
-        rs = [record("thread", c, t.get("id")) for c in cs]
-        th.append((t, rs))
-        recs += rs
+    th = [(t, [record("thread", c, t.get("id")) for c in cs]) for t, cs in zip(threads, thread_comments)]
     rv = [record("review", n) for n in reviews]
     tc = [record("comment", n) for n in comments]
-    recs += rv + tc
-
-    answered, own = set(), set()
-    for r in recs:  # flowy's own replies, by the acting account: never feedback, and they close what they name
-        if r["author"] and r["author"]["id"] == acting["id"]:
-            ids = marker_ids(r["body"])
-            if ids:
-                own.add(r["id"])
-                answered.update(ids)
+    answered = set()
+    for r in [r for _, rs in th for r in rs] + rv + tc:
+        r["decision"], r["rule"] = flowy_trust.judge(r, owner["id"] if owner else None, acting["id"], trusted)
+        if r["rule"] == "own-post":  # never feedback, and it closes what it names
+            answered.update(str(i) for i in flowy_trust.answered_ids(r["body"]))
 
     def is_open(r):
-        return r["id"] not in own and str(r["id"]) not in handled and str(r["id"]) not in answered
+        return r["rule"] != "own-post" and str(r["id"]) not in handled and str(r["id"]) not in answered
+
+    def denied(r):
+        return r["decision"] == "deny" and r["rule"] != "own-post"
 
     def from_owner(r):  # the developer's own notes are not feedback, unless they ask the fixer
-        return bool(owner) and bool(r["author"]) and r["author"]["login"] == owner["login"] and not FIX.match(r["body"])
+        return r["rule"] == "owner" and not FIX.match(r["body"])
 
-    def entry(r, open_):
-        return {"id": str(r["id"]), "author": login(r["author"]), "body": r["body"], "at": r["created_at"],
-                "open": open_, "author_id": r["author"]["id"] if r["author"] else None,
-                "author_type": r["author"]["type"] if r["author"] else None,
-                "association": r["association"], "edited_at": r["edited_at"], "editors": r["editors"],
-                "editors_complete": r["editors_complete"], "revision": r["revision"], "url": r["url"]}
+    # what is feedback at all: the rest is never listed, judged in the log or counted
+    th = [(t, rs) for t, rs in th if not t.get("isResolved")]
+    rv = [(r, n) for r, n in zip(rv, reviews)  # approvals (with or without a summary) need no answer
+          if n.get("state") != "APPROVED" and r["body"].strip() and not from_owner(r)]
+    tc = [r for r in tc if not from_owner(r)]
+    conversation = [r for r, _ in rv] + tc
+    feedback = [r for _, rs in th for r in rs] + conversation
+    judged = [r for r in feedback if is_open(r)]
+    withheld_lines = {f for r in feedback if denied(r) for f in map(quote_form, r["body"].splitlines())
+                      if len(f) >= QUOTE_MIN}
 
-    def make(kind, rs, **extra):
-        opens = [r for r in rs if is_open(r)]
+    def first_withheld(rs):
+        return min((order(r) for r in rs if is_open(r) and denied(r)), default=None)
+
+    def entry(r):
+        base = {"id": str(r["id"]), "kind": r["kind"], "author": safe_login(r["author"])}
+        if r["rule"] == "own-post":
+            return dict(base, status="reply by flowy")
+        if r["decision"] != "allow":
+            return dict(base, status="not eligible")
+        return {"id": base["id"], "author": base["author"], "body": strip_quotes(r["body"], withheld_lines),
+                "at": r["created_at"], "open": is_open(r), "author_id": r["author"]["id"],
+                "author_type": r["author"]["type"], "association": r["association"], "edited_at": r["edited_at"],
+                "editors": [printable(e) for e in r["editors"]], "editors_complete": r["editors_complete"],
+                "revision": r["revision"], "url": r["url"]}
+
+    def make(kind, rs, opens, held, **extra):
         ids = [str(r["id"]) for r in opens]
         newest = max(r["id"] for r in opens)
         item = {"kind": kind, "id": f"{newest}-{hashlib.sha256(','.join(ids).encode()).hexdigest()[:6]}",
-                "comment_ids": ids}
+                "comment_ids": ids, "after_withheld": held is not None and any(order(r) > held for r in opens),
+                "url": opens[0]["url"]}
         item.update(extra)
-        item["comments"] = [entry(r, is_open(r)) for r in rs]
+        item["comments"] = [entry(r) for r in rs]
         return item
+
+    def handed_over(rs):
+        return [r for r in rs if is_open(r) and r["decision"] == "allow"]
 
     items = []
     for t, rs in th:
-        if t.get("isResolved") or not rs or not any(is_open(r) for r in rs):
+        opens = handed_over(rs)
+        if not opens:
             continue
         first = t["comments"]["nodes"][0] if t["comments"]["nodes"] else {}
-        items.append(make("thread", rs, reply_to=rs[0]["id"], thread_id=t.get("id"), path=t.get("path"),
-                          line=t.get("line") or t.get("originalLine"), outdated=bool(t.get("isOutdated")),
-                          hunk=(first.get("diffHunk") or "")[-800:], url=rs[0]["url"]))
-    for r, n in zip(rv, reviews):
-        if n.get("state") == "APPROVED" or not r["body"].strip() or not is_open(r) or from_owner(r):
-            continue  # approvals (with or without a summary) need no answer
-        items.append(make("review", [r], state=n.get("state"), url=r["url"]))
+        items.append(make("thread", rs, opens, first_withheld(rs), reply_to=rs[0]["id"], thread_id=t.get("id"),
+                          path=t.get("path"), line=t.get("line") or t.get("originalLine"),
+                          outdated=bool(t.get("isOutdated")), hunk=(first.get("diffHunk") or "")[-800:]))
+    held = first_withheld(conversation)
+    for r, n in rv:
+        if handed_over([r]):
+            items.append(make("review", [r], [r], held, state=n.get("state")))
     for r in tc:
-        if is_open(r) and not from_owner(r):
-            items.append(make("comment", [r], url=r["url"]))
-    return items, owner
+        if handed_over([r]):
+            items.append(make("comment", [r], [r], held))
+    withheld = [{"id": str(r["id"]), "kind": r["kind"], "author": safe_login(r["author"])}
+                for r in judged if denied(r)]
+    return items, withheld, judged, owner
 
 
-def render(pr, branch, items):
+def render(pr, branch, items, withheld):
     md = [f"# Open PR feedback: #{pr} ({branch})", ""]
     for i, it in enumerate(items, 1):
         where = ""
@@ -301,34 +341,140 @@ def render(pr, branch, items):
         if it["kind"] == "thread" and it["hunk"]:
             md += ["```diff", it["hunk"], "```"]
         for c in it["comments"]:
+            if "status" in c:
+                md.append(f"**{c['author']}** (id {c['id']}): {c['status']}")
+                continue
             mark = "" if c["open"] else " (already answered)"
             md.append(f"**{c['author']}** ({(c['at'] or '')[:16]}){mark}: " + c["body"].strip().replace("\n", "\n> "))
+        md.append("")
+    if withheld:
+        md += ["## Withheld", ""]
+        md += [f"- {w['kind']} · id {w['id']} · {w['author']}: not eligible" for w in withheld]
         md.append("")
     return "\n".join(md)
 
 
+def known(value):
+    return "unknown" if value in (None, "") else value
+
+
+def saved_comment(r):
+    """The source fields, text and decision of one comment, as kept in the trust folder."""
+    a = r["author"]
+    editors = r["editors"]
+    other = next((e for e in editors if not e or not a or e["id"] != a["id"]), editors[0] if editors else None)
+    return {"kind": r["kind"], "id": r["id"],
+            "author": {k: known(a[k]) for k in ("login", "id", "type")} if a else "unknown",
+            "association": known(r["association"]), "created_at": known(r["created_at"]),
+            "edited_at": known(r["edited_at"]), "editor": known(other["login"] if other else None),
+            "revision": r["revision"], "form": "verbatim", "body": r["body"], "decision": r["decision"],
+            "rule": r["rule"], "thread": r["thread"]}
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def audit_lines(place, target, judgements):
+    """One audit record for each (decision, rule, sources)."""
+    session = flowy_trust.session_fields(place.workspace)
+    return [flowy_trust.audit_record(time=now(), feature=place.feature, task=place.task, **session, role="pr-fixer",
+                                     action="read", target=target, decision=decision, rule=rule,
+                                     enforced_by="flowy-pr-comments", sources=sources, approval=None)
+            for decision, rule, sources in judgements]
+
+
+def feedback_path(place, pr):
+    return place.trust_dir / "feedback" / f"pr-{pr}.json"
+
+
+def save_records(place, pr, repo, judged):
+    """Keep the full read and the audit lines in the trust folder; the number of newly withheld comments."""
+    flowy_trust.ensure_trust_dir(place.trust_dir)
+    path = feedback_path(place, pr)
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(path.parent, 0o700)
+    try:
+        seen = {c["id"] for c in json.loads(path.read_text())["comments"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        seen = set()  # no earlier read that can be used: everything is new
+    flowy_trust.write_private(path, json.dumps(
+        {"pr": pr, "repo": repo, "read_at": now(), "comments": [saved_comment(r) for r in judged]}, indent=1))
+    if judged:
+        flowy_trust.append_audit(place.trust_dir, audit_lines(place, f"{repo}#{pr}", [
+            (r["decision"], r["rule"], [{"kind": r["kind"], "id": r["id"], "author": safe_login(r["author"]),
+                                         "revision": r["revision"]}]) for r in judged]))
+    return sum(r["decision"] == "deny" and r["id"] not in seen for r in judged)
+
+
+def clean(text):
+    """Text of a stranger made safe to print on a terminal."""
+    text = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    return CONTROLS.sub("", ESCAPES.sub("", text))
+
+
+def show(pr, task):
+    """The withheld comments of the last read, for the developer. A guard against mistakes, not a protection."""
+    if not sys.stdout.isatty() or any(v in os.environ for v in AGENT_ENV):
+        sys.exit(f"{NAME}: --show prints only on your own terminal, not in a pipe or an agent session")
+    try:
+        place = flowy_trust.locate(task)
+    except flowy_trust.TrustError as e:
+        sys.exit(f"{NAME}: {e}")
+    try:
+        held = [c for c in json.loads(feedback_path(place, pr).read_text())["comments"] if c["decision"] == "deny"]
+    except (OSError, ValueError, KeyError, TypeError):
+        sys.exit(f"{NAME}: no saved read of PR #{pr}; run {NAME} {pr} {task} first")
+    sys.stdout.reconfigure(errors="replace")
+    if not held:
+        print("no withheld comments")
+    for c in held:
+        author = safe_login(c["author"] if isinstance(c["author"], dict) else None)
+        print(clean(f"## {c['kind']} · id {c['id']} · {author} · {c['rule']}"))
+        print(clean(c["body"]))
+        print()
+
+
 def main():
-    if len(sys.argv) != 3:
-        sys.exit(f"usage: {NAME} <pr> <task-dir>")
-    pr, task = sys.argv[1], pathlib.Path(sys.argv[2])
+    args = sys.argv[1:]
+    showing = args[:1] == ["--show"]
+    if showing:
+        args = args[1:]
+    if len(args) != 2:
+        sys.exit(f"usage: {NAME} [--show] <pr> <task-dir>")
+    pr, task = args[0], pathlib.Path(args[1])
     if not re.fullmatch(r"[0-9]+", pr):
         sys.exit(f"{NAME}: the PR number must be digits")
+    if showing:
+        return show(pr, task)
+    try:
+        place = flowy_trust.locate(task)  # the policy comes from the workspace that holds the task, nowhere else
+    except flowy_trust.TrustError as e:
+        sys.exit(f"{NAME}: {e}")
     out = task / "pr"
-    out.mkdir(parents=True, exist_ok=True)
+    out.mkdir(exist_ok=True)
     write_marker(out, pr, "not-finished")  # before the first request: no path leaves old feedback behind
+    try:
+        settings = flowy_trust.load_settings(flowy_trust.workspace_config(place.workspace))
+    except flowy_trust.TrustError as e:
+        write_marker(out, pr, "invalid-settings")
+        sys.exit(f"{NAME}: {e}")
     try:
         handled = set(json.loads((out / "handled.json").read_text())) if (out / "handled.json").exists() else set()
     except (ValueError, OSError):
         sys.exit(f"{NAME}: cannot read {out / 'handled.json'}")
     limit = page_limit(os.environ.get("FLOWY_TEST_PAGE_LIMIT"))
+    repo = None
     try:
         try:
-            repo = gh(task, ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]).strip()
-            if repo.count("/") != 1:
+            found = gh(task, ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]).strip()
+            if found.count("/") != 1:
                 raise Incomplete("bad-answer")
+            repo = found
             owner, name = repo.split("/")
             p, acting, threads, tcs, reviews, comments = read_all(task, pr, owner, name, limit)
-            items, pr_owner = build(p, acting, threads, tcs, reviews, comments, handled)
+            items, withheld, judged, pr_owner = build(p, acting, threads, tcs, reviews, comments, handled,
+                                                      settings.trusted)
         except (KeyError, TypeError, ValueError, AttributeError, IndexError) as e:
             raise Incomplete("bad-answer", f"{NAME}: unexpected answer ({type(e).__name__})")
     except Incomplete as e:
@@ -336,13 +482,29 @@ def main():
         print(f"incomplete read: {e.reason}", file=sys.stderr)
         if e.detail:
             print(e.detail, file=sys.stderr)
+        try:
+            flowy_trust.append_audit(place.trust_dir, audit_lines(
+                place, f"{repo}#{pr}" if repo else "unknown", [("deny", "incomplete-read", [])]))
+        except (OSError, ValueError, flowy_trust.TrustError) as err:
+            print(f"{NAME}: cannot write the audit line ({type(err).__name__}) under {place.trust_dir}",
+                  file=sys.stderr)
         sys.exit(3)
+    try:
+        new = save_records(place, pr, repo, judged)
+    except (OSError, ValueError, flowy_trust.TrustError) as err:
+        write_marker(out, pr, "records-failed")
+        sys.exit(f"{NAME}: cannot write the records ({type(err).__name__}) under {place.trust_dir}")
     branch = p.get("headRefName")
-    write_atomic(out / "comments.md", render(pr, branch, items))
+    write_atomic(out / "comments.md", render(pr, branch, items, withheld))
     write_atomic(out / "comments.json", json.dumps(
         {"complete": True, "reason": None, "pr": pr, "repo": repo, "url": p.get("url"), "branch": branch,
-         "owner": login(pr_owner), "pr_owner": pr_owner, "acting": acting, "items": items, "withheld": []}, indent=1))
-    print(f"{len(items)} open items ({sum(i['kind'] == 'thread' for i in items)} threads) -> {out / 'comments.md'}")
+         "owner": safe_login(pr_owner), "pr_owner": printable(pr_owner), "acting": printable(acting),
+         "items": items, "withheld": withheld}, indent=1))
+    print(f"{len(items)} open items ({sum(i['kind'] == 'thread' for i in items)} threads), "
+          f"{len(withheld)} withheld ({new} new) -> {out / 'comments.md'}")
+    if withheld:
+        command = shlex.join([str(pathlib.Path(__file__).resolve()), "--show", pr, str(task.resolve())])
+        print(f"withheld text, for your own terminal: {command}")
 
 
 if __name__ == "__main__":

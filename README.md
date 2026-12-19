@@ -92,6 +92,7 @@ After `git pull`, run `flowy doctor` and do the listed steps.
       flowy.yaml   repo, GitHub repo, trackers, git rules, commands, models
       skills/      optional service-specific skills
       features/    feature and task folders
+      trust/       withheld PR comments and audit logs per feature (ignored by git)
       templates/   implementation templates (flowy-templater)
       scripts/     service-specific scripts (test-user)
       sessions/    session logs
@@ -179,7 +180,7 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 | `flowy-task-step` | `branch`, `commit`, `ship`, `state`, `red`: the coordinator's mechanical steps (task branch, commit, push + draft PR, stage, the RED verdict). `commit` commits only the plan's Files paths. Progress goes through `flowy-state`; a failure sets `blocked` with the error as the note, except a commit block and `red`, which write no state. No model. |
 | `flowy`, `flowy-setup.py` | `ws` (workspace of the current repo), `list`, `board`, `init`, `workspace add`, `workspace update <name>`, `doctor`, `runtime`, `doc-review`, `report [--since 30d]` (findings per stage and lens across the workspace). |
 | `flowy resume`, `flowy features` | Resume a saved feature on an available account and list active features in the current workspace. |
-| `flowy-pr-comments`, `flowy-pr-post` | Collect unresolved PR feedback, skipping items already handled. Post only the replies marked approved, and never resolve threads. |
+| `flowy-pr-comments`, `flowy-pr-post` | Collect unresolved PR feedback of the PR owner and `review.trusted_authors`, skipping items already handled; the rest is withheld (`--show` prints it on your terminal). Post only the replies marked approved, and never resolve threads. |
 
 ### Hooks (`~/.claude/settings.json`)
 
@@ -267,7 +268,7 @@ If `revmux` is installed on the machine (and `review.engine` is `auto`, the defa
 - **Burden of proof:** a fixer writes a test for each disputed critical/major finding. If the test fails, the finding is accepted. If it passes, the finding is dropped and noted in the PR. Auth bypass, cross-tenant data, privilege escalation and data-loss findings are never dropped by the verifier's refutation alone: they need a passing test or a written file:line proof.
 
 ### 7. PR feedback (`flowy-pr-fixer`)
-`flowy-pr-comments` collects the open items. The fixer writes `pr/round-k.md`, with each item marked fixed, replied or asked. The change then goes through flowy-validate (`touched`, plus `full` for shared code) and is committed and pushed (never force). The developer approves the replies in `pr/replies.json`, then `flowy-pr-post` posts them.
+`flowy-pr-comments` collects the open items. Only comments by the PR owner (the account the workspace acts as) and by accounts in [`review.trusted_authors`](docs/config.md#trusted-authors) reach the fixer. The others are withheld: the skill asks once about new ones, and you read them with `flowy-pr-comments --show <pr> <task-dir>` in your own terminal. The fixer writes `pr/round-k.md`, with each item marked fixed, replied or asked. The change then goes through flowy-validate (`touched`, plus `full` for shared code) and is committed and pushed (never force). The developer approves the replies in `pr/replies.json`, then `flowy-pr-post` posts them.
 
 **Watching the PR (optional, `/steward`).** While a draft PR waits for review, CI can break or the base branch can move on. The built-in `/steward` watches the branch's PR for up to 7 days and fixes CI failures and conflicts; it never merges. Only the developer can start it (agents can't), so flowy-feature suggests it in its report rather than running it. Type it in the task's coordinator session (it already has the task context), with the instruction:
 

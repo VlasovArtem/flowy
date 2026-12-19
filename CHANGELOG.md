@@ -8,9 +8,15 @@
 - Accept ADR 0006.
 - `flowy-pr-comments` reads every page of review threads, reviews and comments, or says it did not (`comments.json` has `complete` and `reason`, exit 3, and no old feedback stays beside an incomplete read).
 - `flowy-pr-post` answers exactly the comments handed over: one reply per item, ending with a `<!-- flowy-reply ids -->` marker, so a second reply in a thread is posted and a lost confirmation is not answered twice.
+- `flowy-pr-comments` hands the fixer only comments by the PR owner (the account the workspace acts as) and by accounts in `review.trusted_authors`. Others are listed by id, kind and author; their text goes to `<workspace>/trust/<feature>/`, and quotes of it are removed.
+- Add `flowy-pr-comments --show <pr> <task-dir>`, which prints the withheld comments on your own terminal.
+- Each judged PR comment is logged in `trust/<feature>/audit.jsonl`, and `flowy doctor` checks `trust` and `review.trusted_authors`.
 
 ### Upgrade
 - A /flowy-pr-fixer round in progress must be started again (the format of pr/comments.json changed). Comments answered together by one reply before the upgrade can show up once more; approve an empty reply to close them.
+- PR comments by others are withheld until their account is listed in `flowy.yaml`, under `review:`, as `review.trusted_authors`, for example `trusted_authors: [{login: alice, id: 12345}]` (the id is in `https://api.github.com/users/<name>`).
+- Keep using the same task folder for a PR.
+- `flowy-pr-comments` needs a task folder (`features/<feature>/tasks/<n>`) of a registered workspace.
 - Add `json` to `commands.unit` (and `commands.integration`) in `flowy.yaml` to enable `red`, e.g. `go test -json {pkgs} -race -short` or `python3 ~/git/flowy/bin/flowy-unittest-json {pkgs}`.
 
 ## 0.9.0 - 2026-12-09
