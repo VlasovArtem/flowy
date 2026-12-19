@@ -84,7 +84,7 @@ agents:                             # role -> provider, model, effort (optional)
   second_reviewer: {provider: codex, model: "", effort: high}   # standard and heavy; none to skip
   judge:           {provider: jev, model: jev-1.14.0, yes: 0.7, no: 0.3, fallback: claude, fallback_model: claude-haiku-5-5}
                                    # flowy-judge; key_env: TYPESAFE_API_KEY (default)
-  spec_lint:       {provider: claude, model: claude-haiku-5-5}   # flowy-spec-lint (claude | none)
+  spec_lint:       {provider: claude, model: claude-haiku-5-5}   # flowy-spec-lint (claude | codex | agy | none)
 
 runtime: auto                       # auto (agterm companions when inside agterm, else harness subagents) | agterm | harness
                                     # FLOWY_RUNTIME overrides it per shell; see docs/runtime.md
@@ -211,13 +211,44 @@ Pause the previous agent, including any scheduled retry, and run from the servic
 flowy resume ANON-8587_company-media-spend-cap
 flowy resume ANON-8587_company-media-spend-cap --agent=codex
 flowy resume ANON-8587_company-media-spend-cap --agent=codex_1
+flowy resume ANON-8587_company-media-spend-cap --agent=codex --orchestrator-agent=claude
 ```
 
-By default Flowy checks accounts in the workspace's effective order. Each check sends a small generic prompt from a temporary directory to see whether the account can answer. The check can use a small amount of quota and does not include feature or repository data. Flowy starts the first ready account. An explicit `--agent` checks only that account. The bare provider name selects its primary, and suffixes `_1`, `_2`, and so on select its backups in order. Use `flowy resume --list-agents` to see valid selectors or `--dry-run` to see the candidate order without contacting providers.
+By default Flowy checks accounts in the workspace's effective order. Each check sends a small generic prompt from a temporary directory to see whether the account can answer. The check can use a small amount of quota and does not include feature or repository data. Flowy starts the first ready account. An explicit selector checks only that account, with no fallback to another one. The bare provider name selects its primary, and suffixes `_1`, `_2`, and so on select its backups in order. Use `flowy resume --list-agents` to see valid selectors or `--dry-run` to see the candidate order without contacting providers.
 
 Before checking accounts, Flowy saves `<feature>/.run/resume-handoff.json` with the persisted feature state, coordinator and task references, and a Git checkpoint. The new session reads the latest artifacts and reconciles the recorded phase with the live branch, review and PR state. It uses harness mode to keep delegation in the selected session. Chat history stays with the original CLI. Work saved only in that conversation still needs to be brought over manually. If every check fails, the handoff stays on disk. A later interruption in the new session can be handled by calling `flowy resume` again.
 
-`flowy features` lists active feature folders in the current workspace. The zsh completion for `flowy resume` uses that list and completes `--agent` from the workspace's configured accounts.
+`flowy features` lists active feature folders in the current workspace. The zsh completion for `flowy resume` uses that list and completes `--agent` and `--orchestrator-agent` from the workspace's configured accounts.
+
+### Choosing the agent
+
+- `--agent=<selector>` moves the whole flow to that account's provider: the top session and the roles it starts.
+- `--orchestrator-agent=<selector>` chooses the account for the planning phase and the `orchestrator` role only. It defaults to `--agent`.
+
+Both accept the selectors printed by `flowy resume --list-agents`. Their values are saved in the handoff and reused by the next resume; a flag overrides only its own saved value. The order is:
+
+| Agent for | First one that is set |
+|---|---|
+| planning | `--orchestrator-agent`, saved `orchestrator_agent`, `--agent`, saved `agent`, the workspace's account order |
+| execution | `--agent`, saved `agent`, the workspace's account order |
+
+An unknown, empty or no longer configured selector, or one whose provider has no adapter or installed CLI, stops the resume with exit 2 before any provider call. After a Claude planner, Flowy starts a fresh execution session automatically only when the execution selector names a non-Claude provider and the plan is ready. When it names another Claude account, such as `claude_1`, run `flowy resume` again to start execution on it.
+
+The session gets `FLOWY_AGENT` (execution selector) and `FLOWY_ORCHESTRATOR_AGENT` (planning selector), each only when set, and agterm companions inherit both. While they are set, `flowy ws agents.<role>` applies them:
+
+- An overridden role takes `models.<provider>`, else the provider's default model for that role, and drops `effort`. A role with no model for the provider is an error. A `model` set for another provider is not reused.
+- A role already on that provider keeps its settings, with `models.<provider>` taking precedence over `model`.
+- `none` roles stay `none`. A `jev` judge, a role that does not permit the provider, and a `second_reviewer` without a model for it keep their configured provider; `flowy resume` prints `kept <role>: <provider> (does not permit <X>)` on stderr. `--dry-run` lists the overridden and kept roles for each phase that has a selected account; with no execution selector, only the execution candidates are printed, without role lines.
+- `flowy-judge` and `flowy-spec-lint` run on the chosen provider first. If that fails, they try the configured provider with `fallback_model`, then `fallback`, and print `fallback <judge|spec-lint>: <from> -> <to>`. `flowy-spec-lint` defaults `fallback` to `claude`; `flowy-judge` uses it only when configured.
+- `flowy-review` with the revmux engine picks `review.revmux.profiles_by_agent.<provider>.<fast|standard|heavy|followup>`. Without that key, codex uses `codex-only` and other providers use the level's profile. A profile revmux does not know falls back to the level's profile.
+
+`flowy doctor` and `flowy init` ignore both variables. Without the flags or saved values, nothing changes.
+
+Limits:
+
+- Resumed sessions use the harness runtime, so the override reaches skills that read `flowy ws agents.*`, harness delegation and agterm launches.
+- `flowy-spawn --headless` supports only `claude`. With a non-Claude override it exits 2, `flowy resume` warns before launch, and the skill uses the harness's own delegation.
+- A backup account such as `codex_1` selects its profile for the top session. Spawned companions get the provider but use its default profile. Subprocesses of the top session, such as `codex exec` in `flowy-judge` and `flowy-spec-lint`, inherit its environment and so use the backup profile.
 
 ### Resume models
 
@@ -243,12 +274,12 @@ The readiness check uses the same model as the session it would launch. This let
 | `orchestrator`, `runner`, `coordinator`, `escalation`, `reviewer`, `reviewer_heavy` | Claude |
 | `implementer`, `fixer` | Claude, or Codex when its companion can reach the agterm message socket |
 | `second_reviewer` | Claude, Codex, Agy, OpenAI, or `none` |
-| `judge` | Claude or TypeSafe Jev |
-| `spec_lint` | Claude or `none` |
+| `judge` | Claude, Codex, Agy, or TypeSafe Jev |
+| `spec_lint` | Claude, Codex, Agy, or `none` |
 
 `agents` configures workflow roles and their models (also used by `flowy resume`). `agent_accounts` configures the account fallback order used by `flowy resume`. Agy and Codex can resume a feature independently of their companion roles.
 
-The workflow role wizard uses keyboard model suggestions and supports custom model IDs. `flowy doctor` checks saved role providers and rejects invalid model or effort values, including terminal key sequences. Catalog suggestions do not establish model access or quota. Resumed sessions run in harness mode using the selected provider and phase model. They keep the feature workflow but use the current harness's tools for delegation and approvals. Standalone checks such as `flowy-judge` and `flowy-spec-lint` still use their configured providers.
+The workflow role wizard uses keyboard model suggestions and supports custom model IDs. `flowy doctor` checks saved role providers and rejects invalid model or effort values, including terminal key sequences. Catalog suggestions do not establish model access or quota. Resumed sessions run in harness mode using the selected provider and phase model. They keep the feature workflow but use the current harness's tools for delegation and approvals. Standalone checks such as `flowy-judge` and `flowy-spec-lint` use their configured providers unless [`--agent`](#choosing-the-agent) is set.
 
 | Provider | What runs | Roles | Notes |
 |---|---|---|---|
@@ -315,7 +346,7 @@ the normal decision. The judge never unlocks an outward action.
 `<feature-dir>/0_specs.md` (without its `## Spec lint` section) for vague ACs, missing cases and conflicting ACs,
 at most 10 findings (ADR 0009). It prints one line per finding (`kind ref: text | fix: ...`) and writes
 `spec-lint.json` on success. Exit 0 no findings (or `SKIP`), 1 findings, 2 error. Config is
-`agents.spec_lint` in `<feature-dir>/../../flowy.yaml`, else in the current workspace; providers are `claude` and `none`.
+`agents.spec_lint` in `<feature-dir>/../../flowy.yaml`, else in the current workspace; providers are `claude`, `codex`, `agy` and `none`.
 When the model answered but every finding was invalid, the line is `PASS no valid findings (N dropped)`. `FLOWY_SPEC_LINT_TIMEOUT` (seconds, default 180) falls back to 180 when it is not a positive number.
 
 ## Commit subject (`bin/flowy-commit-msg`)

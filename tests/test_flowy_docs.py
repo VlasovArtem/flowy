@@ -271,5 +271,40 @@ class DocsTest(unittest.TestCase):
                 self.assertRegex(path.read_text(), r"flowy-task-step[^\n]*\bred\b|`red`")
 
 
+    # resume-agent-flags AC-11
+    def test_docs_name_flags(self):
+        config_doc = section((ROOT / "docs" / "config.md").read_text(), "\n## Resume a feature\n", "\n## ")
+        resume_skill = (ROOT / "skills" / "flowy-resume" / "SKILL.md").read_text()
+        for name, text in (("docs/config.md", config_doc), ("flowy-resume skill", resume_skill)):
+            for flag in ("--agent", "--orchestrator-agent", "--list-agents"):
+                with self.subTest(doc=name, flag=flag):
+                    self.assertRegex(text, re.escape(flag) + r"(?![\w-])")
+            with self.subTest(doc=name, default="--agent"):
+                self.assertRegex(text, r"(?i)--orchestrator-agent[^\n]{0,200}?\bdefaults?\b[^\n]{0,40}?--agent(?![\w-])")
+
+    # AC-9b
+    def test_resume_skill_non_claude_coordinator_delegation(self):
+        text = (ROOT / "skills" / "flowy-resume" / "SKILL.md").read_text()
+        bullet = next((ln for ln in text.splitlines() if ln.startswith("- ") and "flowy-spawn --headless" in ln), "")
+        for token in ("non-Claude", "do not run", "harness's own delegation", "flowy-task-step report", "event-done"):
+            with self.subTest(token):
+                self.assertIn(token, bullet)
+
+    def test_resume_skill_planner_exits_for_non_claude_execution(self):
+        text = (ROOT / "skills" / "flowy-resume" / "SKILL.md").read_text()
+        bullet = next((ln for ln in text.splitlines() if ln.startswith("- ") and "planning resume" in ln), "")
+        for token in ("`FLOWY_AGENT`", "non-Claude", "Claude too", "`run task 1`", "exit the planning CLI",
+                      "Do not continue `/flowy-feature`"):
+            with self.subTest(token):
+                self.assertIn(token, bullet)
+
+    def test_completion_orchestrator_agent(self):
+        text = (ROOT / "completions" / "_flowy").read_text()
+        resume = section(text, "\n    resume)", ";;")
+        for flag in ("--agent", "--orchestrator-agent"):
+            with self.subTest(flag):
+                self.assertRegex(resume, rf"'{flag}=\[[^\]]+\]:[^:']+:_flowy_resume_agents'")
+
+
 if __name__ == "__main__":
     unittest.main()
