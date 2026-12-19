@@ -423,12 +423,6 @@ class ExecuteCase(CleanupCase):
         self.assertEqual(0, r.returncode, r.stdout + r.stderr)
         return r.stdout.split()[-1]
 
-    def failing_git(self, deps, error):
-        """`deps` whose `update-ref` fails with `error`."""
-        real = deps.git
-        deps.git = lambda argv: (128, "", error) if argv[0] == "update-ref" else real(argv)
-        return deps
-
 
 class ExecuteCliTest(ExecuteCase):
     def test_cli_expect_executes(self):
@@ -470,6 +464,59 @@ class ExecuteCliTest(ExecuteCase):
         self.assertEqual(3, r.returncode, r.stdout + r.stderr)
         self.assertEqual(before, self.refs())
         self.assertEqual([], self.log_lines())
+
+    def test_failed_read_on_replan_exits_1_not_changed(self):
+        self.merged_task(1)
+        self.merged_task(2)
+        self.configure(cleanup={"delete_local_branch": True})
+        digest = self.dry_hash()
+        self.env["GH_TOKEN"] = "s3cret-token"
+        self.ws_values["github.token_cmd"] = "echo s3cret-token"
+        self.gh_cfg["fail"] = {"pr view 11": "HTTP 401: bad credentials $TOKEN"}
+        before = self.refs()
+        r = self.cli("--expect", digest)
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertIn("HTTP 401", r.stderr)
+        self.assertNotIn("changed since", r.stderr)
+        self.assertEqual(before, self.refs())
+        entries = self.log_lines()
+        self.assertEqual([("1", "failed")], [(e["task"], e["result"]) for e in entries])
+        self.assertIn("HTTP 401", entries[0]["error"])
+        self.assertNotIn("s3cret", r.stdout + r.stderr + (self.fdir / "cleanup.log").read_text())
+
+    def test_expect_with_failed_pr_read_exits_1(self):
+        self.merged_task(1)
+        self.merged_task(2)
+        self.configure(cleanup={"delete_local_branch": True})
+        self.gh_cfg["fail"] = {"pr view 11": "HTTP 502"}
+        dry = self.cli("--dry-run")  # exits 1, so not dry_hash()
+        self.assertEqual(1, dry.returncode, dry.stdout + dry.stderr)
+        r = self.cli("--expect", dry.stdout.split()[-1])
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertIn("feature/F/1", self.heads())
+        self.assertNotIn("feature/F/2", self.heads())
+        self.assertEqual({"1": "skipped", "2": "deleted"}, {e["task"]: e["result"] for e in self.log_lines()})
+
+    def test_expect_with_failed_deletion_exits_1(self):
+        self.merged_task(1)
+        self.configure(cleanup={"delete_local_branch": True})
+        digest = self.dry_hash()
+        (self.repo / ".git" / "refs" / "heads" / "feature" / "F" / "1.lock").touch()
+        r = self.cli("--expect", digest)
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertIn("feature/F/1", self.heads())
+        self.assertEqual(["failed"], [e["result"] for e in self.log_lines()])
+
+    def test_lock_error_is_refused(self):
+        self.merged_task(1)
+        self.configure(cleanup=ALL_ON)
+        digest = self.dry_hash()
+        (self.fdir / ".run").write_text("not a folder")
+        r = self.cli("--expect", digest)
+        self.assertEqual(2, r.returncode, r.stdout + r.stderr)
+        self.assertIn("cannot lock", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("feature/F/1", self.heads())
 
     def test_execute_refused_per_agent_marker(self):
         self.merged_task(1)
@@ -613,6 +660,45 @@ class ExecuteTest(ExecuteCase):
         self.assertIn("checked out", results[1].error)
         self.assertEqual(moved, self.git("rev-parse", "feature/F/1"))
         self.assertIn("feature/F/2", self.heads())
+
+    def test_symbolic_branch_keeps_its_target(self):
+        sha = self.merged_task(1)
+        self.git("branch", "keep", sha)
+        self.git("symbolic-ref", "refs/heads/feature/F/1", "refs/heads/keep")
+        self.assertEqual(sha, self.git("rev-parse", "refs/heads/keep"))
+        settings = self.settings(delete_local_branch=True)
+        deps = self.deps()
+        flowy_cleanup.execute(self.fdir, self.plan(settings, deps), deps, flowy_cleanup.open_log(self.fdir))
+        self.assertEqual(sha, self.git("rev-parse", "refs/heads/keep"))
+        self.assertNotIn("feature/F/1", self.heads())
+
+    def test_rebased_or_bisected_branch_counts_as_checked_out(self):
+        self.merged_task(1)
+        self.merged_task(2)
+        settings = self.settings(delete_local_branch=True)
+        deps = self.deps()
+        planned = self.plan(settings, deps)
+        rebasing, bisecting = self.tmp / "wt1", self.tmp / "wt2"
+        self.git("worktree", "add", "-q", str(rebasing), "feature/F/1")
+        with self.assertRaises(RuntimeError):  # stops at the exec, on a detached HEAD
+            self.git("rebase", "-q", "--exec", "false", "HEAD~1", cwd=rebasing)
+        self.git("worktree", "add", "-q", str(bisecting), "feature/F/2")
+        self.git("bisect", "start", cwd=bisecting)
+        self.git("switch", "-q", "--detach", cwd=bisecting)
+        self.assertNotIn("branch refs/heads/feature/", self.git("worktree", "list", "--porcelain"))
+        results = flowy_cleanup.execute(self.fdir, planned, deps, flowy_cleanup.open_log(self.fdir))
+        self.assertEqual(["skipped", "skipped"], [r.result for r in results], results)
+        self.assertEqual(["blocked", "blocked"], [i.action for i in self.plan(settings, deps).items])
+        self.assertLessEqual({"feature/F/1", "feature/F/2"}, set(self.heads()))
+
+    def test_already_gone_at_deletion_is_gone(self):
+        self.merged_task(1)
+        self.task(2, "feature/F/1", pr=11)
+        settings = self.settings(delete_local_branch=True)
+        deps = self.deps()
+        results = flowy_cleanup.execute(self.fdir, self.plan(settings, deps), deps,
+                                        flowy_cleanup.open_log(self.fdir))
+        self.assertEqual(["deleted", "gone"], [r.result for r in results], results)
 
 
 if __name__ == "__main__":

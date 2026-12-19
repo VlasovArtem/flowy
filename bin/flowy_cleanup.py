@@ -76,6 +76,7 @@ class Plan:
     warnings: list = field(default_factory=list)
     hash: str = ""
     failed: bool = False  # a git or GitHub call failed (AC-16)
+    errors: list = field(default_factory=list)  # one sanitized reason per failed call
 
 
 @dataclass
@@ -227,11 +228,14 @@ class Facts:
         self.repo = repo
         self.deps = deps
         self.failed = False
+        self.errors = []
         self._cache = {}
 
     def fail(self, what, error):
         self.failed = True
-        raise Blocked(f"{what} failed: {_first_line(error)}")
+        reason = f"{what} failed: {_first_line(error)}"
+        self.errors.append(reason)
+        raise Blocked(reason)
 
     def _cached(self, key, read):
         if key not in self._cache:
@@ -281,8 +285,24 @@ class Facts:
         def read():
             out = self.git("worktree", "list", "--porcelain")
             prefix = "branch refs/heads/"
-            return {line.removeprefix(prefix).casefold() for line in out.splitlines() if line.startswith(prefix)}
+            listed = {line.removeprefix(prefix) for line in out.splitlines() if line.startswith(prefix)}
+            return {branch.casefold() for branch in listed | self._in_operation()}
         return self._cached("worktrees", read)
+
+    def _in_operation(self):
+        """Branches under a rebase or bisect in any worktree: listed as `detached`, but still in use."""
+        common = pathlib.Path(self.git("rev-parse", "--path-format=absolute", "--git-common-dir").rstrip("\n"))
+        found = set()
+        for gitdir in (common, *common.glob("worktrees/*")):
+            for name in ("rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START"):
+                try:
+                    value = (gitdir / name).read_text(encoding="utf-8").strip()
+                except FileNotFoundError:
+                    continue
+                except (OSError, UnicodeError) as e:
+                    self.fail("rebase and bisect state read", str(e))
+                found.add(value.removeprefix("refs/heads/"))
+        return found
 
     def default_branch(self):
         def read():
@@ -570,7 +590,7 @@ def plan(fdir, st, settings, deps, previous=None):
              for n, task in sorted(ctx["tasks"].items(), key=lambda kv: _task_order(kv[0]))
              if task.get("stage") in CLEANED_STAGES and task.get("branch")
              for kind in kinds]
-    return Plan(items, list(settings.warnings), _digest(items, settings), facts.failed)
+    return Plan(items, list(settings.warnings), _digest(items, settings), facts.failed, list(facts.errors))
 
 
 def _printable(text):
@@ -603,12 +623,18 @@ def agent_session(env):
 def locked(fdir):
     """The feature's cleanup lock, never waited for; it is not .state.lock (AC-21, AC-26)."""
     run = pathlib.Path(fdir) / ".run"
-    run.mkdir(exist_ok=True)
-    with open(run / "cleanup.lock", "w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+    lock = None
+    try:
+        run.mkdir(exist_ok=True)
+        lock = open(run / "cleanup.lock", "w")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as e:
+        if lock:
+            lock.close()
+        if isinstance(e, BlockingIOError):
             raise Refused("feature is busy: another cleanup is running")
+        raise Refused(f"cannot lock: {e}")
+    with lock:  # the body stays outside the try: its errors are not lock errors
         yield
 
 
@@ -635,11 +661,16 @@ def _delete_local_branch(item, deps):
     """(result, error) of one compare-and-delete; `update-ref` does not refuse a checked-out branch."""
     try:
         facts = Facts(None, deps)  # fresh: the plan's worktree list may be stale
+        if item.target not in facts.local_heads():
+            return "gone", ""
         if item.target.casefold() in facts.checked_out():
             return "skipped", "checked out in a worktree"
-        facts.git("update-ref", "-d", f"refs/heads/{item.target}", item.sha)
     except Blocked as e:
         return "failed", str(e)
+    # --no-deref: a symbolic branch must not take its target with it
+    rc, _, err = deps.git(["update-ref", "--no-deref", "-d", f"refs/heads/{item.target}", item.sha])
+    if rc != 0:
+        return "failed", f"git update-ref failed: {_first_line(err)}"
     return "deleted", ""
 
 
@@ -664,6 +695,11 @@ def execute(fdir, planned, deps, log, budget=None, auto=False):
         log(item, result, error)
         results.append(Result(item, result, error))
     return results
+
+
+def render_error(error, secrets=()):
+    """A failure reason that is safe to print."""
+    return _printable(redact(error, secrets))
 
 
 def render_results(results, secrets=()):
