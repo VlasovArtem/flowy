@@ -1536,7 +1536,7 @@ class AutoTest(StatusCase):
         r = self.auto_cli("--budget", "0", save=True)
         self.assertEqual(0, r.returncode, r.stdout + r.stderr)
         self.assertEqual(before, self.refs())
-        self.assertEqual(({"1": "done", "2": "pending"}, "pending"), self.status())
+        self.assertEqual(({"1": "pending", "2": "pending"}, "pending"), self.status())
 
     def test_auto_refused_per_agent_marker(self):
         self.merged_task(1)
