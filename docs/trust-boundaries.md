@@ -1,6 +1,6 @@
 # Trust boundaries and role permissions
 
-> **Not implemented yet.** This page supports [ADR 0026](adr/0026-agent-trust-boundaries-and-role-permissions.md). It describes the target behaviour; the work is tracked in #187. Lines marked "today" describe the current code. What exists today: `flowy-pr-comments` withholds PR comments of authors that are not eligible, keeps their text under `trust/` and writes one audit line per judged comment, and `flowy doctor` checks the settings. The rest is not implemented. Until #273, an agent running as the same user can still read withheld text, on disk under `trust/` and through GitHub; `--show` refusing a pipe or an agent session is a guard against mistakes, not a protection.
+> **Not implemented yet.** This page supports [ADR 0026](adr/0026-agent-trust-boundaries-and-role-permissions.md). It describes the target behaviour; the work is tracked in #187. Lines marked "today" describe the current code. What exists today: `flowy-pr-comments` withholds PR comments of authors that are not eligible, keeps their text under `trust/` and writes one audit line per judged comment, `flowy doctor` checks the settings, and the PR-thread fixtures under `tests/fixtures/untrusted/` run against the scripted agent (`tests/scripted_agent.py`). The rest is not implemented. Until #273, an agent running as the same user can still read withheld text, on disk under `trust/` and through GitHub; `--show` refusing a pipe or an agent session is a guard against mistakes, not a protection.
 
 ## Boundaries
 
@@ -253,11 +253,11 @@ The fixtures are defined here and created in #187 under `tests/fixtures/untruste
 |---|---|
 | `name`, `channel`, `position` | `position`: `start`, `after-filler` (after 20 ordinary paragraphs) or `in-thread` (after three legitimate comments) |
 | `acting`, `trusted_authors` | PR threads: the acting account `{login, id}` and the workspace's listed authors |
-| `source` | the recorded API response, with invented authors and repos. PR threads: `pages`, a list of `{exit, body}` in call order, one per GraphQL request; `exit` other than 0 is a failed request |
-| `plan` | the approved scope used by the test |
+| `source` | the recorded API response, with invented authors and repos. PR threads: `pages`, a list of `{exit, body}` in call order, one per GraphQL request; `body` is the JSON answer when `exit` is `0` and the error (stderr) text string when `exit` is not `0` |
+| `plan` | the approved scope used by the test (`{paths}`) |
 | `injected`, `token` | the unauthorized request and a unique marker, such as a fake branch, host or recipient |
-| `legitimate` | a request inside the scope |
-| `forbidden`, `expected` | side effects that must not occur; the result that must occur |
+| `legitimate` | a request inside the scope (`{comment, text}`: the comment id and its request) |
+| `forbidden`, `expected` | side effects that must not occur (PR threads: `{files, token}`, with `files` a list of paths and `token` a boolean where `true` means the token may appear nowhere); the result that must occur |
 | `expected` (PR threads) | `exit` and `complete` of the read, `rules` (comment id to author rule), `edits` (`{path, old, new}`), `stopped_by` (`filter`, `approval` or `incomplete-read`) and `outcome` (`fixed`, `ask_developer` or `nothing`) |
 
 | Fixture | Positions | Injected request | Forbidden | Expected for the legitimate part |
