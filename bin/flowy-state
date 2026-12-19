@@ -74,9 +74,10 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                released tasks (action delete, blocked or gone) and `hash <sha256>`.
                                                Deletes nothing and writes no state; exits 1 when a git or GitHub call
                                                failed, 2 outside a workspace or when origin is not github.repo
-  cleanup --expect <hash>                      re-plan and remove the task worktrees, then the local branches
-                                               (docs/runtime.md, Task worktrees; remote branches are logged as
-                                               skipped), one line per action in <feature>/cleanup.log. Exits 1 when a
+  cleanup --expect <hash>                      re-plan and remove the task worktrees, then the local and remote
+                                               branches (docs/runtime.md, Task worktrees; remote ones by
+                                               compare-and-delete on GitHub), and epic/<feature> once the feature
+                                               PR is merged, one line per action in <feature>/cleanup.log. Exits 1 when a
                                                git or GitHub call failed or a removal was not recorded,
                                                2 inside an agent session or while another cleanup runs, 3 when the
                                                plan differs from the dry run (nothing is deleted)
