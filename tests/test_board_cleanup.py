@@ -1,22 +1,34 @@
 """The board's automatic cleanup: which features a pass visits, its interval, its env and its header line."""
 import asyncio
+import contextlib
 import fcntl
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
+import tempfile
+import threading
 import unittest
 from unittest import mock
 
 from tests.board_case import BoardCase, board
 from tests.cleanup_case import AGENT_VARS, ALL_ON, CleanupCase, flowy_cleanup
-from tests.helpers import ROOT
+from tests.helpers import ROOT, write
+from tests.test_board_screens import (EVIL, cell, keys, notes, open_feature, screen_name, settle, statics_saying,
+                                      until, workspaces)
 
 sys.path.insert(0, str(ROOT / "tui"))
 import agterm  # noqa: E402
 import board_model  # noqa: E402
 import board_sync  # noqa: E402
+
+try:
+    from rich.table import Table
+    from textual.widgets import Button, DataTable, Static
+except ImportError:
+    pass
 
 AUTO = {**ALL_ON, "auto": True}
 
@@ -213,6 +225,307 @@ class BoardTest(BoardCase):
             with mock.patch.object(app.cleaner, "try_pass", side_effect=try_pass):
                 async with app.run_test():
                     await asyncio.wait_for(called.wait(), 5)
+
+
+YAML = "repo: /src/repo\n"
+TARGETS_ON = YAML + "cleanup:\n  delete_worktree: true\n  delete_local_branch: true\n  delete_remote_branch: true\n"
+DRY = ("cleanup", "--dry-run", "--json")
+STATUS = ("cleanup", "--status")
+STATUS_WORDS = r"\b(unknown|off|pending|done|blocked)\b"
+
+
+def spec(tasks):
+    return {"alpha": {"feat": {"tasks": tasks}}}
+
+
+def one_merged():
+    return spec({"7": {"stage": "merged", "title": "first"}})
+
+
+def item(kind, target, task="7", action="delete", reason="", ignored=()):
+    return {"task": task, "kind": kind, "target": target, "sha": "a" * 40, "action": action, "reason": reason,
+            "ignored": list(ignored)}
+
+
+def finished(stdout="", code=0, stderr=""):
+    return subprocess.CompletedProcess([], code, stdout, stderr)
+
+
+def dry(items, digest="abc", code=0, stderr=""):
+    body = {"hash": digest, "settings": {}, "warnings": [], "items": items}
+    return finished(json.dumps(body) + "\n", code, stderr)
+
+
+@contextlib.contextmanager
+def flowy_state(dries=(), runs=()):
+    """Fake `agterm.run_flowy_state`: `dries` answer the dry-runs and `runs` the other calls, in order, the last
+    one repeating. .calls, .kwargs and .threads record each call."""
+    queues = {True: list(dries), False: list(runs) or [finished("ok\n")]}
+    seen = mock.Mock(calls=[], kwargs=[], threads=[])
+
+    def run_state(fdir, *args, **kwargs):
+        seen.calls.append(args)
+        seen.kwargs.append(kwargs)
+        seen.threads.append(threading.current_thread())
+        queue = queues["--dry-run" in args]
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    with mock.patch.object(agterm, "run_flowy_state", side_effect=run_state):
+        yield seen
+
+
+def shown_lines(app):
+    """Every line the screen on top holds in statics and tables, one per table row."""
+    lines = []
+    for w in app.screen.query(Static):
+        if isinstance(w.content, Table):
+            lines += [" ".join(str(getattr(c, "plain", c)) for c in row)
+                      for row in zip(*(col.cells for col in w.content.columns))]
+        else:
+            lines += w.render().plain.splitlines()
+    for t in app.screen.query(DataTable):
+        lines += [" ".join(str(getattr(c, "plain", c)) for c in t.get_row_at(i)) for i in range(t.row_count)]
+    return lines
+
+
+def shown(app):
+    return "\n".join(shown_lines(app))
+
+
+def static(app, selector):
+    return app.screen.query_one(selector, Static).render().plain
+
+
+def confirm_enabled(app):
+    return not app.screen.query_one("#confirm", Button).disabled
+
+
+def row(app, key):
+    return " ".join(cell(app, key, i).plain for i in range(len(app.screen.query_one(DataTable).columns)))
+
+
+async def key(pilot, name):
+    await pilot.press(name)
+    await settle(pilot)
+
+
+@unittest.skipIf(board is None, "textual is not installed")
+class FeaturePageTest(BoardCase):
+    def assert_note(self, app, pattern, severity=None):
+        found = [n for n in app._notifications if re.search(pattern, n.message)]
+        self.assertTrue(found, f"{pattern!r} not in {notes(app)}")
+        self.assertFalse(found[0].markup, "notifications with dynamic text must not parse markup")
+        if severity:
+            self.assertEqual(severity, found[0].severity)
+
+    def worktree_dir(self, size=2 * 1024 * 1024):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = pathlib.Path(tmp.name) / "wt"
+        (path / "sub").mkdir(parents=True)
+        (path / "sub" / "blob").write_bytes(b"x" * size)
+        return str(path)
+
+    async def test_feature_page_shows_settings(self):
+        cases = (("one target", "cleanup:\n  delete_worktree: true\n", ("true", "false", "false", "false")),
+                 ("no section", "", ("false",) * 4),
+                 ("not a boolean", "cleanup:\n  auto: \"yes\"\n  delete_remote_branch: true\n",
+                  ("false", "false", "true", "false")))
+        for name, section, values in cases:
+            with self.subTest(name), workspaces(one_merged()) as root:
+                write(root, "alpha/flowy.yaml", YAML + section)
+                async with board.Board().run_test(size=(200, 50)) as pilot:
+                    await open_feature(pilot)
+                    app = pilot.app
+                    line = static(app, "#cleanup-settings")
+                    for flag, value in zip(("delete_worktree", "delete_local_branch", "delete_remote_branch",
+                                            "auto"), values):
+                        self.assertRegex(line, rf"\b{flag}: {value}\b")
+                    self.assertIn("change in flowy.yaml", line)
+                    self.assertTrue(app.screen.query_one("#cleanup-settings").display)
+                    for chip in ("c cleanup", "L log"):
+                        self.assertEqual(1, len(statics_saying(app, chip)), chip)
+                        self.assertIn(chip, static(app, "#hint"))
+
+    async def test_cleanup_confirms_listed_items_and_ignored_files(self):
+        worktree = self.worktree_dir()
+        items = [item("worktree", worktree, ignored=["secret.env", EVIL]),
+                 item("local_branch", "feature/feat/local"), item("remote_branch", "feature/feat/remote"),
+                 item("local_branch", "feature/feat/kept", task="8", action="blocked", reason=f"open PR {EVIL}")]
+        dries = [dry(items, "h1"), dry(items, "h1"), dry(items, "h2")]
+        runs = [finished(code=3, stderr="changed since dry-run\n"), finished("ok\n")]
+        with workspaces(one_merged()) as root, flowy_state(dries, runs) as flowy:
+            write(root, "alpha/flowy.yaml", TARGETS_ON)
+            async with board.Board().run_test(size=(200, 60)) as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                await key(pilot, "c")
+                self.assertEqual("CleanupDialog", screen_name(app))
+                lines = shown_lines(app)
+                for kind, target in (("worktree", worktree), ("local[_ ]branch", "feature/feat/local"),
+                                     ("remote[_ ]branch", "feature/feat/remote")):
+                    found = [x for x in lines if target in x and re.search(kind, x)]
+                    self.assertTrue(found, f"{kind} {target} not in {lines}")
+                    self.assertRegex(found[0], r"(^|\s|task )7(\s|$)")
+                    if kind == "worktree":
+                        self.assertRegex(found[0], r"\b2(\.0)? ?Mi?B\b")
+                for text in ("secret.env", EVIL, f"open PR {EVIL}", "feature/feat/kept"):
+                    self.assertIn(text, shown(app))
+                self.assertTrue(confirm_enabled(app))
+                self.assertEqual([DRY], flowy.calls)
+
+                await key(pilot, "escape")  # cancel deletes nothing
+                self.assertEqual("FeatureScreen", screen_name(app))
+                self.assertEqual([DRY], flowy.calls)
+
+                await key(pilot, "c")
+                await key(pilot, "ctrl+s")  # exit 3: the plan changed, so it is read again
+                self.assertEqual("CleanupDialog", screen_name(app))
+                self.assertEqual([DRY, DRY, ("cleanup", "--expect", "h1"), DRY], flowy.calls)
+                self.assert_note(app, "changed", "warning")
+                self.assertTrue(confirm_enabled(app))
+
+                await key(pilot, "ctrl+s")
+                self.assertEqual(("cleanup", "--expect", "h2"), flowy.calls[-1])
+                self.assertEqual(5, len(flowy.calls))
+                self.assertEqual("FeatureScreen", screen_name(app))
+                self.assert_note(app, "(?i)clean")
+                for kwargs, thread in zip(flowy.kwargs, flowy.threads):
+                    self.assertEqual(600, kwargs.get("timeout"))
+                    self.assertIsNot(threading.main_thread(), thread)
+
+    async def test_cleanup_failures_are_shown(self):
+        items = [item("local_branch", "feature/feat/local")]
+        refused = f"flowy-state: cleanup --expect is refused {EVIL}"
+        broken = f"flowy-state: the service repo is missing: {EVIL}"
+        cases = (("dry-run fails", [finished(code=2, stderr=broken + "\n")], (), broken, False, 1),
+                 ("run fails", [dry(items)], [finished(code=2, stderr=refused + "\n")], refused, True, 2))
+        for name, dries, runs, text, hashed, calls in cases:
+            with self.subTest(name), workspaces(one_merged()) as root, flowy_state(dries, runs) as flowy:
+                write(root, "alpha/flowy.yaml", TARGETS_ON)
+                async with board.Board().run_test(size=(200, 60)) as pilot:
+                    await open_feature(pilot)
+                    await key(pilot, "c")
+                    await key(pilot, "ctrl+s")
+                    self.assertEqual("CleanupDialog", screen_name(pilot.app))
+                    self.assertIn(text, shown(pilot.app))
+                    self.assertEqual(calls, len(flowy.calls))
+                    if not hashed:
+                        self.assertFalse(confirm_enabled(pilot.app))
+
+    async def test_cleanup_dry_run_with_a_failed_call_is_still_confirmable(self):
+        items = [item("local_branch", "feature/feat/local"),
+                 item("remote_branch", "feature/feat/local", action="blocked", reason="HTTP 500")]
+        with workspaces(one_merged()) as root, \
+                flowy_state([dry(items, code=1, stderr="flowy-state: HTTP 500\n")]) as flowy:
+            write(root, "alpha/flowy.yaml", TARGETS_ON)
+            async with board.Board().run_test(size=(200, 60)) as pilot:
+                await open_feature(pilot)
+                await key(pilot, "c")
+                self.assertIn("HTTP 500", shown(pilot.app))
+                self.assertTrue(confirm_enabled(pilot.app))
+                await key(pilot, "ctrl+s")
+                self.assertEqual(("cleanup", "--expect", "abc"), flowy.calls[-1])
+
+    async def test_feature_page_shows_status(self):
+        self.real_cleanup_status()
+        tasks = {"1": {"stage": "merged"}, "2": {"stage": "released"}, "3": {"stage": "pr-review"},
+                 "4": {"stage": "merged"}}
+        release, calls, threads = threading.Event(), [], []
+        statuses = {"1": ("done", ""), "2": ("blocked", EVIL), "4": ("pending", "")}
+
+        def run_state(fdir, *args, **kwargs):
+            calls.append(args)
+            threads.append(threading.current_thread())
+            release.wait(10)
+            path = pathlib.Path(fdir) / "state.json"
+            st = json.loads(path.read_text())
+            for n, (status, reason) in statuses.items():
+                st["tasks"][n]["cleanup"] = {"status": status, "reason": reason, "items": {}}
+            st["cleanup"] = {"status": "blocked", "reason": f"task 2: {EVIL}", "items": {}}
+            path.write_text(json.dumps(st))
+            return finished()
+
+        with workspaces(spec(tasks)) as root, mock.patch.object(agterm, "run_flowy_state", side_effect=run_state):
+            write(root, "alpha/flowy.yaml", TARGETS_ON)
+            async with board.Board().run_test(size=(220, 50)) as pilot:
+                try:
+                    await open_feature(pilot)
+                    app = pilot.app
+                    self.assertTrue(await until(pilot, lambda: calls), "no status refresh on open")
+                    self.assertEqual("unknown", static(app, "#card-cleanup").strip())
+                    for n in ("1", "2", "4"):
+                        self.assertRegex(row(app, f"t:{n}"), r"\bunknown\b")
+                    self.assertNotRegex(row(app, "t:3"), STATUS_WORDS)
+                finally:
+                    release.set()
+                self.assertTrue(await until(pilot, lambda: "blocked" in static(app, "#card-cleanup")),
+                                static(app, "#card-cleanup"))
+                await settle(pilot)
+                self.assertIn(f"task 2: {EVIL}", static(app, "#card-cleanup"))
+                for n, (status, _) in statuses.items():
+                    self.assertRegex(row(app, f"t:{n}"), rf"\b{status}\b")
+                self.assertNotRegex(row(app, "t:3"), STATUS_WORDS)
+                self.assertIn("t:3", keys(app))
+                self.assertEqual([STATUS], calls)
+                self.assertIsNot(threading.main_thread(), threads[0])
+
+    async def test_feature_page_reports_a_failed_status_refresh(self):
+        self.real_cleanup_status()
+        busy = f"flowy-state: feature is busy {EVIL}"
+        with workspaces(one_merged()) as root, flowy_state(runs=[finished(code=2, stderr=busy + "\n")]) as flowy:
+            write(root, "alpha/flowy.yaml", TARGETS_ON)
+            async with board.Board().run_test(size=(200, 50)) as pilot:
+                await open_feature(pilot)
+                await settle(pilot)
+                self.assertEqual([STATUS], flowy.calls)
+                self.assert_note(pilot.app, re.escape(busy), "warning")
+                self.assertEqual("unknown", static(pilot.app, "#card-cleanup").strip())
+
+    async def test_feature_page_opens_log(self):
+        for present in (True, False):
+            with self.subTest(present=present), workspaces(one_merged()) as root, \
+                    mock.patch.object(agterm, "overlay", return_value=True) as overlay:
+                log = root / "alpha/features/feat/cleanup.log"
+                if present:
+                    log.write_text("{}\n")
+                async with board.Board().run_test(size=(160, 50)) as pilot:
+                    await open_feature(pilot)
+                    await key(pilot, "L")
+                    if present:
+                        overlay.assert_called_once()
+                        self.assertEqual(log, overlay.call_args.args[0])
+                    else:
+                        overlay.assert_not_called()
+                        self.assert_note(pilot.app, r"cleanup\.log not written yet", "warning")
+
+    async def test_unknown_size_and_nothing_to_clean(self):
+        items = [item("worktree", "/nonexistent/flowy-wt")]
+        with workspaces(one_merged()) as root, flowy_state([dry(items)]) as flowy:
+            write(root, "alpha/flowy.yaml", TARGETS_ON)
+            async with board.Board().run_test(size=(200, 60)) as pilot:
+                await open_feature(pilot)
+                await key(pilot, "c")
+                found = [x for x in shown_lines(pilot.app) if "/nonexistent/flowy-wt" in x]
+                self.assertTrue(found, shown(pilot.app))
+                self.assertRegex(found[0], r"\bunknown\b")
+                self.assertTrue(confirm_enabled(pilot.app))
+                await key(pilot, "ctrl+s")
+                self.assertEqual(("cleanup", "--expect", "abc"), flowy.calls[-1])
+
+        cases = (("all targets off", YAML, one_merged(), r"(?i)\boff\b|no .*target|enabled"),
+                 ("auto alone is no target", YAML + "cleanup:\n  auto: true\n", one_merged(),
+                  r"(?i)\boff\b|no .*target|enabled"),
+                 ("no merged task", TARGETS_ON, spec({"7": {"stage": "pr-review"}}), r"(?i)merged"))
+        for name, yaml, tasks, why in cases:
+            with self.subTest(name), workspaces(tasks) as root, flowy_state([dry([])]) as flowy:
+                write(root, "alpha/flowy.yaml", yaml)
+                async with board.Board().run_test(size=(160, 50)) as pilot:
+                    await open_feature(pilot)
+                    await key(pilot, "c")
+                    self.assertEqual("FeatureScreen", screen_name(pilot.app))
+                    self.assert_note(pilot.app, why)
+                    self.assertEqual([], flowy.calls)
 
 
 if __name__ == "__main__":
