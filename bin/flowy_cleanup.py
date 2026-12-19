@@ -719,8 +719,10 @@ def _feature_items(ctx, st, kinds):
     try:
         if facts.pr(_pr_number(facts.repo, st["pr"])).get("state") != "MERGED":
             return []
+    except Failed as e:  # an item may be decided before it reads the PR: report the failure here
+        return [Item(None, kind, branch, None, "blocked", str(e)) for kind in kinds]
     except Blocked:
-        pass  # each item reads the same cached answer and reports it
+        pass  # an unusable recorded PR: each item reports it
     # the feature branch is protected from task cleanup only
     own = dict(ctx, protected=ctx["reserved"])
     return [_branch_item(own, None, {"branch": branch, "pr": st["pr"]}, kind) for kind in kinds]
@@ -956,6 +958,8 @@ def _delete_remote_branch(fdir, item, repo, deps, session):
             return "gone", ""
         if remote[1]:
             return "skipped", "protected on GitHub"
+        if item.target.casefold() in facts.checked_out():
+            return "skipped", "checked out in a worktree"
         busy = _branch_busy(fdir, item, deps, session)
         if busy:
             return "skipped", busy

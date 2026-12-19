@@ -800,6 +800,16 @@ class RemoteTest(ExecuteCase):
         self.assertIn("epic/F", self.origin_heads())
 
         self.merge("epic/F", self.base)
+        with self.subTest("merged into another branch"):
+            self.pr(20, "epic/F", head, base="somewhere")
+            planned, _ = self.run_cleanup(delete_local_branch=True, delete_remote_branch=True)
+            items = self.feature_items(planned)
+            self.assertEqual(["blocked", "blocked"], [i.action for i in items.values()], planned.items)
+            for item in items.values():
+                self.assertIn("base somewhere", item.reason)
+            self.assertIn("epic/F", self.heads())
+            self.assertIn("epic/F", self.origin_heads())
+
         self.pr(20, "epic/F", head, base=self.base)
         uses = {"open PR": lambda: self.gh_cfg.update(open=[{"number": 50, "headRefName": "x",
                                                              "baseRefName": "epic/F"}]),
@@ -831,6 +841,54 @@ class RemoteTest(ExecuteCase):
 
         planned, _ = self.run_cleanup()
         self.assertEqual(["gone", "gone"], [i.action for i in self.feature_items(planned).values()], planned.items)
+
+    def test_checked_out_after_plan_is_kept_remote(self):
+        self.merged_task(1)
+        head = self.git("rev-parse", "epic/F")
+        self.feature_pr = 20
+        self.pr(20, "epic/F", head, base=self.base)
+        deps = self.deps()
+        planned = self.plan(self.settings(delete_remote_branch=True), deps)
+        self.assertEqual(["delete", "delete"], [i.action for i in planned.items], planned.items)
+        self.git("worktree", "add", "-q", str(self.tmp / "wt1"), "feature/F/1")
+        self.git("worktree", "add", "-q", str(self.tmp / "wt2"), "epic/F")
+        results = flowy_cleanup.execute(self.fdir, planned, deps, flowy_cleanup.open_log(self.fdir))
+        self.assertEqual(["skipped", "skipped"], [r.result for r in results], results)
+        for result in results:
+            self.assertIn("checked out", result.error)
+        self.assertLessEqual({"feature/F/1", "epic/F"}, set(self.origin_heads()))
+
+    def test_remote_protected_after_plan_is_kept(self):
+        self.merged_task(1)
+        deps = self.deps()
+        planned = self.plan(self.settings(delete_remote_branch=True), deps)
+        self.assertEqual("delete", self.remote_item(planned, "1").action, planned.items)
+        self.gh_cfg["protected"] = ["feature/F/1"]
+        self.save()
+        results = flowy_cleanup.execute(self.fdir, planned, deps, flowy_cleanup.open_log(self.fdir))
+        self.assertEqual(["skipped"], [r.result for r in results], results)
+        self.assertIn("protected", results[0].error)
+        self.assertIn("feature/F/1", self.origin_heads())
+
+    def test_failed_feature_pr_read_is_reported(self):
+        self.feature_pr = 20
+        self.gh_cfg["fail"] = {"pr view 20": "request timed out"}
+        for name in ("unfinished task", "branch gone"):
+            with self.subTest(name):
+                if name == "unfinished task":
+                    self.task(7, "feature/F/7", stage="implementation", base="epic/F")
+                else:
+                    self.tasks.clear()
+                    self.git("branch", "-q", "-D", "epic/F")
+                    self.git("update-ref", "-d", "refs/heads/epic/F", cwd=self.origin)
+                planned, results = self.run_cleanup(delete_local_branch=True, delete_remote_branch=True)
+                self.assertTrue(planned.failed)
+                items = self.feature_items(planned)
+                self.assertEqual({"local_branch", "remote_branch"}, set(items), planned.items)
+                for kind, item in items.items():
+                    self.assertEqual("blocked", item.action, item)
+                    self.assertIn("request timed out", item.reason)
+                    self.assertIn("request timed out", results[None, kind].error)
 
     def test_failed_delete_others_continue_exit_nonzero(self):
         for n in (1, 2, 3):
@@ -1118,8 +1176,9 @@ class WorktreeTest(ExecuteCase):
         self.assert_actions(planned, 3, "delete")
         self.write_pid(3, os.getpid())  # appears after the plan
         results = {(r.item.task, r.item.kind): r for r in self.run_plan(planned, deps)}
-        self.assertEqual("skipped", results["3", "local_branch"].result)
-        self.assertIn("running", results["3", "local_branch"].error)
+        for kind in ("local_branch", "remote_branch"):
+            self.assertEqual("skipped", results["3", kind].result, results["3", kind])
+            self.assertIn("running", results["3", kind].error)
         for n in (1, 2, 3):
             self.assertIn(f"feature/F/{n}", self.heads())
 
@@ -1135,7 +1194,7 @@ class WorktreeTest(ExecuteCase):
             self.tasks[str(n)]["session"] = "resumed-session"  # not in the list of the plan
         self.save()
         results = {(r.item.task, r.item.kind): r for r in self.run_plan(planned, deps)}
-        for key in (("1", "worktree"), ("2", "local_branch"), ("3", "worktree")):
+        for key in (("1", "worktree"), ("2", "local_branch"), ("2", "remote_branch"), ("3", "worktree")):
             self.assertEqual("skipped", results[key].result, results[key])
             self.assertIn("session", results[key].error)
         self.assertTrue(self.worktree_path(1).is_dir())
@@ -1212,7 +1271,7 @@ class WorktreeTest(ExecuteCase):
         planned = self.plan(deps=deps)
         live.update({"S1": None, "S2": None, "S3": None})  # resumed after the plan
         results = {(r.item.task, r.item.kind): r for r in self.run_plan(planned, deps)}
-        for key in (("1", "worktree"), ("2", "local_branch"), ("3", "worktree")):
+        for key in (("1", "worktree"), ("2", "local_branch"), ("2", "remote_branch"), ("3", "worktree")):
             self.assertEqual("skipped", results[key].result, results[key])
             self.assertIn("running", results[key].error)
 
