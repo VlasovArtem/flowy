@@ -264,6 +264,29 @@ class TaskStepTest(GitFixtureMixin, unittest.TestCase):
         self.assertEqual(t["stage"], "blocked")
         self.assertIn("dirty working tree", t["note"])
 
+    def test_branch_continue_keeps_dirty_tree(self):
+        cases = [("own branch, second attempt", BRANCH, 2, True), ("own branch, first attempt", BRANCH, 1, False),
+                 ("other branch, second attempt", "main", 2, False)]
+        for name, on, attempts, ok in cases:
+            with self.subTest(name):
+                self.fresh()
+                git(self.repo, "switch", "-q", "-c", BRANCH)
+                git(self.repo, "switch", "-q", on)
+                for _ in range(attempts):
+                    self.state("attempt", "3")
+                (self.repo / "a.txt").write_text("changed\n")
+                code, out, err = self.run_branch()
+                self.assertEqual(self.current_branch(), on)
+                self.assertEqual((self.repo / "a.txt").read_text(), "changed\n")
+                if ok:
+                    self.assertEqual(code, 0, out + err)
+                    self.assertTrue(out.startswith("BRANCH-OK"), out)
+                    self.assertEqual(self.task_state()["stage"], "implementation")
+                else:
+                    self.assertEqual(code, 1, out + err)
+                    self.assertIn("BRANCH-BLOCKED", out)
+                    self.assertIn("dirty working tree", self.task_state()["note"])
+
     def test_branch_failure_sets_blocked(self):
         git(self.repo, "remote", "remove", "origin")
         code, out, _ = self.step("branch", "--task-dir", str(self.task), "--repo", str(self.repo))
