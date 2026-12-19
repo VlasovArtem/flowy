@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 from tests.board_case import BoardCase
+from tests.helpers import write
 from tests.test_flowy_task_worktree import HAS_YQ
 from tests.test_board_screens import (agterm, board, notes, open_task, screen_name, screen_text, settle,
                                       state_result, workspaces)
@@ -16,7 +17,8 @@ if board is not None:
     import headless
     from textual.widgets import Button, Input, Static, Switch
 
-REFUSED = ("blocked", "implementation", "ai-review", "pr-review", "testing", "release-ready", "merged", "released", "closed")
+REFUSED = ("pr-review", "testing", "release-ready", "merged", "released", "closed")
+CONTINUED = ("implementation", "ai-review", "blocked", "failed", "stalled")
 STARTABLE = ("todo", "failed", "stalled")
 
 
@@ -191,7 +193,219 @@ class StartTests(BoardCase):
                         self.assertEqual(screen_name(pilot.app), "StartDialog")
                     flowy.state.assert_not_called()
                     flowy.deliver.assert_not_called()
+        for stage in ("pr-review", "testing", "release-ready"):  # the stage wins over the running check
+            task = {"stage": stage, "title": "second", "session": "SID-2"}
+            with self.subTest(stage=stage, session="live"), workspaces(spec({"2": task})):
+                flowy = self.patched()
+                with mock.patch.object(agterm, "live_snapshot", return_value=(self.live("SID-2"), True)), \
+                        mock.patch.object(agterm, "jump", return_value=True) as jump:
+                    async with board.Board().run_test(size=(160, 50)) as pilot:
+                        await open_task(pilot, "2")
+                        await pilot.press("s")
+                        await settle(pilot)
+                        self.assert_note(pilot.app, f"cannot start: task is {stage}", "warning")
+                        self.assertEqual(screen_name(pilot.app), "TaskScreen")
+                        jump.assert_not_called()
+                        flowy.state.assert_not_called()
 
+    def live(self, sid):
+        return {sid: {"id": sid, "status": "running", "window": None, "foreground": ["claude"], "commandWait": False}}
+
+    async def open_dialog(self, pilot):
+        await open_task(pilot, "2")
+        await pilot.press("s")
+        await settle(pilot)
+        self.assertEqual(screen_name(pilot.app), "StartDialog", notes(pilot.app))
+        return pilot.app.screen
+
+    async def test_start_closed_session_offers_continue(self):
+        cases = [{"stage": stage} for stage in CONTINUED] + [{"stage": "todo", "attempt": 1}]
+        for case in cases:
+            task = {"title": "second", "session": "SID-2", **case}
+            with self.subTest(**case), workspaces(spec({"2": task})) as root:
+                flowy = self.patched(root)
+                with mock.patch.object(agterm, "live_snapshot", return_value=({}, True)):
+                    async with board.Board().run_test(size=(160, 50)) as pilot:
+                        screen = await self.open_dialog(pilot)
+                        self.assertEqual(screen.heading, "Continue task #2")
+                        self.assertEqual(str(screen.query_one("#confirm", Button).label), "Continue")
+                        text = dialog_text(pilot.app)
+                        for needle in (case["stage"], "new session", "reset"):
+                            self.assertIn(needle, text)
+                        flowy.state.assert_not_called()
+                        await self.confirm(pilot)
+                        self.assertEqual(flowy.state.call_args.args[1:3], ("request", "start-task"))
+                        self.assertEqual(self.sent(flowy), {"task": 2, "force": False})
+                        flowy.deliver.assert_called_once()
+        # a task never started is still a plain start, with a free worktree switch
+        with workspaces(spec({"2": {"stage": "todo", "title": "second"}})):
+            self.patched()
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                screen = await self.open_dialog(pilot)
+                self.assertEqual(screen.heading, "Start task #2")
+                self.assertEqual(str(screen.query_one("#confirm", Button).label), "Start")
+                self.assertFalse(screen.query_one("#worktree", Switch).disabled)
+        # unmet dependencies still need the "anyway" button
+        tasks = {"1": {"stage": "todo", "title": "first"},
+                 "2": {"stage": "stalled", "title": "second", "depends": [1]}}
+        with workspaces(spec(tasks)) as root:
+            flowy = self.patched(root)
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                screen = await self.open_dialog(pilot)
+                self.assertEqual(str(screen.query_one("#confirm", Button).label), "Continue anyway")
+                await self.confirm(pilot)
+                self.assertEqual(self.sent(flowy), {"task": 2, "force": True})
+        # AC-14: the switch is fixed to the recorded folder, with and without agterm
+        folders = (({"run_in": "checkout"}, False), ({"run_in": "worktree"}, True),
+                   ({"run_in": "checkout", "worktree": "/gone/wt"}, False), ({"worktree": "/gone/wt"}, True),
+                   ({}, None))
+        for has in (True, False):
+            for extra, fixed in folders:
+                task = {"stage": "implementation", "title": "second", **extra}
+                with self.subTest(has=has, **extra), workspaces(spec({"2": task})) as root:
+                    flowy = self.patched(root, has=has)
+                    with mock.patch.object(headless, "start_headless", return_value=(True, "")) as launch:
+                        async with board.Board().run_test(size=(160, 50)) as pilot:
+                            screen = await self.open_dialog(pilot)
+                            self.assertEqual(screen.heading, "Continue task #2")
+                            switch = screen.query_one("#worktree", Switch)
+                            self.assertEqual(switch.disabled, fixed is not None)
+                            self.assertIs(switch.value, fixed is not False)
+                            await self.confirm(pilot)
+                            self.assertEqual(self.sent(flowy).get("worktree", True), fixed is not False)
+                            self.assertEqual(launch.call_count, 0 if has else 1)
+
+    async def test_start_open_question_refused(self):
+        def question(nid):
+            return {"id": nid, "text": "which?", "kind": "question", "reply": "board"}
+
+        for stage in ("implementation", "stalled", "todo"):
+            task = {"stage": stage, "title": "second", "session": "SID-2", "attempt": 1}
+            state = spec({"2": task})
+            state["alpha"]["feat"]["needs"] = [question("q-2-1")]
+            with self.subTest(stage), workspaces(state):
+                flowy = self.patched()
+                with mock.patch.object(agterm, "live_snapshot", return_value=({}, True)):
+                    async with board.Board().run_test(size=(160, 50)) as pilot:
+                        await open_task(pilot, "2")
+                        await pilot.press("s")
+                        await settle(pilot)
+                        self.assert_note(pilot.app, "answer its question in the Inbox first", "warning")
+                        self.assertEqual(screen_name(pilot.app), "TaskScreen")
+                        flowy.state.assert_not_called()
+                        flowy.deliver.assert_not_called()
+        # questions of other tasks do not block
+        state = spec({"2": {"stage": "stalled", "title": "second"}})
+        state["alpha"]["feat"]["needs"] = [question("q-12-1"), question("q-3-2")]
+        with workspaces(state):
+            self.patched()
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await self.open_dialog(pilot)
+
+    async def test_start_live_session_jumps(self):
+        for stage in ("todo", "implementation"):
+            task = {"stage": stage, "title": "second", "session": "SID-2"}
+            with self.subTest(stage), workspaces(spec({"2": task})):
+                flowy = self.patched()
+                with mock.patch.object(agterm, "live_snapshot", return_value=(self.live("SID-2"), True)), \
+                        mock.patch.object(agterm, "jump", return_value=True) as jump:
+                    async with board.Board().run_test(size=(160, 50)) as pilot:
+                        await open_task(pilot, "2")
+                        await pilot.press("s")
+                        await settle(pilot)
+                        jump.assert_called_once()
+                        self.assertEqual(jump.call_args.args[0], "SID-2")
+                        self.assertEqual(screen_name(pilot.app), "TaskScreen")
+                        self.assertNotIn("cannot start", " ".join(notes(pilot.app)))
+                        flowy.state.assert_not_called()
+                        flowy.deliver.assert_not_called()
+
+    async def test_start_live_session_jumps_with_fresh_snapshot(self):
+        task = {"stage": "todo", "title": "second", "session": "SID-2"}
+        for selected in (True, False):
+            with self.subTest(selected=selected), workspaces(spec({"2": task})):
+                self.patched()
+                with mock.patch.object(agterm, "live_snapshot", return_value=({}, True)), \
+                        mock.patch.object(agterm, "jump", return_value=selected) as jump:
+                    async with board.Board().run_test(size=(160, 50)) as pilot:
+                        await open_task(pilot, "2")
+                        # the session appears only after the board has loaded
+                        with mock.patch.object(agterm, "live_snapshot", return_value=(self.live("SID-2"), True)):
+                            await pilot.press("s")
+                            await settle(pilot)
+                        jump.assert_called_once_with("SID-2", self.live("SID-2"))
+                        self.assertNotIn("no live session", " ".join(notes(pilot.app)))
+                        if not selected:
+                            self.assert_note(pilot.app, "could not select session", "error")
+
+    async def test_start_unknown_session_refused(self):
+        task = {"stage": "todo", "title": "second", "session": "SID-2"}
+        for complete in (False, True):
+            with self.subTest(complete=complete), workspaces(spec({"2": task})):
+                flowy = self.patched()
+                with mock.patch.object(agterm, "live_snapshot", return_value=({}, complete)):
+                    async with board.Board().run_test(size=(160, 50)) as pilot:
+                        await open_task(pilot, "2")
+                        await pilot.press("s")
+                        await settle(pilot)
+                        if complete:
+                            self.assertEqual(screen_name(pilot.app), "StartDialog")
+                        else:
+                            self.assert_note(pilot.app, "may be live", "warning")
+                            self.assert_note(pilot.app, "cannot verify", "warning")
+                            self.assertEqual(screen_name(pilot.app), "TaskScreen")
+                        flowy.state.assert_not_called()
+                        flowy.deliver.assert_not_called()
+
+    async def test_start_running_after_dialog_opened_records_nothing(self):
+        task = {"stage": "todo", "title": "second", "session": "SID-2"}
+        for has in (True, False):  # agterm: the session comes alive; headless: a coordinator pid appears
+            for live, complete in ((True, True), (False, False)) if has else ((False, True),):
+                with self.subTest(has=has, live=live, complete=complete), workspaces(spec({"2": task})) as root:
+                    flowy = self.patched(root, has=has)
+                    with mock.patch.object(headless, "start_headless", return_value=(True, "")) as launch, \
+                            mock.patch.object(agterm, "jump", return_value=True):
+                        async with board.Board().run_test(size=(160, 50)) as pilot:
+                            await open_task(pilot, "2")
+                            await pilot.press("s")
+                            await settle(pilot)
+                            self.assertEqual(screen_name(pilot.app), "StartDialog")
+                            snapshot = (self.live("SID-2") if live else {}, complete)
+                            if not has:
+                                write(root, "alpha/features/feat/tasks/2/.run/coordinator.pid", str(os.getpid()))
+                            with mock.patch.object(agterm, "live_snapshot", return_value=snapshot):
+                                await self.confirm(pilot)
+                            self.assert_note(pilot.app, "may be live" if has and not live else "already running",
+                                             "warning")
+                            flowy.state.assert_not_called()
+                            flowy.deliver.assert_not_called()
+                            launch.assert_not_called()
+
+    async def test_start_request_race_warns(self):
+        for has in (True, False):
+            with self.subTest(has=has), workspaces(spec({"2": {"stage": "todo", "title": "second"}})) as root:
+                stack = [mock.patch.object(agterm, "has_agterm", return_value=has),
+                         mock.patch.object(agterm, "deliver", return_value=True),
+                         mock.patch.object(headless, "start_headless", return_value=(True, ""))]
+                _, deliver, launch = [p.start() for p in stack]
+                try:
+                    async with board.Board().run_test(size=(160, 50)) as pilot:
+                        await open_task(pilot, "2")
+                        await pilot.press("s")
+                        await settle(pilot)
+                        self.assertEqual(screen_name(pilot.app), "StartDialog")
+                        # recorded after the dialog opened; the real flowy-state refuses the second one
+                        self.change_state(root, lambda s: s.setdefault("requests", []).append(start_request("r1", 2)))
+                        await self.confirm(pilot)
+                        self.assert_note(pilot.app, "start already requested (r1)", "warning")
+                        self.assertNotIn("request not recorded", " ".join(notes(pilot.app)))
+                        deliver.assert_not_called()
+                        launch.assert_not_called()
+                        state = json.loads((root / "alpha/features/feat/state.json").read_text(encoding="utf-8"))
+                        self.assertEqual([r["id"] for r in state["requests"]], ["r1"])
+                finally:
+                    for p in reversed(stack):
+                        p.stop()
 
     async def start_with(self, pilot, text=None, worktree=None):
         await open_task(pilot, "2")

@@ -822,6 +822,54 @@ class SyncTest(unittest.TestCase):
                 if name == "failed by sync":
                     self.assertNotIn("note", after)
 
+    def test_sync_keeps_live_continued_task(self):
+        child = subprocess.Popen(["true"])
+        child.wait()
+        dead_pid = child.pid
+        run = self.dir / "tasks" / "1" / ".run"
+        run.mkdir(parents=True)
+        pid_file = run / "coordinator.pid"
+        self.gh({"1": {"out": {"state": "OPEN"}}, "2": {"out": {"state": "CLOSED", "mergedAt": None}},
+                 "3": {"out": {"state": "MERGED", "mergedAt": "2026-02-01T00:00:00Z"}}})
+        self.sessions(["S1"])
+        # name, stage, recorded session, pid in the pid file, pr, expected stage
+        rows = [("open pr, live session", "implementation", "S1", None, 1, "implementation"),
+                ("open pr, live pid, dead session", "implementation", "S2", os.getpid(), 1, "implementation"),
+                ("open pr, live pid, no session", "implementation", None, os.getpid(), 1, "implementation"),
+                ("open pr, dead", "implementation", "S2", dead_pid, 1, "pr-review"),
+                ("open pr, no pid file", "implementation", "S2", None, 1, "pr-review"),
+                ("closed pr, live session", "implementation", "S1", None, 2, "implementation"),
+                ("closed pr, live pid", "ai-review", "S2", os.getpid(), 2, "ai-review"),
+                ("closed pr, dead", "implementation", "S2", dead_pid, 2, "failed"),
+                ("no pr, live pid, dead session", "implementation", "S2", os.getpid(), None, "implementation"),
+                ("no pr, live pid, ai-review", "ai-review", "S2", os.getpid(), None, "ai-review"),
+                ("no pr, dead", "implementation", "S2", dead_pid, None, "stalled"),
+                ("merged wins over a live pid", "implementation", "S1", os.getpid(), 3, "merged")]
+        for name, stage, session, pid, pr, expected in rows:
+            with self.subTest(name):
+                task = {"stage": stage, **({"session": session} if session else {}), **({"pr": pr} if pr else {})}
+                self.write_state({1: task})
+                pid_file.unlink(missing_ok=True)
+                if pid is not None:
+                    pid_file.write_text(str(pid))
+                r = self.sync(agterm=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                after = self.state()["tasks"]["1"]
+                self.assertEqual(after["stage"], expected)
+                if expected == stage:
+                    self.assertEqual(after, dict(task, updated=OLD))
+
+    def test_sync_unknown_liveness_keeps_task_with_session(self):
+        self.gh({"1": {"out": {"state": "OPEN"}}, "2": {"out": {"state": "CLOSED", "mergedAt": None}}})
+        for stage in ("implementation", "ai-review"):
+            for pr in (1, 2):
+                with self.subTest(stage=stage, pr=pr):
+                    task = {"stage": stage, "session": "S1", "pr": pr}
+                    self.write_state({1: task})
+                    r = self.sync()  # no agterm: the session may be live
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertEqual(self.state()["tasks"]["1"], dict(task, updated=OLD))
+
     def test_open_pr_ai_review_dead_session_stalls(self):
         self.write_state({1: {"stage": "ai-review", "session": "S2", "pr": 1}})
         self.gh({"1": {"out": {"state": "OPEN"}}})

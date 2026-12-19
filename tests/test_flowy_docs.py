@@ -213,6 +213,48 @@ class DocsTest(unittest.TestCase):
         self.assertLess(body.find("flowy-task-step red"), body.find("flowy-judge"))
         self.assertRegex(" ".join(body.split()), r"(?i)stubs\b[^.\n]{0,40}\breturn[^.\n]{0,20}\berrors?\b")
 
+    def test_skill_start_row_continues(self):
+        skill = FEATURE_SKILL.read_text()
+        row = next(ln for ln in skill.splitlines() if ln.startswith("| `START <rid>`"))
+        for needle in ("continue-note", "CONTINUE_NOTE", "`implementation`", "`ai-review`", "`blocked`", "`failed`",
+                       "`stalled`", "done task-<n>", "questions.prev.md", "coordinator.pid", "q-<n>-<k>",
+                       "closed unmerged"):
+            with self.subTest(needle):
+                self.assertIn(needle, row)
+        self.assertNotIn("as the `RETRY` row does", row)
+        self.assertNotIn("stage=todo", row)
+        adopt = next(ln for ln in skill.splitlines() if ln.startswith("Adopt board-started"))
+        self.assertRegex(adopt, r"never relaunch such a task[^.]*\bSTART\b")
+        fills = [block for block in re.findall(r"```sh\n(.*?)```", skill, re.S) if "fill.sh" in block]
+        self.assertEqual(len(fills), 2)
+        for block in fills:
+            self.assertIn('"CONTINUE_NOTE=$CONTINUE_NOTE"', block)
+            self.assertIn("continue-note --task-dir $T", block)
+            self.assertLess(block.index("attempt <n>"), block.index("continue-note"))
+            self.assertLess(block.index("continue-note"), block.index("fill.sh"))
+        self.assertIn("CONTINUE_NOTE", (ROOT / "skills" / "flowy-task" / "SKILL.md").read_text())
+
+        coord = COORDINATOR.read_text()
+        self.assertEqual(coord.count("{{CONTINUE_NOTE}}"), 1)
+        self.assertLess(coord.index("{{CONTINUE_NOTE}}"), coord.index("{{DEV_NOTE}}"))
+        self.assertTrue(coord.rstrip().endswith("{{DEV_NOTE}}"))
+        branch = section(coord, "## 1. Branch", "## 2.")
+        self.assertRegex(branch, r"(?i)\bcontinue\b[^\n]{0,120}\bkeep\b")
+        self.assertRegex(coord, r"(?i)\bskip\b[^.\n]{0,40}\bfinished\b")
+        self.assertRegex(coord, r"no second PR while the `Continue:` block names a PR")
+        self.assertRegex(coord, r"`PR: -`[^\n]{0,80}\(phase 7\)[^\n]{0,40}\bmust run\b")
+        self.assertRegex(row, r"start refused[^|]*?closed unmerged[^|]*?pr=\\?\"\\?\"")
+
+    def test_skill_retry_has_no_continue_note(self):
+        skill = FEATURE_SKILL.read_text()
+        row = next(ln for ln in skill.splitlines() if ln.startswith("| `RETRY <rid>`"))
+        self.assertIn('`CONTINUE_NOTE=""`', row)
+        self.assertRegex(row, r"rm -f[^`]*questions\.prev\.md")
+        for block in [b for b in re.findall(r"```sh\n(.*?)```", skill, re.S) if "fill.sh" in b]:
+            self.assertRegex(block, r'continue-note[^\n]*#[^\n]*RETRY[^\n]*CONTINUE_NOTE=""')
+        failed = next(ln for ln in skill.splitlines() if ln.startswith("FAILED/BLOCKED (or headless exit"))
+        self.assertRegex(failed, r'`retry` \u2192[^.]*CONTINUE_NOTE=""')
+
     # AC-15
     def test_adr_0006_accepted(self):
         adr = ADR_6.read_text()

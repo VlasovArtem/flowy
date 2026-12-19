@@ -3,7 +3,7 @@
 Status: Accepted
 Date: 2026-12-16
 Feature: 224_board-task-graph
-Supersedes: 0018 (in part: the board's "talks to agents" bullet, for the headless launch outside agterm) | Superseded by: 0027 (in part)
+Supersedes: 0018 (in part: the board's "talks to agents" bullet, for the headless launch outside agterm) | Superseded by: 0027 (in part), 0030 (in part)
 
 ## Context
 The orchestrator runs a feature's tasks strictly one at a time (`skills/flowy-feature/SKILL.md` step 5), even when the plan's `Depends on` column shows independent tasks. The developer cannot start a task from the board; the board only records `add-task`/`revise-plan`/`retry` requests and delivers them (ADR 0017), and acts only through `flowy-state`, `flowy-msg` and `flowy-spawn` (ADR 0018). `flowy-spawn --top` and `flowy-msg` need agterm (`bin/flowy-spawn:38-41`, `bin/flowy-msg:14-17`); outside agterm only `flowy-spawn --headless` works. ADR 0011 hands the orchestrator over to a fresh session after each closed task. Every coordinator's `flowy-task-step branch` runs `git switch` in the one checkout (`bin/flowy-task-step:270-287`), so two coordinators cannot share it.
