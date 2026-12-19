@@ -52,14 +52,16 @@ class Launch:
         self.run_results = {}  # "worktree" / "fill" -> CompletedProcess
         self.popen_error = None
         self.attempt_out = "1\n"
+        self.continue_out = ""
         self.pid_file = self.T / ".run" / "coordinator.pid"
 
     def run(self, argv, **kwargs):
-        self.runs.append((list(argv), kwargs))
-        step = "worktree" if str(argv[0]).endswith("flowy-task-step") else "fill"
+        self.runs.append((argv, kwargs))
+        step = "fill" if str(argv[0]).endswith("fill.sh") else argv[1]
         if step in self.run_results:
             return self.run_results[step]
-        return subprocess.CompletedProcess(argv, 0, f"creating\n{self.worktree}\n" if step == "worktree" else "", "")
+        out = {"worktree": f"creating\n{self.worktree}\n", "continue-note": self.continue_out}.get(step, "")
+        return subprocess.CompletedProcess(argv, 0, out, "")
 
     def popen(self, args, **kwargs):
         if self.popen_error:
@@ -91,7 +93,7 @@ class Launch:
         return next(argv for argv, _ in self.runs if str(argv[0]).endswith("fill.sh"))
 
     def worktree_steps(self):
-        return [argv for argv, _ in self.runs if str(argv[0]).endswith("flowy-task-step")]
+        return [argv for argv, _ in self.runs if str(argv[0]).endswith("flowy-task-step") and argv[1] == "worktree"]
 
     def stages(self):
         return [c for c in self.state_calls if c[1] == "stage"]
@@ -115,10 +117,11 @@ class HeadlessTests(unittest.TestCase):
                 F, T = launch.F, launch.T
                 self.assertEqual([argv for argv, _ in launch.runs], [
                     [str(bin_ / "bin" / "flowy-task-step"), "worktree", "--task-dir", str(T)],
+                    [str(bin_ / "bin" / "flowy-task-step"), "continue-note", "--task-dir", str(T)],
                     [str(bin_ / "skills" / "flowy-task" / "scripts" / "fill.sh"),
                      str(bin_ / "skills" / "flowy-task" / "coordinator.md"), str(T / ".run" / "coordinator.md"),
                      f"TASK_DIR={T}", f"FEATURE_DIR={F}", "N=2", f"BRANCH={BRANCH}", "BASE=main",
-                     "REVIEW=standard", "ORCH=headless", "ATTEMPT=1", "DEV_NOTE="]])
+                     "REVIEW=standard", "ORCH=headless", "ATTEMPT=1", "CONTINUE_NOTE=", "DEV_NOTE="]])
                 self.assertEqual(len(launch.popens), 1)
                 popen = launch.popens[0]
                 self.assertEqual(popen.args, [
@@ -215,7 +218,7 @@ class HeadlessTests(unittest.TestCase):
                 self.assertNotIn("\n", notes_[0][3])
                 self.assertEqual(launch.stages(), [])
                 if step != "popen":
-                    self.assertEqual(len(launch.runs), 2 if step == "fill" else 1)
+                    self.assertEqual(len(launch.runs), 3 if step == "fill" else 1)
 
     def test_headless_pid_write_failure_kills_group(self):
         launch = Launch(self)
@@ -229,26 +232,87 @@ class HeadlessTests(unittest.TestCase):
         self.assertEqual(len(launch.task_calls()), 1)
         self.assertEqual(launch.stages(), [])
 
-    def test_headless_clears_stale_pr(self):
+    def continued(self, note="session SID-2 dead"):
+        """A stalled task with a pr, a note, a dead session and the dead coordinator's run files."""
         launch = Launch(self)
-        launch.st["tasks"]["2"]["pr"] = "https://x/1"
-        order = []
-        launch.state_calls = order
-        real = launch.popen
-        launch.popen = lambda a, **k: (order.append("popen"), real(a, **k))[1]
+        launch.st["tasks"]["2"].update(stage="stalled", pr=7, note=note, session="SID-2", attempt=1)
+        launch.attempt_out = "2\n"
+        launch.continue_out = "Continue block\nsecond line\n"
+        run = launch.T / ".run"
+        run.mkdir()
+        (run / "status").write_text("FAILED\n", encoding="utf-8")
+        (run / "questions.md").write_text("old question\n", encoding="utf-8")
+        launch.pid_file.write_text("999999999", encoding="utf-8")
+        (launch.T / "log.md").write_text("progress\n", encoding="utf-8")
+        return launch
+
+    def test_headless_continue_keeps_progress(self):
+        launch = self.continued()
+        run = launch.T / ".run"
+
+        def files():
+            return ((run / "status").exists(), launch.pid_file.exists(), (run / "questions.md").exists(),
+                    (run / "questions.prev.md").exists())
+
+        seen = {}
+        real_run, real_popen = launch.run, launch.popen
+
+        def spy_run(argv, **kwargs):
+            if argv[1:2] == ["continue-note"]:
+                seen["note"] = (files(), [c[1] for c in launch.state_calls])
+            return real_run(argv, **kwargs)
+
+        def spy_popen(args, **kwargs):
+            seen["popen"] = files()
+            return real_popen(args, **kwargs)
+
+        launch.run, launch.popen = spy_run, spy_popen
         self.assertEqual(launch.start(), (True, ""))
-        self.assertEqual([c for c in order if c != (launch.F, "task", "2", "run_in=worktree")][:3],
-                         [(launch.F, "attempt", "2"), (launch.F, "task", "2", "pr="), "popen"])
-        launch = Launch(self)
-        self.assertEqual(launch.start(), (True, ""))
-        self.assertEqual(launch.task_calls(), [])
-        launch = Launch(self)
-        launch.st["tasks"]["2"]["pr"] = "https://x/1"
-        launch.state = lambda f, cmd, *a, **k: (
-            launch.state_calls.append((f, cmd, *a)),
-            state_result("1\n") if cmd == "attempt" else state_result("", 1, "no"))[1]
+        self.assertIn("note", seen, "continue-note was not run")
+        # continue-note runs after the attempt is counted and sees the renamed question
+        self.assertIn("attempt", seen["note"][1])
+        self.assertEqual(seen["note"][0][2:], (False, True))
+        self.assertEqual(seen["popen"], (False, False, False, True))
+        self.assertEqual((run / "questions.prev.md").read_text(encoding="utf-8"), "old question\n")
+        self.assertEqual((launch.T / "log.md").read_text(encoding="utf-8"), "progress\n")
+        self.assertEqual(launch.pid_file.read_text(encoding="utf-8"), "4242")
+        argv = launch.fill_argv()
+        self.assertIn("ATTEMPT=2", argv)
+        self.assertEqual(argv[-2], "CONTINUE_NOTE=Continue block\nsecond line")
+        self.assertEqual(argv[-1], "DEV_NOTE=")
+        self.assertEqual([c for c in launch.state_calls if c[1] == "attempt"], [(launch.F, "attempt", "2")])
+        self.assertEqual([c[3] for c in launch.task_calls()], ["session="])
+        self.assertIn((launch.F, "done", "task-2"), launch.state_calls)
+        self.assertEqual(launch.stages(), [])
+
+    def test_headless_continue_note_failure_refuses(self):
+        launch = self.continued()
+        launch.run_results["continue-note"] = subprocess.CompletedProcess([], 1, "", "note exploded")
         ok, error = launch.start()
         self.assertFalse(ok)
+        self.assertIn("note exploded", error)
+        self.assertEqual(launch.popens, [])
+
+    def test_headless_continue_clears_closed_pr(self):
+        for note, cleared in (("PR #7 closed unmerged", True), ("session SID-2 dead", False),
+                              ("PR #7 closed unmerged, see the log", False)):
+            with self.subTest(note=note):
+                launch = self.continued(note=note)
+                order = []
+                real_run, real_state = launch.run, launch.state
+                launch.run = lambda argv, **kw: (order.append(argv[1]), real_run(argv, **kw))[1]
+                launch.state = lambda f, cmd, *a, **k: (order.append((cmd, *a)), real_state(f, cmd, *a, **k))[1]
+                self.assertEqual(launch.start(), (True, ""))
+                self.assertEqual(("task", "2", "pr=") in order, cleared)
+                if cleared:  # before the worktree step, which can overwrite the note
+                    self.assertLess(order.index(("task", "2", "pr=")), order.index("worktree"))
+        launch = self.continued(note="PR #7 closed unmerged")
+        real_state = launch.state
+        launch.state = lambda f, cmd, *a, **k: (
+            state_result("", 1, "no") if "pr=" in a else real_state(f, cmd, *a, **k))
+        ok, error = launch.start()
+        self.assertFalse(ok)
+        self.assertIn("pr", error)
         self.assertEqual(launch.popens, [])
 
     def test_headless_failure_request_done_fails(self):
@@ -459,6 +523,21 @@ class HeadlessScreenTests(BoardCase):
                 await pilot.press("s")
                 await settle(pilot)
                 self.assertEqual(screen_name(pilot.app), "StartDialog")
+                state.assert_not_called()
+                popen.assert_not_called()
+
+    async def test_start_live_session_headless_warns(self):
+        with workspaces(spec({"2": {"stage": "failed", "title": "second"}})) as root:
+            write(root, "alpha/features/feat/tasks/2/.run/coordinator.pid", str(os.getpid()))
+            state, popen = self.patch_start()
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_task(pilot, "2")
+                await pilot.press("s")
+                await settle(pilot)
+                found = [n for n in pilot.app._notifications if "already running" in n.message]
+                self.assertTrue(found, notes(pilot.app))
+                self.assertEqual(found[0].severity, "warning")
+                self.assertEqual(screen_name(pilot.app), "TaskScreen")
                 state.assert_not_called()
                 popen.assert_not_called()
 

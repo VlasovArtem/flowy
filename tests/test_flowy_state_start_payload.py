@@ -36,8 +36,27 @@ class StartPayloadTest(unittest.TestCase):
     def test_text_limits(self):
         r = self.request({"task": 1, "text": "x" * 2000})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.st("request-done", "r1").returncode, 0)
         r = self.request({"task": 1, "text": " " * 5000 + "x" * 2000})  # the limit is on the trimmed text
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_request_refuses_second_open_start(self):
+        for n in ("2", "3"):
+            self.assertEqual(self.st("task", n, "stage=todo").returncode, 0)
+        r = self.request({"task": 2})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        before = self.stored()
+        r = self.request({"task": 2, "force": True})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("start already requested (r1)", r.stderr)
+        self.assertEqual(self.stored(), before)
+        r = self.request({"task": 3})  # another task
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.st("request-done", "r1").returncode, 0)
+        r = self.request({"task": 2})  # the first one is done
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([(q["payload"]["task"], q["status"]) for q in self.stored()],
+                         [(2, "done"), (3, "open"), (2, "open")])
 
     def test_text_over_2000_refused(self):
         r = self.request({"task": 1, "text": "x" * 2001})

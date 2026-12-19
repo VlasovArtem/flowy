@@ -39,6 +39,7 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                add-task {"title","what","depends_on":[n,...]},
                                                revise-plan {"text"}, retry {"task":n} (failed, blocked or
                                                stalled task), start-task {"task":n,"force":bool,"text"?:str<=2000,"worktree"?:bool}
+                                               (refused, exit 2, while another start-task request for the task is open)
   request-done <rid>                           mark a request done
   check-msg "<message>"                        the ADR 0017 trust rule: is this board message backed by
                                                state.json? Prints `<kind> <id>` (exit 0) or the reason
@@ -677,6 +678,22 @@ def pr_number(pr):
     return m.group(2) if m else str(pr)
 
 
+def coordinator_running(fdir, n, session, live):
+    """The task's recorded session is live, or its headless coordinator.pid names a live process."""
+    if live is not None and session and str(session).upper() in live:
+        return True
+    try:
+        pid = int((fdir / "tasks" / str(n) / ".run" / "coordinator.pid").read_text().strip())
+        if pid <= 0:
+            return False
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except (OSError, OverflowError, ValueError):
+        return False
+    return True
+
+
 def sync_feature(fdir, task_id=None, pr_states=None):
     path = fdir / "state.json"
     if not path.exists():
@@ -712,6 +729,10 @@ def sync_feature(fdir, task_id=None, pr_states=None):
             continue
         if pr_state == "MERGED":
             proposed[n] = ("merged", None)
+        elif stage in ("implementation", "ai-review") and coordinator_running(fdir, n, session, live):
+            continue  # it is at work (also on a continued task): no failed, pr-review or stalled
+        elif live is None and session and stage in ("implementation", "ai-review") and pr_state in ("CLOSED", "OPEN"):
+            continue  # liveness unknown: the recorded session may be at work
         elif pr_state == "CLOSED":
             if stage != "failed":  # an already failed task keeps its own note
                 proposed[n] = ("failed", f"PR #{pr_number(t['pr'])} closed unmerged")
@@ -1387,6 +1408,11 @@ def main():
                 die("request <kind> <json>")
             payload = check_request(st, args[0], args[1])
             requests = st.setdefault("requests", [])
+            if args[0] == "start-task":
+                for r in requests:
+                    if (r.get("kind") == "start-task" and r.get("status") == "open"
+                            and (r.get("payload") or {}).get("task") == payload["task"]):
+                        die(f"start already requested ({r['id']})")
             out = f"r{len(requests) + 1}"
             requests.append({"id": out, "kind": args[0], "payload": payload, "status": "open", "since": now()})
         elif cmd == "request-done":
