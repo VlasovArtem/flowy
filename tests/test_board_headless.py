@@ -462,6 +462,21 @@ class HeadlessScreenTests(BoardCase):
                 state.assert_not_called()
                 popen.assert_not_called()
 
+    async def test_start_live_session_headless_warns(self):
+        with workspaces(spec({"2": {"stage": "failed", "title": "second"}})) as root:
+            write(root, "alpha/features/feat/tasks/2/.run/coordinator.pid", str(os.getpid()))
+            state, popen = self.patch_start()
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_task(pilot, "2")
+                await pilot.press("s")
+                await settle(pilot)
+                found = [n for n in pilot.app._notifications if "already running" in n.message]
+                self.assertTrue(found, notes(pilot.app))
+                self.assertEqual(found[0].severity, "warning")
+                self.assertEqual(screen_name(pilot.app), "TaskScreen")
+                state.assert_not_called()
+                popen.assert_not_called()
+
     async def test_start_outside_agterm_uses_headless(self):
         for ok, error in ((True, ""), (False, "boom: no worktree"), (True, "request r9 not closed: x")):
             with self.subTest(ok=ok, error=error), workspaces(spec({"2": {"stage": "todo", "title": "second"}})):
