@@ -736,7 +736,9 @@ class TrustBoundariesDocsTest(unittest.TestCase):
         rows = [l for l in ADR_README.read_text().splitlines() if "[0026]" in l]
         self.assertEqual(len(rows), 1)
         cells = [c.strip() for c in rows[0].strip().strip("|").split("|")]
-        self.assertEqual(cells[2], status)
+        # the index marks a later partial supersede; the ADR keeps its own status
+        self.assertIn("Superseded by: 0030 (in part)", adr)
+        self.assertEqual(cells[2], "Superseded in part by 0030")
         link = cells[0].split("(", 1)[1].rstrip(")")
         self.assertEqual((ADR_README.parent / link).resolve(), ADR26.resolve())
         code, out = run("flowy-adr", "list", "--all", cwd=ROOT)
