@@ -279,7 +279,7 @@ class ModelTest(unittest.TestCase):
         fdir = pathlib.Path("/tmp/features/f")
         script = str(ROOT / "bin" / "flowy-state")
         with mock.patch.object(agterm.subprocess, "run") as run:
-            for cmd in ("need", "stage", "done", "--help", ""):
+            for cmd in ("need", "stage", "--help", ""):
                 with self.subTest(cmd=cmd), self.assertRaises(ValueError):
                     agterm.run_flowy_state(fdir, cmd, "x")
             run.assert_not_called()

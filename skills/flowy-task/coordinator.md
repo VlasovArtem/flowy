@@ -20,8 +20,10 @@ Check every `left` line: a file that is task work means the plan's Files table i
 ## 0. Read
 CLAUDE.md, {{TASK_DIR}}/0_plan.md, the AC section of {{FEATURE_DIR}}/0_specs.md. Do not read files over 300 lines whole; read slices.
 
+On a continue (a `Continue:` block near the end of this brief), after phase 1 go to the first unfinished step and skip the finished phases: no RED run over finished code, no second PR.
+
 ## 1. Branch
-`~/git/flowy/bin/flowy-task-step branch --task-dir {{TASK_DIR}} --repo <this session's working directory> --branch {{BRANCH}}` (fetches, creates the branch from `origin/{{BASE}}` (a stacked base is the dependency's pushed branch, or the feature branch `epic/<feature>`; stacking wins), sets stage `implementation` and the session; `BRANCH-BLOCKED` sets `blocked`, exit 1). On `BRANCH-BLOCKED`, stop and keep the recorded reason (do not overwrite it). You correct only the checkout of this session, then retry through the `flowy-task-step branch` wrapper. When the cause is metadata (`state.json`, a plan field you may not edit, `flowy.yaml`), report BLOCKED with the recorded reason: the developer or orchestrator corrects it. Never hand-edit `state.json`. The task branch must differ from the base and the workspace's base and integration branches; a stacked task keeps its own branch and only its base is the dependency. Never create the branch or run `git push` yourself to get past a block. Tracked changes in the working tree → `QUESTION`, do not stash.
+`~/git/flowy/bin/flowy-task-step branch --task-dir {{TASK_DIR}} --repo <this session's working directory> --branch {{BRANCH}}` (fetches, creates the branch from `origin/{{BASE}}` (a stacked base is the dependency's pushed branch, or the feature branch `epic/<feature>`; stacking wins), sets stage `implementation` and the session; `BRANCH-BLOCKED` sets `blocked`, exit 1). On `BRANCH-BLOCKED`, stop and keep the recorded reason (do not overwrite it). You correct only the checkout of this session, then retry through the `flowy-task-step branch` wrapper. When the cause is metadata (`state.json`, a plan field you may not edit, `flowy.yaml`), report BLOCKED with the recorded reason: the developer or orchestrator corrects it. Never hand-edit `state.json`. The task branch must differ from the base and the workspace's base and integration branches; a stacked task keeps its own branch and only its base is the dependency. Never create the branch or run `git push` yourself to get past a block. Tracked changes in the working tree → `QUESTION`, do not stash. Exception: on a continue (a `Continue:` block near the end of this brief) they are prior work of this task: keep them.
 
 ## 2. Implementer
 `FLOWY_TASK_DIR={{TASK_DIR}} ~/git/flowy/bin/flowy-spawn --name implementer --role implementer --step implement --profile implementer --brief <filled implementer.md>`
@@ -55,5 +57,7 @@ The PR targets `{{BASE}}`, which is the feature branch `epic/<feature>` for a ta
 
 ## Never
 Merge, force-push, rebase shared branches, push to the base or integration branch, touch tags, or post PR comments.
+
+{{CONTINUE_NOTE}}
 
 {{DEV_NOTE}}

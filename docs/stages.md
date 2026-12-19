@@ -43,7 +43,9 @@ Set with `flowy-state <dir> task <n> stage=<name>` or `flowy-task-step state --t
 | `stalled` | the session behind an active task is gone | `sync` (agterm liveness) or the `SessionEnd` hook through `stall-branch`; never the `Stop` hook |
 | `closed` | decided not to do it | `flowy-state close [--task <n>]` |
 
-`stalled` applies to active tasks only (`implementation`, `ai-review`).
+`stalled` applies to active tasks only (`implementation`, `ai-review`). While the coordinator of such a task runs (its recorded session is live, or `.run/coordinator.pid` names a live process), `sync` proposes no `failed`, `pr-review` or `stalled` for it.
+
+A start (board `s` or `START`) accepts `todo`, `implementation`, `ai-review`, `blocked`, `failed` and `stalled`, never while a coordinator of the task runs or a `q-<n>-<k>` need of it is open. A started task (an attempt counted, or a stage other than `todo`) is continued in a new session with nothing reset ([ADR 0030](adr/0030-continue-started-tasks-in-a-new-session.md)). `pr-review`, `testing`, `release-ready`, `merged`, `released` and `closed` are refused.
 
 `testing` and `release-ready` are notes for the developer: they no longer count towards the feature's `release-ready` (only `merged` and `released` do). `closed` tasks are ignored when the feature stage is derived.
 
@@ -55,7 +57,7 @@ What `sync` does with a task, by its local stage and the state of its PR:
 |---|---|---|
 | open | `blocked`, `failed`, `stalled` | stage and note preserved |
 | open | `ai-review` | preserved; a dead session still gives `stalled` |
-| open | `todo`, `implementation` | `pr-review` |
+| open | `todo`, `implementation` | `pr-review`; `implementation` with a running coordinator is preserved |
 | open | `testing`, `release-ready`, `pr-review` | unchanged |
 | merged | any but `merged`, `released`, `closed` | `merged`, over local stages and liveness |
 | closed unmerged | any but `merged`, `released`, `closed` | `failed`, over local stages and liveness; an already `failed` task keeps its note |

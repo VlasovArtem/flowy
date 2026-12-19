@@ -678,6 +678,22 @@ def pr_number(pr):
     return m.group(2) if m else str(pr)
 
 
+def coordinator_running(fdir, n, session, live):
+    """The task's recorded session is live, or its headless coordinator.pid names a live process."""
+    if live is not None and session and str(session).upper() in live:
+        return True
+    try:
+        pid = int((fdir / "tasks" / str(n) / ".run" / "coordinator.pid").read_text().strip())
+        if pid <= 0:
+            return False
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except (OSError, OverflowError, ValueError):
+        return False
+    return True
+
+
 def sync_feature(fdir, task_id=None, pr_states=None):
     path = fdir / "state.json"
     if not path.exists():
@@ -713,6 +729,8 @@ def sync_feature(fdir, task_id=None, pr_states=None):
             continue
         if pr_state == "MERGED":
             proposed[n] = ("merged", None)
+        elif stage in ("implementation", "ai-review") and coordinator_running(fdir, n, session, live):
+            continue  # it is at work (also on a continued task): no failed, pr-review or stalled
         elif pr_state == "CLOSED":
             if stage != "failed":  # an already failed task keeps its own note
                 proposed[n] = ("failed", f"PR #{pr_number(t['pr'])} closed unmerged")

@@ -13,6 +13,7 @@ import board_model
 
 ROOT = agterm.ROOT
 DEAD = "exited without status, see coordinator.log"
+CLOSED_NOTE_RE = re.compile(r"PR #\S+ closed unmerged")  # the note `flowy-state sync` writes
 
 
 def run_dir(task_dir: pathlib.Path) -> pathlib.Path:
@@ -121,14 +122,20 @@ def _worktree(task_dir: pathlib.Path, env: dict) -> tuple[str, str]:
 
 
 def _launch(st: dict, n: int, feature_dir: pathlib.Path, task_dir: pathlib.Path, payload: dict) -> str:
-    """Resolve branch/base/review, pick the folder (worktree or checkout), fill the brief, clear a stale pr,
-    start the coordinator.
+    """Resolve branch/base/review, clear a closed pr, pick the folder (worktree or checkout), fill the brief,
+    start the coordinator. A started task is continued: nothing is reset, only the dead session's traces go.
 
     Returns the error, or "" when the coordinator runs and its pid is recorded."""
     branch, base, review = _resolve(st, n, feature_dir)
     if not branch:
         return f"no branch for task {n}"
     env = {**os.environ, "FLOWY_WS": st["_ws"], "FLOWY_TASK_DIR": str(task_dir)}
+    task = (st.get("tasks") or {}).get(str(n)) or {}
+    # before the worktree step, which can overwrite the note
+    if task.get("pr") and CLOSED_NOTE_RE.fullmatch(str(task.get("note") or "")):
+        cleared = agterm.run_flowy_state(feature_dir, "task", str(n), "pr=")
+        if cleared.returncode != 0:
+            return f"could not clear the closed pr: {(cleared.stderr or '').strip()}"
     if payload.get("worktree", True):
         run_in = "worktree"
         cwd, error = _worktree(task_dir, env)
@@ -151,19 +158,30 @@ def _launch(st: dict, n: int, feature_dir: pathlib.Path, task_dir: pathlib.Path,
     counted = agterm.run_flowy_state(feature_dir, "attempt", str(n))
     if counted.returncode != 0:
         return (counted.stderr or "").strip() or f"attempt failed (exit {counted.returncode})"
+    if (run / "questions.md").exists():  # the gone session's question: kept, and named in the continue block
+        (run / "questions.md").replace(run / "questions.prev.md")
+    noted = subprocess.run([str(ROOT / "bin" / "flowy-task-step"), "continue-note", "--task-dir", str(task_dir)],
+                           capture_output=True, text=True, timeout=60, env=env)
+    if noted.returncode != 0:
+        return (noted.stderr or "").strip() or f"continue-note failed (exit {noted.returncode})"
+    continue_note = noted.stdout.strip()
     done = subprocess.run([str(skill / "scripts" / "fill.sh"), str(skill / "coordinator.md"), str(brief),
                            f"TASK_DIR={task_dir}", f"FEATURE_DIR={feature_dir}", f"N={n}", f"BRANCH={branch}",
                            f"BASE={base}", f"REVIEW={review}", "ORCH=headless",
                            f"ATTEMPT={counted.stdout.strip()}",
+                           f"CONTINUE_NOTE={continue_note}",
                            # last: fill.sh replaces in order, so {{KEY}} inside the text stays literal
                            f"DEV_NOTE={_dev_note((payload.get('text') or '').strip())}"],
                           capture_output=True, text=True, timeout=60, env=env)
     if done.returncode != 0:
         return (done.stderr or "").strip() or f"fill.sh failed (exit {done.returncode})"
-    if ((st.get("tasks") or {}).get(str(n)) or {}).get("pr"):  # a failed/stalled restart: the old PR is closed
-        cleared = agterm.run_flowy_state(feature_dir, "task", str(n), "pr=")
-        if cleared.returncode != 0:
-            return f"could not clear the stale pr: {(cleared.stderr or '').strip()}"
+    for name in ("status", "coordinator.pid"):
+        (run / name).unlink(missing_ok=True)
+    if continue_note:
+        for args in (("task", str(n), "session="), ("done", f"task-{n}")):
+            closed = agterm.run_flowy_state(feature_dir, *args)
+            if closed.returncode != 0:
+                return f"could not close the old session's records: {(closed.stderr or '').strip()}"
     argv = [str(ROOT / "bin" / "flowy-spawn"), "--headless", "--cwd", cwd, "--name",
             f"{st.get('feature') or feature_dir.name}#{n}", "--role", "coordinator", "--step", "task-coordinator",
             "--profile", "coordinator", "--brief", str(brief)]
