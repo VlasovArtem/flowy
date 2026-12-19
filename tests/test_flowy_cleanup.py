@@ -449,12 +449,11 @@ class ExecuteCliTest(ExecuteCase):
         r = self.cli("--expect", self.dry_hash())
         self.assertEqual(0, r.returncode, r.stdout + r.stderr)
         self.assertNotIn("feature/F/1", self.heads())
-        # remote deletion is not implemented yet: reported as skipped, never as done
-        self.assertEqual(sha, self.git("rev-parse", "refs/heads/feature/F/1", cwd=self.origin))
-        results = {e["kind"]: e["result"] for e in self.log_lines()}
-        self.assertEqual({"local_branch": "deleted", "remote_branch": "skipped"}, results)
+        self.assertEqual("", self.git("for-each-ref", "refs/heads/feature/F/1", cwd=self.origin))
+        results = {e["kind"]: (e["result"], e["sha"]) for e in self.log_lines()}
+        self.assertEqual({"local_branch": ("deleted", sha), "remote_branch": ("deleted", sha)}, results)
         self.assertRegex(r.stdout, r"deleted .*local_branch feature/F/1")
-        self.assertRegex(r.stdout, r"skipped .*remote_branch feature/F/1")
+        self.assertRegex(r.stdout, r"deleted .*remote_branch feature/F/1")
 
     def test_rerun_reports_nothing_left(self):
         self.merged_task(1)
@@ -825,7 +824,7 @@ class RemoteTest(ExecuteCase):
 
         planned, results = self.run_cleanup(delete_remote_branch=True)
         self.assertEqual(None, planned.items[-1].task, "task branches come first")
-        self.assertEqual("deleted", results["1", "remote_branch"].result, results)
+        self.assertEqual("gone", results["1", "remote_branch"].result, results)
         self.assertEqual("deleted", results[None, "remote_branch"].result, results)
         self.assertNotIn("epic/F", self.origin_heads())
         self.assertIn(self.base, self.origin_heads())

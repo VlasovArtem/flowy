@@ -33,6 +33,8 @@ FINISHED_STAGES = (*CLEANED_STAGES, "closed")
 REPO_RE = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 OID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 STACKED_LATE = "stacked PR merged after its base"
+# GitHub deletes a ref given the zero afterOid, and only while it still points at beforeOid
+UPDATE_REFS = "mutation($input: UpdateRefsInput!) { updateRefs(input: $input) { clientMutationId } }"
 AGENT_VARS = ("FLOWY_AGENT_SESSION", "CLAUDECODE", "CODEX_SANDBOX", "CODEX_THREAD_ID")
 GITHUB_TOKEN_RE = re.compile(r"\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+")
 
@@ -85,6 +87,7 @@ class Plan:
     errors: list = field(default_factory=list)  # one sanitized reason per failed call
     disposable: list = field(default_factory=list)  # ignored files the automatic pass may delete
     sessions: dict = field(default_factory=dict)  # {task: the recorded session at plan time}
+    repo: str = ""  # OWNER/NAME on GitHub
 
 
 @dataclass
@@ -363,6 +366,12 @@ class Facts:
                 self.fail("branch protection read", "unexpected output")
             return sha, protected
         return self._cached(("remote", branch), read)
+
+    def node_id(self):
+        ok, out, err = self.deps.gh(["api", f"repos/{self.repo}", "--jq", ".node_id"])
+        if not ok or not out.strip():
+            self.fail("repo id read", err)
+        return out.strip()
 
     def has_open_pr(self, branch):
         def read():
@@ -688,7 +697,10 @@ def _branch_item(ctx, n, task, kind):
             return item
         _check_not_protected(ctx, branch)
         number, data = _merged_pr(facts, branch, task.get("pr"))
-        _check_base_chain(ctx, number, data)
+        if n is not None:
+            _check_base_chain(ctx, number, data)
+        elif data.get("baseRefName") != ctx["base"]:
+            raise Blocked(f"PR #{number} base {data.get('baseRefName')} is not {ctx['base']}")
         if not facts.contains(data["headRefOid"], number, item.sha):
             raise Blocked(f"the branch tip is not contained in the head of PR #{number}")
         item.action = "delete"
@@ -698,6 +710,21 @@ def _branch_item(ctx, n, task, kind):
 
 
 # the plan
+
+def _feature_items(ctx, st, kinds):
+    """The items of the feature branch, none until its PR is merged (AC-9); a failed PR read blocks them."""
+    branch, facts = ctx["feature_branch"], ctx["facts"]
+    if not kinds or st.get("branch") != branch or not st.get("pr"):
+        return []
+    try:
+        if facts.pr(_pr_number(facts.repo, st["pr"])).get("state") != "MERGED":
+            return []
+    except Blocked:
+        pass  # each item reads the same cached answer and reports it
+    # the feature branch is protected from task cleanup only
+    own = dict(ctx, protected=ctx["reserved"])
+    return [_branch_item(own, None, {"branch": branch, "pr": st["pr"]}, kind) for kind in kinds]
+
 
 def _yq(path, *args):
     try:
@@ -743,14 +770,17 @@ def _git_names(fdir, facts):
 def _context(fdir, st, facts):
     feature_branch = f"epic/{st.get('feature') or fdir.name}"
     ctx = {"fdir": fdir, "tasks": st.get("tasks") or {}, "facts": facts, "git_error": "",
-           "protected": set(), "targets": {feature_branch}, "released": set(), "live": _live(facts.deps)}
+           "protected": set(), "reserved": set(), "targets": {feature_branch}, "released": set(),
+           "feature_branch": feature_branch, "base": None, "live": _live(facts.deps)}
     try:
         base, integration = _git_names(fdir, facts)
     except Blocked as e:
         ctx["git_error"] = str(e)
         return ctx
+    ctx["base"] = base
     ctx["targets"].add(base)
-    ctx["protected"] = {str(n).casefold() for n in (base, integration, "main", st.get("branch")) if n}
+    ctx["reserved"] = {str(n).casefold() for n in (base, integration, "main") if n}
+    ctx["protected"] = ctx["reserved"] | {str(n).casefold() for n in (st.get("branch"),) if n}
     return ctx
 
 
@@ -794,8 +824,9 @@ def plan(fdir, st, settings, deps, previous=None):
                 item.action = "blocked"
                 item.reason = f"the worktree of task {keeper} is kept" if keeper is not None else busy
             items.append(item)
+    items.extend(_feature_items(ctx, st, kinds))  # after the task branches
     return Plan(items, list(settings.warnings), _digest(items, settings), facts.failed, list(facts.errors),
-                list(settings.disposable), {n: _session(task) for n, task in tasks})
+                list(settings.disposable), {n: _session(task) for n, task in tasks}, facts.repo)
 
 
 def _printable(text):
@@ -880,6 +911,13 @@ def _busy_now(fdir, n, task, live_sessions, session):
     return _agent_reason(live_state(fdir, n, task, live_sessions))
 
 
+def _branch_busy(fdir, item, deps, session):
+    """`_busy_now` for a branch item; the feature branch belongs to no task."""
+    if item.task is None:
+        return ""
+    return _busy_now(fdir, item.task, _task_record(fdir, item.task), _live(deps), session)
+
+
 def _delete_local_branch(fdir, item, deps, session):
     """(result, error) of one compare-and-delete; `update-ref` does not refuse a checked-out branch."""
     try:
@@ -888,7 +926,7 @@ def _delete_local_branch(fdir, item, deps, session):
             return "gone", ""
         if item.target.casefold() in facts.checked_out():
             return "skipped", "checked out in a worktree"
-        busy = _busy_now(fdir, item.task, _task_record(fdir, item.task), _live(deps), session)
+        busy = _branch_busy(fdir, item, deps, session)
         if busy:
             return "skipped", busy
     except Blocked as e:
@@ -901,8 +939,30 @@ def _delete_local_branch(fdir, item, deps, session):
 
 
 def delete_remote(repo_node_id, branch, sha, gh):
-    """(result, error) of one compare-and-delete of `branch` on GitHub."""
-    return "failed", "not implemented"
+    """(result, error) of one compare-and-delete of `branch` on GitHub; a refusal is never retried."""
+    update = {"repositoryId": repo_node_id,
+              "refUpdates": [{"name": f"refs/heads/{branch}", "beforeOid": sha, "afterOid": "0" * len(sha)}]}
+    body = json.dumps({"query": UPDATE_REFS, "variables": {"input": update}})
+    ok, _, err = gh(["api", "graphql", "--input", "-"], body=body)
+    return ("deleted", "") if ok else ("failed", f"updateRefs failed: {_first_line(err)}")
+
+
+def _delete_remote_branch(fdir, item, repo, deps, session):
+    """(result, error); the branch and the agent are checked again right before the delete."""
+    try:
+        facts = Facts(repo, deps)  # fresh: the plan's answer may be stale
+        remote = facts.remote_branch(item.target)
+        if remote is None:
+            return "gone", ""
+        if remote[1]:
+            return "skipped", "protected on GitHub"
+        busy = _branch_busy(fdir, item, deps, session)
+        if busy:
+            return "skipped", busy
+        node_id = facts.node_id()
+    except Blocked as e:
+        return "failed", str(e)
+    return delete_remote(node_id, item.target, item.sha, deps.gh)
 
 
 def _clear_worktree(item, deps):
@@ -1000,7 +1060,8 @@ def execute(fdir, planned, deps, log, budget=None, auto=False):
         elif item.kind == "local_branch":
             result, error = _delete_local_branch(fdir, item, deps, planned.sessions.get(item.task, ""))
         else:
-            result, error = "skipped", f"deleting a {item.kind} is not supported yet"
+            result, error = _delete_remote_branch(fdir, item, planned.repo, deps,
+                                                  planned.sessions.get(item.task, ""))
         if item.kind == "worktree" and result not in ("deleted", "gone"):
             kept.add(item.task)
         if result != "gone" or error:
