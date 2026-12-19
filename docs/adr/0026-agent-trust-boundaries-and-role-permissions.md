@@ -3,7 +3,7 @@
 Status: Accepted
 Date: 2026-12-17
 Feature: 190_agent-trust-boundaries
-Supersedes: 0019 (in part: the commit scope is read from the approval, not from the live Files table) (narrows ADR 0024) | Superseded by: -
+Supersedes: 0019 (in part: the commit scope is read from the approval, not from the live Files table) (narrows ADR 0024) | Superseded by: 0030 (in part)
 
 ## Context
 flowy feeds text written by other people (tickets, PR comments, linked repos, documents) to sessions that edit code, run Bash, push and reply. The input channels and today's gaps are listed in [trust boundaries](../trust-boundaries.md).

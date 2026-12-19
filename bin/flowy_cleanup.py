@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
-"""Cleanup of merged tasks: settings, safety rules and the dry-run plan (deletes nothing).
+"""Cleanup of merged tasks: settings, safety rules, the dry-run plan and its execution.
 
 A branch is `delete` only when every check passes; anything that cannot be checked is `blocked`."""
 
 from __future__ import annotations
 
+import contextlib
+import datetime
+import fcntl
 import functools
 import hashlib
 import json
+import os
 import pathlib
 import re
 import subprocess
 import sys
+import time
 import urllib.parse
 from dataclasses import asdict, dataclass, field
 
@@ -26,6 +31,8 @@ FINISHED_STAGES = (*CLEANED_STAGES, "closed")
 REPO_RE = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 OID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 STACKED_LATE = "stacked PR merged after its base"
+AGENT_VARS = ("FLOWY_AGENT_SESSION", "CLAUDECODE", "CODEX_SANDBOX", "CODEX_THREAD_ID")
+GITHUB_TOKEN_RE = re.compile(r"\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+")
 
 
 class Refused(Exception):
@@ -144,8 +151,10 @@ def _redact_token_error(error):
     return re.sub(r"(\(exit -?\d+\)):.*", r"\1", str(error), flags=re.S)
 
 
-def make_gh(fdir, run_gh, timeout=None):
-    """gh(argv, body=None) under the owning workspace's token; a token failure is a failed call, redacted."""
+def make_gh(fdir, run_gh, timeout=None, secrets=None):
+    """gh(argv, body=None) under the owning workspace's token; a token failure is a failed call, redacted.
+
+    The token is added to the set `secrets`, for the log to redact."""
     @functools.cache
     def env():
         try:
@@ -161,14 +170,23 @@ def make_gh(fdir, run_gh, timeout=None):
         ok, out, err = run_gh(argv, values, body)
         token = values.get("GH_TOKEN")
         if token:
+            if secrets is not None:
+                secrets.add(token)
             out, err = out.replace(token, "***"), err.replace(token, "***")
         return ok, out, err
     return gh
 
 
+def redact(text, secrets=()):
+    """`text` without URL credentials, GitHub tokens and the values of `secrets`."""
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "***")
+    return GITHUB_TOKEN_RE.sub("***", re.sub(r"://[^/@\s]+@", "://***@", text))
+
+
 def _first_line(text):
-    line = (text.strip().splitlines() or ["no error text"])[0]
-    return re.sub(r"://[^/@\s]+@", "://***@", line)
+    return redact((text.strip().splitlines() or ["no error text"])[0])
 
 
 def _repo_of_url(url):
@@ -555,16 +573,17 @@ def plan(fdir, st, settings, deps, previous=None):
     return Plan(items, list(settings.warnings), _digest(items, settings), facts.failed)
 
 
+def _printable(text):
+    return "".join(c if c.isprintable() else "?" for c in str(text))
+
+
 def render(result):
     """The dry run as text; the last line is `hash <sha256>`."""
-    def clean(text):
-        return "".join(c if c.isprintable() else "?" for c in str(text))
-
-    lines = [f"warning: {clean(w)}" for w in result.warnings]
+    lines = [f"warning: {_printable(w)}" for w in result.warnings]
     for i in result.items:
         owner = f"task {i.task}" if i.task is not None else "feature"
         parts = [i.action, owner, i.kind, i.target, (i.sha or "")[:12]]
-        lines.append(clean(" ".join(p for p in parts if p) + (f": {i.reason}" if i.reason else "")))
+        lines.append(_printable(" ".join(p for p in parts if p) + (f": {i.reason}" if i.reason else "")))
     return "\n".join([*lines, f"hash {result.hash}"])
 
 
@@ -577,16 +596,81 @@ def as_json(result, settings):
 
 def agent_session(env):
     """The variable of `env` that marks an agent session, else None."""
-    return None
+    return next((name for name in AGENT_VARS if env.get(name)), None)
+
+
+@contextlib.contextmanager
+def locked(fdir):
+    """The feature's cleanup lock, never waited for; it is not .state.lock (AC-21, AC-26)."""
+    run = pathlib.Path(fdir) / ".run"
+    run.mkdir(exist_ok=True)
+    with open(run / "cleanup.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused("feature is busy: another cleanup is running")
+        yield
 
 
 def open_log(fdir, secrets=(), auto=False):
-    """log(item, result, error="") appends one line to <fdir>/cleanup.log with `secrets` redacted."""
+    """log(item, result, error="") appends one line to <fdir>/cleanup.log with `secrets` redacted.
+
+    A write failure is a warning: the deletion has happened and is still reported (AC-19)."""
+    path = pathlib.Path(fdir) / "cleanup.log"
+
     def log(item, result, error=""):
-        return None
+        entry = {"ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                 "task": item.task, "kind": item.kind, "target": item.target, "result": result, "sha": item.sha,
+                 "error": error, "auto": auto}
+        entry = {k: redact(v, secrets) if isinstance(v, str) else v for k, v in entry.items()}
+        try:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(entry) + "\n")
+        except OSError as e:
+            print(f"flowy-state: cannot write cleanup.log: {e}", file=sys.stderr)
     return log
 
 
+def _delete_local_branch(item, deps):
+    """(result, error) of one compare-and-delete; `update-ref` does not refuse a checked-out branch."""
+    try:
+        facts = Facts(None, deps)  # fresh: the plan's worktree list may be stale
+        if item.target.casefold() in facts.checked_out():
+            return "skipped", "checked out in a worktree"
+        facts.git("update-ref", "-d", f"refs/heads/{item.target}", item.sha)
+    except Blocked as e:
+        return "failed", str(e)
+    return "deleted", ""
+
+
 def execute(fdir, planned, deps, log, budget=None, auto=False):
-    """Delete what `planned` allows; returns one Result per item. Not implemented yet."""
-    return []
+    """Delete what `planned` allows, logging each action; returns one Result per item handled.
+
+    `fdir` and `auto` are not used here: `log` carries both. `budget` (seconds) stops between items."""
+    deadline = None if budget is None else time.monotonic() + budget
+    results = []
+    for item in planned.items:
+        if deadline is not None and time.monotonic() >= deadline:
+            break
+        if item.action == "gone":
+            results.append(Result(item, "gone"))
+            continue
+        if item.action != "delete":
+            result, error = "skipped", item.reason
+        elif item.kind == "local_branch":
+            result, error = _delete_local_branch(item, deps)
+        else:
+            result, error = "skipped", f"deleting a {item.kind} is not supported yet"
+        log(item, result, error)
+        results.append(Result(item, result, error))
+    return results
+
+
+def render_results(results, secrets=()):
+    """What `execute` did, one line per item."""
+    def line(r):
+        i = r.item
+        owner = f"task {i.task}" if i.task is not None else "feature"
+        parts = [r.result, owner, i.kind, i.target, (i.sha or "")[:12]]
+        return _printable(redact(" ".join(p for p in parts if p) + (f": {r.error}" if r.error else ""), secrets))
+    return "\n".join(map(line, results)) or "nothing to clean up"
