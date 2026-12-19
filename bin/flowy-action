@@ -1,6 +1,332 @@
 #!/usr/bin/env python3
-"""Run one action of a scripted task (ADR 0033). Not implemented yet."""
-import sys
+"""Run one open action of a scripted task and record exactly one event for it (ADR 0033).
 
-print("flowy-action: not implemented", file=sys.stderr)
-sys.exit(2)
+  flowy-action run <feature dir> <n> <action> --spec <file>
+      Claim the action, start its process, watch it and record its result, or `agent-exited` when there is no
+      valid one. Prints `RECORDED <event id> <type>`, or `NOT-OPEN`, `ALREADY-CLAIMED` or `STOPPED` (the action
+      was closed meanwhile; nothing is recorded), all exit 0. Exit 1: the state lock stayed busy, or the event
+      was refused. Exit 2: bad arguments, spec or task.
+
+The spec is a JSON object, written by the caller outside .run/actions: either `argv`, or `provider`, `model`,
+`effort`, `brief` (a file) and `allow` (claude only); both take `cwd`, `grace` (0-600 s), `role` and `name`.
+`_wrap` is internal: it leads the process group of the agent."""
+import hashlib, json, os, pathlib, re, signal, subprocess, sys, threading, time, uuid
+
+sys.dont_write_bytecode = True
+BIN = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(BIN))  # python3 -I does not add it
+import flowy_events, flowy_flow  # noqa: E402
+from flowy_actions import (ActionError, boot_id, claim, has_exited, is_open, read_result,  # noqa: E402
+                           signal_group, start_time, write_atomic)
+
+ADAPTERS = BIN.parent / "adapters" / "agents"
+COMMON_KEYS = {"cwd", "grace", "role", "name"}
+PROVIDER_KEYS = {"provider", "model", "effort", "brief", "allow"}
+NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,60}")
+POLL = 0.2
+STOP_WAIT = 5
+
+
+def load_spec(path):
+    """The checked spec, with `brief_text`; ActionError before anything is claimed."""
+    def need(condition, problem):
+        if not condition:
+            raise ActionError(f"spec: {problem}")
+
+    path = pathlib.Path(path)
+    for p in (path.absolute(), path.resolve()):
+        need((".run", "actions") not in zip(p.parts, p.parts[1:]), "must not be below .run/actions")
+    try:
+        spec = json.loads(path.read_text())
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ActionError(f"spec: cannot read it: {exc}") from None
+    need(isinstance(spec, dict), "not a JSON object")
+    unknown = set(spec) - COMMON_KEYS - PROVIDER_KEYS - {"argv"}
+    need(not unknown, f"unknown key {' '.join(sorted(unknown))}")
+    need(("argv" in spec) != ("provider" in spec), "needs either argv or provider")
+
+    def strings(value):
+        return isinstance(value, list) and all(isinstance(s, str) and "\0" not in s for s in value)
+
+    grace = spec.setdefault("grace", 30)
+    need(type(grace) is int and 0 <= grace <= 600, "grace: not an integer 0-600")
+    for key in ("name", "role"):
+        need(key not in spec or isinstance(spec[key], str) and NAME_RE.fullmatch(spec[key]),
+             f"{key}: use 1-60 of A-Za-z0-9._-")
+    cwd = spec.setdefault("cwd", os.getcwd())
+    need(isinstance(cwd, str) and os.path.isdir(cwd), "cwd: not a directory")
+    spec["cwd"] = os.path.realpath(cwd)
+    spec["brief_text"] = ""
+    if "argv" in spec:
+        extra = set(spec) & PROVIDER_KEYS
+        need(not extra, f"{' '.join(sorted(extra))}: only with provider")
+        need(strings(spec["argv"]) and spec["argv"], "argv: not a list of strings")
+        return spec
+    provider = spec["provider"]
+    need(isinstance(provider, str) and re.fullmatch(r"[a-z0-9]+", provider) and (ADAPTERS / provider).is_file(),
+         "provider: no such adapter")
+    for key in ("model", "effort"):
+        need(isinstance(spec.setdefault(key, ""), str), f"{key}: not a string")
+    need(strings(spec.setdefault("allow", [])), "allow: not a list of strings")
+    need(provider == "claude" or not spec["allow"], "allow: claude only")
+    need(isinstance(spec.get("brief"), str), "brief: missing")
+    try:
+        spec["brief_text"] = pathlib.Path(spec["brief"]).read_text()
+    except (OSError, ValueError) as exc:
+        raise ActionError(f"spec: cannot read the brief: {exc}") from None
+    need(not re.search(r"^OUTPUT:", spec["brief_text"], re.M), "brief: it already has an OUTPUT: line")
+    return spec
+
+
+def footer(kind, result):
+    """What the agent is told about its result file, with the types of this kind of action."""
+    schema = json.loads(flowy_events.SCHEMA_PATH.read_text())
+    required = {rule["if"]["properties"]["type"]["const"]: rule["then"]["properties"]["data"].get("required", [])
+                for rule in schema["allOf"] if "data" in rule["then"].get("properties", {})}
+    types = "\n".join(f"- {t}: " + (f"data needs {', '.join(required[t])}" if required.get(t) else "data may be {}")
+                      for t in flowy_flow.RESULTS[kind])
+    return ("---\nDo this one job. When it is finished, write one JSON object "
+            '{"type": "...", "data": {...}} with no other keys to the result file below, then stop.\n'
+            f"Result file: {result}\nEvery text value is one line. Allowed types:\n{types}\nOUTPUT: {result}\n")
+
+
+def prepare(fdir, n, held, spec):
+    """Write the brief and the launch line; returns (command, environment) and adds the ledger row."""
+    folder, kind = held["folder"], held["action"]["kind"]
+    task_dir, brief, result = fdir / "tasks" / n, folder / "brief.md", folder / "result.json"
+    text = spec["brief_text"].rstrip("\n")
+    brief.write_text((text + "\n\n" if text else "") + footer(kind, result))
+    env = dict(os.environ, FLOWY_TASK_DIR=str(task_dir), FLOWY_STEP=kind, FLOWY_SPAWN=held["spawn"],
+               FLOWY_AGENT_SESSION="1", FLOWY_STATE_HOOK="off", FLOWY_RESULT=str(result))
+    provider, session_id, log_root = "exec", "", ""
+    if "argv" in spec:
+        command = spec["argv"]
+    else:
+        provider = spec["provider"]
+        session = str(uuid.uuid4())
+        allow = spec["allow"] + ([f"Write(/{result})"] if provider == "claude" else [])
+        r = subprocess.run([str(ADAPTERS / provider), str(brief), spec["model"], spec["effort"], *allow],
+                           env=dict(env, FLOWY_HEADLESS="1", FLOWY_CLAUDE_HEADLESS="1", FLOWY_CLAUDE_RESUME="",
+                                    FLOWY_CLAUDE_SESSION_ID=session),
+                           cwd=spec["cwd"], capture_output=True, text=True, timeout=60)
+        if r.returncode or not r.stdout.strip():
+            raise OSError(f"adapter {provider} failed: {r.stderr.strip()}")
+        (folder / "launch.sh").write_text(r.stdout)
+        command = ["bash", str(folder / "launch.sh")]
+        if provider == "claude":
+            session_id = session
+        log_root = {"codex": os.environ.get("CODEX_HOME", ""), "agy": os.environ.get("HOME", "")}.get(provider, "")
+    # the ledger of flowy-spawn (ADR 0007), with the same keys
+    row = {"spawn": held["spawn"], "name": spec.get("name", kind), "step": kind, "role": spec.get("role", kind),
+           "provider": provider, "model": spec.get("model", ""), "started": int(time.time()), "cwd": spec["cwd"],
+           "brief_sha256": hashlib.sha256(brief.read_bytes().rstrip(b"\n")).hexdigest(), "log_root": log_root}
+    if session_id:
+        row["session_id"] = session_id
+    with open(task_dir / ".run" / "sessions.jsonl", "a") as f:
+        f.write(json.dumps(row) + "\n")
+    return command, env
+
+
+def start_wrapper(folder, command, env, cwd):
+    """The wrapper, leader of a new group; it starts the command only after `go`."""
+    with open(folder / "output.log", "ab") as log:
+        return subprocess.Popen([sys.executable, "-I", str(BIN / "flowy-action"), "_wrap", str(folder), *command],
+                                stdin=subprocess.PIPE, stdout=log, stderr=log, cwd=cwd, env=env,
+                                start_new_session=True)
+
+
+def go(wrapper):
+    try:
+        wrapper.stdin.write(b"go\n")
+        wrapper.stdin.flush()
+    except OSError:
+        pass  # the wrapper is gone: watch sees it
+
+
+def wrap(folder, command):
+    """Lead the group: record who we are, wait for go, run the command, stay until the group is stopped."""
+    # a handler, not SIG_IGN, which the command would inherit
+    signal.signal(signal.SIGTERM, lambda *_: None)
+    pid = os.getpid()
+    write_atomic(folder / "proc.json", json.dumps({"pid": pid, "boot": boot_id(), "started": start_time(pid)}))
+    if sys.stdin.buffer.readline().strip() != b"go":
+        return
+    waiter = None
+    try:
+        child = subprocess.Popen(command, stdin=subprocess.DEVNULL)
+    except (OSError, ValueError) as exc:
+        print(f"flowy-action: cannot start: {exc}", file=sys.stderr, flush=True)
+        write_atomic(folder / "exit", "127\n")
+    else:
+        waiter = threading.Thread(target=lambda: write_atomic(folder / "exit", f"{child.wait()}\n"), daemon=True)
+        waiter.start()
+    sys.stdin.buffer.read()  # ends only when the launcher is dead
+    signal_group(os.getpgrp(), signal.SIGTERM)
+    if waiter:
+        waiter.join(STOP_WAIT)
+    signal_group(os.getpgrp(), signal.SIGKILL)
+
+
+class Result:
+    """The result file of an action; the first valid read is kept."""
+
+    def __init__(self, fdir, n, held):
+        self.fdir, self.n, self.held = fdir, n, held
+        self.path = held["folder"] / "result.json"
+        self.seen = self.pending = self.accepted = None
+
+    def poll(self):
+        """Read the file when it changed and ask flowy-state; a busy lock is asked again."""
+        if self.accepted:
+            return
+        try:
+            st = os.lstat(self.path)
+        except OSError:
+            st = None
+        key = st and (st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns)
+        if key != self.seen:
+            self.seen = key
+            value = read_result(self.path)
+            kind = self.held["action"]["kind"]
+            # checked first, so that an agent cannot report agent-exited
+            self.pending = value if value and value["type"] in flowy_flow.RESULTS[kind] else None
+        if not self.pending:
+            return
+        event = envelope(self.fdir, self.n, self.held, self.pending["type"], self.pending["data"])
+        code = state_event(self.fdir, "--check", event).returncode
+        if code == 0:
+            self.accepted, self.pending = self.pending, None
+            write_atomic(self.held["folder"] / "accepted.json", json.dumps(self.accepted))
+        elif code != 2:  # 2: lock busy, so not known yet
+            self.pending = None
+
+
+def watch(fdir, n, held, wrapper, result, grace):
+    """Wait for the end of the action; returns "closed", "timeout" or "done"."""
+    deadline = time.monotonic() + held["action"]["timeout"]
+    grace_end, next_open = None, 0
+    while True:
+        result.poll()
+        if (held["folder"] / "exit").exists() or has_exited(wrapper.pid):
+            result.poll()  # it may have been written just before the exit
+            return "done"
+        now = time.monotonic()
+        if now >= next_open:
+            if not is_open(fdir, n, held["action"]["id"]):
+                return "closed"
+            next_open = now + 1
+        if result.accepted:
+            grace_end = grace_end or now + grace
+            if now >= min(grace_end, deadline):
+                return "done"
+        elif now >= deadline:
+            return "timeout"
+        time.sleep(POLL)
+
+
+def stop_group(wrapper, folder):
+    """TERM, up to 5 seconds for the command to end, KILL; only then is the leader reaped."""
+    if signal_group(wrapper.pid, signal.SIGTERM):
+        end = time.monotonic() + STOP_WAIT
+        while time.monotonic() < end and not (folder / "exit").exists() and signal_group(wrapper.pid, 0):
+            time.sleep(0.05)
+        signal_group(wrapper.pid, signal.SIGKILL)
+    wrapper.wait()
+    try:
+        wrapper.stdin.close()
+    except OSError:
+        pass
+
+
+def envelope(fdir, n, held, type_, data):
+    action = held["action"]["id"]
+    return {"v": "1.1", "id": flowy_events.action_event_id(n, held["attempt"], action), "feature": fdir.name,
+            "task": n, "attempt": held["attempt"], "type": type_,
+            "producer": {"role": "launcher", "session": held["spawn"]},
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "action": action, "data": data}
+
+
+def state_event(fdir, *flags_and_event):
+    *flags, event = flags_and_event
+    return subprocess.run([str(BIN / "flowy-state"), str(fdir), "event", *flags, json.dumps(event)],
+                          capture_output=True, text=True)
+
+
+def exit_code(folder):
+    try:
+        return int((folder / "exit").read_text())
+    except (OSError, ValueError):
+        return -1
+
+
+def record(fdir, n, held, type_, data, extra=None):
+    """Record the event of the action; `extra` is more `agent-exited` data. Returns the exit status."""
+    if type_ == "agent-exited":
+        data = dict(data, **(extra or {}))
+    event = envelope(fdir, n, held, type_, data)
+    for delay in (0.5, 1, 2, None):
+        r = state_event(fdir, event)
+        if r.returncode != 2 or delay is None:
+            break
+        time.sleep(delay)
+    if r.returncode == 0:
+        print(f"RECORDED {event['id']} {type_}")
+        return 0
+    if r.returncode != 2:
+        if not is_open(fdir, n, held["action"]["id"]):
+            print("STOPPED")
+            return 0
+        if type_ != "agent-exited":  # refused for its content
+            return record(fdir, n, held, "agent-exited", {"code": exit_code(held["folder"])}, extra)
+    print(f"flowy-action: event not recorded: {r.stderr.strip()}", file=sys.stderr)
+    return 1
+
+
+def run(fdir, n, action_id, spec_path):
+    spec = load_spec(spec_path)
+    held = claim(fdir, n, action_id, spec.get("name"))
+    if isinstance(held, str):
+        print(held)
+        return 0
+    try:
+        command, env = prepare(fdir, n, held, spec)
+        wrapper = start_wrapper(held["folder"], command, env, spec["cwd"])
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"flowy-action: cannot start: {exc}", file=sys.stderr)
+        return record(fdir, n, held, "agent-exited", {"code": -1})
+    result = Result(fdir, n, held)
+    try:
+        go(wrapper)
+        end = watch(fdir, n, held, wrapper, result, spec["grace"])
+    finally:
+        stop_group(wrapper, held["folder"])
+    if end == "closed":
+        print("STOPPED")
+        return 0
+    if result.accepted:
+        return record(fdir, n, held, result.accepted["type"], result.accepted["data"])
+    if result.pending:  # valid or not is unknown: leave it for a later repair
+        print("flowy-action: lock busy, the result was not checked", file=sys.stderr)
+        return 1
+    data = {"code": exit_code(held["folder"])}
+    if end == "timeout":
+        data["timeout"] = True
+    return record(fdir, n, held, "agent-exited", data)
+
+
+def main(argv):
+    if len(argv) >= 3 and argv[0] == "_wrap":
+        wrap(pathlib.Path(argv[1]), argv[2:])
+        return 0
+    if len(argv) != 6 or argv[0] != "run" or argv[4] != "--spec":
+        print("usage: flowy-action run <feature dir> <n> <action> --spec <file>", file=sys.stderr)
+        return 2
+    try:
+        return run(pathlib.Path(argv[1]).resolve(), argv[2], argv[3], argv[5])
+    except ActionError as exc:
+        print(f"flowy-action: {exc}", file=sys.stderr)
+        return exc.code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

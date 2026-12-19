@@ -1,0 +1,159 @@
+"""One process per open action of a scripted task (ADR 0033): claim, process record, result file.
+
+Used by flowy-action. An action's files are in <feature>/tasks/<n>/.run/actions/<action id>/. What an agent
+writes there is data: it is checked, never run."""
+import contextlib, fcntl, json, math, os, pathlib, signal, stat, subprocess, sys, time
+
+import flowy_events
+
+MAX_RESULT = 16384
+
+
+class ActionError(Exception):
+    """The command cannot run; `code` is its exit status."""
+
+    def __init__(self, message, code=2):
+        super().__init__(message)
+        self.code = code
+
+
+def write_atomic(path, text):
+    """Files that others read are written as tmp plus rename."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
+def action_dir(fdir, n, action_id):
+    return fdir / "tasks" / n / ".run" / "actions" / action_id
+
+
+@contextlib.contextmanager
+def state_lock(fdir):
+    """The lock of flowy-state, with its timeout."""
+    try:
+        timeout = float(os.environ.get("FLOWY_STATE_LOCK_TIMEOUT", "5"))
+    except ValueError:
+        timeout = 5.0
+    if not math.isfinite(timeout) or timeout < 0:
+        timeout = 5.0
+    deadline = time.monotonic() + timeout
+    with open(fdir / ".state.lock", "w") as lock:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ActionError("lock busy", 1) from None
+                time.sleep(0.05)
+        yield
+
+
+def read_task(fdir, n):
+    try:
+        return json.loads((fdir / "state.json").read_text())["tasks"].get(n)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise ActionError(f"cannot read state.json of {fdir}: {exc}") from None
+
+
+def claim(fdir, n, action_id, name=None):
+    """Claim an open action. Returns "NOT-OPEN", "ALREADY-CLAIMED" or the claim: a dict with the locked
+    descriptor `fd` (hold it for the life of the process; it is not inherited), `folder`, `action`, `attempt`
+    and `spawn`. The id is compared with the open actions before a path is built from it."""
+    if not (fdir / "state.json").is_file():
+        raise ActionError(f"no state.json in {fdir}")
+    with state_lock(fdir):
+        task = read_task(fdir, n)
+        if not isinstance(task, dict):
+            raise ActionError(f"task {n} is not registered")
+        action = flowy_events.open_action(task, action_id)
+        if action is None:
+            return "NOT-OPEN"
+        folder = action_dir(fdir, n, action["id"])
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        folder.chmod(0o700)
+        try:
+            fd = os.open(folder / "claim.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            return "ALREADY-CLAIMED"
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        attempt = task.get("attempt", 0)
+        spawn = f"{name or action['kind']}-{action['id']}"
+        os.write(fd, json.dumps({"task": n, "attempt": attempt, "action": action["id"], "spawn": spawn}).encode())
+    return {"fd": fd, "folder": folder, "action": action, "attempt": attempt, "spawn": spawn}
+
+
+def is_open(fdir, n, action_id):
+    """Read without the lock (state writes are atomic); an unreadable state decides nothing."""
+    try:
+        task = read_task(fdir, n)
+    except ActionError:
+        return True
+    return isinstance(task, dict) and flowy_events.open_action(task, action_id) is not None
+
+
+def boot_id():
+    try:
+        return pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        return subprocess.run(["sysctl", "-n", "kern.bootsessionuuid"], capture_output=True, text=True).stdout.strip()
+
+
+def start_time(pid):
+    """When the process started, as text that only has to compare equal; "" when it is gone."""
+    if sys.platform.startswith("linux"):
+        try:
+            return pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+        except (OSError, IndexError):
+            return ""
+    env = dict(os.environ, LC_ALL="C", TZ="UTC")
+    return subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], env=env,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def signal_group(pgid, sig):
+    """Signal a process group; False when nothing is left of it."""
+    try:
+        os.killpg(pgid, sig)
+    except (ProcessLookupError, PermissionError):  # PermissionError: macOS, only a zombie is left
+        return False
+    return True
+
+
+def has_exited(pid):
+    """True when the child has ended. It is not reaped, so its pid and group stay ours."""
+    if hasattr(os, "waitid"):
+        return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return not out or out.startswith("Z")
+
+
+def read_result(path):
+    """{"type", "data"} of a result file, or None when it is not (yet) valid. Never follows a link or blocks."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        raw = os.read(fd, MAX_RESULT + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if len(raw) > MAX_RESULT:
+        return None
+    try:
+        text = raw.decode().strip()
+        lines = text.split("\n")
+        if len(lines) > 2 and lines[0].startswith("```") and lines[-1].strip() == "```":
+            text = "\n".join(lines[1:-1])
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    if not (isinstance(value, dict) and set(value) == {"type", "data"}
+            and isinstance(value["type"], str) and isinstance(value["data"], dict)):
+        return None
+    return value

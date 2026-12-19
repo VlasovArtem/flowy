@@ -40,6 +40,29 @@ Nothing calls these commands yet: coordinators, the board, hooks and automation 
 - `flowy-state <F> decide <n>` applies the oldest unhandled event to the flow and saves flow, handled id and new actions in one write, then appends a `decision` line; a line a crash left out is added by the next `decide` or `flow-start`. An event whose action is no longer open is marked handled with a `refused` decision line. A blocked or failed flow keeps the flow from before that decision as `before`.
 - `events` does not list the 1.1 events and decision lines of a task with a flow, and `event-done` refuses them.
 
+### Action launcher
+
+`flowy-action run <feature dir> <n> <action> --spec <file>` runs one open action and records exactly one event for it ([ADR 0033](adr/0033-own-action-processes-and-continue-scripted-tasks.md)). Nothing calls it yet. It prints `RECORDED <event id> <type>`, or `NOT-OPEN`, `ALREADY-CLAIMED` (another launcher has the action) or `STOPPED` (the action was closed while it ran; no event), all with exit 0. Exit 1: the state lock stayed busy or the event was refused. Exit 2: bad arguments, spec or task.
+
+The spec is a JSON object written by the caller, outside `.run/actions`. It has either `argv` (a list of strings, run without a shell) or `provider` (an adapter of `adapters/agents/`), `model`, `effort`, `brief` (a file without an `OUTPUT:` line) and `allow` (extra allowed tools, `claude` only). Both forms take `cwd`, `grace` (0-600 seconds, default 30: the time left for a voluntary exit after the result), `role` and `name`. Any other key is refused.
+
+The agent gets the brief with a footer that names the result file and the result types of the action kind, and `FLOWY_TASK_DIR`, `FLOWY_STEP`, `FLOWY_SPAWN` (`<name>-<action id>`), `FLOWY_AGENT_SESSION=1`, `FLOWY_STATE_HOOK=off` and `FLOWY_RESULT`. Each start adds a row to `.run/sessions.jsonl` for cost tracking. The result is one object `{"type", "data"}` in a regular file of at most 16 KiB, optionally in one code fence. The first valid read counts. Without one, the event is `agent-exited` with `code` (the exit code; negative for a signal, -1 when unknown), and `timeout: true` when the action's time limit passed.
+
+The process group of the action is stopped (TERM, KILL 5 seconds later) when it ends, when the action is no longer open, and when the launcher dies.
+
+Files of `tasks/<n>/.run/actions/<action id>/` (mode 0700):
+
+| File | Holds |
+|---|---|
+| `claim.json` | task, attempt, action, spawn. Created once; the launcher holds a lock on it while it lives |
+| `brief.md` | the brief the agent got |
+| `launch.sh` | the adapter's launch line (not for `argv`) |
+| `proc.json` | pid, boot id and start time of the wrapper that leads the process group |
+| `exit` | exit code of the command |
+| `output.log` | output of the command |
+| `result.json` | written by the agent |
+| `accepted.json` | the result that counts |
+
 ## Board messages (agterm)
 
 Under agterm the developer answers from the board ([ADR 0017](adr/0017-board-inbox-reply-channel.md)). The asker records a need with `--reply board` and waits with `flowy-msg read`; the board records the answer or request with `flowy-state`, then sends one of these messages. The core runtime asks with AskUserQuestion and sends none.
