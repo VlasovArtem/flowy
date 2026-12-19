@@ -29,7 +29,8 @@ class BoardCase(unittest.IsolatedAsyncioTestCase):
         self._live_snapshot = mock.patch.object(agterm, "live_snapshot", return_value=({}, True))
         self._start_gate = mock.patch.object(headless, "start_gate", return_value="")
         patchers = [self._start_gate, mock.patch.object(agterm, "has_agterm", return_value=False), self._live_snapshot,
-                    mock.patch.object(board.Board, "REFRESH_EVERY", 0), mock.patch.object(board.Board, "SYNC_EVERY", 0)]
+                    mock.patch.object(board.Board, "REFRESH_EVERY", 0), mock.patch.object(board.Board, "SYNC_EVERY", 0),
+                    mock.patch.object(board.Board, "CLEANUP_EVERY", 0)]
         for patcher in patchers:
             patcher.start()
             self.addCleanup(patcher.stop)

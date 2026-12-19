@@ -38,6 +38,7 @@ class Board(App):
     ]
     REFRESH_EVERY = 5
     SYNC_EVERY = 10
+    CLEANUP_EVERY = 60
 
     def __init__(self) -> None:
         super().__init__()
@@ -49,6 +50,7 @@ class Board(App):
         self.show_released = False
         self._loading = False
         self.ticker = board_sync.Ticker()
+        self.cleaner = board_sync.Cleaner()
         self.syncing = False
         self.last_sync: float | None = None  # time.monotonic() of the last finished tick
         self.last_change = ""
@@ -152,6 +154,9 @@ class Board(App):
         self.failures, self.warnings = result.failures, result.warnings
         self.refresh_screens()
         self.action_refresh()
+
+    def on_cleanup_result(self, result: board_sync.CleanupResult) -> None:
+        pass
 
     def note_change(self, fdir: pathlib.Path, text: str) -> None:
         self.feature_changes[fdir] = time.strftime("%H:%M:%S"), text

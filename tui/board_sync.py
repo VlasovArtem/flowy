@@ -143,6 +143,23 @@ def _sync_feature(st: dict, path: str, timeout: int, result: TickResult) -> None
         result.by_feature[st["_dir"]] = changes[-1]
 
 
+@dataclasses.dataclass
+class CleanupResult:
+    failures: list[str] = dataclasses.field(default_factory=list)
+
+
+def run_cleanup_pass(features: list[dict], run, now: float, last: dict | None = None) -> CleanupResult:
+    return CleanupResult()
+
+
+class Cleaner:
+    """The automatic cleanup pass, apart from the sync tick."""
+
+    def try_pass(self, features: list[dict], run=subprocess.run, now: float | None = None):
+        """CleanupResult, None when no workspace is due, or "skipped" while a pass is running."""
+        return None
+
+
 class Ticker:
     """Runs one tick at a time: a Textual worker cannot stop a running thread, so a lock does."""
 
