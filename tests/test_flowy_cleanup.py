@@ -1389,6 +1389,7 @@ class StatusTest(StatusCase):
         self.configure(cleanup=ALL_ON)
         r = self.cli("--expect", self.dry_hash())
         self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertEqual(({"1": "done"}, "done"), self.status(), "--expect records the status itself")
         self.assertEqual(({"1": "done"}, "done"), self.refresh())
         before = self.read_state()["cleanup"]["fingerprint"]
         self.pr(50, "epic/F", self.git("rev-parse", "epic/F"), base=self.base)
@@ -1484,10 +1485,128 @@ class AutoTest(StatusCase):
         self.gh_cfg["fail"] = {"pr view 11": "HTTP 500: boom"}
         (self.fake / "gh.json").write_text(json.dumps(self.gh_cfg))
         self.configure(cleanup={**ALL_ON, "auto": True})
+        logged = len(self.log_lines())
         for _ in range(3):
             self.assertIn(["pr", "view"], [c[:2] for c in run(code=1)])
+        added = self.log_lines()[logged:]
+        self.assertEqual(["local_branch", "remote_branch"], [e["kind"] for e in added], "a new reason is logged once")
+        self.assertTrue(all("HTTP 500" in e["error"] for e in added), added)
         item = self.read_state()["tasks"]["1"]["cleanup"]["items"]["remote_branch"]
         self.assertEqual("error", item["blocked_by"])
+
+    def reads(self, *args, code=0):
+        """The gh calls of one `--auto` run."""
+        start = len(self.gh_calls())
+        r = self.auto_cli(*args)
+        self.assertEqual(code, r.returncode, r.stdout + r.stderr)
+        return self.gh_calls()[start:]
+
+    def item(self, task, kind):
+        return self.read_state()["tasks"][task]["cleanup"]["items"].get(kind)
+
+    def test_local_blocks_are_not_read_again(self):
+        self.merged_task(1)
+        self.merged_task(2, session="S1")  # no agterm here: liveness unknown
+        self.merged_task(3)
+        trees = [self.tmp / "other-1", self.tmp / "other-3"]  # not recorded: the branches are checked out
+        for n, tree in zip((1, 3), trees):
+            self.git("worktree", "add", "-q", str(tree), f"feature/F/{n}")
+        self.git("push", "-q", "origin", ":feature/F/3")  # already gone on GitHub
+        self.configure(cleanup={**ALL_ON, "auto": True})
+        self.save()
+
+        self.assertTrue(self.reads())
+        self.assertIn("checked out", self.item("1", "remote_branch")["reason"])
+        self.assertIn("liveness unknown", self.item("2", "remote_branch")["reason"])
+        self.assertEqual("local", self.item("1", "remote_branch")["blocked_by"])
+        self.assertEqual("local", self.item("2", "local_branch")["blocked_by"])
+        self.assertIsNone(self.item("3", "remote_branch"), "a branch gone on GitHub is done")
+        records = [self.read_state()["tasks"][n]["cleanup"] for n in ("1", "2")]
+        gone = [["api", "repos/o/r/branches/feature/F/3"]]  # no block to reuse for it
+        for _ in range(2):
+            self.assertEqual(gone, self.reads())
+        self.assertEqual(records, [self.read_state()["tasks"][n]["cleanup"] for n in ("1", "2")])
+
+        self.git("worktree", "remove", str(trees[0]))  # the condition is gone: read and delete
+        self.assertTrue(self.reads())
+        self.assertNotIn("feature/F/1", self.heads())
+
+    def test_checked_out_feature_branch_is_not_read_again(self):
+        self.feature_pr = 50
+        self.pr(50, "epic/F", self.git("rev-parse", "epic/F"), base=self.base)
+        self.git("worktree", "add", "-q", str(self.tmp / "epic"), "epic/F")
+        self.configure(cleanup={**ALL_ON, "auto": True})
+        self.save()
+        self.assertTrue(self.reads())
+        self.assertEqual([], self.reads())
+        self.assertEqual("blocked", self.status()[1])
+
+    def test_no_enabled_target_records_off_without_planning(self):
+        self.merged_task(1)
+        self.save()
+        st = self.read_state()
+        (self.fdir / "state.json").write_text(json.dumps(dict(st, repo=str(self.tmp / "missing"))))
+        for cleanup, args in ((None, ("--status",)), ({"auto": True}, ("--auto",))):
+            self.configure(cleanup=cleanup)
+            r = self.cli(*args, save=False)
+            self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+            self.assertEqual(({"1": "off"}, "off"), self.status())
+        self.assertEqual([], self.gh_calls())
+        self.assertTrue(flowy_cleanup.settled(self.read_state(), flowy_cleanup.load_settings(self.fdir)))
+
+    def test_unreadable_plan_is_not_cached(self):
+        self.merged_task(1)
+        self.configure(cleanup={**ALL_ON, "auto": True})
+        self.save()
+        (self.fdir / "1_plan.md").write_bytes(b"\xff\xfe")
+        self.reads()
+        self.assertEqual("local", self.item("1", "local_branch")["blocked_by"])
+        (self.fdir / "1_plan.md").unlink()
+        self.reads()
+        self.assertNotIn("feature/F/1", self.heads())
+
+    def test_git_names_change_ends_reuse(self):
+        self.merged_task(1, pr_extra={"state": "OPEN"})
+        self.configure(cleanup={**ALL_ON, "auto": True})
+        self.save()
+        self.assertTrue(self.reads())
+        self.assertEqual([], self.reads())
+        self.configure(cleanup={**ALL_ON, "auto": True}, git={"base": self.base, "integration": "dev"})
+        self.assertTrue(self.reads())
+
+    def test_gone_worktree_is_pending_until_cleared(self):
+        gone = flowy_cleanup.Item("1", "worktree", "/nowhere", None, "gone")
+        records, feature = flowy_cleanup.status_of(
+            flowy_cleanup.Plan(items=[gone], sessions={"1": ""}), [],
+            flowy_cleanup.Settings(delete_worktree=True), None)
+        self.assertEqual(("pending", "pending"), (records["1"]["status"], feature["status"]))
+
+    def test_feature_pr_of_another_branch_settles(self):
+        self.merged_task(1)
+        self.save()
+        self.refresh(delete_local_branch=True)
+        st = self.read_state()
+        settings = flowy_cleanup.load_settings(self.fdir)
+        records, feature = flowy_cleanup.status_of(flowy_cleanup.Plan(sessions={"1": ""}), [], settings, None)
+        st["tasks"]["1"]["cleanup"], st["cleanup"] = records["1"], feature
+        self.assertTrue(flowy_cleanup.settled(dict(st, branch="other", pr="90", _dir=self.fdir), settings))
+        self.assertFalse(flowy_cleanup.settled(dict(st, pr="90", _dir=self.fdir), settings))
+
+    def test_status_reports_warnings_and_a_failed_write(self):
+        self.merged_task(1)
+        self.save()
+        self.configure(cleanup={"delete_local_branch": True, "auto": "yes"})
+        for flag in ("--status", "--auto"):
+            r = self.cli(flag)
+            self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+            self.assertIn("warning: ", r.stderr)
+            self.assertIn("auto", r.stderr)
+        (self.fdir / ".state.lock").unlink(missing_ok=True)
+        (self.fdir / ".state.lock").mkdir()  # state cannot be written
+        for flag in ("--status", "--auto"):
+            r = self.cli(flag)
+            self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+            self.assertIn("not written", r.stderr)
 
     def test_rule_block_is_read_again_after_a_day(self):
         self.merged_task(1, pr_extra={"state": "OPEN"})

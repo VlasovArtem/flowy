@@ -60,6 +60,7 @@ class Board(App):
         self.failures: list[str] = []
         self.warnings: list[str] = []
         self.cleanup_failures: list[str] = []
+        self.cleanup_warnings: list[str] = []
         # inside agterm the Inbox shows as this session's status, else new items ring the bell
         self.in_agterm = (bool(agterm.ME) and os.environ.get("AGTERM_ENABLED") == "1"
                           and os.environ.get("FLOWY_RUNTIME") != "harness")
@@ -98,6 +99,7 @@ class Board(App):
                 self._status = state
 
     def on_unmount(self) -> None:
+        self.cleaner.stop.set()  # no new feature is cleaned after quitting
         if not self.in_agterm:
             return
         with self._status_lock:
@@ -166,7 +168,7 @@ class Board(App):
             self.call_from_thread(self.on_cleanup_result, result)
 
     def on_cleanup_result(self, result: board_sync.CleanupResult) -> None:
-        self.cleanup_failures = result.failures
+        self.cleanup_failures, self.cleanup_warnings = result.failures, result.warnings
         self.refresh_screens()
 
     def note_change(self, fdir: pathlib.Path, text: str) -> None:
@@ -182,6 +184,8 @@ class Board(App):
             lines.append(f"sync failed: {'; '.join(self.failures)}")
         if self.cleanup_failures:
             lines.append(f"cleanup failed: {'; '.join(self.cleanup_failures)}")
+        if self.cleanup_warnings:
+            lines.append(f"cleanup warning: {'; '.join(self.cleanup_warnings)}")
         if self.warnings:
             lines.append("; ".join(self.warnings))
         return "\n".join(lines)

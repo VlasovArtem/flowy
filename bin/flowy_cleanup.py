@@ -95,6 +95,7 @@ class Plan:
     repo: str = ""  # OWNER/NAME on GitHub
     feature_pr: str = ""  # the state of the feature PR, "" when not read
     blocks: dict = field(default_factory=dict)  # {(task, kind): {tip, pr, blocked_by}} of the blocked items
+    settings_hash: str = ""  # what a reused block depends on: settings and git names
 
 
 @dataclass
@@ -557,18 +558,56 @@ def _local_tip(facts, branch):
         return None
 
 
+def _recorded(ctx, item, blocked_by, pr, tip):
+    """The fresh record of a `blocked_by` block of `item` at the same tip, PR and settings, else None."""
+    old = _previous(ctx["previous"], item.task, item.kind)
+    same = (old.get("tip"), old.get("pr"), old.get("settings_hash")) == (tip, pr, ctx["settings_hash"])
+    return old if old.get("blocked_by") == blocked_by and same and _fresh(old) else None
+
+
 def _reuse(ctx, item, pr, tip):
     """Block `item` as before, without a GitHub read, while a rule refused the same tip, PR and settings."""
-    old = _previous(ctx["previous"], item.task, item.kind)
-    if (old.get("blocked_by") == "rule" and _fresh(old)
-            and (old.get("tip"), old.get("pr"), old.get("settings_hash")) == (tip, pr, ctx["settings_hash"])):
+    old = _recorded(ctx, item, "rule", pr, tip)
+    if old:
         raise Blocked(str(old.get("reason")))
+
+
+def _local_reason(ctx, branch, busy):
+    """The local condition that keeps `branch`, found without a GitHub read; "" without one."""
+    try:
+        if ctx["git_error"]:
+            return ctx["git_error"]
+        if branch.casefold() in ctx["facts"].checked_out(ctx["released"]):
+            return "checked out in a worktree"
+        _check_unfinished_tasks(ctx["fdir"], ctx["tasks"], branch)
+    except Failed:
+        return ""  # the full checks report it
+    except Local as e:
+        return str(e)
+    return busy
+
+
+def _still_local(ctx, n, branch, kind, pr, busy=""):
+    """`branch`'s item blocked again without a GitHub read, when a local condition holds now and held at the
+    last read; None when GitHub has to be asked."""
+    reason = _local_reason(ctx, branch, busy)
+    if not reason:
+        return None
+    item = Item(n, kind, branch, None, "blocked")
+    tip = _local_tip(ctx["facts"], branch)
+    old = _recorded(ctx, item, "local", pr, tip)
+    if not old:
+        return None
+    _block(ctx, item, pr, tip, Local(reason))
+    ctx["blocks"][n, kind]["at"] = old["at"]  # the time of the last read
+    return item
 
 
 def _block(ctx, item, pr, tip, error):
     item.reason = str(error)
     ctx["blocks"][item.task, item.kind] = {
-        "tip": tip, "pr": pr, "blocked_by": "error" if isinstance(error, (Failed, Local)) else "rule"}
+        "tip": tip, "pr": pr,
+        "blocked_by": "error" if isinstance(error, Failed) else "local" if isinstance(error, Local) else "rule"}
 
 
 def _worktree_item(ctx, n, task):
@@ -628,7 +667,7 @@ def _front_matter(path, name):
     except FileNotFoundError:
         return None
     except (OSError, UnicodeError):
-        raise Blocked(f"cannot read the plan of task {path.parent.name}")
+        raise Local(f"cannot read the plan of task {path.parent.name}")
     if not lines or lines[0].strip() != "---":
         return None
     for line in lines[1:]:
@@ -651,7 +690,7 @@ def _table_tasks(fdir):
     except FileNotFoundError:
         return {}
     except (OSError, UnicodeError):
-        raise Blocked("cannot read 1_plan.md")
+        raise Local("cannot read 1_plan.md")
 
 
 def _check_unfinished_tasks(fdir, tasks, branch):
@@ -769,12 +808,24 @@ def _branch_item(ctx, n, task, kind):
 
 # the plan
 
+def _own_branch(st, name):
+    """`epic/<feature>` when it has its own branch to clean: recorded as such, with a feature PR; else ""."""
+    branch = f"epic/{st.get('feature') or name}"
+    return branch if st.get("branch") == branch and st.get("pr") else ""
+
+
 def _feature_items(ctx, st, kinds):
     """(feature PR state, items of the feature branch): none until that PR is merged (AC-9); a failed PR read
     blocks them."""
-    branch, facts = ctx["feature_branch"], ctx["facts"]
-    if not kinds or st.get("branch") != branch or not st.get("pr"):
+    branch, facts = _own_branch(st, ctx["fdir"].name), ctx["facts"]
+    if not kinds or not branch:
         return "", []
+    # the feature branch is protected from task cleanup only
+    own = dict(ctx, protected=ctx["reserved"])
+    if ctx["auto"]:  # a block record exists only once the PR was seen merged, or could not be read
+        held = [_still_local(own, None, branch, kind, str(st["pr"])) for kind in kinds]
+        if all(held):
+            return "MERGED", held
     state = ""
     try:
         state = str(facts.pr(_pr_number(facts.repo, st["pr"])).get("state"))
@@ -787,8 +838,6 @@ def _feature_items(ctx, st, kinds):
         return state, items
     except Blocked:
         pass  # an unusable recorded PR: each item reports it
-    # the feature branch is protected from task cleanup only
-    own = dict(ctx, protected=ctx["reserved"])
     return state, [_branch_item(own, None, {"branch": branch, "pr": st["pr"]}, kind) for kind in kinds]
 
 
@@ -837,13 +886,13 @@ def _context(fdir, st, facts):
     feature_branch = f"epic/{st.get('feature') or fdir.name}"
     ctx = {"fdir": fdir, "tasks": st.get("tasks") or {}, "facts": facts, "git_error": "",
            "protected": set(), "reserved": set(), "targets": {feature_branch}, "released": set(),
-           "feature_branch": feature_branch, "base": None, "live": _live(facts.deps)}
+           "feature_branch": feature_branch, "base": None, "integration": None, "live": _live(facts.deps)}
     try:
         base, integration = _git_names(fdir, facts)
     except Blocked as e:
         ctx["git_error"] = str(e)
         return ctx
-    ctx["base"] = base
+    ctx["base"], ctx["integration"] = base, integration
     ctx["targets"].add(base)
     ctx["reserved"] = {str(n).casefold() for n in (base, integration, "main") if n}
     ctx["protected"] = ctx["reserved"] | {str(n).casefold() for n in (st.get("branch"),) if n}
@@ -870,8 +919,10 @@ def plan(fdir, st, settings, deps, previous=None, auto=False):
         raise Refused(f"{fdir} is not in the features folder of a workspace")
     facts = Facts(_github_repo(config, st, deps.git), deps)
     ctx = _context(fdir, st, facts)
+    # what a reused block depends on besides its tip and PR
+    settings_hash = _digest_of([settings.public(), ctx["base"], ctx["integration"]])
     ctx.update(previous=previous, auto=auto, disposable=settings.disposable,
-               settings_hash=_digest_of(settings.public()), blocks={})
+               settings_hash=settings_hash, blocks={})
     tasks = [(n, task) for n, task in sorted(ctx["tasks"].items(), key=lambda kv: _task_order(kv[0]))
              if task.get("stage") in CLEANED_STAGES]
     worktrees = {n: _worktree_item(ctx, n, task) for n, task in tasks
@@ -895,6 +946,11 @@ def plan(fdir, st, settings, deps, previous=None, auto=False):
                 _block(ctx, item, str(task.get("pr") or ""), None, Local(f"the worktree of task {keeper} is kept"))
                 items.append(item)
                 continue
+            if auto:
+                item = _still_local(ctx, n, str(task["branch"]), kind, str(task.get("pr") or ""), busy)
+                if item:
+                    items.append(item)
+                    continue
             item = _branch_item(ctx, n, task, kind)
             if item.action == "delete" and (keeper is not None or busy):
                 item.action = "blocked"
@@ -905,12 +961,18 @@ def plan(fdir, st, settings, deps, previous=None, auto=False):
     items.extend(own)  # after the task branches
     return Plan(items, list(settings.warnings), _digest(items, settings), facts.failed, list(facts.errors),
                 list(settings.disposable), {n: _session(task) for n, task in tasks}, facts.repo, feature_pr,
-                ctx["blocks"])
+                ctx["blocks"], settings_hash)
+
+
+def off_plan(st, settings):
+    """The plan when no delete target is enabled: nothing is read, every status is `off`."""
+    sessions = {n: "" for n, task in (st.get("tasks") or {}).items() if task.get("stage") in CLEANED_STAGES}
+    return Plan(warnings=list(settings.warnings), sessions=sessions)
 
 
 # status
 
-def _targets(settings):
+def has_targets(settings):
     return any(getattr(settings, name) for name in FLAGS if name.startswith("delete_"))
 
 
@@ -920,7 +982,7 @@ def status_of(planned, results, settings, previous):
     A record is {status, reason, fingerprint, items}; `items` holds the blocked ones only."""
     done = {(r.item.task, r.item.kind): r for r in results}
     stamp = fingerprint(settings, planned.feature_pr)
-    settings_hash = _digest_of(settings.public())
+    settings_hash = planned.settings_hash or _digest_of(settings.public())
 
     def state_of(item):
         """(status, reason, the record of a block or None)."""
@@ -929,13 +991,14 @@ def status_of(planned, results, settings, previous):
         if result and result.result in ("deleted", "gone"):
             return ("pending" if result.error else "done"), "", None
         if result is None and item.action != "blocked":
-            return ("done" if item.action == "gone" else "pending"), "", None
+            # a gone worktree still has its registration and record to clear
+            return ("done" if item.action == "gone" and item.kind != "worktree" else "pending"), "", None
         reason = result.error if result else item.reason
         block = planned.blocks.get(key) or {"tip": item.sha, "pr": "", "blocked_by": "error"}
         record = dict(block, settings_hash=settings_hash, reason=reason)
         if item.action != "blocked":
             record["blocked_by"] = "error"  # refused at deletion time: always tried again
-        if record["blocked_by"] == "rule":
+        if record["blocked_by"] in ("rule", "local") and "at" not in record:
             old = _previous(previous, *key)
             same = all(old.get(k) == v for k, v in record.items())
             record["at"] = old["at"] if same and _fresh(old) else time.time()
@@ -951,7 +1014,7 @@ def status_of(planned, results, settings, previous):
                     status, reason = "blocked", label(item) + why
             elif state == "pending" and status == "done":
                 status = "pending"
-        if not _targets(settings):
+        if not has_targets(settings):
             status, reason = "off", ""
         return {"status": status, "reason": reason, "fingerprint": stamp, "items": blocked}
 
@@ -965,11 +1028,12 @@ def status_of(planned, results, settings, previous):
 def settled(st, settings):
     """True when the recorded statuses of `st` show nothing to do under `settings`."""
     tasks = [t for t in (st.get("tasks") or {}).values() if t.get("stage") in CLEANED_STAGES]
-    if not tasks and not (st.get("stage") == "released" and st.get("pr")):
+    own = _own_branch(st, pathlib.Path(st.get("_dir") or "").name)
+    if not tasks and not (st.get("stage") == "released" and own):
         return True
     # until the feature PR is seen merged, its branch may still become deletable
     branches = any(getattr(settings, flag) for _, flag in BRANCH_KINDS)
-    stamp = fingerprint(settings, "MERGED" if branches and st.get("pr") else "")
+    stamp = fingerprint(settings, "MERGED" if branches and own else "")
     records = [t.get("cleanup") or {} for t in tasks] + [st.get("cleanup") or {}]
     return all(r.get("status") in ("done", "off") and r.get("fingerprint") == stamp for r in records)
 

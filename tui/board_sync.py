@@ -19,7 +19,8 @@ import flowy_cleanup  # noqa: E402
 from flowy_github import TokenError, token_env  # noqa: E402
 
 PR_LIMIT = 500
-CLEANUP_BUDGET, CLEANUP_TIMEOUT = 240, 300  # seconds; the budget stops before the kill
+# seconds; the budget only stops new deletions: planning and one long removal can still reach the timeout
+CLEANUP_BUDGET, CLEANUP_TIMEOUT = 240, 300
 GH_LIST = ["--state", "all", "--json", "number,state,mergedAt,isDraft", "--limit", str(PR_LIMIT)]
 
 
@@ -149,52 +150,66 @@ def _sync_feature(st: dict, path: str, timeout: int, result: TickResult) -> None
 @dataclasses.dataclass
 class CleanupResult:
     failures: list[str] = dataclasses.field(default_factory=list)
+    warnings: list[str] = dataclasses.field(default_factory=list)
 
 
-def _cleanup_feature(st: dict, run) -> str:
-    """One feature's automatic cleanup; "" or why it failed. A busy feature waits for the next pass."""
+def _cleanup_feature(st: dict, run) -> tuple[str, list[str]]:
+    """One feature's automatic cleanup: ("" or why it failed, the warnings of a successful run).
+    A busy feature waits for the next pass."""
     try:
         done = agterm.run_flowy_state(st["_dir"], "cleanup", "--auto", "--budget", str(CLEANUP_BUDGET),
                                       timeout=CLEANUP_TIMEOUT, run=run)
     except subprocess.TimeoutExpired:
-        return "timeout"
+        return "timeout", []
     except (OSError, ValueError) as e:
-        return str(e)
-    if done.returncode == 0 or "feature is busy" in (done.stderr or ""):
-        return ""
-    return _reason(done)
+        return str(e), []
+    if done.returncode == 0:
+        return "", [line for line in (done.stderr or "").splitlines() if line.strip()]
+    if "feature is busy" in (done.stderr or ""):
+        return "", []
+    return _reason(done), []
 
 
 def run_cleanup_pass(features: list[dict], run, now: float, last: dict | None = None,
-                     failures: dict | None = None) -> CleanupResult | None:
+                     failures: dict | None = None, warnings: dict | None = None,
+                     stop: threading.Event | None = None) -> CleanupResult | None:
     """Clean every feature with something left, released and closed ones too.
 
     With `last` ({workspace: time}) only the workspaces whose `cleanup.interval_minutes` elapsed run, None when
-    none did. `failures` keeps the failures of each workspace until its next run."""
+    none did. `failures` and `warnings` keep those of each workspace until its next run. A set `stop` ends the
+    pass before the next feature."""
     groups: dict[str, list[dict]] = {}
     for st in features:
         if not st.get("legacy"):
             groups.setdefault(st.get("_ws") or "", []).append(st)
     failures = {} if failures is None else failures
+    warnings = {} if warnings is None else warnings
     ran = False
     for ws, group in groups.items():
+        if stop is not None and stop.is_set():
+            break
         settings = flowy_cleanup.load_settings(group[0]["_dir"])
         if last is not None:
             if ws in last and now - last[ws] < settings.interval_minutes * 60:
                 continue
             last[ws] = now
         ran = True
-        failures[ws] = []
+        failures[ws], warnings[ws] = [], list(settings.warnings)
+        known = {f"warning: {w}" for w in settings.warnings}  # listed once for the workspace
         for st in group:
+            if stop is not None and stop.is_set():
+                break
             try:
-                error = "" if flowy_cleanup.settled(st, settings) else _cleanup_feature(st, run)
+                error, lines = ("", []) if flowy_cleanup.settled(st, settings) else _cleanup_feature(st, run)
             except Exception as e:  # one feature's bad state must not stop the others
-                error = str(e)
+                error, lines = str(e), []
+            warnings[ws] += [f"{st['_dir'].name}: {line}" for line in lines if line not in known]
             if error:
                 failures[ws].append(f"{st['_dir'].name}: {error}")
     if last is not None and not ran:
         return None
-    return CleanupResult([text for texts in failures.values() for text in texts])
+    return CleanupResult([text for texts in failures.values() for text in texts],
+                         [text for texts in warnings.values() for text in texts])
 
 
 class Cleaner:
@@ -204,6 +219,8 @@ class Cleaner:
         self._busy = threading.Lock()
         self._last: dict[str, float] = {}
         self._failures: dict[str, list[str]] = {}
+        self._warnings: dict[str, list[str]] = {}
+        self.stop = threading.Event()  # set when the board quits
 
     def try_pass(self, features: list[dict], run=subprocess.run, now: float | None = None):
         """CleanupResult, None when no workspace is due, or "skipped" while a pass is running."""
@@ -211,7 +228,7 @@ class Cleaner:
             return "skipped"
         try:
             now = time.monotonic() if now is None else now
-            return run_cleanup_pass(features, run, now, self._last, self._failures)
+            return run_cleanup_pass(features, run, now, self._last, self._failures, self._warnings, self.stop)
         except Exception as e:
             return CleanupResult([f"cleanup: {e}"])
         finally:
