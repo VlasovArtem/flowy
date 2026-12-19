@@ -51,10 +51,20 @@ class StatsScreenTest(BoardCase):
 
     async def test_screen_shows_statistics(self):
         def check(text):
-            for value in ("7", "13", "$3.00", "$1.50", "$4.25", "2.0 MB", "50.0 MB", "300.0 MB", "unknown"):
+            for value in ("7", "13", "$3.00", "$1.50", "$4.25", "2.0 MB", "50.0 MB", "300.0 MB",
+                          "feature folders: unknown"):
                 self.assertIn(value, text)
 
         await self.open_stats((DATA, ""), check)
+
+    def test_read_stats_runs_the_script(self):
+        with workspaces({"flowy": {"feat": {}}}) as root:
+            data, why = stats.read_stats(root / "flowy", os.getpid())
+            self.assertEqual((why, data["features"]), ("", 1))
+            self.assertGreater(data["ram"]["board_bytes"], 0)
+            data, why = stats.read_stats(root / "nope", os.getpid())
+            self.assertIsNone(data)
+            self.assertIn("flowy-stats: no workspace at", why)
 
     async def test_screen_shows_failure(self):
         await self.open_stats((None, "flowy-stats [boom] failed"),

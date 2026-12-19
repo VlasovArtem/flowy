@@ -12,10 +12,12 @@ import pathlib
 import subprocess
 import sys
 
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True  # read-only: before the imports below
+
 BIN = pathlib.Path(__file__).resolve().parent
 sys.path[:0] = [str(BIN), str(BIN.parent / "tui")]
-from board_model import _yq, feature_cost  # noqa: E402
-from flowy_cleanup import Blocked, _expected_path, process_cwds  # noqa: E402
+from flowy_cleanup import Blocked, _expected_path, _yq, process_cwds  # noqa: E402
 
 TYPES = ("feature", "fix", "bugfix", "unknown")
 CLEANUP = ("off", "pending", "done", "blocked")
@@ -52,6 +54,19 @@ def _feature_type(fdir):
     return fields.get("type") if fields.get("type") in TYPES else "unknown"
 
 
+def _cost(fdir):
+    """(has a cost record, its usd) of a feature; the usd is None when any snapshot cannot be read."""
+    found, total = False, 0.0
+    for path in fdir.glob("**/cost/*.json"):
+        found = True
+        try:
+            usd = json.loads(path.read_text(encoding="utf-8")).get("usd") or 0
+            total = None if total is None else total + usd
+        except (OSError, ValueError, AttributeError, TypeError):
+            total = None
+    return found, total
+
+
 def _tasks(fdir):
     """{task: record} of a feature, None when state.json cannot be read; a feature without one has its folders."""
     try:
@@ -68,19 +83,31 @@ def _tasks(fdir):
         return None
 
 
-def _raise(error):
-    raise error
+def _raise_unless_gone(error):
+    if not isinstance(error, FileNotFoundError):
+        raise error
+
+
+def _exists(path):
+    """Whether `path` is there; unlike os.path.lexists, a path that cannot be reached raises."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
 
 
 def _size(folder):
     """The bytes of the files under `folder`, 0 without one, None when any of it cannot be read."""
     total = 0
     try:
-        if not os.path.lexists(folder):
-            return 0
-        for path, dirs, files in os.walk(folder, onerror=_raise):
+        for path, dirs, files in os.walk(folder, onerror=_raise_unless_gone):
             links = [d for d in dirs if os.path.islink(os.path.join(path, d))]  # listed, never walked
-            total += sum(os.lstat(os.path.join(path, name)).st_size for name in (*files, *links))
+            for name in (*files, *links):
+                try:
+                    total += os.lstat(os.path.join(path, name)).st_size
+                except FileNotFoundError:
+                    pass  # deleted during the walk
     except (OSError, ValueError):
         return None
     return total
@@ -90,7 +117,7 @@ def _features(features_dir):
     """The feature folders, None when they cannot be listed."""
     try:
         return sorted(d for d in features_dir.iterdir()
-                      if d.is_dir() and any(os.path.lexists(d / n) for n in ("state.json", "state.md")))
+                      if d.is_dir() and any(_exists(d / n) for n in ("state.json", "state.md")))
     except FileNotFoundError:
         return []
     except OSError:
@@ -98,21 +125,25 @@ def _features(features_dir):
 
 
 def _ram(ws_dir, worktrees, board_pid):
+    """`worktrees` None: not all of them are known, so neither are the agents."""
     ram = {"board_bytes": None, "agents_bytes": None, "agent_processes": None}
     rows = ps_rows()
     if rows is None:
         return ram
     ram["board_bytes"] = next((rss for pid, rss, _ in rows if pid == board_pid), None)
     cwds = process_cwds()
-    if cwds is None:
+    if cwds is None or worktrees is None:
         return ram
     roots = [ws_dir, *worktrees]
-    repo = _yq(ws_dir / "flowy.yaml", '.repo // ""')
+    try:
+        repo = _yq(ws_dir / "flowy.yaml", "-r", '.repo // ""').strip()
+    except Blocked:
+        return ram
     if repo:
         roots.append(pathlib.Path(repo).expanduser().resolve())
     inside = {pid for pid, cwd in cwds if any(pathlib.Path(cwd).resolve().is_relative_to(r) for r in roots)}
     agents = [rss for pid, rss, comm in rows
-              if pid in inside and pid != board_pid and os.path.basename(comm) in AGENTS]
+              if pid in inside and pid != board_pid and os.path.basename(comm).split(" ")[0] in AGENTS]  # "claude bg-spare"
     ram["agents_bytes"], ram["agent_processes"] = sum(agents), len(agents)
     return ram
 
@@ -124,15 +155,17 @@ def collect(ws_dir: pathlib.Path, board_pid: int | None = None) -> dict:
     by_type = {t: {"features": 0, "with_cost": 0, "total_usd": 0, "avg_usd": None} for t in TYPES}
     cleanup = dict.fromkeys(CLEANUP, 0)
     count, worktrees, unread_tasks = 0, set(), features is None
+    unread_worktrees = features is None
     for fdir in features or []:
         row = by_type[_feature_type(fdir)]
         row["features"] += 1
-        if any(fdir.glob("**/cost/*.json")):
+        found, usd = _cost(fdir)
+        if found:
             row["with_cost"] += 1
-            row["total_usd"] += feature_cost(fdir)
+            row["total_usd"] = None if None in (usd, row["total_usd"]) else row["total_usd"] + usd
         tasks = _tasks(fdir)
         if tasks is None:
-            unread_tasks = True
+            unread_tasks = unread_worktrees = True
             continue
         count += len(tasks)
         for n, task in tasks.items():
@@ -143,9 +176,9 @@ def collect(ws_dir: pathlib.Path, board_pid: int | None = None) -> dict:
             try:
                 worktrees.add(_expected_path(fdir, n))
             except (Blocked, OSError):
-                unread_tasks = True
+                unread_worktrees = True
     for row in by_type.values():
-        if row["with_cost"]:
+        if row["with_cost"] and row["total_usd"] is not None:
             row["avg_usd"] = row["total_usd"] / row["with_cost"]
     if features is None:
         by_type = {t: dict.fromkeys(row) for t, row in by_type.items()}
@@ -153,9 +186,9 @@ def collect(ws_dir: pathlib.Path, board_pid: int | None = None) -> dict:
     return {"features": None if features is None else len(features),
             "tasks": None if unread_tasks else count,
             "by_type": by_type,
-            "disk": {"worktrees_bytes": None if features is None or None in sizes else sum(sizes),
+            "disk": {"worktrees_bytes": None if unread_worktrees or None in sizes else sum(sizes),
                      "features_bytes": _size(ws_dir / "features")},
-            "ram": _ram(ws_dir, worktrees, board_pid),
+            "ram": _ram(ws_dir, None if unread_worktrees else worktrees, board_pid),
             "cleanup": dict.fromkeys(CLEANUP) if unread_tasks else cleanup}
 
 
@@ -209,5 +242,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.dont_write_bytecode = True
     sys.exit(main())

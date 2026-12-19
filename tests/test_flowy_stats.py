@@ -75,6 +75,10 @@ class StatsTest(StatsCase):
         self.feature("c", "fix", (4.0,), {"1": {"stage": "merged", "cleanup": {"status": "pending"}}})
         self.feature("d", None, (0.5,), {"1": {"stage": "merged", "cleanup": {"status": "off"}}})
         self.feature("e", "chore")
+        self.feature("f", "fix", (2.0,))
+        older = self.ws / "features" / "old"  # only state.md: counted with its tasks/ folders
+        write(older, "state.md", "# old\n")
+        write(older, "tasks/1/cost/s0.json", json.dumps({"usd": 1.0}))
         worktrees = self.root / ".worktrees"
         write(worktrees, "ws-a-1/file", "x" * 100)
         write(worktrees, "ws-a-1/sub/file", "x" * 50)
@@ -93,12 +97,12 @@ class StatsTest(StatsCase):
             code, out = self.cli("--json", "--board-pid", "100")
         self.assertEqual(code, 0)
         data = json.loads(out)
-        self.assertEqual((data["features"], data["tasks"]), (5, 5))
+        self.assertEqual((data["features"], data["tasks"]), (7, 6))
         self.assertEqual(data["by_type"], {
             "feature": {"features": 2, "with_cost": 1, "total_usd": 3.0, "avg_usd": 3.0},
-            "fix": {"features": 1, "with_cost": 1, "total_usd": 4.0, "avg_usd": 4.0},
+            "fix": {"features": 2, "with_cost": 2, "total_usd": 6.0, "avg_usd": 3.0},
             "bugfix": {"features": 0, "with_cost": 0, "total_usd": 0, "avg_usd": None},
-            "unknown": {"features": 2, "with_cost": 1, "total_usd": 0.5, "avg_usd": 0.5}})
+            "unknown": {"features": 3, "with_cost": 2, "total_usd": 1.5, "avg_usd": 0.75}})
         expected = sum(size_of(worktrees / n) for n in ("ws-a-1", "ws-c-1"))
         self.assertEqual(data["disk"], {"worktrees_bytes": expected, "features_bytes": size_of(self.ws / "features")})
         self.assertEqual(data["ram"], {"board_bytes": 10 * 1024, "agents_bytes": 90 * 1024, "agent_processes": 3})
@@ -138,12 +142,98 @@ class StatsTest(StatsCase):
         self.assertEqual(data["disk"], {"worktrees_bytes": None, "features_bytes": None})
         self.assertEqual(data["ram"], {"board_bytes": None, "agents_bytes": None, "agent_processes": None})
         self.assertEqual(data["features"], 1)
-        self.assertIn("unknown", text)
+        for line in ("worktrees: unknown", "feature folders: unknown", "board: unknown",
+                     "agents: unknown in unknown processes"):
+            self.assertIn(line, text)
 
         with fake_ps("  100  10 python3\n"), mock.patch.object(stats, "process_cwds", return_value=None):
             code, out = self.cli("--json", "--board-pid", "100")
         self.assertEqual(json.loads(out)["ram"],
                          {"board_bytes": 10 * 1024, "agents_bytes": None, "agent_processes": None})
+
+    def collect(self, ps="  100  10 python3\n    1  20 claude\n", cwds=None):
+        cwds = [(1, str(self.ws))] if cwds is None else cwds
+        with fake_ps(ps), mock.patch.object(stats, "process_cwds", return_value=cwds):
+            return stats.collect(self.ws, 100)
+
+    def test_stats_unreadable_state_leaves_worktrees_unknown(self):
+        fdir = self.feature("a", "feature", tasks={"1": {"stage": "todo"}})
+        write(fdir, "state.json", "{")
+        data = self.collect()
+        self.assertEqual((data["tasks"], data["disk"]["worktrees_bytes"]), (None, None))
+        self.assertEqual((data["ram"]["agents_bytes"], data["ram"]["agent_processes"]), (None, None))
+        self.assertEqual(data["ram"]["board_bytes"], 10 * 1024)
+
+    def test_stats_unreadable_task_plan_keeps_counts(self):
+        fdir = self.feature("a", "feature", tasks={"1": {"stage": "todo", "cleanup": {"status": "done"}}})
+        (fdir / "tasks" / "1" / "0_plan.md").mkdir(parents=True)  # not readable as a file
+        data = self.collect()
+        self.assertEqual((data["tasks"], data["cleanup"]["done"]), (1, 1))
+        self.assertIsNone(data["disk"]["worktrees_bytes"])
+        self.assertEqual((data["ram"]["agents_bytes"], data["ram"]["agent_processes"]), (None, None))
+
+    def test_stats_unreadable_cost_unknown(self):
+        self.feature("good", "feature", (4.0,))
+        self.feature("fix", "fix", (1.0,))
+        for bad in ("{", "[1]", '{"usd": "x"}'):
+            with self.subTest(bad=bad):
+                write(self.feature("bad", "feature", (1.0,)), "tasks/2/cost/s.json", bad)
+                data = self.collect()
+                self.assertEqual(data["by_type"]["feature"],
+                                 {"features": 2, "with_cost": 2, "total_usd": None, "avg_usd": None})
+                self.assertEqual(data["by_type"]["fix"]["total_usd"], 1.0)
+                self.assertIn("total unknown, average unknown", stats.stats_text(data))
+
+    def test_stats_unreadable_repo_leaves_agents_unknown(self):
+        write(self.ws, "flowy.yaml", "repo: [\n")
+        ram = self.collect()["ram"]
+        self.assertEqual(ram, {"board_bytes": 10 * 1024, "agents_bytes": None, "agent_processes": None})
+
+    def test_stats_agent_with_a_process_title(self):
+        ram = self.collect("    1  20 claude bg-spare\n    2  30 Claude Helper\n",
+                           [(1, str(self.ws)), (2, str(self.ws))])["ram"]
+        self.assertEqual((ram["agents_bytes"], ram["agent_processes"]), (20 * 1024, 1))
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads every folder")
+    def test_stats_unsearchable_folders_unknown(self):
+        self.feature("a", "feature", tasks={"1": {"stage": "todo"}})
+        worktrees = self.root / ".worktrees"
+        worktrees.mkdir()
+        worktrees.chmod(0)
+        self.addCleanup(worktrees.chmod, 0o755)
+        self.assertIsNone(self.collect()["disk"]["worktrees_bytes"])
+        locked = self.ws / "features" / "a"
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o755)
+        data = self.collect()
+        self.assertEqual((data["features"], data["tasks"], data["ram"]["agent_processes"]), (None, None, None))
+
+    def test_stats_file_deleted_during_walk(self):
+        folder = self.root / "tree"
+        write(folder, "kept", "x" * 5)
+        write(folder, "gone", "x" * 9)
+        write(folder, "sub/file", "x" * 9)
+        real = os.lstat
+
+        def lstat(path, *args, **kwargs):
+            if os.path.basename(path) == "gone":
+                raise FileNotFoundError(path)
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(stats.os, "lstat", lstat):
+            self.assertEqual(stats._size(folder), 14)
+        real_walk = os.walk
+
+        def walk(top, onerror=None, **kwargs):
+            yield from real_walk(top, onerror=onerror, **kwargs)
+            onerror(FileNotFoundError("a folder removed before it was walked"))
+
+        with mock.patch.object(stats.os, "walk", walk):
+            self.assertEqual(stats._size(folder), 23)
+
+    def test_stats_writes_no_bytecode_for_its_imports(self):
+        source = (BIN / "flowy-stats").read_text(encoding="utf-8")
+        self.assertLess(source.index("sys.dont_write_bytecode = True"), source.index("from flowy_cleanup import"))
 
 
 if __name__ == "__main__":
