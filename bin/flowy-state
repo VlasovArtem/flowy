@@ -74,8 +74,8 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                released tasks (action delete, blocked or gone) and `hash <sha256>`.
                                                Deletes nothing and writes no state; exits 1 when a git or GitHub call
                                                failed, 2 outside a workspace or when origin is not github.repo
-  cleanup --expect <hash>                      re-plan and delete the local branches (remote branches and
-                                               worktrees: not yet, logged as skipped), one line per action in
+  cleanup --expect <hash>                      re-plan and delete the local branches (remote branches are
+                                               logged as skipped; worktrees are not planned yet), one line per action in
                                                <feature>/cleanup.log. Exits 1 when a git or GitHub call failed,
                                                2 inside an agent session or while another cleanup runs, 3 when the
                                                plan differs from the dry run (nothing is deleted)
@@ -1164,7 +1164,16 @@ def run_cleanup(fdir, args):
             with flowy_cleanup.locked(fdir):  # held from the re-plan to the last deletion
                 result, deps = plan()
                 if result.hash != expect:
-                    changed_since_dry_run()
+                    if not result.failed:
+                        changed_since_dry_run()
+                    # a failed call changes the hash too: report it, not a changed plan; delete nothing
+                    log = flowy_cleanup.open_log(fdir, secrets)
+                    for item in result.items:
+                        if item.reason in result.errors:
+                            log(item, "failed", item.reason)
+                    for error in dict.fromkeys(result.errors):
+                        print(f"flowy-state: {flowy_cleanup.render_error(error, secrets)}", file=sys.stderr)
+                    sys.exit(1)
                 for warning in result.warnings:
                     print(f"warning: {warning}", file=sys.stderr)
                 done = flowy_cleanup.execute(fdir, result, deps, flowy_cleanup.open_log(fdir, secrets))
