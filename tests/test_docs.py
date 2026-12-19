@@ -566,7 +566,7 @@ class VersionDocsTest(unittest.TestCase):
         readme_lines = ADR_README.read_text().splitlines()
         rows = [l for l in readme_lines if "[0005]" in l]
         self.assertTrue(rows)
-        self.assertIn("| Accepted |", rows[0])
+        self.assertIn("| Superseded in part by 0032 |", rows[0])
         lever_rows = [l for l in readme_lines if "| 0005 |" in l]
         self.assertTrue(lever_rows)
         self.assertIn("| done |", lever_rows[0])
@@ -593,7 +593,7 @@ class VersionDocsTest(unittest.TestCase):
         self.assertIn("Status: Accepted", adr)
         rows = [l for l in ADR_README.read_text().splitlines() if "[0017]" in l]
         self.assertTrue(rows)
-        self.assertIn("| Accepted |", rows[0])
+        self.assertIn("| Superseded in part by 0032 |", rows[0])
 
     def test_readme_points_to_cookbooks(self):
         readme = (ROOT / "README.md").read_text()
@@ -737,8 +737,8 @@ class TrustBoundariesDocsTest(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         cells = [c.strip() for c in rows[0].strip().strip("|").split("|")]
         # the index marks a later partial supersede; the ADR keeps its own status
-        self.assertIn("Superseded by: 0030 (in part)", adr)
-        self.assertEqual(cells[2], "Superseded in part by 0030")
+        self.assertIn("Superseded by: 0031 (in part)", adr)
+        self.assertEqual(cells[2], "Superseded in part by 0031")
         link = cells[0].split("(", 1)[1].rstrip(")")
         self.assertEqual((ADR_README.parent / link).resolve(), ADR26.resolve())
         code, out = run("flowy-adr", "list", "--all", cwd=ROOT)
@@ -758,7 +758,7 @@ class TrustBoundariesDocsTest(unittest.TestCase):
         self.assertIn("Supersedes: 0004 (in part", text)
         rows = [l for l in ADR_README.read_text().splitlines() if "[0027]" in l]
         self.assertEqual(len(rows), 1)
-        self.assertIn("| Accepted |", rows[0])
+        self.assertIn("| Superseded in part by 0032 |", rows[0])
         code, out = run("flowy-adr", "list", cwd=ROOT)
         self.assertEqual(code, 0)
         self.assertTrue(any(l.startswith("0027 | accepted") for l in out), out)
@@ -770,6 +770,23 @@ class TrustBoundariesDocsTest(unittest.TestCase):
             row = [l for l in ADR_README.read_text().splitlines() if f"[{n}]" in l]
             self.assertEqual(len(row), 1)
             self.assertIn("Superseded in part by 0027", row[0], n)
+
+    def test_adr_0032_accepted_and_supersedes_in_part(self):
+        adrs = ROOT / "docs" / "adr"
+        text = (adrs / "0032-event-driven-task-coordinator.md").read_text()
+        self.assertIn("\nStatus: Accepted\n", text)
+        code, out = run("flowy-adr", "list", cwd=ROOT)
+        self.assertEqual(code, 0)
+        rows = ADR_README.read_text().splitlines()
+        # the superseded ones stay accepted: they apply to tasks on `runner: model`
+        for n in ("0004", "0005", "0006", "0017", "0027", "0032"):
+            self.assertTrue(any(l.startswith(f"{n} | accepted") for l in out), n)
+        for n in ("0004", "0005", "0006", "0017", "0027"):
+            head = next(adrs.glob(f"{n}-*.md")).read_text().split("\n## ", 1)[0]
+            self.assertRegex(head, r"Superseded by: .*0032 \(", n)
+            row = [l for l in rows if f"[{n}]" in l]
+            self.assertEqual(len(row), 1, n)
+            self.assertRegex(row[0], r"Superseded in part by .*0032", n)
 
     def test_trust_page_diagram_and_channels(self):
         text = self.page()

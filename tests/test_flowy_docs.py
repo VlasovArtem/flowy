@@ -213,12 +213,54 @@ class DocsTest(unittest.TestCase):
         self.assertLess(body.find("flowy-task-step red"), body.find("flowy-judge"))
         self.assertRegex(" ".join(body.split()), r"(?i)stubs\b[^.\n]{0,40}\breturn[^.\n]{0,20}\berrors?\b")
 
+    def test_skill_start_row_continues(self):
+        skill = FEATURE_SKILL.read_text()
+        row = next(ln for ln in skill.splitlines() if ln.startswith("| `START <rid>`"))
+        for needle in ("continue-note", "CONTINUE_NOTE", "`implementation`", "`ai-review`", "`blocked`", "`failed`",
+                       "`stalled`", "done task-<n>", "questions.prev.md", "coordinator.pid", "q-<n>-<k>",
+                       "closed unmerged"):
+            with self.subTest(needle):
+                self.assertIn(needle, row)
+        self.assertNotIn("as the `RETRY` row does", row)
+        self.assertNotIn("stage=todo", row)
+        adopt = next(ln for ln in skill.splitlines() if ln.startswith("Adopt board-started"))
+        self.assertRegex(adopt, r"never relaunch such a task[^.]*\bSTART\b")
+        fills = [block for block in re.findall(r"```sh\n(.*?)```", skill, re.S) if "fill.sh" in block]
+        self.assertEqual(len(fills), 2)
+        for block in fills:
+            self.assertIn('"CONTINUE_NOTE=$CONTINUE_NOTE"', block)
+            self.assertIn("continue-note --task-dir $T", block)
+            self.assertLess(block.index("attempt <n>"), block.index("continue-note"))
+            self.assertLess(block.index("continue-note"), block.index("fill.sh"))
+        self.assertIn("CONTINUE_NOTE", (ROOT / "skills" / "flowy-task" / "SKILL.md").read_text())
+
+        coord = COORDINATOR.read_text()
+        self.assertEqual(coord.count("{{CONTINUE_NOTE}}"), 1)
+        self.assertLess(coord.index("{{CONTINUE_NOTE}}"), coord.index("{{DEV_NOTE}}"))
+        self.assertTrue(coord.rstrip().endswith("{{DEV_NOTE}}"))
+        branch = section(coord, "## 1. Branch", "## 2.")
+        self.assertRegex(branch, r"(?i)\bcontinue\b[^\n]{0,120}\bkeep\b")
+        self.assertRegex(coord, r"(?i)\bskip\b[^.\n]{0,40}\bfinished\b")
+        self.assertRegex(coord, r"no second PR while the `Continue:` block names a PR")
+        self.assertRegex(coord, r"`PR: -`[^\n]{0,80}\(phase 7\)[^\n]{0,40}\bmust run\b")
+        self.assertRegex(row, r"start refused[^|]*?closed unmerged[^|]*?pr=\\?\"\\?\"")
+
+    def test_skill_retry_has_no_continue_note(self):
+        skill = FEATURE_SKILL.read_text()
+        row = next(ln for ln in skill.splitlines() if ln.startswith("| `RETRY <rid>`"))
+        self.assertIn('`CONTINUE_NOTE=""`', row)
+        self.assertRegex(row, r"rm -f[^`]*questions\.prev\.md")
+        for block in [b for b in re.findall(r"```sh\n(.*?)```", skill, re.S) if "fill.sh" in b]:
+            self.assertRegex(block, r'continue-note[^\n]*#[^\n]*RETRY[^\n]*CONTINUE_NOTE=""')
+        failed = next(ln for ln in skill.splitlines() if ln.startswith("FAILED/BLOCKED (or headless exit"))
+        self.assertRegex(failed, r'`retry` \u2192[^.]*CONTINUE_NOTE=""')
+
     # AC-15
     def test_adr_0006_accepted(self):
         adr = ADR_6.read_text()
         self.assertRegex(adr, r"(?m)^Status: Accepted\b")
         row = next(ln for ln in ADR_INDEX.read_text().splitlines() if ln.startswith("| [0006]"))
-        self.assertIn("| Accepted |", row)
+        self.assertIn("| Superseded in part by 0032 |", row)
         for token in ("ADR 0019", "ADR 0013", "`red`"):
             with self.subTest(token):
                 self.assertIn(token, adr)
@@ -227,6 +269,41 @@ class DocsTest(unittest.TestCase):
             with self.subTest(path.name):
                 self.assertIn("red", path.read_text())
                 self.assertRegex(path.read_text(), r"flowy-task-step[^\n]*\bred\b|`red`")
+
+
+    # resume-agent-flags AC-11
+    def test_docs_name_flags(self):
+        config_doc = section((ROOT / "docs" / "config.md").read_text(), "\n## Resume a feature\n", "\n## ")
+        resume_skill = (ROOT / "skills" / "flowy-resume" / "SKILL.md").read_text()
+        for name, text in (("docs/config.md", config_doc), ("flowy-resume skill", resume_skill)):
+            for flag in ("--agent", "--orchestrator-agent", "--list-agents"):
+                with self.subTest(doc=name, flag=flag):
+                    self.assertRegex(text, re.escape(flag) + r"(?![\w-])")
+            with self.subTest(doc=name, default="--agent"):
+                self.assertRegex(text, r"(?i)--orchestrator-agent[^\n]{0,200}?\bdefaults?\b[^\n]{0,40}?--agent(?![\w-])")
+
+    # AC-9b
+    def test_resume_skill_non_claude_coordinator_delegation(self):
+        text = (ROOT / "skills" / "flowy-resume" / "SKILL.md").read_text()
+        bullet = next((ln for ln in text.splitlines() if ln.startswith("- ") and "flowy-spawn --headless" in ln), "")
+        for token in ("non-Claude", "do not run", "harness's own delegation", "flowy-task-step report", "event-done"):
+            with self.subTest(token):
+                self.assertIn(token, bullet)
+
+    def test_resume_skill_planner_exits_for_non_claude_execution(self):
+        text = (ROOT / "skills" / "flowy-resume" / "SKILL.md").read_text()
+        bullet = next((ln for ln in text.splitlines() if ln.startswith("- ") and "planning resume" in ln), "")
+        for token in ("`FLOWY_AGENT`", "non-Claude", "Claude too", "`run task 1`", "exit the planning CLI",
+                      "Do not continue `/flowy-feature`"):
+            with self.subTest(token):
+                self.assertIn(token, bullet)
+
+    def test_completion_orchestrator_agent(self):
+        text = (ROOT / "completions" / "_flowy").read_text()
+        resume = section(text, "\n    resume)", ";;")
+        for flag in ("--agent", "--orchestrator-agent"):
+            with self.subTest(flag):
+                self.assertRegex(resume, rf"'{flag}=\[[^\]]+\]:[^:']+:_flowy_resume_agents'")
 
 
 if __name__ == "__main__":

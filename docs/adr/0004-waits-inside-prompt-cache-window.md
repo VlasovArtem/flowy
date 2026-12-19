@@ -2,7 +2,7 @@
 
 Status: Accepted
 Date: 2026-12-04
-Supersedes: - | Superseded by: 0027 (in part)
+Supersedes: - | Superseded by: 0027 (in part), 0032 (under `runner: tick`; in full after its rollout step 7)
 
 ## Context
 The orchestrator (Opus), the coordinator, implementer, fixer and reviewers (Sonnet) wait for messages with a blocking Bash call. The wait was `--timeout 580`. The default prompt cache lives 5 minutes and is refreshed by every request, so a session that wakes after 580 s finds its cache gone and pays a cache write for its whole context again.

@@ -79,11 +79,12 @@ class CheckMsgTest(unittest.TestCase):
     def test_request_start_task(self):
         self.ok("task", "2", "stage=todo")
         self.assertEqual(self.ok("request", "start-task", json.dumps({"task": 2})), "r1")
+        self.ok("request-done", "r1")
         self.assertEqual(self.ok("request", "start-task", json.dumps({"task": 2, "force": True})), "r2")
         reqs = json.loads((self.dir / "state.json").read_text())["requests"]
         self.assertEqual(len(reqs), 2)
         self.assertEqual(reqs[0]["kind"], "start-task")
-        self.assertEqual(reqs[0]["status"], "open")
+        self.assertEqual([r["status"] for r in reqs], ["done", "open"])
         self.assertEqual(reqs[0]["payload"], {"task": 2})
         self.assertIs(reqs[1]["payload"]["force"], True)
 

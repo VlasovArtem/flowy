@@ -1,4 +1,4 @@
-# 0030. Delete only what the merged PR contains, and let the board clean automatically on opt-in
+# 0031. Delete only what the merged PR contains, and let the board clean automatically on opt-in
 
 Status: Accepted
 Date: 2026-12-19

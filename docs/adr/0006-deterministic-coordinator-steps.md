@@ -2,6 +2,7 @@
 
 Status: Accepted
 Date: 2026-12-04
+Supersedes: - | Superseded by: 0032 (in part: the rejection of a scripted coordinator)
 
 ## Context
 The coordinator is a model session, but much of what it does is mechanical: switch the branch, check that the RED run is valid, commit with the workspace's message pattern, update `state.md`/`state.json`, render the cost, open the draft PR. Each step is a model turn that re-reads the coordinator's context. The RED check today is: run `flowy-run unit`, ask `flowy-judge` (TypeSafe Jev or Claude Haiku) whether the new tests fail on assertions, and read the log when the judge says `no` or `unsure`. Test runners already say this precisely in machine-readable form: `go test -json` reports per test `pass`/`fail`/`skip` and build failures as a separate event; pytest (`--junitxml`), Jest (`--json`) and `cargo test` (`--format json`, nightly) have equivalents.

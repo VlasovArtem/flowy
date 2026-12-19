@@ -279,7 +279,7 @@ class ModelTest(unittest.TestCase):
         fdir = pathlib.Path("/tmp/features/f")
         script = str(ROOT / "bin" / "flowy-state")
         with mock.patch.object(agterm.subprocess, "run") as run:
-            for cmd in ("need", "stage", "done", "--help", ""):
+            for cmd in ("need", "stage", "--help", ""):
                 with self.subTest(cmd=cmd), self.assertRaises(ValueError):
                     agterm.run_flowy_state(fdir, cmd, "x")
             run.assert_not_called()
@@ -293,7 +293,7 @@ class ModelTest(unittest.TestCase):
             self.assertEqual(run.call_args.args[0], [script, str(fdir), "answer", "n1", "--", "--sent"])
             self.assertEqual(run.call_args.kwargs.get("timeout"), 5)
         self.assertEqual(agterm.ALLOWED_STATE_CMDS, {"sync", "release", "close", "answer", "request", "orchestrator",
-                                                     "request-done", "task", "attempt", "cleanup"})
+                                                     "request-done", "task", "attempt", "done", "cleanup"})
 
 
 if __name__ == "__main__":
