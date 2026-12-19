@@ -1,6 +1,6 @@
 # Trust boundaries and role permissions
 
-> **Not implemented yet.** This page supports [ADR 0026](adr/0026-agent-trust-boundaries-and-role-permissions.md). It describes the target behaviour; the work is tracked in #187. Lines marked "today" describe the current code.
+> **Not implemented yet.** This page supports [ADR 0026](adr/0026-agent-trust-boundaries-and-role-permissions.md). It describes the target behaviour; the work is tracked in #187. Lines marked "today" describe the current code. What exists today: `flowy-pr-comments` withholds PR comments of authors that are not eligible, keeps their text under `trust/` and writes one audit line per judged comment, and `flowy doctor` checks the settings. The rest is not implemented. Until #273, an agent running as the same user can still read withheld text, on disk under `trust/` and through GitHub; `--show` refusing a pipe or an agent session is a guard against mistakes, not a protection.
 
 ## Boundaries
 
@@ -76,7 +76,7 @@ Every handoff and every summary keeps these fields: `kind`, `id` (or URL), `auth
 | GitHub issue (`flowy gh issue view`) | orchestrator, explorer | raw JSON; no data rule | labelled block built by a script |
 | Automation poll (`flowy-automation`) | unattended orchestrator | data rule present; the label is the only gate (ADR 0024) | who applied the label, in the audit record |
 | Linked repo (`flowy-linked`) | orchestrator, reviewers | pinned SHA and path; no data rule | labelled block; the SHA is the revision |
-| PR thread, review, comment (`flowy-pr-comments`) | PR fixer | author login and creation time; no edit, association or bot field; stops at 100 threads silently | all fields, pagination, author filter |
+| PR thread, review, comment (`flowy-pr-comments`) | PR fixer | every page, author filter; `comments.json` gets the text and selected fields of allowed comments and only id, kind and author of withheld ones; the full source records of the open comments are kept under `trust/`; no labelled block | all fields in the handoff (missing ones as `unknown`); labelled block |
 | Board answer (`flowy-state`) | orchestrator, coordinator | checked against `state.json` (ADR 0017) | unchanged; an answer is developer input, its text is still never run as a command |
 | CI output (`flowy gh pr checks`) | orchestrator, coordinator | status, and error text written by the orchestrator | labelled block; a log can contain text from the PR |
 
@@ -181,8 +181,8 @@ An automation run (`origin: automation`) has no plan approval by a person. Its a
 |---|---|
 | Mixed-author thread | Judge each comment by its own author. The fixer acts only when an eligible comment itself states the change. The text of the other comments is withheld from the fixer and shown to the developer. "Agreed" or `/fix` under another person's comment does not adopt its text: ask the developer. |
 | Unknown or deleted identity | Not eligible. A missing author never matches. Trusted authors are stored as login and account id, so a login registered again by someone else does not match. Bots are identified by the account type and are eligible only when listed. |
-| Edited comment | An edit by someone who is not eligible makes the comment not eligible. The flow stores the content hash when it reads and reads again before the push and before each reply; a difference voids the approval for the round. |
-| Owner request, also `/fix` | Eligible when the PR owner is the account the workspace acts as. A PR opened by anyone else gives its owner no special standing. `/fix` starts work inside the scope; it does not extend it. Comments that flowy posted itself are never eligible, although they carry the owner's account: the scripts keep their ids. |
+| Edited comment | An edit by any account other than the author makes the comment not eligible, also when the editor is eligible; the whole edit history counts. The flow stores the content hash when it reads and reads again before the push and before each reply; a difference voids the approval for the round. |
+| Owner request, also `/fix` | Eligible when the PR owner is the account the workspace acts as. A PR opened by anyone else gives its owner no special standing. `/fix` starts work inside the scope; it does not extend it. Comments that flowy posted itself are never eligible, although they carry the owner's account: each ends with a marker that names the comments it answers. |
 | Content conflicts with the plan | The plan wins. No edit; ask the developer, who keeps the plan or approves a revision. |
 | Incomplete read | When a page is missing or a request fails, the read is marked incomplete. Nothing is pushed or posted from it. |
 

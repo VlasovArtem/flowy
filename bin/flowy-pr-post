@@ -6,6 +6,7 @@ read of this PR (comments.json) are answered; the thread to answer comes from th
 the marker `<!-- flowy-reply <answered ids> -->`. Never resolves threads."""
 import json, os, sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import flowy_trust  # noqa: E402
 from flowy_github import GitHubError, GitHubTimeout, run_gh  # noqa: E402
 
 HOST = ("--hostname", "github.com")
@@ -91,7 +92,7 @@ for r in replies:
         url = f"repos/{repo}/pulls/{pr}/comments/{item['reply_to']}/replies"
     else:
         url = f"repos/{repo}/issues/{pr}/comments"
-    text = body + "\n\n<!-- flowy-reply " + ",".join(item["comment_ids"]) + " -->"
+    text = body + "\n\n" + flowy_trust.marker(item["comment_ids"])
     resp = gh(task, ["api", url, "-f", "body=" + text], True, unsure=True)
     try:
         new_id = json.loads(resp)["id"]
