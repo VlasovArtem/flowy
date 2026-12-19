@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""flowy-stats --ws-dir <dir> [--json] [--board-pid <pid>]: read-only statistics of one workspace.
+
+Counts, cost by feature type, disk used by task worktrees and feature folders, resident memory of the board and of
+the workspace's agent processes, and recorded cleanup statuses. A value that cannot be read is null (`unknown`)."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True  # read-only: before the imports below
+
+BIN = pathlib.Path(__file__).resolve().parent
+sys.path[:0] = [str(BIN), str(BIN.parent / "tui")]
+from flowy_cleanup import Blocked, _expected_path, _yq, process_cwds  # noqa: E402
+
+TYPES = ("feature", "fix", "bugfix", "unknown")
+CLEANUP = ("off", "pending", "done", "blocked")
+AGENTS = ("claude", "codex", "agy")
+
+
+def ps_rows() -> list[tuple[int, int, str]] | None:
+    """(pid, resident bytes, command) of the running processes, None when they cannot be listed."""
+    try:
+        r = subprocess.run(["ps", "-axo", "pid=,rss=,comm="], capture_output=True, text=True, errors="replace",
+                           timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    rows = []
+    for line in r.stdout.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            rows.append((int(parts[0]), int(parts[1]) * 1024, parts[2].strip()))
+    return rows or None
+
+
+def _feature_type(fdir):
+    """`type:` of the front matter of 1_plan.md (as `frontmatter()` of flowy-analyze), else `unknown`."""
+    try:
+        lines = (fdir / "1_plan.md").read_text(encoding="utf-8").split("\n")
+    except (OSError, UnicodeError):
+        return "unknown"
+    if lines[0] != "---" or "---" not in lines[1:]:
+        return "unknown"
+    fields = dict((k.strip(), v.strip()) for k, _, v in
+                  (line.partition(":") for line in lines[1:lines.index("---", 1)]))
+    return fields.get("type") if fields.get("type") in TYPES else "unknown"
+
+
+def _cost(fdir):
+    """(has a cost record, its usd) of a feature; the usd is None when any snapshot cannot be read."""
+    found, total = False, 0.0
+    for path in fdir.glob("**/cost/*.json"):
+        found = True
+        try:
+            usd = json.loads(path.read_text(encoding="utf-8")).get("usd") or 0
+            total = None if total is None else total + usd
+        except (OSError, ValueError, AttributeError, TypeError):
+            total = None
+    return found, total
+
+
+def _tasks(fdir):
+    """{task: record} of a feature, None when state.json cannot be read; a feature without one has its folders."""
+    try:
+        tasks = json.loads((fdir / "state.json").read_text(encoding="utf-8")).get("tasks") or {}
+        return {str(n): t if isinstance(t, dict) else {} for n, t in tasks.items()}
+    except FileNotFoundError:
+        try:
+            return {p.name: {} for p in (fdir / "tasks").iterdir() if p.is_dir()}
+        except FileNotFoundError:
+            return {}
+        except OSError:
+            return None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _raise_unless_gone(error):
+    if not isinstance(error, FileNotFoundError):
+        raise error
+
+
+def _exists(path):
+    """Whether `path` is there; unlike os.path.lexists, a path that cannot be reached raises."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
+def _size(folder):
+    """The bytes of the files under `folder`, 0 without one, None when any of it cannot be read."""
+    total = 0
+    try:
+        for path, dirs, files in os.walk(folder, onerror=_raise_unless_gone):
+            links = [d for d in dirs if os.path.islink(os.path.join(path, d))]  # listed, never walked
+            for name in (*files, *links):
+                try:
+                    total += os.lstat(os.path.join(path, name)).st_size
+                except FileNotFoundError:
+                    pass  # deleted during the walk
+    except (OSError, ValueError):
+        return None
+    return total
+
+
+def _features(features_dir):
+    """The feature folders, None when they cannot be listed."""
+    try:
+        return sorted(d for d in features_dir.iterdir()
+                      if d.is_dir() and any(_exists(d / n) for n in ("state.json", "state.md")))
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return None
+
+
+def _ram(ws_dir, worktrees, board_pid):
+    """`worktrees` None: not all of them are known, so neither are the agents."""
+    ram = {"board_bytes": None, "agents_bytes": None, "agent_processes": None}
+    rows = ps_rows()
+    if rows is None:
+        return ram
+    ram["board_bytes"] = next((rss for pid, rss, _ in rows if pid == board_pid), None)
+    cwds = process_cwds()
+    if cwds is None or worktrees is None:
+        return ram
+    roots = [ws_dir, *worktrees]
+    try:
+        repo = _yq(ws_dir / "flowy.yaml", "-r", '.repo // ""').strip()
+    except Blocked:
+        return ram
+    if repo:
+        roots.append(pathlib.Path(repo).expanduser().resolve())
+    inside = {pid for pid, cwd in cwds if any(pathlib.Path(cwd).resolve().is_relative_to(r) for r in roots)}
+    agents = [rss for pid, rss, comm in rows
+              if pid in inside and pid != board_pid and os.path.basename(comm).split(" ")[0] in AGENTS]  # "claude bg-spare"
+    ram["agents_bytes"], ram["agent_processes"] = sum(agents), len(agents)
+    return ram
+
+
+def collect(ws_dir: pathlib.Path, board_pid: int | None = None) -> dict:
+    """The statistics of the workspace at `ws_dir`; a value that cannot be read is None."""
+    ws_dir = pathlib.Path(ws_dir).resolve()
+    features = _features(ws_dir / "features")
+    by_type = {t: {"features": 0, "with_cost": 0, "total_usd": 0, "avg_usd": None} for t in TYPES}
+    cleanup = dict.fromkeys(CLEANUP, 0)
+    count, worktrees, unread_tasks = 0, set(), features is None
+    unread_worktrees = features is None
+    for fdir in features or []:
+        row = by_type[_feature_type(fdir)]
+        row["features"] += 1
+        found, usd = _cost(fdir)
+        if found:
+            row["with_cost"] += 1
+            row["total_usd"] = None if None in (usd, row["total_usd"]) else row["total_usd"] + usd
+        tasks = _tasks(fdir)
+        if tasks is None:
+            unread_tasks = unread_worktrees = True
+            continue
+        count += len(tasks)
+        for n, task in tasks.items():
+            record = task.get("cleanup")
+            status = record.get("status") if isinstance(record, dict) else None
+            if status in CLEANUP:
+                cleanup[status] += 1
+            try:
+                worktrees.add(_expected_path(fdir, n))
+            except (Blocked, OSError):
+                unread_worktrees = True
+    for row in by_type.values():
+        if row["with_cost"] and row["total_usd"] is not None:
+            row["avg_usd"] = row["total_usd"] / row["with_cost"]
+    if features is None:
+        by_type = {t: dict.fromkeys(row) for t, row in by_type.items()}
+    sizes = [_size(path) for path in worktrees]
+    return {"features": None if features is None else len(features),
+            "tasks": None if unread_tasks else count,
+            "by_type": by_type,
+            "disk": {"worktrees_bytes": None if unread_worktrees or None in sizes else sum(sizes),
+                     "features_bytes": _size(ws_dir / "features")},
+            "ram": _ram(ws_dir, None if unread_worktrees else worktrees, board_pid),
+            "cleanup": dict.fromkeys(CLEANUP) if unread_tasks else cleanup}
+
+
+def _stats_bytes(value) -> str:
+    if value is None:
+        return "unknown"
+    for unit in ("B", "KB", "MB"):
+        if value < 1024:
+            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{value:.1f} GB"
+
+
+def stats_text(data: dict) -> str:
+    """The plain text of bin/flowy-stats' data, for its output and the board's Statistics screen."""
+    def known(value):
+        return "unknown" if value is None else str(value)
+
+    def usd(value):
+        return "unknown" if value is None else f"${value:.2f}"
+
+    lines = [f"features: {known(data['features'])}   tasks: {known(data['tasks'])}", "", "cost by type"]
+    for kind, row in data["by_type"].items():
+        # no average without a cost record is not a failed read
+        average = "-" if row["with_cost"] == 0 else usd(row["avg_usd"])
+        lines.append(f"  {kind}: {known(row['features'])} features ({known(row['with_cost'])} with cost), "
+                     f"total {usd(row['total_usd'])}, average {average}")
+    disk, ram = data["disk"], data["ram"]
+    lines += ["", "disk",
+              f"  worktrees: {_stats_bytes(disk['worktrees_bytes'])}",
+              f"  feature folders: {_stats_bytes(disk['features_bytes'])}",
+              "", "RAM",
+              f"  board: {_stats_bytes(ram['board_bytes'])}",
+              f"  agents: {_stats_bytes(ram['agents_bytes'])} in {known(ram['agent_processes'])} processes",
+              "", "cleanup of tasks: " + ", ".join(f"{k} {known(v)}" for k, v in data["cleanup"].items())]
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="flowy-stats", description="Statistics of one workspace (read-only).")
+    parser.add_argument("--ws-dir", required=True, type=pathlib.Path)
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--board-pid", type=int)
+    args = parser.parse_args(argv)
+    if not args.ws_dir.is_dir():
+        print(f"flowy-stats: no workspace at {args.ws_dir}", file=sys.stderr)
+        return 1
+    data = collect(args.ws_dir, args.board_pid)
+    print(json.dumps(data, indent=2) if args.json else stats_text(data))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
