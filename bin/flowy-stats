@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""flowy-stats --ws-dir <dir> [--json] [--board-pid <pid>]: read-only statistics of one workspace.
+"""flowy-stats [suggest] --ws-dir <dir> [--json] [--board-pid <pid>]: read-only statistics of one workspace.
 
 Counts, cost by feature type, disk used by task worktrees and feature folders, resident memory of the board and of
-the workspace's agent processes, and recorded cleanup statuses. A value that cannot be read is null (`unknown`)."""
+the workspace's agent processes, and recorded cleanup statuses. A value that cannot be read is null (`unknown`).
+`suggest` sends those numbers to the `stats` role model, with no tools, and prints its answer."""
 from __future__ import annotations
 
 import argparse
@@ -11,17 +12,25 @@ import os
 import pathlib
 import subprocess
 import sys
+import tempfile
 
 if __name__ == "__main__":
     sys.dont_write_bytecode = True  # read-only: before the imports below
 
 BIN = pathlib.Path(__file__).resolve().parent
 sys.path[:0] = [str(BIN), str(BIN.parent / "tui")]
+import flowy_agents  # noqa: E402
 from flowy_cleanup import Blocked, _expected_path, _yq, process_cwds  # noqa: E402
 
 TYPES = ("feature", "fix", "bugfix", "unknown")
 CLEANUP = ("off", "pending", "done", "blocked")
 AGENTS = ("claude", "codex", "agy")
+
+PROMPT = """These are the statistics of a software development workflow tool: counts, cost in USD by feature type,
+disk and RAM in bytes, and the cleanup statuses of tasks; null means unknown. Suggest up to five concrete ways to
+lower cost or resource use. Answer in short plain text.
+
+"""
 
 
 def ps_rows() -> list[tuple[int, int, str]] | None:
@@ -227,8 +236,76 @@ def stats_text(data: dict) -> str:
     return "\n".join(lines)
 
 
+def suggest(stats: dict, role_cfg: dict, run) -> tuple[bool, str]:
+    """(True, the stats role's suggestions) or (False, why); `run` is called like subprocess.run."""
+    provider = role_cfg.get("provider") or "claude"
+    if provider == "none":
+        return False, "suggestions are off: agents.stats.provider is none"
+    if provider != "claude":
+        return False, f"agents.stats.provider {provider} is not supported (claude | none)"
+    model = str(role_cfg.get("model") or flowy_agents.role_model_default("stats", provider))
+    argv = [os.environ.get("FLOWY_CLAUDE_BIN", "claude"), "-p", "--model", model, "--tools", "",
+            "--strict-mcp-config"]
+    try:
+        with tempfile.TemporaryDirectory() as cwd:
+            r = run(argv, input=PROMPT + json.dumps(_payload(stats)), capture_output=True, text=True,
+                    errors="replace", cwd=cwd, timeout=_timeout(), env={**os.environ, "FLOWY_STATE_HOOK": "off"})
+    except subprocess.TimeoutExpired:
+        return False, "model call timed out"
+    except (OSError, ValueError) as e:
+        return False, f"cannot run model: {e}"
+    if r.returncode != 0:
+        return False, f"model exited {r.returncode}: {_printable(r.stderr or r.stdout).strip()[:300]}"
+    text = _printable(r.stdout).strip()
+    return (True, text) if text else (False, "the model gave no answer")
+
+
+def _payload(stats):
+    """The model's input: the fixed keys of collect() with numbers only, so no name or free text can leak."""
+    def numbers(row, keys):
+        row = row if isinstance(row, dict) else {}
+        return {k: row[k] if type(row.get(k)) in (int, float) else None for k in keys}
+
+    by_type = stats.get("by_type") or {}
+    return {**numbers(stats, ("features", "tasks")),
+            "by_type": {t: numbers(by_type.get(t), ("features", "with_cost", "total_usd", "avg_usd")) for t in TYPES},
+            "disk": numbers(stats.get("disk"), ("worktrees_bytes", "features_bytes")),
+            "ram": numbers(stats.get("ram"), ("board_bytes", "agents_bytes", "agent_processes")),
+            "cleanup": numbers(stats.get("cleanup"), CLEANUP)}
+
+
+def _timeout():
+    try:
+        v = float(os.environ.get("FLOWY_STATS_TIMEOUT", ""))
+    except ValueError:
+        return 120.0
+    return v if 0 < v < float("inf") else 120.0
+
+
+def _printable(text):
+    """`text` without terminal control characters."""
+    return "".join(c for c in text if c.isprintable() or c in "\n\t")
+
+
+def _role_config(ws_dir):
+    """agents.stats of the workspace's flowy.yaml, else of the global agents.json."""
+    try:
+        cfg = json.loads(_yq(ws_dir / "flowy.yaml", "-o=json", ".agents.stats // {}"))
+    except (Blocked, ValueError):
+        cfg = None
+    if isinstance(cfg, dict) and cfg:
+        return cfg
+    try:
+        cfg = flowy_agents.load_agents(flowy_agents.agents_path(pathlib.Path.home())).get("stats")
+    except (OSError, ValueError):
+        cfg = None
+    return cfg or {}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="flowy-stats", description="Statistics of one workspace (read-only).")
+    parser.add_argument("mode", nargs="?", choices=("suggest",),
+                        help="ask the stats role model for suggestions (sends numbers only)")
     parser.add_argument("--ws-dir", required=True, type=pathlib.Path)
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--board-pid", type=int)
@@ -237,6 +314,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"flowy-stats: no workspace at {args.ws_dir}", file=sys.stderr)
         return 1
     data = collect(args.ws_dir, args.board_pid)
+    if args.mode == "suggest":
+        ok, text = suggest(data, _role_config(args.ws_dir.resolve()), subprocess.run)
+        print(text if ok else f"flowy-stats: {text}", file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
     print(json.dumps(data, indent=2) if args.json else stats_text(data))
     return 0
 

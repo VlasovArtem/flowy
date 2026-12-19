@@ -617,7 +617,7 @@ def pick_workspace_roles_interactive(current, global_roles, effective_accounts, 
         apply_role_update(temp, {role: inherited[role]}, role, provider, model)
         updated = temp[role]
 
-        if role not in ("judge", "spec_lint"):
+        if role not in ("judge", "spec_lint", "stats"):
             efforts = ["", "low", "medium", "high"]
             if provider in ("codex", "agy"):
                 efforts.append("xhigh")
@@ -765,7 +765,7 @@ def workspace_roles(o, current, *, new=False, accounts=None):
                 model = pick_model(title, options, current_model,
                                    f"Use role default ({default_model or 'profile default'})")
                 set_role(role, provider, default_model if model == "default" else model)
-                if role not in ("judge", "spec_lint"):
+                if role not in ("judge", "spec_lint", "stats"):
                     efforts = ["", "low", "medium", "high"]
                     if provider in ("codex", "agy"):
                         efforts.append("xhigh")
@@ -1040,7 +1040,7 @@ def pick_global_roles(saved_agents, accounts, catalogs):
         if model is None:
             continue
         apply_role_update(roles, defaults, role, provider, model)
-        if role not in ("judge", "spec_lint"):
+        if role not in ("judge", "spec_lint", "stats"):
             efforts = ["", "low", "medium", "high"]
             if provider in ("codex", "agy"):
                 efforts.append("xhigh")

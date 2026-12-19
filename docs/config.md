@@ -85,6 +85,7 @@ agents:                             # role -> provider, model, effort (optional)
   judge:           {provider: jev, model: jev-1.14.0, yes: 0.7, no: 0.3, fallback: claude, fallback_model: claude-haiku-5-5}
                                    # flowy-judge; key_env: TYPESAFE_API_KEY (default)
   spec_lint:       {provider: claude, model: claude-haiku-5-5}   # flowy-spec-lint (claude | codex | agy | none)
+  stats:           {provider: claude, model: claude-haiku-5-5}   # flowy-stats suggest (claude | none)
 
 runtime: auto                       # auto (agterm companions when inside agterm, else harness subagents) | agterm | harness
                                     # FLOWY_RUNTIME overrides it per shell; see docs/runtime.md
@@ -292,6 +293,7 @@ The readiness check uses the same model as the session it would launch. This let
 | `second_reviewer` | Claude, Codex, Agy, OpenAI, or `none` |
 | `judge` | Claude, Codex, Agy, or TypeSafe Jev |
 | `spec_lint` | Claude, Codex, Agy, or `none` |
+| `stats` | Claude or `none` |
 
 `agents` configures workflow roles and their models (also used by `flowy resume`). `agent_accounts` configures the account fallback order used by `flowy resume`. Agy and Codex can resume a feature independently of their companion roles.
 
@@ -364,6 +366,15 @@ at most 10 findings (ADR 0009). It prints one line per finding (`kind ref: text 
 `spec-lint.json` on success. Exit 0 no findings (or `SKIP`), 1 findings, 2 error. Config is
 `agents.spec_lint` in `<feature-dir>/../../flowy.yaml`, else in the current workspace; providers are `claude`, `codex`, `agy` and `none`.
 When the model answered but every finding was invalid, the line is `PASS no valid findings (N dropped)`. `FLOWY_SPEC_LINT_TIMEOUT` (seconds, default 180) falls back to 180 when it is not a positive number.
+
+## Statistics suggestions (`bin/flowy-stats suggest`)
+
+`flowy-stats suggest --ws-dir <dir>`, or `s` on the board's Statistics screen, asks the `stats` role model (default
+Haiku, no tools, no MCP servers) how to lower cost and resource use. It runs only on request. The model gets the
+statistics as numbers and fixed keys only: no titles, names, paths or block reasons. The answer is shown as plain
+text and nothing is applied. Exit 0 with the answer, else 1 with the reason. Config is `agents.stats` in the
+workspace's `flowy.yaml`, else in the global `agents.json`; providers are `claude` and `none`.
+`FLOWY_STATS_TIMEOUT` (seconds, default 120) falls back to 120 when it is not a positive number.
 
 ## Commit subject (`bin/flowy-commit-msg`)
 
