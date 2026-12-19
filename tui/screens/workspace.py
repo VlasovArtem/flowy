@@ -17,6 +17,7 @@ from .base import (GROUP_COLOR, REFUSED, BoardScreen, GroupedTable, HeaderBar, g
 from .close import CloseDialog
 from .feature import FeatureScreen
 from .inbox import InboxScreen
+from .stats import StatsScreen
 
 GROUPS = {"blocked": ("◆", "BLOCKED"), "processing": ("▶", "PROCESSING"), "open": ("○", "OPEN"),
           "ready": ("✓", "READY"), "hidden": ("✕", "RELEASED / CLOSED")}
@@ -34,6 +35,7 @@ class WorkspaceScreen(BoardScreen):
         Binding("s", "view('0_specs.md')", "Specs"),
         Binding("c", "view('cost.md')", "Cost"),
         Binding("i", "inbox", "Inbox"),
+        Binding("t", "stats", "Statistics"),
         Binding("R", "release", "Release"),
         Binding("x", "close", "Close"),
         Binding("u", "open_link", "Open link"),
@@ -122,6 +124,9 @@ class WorkspaceScreen(BoardScreen):
     # ---------- actions ----------
     def action_inbox(self) -> None:
         self.app.push_screen(InboxScreen(self.ws))
+
+    def action_stats(self) -> None:
+        self.app.push_screen(StatsScreen(self.ws))
 
     def action_release(self) -> None:
         st = self.current()

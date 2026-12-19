@@ -1923,7 +1923,7 @@ class DesignTest(BoardCase):
             "WorkspacesScreen": [("⏎", "open"), ("i", "inbox"), ("!", "needs you only"), ("h", "released"),
                                  ("/", "filter"), ("g", "refresh"), ("q", "quit")],
             "WorkspaceScreen": [("⏎", "open feature"), ("esc", "back"), ("f", "orchestrator session"),
-                                ("p", "plan"), ("s", "specs"), ("c", "cost"), ("i", "inbox"), ("R", "release"),
+                                ("p", "plan"), ("s", "specs"), ("c", "cost"), ("i", "inbox"), ("t", "statistics"), ("R", "release"),
                                 ("x", "close"), ("u", "open link"), ("h", "released")],
             "FeatureScreen": [("⏎", "open task"), ("esc", "back"), ("j", "task session"), ("d", "diff"),
                               ("u", "open link"), ("g", "refresh")],
