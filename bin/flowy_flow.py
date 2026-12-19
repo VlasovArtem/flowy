@@ -1,5 +1,268 @@
-"""Offline task decisions."""
+"""ADR 0032 step 1. Pure transitions over decoded JSON, with no runtime users.
+
+Start with feature, task, attempt, step="start", open=[], count=0. Keep the
+returned task (including counters and continuations) for the next event.
+Config supplies timeout (seconds), max_actions, checks and reviewers (ordered
+unique names); optional level defaults to standard. Event ids are unique per
+feature. The caller owns envelope admission, persistence and action execution.
+The second return value contains only the newly scheduled subset of open.
+"""
+from copy import deepcopy
+
+
+def _text(value):
+    return isinstance(value, str) and bool(value)
+
+
+def _require(condition):
+    if not condition:
+        raise ValueError("invalid task, event or config structure")
+
+
+def _validate(task, event, config):
+    for obj in (task, event, config):
+        _require(isinstance(obj, dict))
+    for obj in (task, event):
+        _require(_text(obj["feature"]) and _text(obj["task"]))
+        _require(type(obj["attempt"]) is int and obj["attempt"] >= 0)
+    _require(_text(task["step"]) and isinstance(task["open"], list))
+    for key in ("count", "round", "validation"):
+        n = task.get(key, 0)
+        _require(type(n) is int and n >= 0)
+    _require(all(_text(event[k]) for k in ("v", "type", "id", "action", "ts")))
+    _require(isinstance(event["data"], dict) and isinstance(event["producer"], dict))
+    for a in task["open"]:
+        _require(_text(a["kind"]) and _text(a["id"]) and a["status"] in ("pending", "started"))
+    for key in ("max_actions", "timeout"):
+        _require(type(config[key]) is int and config[key] > 0)
+    for key in ("checks", "reviewers"):
+        names = config[key]
+        _require(isinstance(names, list) and names and all(map(_text, names)))
+        _require(len(set(names)) == len(names))
+    _require(config.get("level", "standard") in ("fast", "standard", "heavy"))
 
 
 def decide(task, event, config):
-    return task, []
+    """Raise ValueError for malformed structures. Block unmatched transitions."""
+    try:
+        _validate(task, event, config)
+        updated, actions = _advance(deepcopy(task), deepcopy(event), config)
+        if updated.get("reason") == "action limit":
+            updated = dict(deepcopy(task), step="blocked", reason="action limit", open=[])
+        return updated, actions
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("invalid task, event or config structure") from exc
+
+
+def _advance(t, event, cfg):
+    typ, data, aid = event["type"], event["data"], event["action"]
+    step, pending = t["step"], t["open"]
+    rounds = t.get("round", 0)
+    review_limit = 3 if cfg.get("level") == "heavy" else 1
+    validation = t.get("validation", 0)
+
+    def stop(reason="unexpected event", state="blocked"):
+        t.update(step=state, reason=reason, open=[])
+        return t, []
+
+    def emit(*jobs):
+        count = t.get("count", 0) + len(jobs)
+        if count > cfg["max_actions"]:
+            return stop("action limit")
+        actions = [dict(job, id=f"{event['id']}.{i}", status="pending", timeout=cfg["timeout"])
+                   for i, job in enumerate(jobs)]
+        combined = pending + actions
+        kinds = {a["kind"] for a in combined}
+        if len(combined) > 1 and not (kinds <= {"check", "decider"} or kinds <= {"review", "decider"}):
+            return stop()
+        if len({a["id"] for a in combined}) != len(combined):
+            return stop()
+        t.update(open=combined, step=actions[0]["kind"], count=count)
+        return t, actions
+
+    def one(kind, **params):
+        return emit(dict(kind=kind, **params))
+
+    def validate():
+        if validation >= 3:
+            return stop("validation limit", "failed")
+        t["validation"] = validation + 1
+        return emit(*(dict(kind="check", name=n) for n in cfg["checks"]))
+
+    if event["v"] != "1.1" or any(t[k] != event[k] for k in ("feature", "task", "attempt")):
+        return stop()
+    if data.get("cause") in ("metadata", "scope") or data.get("left") or data.get("out_of_plan"):
+        return stop("developer required")
+    if step == "start" and not pending and (typ, aid) == ("claim-next", "claim-next"):
+        return one("branch")
+
+    continuation = t.get("continuation")
+    question = t.get("question")
+
+    def resume(answer):
+        _require(_text(answer))
+        t.update(continuation=None, question=None)
+        return emit(dict(continuation, answer=answer))
+
+    if typ == "answered":
+        if step == "waiting" and continuation and aid == continuation["id"]:
+            return resume(data["answer"])
+        return stop()
+
+    matches = [a for a in pending if a["id"] == aid]
+    if len(matches) != 1 or step in ("blocked", "failed", "done"):
+        return stop()
+    action = matches[0]
+    kind = action["kind"]
+    sibling = (continuation and step in ("decider", "waiting")
+               and kind in ("check", "review") and kind == continuation["kind"])
+    if step != kind and not sibling:
+        return stop()
+    pending.remove(action)
+    if typ == "agent-exited":
+        retries = t.setdefault("retries", {})
+        if retries.get(kind):
+            return stop("retry limit", "failed")
+        retries[kind] = 1
+        result, actions = emit(action)
+        if actions and sibling:
+            result["step"] = step
+        return result, actions
+
+    if typ in ("question", "blocked", "step-failed") or (kind, typ) == ("red", "red-unjudged"):
+        if continuation:
+            return stop("developer required")
+        question = "test-change" if typ == "question" and data.get("kind") == "test-change" else typ
+        t.update(continuation=action, question=question)
+        return one("decider", question=question, text=data["text"])
+
+    if (kind, typ) == ("decider", "decided") and continuation:
+        decision = data["decision"]
+        if decision == "fail":
+            return stop("decision failed", "failed")
+        if decision == "ask":
+            t["step"] = "waiting"
+            return t, []
+        if question == "red-unjudged" and decision in ("valid", "invalid"):
+            t.update(continuation=None, question=None)
+            if decision == "valid":
+                return one("commit-tests")
+            return one("tests", reason=data["reason"])
+        if question == "test-change" and decision in ("allow", "refuse"):
+            return resume(decision)
+        if question in ("question", "blocked", "step-failed") and decision == "plan":
+            return resume(data["answer"])
+        return stop("invalid decision")
+
+    direct = {
+        ("branch", "branch-ready"): "tests",
+        ("tests", "tests-written"): "red",
+        ("red", "red-ok"): "commit-tests",
+        ("commit-tests", "committed"): "implement",
+        ("implement", "implemented"): "generate",
+        ("ci", "ci-passed"): "final",
+    }
+    pair = kind, typ
+    if pair in direct:
+        return one(direct[pair])
+    if pair == ("red", "red-invalid"):
+        return one("tests", reason=data["reason"])
+    if pair == ("generate", "generated"):
+        return validate()
+
+    if kind in ("check", "gate") and typ in ("checks-passed", "checks-failed"):
+        failures = t.get("failures", [])
+        if typ == "checks-failed":
+            failed = data["failed"]
+            _require(isinstance(failed, list) and failed and all(map(_text, failed)))
+            if any(n not in cfg["checks"] for n in failed) or (kind == "check" and failed != [action["name"]]):
+                return stop()
+            failures = list(dict.fromkeys(failures + failed))
+            if pending or sibling:
+                t["failures"] = failures
+        if pending or sibling:
+            return t, []
+        if failures:
+            if validation >= 3:
+                return stop("validation limit", "failed")
+            if "failures" in t:
+                t["failures"] = []
+            return one("fix", failures=failures)
+        if kind == "check":
+            if action.get("targeted"):
+                if validation >= 3:
+                    return stop("validation limit", "failed")
+                t["validation"] = validation + 1
+            return one("gate")
+        if data["result"] != "GATE-OK":
+            return stop("missing GATE-OK")
+        return one("commit")
+
+    if pair == ("fix", "fixed"):
+        if "issues" in action:
+            if data["unresolved"] and rounds >= review_limit:
+                return stop("review limit")
+            return validate()
+        if action["failures"] == ["ci"]:
+            return validate()
+        return emit(*(dict(kind="check", name=n, targeted=True) for n in action["failures"]))
+
+    if pair == ("commit", "committed"):
+        if t.get("reviewed"):
+            return one("ship")
+        if rounds >= review_limit:
+            return stop("review limit")
+        t["round"] = rounds + 1
+        delta = {"delta": True} if rounds else {}
+        return emit(*(dict(kind="review", name=n, **delta) for n in cfg["reviewers"]))
+
+    if pair == ("review", "review-done"):
+        findings = t.get("findings", []) + data["findings"]
+        if pending or sibling:
+            t["findings"] = findings
+            return t, []
+        if "findings" in t:
+            t["findings"] = []
+        serious = [f for f in findings if f["severity"] in ("critical", "major")]
+        if serious:
+            return one("verify", findings=serious)
+        t["reviewed"] = True
+        return one("ship")
+
+    if pair == ("verify", "verified"):
+        issues = _issues(action["findings"], data["verdicts"])
+        if not issues or rounds >= review_limit:
+            t["reviewed"] = True
+        return one("fix", issues=issues) if issues else one("ship")
+    if pair == ("ship", "shipped"):
+        t["pr"] = data["pr"]
+        return one("ci")
+    if pair == ("ci", "ci-failed"):
+        t["reviewed"] = True
+        return one("fix", failures=["ci"])
+    if pair == ("final", "final-checked"):
+        if data["ok"] is not True:
+            return stop("final checks failed")
+        t["step"] = "done"
+        return t, []
+    return stop()
+
+
+def _issues(findings, verdicts):
+    """Missing proof is disputed. Duplicate reports preserve the highest risk."""
+    merged = {}
+    for finding in findings:
+        current = merged.setdefault(finding["id"], finding)
+        if finding["severity"] == "critical":
+            current["severity"] = "critical"
+        if finding.get("protected"):
+            current["protected"] = True
+    issues = []
+    for key, finding in merged.items():
+        matches = [v for v in verdicts if v["id"] == key]
+        verdict = matches[0] if len(matches) == 1 else {}
+        result = verdict.get("verdict") if verdict.get("path") else None
+        if result == "REFUTED" and not finding.get("protected"):
+            continue
+        issues.append(dict(finding, status="accepted" if result == "CONFIRMED" else "disputed"))
+    return issues
