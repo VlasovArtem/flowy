@@ -118,9 +118,11 @@ class HeadlessSpawnTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("export FLOWY_AGENT=claude", r.stdout)
         self.assertIn("FLOWY_ORCHESTRATOR_AGENT=claude", r.stdout)
+        self.assertRegex(r.stdout, r"export FLOWY_TASK_DIR=.* FLOWY_AGENT_SESSION=1")
         r = self.spawn("--dry-run", "--name", "feat#1", "--step", "task-coordinator", "--role", "coordinator",
                        "--brief", str(self.brief))
-        self.assertNotIn("FLOWY_AGENT", r.stdout)
+        self.assertNotIn("FLOWY_AGENT=", r.stdout)
+        self.assertIn("FLOWY_AGENT_SESSION=1", r.stdout)
 
     def test_headless_launch_and_artifacts(self):
         capture_file = self.base / "capture.json"

@@ -5,7 +5,8 @@ the cost snapshots, and the live agterm tree, again every 5 s. The Workspaces sc
 features per workspace; Enter opens a Workspace screen with its features grouped Blocked /
 Processing / Open / Ready, where f (or j) jumps to a feature's orchestrator session. File
 views open as agterm overlays on this session. Every 10 s a background worker syncs each
-active feature's stages with its repo's pull requests.
+active feature's stages with its repo's pull requests. Every `cleanup.interval_minutes` another
+worker runs `flowy-state cleanup --auto` for the features with something left to clean.
 """
 from __future__ import annotations
 
@@ -38,6 +39,7 @@ class Board(App):
     ]
     REFRESH_EVERY = 5
     SYNC_EVERY = 10
+    CLEANUP_EVERY = 60
 
     def __init__(self) -> None:
         super().__init__()
@@ -49,6 +51,7 @@ class Board(App):
         self.show_released = False
         self._loading = False
         self.ticker = board_sync.Ticker()
+        self.cleaner = board_sync.Cleaner()
         self.syncing = False
         self.last_sync: float | None = None  # time.monotonic() of the last finished tick
         self.last_change = ""
@@ -56,6 +59,8 @@ class Board(App):
         self.drafts: set[tuple[str, int]] = set()  # (repo, PR number) of the open draft PRs
         self.failures: list[str] = []
         self.warnings: list[str] = []
+        self.cleanup_failures: list[str] = []
+        self.cleanup_warnings: list[str] = []
         # inside agterm the Inbox shows as this session's status, else new items ring the bell
         self.in_agterm = (bool(agterm.ME) and os.environ.get("AGTERM_ENABLED") == "1"
                           and os.environ.get("FLOWY_RUNTIME") != "harness")
@@ -74,6 +79,8 @@ class Board(App):
             self.set_interval(self.REFRESH_EVERY, self.action_refresh)
         if self.SYNC_EVERY:
             self.set_interval(self.SYNC_EVERY, self.start_sync)
+        if self.CLEANUP_EVERY:
+            self.set_interval(self.CLEANUP_EVERY, self.start_cleanup)
 
     def fit_layout(self, width: int) -> None:
         """Stack the panes below NARROW_COLS columns (the `-narrow` class; the CSS is in theme.py)."""
@@ -92,6 +99,7 @@ class Board(App):
                 self._status = state
 
     def on_unmount(self) -> None:
+        self.cleaner.stop.set()  # no new feature is cleaned after quitting
         if not self.in_agterm:
             return
         with self._status_lock:
@@ -153,6 +161,16 @@ class Board(App):
         self.refresh_screens()
         self.action_refresh()
 
+    @work(thread=True)
+    def start_cleanup(self) -> None:
+        result = self.cleaner.try_pass(self.features)
+        if result is not None and result != "skipped":
+            self.call_from_thread(self.on_cleanup_result, result)
+
+    def on_cleanup_result(self, result: board_sync.CleanupResult) -> None:
+        self.cleanup_failures, self.cleanup_warnings = result.failures, result.warnings
+        self.refresh_screens()
+
     def note_change(self, fdir: pathlib.Path, text: str) -> None:
         self.feature_changes[fdir] = time.strftime("%H:%M:%S"), text
 
@@ -164,6 +182,10 @@ class Board(App):
             lines.append(f"last change: {self.last_change}")
         if self.failures:
             lines.append(f"sync failed: {'; '.join(self.failures)}")
+        if self.cleanup_failures:
+            lines.append(f"cleanup failed: {'; '.join(self.cleanup_failures)}")
+        if self.cleanup_warnings:
+            lines.append(f"cleanup warning: {'; '.join(self.cleanup_warnings)}")
         if self.warnings:
             lines.append("; ".join(self.warnings))
         return "\n".join(lines)

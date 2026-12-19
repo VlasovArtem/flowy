@@ -170,6 +170,7 @@ Before a **remote write**, the script needs:
 | PR replies | the same approval, with unchanged replies |
 | Issue or tracker write, also `flowy automation bug approve` | approval of the exact text, checked by the script that writes |
 | Close a PR or issue, delete a remote branch (`flowy-state close`) | approval of the exact list of actions; the hash an agent gets from its own dry run is not an approval |
+| Delete branches of merged tasks (`flowy-state cleanup`) | [ADR 0031](adr/0031-safe-and-automatic-feature-cleanup.md) narrows ADR 0026: the merged-PR checks and compare-and-delete replace the per-action approval (locally `git update-ref -d`, on GitHub `updateRefs` with `beforeOid`, under the owning workspace's token, which needs contents write; a refusal is never followed by an unconditional delete); a manual run is confirmed by the developer (today), an automatic one by `cleanup.auto: true` in `flowy.yaml` (planned). Today `--expect` refuses to run inside an agent session by environment markers: a guard against mistakes, not enforcement, until the sandbox exists |
 
 The PR fixer order becomes: fetch, filter, fix, validate, commit locally, show diff and replies, approve, push, reply. Today it pushes before the approval. The approving program shows the diff from Git and the replies from the file, not an agent's summary.
 

@@ -12,16 +12,20 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.append(str(ROOT / "bin"))
+
+from flowy_cleanup import AGENT_VARS  # noqa: E402
 AGTERM = "agtermctl"
 SOCKET = ["--socket", os.environ["AGTERM_SOCKET"]] if os.environ.get("AGTERM_SOCKET") else []
 ME = os.environ.get("AGTERM_SESSION_ID")
 MY_WINDOW = os.environ.get("AGTERM_WINDOW_ID")
-ALLOWED_STATE_CMDS = {"sync", "release", "close", "answer", "request", "orchestrator", "request-done", "task", "attempt", "done"}
+ALLOWED_STATE_CMDS = {"sync", "release", "close", "answer", "request", "orchestrator", "request-done", "task", "attempt", "done", "cleanup"}
 ADDRESS_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]*")
 NEED_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")  # flowy-state's rule for need ids
 BRIEF_KINDS = {"answer", "request", "review"}
@@ -157,8 +161,11 @@ def run_flowy_state(fdir: pathlib.Path, cmd: str, *args: str, timeout: int = 60,
                     run=None) -> subprocess.CompletedProcess:
     if cmd not in ALLOWED_STATE_CMDS:
         raise ValueError(f"flowy-state {cmd!r} is not allowed from the board")
+    kwargs = {}
+    if cmd == "cleanup":  # the board is the developer's, even when it was started from an agent session
+        kwargs["env"] = {k: v for k, v in os.environ.items() if k not in AGENT_VARS}
     return (run or subprocess.run)([str(ROOT / "bin" / "flowy-state"), str(fdir), cmd, *args],
-                                   capture_output=True, text=True, timeout=timeout)
+                                   capture_output=True, text=True, timeout=timeout, **kwargs)
 
 
 @functools.cache
