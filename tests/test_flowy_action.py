@@ -4,6 +4,9 @@ Every agent is a small fake script; the tests synchronise on files with a bounde
 import contextlib
 import fcntl
 import hashlib
+import importlib.machinery
+import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -15,6 +18,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from tests import test_flowy_flow_state as flow_state
@@ -79,6 +83,8 @@ for op, *args in json.loads(sys.argv[1]):
         end = time.monotonic() + 50
         while time.monotonic() < end:
             time.sleep(0.05)
+    elif op == "readonly-folder":  # nothing can be written there any more, `exit` included
+        os.chmod(result.parent, 0o500)
     elif op == "exit":
         sys.exit(args[0])
 '''
@@ -87,6 +93,10 @@ for op, *args in json.loads(sys.argv[1]):
 CLI = r'''#!/usr/bin/env python3
 import json, os, sys
 argv = sys.argv[1:]
+# claude reads a prompt that starts with "-" as an option
+if sys.argv[0].endswith("claude") and "-p" in argv and argv[argv.index("-p") + 1].startswith("-"):
+    print("error: unknown option", file=sys.stderr)
+    sys.exit(1)
 if "exec" in argv and "-a" in argv[argv.index("exec"):]:
     print("unexpected argument '-a'", file=sys.stderr)
     sys.exit(2)
@@ -127,6 +137,14 @@ def state_lock(fdir):
     with open(fdir / ".state.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
+
+
+def load_action():
+    """bin/flowy-action as a module; it has no .py suffix."""
+    loader = importlib.machinery.SourceFileLoader("flowy_action_cli", ACTION)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
 
 
 class ActionTest(EventCase):
@@ -447,6 +465,69 @@ class ActionTest(EventCase):
         self.assertFalse((pathlib.Path(self.repo) / "X").exists())
         self.assertTrue((self.adir("2", openai) / "result.json").is_file())
 
+    def test_brief_starting_with_dash(self):
+        cases = {"dash": "- Do this one.\n", "front matter": "---\na: b\n---\nDo it.\n", "empty": "", "blank": "\n\n"}
+        fake = self.cli("claude")
+        env = {"FLOWY_CLAUDE_BIN": str(fake), "FAKE_RESULT": result("branch-ready")}
+        running = {}
+        for i, (name, text) in enumerate(cases.items(), 1):
+            aid = self.new_task(str(i))
+            fields = self.brief_fields(text, provider="claude", **{f"k{i}": None})
+            del fields[f"k{i}"]  # the key only names the brief file apart
+            running[name] = (str(i), aid, self.launch(str(i), aid, fields, env=env))
+        for name, (n, aid, p) in running.items():
+            with self.subTest(name):
+                self.assert_recorded(self.finish(p), n, aid, "branch-ready")
+                brief = (self.adir(n, aid) / "brief.md").read_text()
+                self.assertIn(cases[name].strip(), brief)
+
+    def test_footer_states_the_contract(self):
+        footer = load_action().footer
+        kinds = {t: kind for kind, types in flowy_flow.RESULTS.items() for t in types}
+        for type_, words in (("review-done", ("findings", "id", "severity", "minor", "major", "critical")),
+                             ("verified", ("verdicts", "id", "verdict", "CONFIRMED", "REFUTED", "UNSETTLED")),
+                             ("decided", ("decision", "ask", "plan", "allow", "refuse", "valid", "invalid",
+                                          "fail", "answer", "reason"))):
+            with self.subTest(type_):
+                text = footer(kinds[type_], "/r")
+                line = next(x for x in text.splitlines() if x.startswith(f"- {type_}:"))
+                for word in words:
+                    self.assertRegex(line, rf"\b{word}\b")
+                self.assertIn("2000", text)
+        [line] = [x for x in footer(kinds["decided"], "/r").splitlines() if x.startswith("- decided:")]
+        self.assertIn("plan needs answer", line)
+        self.assertIn("invalid needs reason", line)
+
+    def test_only_a_content_refusal_replaces_the_result(self):
+        action = load_action()
+        aid = self.new_task("1")
+        held = {"folder": self.tmp, "action": {"id": aid, "kind": "branch"}, "attempt": 1, "spawn": "s"}
+        failures = {"short write": (1, "flowy-state: event: event: partly written; free disk space"),
+                    "traceback": (1, "Traceback (most recent call last):\nOSError: [Errno 28] No space left"),
+                    "signal": (-9, "")}
+        refusal = (1, "flowy-state: event: data.note: over 2000 characters; shorten it")
+        for name, (code, err) in (failures | {"refusal": refusal}).items():
+            with self.subTest(name), mock.patch.object(action, "is_open", return_value=True), \
+                    mock.patch.object(action, "state_event",
+                                      return_value=subprocess.CompletedProcess([], code, "", err)) as sent, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(action.record(self.dir, "1", held, "branch-ready", {}), 1)
+                types = [c.args[-1]["type"] for c in sent.call_args_list]
+                self.assertEqual(types, ["branch-ready"] + (["agent-exited"] if name == "refusal" else []))
+                write(self.tmp, "result.json", result("branch-ready"))
+                poll = action.Result(self.dir, "1", held)
+                poll.poll()
+                self.assertIsNone(poll.accepted)
+                self.assertEqual(poll.pending is None, name == "refusal")
+
+    def test_lost_exit_write(self):
+        aid = self.new_task("1")
+        self.rewrite(lambda t: t["1"]["flow"]["open"][0].update(timeout=20))
+        folder = self.adir("1", aid)
+        self.addCleanup(lambda: folder.exists() and folder.chmod(0o700))
+        p = self.launch("1", aid, {"argv": self.argv(["readonly-folder"], ["exit", 3])})
+        self.assert_recorded(self.finish(p), "1", aid, "agent-exited", {"code": -1})
+
     def test_spec_refusals(self):
         aid = self.new_task("1")
         argv = self.argv(["result", result("branch-ready")])
@@ -461,6 +542,8 @@ class ActionTest(EventCase):
             "grace too long": {"argv": argv, "grace": 601},
             "negative grace": {"argv": argv, "grace": -1},
             "argv not a list": {"argv": "true"},
+            "claude without a model": {"provider": "claude", "brief": clean},
+            "openai without a model": {"provider": "openai", "model": "", "brief": clean},
         }
         env = {"FLOWY_CLAUDE_BIN": str(self.cli("claude")), "FAKE_RESULT": result("branch-ready")}
         for name, fields in cases.items():
@@ -486,7 +569,7 @@ class ActionTest(EventCase):
         def limit(case, seconds):
             self.rewrite(lambda t: t[tasks[case]]["flow"]["open"][0].update(timeout=seconds))
 
-        limit("d", 1)
+        limit("d", 3)
         limit("h", 3)
 
         def res(note):
@@ -528,8 +611,8 @@ class ActionTest(EventCase):
             self.assert_recorded(lines["c"], tasks["c"], aids["c"], "agent-exited", {"code": 3})
         with self.subTest("d"):
             e = self.assert_recorded(lines["d"], tasks["d"], aids["d"], "agent-exited")
-            self.assertIs(e["data"]["timeout"], True)
-            self.assertIs(type(e["data"]["code"]), int)
+            # the wrapper outlives the TERM to its group, so the exit code of the agent is known
+            self.assertEqual(e["data"], {"code": -15, "timeout": True})
         with self.subTest("g"):
             self.assertEqual(lines["g"], ["STOPPED"])
             self.assertEqual(self.events_of(tasks["g"]), [])
@@ -562,7 +645,7 @@ class ActionTest(EventCase):
             "type of another kind": result("tests-written"),
             "agent-exited by the agent": result("agent-exited", {"code": 99}),
             "newline in text": result("blocked", {"text": "a\nb"}),
-            "over 16 KiB": result("branch-ready", {"note": "x" * 17000}),
+            "over 16 KiB": result("branch-ready") + " " * 17000,  # size is all that is wrong
             "other key": json.dumps({"type": "branch-ready", "data": {}, "id": "mine"}),
             "fence": fenced,
         }
@@ -642,7 +725,7 @@ class ActionTest(EventCase):
             return [json.loads(line) for line in text.splitlines()]
 
         def check(row, envs, n, aid, kind, provider, name, role):
-            spawn = f"{name}-{aid}"
+            spawn = f"{name}-{self.dir.name}-{aid}"
             self.assertEqual(row["spawn"], spawn)
             self.assertEqual((row["name"], row["step"], row["role"], row["provider"]),
                              (name, kind, role, provider))
@@ -671,7 +754,7 @@ class ActionTest(EventCase):
         self.assertEqual(len(siblings), 2)
         for i, aid in enumerate(reviews):
             with self.subTest(sibling=i):
-                check(siblings[f"reviewer-{aid}"], self.record(f"r{i}")["env"], "3", aid, "review", "exec",
+                check(siblings[f"reviewer-{self.dir.name}-{aid}"], self.record(f"r{i}")["env"], "3", aid, "review", "exec",
                       "reviewer", "reviewer")
 
     def test_event_lock_busy(self):

@@ -5,7 +5,7 @@
       Claim the action, start its process, watch it and record its result, or `agent-exited` when there is no
       valid one. Prints `RECORDED <event id> <type>`, or `NOT-OPEN`, `ALREADY-CLAIMED` or `STOPPED` (the action
       was closed meanwhile; nothing is recorded), all exit 0. Exit 1: the state lock stayed busy, or the event
-      was refused. Exit 2: bad arguments, spec or task.
+      was refused or could not be written. Exit 2: bad arguments, spec or task.
 
 The spec is a JSON object, written by the caller outside .run/actions: either `argv`, or `provider`, `model`,
 `effort`, `brief` (a file) and `allow` (claude only); both take `cwd`, `grace` (0-600 s), `role` and `name`.
@@ -67,6 +67,7 @@ def load_spec(path):
          "provider: no such adapter")
     for key in ("model", "effort"):
         need(isinstance(spec.setdefault(key, ""), str), f"{key}: not a string")
+    need(spec["model"] or provider not in ("claude", "openai"), "model: missing")
     need(strings(spec.setdefault("allow", [])), "allow: not a list of strings")
     need(provider == "claude" or not spec["allow"], "allow: claude only")
     need(isinstance(spec.get("brief"), str), "brief: missing")
@@ -78,16 +79,39 @@ def load_spec(path):
     return spec
 
 
+def fields(schema):
+    """The required keys of an object schema, with their allowed values and the keys of list items."""
+    out = []
+    for key in schema.get("required", []):
+        prop = schema.get("properties", {}).get(key, {})
+        item = prop.get("items", {})
+        if "enum" in prop:
+            key += f" (one of {', '.join(prop['enum'])})"
+        elif item.get("required"):
+            key += f" (a list of objects, each needs {fields(item)})"
+        out.append(key)
+    return ", ".join(out)
+
+
+def needs(data):
+    """What `data` of one event type must hold, conditional keys included."""
+    text = f"data needs {fields(data)}" if data.get("required") else "data may be {}"
+    for rule in data.get("allOf", []):
+        [(key, cond)] = rule["if"]["properties"].items()
+        text += f"; when {key} is {cond['const']}, {cond['const']} needs {', '.join(rule['then']['required'])}"
+    return text
+
+
 def footer(kind, result):
     """What the agent is told about its result file, with the types of this kind of action."""
     schema = json.loads(flowy_events.SCHEMA_PATH.read_text())
-    required = {rule["if"]["properties"]["type"]["const"]: rule["then"]["properties"]["data"].get("required", [])
-                for rule in schema["allOf"] if "data" in rule["then"].get("properties", {})}
-    types = "\n".join(f"- {t}: " + (f"data needs {', '.join(required[t])}" if required.get(t) else "data may be {}")
-                      for t in flowy_flow.RESULTS[kind])
+    data = {rule["if"]["properties"]["type"]["const"]: rule["then"]["properties"]["data"]
+            for rule in schema["allOf"] if "data" in rule["then"].get("properties", {})}
+    types = "\n".join(f"- {t}: {needs(data.get(t, {}))}" for t in flowy_flow.RESULTS[kind])
     return ("---\nDo this one job. When it is finished, write one JSON object "
             '{"type": "...", "data": {...}} with no other keys to the result file below, then stop.\n'
-            f"Result file: {result}\nEvery text value is one line. Allowed types:\n{types}\nOUTPUT: {result}\n")
+            f"Result file: {result}\nEvery text value is one line of at most {flowy_events.MAX_TEXT} characters. "
+            f"Allowed types:\n{types}\nOUTPUT: {result}\n")
 
 
 def prepare(fdir, n, held, spec):
@@ -95,7 +119,9 @@ def prepare(fdir, n, held, spec):
     folder, kind = held["folder"], held["action"]["kind"]
     task_dir, brief, result = fdir / "tasks" / n, folder / "brief.md", folder / "result.json"
     text = spec["brief_text"].rstrip("\n")
-    brief.write_text((text + "\n\n" if text else "") + footer(kind, result))
+    prompt = (text + "\n\n" if text else "") + footer(kind, result)
+    # claude takes the prompt as an argument and would read a leading "-" as an option
+    brief.write_text("\n" + prompt if prompt.startswith("-") else prompt)
     env = dict(os.environ, FLOWY_TASK_DIR=str(task_dir), FLOWY_STEP=kind, FLOWY_SPAWN=held["spawn"],
                FLOWY_AGENT_SESSION="1", FLOWY_STATE_HOOK="off", FLOWY_RESULT=str(result))
     provider, session_id, log_root = "exec", "", ""
@@ -158,7 +184,15 @@ def wrap(folder, command):
         print(f"flowy-action: cannot start: {exc}", file=sys.stderr, flush=True)
         write_atomic(folder / "exit", "127\n")
     else:
-        waiter = threading.Thread(target=lambda: write_atomic(folder / "exit", f"{child.wait()}\n"), daemon=True)
+        def report():
+            code = child.wait()
+            try:
+                write_atomic(folder / "exit", f"{code}\n")
+            except OSError as exc:
+                print(f"flowy-action: cannot write exit: {exc}", file=sys.stderr, flush=True)
+                os._exit(1)  # the launcher sees the wrapper end
+
+        waiter = threading.Thread(target=report, daemon=True)
         waiter.start()
     sys.stdin.buffer.read()  # ends only when the launcher is dead
     signal_group(os.getpgrp(), signal.SIGTERM)
@@ -174,9 +208,10 @@ class Result:
         self.fdir, self.n, self.held = fdir, n, held
         self.path = held["folder"] / "result.json"
         self.seen = self.pending = self.accepted = None
+        self.error = ""
 
     def poll(self):
-        """Read the file when it changed and ask flowy-state; a busy lock is asked again."""
+        """Read the file when it changed and ask flowy-state; without an answer it is asked again."""
         if self.accepted:
             return
         try:
@@ -193,12 +228,14 @@ class Result:
         if not self.pending:
             return
         event = envelope(self.fdir, self.n, self.held, self.pending["type"], self.pending["data"])
-        code = state_event(self.fdir, "--check", event).returncode
-        if code == 0:
+        r = state_event(self.fdir, "--check", event)
+        if r.returncode == 0:
             self.accepted, self.pending = self.pending, None
             write_atomic(self.held["folder"] / "accepted.json", json.dumps(self.accepted))
-        elif code != 2:  # 2: lock busy, so not known yet
+        elif refused(r):
             self.pending = None
+        else:  # lock busy, or flowy-state failed: not known yet
+            self.error = r.stderr.strip()
 
 
 def watch(fdir, n, held, wrapper, result, grace):
@@ -252,6 +289,12 @@ def state_event(fdir, *flags_and_event):
                           capture_output=True, text=True)
 
 
+def refused(r):
+    """True when flowy-state refused the event for what it holds; a crash or a full disk is no refusal."""
+    return r.returncode == 1 and any(line.startswith("flowy-state: event:") and "partly written" not in line
+                                     for line in r.stderr.splitlines())
+
+
 def exit_code(folder):
     try:
         return int((folder / "exit").read_text())
@@ -276,7 +319,7 @@ def record(fdir, n, held, type_, data, extra=None):
         if not is_open(fdir, n, held["action"]["id"]):
             print("STOPPED")
             return 0
-        if type_ != "agent-exited":  # refused for its content
+        if type_ != "agent-exited" and refused(r):
             return record(fdir, n, held, "agent-exited", {"code": exit_code(held["folder"])}, extra)
     print(f"flowy-action: event not recorded: {r.stderr.strip()}", file=sys.stderr)
     return 1
@@ -306,7 +349,7 @@ def run(fdir, n, action_id, spec_path):
     if result.accepted:
         return record(fdir, n, held, result.accepted["type"], result.accepted["data"])
     if result.pending:  # valid or not is unknown: leave it for a later repair
-        print("flowy-action: lock busy, the result was not checked", file=sys.stderr)
+        print(f"flowy-action: the result was not checked: {result.error}", file=sys.stderr)
         return 1
     data = {"code": exit_code(held["folder"])}
     if end == "timeout":

@@ -79,7 +79,8 @@ def claim(fdir, n, action_id, name=None):
             return "ALREADY-CLAIMED"
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         attempt = task.get("attempt", 0)
-        spawn = f"{name or action['kind']}-{action['id']}"
+        # action ids repeat across features; the cost ledger needs spawn ids unique in the whole workspace
+        spawn = f"{name or action['kind']}-{fdir.name}-{action['id']}"
         os.write(fd, json.dumps({"task": n, "attempt": attempt, "action": action["id"], "spawn": spawn}).encode())
     return {"fd": fd, "folder": folder, "action": action, "attempt": attempt, "spawn": spawn}
 
