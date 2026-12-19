@@ -1,6 +1,8 @@
 """bin/flowy_cleanup.py and `flowy-state cleanup --dry-run`: settings, safety rules, plan and hash."""
 import contextlib
 import datetime
+import fcntl
+import importlib.util
 import io
 import json
 import os
@@ -9,6 +11,7 @@ import shutil
 import subprocess
 import time
 import unittest
+from importlib.machinery import SourceFileLoader
 from unittest import mock
 
 from tests.cleanup_case import AGENT_VARS, ALL_ON, SCRIPT, CleanupCase, flowy_cleanup
@@ -16,6 +19,14 @@ from tests.cleanup_case import AGENT_VARS, ALL_ON, SCRIPT, CleanupCase, flowy_cl
 DISPOSABLE = ["__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache", ".mypy_cache", "node_modules", ".venv",
               "build", "dist", "target"]
 FLAGS = ("delete_worktree", "delete_local_branch", "delete_remote_branch", "auto")
+
+
+def flowy_state():
+    """bin/flowy-state as a module."""
+    loader = SourceFileLoader("flowy_state_under_test", SCRIPT)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
 
 
 class SettingsTest(CleanupCase):
@@ -780,7 +791,7 @@ class WorktreeTest(ExecuteCase):
         self.addCleanup(sleeper.kill)
 
         deps = self.deps()
-        deps.live_sessions = {"LIVE-SESSION": ("LIVE-SESSION", None)}
+        deps.live_sessions = lambda: {"LIVE-SESSION": ("LIVE-SESSION", None)}
         planned = self.plan(deps=deps)
         for n in (1, 2, 3):
             self.assert_task(planned, n, "blocked")
@@ -809,12 +820,12 @@ class WorktreeTest(ExecuteCase):
     def test_ignored_files_listed(self):
         self.ignore(".env", "__pycache__/")
         tree = self.wt_task(1)
-        self.assertEqual([], flowy_cleanup.ignored_files(tree))
+        self.assertEqual([], flowy_cleanup.ignored_files(tree, self.deps().git))
         (tree / ".env").write_text("A=1\n")
         (tree / "__pycache__").mkdir()
         (tree / "__pycache__" / "a.pyc").write_bytes(b"x")
         expected = [".env", "__pycache__/a.pyc"]
-        self.assertEqual(expected, sorted(flowy_cleanup.ignored_files(tree)))
+        self.assertEqual(expected, sorted(flowy_cleanup.ignored_files(tree, self.deps().git)))
         self.configure(cleanup=ALL_ON)
         r = self.cli("--dry-run", "--json")
         self.assertEqual(0, r.returncode, r.stdout + r.stderr)
@@ -890,6 +901,172 @@ class WorktreeTest(ExecuteCase):
             self.assertTrue(self.worktree_path(n).is_dir(), n)
             self.assertIn(f"feature/F/{n}", self.heads())
             self.assertTrue(self.recorded(n), n)
+
+    def test_busy_state_lock_is_logged_and_next_task_runs(self):
+        self.wt_task(1)
+        self.wt_task(2)
+        deps = self.deps()
+        planned = self.plan(deps=deps)
+
+        def update_state(fn):
+            raise SystemExit(2)  # what flowy-state does when .state.lock stays busy
+
+        deps.update_state = update_state
+        results = {(r.item.task, r.item.kind): r for r in self.run_plan(planned, deps)}
+        for n in (1, 2):
+            result = results[str(n), "worktree"]
+            self.assertEqual("deleted", result.result, result)
+            self.assertIn("not cleared", result.error)
+            self.assertFalse(self.worktree_path(n).exists(), n)
+        logged = [e["task"] for e in self.log_lines() if e["kind"] == "worktree" and "not cleared" in e["error"]]
+        self.assertEqual(["1", "2"], logged)
+
+    def test_failed_read_of_a_worktree_marks_the_plan_failed(self):
+        self.wt_task(1)
+        self.wt_task(2)
+        for command in ("status", "ls-files"):
+            with self.subTest(command):
+                deps = self.deps()
+                real = deps.git
+
+                def git(argv):
+                    if command in argv and str(self.worktree_path(1)) in argv:
+                        return 128, "", "fatal: broken"
+                    return real(argv)
+
+                deps.git = git
+                planned = self.plan(deps=deps)
+                self.assertTrue(planned.failed)
+                self.assertIn(f"git {command} failed", " ".join(planned.errors))
+                self.assert_task(planned, 1, "blocked", f"git {command} failed")
+                self.assert_task(planned, 2, "delete")
+
+    def test_dirty_worktree_is_not_a_failed_plan(self):
+        (self.wt_task(1) / "new").write_text("x\n")
+        planned = self.plan()
+        self.assert_task(planned, 1, "blocked", "dirty")
+        self.assertFalse(planned.failed)
+
+    def test_unreadable_state_is_failed_for_every_item(self):
+        self.wt_task(1)
+        self.merged_task(2)
+        deps = self.deps()
+        planned = self.plan(deps=deps)
+        (self.fdir / "state.json").write_text("{")
+        planned.items = [i for i in planned.items if i.kind != "remote_branch"
+                         and (i.task, i.kind) != ("1", "local_branch")]
+        results = {(r.item.task, r.item.kind): r.result for r in self.run_plan(planned, deps)}
+        self.assertEqual({("1", "worktree"): "failed", ("2", "local_branch"): "failed"}, results)
+
+    def test_branches_of_a_busy_task_without_worktree_blocked(self):
+        self.merged_task(1)
+        self.write_pid(1, os.getpid())
+        self.merged_task(2, session="some-session")
+        self.merged_task(3)
+        deps = self.deps()  # no live session list
+        planned = self.plan(deps=deps)
+        self.assert_actions(planned, 1, "blocked", "an agent of the task is running")
+        self.assert_actions(planned, 2, "blocked", "liveness unknown")
+        self.assert_actions(planned, 3, "delete")
+        self.write_pid(3, os.getpid())  # appears after the plan
+        results = {(r.item.task, r.item.kind): r for r in self.run_plan(planned, deps)}
+        self.assertEqual("skipped", results["3", "local_branch"].result)
+        self.assertIn("running", results["3", "local_branch"].error)
+        for n in (1, 2, 3):
+            self.assertIn(f"feature/F/{n}", self.heads())
+
+    def test_session_changed_after_plan_is_refused(self):
+        self.wt_task(1, session="old-session")
+        self.merged_task(2)
+        self.wt_task(3)
+        shutil.rmtree(self.worktree_path(3))
+        deps = self.deps()
+        deps.live_sessions = lambda: {}
+        planned = self.plan(deps=deps)
+        for n in (1, 2, 3):
+            self.tasks[str(n)]["session"] = "resumed-session"  # not in the list of the plan
+        self.save()
+        results = {(r.item.task, r.item.kind): r for r in self.run_plan(planned, deps)}
+        for key in (("1", "worktree"), ("2", "local_branch"), ("3", "worktree")):
+            self.assertEqual("skipped", results[key].result, results[key])
+            self.assertIn("session", results[key].error)
+        self.assertTrue(self.worktree_path(1).is_dir())
+        self.assertTrue(self.recorded(3))
+        for n in (1, 2, 3):
+            self.assertIn(f"feature/F/{n}", self.heads())
+
+    def test_partially_removed_worktree_is_reported(self):
+        tree = self.wt_task(1)
+        deps = self.deps()
+        planned = self.plan(deps=deps)
+        real = deps.git
+
+        def git(argv):
+            if argv[:2] == ["worktree", "remove"]:
+                (tree / ".git").unlink()  # git drops the registration, the files stay
+                real(["worktree", "prune"])
+                return 255, "", "error: failed to delete: Directory not empty"
+            return real(argv)
+
+        deps.git = git
+        result = next(r for r in self.run_plan(planned, deps) if r.item.kind == "worktree")
+        self.assertEqual("failed", result.result, result)
+        self.assertIn("partially removed", result.error)
+        self.assertIn(str(tree), result.error)
+        self.assertIn("feature/F/1", self.heads())
+
+    def test_worktree_remove_has_no_timeout(self):
+        git = flowy_state().cleanup_git(self.repo)
+        with mock.patch.object(subprocess, "run") as run:
+            git(["worktree", "remove", "x"])
+            git(["worktree", "list"])
+        self.assertEqual([None, 60], [c.kwargs["timeout"] for c in run.call_args_list])
+
+    def test_non_utf8_names_do_not_crash(self):
+        blob = self.tmp / "blob"
+        blob.write_bytes(b"bad\xff\0")
+        oid = self.git("hash-object", "-w", str(blob))
+        rc, out, _ = flowy_state().cleanup_git(self.repo)(["cat-file", "blob", oid])
+        self.assertEqual((0, "bad\udcff\0"), (rc, out))
+        self.wt_task(1)
+        deps = self.deps()
+        real = deps.git
+        deps.git = lambda argv: (0, out, "") if "ls-files" in argv else real(argv)
+        settings = self.settings()
+        planned = self.plan(settings, deps)
+        self.assertEqual(["bad\udcff"], self.item(planned, 1).ignored)
+        flowy_cleanup.render(planned).encode()
+        flowy_cleanup.as_json(planned, settings).encode()
+        results = self.run_plan(planned, deps)
+        self.assertEqual("deleted", results[0].result, results[0])
+        flowy_cleanup.render_results(results).encode()
+
+    def test_uncleared_record_exits_non_zero(self):
+        tree = self.wt_task(1)
+        self.configure(cleanup=ALL_ON)
+        digest = self.dry_hash()
+        self.env["FLOWY_STATE_LOCK_TIMEOUT"] = "0"
+        with open(self.fdir / ".state.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            r = self.cli("--expect", digest)
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"deleted .*worktree .*not cleared")
+        self.assertFalse(tree.exists())
+
+    def test_live_sessions_are_read_again_at_each_recheck(self):
+        self.wt_task(1, session="s1")
+        self.merged_task(2, session="s2")
+        self.wt_task(3, session="s3")
+        shutil.rmtree(self.worktree_path(3))
+        live = {}
+        deps = self.deps()
+        deps.live_sessions = lambda: dict(live)
+        planned = self.plan(deps=deps)
+        live.update({"S1": None, "S2": None, "S3": None})  # resumed after the plan
+        results = {(r.item.task, r.item.kind): r for r in self.run_plan(planned, deps)}
+        for key in (("1", "worktree"), ("2", "local_branch"), ("3", "worktree")):
+            self.assertEqual("skipped", results[key].result, results[key])
+            self.assertIn("running", results[key].error)
 
     def test_replace_ref_does_not_allow_delete(self):
         self.merged_task(1)

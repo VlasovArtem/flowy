@@ -143,9 +143,9 @@ In `commands`, `lint`, `build`, `unit`, `integration` and each matching `generat
 
 ## Cleanup
 
-`flowy-state <feature> cleanup --dry-run [--json]` shows what would be deleted for `merged` and `released` tasks. It deletes nothing. `cleanup --expect <hash>` deletes the local branches and writes `<feature>/cleanup.log` (see [stages](stages.md#facts-that-move-state)). Remote branches, worktrees, status and the automatic pass are not available yet. Settings come only from this `cleanup:` section, with no per-feature override.
+`flowy-state <feature> cleanup --dry-run [--json]` shows what would be deleted for `merged` and `released` tasks. It deletes nothing. `cleanup --expect <hash>` removes the task worktrees and then the local branches (see [Task worktrees](runtime.md#task-worktrees)) and writes `<feature>/cleanup.log` (see [stages](stages.md#facts-that-move-state)). Remote branches, status and the automatic pass are not available yet. Settings come only from this `cleanup:` section, with no per-feature override.
 
-A branch is listed as `delete` only when its PR is merged in `github.repo` from that branch into `epic/<feature>`, `git.base` or a chain of merged task PRs, its tip is in the PR head, and it is not protected (`git.base`, `git.integration`, `main`, the recorded feature branch, the default branch, GitHub protection), checked out in a worktree, used by an open PR or by an unfinished task. Anything that cannot be checked is `blocked`.
+A branch is listed as `delete` only when its PR is merged in `github.repo` from that branch into `epic/<feature>`, `git.base` or a chain of merged task PRs, its tip is in the PR head, and it is not protected (`git.base`, `git.integration`, `main`, the recorded feature branch, the default branch, GitHub protection), checked out in a worktree that stays, used by an open PR or by an unfinished task, and no agent of its task is running (unknown liveness counts as running). Anything that cannot be checked is `blocked`.
 
 ## GitHub credentials
 
