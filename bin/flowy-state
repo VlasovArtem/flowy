@@ -16,6 +16,8 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                resolved from the workspace when unset); --force overwrites
   feature branch=<name> pr=<n|url>             record the feature branch and the feature pull request ("" clears)
   task <n> key=value ...                       set task fields: stage title issue pr branch base session note worktree depends run_in
+                                               runner (model|tick, not while the flow runs or waits)
+                                               plan_hash
                                                (depends=1,2: registered task numbers, no cycle; "" clears)
                                                (pr accepts a number or a GitHub PR URL; issue/pr "" clears)
                                                task stages: todo implementation ai-review pr-review
@@ -61,10 +63,14 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                is not decided (docs/runtime.md, Recovery and continue)
   events [--all]                               unhandled events, one JSON line each, status new or stale
                                                (--all adds handled ones); unfinished tasks with only .run
-                                               files show as legacy rows. Read-only, no lock
-  event-done <id>                              mark an event or legacy row handled
-  attempt <n>                                  start the next attempt of a task, prints its number
+                                               files show as legacy rows, and each ended flow as the final
+                                               row flow-<n>-<attempt>. Read-only, no lock
+  event-done <id>                              mark an event, legacy row or final row handled
+  attempt <n>                                  start the next attempt of a task, prints its number;
+                                               refused for a runner: tick task
                                                (event, event-done, attempt, flow-start, decide and flow-continue refuse with exit 1)
+                                               With FLOWY_RESULT set (the agent of an action) answer,
+                                               flow-start, flow-continue, decide, done, need and task exit 1
   release                                      ship: every merged task and the feature become released
                                                (all tasks must be merged, released or closed; a recorded
                                                feature PR must be merged, and a feature branch needs
@@ -131,7 +137,8 @@ TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "r
 TERMINAL_TASK = ("merged", "released", "closed")
 PHASES = ["specs", "plan", "approved", "running", "waiting-review", "fixing", "merged", "synced", "done"]
 MD_COLUMNS = ["Task", "Phase", "Branch", "PR", "Validation", "Review", "Cost"]
-TASK_FIELDS = {"stage", "title", "issue", "pr", "branch", "base", "session", "note", "worktree", "depends", "run_in"}
+TASK_FIELDS = {"stage", "title", "issue", "pr", "branch", "base", "session", "note", "worktree", "depends", "run_in",
+               "runner", "plan_hash"}
 FEATURE_FIELDS = {"branch", "pr"}
 KNOWN_COMMANDS = {
     "init", "orchestrator", "coordinator", "session", "stage", "link", "feature",
@@ -175,6 +182,8 @@ REQUEST_KINDS = ["add-task", "revise-plan", "retry", "start-task"]
 MESSAGE_KINDS = {"ADD-TASK": "add-task", "REVISE-PLAN": "revise-plan", "RETRY": "retry", "START": "start-task"}
 NEED_KINDS = ["question", "plan-review"]
 RETRY_STAGES = ("failed", "blocked", "stalled")
+# the orchestrator's and the tick's commands: the agent of an action (FLOWY_RESULT set) only reports its result
+NOT_FOR_ACTIONS = {"answer", "flow-start", "flow-continue", "decide", "done", "need", "task"}
 NEED_USAGE = ("need <id> <text> [--task n] [--option T]... [--reply board [--to ADDR]] "
               "[--kind question|plan-review]")
 ANSWER_USAGE = "answer <id> (<text> | -- <text> | --sent | --failed <reason>)"
@@ -422,6 +431,11 @@ def list_events(fdir, st_path, show_all):
     for row in rows:
         if row["task"] not in seen and row["id"] not in st["tasks"][row["task"]].get("handled", []):
             print(json.dumps(row))
+    for row in flowy_events.final_rows(st, events):
+        if row["id"] not in st["tasks"][row["task"]].get("handled", []):
+            print(json.dumps(row))
+        elif show_all:
+            print(json.dumps({**row, "status": "handled"}))
 
 
 def scripted(e, st):
@@ -662,7 +676,7 @@ def open_task(st, n):
 
 def event_done(fdir, st, event_id):
     events = flowy_events.read_events(fdir)
-    rows = events + flowy_events.legacy_rows(fdir, st, events)
+    rows = events + flowy_events.legacy_rows(fdir, st, events) + flowy_events.final_rows(st, events)
     row = next((e for e in rows if e.get("id") == event_id), None)
     task = None if row is None else flowy_events.task_of(row, st)
     if task is None:
@@ -1551,6 +1565,10 @@ def main():
         print(__doc__, file=sys.stderr)
         sys.exit(2)
     cmd, args = rest[0], rest[1:]
+    if cmd in NOT_FOR_ACTIONS and os.environ.get("FLOWY_RESULT"):
+        print(f"flowy-state: {cmd}: refused inside an action (FLOWY_RESULT is set): report the result instead",
+              file=sys.stderr)
+        sys.exit(1)
     if cmd == "sync":
         sync_feature(fdir, pr_states=load_pr_states(args))
         return
@@ -1724,6 +1742,12 @@ def main():
                     die("run_in must be worktree or checkout")
                 if k == "stage" and v in ("released", "closed"):
                     die("use release / close")
+                if k == "runner":
+                    if v not in ("model", "tick"):
+                        die("runner must be model or tick")
+                    flow = flowy_events.active_flow(t)
+                    if flow and flow.get("step") not in flowy_events.ENDED_STEPS:
+                        die(f"task {args[0]}: the runner cannot change while its flow is running or waiting")
                 try:
                     if k == "pr":
                         v = parse_pr(v, st.get("github_repo"))
@@ -1796,6 +1820,9 @@ def main():
                 task = open_task(st, args[0])
             except flowy_events.EventError as e:
                 refuse_event(e)
+            if task.get("runner") == "tick":
+                refuse_flow("attempt", f"task {args[0]} runs on the tick: `flowy tick --task` continues it, "
+                                       "or set runner=model first")
             task["attempt"] = task.get("attempt", 0) + 1
             task["updated"] = now()
             out = str(task["attempt"])
