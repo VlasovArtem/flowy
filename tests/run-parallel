@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Run each test file as its own unittest process, N at a time (ADR 0025).
 
-Every `test*.py` file in the tests dir runs as `python -m unittest <pkg>.<stem>`
-from the dir's parent, with its output in `<log-dir>/<stem>.log`. Results per file:
+Every `test*.py` file in the tests dir, except EXCLUDED_SLOW unless --all (ADR 0036),
+runs as `python -m unittest <pkg>.<stem>` from the dir's parent, with its output in `<log-dir>/<stem>.log`. Results per file:
 OK, FAIL, ERROR (import error, no tests, crash, no summary), SKIP (a skipped test
-fails the run, ADR 0016) and TIMEOUT. Exit 0 only when every file is OK.
+fails the run, ADR 0016) and TIMEOUT. Exit 0 only when every file that ran is OK.
 
 A file over the time budget only warns. The timeout kill is best-effort for
 grandchildren that start their own session: only the child's process group is killed.
@@ -189,7 +189,7 @@ def on_signal(signum, _frame):
 def order_files(files):
     """Submission order only: ranked slow stems first (rank order), the rest sorted."""
     by_stem = {f.stem: f for f in files}
-    ranked = [by_stem[s] for s in SLOW_FIRST if s in by_stem]
+    ranked = [by_stem[s] for s in EXCLUDED_SLOW + SLOW_FIRST if s in by_stem]
     ranked_set = set(ranked)
     return ranked + [f for f in files if f not in ranked_set]
 

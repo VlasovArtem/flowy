@@ -231,6 +231,8 @@ class RunParallelTest(unittest.TestCase):
         self.assertEqual(started, expected, r.stdout)
         self.assertEqual(len(started), len(set(started)))
         self.assertNotIn(ranked[1], started)
+        files = [Path(s + ".py") for s in ("test_a", ranked[0], mod.EXCLUDED_SLOW[0])]
+        self.assertEqual([f.stem for f in mod.order_files(files)], [mod.EXCLUDED_SLOW[0], ranked[0], "test_a"])
 
     def test_slow_first_names_existing_files(self):
         import importlib.machinery, importlib.util
@@ -238,7 +240,7 @@ class RunParallelTest(unittest.TestCase):
         spec = importlib.util.spec_from_loader("run_parallel_names", loader)
         mod = importlib.util.module_from_spec(spec)
         loader.exec_module(mod)
-        names = list(mod.SLOW_FIRST)
+        names = list(mod.SLOW_FIRST + mod.EXCLUDED_SLOW)
         self.assertEqual(len(names), len(set(names)), names)
         self.assertEqual([n for n in names if not (ROOT / "tests" / (n + ".py")).is_file()], [])
 
