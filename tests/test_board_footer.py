@@ -14,6 +14,7 @@ from tests.test_board_screens import (highlight, open_feature, open_task, region
                                       workspaces)
 
 try:
+    from textual import events
     from textual.screen import ModalScreen
     from textual.widgets import Footer
 except ImportError:
@@ -21,6 +22,7 @@ except ImportError:
 else:
     import agterm
     from screens import stats
+    from screens.footer import MoreButton, MoreMenu
     from screens.workspace import WorkspaceScreen
 
 SIZES = ((40, 20), (80, 24), (120, 40))
@@ -233,6 +235,86 @@ class FooterTest(BoardCase):
                 await press_on(pilot, "escape")
                 self.assertEqual(screen_name(app), "WorkspaceScreen")
 
+                # an entry of the second page runs its own action, by tap and by Enter
+                screen, entries = app.screen, footer_entries(app)
+                for index in (-1, 10 - MoreMenu.CHROME):  # the last entry; the first of page 2
+                    _key, label, action = entries[index]
+                    with mock.patch.object(WorkspaceScreen, f"action_{action}", autospec=True) as run:
+                        await press_on(pilot, "f2")
+                        if index < 0:
+                            await self.click_text(pilot, NEXT)
+                            await self.click_text(pilot, label_pattern(label))
+                        else:
+                            await press_on(pilot, "pagedown", "enter")
+                        run.assert_called_once_with(screen)
+                    self.assertIs(app.screen, screen)
+
+    async def test_footer_more_follows_resize(self):
+        with self.board():
+            async with self.app().run_test(size=(200, 40)) as pilot:
+                await open_workspace(pilot)
+                for size, shown in (((200, 40), False), ((40, 20), True), ((200, 40), False)):
+                    await pilot.resize_terminal(*size)
+                    await settle(pilot)
+                    self.assertEqual(MORE in last_row(pilot.app), shown, f"at {size}")
+
+    async def test_footer_menu_resize_keeps_focus(self):
+        with self.board():
+            async with self.app().run_test(size=(40, 20)) as pilot:
+                await open_workspace(pilot)
+                app = pilot.app
+                await press_on(pilot, "f2")
+                for tabs in (8, None):  # an entry far down the list, then "Cancel Esc"
+                    if tabs:
+                        await press_on(pilot, *["tab"] * tabs)
+                    else:
+                        app.screen.query_one("#cancel").focus()
+                        await settle(pilot)
+                    focused = app.focused
+                    for size in ((40, 10), (40, 20)):
+                        await pilot.resize_terminal(*size)
+                        await settle(pilot)
+                        self.assertIs(app.focused, focused, f"at {size}")
+                        self.assertIn(str(focused.label), menu_text(app))
+
+    async def test_footer_queued_presses(self):
+        with self.board():
+            async with self.app().run_test(size=(40, 20)) as pilot:
+                await open_workspace(pilot)
+                app = pilot.app
+                screen, depth = app.screen, len(app.screen_stack)
+
+                async def queued(key):
+                    """Two presses that both arrive before the first is handled."""
+                    for _ in range(2):
+                        app.post_message(events.Key(key, None))
+                    await settle(pilot)
+
+                await press_on(pilot, "f2")
+                await queued("escape")
+                self.assertIs(app.screen, screen)
+                self.assertEqual(len(app.screen_stack), depth)
+
+                for key in ("enter", "p"):
+                    with mock.patch.object(agterm, "overlay", return_value=True):
+                        await press_on(pilot, "f2")
+                        if key == "enter":
+                            app.screen.query_one("#cancel").focus()
+                            await settle(pilot)
+                        await queued(key)
+                    self.assertIs(app.screen, screen)
+                    self.assertEqual(len(app.screen_stack), depth)
+
+                await queued("f2")
+                self.assertEqual(len(app.screen_stack), depth + 1, "F2 twice stacked two menus")
+                await press_on(pilot, "escape")
+
+                more = screen.query_one(MoreButton)  # a double tap
+                more.on_click()
+                more.on_click()
+                await settle(pilot)
+                self.assertEqual(len(app.screen_stack), depth + 1, "a double tap stacked two menus")
+
     async def test_footer_selection(self):
         with self.board() as root:
             for name in ("feat", "other"):
@@ -246,6 +328,12 @@ class FooterTest(BoardCase):
                     await self.open_more(pilot)
                     await self.page_until(pilot, "Plan")
                     await self.click_text(pilot, label_pattern("Plan"))
+                overlay.assert_called_once_with(root / "alpha/features/other/1_plan.md", "markdown")
+                self.assertEqual(screen_name(app), "WorkspaceScreen")
+
+                with mock.patch.object(agterm, "overlay", return_value=True) as overlay:  # the listed key
+                    await self.open_more(pilot)
+                    await press_on(pilot, "p")
                 overlay.assert_called_once_with(root / "alpha/features/other/1_plan.md", "markdown")
                 self.assertEqual(screen_name(app), "WorkspaceScreen")
 
