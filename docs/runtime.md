@@ -98,6 +98,8 @@ The orchestrator handles only the final row (`flow-<n>-<attempt>` in `flowy-stat
 
 Known limit: the board's headless start (`tui/headless.py`) ignores `planning.runner`, so do not start a tick task from the board.
 
+Pilot: task `tick-usage-flags` (name `tick --task/--wait` in usage and completion; 3 files, risk low), PR #415, outcome `done` with CI green. The `tick` run cost $1.64 in total in its `cost.md` (there is no coordinator session, and the orchestrator session that drove it is not counted). Comparable `model` tasks (review `fast`, at most 3 files) cost $0.74, $1.02 and $1.35. Review differs: the tick review is one reviewer, not revmux. It was not a clean single run: script steps inherited `FLOWY_STATE_HOOK=off`, so hook tests failed and the flow looped (fixed by PR #413). The run was stopped twice by hand (once for that bug, once because it had been restarted on the old engine) and then continued with `flowy tick <feature> --task <n>`.
+
 ## Board messages (agterm)
 
 Under agterm the developer answers from the board ([ADR 0017](adr/0017-board-inbox-reply-channel.md)). The asker records a need with `--reply board` and waits with `flowy-msg read`; the board records the answer or request with `flowy-state`, then sends one of these messages. The core runtime asks with AskUserQuestion and sends none.
