@@ -146,7 +146,7 @@ class ShortcutTest(BoardCase):
                     form = pilot.app.screen.query_one(AnswerForm)
                     self.assertEqual({b.id for b in form.query(Button)}, {"jump", "send"})
                     await self.assert_shown(pilot, form.query_one("#jump", Button), "Jump to session j")
-                    await self.assert_shown(pilot, form.query_one("#send", Button), "Send answer ⌃s")
+                    await self.assert_shown(pilot, form.query_one("#send", Button), "Send answer ⏎ ⌃s")
                     await self.assert_hint(pilot, HINT)
                     await self.assert_hint(pilot, "Esc list")
 

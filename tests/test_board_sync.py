@@ -157,6 +157,14 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(len(result.changes), 1, result.changes)
         self.assertIn("task 2: merged", result.changes[0])
 
+    def test_feature_pr_failure_is_warning(self):
+        def state(argv, kwargs):
+            return 0, "ok\n", "noise\nFEATURE-PR-FAILED gh pr create: boom\n"
+
+        result = self.tick([feature("a")], FakeRun(state=state))
+        self.assertEqual(result.warnings, ["a: FEATURE-PR-FAILED gh pr create: boom"])
+        self.assertEqual(result.failures, [])
+
     def test_sync_tick_truncation_warning(self):
         full = "[" + ",".join('{"number": %d, "state": "OPEN", "mergedAt": null}' % n for n in range(500)) + "]"
         fake = FakeRun(gh=lambda argv, kwargs: (0, full if gh_repo(argv) == "o/r" else PRS, ""))

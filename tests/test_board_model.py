@@ -91,6 +91,35 @@ class ModelTest(unittest.TestCase):
         unbudgeted = [feature("in-progress", 5.0), feature("todo", 7.0), feature("closed", 100.0)]
         self.assertEqual(board_model.budget_line(unbudgeted), "$12.00 across 2 open features")
 
+    def test_stage_sections(self):
+        created = "2026-01-01T00:00:00Z"
+        features = [
+            state("shipped", "released"),
+            state("odd-specs", "specs"),
+            state("doing-old", "in-progress"),
+            state("waiting", "todo"),
+            state("dropped", "closed"),
+            state("odd-empty", ""),
+            {**state("doing-new", "in-progress"), "created": created},
+            state("ready", "release-ready"),
+            state("odd-unknown", "?"),
+            {"feature": "odd-missing", "needs": [], "tasks": {}},
+            {**state("odd-legacy", "planning"), "legacy": True},  # state.md only
+            # an equal `created` in one section: by name
+            {**state("tied-b", "release-ready"), "created": created},
+            {**state("tied-a", "release-ready"), "created": created},
+        ]
+        sections = board_model.stage_sections(features)
+        self.assertEqual([(stage, [st["feature"] for st in group]) for stage, group in sections], [
+            ("todo", ["waiting"]),
+            ("in-progress", ["doing-new", "doing-old"]),  # creation order: dated first
+            ("release-ready", ["tied-a", "tied-b", "ready"]),
+            ("other", ["odd-empty", "odd-legacy", "odd-missing", "odd-specs", "odd-unknown"]),
+            ("released", ["shipped"]),
+            ("closed", ["dropped"]),
+        ])  # no planning or decomposition entry: empty sections are omitted
+        self.assertEqual(board_model.stage_sections([]), [])
+
     def test_feature_group(self):
         answered = {**need(1), "answer": "yes", "answered": "2026-01-01T10:00:00"}
         cases = [
@@ -155,6 +184,23 @@ class ModelTest(unittest.TestCase):
             replaced = [*labels[:5], board_model.LABEL["release-ready"], *labels[6:]]
             got = board_model.timeline({"stage": "release-ready"})
             self.assertEqual([tuple(c) for c in got], cells(5, replaced))
+
+    def test_feature_timeline_steps(self):
+        labels = ["To Do", "Planning", "Decomposition", "In progress", "Release Ready", "Released"]
+        states = ["done", "done", "current", "todo", "todo", "todo"]
+        got = board_model.feature_timeline({"stage": "decomposition"})
+        self.assertEqual([tuple(c) for c in got], list(zip(labels, states)))
+
+    def test_feature_timeline_off_list(self):
+        labels = ["To Do", "Planning", "Decomposition", "In progress", "Release Ready", "Released"]
+        states = ["done", "done", "done", "current", "todo", "todo"]
+        for stage, label in (("closed", "Closed"), ("weird", "weird")):
+            with self.subTest(stage=stage):
+                got = board_model.feature_timeline({"stage": stage})
+                self.assertEqual([tuple(c) for c in got], list(zip([*labels[:3], label, *labels[4:]], states)))
+        with self.subTest(stage=None):
+            got = board_model.feature_timeline({})
+            self.assertEqual([tuple(c) for c in got], list(zip(labels, ["current"] + ["todo"] * 5)))
 
     def test_needs_of_closed_tasks_are_hidden(self):
         hidden, shown = {**need(1), "task": "1"}, {**need(2), "task": "2"}

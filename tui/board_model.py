@@ -22,6 +22,7 @@ BLOCKED_TASK_STAGES = ("failed", "blocked", "stalled")
 INBOX_KINDS = ("plan-review", "question", "failed")
 DEFAULT_STALE_AFTER = timedelta(minutes=30)
 TIMELINE = ["todo", "implementation", "ai-review", "pr-review", "testing", "merged", "released"]
+FEATURE_TIMELINE = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released"]
 LABEL = {"todo": "To Do", "planning": "Planning", "decomposition": "Decomposition",
          "in-progress": "In progress", "implementation": "Implementation", "ai-review": "AI review",
          "pr-review": "PR review", "testing": "Testing", "release-ready": "Release Ready", "merged": "Merged",
@@ -154,6 +155,16 @@ def creation_order(features: list[dict]) -> list[dict]:
     return sorted(features, key=key)
 
 
+def stage_sections(features: list[dict]) -> list[tuple[str, list[dict]]]:
+    """(stage, features) per non-empty section: open stages, "other" (unknown stage or legacy), released, closed."""
+    order = [s for s in FEATURE_STAGES if s not in HIDDEN_STAGES] + ["other", *HIDDEN_STAGES]
+    sections: dict[str, list[dict]] = {stage: [] for stage in order}
+    for st in creation_order(features):
+        stage = st.get("stage")
+        sections[stage if stage in FEATURE_STAGES and not st.get("legacy") else "other"].append(st)
+    return [(stage, group) for stage, group in sections.items() if group]
+
+
 def workspace_counts(features: list[dict]) -> dict:
     """Features per group, total cost and inbox size (needs and failed, blocked or stalled tasks)."""
     counts = {"blocked": 0, "processing": 0, "open": 0, "ready": 0, "cost": 0.0, "inbox": 0}
@@ -269,6 +280,16 @@ def timeline(task: dict) -> list[tuple[str, str]]:
         # state keeps no history: a PR proves the steps before PR review
         reached = "merged" if stage == "release-ready" else "pr-review" if task.get("pr") else "implementation"
         at = TIMELINE.index(reached)
+        labels[at] = LABEL.get(stage) or str(stage)
+    return [(label, "done" if i < at else "current" if i == at else "todo") for i, label in enumerate(labels)]
+
+
+def feature_timeline(st: dict) -> list[tuple[str, str]]:
+    """timeline() for a feature: a stage off FEATURE_TIMELINE takes the place of In progress. Labels may be raw."""
+    stage = st.get("stage") or "todo"
+    labels = [LABEL[s] for s in FEATURE_TIMELINE]
+    at = FEATURE_TIMELINE.index(stage if stage in FEATURE_TIMELINE else "in-progress")
+    if stage not in FEATURE_TIMELINE:
         labels[at] = LABEL.get(stage) or str(stage)
     return [(label, "done" if i < at else "current" if i == at else "todo") for i, label in enumerate(labels)]
 

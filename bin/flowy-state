@@ -14,7 +14,9 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
   link [issue=<n>] [repo=<owner/name>] [--force]
                                                record the feature's GitHub issue / repo (github_repo is
                                                resolved from the workspace when unset); --force overwrites
-  feature branch=<name> pr=<n|url>             record the feature branch and the feature pull request ("" clears)
+  feature branch=<name> pr=<n|url> pr_issues=<n,n>
+                                               record the feature branch, the feature pull request and the issues
+                                               its ready body closes ("" clears; a new pr clears pr_issues)
   task <n> key=value ...                       set task fields: stage title issue pr branch base session note worktree depends run_in
                                                runner (model|tick, not while the flow runs or waits)
                                                plan_hash
@@ -74,7 +76,8 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
   release                                      ship: every merged task and the feature become released
                                                (all tasks must be merged, released or closed; a recorded
                                                feature PR must be merged, and a feature branch needs
-                                               one, else exit 1)
+                                               one, else exit 1; also exit 1 when the branch on origin differs
+                                               from the merged PR head, or git ls-remote fails)
   close [--task <n>] [--reason T] [--delete-branch] [--dry-run | --expect <hash>]
                                                close a feature (or one task): close its open PRs (a feature
                                                close also its feature PR and, with --delete-branch, branch) and issues on
@@ -111,6 +114,12 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                FILE is the output of
                                                `gh pr list --state all --limit 500 --json number,state,mergedAt`,
                                                read instead of calling gh (not with <task>)
+                                               Then, also when scoped to <task> or given FILE, it runs
+                                               flowy-feature-pr when the feature PR needs it (it can create,
+                                               edit, ready or un-ready that PR; limit 40 s). A failure or
+                                               timeout prints FEATURE-PR-FAILED <why> on stderr and leaves the
+                                               exit code and stdout as they are. FLOWY_SYNC_NO_FEATURE_PR set
+                                               (non-empty) turns this run off.
   show                                         print state.json
 
 Every write also regenerates the Phase: line and the task table of state.md (when present) from
@@ -118,9 +127,10 @@ state.json; all other text of state.md is left alone. A write that adds an Inbox
 need, or a task entering failed, blocked or stalled) also sends a notification: agtermctl notify in an
 agterm workspace, else osascript or notify-send. FLOWY_NOTIFY=off turns it off; a failure only warns on
 stderr and never fails the write. Lock wait: FLOWY_STATE_LOCK_TIMEOUT seconds (5);
-gh and github.token_cmd timeout for sync, release and close: FLOWY_GH_TIMEOUT seconds (10).
+gh and github.token_cmd timeout for sync, release and close: FLOWY_GH_TIMEOUT seconds (10); the
+feature PR run of sync has its own 40 s limit.
 """
-import copy, datetime, fcntl, functools, hashlib, json, math, os, pathlib, re, shlex, shutil, subprocess, sys, time
+import copy, datetime, fcntl, functools, hashlib, json, math, os, pathlib, re, shlex, shutil, signal, subprocess, sys, time
 import urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -129,6 +139,7 @@ import flowy_cleanup  # noqa: E402
 import flowy_notify  # noqa: E402
 import flowy_actions  # noqa: E402
 import flowy_events  # noqa: E402
+import flowy_feature_pr_state  # noqa: E402
 import flowy_flow  # noqa: E402
 
 FEATURE_STAGES = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released", "closed"]
@@ -137,9 +148,10 @@ TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "r
 TERMINAL_TASK = ("merged", "released", "closed")
 PHASES = ["specs", "plan", "approved", "running", "waiting-review", "fixing", "merged", "synced", "done"]
 MD_COLUMNS = ["Task", "Phase", "Branch", "PR", "Validation", "Review", "Cost"]
+FEATURE_PR_TIMEOUT = 40  # seconds for the flowy-feature-pr run of a sync
 TASK_FIELDS = {"stage", "title", "issue", "pr", "branch", "base", "session", "note", "worktree", "depends", "run_in",
                "runner", "plan_hash"}
-FEATURE_FIELDS = {"branch", "pr"}
+FEATURE_FIELDS = {"branch", "pr", "pr_issues"}
 KNOWN_COMMANDS = {
     "init", "orchestrator", "coordinator", "session", "stage", "link", "feature",
     "task", "stall-branch", "phase", "need", "done", "release", "close", "cleanup", "sync", "show",
@@ -1052,6 +1064,34 @@ def sync_feature(fdir, task_id=None, pr_states=None):
             print(f"flowy-state: state.md not regenerated: {e}", file=sys.stderr)
     print("\n".join(changes) if changes else "ok")
     flowy_notify.send(fdir, inbox_news(before, st))
+    sync_feature_pr(fdir)
+
+
+def sync_feature_pr(fdir):
+    """Open, ready or undo the feature PR when the tasks call for it. Best effort: a failure is one
+    FEATURE-PR-FAILED line on stderr and never changes sync's result. Run without the state lock."""
+    if os.environ.get("FLOWY_SYNC_NO_FEATURE_PR"):
+        return
+    try:
+        if not flowy_feature_pr_state.needs_run(json.loads((fdir / "state.json").read_text())):
+            return
+        script = pathlib.Path(__file__).resolve().parent / "flowy-feature-pr"
+        # its own process group: a timeout must also end its gh, which holds the pipes open
+        with subprocess.Popen([str(script), str(fdir)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, start_new_session=True) as p:
+            try:
+                out, err = p.communicate(timeout=FEATURE_PR_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGKILL)
+                print(f"FEATURE-PR-FAILED timed out after {FEATURE_PR_TIMEOUT}s", file=sys.stderr)
+                return
+    except Exception as e:
+        print(f"FEATURE-PR-FAILED {one_line(str(e))}", file=sys.stderr)
+        return
+    if p.returncode != 0:
+        lines = [l for l in out.splitlines() if l.startswith("FEATURE-PR-FAILED")]
+        reason = (err.strip().splitlines() or [f"exit {p.returncode}"])[-1]
+        print(lines[0] if lines else f"FEATURE-PR-FAILED {reason}", file=sys.stderr)
 
 
 def load_pr_states(args):
@@ -1162,21 +1202,49 @@ def run_gh(argv, env, body=None):
     return r.returncode == 0, r.stdout, (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[0]
 
 
-def view_state(kind, number, repo, env):
-    """OPEN / CLOSED / MERGED of a PR or issue; exit 1 when gh cannot tell."""
-    argv = [kind, "view", number, "-R", repo, "--json", "state"]
+def view_json(kind, number, repo, env, fields="state"):
+    """The `fields` of a PR or issue; exit 1 when gh cannot tell."""
+    argv = [kind, "view", number, "-R", repo, "--json", fields]
     ok, out, err = run_gh(argv, env)
     if ok:
         try:
-            return json.loads(out)["state"]
+            data = json.loads(out)
+            data["state"]
+            return data
         except (ValueError, KeyError, TypeError):
             err = "unexpected output"
     print(f"FAILED gh {' '.join(argv)}: {err}")
     sys.exit(1)
 
 
+def view_state(kind, number, repo, env):
+    """OPEN / CLOSED / MERGED of a PR or issue; exit 1 when gh cannot tell."""
+    return view_json(kind, number, repo, env)["state"]
+
+
+def check_branch_covered(st, pr, head):
+    """Exit 1 when the feature branch on origin holds something the merged PR does not (an absent branch passes)."""
+    branch, repo_dir = st["branch"], st.get("repo")
+    try:
+        if not repo_dir or not os.path.isdir(repo_dir):
+            raise OSError(f"repo directory is missing: {repo_dir}")
+        r = subprocess.run(["git", "-C", repo_dir, "ls-remote", "origin", f"refs/heads/{branch}"],
+                           capture_output=True, text=True, env=_clean_git_env(), timeout=120)
+        if r.returncode != 0:
+            raise OSError((r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[0])
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"git ls-remote of {branch} failed: {e}", file=sys.stderr)
+        sys.exit(1)
+    sha = r.stdout.split()[0] if r.stdout.split() else None
+    if sha not in (None, head):
+        print(f"feature branch {branch} has commits that the merged feature PR #{pr} does not: "
+              "run flowy-feature-pr first", file=sys.stderr)
+        sys.exit(1)
+
+
 def check_feature_pr_merged(fdir):
     """Exit 1 unless the recorded feature PR is merged, or when a feature branch with a task to ship has none.
+    Also exit 1 when the branch on origin holds something the merged PR does not, or git ls-remote fails.
     Reads only, run without the lock."""
     path = fdir / "state.json"
     if not path.exists():
@@ -1197,10 +1265,13 @@ def check_feature_pr_merged(fdir):
         pr = str(parse_pr(str(pr), repo))
     except ValueError:
         die(f"pr invalid: {pr}")
-    state = view_state("pr", pr, repo, github_env(fdir))
-    if state != "MERGED":
-        print(f"feature PR #{pr} is {state}: merge it before release", file=sys.stderr)
+    fields = "state,headRefOid" if st.get("branch") else "state"
+    view = view_json("pr", pr, repo, github_env(fdir), fields)
+    if view["state"] != "MERGED":
+        print(f"feature PR #{pr} is {view['state']}: merge it before release", file=sys.stderr)
         sys.exit(1)
+    if st.get("branch"):
+        check_branch_covered(st, pr, view.get("headRefOid"))
 
 
 def plan_close(st, fdir, task, delete_branch, env, confirming):
@@ -1675,7 +1746,7 @@ def main():
             if not changed:
                 return
         elif cmd == "feature":
-            usage = "feature branch=<name> pr=<n|url>"
+            usage = "feature branch=<name> pr=<n|url> pr_issues=<n,n>"
             if not args:
                 die(usage)
             fields = {}
@@ -1692,11 +1763,15 @@ def main():
                         v = parse_pr(v, st.get("github_repo"))
                     except ValueError as e:
                         die(str(e))
+                if k == "pr_issues" and v and not re.fullmatch(r"\d+(,\d+)*", v):
+                    die(f"pr_issues must be numbers joined by commas: {v!r}")
                 fields[k] = v
             if st.get("stage") == "closed":
                 print("feature is closed", file=sys.stderr)
                 sys.exit(1)
             changed = False
+            if "pr" in fields and "pr_issues" not in fields and str(st.get("pr", "")) != str(fields["pr"]):
+                changed = st.pop("pr_issues", None) is not None  # it belongs to the previous PR
             for k, v in fields.items():
                 if v == "" and k in st:
                     del st[k]

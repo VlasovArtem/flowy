@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""flowy-feature-pr <feature-dir> — open or reuse the draft pull request of a feature branch into git.base.
+"""flowy-feature-pr <feature-dir> — open or reuse the pull request of a feature branch into git.base.
 
-Results: FEATURE-PR-OK #<n> (exit 0), FEATURE-PR-SKIP <why> (exit 0), FEATURE-PR-FAILED <why> (exit 1).
-The feature stage is never changed; the PR number is recorded with `flowy-state <feature-dir> feature pr=<n>`."""
+The draft PR opens once a task is merged. When every non-closed task is merged, its body is rewritten, it is
+marked ready and `pr_issues` records the issues it closes; a task added or reopened later turns it back into a draft.
+Results: FEATURE-PR-OK #<n> (exit 0; a trailing `draft` means tasks are still unmerged), FEATURE-PR-SKIP <why>
+(exit 0), FEATURE-PR-FAILED <why> (exit 1).
+The feature stage is never changed; `pr` and `pr_issues` are recorded with `flowy-state <feature-dir> feature`."""
 import json
 import os
 import pathlib
@@ -12,6 +15,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from flowy_feature_pr_state import SHIPPED, expected_issues, live_tasks  # noqa: E402
 from flowy_github import GitHubError, _clean_git_env, run_flowy_ws, run_gh  # noqa: E402
 
 PR_URL_RE = re.compile(r"/pull/(\d+)\b")
@@ -69,18 +73,12 @@ def open_pr(fdir):
     if not repo:
         raise Failed("github_repo is not recorded in state.json")
 
-    tasks = sorted((state.get("tasks") or {}).items(),
-                   key=lambda kv: (not kv[0].isdigit(), int(kv[0]) if kv[0].isdigit() else 0, kv[0]))
-    shipped = []
-    for num, task in tasks:
-        stage = task.get("stage") or "todo"
-        if stage == "closed":
-            continue
-        if stage not in ("merged", "released"):
-            raise Failed(f"task {num} is {stage}")
-        shipped.append(task)
-    if not shipped:
-        raise Failed("nothing to ship")
+    live = live_tasks(state)
+    merged = sum((t.get("stage") or "todo") in SHIPPED for t in live)
+    any_merged, all_merged = merged > 0, bool(live) and merged == len(live)
+    recorded = state.get("pr")
+    if not recorded and not any_merged:
+        return "FEATURE-PR-SKIP no merged task"
 
     checkout = state.get("repo")
     if not checkout or not os.path.isdir(checkout):
@@ -92,59 +90,91 @@ def open_pr(fdir):
         except GitHubError as e:
             raise Failed(str(e))
 
-    def gh_json(*args):
+    def gh_ok(*args):
         r = gh(*args)
         if r.returncode != 0:
             raise Failed(f"gh {args[0]} {args[1]}: {first_line(r)}")
+        return r
+
+    def gh_json(*args):
+        r = gh_ok(*args)
         try:
             return json.loads(r.stdout)
         except ValueError:
             raise Failed(f"gh {args[0]} {args[1]}: unexpected output")
 
-    def record(number):
-        r = subprocess.run([str(FLOWY_STATE), str(fdir), "feature", f"pr={number}"], capture_output=True, text=True)
+    def record(number, field):
+        r = subprocess.run([str(FLOWY_STATE), str(fdir), "feature", field], capture_output=True, text=True)
         if r.returncode != 0:
-            raise Failed(f"opened #{number} but recording failed: {first_line(r)}")
+            raise Failed(f"#{number}: recording {field} failed: {first_line(r)}")
 
-    recorded = state.get("pr")
+    issues = expected_issues(state)
+    pr_issues = state.get("pr_issues")
+
+    def write_body(tmp):
+        body = pathlib.Path(tmp) / "body.md"
+        body.write_text("".join(f"Closes #{n}\n" for n in issues.split(",") if n))
+        return str(body)
+
+    def sync_open(number, is_draft, label):
+        """Bring the open PR in line with the tasks; the result line."""
+        if all_merged:
+            with tempfile.TemporaryDirectory() as tmp:
+                gh_ok("pr", "edit", str(number), "-R", repo, "--body-file", write_body(tmp))
+            if is_draft:
+                gh_ok("pr", "ready", str(number), "-R", repo)
+            record(number, f"pr_issues={issues}")
+            return f"FEATURE-PR-OK #{number} {label}"
+        if pr_issues:
+            if not is_draft:
+                gh_ok("pr", "ready", str(number), "-R", repo, "--undo")
+            record(number, "pr_issues=")
+        return f"FEATURE-PR-OK #{number} draft"
+
     view = {}
     if recorded:
-        view = gh_json("pr", "view", str(recorded), "-R", repo, "--json", "state,headRefOid")
+        view = gh_json("pr", "view", str(recorded), "-R", repo, "--json", "state,headRefOid,isDraft")
         if view.get("state") == "OPEN":
-            return f"FEATURE-PR-OK #{recorded} reused"
+            return sync_open(recorded, view.get("isDraft"), "reused")
+        if view.get("state") in ("MERGED", "CLOSED") and not all_merged and pr_issues:
+            record(recorded, "pr_issues=")
+            return f"FEATURE-PR-SKIP #{recorded} is {view['state'].lower()} and tasks are unmerged"
 
     sha = origin_sha(checkout, branch)
     # a merged PR covers the branch only while it holds nothing newer (or GitHub deleted it); "ahead of
     # git.base" would not tell, a squash merge leaves the branch ahead for good
     if view.get("state") == "MERGED" and sha in (None, view.get("headRefOid")):
+        if not all_merged:
+            return f"FEATURE-PR-SKIP #{recorded} is merged and tasks are unmerged"
+        record(recorded, f"pr_issues={issues}")
         return f"FEATURE-PR-OK #{recorded} reused"
     if sha is None:
         raise Failed(f"feature branch {branch} is not on origin")
     base = git_base(fdir.resolve().parent.parent.name)
 
     found = gh_json("pr", "list", "-R", repo, "--head", branch, "--base", base, "--state", "open",
-                    "--json", "number,isCrossRepository")
+                    "--json", "number,isCrossRepository,isDraft")
     found = [p for p in found if not p.get("isCrossRepository")]  # --head also matches a fork's branch
     if found:
         number = found[0]["number"]
-        record(number)
-        return f"FEATURE-PR-OK #{number} reused"
+        record(number, f"pr={number}")  # a new number drops pr_issues
+        pr_issues = None
+        return sync_open(number, found[0].get("isDraft"), "reused")
 
-    issues = [state["issue"]] if state.get("issue") else []
-    issues += sorted(int(t["issue"]) for t in shipped if t.get("issue"))
     with tempfile.TemporaryDirectory() as tmp:
-        body = pathlib.Path(tmp) / "body.md"
-        body.write_text("".join(f"Closes #{n}\n" for n in issues))
         r = gh("pr", "create", "-R", repo, "--draft", "--base", base, "--head", branch,
-               "--title", state.get("feature") or fdir.resolve().name, "--body-file", str(body))
+               "--title", state.get("feature") or fdir.resolve().name, "--body-file", write_body(tmp))
     if r.returncode != 0:
+        if "No commits between" in r.stderr:
+            return f"FEATURE-PR-SKIP no commits between {base} and {branch}"
         raise Failed(f"gh pr create: {first_line(r)}")
     m = PR_URL_RE.search(r.stdout)
     if not m:
         raise Failed(f"gh pr create: no pull request number in {r.stdout.strip()!r}")
     number = int(m.group(1))
-    record(number)
-    return f"FEATURE-PR-OK #{number} {r.stdout.strip().splitlines()[-1]}"
+    record(number, f"pr={number}")
+    pr_issues = None
+    return sync_open(number, True, r.stdout.strip().splitlines()[-1])
 
 
 def main():

@@ -4,6 +4,7 @@ Status: Accepted
 Date: 2026-12-17
 Feature: 244
 Supersedes: - | Superseded by: -
+Amended by: 0037 (feature branch only for 3+ tasks, feature PR opened at the first merge)
 
 ## Context
 On GitHub repos `flowy-issues create` runs only after an ask-once question (`skills/flowy-feature/SKILL.md:82`), automation skips it, and `flowy-task-step ship` (`bin/flowy-task-step:517-559`) never checks that the PR body carries `Closes #<sub-issue>` / `Part of #<parent>`; only the coordinator prompt asks for it (`skills/flowy-task/coordinator.md:50`, ADR 0015). Every task branches from `git.base` or a dependency branch (`bin/flowy-task-step:272-361`), so unfinished feature work can land piecemeal on the base branch.

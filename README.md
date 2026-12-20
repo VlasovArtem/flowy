@@ -245,7 +245,7 @@ Change it per workspace with `planning:` in flowy.yaml. The caller-trace questio
 **Approval:** with annotate-document the plan and the ADR drafts open as pages (see [Optional tools](#optional-tools-agterm-and-revmux)); otherwise AskUserQuestion. `--plan-only` stops after the task files and analyze.
 
 ### 3. Task files
-Each task gets one independently reviewable PR, usually under 400 changed lines. On GitHub, Flowy reuses or creates a parent issue and creates task issues automatically. Independent tasks branch from `epic/<feature>`. A stacked task can branch from its dependency. Each task gets `tasks/<n>/0_plan.md`: exact files, anchors, a "Tests first" table (names, scenarios, expected values) and generation steps. The implementer can work from it without exploring the code.
+Each task gets one independently reviewable PR, usually under 400 changed lines. On GitHub, Flowy reuses or creates a parent issue and creates task issues automatically. With 3 or more tasks, independent tasks branch from `epic/<feature>`; with fewer they branch from `git.base`. A stacked task can branch from its dependency. Each task gets `tasks/<n>/0_plan.md`: exact files, anchors, a "Tests first" table (names, scenarios, expected values) and generation steps. The implementer can work from it without exploring the code.
 
 **Analyze** (before any task runs): `bin/flowy-analyze` checks AC coverage from the specs to the plan, the task plans and their test rows, the task list against the task folders, dependencies (no cycles), and that `changed` files exist in the repo. For tasks not merged, released or closed, the Files table must have rows, each one literal file path (no globs, directories or multiple paths). It is a script with no model and always runs. For medium and high risk multi-task features, analyst `reviewer` agents in tasks mode then check the task plans against the code: anchors and callers, two tasks changing the same file, order of migrations and contracts (1-task features skip the LLM analyst since plan review already covered the scope). A finding that changes the approach goes back to approval.
 
@@ -300,7 +300,7 @@ Review comments stay with flowy-pr-fixer, which posts replies only after the dev
 The first version (per-task `0_testing.md` with `DT-xx` scenarios, run by a workspace skill) was removed. The redesign, per-endpoint Hurl scenarios with reusable preconditions, is tracked in [#1](https://github.com/VlasovArtem/flowy/issues/1).
 
 ### 9. Report and reuse
-For a feature with a feature branch, `flowy-feature-pr` first opens the draft feature PR `epic/<feature>` -> `git.base`; the developer merges it, and `release` waits for that merge (it also refuses while the feature PR is not opened yet).
+A feature with 3 or more tasks has a feature branch: `flowy-state sync` opens the draft feature PR `epic/<feature>` -> `git.base` at the first task merge and marks it ready once all are merged; the developer merges it, and `release` waits for that merge (it also refuses while the feature PR is not opened yet).
 
 `flowy-cost.py render $FLOWY_FEATURES/<feature>` produces the cost per task and the feature total, checked against the budget. Sessions that were spawned but not counted (Codex, unpriced models) are listed, and the total is then a lower bound. `flowy report --since 30d` shows findings per stage and lens across features and flags lenses that never found an accepted critical/major. The orchestrator stops and asks if the total goes over 1.5 × budget. `flowy-templates offer` suggests `flowy-templater save` for a finished low/medium-risk single-task feature without an accepted critical/major finding, and `save --update` when a near miss of a template was planned; `save` turns what varied into parameters and review findings into pitfalls and checklist items.
 
@@ -399,7 +399,7 @@ The first run creates `.venv/` with Textual. It refreshes every 5 s from `worksp
 | Screen | Shows |
 |---|---|
 | Workspaces | counts per workspace and what the selected one waits on you for |
-| Workspace | its features, newest first |
+| Workspace | its features by stage, newest first inside each |
 | Feature | its tasks grouped Failed / Active / Merged |
 | Task | one task: its files and the next step |
 | Inbox | the workspace's plan reviews, questions and failed tasks; answer a question or review a plan here |
@@ -409,6 +409,8 @@ The first run creates `.venv/` with Textual. It refreshes every 5 s from `worksp
 | Feature | To Do → Planning → Decomposition → In progress → Release Ready → Released; or Closed |
 | Task | To Do → Implementation → AI review → PR review → Testing → Release Ready → Merged → Released; problem stages Failed, Blocked and Stalled; or Closed |
 
+The Feature and Task screens show these stages as a timeline with the current one highlighted; on a Feature screen under 33 rows or 107 columns it is compact, in two columns without borders.
+
 A merged PR makes its task `merged`; `released` is set only by `flowy-state <feature> release`.
 
 - **● Needs you:** anything an agent waits on you for (plan approval, a question, PR replies, a failed task). `!` on the Workspaces screen shows only the workspaces that have some.
@@ -416,7 +418,8 @@ A merged PR makes its task `merged`; `released` is set only by `flowy-state <fea
 - **Panels:** the Workspaces panel lists the linked workspaces and the budget line of the open features. On the Task screen an open PR that is still a draft reads `open · draft` (known after an auto-sync tick).
 - **Session column:** the agterm status of the orchestrator or coordinator: ◆ waiting, ▶ running, ✓ done, ✕ closed.
 - **Navigation:** `enter` opens the selected row, `esc` goes back, `i` opens the Inbox, `g` refreshes, `q` quits. `h` shows released or closed items. `/` on the Workspaces screen filters by workspace name (`esc` clears it).
-- **More:** when the footer does not fit, `F2 More` at its right opens a menu of every footer action with its key. Tap an entry or press its listed key to run it on the current screen (`enter` runs the selected one); `PgUp`/`PgDn` or their buttons page, `Cancel` or `esc` closes. `f2` works on every screen.
+- **Sections:** the Workspace screen groups features by stage, in stage order, newest first inside each; `h` adds Released and Closed.
+- **More:** when the footer does not fit, `. More` at its right opens a menu of every footer action with its key. Tap an entry or press its listed key to run it on the current screen (`enter` runs the selected one); `PgUp`/`PgDn` or their buttons page, `Cancel` or `esc` closes. `.` or `f2` opens it on every screen (while you type in a field, `.` is just text).
 - **Files:** `p` plan · `s` specs · `c` cost on the Workspace screen; `p` plan · `s` specs on the Feature screen; `p` plan · `r` review · `o` result · `l` log (following) on the Task screen. `d` diffs vs base (Feature and Task), `u` opens the PR or issue. Files open as agterm overlays (⌘W closes them).
 - **Sessions:** `f` jumps to the orchestrator (Workspace and Feature), `j` to the selected row's session. `S` on the Feature screen runs `flowy-state sync` now.
 - **Inbox:** a question's answer form is shown beside the list (`enter` moves to it; pick an option or type, add a note, `ctrl+s` sends, `esc` returns to the list); `enter` also opens a plan review, and a failed task's feature; items without a board reply are answered in the session. The answer is recorded in `state.json` first, then sent to the session that asked.
@@ -439,9 +442,9 @@ On the **Workspace** screen, press **`t`** for statistics. Press **`s`** there t
 
 ### Board layout and state
 
-**Click or tap.** One primary click (a forwarded tap) does what the keys do: on a row it selects and opens it, on a Feature screen key chip it runs that action, and on a Task screen file or diff line it opens it. Group headings, hint rows, column headers and empty space open nothing. Where the chips are collapsed (under 30 rows or 80 columns), press `m` or click the `m Actions` line for a menu of the twelve feature actions; Esc cancels it. Close, cleanup and release still ask in their dialogs.
+**Click or tap.** One primary click (a forwarded tap) does what the keys do: on a row it selects and opens it, on a Feature screen key chip it runs that action, and on a Task screen file or diff line it opens it. Group headings, hint rows, column headers and empty space open nothing. Where the chips are collapsed (under 33 rows or 80 columns), press `m` or click the `m Actions` line for a menu of the twelve feature actions; Esc cancels it. Close, cleanup and release still ask in their dialogs.
 
-**Narrow terminals.** Below 80 columns (`NARROW_COLS` in `tui/theme.py`, a phone-width session) the board stacks its panes: on the Workspaces screen the side panel goes under the table, in the Inbox the answer form and details go under the list, on the Task screen the facts and files boxes stack, the Feature card becomes one column (without its `cleanup` and `updated` lines, and without `phase`, `tasks` and `cost` too under 30 rows; the cleanup status then leads the settings line) and its key chips collapse to one `m Actions` line, the Workspaces legend is hidden, and dialogs take the full width. At 80 columns and wider the layout is unchanged. The board needs at least 40 columns; below that it still runs, but lines are cut. Resizing switches the layout live and keeps the cursor and any text you typed.
+**Narrow terminals.** Below 80 columns (`NARROW_COLS` in `tui/theme.py`, a phone-width session) the board stacks its panes: on the Workspaces screen the side panel goes under the table, in the Inbox the answer form and details go under the list, on the Task screen the facts and files boxes stack, the Feature card becomes one column (without its `cleanup` and `updated` lines, and without `phase`, `tasks` and `cost` too under 33 rows; the cleanup status then leads the settings line) and its key chips collapse to one `m Actions` line, the Workspaces legend is hidden, and dialogs take the full width. At 80 columns and wider the layout is unchanged, except that the Feature screen's stage timeline stays compact below 107 columns. The board needs at least 40 columns; below that it still runs, but lines are cut. Resizing switches the layout live and keeps the cursor and any text you typed. The agterm iPhone app does not send a tap, so use the keys and swipe: `⏎` (`return`) opens the selected row, `tab`/`⇧tab` move between fields, `return` on Send sends the answer (`return` in a field only moves to Send), `esc` goes back and `.` opens More. In the Inbox the answer form takes the screen while you answer; `esc` returns to the list and keeps what you chose.
 
 **Where the state comes from.** The agents write `state.json` only through `~/git/flowy/bin/flowy-state` (locked, atomic). `state.json` is the single source of truth: `flowy-state` regenerates the `Phase:` line and the task table of `state.md` on every write and leaves its free-text sections (`AC → task`, verify checklist, `Next`) alone. `flowy-state sync` reconciles PRs, session liveness and the feature stage; the coordinator's mechanical steps go through `flowy-task-step`; the hooks run `sync` and mark stalled tasks. The canonical stages, phases and what sets each are in [docs/stages.md](docs/stages.md).
 

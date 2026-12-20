@@ -292,9 +292,10 @@ class ActivationTest(BoardCase):
                 await settle(pilot)
                 await pilot.press("enter")
                 await settle(pilot)
-                self.assertEqual([k for k in keys(pilot.app) if k.startswith("g:")], [])
+                inert = [k for k in keys(pilot.app) if k.startswith("g:")]
+                self.assertEqual(inert, ["g:in-progress"])
                 await self.check_table(pilot, WorkspaceScreen, "f:one", "f:two",
-                                       lambda s: isinstance(s, FeatureScreen) and s.st["feature"] == "two", [])
+                                       lambda s: isinstance(s, FeatureScreen) and s.st["feature"] == "two", inert)
         tasks = {"1": {"stage": "todo"}, "2": {"stage": "todo"}, "3": {"stage": "failed"}}
         with workspaces({"alpha": {"feat": {"tasks": tasks}}}):
             async with board.Board().run_test(size=size) as pilot:

@@ -156,7 +156,8 @@ def handle(h):
     state = os.environ.get("FLOWY_HOOK_STATE") or str(HERE / "flowy-state")
     for fdir in feature_dirs(cwd, branch):
         if event == "PostToolUse":
-            run([state, str(fdir), "sync"], cwd=cwd)
+            # the hook has a short budget: leave the feature PR to the board's and the orchestrator's sync
+            run([state, str(fdir), "sync"], cwd=cwd, env={**os.environ, "FLOWY_SYNC_NO_FEATURE_PR": "1"})
         else:
             extra = ["--session", os.environ["AGTERM_SESSION_ID"]] if os.environ.get("AGTERM_SESSION_ID") else []
             # SessionEnd must stay quick: wait at most ~2s for the state lock, then give up silently

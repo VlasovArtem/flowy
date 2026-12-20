@@ -80,6 +80,25 @@ class DocsTest(unittest.TestCase):
             for s in ("epic/<feature>", "feature PR"):
                 self.assertIn(s, doc, name)
 
+    def test_feature_branch_threshold_and_early_pr_documented(self):
+        text = SKILL.read_text()
+        step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]
+        step6 = text[text.index("## 6. Report"):]
+        for s in ("3 or more tasks", "first task", "sync"):
+            self.assertIn(s, step5)
+        for s in ("draft", "unmerged"):
+            self.assertIn(s, step6)
+        for doc in (CONFIG_DOC, ROOT / "README.md"):
+            self.assertIn("3 or more tasks", doc.read_text(), doc.name)
+
+    def test_adr_0037_accepted(self):
+        adr = ROOT / "docs" / "adr" / "0037-feature-branch-threshold-and-early-feature-pr.md"
+        self.assertIn("\nStatus: Accepted\n", adr.read_text())
+        rows = [l for l in ADR_README.read_text().splitlines() if "[0037]" in l]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("| Accepted |", rows[0])
+        self.assertIn("0037", ADR29.read_text().split("\n## ", 1)[0])
+
     def test_github_tracker_mentions_feature_pr(self):
         text = GITHUB_TRACKER.read_text()
         lines = [l for l in text.splitlines() if "feature PR" in l]

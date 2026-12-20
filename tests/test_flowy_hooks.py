@@ -190,6 +190,13 @@ class HooksTest(unittest.TestCase):
         self.assertSilentOk(self.hook(self.post("git push")))
         self.assertEqual(self.state_log(), [])
 
+    def test_hook_sync_skips_feature_pr(self):
+        self.feature("x", {"1": {"stage": "implementation", "branch": "feature/x/1-a"}})
+        state = self.fake / "state"
+        state.write_text('#!/bin/sh\necho "$2 $FLOWY_SYNC_NO_FEATURE_PR" >> "$FAKE_DIR/state.log"\n')
+        self.assertSilentOk(self.hook(self.post("git push")))
+        self.assertEqual(self.state_log(), ["sync 1"])
+
     # 2b
     def test_hook_accepts_new_and_legacy_pr_create_only(self):
         self.feature("x", {"1": {"stage": "implementation", "branch": "feature/x/1-a"}})
