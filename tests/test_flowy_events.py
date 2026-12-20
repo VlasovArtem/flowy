@@ -79,6 +79,7 @@ class EventCase(unittest.TestCase):
         self.repo = str(root / "repo")
         self.dir = root / "feat"
         self.env = dict(os.environ, FLOWY_NOTIFY="off", FLOWY_STATE_LOCK_TIMEOUT="30")
+        self.env.pop("FLOWY_RESULT", None)
 
     def _event_build(self):
         subprocess.run(["git", "init", "-q", self.repo], check=True)
@@ -216,6 +217,21 @@ class TestEnvelope(EventCase):
     def test_error_format_and_no_write(self):
         self.accept(event())
         self.refuse(event("e-2", v="2.0"), "v")
+
+
+class EventsTest(EventCase):
+    def test_events_unchanged_without_flow(self):
+        first, second = event("e-1"), event("e-2", "question", {"text": "which?", "k": 1})
+        for e in (first, second):
+            self.accept(e)
+        self.assertEqual(self.rows(), [{**first, "status": "new"}, {**second, "status": "new"}])
+        self.ok("event-done", "e-1")
+        self.assertEqual(self.rows(), [{**second, "status": "new"}])
+        self.assertEqual(self.rows("--all"), [{**first, "status": "handled"}, {**second, "status": "new"}])
+        before = self.snapshot()
+        r = self.cmd("event-done", "flow-1-1")  # no flow: there is no final row to accept
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.snapshot(), before)
 
 
 class TestDelivery(EventCase):

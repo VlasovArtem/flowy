@@ -742,6 +742,54 @@ class TaskStepTest(GitFixtureMixin, unittest.TestCase):
         t = self.task_state()
         self.assertEqual((t["stage"], t["pr"]), ("pr-review", 55))
 
+    def reship_without_url(self, found):
+        """`pr create` says the PR exists but prints no URL; `pr list` answers `found`."""
+        self._on_task_branch_with_commit()
+        self.fake_gh('if [ "$2" = create ]; then\n'
+                     "  echo 'GraphQL: A pull request already exists for o:x. (createPullRequest)' >&2; exit 1\n"
+                     f"fi\necho '{found}'\n")
+        return self.step("ship", "--task-dir", str(self.task), "--repo", str(self.repo), "--no-cost")
+
+    def test_reship_existing_pr_without_url(self):
+        code, out, err = self.reship_without_url('[{"number": 55, "url": "https://github.com/o/r/pull/55"}]')
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("SHIP-OK pr=55", out)
+        t = self.task_state()
+        self.assertEqual((t["stage"], t["pr"]), ("pr-review", 55))
+        words = self.calls(self.gh_log)[-1].split()
+        self.assertEqual(words[:2], ["pr", "list"])
+        for flag, value in (("--head", BRANCH), ("--base", "main"), ("--state", "open")):
+            self.assertEqual(words[words.index(flag) + 1], value)
+
+    def test_reship_existing_pr_not_found_blocks(self):
+        code, out, err = self.reship_without_url("[]")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("SHIP-BLOCKED no PR URL", out)
+        self.assertNotEqual(self.task_state()["stage"], "pr-review")
+
+    def test_reship_pr_list_failure_blocks_with_its_reason(self):
+        self._on_task_branch_with_commit()
+        self.fake_gh('if [ "$2" = create ]; then\n'
+                     "  echo 'GraphQL: A pull request already exists for o:x. (createPullRequest)' >&2; exit 1\n"
+                     "fi\necho 'HTTP 401: Bad credentials' >&2; exit 1\n")
+        code, out, err = self.step("ship", "--task-dir", str(self.task), "--repo", str(self.repo), "--no-cost")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("SHIP-BLOCKED gh pr list failed: HTTP 401: Bad credentials", out)
+
+    def test_open_pr_url_splits_the_owner_and_skips_a_fork(self):
+        import importlib.machinery, importlib.util, unittest.mock
+        loader = importlib.machinery.SourceFileLoader("flowy_task_step_mod", str(BIN / "flowy-task-step"))
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(mod)
+        found = [{"url": f"https://github.com/o/r/pull/{n}", "headRepositoryOwner": {"login": login}}
+                 for n, login in ((1, "fork"), (2, "Acme"))]
+        answer = subprocess.CompletedProcess([], 0, json.dumps(found), "")
+        with unittest.mock.patch.object(mod, "gh_task", return_value=answer) as gh:
+            url = mod.open_pr_url({}, self.repo, f"acme:{BRANCH}", "main")
+        self.assertEqual(url, "https://github.com/o/r/pull/2")
+        cmd = gh.call_args.args[1]
+        self.assertEqual(cmd[cmd.index("--head") + 1], BRANCH)
+
     def test_ship_rejected_push_note_has_the_reason(self):
         self._on_task_branch_with_commit()
         other = self.root / "other"

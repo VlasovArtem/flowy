@@ -79,6 +79,7 @@ agents:                             # role -> provider, model, effort (optional)
   implementer:     {provider: claude, model: claude-sonnet-5-5}
   fixer:           {provider: claude, model: claude-sonnet-5-5}
   escalation:      {provider: claude, model: claude-opus-5-5}   # fixer after ESCALATE / --model opus
+  decider:         {provider: claude, model: claude-sonnet-5-5} # decides questions and blocks of a tick task
   reviewer:        {provider: claude, model: claude-sonnet-5-5} # fast and standard review, and the verifier
   reviewer_heavy:  {provider: claude, model: claude-opus-5-5}   # heavy review
   second_reviewer: {provider: codex, model: "", effort: high}   # standard and heavy; none to skip
@@ -120,6 +121,7 @@ planning:                           # optional; flowy-feature steps 3.4, 4b and 
   reviewers: {low: 0, medium: 1, high: 2}   # parallel plan reviewers, one lens each
   analysts:  {low: 0, medium: 1, high: 2}   # task-plan analysts after flowy-analyze (script, always runs)
   max_parallel_tasks: 2   # agterm: coordinators running at once (flowy-feature step 5); the core path always runs one
+  runner: model           # model | tick: who runs a task (see Task runner below)
 adr:
   dir: docs/adr                     # optional; default: the first of docs/adr, docs/adrs, docs/decisions,
                                     # docs/architecture/decisions, doc/adr, adr, documentation/adr (bin/flowy-adr)
@@ -132,6 +134,8 @@ read_guard:
 board:
   stale_after: 30m                  # optional; s|m|h|d; the board flags implementation/ai-review tasks with a dead session older than this as stale? (display only); press `u` on the board to open the selected issue/PR URL
 ```
+
+**Task runner.** `planning.runner` chooses who runs a task: `model`, the default (a coordinator session), or `tick` (`flowy tick <feature> --task <n>` drives the stored flow, and the orchestrator handles only the final row; see [runtime.md](runtime.md)). `flowy ws planning.runner` exits non-zero when it is unset (exit 2), which means `model`. Known limit: the board's headless start (`tui/headless.py`) ignores `planning.runner`, so do not start a tick task from the board.
 
 **Feature branch.** With `github.repo` set and 3 or more tasks that are not `closed`, the first task creates `epic/<feature>` from `git.base` (an existing one is used when it shares history with `git.base`), and tasks without dependencies base on it; a task with a dependency stacks on that dependency. With fewer tasks there is no feature branch and task PRs go into `git.base`; a recorded feature branch is kept whatever the count becomes. When the first task merges, `flowy-state <feature> sync` runs `bin/flowy-feature-pr <feature-dir>`, which opens one draft feature PR from it into `git.base`. Once every task is merged it rewrites the body and marks the PR ready, and you merge it; a task added or reopened after that turns it back into a draft. A failure prints `FEATURE-PR-FAILED` and never fails the sync. `flowy-state <feature> release` waits for that merge, refuses while the feature PR is not opened yet, and refuses when the branch holds commits the merged PR does not; `close` closes the open feature PR (and deletes the branch with `--delete-branch`). Without `github.repo` nothing changes.
 
@@ -292,6 +296,7 @@ The readiness check uses the same model as the session it would launch. This let
 | Workflow roles | Provider choices |
 |---|---|
 | `orchestrator`, `runner`, `coordinator`, `escalation`, `reviewer`, `reviewer_heavy` | Claude |
+| `decider` | Claude, Codex or Agy |
 | `implementer`, `fixer` | Claude, or Codex when its companion can reach the agterm message socket |
 | `second_reviewer` | Claude, Codex, Agy, OpenAI, or `none` |
 | `judge` | Claude, Codex, Agy, or TypeSafe Jev |
@@ -305,8 +310,8 @@ The workflow role wizard uses keyboard model suggestions and supports custom mod
 | Provider | What runs | Roles | Notes |
 |---|---|---|---|
 | `claude` | a Claude Code session (`claude --model ... --permission-mode auto --allowedTools ...`) | all | Cost is tracked in `cost.md`. |
-| `codex` | a Codex CLI session (`codex -s danger-full-access -a never -m ...`) | reviewers; implementer/fixer possible | The CLI can access the agterm socket. Reviewer briefs still use files. Cost is read from its session logs ([Cost](#cost-costmd)). |
-| `agy` | a sandboxed Antigravity CLI session | `second_reviewer` | Writes findings through the file named in the brief, without agterm messages. Cost is read from its transcripts ([Cost](#cost-costmd)). |
+| `codex` | a Codex CLI session (`codex -s danger-full-access -a never -m ...`) | reviewers, `decider`; implementer/fixer possible | The CLI can access the agterm socket. Reviewer briefs still use files. Cost is read from its session logs ([Cost](#cost-costmd)). |
+| `agy` | a sandboxed Antigravity CLI session | `second_reviewer`, `decider` | Writes findings through the file named in the brief, without agterm messages. Cost is read from its transcripts ([Cost](#cost-costmd)). |
 | `openai` | one Responses API call with the brief, CLAUDE.md/AGENTS.md, plan, specs and diff | reviewers only | Needs `OPENAI_API_KEY` (or `FLOWY_OPENAI_KEY_ENV`); writes the file named on the brief's `OUTPUT:` line. Takes `RANGE:` and `ACCEPTED:` lines for delta rounds. |
 | `none` | nothing | `second_reviewer` | The review skips the second reviewer. |
 

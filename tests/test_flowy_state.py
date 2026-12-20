@@ -64,6 +64,7 @@ class StateTest(unittest.TestCase):
 
     def st(self, *args, env=None, fdir=None):
         e = dict(os.environ)
+        e.pop("FLOWY_RESULT", None)
         e.update(env or {})
         e = {k: v for k, v in e.items() if v is not None}  # a None value unsets the variable
         try:
@@ -449,6 +450,8 @@ class StateTest(unittest.TestCase):
         e = dict(os.environ)
         if env is not None:
             e = dict(env)
+        else:
+            e.pop("FLOWY_RESULT", None)
         return subprocess.run([SCRIPT, *args], capture_output=True, text=True, env=e, cwd=cwd, timeout=20)
 
     def test_workspace_feature_target_resolution(self):

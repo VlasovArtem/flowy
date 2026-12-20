@@ -167,6 +167,8 @@ class FlowTest(unittest.TestCase):
 
     def test_not_wired(self):
         launcher = {ROOT / "bin" / name for name in ("flowy-action", "flowy_actions.py")}
+        tick = {ROOT / "bin" / name for name in ("flowy-tick", "flowy_tick_spec.py", "flowy_tick_report.py",
+                                                 "flowy-tick-step")}
         allowed = {ROOT / "bin" / name for name in ("flowy_flow.py", "flowy_events.py", "flowy-state")} | launcher
         state = ROOT / "bin" / "flowy-state"  # it asks flowy_actions what is still alive
         callers = [ROOT / "bin" / name for name in
@@ -178,9 +180,9 @@ class FlowTest(unittest.TestCase):
                 if not path.is_file() or path.suffix == ".pyc":
                     continue
                 text = path.read_bytes()
-                if path not in allowed:
+                if path not in allowed | tick:
                     self.assertNotIn(b"flowy_flow", text, str(path))
-                if path not in launcher:
+                if path not in launcher | tick:
                     self.assertNotIn(b"flowy-action", text, str(path))
                     if path != state:
                         self.assertNotIn(b"flowy_actions", text, str(path))

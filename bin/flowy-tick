@@ -1,0 +1,537 @@
+#!/usr/bin/env python3
+"""Advance every task of a feature that has an active flow (ADR 0032, 0033).
+
+  flowy-tick <feature>
+      One pass, and another while a caller asked for it: repair what dead launchers left, decide every unhandled
+      event, write the task stage and start a detached `--run` for each open action without a claim (after three
+      that claimed nothing, the flow stops). A stop is written once; a merged or released task is left alone. A second
+      caller leaves `<feature>/.run/tick.again` and exits 0. A waiting flow gets the need `tq-<n>-<k>`; its answer
+      (`flowy-state answer`) resumes the flow.
+  flowy-tick <feature> --task <n>
+      Start task n on the tick (`planning.runner: tick`), or continue its stopped flow; then a pass.
+  flowy-tick <feature> --wait <n>
+      A pass, then wait (FLOWY_WAIT seconds, 270) for the flow of task n to end or to ask; prints it. Exit 124:
+      it still runs.
+  flowy-tick <feature> --run <n> <action>
+      `flowy-action run` with the spec of the action, then a pass.
+
+The workspace is `flowy ws features`: FLOWY_WS or the cwd's. Exit 1: a closed or released feature, a task
+that could not be advanced or recovered (the others still are), a refused `--task` (the reason is on stderr; it
+waits up to 300 s for the lock), or `--wait` on a task that has no flow or could not be advanced while its flow
+has not ended. Exit 2: bad arguments or no such feature.
+With FLOWY_TEST=1, FLOWY_TICK_FAKE=<script> prints the specs and FLOWY_TICK_HOOK=<dir> pauses at set points."""
+import fcntl, hashlib, importlib.machinery, importlib.util, json, os, pathlib, re, subprocess, sys, time
+
+sys.dont_write_bytecode = True
+BIN = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(BIN))  # python3 -I does not add it
+import flowy_events, flowy_evidence, flowy_tick_report, flowy_tick_spec  # noqa: E402
+from flowy_actions import action_dir, start_time, write_atomic  # noqa: E402
+from flowy_events import one_line  # noqa: E402
+
+CHILDREN = []  # the runners this process started
+MAX_LAUNCHES = 3  # runners started for an action that none of them claimed
+BUSY_DELAYS = (0.5, 1, 2)  # as `flowy-action record`
+LOCK_WAIT = 300  # `--task` waits this long for the tick lock
+WAIT = 270  # `--wait`
+FLOW_TIMEOUT, MAX_ACTIONS = 3600, 40
+
+
+class TickError(Exception):
+    def __init__(self, message, code=1):
+        super().__init__(message)
+        self.code = code
+
+
+def test_env(name):
+    return os.environ.get(name) if os.environ.get("FLOWY_TEST") == "1" else None
+
+
+def hook(point):
+    """Tests only: wait here once when <dir>/<point>.hold exists."""
+    folder = test_env("FLOWY_TICK_HOOK")
+    if not folder:
+        return
+    folder = pathlib.Path(folder)
+    try:
+        os.unlink(folder / f"{point}.hold")
+    except FileNotFoundError:
+        return
+    write_atomic(folder / f"{point}.at", str(os.getpid()))
+    while not (folder / f"{point}.go").exists():
+        time.sleep(0.02)
+
+
+def load_action():
+    """bin/flowy-action as a module, for `load_spec`."""
+    loader = importlib.machinery.SourceFileLoader("flowy_action_script", str(BIN / "flowy-action"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def find_feature(name):
+    r = subprocess.run([str(BIN / "flowy"), "ws", "features"], capture_output=True, text=True)
+    if r.returncode or not r.stdout.strip():
+        raise TickError(f"no workspace: {r.stderr.strip()}", 2)
+    features = pathlib.Path(r.stdout.strip()).resolve()
+    fdir = (features / name).resolve()
+    if fdir.parent != features or not (fdir / "state.json").is_file():
+        raise TickError(f"no feature {name} in {features}", 2)
+    stage = read_state(fdir).get("stage")
+    if stage in ("closed", "released"):
+        raise TickError(f"feature {name} is {stage}")
+    os.environ["FLOWY_WS"] = features.parent.name  # for every command and runner below
+    return fdir
+
+
+def read_state(fdir):
+    return json.loads((fdir / "state.json").read_text(encoding="utf-8"))
+
+
+def state(fdir, *args):
+    """`flowy-state`, again while the state lock is busy: no other trigger may follow this one."""
+    for delay in (*BUSY_DELAYS, None):
+        r = subprocess.run([str(BIN / "flowy-state"), str(fdir), *args], capture_output=True, text=True)
+        if delay is None or r.returncode != 2 or "lock busy" not in r.stderr:
+            return r
+        time.sleep(delay)
+
+
+def record_failure(fdir, n, attempt, action, problem):
+    """The action cannot be started: record the event that stops the flow. True when it was recorded."""
+    if action["kind"] == "decider":  # accepts no `blocked`: one retry, then `failed`
+        type_, data = "agent-exited", {"code": -1}
+    else:
+        type_, data = "blocked", {"text": one_line(problem) or "cannot start the action", "cause": "metadata"}
+    event = {"v": "1.1", "id": flowy_events.action_event_id(n, attempt, action["id"]), "feature": fdir.name,
+             "task": n, "attempt": attempt, "type": type_, "producer": {"role": "tick"},
+             "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "action": action["id"], "data": data}
+    print(f"flowy-tick: task {n} action {action['id']}: {one_line(problem)}", file=sys.stderr)
+    r = state(fdir, "event", json.dumps(event))
+    if r.returncode:
+        raise TickError(f"task {n}: event not recorded: {r.stderr.strip()}")
+    return r.stdout.startswith("ok ")
+
+
+def write_stage(fdir, n):
+    task = read_state(fdir)["tasks"][n]
+    flow = flowy_events.active_flow(task)
+    if flow is None or task.get("stage") in ("merged", "released", "closed"):
+        return
+    step, note, written = flow.get("step"), None, None
+    stopped = task.get("stage") in ("blocked", "failed")
+    pr = flow.get("pr") or task.get("pr")
+    if step in ("blocked", "failed"):
+        # once per attempt: a stage the developer sets afterwards stays, and a killed tick writes it later
+        written = fdir / "tasks" / n / ".run" / "tick.stopped"
+        attempt = str(flow.get("attempt"))
+        if written.is_file() and written.read_text() == attempt:
+            return
+        stage, note = step, flowy_events.stop_note(flowy_events.read_events(fdir), n, flow)
+    elif step in ("review", "verify"):
+        stage = "ai-review"
+    elif step in ("fix", "check", "gate") and not pr:
+        stage = "implementation"
+    elif stopped:  # continued after a stop
+        stage = "pr-review" if pr else "implementation"
+    else:
+        return
+    if stopped and written is None:
+        note = ""
+    fields = [f"stage={stage}"] if task.get("stage") != stage else []
+    if note is not None and (task.get("note") or "") != note:
+        fields.append(f"note={note}")
+    if fields:
+        r = state(fdir, "task", n, *fields)
+        if r.returncode:
+            raise TickError(f"task {n}: stage not written: {r.stderr.strip()}")
+    if written:
+        written.parent.mkdir(parents=True, exist_ok=True)
+        write_atomic(written, attempt)
+
+
+def launch_record(marker):
+    try:
+        record = json.loads(marker.read_text())
+        return record if isinstance(record, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def runner_alive(marker):
+    """True while the runner of the marker lives and has not finished its action."""
+    for child in CHILDREN:
+        child.poll()  # a dead child that is not reaped still has a start time
+    record = launch_record(marker)
+    try:
+        pid = int(record["pid"])
+        if marker.with_suffix(".finished").is_file() and marker.with_suffix(".finished").read_text() == str(pid):
+            return False
+        started = start_time(pid)
+        return bool(started) and started == record["started"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def prepare_spec(fdir, n, action, flow):
+    """Build the spec of the action and check it as the launcher will; raises when it cannot be used."""
+    path = fdir / "tasks" / n / ".run" / "specs" / f"{action['id']}.json"
+    fake = test_env("FLOWY_TICK_FAKE")
+    if not fake:
+        flowy_tick_spec.build_spec(fdir, n, action, flow)
+    elif not path.is_file():
+        r = subprocess.run([fake, "spec", action["kind"], n, action["id"], action.get("name", action["kind"])],
+                           capture_output=True, text=True)
+        if r.returncode:
+            raise ValueError(r.stderr.strip())
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_atomic(path, r.stdout)
+    load_action().load_spec(path)
+
+
+def launch(fdir, n):
+    """Start a detached runner for each open action that has no claim and no live runner.
+
+    True when an action could not be started and the failure was recorded: another pass is due."""
+    task = read_state(fdir)["tasks"][n]
+    flow = flowy_events.active_flow(task)
+    for action in (flow or {}).get("open", []):
+        specs = fdir / "tasks" / n / ".run" / "specs"
+        marker = specs / f"{action['id']}.launched"
+        if (action_dir(fdir, n, action["id"]) / "claim.json").exists() or runner_alive(marker):
+            continue
+        launches = launch_record(marker).get("launches", 0)
+        if launches >= MAX_LAUNCHES:
+            return record_failure(fdir, n, task.get("attempt", 0), action,
+                                  f"the runner ended {launches} times without claiming the action; see tick.log")
+        try:
+            prepare_spec(fdir, n, action, flow)
+        except Exception as exc:  # whatever the builder raises, the flow must not stay open
+            return record_failure(fdir, n, task.get("attempt", 0), action, exc)
+        with open(fdir / "tasks" / n / ".run" / "tick.log", "ab") as log:
+            child = subprocess.Popen(
+                [sys.executable, "-I", str(BIN / "flowy-tick"), fdir.name, "--run", n, action["id"]],
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd=fdir, start_new_session=True)
+        CHILDREN.append(child)
+        write_atomic(marker, json.dumps(
+            {"pid": child.pid, "started": start_time(child.pid), "launches": launches + 1}))
+    return False
+
+
+def recover_and_decide(fdir, n):
+    """Repair what dead launchers left and decide every unhandled event; True when recover succeeded."""
+    recover = subprocess.run([str(BIN / "flowy-action"), "recover", str(fdir), n], capture_output=True, text=True)
+    if recover.returncode:
+        print(f"flowy-tick: task {n}: recover: {(recover.stdout + recover.stderr).strip()}", file=sys.stderr)
+    while True:
+        r = state(fdir, "decide", n)
+        if r.returncode:
+            raise TickError(f"task {n}: {r.stderr.strip()}")
+        if not r.stdout.strip():
+            break
+    return not recover.returncode
+
+
+def question_needs(current, n):
+    """The open `tq-<n>-<k>` needs of task n, by id."""
+    return {need["id"]: need for need in current.get("needs", [])
+            if re.fullmatch(rf"tq-{re.escape(n)}-[0-9]+", need["id"])}
+
+
+def next_need(events, n):
+    """The need id of the question task n waits on: one per recorded answer."""
+    return f"tq-{n}-{sum(e.get('task') == n and e.get('type') == 'answered' for e in events) + 1}"
+
+
+def drop_needs(fdir, n, needs, keep=None):
+    """Close the questions nobody waits for: answered, or their flow ended or their task is finished."""
+    for need_id in needs:
+        if need_id != keep:
+            must_state(fdir, n, "done", need_id)
+
+
+def ask(fdir, n):
+    """Raise the need of a waiting flow, or record its answer; True when the answer was recorded."""
+    current = read_state(fdir)
+    task = current["tasks"][n]
+    flow = flowy_events.active_flow(task)
+    needs = question_needs(current, n)
+    if flow is None or task.get("stage") in ("merged", "released") or flow.get("step") != "waiting":
+        drop_needs(fdir, n, needs)
+        return False
+    events = flowy_events.read_events(fdir)
+    action, need_id = flow["continuation"]["id"], next_need(events, n)
+    drop_needs(fdir, n, needs, keep=need_id)
+    need = needs.get(need_id)
+    if need is None:
+        asked = next((e for e in reversed(events) if e.get("action") == action and e.get("task") == n
+                      and e.get("data", {}).get("text")), {})
+        text = one_line(f"task {n}: {asked.get('type', 'question')}: {asked.get('data', {}).get('text', '')}")
+        must_state(fdir, n, "need", need_id, text, "--task", n)
+        print(f"flowy-tick: need {need_id}: {text}")
+        return False
+    if "answer" not in need:
+        print(f"flowy-tick: need {need_id}: {need['text']}")
+        return False
+    answer = " ".join(flowy_events.CONTROL_RE.sub(" ", need["answer"]).split())
+    if len(answer) > flowy_events.MAX_TEXT:
+        print(f"flowy-tick: need {need_id}: the answer is over {flowy_events.MAX_TEXT} characters, answer again "
+              f"with a shorter one. The long one: {need['answer']}")
+        return False
+    attempt = task.get("attempt", 0)
+    event = {"v": "1.1", "id": flowy_events.action_event_id(n, attempt, action, "answered"), "feature": fdir.name,
+             "task": n, "attempt": attempt, "type": "answered", "producer": {"role": "tick"},
+             "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "action": action, "data": {"answer": answer}}
+    must_state(fdir, n, "event", json.dumps(event))
+    must_state(fdir, n, "done", need_id)
+    return True
+
+
+def must_state(fdir, n, *args):
+    r = state(fdir, *args)
+    if r.returncode:
+        raise TickError(f"task {n}: {r.stderr.strip()}")
+
+
+def advance(fdir, n):
+    """One pass over one task; returns (another pass is due, recover succeeded)."""
+    recovered = recover_and_decide(fdir, n)
+    if ask(fdir, n):
+        recovered = recover_and_decide(fdir, n) and recovered
+    write_stage(fdir, n)
+    return launch(fdir, n), recovered
+
+
+def tick(fdir, failed=None):
+    """Pass over the tasks while `tick.again` asks for it, under the tick lock; returns the exit status.
+
+    The tasks that could not be advanced or recovered are added to `failed`."""
+    failed = set() if failed is None else failed
+    folder = fdir / ".run"
+    folder.mkdir(exist_ok=True)
+    again = folder / "tick.again"
+    again.touch()  # before the lock: the holder looks at it after its last pass and after it unlocks
+    while again.exists():
+        with open(folder / "tick.lock", "a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                break
+            while again.exists():
+                again.unlink(missing_ok=True)
+                current = read_state(fdir)
+                for n, task in current.get("tasks", {}).items():
+                    try:
+                        if not flowy_events.active_flow(task):
+                            drop_needs(fdir, n, question_needs(current, n))
+                            continue
+                        due, recovered = advance(fdir, n)
+                        if due:
+                            again.touch()
+                        if not recovered:
+                            failed.add(n)
+                    except Exception as exc:  # one broken task must not stop the others
+                        print(f"flowy-tick: task {n}: {exc}", file=sys.stderr)
+                        failed.add(n)
+            hook("unlock")
+    return 1 if failed else 0
+
+
+def run_action(fdir, n, action_id):
+    hook("run")
+    spec = fdir / "tasks" / n / ".run" / "specs" / f"{action_id}.json"
+    r = subprocess.run([str(BIN / "flowy-action"), "run", str(fdir), n, action_id, "--spec", str(spec)],
+                       stderr=subprocess.PIPE, text=True)
+    sys.stderr.write(r.stderr)
+    # the pass below runs in this process: neither it nor the lock holder may count this runner as at work.
+    # Not the marker itself: the parent may still be writing it, and it counts the launches.
+    write_atomic(spec.with_suffix(".finished"), str(os.getpid()))
+    if r.returncode == 2:  # bad spec or task: it would fail again, so the flow stops
+        task = read_state(fdir).get("tasks", {}).get(n) or {}
+        action = flowy_events.open_action(task, action_id)
+        if action:
+            record_failure(fdir, n, task.get("attempt", 0), action,
+                           r.stderr.strip().removeprefix("flowy-action: "))
+    for name in ("FLOWY_AGENT_SESSION", "FLOWY_RESULT"):
+        os.environ.pop(name, None)
+    return tick(fdir)
+
+
+def lock_tick(lock):
+    end = time.monotonic() + LOCK_WAIT
+    while True:
+        try:
+            return fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if time.monotonic() > end:
+                raise TickError("lock busy: another tick is at work, try again") from None
+            time.sleep(0.1)
+
+
+def configured_runner(fdir):
+    r = subprocess.run([str(BIN / "flowy"), "ws", "planning.runner"], capture_output=True, text=True)
+    if not r.returncode:
+        return r.stdout.strip()
+    if "planning.runner not set" in r.stderr:
+        return "model"
+    raise TickError(f"planning.runner: {r.stderr.strip()}")
+
+
+def flow_config(fdir, plan):
+    """The config of a new flow (D4 of the feature plan)."""
+    level = flowy_tick_report.frontmatter(plan).get("review") or "standard"
+    if level not in ("fast", "standard", "heavy"):
+        raise TickError(f"unknown review level {level} in the task plan")
+    try:
+        commands = flowy_evidence.load_commands(fdir.parent.parent / "flowy.yaml")
+    except flowy_evidence.EvidenceError as exc:
+        raise TickError(str(exc)) from None
+    checks = [name for name in flowy_evidence.CHECKS if flowy_evidence.entry(commands, name)]
+    if not checks:
+        raise TickError(f"no check command configured ({', '.join(flowy_evidence.CHECKS)})")
+    return {"timeout": FLOW_TIMEOUT, "max_actions": MAX_ACTIONS, "level": level, "checks": checks,
+            "reviewers": flowy_tick_spec.reviewers(level)}
+
+
+def dependencies(fdir, current, n):
+    """The dependencies of task n as the board and the start gate resolve them: state, else 1_plan.md."""
+    sys.path.append(str(BIN.parent / "tui"))
+    import board_model
+    try:
+        plan = (fdir / "1_plan.md").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        plan = ""
+    return board_model.task_graph(current, plan)["tasks"][n]["deps"]
+
+
+def check_start(fdir, n):
+    """Refuse a `--task` that must not run; returns the flow to continue, or None for a new one."""
+    current = read_state(fdir)
+    tasks = current.get("tasks", {})
+    task = tasks.get(n)
+    if task is None:
+        raise TickError(f"task {n} is not registered")
+    stage = task.get("stage")
+    if stage in ("merged", "released", "closed"):
+        raise TickError(f"task {n} is {stage}")
+    if task.get("runner") != "tick":
+        runner = configured_runner(fdir)
+        if runner != "tick":
+            raise TickError(f"planning.runner is {runner}, not tick")
+        if stage != "todo" or task.get("attempt", 0):
+            raise TickError(f"task {n} was started on the model runner")
+    flow = task.get("flow")
+    if isinstance(flow, dict) and flow.get("step") == "done":
+        raise TickError(f"the flow of task {n} is done: set runner=model to work on its PR")
+    flow = flowy_events.active_flow(task)
+    if flow and flow.get("step") not in flowy_events.ENDED_STEPS:
+        raise TickError(f"task {n} is already running")
+    if stage == "todo":
+        for dep in dependencies(fdir, current, n):
+            if tasks.get(dep, {}).get("stage") not in ("merged", "released"):
+                raise TickError(f"task {n} depends on task {dep}, which is not merged")
+        for need in current.get("needs", []):
+            if need["id"] in ("approve-plan", "plan-ok"):
+                raise TickError(f"the plan waits for approval ({need['id']})")
+    for other, record in tasks.items():
+        running = flowy_events.active_flow(record)
+        if (other != n and record.get("runner") == "tick" and record.get("stage") not in ("merged", "released")
+                and running and running.get("step") not in flowy_events.ENDED_STEPS):
+            raise TickError(f"task {other} is unfinished on the tick: one task at a time")
+    return flow
+
+
+def start_task(fdir, n):
+    """`--task`: start or continue task n; returns the exit status."""
+    folder = fdir / ".run"
+    folder.mkdir(exist_ok=True)
+    try:
+        take_task(fdir, n)
+    except TickError:
+        if (folder / "tick.again").exists():  # a caller left its pass to us while we held the lock
+            tick(fdir)
+        raise
+    return tick(fdir)
+
+
+def take_task(fdir, n):
+    """Under the tick lock, check task n and start or continue its flow."""
+    with open(fdir / ".run" / "tick.lock", "a") as lock:
+        lock_tick(lock)
+        flow = check_start(fdir, n)
+        try:
+            plan = (fdir / "tasks" / n / "0_plan.md").read_bytes()
+        except OSError as exc:
+            raise TickError(f"task {n}: no plan: {exc}") from None
+        plan_hash = f"plan_hash={hashlib.sha256(plan).hexdigest()}"
+        if flow:
+            recover_and_decide(fdir, n)
+            must_state(fdir, n, "task", n, plan_hash)  # first: the new attempt must not see the old hash
+            must_state(fdir, n, "flow-continue", n)
+        else:
+            config = flow_config(fdir, plan.decode(errors="replace"))
+            must_state(fdir, n, "task", n, "runner=tick", plan_hash)
+            must_state(fdir, n, "flow-start", n, "--config", json.dumps(config))
+
+
+def wait_task(fdir, n):
+    """`--wait`: wait until the flow of task n stops or asks; returns the exit status."""
+    try:
+        end = time.monotonic() + float(os.environ.get("FLOWY_WAIT") or WAIT)
+    except ValueError:
+        raise TickError("FLOWY_WAIT is not a number of seconds", 2) from None
+
+    def current():
+        task = read_state(fdir).get("tasks", {}).get(n) or {}
+        flow = flowy_events.active_flow(task)
+        if flow is None:
+            raise TickError(f"task {n} has no flow")
+        return task, flow
+
+    def stopped(task, flow):
+        if flow.get("step") != "waiting" or task.get("stage") in ("merged", "released"):
+            return flow.get("step") in (*flowy_events.ENDED_STEPS, "waiting")
+        # the step is written before the need: the question must be there for the caller
+        return next_need(flowy_events.read_events(fdir), n) in question_needs(read_state(fdir), n)
+
+    current()
+    failed = set()
+    tick(fdir, failed)
+    while n not in failed:
+        task, flow = current()
+        late = time.monotonic() >= end
+        if flow.get("step") in (*flowy_events.ENDED_STEPS, "waiting") or late:
+            tick(fdir, failed)  # writes the stage and the need; recovers a runner that died during the wait
+            task, flow = current()
+            if stopped(task, flow) or late:
+                break
+        time.sleep(min(1, max(0, end - time.monotonic())))
+    task, flow = current()
+    parts = [f"step: {flow.get('step')}", f"reason: {flow.get('reason') or '-'}",
+             f"pr: {flow.get('pr') or task.get('pr') or '-'}"]
+    print(f"task {n}: " + ", ".join(parts))
+    if flow.get("step") in flowy_events.ENDED_STEPS:
+        return 0
+    if n in failed:
+        return 1
+    return 0 if stopped(task, flow) else 124
+
+
+def main(argv):
+    modes = {"--task": start_task, "--wait": wait_task}
+    if not (len(argv) == 1 or len(argv) == 3 and argv[1] in modes or len(argv) == 4 and argv[1] == "--run"):
+        print("usage: flowy-tick <feature> [--task <n> | --wait <n> | --run <n> <action>]", file=sys.stderr)
+        return 2
+    try:
+        fdir = find_feature(argv[0])
+        if len(argv) == 3:
+            return modes[argv[1]](fdir, argv[2])
+        return tick(fdir) if len(argv) == 1 else run_action(fdir, argv[2], argv[3])
+    except TickError as exc:
+        print(f"flowy-tick: {exc}", file=sys.stderr)
+        return exc.code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
