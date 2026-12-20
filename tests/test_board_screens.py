@@ -1759,8 +1759,7 @@ class ScreensTest(BoardCase):
 
                 self.assertEqual(current(), ["Planning"])
                 edit_state(root / "alpha/features/feat", lambda s: s.update(stage="release-ready"))
-                app.screen.refresh_data()
-                await settle(pilot)
+                await refresh(pilot)
                 self.assertEqual(current(), ["Release Ready"])
                 self.assertEqual(next(iter(app.screen.query(".step"))).render().plain, "✓ To Do")
 

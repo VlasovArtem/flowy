@@ -31,6 +31,18 @@ DataTable {{ width: 1fr; height: 1fr; }}
 .dialog .buttons {{ height: auto; align-horizontal: right; }}
 /* here, not in the dialogs' DEFAULT_CSS: app CSS beats it whatever the selector */
 CloseDialog > .dialog {{ border: solid $error; }}
+/* the stage timeline of the Task (#timeline) and Feature (#stages) screens */
+.timeline {{ height: auto; }}
+.timeline > Static {{ width: auto; }}
+.timeline > .step {{ padding: 0 1; border: round $panel; color: {DIM}; }}
+.timeline > .step.-now {{ border: round {BLUE}; background: $block-cursor-background; color: $foreground;
+    text-style: bold; }}
+.timeline > .arrow {{ padding: 1 1 0 1; color: {DIM}; }}
+/* a short or narrow terminal: the feature's steps in two columns, without borders */
+#stages.-compact {{ layout: grid; grid-size: 2; grid-rows: 1; height: auto; padding: 0 1; }}
+#stages.-compact > .step {{ border: none; }}
+#stages.-compact > .arrow {{ display: none; }}
+#detail.-flush {{ border-top: none; }}
 /* narrow terminals (below NARROW_COLS): the Board app carries -narrow; panes stack, dialogs take the width */
 .-narrow #panel {{ width: 1fr; height: 8; min-height: 3; border-left: none; border-top: solid $panel; }}
 .-narrow .dialog {{ width: 100%; max-width: 100%; padding: 0 1; }}

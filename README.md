@@ -409,6 +409,8 @@ The first run creates `.venv/` with Textual. It refreshes every 5 s from `worksp
 | Feature | To Do → Planning → Decomposition → In progress → Release Ready → Released; or Closed |
 | Task | To Do → Implementation → AI review → PR review → Testing → Release Ready → Merged → Released; problem stages Failed, Blocked and Stalled; or Closed |
 
+The Feature and Task screens show these stages as a timeline with the current one highlighted; on a Feature screen under 30 rows or 107 columns it is compact, in two columns without borders.
+
 A merged PR makes its task `merged`; `released` is set only by `flowy-state <feature> release`.
 
 - **● Needs you:** anything an agent waits on you for (plan approval, a question, PR replies, a failed task). `!` on the Workspaces screen shows only the workspaces that have some.
