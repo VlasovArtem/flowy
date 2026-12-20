@@ -1,4 +1,4 @@
-"""The Workspace screen: its features in one list, newest first."""
+"""The Workspace screen: its features, one section per stage, newest first inside each."""
 from __future__ import annotations
 
 from rich.text import Text
@@ -9,16 +9,24 @@ from textual.widgets import Static
 import agterm
 import board_links
 from board_links import esc
-from board_model import (DEFAULT_STALE_AFTER, LABEL, creation_order, feature_group, open_needs, task_is_stale,
+from board_model import (DEFAULT_STALE_AFTER, LABEL, feature_group, open_needs, stage_sections, task_is_stale,
                          workspace_counts)
-from theme import DIM, RED, YELLOW
+from theme import DIM, GREEN, RED, YELLOW
 
-from .base import REFUSED, BoardScreen, BoardTable, HeaderBar, orchestrator_session, rich_text, session_cell
+from .base import (REFUSED, BoardScreen, GroupedTable, HeaderBar, group_heading, orchestrator_session, rich_text,
+                   session_cell)
 from .close import CloseDialog
 from .feature import FeatureScreen
 from .footer import BoardFooter
 from .inbox import InboxScreen
 from .stats import StatsScreen
+
+# stage section: (glyph, title, color)
+SECTIONS = {"todo": ("○", "TO DO", ""), "planning": ("✎", "PLANNING", ""),
+            "decomposition": ("◇", "DECOMPOSITION", ""), "in-progress": ("▶", "IN PROGRESS", GREEN),
+            "release-ready": ("★", "RELEASE READY", YELLOW), "other": ("?", "OTHER", ""),
+            "released": ("✓", "RELEASED", DIM), "closed": ("✕", "CLOSED", DIM)}
+
 
 class WorkspaceScreen(BoardScreen):
     COLUMNS = ("", "Feature", "Stage", "Tasks", "Link", "Session", "Cost")
@@ -48,7 +56,7 @@ class WorkspaceScreen(BoardScreen):
 
     def compose(self) -> ComposeResult:
         yield HeaderBar()
-        yield BoardTable("Open feature")
+        yield GroupedTable("Open feature")
         yield Static("", id="detail")
         yield BoardFooter()
 
@@ -61,13 +69,15 @@ class WorkspaceScreen(BoardScreen):
         counts.append(f"inbox {c['inbox']}", style=RED if c["inbox"] else "")
         self.query_one(HeaderBar).show("Workspaces", self.ws, counts=counts)
         rows, self.rows, first = [], {}, None
-        for st in creation_order(self.features()):
-            if not self.app.show_released and feature_group(st) == "hidden":
-                continue
-            key = f"f:{st['feature']}"
-            first = first or key
-            self.rows[key] = st
-            rows.append((key, self.feature_row(st)))
+        visible = [st for st in self.features() if self.app.show_released or feature_group(st) != "hidden"]
+        for stage, group in stage_sections(visible):
+            glyph, title, color = SECTIONS[stage]
+            rows.append((f"g:{stage}", ["", group_heading(glyph, title, len(group), color), "", "", "", "", ""]))
+            for st in group:
+                key = f"f:{st['feature']}"
+                first = first or key
+                self.rows[key] = st
+                rows.append((key, self.feature_row(st)))
         self.fill(rows, first)
 
     def feature_row(self, st: dict) -> list[str]:
