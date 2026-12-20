@@ -72,9 +72,12 @@ class OrderTest(BoardCase):
                 self.assertEqual(keys(app), ALL)
                 self.assertEqual(cell(app, "f:shipped", STAGE).plain, "Released")
                 self.assertEqual(cell(app, "f:dropped", STAGE).plain, "Closed")
+                # hiding the selected released feature selects the first visible one
+                await highlight(pilot, "f:shipped")
                 await pilot.press("h")
                 await pilot.pause()
                 self.assertEqual(keys(app), VISIBLE)
+                self.assertEqual(app.screen.current_key(), "f:newest")
 
     async def test_workspace_refresh_selection(self):
         spec = {"alpha": {"first": {"created": "2026-01-01T00:00:00Z"},

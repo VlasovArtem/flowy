@@ -104,13 +104,17 @@ class ModelTest(unittest.TestCase):
             state("ready", "release-ready"),
             state("odd-unknown", "?"),
             {"feature": "odd-missing", "needs": [], "tasks": {}},
+            {**state("odd-legacy", "planning"), "legacy": True},  # state.md only
+            # an equal `created` in one section: by name
+            {**state("tied-b", "release-ready"), "created": created},
+            {**state("tied-a", "release-ready"), "created": created},
         ]
         sections = board_model.stage_sections(features)
         self.assertEqual([(stage, [st["feature"] for st in group]) for stage, group in sections], [
             ("todo", ["waiting"]),
             ("in-progress", ["doing-new", "doing-old"]),  # creation order: dated first
-            ("release-ready", ["ready"]),
-            ("other", ["odd-empty", "odd-missing", "odd-specs", "odd-unknown"]),
+            ("release-ready", ["tied-a", "tied-b", "ready"]),
+            ("other", ["odd-empty", "odd-legacy", "odd-missing", "odd-specs", "odd-unknown"]),
             ("released", ["shipped"]),
             ("closed", ["dropped"]),
         ])  # no planning or decomposition entry: empty sections are omitted
