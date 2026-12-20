@@ -323,7 +323,7 @@ class FooterTest(BoardCase):
                 await open_workspace(pilot)
                 app = pilot.app
                 await highlight(pilot, "f:other")
-                self.assertEqual(table(app).cursor_row, 1)  # feat, other
+                self.assertEqual(table(app).cursor_row, 2)  # stage heading, feat, other
                 with mock.patch.object(agterm, "overlay", return_value=True) as overlay:
                     await self.open_more(pilot)
                     await self.page_until(pilot, "Plan")

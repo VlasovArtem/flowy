@@ -156,8 +156,13 @@ def creation_order(features: list[dict]) -> list[dict]:
 
 
 def stage_sections(features: list[dict]) -> list[tuple[str, list[dict]]]:
-    """(stage, features) per non-empty board section."""
-    return []
+    """(stage, features) per non-empty section: open stages, "other" (unknown stage), released, closed."""
+    order = [s for s in FEATURE_STAGES if s not in HIDDEN_STAGES] + ["other", *HIDDEN_STAGES]
+    sections: dict[str, list[dict]] = {stage: [] for stage in order}
+    for st in creation_order(features):
+        stage = st.get("stage")
+        sections[stage if stage in FEATURE_STAGES else "other"].append(st)
+    return [(stage, group) for stage, group in sections.items() if group]
 
 
 def workspace_counts(features: list[dict]) -> dict:
