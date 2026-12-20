@@ -52,6 +52,9 @@ ROLES = {
     "reviewer": "m-reviewer",
     "reviewer_heavy": "m-heavy",
 }
+# stated, not left to the default: an unset second_reviewer depends on the CLIs installed on the machine
+SECOND = "second_reviewer: {provider: codex, model: m-second, effort: high}"
+NO_SECOND = 'second_reviewer: {provider: none, model: ""}'
 
 QUESTIONS = {
     "question": {"ask", "fail", "plan"},
@@ -125,13 +128,13 @@ class SpecTest(unittest.TestCase):
 
     # -- helpers
 
-    def roles(self, models, extra=()):
+    def roles(self, models, extra=(), second=SECOND):
         lines = [f"name: ws", f"repo: {self.repo}", "commands:",
                  '  test_one: "mytest-runner {pkgs}.{name}"', "  unit: mytest-runner", "permissions:",
                  '  implementer: ["Bash(make implement-tool*)"]', '  fixer: ["Bash(make fix-tool*)"]',
                  '  reviewer: ["Bash(make review-tool*)"]', "agents:"]
         lines += [f"  {role}: {{provider: claude, model: {model}}}" for role, model in models.items()]
-        lines += [f"  {entry}" for entry in extra]
+        lines += [f"  {entry}" for entry in (second, *extra) if entry]
         write(self.ws, "flowy.yaml", "\n".join(lines) + "\n")
 
     def plan(self, level):
@@ -365,7 +368,6 @@ class SpecTest(unittest.TestCase):
         self.plan("standard")
         spec, _ = self.build(self.agent_action("review", name="reviewer"))
         self.assertEqual((spec["role"], spec["model"]), ("reviewer", "m-reviewer"))
-        self.roles(ROLES, extra=("second_reviewer: {provider: codex, model: m-second, effort: high}",))
         spec, _ = self.build(self.agent_action("review", name="second"))
         self.assertEqual((spec["role"], spec["provider"], spec["model"], spec["effort"]),
                          ("second_reviewer", "codex", "m-second", "high"))
@@ -375,8 +377,20 @@ class SpecTest(unittest.TestCase):
         self.assertEqual(reviewers("fast"), ["reviewer"])
         self.assertEqual(reviewers("standard"), ["reviewer", "second"])
         self.assertEqual(reviewers("heavy"), ["reviewer", "second", "security"])
-        self.roles(ROLES, extra=('second_reviewer: {provider: none, model: ""}',))
-        self.assertEqual(reviewers("standard"), ["reviewer"])
+
+    def test_disabled_second_reviewer(self):
+        os.environ["FLOWY_WS"] = "ws"
+        # unset: no agent account is enabled and there is no codex CLI
+        os.environ["FLOWY_CODEX_BIN"] = str(self.fh / "no-codex")
+        for case, second in (("none", NO_SECOND), ("unset, no second provider", None)):
+            with self.subTest(case):
+                self.roles(ROLES, second=second)
+                self.assertEqual(self.spec_module.reviewers("standard"), ["reviewer"])
+                self.assertEqual(self.spec_module.reviewers("heavy"), ["reviewer", "security"])
+                action = self.agent_action("review", name="second")
+                with self.assertRaisesRegex(ValueError, "second_reviewer is disabled"):
+                    self.spec_module.build_spec(self.fdir, "1", action, {"step": "review", "round": 1})
+                self.assertEqual(list((self.task / ".run" / "specs").glob(f"{action['id']}.*")), [])
 
     def git(self, *args):
         return subprocess.run(["git", "-C", str(self.worktree), "-c", "user.name=t", "-c", "user.email=t@t",
