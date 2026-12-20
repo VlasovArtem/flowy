@@ -49,6 +49,8 @@ def event(id_="e-1", type_="blocked", data=None, **extra):
 
 
 class EventCase(unittest.TestCase):
+    _template = None  # folder holding the class template: `repo` and `feat`
+
     def setUp(self):
         self.repo_tmp = git_repo()
         self.addCleanup(self.repo_tmp.cleanup)
@@ -369,6 +371,31 @@ class TestLegacy(EventCase):
         self.run_file("status", "DONE pr=3\n")
         self.patch_task("1", stage="merged")
         self.assertEqual(self.ok("events"), [])
+
+
+class TestFixtureCopies(EventCase):
+    def test_fixture_copies_are_isolated(self):
+        self.assertIsNotNone(self._template, "EventCase builds no class template")
+        template = pathlib.Path(self._template).resolve()
+        template_repo = template / "repo"
+        template_state = template / "feat" / "state.json"
+        self.assertNotIn(template, pathlib.Path(self.repo).resolve().parents)
+        self.assertNotIn(template, self.dir.resolve().parents)
+        self.assertEqual(self.state()["repo"], self.repo)
+
+        def template_git(*args):
+            return subprocess.run(["git", "-C", str(template_repo), *args], check=True,
+                                  capture_output=True, text=True).stdout
+
+        head = template_git("rev-parse", "HEAD").strip()
+        refs = template_git("for-each-ref")
+        state = template_state.read_bytes()
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertNotEqual(self.commit(), head)
+        self.patch_task("1", attempt=2)
+        self.assertEqual(template_git("rev-parse", "HEAD").strip(), head)
+        self.assertEqual(template_git("for-each-ref"), refs)
+        self.assertEqual(template_state.read_bytes(), state)
 
 
 class TestLimits(EventCase):
