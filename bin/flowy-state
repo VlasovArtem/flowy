@@ -48,12 +48,20 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                CLOSED <n>. Read-only; replays are harmless (idempotent).
   event '<json>'                               record a task event (docs/event.schema.json) in events.jsonl;
                                                prints `ok <id>`, or `duplicate <id>` for a replay (no write)
+                                               A task with an active flow takes 1.1 events
+                                               (docs/event-1.1.schema.json), one per open action
+  event --check '<json>'                       the same checks, prints `valid` (or `duplicate <id>` when one is
+                                               already logged) and appends nothing
+  flow-start <n> --config <json>               start the flow of a task at a new attempt, prints the
+                                               actions (docs/runtime.md, Scripted flow)
+  decide <n>                                   apply the oldest unhandled 1.1 event to the flow, prints the
+                                               new actions; prints nothing when there is none
   events [--all]                               unhandled events, one JSON line each, status new or stale
                                                (--all adds handled ones); unfinished tasks with only .run
                                                files show as legacy rows. Read-only, no lock
   event-done <id>                              mark an event or legacy row handled
   attempt <n>                                  start the next attempt of a task, prints its number
-                                               (event, event-done and attempt refuse with exit 1)
+                                               (event, event-done, attempt, flow-start and decide refuse with exit 1)
   release                                      ship: every merged task and the feature become released
                                                (all tasks must be merged, released or closed; a recorded
                                                feature PR must be merged, and a feature branch needs
@@ -111,6 +119,7 @@ from flowy_github import TokenError, _clean_git_env, token_env  # noqa: E402
 import flowy_cleanup  # noqa: E402
 import flowy_notify  # noqa: E402
 import flowy_events  # noqa: E402
+import flowy_flow  # noqa: E402
 
 FEATURE_STAGES = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released", "closed"]
 TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "release-ready", "merged", "released",
@@ -124,6 +133,7 @@ KNOWN_COMMANDS = {
     "init", "orchestrator", "coordinator", "session", "stage", "link", "feature",
     "task", "stall-branch", "phase", "need", "done", "release", "close", "cleanup", "sync", "show",
     "event", "events", "event-done", "attempt",
+    "flow-start", "decide",
 }
 
 
@@ -396,6 +406,8 @@ def list_events(fdir, st_path, show_all):
     st = json.loads(st_path.read_text())  # after the log, so it is never older than the events
     resolve = functools.lru_cache(maxsize=None)(functools.partial(branch_revision, st.get("repo")))
     for e in events:
+        if scripted(e, st):
+            continue
         status, reason = flowy_events.status_of(e, st, resolve)
         e = {k: v for k, v in e.items() if k not in ("status", "reason")}  # only ours are shown
         if status != "handled" or show_all:
@@ -408,12 +420,25 @@ def list_events(fdir, st_path, show_all):
             print(json.dumps(row))
 
 
-def record_event(fdir, st, raw):
-    """`event`: the line to print; the caller holds the lock."""
+def scripted(e, st):
+    """A 1.1 event or decision line of a task with a flow: `decide` handles it, not the orchestrator."""
+    task = flowy_events.task_of(e, st)
+    return task is not None and "flow" in task and ("action" in e or e.get("type") == "decision")
+
+
+def record_event(fdir, st, raw, check=False):
+    """`event`: the line to print; the caller holds the lock. With check, nothing is appended."""
     try:
         event = json.loads(raw)
     except (ValueError, RecursionError):
         raise flowy_events.EventError("event", "not JSON", "send one envelope object") from None
+    task = flowy_events.task_of(event, st) if isinstance(event, dict) else None
+    if task is not None and flowy_events.active_flow(task):
+        return record_action_event(fdir, st, event, check)
+    if isinstance(event, dict) and "action" in event:
+        if task is not None and task.get("stage") != "closed" and "flow" not in task:
+            raise flowy_events.EventError("action", "the task has no active flow", "leave the field out")
+        return record_action_event(fdir, st, event, check)
     flowy_events.validate(event, fdir.name, parse_pr, st.get("github_repo"))
     # a replay is answered before the attempt and closed checks
     for old in flowy_events.read_events(fdir):
@@ -425,8 +450,150 @@ def record_event(fdir, st, raw):
     if event["attempt"] != task.get("attempt", 0):
         raise flowy_events.EventError("attempt", f"the task is at attempt {task.get('attempt', 0)}",
                                       "stop: this attempt was replaced")
+    if check:
+        return "valid"
     flowy_events.append(fdir, event)
     return f"ok {event['id']}"
+
+
+def record_action_event(fdir, st, event, check):
+    """The 1.1 path of `event`: one event per action slot, for an open action only."""
+    flowy_events.validate_action(event, fdir.name, parse_pr, st.get("github_repo"))
+    task = open_task(st, event["task"])
+    attempt, action, answered = event["attempt"], event["action"], event["type"] == "answered"
+    if attempt != task.get("attempt", 0):
+        raise flowy_events.EventError("attempt", f"the task is at attempt {task.get('attempt', 0)}",
+                                      "stop: this attempt was replaced")
+    if event["type"] == "claim-next":
+        raise flowy_events.EventError("type", "claim-next is not accepted", "flow-start starts the flow")
+    for old in flowy_events.read_events(fdir):  # before the open check: a replay comes after the decision
+        if (old.get("type") != "decision" and old.get("task") == event["task"] and old.get("attempt") == attempt
+                and old.get("action") == action and (old.get("type") == "answered") == answered):
+            return f"duplicate {old.get('id')}"
+    if answered:
+        if not flowy_events.waiting_for(task, action):
+            raise flowy_events.EventError("action", "not open", "stop: no answer is expected for it")
+    else:
+        job = flowy_events.open_action(task, action)
+        if job is None:
+            raise flowy_events.EventError("action", "not open", "stop: nothing more is expected for it")
+        if event["type"] not in (*flowy_flow.RESULTS.get(job.get("kind"), ()), "agent-exited"):
+            raise flowy_events.EventError("type", "not a result of this kind of action", "send one of its results")
+    expected = flowy_events.action_event_id(event["task"], attempt, action, "answered" if answered else "result")
+    if event["id"] != expected:
+        raise flowy_events.EventError("id", "not the id of this action", f"send it as {expected}")
+    if check:
+        return "valid"
+    flowy_events.append(fdir, event)
+    return f"ok {event['id']}"
+
+
+def refuse_flow(cmd, reason):
+    """A refused flow command: exit 1, unlike die."""
+    print(f"flowy-state: {cmd}: {reason}", file=sys.stderr)
+    sys.exit(1)
+
+
+def decision_line(n, flow):
+    """The log line of the flow's last decision."""
+    last = flow["last"]
+    return {"v": "1.1", "type": "decision", "id": f"decision-{last['event']}", "feature": flow.get("feature"),
+            "task": n, "attempt": flow.get("attempt"), **last, "ts": now()}
+
+
+def repair_decision_line(cmd, fdir, n, flow, events):
+    """Add the line of the last decision when a crash after the state write left it out."""
+    last = flow.get("last") if isinstance(flow, dict) else None
+    if not isinstance(last, dict) or not isinstance(last.get("event"), str):
+        return
+    line_id = f"decision-{last['event']}"
+    if not any(e.get("type") == "decision" and e.get("id") == line_id for e in events):
+        try:
+            flowy_events.append(fdir, decision_line(n, flow))
+        except (OSError, flowy_events.EventError) as e:
+            refuse_flow(cmd, f"decision line not written: {e}")
+
+
+def flow_start(fdir, st, n, raw_config):
+    """`flow-start`: store a new flow and its first action; returns (actions, decision line)."""
+    try:
+        task = open_task(st, n)
+    except flowy_events.EventError as e:
+        refuse_flow("flow-start", e)
+    if flowy_events.active_flow(task):
+        refuse_flow("flow-start", f"task {n} already has an active flow")
+    try:
+        config = json.loads(raw_config)
+    except (ValueError, RecursionError):
+        refuse_flow("flow-start", "config is not JSON")
+    try:
+        flowy_events.check_depth(config, "config")
+    except flowy_events.EventError as e:
+        refuse_flow("flow-start", e)
+    old = task.get("attempt", 0)
+    flow = {"feature": fdir.name, "task": n, "attempt": old + 1, "step": "start", "open": [], "count": 0}
+    try:
+        flowy_flow.check(flow, config)
+    except ValueError as e:
+        refuse_flow("flow-start", f"invalid config: {e}")
+    repair_decision_line("flow-start", fdir, n, task.get("flow"), flowy_events.read_events(fdir))
+    event = {"v": "1.1", "id": flowy_events.action_event_id(n, old + 1, "claim-next"), "feature": fdir.name,
+             "task": n, "attempt": old + 1, "type": "claim-next", "producer": {"role": "flowy-state"},
+             "ts": now(), "action": "claim-next", "data": {}}
+    flow, actions = flowy_flow.decide(flow, event, config)
+    flow["config"] = config
+    flow["last"] = {"event": event["id"], "step": flow["step"], "actions": [a["id"] for a in actions]}
+    task.update(attempt=old + 1, flow=flow, updated=now())
+    return actions, decision_line(n, flow)
+
+
+def decide_next(fdir, st, n):
+    """`decide`: apply the oldest unhandled event of the task to its flow.
+
+    Returns (actions, decision line), or None when there is nothing to handle."""
+    task = st.get("tasks", {}).get(n)
+    if task is None or not isinstance(task.get("flow"), dict):
+        refuse_flow("decide", f"task {n} has no flow")
+    stored = task["flow"]
+    flow = {k: v for k, v in stored.items() if k not in ("config", "last", "before")}
+    config = stored.get("config")
+    try:
+        flowy_flow.check(flow, config)
+    except ValueError as e:
+        refuse_flow("decide", f"stored flow of task {n}: {e}")
+    events = flowy_events.read_events(fdir)
+    repair_decision_line("decide", fdir, n, stored, events)
+    handled = task.get("handled", [])
+    event = next((e for e in events if e.get("task") == n and "action" in e and e.get("type") != "decision"
+                  and e.get("id") not in handled), None)
+    if event is None:
+        return None
+    if event.get("attempt") != task.get("attempt", 0) or flowy_events.active_flow(task) is None:
+        refused = "the flow is not active for this attempt"
+    elif event.get("type") == "answered":
+        refused = None if flowy_events.waiting_for(task, event["action"]) else "no answer is expected"
+    else:
+        refused = None if flowy_events.open_action(task, event["action"]) else "the action is not open"
+    actions = []
+    if refused:
+        new = dict(stored)
+    else:
+        try:
+            new, actions = flowy_flow.decide(flow, event, config)
+        except (ValueError, RecursionError):
+            new = dict(flow, step="blocked", reason="invalid event data", open=[])
+        new["config"] = config
+        if new["step"] in ("blocked", "failed"):
+            new["before"] = flow
+    last = {"event": event.get("id"), "step": new["step"], "actions": [a["id"] for a in actions]}
+    if refused:
+        last["refused"] = refused
+    elif new["step"] in ("blocked", "failed") and new.get("reason"):
+        last["reason"] = new["reason"]
+    new["last"] = last
+    task.setdefault("handled", []).append(event.get("id"))
+    task.update(flow=new, updated=now())
+    return actions, decision_line(n, new)
 
 
 def open_task(st, n):
@@ -445,6 +612,8 @@ def event_done(fdir, st, event_id):
     task = None if row is None else flowy_events.task_of(row, st)
     if task is None:
         raise flowy_events.EventError("id", "no such event", "list them with events --all")
+    if scripted(row, st):
+        raise flowy_events.EventError("id", "is an event of a scripted task", "decide handles it")
     handled = task.setdefault("handled", [])
     if event_id not in handled:
         handled.append(event_id)
@@ -1361,6 +1530,7 @@ def main():
         lock_exclusive(lock)
         st = json.loads(path.read_text()) if path.exists() else None
         out = "ok"
+        line = None  # a decision line, appended after the state write
         if cmd == "show":
             print(json.dumps(st, indent=1) if st else "{}")
             return
@@ -1527,13 +1697,27 @@ def main():
                 t["stage"] = "stalled"
                 t["updated"] = now()
         elif cmd == "event":
-            if len(args) != 1:
-                die("event '<json>'")
+            check = args[:1] == ["--check"]
+            if len(args) != 1 + check:
+                die("event [--check] '<json>'")
             try:
-                print(record_event(fdir, st, args[0]))
+                print(record_event(fdir, st, args[-1], check))
             except flowy_events.EventError as e:
                 refuse_event(e)
             return  # only the log changes: state.json is not written
+        elif cmd == "flow-start":
+            if len(args) != 3 or args[1] != "--config":
+                die("flow-start <n> --config <json>")
+            actions, line = flow_start(fdir, st, args[0], args[2])
+            out = json.dumps(actions)
+        elif cmd == "decide":
+            if len(args) != 1:
+                die("decide <n>")
+            result = decide_next(fdir, st, args[0])
+            if result is None:
+                return  # nothing to handle: state.json is not written
+            actions, line = result
+            out = json.dumps(actions)
         elif cmd == "event-done":
             if len(args) != 1:
                 die("event-done <id>")
@@ -1591,6 +1775,11 @@ def main():
         else:
             die(f"unknown command {cmd}")
         items = write_state(fdir, st)
+        if line:
+            try:
+                flowy_events.append(fdir, line)
+            except (OSError, flowy_events.EventError) as e:  # the state is saved; the next decide adds it
+                print(f"flowy-state: decision line not written: {e}", file=sys.stderr)
     print(out)
     flowy_notify.send(fdir, items)  # never under the lock
 

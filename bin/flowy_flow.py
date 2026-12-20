@@ -1,4 +1,4 @@
-"""ADR 0032 step 1. Pure transitions over decoded JSON, with no runtime users.
+"""ADR 0032. Pure transitions over decoded JSON; flowy-state stores and applies them.
 
 Start with feature, task, attempt, step="start", open=[], count=0. Keep the
 returned task (including counters and continuations) for the next event.
@@ -50,6 +50,58 @@ def _validate(task, event, config):
         _require(isinstance(names, list) and names and all(map(_text, names)))
         _require(len(set(names)) == len(names))
     _require(config.get("level", "standard") in ("fast", "standard", "heavy"))
+
+
+# action kind -> event types an agent or script may report for it (agent-exited: only the launcher)
+RESULTS = {kind: types if kind == "decider" else types + ("question", "blocked", "step-failed")
+           for kind, types in {
+               "branch": ("branch-ready",),
+               "tests": ("tests-written",),
+               "red": ("red-ok", "red-invalid", "red-unjudged"),
+               "commit-tests": ("committed",),
+               "commit": ("committed",),
+               "implement": ("implemented",),
+               "generate": ("generated",),
+               "check": ("checks-passed", "checks-failed"),
+               "gate": ("checks-passed", "checks-failed"),
+               "fix": ("fixed",),
+               "review": ("review-done",),
+               "verify": ("verified",),
+               "ship": ("shipped",),
+               "ci": ("ci-passed", "ci-failed"),
+               "final": ("final-checked",),
+               "decider": ("decided",),
+           }.items()}
+
+
+def _named(condition, field, problem):
+    if not condition:
+        raise ValueError(f"{field}: {problem}")
+
+
+def check(task, config):
+    """Raise ValueError when the stored task or config is not a valid `decide` input."""
+    _named(isinstance(config, dict), "config", "not an object")
+    for key in ("max_actions", "timeout"):
+        _named(type(config.get(key)) is int and config[key] > 0, f"config.{key}", "not a positive integer")
+    for key in ("checks", "reviewers"):
+        names = config.get(key)
+        _named(isinstance(names, list) and names and all(map(_text, names)) and len(set(names)) == len(names),
+               f"config.{key}", "not a list of unique names")
+    _named(config.get("level", "standard") in ("fast", "standard", "heavy"), "config.level",
+           "not fast, standard or heavy")
+    _named(isinstance(task, dict), "task", "not an object")
+    _named(isinstance(task.get("retries", {}), dict), "task.retries", "not an object")
+    _named(isinstance(task.get("continuation"), (dict, type(None))), "task.continuation", "not an object")
+    for key in ("failures", "findings", "prior", "unresolved", "queued", "resolutions"):
+        _named(isinstance(task.get(key, []), list), f"task.{key}", "not a list")
+    try:
+        event = {"v": "1.1", "type": "claim-next", "id": "check", "action": "claim-next", "ts": "check",
+                 "feature": task["feature"], "task": task["task"], "attempt": task["attempt"],
+                 "data": {}, "producer": {}}
+        _validate(task, event, config)
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("invalid task, event or config structure") from exc
 
 
 def decide(task, event, config):

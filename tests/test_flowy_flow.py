@@ -117,8 +117,19 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(actions[0]["kind"], "verify")
         self.assertEqual(actions[0]["findings"], [issue])
 
-    def test_no_runtime_imports(self):
-        for folder in ("bin", "adapters", "tui"):
+    def test_not_wired(self):
+        allowed = {ROOT / "bin" / name for name in ("flowy_flow.py", "flowy_events.py", "flowy-state")}
+        callers = [ROOT / "bin" / name for name in
+                   ("flowy-task-step", "flowy-spawn", "flowy-automation", "flowy-state-hook.py")]
+        for path in callers:
+            self.assertTrue(path.is_file(), str(path))
+        for folder in ("bin", "adapters", "tui", "skills"):
             for path in (ROOT / folder).rglob("*"):
-                if path.is_file() and path.name != "flowy_flow.py" and path.suffix != ".pyc":
-                    self.assertNotIn(b"flowy_flow", path.read_bytes(), str(path))
+                if not path.is_file() or path.suffix == ".pyc":
+                    continue
+                text = path.read_bytes()
+                if path not in allowed:
+                    self.assertNotIn(b"flowy_flow", text, str(path))
+                if folder != "bin" or path in callers:
+                    self.assertNotIn(b"flow-start", text, str(path))
+                    self.assertNotIn(b"flowy-action", text, str(path))
