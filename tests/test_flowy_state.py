@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -12,6 +13,7 @@ import time
 import unittest
 from importlib.machinery import SourceFileLoader
 
+from tests import test_flowy_feature_pr as feature_pr
 from tests.helpers import BIN
 from tests.test_flowy_state_close import FAKE_GH
 
@@ -905,6 +907,126 @@ class StateTest(unittest.TestCase):
         self.assert_iso(st["orchestrator_since"])
         self.assertTrue(before <= st["orchestrator_since"] <= st["updated"], st["orchestrator_since"])
         self.assertEqual(st["orchestrator"], {"session": "S1", "pane": "p1"})
+
+
+@unittest.skipUnless(shutil.which("yq"), "yq is required")
+class FeaturePrStateTest(feature_pr.FeaturePrFixture, unittest.TestCase):
+    """sync runs flowy-feature-pr; release checks that the merged feature PR covers the branch."""
+
+    def run_state(self, *args, **env):
+        return subprocess.run([str(pathlib.Path(self.script).parent / "flowy-state"), str(self.fdir), *args],
+                              cwd=self.root, env=self.env(**env), capture_output=True, text=True, timeout=60)
+
+    def partly_merged(self):
+        return {"1": {"stage": "merged", "issue": 11}, "2": {"stage": "todo", "issue": 12},
+                "3": {"stage": "todo", "issue": 13}}
+
+    def test_sync_feature_pr_failure_keeps_sync_ok(self):
+        self.push_branch()
+        self.gh(fail_create=1)
+        self.write_state(self.partly_merged(), stage="in-progress")
+        r = self.run_state("sync")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, "ok\n")
+        self.assertIn("FEATURE-PR-FAILED", r.stderr)
+        self.assertIn("boom", r.stderr)
+        self.assertNotIn("pr", self.state())
+        r = self.run_state("sync")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, "ok\n")
+        self.assertNotIn("FEATURE-PR-FAILED", r.stderr)
+        self.assertEqual(self.state().get("pr"), 42)
+
+    def test_sync_skips_feature_pr_when_env_set(self):
+        self.push_branch()
+        self.write_state(self.partly_merged(), stage="in-progress")
+        r = self.run_state("sync", FLOWY_SYNC_NO_FEATURE_PR="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.calls(), [])
+        r = self.run_state("sync")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.calls("create")), 1)
+
+    def test_sync_makes_no_gh_call_when_current(self):
+        self.push_branch()
+        self.write_state(pr=7, pr_issues="10,11,12")
+        r = self.run_state("sync")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.calls(), [])
+        # a reused merged PR records pr_issues, so the next sync has nothing to do
+        self.gh(view={"7": "MERGED"}, head=self.head_sha())
+        self.write_state(pr=7)
+        r = self.run_state("sync")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.state().get("pr_issues"), "10,11,12")
+        (self.fake / "gh.log").unlink()
+        r = self.run_state("sync")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_sync_turns_ready_pr_back_into_draft(self):
+        self.push_branch()
+        self.gh(view={"7": "OPEN"}, draft=False)
+        self.write_state(self.partly_merged(), stage="in-progress", pr=7, pr_issues="10,11,12,13")
+        r = self.run_state("sync")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        [ready] = self.calls("ready")
+        self.assertIn("--undo", ready)
+        self.assertNotIn("pr_issues", self.state())
+
+    def test_sync_readies_recorded_draft_when_all_merged(self):
+        self.push_branch()
+        self.gh(view={"7": "OPEN"})
+        self.write_state(pr=7)
+        r = self.run_state("sync")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.calls("edit")), 1)
+        [ready] = self.calls("ready")
+        self.assertNotIn("--undo", ready)
+        self.assertEqual(self.state().get("pr_issues"), "10,11,12")
+
+    def assert_release_refused(self, message):
+        before = (self.fdir / "state.json").read_bytes()
+        r = self.run_state("release")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(message, r.stdout + r.stderr)
+        self.assertEqual((self.fdir / "state.json").read_bytes(), before)
+
+    def assert_released(self):
+        r = self.run_state("release")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.state()["stage"], "released")
+
+    def test_release_refused_with_unmerged_task_and_open_pr(self):
+        self.push_branch()
+        self.gh(view={"7": "OPEN"})
+        self.write_state(self.partly_merged(), stage="in-progress", pr=7)
+        self.assert_release_refused("feature PR #7 is OPEN")
+
+    def test_release_refused_when_branch_ahead_of_merged_pr(self):
+        old = self.head_sha()
+        self.git(self.repo, "-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-q", "--allow-empty", "-m", "l")
+        self.push_branch()
+        self.gh(view={"7": "MERGED"}, head=old)
+        self.write_state(pr=7)
+        self.assert_release_refused("epic/f")
+
+    def test_release_refused_when_ls_remote_fails(self):
+        self.gh(view={"7": "MERGED"}, head=self.head_sha())
+        self.write_state(pr=7)
+        self.git(self.repo, "remote", "set-url", "origin", str(self.root / "gone.git"))
+        self.assert_release_refused("ls-remote")
+
+    def test_release_with_branch_at_merged_head(self):
+        self.push_branch()
+        self.gh(view={"7": "MERGED"}, head=self.head_sha())
+        self.write_state(pr=7)
+        self.assert_released()
+
+    def test_release_with_branch_deleted(self):
+        self.gh(view={"7": "MERGED"}, head=self.head_sha())
+        self.write_state(pr=7)
+        self.assert_released()
 
 
 class InitOriginTests(unittest.TestCase):

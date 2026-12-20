@@ -16,6 +16,7 @@ ENGINE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ENGINE / "bin"))
 import flowy_accounts  # noqa: E402
 import flowy_agents  # noqa: E402
+import flowy_feature_pr_state  # noqa: E402
 import flowy_models  # noqa: E402
 import flowy_skills  # noqa: E402
 
@@ -49,8 +50,11 @@ def is_finished(text, data):
     stage = str(data.get("stage", "")).lower()
     left = [t.get("stage") for t in (data.get("tasks") or {}).values() if t.get("stage") != "closed"]
     if stage == "release-ready" and left and all(s in ("merged", "released") for s in left):
-        # nothing left for an agent to do, unless the feature PR of a feature branch is still to be opened
-        return not (data.get("branch") and not data.get("pr"))
+        # nothing left for an agent to do, unless the feature PR of a feature branch is still to be opened or readied
+        if not data.get("branch"):
+            return True
+        issues = data.get("pr_issues")
+        return bool(data.get("pr") and issues and issues == flowy_feature_pr_state.expected_issues(data))
     return (stage in TERMINAL_STAGES
             or bool(phase and phase[1].lower() in TERMINAL_STAGES))
 
