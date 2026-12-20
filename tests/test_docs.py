@@ -86,6 +86,49 @@ class DocsTest(unittest.TestCase):
         self.assertTrue(lines)
         self.assertTrue(any("Closes #<n>" in l for l in lines), lines)
 
+    def test_tick_runner_documented(self):
+        text = SKILL.read_text()
+        step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]
+        for needle in ("planning.runner", "runner: tick", "flowy tick <feature> --task <n>",
+                       "flowy tick <feature> --wait <n>", "runner=model"):
+            self.assertIn(needle, step5)
+        self.assertIn("flowy tick", RESUME.read_text())
+
+        paragraphs = [p for p in CONFIG_DOC.read_text().split("\n\n") if "planning.runner" in p]
+        self.assertTrue(paragraphs, "docs/config.md does not describe planning.runner")
+        doc = "\n\n".join(paragraphs)
+        self.assertIn("`tick`", doc)
+        self.assertRegex(doc, r"[Dd]efault[^\n]{0,40}`model`|`model`[^\n]{0,40}default")
+
+    def test_tick_runner_commands_work(self):
+        text = SKILL.read_text()
+        step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]
+        tick = step5[step5.index("Runner `tick`:"):step5.index("Every launch counts an attempt")]
+        # flowy-state takes a feature folder, not a bare name
+        self.assertNotIn("flowy-state <feature>", tick)
+        self.assertIn('flowy-state $F answer tq-<n>-<k> "<text>"', tick)
+        self.assertIn("flowy-state $F task <n> runner=model", tick)
+        # a task already on the model runner stays there
+        for needle in ("`todo` task with no attempt and no `tasks.<n>.runner`",
+                       "already started without `runner: tick`", "whatever the config says"):
+            self.assertIn(needle, tick)
+        # a retried tick task keeps its stage and PR
+        for needle in ("do not reset `stage`, `note` or `pr`", "do not remove `.run` files", 'note="start refused: '):
+            self.assertIn(needle, tick)
+        # the wait outlives the default Bash timeout
+        for needle in ("Bash timeout 285000", "exit 1 means"):
+            self.assertIn(needle, tick)
+
+    def test_tick_pilot_recorded(self):
+        text = (ROOT / "docs" / "runtime.md").read_text()
+        tick = text.partition("\n## Tick\n")[2].partition("\n## ")[0]
+        pilot = [p for p in tick.split("\n\n") if p.startswith("Pilot")]
+        self.assertTrue(pilot, "docs/runtime.md has no Pilot paragraph in the Tick section")
+        doc = pilot[0]
+        self.assertRegex(doc, r"PR #\d+")
+        self.assertRegex(doc, r"`tick`[^.;]*\$\d+\.\d{2}")
+        self.assertRegex(doc, r"`model`[^.;]*\$\d+\.\d{2}")
+
     def test_config_documents_feature_branch(self):
         text = CONFIG_DOC.read_text()
         for s in ("epic/<feature>", "feature PR"):

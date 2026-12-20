@@ -121,6 +121,7 @@ planning:                           # optional; flowy-feature steps 3.4, 4b and 
   reviewers: {low: 0, medium: 1, high: 2}   # parallel plan reviewers, one lens each
   analysts:  {low: 0, medium: 1, high: 2}   # task-plan analysts after flowy-analyze (script, always runs)
   max_parallel_tasks: 2   # agterm: coordinators running at once (flowy-feature step 5); the core path always runs one
+  runner: model           # model | tick: who runs a task (see Task runner below)
 adr:
   dir: docs/adr                     # optional; default: the first of docs/adr, docs/adrs, docs/decisions,
                                     # docs/architecture/decisions, doc/adr, adr, documentation/adr (bin/flowy-adr)
@@ -133,6 +134,8 @@ read_guard:
 board:
   stale_after: 30m                  # optional; s|m|h|d; the board flags implementation/ai-review tasks with a dead session older than this as stale? (display only); press `u` on the board to open the selected issue/PR URL
 ```
+
+**Task runner.** `planning.runner` chooses who runs a task: `model`, the default (a coordinator session), or `tick` (`flowy tick <feature> --task <n>` drives the stored flow, and the orchestrator handles only the final row; see [runtime.md](runtime.md)). `flowy ws planning.runner` exits non-zero when it is unset (exit 2), which means `model`. Known limit: the board's headless start (`tui/headless.py`) ignores `planning.runner`, so do not start a tick task from the board.
 
 **Feature branch.** With `github.repo` set, the first task creates `epic/<feature>` from `git.base` (an existing one is used when it shares history with `git.base`), and tasks without dependencies base on it; a task with a dependency stacks on that dependency. When every task is merged, `bin/flowy-feature-pr <feature-dir>` opens one draft feature PR from it into `git.base`, which you merge. `flowy-state <feature> release` waits for that merge, and refuses while the feature PR is not opened yet; `close` closes the open feature PR (and deletes the branch with `--delete-branch`). Without `github.repo` nothing changes.
 
