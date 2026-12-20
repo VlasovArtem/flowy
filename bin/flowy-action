@@ -31,6 +31,7 @@ PROVIDER_KEYS = {"provider", "model", "effort", "brief", "allow"}
 NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,60}")
 POLL = 0.2
 STOP_WAIT = 5
+READY_WAIT = 30
 
 
 def load_spec(path):
@@ -167,6 +168,16 @@ def start_wrapper(folder, command, env, cwd):
                                 start_new_session=True)
 
 
+def wait_ready(wrapper, folder):
+    """True once proc.json exists. `go` is sent only then, so a missing proc.json proves no agent started."""
+    end = time.monotonic() + READY_WAIT
+    while not (folder / "proc.json").exists():
+        if has_exited(wrapper.pid) or time.monotonic() >= end:
+            return False
+        time.sleep(0.02)
+    return True
+
+
 def go(wrapper):
     try:
         wrapper.stdin.write(b"go\n")
@@ -237,7 +248,7 @@ class Result:
         r = state_event(self.fdir, "--check", event)
         if r.returncode == 0:
             self.accepted, self.pending = self.pending, None
-            write_atomic(self.held["folder"] / "accepted.json", json.dumps(self.accepted))
+            write_atomic(self.held["folder"] / "accepted.json", flowy_events.dumps(self.accepted))
         elif refused(r):
             self.pending = None
         else:  # lock busy, or flowy-state failed: not known yet
@@ -345,8 +356,10 @@ def run(fdir, n, action_id, spec_path):
         return record(fdir, n, held, "agent-exited", {"code": -1})
     result = Result(fdir, n, held)
     try:
-        go(wrapper)
-        end = watch(fdir, n, held, wrapper, result, spec["grace"])
+        end = "done"  # a wrapper that is not ready ran nothing
+        if wait_ready(wrapper, held["folder"]):
+            go(wrapper)
+            end = watch(fdir, n, held, wrapper, result, spec["grace"])
     finally:
         stop_group(wrapper, held["folder"])
     if end == "closed":
@@ -364,12 +377,12 @@ def run(fdir, n, action_id, spec_path):
 
 
 def stop_orphan(folder, pgid):
-    """Stop a group that is `ours`: TERM, up to 5 seconds, KILL, then wait until it is gone."""
+    """Stop a group that is `ours`: TERM, up to 5 seconds, KILL. The caller waits until it is gone."""
     signal_group(pgid, signal.SIGTERM)
     end = time.monotonic() + STOP_WAIT
     while time.monotonic() < end and not (folder / "exit").exists() and group_state(folder) != "gone":
         time.sleep(0.05)
-    if group_state(folder) != "gone":
+    if group_state(folder) == "ours":  # an unproven group is never signalled
         signal_group(pgid, signal.SIGKILL)
 
 
@@ -409,6 +422,8 @@ def repair(fdir, n, folder):
         attempt = task.get("attempt", 0)
         event_id = flowy_events.action_event_id(n, attempt, action["id"])
         if any(e.get("id") == event_id for e in flowy_events.read_events(fdir)):
+            if found:
+                print("STOPPED")
             return 0
         try:
             spawn = json.loads(read_small(folder / "claim.json") or b"")["spawn"]

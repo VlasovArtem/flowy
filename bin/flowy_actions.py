@@ -1,6 +1,6 @@
 """One process per open action of a scripted task (ADR 0033): claim, process record, result file.
 
-Used by flowy-action. An action's files are in <feature>/tasks/<n>/.run/actions/<action id>/. What an agent
+Used by flowy-action, and by flowy-state (`alive`, `action_dir`, with the state lock held). An action's files are in <feature>/tasks/<n>/.run/actions/<action id>/. What an agent
 writes there is data: it is checked, never run."""
 import contextlib, fcntl, functools, json, math, os, pathlib, signal, stat, subprocess, sys, time
 
@@ -20,7 +20,7 @@ class ActionError(Exception):
 def write_atomic(path, text):
     """Files that others read are written as tmp plus rename."""
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(text)
+    tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
 
 

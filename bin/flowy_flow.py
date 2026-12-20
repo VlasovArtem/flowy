@@ -120,17 +120,20 @@ def resume(flow, before, attempt, event_id, config):
 
     A stopped flow continues from `before`, the flow as it was before the decision that stopped it. Open
     actions get new ids; the ids in `continuation` and `queued` stay, because answers refer to them."""
-    stopped = flow.get("step") in ("blocked", "failed")
-    if stopped and not isinstance(before, dict):
-        raise ValueError("the flow from before the stop is not stored")
-    task = deepcopy(before if stopped else flow)
-    if task.get("step") == "done":
-        raise ValueError("the flow is done")
-    if len(task["open"]) > config["max_actions"]:
-        raise ValueError("more open actions than the action limit")
-    actions = [dict(a, id=f"{event_id}.{i}", status="pending") for i, a in enumerate(task["open"])]
-    task.update(attempt=attempt, open=actions, count=len(actions), validation=0, round=0, retries={})
-    return task, deepcopy(actions)
+    try:
+        stopped = flow.get("step") in ("blocked", "failed")
+        if stopped and not isinstance(before, dict):
+            raise ValueError("the flow from before the stop is not stored")
+        task = deepcopy(before if stopped else flow)
+        if task.get("step") == "done":
+            raise ValueError("the flow is done")
+        if len(task["open"]) > config["max_actions"]:
+            raise ValueError("more open actions than the action limit")
+        actions = [dict(a, id=f"{event_id}.{i}", status="pending") for i, a in enumerate(task["open"])]
+        task.update(attempt=attempt, open=actions, count=len(actions), validation=0, round=0, retries={})
+        return task, deepcopy(actions)
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("invalid task, event or config structure") from exc
 
 
 def _advance(t, event, cfg):

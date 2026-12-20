@@ -2,7 +2,11 @@
 
 Dead launchers are made by killing a real one at a chosen point, or, where only the files matter, by claiming
 an action and closing the claim. The tests synchronise on files with a bounded poll (ADR 0025)."""
+import contextlib
 import fcntl
+import importlib.machinery
+import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -49,6 +53,42 @@ def held(*args, **kwargs):
 setattr(module, "record" if stage == "recorded" else stage, held)
 sys.exit(module.main(argv))
 '''
+
+# starts the wrapper late and notes whether proc.json was there when `go` was sent:
+# argv = <marker> <action folder> <bin/flowy-action> <run arguments...>
+SLOW = r'''
+import importlib.machinery, importlib.util, pathlib, sys
+marker, folder, *argv = sys.argv[1:]
+loader = importlib.machinery.SourceFileLoader("slow_action", argv.pop(0))
+module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(module)
+start, go = module.start_wrapper, module.go
+
+def late(folder_, command, env, cwd):
+    python, slow = sys.executable, pathlib.Path(marker + ".python")
+    slow.write_text(f'#!/bin/sh\nsleep 1\nexec "{python}" "$@"\n')
+    slow.chmod(0o700)
+    sys.executable = str(slow)
+    try:
+        return start(folder_, command, env, cwd)
+    finally:
+        sys.executable = python
+
+def noted(wrapper):
+    pathlib.Path(marker).write_text(str((pathlib.Path(folder) / "proc.json").exists()))
+    go(wrapper)
+
+module.start_wrapper, module.go = late, noted
+sys.exit(module.main(argv))
+'''
+
+
+def load_action():
+    loader = importlib.machinery.SourceFileLoader("loaded_action", ACTION)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
 
 # leads a group, leaves one member behind and ends
 ORPHAN = ("import subprocess, sys\n"
@@ -367,6 +407,70 @@ class RecoverTest(events.EventCase):
                 self.assertEqual(count, 0 if name in ("claim", "before go") else 1)
         self.same_again([])
 
+    def test_go_only_after_proc_record(self):
+        aid = self.new_task("1")
+        slow, marker = write(self.tmp, "slow.py", SLOW), self.path("marker")
+        fields = {"argv": self.argv(["result", run_tests.result("branch-ready")])}
+        r = subprocess.run([sys.executable, str(slow), str(marker), str(self.adir("1", aid)), ACTION, "run",
+                            str(self.dir), "1", aid, "--spec", str(self.spec(fields))],
+                           cwd=self.repo, env=self.env, stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=40)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(marker.read_text(), "True")
+        self.assert_event("1", aid, "branch-ready", {})
+
+    def test_no_kill_of_a_group_that_became_unproven(self):
+        module = load_action()
+        with mock.patch.object(module, "STOP_WAIT", 0), \
+                mock.patch.object(module, "group_state", return_value="unproven"), \
+                mock.patch.object(module, "signal_group") as signalled:
+            module.stop_orphan(self.tmp, 12345)
+        self.assertEqual(signalled.call_args_list, [mock.call(12345, signal.SIGTERM)])
+
+    def test_accepted_snapshot_is_compact_utf8(self):
+        aid = self.new_task("1")
+        data = {"note": "\u6f22" * 1500, "more": "\u5b57" * 1500}
+        module, held = load_action(), self.claimed("1", aid)
+        (held["folder"] / "result.json").write_text(
+            json.dumps({"type": "branch-ready", "data": data}, ensure_ascii=False), encoding="utf-8")
+        result = module.Result(self.dir, "1", held)
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            result.poll()
+        self.assertEqual(result.accepted, {"type": "branch-ready", "data": data})
+        self.assertEqual(module.read_result(held["folder"] / "accepted.json"), result.accepted)
+
+    def test_recover_result_check_lock_busy(self):
+        aid = self.new_task("1")
+        self.dead("1", aid, result=run_tests.result("branch-ready"))
+        module = load_action()
+        real = module.state_event
+
+        def busy(*args):
+            with run_tests.state_lock(self.dir):
+                return real(*args)
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, dict(self.env, FLOWY_STATE_LOCK_TIMEOUT="1"), clear=True), \
+                mock.patch.object(module, "state_event", busy), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = module.main(["recover", str(self.dir), "1"])
+        self.assertEqual(code, 1, out.getvalue() + err.getvalue())
+        self.assertIn("lock busy", err.getvalue())
+        self.assertEqual(self.events_of("1"), [])
+        lines = self.recover("1")
+        e = self.assert_event("1", aid, "branch-ready", {})
+        self.assertEqual(lines, [f"RECORDED {e['id']} branch-ready"])
+
+    def test_recover_stops_a_process_with_a_logged_event(self):
+        aid = self.new_task("1")
+        p, pgid = self.running("1", aid, "a")
+        os.kill(pgid, signal.SIGSTOP)
+        self.kill(p)
+        self.accept(self.make("branch-ready", aid))
+        self.assertEqual(self.recover("1"), ["STOPPED"])
+        self.assertFalse(run_tests.alive_group(pgid))
+        self.assertEqual(len(self.events_of("1")), 1)
+
     def test_lock_not_inherited(self):
         aid = self.new_task("1")
         p, pgid = self.running("1", aid, "a", ["ignore-term"])
@@ -396,10 +500,10 @@ class RecoverTest(events.EventCase):
         for n, p in running.items():
             with self.subTest(names[int(n) - 1]):
                 lines = self.finish(p)
-                self.assertEqual([line for line in lines if not line.startswith("STOPPED")], [])
+                self.assertEqual(lines, ["STOPPED"])
                 self.assertFalse(run_tests.alive_group(groups[n]))
                 self.assertEqual(self.events_of(n), [])
-        self.recover()
+        self.assertEqual(self.recover(), [])
         self.assertEqual((self.state_bytes(), self.log_bytes()), before)
 
     # AC-15
@@ -495,7 +599,7 @@ class RecoverTest(events.EventCase):
         self.ok("attempt", n["inactive"])
         reasons = {"live": aids["live"], "unproven": aids["unproven"], "claimed": "run recover and decide first",
                    "logged": "run recover and decide first", "done": "done", "closed": "closed",
-                   "no flow": "flow", "inactive": "flow"}
+                   "no flow": "has no active flow", "inactive": "has no active flow"}
         for name in names:
             with self.subTest(name):
                 before = self.state_bytes()

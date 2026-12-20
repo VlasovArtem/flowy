@@ -157,7 +157,10 @@ class FlowTest(unittest.TestCase):
         cases = {"done": (dict(before, step="done", open=[]), None, config),
                  "over the action limit": (flow, before, dict(config, max_actions=1)),
                  "blocked without before": (flow, None, config),
-                 "failed without before": (dict(flow, step="failed"), None, config)}
+                 "failed without before": (dict(flow, step="failed"), None, config),
+                 "empty before": (flow, {}, config),
+                 "before without a list of actions": (flow, dict(before, open=None), config),
+                 "before with a bad action": (flow, dict(before, open=[1]), config)}
         for name, (current, earlier, cfg) in cases.items():
             with self.subTest(name), self.assertRaises(ValueError):
                 resume(current, earlier, 3, "ev", cfg)
