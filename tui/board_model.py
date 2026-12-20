@@ -137,6 +137,11 @@ def feature_group(st: dict) -> str:
     return "ready" if stage == "release-ready" else "open"
 
 
+def creation_order(features: list[dict]) -> list[dict]:
+    """The features newest creation first; not implemented yet."""
+    return []
+
+
 def workspace_counts(features: list[dict]) -> dict:
     """Features per group, total cost and inbox size (needs and failed, blocked or stalled tasks)."""
     counts = {"blocked": 0, "processing": 0, "open": 0, "ready": 0, "cost": 0.0, "inbox": 0}
