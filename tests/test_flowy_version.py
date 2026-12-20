@@ -211,7 +211,7 @@ class RunGitBoundedTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"PATH": f"{self.tmp / 'fake'}:/usr/bin:/bin"}):
             start = time.monotonic()
             with self.assertRaises(TimeoutError):
-                mod.run_git_bounded(self.tmp, ["ls-remote"], 2)
+                mod.run_git_bounded(self.tmp, ["ls-remote"], 5)  # the fake git must record its child first, even under load
         self.assertLess(time.monotonic() - start, 8)
         child = None
         wait_until = time.monotonic() + 10

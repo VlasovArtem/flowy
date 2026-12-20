@@ -93,7 +93,7 @@ class FlowyIssuesTest(unittest.TestCase):
         self.root = pathlib.Path(self._tmp.name).resolve()
         # a registered workspace of a copied engine, so the shared runner resolves the owner
         self.home = self.root / "flowyhome"
-        shutil.copytree(BIN, self.home / "bin")
+        shutil.copytree(BIN, self.home / "bin", ignore=shutil.ignore_patterns("__pycache__"))
         self.script = str(self.home / "bin" / "flowy-issues")
         self.repo = self.root / "repo"
         self.repo.mkdir()
@@ -562,7 +562,7 @@ class FlowyIssuesWorkspaceTokenTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = pathlib.Path(self._tmp.name).resolve()
         self.home = self.root / "flowyhome"
-        shutil.copytree(BIN, self.home / "bin")
+        shutil.copytree(BIN, self.home / "bin", ignore=shutil.ignore_patterns("__pycache__"))
         self.fake = self.root / "fake"
         self.fake.mkdir()
         self.outside = self.root / "outside"

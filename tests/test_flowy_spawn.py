@@ -52,8 +52,8 @@ class HeadlessSpawnTest(unittest.TestCase):
 
         # Isolated flowy home so workspace config, adapters, and pricing come from temp dir only
         self.fh = self.base / "flowy"
-        shutil.copytree(BIN, self.fh / "bin")
-        shutil.copytree(ROOT / "adapters", self.fh / "adapters")
+        shutil.copytree(BIN, self.fh / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(ROOT / "adapters", self.fh / "adapters", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy2(ROOT / "pricing.json", self.fh / "pricing.json")
 
         self.repo = self.base / "repo"

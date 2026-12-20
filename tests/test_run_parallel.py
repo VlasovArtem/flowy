@@ -7,6 +7,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNNER = ROOT / "tests" / "run-parallel"
@@ -230,6 +231,18 @@ class RunParallelTest(unittest.TestCase):
         self.assertEqual(started, expected, r.stdout)
         self.assertEqual(len(started), len(set(started)))
         self.assertNotIn(ranked[1], started)
+        files = [Path(s + ".py") for s in ("test_a", ranked[0], mod.EXCLUDED_SLOW[0])]
+        self.assertEqual([f.stem for f in mod.order_files(files)], [mod.EXCLUDED_SLOW[0], ranked[0], "test_a"])
+
+    def test_slow_first_names_existing_files(self):
+        import importlib.machinery, importlib.util
+        loader = importlib.machinery.SourceFileLoader("run_parallel_names", str(RUNNER))
+        spec = importlib.util.spec_from_loader("run_parallel_names", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        names = list(mod.SLOW_FIRST + mod.EXCLUDED_SLOW)
+        self.assertEqual(len(names), len(set(names)), names)
+        self.assertEqual([n for n in names if not (ROOT / "tests" / (n + ".py")).is_file()], [])
 
     def test_sigterm_kills_children(self):
         pidfile = self.tmp / "child.pid"
@@ -276,6 +289,27 @@ class RunParallelTest(unittest.TestCase):
             r = self.run_runner("--budget", "0", env=self.env(GITHUB_ACTIONS="true"))
             self.assertEqual(r.returncode, 0, r.stdout)
             self.assertRegex(r.stdout, r"::warning::pkg\.test_a took ")
+
+    def test_default_jobs(self):
+        import importlib.machinery, importlib.util
+        loader = importlib.machinery.SourceFileLoader("run_parallel_jobs", str(RUNNER))
+        spec = importlib.util.spec_from_loader("run_parallel_jobs", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        for cpus, jobs in ((1, 2), (4, 8), (8, 16), (11, 16), (64, 16), (None, 2)):
+            with self.subTest(cpus=cpus), mock.patch.object(mod.os, "cpu_count", return_value=cpus):
+                self.assertEqual(mod.default_jobs(), jobs)
+
+    def test_slow_files_run_only_with_all(self):
+        self.module("test_a.py", PASSING)
+        self.module("test_flowy_cleanup.py", PASSING)
+        r = self.run_runner()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("NOT RUN (slow, use --all): test_flowy_cleanup", r.stdout)
+        self.assertNotIn("pkg.test_flowy_cleanup", r.stdout)
+        r = self.run_runner("--all")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("pkg.test_flowy_cleanup OK", r.stdout)
 
     def test_runner_is_executable(self):
         self.assertTrue(os.access(RUNNER, os.X_OK))

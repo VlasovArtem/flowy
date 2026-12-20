@@ -97,7 +97,7 @@ class ReviewEngineTest(unittest.TestCase):
         self.stubs.mkdir()
         # an isolated flowy home with one workspace, so the config comes from a controlled flowy.yaml
         self.fh = base / "flowy"
-        shutil.copytree(BIN, self.fh / "bin")
+        shutil.copytree(BIN, self.fh / "bin", ignore=shutil.ignore_patterns("__pycache__"))
         self.repo = base / "repo"
         self.repo.mkdir()
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)

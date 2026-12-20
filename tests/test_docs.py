@@ -671,7 +671,7 @@ class AutomationDocsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
             fh = base / "flowy"
-            shutil.copytree(BIN, fh / "bin")
+            shutil.copytree(BIN, fh / "bin", ignore=shutil.ignore_patterns("__pycache__"))
             repo = base / "repo"
             repo.mkdir()
             subprocess.run(["git", "init", "-q", str(repo)], check=True)

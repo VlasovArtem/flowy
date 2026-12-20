@@ -50,7 +50,7 @@ class FeaturePrTest(unittest.TestCase):
         self.root = pathlib.Path(self._tmp.name).resolve()
         # a registered workspace of a copied engine, so the shared gh runner resolves the owner
         home = self.root / "flowyhome"
-        shutil.copytree(BIN, home / "bin")
+        shutil.copytree(BIN, home / "bin", ignore=shutil.ignore_patterns("__pycache__"))
         self.script = str(home / "bin" / "flowy-feature-pr")
         self.fake = self.root / "fake"
         self.fake.mkdir()

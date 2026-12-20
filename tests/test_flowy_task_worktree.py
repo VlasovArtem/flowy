@@ -57,8 +57,8 @@ class Fixture:
         git(self.repo, "push", "-q", "-u", "origin", "main")
 
         self.fh = self.t / "flowy"
-        shutil.copytree(BIN, self.fh / "bin")
-        shutil.copytree(ROOT / "adapters", self.fh / "adapters")
+        shutil.copytree(BIN, self.fh / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(ROOT / "adapters", self.fh / "adapters", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy2(ROOT / "pricing.json", self.fh / "pricing.json")
         self.ws_dir = self.fh / "workspaces" / "ws"
         self.write_config()

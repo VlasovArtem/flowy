@@ -838,7 +838,7 @@ class TaskStepTest(GitFixtureMixin, unittest.TestCase):
         `owner`, and replace the fake git/gh with logging ones. Returns the copied flowy-task-step."""
         home = self.root / "flowyhome"
         if not home.exists():
-            shutil.copytree(BIN, home / "bin")
+            shutil.copytree(BIN, home / "bin", ignore=shutil.ignore_patterns("__pycache__"))
             for name in ("owner", "stale"):
                 (home / "workspaces" / name / "features").mkdir(parents=True)
             stale_repo = self.root / "stale-repo"

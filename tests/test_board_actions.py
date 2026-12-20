@@ -281,6 +281,7 @@ class ActionsTest(BoardCase):
                     self.assertEqual(screen_name(pilot.app), below)
                     self.assertEqual(len(flowy.calls), 1)
                     self.assertIn("--dry-run", flowy.calls[0])
+                    await settle(pilot)  # a wrong send would run in a thread worker
                     flowy.send.assert_not_called()
 
     async def test_close_dialog_runs_with_expect(self):
@@ -639,6 +640,7 @@ class ActionsTest(BoardCase):
                     self.assertEqual(screen_name(pilot.app), "ChangePlanDialog")
                     await tap(pilot, "escape")
                     self.assertEqual(screen_name(pilot.app), "FeatureScreen")
+                    await settle(pilot)  # a wrong request would run in a thread worker
                     flowy.state.assert_not_called()
                     flowy.deliver.assert_not_called()
 

@@ -63,7 +63,7 @@ class Base(unittest.TestCase):
         self.home = self.base / "home"
         self.home.mkdir()
         self.fh = self.base / "flowy"
-        shutil.copytree(BIN, self.fh / "bin")
+        shutil.copytree(BIN, self.fh / "bin", ignore=shutil.ignore_patterns("__pycache__"))
         self.ws_dir = self.fh / "workspaces" / "demo"
         self.ws_dir.mkdir(parents=True)
         self.auto_dir = self.ws_dir / "automation"
@@ -301,8 +301,8 @@ class LimitTests(Base):
     def test_max_concurrent_and_closed_issue(self):
         self.write_yaml("  enabled: true\n  label: auto\n  max_concurrent: 1\n")
         alive = subprocess.Popen(["sleep", "60"])
-        self.addCleanup(alive.kill)
         self.addCleanup(alive.wait)
+        self.addCleanup(alive.kill)
         self.auto_dir.mkdir(parents=True)
         closed = {"issue": 3, "pid": 999999, "session": "s3", "started": 1, "dir": str(self.runs_dir / "3")}
         running = {"issue": 1, "pid": alive.pid, "session": "s1", "started": int(time.time()), "dir": str(self.runs_dir / "1")}
