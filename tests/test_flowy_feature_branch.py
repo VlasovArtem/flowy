@@ -9,6 +9,9 @@ from tests.test_flowy_task_step import (BRANCH, DEPENDENCY, HAS_YQ, REAL_GIT, Gi
                                         write_executable)
 
 EPIC = "epic/demo"
+# these set up their own task count; every other test gets the three tasks a feature branch needs
+OWN_TASKS = {"test_three_tasks_create_feature_branch", "test_two_tasks_keep_base",
+             "test_recorded_branch_kept_below_threshold"}
 
 
 @unittest.skipUnless(HAS_YQ, "yq is required to read flowy.yaml")
@@ -21,6 +24,12 @@ class FeatureBranchTest(GitFixtureMixin, unittest.TestCase):
         if on:
             self.write_config("git:\n  base: main\n")
             self.state("link", "repo=o/r")
+        if self._testMethodName not in OWN_TASKS:
+            self.register("1", "2")
+
+    def register(self, *numbers):
+        for n in numbers:
+            self.state("task", n, "stage=todo")
 
     def open_task_issue(self):
         """ship on a GitHub feature needs an open task issue."""
@@ -74,6 +83,37 @@ class FeatureBranchTest(GitFixtureMixin, unittest.TestCase):
         self.assertRegex(self.task_state().get("note", ""), cause)
         self.assertNotIn(f"refs/heads/{BRANCH}", self.local_branches())
         self.assertNotIn("branch", self.feature_state())
+
+    def test_three_tasks_create_feature_branch(self):
+        self.register("1", "2", "3")
+        self.assert_branch_ok(self.run_branch(), EPIC)
+        self.assertEqual(self.origin_ref(EPIC), self.origin_ref("main"))
+        self.assertEqual(self.feature_state().get("branch"), EPIC)
+        self.assertEqual(self.task_state().get("base"), EPIC)
+
+    def test_two_tasks_keep_base(self):
+        for name, tasks, closed in (("one", (), ()), ("two", ("1",), ()), ("three, one closed", ("1", "2"), ("1",))):
+            with self.subTest(name):
+                self.fresh()
+                self.github(True)
+                self.register("3", *tasks)
+                if closed:  # `task` refuses stage=closed, only `close` sets it
+                    path = self.feature / "state.json"
+                    st = json.loads(path.read_text())
+                    for n in closed:
+                        st["tasks"][n]["stage"] = "closed"
+                    path.write_text(json.dumps(st))
+                self.assert_branch_ok(self.run_branch(), "main")
+                self.assertEqual(self.task_state()["base"], "main")
+                self.assertIsNone(self.origin_ref(EPIC))
+                self.assertNotIn("branch", self.feature_state())
+
+    def test_recorded_branch_kept_below_threshold(self):
+        git(self.origin, "update-ref", f"refs/heads/{EPIC}", "refs/heads/main")
+        self.feature_cmd(f"branch={EPIC}")
+        self.assertEqual(list(self.feature_state()["tasks"]), ["3"])
+        self.assert_branch_ok(self.run_branch(), EPIC)
+        self.assertEqual(self.task_state()["base"], EPIC)
 
     def test_branch_creates_feature_branch_from_base(self):
         self.assertIsNone(self.origin_ref(EPIC))

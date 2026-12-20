@@ -10,8 +10,9 @@ import unittest
 
 from tests.helpers import BIN
 
-# data-driven from gh.json: {"view": {n: state}, "list": [n], "fail_create": count, "next": n};
-# every call is logged to gh.log, the body of each `pr create` is kept in body.md
+# data-driven from gh.json: {"view": {n: state}, "list": [n], "fail_create": count, "fail_edit": count,
+# "draft": bool, "next": n}; every call is logged to gh.log, the body of each `pr create` / `pr edit`
+# is kept in body.md
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, sys
 d = os.environ["FAKE_DIR"]
@@ -20,30 +21,45 @@ with open(os.path.join(d, "gh.log"), "a") as f:
     f.write(json.dumps(args) + "\\n")
 path = os.path.join(d, "gh.json")
 cfg = json.load(open(path))
-if args[:2] == ["pr", "view"]:
-    state = cfg["view"].get(args[2])
-    if state is None:
-        sys.exit("not found")
-    print(json.dumps({"state": state, "headRefOid": cfg["head"]}))
-elif args[:2] == ["pr", "list"]:
-    print(json.dumps([{"number": n, "isCrossRepository": n in cfg["forks"]} for n in cfg["list"]]))
-elif args[:2] == ["pr", "create"]:
+def keep_body():
     with open(args[args.index("--body-file") + 1]) as src, open(os.path.join(d, "body.md"), "w") as dst:
         dst.write(src.read())
-    if cfg["fail_create"]:
-        cfg["fail_create"] -= 1
+
+def fail(key, message):
+    if cfg[key]:
+        cfg[key] -= 1
         with open(path, "w") as f:
             json.dump(cfg, f)
-        print("pull request create failed: boom", file=sys.stderr)
+        print(message, file=sys.stderr)
         sys.exit(1)
+
+if args[:2] == ["pr", "view"]:
+    state = cfg["view"].get(args[2])
+    if state is None and int(args[2]) in cfg["list"] + [cfg["next"]]:
+        state = "OPEN"
+    if state is None:
+        sys.exit("not found")
+    print(json.dumps({"state": state, "headRefOid": cfg["head"], "isDraft": cfg["draft"]}))
+elif args[:2] == ["pr", "list"]:
+    print(json.dumps([{"number": n, "isCrossRepository": n in cfg["forks"], "isDraft": cfg["draft"]}
+                      for n in cfg["list"]]))
+elif args[:2] == ["pr", "create"]:
+    keep_body()
+    fail("fail_create", cfg["create_error"])
     print("https://github.com/o/r/pull/%d" % cfg["next"])
+elif args[:2] == ["pr", "edit"]:
+    keep_body()
+    fail("fail_edit", "pull request edit failed: boom")
+elif args[:2] == ["pr", "ready"]:
+    pass
 else:
     sys.exit(1)
 """
 
 
-@unittest.skipUnless(shutil.which("yq"), "yq is required")
-class FeaturePrTest(unittest.TestCase):
+class FeaturePrFixture:
+    """A copied engine with a workspace, a fake gh and a repo with a bare origin."""
+
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -81,9 +97,10 @@ class FeaturePrTest(unittest.TestCase):
     def push_branch(self):
         self.git(self.repo, "push", "-q", "origin", "main:refs/heads/epic/f")
 
-    def gh(self, view=None, found=(), fail_create=0, number=42, head="", forks=()):
+    def gh(self, view=None, found=(), fail_create=0, number=42, head="", forks=(), draft=True, fail_edit=0,
+           create_error="pull request create failed: boom"):
         cfg = {"view": view or {}, "list": list(found), "fail_create": fail_create, "next": number, "head": head,
-               "forks": list(forks)}
+               "forks": list(forks), "draft": draft, "fail_edit": fail_edit, "create_error": create_error}
         (self.fake / "gh.json").write_text(json.dumps(cfg))
 
     def tasks(self):
@@ -101,11 +118,15 @@ class FeaturePrTest(unittest.TestCase):
     def state(self):
         return json.loads((self.fdir / "state.json").read_text())
 
-    def run_pr(self):
+    def env(self, **extra):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("GH_", "GIT_", "FLOWY_", "FAKE_"))}
         env.update(PATH=f"{self.fake}{os.pathsep}{env['PATH']}", HOME=str(self.root), FAKE_DIR=str(self.fake),
                    FLOWY_NOTIFY="off", GIT_CONFIG_NOSYSTEM="1")
-        return subprocess.run([self.script, str(self.fdir)], cwd=self.root, env=env, capture_output=True,
+        env.update(extra)
+        return env
+
+    def run_pr(self):
+        return subprocess.run([self.script, str(self.fdir)], cwd=self.root, env=self.env(), capture_output=True,
                               text=True, timeout=60)
 
     def calls(self, sub=None):
@@ -123,6 +144,29 @@ class FeaturePrTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("FEATURE-PR-FAILED", r.stdout)
 
+    def assert_skipped(self, r):
+        self.assert_ok(r)
+        self.assertIn("FEATURE-PR-SKIP", r.stdout)
+
+    def head_sha(self):
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, check=True, capture_output=True,
+                              text=True, timeout=30).stdout.strip()
+
+
+@unittest.skipUnless(shutil.which("yq"), "yq is required")
+class FeaturePrTest(FeaturePrFixture, unittest.TestCase):
+    def partly_merged(self, merged=1):
+        return {str(n): {"stage": "merged" if n <= merged else "pr-review", "issue": 10 + n} for n in (1, 2, 3)}
+
+    def assert_readied(self, number, issues="10,11,12"):
+        [edit] = self.calls("edit")
+        self.assertEqual(edit[2], str(number))
+        self.assertEqual(edit[edit.index("-R") + 1], "o/r")
+        [ready] = self.calls("ready")
+        self.assertEqual(ready[2], str(number))
+        self.assertNotIn("--undo", ready)
+        self.assertEqual(self.state().get("pr_issues"), issues)
+
     # tests
     def test_opens_draft_pr_and_records_number(self):
         self.push_branch()
@@ -137,6 +181,7 @@ class FeaturePrTest(unittest.TestCase):
         st = self.state()
         self.assertEqual(st["pr"], 42)
         self.assertEqual(st["stage"], "release-ready")
+        self.assert_readied(42)
 
     def test_body_closes_parent_and_open_task_issues(self):
         self.push_branch()
@@ -159,10 +204,7 @@ class FeaturePrTest(unittest.TestCase):
         self.assertIn("FEATURE-PR-OK #7", r.stdout)
         self.assertEqual(self.calls("create"), [])
         self.assertEqual(self.state()["pr"], 7)
-
-    def head_sha(self):
-        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, check=True, capture_output=True,
-                              text=True, timeout=30).stdout.strip()
+        self.assert_readied(7)
 
     def test_reuses_merged_pr_after_branch_deleted(self):
         self.gh(view={"7": "MERGED"}, head=self.head_sha())
@@ -171,6 +213,7 @@ class FeaturePrTest(unittest.TestCase):
         self.assert_ok(r)
         self.assertIn("FEATURE-PR-OK #7", r.stdout)
         self.assertEqual(self.calls("create"), [])
+        self.assertEqual(self.state().get("pr_issues"), "10,11,12")
 
     def test_reuses_merged_pr_when_branch_unchanged(self):
         self.push_branch()
@@ -180,17 +223,20 @@ class FeaturePrTest(unittest.TestCase):
         self.assert_ok(r)
         self.assertIn("FEATURE-PR-OK #7", r.stdout)
         self.assertEqual(self.calls("create"), [])
+        self.assertEqual(self.calls("edit") + self.calls("ready"), [])
+        self.assertEqual(self.state().get("pr_issues"), "10,11,12")
 
     def test_merged_pr_with_new_commits_opens_a_new_one(self):
         old = self.head_sha()
         self.git(self.repo, "-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-q", "--allow-empty", "-m", "l")
         self.push_branch()
         self.gh(view={"7": "MERGED"}, head=old)
-        self.write_state(pr=7)
+        self.write_state(pr=7, pr_issues="10,11")
         r = self.run_pr()
         self.assert_ok(r)
         self.assertEqual(len(self.calls("create")), 1)
         self.assertEqual(self.state()["pr"], 42)
+        self.assert_readied(42)
 
     def test_ignores_fork_pr_found_by_head(self):
         self.push_branch()
@@ -237,6 +283,7 @@ class FeaturePrTest(unittest.TestCase):
         self.assertEqual(lookup[lookup.index("--head") + 1], "epic/f")
         self.assertEqual(self.calls("create"), [])
         self.assertEqual(self.state()["pr"], 9)
+        self.assert_readied(9)
 
     def test_create_failure_keeps_stage_and_rerun_retries(self):
         self.push_branch()
@@ -260,13 +307,134 @@ class FeaturePrTest(unittest.TestCase):
         self.assertEqual(self.calls("create"), [])
         self.assertEqual(self.state()["stage"], "release-ready")
 
-    def test_unmerged_task_refused(self):
+    def test_first_merge_opens_draft(self):
         self.push_branch()
-        self.write_state(dict(self.tasks(), **{"2": {"stage": "pr-review", "issue": 12}}))
+        self.write_state(self.partly_merged(), stage="in-progress")
+        r = self.run_pr()
+        self.assert_ok(r)
+        self.assertIn("FEATURE-PR-OK #42", r.stdout)
+        self.assertTrue(r.stdout.strip().endswith("draft"), r.stdout)
+        [create] = self.calls("create")
+        self.assertIn("--draft", create)
+        self.assertEqual(self.body_lines(), ["Closes #10", "Closes #11", "Closes #12", "Closes #13"])
+        self.assertEqual(self.calls("ready"), [])
+        st = self.state()
+        self.assertEqual(st["pr"], 42)
+        self.assertNotIn("pr_issues", st)
+
+    def test_no_merged_task_skips(self):
+        self.push_branch()
+        self.write_state(self.partly_merged(0), stage="in-progress")
+        self.assert_skipped(self.run_pr())
+        self.assertEqual(self.calls("create"), [])
+        self.assertNotIn("pr", self.state())
+
+    def test_no_commits_between_skips(self):
+        self.push_branch()
+        self.gh(fail_create=1, create_error="GraphQL: No commits between main and epic/f (createPullRequest)")
+        self.write_state(self.partly_merged(), stage="in-progress")
+        self.assert_skipped(self.run_pr())
+        self.assertEqual(len(self.calls("create")), 1)
+        self.assertNotIn("pr", self.state())
+
+    def test_open_pr_with_unmerged_tasks_unchanged(self):
+        self.push_branch()
+        self.gh(view={"7": "OPEN"})
+        self.write_state(self.partly_merged(2), stage="in-progress", pr=7)
+        before = (self.fdir / "state.json").read_bytes()
+        r = self.run_pr()
+        self.assert_ok(r)
+        self.assertIn("FEATURE-PR-OK #7", r.stdout)
+        self.assertTrue(r.stdout.strip().endswith("draft"), r.stdout)
+        for sub in ("create", "edit", "ready"):
+            self.assertEqual(self.calls(sub), [], sub)
+        self.assertEqual((self.fdir / "state.json").read_bytes(), before)
+
+    def closed_and_added(self):
+        return {"1": {"stage": "merged", "issue": 11}, "2": {"stage": "closed", "issue": 12},
+                "3": {"stage": "merged", "issue": 13}}
+
+    def test_all_merged_edits_body_and_readies(self):
+        self.push_branch()
+        self.gh(view={"7": "OPEN"})
+        self.write_state(self.closed_and_added(), pr=7)
+        r = self.run_pr()
+        self.assert_ok(r)
+        self.assertIn("FEATURE-PR-OK #7", r.stdout)
+        self.assertFalse(r.stdout.strip().endswith("draft"), r.stdout)
+        self.assertEqual(self.body_lines(), ["Closes #10", "Closes #11", "Closes #13"])
+        self.assert_readied(7, "10,11,13")
+
+    def test_ready_pr_is_not_readied_again(self):
+        self.push_branch()
+        self.gh(view={"7": "OPEN"}, draft=False)
+        self.write_state(pr=7)
+        self.assert_ok(self.run_pr())
+        self.assertEqual(len(self.calls("edit")), 1)
+        self.assertEqual(self.calls("ready"), [])
+        self.assertEqual(self.state().get("pr_issues"), "10,11,12")
+
+    def test_edit_failure_then_rerun(self):
+        self.push_branch()
+        self.gh(view={"7": "OPEN"}, fail_edit=1)
+        self.write_state(pr=7)
         r = self.run_pr()
         self.assert_failed(r)
-        self.assertIn("task 2", r.stdout)
-        self.assertEqual(self.calls(), [])
+        self.assertIn("boom", r.stdout)
+        self.assertNotIn("pr_issues", self.state())
+        self.assertEqual(self.calls("ready"), [])
+        self.assert_ok(self.run_pr())
+        self.assertEqual(len(self.calls("ready")), 1)
+        self.assertEqual(self.state().get("pr_issues"), "10,11,12")
+
+    def test_adopted_pr_is_readied(self):
+        self.push_branch()
+        self.gh(found=[9])
+        self.write_state()
+        r = self.run_pr()
+        self.assert_ok(r)
+        self.assertIn("FEATURE-PR-OK #9", r.stdout)
+        self.assertEqual(self.calls("create"), [])
+        self.assertEqual(self.state()["pr"], 9)
+        self.assert_readied(9)
+
+    def test_missing_branch_fails(self):
+        self.write_state(self.partly_merged(), stage="in-progress")
+        r = self.run_pr()
+        self.assert_failed(r)
+        self.assertIn("epic/f", r.stdout)
+        self.assertEqual(self.calls("create"), [])
+        self.assertNotIn("pr", self.state())
+
+    def test_unmerged_task_undoes_ready(self):
+        self.push_branch()
+        for draft, undone in ((False, 1), (True, 0)):
+            with self.subTest(draft=draft):
+                (self.fake / "gh.log").unlink(missing_ok=True)
+                self.gh(view={"7": "OPEN"}, draft=draft)
+                self.write_state(self.partly_merged(2), stage="in-progress", pr=7, pr_issues="10,11,12")
+                self.assert_ok(self.run_pr())
+                ready = self.calls("ready")
+                self.assertEqual(len(ready), undone, ready)
+                for call in ready:
+                    self.assertEqual(call[2], "7")
+                    self.assertIn("--undo", call)
+                self.assertEqual(self.calls("create") + self.calls("edit"), [])
+                self.assertFalse(self.state().get("pr_issues"))
+                self.assertEqual(self.state()["pr"], 7)
+
+    def test_unmerged_task_with_finished_pr_only_clears(self):
+        self.push_branch()
+        for pr_state in ("MERGED", "CLOSED"):
+            with self.subTest(pr_state=pr_state):
+                (self.fake / "gh.log").unlink(missing_ok=True)
+                self.gh(view={"7": pr_state})
+                self.write_state(self.partly_merged(2), stage="in-progress", pr=7, pr_issues="10,11,12")
+                self.assert_ok(self.run_pr())
+                for sub in ("create", "edit", "ready"):
+                    self.assertEqual(self.calls(sub), [], sub)
+                self.assertFalse(self.state().get("pr_issues"))
+                self.assertEqual(self.state()["pr"], 7)
 
     def test_no_feature_branch_is_noop(self):
         self.write_state(drop=("branch",))

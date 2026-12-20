@@ -842,6 +842,16 @@ class RemoteTest(ExecuteCase):
         planned, _ = self.run_cleanup()
         self.assertEqual(["gone", "gone"], [i.action for i in self.feature_items(planned).values()], planned.items)
 
+    def test_open_draft_keeps_epic(self):
+        self.merged_task(1)
+        self.task(7, "feature/F/7", stage="implementation", base="epic/F")
+        self.feature_pr = 20
+        self.pr(20, "epic/F", self.git("rev-parse", "epic/F"), base=self.base, state="OPEN")
+        planned, _ = self.run_cleanup(delete_local_branch=True, delete_remote_branch=True)
+        self.assertNotIn("delete", [i.action for i in self.feature_items(planned).values()], planned.items)
+        self.assertIn("epic/F", self.heads())
+        self.assertIn("epic/F", self.origin_heads())
+
     def test_checked_out_after_plan_is_kept_remote(self):
         self.merged_task(1)
         head = self.git("rev-parse", "epic/F")
