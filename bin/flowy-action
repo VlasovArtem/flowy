@@ -180,6 +180,7 @@ class Wrapper:
 def start_wrapper(folder, command, env, cwd):
     """The wrapper, leader of a new group; it starts the command only after `go <nonce>` through the FIFO."""
     nonce = secrets.token_hex(8)
+    write_atomic(folder / "nonce", nonce)  # a wrapper of an older launch finds another one here and ends
     try:
         os.mkfifo(folder / "go", 0o600)
     except FileExistsError:
@@ -233,9 +234,14 @@ def fifo_wait():
 def wrap(folder, nonce, command):
     """Lead the group: open the FIFO, record who we are, wait for `go <nonce>`, run the command, stay until the
     launcher closes the FIFO or the group is told to stop."""
+    try:
+        if (folder / "nonce").read_text().strip() != nonce:
+            return  # a late wrapper of an abandoned launch touches neither the FIFO nor proc.json
+    except OSError:
+        return
     stopping = threading.Event()
     # handlers, not SIG_IGN, which the command would inherit
-    for sig in (signal.SIGTERM, signal.SIGHUP):
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT):
         signal.signal(sig, lambda *_: stopping.set())
     fifo = os.open(folder / "go", os.O_RDONLY | os.O_NONBLOCK)
     pid = os.getpid()
@@ -252,6 +258,7 @@ def wrap(folder, nonce, command):
         return  # nothing was started, so there is no group to stop
     if os.getpgrp() != pid:
         os.setpgid(0, 0)
+        foreground()
     waiter = None
     try:
         child = subprocess.Popen(command)  # the stdin of the wrapper: a pty, or /dev/null for a child launch
@@ -277,6 +284,19 @@ def wrap(folder, nonce, command):
             pass
         time.sleep(0.05)
     stop_own_group(waiter)
+
+
+def foreground():
+    """Make our new group the foreground group of the terminal on stdin, or the command stops at its first read."""
+    if not os.isatty(0):
+        return
+    old = signal.signal(signal.SIGTTOU, signal.SIG_IGN)  # tcsetpgrp from a background group raises it
+    try:
+        os.tcsetpgrp(0, os.getpgrp())
+    except OSError:
+        pass  # not our controlling terminal
+    finally:
+        signal.signal(signal.SIGTTOU, old)  # restored: the command does not inherit the ignore
 
 
 def stop_own_group(waiter):

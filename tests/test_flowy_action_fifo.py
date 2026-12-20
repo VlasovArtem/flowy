@@ -4,9 +4,11 @@ The first tests start `_wrap` by hand and play the launcher; the others run a re
 files with a bounded poll (ADR 0025)."""
 import json
 import os
+import pty
 import signal
 import subprocess
 import sys
+import textwrap
 import time
 
 from tests import test_flowy_action as run_tests
@@ -29,9 +31,11 @@ TOUCH = "import sys; open(sys.argv[1], 'w').write('x')"
 class FifoTest(run_tests.ActionTest):
     """Inherits the helpers of ActionTest; its own tests are removed below so that they do not run twice."""
 
-    def folder(self):
+    def folder(self, nonce="n1"):
+        """An action folder as start_wrapper leaves it: the launch nonce and the FIFO."""
         folder = self.tmp / "action"
         folder.mkdir()
+        (folder / "nonce").write_text(nonce)
         os.mkfifo(folder / "go")
         return folder
 
@@ -88,44 +92,120 @@ class FifoTest(run_tests.ActionTest):
         self.wait_for(lambda: not alive_group(p.pid), "the group to end")
 
     def test_wrapper_nonce_mismatch(self):
-        folder, ran = self.folder(), self.path("ran")
+        folder, ran = self.folder("right"), self.path("ran")
         p = self.wrapper(folder, "right", sys.executable, "-c", TOUCH, str(ran))
         self.wait_for((folder / "proc.json").exists, "proc.json")
         before = (folder / "proc.json").read_bytes()
+        # a late wrapper of an abandoned launch: it ends at once, without touching proc.json or the FIFO
+        late = self.wrapper(folder, "stale", sys.executable, "-c", TOUCH, str(ran))
+        self.ends(late)
+        self.assertEqual(late.returncode, 0)
+        self.assertEqual((folder / "proc.json").read_bytes(), before)
+        # it did not take the go meant for the wrapper of this launch
         fd = os.open(folder / "go", os.O_WRONLY | os.O_NONBLOCK)
         try:
-            os.write(fd, b"go wrong\n")
-            self.ends(p)
+            os.write(fd, b"go right\n")
+            self.wait_for(ran.exists, "the agent of the right wrapper")
+            self.assertEqual((folder / "proc.json").read_bytes(), before)
         finally:
             os.close(fd)
-        self.assertEqual((folder / "proc.json").read_bytes(), before)
+        self.ends(p)
+
+    def test_wrapper_without_nonce_file(self):
+        folder, ran = self.folder(), self.path("ran")
+        (folder / "nonce").unlink()
+        p = self.wrapper(folder, "n1", sys.executable, "-c", TOUCH, str(ran))
+        self.ends(p)
+        self.assertFalse((folder / "proc.json").exists())
         self.assertFalse(ran.exists())
-        self.assertFalse((folder / "exit").exists())
-        self.wait_for(lambda: not alive_group(p.pid), "the group to end")
 
     def test_wrapper_no_writer_stops_group(self):
         folder, ran = self.folder(), self.path("ran")
         began = time.monotonic()
         p = self.wrapper(folder, "n1", sys.executable, "-c", TOUCH, str(ran), env={"FLOWY_ACTION_FIFO_WAIT": "1"})
+        self.wait_for((folder / "proc.json").exists, "proc.json")
+        self.assertEqual(json.loads((folder / "proc.json").read_text())["nonce"], "n1")
         self.ends(p)
-        self.assertLess(time.monotonic() - began, 15)
+        elapsed = time.monotonic() - began
+        self.assertEqual(p.returncode, 0, p.stderr.read())
+        self.assertGreaterEqual(elapsed, 1, "it waited the configured second")
+        self.assertLess(elapsed, 15)
         self.assertFalse(ran.exists())
         self.wait_for(lambda: not alive_group(p.pid), "the group to end")
 
-    def test_wrapper_sighup_stops_group(self):
+    def stops_on(self, sig):
         folder, child = self.folder(), self.path("child")
         p = self.wrapper(folder, "n1", sys.executable, "-c", SLEEPER, str(child))
         fd = self.send(folder, "go n1\n")
         try:
             self.wait_for(child.exists, "the child to start")
             member = int(child.read_text())
-            os.kill(p.pid, signal.SIGHUP)
+            os.kill(p.pid, sig)
             began = time.monotonic()
+            self.ends(p)  # reaped: an unreaped zombie leader keeps its group alive on Linux
             self.wait_for(lambda: not alive_group(p.pid), "the group to end")
             self.assertLess(time.monotonic() - began, 10)
             self.wait_for(lambda: not run_tests.alive(member), "the child to die")
         finally:
             os.close(fd)
+
+    def test_wrapper_sighup_stops_group(self):
+        self.stops_on(signal.SIGHUP)
+
+    def test_wrapper_sigint_stops_group(self):
+        self.stops_on(signal.SIGINT)
+
+    def test_wrapper_sigquit_stops_group(self):
+        self.stops_on(signal.SIGQUIT)
+
+    def test_wrapper_non_leader_on_a_pty(self):
+        """A wrapper in the group of its parent, with a pty as stdin: it leads a new group, makes it the
+        foreground group of the terminal, and the agent reads the terminal without being stopped."""
+        folder, seen, status = self.folder(), self.path("seen"), self.path("status")
+        agent = ("import os, sys\n"
+                 "line = sys.stdin.readline()\n"
+                 "open(sys.argv[1], 'w').write(f'{os.getpgrp()} {os.isatty(0)} {line.strip()}')\n"
+                 "import time; time.sleep(60)\n")
+        parent = textwrap.dedent("""\
+            import fcntl, subprocess, sys, termios
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)  # the pty is our terminal and our group its foreground
+            p = subprocess.Popen([sys.executable, "-I", sys.argv[1], "_wrap", *sys.argv[2:]])
+            open(sys.argv[2] + "/status", "w").write(str(p.wait()))
+            """)
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        try:
+            leader = subprocess.Popen([sys.executable, "-c", parent, ACTION, str(folder), "n1", sys.executable,
+                                       "-c", agent, str(seen)], stdin=slave, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL, env=self.env, start_new_session=True)
+        finally:
+            os.close(slave)
+        self.pgids.add(leader.pid)
+        groups = [leader.pid]  # KILL: a stopped group does not act on TERM
+
+        def stop():
+            for pgid in groups:
+                try:
+                    os.killpg(pgid, signal.SIGKILL)
+                except OSError:
+                    pass
+            leader.wait()
+        self.addCleanup(stop)
+        fd = self.send(folder, "go n1\n")
+        try:
+            wrapper = json.loads((folder / "proc.json").read_text())["pid"]
+            self.assertNotEqual(wrapper, leader.pid, "the wrapper is not a group leader at its start")
+            self.pgids.add(wrapper)
+            groups.append(wrapper)
+            os.write(master, b"hello\n")
+            self.wait_for(seen.exists, "the agent to read the terminal")
+            self.wait_for(lambda: seen.read_text().endswith("hello"), "the line")
+            self.assertEqual(seen.read_text(), f"{wrapper} True hello")  # its group is the wrapper's, a tty
+        finally:
+            os.close(fd)
+        self.wait_for(lambda: leader.poll() is not None, "the parent to end")
+        self.assertEqual(leader.returncode, 0, "stopping the group did not reach the group of the parent")
+        self.wait_for(lambda: not alive_group(wrapper), "the group to end")
 
     # a real launcher
 

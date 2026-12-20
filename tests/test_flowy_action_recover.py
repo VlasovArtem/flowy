@@ -3,6 +3,7 @@
 Dead launchers are made by killing a real one at a chosen point, or, where only the files matter, by claiming
 an action and closing the claim. The tests synchronise on files with a bounded poll (ADR 0025)."""
 import contextlib
+import errno
 import fcntl
 import importlib.machinery
 import importlib.util
@@ -206,8 +207,20 @@ class RecoverTest(events.EventCase):
                                   start_new_session=True)
         self.pgids.add(leader.pid)
         self.proc_file(folder, leader.pid)
-        writer = os.open(fifo, os.O_WRONLY)  # the leader ends when this closes
-        os.close(writer)
+        opened = []
+
+        def open_writer():  # bounded: a leader that died before opening the read end fails the test
+            if leader.poll() is not None:
+                self.fail(f"the leader ended ({leader.returncode}) before it opened the FIFO")
+            try:
+                opened.append(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+            except OSError as exc:
+                if exc.errno != errno.ENXIO:
+                    raise
+                return False
+            return True
+        self.wait_for(open_writer, "the leader to open the FIFO")
+        os.close(opened[0])  # the leader ends when this closes
         leader.wait(timeout=20)
         os.killpg(leader.pid, 0)  # the member is left
         return leader.pid
