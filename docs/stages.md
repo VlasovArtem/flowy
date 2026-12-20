@@ -15,7 +15,7 @@ Set with `flowy-state <dir> stage <name>`, or derived by `flowy-state <dir> sync
 | `todo` | created, nothing started | default; set explicitly with `stage todo` |
 | `planning` | specs and plan being written | `init`; flowy-feature, steps 1-3 |
 | `decomposition` | plan approved, task files and analyze | flowy-feature after plan approval (also templated features at step 4) |
-| `in-progress` | at least one task is running or open | flowy-feature when the first coordinator starts; `sync` |
+| `in-progress` | at least one task is running or open | flowy-feature when the first coordinator starts or the first `flowy tick --task` succeeds; `sync` |
 | `release-ready` | every non-closed task is `merged` or `released` | `sync`; `close --task <n>` when the last open task is closed |
 | `released` | shipped | `flowy-state release` |
 | `closed` | decided not to do it | `flowy-state close` |
