@@ -3,15 +3,16 @@
 
   flowy-tick <feature>
       One pass, and another while a caller asked for it: repair what dead launchers left, decide every unhandled
-      event, write the task stage and start a detached `--run` for each open action without a claim. A second
+      event, write the task stage and start a detached `--run` for each open action without a claim (after three
+      that claimed nothing, the flow stops). A stop is written once; a merged or released task is left alone. A second
       caller leaves `<feature>/.run/tick.again` and exits 0.
   flowy-tick <feature> --run <n> <action>
       `flowy-action run` with the spec of the action, then a pass.
 
 The workspace is `flowy ws features`: FLOWY_WS or the cwd's. Exit 1: a closed or released feature, or a task
-that could not be advanced (the others still are). Exit 2: bad arguments or no such feature.
+that could not be advanced or recovered (the others still are). Exit 2: bad arguments or no such feature.
 With FLOWY_TEST=1, FLOWY_TICK_FAKE=<script> prints the specs and FLOWY_TICK_HOOK=<dir> pauses at set points."""
-import fcntl, importlib.machinery, importlib.util, json, os, pathlib, re, subprocess, sys, time
+import fcntl, importlib.machinery, importlib.util, json, os, pathlib, subprocess, sys, time
 
 sys.dont_write_bytecode = True
 BIN = pathlib.Path(__file__).resolve().parent
@@ -20,7 +21,8 @@ import flowy_events, flowy_tick_spec  # noqa: E402
 from flowy_actions import action_dir, start_time, write_atomic  # noqa: E402
 
 CHILDREN = []  # the runners this process started
-CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
+MAX_LAUNCHES = 3  # runners started for an action that none of them claimed
+BUSY_DELAYS = (0.5, 1, 2)  # as `flowy-action record`
 
 
 class TickError(Exception):
@@ -76,11 +78,16 @@ def read_state(fdir):
 
 
 def state(fdir, *args):
-    return subprocess.run([str(BIN / "flowy-state"), str(fdir), *args], capture_output=True, text=True)
+    """`flowy-state`, again while the state lock is busy: no other trigger may follow this one."""
+    for delay in (*BUSY_DELAYS, None):
+        r = subprocess.run([str(BIN / "flowy-state"), str(fdir), *args], capture_output=True, text=True)
+        if delay is None or r.returncode != 2 or "lock busy" not in r.stderr:
+            return r
+        time.sleep(delay)
 
 
 def one_line(text):
-    return CONTROL.sub(" ", str(text)).strip()[:flowy_events.MAX_TEXT]
+    return " ".join(flowy_events.CONTROL_RE.sub(" ", str(text)).split())[:flowy_events.MAX_TEXT]
 
 
 def record_failure(fdir, n, attempt, action, problem):
@@ -99,39 +106,76 @@ def record_failure(fdir, n, attempt, action, problem):
     return r.stdout.startswith("ok ")
 
 
+def stop_note(fdir, n, flow):
+    """`<reason>: <what the event that stopped the flow says>`; later events of the attempt are refused ones."""
+    events = flowy_events.read_events(fdir)
+    stop = next((e.get("event") for e in reversed(events)
+                 if e.get("type") == "decision" and e.get("task") == n and e.get("attempt") == flow.get("attempt")
+                 and e.get("reason") and not e.get("refused")), None)
+    data = next((e.get("data", {}) for e in events if e.get("id") == stop), {})
+    text = data.get("text")
+    if not text:
+        paths = ((key, data.get(key)) for key in ("left", "out_of_plan"))
+        text = "; ".join(f"{key.replace('_', ' ')} {', '.join(map(str, v)) if isinstance(v, list) else v}"
+                         for key, v in paths if v)
+    return one_line(": ".join(str(part) for part in (flow.get("reason"), text) if part))
+
+
 def write_stage(fdir, n):
     task = read_state(fdir)["tasks"][n]
     flow = flowy_events.active_flow(task)
-    if flow is None:
+    if flow is None or task.get("stage") in ("merged", "released", "closed"):
         return
-    step, note = flow.get("step"), None
+    step, note, written = flow.get("step"), None, None
+    stopped = task.get("stage") in ("blocked", "failed")
+    pr = flow.get("pr") or task.get("pr")
     if step in ("blocked", "failed"):
-        last = (flow.get("last") or {}).get("event")
-        text = next((e.get("data", {}).get("text") for e in flowy_events.read_events(fdir)
-                     if e.get("id") == last), None)
-        stage = step
-        note = one_line(": ".join(str(part) for part in (flow.get("reason"), text) if part))
+        # once per attempt: a stage the developer sets afterwards stays, and a killed tick writes it later
+        written = fdir / "tasks" / n / ".run" / "tick.stopped"
+        attempt = str(flow.get("attempt"))
+        if written.is_file() and written.read_text() == attempt:
+            return
+        stage, note = step, stop_note(fdir, n, flow)
     elif step in ("review", "verify"):
         stage = "ai-review"
-    elif step in ("fix", "check", "gate") and not (flow.get("pr") or task.get("pr")):
+    elif step in ("fix", "check", "gate") and not pr:
         stage = "implementation"
+    elif stopped:  # continued after a stop
+        stage = "pr-review" if pr else "implementation"
     else:
         return
+    if stopped and written is None:
+        note = ""
     fields = [f"stage={stage}"] if task.get("stage") != stage else []
-    if note is not None and task.get("note") != note:
+    if note is not None and (task.get("note") or "") != note:
         fields.append(f"note={note}")
     if fields:
         r = state(fdir, "task", n, *fields)
         if r.returncode:
             raise TickError(f"task {n}: stage not written: {r.stderr.strip()}")
+    if written:
+        written.parent.mkdir(parents=True, exist_ok=True)
+        write_atomic(written, attempt)
+
+
+def launch_record(marker):
+    try:
+        record = json.loads(marker.read_text())
+        return record if isinstance(record, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def runner_alive(marker):
+    """True while the runner of the marker lives and has not finished its action."""
     for child in CHILDREN:
         child.poll()  # a dead child that is not reaped still has a start time
+    record = launch_record(marker)
     try:
-        record = json.loads(marker.read_text())
-        started = start_time(int(record["pid"]))
+        pid = int(record["pid"])
+        if marker.with_suffix(".finished").is_file() and marker.with_suffix(".finished").read_text() == str(pid):
+            return False
+        started = start_time(pid)
         return bool(started) and started == record["started"]
     except (OSError, ValueError, KeyError, TypeError):
         return False
@@ -164,6 +208,10 @@ def launch(fdir, n):
         marker = specs / f"{action['id']}.launched"
         if (action_dir(fdir, n, action["id"]) / "claim.json").exists() or runner_alive(marker):
             continue
+        launches = launch_record(marker).get("launches", 0)
+        if launches >= MAX_LAUNCHES:
+            return record_failure(fdir, n, task.get("attempt", 0), action,
+                                  f"the runner ended {launches} times without claiming the action; see tick.log")
         try:
             prepare_spec(fdir, n, action, flow)
         except Exception as exc:  # whatever the builder raises, the flow must not stay open
@@ -173,15 +221,16 @@ def launch(fdir, n):
                 [sys.executable, "-I", str(BIN / "flowy-tick"), fdir.name, "--run", n, action["id"]],
                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd=fdir, start_new_session=True)
         CHILDREN.append(child)
-        write_atomic(marker, json.dumps({"pid": child.pid, "started": start_time(child.pid)}))
+        write_atomic(marker, json.dumps(
+            {"pid": child.pid, "started": start_time(child.pid), "launches": launches + 1}))
     return False
 
 
 def advance(fdir, n):
-    """One pass over one task; True when another pass is due."""
-    r = subprocess.run([str(BIN / "flowy-action"), "recover", str(fdir), n], capture_output=True, text=True)
-    if r.returncode:
-        print(f"flowy-tick: task {n}: recover: {(r.stdout + r.stderr).strip()}", file=sys.stderr)
+    """One pass over one task; returns (another pass is due, recover succeeded)."""
+    recover = subprocess.run([str(BIN / "flowy-action"), "recover", str(fdir), n], capture_output=True, text=True)
+    if recover.returncode:
+        print(f"flowy-tick: task {n}: recover: {(recover.stdout + recover.stderr).strip()}", file=sys.stderr)
     while True:
         r = state(fdir, "decide", n)
         if r.returncode:
@@ -189,7 +238,7 @@ def advance(fdir, n):
         if not r.stdout.strip():
             break
     write_stage(fdir, n)
-    return launch(fdir, n)
+    return launch(fdir, n), not recover.returncode
 
 
 def tick(fdir):
@@ -210,8 +259,11 @@ def tick(fdir):
                     if not flowy_events.active_flow(task):
                         continue
                     try:
-                        if advance(fdir, n):
+                        due, recovered = advance(fdir, n)
+                        if due:
                             again.touch()
+                        if not recovered:
+                            code = 1
                     except Exception as exc:  # one broken task must not stop the others
                         print(f"flowy-tick: task {n}: {exc}", file=sys.stderr)
                         code = 1
@@ -225,6 +277,9 @@ def run_action(fdir, n, action_id):
     r = subprocess.run([str(BIN / "flowy-action"), "run", str(fdir), n, action_id, "--spec", str(spec)],
                        stderr=subprocess.PIPE, text=True)
     sys.stderr.write(r.stderr)
+    # the pass below runs in this process: neither it nor the lock holder may count this runner as at work.
+    # Not the marker itself: the parent may still be writing it, and it counts the launches.
+    write_atomic(spec.with_suffix(".finished"), str(os.getpid()))
     if r.returncode == 2:  # bad spec or task: it would fail again, so the flow stops
         task = read_state(fdir).get("tasks", {}).get(n) or {}
         action = flowy_events.open_action(task, action_id)

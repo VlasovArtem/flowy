@@ -10,10 +10,12 @@ The tests synchronise on files with a bounded poll."""
 import fcntl
 import json
 import os
+import pathlib
 import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
@@ -79,15 +81,45 @@ pathlib.Path(os.environ["FLOWY_RESULT"]).write_text(json.dumps({{"type": type_, 
 
 @unittest.skipUnless(HAS_YQ, "yq is required")
 class TickTest(Fixture, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._template = cls("test_pass_is_idempotent")
+        cls._template.addCleanup = cls.addClassCleanup
+        cls._template.make_fixture()
+        (cls._template.fh / "docs").mkdir()
+        shutil.copy2(flowy_events.SCHEMA_PATH, cls._template.fh / "docs" / flowy_events.SCHEMA_PATH.name)
+
     def setUp(self):
         self.fresh()
+
+    def copy_template(self):
+        """A copy of the class fixture with its absolute paths repointed (ADR 0025 rule 1)."""
+        template = self._template
+        base = pathlib.Path(tempfile.mkdtemp(prefix="flowy-tick-")).resolve()
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        root = base / "root"
+        shutil.copytree(template.t, root, symlinks=True)
+        old, new = str(template.t).encode(), str(root).encode()
+        for dirpath, dirnames, filenames in os.walk(root):
+            if "objects" in dirnames and "HEAD" in filenames:
+                dirnames.remove("objects")
+            for name in filenames:
+                path = pathlib.Path(dirpath, name)
+                data = path.read_bytes()
+                if not path.is_symlink() and b"\0" not in data and old in data:
+                    with open(path, "r+b") as f:  # in place: keeps the mode
+                        f.write(data.replace(old, new))
+                        f.truncate()
+        self.t = root
+        for attr in ("origin", "repo", "fh", "ws_dir", "feature", "task", "worktree_path"):
+            setattr(self, attr, root / getattr(template, attr).relative_to(template.t))
+        self.env = {k: v.replace(str(template.t), str(root)) for k, v in template.env.items()}
 
     def fresh(self):
         """A feature whose task 3 has a new flow: one open `branch` action."""
         self.doCleanups()  # stops the processes of an earlier subtest while its folder is still there
-        self.make_fixture()
-        (self.fh / "docs").mkdir()
-        shutil.copy2(flowy_events.SCHEMA_PATH, self.fh / "docs" / flowy_events.SCHEMA_PATH.name)
+        self.copy_template()
         self.fake = self.t / "fake-agent"
         self.fake.write_text(FAKE.format(python=sys.executable, t=str(self.t), feature=str(self.feature),
                                          state=str(self.fh / "bin" / "flowy-state")))
@@ -189,12 +221,16 @@ class TickTest(Fixture, unittest.TestCase):
     def claims(self):
         return sorted(str(p) for p in (self.task / ".run" / "actions").glob("*/claim.json"))
 
-    def post(self, type_, data):
-        """Record the result of the only open action, as a launcher would; returns the event id."""
-        (action,) = self.flow()["open"]
-        event_id = flowy_events.action_event_id("3", 1, action["id"])
+    def post(self, type_, data, index=None):
+        """Record the result of an open action (the only one without `index`), as a launcher would."""
+        if index is None:
+            (action,) = self.flow()["open"]
+        else:
+            action = self.flow()["open"][index]
+        attempt = self.task_state()["attempt"]
+        event_id = flowy_events.action_event_id("3", attempt, action["id"])
         self.state("event", json.dumps({
-            "v": "1.1", "id": event_id, "feature": "demo", "task": "3", "attempt": 1, "type": type_,
+            "v": "1.1", "id": event_id, "feature": "demo", "task": "3", "attempt": attempt, "type": type_,
             "producer": {"role": "launcher", "session": "test"}, "ts": "2026-12-20T00:00:00",
             "action": action["id"], "data": data}))
         return event_id
@@ -213,7 +249,123 @@ class TickTest(Fixture, unittest.TestCase):
     def again(self):
         return self.feature / ".run" / "tick.again"
 
+    def drive(self, *results):
+        """Post and decide results without agents."""
+        for type_, data in results:
+            self.post(type_, data)
+            self.state("decide", "3")
+
+    def set_task(self, **fields):
+        path = self.feature / "state.json"
+        state = json.loads(path.read_text())
+        state["tasks"]["3"].update(fields)
+        path.write_text(json.dumps(state))
+
+    def refused(self, *args):
+        r = subprocess.run(self.command(*args), cwd=self.repo, env=self.env, capture_output=True, text=True,
+                           timeout=WAIT)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        return r
+
     # --- tests
+
+    def test_runner_that_fails_before_claim_is_relaunched(self):
+        self.env["FLOWY_STATE_LOCK_TIMEOUT"] = "0.2"
+        self.hold("run")
+        self.tick()
+        self.reached("run")
+        log = self.task / ".run" / "tick.log"
+        with open(self.feature / ".state.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            (self.hook / "run.go").write_text("")
+            self.until(lambda: "flowy-action: lock busy" in log.read_text(), "the launcher to give up")
+        self.ended("done")
+        self.assertEqual(self.agents().count("branch"), 1)
+
+    def test_launches_without_claim_are_bounded(self):
+        (self.task / ".run").mkdir(exist_ok=True)
+        (self.task / ".run" / "actions").write_text("")  # no launcher can claim
+        self.tick()
+        self.ended("blocked")
+        (event,) = self.events("blocked")
+        self.assertIn("without claiming", event["data"]["text"])
+        self.assertEqual((self.task / ".run" / "tick.log").read_text().count("Traceback"), 3)
+
+    def test_stop_is_written_once(self):
+        self.post("blocked", {"text": "no access", "cause": "scope"})
+        self.state("decide", "3")  # as a tick killed before the stage write
+        self.tick()
+        self.assertEqual((self.task_state()["stage"], self.task_state()["note"]),
+                         ("blocked", "developer required: no access"))
+        for stage, note in (("pr-review", ""), ("merged", "by hand"), ("released", "out")):
+            with self.subTest(stage):
+                self.set_task(stage=stage, note=note)
+                self.tick()
+                self.assertEqual((self.task_state()["stage"], self.task_state()["note"]), (stage, note))
+
+    def test_merged_task_keeps_its_stage(self):
+        self.post("blocked", {"text": "no access", "cause": "scope"})
+        self.state("decide", "3")
+        self.set_task(stage="merged")
+        self.tick()
+        self.assertEqual(self.task_state()["stage"], "merged")
+
+    def test_continue_sets_stage(self):
+        cases = {"implement": "implementation", "ci": "pr-review"}
+        for i, (kind, stage) in enumerate(cases.items()):
+            with self.subTest(kind):
+                if i:
+                    self.fresh()
+                self.behave(**{kind: [["blocked", {"text": "no access", "cause": "scope"}], None]})
+                self.tick()
+                self.ended("blocked")
+                before = len(self.agents())
+                self.state("flow-continue", "3")
+                self.tick()
+                self.ended("done")
+                seen = [line.split() for line in self.lines("agents.log")][before:]
+                self.assertEqual(seen[0], [kind, stage])
+                self.assertNotIn("blocked", [s for _, s in seen])
+                self.assertEqual((self.task_state()["stage"], self.task_state()["note"]), ("pr-review", ""))
+
+    def test_note_is_from_the_event_that_stopped(self):
+        self.set_task(flow=None)
+        self.state("flow-start", "3", "--config", json.dumps({**CONFIG, "checks": ["unit", "lint"]}))
+        self.drive(("branch-ready", {}), ("tests-written", {}), ("red-ok", {}), ("committed", {}),
+                   ("implemented", {}), ("generated", {}))
+        self.post("blocked", {"text": "no access", "cause": "scope"}, 0)
+        self.post("checks-passed", {"result": "GATE-OK"}, 1)
+        self.tick()
+        self.assertEqual(self.task_state()["note"], "developer required: no access")
+
+    def test_note_names_left_paths(self):
+        self.drive(("branch-ready", {}), ("tests-written", {}), ("red-ok", {}))
+        self.post("committed", {"left": ["foo.py", "bar.py"]})
+        self.tick()
+        self.assertEqual(self.task_state()["note"], "developer required: left foo.py, bar.py")
+
+    def test_recover_failure_exits_1(self):
+        self.behave(branch=["wait"])
+        script = self.fh / "bin" / "flowy-action"
+        guard = 'if __name__ == "__main__":'
+        head, _, tail = script.read_text().rpartition(guard)
+        script.write_text(f'{head}{guard}\n    if sys.argv[1:2] == ["recover"]:\n'
+                          f'        sys.exit("UNPROVEN")\n{tail}')
+        r = self.refused()
+        self.assertIn("UNPROVEN", r.stderr)
+        self.until(lambda: self.agents() == ["branch"], "the agent")
+
+    def test_finished_feature_is_refused(self):
+        path = self.feature / "state.json"
+        for stage in ("released", "closed"):
+            with self.subTest(stage):
+                state = json.loads(path.read_text())
+                state["stage"] = stage
+                path.write_text(json.dumps(state))
+                before = path.read_bytes()
+                self.assertIn(stage, self.refused().stderr)
+                self.assertEqual(path.read_bytes(), before)
+                self.assertEqual(self.lines("specs.log"), [])
 
     def test_busy_lock_sets_again(self):
         self.behave(tests=["wait"])
