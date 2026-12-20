@@ -26,9 +26,13 @@ Set with `flowy-state <dir> task <n> stage=<name>` or `flowy-task-step state --t
 
 **Dependencies.** `tasks.<n>.depends` is a list of task numbers, set with `flowy-state <dir> task <n> depends=1,2`. Every number must be a registered task (register tasks in table order), not the task itself, not repeated, and the graph must have no cycle; values are plain integers. An invalid value exits 2 and changes nothing. `depends=` (empty) stores `[]`. The cycle check covers stored `depends` only; tasks without the field are not in the graph. A task without the field makes the board fall back to the `Depends on` column of `1_plan.md`.
 
-**Timestamps.** `tasks.<n>.created` (optional) and `tasks.<n>.updated` are local ISO timestamps written by `flowy-state`: `created` once, when the task is first registered ([ADR 0033](adr/0033-task-creation-time.md)). Tasks registered earlier have no `created`; the board shows "-".
+**Timestamps.** `tasks.<n>.created` (optional) and `tasks.<n>.updated` are local ISO timestamps written by `flowy-state`: `created` once, when the task is first registered ([ADR 0034](adr/0034-task-creation-time.md)). Tasks registered earlier have no `created`; the board shows "-".
 
 **Attempts and events.** `tasks.<n>.attempt` counts the coordinator launches of a task (`flowy-state <dir> attempt <n>`, run before every launch; a `--resume` keeps the number). Coordinators record what happened with `flowy-task-step report`, which appends a task event to `events.jsonl` ([runtime.md](runtime.md#events)). `tasks.<n>.handled` lists the event ids the orchestrator processed (`flowy-state <dir> event-done <id>`). An event never sets a stage by itself.
+
+**Scripted flow.** `tasks.<n>.flow` is the state of a task run by `flowy-state <dir> flow-start` and `decide` ([runtime.md](runtime.md#scripted-flow)): its attempt, step, open actions and config. It is active while its attempt equals `tasks.<n>.attempt`. `flow-start` also starts a new attempt, and `decide` adds the ids of the 1.1 events it handled to `handled`. `decide` never changes the stage of the task, and nothing calls these commands yet.
+
+**Continue of a task with a flow.** `flowy-state <dir> flow-continue <n>` continues the stored flow at a new attempt with nothing reset but the per-attempt limits ([runtime.md](runtime.md#recovery-and-continue)); `flowy-action recover` goes first when a launcher died. It changes no stage. A start from the board does not call either yet.
 
 | Stage | Meaning | Set by |
 |---|---|---|

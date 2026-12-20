@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
 # codex <brief> <model> <effort> [ignored]... : print the launch line for a Codex CLI companion.
+# FLOWY_HEADLESS=1: a one-shot `codex exec` without a terminal, the brief on stdin.
 set -euo pipefail
 brief=$1 model=$2 effort=$3
 q() { printf '%q' "$1"; }
 line="exec $(q "${FLOWY_CODEX_BIN:-codex}") -s danger-full-access -a never"
+headless=${FLOWY_HEADLESS:-0}
+[ "$headless" = "1" ] && line+=" exec"
 [ -n "$model" ] && line+=" -m $(q "$model")"
 [ -n "$effort" ] && line+=" -c model_reasoning_effort=$(q "$effort")"
-echo "$line \"\$(cat $(q "$brief"))\""
+if [ "$headless" = "1" ]; then
+  echo "$line - < $(q "$brief")"
+else
+  echo "$line \"\$(cat $(q "$brief"))\""
+fi
