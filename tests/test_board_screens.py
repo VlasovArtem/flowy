@@ -1087,37 +1087,35 @@ class ScreensTest(BoardCase):
                 self.assertEqual(cell(pilot.app, "f:unseen", SESSION).plain, "-")
 
     async def test_group_headings_are_not_selectable(self):
-        spec = {"alpha": {"stuck": {"stage": "in-progress", "needs": [need()], "created": "2026-02-01T00:00:00Z"},
-                          "proc": {"stage": "in-progress", "created": "2026-01-01T00:00:00Z"}}}
-        with workspaces(spec):
+        with workspaces({"alpha": {"feat": {"tasks": {"1": {"stage": "failed"}, "2": {"stage": "todo"}}}}}):
             async with board.Board().run_test() as pilot:
-                await settle(pilot)
-                app = pilot.app
-                await pilot.press("enter")
+                await open_feature(pilot)
                 await pilot.pause()
+                app = pilot.app
 
                 def selected():
                     return app.screen.current_key()
 
-                self.assertEqual(selected(), "f:stuck")
-                for key, expected in (("up", "f:stuck"), ("down", "f:proc"), ("down", "f:proc"),
-                                      ("up", "f:stuck"), ("pagedown", "f:proc"), ("pageup", "f:stuck"),
-                                      ("ctrl+end", "f:proc"), ("ctrl+home", "f:stuck")):
+                self.assertEqual(len([k for k in keys(app) if k.startswith("g:") and not k.startswith("g:hint:")]), 2)
+                self.assertEqual(selected(), "t:1")
+                for key, expected in (("up", "t:1"), ("down", "t:2"), ("down", "t:2"),
+                                      ("up", "t:1"), ("pagedown", "t:2"), ("pageup", "t:1"),
+                                      ("ctrl+end", "t:2"), ("ctrl+home", "t:1")):
                     await pilot.press(key)
                     self.assertEqual(selected(), expected, key)
                 app.clear_notifications()
                 t = table(app)
-                above = sum(row.height for row in t.ordered_rows[:t.get_row_index("f:proc")])
+                above = sum(row.height for row in t.ordered_rows[:t.get_row_index("t:2")])
                 await pilot.click(DataTable, offset=(2, t.header_height + above))
                 await settle(pilot)
-                self.assertEqual(screen_name(app), "FeatureScreen")
-                self.assertEqual(app.screen.st["feature"], "proc")
+                self.assertEqual(screen_name(app), "TaskScreen")
+                self.assertEqual(app.screen.n, "2")
                 await pilot.press("escape")
                 await settle(pilot)
-                self.assertEqual(selected(), "f:proc")
+                self.assertEqual(selected(), "t:2")
                 await pilot.press("g")
                 await settle(pilot)
-                self.assertEqual(selected(), "f:proc")
+                self.assertEqual(selected(), "t:2")
 
     async def test_group_heading_click_is_ignored(self):
         with workspaces({"alpha": {"feat": {"tasks": {"1": {"stage": "failed"}}}}}):
@@ -1986,9 +1984,7 @@ class DesignTest(BoardCase):
     async def test_group_headings_glyph_count(self):
         tasks = {"1": {"stage": "failed"}, "2": {"stage": "todo"}, "3": {"stage": "merged"}}
         # a failed task makes its feature blocked
-        features = {"stuck": {"stage": "in-progress", "tasks": tasks},
-                    "proc-a": {"stage": "in-progress"}, "proc-b": {"stage": "in-progress"},
-                    "idle": {"stage": "todo"}, "shippable": {"stage": "release-ready"}}
+        features = {"stuck": {"stage": "in-progress", "tasks": tasks}}
         red, green, yellow = "#ff7b72", "#7ee787", "#e3b341"
         with workspaces({"alpha": features}):
             async with board.Board().run_test(size=(143, 34)) as pilot:
@@ -2012,10 +2008,7 @@ class DesignTest(BoardCase):
                 text = heading_text(app, key)
                 self.assertEqual(text.plain.strip(), title)
                 self.assertIn(title, shown)  # nothing is cut off
-                if colour == "#d6d9de":  # the foreground, set or inherited
-                    self.assertLessEqual(colours(text), {colour})
-                else:
-                    self.assertEqual(colours(text), {colour})
+                self.assertEqual(colours(text), {colour})
 
     async def test_money_and_titles_fit(self):
         long = "word " * 40
