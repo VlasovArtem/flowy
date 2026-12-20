@@ -273,6 +273,11 @@ def timeline(task: dict) -> list[tuple[str, str]]:
     return [(label, "done" if i < at else "current" if i == at else "todo") for i, label in enumerate(labels)]
 
 
+def feature_timeline(st: dict) -> list[tuple[str, str]]:
+    """(label, "done" | "current" | "todo") per step of the feature's stages. Stub: not implemented."""
+    return []
+
+
 def feature_header(st: dict) -> dict:
     """The Feature screen's header values, as plain text."""
     groups = [task_group(t) for t in (st.get("tasks") or {}).values()]

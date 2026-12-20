@@ -1715,6 +1715,55 @@ class ScreensTest(BoardCase):
                     else:
                         self.assertNotIn("INBOX", shown)
 
+    async def test_feature_screen_timeline(self):
+        spec = {"alpha": {"feat": {"stage": "in-progress", "tasks": {"1": {"stage": "todo", "title": "task 1"}}}}}
+        with workspaces(spec):
+            async with board.Board().run_test(size=(143, 34)) as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                steps = list(app.screen.query(".step"))
+                self.assertEqual(len(steps), 6)
+                texts = [s.render().plain for s in steps]
+                for text in texts[:3]:
+                    self.assertTrue(text.startswith("✓ "), texts)
+                self.assertEqual(texts[3:], ["In progress", "Release Ready", "Released"])
+                self.assertEqual([s.has_class("-now") for s in steps], [False] * 3 + [True] + [False] * 2)
+                self.assertIs(app.focused, table(app))
+
+    async def test_feature_screen_timeline_closed(self):
+        with workspaces({"alpha": {"feat": {"stage": "closed"}}}):
+            async with board.Board().run_test(size=(143, 34)) as pilot:
+                await settle(pilot)
+                await pilot.press("enter")
+                await pilot.pause()
+                await pilot.press("h")  # closed features are hidden until asked for
+                await settle(pilot)
+                await highlight(pilot, "f:feat")
+                await pilot.press("enter")
+                await pilot.pause()
+                app = pilot.app
+                self.assertEqual(screen_name(app), "FeatureScreen")
+                steps = list(app.screen.query(".step"))
+                self.assertEqual(len(steps), 6)
+                self.assertEqual(steps[3].render().plain, "Closed")
+                self.assertEqual([s.has_class("-now") for s in steps], [False] * 3 + [True] + [False] * 2)
+
+    async def test_feature_timeline_refresh(self):
+        with workspaces({"alpha": {"feat": {"stage": "planning"}}}) as root:
+            async with board.Board().run_test(size=(143, 34)) as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+
+                def current():
+                    return [s.render().plain for s in app.screen.query(".step") if s.has_class("-now")]
+
+                self.assertEqual(current(), ["Planning"])
+                edit_state(root / "alpha/features/feat", lambda s: s.update(stage="release-ready"))
+                app.screen.refresh_data()
+                await settle(pilot)
+                self.assertEqual(current(), ["Release Ready"])
+                self.assertEqual(next(iter(app.screen.query(".step"))).render().plain, "✓ To Do")
+
     async def test_feature_failed_hint(self):
         tasks = {"1": {"stage": "failed", "pr": 72, "issue": 69, "title": "migrate", "note": "tests fail"},
                  "2": {"stage": "failed", "issue": 69},
@@ -2287,6 +2336,24 @@ class NarrowLayoutTest(BoardCase):
                 self.assertEqual(len({c.region.x for c in boxes.children}), 1)
                 self.assertGreater(app.screen.query_one("#files").region.y, app.screen.query_one("#facts").region.y)
                 self.assertEqual(layout_overflow(app, 45), [])
+
+    async def test_feature_timeline_narrow(self):
+        for size in ((45, 24), (90, 40)):
+            with self.subTest(size=size), workspaces(self.FEATURE_SPEC):
+                async with board.Board().run_test(size=size) as pilot:
+                    await open_feature(pilot)
+                    app = pilot.app
+                    steps = list(app.screen.query(".step"))
+                    self.assertEqual(len(steps), 6)
+                    for step in steps:
+                        self.assertTrue(step.region.area, step)
+                        self.assertGreaterEqual(step.region.x, 0, step)
+                        self.assertLessEqual(step.region.right, size[0], step)
+                    if size == (45, 24):
+                        # the header row of the table plus at least one task row
+                        self.assertGreaterEqual(table(app).region.height, 2)
+                        self.assertLessEqual(table(app).region.bottom, size[1])
+                        self.assertIn("task 1", region_text(app, table(app).region))
 
     async def test_dialogs_fit_narrow(self):
         spec = {"alpha": {"feat": {"stage": "release-ready", "tasks": {"1": {"stage": "merged"}}}}}
