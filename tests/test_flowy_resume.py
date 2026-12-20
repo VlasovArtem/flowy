@@ -72,7 +72,19 @@ class FinishedTest(unittest.TestCase):
         loader.exec_module(module)
         data = {"stage": "release-ready", "branch": "epic/f", "tasks": {"1": {"stage": "merged"}}}
         self.assertIs(module.is_finished("Phase: waiting-review\n", data), False)
-        self.assertIs(module.is_finished("Phase: waiting-review\n", dict(data, pr=7)), True)
+        self.assertIs(module.is_finished("Phase: waiting-review\n", dict(data, pr=7)), False)
+        self.assertIs(module.is_finished("Phase: waiting-review\n", dict(data, pr=7, pr_issues="")), False)
+        self.assertIs(module.is_finished("Phase: waiting-review\n", dict(data, pr=7, pr_issues="3")), False)
+        current = dict(data, issue=10, tasks={"1": {"stage": "merged", "issue": 11}})
+        self.assertIs(module.is_finished("Phase: waiting-review\n", dict(current, pr=7, pr_issues="10,11")), True)
+
+    def test_open_draft_not_finished(self):
+        loader = SourceFileLoader("flowy_resume", str(ROOT / "bin" / "flowy-resume.py"))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader("flowy_resume", loader))
+        loader.exec_module(module)
+        data = {"stage": "in-progress", "branch": "epic/f", "pr": 7, "issue": 10,
+                "tasks": {"1": {"stage": "merged", "issue": 11}, "2": {"stage": "pr-review", "issue": 12}}}
+        self.assertIs(module.is_finished("Phase: waiting-review\n", data), False)
 
 
 class ResumeBase(unittest.TestCase):

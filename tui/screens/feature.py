@@ -11,7 +11,7 @@ from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Grid, ItemGrid
+from textual.containers import Grid, Horizontal, ItemGrid
 from textual.widgets import Static
 
 import agterm
@@ -19,8 +19,8 @@ import board_links
 import board_sync
 import flowy_cleanup
 from board_links import esc
-from board_model import (DEFAULT_STALE_AFTER, LABEL, feature_group, feature_header, format_time, needs_for,
-                         open_needs, stage_cell, task_graph, task_group, task_order)
+from board_model import (DEFAULT_STALE_AFTER, FEATURE_TIMELINE, LABEL, feature_group, feature_header,
+                         feature_timeline, format_time, needs_for, open_needs, stage_cell, task_graph, task_group, task_order)
 from theme import DIM, GREEN, RED, YELLOW
 
 from .actions import ActionsDialog
@@ -43,7 +43,8 @@ CHIPS = (("p", "review plan"), ("s", "specs"), ("S", "sync now"), ("a", "add tas
          ("f", "orchestrator session"), ("R", "release"), ("D", "dependencies"), ("x", "close task"), ("X", "close feature"),
          ("c", "cleanup"), ("L", "log"))
 CARD = ("issue", "orchestrator", "tasks", "cost", "phase", "cleanup", "updated")
-SHORT = 30  # below this height, or on a narrow terminal, the chips collapse to one hint line
+SHORT = 33  # below this height, or on a narrow terminal, the chips collapse to one hint line
+STAGES_COLS = 107  # the six bordered steps and their arrows; narrower, or short, the timeline is compact
 
 
 SHORT_FLAGS = {"delete_worktree": "worktree", "delete_local_branch": "local", "delete_remote_branch": "remote",
@@ -187,6 +188,11 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
     def compose(self) -> ComposeResult:
         yield HeaderBar()
         yield Static("", id="title")
+        with Horizontal(id="stages", classes="timeline"):
+            for i in range(len(FEATURE_TIMELINE)):
+                if i:
+                    yield Static("→", classes="arrow")
+                yield Static("", classes="step")
         with Grid(id="card"):
             for name in CARD:
                 yield Static(rich_text(f"[{DIM}]{name}[/]"))
@@ -215,6 +221,15 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
                  f"[{color}]{stage}[/]" if color else stage]
         self.query_one(HeaderBar).show(st["_ws"], st["feature"])
         self.query_one("#title", Static).update(rich_text(f" [{DIM}]·[/] ".join(x for x in title if x)))
+        for widget, (label, state) in zip(self.query(".step"), feature_timeline(st)):
+            widget.update(Text(f"✓ {label}" if state == "done" else label))
+            widget.set_class(state == "current", "-now")
+        compact = self.app.size.height < SHORT or self.app.size.width < STAGES_COLS
+        self.query_one("#stages").set_class(compact, "-compact")
+        # narrow and short, the detail box and the sync box give their border lines to the task table
+        flush = self.app.has_class("-narrow") and self.app.size.height < SHORT
+        for box in ("#detail", "#change"):
+            self.query_one(box).set_class(flush, "-flush")
         sid = orchestrator_session(st)
         card = {"issue": f"{issue} [{DIM}]{esc(repo or '')}[/]" if issue else "-",
                 "orchestrator": session_cell(self.app, sid) + (f" [{DIM}]{esc(str(sid)[:8])}[/]" if sid else ""),

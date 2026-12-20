@@ -44,7 +44,8 @@ if args[:2] in (["pr", "view"], ["issue", "view"]):
     if state is None:
         print("not found", file=sys.stderr)
         sys.exit(1)
-    print(json.dumps({"state": state, "mergedAt": "2026-02-01T00:00:00Z" if state == "MERGED" else None}))
+    print(json.dumps({"state": state, "mergedAt": "2026-02-01T00:00:00Z" if state == "MERGED" else None,
+                      "headRefOid": cfg.get("head", "")}))
 elif args[:2] in (["pr", "close"], ["issue", "close"]):
     cfg.setdefault(args[0], {})[args[2]] = "CLOSED"
     with open(path + ".tmp", "w") as f:
@@ -460,9 +461,28 @@ class CloseTest(unittest.TestCase):
         self.workspace(github_token_cmd="echo sekret-token")
         self.write_state({1: {"stage": "merged"}}, stage="release-ready", branch="epic/demo", pr=7)
         self.gh(pr={"7": "MERGED"})
+        self.origin_with_branch("epic/demo")
         r = self.run_state("release")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual((self.fake / "tokens.log").read_text().splitlines(), ["sekret-token"])
+
+    def origin_with_branch(self, branch):
+        """self.dir as a checkout whose origin has `branch` at the merged PR's head."""
+        origin = self.dir.parent / "origin.git"
+        env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+        def git(cwd, *args):
+            return subprocess.run(["git", "-C", str(cwd), *args], env=env, check=True, capture_output=True,
+                                  text=True, timeout=30).stdout.strip()
+
+        git(self.dir.parent, "init", "-q", "--bare", str(origin))
+        git(self.dir, "init", "-q", "-b", "main")
+        git(self.dir, "-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-q", "--allow-empty", "-m", "i")
+        git(self.dir, "remote", "add", "origin", str(origin))
+        git(self.dir, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+        cfg = json.loads((self.fake / "gh.json").read_text())
+        cfg["head"] = git(self.dir, "rev-parse", "HEAD")
+        (self.fake / "gh.json").write_text(json.dumps(cfg))
 
     def test_close_token_cmd_failure(self):
         self.workspace(github_token_cmd="exit 3")

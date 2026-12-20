@@ -127,6 +127,33 @@ class StateLinksTest(unittest.TestCase):
         self.assertNotIn("github_repo", self.state(outside))
         self.assertFalse(self.log.exists())
 
+    def test_pr_issues_field(self):
+        self.init()
+        r = self.st("feature", "pr_issues=10,11,12")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.state()["pr_issues"], "10,11,12")
+        before = self.raw()
+        for value in ("10, 11", "abc", "#10"):
+            with self.subTest(value=value):
+                self.assertNotEqual(self.st("feature", f"pr_issues={value}").returncode, 0)
+                self.assertEqual(self.raw(), before)
+        r = self.st("feature", "pr_issues=")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(self.state().get("pr_issues"))
+
+    def test_changing_pr_drops_pr_issues(self):
+        self.init()
+        self.assertEqual(self.st("link", "repo=o/r").returncode, 0)
+        steps = ((("pr=7", "pr_issues=10,11"), "10,11"),
+                 (("pr=7",), "10,11"),          # unchanged
+                 (("pr=8",), None),             # a new PR
+                 (("pr=9", "pr_issues=12"), "12"))  # given in the same call
+        for args, expected in steps:
+            with self.subTest(args=args):
+                r = self.st("feature", *args)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.state().get("pr_issues"), expected)
+
     def test_invalid_issue_and_pr_rejected(self):
         self.init()
         self.assertEqual(self.st("task", "1", "note=x").returncode, 0)

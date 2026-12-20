@@ -54,12 +54,6 @@ _start_lock = threading.Lock()
 class TaskScreen(FeatureScreenBase):
     CSS = f"""
     TaskScreen VerticalScroll {{ padding: 0 1; }}
-    #timeline {{ height: auto; }}
-    #timeline > Static {{ width: auto; }}
-    #timeline > .step {{ padding: 0 1; border: round $panel; color: {DIM}; }}
-    #timeline > .step.-now {{ border: round {BLUE}; background: $block-cursor-background; color: $foreground;
-        text-style: bold; }}
-    #timeline > .arrow {{ padding: 1 1 0 1; color: {DIM}; }}
     #boxes {{ height: auto; }}
     #facts, #files, #note, #next {{ height: auto; padding: 0 1; border: round $panel; }}
     #facts {{ width: 1fr; }}
@@ -91,7 +85,7 @@ class TaskScreen(FeatureScreenBase):
     def compose(self) -> ComposeResult:
         yield HeaderBar()
         with VerticalScroll():
-            with HorizontalScroll(id="timeline"):
+            with HorizontalScroll(id="timeline", classes="timeline"):
                 for i in range(len(TIMELINE)):
                     if i:
                         yield Static("→", classes="arrow")

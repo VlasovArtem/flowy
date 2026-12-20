@@ -156,6 +156,23 @@ class ModelTest(unittest.TestCase):
             got = board_model.timeline({"stage": "release-ready"})
             self.assertEqual([tuple(c) for c in got], cells(5, replaced))
 
+    def test_feature_timeline_steps(self):
+        labels = ["To Do", "Planning", "Decomposition", "In progress", "Release Ready", "Released"]
+        states = ["done", "done", "current", "todo", "todo", "todo"]
+        got = board_model.feature_timeline({"stage": "decomposition"})
+        self.assertEqual([tuple(c) for c in got], list(zip(labels, states)))
+
+    def test_feature_timeline_off_list(self):
+        labels = ["To Do", "Planning", "Decomposition", "In progress", "Release Ready", "Released"]
+        states = ["done", "done", "done", "current", "todo", "todo"]
+        for stage, label in (("closed", "Closed"), ("weird", "weird")):
+            with self.subTest(stage=stage):
+                got = board_model.feature_timeline({"stage": stage})
+                self.assertEqual([tuple(c) for c in got], list(zip([*labels[:3], label, *labels[4:]], states)))
+        with self.subTest(stage=None):
+            got = board_model.feature_timeline({})
+            self.assertEqual([tuple(c) for c in got], list(zip(labels, ["current"] + ["todo"] * 5)))
+
     def test_needs_of_closed_tasks_are_hidden(self):
         hidden, shown = {**need(1), "task": "1"}, {**need(2), "task": "2"}
         only_hidden = state("a", "in-progress", needs=[hidden], tasks=["closed", "todo"])

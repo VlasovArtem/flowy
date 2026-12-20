@@ -22,6 +22,7 @@ BLOCKED_TASK_STAGES = ("failed", "blocked", "stalled")
 INBOX_KINDS = ("plan-review", "question", "failed")
 DEFAULT_STALE_AFTER = timedelta(minutes=30)
 TIMELINE = ["todo", "implementation", "ai-review", "pr-review", "testing", "merged", "released"]
+FEATURE_TIMELINE = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released"]
 LABEL = {"todo": "To Do", "planning": "Planning", "decomposition": "Decomposition",
          "in-progress": "In progress", "implementation": "Implementation", "ai-review": "AI review",
          "pr-review": "PR review", "testing": "Testing", "release-ready": "Release Ready", "merged": "Merged",
@@ -269,6 +270,16 @@ def timeline(task: dict) -> list[tuple[str, str]]:
         # state keeps no history: a PR proves the steps before PR review
         reached = "merged" if stage == "release-ready" else "pr-review" if task.get("pr") else "implementation"
         at = TIMELINE.index(reached)
+        labels[at] = LABEL.get(stage) or str(stage)
+    return [(label, "done" if i < at else "current" if i == at else "todo") for i, label in enumerate(labels)]
+
+
+def feature_timeline(st: dict) -> list[tuple[str, str]]:
+    """timeline() for a feature: a stage off FEATURE_TIMELINE takes the place of In progress. Labels may be raw."""
+    stage = st.get("stage") or "todo"
+    labels = [LABEL[s] for s in FEATURE_TIMELINE]
+    at = FEATURE_TIMELINE.index(stage if stage in FEATURE_TIMELINE else "in-progress")
+    if stage not in FEATURE_TIMELINE:
         labels[at] = LABEL.get(stage) or str(stage)
     return [(label, "done" if i < at else "current" if i == at else "todo") for i, label in enumerate(labels)]
 
