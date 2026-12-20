@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -51,17 +52,39 @@ def event(id_="e-1", type_="blocked", data=None, **extra):
 class EventCase(unittest.TestCase):
     _template = None  # folder holding the class template: `repo` and `feat`
 
+    @classmethod
+    def setUpClass(cls):
+        """The repo and the initialised feature folder, built once per class (ADR 0025)."""
+        super().setUpClass()
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls._template = pathlib.Path(tmp.name)
+        builder = cls()
+        builder._event_paths(cls._template)
+        builder._event_build()
+
     def setUp(self):
-        self.repo_tmp = git_repo()
-        self.addCleanup(self.repo_tmp.cleanup)
-        self.repo = self.repo_tmp.name
-        self.git("checkout", "-q", "-b", BRANCH)
-        self.commit()
+        self.fresh()
+
+    def fresh(self):
+        """This test's own copy of the template."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.dir = pathlib.Path(tmp.name) / "feat"
-        self.dir.mkdir()
+        root = pathlib.Path(tmp.name)
+        shutil.copytree(self._template, root, symlinks=True, dirs_exist_ok=True)
+        self._event_paths(root)
+        self.patch_state(repo=self.repo)  # the only copied value that holds an absolute path
+
+    def _event_paths(self, root):
+        self.repo = str(root / "repo")
+        self.dir = root / "feat"
         self.env = dict(os.environ, FLOWY_NOTIFY="off", FLOWY_STATE_LOCK_TIMEOUT="30")
+
+    def _event_build(self):
+        subprocess.run(["git", "init", "-q", self.repo], check=True)
+        self.git("checkout", "-q", "-b", BRANCH)
+        self.commit()
+        self.dir.mkdir()
         self.ok("init", "--title", "Feat")
         self.ok("task", "1", "stage=implementation", f"branch={BRANCH}")
         self.patch_state(repo=self.repo, github_repo=REPO_NAME)
