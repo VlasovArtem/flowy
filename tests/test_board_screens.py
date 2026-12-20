@@ -447,7 +447,7 @@ class InboxTest(BoardCase):
                                  "Session gone? The board starts a new session and passes the answer in its brief."):
                         self.assertIn(part, shown)
                     self.assertEqual([b.label.plain for b in form.query(Button)],
-                                     ["Jump to session j", "Send answer ⌃s"])
+                                     ["Jump to session j", "Send answer ⏎ ⌃s"])
                     choose(app, label)
                     app.screen.query_one("#note", Input).value = note
                     await settle(pilot)

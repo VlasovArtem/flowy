@@ -121,7 +121,7 @@ class HeaderBar(Vertical):
 class FlowyScreen(Screen):
     """A screen that rebuilds from the app's model when it resumes."""
 
-    BINDINGS = [Binding("f2", "more", "More", show=False)]
+    BINDINGS = [Binding("f2,full_stop", "more", "More", show=False)]
 
     def action_more(self) -> None:
         open_more(self)
