@@ -3,12 +3,16 @@ import json
 import os
 import pathlib
 import subprocess
+import sys
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from tests.board_case import BoardCase
 from tests.helpers import BIN
+
+sys.path.insert(0, str(BIN.parent / "tui"))
+from board_model import format_time, parse_time  # noqa: E402
 
 try:
     from tests.test_board_screens import board, highlight, open_feature, screen_name, settle, workspaces
@@ -70,6 +74,27 @@ class TaskDatesTest(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("unknown task field created", r.stderr)
         self.assertEqual((self.dir / "state.json").read_text(), raw)
+
+
+class TimeFunctionsTest(unittest.TestCase):
+    def test_values(self):
+        naive, offset, zulu = "2026-01-02T03:04:05", "2026-03-04T05:06:07+03:17", "2026-03-05T06:07:08Z"
+        valid = {
+            naive: datetime(2026, 1, 2, 3, 4, 5).astimezone(),
+            offset: datetime(2026, 3, 4, 5, 6, 7, tzinfo=timezone(timedelta(hours=3, minutes=17))),
+            zulu: datetime(2026, 3, 5, 6, 7, 8, tzinfo=timezone.utc),
+        }
+        for value, expected in valid.items():
+            with self.subTest(value=value):
+                parsed = parse_time(value)
+                self.assertEqual(parsed, expected)
+                self.assertIsNotNone(parsed.tzinfo)
+                self.assertEqual(format_time(value), expected.astimezone().strftime("%Y-%m-%d %H:%M:%S"))
+        for value in (None, "", "yesterday", "2026-13-01T00:00:00", 12345, ["2026-01-01"], {},
+                      "0001-01-01T00:00:00+14:00"):
+            with self.subTest(value=value):
+                self.assertIsNone(parse_time(value))
+                self.assertEqual(format_time(value), "-")
 
 
 def local(value):
