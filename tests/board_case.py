@@ -16,10 +16,10 @@ try:
     from screens.feature import FeatureScreen  # noqa: E402
     import textual.app  # noqa: E402
     import textual.pilot  # noqa: E402
-
-    from tests import textual_idle  # noqa: E402
 except ImportError:
     agterm = board = flowy_cleanup = headless = FeatureScreen = textual = textual_idle = None
+else:
+    from tests import textual_idle  # noqa: E402  (outside the guard: a renamed Textual name must raise)
 
 
 def fake_workspace_config(fdir):

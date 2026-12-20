@@ -352,6 +352,7 @@ class InboxTest(BoardCase):
                     await open_row(pilot, key)
                     await self.assert_note(pilot, "answer in session")
                     self.assertEqual(screen_name(pilot.app), "InboxScreen")
+                await settle(pilot)  # a wrong webrev or send would run in a thread worker
                 webrev.assert_not_called()
                 sent.state.assert_not_called()
                 sent.deliver.assert_not_called()
@@ -568,6 +569,7 @@ class InboxTest(BoardCase):
                 await pilot.press("j")
                 await pilot.pause()
                 self.assertEqual(input_value(app, "#note"), "j")
+                await settle(pilot)  # a wrong jump would run in a thread worker
                 jump.assert_not_called()
                 self.assertFalse(app._notifications)
 
@@ -605,6 +607,7 @@ class InboxTest(BoardCase):
                 await pilot.press("escape")
                 await pilot.pause()
                 self.assertEqual(screen_name(app), "InboxScreen")
+                await settle(pilot)  # a wrong send would run in a thread worker
                 sent.state.assert_not_called()
                 sent.deliver.assert_not_called()
 

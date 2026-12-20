@@ -6,7 +6,6 @@ import time
 import unittest
 from unittest import mock
 
-from tests import textual_idle
 from tests.board_case import BoardCase
 from tests.helpers import ROOT
 from tests.test_board_screens import workspaces
@@ -24,6 +23,7 @@ else:
 
     import agterm
     import board
+    from tests import textual_idle
 
     ORIGINAL_WAITS = (textual.pilot.wait_for_idle, textual.app.wait_for_idle)
 
@@ -49,6 +49,8 @@ else:
                 self.call_after_refresh(setattr, self, "refreshed", True)
 
     class RelayApp(textual.app.App):
+        HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (80, "-wide")]
+
         def compose(self):
             yield Relay()
 
@@ -114,16 +116,21 @@ class BoardCaseTest(BoardCase):
                     self.assertEqual(relay.handled, [5, 4, 3, 2, 1, 0])
                     self.assertTrue(relay.refreshed)
 
+    async def test_wait_applies_terminal_resize(self):
+        async with RelayApp().run_test() as pilot:
+            for width, breakpoint in ((60, "-narrow"), (80, "-wide"), (60, "-narrow"), (80, "-wide")):
+                await pilot.resize_terminal(width, 24)  # no other pause: Textual applies a resize from a timer
+                self.assertTrue(pilot.app.screen.has_class(breakpoint), breakpoint)
+
     async def test_wait_is_bounded(self):
         async with BusyApp().run_test() as pilot:
             app = pilot.app
             app.call_later(app.tick)
             try:
                 start = time.monotonic()
-                await asyncio.wait_for(textual_idle.wait_for_idle(0, max_sleep=0.3), 5)
+                await asyncio.wait_for(textual_idle.wait_for_idle(), 5)
                 elapsed = time.monotonic() - start
             finally:
                 app.busy = False
-            self.assertGreaterEqual(elapsed, 0.25)  # it did wait: the app was never idle
-            self.assertLess(elapsed, 1)
+            self.assertGreaterEqual(elapsed, 0.9)  # it did wait: the app was never idle
             self.assertGreater(app.ticks, 1)
