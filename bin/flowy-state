@@ -1704,6 +1704,7 @@ def main():
         elif cmd == "task":
             if not args:
                 die("task <n> key=value ...")
+            new = str(args[0]) not in st["tasks"]
             t = st["tasks"].setdefault(str(args[0]), {"stage": "todo"})
             if t.get("stage") == "closed" and {kv.partition("=")[0] for kv in args[1:]} & {"stage", "pr", "branch"}:
                 print(f"task {args[0]} is closed", file=sys.stderr)
@@ -1734,7 +1735,10 @@ def main():
                     t.pop("issue", None)
                 else:
                     t[k] = v
-            t["updated"] = now()
+            stamp = now()
+            if new:
+                t["created"] = stamp
+            t["updated"] = stamp
         elif cmd == "stall-branch":
             if not args:
                 die("stall-branch <branch> [--session id]")

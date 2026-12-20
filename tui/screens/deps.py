@@ -5,12 +5,13 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import VerticalScroll
-from textual.widgets import Footer, Static
+from textual.widgets import Static
 
 from board_model import LABEL, task_graph
 from theme import DIM, RED
 
 from .base import FeatureScreenBase, HeaderBar
+from .footer import BoardFooter
 
 
 class DepsScreen(FeatureScreenBase):
@@ -21,7 +22,7 @@ class DepsScreen(FeatureScreenBase):
         yield HeaderBar()
         with VerticalScroll():
             yield Static("", id="deps")
-        yield Footer()
+        yield BoardFooter()
 
     def refresh_data(self) -> None:
         self.reload()

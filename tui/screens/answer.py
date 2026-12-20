@@ -7,12 +7,14 @@ import subprocess
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Vertical, VerticalScroll
 from textual.message import Message
 from textual.widget import Widget
 from textual.widgets import Button, DataTable, Input, RadioButton, RadioSet, Static
 
 import agterm
+
+from .confirm import HINT, ButtonRow
 
 
 def record_answer(st: dict, need_id: str, text: str) -> tuple[str | None, str]:
@@ -40,6 +42,7 @@ class AnswerForm(Widget):
     AnswerForm > .body { height: 1fr; }
     AnswerForm > .fixed { dock: bottom; height: auto; }
     AnswerForm .buttons { height: auto; align-horizontal: right; }
+    AnswerForm .hint { width: 100%; text-align: right; color: $text-muted; }
     AnswerForm RadioSet { width: 100%; }
     AnswerForm #sends { height: auto; border: round $panel; padding: 0 1; }
     """
@@ -76,9 +79,11 @@ class AnswerForm(Widget):
             with Vertical(id="sends"):
                 yield Static("", id="preview", markup=False)
                 yield Static(Text(SESSION_GONE))
-        with Horizontal(classes="fixed buttons"):
-            yield Button("Jump to session", id="jump")
-            yield Button("Send answer ⌃s", id="send", variant="primary", disabled=self.sending)
+        with Vertical(classes="fixed"):
+            yield Static(f"Esc list {HINT}", classes="hint")
+            with ButtonRow(classes="buttons"):
+                yield Button("Jump to session j", id="jump")
+                yield Button("Send answer ⌃s", id="send", variant="primary", disabled=self.sending)
 
     def on_mount(self) -> None:
         self.update_preview()

@@ -17,6 +17,7 @@ from board_model import task_order
 
 from .base import orchestrator_session, rich_text, session_cell
 from .close import failure, run_state
+from .confirm import HINT, ButtonRow
 
 VERBS = {"add-task": "ADD-TASK", "revise-plan": "REVISE-PLAN", "retry": "RETRY", "start-task": "START"}
 KINDS = {"add": "add-task", "revise": "revise-plan"}
@@ -77,6 +78,7 @@ class ChangePlanDialog(ModalScreen):
 
     DEFAULT_CSS = """
     ChangePlanDialog { align: center middle; }
+    ChangePlanDialog .hint { width: 100%; text-align: right; color: $text-muted; }
     ChangePlanDialog #tabs { height: auto; }
     ChangePlanDialog #add-mode { margin-right: 2; }
     ChangePlanDialog #add, ChangePlanDialog #revise { height: auto; }
@@ -127,9 +129,11 @@ class ChangePlanDialog(ModalScreen):
                     yield Static("what to change in the plan")
                     yield TextArea(id="text")
                     yield Static(Text(WHAT_HAPPENS.format("revises 1_plan.md")), classes="happens")
-            with Horizontal(classes="fixed buttons"):
-                yield Button("Cancel", id="cancel")
-                yield Button("Send", id="send", variant="primary")
+            with Vertical(classes="fixed"):
+                yield Static(HINT, classes="hint")
+                with ButtonRow(classes="buttons"):
+                    yield Button("Cancel Esc", id="cancel")
+                    yield Button("Send ⌃s", id="send", variant="primary")
 
     def on_mount(self) -> None:
         self.action_mode(self.mode)
@@ -144,6 +148,7 @@ class ChangePlanDialog(ModalScreen):
         happens = NEW_SESSION_HAPPENS if new else WHAT_HAPPENS.format("writes tasks/<n>/0_plan.md")
         self.query_one("#happens", Static).update(Text(happens))
         self.query_one("#send", Button).label = f"Send to {'a new session' if new else 'orchestrator'} ⌃s"
+        self.query_one(ButtonRow).fit()
 
     def on_radio_set_changed(self, _event) -> None:
         self.show_writer()

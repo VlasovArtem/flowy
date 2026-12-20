@@ -446,7 +446,7 @@ class InboxTest(BoardCase):
                                  "Session gone? The board starts a new session and passes the answer in its brief."):
                         self.assertIn(part, shown)
                     self.assertEqual([b.label.plain for b in form.query(Button)],
-                                     ["Jump to session", "Send answer ⌃s"])
+                                     ["Jump to session j", "Send answer ⌃s"])
                     choose(app, label)
                     app.screen.query_one("#note", Input).value = note
                     await settle(pilot)
@@ -889,7 +889,7 @@ class ScreensTest(BoardCase):
                 await pilot.pause()
                 self.assertEqual(workspace_names(app), ["alpha", "beta"])
 
-    async def test_workspace_screen_groups_and_hidden(self):
+    async def test_workspace_screen_list_and_hidden(self):
         tasks = {"1": {"stage": "merged"}, "2": {"stage": "released"}, "3": {"stage": "todo"},
                  "4": {"stage": "release-ready"}}
         spec = {"alpha": {
@@ -906,11 +906,7 @@ class ScreensTest(BoardCase):
                 app = pilot.app
                 await pilot.press("enter")
                 await pilot.pause()
-                self.assertEqual(keys(app), ["g:blocked", "f:stuck", "g:processing", "f:proc",
-                                             "g:open", "f:open", "g:ready", "f:ready"])
-                for group, heading in (("blocked", "◆ BLOCKED (1)"), ("processing", "▶ PROCESSING (1)"),
-                                       ("open", "○ OPEN (1)"), ("ready", "✓ READY (1)")):
-                    self.assertEqual(heading_text(app, f"g:{group}").plain.strip(), heading)
+                self.assertEqual(keys(app), ["f:open", "f:proc", "f:ready", "f:stuck"])  # undated: by name
                 self.assertEqual(cell(app, "f:proc", TASKS).plain, "2/4")
                 await pilot.press("h")
                 await pilot.pause()
@@ -1091,37 +1087,49 @@ class ScreensTest(BoardCase):
                 self.assertEqual(cell(pilot.app, "f:unseen", SESSION).plain, "-")
 
     async def test_group_headings_are_not_selectable(self):
-        spec = {"alpha": {"stuck": {"stage": "in-progress", "needs": [need()]},
-                          "proc": {"stage": "in-progress"}}}
-        with workspaces(spec):
+        with workspaces({"alpha": {"feat": {"tasks": {"1": {"stage": "failed"}, "2": {"stage": "todo"}}}}}):
             async with board.Board().run_test() as pilot:
-                await settle(pilot)
-                app = pilot.app
-                await pilot.press("enter")
+                await open_feature(pilot)
                 await pilot.pause()
+                app = pilot.app
 
                 def selected():
                     return app.screen.current_key()
 
-                self.assertEqual(selected(), "f:stuck")
-                for key, expected in (("up", "f:stuck"), ("down", "f:proc"), ("down", "f:proc"),
-                                      ("up", "f:stuck"), ("pagedown", "f:proc"), ("pageup", "f:stuck"),
-                                      ("ctrl+end", "f:proc"), ("ctrl+home", "f:stuck")):
+                self.assertEqual(len([k for k in keys(app) if k.startswith("g:") and not k.startswith("g:hint:")]), 2)
+                self.assertEqual(selected(), "t:1")
+                for key, expected in (("up", "t:1"), ("down", "t:2"), ("down", "t:2"),
+                                      ("up", "t:1"), ("pagedown", "t:2"), ("pageup", "t:1"),
+                                      ("ctrl+end", "t:2"), ("ctrl+home", "t:1")):
                     await pilot.press(key)
                     self.assertEqual(selected(), expected, key)
                 app.clear_notifications()
-                # y 0 is the column header, y 3 the PROCESSING heading, y 4 its feature
-                for _ in range(2):
-                    await pilot.click(DataTable, offset=(2, 3))
-                    await settle(pilot)
-                    self.assertEqual(selected(), "f:stuck")
-                self.assertEqual(list(app._notifications), [])
-                await pilot.click(DataTable, offset=(2, 4))
+                t = table(app)
+                above = sum(row.height for row in t.ordered_rows[:t.get_row_index("t:2")])
+                await pilot.click(DataTable, offset=(2, t.header_height + above))
                 await settle(pilot)
-                self.assertEqual(selected(), "f:proc")
+                self.assertEqual(screen_name(app), "TaskScreen")
+                self.assertEqual(app.screen.n, "2")
+                await pilot.press("escape")
+                await settle(pilot)
+                self.assertEqual(selected(), "t:2")
                 await pilot.press("g")
                 await settle(pilot)
-                self.assertEqual(selected(), "f:proc")
+                self.assertEqual(selected(), "t:2")
+
+    async def test_group_heading_click_is_ignored(self):
+        with workspaces({"alpha": {"feat": {"tasks": {"1": {"stage": "failed"}}}}}):
+            async with board.Board().run_test() as pilot:
+                await open_inbox(pilot)
+                app = pilot.app
+                self.assertEqual(keys(app), ["g:failed", "t:feat:1"])
+                app.clear_notifications()
+                for _ in range(2):  # the Inbox shows no column header: y 0 is the heading
+                    await pilot.click(DataTable, offset=(2, 0))
+                    await settle(pilot)
+                    self.assertEqual(screen_name(app), "InboxScreen")
+                    self.assertEqual(app.screen.current_key(), "t:feat:1")
+                self.assertEqual(list(app._notifications), [])
 
     # ---------- Feature screen ----------
     async def test_feature_screen_header_and_groups(self):
@@ -1606,7 +1614,7 @@ class ScreensTest(BoardCase):
                 self.assertEqual(screen_name(app), "ConfirmDialog")
                 self.assertIn("Release ship?", static_text(app))
                 flowy.state.assert_not_called()
-                next(b for b in app.screen.query(Button) if b.label.plain == "Release").press()
+                next(b for b in app.screen.query(Button) if b.label.plain == "Release ⌃s").press()
                 await settle(pilot)
                 self.assertEqual(screen_name(app), "WorkspaceScreen")
                 self.assertEqual([c.args for c in flowy.state.call_args_list],
@@ -1658,8 +1666,9 @@ class ScreensTest(BoardCase):
                 panel = app.screen.query_one("#detail", Static)
                 shown = region_text(app, panel.region)
                 lines = [line.strip() for line in shown.splitlines() if line.strip().strip("─")]
-                self.assertEqual(len(lines), 1, lines)
-                self.assertRegex(lines[0], r"^● INBOX 3  task 2 asks: first question .*… · i answer$")
+                self.assertEqual(len(lines), 2, lines)
+                self.assertEqual(lines[0], "#2 · Created at - · Updated at -")
+                self.assertRegex(lines[1], r"^● INBOX 3  task 2 asks: first question .*… · i answer$")
                 self.assertNotIn("second question", screen_text(app))
 
     async def test_feature_short_screen_hint(self):
@@ -1976,20 +1985,14 @@ class DesignTest(BoardCase):
     async def test_group_headings_glyph_count(self):
         tasks = {"1": {"stage": "failed"}, "2": {"stage": "todo"}, "3": {"stage": "merged"}}
         # a failed task makes its feature blocked
-        features = {"stuck": {"stage": "in-progress", "tasks": tasks},
-                    "proc-a": {"stage": "in-progress"}, "proc-b": {"stage": "in-progress"},
-                    "idle": {"stage": "todo"}, "shippable": {"stage": "release-ready"}}
-        red, green, yellow, plain = "#ff7b72", "#7ee787", "#e3b341", "#d6d9de"
+        features = {"stuck": {"stage": "in-progress", "tasks": tasks}}
+        red, green, yellow = "#ff7b72", "#7ee787", "#e3b341"
         with workspaces({"alpha": features}):
             async with board.Board().run_test(size=(143, 34)) as pilot:
                 await settle(pilot)
                 app = pilot.app
                 await pilot.press("enter")
                 await pilot.pause()
-                self.assert_headings(app, {"g:blocked": ("◆ BLOCKED (1)", red),
-                                           "g:processing": ("▶ PROCESSING (2)", green),
-                                           "g:open": ("○ OPEN (1)", plain),
-                                           "g:ready": ("✓ READY (1)", yellow)})
                 await highlight(pilot, "f:stuck")
                 await pilot.press("enter")
                 await pilot.pause()
@@ -2006,10 +2009,7 @@ class DesignTest(BoardCase):
                 text = heading_text(app, key)
                 self.assertEqual(text.plain.strip(), title)
                 self.assertIn(title, shown)  # nothing is cut off
-                if colour == "#d6d9de":  # the foreground, set or inherited
-                    self.assertLessEqual(colours(text), {colour})
-                else:
-                    self.assertEqual(colours(text), {colour})
+                self.assertEqual(colours(text), {colour})
 
     async def test_money_and_titles_fit(self):
         long = "word " * 40
@@ -2139,7 +2139,7 @@ class DesignTest(BoardCase):
         spec = {"alpha": {"feat": {"stage": "in-progress", "tasks": {"1": {"stage": "todo"}}}}}
         dry = state_result("".join(f"gh issue close {n} -R owner/repo\n" for n in range(40)) + "expect abc\n")
         failed = state_result("".join(f"FAILED gh issue close {n}\n" for n in range(20)), code=1)
-        for size in ((143, 34), (100, 30)):
+        for size in ((143, 34), (100, 30), (40, 20)):
             release = threading.Event()
 
             def run_state(fdir, *args, **kwargs):
@@ -2157,6 +2157,8 @@ class DesignTest(BoardCase):
                     app = pilot.app
                     for selector in ("#busy", "#error-box"):  # no blank rows while there is nothing to show
                         self.assertEqual(app.screen.query_one(selector).region.height, 0, selector)
+                    preview = app.screen.query_one(".body")
+                    self.assertGreaterEqual(preview.region.height, 5, "the preview of the actions")
                     await pilot.press("ctrl+s")
                     await pilot.pause()
                     try:
@@ -2170,6 +2172,7 @@ class DesignTest(BoardCase):
                     self.assertIn("FAILED gh issue close 0", region_text(app, app.screen.region))
                     box = error.parent
                     self.assertTrue(fully_visible(app, box), f"failure at {box.region}")
+                    self.assertGreaterEqual(preview.region.height, 3, "the preview under the error")
                     box.scroll_end(animate=False, immediate=True)
                     await pilot.pause()
                     self.assertIn("FAILED gh issue close 19", region_text(app, box.region))

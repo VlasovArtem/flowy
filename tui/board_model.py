@@ -137,6 +137,23 @@ def feature_group(st: dict) -> str:
     return "ready" if stage == "release-ready" else "open"
 
 
+def creation_order(features: list[dict]) -> list[dict]:
+    """The features newest creation first, ties by name; those without a usable `created` last, by name."""
+    def timestamp(value) -> float | None:  # a naive time is local
+        if not isinstance(value, str):
+            return None
+        try:
+            return datetime.fromisoformat(value.strip().replace("Z", "+00:00")).timestamp()
+        except (ValueError, OverflowError, OSError):
+            return None
+
+    def key(st: dict) -> tuple:
+        created = timestamp(st.get("created"))
+        return (created is None, -(created or 0), st["feature"])
+
+    return sorted(features, key=key)
+
+
 def workspace_counts(features: list[dict]) -> dict:
     """Features per group, total cost and inbox size (needs and failed, blocked or stalled tasks)."""
     counts = {"blocked": 0, "processing": 0, "open": 0, "ready": 0, "cost": 0.0, "inbox": 0}
@@ -184,6 +201,22 @@ def _age_exceeds(updated, threshold: timedelta, now: datetime | None) -> bool:
     elif ts.tzinfo is not None and now.tzinfo is None:
         now = now.astimezone()
     return now - ts > threshold
+
+
+def parse_time(value) -> datetime | None:
+    """A state.json timestamp as a timezone-aware datetime (naive input is local); None when missing or invalid."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value.strip().replace("Z", "+00:00")).astimezone()
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def format_time(value) -> str:
+    """A state.json timestamp as local 'YYYY-MM-DD HH:MM:SS'; "-" when missing or invalid."""
+    ts = parse_time(value)
+    return "-" if ts is None else ts.strftime("%Y-%m-%d %H:%M:%S")
 
 
 def task_is_stale(task: dict, live: dict[str, dict], complete: bool, threshold: timedelta,

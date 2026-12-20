@@ -7,7 +7,7 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.widgets import Footer, Input, Static
+from textual.widgets import Input, Static
 
 from board_links import esc
 from board_model import (BLOCKED_TASK_STAGES, LABEL, budget_line, feature_group, open_needs, task_order,
@@ -15,6 +15,7 @@ from board_model import (BLOCKED_TASK_STAGES, LABEL, budget_line, feature_group,
 from theme import DIM, GREEN, RED, YELLOW
 
 from .base import BoardScreen, BoardTable, HeaderBar, rich_text
+from .footer import BoardFooter
 from .inbox import InboxScreen
 from .workspace import WorkspaceScreen
 
@@ -73,7 +74,7 @@ class WorkspacesScreen(BoardScreen):
                 yield box
             with VerticalScroll(id="panel"):
                 yield Static("", id="side")
-        yield Footer()
+        yield BoardFooter()
 
     def waiting(self, ws: dict) -> list[str]:
         """A markup line per item of the workspace's inbox, by the rule of workspace_counts."""

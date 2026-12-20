@@ -2,8 +2,8 @@
 
 Reads features/*/state.json (written by the agents through ~/git/flowy/bin/flowy-state),
 the cost snapshots, and the live agterm tree, again every 5 s. The Workspaces screen counts
-features per workspace; Enter opens a Workspace screen with its features grouped Blocked /
-Processing / Open / Ready, where f (or j) jumps to a feature's orchestrator session. File
+features per workspace; Enter opens a Workspace screen with its features in one list, newest
+first, where f (or j) jumps to a feature's orchestrator session. File
 views open as agterm overlays on this session. Every 10 s a background worker syncs each
 active feature's stages with its repo's pull requests. Every `cleanup.interval_minutes` another
 worker runs `flowy-state cleanup --auto` for the features with something left to clean.

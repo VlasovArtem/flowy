@@ -12,23 +12,25 @@ from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Grid, ItemGrid
-from textual.widgets import Footer, Static
+from textual.widgets import Static
 
 import agterm
 import board_links
 import board_sync
 import flowy_cleanup
 from board_links import esc
-from board_model import (DEFAULT_STALE_AFTER, LABEL, feature_group, feature_header, needs_for, open_needs,
-                         stage_cell, task_graph, task_group, task_order)
+from board_model import (DEFAULT_STALE_AFTER, LABEL, feature_group, feature_header, format_time, needs_for,
+                         open_needs, stage_cell, task_graph, task_group, task_order)
 from theme import DIM, GREEN, RED, YELLOW
 
-from .base import (GROUP_COLOR, BoardScreen, FeatureScreenBase, GroupedTable, HeaderBar, group_heading,
+from .actions import ActionsDialog
+from .base import (GROUP_COLOR, BoardScreen, ClickAction, FeatureScreenBase, GroupedTable, HeaderBar, group_heading,
                    orchestrator_session, repo_name, rich_text, session_cell)
 from .change_plan import ChangePlanDialog, has_number, report, send_request
 from .cleanup import NOT_WRITTEN, CleanupDialog
 from .close import TIMEOUT, CloseDialog, failure, run_state
 from .deps import DepsScreen
+from .footer import BoardFooter
 from .task import TaskScreen
 
 GROUPS = {"failed": ("✕", "FAILED / ◆ BLOCKED / ⧖ STALLED", RED), "active": ("▶", "ACTIVE", GREEN),
@@ -139,11 +141,12 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
     COLUMNS = ("", "#", "Task", "Stage", "Deps", "Ready", "PR", "Issue", "Session", "Cleanup")
     TITLE_COLUMN = 2
     CSS = f"""
-    FeatureScreen #title, FeatureScreen #hint, FeatureScreen #cleanup-settings {{ height: auto; padding: 0 1; }}
+    FeatureScreen #title, FeatureScreen #cleanup-settings {{ height: auto; padding: 0 1; }}
     #card {{ grid-size: 4; grid-columns: 14 1fr 14 1fr; grid-rows: 1; height: auto; margin: 0 1; padding: 0 1;
         border: round $panel; }}
     #chips {{ height: auto; padding: 0 1; }}
     #chips > Static {{ width: auto; padding: 0 1; border: round $panel; }}
+    FeatureScreen #hint {{ height: 1; padding: 0 1; text-wrap: nowrap; text-overflow: ellipsis; }}
     #change {{ height: auto; margin: 0 1; padding: 0 1; border: round {GREEN}; }}
     """
     BINDINGS = [
@@ -168,6 +171,7 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         Binding("c", "cleanup", "Cleanup", show=False),
         Binding("L", "view_log", "Cleanup log", show=False),
         Binding("q", "app.quit", "Quit", show=False),
+        Binding("m", "actions", "Actions", show=False),
     ]
 
     BUSY_RETRY = 5.0  # seconds before `--status` is tried again while another cleanup holds the feature
@@ -188,14 +192,15 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
                 yield Static(rich_text(f"[{DIM}]{name}[/]"))
                 yield Static("", id=f"card-{name}")
         with ItemGrid(id="chips", min_column_width=27):
+            actions = self.key_actions()
             for key, label in CHIPS:
-                yield Static(rich_text(f"[b]{key}[/] {label}"))
-        yield Static(Text(HINT), id="hint")
+                yield ClickAction(actions[key], rich_text(f"[b]{key}[/] {label}"))
+        yield ClickAction("actions", Text(f"m Actions · {HINT}"), id="hint")
         yield Static("", id="cleanup-settings", markup=False)
         yield GroupedTable("Open task")
         yield Static("", id="detail")
         yield Static("", id="change", markup=False)
-        yield Footer()
+        yield BoardFooter()
 
     def refresh_data(self) -> None:
         self.reload()
@@ -253,13 +258,15 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         self.refresh_cleanup_status()
 
     def fit_card(self) -> None:
-        """On a narrow terminal the one-column card drops its last pairs, so the task table keeps its rows:
-        cleanup and updated, and phase too when the terminal is also short."""
+        """On a narrow terminal the one-column card drops pairs, so the task table keeps its rows:
+        cleanup and updated, and phase, tasks and cost too when the terminal is also short."""
         narrow = self.app.has_class("-narrow")
-        dropped = 0 if not narrow else 6 if self.app.size.height < SHORT else 4  # widgets: a label and a value each
+        dropped = set() if not narrow else {"cleanup", "updated"}
+        if narrow and self.app.size.height < SHORT:
+            dropped |= {"phase", "tasks", "cost"}
         cells = self.query_one("#card").children
         for i, widget in enumerate(cells):
-            widget.display = i < len(cells) - dropped
+            widget.display = CARD[i // 2] not in dropped  # widgets: a label and a value each
 
     def show_change(self) -> None:
         box = self.query_one("#change", Static)
@@ -337,11 +344,19 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
     def update_panel(self) -> None:
         needs = open_needs(self.st)
         lines = [] if self.st.get("tasks") else [Text("No tasks yet.")]
+        if cur := self.current():
+            lines.append(self.dates_line(*cur))
         if needs:
             lines.append(self.inbox_line(needs))
         panel = self.query_one("#detail", Static)
         panel.update(Text("\n").join(lines))
         panel.display = bool(lines)
+
+    def dates_line(self, n: str, task: dict) -> Text:
+        """The selected task's dates: one line, or one per date on a narrow terminal."""
+        sep = "\n" if self.app.has_class("-narrow") else " · "
+        return Text(f"#{n} · Created at {format_time(task.get('created'))}{sep}"
+                    f"Updated at {format_time(task.get('updated'))}")
 
     def inbox_line(self, needs: list[dict]) -> Text:
         """One line: the count, the first question shortened to what is left, and the answer key."""
@@ -355,6 +370,18 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         return Text.assemble(head, question, tail)
 
     # ---------- actions ----------
+    def key_actions(self) -> dict[str, str]:
+        return {b.key: b.action for b in self.BINDINGS}
+
+    def action_actions(self) -> None:
+        actions = self.key_actions()
+
+        async def chosen(action: str | None) -> None:
+            if action:
+                await self.run_action(action)
+
+        self.app.push_screen(ActionsDialog([(key, label, actions[key]) for key, label in CHIPS]), chosen)
+
     def action_open(self) -> None:
         cur = self.current()
         if cur:

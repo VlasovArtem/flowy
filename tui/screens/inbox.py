@@ -12,7 +12,7 @@ from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.widgets import DataTable, Footer, Static
+from textual.widgets import DataTable, Static
 
 import agterm
 from board_links import esc
@@ -23,6 +23,7 @@ from .answer import AnswerForm, record_answer
 from .base import (BoardScreen, GroupedTable, HeaderBar, group_heading, orchestrator_session, rich_text,
                    session_cell)
 from .feature import FeatureScreen
+from .footer import BoardFooter
 
 GROUPS = {"plan-review": ("▣", "PLAN REVIEWS", BLUE), "question": ("?", "QUESTIONS", YELLOW),
           "failed": ("✕", "FAILED TASKS", RED)}
@@ -95,7 +96,7 @@ class InboxScreen(BoardScreen):
             with Vertical(id="inbox-right"):
                 with VerticalScroll(id="inbox-info"):
                     yield Static("", id="side")
-        yield Footer()
+        yield BoardFooter()
 
     def refresh_data(self) -> None:
         items = inbox_items([st for st in self.app.features if st["_ws"] == self.ws])

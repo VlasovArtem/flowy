@@ -12,21 +12,22 @@ from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, HorizontalScroll, VerticalScroll
-from textual.widgets import Footer, OptionList, Static
+from textual.containers import Horizontal, HorizontalScroll, Vertical, VerticalScroll
+from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
 
 import agterm
 import board_links
 import headless
 from board_links import esc
-from board_model import DEFAULT_STALE_AFTER, LABEL, TIMELINE, task_cost, task_graph, task_is_stale, timeline
+from board_model import DEFAULT_STALE_AFTER, LABEL, TIMELINE, format_time, task_cost, task_graph, task_is_stale, timeline
 from theme import BLUE, DIM, GREEN, YELLOW
 
-from .base import FeatureScreenBase, HeaderBar, repo_name, rich_text, session_cell
+from .base import ClickAction, FeatureScreenBase, HeaderBar, repo_name, rich_text, session_cell
 from .change_plan import has_number, record_request, report, send_request
 from .close import CloseDialog, fresh_tasks
 from .confirm import ConfirmDialog
+from .footer import BoardFooter
 from .start import REFUSED, StartDialog
 
 FILES = {"p": ("0_plan.md", "plan"), "r": ("review.md", "review"), "o": ("result.md", "result"),
@@ -97,12 +98,16 @@ class TaskScreen(FeatureScreenBase):
                     yield Static("", classes="step")
             with Horizontal(id="boxes"):
                 yield Static("", id="facts")
-                yield Static("", id="files")
+                with Vertical(id="files"):
+                    yield Static(rich_text(f"[b {DIM}]FILES[/]"))
+                    for key, (name, _title) in FILES.items():
+                        yield ClickAction(f"view('{name}')", rich_text(f"[b]{key}[/]  {name}"))
+                    yield ClickAction("diff", id="diff-line")
             yield Static("", id="deps_text")
             yield OptionList(id="deps")
             yield Static("", id="note")
             yield Static("", id="next")
-        yield Footer()
+        yield BoardFooter()
 
     def _task_dir(self) -> pathlib.Path:
         return self.st["_dir"] / "tasks" / self.n
@@ -125,9 +130,7 @@ class TaskScreen(FeatureScreenBase):
             widget.update(text)
             widget.set_class(state == "current", "-now")
         self.box("#facts", self.facts(task))
-        self.box("#files", [f"[b {DIM}]FILES[/]",
-                            *(f"[b]{key}[/]  {name}" for key, (name, _title) in FILES.items()),
-                            f"[b]d[/]  diff [{DIM}]· origin/{esc(task.get('base') or 'master')}…branch[/]"])
+        self.box("#diff-line", [f"[b]d[/]  diff [{DIM}]· origin/{esc(task.get('base') or 'master')}…branch[/]"])
         self.show_deps()
         note = self.query_one("#note", Static)
         note.display = bool(task.get("note"))
@@ -191,12 +194,13 @@ class TaskScreen(FeatureScreenBase):
         cost = task_cost(self._task_dir())
         values = {"PR": pr, "issue": issue, "branch": esc(task.get("branch") or "-"),
                   "base": esc(task.get("base") or "-"), "worktree": self.worktree_cell(task), "session": session,
-                  "updated": esc(task.get("updated") or "-"), "cost": "-" if cost is None else f"${cost:.2f}"}
+                  "Created at": format_time(task.get("created")),
+                  "Updated at": format_time(task.get("updated")), "cost": "-" if cost is None else f"${cost:.2f}"}
         if self._open_start:
             values["request"] = "start requested"
         if (status := headless.headless_status(self._task_dir())) is not None:
             values["headless"] = esc(status)
-        return [f"[{DIM}]{label:<9}[/]{value}" for label, value in values.items()]
+        return [f"[{DIM}]{label:<11}[/]{value}" for label, value in values.items()]
 
     @staticmethod
     def worktree_cell(task: dict) -> str:
@@ -231,12 +235,15 @@ class TaskScreen(FeatureScreenBase):
                                 [task["worktree"], "The branch is kept."], "clear", force=False)
 
     def _confirm_clear(self, title: str, lines: list[str], label: str, force: bool) -> None:
+        # the force dialog opens by itself: a held or repeated ctrl+s from the first one must not confirm it
+        key = "ctrl+f" if force else "ctrl+s"
+
         def chosen(confirmed: bool | None) -> None:
             if confirmed and not self._clearing:
                 self._clearing = True
                 self._clear_worktree(self.st, force)
 
-        self.app.push_screen(ConfirmDialog(title, lines, label), chosen)
+        self.app.push_screen(ConfirmDialog(title, lines, label, key), chosen)
 
     @work(thread=True)
     def _clear_worktree(self, st: dict, force: bool) -> None:
@@ -264,7 +271,7 @@ class TaskScreen(FeatureScreenBase):
             self._confirm_clear(f"{title}. Force remove?",
                                 [self.task().get("worktree") or "", *([reason] if reason else []),
                                  "Uncommitted changes are lost."],
-                                "force remove", force=True)
+                                "Force remove", force=True)
         else:
             self.warn(f"worktree not cleared: {output or f'exit {done.returncode}'}", "error")
 

@@ -37,6 +37,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0031](0031-safe-and-automatic-feature-cleanup.md) | Delete only what the merged PR contains, and let the board clean automatically on opt-in | Accepted | structure |
 | [0032](0032-event-driven-task-coordinator.md) | Run each task with a scripted, event-driven coordinator and remove flowy-msg | Superseded in part by 0033 | structure |
 | [0033](0033-own-action-processes-and-continue-scripted-tasks.md) | Own action processes through locks, and continue a scripted task from its interrupted actions | Accepted | structure |
+| [0034](0034-task-creation-time.md) | Record task creation time at first registration | Accepted | structure |
 
 ## Cost levers, by expected effect
 

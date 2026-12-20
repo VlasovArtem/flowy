@@ -1,0 +1,105 @@
+"""The Workspace screen's order: newest creation first (AC-5)."""
+import shutil
+import unittest
+from datetime import datetime, timedelta, timezone
+
+from tests.board_case import BoardCase, board
+from tests.helpers import write
+from tests.test_board_screens import (STAGE, cell, highlight, keys, need, screen_name, settle, static_text,
+                                      workspaces)
+
+# one instant, written naive (local time), with a foreign offset and as UTC "Z"
+INSTANT = datetime(2026, 3, 10, 12, 0)
+AWARE = INSTANT.astimezone()
+
+
+def offset(moment, hours=5):
+    return moment.astimezone(timezone(timedelta(hours=hours))).isoformat()
+
+
+def zulu(moment):
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+SPEC = {
+    # an old feature updated just now stays at its creation place
+    "old-updated": {"stage": "in-progress", "created": "2025-01-01T00:00:00Z", "updated": "2026-12-19T00:00:00Z"},
+    "newest": {"stage": "todo", "created": "2026-06-01T00:00:00Z"},
+    # equal instants in three notations: ties go by name
+    "tie-c": {"stage": "planning", "created": zulu(AWARE)},
+    "tie-a": {"stage": "decomposition", "created": INSTANT.isoformat()},
+    "tie-b": {"stage": "release-ready", "created": offset(AWARE)},
+    # one minute either side of the instant, in the other notations
+    "after-tie": {"stage": "in-progress", "created": offset(AWARE + timedelta(minutes=1), hours=-7),
+                  "needs": [need()]},
+    "before-tie": {"stage": "todo", "created": (INSTANT - timedelta(minutes=1)).isoformat()},
+    "shipped": {"stage": "released", "created": "2026-07-01T00:00:00Z"},
+    "dropped": {"stage": "closed", "created": "2025-06-01T00:00:00Z"},
+    "undated-d": {"stage": "todo"},
+    "undated-b": {"stage": "todo", "created": "yesterday"},
+    "undated-c": {"stage": "todo", "created": 20260101},
+    "undated-a": {"stage": "todo", "created": None},
+}
+VISIBLE = ["newest", "after-tie", "tie-a", "tie-b", "tie-c", "before-tie", "old-updated",
+           "undated-a", "undated-b", "undated-c", "undated-d"]
+ALL = ["shipped", "newest", "after-tie", "tie-a", "tie-b", "tie-c", "before-tie", "dropped", "old-updated",
+       "undated-a", "undated-b", "undated-c", "undated-d"]
+
+
+def rows(names):
+    return [f"f:{name}" for name in names]
+
+
+@unittest.skipIf(board is None, "textual is not installed")
+class OrderTest(BoardCase):
+    async def test_workspace_creation_order(self):
+        with workspaces({"alpha": SPEC}):
+            async with board.Board().run_test(size=(160, 40)) as pilot:
+                await settle(pilot)
+                app = pilot.app
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertEqual(screen_name(app), "WorkspaceScreen")
+                self.assertEqual(keys(app), rows(VISIBLE))  # exact keys: no g: heading rows
+                self.assertEqual(app.screen.current_key(), "f:newest")
+                for name, stage in (("newest", "To Do"), ("after-tie", "In progress"), ("tie-b", "Release Ready")):
+                    self.assertEqual(cell(app, f"f:{name}", STAGE).plain, stage, name)
+                self.assertIn("●", cell(app, "f:after-tie", 0).plain)
+                self.assertNotIn("●", cell(app, "f:newest", 0).plain)
+                await pilot.press("h")
+                await pilot.pause()
+                self.assertEqual(keys(app), rows(ALL))
+                self.assertEqual(cell(app, "f:shipped", STAGE).plain, "Released")
+                self.assertEqual(cell(app, "f:dropped", STAGE).plain, "Closed")
+                await pilot.press("h")
+                await pilot.pause()
+                self.assertEqual(keys(app), rows(VISIBLE))
+
+    async def test_workspace_refresh_selection(self):
+        spec = {"alpha": {"first": {"created": "2026-01-01T00:00:00Z"},
+                          "second": {"created": "2026-02-01T00:00:00Z"}}}
+        with workspaces(spec) as root:
+            async with board.Board().run_test(size=(160, 40)) as pilot:
+                await settle(pilot)
+                app = pilot.app
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertEqual(keys(app), rows(["second", "first"]))
+                await highlight(pilot, "f:first")
+                write(root, "alpha/features/third/state.json",
+                      '{"feature": "third", "stage": "todo", "created": "2026-03-01T00:00:00Z"}')
+                await pilot.press("g")
+                await settle(pilot)
+                self.assertEqual(keys(app), rows(["third", "second", "first"]))
+                self.assertEqual(app.screen.current_key(), "f:first")
+                self.assertNotIn("No features yet", static_text(app))
+                shutil.rmtree(root / "alpha" / "features")
+                await pilot.press("g")
+                await settle(pilot)
+                self.assertEqual(keys(app), [])
+                self.assertIn("No features yet. flowy-feature creates them in workspaces/alpha/features",
+                              static_text(app))
+
+
+if __name__ == "__main__":
+    unittest.main()
