@@ -37,6 +37,7 @@ _flowy() {
     'doctor:check tools, agent accounts, hooks and workspaces'
     'resume:resume a saved feature in an available agent'
     'features:list active features in this workspace'
+    'tick:advance the tasks of a feature that have an active flow'
     'runtime:agterm or harness'
     'report:findings per stage and lens across features'
     'doc-review:how the developer reviews a plan or ADR'
@@ -83,6 +84,8 @@ _flowy() {
         '--orchestrator-agent=[select the planning account]:account:_flowy_resume_agents' \
         '--dry-run[preview without contacting providers]' '--list-agents[list account selectors]' \
         '1:active feature:_flowy_features' ;;
+    tick)
+      (( CURRENT == 3 )) && _flowy_features ;;
     upgrade-notes)
       _arguments '--from[start version (exclusive)]:version:' '--to[end version (inclusive)]:version:' ;;
     report)

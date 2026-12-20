@@ -276,7 +276,7 @@ class TickTest(Fixture, unittest.TestCase):
     def test_failures_reach_end(self):
         major = ["review-done", {"findings": [FINDING]}]
         cases = {
-            "checks": ({"check": [["checks-failed", {"failed": ["unit"]}]]}, "failed", "validation limit"),
+            "checks": ({"gate": [["checks-failed", {"failed": ["unit"]}]]}, "failed", "validation limit"),
             "verify": ({"review": [major], "fix": [["fixed", {"unresolved": ["f1"]}]]}, "blocked", "review limit"),
             "ship": ({"ship": [["blocked", {"text": "no PR URL", "cause": "metadata"}]]}, "blocked", "no PR URL"),
             "ci": ({"ci": [["ci-failed", {"text": "boom"}]]}, "failed", "validation limit"),
