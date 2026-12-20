@@ -6,6 +6,11 @@
       valid one. Prints `RECORDED <event id> <type>`, or `NOT-OPEN`, `ALREADY-CLAIMED` or `STOPPED` (the action
       was closed meanwhile; nothing is recorded), all exit 0. Exit 1: the state lock stayed busy, or the event
       was refused or could not be written. Exit 2: bad arguments, spec or task.
+  flowy-action recover <feature dir> [<n>]
+      Repair what dead launchers left. Prints `LAUNCH <n> <action>` for an open action without a claim. For a
+      claimed one whose launcher is gone it stops the process and, when the action is still open and has no
+      event, records its result or `agent-exited` with `recovered: true` (`RECORDED`); else `STOPPED` when
+      there was a process. `UNPROVEN <n> <action> pgid=<id>`: a group without its leader is left alone, exit 1.
 
 The spec is a JSON object, written by the caller outside .run/actions: either `argv`, or `provider`, `model`,
 `effort`, `brief` (a file) and `allow` (claude only); both take `cwd`, `grace` (0-600 s), `role` and `name`.
@@ -16,8 +21,9 @@ sys.dont_write_bytecode = True
 BIN = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))  # python3 -I does not add it
 import flowy_events, flowy_flow  # noqa: E402
-from flowy_actions import (ActionError, boot_id, claim, has_exited, is_open, read_result,  # noqa: E402
-                           signal_group, start_time, write_atomic)
+from flowy_actions import (ActionError, action_dir, action_folders, boot_id, claim, group_state,  # noqa: E402
+                           has_exited, is_open, lock_claim, process_record, read_result, read_small, read_task,
+                           signal_group, start_time, state_lock, write_atomic)
 
 ADAPTERS = BIN.parent / "adapters" / "agents"
 COMMON_KEYS = {"cwd", "grace", "role", "name"}
@@ -25,6 +31,7 @@ PROVIDER_KEYS = {"provider", "model", "effort", "brief", "allow"}
 NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,60}")
 POLL = 0.2
 STOP_WAIT = 5
+READY_WAIT = 30
 
 
 def load_spec(path):
@@ -161,6 +168,16 @@ def start_wrapper(folder, command, env, cwd):
                                 start_new_session=True)
 
 
+def wait_ready(wrapper, folder):
+    """True once proc.json exists. `go` is sent only then, so a missing proc.json proves no agent started."""
+    end = time.monotonic() + READY_WAIT
+    while not (folder / "proc.json").exists():
+        if has_exited(wrapper.pid) or time.monotonic() >= end:
+            return False
+        time.sleep(0.02)
+    return True
+
+
 def go(wrapper):
     try:
         wrapper.stdin.write(b"go\n")
@@ -231,7 +248,7 @@ class Result:
         r = state_event(self.fdir, "--check", event)
         if r.returncode == 0:
             self.accepted, self.pending = self.pending, None
-            write_atomic(self.held["folder"] / "accepted.json", json.dumps(self.accepted))
+            write_atomic(self.held["folder"] / "accepted.json", flowy_events.dumps(self.accepted))
         elif refused(r):
             self.pending = None
         else:  # lock busy, or flowy-state failed: not known yet
@@ -297,8 +314,8 @@ def refused(r):
 
 def exit_code(folder):
     try:
-        return int((folder / "exit").read_text())
-    except (OSError, ValueError):
+        return int(read_small(folder / "exit") or b"")
+    except ValueError:
         return -1
 
 
@@ -339,8 +356,10 @@ def run(fdir, n, action_id, spec_path):
         return record(fdir, n, held, "agent-exited", {"code": -1})
     result = Result(fdir, n, held)
     try:
-        go(wrapper)
-        end = watch(fdir, n, held, wrapper, result, spec["grace"])
+        end = "done"  # a wrapper that is not ready ran nothing
+        if wait_ready(wrapper, held["folder"]):
+            go(wrapper)
+            end = watch(fdir, n, held, wrapper, result, spec["grace"])
     finally:
         stop_group(wrapper, held["folder"])
     if end == "closed":
@@ -357,14 +376,109 @@ def run(fdir, n, action_id, spec_path):
     return record(fdir, n, held, "agent-exited", data)
 
 
+def stop_orphan(folder, pgid):
+    """Stop a group that is `ours`: TERM, up to 5 seconds, KILL. The caller waits until it is gone."""
+    signal_group(pgid, signal.SIGTERM)
+    end = time.monotonic() + STOP_WAIT
+    while time.monotonic() < end and not (folder / "exit").exists() and group_state(folder) != "gone":
+        time.sleep(0.05)
+    if group_state(folder) == "ours":  # an unproven group is never signalled
+        signal_group(pgid, signal.SIGKILL)
+
+
+def clear(folder):
+    """Stop what a dead launcher left; returns (was there a process, the group id when it is still there)."""
+    state = group_state(folder)
+    if state == "gone":
+        return False, None
+    pgid = process_record(folder)["pid"]
+    if state == "ours":
+        stop_orphan(folder, pgid)
+    end = time.monotonic() + STOP_WAIT  # for members that are dying
+    while group_state(folder) != "gone":
+        if time.monotonic() >= end:
+            return True, pgid
+        time.sleep(0.05)
+    return True, None
+
+
+def repair(fdir, n, folder):
+    """Finish one claimed action whose launcher is gone; returns the exit status."""
+    with state_lock(fdir):
+        fd = lock_claim(folder)
+    if fd is None or fd < 0:  # no claim, or its launcher or another repair holds it
+        return 0
+    try:
+        found, left = clear(folder)
+        if left:
+            print(f"UNPROVEN {n} {folder.name} pgid={left}")
+            return 1
+        task = read_task(fdir, n)
+        action = flowy_events.open_action(task, folder.name)
+        if action is None:
+            if found:
+                print("STOPPED")
+            return 0
+        attempt = task.get("attempt", 0)
+        event_id = flowy_events.action_event_id(n, attempt, action["id"])
+        if any(e.get("id") == event_id for e in flowy_events.read_events(fdir)):
+            if found:
+                print("STOPPED")
+            return 0
+        try:
+            spawn = json.loads(read_small(folder / "claim.json") or b"")["spawn"]
+        except (ValueError, KeyError, TypeError, RecursionError):
+            spawn = None  # the launcher died before it wrote the claim
+        if not (isinstance(spawn, str) and spawn.endswith(action["id"])):
+            spawn = f"recover-{fdir.name}-{action['id']}"
+        held = {"folder": folder, "action": action, "attempt": attempt, "spawn": spawn}
+        result = Result(fdir, n, held)
+        for name in ("accepted.json", "result.json"):
+            result.path = folder / name
+            result.poll()
+            if result.accepted:
+                return record(fdir, n, held, result.accepted["type"], result.accepted["data"], {"recovered": True})
+            if result.pending:  # valid or not is unknown: leave it for the next repair
+                print(f"flowy-action: the result was not checked: {result.error}", file=sys.stderr)
+                return 1
+        return record(fdir, n, held, "agent-exited", {"code": exit_code(folder)}, {"recovered": True})
+    finally:
+        os.close(fd)
+
+
+def recover(fdir, only=None):
+    try:
+        tasks = json.loads((fdir / "state.json").read_text())["tasks"]
+        numbers = list(tasks) if only is None else [only]
+        if only is not None and only not in tasks:
+            raise ActionError(f"task {only} is not registered")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ActionError(f"cannot read state.json of {fdir}: {exc}") from None
+    code = 0
+    for n in numbers:
+        task = tasks[n]
+        if not isinstance(task, dict) or not isinstance(task.get("flow"), dict):
+            continue
+        for action in (flowy_events.active_flow(task) or {}).get("open", []):
+            if not (action_dir(fdir, n, action["id"]) / "claim.json").exists():
+                print(f"LAUNCH {n} {action['id']}")
+        for folder in action_folders(fdir / "tasks" / n):
+            code = max(code, repair(fdir, n, folder))
+    return code
+
+
 def main(argv):
     if len(argv) >= 3 and argv[0] == "_wrap":
         wrap(pathlib.Path(argv[1]), argv[2:])
         return 0
-    if len(argv) != 6 or argv[0] != "run" or argv[4] != "--spec":
-        print("usage: flowy-action run <feature dir> <n> <action> --spec <file>", file=sys.stderr)
+    recovering = argv[:1] == ["recover"] and len(argv) in (2, 3)
+    if not recovering and (len(argv) != 6 or argv[0] != "run" or argv[4] != "--spec"):
+        print("usage: flowy-action run <feature dir> <n> <action> --spec <file>\n"
+              "       flowy-action recover <feature dir> [<n>]", file=sys.stderr)
         return 2
     try:
+        if recovering:
+            return recover(pathlib.Path(argv[1]).resolve(), *argv[2:])
         return run(pathlib.Path(argv[1]).resolve(), argv[2], argv[3], argv[5])
     except ActionError as exc:
         print(f"flowy-action: {exc}", file=sys.stderr)

@@ -1,8 +1,8 @@
 """One process per open action of a scripted task (ADR 0033): claim, process record, result file.
 
-Used by flowy-action. An action's files are in <feature>/tasks/<n>/.run/actions/<action id>/. What an agent
+Used by flowy-action, and by flowy-state (`alive`, `action_dir`, with the state lock held). An action's files are in <feature>/tasks/<n>/.run/actions/<action id>/. What an agent
 writes there is data: it is checked, never run."""
-import contextlib, fcntl, json, math, os, pathlib, signal, stat, subprocess, sys, time
+import contextlib, fcntl, functools, json, math, os, pathlib, signal, stat, subprocess, sys, time
 
 import flowy_events
 
@@ -20,7 +20,7 @@ class ActionError(Exception):
 def write_atomic(path, text):
     """Files that others read are written as tmp plus rename."""
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(text)
+    tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
 
 
@@ -94,6 +94,7 @@ def is_open(fdir, n, action_id):
     return isinstance(task, dict) and flowy_events.open_action(task, action_id) is not None
 
 
+@functools.lru_cache(maxsize=None)
 def boot_id():
     try:
         return pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip()
@@ -130,8 +131,8 @@ def has_exited(pid):
     return not out or out.startswith("Z")
 
 
-def read_result(path):
-    """{"type", "data"} of a result file, or None when it is not (yet) valid. Never follows a link or blocks."""
+def read_small(path):
+    """The bytes of a regular file of at most MAX_RESULT, else None. Never follows a link or blocks."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
@@ -144,7 +145,13 @@ def read_result(path):
         return None
     finally:
         os.close(fd)
-    if len(raw) > MAX_RESULT:
+    return raw if len(raw) <= MAX_RESULT else None
+
+
+def read_result(path):
+    """{"type", "data"} of a result file, or None when it is not (yet) valid."""
+    raw = read_small(path)
+    if raw is None:
         return None
     try:
         text = raw.decode().strip()
@@ -158,3 +165,60 @@ def read_result(path):
             and isinstance(value["type"], str) and isinstance(value["data"], dict)):
         return None
     return value
+
+
+def process_record(folder):
+    """What the wrapper wrote about itself in proc.json, or None."""
+    try:
+        record = json.loads(read_small(folder / "proc.json") or b"")
+    except (ValueError, RecursionError):
+        return None
+    # 0 and 1 would signal our own group or every process
+    return record if isinstance(record, dict) and type(record.get("pid")) is int and record["pid"] > 1 else None
+
+
+def group_state(folder):
+    """`gone`, `ours` or `unproven`: what is left of the process of this action folder. Never signals."""
+    record = process_record(folder)
+    if record is None or record.get("boot") != boot_id() or not signal_group(record["pid"], 0):
+        return "gone"
+    started = start_time(record["pid"])
+    if not started:
+        return "unproven"
+    return "ours" if started == record.get("started") else "gone"
+
+
+def lock_claim(folder):
+    """The claim locked by us: its descriptor, -1 when a launcher holds it, None when there is no claim."""
+    try:
+        fd = os.open(folder / "claim.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return -1
+    return fd
+
+
+def launcher_alive(folder):
+    """True while a launcher (or a repair) holds the claim; the caller holds the state lock."""
+    fd = lock_claim(folder)
+    if fd is None or fd < 0:
+        return fd == -1
+    os.close(fd)
+    return False
+
+
+def action_folders(task_dir):
+    try:
+        return sorted(p for p in (task_dir / ".run" / "actions").iterdir() if p.is_dir())
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+
+
+def alive(task_dir):
+    """The id of the first action of the task with a live launcher or process, else None."""
+    return next((folder.name for folder in action_folders(task_dir)
+                 if launcher_alive(folder) or group_state(folder) != "gone"), None)

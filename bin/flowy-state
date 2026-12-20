@@ -56,12 +56,15 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                actions (docs/runtime.md, Scripted flow)
   decide <n>                                   apply the oldest unhandled 1.1 event to the flow, prints the
                                                new actions; prints nothing when there is none
+  flow-continue <n>                            start a new attempt from the stored flow, prints the pending
+                                               actions; exit 1 while an action process is alive or an event
+                                               is not decided (docs/runtime.md, Recovery and continue)
   events [--all]                               unhandled events, one JSON line each, status new or stale
                                                (--all adds handled ones); unfinished tasks with only .run
                                                files show as legacy rows. Read-only, no lock
   event-done <id>                              mark an event or legacy row handled
   attempt <n>                                  start the next attempt of a task, prints its number
-                                               (event, event-done, attempt, flow-start and decide refuse with exit 1)
+                                               (event, event-done, attempt, flow-start, decide and flow-continue refuse with exit 1)
   release                                      ship: every merged task and the feature become released
                                                (all tasks must be merged, released or closed; a recorded
                                                feature PR must be merged, and a feature branch needs
@@ -118,6 +121,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from flowy_github import TokenError, _clean_git_env, token_env  # noqa: E402
 import flowy_cleanup  # noqa: E402
 import flowy_notify  # noqa: E402
+import flowy_actions  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_flow  # noqa: E402
 
@@ -133,7 +137,7 @@ KNOWN_COMMANDS = {
     "init", "orchestrator", "coordinator", "session", "stage", "link", "feature",
     "task", "stall-branch", "phase", "need", "done", "release", "close", "cleanup", "sync", "show",
     "event", "events", "event-done", "attempt",
-    "flow-start", "decide",
+    "flow-start", "decide", "flow-continue",
 }
 
 
@@ -537,6 +541,9 @@ def flow_start(fdir, st, n, raw_config):
     except ValueError as e:
         refuse_flow("flow-start", f"invalid config: {e}")
     repair_decision_line("flow-start", fdir, n, task.get("flow"), flowy_events.read_events(fdir))
+    busy = flowy_actions.alive(fdir / "tasks" / n)  # claims are made under the state lock, which we hold
+    if busy:
+        refuse_flow("flow-start", f"action {busy} still has a live launcher or process: run recover first")
     event = {"v": "1.1", "id": flowy_events.action_event_id(n, old + 1, "claim-next"), "feature": fdir.name,
              "task": n, "attempt": old + 1, "type": "claim-next", "producer": {"role": "flowy-state"},
              "ts": now(), "action": "claim-next", "data": {}}
@@ -593,6 +600,54 @@ def decide_next(fdir, st, n):
     new["last"] = last
     task.setdefault("handled", []).append(event.get("id"))
     task.update(flow=new, updated=now())
+    return actions, decision_line(n, new)
+
+
+def flow_continue(fdir, st, n):
+    """`flow-continue`: the stored flow as a new attempt; returns (actions, decision line)."""
+    def refuse(reason):
+        refuse_flow("flow-continue", reason)
+
+    task = st.get("tasks", {}).get(n)
+    if task is None:
+        refuse(f"task {n} is not registered")
+    events = flowy_events.read_events(fdir)
+    stored = task.get("flow")
+    repair_decision_line("flow-continue", fdir, n, stored, events)
+    if task.get("stage") == "closed":
+        refuse(f"task {n} is closed")
+    if flowy_events.active_flow(task) is None:
+        refuse(f"task {n} has no active flow")
+    if stored.get("step") == "done":
+        refuse(f"the flow of task {n} is done")
+    busy = flowy_actions.alive(fdir / "tasks" / n)  # claims are made under the state lock, which we hold
+    if busy:
+        refuse(f"action {busy} still has a live launcher or process: run recover first")
+    flow = {k: v for k, v in stored.items() if k not in ("config", "last", "before")}
+    config = stored.get("config")
+    try:
+        flowy_flow.check(flow, config)
+    except ValueError as e:
+        refuse(f"stored flow of task {n}: {e}")
+    attempt = task.get("attempt", 0)
+    logged = {e.get("id") for e in events}
+    for action in flow["open"]:
+        claim = flowy_actions.action_dir(fdir, n, action["id"]) / "claim.json"
+        if claim.exists() and flowy_events.action_event_id(n, attempt, action["id"]) not in logged:
+            refuse(f"action {action['id']} has no event yet: run recover and decide first")
+    handled = task.get("handled", [])
+    if any(e.get("task") == n and "action" in e and e.get("type") != "decision" and e.get("id") not in handled
+           for e in events):
+        refuse("an event is not decided yet: run recover and decide first")
+    event_id = flowy_events.action_event_id(n, attempt + 1, "continue")
+    try:
+        new, actions = flowy_flow.resume(flow, stored.get("before"), attempt + 1, event_id, config)
+        flowy_flow.check(new, config)
+    except ValueError as e:
+        refuse(e)
+    new["config"] = config
+    new["last"] = {"event": event_id, "step": new["step"], "actions": [a["id"] for a in actions]}
+    task.update(attempt=attempt + 1, flow=new, updated=now())
     return actions, decision_line(n, new)
 
 
@@ -1709,6 +1764,11 @@ def main():
             if len(args) != 3 or args[1] != "--config":
                 die("flow-start <n> --config <json>")
             actions, line = flow_start(fdir, st, args[0], args[2])
+            out = json.dumps(actions)
+        elif cmd == "flow-continue":
+            if len(args) != 1:
+                die("flow-continue <n>")
+            actions, line = flow_continue(fdir, st, args[0])
             out = json.dumps(actions)
         elif cmd == "decide":
             if len(args) != 1:
