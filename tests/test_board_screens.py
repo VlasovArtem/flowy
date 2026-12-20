@@ -889,7 +889,7 @@ class ScreensTest(BoardCase):
                 await pilot.pause()
                 self.assertEqual(workspace_names(app), ["alpha", "beta"])
 
-    async def test_workspace_screen_groups_and_hidden(self):
+    async def test_workspace_screen_list_and_hidden(self):
         tasks = {"1": {"stage": "merged"}, "2": {"stage": "released"}, "3": {"stage": "todo"},
                  "4": {"stage": "release-ready"}}
         spec = {"alpha": {
@@ -906,11 +906,7 @@ class ScreensTest(BoardCase):
                 app = pilot.app
                 await pilot.press("enter")
                 await pilot.pause()
-                self.assertEqual(keys(app), ["g:blocked", "f:stuck", "g:processing", "f:proc",
-                                             "g:open", "f:open", "g:ready", "f:ready"])
-                for group, heading in (("blocked", "◆ BLOCKED (1)"), ("processing", "▶ PROCESSING (1)"),
-                                       ("open", "○ OPEN (1)"), ("ready", "✓ READY (1)")):
-                    self.assertEqual(heading_text(app, f"g:{group}").plain.strip(), heading)
+                self.assertEqual(keys(app), ["f:open", "f:proc", "f:ready", "f:stuck"])  # undated: by name
                 self.assertEqual(cell(app, "f:proc", TASKS).plain, "2/4")
                 await pilot.press("h")
                 await pilot.pause()
@@ -1091,8 +1087,8 @@ class ScreensTest(BoardCase):
                 self.assertEqual(cell(pilot.app, "f:unseen", SESSION).plain, "-")
 
     async def test_group_headings_are_not_selectable(self):
-        spec = {"alpha": {"stuck": {"stage": "in-progress", "needs": [need()]},
-                          "proc": {"stage": "in-progress"}}}
+        spec = {"alpha": {"stuck": {"stage": "in-progress", "needs": [need()], "created": "2026-02-01T00:00:00Z"},
+                          "proc": {"stage": "in-progress", "created": "2026-01-01T00:00:00Z"}}}
         with workspaces(spec):
             async with board.Board().run_test() as pilot:
                 await settle(pilot)
@@ -1993,17 +1989,13 @@ class DesignTest(BoardCase):
         features = {"stuck": {"stage": "in-progress", "tasks": tasks},
                     "proc-a": {"stage": "in-progress"}, "proc-b": {"stage": "in-progress"},
                     "idle": {"stage": "todo"}, "shippable": {"stage": "release-ready"}}
-        red, green, yellow, plain = "#ff7b72", "#7ee787", "#e3b341", "#d6d9de"
+        red, green, yellow = "#ff7b72", "#7ee787", "#e3b341"
         with workspaces({"alpha": features}):
             async with board.Board().run_test(size=(143, 34)) as pilot:
                 await settle(pilot)
                 app = pilot.app
                 await pilot.press("enter")
                 await pilot.pause()
-                self.assert_headings(app, {"g:blocked": ("◆ BLOCKED (1)", red),
-                                           "g:processing": ("▶ PROCESSING (2)", green),
-                                           "g:open": ("○ OPEN (1)", plain),
-                                           "g:ready": ("✓ READY (1)", yellow)})
                 await highlight(pilot, "f:stuck")
                 await pilot.press("enter")
                 await pilot.pause()

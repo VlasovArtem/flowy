@@ -399,7 +399,7 @@ The first run creates `.venv/` with Textual. It refreshes every 5 s from `worksp
 | Screen | Shows |
 |---|---|
 | Workspaces | counts per workspace and what the selected one waits on you for |
-| Workspace | its features grouped Blocked / Processing / Open / Ready |
+| Workspace | its features, newest first |
 | Feature | its tasks grouped Failed / Active / Merged |
 | Task | one task: its files and the next step |
 | Inbox | the workspace's plan reviews, questions and failed tasks; answer a question or review a plan here |
