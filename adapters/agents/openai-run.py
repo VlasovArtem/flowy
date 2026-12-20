@@ -30,7 +30,7 @@ def main():
     ap.add_argument("--brief", required=True); ap.add_argument("--model", required=True); ap.add_argument("--effort")
     a = ap.parse_args()
     brief = read(a.brief)
-    m = re.search(r"^OUTPUT:\s*(\S+)", brief, re.M)
+    m = re.search(r"^OUTPUT:[ \t]*(\S.*?)[ \t\r]*$", brief, re.M)
     if not m:
         sys.exit("openai-run: the brief needs an 'OUTPUT: <path>' line")
     out = pathlib.Path(m.group(1))

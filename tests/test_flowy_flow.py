@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
-from flowy_flow import decide
+from flowy_flow import decide, resume
 
 CASES = json.loads((ROOT / "tests/fixtures/flow/transitions.json").read_text())
 
@@ -117,11 +117,61 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(actions[0]["kind"], "verify")
         self.assertEqual(actions[0]["findings"], [issue])
 
+    def stopped(self):
+        """A blocked flow and the flow as it was before the decision that blocked it."""
+        config = {"timeout": 9, "max_actions": 4, "checks": ["lint"], "reviewers": ["a"]}
+        lint = {"kind": "check", "name": "lint", "id": "old.0", "status": "started", "timeout": 1}
+        ask = {"kind": "decider", "question": "blocked", "text": "x", "id": "old.1", "status": "pending",
+               "timeout": 1}
+        before = {"feature": "f", "task": "1", "attempt": 2, "step": "decider", "open": [lint, ask], "count": 7,
+                  "validation": 2, "round": 1, "retries": {"check": 1}, "reviewed": True, "pr": "p",
+                  "findings": [{"id": "F1", "severity": "major"}], "failures": ["lint"], "unresolved": [],
+                  "continuation": {"kind": "check", "name": "unit", "id": "keep.0"}, "question": "blocked",
+                  "queued": [{"action": {"kind": "check", "id": "keep.1"}, "question": "question", "text": "q"}]}
+        flow = dict(before, step="blocked", open=[], reason="developer required", count=9)
+        return flow, before, config
+
+    def test_resume(self):
+        flow, before, config = self.stopped()
+        for step in ("blocked", "failed"):
+            with self.subTest(step):
+                args = (dict(flow, step=step), before)
+                original = deepcopy(args)
+                task, actions = resume(*args, 3, "ev", config)
+                self.assertEqual(args, original)
+                opened = [dict(a, id=f"ev.{i}", status="pending") for i, a in enumerate(before["open"])]
+                self.assertEqual(actions, opened)
+                self.assertEqual(task, dict(before, attempt=3, open=opened, count=2, validation=0, round=0,
+                                            retries={}))
+        with self.subTest("a flow that was not stopped continues from itself"):
+            waiting = dict(before, step="waiting", open=[])
+            task, actions = resume(waiting, None, 3, "ev", config)
+            self.assertEqual(actions, [])
+            self.assertEqual(task, dict(waiting, attempt=3, count=0, validation=0, round=0, retries={}))
+        with self.subTest("an old `before` is ignored when nothing stopped the flow"):
+            task, _ = resume(dict(before, step="implement"), dict(before, step="red"), 3, "ev", config)
+            self.assertEqual(task["step"], "implement")
+
+    def test_resume_refusals(self):
+        flow, before, config = self.stopped()
+        cases = {"done": (dict(before, step="done", open=[]), None, config),
+                 "over the action limit": (flow, before, dict(config, max_actions=1)),
+                 "blocked without before": (flow, None, config),
+                 "failed without before": (dict(flow, step="failed"), None, config),
+                 "empty before": (flow, {}, config),
+                 "before without a list of actions": (flow, dict(before, open=None), config),
+                 "before with a bad action": (flow, dict(before, open=[1]), config)}
+        for name, (current, earlier, cfg) in cases.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                resume(current, earlier, 3, "ev", cfg)
+
     def test_not_wired(self):
-        allowed = {ROOT / "bin" / name for name in ("flowy_flow.py", "flowy_events.py", "flowy-state")}
+        launcher = {ROOT / "bin" / name for name in ("flowy-action", "flowy_actions.py")}
+        allowed = {ROOT / "bin" / name for name in ("flowy_flow.py", "flowy_events.py", "flowy-state")} | launcher
+        state = ROOT / "bin" / "flowy-state"  # it asks flowy_actions what is still alive
         callers = [ROOT / "bin" / name for name in
                    ("flowy-task-step", "flowy-spawn", "flowy-automation", "flowy-state-hook.py")]
-        for path in callers:
+        for path in [*callers, *launcher]:
             self.assertTrue(path.is_file(), str(path))
         for folder in ("bin", "adapters", "tui", "skills"):
             for path in (ROOT / folder).rglob("*"):
@@ -130,6 +180,10 @@ class FlowTest(unittest.TestCase):
                 text = path.read_bytes()
                 if path not in allowed:
                     self.assertNotIn(b"flowy_flow", text, str(path))
+                if path not in launcher:
+                    self.assertNotIn(b"flowy-action", text, str(path))
+                    if path != state:
+                        self.assertNotIn(b"flowy_actions", text, str(path))
                 if folder != "bin" or path in callers:
                     self.assertNotIn(b"flow-start", text, str(path))
-                    self.assertNotIn(b"flowy-action", text, str(path))
+                    self.assertNotIn(b"flow-continue", text, str(path))

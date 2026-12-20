@@ -35,10 +35,54 @@ Coordinators started before events send no events. Their `.run` files show up as
 
 Nothing calls these commands yet: coordinators, the board, hooks and automation keep using the events above ([ADR 0032](adr/0032-event-driven-task-coordinator.md), [ADR 0033](adr/0033-own-action-processes-and-continue-scripted-tasks.md)).
 
-- `flowy-state <F> flow-start <n> --config <json>` stores the flow of a task as `tasks.<n>.flow` at a new attempt and prints its first action. The config holds `timeout`, `max_actions`, `checks`, `reviewers` and optionally `level`. It is refused (exit 1) while the task has an active flow, one whose attempt is the task's.
+- `flowy-state <F> flow-start <n> --config <json>` stores the flow of a task as `tasks.<n>.flow` at a new attempt and prints its first action. The config holds `timeout`, `max_actions`, `checks`, `reviewers` and optionally `level`. It is refused (exit 1) while the task has an active flow, one whose attempt is the task's, or while a launcher or process of one of its actions is alive.
 - While the flow is active, the task takes only 1.1 events ([event-1.1.schema.json](event-1.1.schema.json)): one per open action and one `answered` per waiting question, each with the id `flowy_events.action_event_id` gives for it. A second one prints `duplicate <id>`. `event --check` runs the same checks and appends nothing. A task without an active flow refuses an event that has an `action` field (exit 1).
-- `flowy-state <F> decide <n>` applies the oldest unhandled event to the flow and saves flow, handled id and new actions in one write, then appends a `decision` line; a line a crash left out is added by the next `decide` or `flow-start`. An event whose action is no longer open is marked handled with a `refused` decision line. A blocked or failed flow keeps the flow from before that decision as `before`.
+- `flowy-state <F> decide <n>` applies the oldest unhandled event to the flow and saves flow, handled id and new actions in one write, then appends a `decision` line; a line a crash left out is added by the next `decide`, `flow-start` or `flow-continue`. An event whose action is no longer open is marked handled with a `refused` decision line. A blocked or failed flow keeps the flow from before that decision as `before`.
 - `events` does not list the 1.1 events and decision lines of a task with a flow, and `event-done` refuses them.
+
+### Action launcher
+
+`flowy-action run <feature dir> <n> <action> --spec <file>` runs one open action and records exactly one event for it ([ADR 0033](adr/0033-own-action-processes-and-continue-scripted-tasks.md)). Nothing calls it yet. It prints `RECORDED <event id> <type>`, or `NOT-OPEN`, `ALREADY-CLAIMED` (the action was claimed before; its launcher may be gone) or `STOPPED` (the action was closed while it ran; no event), all with exit 0. Exit 1: the state lock stayed busy, or the event was refused or could not be written. Exit 2: bad arguments, spec or task. After an exit 1 once the action is claimed, the claim and the files stay, so a second `run` neither repeats the action nor records its result.
+
+The spec is a JSON object written by the caller, outside `.run/actions`. It has either `argv` (a list of strings, run without a shell) or `provider` (an adapter of `adapters/agents/`), `model` (required for `claude` and `openai`), `effort`, `brief` (a file without an `OUTPUT:` line) and `allow` (extra allowed tools, `claude` only). Both forms take `cwd`, `grace` (0-600 seconds, default 30: the time left for a voluntary exit after the result), `role` and `name`. Any other key is refused.
+
+The agent gets the brief with a footer that names the result file and the result types of the action kind, and `FLOWY_TASK_DIR`, `FLOWY_STEP`, `FLOWY_SPAWN` (`<name>-<feature folder name>-<action id>`, unique across features), `FLOWY_AGENT_SESSION=1`, `FLOWY_STATE_HOOK=off` and `FLOWY_RESULT`. Each start adds a row to `.run/sessions.jsonl` for cost tracking. The result is one object `{"type", "data"}` in a regular file of at most 16 KiB, optionally in one code fence. The first valid read counts. Without one, the event is `agent-exited` with `code` (the exit code; negative for a signal, -1 when unknown), and `timeout: true` when the action's time limit passed.
+
+The process group of the action is stopped (TERM, then KILL as soon as the command has ended, at the latest after 5 seconds) when it ends, when the action is no longer open, and when the launcher dies.
+
+Files of `tasks/<n>/.run/actions/<action id>/` (mode 0700):
+
+| File | Holds |
+|---|---|
+| `claim.json` | task, attempt, action, spawn. Created once; the launcher holds a lock on it while it lives |
+| `brief.md` | the brief the agent got |
+| `launch.sh` | the adapter's launch line (not for `argv`) |
+| `proc.json` | pid, boot id and start time of the wrapper that leads the process group |
+| `exit` | exit code of the command |
+| `output.log` | output of the command |
+| `result.json` | written by the agent |
+| `accepted.json` | the result that counts |
+
+### Recovery and continue
+
+Nothing calls these two commands before rollout step 3 of [ADR 0032](adr/0032-event-driven-task-coordinator.md).
+
+`flowy-action recover <feature dir> [<n>]` repairs what a dead launcher left, for every task with a flow. A second run changes nothing. It never launches.
+
+| An action | `recover` does |
+|---|---|
+| open, without a claim | prints `LAUNCH <n> <action>` |
+| claimed, launcher alive (or another `recover` repairs it) | nothing |
+| claimed, launcher gone, process group left with its leader | stops the group (TERM, up to 5 seconds, KILL), then as below |
+| claimed, launcher gone, nothing left: no `proc.json`, another boot id, no such group, or a leader with another start time | signals nothing; while the action is open and has no event, records `accepted.json`, else `result.json`, else `agent-exited` with the code in `exit` or -1 and `recovered: true` (`RECORDED <event id> <type>`) |
+| claimed, launcher gone, group members left without their leader | waits up to 5 seconds, then prints `UNPROVEN <n> <action> pgid=<id>`, signals nothing, records nothing and exits 1. End that group yourself, then run it again |
+| no longer open (task blocked, failed, closed or at a new attempt), launcher gone | only stops its process (`STOPPED` when there was one); no event |
+
+Exit 1 also when the state lock stayed busy or an event could not be checked or recorded.
+
+`flowy-state <F> flow-continue <n>` starts a new attempt from the stored flow in one write ([ADR 0030](adr/0030-continue-started-tasks-in-a-new-session.md)) and prints the pending actions, `[]` for a flow that waits for an answer. A blocked or failed flow continues from `before`, any other from itself. The open actions get new ids; `count` restarts at their number, `validation` and `round` at 0 and `retries` empty. Step, continuation, question, queued questions, findings, unresolved issues, failures, `reviewed` and `pr` are kept, so finished steps are not repeated and the gate and review still apply. It is refused (exit 1) without an active flow, on a closed task or a `done` flow, while a launcher or process of the task is alive, and while a claimed action has no event or a logged event is undecided (run `recover` and `decide` first). Events of the earlier attempt are refused from then on.
+
+`attempt <n>` only raises the attempt: the flow becomes inactive and `flow-start` begins again from the first step. `flow-continue` raises it and keeps the flow active where it stopped.
 
 ## Board messages (agterm)
 
