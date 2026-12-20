@@ -36,6 +36,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0030](0030-continue-started-tasks-in-a-new-session.md) | Continue a started task in a new session, never start a second one | Accepted | structure |
 | [0031](0031-safe-and-automatic-feature-cleanup.md) | Delete only what the merged PR contains, and let the board clean automatically on opt-in | Accepted | structure |
 | [0032](0032-event-driven-task-coordinator.md) | Run each task with a scripted, event-driven coordinator and remove flowy-msg | Accepted | structure |
+| [0033](0033-task-creation-time.md) | Record task creation time at first registration | Accepted | structure |
 
 ## Cost levers, by expected effect
 

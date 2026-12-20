@@ -116,7 +116,7 @@ class TaskDatesBoardTest(BoardCase):
                 state = json.loads(path.read_text())
                 state["tasks"]["1"]["updated"] = "2026-06-07T08:09:10"
                 path.write_text(json.dumps(state))
-                app.screen.refresh_data()
+                app.action_refresh()
                 await settle(pilot)
                 self.assert_detail(app, "1", "2026-01-02 03:04:05", "2026-06-07 08:09:10")
                 cases["1"] = (cases["1"][0], "2026-01-02 03:04:05", "2026-06-07 08:09:10")
