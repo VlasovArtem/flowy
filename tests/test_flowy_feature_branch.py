@@ -11,7 +11,8 @@ from tests.test_flowy_task_step import (BRANCH, DEPENDENCY, HAS_YQ, REAL_GIT, Gi
 EPIC = "epic/demo"
 # these set up their own task count; every other test gets the three tasks a feature branch needs
 OWN_TASKS = {"test_three_tasks_create_feature_branch", "test_two_tasks_keep_base",
-             "test_recorded_branch_kept_below_threshold"}
+             "test_recorded_branch_kept_below_threshold",
+             "test_started_task_keeps_base_when_third_task_added"}
 
 
 @unittest.skipUnless(HAS_YQ, "yq is required to read flowy.yaml")
@@ -114,6 +115,14 @@ class FeatureBranchTest(GitFixtureMixin, unittest.TestCase):
         self.assertEqual(list(self.feature_state()["tasks"]), ["3"])
         self.assert_branch_ok(self.run_branch(), EPIC)
         self.assertEqual(self.task_state()["base"], EPIC)
+
+    def test_started_task_keeps_base_when_third_task_added(self):
+        self.register("1")
+        self.assert_branch_ok(self.run_branch(), "main")
+        self.register("2")
+        self.assert_branch_ok(self.run_branch(), "main")
+        self.assertIsNone(self.origin_ref(EPIC))
+        self.assertNotIn("branch", self.feature_state())
 
     def test_branch_creates_feature_branch_from_base(self):
         self.assertIsNone(self.origin_ref(EPIC))

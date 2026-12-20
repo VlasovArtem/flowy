@@ -302,9 +302,13 @@ def task_started(task, repo):
     if stage not in ("todo", "closed", "blocked") or task.get("pr") or task.get("worktree"):
         return True
     branch = task.get("branch")
-    return bool(stage == "blocked" and branch and any(
-        run(["git", "show-ref", "--verify", "--quiet", f"{ref}/{branch}"], repo)[0] == 0
-        for ref in ("refs/heads", "refs/remotes/origin")))
+    return bool(stage == "blocked" and branch and branch_exists(branch, repo))
+
+
+def branch_exists(branch, repo):
+    """Is the branch present locally or as a tracking ref of origin?"""
+    return any(run(["git", "show-ref", "--verify", "--quiet", f"{ref}/{branch}"], repo)[0] == 0
+               for ref in ("refs/heads", "refs/remotes/origin"))
 
 
 FEATURE_BRANCH_TASKS = 3  # fewer tasks go straight into git.base
@@ -338,10 +342,11 @@ def ensure_feature_branch(ctx, prefix, base):
 
     found = remote_state()
     if found == "missing":
-        # the current task counts by pr or worktree only: its stage is blocked after a failed creation
+        # the current task counts by pr, worktree or task branch, not by stage: blocked after a failed creation
         own = ctx["task_state"]
         others = (t for n, t in (ctx["state"].get("tasks") or {}).items() if n != ctx["task_n"])
-        if not recorded and (own.get("pr") or own.get("worktree") or any(task_started(t, repo) for t in others)):
+        if not recorded and (own.get("pr") or own.get("worktree") or branch_exists(ctx["branch"], repo)
+                             or any(task_started(t, repo) for t in others)):
             return base
         code, _, err = run(["git", "push", "--no-follow-tags", "origin",
                             f"refs/remotes/origin/{base}:refs/heads/{name}"], repo)

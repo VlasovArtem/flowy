@@ -11,6 +11,7 @@ import unittest
 from tests.helpers import BIN
 
 # data-driven from gh.json: {"view": {n: state}, "list": [n], "fail_create": count, "fail_edit": count,
+# "fail_ready": count,
 # "draft": bool, "next": n}; every call is logged to gh.log, the body of each `pr create` / `pr edit`
 # is kept in body.md
 FAKE_GH = """#!/usr/bin/env python3
@@ -51,7 +52,7 @@ elif args[:2] == ["pr", "edit"]:
     keep_body()
     fail("fail_edit", "pull request edit failed: boom")
 elif args[:2] == ["pr", "ready"]:
-    pass
+    fail("fail_ready", "pull request ready failed: boom")
 else:
     sys.exit(1)
 """
@@ -97,10 +98,11 @@ class FeaturePrFixture:
     def push_branch(self):
         self.git(self.repo, "push", "-q", "origin", "main:refs/heads/epic/f")
 
-    def gh(self, view=None, found=(), fail_create=0, number=42, head="", forks=(), draft=True, fail_edit=0,
+    def gh(self, view=None, found=(), fail_create=0, number=42, head="", forks=(), draft=True, fail_edit=0, fail_ready=0,
            create_error="pull request create failed: boom"):
         cfg = {"view": view or {}, "list": list(found), "fail_create": fail_create, "next": number, "head": head,
-               "forks": list(forks), "draft": draft, "fail_edit": fail_edit, "create_error": create_error}
+               "forks": list(forks), "draft": draft, "fail_edit": fail_edit, "fail_ready": fail_ready,
+               "create_error": create_error}
         (self.fake / "gh.json").write_text(json.dumps(cfg))
 
     def tasks(self):
@@ -386,6 +388,27 @@ class FeaturePrTest(FeaturePrFixture, unittest.TestCase):
         self.assert_ok(self.run_pr())
         self.assertEqual(len(self.calls("ready")), 1)
         self.assertEqual(self.state().get("pr_issues"), "10,11,12")
+
+    def test_ready_failure_then_rerun(self):
+        self.push_branch()
+        self.gh(view={"7": "OPEN"}, fail_ready=1)
+        self.write_state(pr=7)
+        r = self.run_pr()
+        self.assert_failed(r)
+        self.assertIn("boom", r.stdout)
+        self.assertNotIn("pr_issues", self.state())
+        self.assert_ok(self.run_pr())
+        self.assertEqual(len(self.calls("ready")), 2)
+        self.assertEqual(self.state().get("pr_issues"), "10,11,12")
+
+    def test_merged_pr_with_unmerged_task_skips(self):
+        self.push_branch()
+        self.gh(view={"7": "MERGED"}, head=self.head_sha())
+        self.write_state(self.partly_merged(2), stage="in-progress", pr=7)
+        r = self.run_pr()
+        self.assert_skipped(r)
+        self.assertIn("#7 is merged and tasks are unmerged", r.stdout)
+        self.assertEqual(self.calls("create"), [])
 
     def test_adopted_pr_is_readied(self):
         self.push_branch()

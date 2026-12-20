@@ -17,5 +17,5 @@ We will create the feature branch only when the feature has 3 or more non-closed
 
 ## Consequences
 - Good: small features go straight to `git.base`; the feature PR shows progress and is never ready too early.
-- Bad / cost: `sync` can now write to GitHub (create, edit, ready); a feature PR a developer closed is reopened only once all tasks are merged.
+- Bad / cost: `sync` can now write to GitHub (create, edit, ready); `sync` replaces a feature PR a developer closed with a new one only once all tasks are merged; running `flowy-feature-pr` directly opens a new draft as soon as one task is merged.
 - Follow-ups: README, docs/config.md, docs/stages.md, trackers/github.md, flowy-feature skill, CHANGELOG.

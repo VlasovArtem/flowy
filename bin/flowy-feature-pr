@@ -144,8 +144,9 @@ def open_pr(fdir):
     # a merged PR covers the branch only while it holds nothing newer (or GitHub deleted it); "ahead of
     # git.base" would not tell, a squash merge leaves the branch ahead for good
     if view.get("state") == "MERGED" and sha in (None, view.get("headRefOid")):
-        if all_merged:
-            record(recorded, f"pr_issues={issues}")
+        if not all_merged:
+            return f"FEATURE-PR-SKIP #{recorded} is merged and tasks are unmerged"
+        record(recorded, f"pr_issues={issues}")
         return f"FEATURE-PR-OK #{recorded} reused"
     if sha is None:
         raise Failed(f"feature branch {branch} is not on origin")

@@ -964,6 +964,27 @@ class FeaturePrStateTest(feature_pr.FeaturePrFixture, unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.calls(), [])
 
+    def test_sync_turns_ready_pr_back_into_draft(self):
+        self.push_branch()
+        self.gh(view={"7": "OPEN"}, draft=False)
+        self.write_state(self.partly_merged(), stage="in-progress", pr=7, pr_issues="10,11,12,13")
+        r = self.run_state("sync")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        [ready] = self.calls("ready")
+        self.assertIn("--undo", ready)
+        self.assertNotIn("pr_issues", self.state())
+
+    def test_sync_readies_recorded_draft_when_all_merged(self):
+        self.push_branch()
+        self.gh(view={"7": "OPEN"})
+        self.write_state(pr=7)
+        r = self.run_state("sync")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.calls("edit")), 1)
+        [ready] = self.calls("ready")
+        self.assertNotIn("--undo", ready)
+        self.assertEqual(self.state().get("pr_issues"), "10,11,12")
+
     def assert_release_refused(self, message):
         before = (self.fdir / "state.json").read_bytes()
         r = self.run_state("release")
@@ -980,7 +1001,7 @@ class FeaturePrStateTest(feature_pr.FeaturePrFixture, unittest.TestCase):
         self.push_branch()
         self.gh(view={"7": "OPEN"})
         self.write_state(self.partly_merged(), stage="in-progress", pr=7)
-        self.assert_release_refused("")
+        self.assert_release_refused("feature PR #7 is OPEN")
 
     def test_release_refused_when_branch_ahead_of_merged_pr(self):
         old = self.head_sha()

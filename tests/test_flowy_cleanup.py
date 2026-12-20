@@ -848,7 +848,7 @@ class RemoteTest(ExecuteCase):
         self.feature_pr = 20
         self.pr(20, "epic/F", self.git("rev-parse", "epic/F"), base=self.base, state="OPEN")
         planned, _ = self.run_cleanup(delete_local_branch=True, delete_remote_branch=True)
-        self.assertNotIn("delete", [i.action for i in self.feature_items(planned).values()], planned.items)
+        self.assertEqual({}, self.feature_items(planned), planned.items)
         self.assertIn("epic/F", self.heads())
         self.assertIn("epic/F", self.origin_heads())
 

@@ -70,7 +70,8 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
   release                                      ship: every merged task and the feature become released
                                                (all tasks must be merged, released or closed; a recorded
                                                feature PR must be merged, and a feature branch needs
-                                               one, else exit 1)
+                                               one, else exit 1; also exit 1 when the branch on origin differs
+                                               from the merged PR head, or git ls-remote fails)
   close [--task <n>] [--reason T] [--delete-branch] [--dry-run | --expect <hash>]
                                                close a feature (or one task): close its open PRs (a feature
                                                close also its feature PR and, with --delete-branch, branch) and issues on
@@ -107,6 +108,12 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                FILE is the output of
                                                `gh pr list --state all --limit 500 --json number,state,mergedAt`,
                                                read instead of calling gh (not with <task>)
+                                               Then, also when scoped to <task> or given FILE, it runs
+                                               flowy-feature-pr when the feature PR needs it (it can create,
+                                               edit, ready or un-ready that PR; limit 40 s). A failure or
+                                               timeout prints FEATURE-PR-FAILED <why> on stderr and leaves the
+                                               exit code and stdout as they are. FLOWY_SYNC_NO_FEATURE_PR set
+                                               (non-empty) turns this run off.
   show                                         print state.json
 
 Every write also regenerates the Phase: line and the task table of state.md (when present) from
@@ -114,7 +121,8 @@ state.json; all other text of state.md is left alone. A write that adds an Inbox
 need, or a task entering failed, blocked or stalled) also sends a notification: agtermctl notify in an
 agterm workspace, else osascript or notify-send. FLOWY_NOTIFY=off turns it off; a failure only warns on
 stderr and never fails the write. Lock wait: FLOWY_STATE_LOCK_TIMEOUT seconds (5);
-gh and github.token_cmd timeout for sync, release and close: FLOWY_GH_TIMEOUT seconds (10).
+gh and github.token_cmd timeout for sync, release and close: FLOWY_GH_TIMEOUT seconds (10); the
+feature PR run of sync has its own 40 s limit.
 """
 import copy, datetime, fcntl, functools, hashlib, json, math, os, pathlib, re, shlex, shutil, signal, subprocess, sys, time
 import urllib.parse
@@ -1222,6 +1230,7 @@ def check_branch_covered(st, pr, head):
 
 def check_feature_pr_merged(fdir):
     """Exit 1 unless the recorded feature PR is merged, or when a feature branch with a task to ship has none.
+    Also exit 1 when the branch on origin holds something the merged PR does not, or git ls-remote fails.
     Reads only, run without the lock."""
     path = fdir / "state.json"
     if not path.exists():
