@@ -15,6 +15,7 @@
 #   doctor                       check tools, agent accounts, hooks and workspaces
 #   resume <feature> [--agent A]  resume a saved feature in an available agent
 #   features                     list active features in the current workspace
+#   tick <feature>               advance every task of the feature that has an active flow (bin/flowy-tick)
 #   runtime      agterm | harness: where companions run. FLOWY_RUNTIME, then flowy.yaml `runtime`
 #                (auto | agterm | harness, default auto); auto = agterm when agtermctl is on PATH
 #                and this shell is inside agterm (AGTERM_ENABLED=1), else harness (docs/harness-mode.md)
@@ -77,6 +78,7 @@ case ${1:-} in
     w=$(find_ws); exec python3 -I "$FLOWY_HOME/bin/flowy-resume.py" --workspace-dir "$WSROOT/$w" "$@" ;;
   features)
     w=$(find_ws); exec python3 -I "$FLOWY_HOME/bin/flowy-resume.py" --workspace-dir "$WSROOT/$w" --list-features ;;
+  tick) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-tick" "$@" ;;
   runtime)
     want=${FLOWY_RUNTIME:-}
     if [ -z "$want" ]; then
@@ -101,5 +103,5 @@ case ${1:-} in
   version) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_version.py" version "$@" ;;
   upgrade-notes) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_version.py" upgrade-notes "$@" ;;
   automation) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-automation" "$@" ;;
-  *) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

@@ -901,6 +901,29 @@ def read_body(ctx, body_file, body):
         blocked(ctx, "SHIP", "body file unreadable", "body file unreadable", e)
 
 
+PR_URL = r"https?://\S+/pull/(\d+)\b"
+
+
+def open_pr_url(ctx, repo, head, base):
+    """The URL of the open PR of the head (`branch` or `owner:branch`) into base, or "" when none is found.
+
+    Raises GitHubError when the lookup itself fails."""
+    owner, _, branch = head.rpartition(":")
+    cmd = ["pr", "list", "--head", branch, "--base", base, "--state", "open",
+           "--json", "url,headRepositoryOwner"]
+    try:
+        r = gh_task(ctx, cmd, repo, 60)
+        if r.returncode:
+            raise GitHubError(short_err(r.stderr or f"exit {r.returncode}"))
+        for pr in json.loads(r.stdout):
+            login = (pr.get("headRepositoryOwner") or {}).get("login")
+            if not owner or not login or login.lower() == owner.lower():  # a fork may use the same branch name
+                return pr["url"]
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise GitHubError(f"unexpected gh output: {e}") from None
+    return ""
+
+
 def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
     explicit = base is not None
     base = base or base_or_main(ctx)
@@ -947,9 +970,15 @@ def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
     code, out, err = r.returncode, r.stdout or "", r.stderr or ""
     if code and "already exists" in err:
         out, code = err, 0  # recovery: the PR exists, take its URL from gh's message
+        if not re.search(PR_URL, out):  # the API's message has no URL
+            try:
+                out = open_pr_url(ctx, repo, head, base)
+            except GitHubError as e:
+                # on stdout with its reason: flowy-tick-step builds the event, and the note, from it
+                blocked(ctx, "SHIP", f"gh pr list failed: {short_err(str(e))}", "gh pr list failed", e)
     if code:
         blocked(ctx, "SHIP", "gh pr create failed", "gh pr create failed", err)
-    m = re.search(r"https?://\S+/pull/(\d+)\b", out)
+    m = re.search(PR_URL, out)
     if not m:
         blocked(ctx, "SHIP", "no PR URL", "gh pr create did not return a PR URL", "")
     pr = m.group(1)
