@@ -16,6 +16,7 @@ SECRET_RE = re.compile(r"ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-an
                        r"|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----")
 NO_LEGACY_STAGES = ("merged", "released", "closed")
 LEGACY_FILES = ("status", "questions.md")
+ENDED_STEPS = ("done", "blocked", "failed")  # of a flow
 
 
 class EventError(Exception):
@@ -251,6 +252,37 @@ def waiting_for(task, action_id):
     flow = active_flow(task) or {}
     continuation = flow.get("continuation")
     return flow.get("step") == "waiting" and isinstance(continuation, dict) and continuation.get("id") == action_id
+
+
+def one_line(text):
+    return " ".join(CONTROL_RE.sub(" ", str(text)).split())[:MAX_TEXT]
+
+
+def stop_note(events, n, flow):
+    """`<reason>: <what the event that stopped the flow says>`; later events of the attempt are refused ones."""
+    stop = next((e.get("event") for e in reversed(events)
+                 if e.get("type") == "decision" and e.get("task") == n and e.get("attempt") == flow.get("attempt")
+                 and e.get("reason") and not e.get("refused")), None)
+    data = next((e.get("data", {}) for e in events if e.get("id") == stop), {})
+    text = data.get("text")
+    if not text:
+        paths = ((key, data.get(key)) for key in ("left", "out_of_plan"))
+        text = "; ".join(f"{key.replace('_', ' ')} {', '.join(map(str, v)) if isinstance(v, list) else v}"
+                         for key, v in paths if v)
+    return one_line(": ".join(str(part) for part in (flow.get("reason"), text) if part))
+
+
+def final_rows(state, events):
+    """One row per flow that has ended, for the orchestrator (handled ones included)."""
+    rows = []
+    for n, task in state.get("tasks", {}).items():
+        flow = active_flow(task)
+        if flow is None or flow.get("step") not in ENDED_STEPS:
+            continue
+        data = {"pr": flow.get("pr") or task.get("pr"), "text": stop_note(events, n, flow) or flow["step"]}
+        rows.append({"id": f"flow-{n}-{flow.get('attempt')}", "task": n, "attempt": flow.get("attempt"),
+                     "type": flow["step"], "data": data, "status": "new"})
+    return rows
 
 
 def action_event_id(n, attempt, action, slot="result"):

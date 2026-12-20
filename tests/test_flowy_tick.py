@@ -64,10 +64,13 @@ if step == "wait":
     while not (T / "release").exists() and time.monotonic() < end:
         time.sleep(0.02)
     step = None
+# a script step runs its own commands without it, as `flowy-tick-step` does
+ENV = {{k: v for k, v in os.environ.items() if k != "FLOWY_RESULT"}}
 if kind == "branch":
-    subprocess.run([STATE, FEATURE, "task", "3", "stage=implementation"], check=True, capture_output=True)
+    subprocess.run([STATE, FEATURE, "task", "3", "stage=implementation"], check=True, capture_output=True, env=ENV)
 if kind == "ship":
-    subprocess.run([STATE, FEATURE, "task", "3", "stage=pr-review", "pr=7"], check=True, capture_output=True)
+    subprocess.run([STATE, FEATURE, "task", "3", "stage=pr-review", "pr=7"], check=True, capture_output=True,
+                   env=ENV)
 ok = {{"branch": ("branch-ready", {{}}), "tests": ("tests-written", {{}}), "red": ("red-ok", {{}}),
       "commit-tests": ("committed", {{}}), "implement": ("implemented", {{}}), "generate": ("generated", {{}}),
       "check": ("checks-passed", {{"result": "GATE-OK"}}), "gate": ("checks-passed", {{"result": "GATE-OK"}}),
