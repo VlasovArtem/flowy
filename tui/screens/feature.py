@@ -43,7 +43,7 @@ CHIPS = (("p", "review plan"), ("s", "specs"), ("S", "sync now"), ("a", "add tas
          ("f", "orchestrator session"), ("R", "release"), ("D", "dependencies"), ("x", "close task"), ("X", "close feature"),
          ("c", "cleanup"), ("L", "log"))
 CARD = ("issue", "orchestrator", "tasks", "cost", "phase", "cleanup", "updated")
-SHORT = 30  # below this height, or on a narrow terminal, the chips collapse to one hint line
+SHORT = 33  # below this height, or on a narrow terminal, the chips collapse to one hint line
 STAGES_COLS = 107  # the six bordered steps and their arrows; narrower, or short, the timeline is compact
 
 
@@ -226,8 +226,10 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
             widget.set_class(state == "current", "-now")
         compact = self.app.size.height < SHORT or self.app.size.width < STAGES_COLS
         self.query_one("#stages").set_class(compact, "-compact")
-        # narrow and short, the detail box gives its separator line to the task table
-        self.query_one("#detail").set_class(self.app.has_class("-narrow") and self.app.size.height < SHORT, "-flush")
+        # narrow and short, the detail box and the sync box give their border lines to the task table
+        flush = self.app.has_class("-narrow") and self.app.size.height < SHORT
+        for box in ("#detail", "#change"):
+            self.query_one(box).set_class(flush, "-flush")
         sid = orchestrator_session(st)
         card = {"issue": f"{issue} [{DIM}]{esc(repo or '')}[/]" if issue else "-",
                 "orchestrator": session_cell(self.app, sid) + (f" [{DIM}]{esc(str(sid)[:8])}[/]" if sid else ""),

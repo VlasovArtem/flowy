@@ -43,6 +43,7 @@ CloseDialog > .dialog {{ border: solid $error; }}
 #stages.-compact > .step {{ border: none; }}
 #stages.-compact > .arrow {{ display: none; }}
 #detail.-flush {{ border-top: none; }}
+#change.-flush {{ height: 1; border: none; text-wrap: nowrap; text-overflow: ellipsis; }}
 /* narrow terminals (below NARROW_COLS): the Board app carries -narrow; panes stack, dialogs take the width */
 .-narrow #panel {{ width: 1fr; height: 8; min-height: 3; border-left: none; border-top: solid $panel; }}
 .-narrow .dialog {{ width: 100%; max-width: 100%; padding: 0 1; }}

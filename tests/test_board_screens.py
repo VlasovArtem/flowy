@@ -2354,6 +2354,54 @@ class NarrowLayoutTest(BoardCase):
                         self.assertLessEqual(table(app).region.bottom, size[1])
                         self.assertIn("task 1", region_text(app, table(app).region))
 
+    async def test_feature_timeline_short_keeps_task_rows(self):
+        """At 30 rows the timeline must not push the task rows off the screen."""
+        with workspaces(self.FEATURE_SPEC):
+            async with board.Board().run_test(size=(100, 30)) as pilot:
+                await open_feature(pilot)
+                self.assertIn("task 1", region_text(pilot.app, table(pilot.app).region))
+
+    async def test_feature_timeline_narrow_sync_keeps_task_rows(self):
+        """A wrapped title and an auto-sync change still leave a task row at 45x24."""
+        spec = {"alpha": {"feat": {"stage": "release-ready", "title": "Finish the staged migration for the service",
+                                   "tasks": {"1": {"stage": "todo", "title": "task 1"}}}}}
+        with workspaces(spec) as root:
+            async with board.Board().run_test(size=(45, 24)) as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                line = "feat: task 1: ai-review -> pr-review"
+                app.on_sync_result(board_sync.TickResult(
+                    changes=[line], by_feature={root / "alpha/features/feat": line}))
+                await settle(pilot)
+                self.assertTrue(app.screen.query_one("#change").display)
+                self.assertIn("task 1", region_text(app, table(app).region))
+
+    async def test_feature_timeline_wide_and_compact_on_resize(self):
+        with workspaces({"alpha": {"feat": {"stage": "released"}}}):
+            async with board.Board().run_test(size=(107, 40)) as pilot:
+                await settle(pilot)
+                await pilot.press("enter")
+                await pilot.pause()
+                await pilot.press("h")  # released features are hidden until asked for
+                await settle(pilot)
+                await highlight(pilot, "f:feat")
+                await pilot.press("enter")
+                await pilot.pause()
+                app = pilot.app
+                self.assertEqual(screen_name(app), "FeatureScreen")
+
+                def regions():
+                    return [s.region for s in app.screen.query(".step")]
+
+                for width, one_row in ((107, True), (106, False), (107, True)):
+                    with self.subTest(width=width, one_row=one_row):
+                        await pilot.resize_terminal(width, 40)
+                        await settle(pilot)
+                        self.assertEqual(len({r.y for r in regions()}) == 1, one_row, regions())
+                        for region in regions():
+                            self.assertTrue(region.area, regions())
+                            self.assertLessEqual(region.right, width, regions())
+
     async def test_dialogs_fit_narrow(self):
         spec = {"alpha": {"feat": {"stage": "release-ready", "tasks": {"1": {"stage": "merged"}}}}}
         with workspaces(spec), mock.patch.object(agterm, "has_agterm", return_value=True), \
