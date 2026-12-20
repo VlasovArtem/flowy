@@ -115,6 +115,11 @@ def decide(task, event, config):
         raise ValueError("invalid task, event or config structure") from exc
 
 
+def resume(flow, before, attempt, event_id, config):
+    """The stored flow as a new attempt; returns (task, actions)."""
+    return {}, []  # not implemented
+
+
 def _advance(t, event, cfg):
     typ, data, aid = event["type"], event["data"], event["action"]
     step, pending = t["step"], t["open"]

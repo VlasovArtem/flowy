@@ -361,6 +361,9 @@ def main(argv):
     if len(argv) >= 3 and argv[0] == "_wrap":
         wrap(pathlib.Path(argv[1]), argv[2:])
         return 0
+    if argv[:1] == ["recover"]:
+        print("flowy-action: recover: not implemented", file=sys.stderr)
+        return 2
     if len(argv) != 6 or argv[0] != "run" or argv[4] != "--spec":
         print("usage: flowy-action run <feature dir> <n> <action> --spec <file>", file=sys.stderr)
         return 2

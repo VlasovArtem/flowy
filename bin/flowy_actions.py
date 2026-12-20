@@ -158,3 +158,18 @@ def read_result(path):
             and isinstance(value["type"], str) and isinstance(value["data"], dict)):
         return None
     return value
+
+
+def group_state(folder):
+    """`gone`, `ours` or `unproven`: what is left of the process of this action folder. Never signals."""
+    return ""  # not implemented
+
+
+def launcher_alive(folder):
+    """True while a launcher holds the claim of this action folder."""
+    return False  # not implemented
+
+
+def alive(task_dir):
+    """The id of the first action of the task with a live launcher or process, else None."""
+    return None  # not implemented
