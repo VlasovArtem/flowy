@@ -119,6 +119,16 @@ class DocsTest(unittest.TestCase):
         for needle in ("Bash timeout 285000", "exit 1 means"):
             self.assertIn(needle, tick)
 
+    def test_tick_pilot_recorded(self):
+        text = (ROOT / "docs" / "runtime.md").read_text()
+        tick = text.partition("\n## Tick\n")[2].partition("\n## ")[0]
+        pilot = [p for p in tick.split("\n\n") if p.startswith("Pilot")]
+        self.assertTrue(pilot, "docs/runtime.md has no Pilot paragraph in the Tick section")
+        doc = pilot[0]
+        self.assertRegex(doc, r"PR #\d+")
+        self.assertRegex(doc, r"`tick`[^.;]*\$\d+\.\d{2}")
+        self.assertRegex(doc, r"`model`[^.;]*\$\d+\.\d{2}")
+
     def test_config_documents_feature_branch(self):
         text = CONFIG_DOC.read_text()
         for s in ("epic/<feature>", "feature PR"):
