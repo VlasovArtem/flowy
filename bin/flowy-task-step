@@ -53,8 +53,8 @@ branch, worktree, gate, ship and commit without --base take the base from state.
 else the task plan, else git.base (gate, ship and commit fall back to main).
 Feature branch (the feature-branch ADR): on a GitHub repo, a task without depends whose base is git.base uses
 epic/<feature> instead. branch and worktree create it on origin from origin/<git.base>, or reuse it when it shares
-history with origin/<git.base>, and record it with `flowy-state feature`; a feature with tasks already started and
-no recorded feature branch keeps git.base. BRANCH-BLOCKED reasons: `feature branch not based`, `feature branch push
+history with origin/<git.base>, and record it with `flowy-state feature`; a feature with fewer than 3 non-closed
+tasks, or with tasks already started, and no recorded feature branch keeps git.base. BRANCH-BLOCKED reasons: `feature branch not based`, `feature branch push
 failed`, `feature branch not recorded`, `git ls-remote failed`. ship, gate and commit use the recorded branch and
 never create it. It is protected like git.base. --base is taken literally, for that call only.
 --task-dir defaults to $FLOWY_TASK_DIR; --feature-dir overrides <task-dir>/../.. (tasks/<n> layout).
@@ -307,6 +307,9 @@ def task_started(task, repo):
         for ref in ("refs/heads", "refs/remotes/origin")))
 
 
+FEATURE_BRANCH_TASKS = 3  # fewer tasks go straight into git.base
+
+
 def ensure_feature_branch(ctx, prefix, base):
     """For a task based on git.base: create or reuse the feature branch on origin, record it and return it.
 
@@ -316,6 +319,9 @@ def ensure_feature_branch(ctx, prefix, base):
         return base
     repo = ctx["repo_dir"]
     recorded = ctx["state"].get("branch")
+    tasks = (ctx["state"].get("tasks") or {}).values()
+    if not recorded and sum(t.get("stage") != "closed" for t in tasks) < FEATURE_BRANCH_TASKS:
+        return base
     name = recorded or feature_branch_name(ctx)
     if ctx["branch"].casefold() == name.casefold():
         blocked(ctx, prefix, "protected branch", f"protected branch {name}: set a separate task branch", "")

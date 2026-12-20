@@ -40,6 +40,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0034](0034-task-creation-time.md) | Record task creation time at first registration | Accepted | structure |
 | [0035](0035-board-tests-wait-on-messages.md) | Board tests wait for pending messages instead of CPU idle | Accepted | quality |
 | [0036](0036-exclude-slowest-test-files.md) | Leave the slowest test files out of the default run | Accepted | quality |
+| [0037](0037-feature-branch-threshold-and-early-feature-pr.md) | Make a feature branch only for three or more tasks, and open its PR at the first task merge | Accepted | structure |
 
 ## Cost levers, by expected effect
 

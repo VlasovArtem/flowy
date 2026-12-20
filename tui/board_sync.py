@@ -141,6 +141,8 @@ def _sync_feature(st: dict, path: str, timeout: int, result: TickResult) -> None
     if done.returncode != 0:
         result.failures.append(f"{name}: {_reason(done)}")
         return
+    result.warnings += [f"{name}: {line}" for line in (done.stderr or "").splitlines()
+                        if line.startswith("FEATURE-PR-FAILED")]
     changes = [f"{name}: {line}" for line in done.stdout.splitlines() if line.strip() not in ("", "ok")]
     result.changes += changes
     if changes:
