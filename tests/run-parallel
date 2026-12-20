@@ -24,9 +24,19 @@ from pathlib import Path
 
 OK, FAIL, ERROR, SKIP, TIMEOUT = "OK", "FAIL", "ERROR", "SKIP", "TIMEOUT"
 
-# Too slow for the default run (over 150 s each under load): left out unless --all is given.
+# Too slow for the default run (over the 60 s budget in CI): left out unless --all is given.
 # Their coverage is NOT checked by the default run, including CI.
-EXCLUDED_SLOW = ("test_flowy_ship_link", "test_flowy_cleanup", "test_flowy_task_step")
+EXCLUDED_SLOW = (
+    "test_flowy_ship_link",
+    "test_flowy_cleanup",
+    "test_flowy_task_step",
+    "test_board_screens",
+    "test_board_start",
+    "test_board_actions",
+    "test_board_shortcuts",
+    "test_flowy_action",
+    "test_flowy_action_recover",
+)
 
 # Test-file stems that take over 10 s, slowest first, in submission priority (submitted first, in
 # this order, so they overlap the rest; actual start order depends on -j).

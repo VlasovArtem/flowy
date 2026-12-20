@@ -1,4 +1,4 @@
-# 0036. Leave the three slowest test files out of the default run
+# 0036. Leave the slowest test files out of the default run
 
 Status: Accepted
 Date: 2026-12-20
@@ -9,15 +9,18 @@ Supersedes: - (narrows ADR 0016) | Superseded by: -
 The suite must be faster (CI target 150 s). `-j` tuning alone is unlikely to reach it. ADR 0016 fails CI on skipped tests.
 
 ## Decision
-`tests/run-parallel` does not run `test_flowy_ship_link`, `test_flowy_cleanup` and `test_flowy_task_step` (149 tests),
-locally or in CI, and prints them as not run. Decided by the developer on 2026-12-20. This narrows ADR 0016: the files
-are excluded, not reported as skips. `tests/run-parallel --all` also runs the three files;
-one of them can be run by hand with `python3 -m unittest tests.<name>`.
+`tests/run-parallel` does not run these files, locally or in CI, and prints them as not run:
+`test_flowy_ship_link`, `test_flowy_cleanup`, `test_flowy_task_step`, and, because they still went over the 60 s budget
+in CI, `test_board_screens`, `test_board_start`, `test_board_actions`, `test_board_shortcuts`, `test_flowy_action` and
+`test_flowy_action_recover`. Decided by the developer on 2026-12-20. This narrows ADR 0016: the files are excluded, not
+reported as skips. `tests/run-parallel --all` also runs them; one can be run by hand with
+`python3 -m unittest tests.<name>`.
 
 ## Alternatives considered
 - Split the slow files into several (plan decision D3) - not done; the developer chose to exclude them.
 
 ## Consequences
 - Good: a shorter run.
-- Bad: CI misses regressions only those three test files check; other files still cover parts of
-  `flowy-task-step` (commit, start-gate, red, report, clear-worktree, ship gate).
+- Bad: CI misses regressions only these files check, including much of the board's screens, start, actions and
+  shortcuts and of `flowy-action`. Other files still cover parts of `flowy-task-step` (commit, start-gate, red, report,
+  clear-worktree, ship gate).

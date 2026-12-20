@@ -31,7 +31,7 @@ class Base(unittest.TestCase):
         self.home = self.base / "home"
         self.home.mkdir()
         self.fh = self.base / "flowy"
-        shutil.copytree(BIN, self.fh / "bin")
+        shutil.copytree(BIN, self.fh / "bin", ignore=shutil.ignore_patterns("__pycache__"))
         self.ws_dir = self.fh / "workspaces" / "demo"
         self.ws_dir.mkdir(parents=True)
         self.auto_dir = self.ws_dir / "automation"

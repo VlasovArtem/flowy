@@ -72,8 +72,8 @@ def reviewer_and_coordinator_rules():
     tmp = tempfile.TemporaryDirectory()
     base = pathlib.Path(tmp.name).resolve()
     fh = base / "flowy"
-    shutil.copytree(BIN, fh / "bin")
-    shutil.copytree(ROOT / "adapters", fh / "adapters")
+    shutil.copytree(BIN, fh / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(ROOT / "adapters", fh / "adapters", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy2(ROOT / "pricing.json", fh / "pricing.json")
     repo = base / "repo"
     repo.mkdir()
