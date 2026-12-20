@@ -2,9 +2,11 @@
 import asyncio
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
+from tests import textual_idle
 from tests.board_case import BoardCase
 from tests.helpers import ROOT
 from tests.test_board_screens import workspaces
@@ -15,8 +17,51 @@ try:
 except ImportError:
     board = agterm = None
 else:
+    import textual.app
+    import textual.pilot
+    from textual.message import Message
+    from textual.widget import Widget
+
     import agterm
     import board
+
+    ORIGINAL_WAITS = (textual.pilot.wait_for_idle, textual.app.wait_for_idle)
+
+    class Ping(Message):
+        def __init__(self, left: int) -> None:
+            super().__init__()
+            self.left = left
+
+    class Relay(Widget):
+        """Handles a chain of messages, each posting the next; the last one schedules `call_after_refresh`."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.handled = []
+            self.refreshed = False
+
+        async def on_ping(self, event: Ping) -> None:
+            await asyncio.sleep(0.005)  # longer than one pass over the queues
+            self.handled.append(event.left)
+            if event.left:
+                self.post_message(Ping(event.left - 1))
+            else:
+                self.call_after_refresh(setattr, self, "refreshed", True)
+
+    class RelayApp(textual.app.App):
+        def compose(self):
+            yield Relay()
+
+    class BusyApp(textual.app.App):
+        """Never idle: every callback schedules the next one."""
+
+        busy = True
+        ticks = 0
+
+        def tick(self) -> None:
+            self.ticks += 1
+            if self.busy:
+                self.call_later(self.tick)
 
 
 @unittest.skipIf(board is None, "textual is not installed")
@@ -25,6 +70,7 @@ class BoardCaseTest(BoardCase):
     def tearDownClass(cls):
         # every test's cleanups have run: the class defaults are back
         assert (board.Board.REFRESH_EVERY, board.Board.SYNC_EVERY) == (5, 10)
+        assert (textual.pilot.wait_for_idle, textual.app.wait_for_idle) == ORIGINAL_WAITS
 
     async def test_loop_debug_off(self):
         self.assertFalse(asyncio.get_running_loop().get_debug())
@@ -51,3 +97,32 @@ class BoardCaseTest(BoardCase):
             async with board.Board().run_test():
                 pass
         set_interval.assert_not_called()
+
+    async def test_idle_wait_is_patched(self):
+        self.assertIs(textual.pilot.wait_for_idle, textual_idle.wait_for_idle)
+        self.assertIs(textual.app.wait_for_idle, textual_idle.wait_for_idle)
+
+    async def test_wait_processes_posted_work(self):
+        for name, wait in (("helper", lambda pilot: textual_idle.wait_for_idle(0)),
+                           ("pause", lambda pilot: pilot.pause())):
+            with self.subTest(name):
+                async with RelayApp().run_test() as pilot:
+                    relay = pilot.app.query_one(Relay)
+                    relay.post_message(Ping(5))
+                    await wait(pilot)
+                    self.assertEqual(relay.handled, [5, 4, 3, 2, 1, 0])
+                    self.assertTrue(relay.refreshed)
+
+    async def test_wait_is_bounded(self):
+        async with BusyApp().run_test() as pilot:
+            app = pilot.app
+            app.call_later(app.tick)
+            try:
+                start = time.monotonic()
+                await asyncio.wait_for(textual_idle.wait_for_idle(0, max_sleep=0.3), 5)
+                elapsed = time.monotonic() - start
+            finally:
+                app.busy = False
+            self.assertGreaterEqual(elapsed, 0.25)  # it did wait: the app was never idle
+            self.assertLess(elapsed, 1)
+            self.assertGreater(app.ticks, 1)
