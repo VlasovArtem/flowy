@@ -1,4 +1,4 @@
-"""The Workspace screen: its features grouped Blocked / Processing / Open / Ready."""
+"""The Workspace screen: its features in one list, newest first."""
 from __future__ import annotations
 
 from rich.text import Text
@@ -9,19 +9,15 @@ from textual.widgets import Footer, Static
 import agterm
 import board_links
 from board_links import esc
-from board_model import (DEFAULT_STALE_AFTER, LABEL, feature_group, open_needs, task_is_stale, workspace_counts)
+from board_model import (DEFAULT_STALE_AFTER, LABEL, creation_order, feature_group, open_needs, task_is_stale,
+                         workspace_counts)
 from theme import DIM, RED, YELLOW
 
-from .base import (GROUP_COLOR, REFUSED, BoardScreen, GroupedTable, HeaderBar, group_heading, orchestrator_session,
-                   rich_text, session_cell)
+from .base import REFUSED, BoardScreen, BoardTable, HeaderBar, orchestrator_session, rich_text, session_cell
 from .close import CloseDialog
 from .feature import FeatureScreen
 from .inbox import InboxScreen
 from .stats import StatsScreen
-
-GROUPS = {"blocked": ("◆", "BLOCKED"), "processing": ("▶", "PROCESSING"), "open": ("○", "OPEN"),
-          "ready": ("✓", "READY"), "hidden": ("✕", "RELEASED / CLOSED")}
-
 
 class WorkspaceScreen(BoardScreen):
     COLUMNS = ("", "Feature", "Stage", "Tasks", "Link", "Session", "Cost")
@@ -51,7 +47,7 @@ class WorkspaceScreen(BoardScreen):
 
     def compose(self) -> ComposeResult:
         yield HeaderBar()
-        yield GroupedTable("Open feature")
+        yield BoardTable("Open feature")
         yield Static("", id="detail")
         yield Footer()
 
@@ -63,23 +59,14 @@ class WorkspaceScreen(BoardScreen):
         counts = Text(f"{c['blocked'] + c['processing'] + c['open'] + c['ready']} open features · ")
         counts.append(f"inbox {c['inbox']}", style=RED if c["inbox"] else "")
         self.query_one(HeaderBar).show("Workspaces", self.ws, counts=counts)
-        groups: dict[str, list[dict]] = {g: [] for g in GROUPS}
-        for st in sorted(self.features(), key=lambda s: s["feature"]):
-            groups[feature_group(st)].append(st)
-        if not self.app.show_released:
-            groups["hidden"] = []
         rows, self.rows, first = [], {}, None
-        for group, features in groups.items():
-            if not features:
+        for st in creation_order(self.features()):
+            if not self.app.show_released and feature_group(st) == "hidden":
                 continue
-            glyph, title = GROUPS[group]
-            heading = group_heading(glyph, title, len(features), GROUP_COLOR[group])
-            rows.append((f"g:{group}", ["", heading] + [""] * (len(self.COLUMNS) - 2)))
-            for st in features:
-                key = f"f:{st['feature']}"
-                first = first or key
-                self.rows[key] = st
-                rows.append((key, self.feature_row(st)))
+            key = f"f:{st['feature']}"
+            first = first or key
+            self.rows[key] = st
+            rows.append((key, self.feature_row(st)))
         self.fill(rows, first)
 
     def feature_row(self, st: dict) -> list[str]:

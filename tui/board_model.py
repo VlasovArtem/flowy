@@ -137,6 +137,23 @@ def feature_group(st: dict) -> str:
     return "ready" if stage == "release-ready" else "open"
 
 
+def creation_order(features: list[dict]) -> list[dict]:
+    """The features newest creation first, ties by name; those without a usable `created` last, by name."""
+    def timestamp(value) -> float | None:  # a naive time is local
+        if not isinstance(value, str):
+            return None
+        try:
+            return datetime.fromisoformat(value.strip().replace("Z", "+00:00")).timestamp()
+        except (ValueError, OverflowError, OSError):
+            return None
+
+    def key(st: dict) -> tuple:
+        created = timestamp(st.get("created"))
+        return (created is None, -(created or 0), st["feature"])
+
+    return sorted(features, key=key)
+
+
 def workspace_counts(features: list[dict]) -> dict:
     """Features per group, total cost and inbox size (needs and failed, blocked or stalled tasks)."""
     counts = {"blocked": 0, "processing": 0, "open": 0, "ready": 0, "cost": 0.0, "inbox": 0}
