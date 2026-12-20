@@ -32,7 +32,7 @@ def load_step():
     return module
 
 AGENT_KINDS = {"tests", "implement", "fix", "review", "verify", "decider"}
-STRIPPED = ("FLOWY_RESULT", "FLOWY_AGENT_SESSION", "AGTERM_SESSION_ID")
+STRIPPED = ("FLOWY_RESULT", "FLOWY_AGENT_SESSION", "AGTERM_SESSION_ID", "FLOWY_STATE_HOOK")
 TEST_ONE = "tests.test_app.AppTest.test_one"
 TEST_TWO = "tests.test_app.AppTest.test_two"
 TEST_FILE = """import unittest
@@ -774,7 +774,7 @@ with open({str(self.t / "env.log")!r}, "a") as f:
     f.write(json.dumps([sys.argv[1], [n for n in {STRIPPED!r} if n in os.environ]]) + "\\n")
 os.execv({str(real) + ".real"!r}, [{str(real) + ".real"!r}, *sys.argv[1:]])
 """)
-        launcher = {"FLOWY_AGENT_SESSION": "agent-1", "AGTERM_SESSION_ID": "session-1"}
+        launcher = {"FLOWY_AGENT_SESSION": "agent-1", "AGTERM_SESSION_ID": "session-1", "FLOWY_STATE_HOOK": "off"}
         self.assertEqual(self.result("branch", env=launcher)[0], "branch-ready")
         calls = [json.loads(l) for l in self.lines("env.log")]
         self.assertEqual([c[0] for c in calls], ["worktree", "branch"])
