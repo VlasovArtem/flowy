@@ -104,7 +104,7 @@ def button(app, prefix):
 
 
 def confirm_button(app):
-    found = [b for b in app.screen.query(Button) if b.label.plain != "Cancel"]
+    found = [b for b in app.screen.query(Button) if b.label.plain != "Cancel Esc"]
     assert len(found) == 1, [b.label.plain for b in app.screen.query(Button)]
     return found[0]
 
@@ -209,7 +209,7 @@ class ActionsTest(BoardCase):
                 self.assertNotIn("expect abc", text)
                 for part in ("KEPT", "task 1"):
                     self.assertIn(part, text)
-                self.assertEqual(button(app, "Close").label.plain, "Close feature and 2 tasks")
+                self.assertEqual(button(app, "Close").label.plain, "Close feature and 2 tasks ⌃s")
                 self.assertFalse(app.screen.query_one(Switch).value)
                 self.assertEqual(app.screen.query_one(Input).placeholder, DEFAULT_REASON)
 
@@ -297,7 +297,7 @@ class ActionsTest(BoardCase):
                     await press(pilot, key)
                     app = pilot.app
                     if "--task" in argv:
-                        self.assertEqual(button(app, "Close").label.plain, "Close task 2")
+                        self.assertEqual(button(app, "Close").label.plain, "Close task 2 ⌃s")
                         self.assertNotIn("KEPT", dialog_text(app))
                     if reason:
                         await click_close(pilot, reason)
@@ -425,14 +425,14 @@ class ActionsTest(BoardCase):
                 await open_feature(pilot)
                 await press(pilot, "X")
                 app = pilot.app
-                self.assertEqual(button(app, "Close").label.plain, "Close feature and 2 tasks")
+                self.assertEqual(button(app, "Close").label.plain, "Close feature and 2 tasks ⌃s")
                 self.assertNotIn("task 2 · open thing", dialog_text(app))
                 path = root / "alpha/features/feat/state.json"
                 state = json.loads(path.read_text(encoding="utf-8"))
                 state["tasks"]["2"]["stage"] = "merged"
                 path.write_text(json.dumps(state), encoding="utf-8")
                 await click_close(pilot, "dup")
-                self.assertEqual(button(app, "Close").label.plain, "Close feature and 1 tasks")
+                self.assertEqual(button(app, "Close").label.plain, "Close feature and 1 tasks ⌃s")
                 self.assertIn("task 2 · open thing (merged)", dialog_text(app))
 
     async def test_close_run_held_open(self):

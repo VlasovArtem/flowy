@@ -228,7 +228,7 @@ class StartTests(BoardCase):
                     async with board.Board().run_test(size=(160, 50)) as pilot:
                         screen = await self.open_dialog(pilot)
                         self.assertEqual(screen.heading, "Continue task #2")
-                        self.assertEqual(str(screen.query_one("#confirm", Button).label), "Continue")
+                        self.assertEqual(str(screen.query_one("#confirm", Button).label), "Continue ⌃s")
                         text = dialog_text(pilot.app)
                         for needle in (case["stage"], "new session", "reset"):
                             self.assertIn(needle, text)
@@ -243,7 +243,7 @@ class StartTests(BoardCase):
             async with board.Board().run_test(size=(160, 50)) as pilot:
                 screen = await self.open_dialog(pilot)
                 self.assertEqual(screen.heading, "Start task #2")
-                self.assertEqual(str(screen.query_one("#confirm", Button).label), "Start")
+                self.assertEqual(str(screen.query_one("#confirm", Button).label), "Start ⌃s")
                 self.assertFalse(screen.query_one("#worktree", Switch).disabled)
         # unmet dependencies still need the "anyway" button
         tasks = {"1": {"stage": "todo", "title": "first"},
@@ -252,7 +252,7 @@ class StartTests(BoardCase):
             flowy = self.patched(root)
             async with board.Board().run_test(size=(160, 50)) as pilot:
                 screen = await self.open_dialog(pilot)
-                self.assertEqual(str(screen.query_one("#confirm", Button).label), "Continue anyway")
+                self.assertEqual(str(screen.query_one("#confirm", Button).label), "Continue anyway ⌃s")
                 await self.confirm(pilot)
                 self.assertEqual(self.sent(flowy), {"task": 2, "force": True})
         # AC-14: the switch is fixed to the recorded folder, with and without agterm

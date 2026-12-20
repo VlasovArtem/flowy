@@ -446,7 +446,7 @@ class InboxTest(BoardCase):
                                  "Session gone? The board starts a new session and passes the answer in its brief."):
                         self.assertIn(part, shown)
                     self.assertEqual([b.label.plain for b in form.query(Button)],
-                                     ["Jump to session", "Send answer ⌃s"])
+                                     ["Jump to session j", "Send answer ⌃s"])
                     choose(app, label)
                     app.screen.query_one("#note", Input).value = note
                     await settle(pilot)
@@ -1620,7 +1620,7 @@ class ScreensTest(BoardCase):
                 self.assertEqual(screen_name(app), "ConfirmDialog")
                 self.assertIn("Release ship?", static_text(app))
                 flowy.state.assert_not_called()
-                next(b for b in app.screen.query(Button) if b.label.plain == "Release").press()
+                next(b for b in app.screen.query(Button) if b.label.plain == "Release ⌃s").press()
                 await settle(pilot)
                 self.assertEqual(screen_name(app), "WorkspaceScreen")
                 self.assertEqual([c.args for c in flowy.state.call_args_list],
@@ -2153,7 +2153,7 @@ class DesignTest(BoardCase):
         spec = {"alpha": {"feat": {"stage": "in-progress", "tasks": {"1": {"stage": "todo"}}}}}
         dry = state_result("".join(f"gh issue close {n} -R owner/repo\n" for n in range(40)) + "expect abc\n")
         failed = state_result("".join(f"FAILED gh issue close {n}\n" for n in range(20)), code=1)
-        for size in ((143, 34), (100, 30)):
+        for size in ((143, 34), (100, 30), (40, 20)):
             release = threading.Event()
 
             def run_state(fdir, *args, **kwargs):
@@ -2171,6 +2171,8 @@ class DesignTest(BoardCase):
                     app = pilot.app
                     for selector in ("#busy", "#error-box"):  # no blank rows while there is nothing to show
                         self.assertEqual(app.screen.query_one(selector).region.height, 0, selector)
+                    preview = app.screen.query_one(".body")
+                    self.assertGreaterEqual(preview.region.height, 5, "the preview of the actions")
                     await pilot.press("ctrl+s")
                     await pilot.pause()
                     try:
@@ -2184,6 +2186,7 @@ class DesignTest(BoardCase):
                     self.assertIn("FAILED gh issue close 0", region_text(app, app.screen.region))
                     box = error.parent
                     self.assertTrue(fully_visible(app, box), f"failure at {box.region}")
+                    self.assertGreaterEqual(preview.region.height, 3, "the preview under the error")
                     box.scroll_end(animate=False, immediate=True)
                     await pilot.pause()
                     self.assertIn("FAILED gh issue close 19", region_text(app, box.region))

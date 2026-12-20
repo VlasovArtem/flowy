@@ -4,7 +4,7 @@ from __future__ import annotations
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, VerticalScroll
-from textual.widgets import Button, Input, Static, Switch
+from textual.widgets import Input, Static, Switch
 
 from board_model import task_graph
 
@@ -25,7 +25,7 @@ def unmet(st: dict, n: int) -> list[tuple[str, str]]:
 
 
 class StartDialog(ConfirmDialog):
-    """Confirm starting or continuing task n; with unmet dependencies the button ends in "anyway"."""
+    """Confirm starting or continuing task n; with unmet dependencies the button says "anyway"."""
 
     DEFAULT_CSS = """
     StartDialog #mode { align-horizontal: left; margin-bottom: 1; }
@@ -64,9 +64,7 @@ class StartDialog(ConfirmDialog):
             with Horizontal(id="mode"):
                 yield self._worktree
                 yield Static("new worktree (off = current folder)")
-            with Horizontal():
-                yield Button("Cancel", id="cancel")
-                yield Button(Text(self.label), id="confirm", variant="primary")
+            yield from self.compose_buttons()
 
     @property
     def text(self) -> str:
