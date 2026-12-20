@@ -187,7 +187,7 @@ class FeedbackBase(unittest.TestCase):
         self.fake.mkdir()
         make_exec(self.base / "fakebin" / "gh", FAKE_GH)
         self.home = self.base / "flowyhome"
-        shutil.copytree(BIN, self.home / "bin")
+        shutil.copytree(BIN, self.home / "bin", ignore=shutil.ignore_patterns("__pycache__"))
         (self.home / "workspaces").mkdir()
         (self.fake / "graphql.json").write_text(json.dumps(GRAPHQL))
         # wsA owns the task; wsB registers the checkout the feedback is read from, with a different credential

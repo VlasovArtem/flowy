@@ -75,9 +75,9 @@ class LinkedWorkflowTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.engine = self.root / "engine"
-        shutil.copytree(ROOT / "bin", self.engine / "bin")
-        shutil.copytree(ROOT / "skills", self.engine / "skills")
-        shutil.copytree(ROOT / "adapters", self.engine / "adapters")
+        shutil.copytree(ROOT / "bin", self.engine / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(ROOT / "skills", self.engine / "skills", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(ROOT / "adapters", self.engine / "adapters", ignore=shutil.ignore_patterns("__pycache__"))
         self.home = self.root / "home"
         self.backup = self.home / ".codex-backup"
         self.backup.mkdir(parents=True)

@@ -69,7 +69,7 @@ class GhBase(unittest.TestCase):
         self.fake.mkdir()
         make_exec(self.base / "fakebin" / "gh", FAKE_GH)
         self.home = self.base / "flowyhome"
-        shutil.copytree(BIN, self.home / "bin")
+        shutil.copytree(BIN, self.home / "bin", ignore=shutil.ignore_patterns("__pycache__"))
         (self.home / "workspaces").mkdir()
         self.outside = self.base / "outside"
         self.outside.mkdir()
@@ -489,8 +489,8 @@ class ReviewerProfileTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.base = pathlib.Path(tmp.name).resolve()
         self.fh = self.base / "flowy"
-        shutil.copytree(BIN, self.fh / "bin")
-        shutil.copytree(ROOT / "adapters", self.fh / "adapters")
+        shutil.copytree(BIN, self.fh / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(ROOT / "adapters", self.fh / "adapters", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy2(ROOT / "pricing.json", self.fh / "pricing.json")
         self.repo = self.base / "repo"
         self.repo.mkdir()

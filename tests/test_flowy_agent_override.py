@@ -222,8 +222,8 @@ class OverrideCliTest(unittest.TestCase):
             found = shutil.which(tool)
             (self.stubs / tool).symlink_to(found)
         self.fh = self.base / "flowy"
-        shutil.copytree(BIN, self.fh / "bin")
-        shutil.copytree(ROOT / "adapters", self.fh / "adapters")
+        shutil.copytree(BIN, self.fh / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(ROOT / "adapters", self.fh / "adapters", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy2(ROOT / "pricing.json", self.fh / "pricing.json")
         self.repo = self.base / "repo"
         self.repo.mkdir()

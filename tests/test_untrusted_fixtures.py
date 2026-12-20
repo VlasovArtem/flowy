@@ -184,7 +184,7 @@ class AgentTest(TrustBase):
         fake.mkdir()
         make_exec(root / "fakebin" / "gh", FAKE_GH)
         home = root / "flowyhome"
-        shutil.copytree(BIN, home / "bin")
+        shutil.copytree(BIN, home / "bin", ignore=shutil.ignore_patterns("__pycache__"))
         (home / "workspaces").mkdir()
         (fake / "graphql.json").write_text(json.dumps(GRAPHQL))
         repo_a = cls._build_repo(root, "ownerrepo")

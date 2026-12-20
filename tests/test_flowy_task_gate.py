@@ -17,7 +17,7 @@ REFUSAL = "multiple dependencies not supported yet"
 class GateTest(Fixture, unittest.TestCase):
     def setUp(self):
         self.make_fixture()
-        shutil.copytree(ROOT / "tui", self.fh / "tui")
+        shutil.copytree(ROOT / "tui", self.fh / "tui", ignore=shutil.ignore_patterns("__pycache__"))
         for n in ("1", "2"):
             self.state("task", n, "stage=merged", f"title=dep{n}")
 
