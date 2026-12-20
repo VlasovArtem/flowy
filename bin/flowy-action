@@ -15,14 +15,14 @@
 The spec is a JSON object, written by the caller outside .run/actions: either `argv`, or `provider`, `model`,
 `effort`, `brief` (a file) and `allow` (claude only); both take `cwd`, `grace` (0-600 s), `role` and `name`.
 `_wrap` is internal: it leads the process group of the agent."""
-import hashlib, json, os, pathlib, re, signal, subprocess, sys, threading, time, uuid
+import errno, hashlib, json, os, pathlib, re, secrets, signal, stat, subprocess, sys, threading, time, uuid
 
 sys.dont_write_bytecode = True
 BIN = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))  # python3 -I does not add it
 import flowy_events, flowy_flow  # noqa: E402
 from flowy_actions import (ActionError, action_dir, action_folders, boot_id, claim, group_state,  # noqa: E402
-                           has_exited, is_open, lock_claim, process_record, read_result, read_small, read_task,
+                           has_exited, is_open, leader_alive, lock_claim, process_record, read_result, read_small, read_task,
                            signal_group, start_time, state_lock, write_atomic)
 
 ADAPTERS = BIN.parent / "adapters" / "agents"
@@ -160,43 +160,101 @@ def prepare(fdir, n, held, spec):
     return command, env
 
 
+class Wrapper:
+    """The wrapper of one action. `pid` and `started` come from its proc.json; `popen` is set only when the
+    launcher started it as its child, so that the launcher reaps it."""
+
+    def __init__(self, folder, nonce, popen=None):
+        self.folder, self.nonce, self.popen = folder, nonce, popen
+        self.pid = popen.pid if popen else None
+        self.started = None
+        self.fd = None  # the write end of the FIFO, open from `go` to `stop_group`
+
+    def ended(self):
+        """True once the leader is gone. A child is only seen, not reaped, so its pid and group stay ours."""
+        if self.popen:
+            return has_exited(self.popen.pid)
+        return self.pid is not None and not leader_alive(self.folder)
+
+
 def start_wrapper(folder, command, env, cwd):
-    """The wrapper, leader of a new group; it starts the command only after `go`."""
+    """The wrapper, leader of a new group; it starts the command only after `go <nonce>` through the FIFO."""
+    nonce = secrets.token_hex(8)
+    try:
+        os.mkfifo(folder / "go", 0o600)
+    except FileExistsError:
+        if not stat.S_ISFIFO(os.lstat(folder / "go").st_mode):
+            raise
     with open(folder / "output.log", "ab") as log:
-        return subprocess.Popen([sys.executable, "-I", str(BIN / "flowy-action"), "_wrap", str(folder), *command],
-                                stdin=subprocess.PIPE, stdout=log, stderr=log, cwd=cwd, env=env,
-                                start_new_session=True)
+        popen = subprocess.Popen([sys.executable, "-I", str(BIN / "flowy-action"), "_wrap", str(folder), nonce,
+                                  *command], stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd=cwd, env=env,
+                                 start_new_session=True)
+    return Wrapper(folder, nonce, popen)
 
 
 def wait_ready(wrapper, folder):
-    """True once proc.json exists. `go` is sent only then, so a missing proc.json proves no agent started."""
+    """True once the wrapper of this launch has written proc.json. `go` is sent only then, so a missing
+    proc.json proves no agent started."""
     end = time.monotonic() + READY_WAIT
-    while not (folder / "proc.json").exists():
-        if has_exited(wrapper.pid) or time.monotonic() >= end:
+    while True:
+        record = process_record(folder)
+        if record and record.get("nonce") == wrapper.nonce:
+            wrapper.pid, wrapper.started = record["pid"], record.get("started")
+            return True
+        if wrapper.ended() or time.monotonic() >= end:
             return False
         time.sleep(0.02)
-    return True
 
 
 def go(wrapper):
+    """Open the write end of the FIFO (the wrapper opened its read end before proc.json) and send the nonce."""
+    end = time.monotonic() + 5
+    while True:
+        try:
+            wrapper.fd = os.open(wrapper.folder / "go", os.O_WRONLY | os.O_NONBLOCK)
+            break
+        except OSError as exc:
+            if exc.errno != errno.ENXIO or wrapper.ended() or time.monotonic() >= end:
+                return  # the wrapper is gone: watch sees it
+            time.sleep(0.02)
     try:
-        wrapper.stdin.write(b"go\n")
-        wrapper.stdin.flush()
+        os.write(wrapper.fd, f"go {wrapper.nonce}\n".encode())
     except OSError:
-        pass  # the wrapper is gone: watch sees it
+        pass
 
 
-def wrap(folder, command):
-    """Lead the group: record who we are, wait for go, run the command, stay until the group is stopped."""
-    # a handler, not SIG_IGN, which the command would inherit
-    signal.signal(signal.SIGTERM, lambda *_: None)
+def fifo_wait():
+    try:
+        return float(os.environ.get("FLOWY_ACTION_FIFO_WAIT", READY_WAIT))
+    except ValueError:
+        return float(READY_WAIT)
+
+
+def wrap(folder, nonce, command):
+    """Lead the group: open the FIFO, record who we are, wait for `go <nonce>`, run the command, stay until the
+    launcher closes the FIFO or the group is told to stop."""
+    stopping = threading.Event()
+    # handlers, not SIG_IGN, which the command would inherit
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda *_: stopping.set())
+    fifo = os.open(folder / "go", os.O_RDONLY | os.O_NONBLOCK)
     pid = os.getpid()
-    write_atomic(folder / "proc.json", json.dumps({"pid": pid, "boot": boot_id(), "started": start_time(pid)}))
-    if sys.stdin.buffer.readline().strip() != b"go":
-        return
+    write_atomic(folder / "proc.json", json.dumps({"pid": pid, "boot": boot_id(), "started": start_time(pid),
+                                                   "nonce": nonce}))
+    line, end = b"", time.monotonic() + fifo_wait()
+    while b"\n" not in line and not stopping.is_set() and time.monotonic() < end:
+        try:
+            line += os.read(fifo, 256)  # b"" without a writer, and again after it closed
+        except BlockingIOError:
+            pass
+        time.sleep(0.02)
+    if line.partition(b"\n")[0].strip() != f"go {nonce}".encode() or stopping.is_set():
+        return  # nothing was started, so there is no group to stop
+    if os.getpgrp() != pid:
+        os.setpgid(0, 0)
     waiter = None
     try:
-        child = subprocess.Popen(command, stdin=subprocess.DEVNULL)
+        child = subprocess.Popen(command)  # the stdin of the wrapper: a pty, or /dev/null for a child launch
     except (OSError, ValueError) as exc:
         print(f"flowy-action: cannot start: {exc}", file=sys.stderr, flush=True)
         write_atomic(folder / "exit", "127\n")
@@ -211,7 +269,17 @@ def wrap(folder, command):
 
         waiter = threading.Thread(target=report, daemon=True)
         waiter.start()
-    sys.stdin.buffer.read()  # ends only when the launcher is dead
+    while not stopping.is_set():
+        try:
+            if os.read(fifo, 256) == b"":  # the launcher closed it (or died)
+                break
+        except BlockingIOError:
+            pass
+        time.sleep(0.05)
+    stop_own_group(waiter)
+
+
+def stop_own_group(waiter):
     signal_group(os.getpgrp(), signal.SIGTERM)
     if waiter:
         waiter.join(STOP_WAIT)
@@ -261,7 +329,7 @@ def watch(fdir, n, held, wrapper, result, grace):
     grace_end, next_open = None, 0
     while True:
         result.poll()
-        if (held["folder"] / "exit").exists() or has_exited(wrapper.pid):
+        if (held["folder"] / "exit").exists() or wrapper.ended():
             result.poll()  # it may have been written just before the exit
             return "done"
         now = time.monotonic()
@@ -279,17 +347,20 @@ def watch(fdir, n, held, wrapper, result, grace):
 
 
 def stop_group(wrapper, folder):
-    """TERM, up to 5 seconds for the command to end, KILL; only then is the leader reaped."""
-    if signal_group(wrapper.pid, signal.SIGTERM):
-        end = time.monotonic() + STOP_WAIT
-        while time.monotonic() < end and not (folder / "exit").exists() and signal_group(wrapper.pid, 0):
-            time.sleep(0.05)
-        signal_group(wrapper.pid, signal.SIGKILL)
-    wrapper.wait()
+    """TERM, up to 5 seconds for the command to end, KILL; only then is the leader reaped, and the FIFO closed."""
     try:
-        wrapper.stdin.close()
-    except OSError:
-        pass
+        pgid = wrapper.pid
+        if pgid and (wrapper.popen or group_state(folder) == "ours") and signal_group(pgid, signal.SIGTERM):
+            end = time.monotonic() + STOP_WAIT
+            while time.monotonic() < end and not (folder / "exit").exists() and signal_group(pgid, 0):
+                time.sleep(0.05)
+            signal_group(pgid, signal.SIGKILL)
+        if wrapper.popen:
+            wrapper.popen.wait()
+    finally:
+        if wrapper.fd is not None:
+            os.close(wrapper.fd)
+            wrapper.fd = None
 
 
 def envelope(fdir, n, held, type_, data):
@@ -468,8 +539,8 @@ def recover(fdir, only=None):
 
 
 def main(argv):
-    if len(argv) >= 3 and argv[0] == "_wrap":
-        wrap(pathlib.Path(argv[1]), argv[2:])
+    if len(argv) >= 4 and argv[0] == "_wrap":
+        wrap(pathlib.Path(argv[1]), argv[2], argv[3:])
         return 0
     recovering = argv[:1] == ["recover"] and len(argv) in (2, 3)
     if not recovering and (len(argv) != 6 or argv[0] != "run" or argv[4] != "--spec"):

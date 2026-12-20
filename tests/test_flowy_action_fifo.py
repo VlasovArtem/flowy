@@ -84,8 +84,8 @@ class FifoTest(run_tests.ActionTest):
             self.assertIsNone(p.poll(), "the wrapper stays until the launcher closes the FIFO")
         finally:
             os.close(fd)
-        self.ends(p)
-        self.assertEqual(p.returncode, 0, p.stderr.read())
+        self.ends(p)  # it ends the group, itself included
+        self.wait_for(lambda: not alive_group(p.pid), "the group to end")
 
     def test_wrapper_nonce_mismatch(self):
         folder, ran = self.folder(), self.path("ran")
