@@ -14,8 +14,12 @@ try:
     import flowy_cleanup  # noqa: E402
     import headless  # noqa: E402
     from screens.feature import FeatureScreen  # noqa: E402
+    import textual.app  # noqa: E402
+    import textual.pilot  # noqa: E402
+
+    from tests import textual_idle  # noqa: E402
 except ImportError:
-    agterm = board = flowy_cleanup = headless = FeatureScreen = None
+    agterm = board = flowy_cleanup = headless = FeatureScreen = textual = textual_idle = None
 
 
 def fake_workspace_config(fdir):
@@ -34,7 +38,8 @@ def fake_workspace_config(fdir):
 
 
 class BoardCase(unittest.IsolatedAsyncioTestCase):
-    """No asyncio debug mode, no startup subprocesses, no refresh/sync timers, no yq for the cleanup settings.
+    """No asyncio debug mode, no startup subprocesses, no refresh/sync timers, no yq for the cleanup settings,
+    no waiting for CPU idle (`tests/textual_idle.py`).
 
     Tests that need the real `agterm.live_snapshot` call `real_live_snapshot()`; the start gate passes
     unless a test calls `real_start_gate()`. The feature page runs no cleanup status refresh unless a test calls
@@ -51,7 +56,10 @@ class BoardCase(unittest.IsolatedAsyncioTestCase):
         settings = mock.patch.object(flowy_cleanup, "_workspace_config", fake_workspace_config)
         patchers = [settings, self._cleanup_status, self._start_gate, mock.patch.object(agterm, "has_agterm", return_value=False), self._live_snapshot,
                     mock.patch.object(board.Board, "REFRESH_EVERY", 0), mock.patch.object(board.Board, "SYNC_EVERY", 0),
-                    mock.patch.object(board.Board, "CLEANUP_EVERY", 0)]
+                    mock.patch.object(board.Board, "CLEANUP_EVERY", 0),
+                    # Textual waits for an idle process; wait for the messages instead (ADR 0035)
+                    mock.patch.object(textual.pilot, "wait_for_idle", textual_idle.wait_for_idle),
+                    mock.patch.object(textual.app, "wait_for_idle", textual_idle.wait_for_idle)]
         for patcher in patchers:
             patcher.start()
             self.addCleanup(patcher.stop)

@@ -38,6 +38,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0032](0032-event-driven-task-coordinator.md) | Run each task with a scripted, event-driven coordinator and remove flowy-msg | Superseded in part by 0033 | structure |
 | [0033](0033-own-action-processes-and-continue-scripted-tasks.md) | Own action processes through locks, and continue a scripted task from its interrupted actions | Accepted | structure |
 | [0034](0034-task-creation-time.md) | Record task creation time at first registration | Accepted | structure |
+| [0035](0035-board-tests-wait-on-messages.md) | Board tests wait for pending messages instead of CPU idle | Accepted | quality |
 
 ## Cost levers, by expected effect
 

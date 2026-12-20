@@ -58,7 +58,8 @@ else:
         busy = True
         ticks = 0
 
-        def tick(self) -> None:
+        async def tick(self) -> None:
+            await asyncio.sleep(0)  # a callback that never yields would starve the event loop, not just keep the app busy
             self.ticks += 1
             if self.busy:
                 self.call_later(self.tick)
