@@ -250,8 +250,8 @@ class FooterTest(BoardCase):
                 self.assertEqual(screen_name(app), "WorkspaceScreen")
 
                 await self.open_more(pilot)
-                await self.page_until(pilot, "Open")
-                await self.click_text(pilot, label_pattern("Open"))
+                await self.page_until(pilot, "Open feature")
+                await self.click_text(pilot, label_pattern("Open feature"))
                 self.assertEqual(screen_name(app), "FeatureScreen")
                 self.assertEqual(app.screen.st["feature"], "other")
 

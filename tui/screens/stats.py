@@ -14,11 +14,12 @@ from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import VerticalScroll
-from textual.widgets import Footer, Static
+from textual.widgets import Static
 
 import board_model
 
 from .base import FlowyScreen, HeaderBar
+from .footer import BoardFooter
 
 SCRIPT = board_model.ROOT / "bin" / "flowy-stats"
 
@@ -80,7 +81,7 @@ class StatsScreen(FlowyScreen):
         with VerticalScroll():
             yield Static("", id="stats", markup=False)
             yield Static("", id="suggestion", markup=False)
-        yield Footer()
+        yield BoardFooter()
 
     def on_mount(self) -> None:
         self.action_reread()
