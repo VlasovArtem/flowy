@@ -21,6 +21,14 @@ class FlowySetupTest(unittest.TestCase):
         self.assertIn("claude-haiku-5-5", lines[sl])
         self.assertGreater(sl, judge)
 
+    def test_decider_role_listed_and_rendered(self):
+        m = self._load()
+        self.assertEqual(m.DEFAULT_AGENTS.get("decider"), ("claude", "claude-sonnet-5-5"))
+        self.assertIn("decider", m.ROLE_NOTES)
+        a = {"name": "t", "repo": "~/r", "trackers": [], "base": "main", "branch": "feature/{slug}",
+             "budget": "15", "commands": {}, "agents": dict(m.DEFAULT_AGENTS)}
+        self.assertIn("\n  decider: {provider: claude, model: ", m.render_yaml(a))
+
     def _load(self):
         loader = SourceFileLoader("flowy_setup2", str(BIN / "flowy-setup.py"))
         m = importlib.util.module_from_spec(importlib.util.spec_from_loader("flowy_setup2", loader))
