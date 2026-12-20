@@ -93,6 +93,8 @@ class TickTest(Fixture, unittest.TestCase):
         cls._template.make_fixture()
         (cls._template.fh / "docs").mkdir()
         shutil.copy2(flowy_events.SCHEMA_PATH, cls._template.fh / "docs" / flowy_events.SCHEMA_PATH.name)
+        shutil.copytree(BIN.parent / "tui", cls._template.fh / "tui",  # `--task` reads the plan's dependencies
+                        ignore=shutil.ignore_patterns("__pycache__"))
 
     def setUp(self):
         self.fresh()
@@ -385,9 +387,11 @@ class TickTest(Fixture, unittest.TestCase):
                 self.refused_unchanged("--task", "3", says=(need,))
 
     def test_started_model_task_refused(self):
-        self.todo()
-        self.set_task(stage="implementation", attempt=1)
-        self.refused_unchanged("--task", "3", says=("model",))
+        for fields in ({"attempt": 1}, {"stage": "implementation"}):
+            with self.subTest(**fields):
+                self.todo()
+                self.set_task(**fields)
+                self.refused_unchanged("--task", "3", says=("model",))
 
     def test_runner_kept(self):
         self.todo()
@@ -494,6 +498,87 @@ class TickTest(Fixture, unittest.TestCase):
         self.assertEqual(self.flow()["step"], "waiting")
         self.assertEqual((self.claims(), self.launched()), (claims, launched))
 
+    def test_plan_review_level_reaches_the_config(self):
+        self.todo()
+        self.behave(branch=["wait"])
+        plan = self.task / "0_plan.md"
+        plan.write_text(plan.read_text().replace("review: standard", "review: heavy"))
+        self.tick("--task", "3")
+        config = self.flow()["config"]
+        self.assertEqual(config["level"], "heavy")
+        self.assertIn("security", " ".join(config["reviewers"]))
+
+    def test_start_reads_dependencies_from_the_plan(self):
+        table = ("## Tasks\n\n| # | Title | Depends | Base | Review | Branch |\n|---|---|---|---|---|---|\n"
+                 "| 3 | three | 2 | main | standard | b |\n")
+        self.todo()
+        (self.feature / "1_plan.md").write_text(table)
+        self.state("task", "2", "stage=todo")
+        path = self.feature / "state.json"
+        state = json.loads(path.read_text())
+        state["tasks"]["3"].pop("depends", None)
+        path.write_text(json.dumps(state))
+        self.refused_unchanged("--task", "3", says=("depends on task 2",))
+        self.behave(branch=["wait"])
+        self.set_task(depends=[])  # an explicit empty list wins over the plan
+        self.tick("--task", "3")
+        self.assertEqual(self.task_state()["runner"], "tick")
+
+    def test_refused_task_runs_the_handed_over_pass(self):
+        self.todo()
+        self.behave(branch=["wait"])
+        self.tick("--task", "3")
+        self.until(lambda: self.agents() == ["branch"], "the agent")
+        event_id = self.post("branch-ready", {})
+        self.again().touch()  # as a caller that found the lock busy
+        self.behave(tests=["wait"])
+        self.assertIn("already running", self.refused("--task", "3").stderr)
+        self.assertIn(event_id, self.handled())
+        self.assertFalse(self.again().exists())
+
+    def test_continue_writes_the_plan_hash_first(self):
+        self.todo()
+        self.behave(branch=[["blocked", {"text": "no access", "cause": "scope"}]])
+        self.tick("--task", "3")
+        self.ended("blocked")
+        script = self.fh / "bin" / "flowy-state"
+        script.rename(script.with_name("flowy-state-real"))
+        script.write_text('#!/bin/sh\ncase "$*" in *plan_hash=*) echo no >&2; exit 2;; esac\n'
+                          f'exec "{script.with_name("flowy-state-real")}" "$@"\n')
+        script.chmod(0o755)
+        self.refused("--task", "3")
+        self.assertEqual((self.flow()["step"], self.task_state()["attempt"]), ("blocked", 1))
+
+    def test_need_is_dropped_with_its_flow(self):
+        for name, fields in (("merged", {"stage": "merged"}), ("released", {"stage": "released"}),
+                             ("closed", {"stage": "closed"}), ("moved on", {"attempt": 9}),
+                             ("stopped", None)):
+            with self.subTest(name):
+                self.fresh()
+                self.ask(None)
+                self.asked("tq-3-1")
+                if fields is None:
+                    self.set_task(flow={**self.flow(), "step": "blocked"})
+                else:
+                    self.set_task(**fields)
+                self.tick()
+                self.assertEqual(self.needs(), [])
+                self.assertEqual(self.events("answered"), [])
+
+    def test_need_of_a_recorded_answer_is_closed(self):
+        self.ask(None)
+        self.asked("tq-3-1")
+        self.state("answer", "tq-3-1", "use A")
+        action, attempt = self.flow()["continuation"]["id"], self.task_state()["attempt"]
+        self.state("event", json.dumps({  # as a tick killed before `done`
+            "v": "1.1", "id": flowy_events.action_event_id("3", attempt, action, "answered"), "feature": "demo",
+            "task": "3", "attempt": attempt, "type": "answered", "producer": {"role": "tick"},
+            "ts": "2026-12-20T00:00:00", "action": action, "data": {"answer": "use A"}}))
+        self.tick()
+        self.ended("done")
+        self.assertEqual(self.needs(), [])
+        self.assertEqual(len(self.events("answered")), 1)
+
     def test_one_final_row(self):
         self.set_task(runner="tick")
         self.assertEqual(self.final_rows(), [])
@@ -507,6 +592,9 @@ class TickTest(Fixture, unittest.TestCase):
         self.assertIn("text", row["data"])
         self.state("event-done", row["id"])
         self.assertEqual(self.final_rows(), [])
+        shown = [json.loads(line) for line in self.state("events", "--all").stdout.splitlines()]
+        self.assertEqual([(r["id"], r["status"]) for r in shown if r["id"].startswith("flow-")],
+                         [(row["id"], "handled")])
         with self.subTest("a blocked task moved to model"):
             self.fresh()
             self.set_task(runner="tick")
@@ -529,6 +617,7 @@ class TickTest(Fixture, unittest.TestCase):
             self.behave(branch=["wait"])
             r = wait(1)
             self.assertEqual(r.returncode, 124, r.stdout + r.stderr)
+            self.assertIn("step: branch", r.stdout)
             self.until(lambda: self.agents() == ["branch"], "the agent")  # --wait ran a pass
         with self.subTest("done"):
             self.fresh()
@@ -558,6 +647,60 @@ class TickTest(Fixture, unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertEqual(self.flow()["step"], "done")
             self.assertEqual(self.agents().count("branch"), 1)
+
+    def start_wait(self, seconds):
+        self.env["FLOWY_WAIT"] = str(seconds)
+        p = subprocess.Popen(self.command("--wait", "3"), cwd=self.repo, env=self.env, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, start_new_session=True)
+        self.procs.append(p)
+        return p
+
+    def test_wait_recovers_a_runner_that_dies_during_the_wait(self):
+        self.set_task(runner="tick")
+        self.behave(branch=["wait"])
+        self.hold("run")
+        self.tick()
+        pid = self.reached("run")
+        p = self.start_wait(5)
+        time.sleep(1.5)  # past its first pass, which found the runner alive
+        os.kill(pid, signal.SIGKILL)
+        out, err = p.communicate(timeout=WAIT)
+        self.assertEqual(p.returncode, 124, out + err)
+        self.until(lambda: self.agents() == ["branch"], "the relaunched agent")
+
+    def test_wait_reports_a_failed_pass(self):
+        with self.subTest("an answer that cannot be recorded"):
+            self.ask(None)
+            self.asked("tq-3-1")
+            self.state("answer", "tq-3-1", "AKIA" + "0" * 16)
+            r = self.refused("--wait", "3")
+            self.assertIn("credential", r.stderr)
+        with self.subTest("recover fails"):
+            self.fresh()
+            self.set_task(runner="tick")
+            self.behave(branch=["wait"])
+            script = self.fh / "bin" / "flowy-action"
+            guard = 'if __name__ == "__main__":'
+            head, _, tail = script.read_text().rpartition(guard)
+            script.write_text(f'{head}{guard}\n    if sys.argv[1:2] == ["recover"]:\n'
+                              f'        sys.exit("UNPROVEN")\n{tail}')
+            self.env["FLOWY_WAIT"] = "1"
+            self.assertIn("UNPROVEN", self.refused("--wait", "3").stderr)
+
+    def test_wait_returns_waiting_only_with_its_need(self):
+        self.ask(None)
+        self.asked("tq-3-1")
+        self.state("done", "tq-3-1")  # as between the `waiting` step and its need
+        (self.feature / ".run").mkdir(exist_ok=True)
+        with open(self.feature / ".run" / "tick.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            p = self.start_wait(WAIT - 10)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                p.wait(timeout=2)
+        out, err = p.communicate(timeout=WAIT)
+        self.assertEqual(p.returncode, 0, out + err)
+        self.assertIn("waiting", out)
+        self.assertEqual([n["id"] for n in self.needs()], ["tq-3-1"])
 
     def test_action_agent_refused(self):
         self.state("need", "q1", "which?", "--task", "3")

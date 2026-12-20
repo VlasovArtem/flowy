@@ -63,10 +63,14 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                is not decided (docs/runtime.md, Recovery and continue)
   events [--all]                               unhandled events, one JSON line each, status new or stale
                                                (--all adds handled ones); unfinished tasks with only .run
-                                               files show as legacy rows. Read-only, no lock
-  event-done <id>                              mark an event or legacy row handled
-  attempt <n>                                  start the next attempt of a task, prints its number
+                                               files show as legacy rows, and each ended flow as the final
+                                               row flow-<n>-<attempt>. Read-only, no lock
+  event-done <id>                              mark an event, legacy row or final row handled
+  attempt <n>                                  start the next attempt of a task, prints its number;
+                                               refused for a runner: tick task
                                                (event, event-done, attempt, flow-start, decide and flow-continue refuse with exit 1)
+                                               With FLOWY_RESULT set (the agent of an action) answer,
+                                               flow-start, flow-continue, decide, done, need and task exit 1
   release                                      ship: every merged task and the feature become released
                                                (all tasks must be merged, released or closed; a recorded
                                                feature PR must be merged, and a feature branch needs
@@ -430,6 +434,8 @@ def list_events(fdir, st_path, show_all):
     for row in flowy_events.final_rows(st, events):
         if row["id"] not in st["tasks"][row["task"]].get("handled", []):
             print(json.dumps(row))
+        elif show_all:
+            print(json.dumps({**row, "status": "handled"}))
 
 
 def scripted(e, st):
