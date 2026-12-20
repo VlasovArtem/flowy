@@ -231,6 +231,16 @@ class RunParallelTest(unittest.TestCase):
         self.assertEqual(len(started), len(set(started)))
         self.assertNotIn(ranked[1], started)
 
+    def test_slow_first_names_existing_files(self):
+        import importlib.machinery, importlib.util
+        loader = importlib.machinery.SourceFileLoader("run_parallel_names", str(RUNNER))
+        spec = importlib.util.spec_from_loader("run_parallel_names", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        names = list(mod.SLOW_FIRST)
+        self.assertEqual(len(names), len(set(names)), names)
+        self.assertEqual([n for n in names if not (ROOT / "tests" / (n + ".py")).is_file()], [])
+
     def test_sigterm_kills_children(self):
         pidfile = self.tmp / "child.pid"
         self.sleeper_module(pidfile)

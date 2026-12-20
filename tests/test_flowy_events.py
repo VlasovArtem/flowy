@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -49,17 +50,41 @@ def event(id_="e-1", type_="blocked", data=None, **extra):
 
 
 class EventCase(unittest.TestCase):
+    _template = None  # folder holding the class template: `repo` and `feat`
+
+    @classmethod
+    def setUpClass(cls):
+        """The repo and the initialised feature folder, built once per class (ADR 0025)."""
+        super().setUpClass()
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls._template = pathlib.Path(tmp.name)
+        builder = cls()
+        builder._event_paths(cls._template)
+        builder._event_build()
+
     def setUp(self):
-        self.repo_tmp = git_repo()
-        self.addCleanup(self.repo_tmp.cleanup)
-        self.repo = self.repo_tmp.name
-        self.git("checkout", "-q", "-b", BRANCH)
-        self.commit()
+        self.fresh()
+
+    def fresh(self):
+        """This test's own copy of the template."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.dir = pathlib.Path(tmp.name) / "feat"
-        self.dir.mkdir()
+        root = pathlib.Path(tmp.name)
+        shutil.copytree(self._template, root, symlinks=True, dirs_exist_ok=True)
+        self._event_paths(root)
+        self.patch_state(repo=self.repo)  # the only copied value that holds an absolute path
+
+    def _event_paths(self, root):
+        self.repo = str(root / "repo")
+        self.dir = root / "feat"
         self.env = dict(os.environ, FLOWY_NOTIFY="off", FLOWY_STATE_LOCK_TIMEOUT="30")
+
+    def _event_build(self):
+        subprocess.run(["git", "init", "-q", self.repo], check=True)
+        self.git("checkout", "-q", "-b", BRANCH)
+        self.commit()
+        self.dir.mkdir()
         self.ok("init", "--title", "Feat")
         self.ok("task", "1", "stage=implementation", f"branch={BRANCH}")
         self.patch_state(repo=self.repo, github_repo=REPO_NAME)
@@ -369,6 +394,31 @@ class TestLegacy(EventCase):
         self.run_file("status", "DONE pr=3\n")
         self.patch_task("1", stage="merged")
         self.assertEqual(self.ok("events"), [])
+
+
+class TestFixtureCopies(EventCase):
+    def test_fixture_copies_are_isolated(self):
+        self.assertIsNotNone(self._template, "EventCase builds no class template")
+        template = pathlib.Path(self._template).resolve()
+        template_repo = template / "repo"
+        template_state = template / "feat" / "state.json"
+        self.assertNotIn(template, pathlib.Path(self.repo).resolve().parents)
+        self.assertNotIn(template, self.dir.resolve().parents)
+        self.assertEqual(self.state()["repo"], self.repo)
+
+        def template_git(*args):
+            return subprocess.run(["git", "-C", str(template_repo), *args], check=True,
+                                  capture_output=True, text=True).stdout
+
+        head = template_git("rev-parse", "HEAD").strip()
+        refs = template_git("for-each-ref")
+        state = template_state.read_bytes()
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertNotEqual(self.commit(), head)
+        self.patch_task("1", attempt=2)
+        self.assertEqual(template_git("rev-parse", "HEAD").strip(), head)
+        self.assertEqual(template_git("for-each-ref"), refs)
+        self.assertEqual(template_state.read_bytes(), state)
 
 
 class TestLimits(EventCase):

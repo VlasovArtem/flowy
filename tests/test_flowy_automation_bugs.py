@@ -440,8 +440,8 @@ class PollWiringTests(BugBase):
     def test_poll_saves_one_draft_and_frees_slot(self):
         self.write_yaml("  enabled: true\n  label: auto\n  max_concurrent: 1\n")
         alive = subprocess.Popen(["sleep", "60"])
-        self.addCleanup(alive.kill)
         self.addCleanup(alive.wait)
+        self.addCleanup(alive.kill)
         self.make_run(pid=alive.pid, tasks={"1": {"stage": "failed", "note": "x"}})
         self.set_pages([[P.issue(7), P.issue(8, created="2026-01-02T00:00:00Z")]])
         for _ in range(2):
