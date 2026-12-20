@@ -40,10 +40,11 @@ SPEC = {
     "undated-c": {"stage": "todo", "created": 20260101},
     "undated-a": {"stage": "todo", "created": None},
 }
-VISIBLE = ["newest", "after-tie", "tie-a", "tie-b", "tie-c", "before-tie", "old-updated",
-           "undated-a", "undated-b", "undated-c", "undated-d"]
-ALL = ["shipped", "newest", "after-tie", "tie-a", "tie-b", "tie-c", "before-tie", "dropped", "old-updated",
-       "undated-a", "undated-b", "undated-c", "undated-d"]
+# one section per stage in stage order, newest first inside each
+VISIBLE = ["g:todo", "f:newest", "f:before-tie", "f:undated-a", "f:undated-b", "f:undated-c", "f:undated-d",
+           "g:planning", "f:tie-c", "g:decomposition", "f:tie-a", "g:in-progress", "f:after-tie", "f:old-updated",
+           "g:release-ready", "f:tie-b"]
+ALL = [*VISIBLE, "g:released", "f:shipped", "g:closed", "f:dropped"]
 
 
 def rows(names):
@@ -60,7 +61,7 @@ class OrderTest(BoardCase):
                 await pilot.press("enter")
                 await pilot.pause()
                 self.assertEqual(screen_name(app), "WorkspaceScreen")
-                self.assertEqual(keys(app), rows(VISIBLE))  # exact keys: no g: heading rows
+                self.assertEqual(keys(app), VISIBLE)
                 self.assertEqual(app.screen.current_key(), "f:newest")
                 for name, stage in (("newest", "To Do"), ("after-tie", "In progress"), ("tie-b", "Release Ready")):
                     self.assertEqual(cell(app, f"f:{name}", STAGE).plain, stage, name)
@@ -68,12 +69,12 @@ class OrderTest(BoardCase):
                 self.assertNotIn("●", cell(app, "f:newest", 0).plain)
                 await pilot.press("h")
                 await pilot.pause()
-                self.assertEqual(keys(app), rows(ALL))
+                self.assertEqual(keys(app), ALL)
                 self.assertEqual(cell(app, "f:shipped", STAGE).plain, "Released")
                 self.assertEqual(cell(app, "f:dropped", STAGE).plain, "Closed")
                 await pilot.press("h")
                 await pilot.pause()
-                self.assertEqual(keys(app), rows(VISIBLE))
+                self.assertEqual(keys(app), VISIBLE)
 
     async def test_workspace_refresh_selection(self):
         spec = {"alpha": {"first": {"created": "2026-01-01T00:00:00Z"},
@@ -84,15 +85,22 @@ class OrderTest(BoardCase):
                 app = pilot.app
                 await pilot.press("enter")
                 await pilot.pause()
-                self.assertEqual(keys(app), rows(["second", "first"]))
+                self.assertEqual(keys(app), ["g:todo", *rows(["second", "first"])])
                 await highlight(pilot, "f:first")
                 write(root, "alpha/features/third/state.json",
                       '{"feature": "third", "stage": "todo", "created": "2026-03-01T00:00:00Z"}')
                 await pilot.press("g")
                 await settle(pilot)
-                self.assertEqual(keys(app), rows(["third", "second", "first"]))
+                self.assertEqual(keys(app), ["g:todo", *rows(["third", "second", "first"])])
                 self.assertEqual(app.screen.current_key(), "f:first")
                 self.assertNotIn("No features yet", static_text(app))
+                # the selected feature moves to another section and stays selected
+                write(root, "alpha/features/first/state.json",
+                      '{"feature": "first", "stage": "in-progress", "created": "2026-01-01T00:00:00Z"}')
+                await pilot.press("g")
+                await settle(pilot)
+                self.assertEqual(keys(app), ["g:todo", "f:third", "f:second", "g:in-progress", "f:first"])
+                self.assertEqual(app.screen.current_key(), "f:first")
                 shutil.rmtree(root / "alpha" / "features")
                 await pilot.press("g")
                 await settle(pilot)

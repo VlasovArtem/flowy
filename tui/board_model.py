@@ -155,6 +155,11 @@ def creation_order(features: list[dict]) -> list[dict]:
     return sorted(features, key=key)
 
 
+def stage_sections(features: list[dict]) -> list[tuple[str, list[dict]]]:
+    """(stage, features) per non-empty board section."""
+    return []
+
+
 def workspace_counts(features: list[dict]) -> dict:
     """Features per group, total cost and inbox size (needs and failed, blocked or stalled tasks)."""
     counts = {"blocked": 0, "processing": 0, "open": 0, "ready": 0, "cost": 0.0, "inbox": 0}

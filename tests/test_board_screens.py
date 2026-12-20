@@ -3,6 +3,7 @@ import contextlib
 import json
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -909,7 +910,8 @@ class ScreensTest(BoardCase):
                 app = pilot.app
                 await pilot.press("enter")
                 await pilot.pause()
-                self.assertEqual(keys(app), ["f:open", "f:proc", "f:ready", "f:stuck"])  # undated: by name
+                self.assertEqual(keys(app), ["g:todo", "f:open", "g:in-progress", "f:proc", "f:stuck",
+                                             "g:release-ready", "f:ready"])  # undated: by name
                 self.assertEqual(cell(app, "f:proc", TASKS).plain, "2/4")
                 await pilot.press("h")
                 await pilot.pause()
@@ -920,6 +922,30 @@ class ScreensTest(BoardCase):
                 await pilot.press("escape")
                 await pilot.pause()
                 self.assertEqual(screen_name(app), "WorkspacesScreen")
+
+    async def test_workspace_stage_sections(self):
+        spec = {"alpha": {"a": {"stage": "todo"}, "b": {"stage": "in-progress"}, "c": {"stage": "in-progress"},
+                          "r": {"stage": "released"}}}
+        with workspaces(spec) as root:
+            async with board.Board().run_test(size=(160, 40)) as pilot:
+                await settle(pilot)
+                app = pilot.app
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertEqual(keys(app), ["g:todo", "f:a", "g:in-progress", "f:b", "f:c"])
+                self.assertEqual(heading_text(app, "g:in-progress").plain, "▶ IN PROGRESS (2)")
+                self.assertEqual(app.screen.current_key(), "f:a")
+                await pilot.press("up")
+                await pilot.pause()
+                self.assertEqual(app.screen.current_key(), "f:a")
+                await pilot.press("down")
+                await pilot.pause()
+                self.assertEqual(app.screen.current_key(), "f:b")
+                for name in ("a", "b", "c"):  # only the released feature is left
+                    shutil.rmtree(root / "alpha" / "features" / name)
+                await pilot.press("g")
+                await settle(pilot)
+                self.assertEqual(keys(app), [])
 
     async def test_stale_marker_kept(self):
         def task(stage):

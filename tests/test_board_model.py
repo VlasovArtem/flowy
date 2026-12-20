@@ -91,6 +91,31 @@ class ModelTest(unittest.TestCase):
         unbudgeted = [feature("in-progress", 5.0), feature("todo", 7.0), feature("closed", 100.0)]
         self.assertEqual(board_model.budget_line(unbudgeted), "$12.00 across 2 open features")
 
+    def test_stage_sections(self):
+        created = "2026-01-01T00:00:00Z"
+        features = [
+            state("shipped", "released"),
+            state("odd-specs", "specs"),
+            state("doing-old", "in-progress"),
+            state("waiting", "todo"),
+            state("dropped", "closed"),
+            state("odd-empty", ""),
+            {**state("doing-new", "in-progress"), "created": created},
+            state("ready", "release-ready"),
+            state("odd-unknown", "?"),
+            {"feature": "odd-missing", "needs": [], "tasks": {}},
+        ]
+        sections = board_model.stage_sections(features)
+        self.assertEqual([(stage, [st["feature"] for st in group]) for stage, group in sections], [
+            ("todo", ["waiting"]),
+            ("in-progress", ["doing-new", "doing-old"]),  # creation order: dated first
+            ("release-ready", ["ready"]),
+            ("other", ["odd-empty", "odd-missing", "odd-specs", "odd-unknown"]),
+            ("released", ["shipped"]),
+            ("closed", ["dropped"]),
+        ])  # no planning or decomposition entry: empty sections are omitted
+        self.assertEqual(board_model.stage_sections([]), [])
+
     def test_feature_group(self):
         answered = {**need(1), "answer": "yes", "answered": "2026-01-01T10:00:00"}
         cases = [
