@@ -30,7 +30,7 @@ class ButtonRow(Horizontal):
 
 
 class ConfirmDialog(ModalScreen[bool]):
-    """Dismisses with True when confirmed."""
+    """Dismisses with True when confirmed: by the button, or by its ctrl key."""
 
     DEFAULT_CSS = """
     ConfirmDialog { align: center middle; }
@@ -39,11 +39,14 @@ class ConfirmDialog(ModalScreen[bool]):
     ConfirmDialog Horizontal { height: auto; align-horizontal: right; }
     ConfirmDialog .hint { width: 100%; text-align: right; color: $text-muted; }
     """
-    BINDINGS = [Binding("escape", "cancel", "Cancel"), Binding("ctrl+s", "confirm", "Confirm")]
+    CONFIRM_KEYS = ("ctrl+s", "ctrl+f")  # check_action leaves only the dialog's own one active
+    BINDINGS = [Binding("escape", "cancel", "Cancel"),
+                *(Binding(key, f"confirm_key('{key}')", "Confirm") for key in CONFIRM_KEYS)]
 
-    def __init__(self, title: str, lines: list[str], label: str) -> None:
+    def __init__(self, title: str, lines: list[str], label: str, confirm_key: str = "ctrl+s") -> None:
         super().__init__()
         self.heading, self.lines, self.label = title, lines, label
+        self.confirm_key = confirm_key
 
     def compose(self) -> ComposeResult:
         # every dynamic value goes in as rich Text: Textual would parse a str as its own markup
@@ -56,10 +59,16 @@ class ConfirmDialog(ModalScreen[bool]):
         yield Static(HINT, classes="hint")
         with ButtonRow():
             yield Button("Cancel Esc", id="cancel")
-            yield Button(Text(f"{self.label} ⌃s"), id="confirm", variant="primary")
+            yield Button(Text(f"{self.label} ⌃{self.confirm_key.removeprefix('ctrl+')}"), id="confirm", variant="primary")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.dismiss(event.button.id == "confirm")
+
+    def check_action(self, action: str, parameters: tuple) -> bool:
+        return action != "confirm_key" or parameters == (self.confirm_key,)
+
+    def action_confirm_key(self, key: str) -> None:
+        self.action_confirm()
 
     def action_confirm(self) -> None:
         self.dismiss(True)

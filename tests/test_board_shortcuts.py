@@ -1,14 +1,16 @@
 """The shortcuts on dialog and Inbox form buttons: labels, and click / key / focused Enter parity."""
 import contextlib
+import tempfile
 import threading
 import unittest
 from unittest import mock
 
+from tests import test_board_task_worktree as worktree
 from tests.board_case import BoardCase
 from tests.test_board_actions import actions, requests, session_info
 from tests.test_board_cleanup import dry as cleanup_dry, finished, flowy_state, item
 from tests.test_board_screens import (ADDR, agterm, board, board_need, fully_visible, open_feature, open_inbox, open_row,
-                                      region_text, screen_name, screen_text, sending, settle, state_result, until,
+                                      open_task, region_text, screen_name, screen_text, sending, settle, state_result, until,
                                       workspaces)
 
 if board is not None:
@@ -147,6 +149,33 @@ class ShortcutTest(BoardCase):
                     await self.assert_shown(pilot, form.query_one("#send", Button), "Send answer ⌃s")
                     await self.assert_hint(pilot, HINT)
                     await self.assert_hint(pilot, "Esc list")
+
+    async def test_force_remove_needs_its_own_key(self):
+        """A held ctrl+s from "Clear the worktree?" must not reach --force; ctrl+f, click and Enter run it once."""
+        with tempfile.TemporaryDirectory() as tree, \
+                workspaces(worktree.spec({"stage": "merged", "worktree": tree})):
+            calls = worktree.ClearActionTest.fake_script(self)
+            async with board.Board().run_test(size=(120, 40)) as pilot:
+                await open_task(pilot)
+                await settle(pilot)
+                for way in ("click", "key", "enter"):
+                    with self.subTest(way=way):
+                        calls.clear()
+                        pilot.app.clear_notifications()  # a toast would take the click
+                        await pilot.press("w")
+                        await settle(pilot)
+                        await pilot.press("ctrl+s")
+                        await settle(pilot)
+                        force = pilot.app.screen
+                        self.assertIsInstance(force, ConfirmDialog)
+                        await pilot.press("ctrl+s", "ctrl+s")
+                        await settle(pilot)
+                        self.assertIs(pilot.app.screen, force)
+                        self.assertEqual(len(calls), 1, calls)
+                        await self.assert_shown(pilot, force.query_one("#confirm", Button), "Force remove ⌃f")
+                        await activate(pilot, way, "confirm", "ctrl+f")
+                        self.assertEqual(screen_name(pilot.app), "TaskScreen")
+                        self.assertEqual(["--force" in c for c in calls], [False, True], calls)
 
     async def test_buttons_stay_in_a_row_when_they_fit(self):
         """A narrow dialog lowers the buttons' min width: the labels alone decide whether they stack."""

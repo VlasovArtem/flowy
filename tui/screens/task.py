@@ -231,12 +231,15 @@ class TaskScreen(FeatureScreenBase):
                                 [task["worktree"], "The branch is kept."], "clear", force=False)
 
     def _confirm_clear(self, title: str, lines: list[str], label: str, force: bool) -> None:
+        # the force dialog opens by itself: a held or repeated ctrl+s from the first one must not confirm it
+        key = "ctrl+f" if force else "ctrl+s"
+
         def chosen(confirmed: bool | None) -> None:
             if confirmed and not self._clearing:
                 self._clearing = True
                 self._clear_worktree(self.st, force)
 
-        self.app.push_screen(ConfirmDialog(title, lines, label), chosen)
+        self.app.push_screen(ConfirmDialog(title, lines, label, key), chosen)
 
     @work(thread=True)
     def _clear_worktree(self, st: dict, force: bool) -> None:
@@ -264,7 +267,7 @@ class TaskScreen(FeatureScreenBase):
             self._confirm_clear(f"{title}. Force remove?",
                                 [self.task().get("worktree") or "", *([reason] if reason else []),
                                  "Uncommitted changes are lost."],
-                                "force remove", force=True)
+                                "Force remove", force=True)
         else:
             self.warn(f"worktree not cleared: {output or f'exit {done.returncode}'}", "error")
 
