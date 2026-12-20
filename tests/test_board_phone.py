@@ -1,5 +1,4 @@
 """The board on a phone: keys only on a narrow terminal (no mouse). Needs textual; skipped without it."""
-import contextlib
 import re
 import threading
 import unittest
@@ -8,9 +7,9 @@ from unittest import mock
 from tests.board_case import BoardCase
 from tests.helpers import ROOT, write
 from tests.test_board_activation import ACTIONS, calls, mocked_actions
-from tests.test_board_screens import (board, board_need, forms, highlight, input_value, keys, need, notes, open_inbox,
-                                      open_task, region_text, screen_name, sending, settle, state_result, table, until,
-                                      workspaces)
+from tests.test_board_screens import (board, board_need, edit_state, forms, highlight, input_value, keys, need, notes, open_inbox,
+                                      open_task, refresh, region_text, screen_name, sending, settle, state_result,
+                                      table, until, workspaces)
 
 if board is not None:
     from textual import events
@@ -29,18 +28,17 @@ LIVE = {"ASKER-1": {"id": "ASKER-1", "status": None, "window": None, "foreground
 
 
 async def press(pilot, *pressed):
-    """Each key is handled before the next one is sent."""
-    for key in pressed:
-        await pilot.press(key)
-        await settle(pilot)
+    await pilot.press(*pressed)
+    await settle(pilot)
 
 
 async def tab_to(test, pilot, selector, key="tab"):
     target = pilot.app.screen.query_one(selector)
     for _ in range(20):
         if pilot.app.focused is target:
+            await settle(pilot)
             return
-        await press(pilot, key)
+        await pilot.press(key)
     test.fail(f"{key} never reaches {selector}; focus is on {pilot.app.focused}")
 
 
@@ -283,6 +281,46 @@ class PhoneInboxTest(BoardCase):
                 await settle(pilot)
                 self.assertTrue(app.screen.query_one("#inbox-list").display)
                 self.assertTrue(shown(app, "#inbox-list"))
+
+    async def test_tab_on_list_enters_form(self):
+        for size in ((45, 35), (80, 35)):
+            for key in ("tab", "shift+tab"):
+                with self.subTest(key, size=size), workspaces(QUESTION):
+                    async with board.Board().run_test(size=size) as pilot:
+                        await open_inbox(pilot)
+                        await settle(pilot)
+                        app = pilot.app
+                        self.assertIs(app.focused, table(app))
+                        await press(pilot, key)
+                        self.assertIs(app.focused, app.screen.query_one(RadioSet))
+                        if size[0] == 45:
+                            self.assertFalse(app.screen.query_one("#inbox-list").display)
+                            self.assertTrue(shown(app, "#send"))
+
+    async def test_answered_elsewhere_brings_list_back(self):
+        for name, needs in (("another left", [board_need("q1"), board_need("q2", "second?")]),
+                            ("none left", [board_need("q1")])):
+            with self.subTest(name), workspaces({"alpha": {"feat": {"needs": needs}}}) as root:
+                async with board.Board().run_test(size=(45, 35)) as pilot:
+                    await open_question(self, pilot)
+                    app = pilot.app
+                    edit_state(root / "alpha/features/feat", lambda state: state["needs"].pop(0))
+                    await refresh(pilot)
+                    self.assertTrue(app.screen.query_one("#inbox-list").display)
+                    self.assertIs(app.focused, table(app))
+
+    async def test_clicked_form_takes_screen_when_narrowed(self):
+        with workspaces(QUESTION):
+            async with board.Board().run_test(size=(120, 35)) as pilot:
+                await open_inbox(pilot)
+                await settle(pilot)
+                app = pilot.app
+                await pilot.click("#other")
+                await settle(pilot)
+                self.assertEqual(focused_id(app), "other")
+                await pilot.resize_terminal(45, 35)
+                await settle(pilot)
+                self.assertFalse(app.screen.query_one("#inbox-list").display)
 
     async def test_width_boundary(self):
         with workspaces(QUESTION):

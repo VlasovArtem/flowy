@@ -246,6 +246,10 @@ class InboxScreen(BoardScreen):
     def on_descendant_focus(self, event: events.DescendantFocus) -> None:
         if isinstance(event.widget, DataTable):
             self.remove_class("-answering")
+        elif (self._form is not None and self._form in event.widget.ancestors_with_self
+              and not self.app.has_class("-narrow")):
+            # a mouse focus on a wide screen; adding it while narrow would hide the list before the click lands
+            self.add_class("-answering")
 
     def on_answer_form_answered(self, event: AnswerForm.Answered) -> None:
         key = (event.st["feature"], event.need["id"])
