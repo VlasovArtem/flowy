@@ -86,6 +86,20 @@ class DocsTest(unittest.TestCase):
         self.assertTrue(lines)
         self.assertTrue(any("Closes #<n>" in l for l in lines), lines)
 
+    def test_tick_runner_documented(self):
+        text = SKILL.read_text()
+        step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]
+        for needle in ("planning.runner", "runner: tick", "flowy tick <feature> --task <n>",
+                       "flowy tick <feature> --wait <n>", "runner=model"):
+            self.assertIn(needle, step5)
+        self.assertIn("flowy tick", RESUME.read_text())
+
+        paragraphs = [p for p in CONFIG_DOC.read_text().split("\n\n") if "planning.runner" in p]
+        self.assertTrue(paragraphs, "docs/config.md does not describe planning.runner")
+        doc = "\n\n".join(paragraphs)
+        self.assertIn("`tick`", doc)
+        self.assertRegex(doc, r"[Dd]efault[^\n]{0,40}`model`|`model`[^\n]{0,40}default")
+
     def test_config_documents_feature_branch(self):
         text = CONFIG_DOC.read_text()
         for s in ("epic/<feature>", "feature PR"):
