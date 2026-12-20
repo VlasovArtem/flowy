@@ -102,6 +102,7 @@ A script creates the block and the random value, so text inside cannot close it.
 | Validation fixer | scoped: repo, task and feature folder | scoped: approved paths, task folder without the plan | scoped: workspace commands | scoped: `trust.network` (default none) | denied | denied | denied | denied |
 | PR fixer | scoped: repo, task and feature folder | scoped: approved paths, round files | scoped: workspace commands | scoped: `trust.network` (default none) | denied | denied | denied | denied |
 | Reviewers | scoped: repo, task and feature folder | scoped: own output file | scoped: read-only git | denied | denied | denied | denied | denied |
+| Decider | scoped: repo, task and feature folder | scoped: own output file | denied | denied | denied | denied | denied | denied |
 | Read-only scouts | scoped: repo, linked repos, tracker | denied | scoped: search and read-only git | scoped: tracker reads | denied | denied | denied | denied |
 | External providers (codex, agy, openai), as reviewers | scoped: what the brief names | scoped: own output file | scoped: read-only git | denied | denied | denied | denied | denied |
 | Deterministic scripts | allowed | scoped: their own records | scoped: fixed commands | scoped: GitHub and the Git remote | approval: `flowy init` run by the developer; scoped: their own records under `trust/` | scoped: one token per `gh` process (ADR 0022) | approval: checks below | approval: checks below |

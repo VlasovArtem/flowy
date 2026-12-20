@@ -79,6 +79,7 @@ agents:                             # role -> provider, model, effort (optional)
   implementer:     {provider: claude, model: claude-sonnet-5-5}
   fixer:           {provider: claude, model: claude-sonnet-5-5}
   escalation:      {provider: claude, model: claude-opus-5-5}   # fixer after ESCALATE / --model opus
+  decider:         {provider: claude, model: claude-sonnet-5-5} # decides questions and blocks of a tick task
   reviewer:        {provider: claude, model: claude-sonnet-5-5} # fast and standard review, and the verifier
   reviewer_heavy:  {provider: claude, model: claude-opus-5-5}   # heavy review
   second_reviewer: {provider: codex, model: "", effort: high}   # standard and heavy; none to skip
@@ -292,6 +293,7 @@ The readiness check uses the same model as the session it would launch. This let
 | Workflow roles | Provider choices |
 |---|---|
 | `orchestrator`, `runner`, `coordinator`, `escalation`, `reviewer`, `reviewer_heavy` | Claude |
+| `decider` | Claude, Codex or Agy |
 | `implementer`, `fixer` | Claude, or Codex when its companion can reach the agterm message socket |
 | `second_reviewer` | Claude, Codex, Agy, OpenAI, or `none` |
 | `judge` | Claude, Codex, Agy, or TypeSafe Jev |
