@@ -203,6 +203,22 @@ def _age_exceeds(updated, threshold: timedelta, now: datetime | None) -> bool:
     return now - ts > threshold
 
 
+def parse_time(value) -> datetime | None:
+    """A state.json timestamp as a timezone-aware datetime (naive input is local); None when missing or invalid."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value.strip().replace("Z", "+00:00")).astimezone()
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def format_time(value) -> str:
+    """A state.json timestamp as local 'YYYY-MM-DD HH:MM:SS'; "-" when missing or invalid."""
+    ts = parse_time(value)
+    return "-" if ts is None else ts.strftime("%Y-%m-%d %H:%M:%S")
+
+
 def task_is_stale(task: dict, live: dict[str, dict], complete: bool, threshold: timedelta,
                   now: datetime | None = None) -> bool:
     if task.get("stage") not in STALE_STAGES or not task.get("session") or not task.get("updated"):

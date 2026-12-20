@@ -26,6 +26,8 @@ Set with `flowy-state <dir> task <n> stage=<name>` or `flowy-task-step state --t
 
 **Dependencies.** `tasks.<n>.depends` is a list of task numbers, set with `flowy-state <dir> task <n> depends=1,2`. Every number must be a registered task (register tasks in table order), not the task itself, not repeated, and the graph must have no cycle; values are plain integers. An invalid value exits 2 and changes nothing. `depends=` (empty) stores `[]`. The cycle check covers stored `depends` only; tasks without the field are not in the graph. A task without the field makes the board fall back to the `Depends on` column of `1_plan.md`.
 
+**Timestamps.** `tasks.<n>.created` (optional) and `tasks.<n>.updated` are local ISO timestamps written by `flowy-state`: `created` once, when the task is first registered ([ADR 0033](adr/0033-task-creation-time.md)). Tasks registered earlier have no `created`; the board shows "-".
+
 **Attempts and events.** `tasks.<n>.attempt` counts the coordinator launches of a task (`flowy-state <dir> attempt <n>`, run before every launch; a `--resume` keeps the number). Coordinators record what happened with `flowy-task-step report`, which appends a task event to `events.jsonl` ([runtime.md](runtime.md#events)). `tasks.<n>.handled` lists the event ids the orchestrator processed (`flowy-state <dir> event-done <id>`). An event never sets a stage by itself.
 
 | Stage | Meaning | Set by |

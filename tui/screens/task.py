@@ -20,7 +20,7 @@ import agterm
 import board_links
 import headless
 from board_links import esc
-from board_model import DEFAULT_STALE_AFTER, LABEL, TIMELINE, task_cost, task_graph, task_is_stale, timeline
+from board_model import DEFAULT_STALE_AFTER, LABEL, TIMELINE, format_time, task_cost, task_graph, task_is_stale, timeline
 from theme import BLUE, DIM, GREEN, YELLOW
 
 from .base import ClickAction, FeatureScreenBase, HeaderBar, repo_name, rich_text, session_cell
@@ -193,12 +193,13 @@ class TaskScreen(FeatureScreenBase):
         cost = task_cost(self._task_dir())
         values = {"PR": pr, "issue": issue, "branch": esc(task.get("branch") or "-"),
                   "base": esc(task.get("base") or "-"), "worktree": self.worktree_cell(task), "session": session,
-                  "updated": esc(task.get("updated") or "-"), "cost": "-" if cost is None else f"${cost:.2f}"}
+                  "Created at": format_time(task.get("created")),
+                  "Updated at": format_time(task.get("updated")), "cost": "-" if cost is None else f"${cost:.2f}"}
         if self._open_start:
             values["request"] = "start requested"
         if (status := headless.headless_status(self._task_dir())) is not None:
             values["headless"] = esc(status)
-        return [f"[{DIM}]{label:<9}[/]{value}" for label, value in values.items()]
+        return [f"[{DIM}]{label:<11}[/]{value}" for label, value in values.items()]
 
     @staticmethod
     def worktree_cell(task: dict) -> str:

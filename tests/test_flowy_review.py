@@ -115,6 +115,7 @@ class FlowyReviewRunTest(unittest.TestCase):
         self.summary_path = self.task_dir / ".run" / "revmux-r1.json"
 
     def stub_environ(self, **stub_env):
+        # FLOWY_AGENT of the calling session would override the profile under test
         env = {k: v for k, v in os.environ.items() if not k.startswith("STUB_") and k != "FLOWY_AGENT"}
         env["FLOWY_REVMUX_BIN"] = str(self.stub)
         env["PATH"] = f"{self.fake_bin}{os.pathsep}{env['PATH']}"

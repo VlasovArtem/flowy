@@ -1666,8 +1666,9 @@ class ScreensTest(BoardCase):
                 panel = app.screen.query_one("#detail", Static)
                 shown = region_text(app, panel.region)
                 lines = [line.strip() for line in shown.splitlines() if line.strip().strip("─")]
-                self.assertEqual(len(lines), 1, lines)
-                self.assertRegex(lines[0], r"^● INBOX 3  task 2 asks: first question .*… · i answer$")
+                self.assertEqual(len(lines), 2, lines)
+                self.assertEqual(lines[0], "#2 · Created at - · Updated at -")
+                self.assertRegex(lines[1], r"^● INBOX 3  task 2 asks: first question .*… · i answer$")
                 self.assertNotIn("second question", screen_text(app))
 
     async def test_feature_short_screen_hint(self):
