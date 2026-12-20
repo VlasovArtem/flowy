@@ -74,6 +74,21 @@ def group_heading(glyph: str, title: str, count: int, color: str = "") -> str:
     return f"[{style}]{glyph} {title} ({count})[/]"
 
 
+class ClickAction(Static):
+    """A chip or line whose primary click runs an action of its screen."""
+
+    def __init__(self, action: str, content="", **kwargs) -> None:
+        super().__init__(content, **kwargs)
+        self.click_action = action
+
+    async def _on_click(self, event: events.Click) -> None:
+        if event.button == 1:
+            event.stop()
+            if event.chain > 1:  # the first click of a double-click has run it
+                return
+            await self.screen.run_action(self.click_action)
+
+
 class HeaderBar(Vertical):
     """Crumbs on the left, status on the right; a second line only for a last change, failures or warnings."""
 
@@ -197,6 +212,19 @@ class BoardTable(DataTable):
         self._bindings = self._bindings.copy()
         self._bindings.key_to_bindings["enter"] = [Binding("enter", "select_cursor", enter)]
 
+    async def _on_click(self, event: events.Click) -> None:
+        """One primary click on a row selects and opens it; DataTable would open only the cursor's row."""
+        meta = event.style.meta
+        row = meta.get("row", -1)  # -1 is the column header
+        if row < 0 or "column" not in meta:
+            return
+        event.prevent_default()  # DataTable selects even from right of the last column
+        event.stop()
+        if event.button != 1 or event.chain > 1 or meta.get("out_of_bounds") or row >= self.row_count:
+            return
+        self.move_cursor(row=row)
+        self.action_select_cursor()
+
     def on_resize(self) -> None:
         if self.screen is self.app.screen:
             self.screen.refresh_data()
@@ -219,8 +247,8 @@ class GroupedTable(BoardTable):
 
     def _on_click(self, event: events.Click) -> None:
         row = event.style.meta.get("row", -1)  # -1 is the column header
-        if row >= 0 and self.is_heading(row):
-            event.prevent_default()  # DataTable would move to the next row and may select it
+        if 0 <= row < self.row_count and self.is_heading(row):
+            event.prevent_default()  # BoardTable would move to the nearest selectable row and open it
             event.stop()
 
 

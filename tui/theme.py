@@ -46,6 +46,5 @@ CloseDialog > .dialog {{ border: solid $error; }}
 .-narrow #files {{ width: 100%; margin-left: 0; }}
 .-narrow #card {{ grid-size: 1; grid-columns: 1fr; grid-rows: auto; margin: 0; padding: 0; border: none; }}
 .-narrow #legend {{ display: none; }}
-.-narrow FeatureScreen #hint {{ height: 1; text-wrap: nowrap; text-overflow: ellipsis; }}
 .-narrow HeaderBar #status {{ max-width: 50%; }}
 """

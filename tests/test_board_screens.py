@@ -1110,18 +1110,32 @@ class ScreensTest(BoardCase):
                     await pilot.press(key)
                     self.assertEqual(selected(), expected, key)
                 app.clear_notifications()
-                # y 0 is the column header, y 3 the PROCESSING heading, y 4 its feature
-                for _ in range(2):
-                    await pilot.click(DataTable, offset=(2, 3))
-                    await settle(pilot)
-                    self.assertEqual(selected(), "f:stuck")
-                self.assertEqual(list(app._notifications), [])
-                await pilot.click(DataTable, offset=(2, 4))
+                t = table(app)
+                above = sum(row.height for row in t.ordered_rows[:t.get_row_index("f:proc")])
+                await pilot.click(DataTable, offset=(2, t.header_height + above))
+                await settle(pilot)
+                self.assertEqual(screen_name(app), "FeatureScreen")
+                self.assertEqual(app.screen.st["feature"], "proc")
+                await pilot.press("escape")
                 await settle(pilot)
                 self.assertEqual(selected(), "f:proc")
                 await pilot.press("g")
                 await settle(pilot)
                 self.assertEqual(selected(), "f:proc")
+
+    async def test_group_heading_click_is_ignored(self):
+        with workspaces({"alpha": {"feat": {"tasks": {"1": {"stage": "failed"}}}}}):
+            async with board.Board().run_test() as pilot:
+                await open_inbox(pilot)
+                app = pilot.app
+                self.assertEqual(keys(app), ["g:failed", "t:feat:1"])
+                app.clear_notifications()
+                for _ in range(2):  # the Inbox shows no column header: y 0 is the heading
+                    await pilot.click(DataTable, offset=(2, 0))
+                    await settle(pilot)
+                    self.assertEqual(screen_name(app), "InboxScreen")
+                    self.assertEqual(app.screen.current_key(), "t:feat:1")
+                self.assertEqual(list(app._notifications), [])
 
     # ---------- Feature screen ----------
     async def test_feature_screen_header_and_groups(self):
