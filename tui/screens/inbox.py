@@ -8,7 +8,7 @@ from datetime import datetime
 
 from rich.cells import cell_len
 from rich.text import Text
-from textual import work
+from textual import events, work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -71,6 +71,8 @@ class InboxScreen(BoardScreen):
     """
     BINDINGS = [
         Binding("enter", "open", "Open", show=False),
+        Binding("tab", "tab(1)", "Next", show=False),
+        Binding("shift+tab", "tab(-1)", "Previous", show=False),
         Binding("j", "jump", "Jump to session"),
         Binding("escape", "app.pop_screen", "Back"),
         Binding("g", "app.refresh", "Refresh", show=False),
@@ -175,6 +177,7 @@ class InboxScreen(BoardScreen):
 
     def _drop_form(self) -> None:
         form, self._form, self._form_key = self._form, None, None
+        self.remove_class("-answering")
         if form is None:
             return
         # what is typed next must not land in another need's form
@@ -214,6 +217,10 @@ class InboxScreen(BoardScreen):
             self.warn("answer in session", "information")
         elif item["kind"] == "question":
             self.update_panel()
+            focused = self.focused
+            if self._form.sending and focused is not None and self._form in focused.ancestors_with_self:
+                return  # Enter during a send stays put, so Send gets the focus back
+            self.add_class("-answering")  # on a narrow terminal the form takes the screen
             self._form.focus_input()
         elif not agterm.has_agterm(self.ws):
             self.warn("needs agterm")
@@ -222,6 +229,27 @@ class InboxScreen(BoardScreen):
         else:
             self._reviewing = True
             self._review(st, need)
+
+    def action_tab(self, step: int) -> None:
+        """From the list, into the form of the selected question, as Enter does."""
+        if self.focused is self.query_one(DataTable) and self._form is not None:
+            self.action_open()
+        elif step > 0:
+            self.focus_next()
+        else:
+            self.focus_previous()
+
+    def leave_form(self) -> None:
+        self.remove_class("-answering")
+        self.query_one(DataTable).focus()
+
+    def on_descendant_focus(self, event: events.DescendantFocus) -> None:
+        if isinstance(event.widget, DataTable):
+            self.remove_class("-answering")
+        elif (self._form is not None and self._form in event.widget.ancestors_with_self
+              and not self.app.has_class("-narrow")):
+            # a mouse focus on a wide screen; adding it while narrow would hide the list before the click lands
+            self.add_class("-answering")
 
     def on_answer_form_answered(self, event: AnswerForm.Answered) -> None:
         key = (event.st["feature"], event.need["id"])

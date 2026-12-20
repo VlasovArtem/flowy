@@ -14,7 +14,7 @@ from textual.screen import ModalScreen, Screen
 from textual.widget import Widget
 from textual.widgets import Button, Footer, Static
 
-MORE = "F2 More"
+MORE = ". More"
 MENU_KEYS = ("enter", "pageup", "pagedown", "escape")  # these keep their menu meaning in More
 
 
@@ -43,7 +43,7 @@ class MoreButton(Static):
 
 
 class BoardFooter(Widget):
-    """The Footer, with "F2 More" at its right while its keys do not all fit."""
+    """The Footer, with ". More" at its right while its keys do not all fit."""
 
     DEFAULT_CSS = """
     BoardFooter { dock: bottom; height: 1; layout: horizontal; }
@@ -169,7 +169,7 @@ class MoreMenu(ModalScreen[Entry]):
 
 def open_more(screen: Screen) -> None:
     """Show the screen's footer actions; the chosen one runs on the screen, with the focus it had."""
-    if screen is not screen.app.screen:  # a second tap on "F2 More", after the first opened the menu
+    if screen is not screen.app.screen:  # a second tap on ". More", after the first opened the menu
         return
     entries = footer_entries(screen)
     if not entries:

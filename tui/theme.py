@@ -41,6 +41,8 @@ CloseDialog > .dialog {{ border: solid $error; }}
 .-narrow #main {{ width: 100%; height: 1fr; }}
 .-narrow #inbox-list {{ width: 100%; height: 1fr; }}
 .-narrow #inbox-right {{ width: 100%; height: 8; min-height: 3; border-left: none; border-top: solid $panel; }}
+.-narrow InboxScreen.-answering #inbox-list {{ display: none; }}
+.-narrow InboxScreen.-answering #inbox-right {{ height: 1fr; border-top: none; padding: 0; }}
 .-narrow #boxes {{ layout: vertical; }}
 .-narrow #facts {{ width: 100%; }}
 .-narrow #files {{ width: 100%; margin-left: 0; }}
