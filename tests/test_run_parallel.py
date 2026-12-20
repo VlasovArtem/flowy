@@ -7,6 +7,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNNER = ROOT / "tests" / "run-parallel"
@@ -286,6 +287,27 @@ class RunParallelTest(unittest.TestCase):
             r = self.run_runner("--budget", "0", env=self.env(GITHUB_ACTIONS="true"))
             self.assertEqual(r.returncode, 0, r.stdout)
             self.assertRegex(r.stdout, r"::warning::pkg\.test_a took ")
+
+    def test_default_jobs(self):
+        import importlib.machinery, importlib.util
+        loader = importlib.machinery.SourceFileLoader("run_parallel_jobs", str(RUNNER))
+        spec = importlib.util.spec_from_loader("run_parallel_jobs", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        for cpus, jobs in ((1, 2), (4, 8), (8, 16), (11, 16), (64, 16), (None, 2)):
+            with self.subTest(cpus=cpus), mock.patch.object(mod.os, "cpu_count", return_value=cpus):
+                self.assertEqual(mod.default_jobs(), jobs)
+
+    def test_slow_files_run_only_with_all(self):
+        self.module("test_a.py", PASSING)
+        self.module("test_flowy_cleanup.py", PASSING)
+        r = self.run_runner()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("NOT RUN (slow, use --all): test_flowy_cleanup", r.stdout)
+        self.assertNotIn("pkg.test_flowy_cleanup", r.stdout)
+        r = self.run_runner("--all")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("pkg.test_flowy_cleanup OK", r.stdout)
 
     def test_runner_is_executable(self):
         self.assertTrue(os.access(RUNNER, os.X_OK))
