@@ -4,7 +4,8 @@
   flowy-tick-step <kind> --task-dir T [--name CHECK]
 
 The result is {"type", "data"} of a 1.1 event, written once. A failure that is not a known result writes
-nothing and exits 1. Children run without FLOWY_RESULT, FLOWY_AGENT_SESSION and AGTERM_SESSION_ID.
+nothing and exits 1. Children run without FLOWY_RESULT, FLOWY_AGENT_SESSION, AGTERM_SESSION_ID and
+FLOWY_STATE_HOOK.
 FLOWY_CI_INTERVAL: seconds between the CI polls (default 30).
 """
 import argparse, ast, hashlib, json, os, pathlib, re, subprocess, sys, tempfile, time
@@ -426,7 +427,7 @@ def main(argv):
     ap.add_argument("--name", help="the check of the check kind")
     a = ap.parse_args(argv)
     result = os.environ.pop("FLOWY_RESULT", None)
-    for name in ("FLOWY_AGENT_SESSION", "AGTERM_SESSION_ID"):
+    for name in ("FLOWY_AGENT_SESSION", "AGTERM_SESSION_ID", "FLOWY_STATE_HOOK"):
         os.environ.pop(name, None)
     try:
         if not result:
