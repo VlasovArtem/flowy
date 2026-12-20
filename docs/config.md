@@ -311,7 +311,7 @@ The workflow role wizard uses keyboard model suggestions and supports custom mod
 | `none` | nothing | `second_reviewer` | The review skips the second reviewer. |
 
 A new provider is one executable in `adapters/agents/<name>`: it gets `<brief> <model> <effort> [allowed tools...]`
-and prints the shell line that starts the agent.
+and prints the shell line that starts the agent. With `FLOWY_HEADLESS=1` (set by `flowy-action`, with `FLOWY_TASK_DIR`) the line must run one job without a terminal and then exit.
 
 ## Cost (`cost.md`)
 

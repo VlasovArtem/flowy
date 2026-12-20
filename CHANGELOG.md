@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.12.0 - 2026-12-20
+
+- Add the second part of the event-driven task coordinator (ADR 0032). Nothing starts it yet, so running tasks work as before.
+  - `flowy-state flow-start`, `decide` and `flow-continue` store a task's flow. A task with an active flow takes only 1.1 events, and each decision is saved in one write.
+  - `bin/flowy-action run` claims one action and runs its agent with a time limit and a result file, then records one event. `flowy-action recover` repairs actions left by a crash.
+- Accept ADR 0033 (flowy owns action processes and continues scripted tasks).
+- The Codex and agy adapters have a headless launch line, used when `FLOWY_HEADLESS=1`. The OpenAI runner accepts an `OUTPUT:` path that contains spaces.
+
+### Upgrade
+- none
+
 ## 0.11.0 - 2026-12-19
 
 - Codex runs with full access. Flowy starts Codex sessions, companions, the judge and the spec lint with `-s danger-full-access -a never` instead of `--approve-for-me`: they use the filesystem and network with the permissions of your account and never ask for approval. The readiness probe stays read-only.
