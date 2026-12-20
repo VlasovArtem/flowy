@@ -95,7 +95,7 @@ HOME = pathlib.Path(__file__).resolve().parent.parent
 GITHUB_COM = "github.com"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 CLI_VERBS = {"issue": {"view", "list", "create", "edit"}, "pr": {"view", "list", "create", "checks"},
-             "repo": {"view"}}
+             "repo": {"view"}, "run": {"view"}}
 DENIED_GROUPS = {"auth", "extension", "ext", "alias", "config", "browse", "codespace", "ssh-key", "gpg-key"}
 URL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 HOSTED_REPO_RE = re.compile(r"^([^/\s]+\.[^/\s]+)/[^/\s]+/[^/\s]+$")
@@ -106,7 +106,7 @@ VALUE_LONG = {"repo", "title", "body", "body-file", "head", "base", "jq", "templ
               "project", "reviewer", "state", "search", "limit", "author", "json", "branch", "hostname", "interval",
               "mention", "app", "recover", "add-label", "remove-label", "add-assignee", "remove-assignee",
               "add-project", "remove-project", "add-reviewer", "remove-reviewer", "field", "raw-field", "header",
-              "input", "method", "preview", "cache"}
+              "input", "method", "preview", "cache", "job"}
 VALUE_SHORT = set("RtbFHBqTalmprsSLAi")
 
 
@@ -539,7 +539,7 @@ def run_gh(args, *, cwd, workspace=None, feature_dir=None, task_dir=None, allow_
 
 
 def main(argv):
-    """`flowy gh [--task-dir DIR] <issue|pr|repo ...>`"""
+    """`flowy gh [--task-dir DIR] <issue|pr|repo|run view ...>`"""
     task_dir = None
     argv = list(argv)
     if argv[:1] == ["--task-dir"]:
@@ -549,7 +549,7 @@ def main(argv):
         task_dir = argv[1]
         argv = argv[2:]
     if len(argv) < 2 or argv[1] not in CLI_VERBS.get(argv[0], ()):
-        print("usage: flowy gh [--task-dir DIR] issue view|list|create|edit | pr view|list|create|checks | repo view ...",
+        print("usage: flowy gh [--task-dir DIR] issue view|list|create|edit | pr view|list|create|checks | repo view | run view ...",
               file=sys.stderr)
         return 2
     try:
