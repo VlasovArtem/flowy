@@ -90,11 +90,11 @@ def load_action():
     return module
 
 
-# leads a group, leaves one member behind and ends
+# leads a group, leaves one member behind and ends when the writer of the FIFO in argv[1] closes it
 ORPHAN = ("import subprocess, sys\n"
           "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], stdin=subprocess.DEVNULL,"
           " stdout=subprocess.DEVNULL)\n"
-          "sys.stdin.read()\n")
+          "open(sys.argv[1], 'rb').read()\n")
 
 
 class RecoverTest(events.EventCase):
@@ -200,10 +200,15 @@ class RecoverTest(events.EventCase):
     def orphan_group(self, n, aid):
         """A dead launcher whose group has members and no leader; returns the group id."""
         folder = self.dead(n, aid)
-        leader = subprocess.Popen([sys.executable, "-c", ORPHAN], stdin=subprocess.PIPE, start_new_session=True)
+        fifo = folder / "go"
+        os.mkfifo(fifo)
+        leader = subprocess.Popen([sys.executable, "-c", ORPHAN, str(fifo)], stdin=subprocess.DEVNULL,
+                                  start_new_session=True)
         self.pgids.add(leader.pid)
         self.proc_file(folder, leader.pid)
-        leader.communicate(timeout=20)
+        writer = os.open(fifo, os.O_WRONLY)  # the leader ends when this closes
+        os.close(writer)
+        leader.wait(timeout=20)
         os.killpg(leader.pid, 0)  # the member is left
         return leader.pid
 
