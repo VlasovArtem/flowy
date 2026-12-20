@@ -291,12 +291,25 @@ def run_action(fdir, n, action_id):
     return tick(fdir)
 
 
+def start_task(fdir, n):
+    """`--task`: start or continue task n; returns the exit status."""
+    raise TickError("--task is not implemented")
+
+
+def wait_task(fdir, n):
+    """`--wait`: wait until the flow of task n stops or asks; returns the exit status."""
+    raise TickError("--wait is not implemented")
+
+
 def main(argv):
-    if not (len(argv) == 1 or len(argv) == 4 and argv[1] == "--run"):
-        print("usage: flowy-tick <feature> [--run <n> <action>]", file=sys.stderr)
+    modes = {"--task": start_task, "--wait": wait_task}
+    if not (len(argv) == 1 or len(argv) == 3 and argv[1] in modes or len(argv) == 4 and argv[1] == "--run"):
+        print("usage: flowy-tick <feature> [--task <n> | --wait <n> | --run <n> <action>]", file=sys.stderr)
         return 2
     try:
         fdir = find_feature(argv[0])
+        if len(argv) == 3:
+            return modes[argv[1]](fdir, argv[2])
         return tick(fdir) if len(argv) == 1 else run_action(fdir, argv[2], argv[3])
     except TickError as exc:
         print(f"flowy-tick: {exc}", file=sys.stderr)
