@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.13.0 - 2026-12-20
+
+- Dialog and Inbox form buttons show their shortcuts, and a click, the key and Enter on a focused button do the same thing once. "Force remove?" is confirmed with `⌃f`.
+- One click or tap opens board rows, Feature key chips and Task files. On a short or narrow Feature screen, `m` opens an Actions menu.
+- When a screen's footer does not fit, "F2 More" lists every footer action, usable by taps alone.
+- New tasks record their creation time (ADR 0034). The Feature and Task screens show Created at and Updated at.
+- The Workspace screen lists features in one list, newest first. It no longer groups them under Blocked, Processing, Open and Ready.
+
+### Upgrade
+- Restart a running `flowy board` to load the new screens.
+
 ## 0.12.0 - 2026-12-20
 
 - Add the second part of the event-driven task coordinator (ADR 0032). Nothing starts it yet, so running tasks work as before.
