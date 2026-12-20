@@ -742,6 +742,31 @@ class TaskStepTest(GitFixtureMixin, unittest.TestCase):
         t = self.task_state()
         self.assertEqual((t["stage"], t["pr"]), ("pr-review", 55))
 
+    def reship_without_url(self, found):
+        """`pr create` says the PR exists but prints no URL; `pr list` answers `found`."""
+        self._on_task_branch_with_commit()
+        self.fake_gh('if [ "$2" = create ]; then\n'
+                     "  echo 'GraphQL: A pull request already exists for o:x. (createPullRequest)' >&2; exit 1\n"
+                     f"fi\necho '{found}'\n")
+        return self.step("ship", "--task-dir", str(self.task), "--repo", str(self.repo), "--no-cost")
+
+    def test_reship_existing_pr_without_url(self):
+        code, out, err = self.reship_without_url('[{"number": 55, "url": "https://github.com/o/r/pull/55"}]')
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("SHIP-OK pr=55", out)
+        t = self.task_state()
+        self.assertEqual((t["stage"], t["pr"]), ("pr-review", 55))
+        words = self.calls(self.gh_log)[-1].split()
+        self.assertEqual(words[:2], ["pr", "list"])
+        for flag, value in (("--head", BRANCH), ("--base", "main"), ("--state", "open")):
+            self.assertEqual(words[words.index(flag) + 1], value)
+
+    def test_reship_existing_pr_not_found_blocks(self):
+        code, out, err = self.reship_without_url("[]")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("SHIP-BLOCKED no PR URL", out)
+        self.assertNotEqual(self.task_state()["stage"], "pr-review")
+
     def test_ship_rejected_push_note_has_the_reason(self):
         self._on_task_branch_with_commit()
         other = self.root / "other"

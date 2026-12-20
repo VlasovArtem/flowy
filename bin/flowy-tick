@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""Advance every task of a feature that has an active flow (ADR 0032, 0033).
+
+  flowy-tick <feature>
+  flowy-tick <feature> --run <n> <action>
+"""
+import sys
+
+
+def main(argv):
+    print("flowy-tick: not implemented", file=sys.stderr)
+    return 3
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
