@@ -2,13 +2,369 @@
 """flowy-tick-step: run one script action of a task and write its result to $FLOWY_RESULT.
 
   flowy-tick-step <kind> --task-dir T [--name CHECK]
+
+The result is {"type", "data"} of a 1.1 event, written once. A failure that is not a known result writes
+nothing and exits 1. Children run without FLOWY_RESULT, FLOWY_AGENT_SESSION and AGTERM_SESSION_ID.
+FLOWY_CI_INTERVAL: seconds between the CI polls (default 30).
 """
-import sys
+import argparse, hashlib, json, os, pathlib, re, subprocess, sys, tempfile, time
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import flowy_events, flowy_evidence, flowy_red, flowy_scope, flowy_tick_report  # noqa: E401,E402
+
+KINDS = ("branch", "red", "commit-tests", "commit", "generate", "check", "gate", "ship", "ci", "final")
+NO_CHECKS_LIMIT = 600
+GH_ERROR_LIMIT = 10
+LOG_LINES = 20
+_CONTROL = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|[\x00-\x1f\x7f-\x9f]")
+_PYTHON_TEST = re.compile(r"^((?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*)\.[A-Z]\w*\.(test\w*)$")
+_GO_TEST = re.compile(r"^(.*?)\.((?:Test|Benchmark|Fuzz|Example)\w*(?:/.*)?)$")
+
+
+class Failure(Exception):
+    """Not a known result."""
+
+
+def one_line(text):
+    return " ".join(_CONTROL.sub(" ", str(text)).split())
+
+
+def clean(value):
+    if isinstance(value, str):
+        return one_line(value)[:flowy_events.MAX_TEXT]
+    if isinstance(value, list):
+        return [clean(v) for v in value]
+    if isinstance(value, dict):
+        return {k: clean(v) for k, v in value.items()}
+    return value
+
+
+def blocked(text, cause="metadata"):
+    return "blocked", {"text": text, "cause": cause}
+
+
+def run(cmd, cwd):
+    return subprocess.run([str(c) for c in cmd], cwd=cwd, capture_output=True, text=True, errors="replace",
+                          stdin=subprocess.DEVNULL)
+
+
+def failure(what, r):
+    return Failure(f"{what} failed (exit {r.returncode}): {one_line(r.stderr or r.stdout)[:500]}")
+
+
+class Step:
+    def __init__(self, task_dir, name):
+        self.task_dir = pathlib.Path(task_dir).expanduser().resolve()
+        self.feature_dir = self.task_dir.parent.parent
+        self.plan_bytes = (self.task_dir / "0_plan.md").read_bytes()
+        self.plan = self.plan_bytes.decode("utf-8")
+        self.front = flowy_tick_report.frontmatter(self.plan)
+        self.n = self.front.get("task") or self.task_dir.name
+        self.state = json.loads((self.feature_dir / "state.json").read_text(encoding="utf-8"))
+        self.task = (self.state.get("tasks") or {}).get(self.n) or {}
+        self.flow = self.task.get("flow") or {}
+        self.name = name
+        features = self.feature_dir.parent
+        self.ws_dir = features.parent if features.name == "features" else None
+
+    @property
+    def worktree(self):
+        path = self.task.get("worktree")
+        if not path or not pathlib.Path(path).is_dir():
+            raise Failure("no worktree recorded for the task")
+        return pathlib.Path(path)
+
+    def task_step(self, cmd, *args, cwd=None):
+        return run([HERE / "flowy-task-step", cmd, "--task-dir", self.task_dir, *args], cwd or self.task_dir)
+
+    def in_worktree(self, cmd, *args):
+        return self.task_step(cmd, "--repo", self.worktree, *args, cwd=self.worktree)
+
+    def git(self, *args):
+        r = run(["git", *args], self.worktree)
+        if r.returncode:
+            raise failure(f"git {args[0]}", r)
+        return r.stdout
+
+    def commands(self):
+        return flowy_evidence.load_commands(self.ws_dir / "flowy.yaml") if self.ws_dir else {}
+
+    def generate_names(self):
+        return [g.get("name") for g in self.commands().get("generate") or []]
+
+    def base(self):
+        return self.task.get("base") or self.front.get("base") or "main"
+
+    def base_ref(self):
+        ref = f"origin/{self.base()}"
+        found = run(["git", "rev-parse", "--verify", "--quiet", ref], self.worktree).returncode == 0
+        return ref if found else self.base()
+
+    def plan_changed(self):
+        expected = self.task.get("plan_hash")
+        return bool(expected) and hashlib.sha256(self.plan_bytes).hexdigest() != expected
+
+    # -- planned tests
+
+    def locate(self, name):
+        """(package, test files, leaf name) of a planned test."""
+        top = self.worktree
+        m = _PYTHON_TEST.match(name)
+        if m:
+            return m[1], [top / (m[1].replace(".", "/") + ".py")], m[2]
+        m = _GO_TEST.match(name)
+        if m:
+            package, leaf = m[1], m[2].rsplit("/", 1)[-1]
+            parts = package.split("/")
+            for i in range(len(parts)):
+                folder = top.joinpath(*parts[i:])
+                if folder.is_dir():
+                    return package, sorted(folder.glob("*_test.go")), leaf
+        else:
+            package, _, leaf = name.rpartition(".")
+            module = top / (package.replace(".", "/") + ".py")
+            if package and module.is_file():
+                return package, [module], leaf
+        return package, [top / p for p in flowy_scope.parse_scope(self.plan)[0]], leaf
+
+    def present(self, name):
+        _, files, leaf = self.locate(name)
+        names = "|".join(re.escape(v) for v in {leaf, leaf.replace("_", " ")})
+        pattern = re.compile(rf"(?<!\w)(?:{names})(?!\w)")
+        return any(f.is_file() and pattern.search(f.read_text(encoding="utf-8", errors="replace")) for f in files)
+
+    # -- the kinds
+
+    def branch(self):
+        r = self.task_step("worktree")
+        lines = r.stdout.strip().splitlines()
+        if lines and lines[0].startswith("WORKTREE-BLOCKED"):
+            return blocked(r.stdout)
+        if r.returncode or not lines:
+            raise failure("flowy-task-step worktree", r)
+        self.task["worktree"] = lines[-1]
+        r = self.in_worktree("branch")
+        if r.stdout.startswith("BRANCH-BLOCKED"):
+            return blocked(r.stdout)
+        if r.returncode or not r.stdout.startswith("BRANCH-OK"):
+            raise failure("flowy-task-step branch", r)
+        return "branch-ready", {}
+
+    def red(self):
+        planned = {kind: flowy_red.planned_tests(self.plan, kind) for kind in ("unit", "integration")}
+        missing = [name for names in planned.values() for name in names if not self.present(name)]
+        if missing:
+            return "red-invalid", {"reason": "missing tests: " + ", ".join(missing)}
+        invalid, unjudged = [], []
+        for kind in [k for k, names in planned.items() if names] or ["unit"]:
+            packages = sorted({self.locate(name)[0] for name in planned[kind]})
+            r = self.in_worktree("red", "--kind", kind, *packages)
+            lines = r.stdout.strip().splitlines()
+            verdict, _, detail = (lines[0] if lines else "").partition(" ")
+            if verdict == flowy_red.INVALID:
+                invalid.append(detail)
+            elif verdict == flowy_red.UNJUDGED:
+                log = next((l for l in lines[1:] if l.startswith("log ")), "")
+                unjudged.append(f"{detail} {log}")
+            elif verdict != flowy_red.OK:
+                raise failure("flowy-task-step red", r)
+        if invalid:
+            return "red-invalid", {"reason": "; ".join(invalid)}
+        if unjudged:
+            return "red-unjudged", {"text": "; ".join(unjudged)}
+        return "red-ok", {}
+
+    def commit_step(self, ctype, scope, summary):
+        if self.plan_changed():
+            return blocked("0_plan.md changed after the task started", "scope")
+        args = ["--type", ctype, "--summary", summary]
+        if scope:
+            args += ["--scope", scope]
+        r = self.in_worktree("commit", *args)
+        lines = r.stdout.strip().splitlines()
+        if lines and lines[0].startswith("COMMIT-BLOCKED"):
+            return blocked(r.stdout)
+        if r.returncode or not lines or not lines[0].startswith(("COMMIT-OK", "COMMIT-NONE")):
+            raise failure("flowy-task-step commit", r)
+        left = [l[len("left "):] for l in lines[1:] if l.startswith("left ")]
+        return "committed", {"left": left} if left else {}
+
+    def title(self):
+        return self.front.get("title") or self.task.get("title") or f"task {self.n}"
+
+    def commit_tests(self):
+        return self.commit_step("test", "", f"add tests for {self.title()}")
+
+    def commit(self):
+        kind = self.front.get("type") or self.state.get("type") or "feat"
+        kind = {"feature": "feat", "bug": "fix", "bugfix": "fix"}.get(kind, kind)
+        summary = "apply review fixes" if self.flow.get("round", 0) > 0 else self.title()
+        return self.commit_step(kind, self.front.get("scope", ""), summary)
+
+    def flowy_run(self, check):
+        """(passed, output) of one flowy-run check in the worktree."""
+        r = run([HERE / "flowy-run", check], self.worktree)
+        if r.returncode == 0 and r.stdout.startswith("PASS:"):
+            return True, r.stdout
+        if r.returncode and r.stdout.startswith(f"FAIL: {check} (exit "):
+            return False, r.stdout
+        raise failure(f"flowy-run {check}", r)
+
+    def generate(self):
+        commands = self.commands()
+        merge_base = self.git("merge-base", self.base_ref(), "HEAD").strip()
+        changed = self.git("diff", "-z", "--no-renames", "--name-only", merge_base).split("\0")
+        changed += self.git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
+        changed = [f for f in changed if f]
+        for g in commands.get("generate") or []:
+            e = flowy_evidence.entry(commands, g.get("name"))
+            if not e.get("run") or (e.get("when") and not flowy_evidence.matches(e["when"], changed)):
+                continue
+            passed, out = self.flowy_run(g["name"])
+            if not passed:
+                return "step-failed", {"text": out}
+        return "generated", {}
+
+    def check(self):
+        if not self.name:
+            raise Failure("check needs --name")
+        passed, out = self.flowy_run(self.name)
+        if passed:
+            return "checks-passed", {"result": out}
+        return "checks-failed", {"failed": [self.name]}
+
+    def gate(self):
+        r = self.in_worktree("gate")
+        lines = r.stdout.strip().splitlines()
+        first = lines[0] if lines else ""
+        left = [l[len("left "):] for l in lines[1:] if l.startswith("left ")]
+        extra = {"left": left} if left else {}
+        if r.returncode == 0 and first.startswith("GATE-OK"):
+            return "checks-passed", {"result": "GATE-OK", **extra}
+        if r.returncode == 1 and first.startswith("GATE-BLOCKED "):
+            failed = first[len("GATE-BLOCKED "):].split(", ")
+            generators = [s for s in failed if s in self.generate_names()]
+            if generators:
+                extra["generators"] = generators
+            return "checks-failed", {"failed": failed, **extra}
+        raise failure("flowy-task-step gate", r)
+
+    def ship(self):
+        if self.plan_changed():
+            return blocked("0_plan.md changed after the task started", "scope")
+        title, body = flowy_tick_report.write_reports(self.task_dir, self.flow)
+        r = self.in_worktree("ship", "--title", title, "--body-file", body)
+        out = r.stdout.strip()
+        if out.startswith("SHIP-BLOCKED"):
+            return blocked(out)
+        m = re.search(r"^SHIP-OK pr=(\d+)", out, re.M)
+        if r.returncode or not m:
+            raise failure("flowy-task-step ship", r)
+        return "shipped", {"pr": int(m[1])}
+
+    def gh(self, *args):
+        return run([HERE / "flowy", "gh", "--task-dir", self.task_dir, *args], self.worktree)
+
+    def ci(self):
+        pr = str(self.flow.get("pr") or self.task.get("pr") or "")
+        if not pr:
+            raise Failure("no pull request recorded for the task")
+        interval = float(os.environ.get("FLOWY_CI_INTERVAL") or 30)
+        none_since, errors = None, 0
+        while True:
+            r = self.gh("pr", "checks", pr, "--json", "name,bucket,link")
+            try:
+                checks = json.loads(r.stdout)
+            except ValueError:
+                checks = None
+            if checks or "no checks reported" in r.stderr or checks == []:
+                errors = 0
+            else:
+                errors += 1
+                if errors >= GH_ERROR_LIMIT:
+                    raise failure("gh pr checks", r)
+            if checks:
+                none_since = None
+                if not any(c.get("bucket") == "pending" for c in checks):
+                    failed = [c for c in checks if c.get("bucket") not in ("pass", "skipping")]
+                    return ("ci-failed", {"text": self.ci_text(failed)}) if failed else ("ci-passed", {})
+            elif not errors:
+                none_since = none_since or time.monotonic()
+                if time.monotonic() - none_since >= NO_CHECKS_LIMIT:
+                    return blocked(f"no CI checks reported for PR {pr} in {NO_CHECKS_LIMIT // 60} minutes")
+            time.sleep(interval)
+
+    def ci_text(self, failed):
+        """One line: the failed checks, then the end of each log; a long log loses its start."""
+        head = ("failed checks: " + ", ".join(one_line(c.get("name")) for c in failed))[:flowy_events.MAX_TEXT // 2]
+        room = (flowy_events.MAX_TEXT - len(head)) // len(failed)
+        parts = [head]
+        for c in failed:
+            label = f" [{one_line(c.get('name'))[:80]}] "
+            m = re.search(r"/actions/runs/(\d+)(?:/job/(\d+))?", c.get("link") or "")
+            if not m or room <= len(label):
+                continue
+            target = ["--job", m[2]] if m[2] else [m[1]]
+            r = self.gh("run", "view", *target, "--log-failed")
+            lines = [one_line(l) for l in r.stdout.splitlines() if l.strip()]
+            log = " / ".join(lines[-LOG_LINES:]) if not r.returncode else ""
+            log = log or f"no log, see {c.get('link')}"
+            parts.append(label + log[-(room - len(label)):])
+        return "".join(parts)
+
+    def final(self):
+        if self.plan_changed():
+            return blocked("0_plan.md changed after the task started", "scope")
+        scope, errors = flowy_scope.parse_scope(self.plan)
+        if errors:
+            return blocked("; ".join(errors), "scope")
+        diff = self.git("diff", "-z", "--no-renames", "--name-only", f"{self.base_ref()}...HEAD")
+        outside = sorted(set(diff.split("\0")) - set(scope) - {""})
+        if outside:
+            return blocked("changed outside the plan's Files table: " + ", ".join(outside), "scope")
+        rows = flowy_tick_report.test_rows(self.plan)
+        untested = [ac for ac in flowy_tick_report.goal_acs(self.plan)
+                    if not any(ac in acs and self.present(test) for acs, test, _ in rows)]
+        if untested:
+            return blocked("no planned test in the worktree for: " + ", ".join(untested))
+        r = run([sys.executable, "-I", HERE / "flowy-cost.py", "render", self.feature_dir], self.worktree)
+        if r.returncode:
+            print(f"flowy-tick-step: warning: cost render failed: {one_line(r.stderr)[:300]}", file=sys.stderr)
+        return "final-checked", {"ok": True}
+
+
+def write_result(path, kind, data):
+    path = pathlib.Path(path)
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=".result-", delete=False, encoding="utf-8") as f:
+        json.dump({"type": kind, "data": clean(data)}, f)
+    os.replace(f.name, path)
 
 
 def main(argv):
-    print("flowy-tick-step: not implemented", file=sys.stderr)
-    return 1
+    ap = argparse.ArgumentParser(prog="flowy-tick-step", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("kind", choices=KINDS)
+    ap.add_argument("--task-dir", required=True)
+    ap.add_argument("--name", help="the check of the check kind")
+    a = ap.parse_args(argv)
+    result = os.environ.pop("FLOWY_RESULT", None)
+    for name in ("FLOWY_AGENT_SESSION", "AGTERM_SESSION_ID"):
+        os.environ.pop(name, None)
+    try:
+        if not result:
+            raise Failure("FLOWY_RESULT is not set")
+        step = Step(a.task_dir, a.name)
+        os.environ["FLOWY_TASK_DIR"] = str(step.task_dir)
+        if step.ws_dir:
+            os.environ["FLOWY_WS"] = step.ws_dir.name
+        kind, data = getattr(step, a.kind.replace("-", "_"))()
+        write_result(result, kind, data)
+    except (Failure, flowy_evidence.EvidenceError, OSError, ValueError) as e:
+        print(f"flowy-tick-step: {e}", file=sys.stderr)
+        return 1
+    print(kind)
+    return 0
 
 
 if __name__ == "__main__":

@@ -1,6 +1,196 @@
-"""The reports of a shipped task: result.md, review.md, the PR title and body."""
+"""The reports of a shipped task: result.md, review.md, the PR title and body; the findings go to the ledger.
+
+Findings, verdicts and resolutions come from events.jsonl, because the flow drops them. All text written by an
+agent is data: it is made inert (no mention, issue reference or closing keyword) and fenced.
+"""
+import json
+import pathlib
+import re
+import subprocess
+import sys
+
+import flowy_events
+import flowy_scope
+
+HERE = pathlib.Path(__file__).resolve().parent
+RANK = {"minor": 0, "major": 1, "critical": 2}
+TEXT_LIMIT = 1000
+_KEYWORD = re.compile(r"(?i)\b(c)(lose[sd]?)\b|\b(f)(ix(?:es|ed)?)\b|\b(r)(esolve[sd]?)\b")
+
+
+def frontmatter(plan):
+    lines = plan.splitlines()
+    fields = {}
+    if lines and lines[0].strip() == "---":
+        for line in lines[1:]:
+            if line.strip() == "---":
+                break
+            key, sep, value = line.partition(":")
+            if sep and key.strip():
+                fields[key.strip()] = value.strip().strip("\"'")
+    return fields
+
+
+def goal_acs(plan):
+    return list(dict.fromkeys(re.findall(r"\bAC-\d+\b", flowy_scope.section(plan, "Goal"))))
+
+
+def test_rows(plan):
+    """[(AC ids, test name, kind)] of the "Tests first" table."""
+    rows = []
+    for cells in flowy_scope.table(flowy_scope.section(plan, "Tests first")):
+        name = cells[2].replace("`", "").strip().replace(" ", "_") if len(cells) > 2 else ""
+        if name:
+            rows.append((re.findall(r"\bAC-\d+\b", cells[1]), name, cells[3] if len(cells) > 3 else "unit"))
+    return rows
+
+
+def inert(value):
+    """No mention, issue reference, link or closing keyword survives."""
+    text = str(value).replace("\0", "")
+    text = _KEYWORD.sub(lambda m: "\u200b".join(g for g in m.groups() if g), text)
+    text = re.sub(r"(?i)\b(gh)-(?=\d)", "\\1\u200b-", text)
+    return text.replace("@", "@\u200b").replace("#", "#\u200b").replace("://", ":\u200b//")
+
+
+def cell(value):
+    return " ".join(inert(value).split()).replace("|", "\\|")[:TEXT_LIMIT]
+
+
+def fenced(text):
+    text = inert(text)
+    fence = "`" * max([3] + [len(run) + 1 for run in re.findall(r"`+", text)])
+    return f"{fence}text\n{text}\n{fence}"
+
+
+def _items(data, key):
+    return [i for i in data.get(key) or [] if isinstance(i, dict) and i.get("id")]
+
+
+def history(events, flow):
+    """(findings by id, verdicts by id, resolutions by id, validation lines) of a task's events."""
+    findings, verdicts, resolutions, validation = {}, {}, {}, []
+    for e in events:
+        kind, data = e.get("type"), e.get("data") or {}
+        producer = e.get("producer") or {}
+        if kind == "review-done":
+            for f in _items(data, "findings"):
+                old = findings.get(f["id"])
+                if not old or RANK.get(f.get("severity"), 0) > RANK.get(old.get("severity"), 0):
+                    reviewer = producer.get("name") or producer.get("role") or "reviewer"
+                    findings[f["id"]] = dict(f, reviewer=reviewer,
+                                             protected=bool(f.get("protected") or (old or {}).get("protected")))
+        elif kind == "verified":
+            verdicts.update({v["id"]: v for v in _items(data, "verdicts")})
+        elif kind == "fixed":
+            resolutions.update({r["id"]: r for r in _items(data, "resolutions")})
+        elif kind == "checks-passed":
+            validation.append(f"passed: {data.get('result')}")
+        elif kind == "checks-failed":
+            validation.append("failed: " + ", ".join(map(str, data.get("failed") or [])))
+    resolutions.update({r["id"]: r for r in _items(flow, "resolutions")})
+    return findings, verdicts, resolutions, validation
+
+
+def status(verdict, resolution):
+    """accepted = fixed or confirmed, rejected = refuted, dropped = not acted on."""
+    if resolution.get("test") and resolution.get("passed") is True:
+        return "accepted"
+    if resolution.get("proof"):
+        return "rejected"
+    result = verdict.get("verdict")
+    if result == "CONFIRMED":
+        return "accepted"
+    return "rejected" if result == "REFUTED" and verdict.get("path") else "dropped"
+
+
+def add_to_ledger(feature_dir, n, findings):
+    """One ledger row per finding, once."""
+    seen = []
+    try:
+        for line in (feature_dir / "findings.jsonl").read_text(encoding="utf-8").splitlines():
+            row = json.loads(line)
+            if str(row.get("task")) == n and row.get("stage") == "review":
+                seen.append(str(row.get("note", "")) + " ")
+    except FileNotFoundError:
+        pass
+    for f in findings:
+        fid = str(f["id"])
+        if any(note.startswith(fid + " ") for note in seen):
+            continue
+        note = f"{fid} {' '.join(str(f.get('text') or f.get('title') or '').split())}"[:TEXT_LIMIT].replace("\0", "")
+        severity = f.get("severity") if f.get("severity") in RANK else "minor"
+        cmd = [sys.executable, "-I", str(HERE / "flowy-findings"), "add", str(feature_dir), "--stage=review",
+               f"--task={n}", f"--reviewer={f['reviewer']}", f"--severity={severity}", f"--status={f['status']}",
+               f"--note={note}"]
+        verdict = str(f["verdict"].get("verdict", "")).lower()
+        if verdict in ("confirmed", "refuted", "unsettled"):
+            cmd.append(f"--verdict={verdict}")
+        subprocess.run(cmd, check=False, stdout=subprocess.DEVNULL)
 
 
 def write_reports(task_dir, flow):
-    """(title, body_path); not implemented."""
-    return "", None
+    """(title, body_path): writes result.md, review.md and pr-body.md in the task folder."""
+    task_dir = pathlib.Path(task_dir)
+    feature_dir = task_dir.parent.parent
+    plan = (task_dir / "0_plan.md").read_text(encoding="utf-8")
+    front = frontmatter(plan)
+    n = front.get("task") or task_dir.name
+    state = json.loads((feature_dir / "state.json").read_text(encoding="utf-8"))
+    task = (state.get("tasks") or {}).get(n) or {}
+    events = [e for e in flowy_events.read_events(feature_dir) if str(e.get("task")) == n]
+    by_id, verdicts, resolutions, validation = history(events, flow or {})
+
+    findings = []
+    for fid, f in by_id.items():
+        verdict, resolution = verdicts.get(fid, {}), resolutions.get(fid, {})
+        findings.append(dict(f, verdict=verdict, resolution=resolution, status=status(verdict, resolution)))
+    add_to_ledger(feature_dir, n, findings)
+
+    title = " ".join(inert(front.get("title") or task.get("title") or f"task {n}").split())[:200]
+    level = cell(front.get("review") or "standard")
+    rows = test_rows(plan)
+    acs = list(dict.fromkeys(goal_acs(plan) + [ac for ids, _, _ in rows for ac in ids]))
+    covered = {ac: [name for ids, name, _ in rows if ac in ids] for ac in acs}
+    checks = fenced("\n".join(validation[-20:]) or "no check results recorded")
+    counts = {s: sum(f["status"] == s for f in findings) for s in ("accepted", "rejected", "dropped")}
+    summary = f"Accepted: {counts['accepted']}. Rejected: {counts['rejected']}. Dropped: {counts['dropped']}."
+
+    result = [f"# Result: task {cell(n)} - {title}", "",
+              f"PR: {cell(task.get('pr') or 'not opened yet')} (draft) · branch {front.get('branch', '')} · "
+              f"base {cell(task.get('base') or front.get('base') or 'main')}",
+              "Status: DONE", "", "## ACs", "| AC | Tests |", "|---|---|"]
+    result += [f"| {ac} | {', '.join(map(cell, covered[ac])) or 'none'} |" for ac in acs]
+    result += ["", "## Validation", checks, "", f"## Review ({level})", summary, "",
+               "## Deviations from the plan", "- none recorded", "", "## Cost", "See cost.md.", ""]
+    (task_dir / "result.md").write_text("\n".join(result), encoding="utf-8")
+
+    review = [f"# Review ({level})", "",
+              "| id | severity | file:line | reviewer | status | verdict | proof | resolution |",
+              "|---|---|---|---|---|---|---|---|"]
+    texts = []
+    for f in findings:
+        place = f"{f['file']}:{f.get('line', '')}" if f.get("file") else f["verdict"].get("path", "")
+        r = f["resolution"]
+        values = (f["id"], f.get("severity", ""), place, f["reviewer"], f["status"], f["verdict"].get("verdict", ""),
+                  f["verdict"].get("path", ""), r.get("test") or r.get("proof") or "")
+        review.append("| " + " | ".join(map(cell, values)) + " |")
+        text = str(f.get("text") or f.get("title") or "")
+        if text:
+            texts += ["", f"### {cell(f['id'])}", fenced(text[:TEXT_LIMIT])]
+    (task_dir / "review.md").write_text("\n".join(review + texts) + "\n", encoding="utf-8")
+
+    body = ["## ACs", fenced("\n".join(f"{ac}: {', '.join(covered[ac]) or 'none'}" for ac in acs)), "",
+            "## Validation", checks, "", f"## Review ({level})", summary]
+    disputed = [f for f in findings
+                if f["resolution"] and (f.get("protected") or f["verdict"].get("verdict") != "CONFIRMED")]
+    if disputed:
+        lines = []
+        for f in disputed:
+            r = f["resolution"]
+            lines.append(f"{f['id']} ({f.get('severity')}, {f['status']}): {r.get('test') or r.get('proof') or ''}")
+            lines.append(str(f.get("text") or f.get("title") or "")[:TEXT_LIMIT])
+        body += ["", "Disputed findings settled by the fixer:", fenced("\n".join(lines))]
+    path = task_dir / "pr-body.md"
+    path.write_text("\n".join(body)[:60000] + "\n", encoding="utf-8")
+    return title, str(path)
