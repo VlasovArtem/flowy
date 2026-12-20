@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.14.0 - 2026-12-20
+
+- Add `flowy tick <feature> --task <n>`, the third part of the event-driven task coordinator (ADR 0032). It runs one task on the core path, from branch to CI passed, without agterm: one lock per feature, and each tick recovers, decides events in log order and launches the open actions. Until the orchestrator answers questions on its own, the developer answers with `flowy-state` and runs `tick` again.
+  - Script steps write result files, each agent step gets a brief and a spec, and there is a new `decider` role.
+  - `planning.runner: model|tick` chooses who runs a task. The default is `model`, the choice is recorded per task, and running tasks are not migrated. The board's headless start ignores it, so do not start a `tick` task from the board.
+- The feature branch `epic/<feature>` is used from 3 tasks that are not `closed`. The feature PR opens when the first task merges, becomes ready when every task is merged, and `release` refuses a branch with commits the PR does not hold.
+- The Feature screen shows a stage timeline, and the board groups features by stage. The board Inbox and More menu work on a phone.
+- The unit suite runs faster: board tests wait on messages instead of idle CPU, and the slowest test files are left out of the default run (ADR 0036).
+
+### Upgrade
+- Optional: set `planning.runner: tick` in `flowy.yaml` to run new tasks with `flowy tick`.
+- Restart a running `flowy board` to load the new screens.
+
 ## 0.13.0 - 2026-12-20
 
 - Dialog and Inbox form buttons show their shortcuts, and a click, the key and Enter on a focused button do the same thing once. "Force remove?" is confirmed with `⌃f`.
