@@ -1,0 +1,390 @@
+"""The launch spec and brief of one action of a scripted task (ADR 0032, 0033).
+
+build_spec writes <task>/.run/specs/<action id>.md (agent kinds) and .json, once per action id. All event,
+answer, finding and log text goes into a fence: it is data."""
+import hashlib
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+
+import flowy_agents
+import flowy_events
+import flowy_evidence
+import flowy_scope
+import flowy_tick_report
+
+HERE = pathlib.Path(__file__).resolve().parent
+BRIEFS = HERE.parent / "skills" / "flowy-task" / "tick"
+SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "generate", "check", "gate", "ship", "ci", "final")
+AGENT_KINDS = ("tests", "implement", "fix", "review", "verify", "decider")
+LOG_LINES = 60
+LOG_CHARS = 8000
+
+_READ = ["Read", "Grep", "Glob"]
+_GIT = ["Bash(git status*)", "Bash(git diff*)"]
+_HISTORY = ["Bash(git log*)", "Bash(git show*)"]
+_SHELL = ["Bash(ls *)", "Bash(wc *)"]
+# the file and read-only git entries of the flowy-spawn profiles, without its base, gh and flowy grants
+PROFILES = {
+    "implementer": _READ + ["Edit", "Write"] + _GIT + _HISTORY + _SHELL,
+    "fixer": _READ + ["Edit", "Write"] + _GIT + _SHELL,
+    "reviewer": _READ + ["Bash(git diff*)"] + _HISTORY + _SHELL,
+}
+DECISIONS = {
+    "question": ("ask", "fail", "plan"),
+    "blocked": ("ask", "fail", "plan"),
+    "step-failed": ("ask", "fail", "plan"),
+    "red-unjudged": ("ask", "fail", "valid", "invalid"),
+    "test-change": ("ask", "fail", "allow", "refuse"),
+}
+FIX_ISSUES = """Report `unresolved`: the ids of the findings you did not close.
+For each finding with status `disputed`, add an entry to `resolutions` with its `id` and either:
+- `test` and `passed`: a test that reproduces the finding's scenario. `passed: true` means that this test passes
+  on your final code, so the finding is closed; the review report lists it as accepted. Write the test first: if
+  it fails, fix the code.
+- `proof`: the `file:line` that makes the scenario impossible. It closes a protected finding only; the review
+  report lists it as rejected.
+A disputed finding without such evidence stays open."""
+
+
+def _workspace_env(fdir):
+    env = dict(os.environ)
+    if fdir is not None and fdir.parent.name == "features":
+        env["FLOWY_WS"] = fdir.parent.parent.name
+    return env
+
+
+def _flowy(env, *args):
+    return subprocess.run([str(HERE / "flowy"), "ws", *args], env=env, capture_output=True, text=True)
+
+
+def _default(role, env):
+    """The settings of an unset role, as setup writes them: from the enabled accounts, then FLOWY_AGENT."""
+    r = _flowy(env, "effective_agent_accounts")
+    if r.returncode:
+        raise ValueError(f"agents.{role}: {r.stderr.strip()}")
+    accounts = json.loads(r.stdout)
+    enabled = [provider for provider, profiles in accounts.items() if profiles]
+    roles = {role: flowy_agents.default_roles(enabled_providers=enabled)[role]}
+    roles, _ = flowy_agents.override_roles(
+        roles, env.get("FLOWY_AGENT"), env.get("FLOWY_ORCHESTRATOR_AGENT"), accounts)
+    return roles[role]
+
+
+def _settings(role, env):
+    """(provider, model, effort) of `flowy ws agents.<role>`, else the default of the role."""
+    r = _flowy(env, f"agents.{role}")
+    if r.returncode == 0:
+        settings = json.loads(r.stdout)
+    elif f"agents.{role} not set" in r.stderr:
+        settings = _default(role, env)
+    else:
+        raise ValueError(f"agents.{role}: {r.stderr.strip()}")
+    provider = settings.get("provider") or ""
+    model = settings.get("model")
+    # codex and agy: an empty model is the CLI profile's default
+    if not model and ("model" not in settings or provider not in ("codex", "agy")):
+        model = flowy_agents.role_model_default(role, provider)
+    return provider, model or "", settings.get("effort") or ""
+
+
+def reviewers(level):
+    """The reviewer names of a review level; the workspace is FLOWY_WS or the cwd's."""
+    names = ["reviewer"]
+    if level != "fast":
+        if _settings("second_reviewer", _workspace_env(None))[0] != "none":
+            names.append("second")
+        if level == "heavy":
+            names.append("security")
+    return names
+
+
+def _write(path, text):
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=".spec-", delete=False, encoding="utf-8") as f:
+        f.write(text)
+    os.replace(f.name, path)
+
+
+def _fence(title, text):
+    text = "\n".join(str(text).replace("\0", "").splitlines())
+    fence = "`" * max([3] + [len(run) + 1 for run in re.findall(r"`+", text)])
+    return f"## {title}\n{fence}text\n{text}\n{fence}"
+
+
+def _grant(command):
+    """The allow entry of a workspace command; a `{pkgs}` command is allowed by its prefix."""
+    if "{pkgs}" not in command and "{name}" not in command:
+        return f"Bash({command})"
+    prefix = command.partition("{")[0]
+    return f"Bash({prefix}*)" if prefix.strip() else None
+
+
+def _name(action):
+    return f"review-{action['name']}" if action["kind"] == "review" else action["kind"]
+
+
+def _findings(title, findings):
+    blocks = []
+    for f in findings:
+        lines = [f"{key}: {f[key]}" for key in ("id", "severity", "status", "protected", "file", "line") if key in f]
+        blocks.append(_fence(f"{title} {len(blocks) + 1}", "\n".join(lines + [f"text: {f.get('text', '')}"])))
+    return blocks
+
+
+class _Task:
+    def __init__(self, fdir, n):
+        self.fdir = pathlib.Path(fdir).resolve()
+        self.dir = self.fdir / "tasks" / str(n)
+        self.plan = (self.dir / "0_plan.md").read_text(encoding="utf-8")
+        self.front = flowy_tick_report.frontmatter(self.plan)
+        state = json.loads((self.fdir / "state.json").read_text(encoding="utf-8"))
+        self.record = (state.get("tasks") or {}).get(str(n)) or {}
+        self.env = _workspace_env(self.fdir)
+
+    def repo(self):
+        r = _flowy(self.env, "repo")
+        if r.returncode:
+            raise ValueError(f"no repo for the workspace: {r.stderr.strip()}")
+        return r.stdout.strip()
+
+    def worktree(self):
+        path = self.record.get("worktree")
+        return path if path and os.path.isdir(path) else None
+
+    def commands(self):
+        """(test_one, build, permissions) of the workspace's flowy.yaml."""
+        r = _flowy(self.env, "dir")
+        path = pathlib.Path(r.stdout.strip()) / "flowy.yaml"
+        if r.returncode or not path.is_file():
+            raise ValueError(f"no flowy.yaml for the workspace: {r.stderr.strip()}")
+        y = subprocess.run(["yq", "-o=json", ".", str(path)], capture_output=True, text=True)
+        if y.returncode:
+            raise ValueError(f"cannot read {path}: {y.stderr.strip()}")
+        cfg = json.loads(y.stdout) or {}
+        commands = cfg.get("commands") or {}
+        test_one, build = (flowy_evidence.entry(commands, step) for step in ("test_one", "build"))
+        return (test_one.get("pkgs") or test_one.get("run") or "",
+                build.get("run") or build.get("pkgs") or "", cfg.get("permissions") or {})
+
+    def allow(self, profile):
+        test_one, build, permissions = self.commands()
+        allow = PROFILES[profile] + list(permissions.get(profile) or [])
+        commands = {"implementer": (test_one, build), "fixer": (test_one,)}.get(profile, ())
+        return allow + [grant for grant in (_grant(c) for c in commands if c) if grant]
+
+    def range(self):
+        base = self.record.get("base") or self.front.get("base") or "main"
+        r = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"origin/{base}"], cwd=self.worktree(),
+                           capture_output=True)
+        return f"{'origin/' if r.returncode == 0 else ''}{base}...HEAD"
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.worktree(), capture_output=True, text=True)
+
+    def head(self):
+        r = self.git("rev-parse", "--verify", "--quiet", "HEAD") if self.worktree() else None
+        return r.stdout.strip() if r and r.returncode == 0 else ""
+
+    def events(self, *kinds):
+        return [row for row in flowy_events.read_events(self.fdir)
+                if str(row.get("task")) == self.dir.name and row.get("type") in kinds]
+
+    def spec_name(self, action_id):
+        try:
+            return json.loads((self.dir / ".run" / "specs" / f"{action_id}.json").read_text()).get("name")
+        except (OSError, ValueError):
+            return None
+
+    def reviewed(self, name):
+        """The HEAD of this reviewer's latest finished review of an earlier commit, else None."""
+        head = self.head()
+        for row in reversed(self.events("review-done")):
+            action_id = row.get("action")
+            if self.spec_name(action_id) != f"review-{name}":
+                continue
+            try:
+                sha = (self.dir / ".run" / "specs" / f"{action_id}.head").read_text().strip()
+            except OSError:
+                continue
+            if sha != head and self.git("merge-base", "--is-ancestor", sha, "HEAD").returncode == 0:
+                return sha
+        return None
+
+    def question(self, action):
+        """The latest question, block or failure that an earlier action of this step reported."""
+        for row in reversed(self.events("question", "blocked", "step-failed")):
+            if self.spec_name(row.get("action")) == _name(action):
+                return row
+        return None
+
+    def event(self, action, kind):
+        """The data of the event that scheduled the action, else of the latest event of that type."""
+        found = {}
+        for row in self.events(kind):
+            found = row.get("data") or {}
+            if row.get("id") == action["id"].rsplit(".", 1)[0]:
+                break
+        return found
+
+    def log_tail(self, name):
+        pattern = re.compile(rf"{re.escape(name)}-\d+\.log")
+        logs = [p for p in (self.dir / "validate" / "logs").glob("*.log") if pattern.fullmatch(p.name)]
+        if not logs:
+            return None, ""
+        path = max(logs, key=lambda p: p.stat().st_mtime)
+        text = path.read_text(encoding="utf-8", errors="replace")
+        return path, "\n".join(text.splitlines()[-LOG_LINES:])[-LOG_CHARS:]
+
+
+def _role(task, action, flow):
+    """(role, allow profile; None for the decider)."""
+    kind = action["kind"]
+    if kind in ("tests", "implement"):
+        return "implementer", "implementer"
+    if kind == "fix":
+        second = action.get("issues") and flow.get("round", 0) >= 2
+        return "escalation" if second else "fixer", "fixer"
+    if kind == "review":
+        name = action["name"]
+        if name == "second":
+            return "second_reviewer", "reviewer"
+        if name == "security" or task.front.get("review") == "heavy":
+            return "reviewer_heavy", "reviewer"
+        if name != "reviewer":
+            raise ValueError(f"unknown reviewer {name}")
+        return "reviewer", "reviewer"
+    if kind == "verify":
+        return "reviewer", "reviewer"
+    return "decider", None
+
+
+def _template(action):
+    kind = action["kind"]
+    text = (BRIEFS / f"{kind}.md").read_text(encoding="utf-8")
+    if kind == "decider":
+        question = action["question"]
+        if question not in DECISIONS:
+            raise ValueError(f"unknown question {question}")
+        return text.replace("{{ALLOWED}}", ", ".join(DECISIONS[question]))
+    if kind == "review":
+        head, *sections = text.split("\n## ")
+        sections = {s.partition("\n")[0]: s for s in sections}
+        parts = [head, "## " + sections[f"Lens: {action['name']}"]]
+        if action.get("delta") or action.get("prior"):
+            parts.append("## " + sections["Delta"])
+        token = hashlib.sha1(action["id"].encode()).hexdigest()[:6]  # keeps new finding ids unique
+        return "\n\n".join(p.strip() for p in parts).replace("{{NAME}}", action["name"]).replace("{{TOKEN}}", token)
+    return text
+
+
+def _inputs(task, action):
+    """The parts of the brief that depend on the action."""
+    kind, parts, rng = action["kind"], [], None
+    for key, title in (("question", "Question kind"), ("text", "What the step reported"),
+                       ("reason", "Why the tests were refused")):
+        if action.get(key):
+            parts.append(_fence(title, action[key]))
+    if action.get("answer"):
+        row = task.question(action)
+        if row:
+            data = row.get("data") or {}
+            lines = [f"reported: {row['type']}"] + ([f"kind: {data['kind']}"] if data.get("kind") else [])
+            parts.append(_fence("Your question", "\n".join(lines + [f"text: {data.get('text', '')}"])))
+        parts.append(_fence("Answer to your question", action["answer"]))
+        parts.append("That answer is the decision on your question: apply it. `allow` permits exactly the test change "
+                     "your question names and no other; `refuse` means that test stays as it is.")
+    if kind == "fix":
+        if action.get("source") == "ci":
+            parts.append(_fence("CI errors", task.event(action, "ci-failed").get("text", "")))
+            parts.append("Report `unresolved` as an empty list.")
+        elif "issues" in action:
+            parts += _findings("Finding", action["issues"])
+            parts.append(FIX_ISSUES)
+        else:
+            failed = action.get("failures") or []
+            parts.append(_fence("Failed checks", ", ".join(failed)))
+            for name in failed:
+                path, tail = task.log_tail(name)
+                if tail:
+                    parts.append(_fence(f"End of the {name} log ({path})", tail))
+            parts.append("Report `unresolved` as an empty list.")
+    if kind == "verify":
+        parts += _findings("Finding", action["findings"])
+    if kind == "review":
+        parts += _findings("Earlier finding", action.get("prior") or [])
+    if kind in ("review", "verify"):
+        rng, label = task.range(), ""
+        if kind == "review" and (action.get("delta") or action.get("prior")):
+            sha = task.reviewed(action["name"])
+            if sha:
+                rng = f"{sha}..HEAD"
+            else:
+                label = " (full range: no reviewed commit recorded)"
+        parts.append(f"Diff under review{label}: `git diff {rng}`")
+    if kind in ("tests", "implement", "fix"):
+        test_one, build, _ = task.commands()
+        if test_one:
+            parts.append(f"Run one test with: `{test_one}`")
+        if build and kind == "implement":
+            parts.append(f"Build with: `{build}`")
+    return parts, rng if kind == "review" else None
+
+
+def _brief(task, action):
+    inputs, rng = _inputs(task, action)
+    parts = [_template(action).strip(), *inputs]
+    try:
+        specs = (task.fdir / "0_specs.md").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        specs = ""
+    criteria = flowy_scope.section(specs, "Acceptance criteria").strip()
+    if criteria:
+        parts.append(f"## Acceptance criteria of the feature\n{criteria}")
+    parts.append(f"## Task plan ({task.dir / '0_plan.md'})\n{task.plan.strip()}")
+    text = "\n".join("\n\n".join(parts).replace("\0", "").splitlines())
+    # the launcher refuses an OUTPUT: line; an adapter reads RANGE: and ACCEPTED: lines, so only ours may stand
+    text = re.sub(r"(?m)^(OUTPUT|RANGE|ACCEPTED):", r"  \1:", text) + "\n"
+    return f"RANGE: {rng}\n\n{text}" if rng else text
+
+
+def build_spec(fdir, n, action, flow):
+    """Write the brief and the spec of the action once; returns the spec."""
+    kind = action["kind"]
+    if kind not in SCRIPT_KINDS + AGENT_KINDS:
+        raise ValueError(f"unknown action kind {kind}")
+    task = _Task(fdir, n)
+    folder = task.dir / ".run" / "specs"
+    path = folder / f"{action['id']}.json"
+    if path.is_file():
+        return json.loads(path.read_text(encoding="utf-8"))
+    brief = None
+    if kind in SCRIPT_KINDS:
+        cwd = task.repo() if kind == "branch" else task.worktree()
+        argv = [str(HERE / "flowy-tick-step"), kind, "--task-dir", str(task.dir)]
+        if kind == "check":
+            argv += ["--name", action["name"]]
+        spec = {"argv": argv, "cwd": cwd}
+    else:
+        role, profile = _role(task, action, flow)
+        provider, model, effort = _settings(role, task.env)
+        if provider == "none":
+            raise ValueError(f"role {role} is disabled (provider none)")
+        allow = (task.allow(profile) if profile else list(_READ)) if provider == "claude" else []
+        cwd = task.worktree() or (task.repo() if kind == "decider" else None)
+        brief = folder / f"{action['id']}.md"
+        spec = {"provider": provider, "model": model, "effort": effort, "brief": str(brief), "allow": allow,
+                "cwd": cwd, "role": role, "name": _name(action)}
+    if not spec["cwd"]:
+        raise ValueError("no worktree recorded for the task")
+    text = None if brief is None else _brief(task, action)
+    folder.mkdir(parents=True, exist_ok=True)
+    if kind == "review" and task.head():
+        _write(folder / f"{action['id']}.head", task.head() + "\n")  # where a later delta round starts
+    if text is not None:
+        _write(brief, text)
+    _write(path, json.dumps(spec, indent=2) + "\n")  # last: it marks the pair complete
+    return spec

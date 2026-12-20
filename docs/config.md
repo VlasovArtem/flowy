@@ -79,6 +79,7 @@ agents:                             # role -> provider, model, effort (optional)
   implementer:     {provider: claude, model: claude-sonnet-5-5}
   fixer:           {provider: claude, model: claude-sonnet-5-5}
   escalation:      {provider: claude, model: claude-opus-5-5}   # fixer after ESCALATE / --model opus
+  decider:         {provider: claude, model: claude-sonnet-5-5} # decides questions and blocks of a tick task
   reviewer:        {provider: claude, model: claude-sonnet-5-5} # fast and standard review, and the verifier
   reviewer_heavy:  {provider: claude, model: claude-opus-5-5}   # heavy review
   second_reviewer: {provider: codex, model: "", effort: high}   # standard and heavy; none to skip
@@ -292,6 +293,7 @@ The readiness check uses the same model as the session it would launch. This let
 | Workflow roles | Provider choices |
 |---|---|
 | `orchestrator`, `runner`, `coordinator`, `escalation`, `reviewer`, `reviewer_heavy` | Claude |
+| `decider` | Claude, Codex or Agy |
 | `implementer`, `fixer` | Claude, or Codex when its companion can reach the agterm message socket |
 | `second_reviewer` | Claude, Codex, Agy, OpenAI, or `none` |
 | `judge` | Claude, Codex, Agy, or TypeSafe Jev |
@@ -305,8 +307,8 @@ The workflow role wizard uses keyboard model suggestions and supports custom mod
 | Provider | What runs | Roles | Notes |
 |---|---|---|---|
 | `claude` | a Claude Code session (`claude --model ... --permission-mode auto --allowedTools ...`) | all | Cost is tracked in `cost.md`. |
-| `codex` | a Codex CLI session (`codex -s danger-full-access -a never -m ...`) | reviewers; implementer/fixer possible | The CLI can access the agterm socket. Reviewer briefs still use files. Cost is read from its session logs ([Cost](#cost-costmd)). |
-| `agy` | a sandboxed Antigravity CLI session | `second_reviewer` | Writes findings through the file named in the brief, without agterm messages. Cost is read from its transcripts ([Cost](#cost-costmd)). |
+| `codex` | a Codex CLI session (`codex -s danger-full-access -a never -m ...`) | reviewers, `decider`; implementer/fixer possible | The CLI can access the agterm socket. Reviewer briefs still use files. Cost is read from its session logs ([Cost](#cost-costmd)). |
+| `agy` | a sandboxed Antigravity CLI session | `second_reviewer`, `decider` | Writes findings through the file named in the brief, without agterm messages. Cost is read from its transcripts ([Cost](#cost-costmd)). |
 | `openai` | one Responses API call with the brief, CLAUDE.md/AGENTS.md, plan, specs and diff | reviewers only | Needs `OPENAI_API_KEY` (or `FLOWY_OPENAI_KEY_ENV`); writes the file named on the brief's `OUTPUT:` line. Takes `RANGE:` and `ACCEPTED:` lines for delta rounds. |
 | `none` | nothing | `second_reviewer` | The review skips the second reviewer. |
 

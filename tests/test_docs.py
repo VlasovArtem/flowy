@@ -808,9 +808,9 @@ class TrustBoundariesDocsTest(unittest.TestCase):
         t = self.table(text, "## Role and action matrix", "Role")
         self.assertEqual([c.lower() for c in t[0]],
                          ["role", "read", "edit", "command", "network", "policy files", "credentials", "push", "reply"])
-        self.assertEqual(len(t) - 1, 9)
+        self.assertEqual(len(t) - 1, 10)
         expected = ("orchestrator", "coordinator", "implementer", "validation fixer", "pr fixer",
-                    "reviewers", "read-only scouts", "external providers", "deterministic scripts")
+                    "reviewers", "decider", "read-only scouts", "external providers", "deterministic scripts")
         for row, name in zip(t[1:], expected):
             self.assertTrue(row[0].lower().startswith(name), row[0])
             self.assertEqual(len(row), 9)
