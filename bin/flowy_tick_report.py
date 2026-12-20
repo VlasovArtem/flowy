@@ -1,7 +1,8 @@
 """The reports of a shipped task: result.md, review.md, the PR title and body; the findings go to the ledger.
 
 Findings, verdicts and resolutions come from events.jsonl, because the flow drops them. All text written by an
-agent is data: it is made inert (no mention, issue reference or closing keyword) and fenced.
+agent is data: it is made inert (no mention, issue reference or closing keyword) and fenced; the cells of the
+review.md table are inert but not fenced.
 """
 import json
 import pathlib
@@ -15,7 +16,11 @@ import flowy_scope
 HERE = pathlib.Path(__file__).resolve().parent
 RANK = {"minor": 0, "major": 1, "critical": 2}
 TEXT_LIMIT = 1000
-_KEYWORD = re.compile(r"(?i)\b(c)(lose[sd]?)\b|\b(f)(ix(?:es|ed)?)\b|\b(r)(esolve[sd]?)\b")
+_KEYWORDS = r"\b(c)(lose[sd]?)\b|\b(f)(ix(?:es|ed)?)\b|\b(r)(esolve[sd]?)\b"
+_KEYWORD = re.compile(f"(?i){_KEYWORDS}")
+# a keyword that an issue reference follows: the only one split in a title
+_CLOSING = re.compile(rf"(?i)(?:{_KEYWORDS})(?=\s*:?\s*(?:#\d|gh-\d|[\w.-]+/[\w.-]+#\d|https?://))")
+TYPES = {"feature": "feat", "bug": "fix", "bugfix": "fix"}
 
 
 def frontmatter(plan):
@@ -29,6 +34,22 @@ def frontmatter(plan):
             if sep and key.strip():
                 fields[key.strip()] = value.strip().strip("\"'")
     return fields
+
+
+def commit_type(front, feature_dir):
+    """The task plan's type, else the feature's (front matter of 1_plan.md), else feat."""
+    try:
+        feature = frontmatter((feature_dir / "1_plan.md").read_text(encoding="utf-8", errors="replace"))
+    except FileNotFoundError:
+        feature = {}
+    kind = front.get("type") or feature.get("type") or "feat"
+    return TYPES.get(kind, kind)
+
+
+def ticket(state, task, feature_dir):
+    """The feature ticket, else the task issue, else the feature name."""
+    issue = f"#{str(task['issue']).lstrip('#')}" if task.get("issue") else ""
+    return state.get("ticket") or issue or state.get("feature") or feature_dir.name
 
 
 def goal_acs(plan):
@@ -45,10 +66,10 @@ def test_rows(plan):
     return rows
 
 
-def inert(value):
-    """No mention, issue reference, link or closing keyword survives."""
+def inert(value, title=False):
+    """No mention, issue reference or closing keyword survives; a title keeps a keyword with no reference."""
     text = str(value).replace("\0", "")
-    text = _KEYWORD.sub(lambda m: "\u200b".join(g for g in m.groups() if g), text)
+    text = (_CLOSING if title else _KEYWORD).sub(lambda m: "\u200b".join(g for g in m.groups() if g), text)
     text = re.sub(r"(?i)\b(gh)-(?=\d)", "\\1\u200b-", text)
     return text.replace("@", "@\u200b").replace("#", "#\u200b").replace("://", ":\u200b//")
 
@@ -67,8 +88,37 @@ def _items(data, key):
     return [i for i in data.get(key) or [] if isinstance(i, dict) and i.get("id")]
 
 
-def history(events, flow):
-    """(findings by id, verdicts by id, resolutions by id, validation lines) of a task's events."""
+def spawn_names(task_dir):
+    """{spawn: name} of the task's sessions.jsonl; unreadable lines are skipped."""
+    names = {}
+    for row in _rows(task_dir / ".run" / "sessions.jsonl"):
+        if row.get("spawn") and row.get("name"):
+            names[str(row["spawn"])] = str(row["name"])
+    return names
+
+
+def _rows(path):
+    """The JSON objects of a .jsonl file; [] when it is missing, other lines are skipped."""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
+    except FileNotFoundError:
+        return []
+    rows = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
+def history(events, flow, names):
+    """(findings by id, verdicts by id, resolutions by id, validation lines) of a task's events.
+
+    `names` maps a spawn to its name: the producer of a logged result is the launcher, not the reviewer.
+    """
     findings, verdicts, resolutions, validation = {}, {}, {}, []
     for e in events:
         kind, data = e.get("type"), e.get("data") or {}
@@ -77,9 +127,8 @@ def history(events, flow):
             for f in _items(data, "findings"):
                 old = findings.get(f["id"])
                 if not old or RANK.get(f.get("severity"), 0) > RANK.get(old.get("severity"), 0):
-                    reviewer = producer.get("name") or producer.get("role") or "reviewer"
-                    findings[f["id"]] = dict(f, reviewer=reviewer,
-                                             protected=bool(f.get("protected") or (old or {}).get("protected")))
+                    reviewer = names.get(str(producer.get("session"))) or producer.get("name") or "reviewer"
+                    findings[f["id"]] = dict(f, reviewer=reviewer)
         elif kind == "verified":
             verdicts.update({v["id"]: v for v in _items(data, "verdicts")})
         elif kind == "fixed":
@@ -94,6 +143,8 @@ def history(events, flow):
 
 def status(verdict, resolution):
     """accepted = fixed or confirmed, rejected = refuted, dropped = not acted on."""
+    if confirmed(verdict):
+        return "accepted"
     if resolution.get("test") and resolution.get("passed") is True:
         return "accepted"
     if resolution.get("proof"):
@@ -104,16 +155,15 @@ def status(verdict, resolution):
     return "rejected" if result == "REFUTED" and verdict.get("path") else "dropped"
 
 
+def confirmed(verdict):
+    """As the flow: a finding is accepted by a CONFIRMED verdict with a path, else it is disputed."""
+    return verdict.get("verdict") == "CONFIRMED" and bool(verdict.get("path"))
+
+
 def add_to_ledger(feature_dir, n, findings):
     """One ledger row per finding, once."""
-    seen = []
-    try:
-        for line in (feature_dir / "findings.jsonl").read_text(encoding="utf-8").splitlines():
-            row = json.loads(line)
-            if str(row.get("task")) == n and row.get("stage") == "review":
-                seen.append(str(row.get("note", "")) + " ")
-    except FileNotFoundError:
-        pass
+    seen = [str(row.get("note", "")) + " " for row in _rows(feature_dir / "findings.jsonl")
+            if str(row.get("task")) == n and row.get("stage") == "review"]
     for f in findings:
         fid = str(f["id"])
         if any(note.startswith(fid + " ") for note in seen):
@@ -129,8 +179,20 @@ def add_to_ledger(feature_dir, n, findings):
         subprocess.run(cmd, check=False, stdout=subprocess.DEVNULL)
 
 
-def write_reports(task_dir, flow):
-    """(title, body_path): writes result.md, review.md and pr-body.md in the task folder."""
+def _recorded_pr(path):
+    """The PR reference an earlier result.md names."""
+    try:
+        m = re.search(r"^PR: (\S+) \(draft\)", path.read_text(encoding="utf-8", errors="replace"), re.M)
+    except FileNotFoundError:
+        return None
+    return m and m[1]
+
+
+def write_reports(task_dir, flow, pr=None, done=False):
+    """(title, body_path): writes result.md, review.md and pr-body.md in the task folder.
+
+    `pr` is the URL ship printed; `done` marks the task finished (only `final` does).
+    """
     task_dir = pathlib.Path(task_dir)
     feature_dir = task_dir.parent.parent
     plan = (task_dir / "0_plan.md").read_text(encoding="utf-8")
@@ -139,7 +201,7 @@ def write_reports(task_dir, flow):
     state = json.loads((feature_dir / "state.json").read_text(encoding="utf-8"))
     task = (state.get("tasks") or {}).get(n) or {}
     events = [e for e in flowy_events.read_events(feature_dir) if str(e.get("task")) == n]
-    by_id, verdicts, resolutions, validation = history(events, flow or {})
+    by_id, verdicts, resolutions, validation = history(events, flow or {}, spawn_names(task_dir))
 
     findings = []
     for fid, f in by_id.items():
@@ -147,7 +209,11 @@ def write_reports(task_dir, flow):
         findings.append(dict(f, verdict=verdict, resolution=resolution, status=status(verdict, resolution)))
     add_to_ledger(feature_dir, n, findings)
 
-    title = " ".join(inert(front.get("title") or task.get("title") or f"task {n}").split())[:200]
+    name = " ".join(inert(front.get("title") or task.get("title") or f"task {n}", title=True).split())
+    scope = f"({front['scope']})" if front.get("scope") else ""
+    title = f"{commit_type(front, feature_dir)}{scope}: {ticket(state, task, feature_dir)} | {name}"[:200]
+    if not pr:
+        pr = _recorded_pr(task_dir / "result.md") or (f"#{task['pr']}" if task.get("pr") else "not opened yet")
     level = cell(front.get("review") or "standard")
     rows = test_rows(plan)
     acs = list(dict.fromkeys(goal_acs(plan) + [ac for ids, _, _ in rows for ac in ids]))
@@ -156,10 +222,10 @@ def write_reports(task_dir, flow):
     counts = {s: sum(f["status"] == s for f in findings) for s in ("accepted", "rejected", "dropped")}
     summary = f"Accepted: {counts['accepted']}. Rejected: {counts['rejected']}. Dropped: {counts['dropped']}."
 
-    result = [f"# Result: task {cell(n)} - {title}", "",
-              f"PR: {cell(task.get('pr') or 'not opened yet')} (draft) · branch {front.get('branch', '')} · "
+    result = [f"# Result: task {cell(n)} - {name}", "",
+              f"PR: {pr} (draft) · branch {front.get('branch', '')} · "
               f"base {cell(task.get('base') or front.get('base') or 'main')}",
-              "Status: DONE", "", "## ACs", "| AC | Tests |", "|---|---|"]
+              f"Status: {'DONE' if done else 'IN PROGRESS'}", "", "## ACs", "| AC | Tests |", "|---|---|"]
     result += [f"| {ac} | {', '.join(map(cell, covered[ac])) or 'none'} |" for ac in acs]
     result += ["", "## Validation", checks, "", f"## Review ({level})", summary, "",
                "## Deviations from the plan", "- none recorded", "", "## Cost", "See cost.md.", ""]
@@ -182,8 +248,7 @@ def write_reports(task_dir, flow):
 
     body = ["## ACs", fenced("\n".join(f"{ac}: {', '.join(covered[ac]) or 'none'}" for ac in acs)), "",
             "## Validation", checks, "", f"## Review ({level})", summary]
-    disputed = [f for f in findings
-                if f["resolution"] and (f.get("protected") or f["verdict"].get("verdict") != "CONFIRMED")]
+    disputed = [f for f in findings if f["resolution"] and not confirmed(f["verdict"])]
     if disputed:
         lines = []
         for f in disputed:

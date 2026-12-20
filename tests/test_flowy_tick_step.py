@@ -1,13 +1,20 @@
 """Tests for `flowy-tick-step`: script actions that write result files (event-driven coordinator, task 1)."""
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
 import os
+import pathlib
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
+import types
 import unittest
+from unittest import mock
 
 from tests.helpers import BIN, ROOT
 from tests.test_flowy_task_worktree import BRANCH, HAS_YQ, Fixture, git, write_exec
@@ -15,6 +22,14 @@ from tests.test_flowy_task_worktree import BRANCH, HAS_YQ, Fixture, git, write_e
 sys.path.insert(0, str(BIN))
 import flowy_events  # noqa: E402
 import flowy_flow  # noqa: E402
+import flowy_tick_report  # noqa: E402
+
+
+def load_step():
+    loader = importlib.machinery.SourceFileLoader("flowy_tick_step", str(BIN / "flowy-tick-step"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
 
 AGENT_KINDS = {"tests", "implement", "fix", "review", "verify", "decider"}
 STRIPPED = ("FLOWY_RESULT", "FLOWY_AGENT_SESSION", "AGTERM_SESSION_ID")
@@ -69,7 +84,9 @@ T = pathlib.Path({t!r})
 key = {prefix!r} + sys.argv[1]
 with open(T / "calls.log", "a") as f:
     f.write(json.dumps({{"key": key, "argv": sys.argv[1:], "cwd": os.getcwd()}}) + "\\n")
-out, code, err = json.loads((T / "fake.json").read_text()).get(key, ["", 2, "unscripted call " + key])
+table = json.loads((T / "fake.json").read_text())
+kind = sys.argv[sys.argv.index("--kind") + 1] if "--kind" in sys.argv else ""
+out, code, err = table.get(key + ":" + kind) or table.get(key, ["", 2, "unscripted call " + key])
 if out:
     print(out)
 if err:
@@ -133,8 +150,44 @@ def check_entry(name, bucket):
 
 @unittest.skipUnless(HAS_YQ, "yq is required")
 class StepTest(Fixture, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._template = cls("test_ci_green")
+        cls._template.addCleanup = cls.addClassCleanup
+        cls._template.make_fixture()
+        # flowy-task-step reads 1_plan.md with it
+        shutil.copytree(ROOT / "tui", cls._template.fh / "tui", ignore=shutil.ignore_patterns("__pycache__"))
+
+    def fresh(self):
+        """A copy of the class fixture with its absolute paths repointed."""
+        template = self._template
+        base = pathlib.Path(tempfile.mkdtemp(prefix="flowy-tickstep-")).resolve()
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        root = base / "root"
+        shutil.copytree(template.t, root, symlinks=True)
+        old, new = str(template.t).encode(), str(root).encode()
+        for dirpath, dirnames, filenames in os.walk(root):
+            if "objects" in dirnames and "HEAD" in filenames:
+                dirnames.remove("objects")
+            for name in filenames:
+                path = pathlib.Path(dirpath, name)
+                data = path.read_bytes()
+                if not path.is_symlink() and b"\0" not in data and old in data:
+                    with open(path, "r+b") as f:  # in place: keeps the mode
+                        f.write(data.replace(old, new))
+                        f.truncate()
+
+        def moved(path):
+            return root / path.relative_to(template.t)
+
+        self.t = root
+        for attr in ("origin", "repo", "fh", "ws_dir", "feature", "task", "worktree_path"):
+            setattr(self, attr, moved(getattr(template, attr)))
+        self.env = {k: v.replace(str(template.t), str(root)) for k, v in template.env.items()}
+
     def setUp(self):
-        self.make_fixture()
+        self.fresh()
         self.elsewhere = self.t / "elsewhere"
         self.elsewhere.mkdir()
         self.result_file = self.t / "result.json"
@@ -418,7 +471,11 @@ class StepTest(Fixture, unittest.TestCase):
 
     def test_final_ok(self):
         self.final_setup()
+        self.set_task(pr="7")
         self.assertEqual(self.result("final"), ("final-checked", {"ok": True}))
+        result = (self.task / "result.md").read_text()
+        self.assertIn("Status: DONE", result)
+        self.assertIn("PR: #", result.replace("\u200b", ""))
 
     def test_final_out_of_plan(self):
         self.final_setup("extra_file.txt")
@@ -476,11 +533,20 @@ class StepTest(Fixture, unittest.TestCase):
             for i, (task, kind, data) in enumerate(events):
                 f.write(json.dumps({"v": "1.1", "id": f"e{i}", "feature": "demo", "task": task, "attempt": 0,
                                     "type": kind, "action": f"a{i}", "ts": "2026-01-01T00:00:00",
-                                    "producer": {"role": "reviewer"}, "data": data}) + "\n")
+                                    "producer": {"role": "launcher", "session": "s1"}, "data": data}) + "\n")
+        (self.task / ".run").mkdir(exist_ok=True)
+        (self.task / ".run" / "sessions.jsonl").write_text(
+            "not json\n" + json.dumps({"spawn": "s1", "name": "security", "role": "reviewer"}) + "\n")
         self.set_task(flow={"attempt": 0, "step": "ship", "open": [], "round": 1, "resolutions": [resolution]})
 
     def ledger(self):
-        return [json.loads(l) for l in self.lines(str(self.feature / "findings.jsonl"))]
+        rows = []
+        for line in self.lines(str(self.feature / "findings.jsonl")):
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                pass
+        return [r for r in rows if isinstance(r, dict)]
 
     def assert_inert(self, text):
         self.assertNotRegex(text, re.compile(r"\b(clos|fix|resolv)(e|es|ed)?\s+#1\b", re.I))
@@ -500,6 +566,8 @@ class StepTest(Fixture, unittest.TestCase):
         create = [a for a in map(json.loads, self.lines("gh.log")) if a[:2] == ["pr", "create"]]
         self.assertEqual(len(create), 1)
         self.assertIn("--draft", create[0])
+        self.assertIn("PR: https://github.com/o/r/pull/7 (draft)", result)
+        self.assertNotIn("Status: DONE", result)
         self.assertIn("Demo step", create[0][create[0].index("--title") + 1])
         body = (self.t / "pr-body").read_text()
         for expected in ("AC-1", "AC-2", "R-3"):
@@ -512,6 +580,7 @@ class StepTest(Fixture, unittest.TestCase):
         self.write_sources()
         self.commit_sources()
         self.review_history()
+        (self.feature / "findings.jsonl").write_text("\n[1]\n{truncated\n")
         for _ in range(2):
             self.assertEqual(self.result("ship")[0], "shipped")
         review = (self.task / "review.md").read_text()
@@ -525,10 +594,174 @@ class StepTest(Fixture, unittest.TestCase):
         self.assertEqual(by_id["R-3"]["status"], "accepted")
         for row in rows:
             self.assertEqual((str(row["task"]), row["stage"]), ("3", "review"))
+            self.assertEqual(row["reviewer"], "security")
         self.assert_inert((self.t / "pr-body").read_text())
         self.assertFalse((self.feature / "cost.md").exists())
-        self.assertEqual(self.result("final")[0], "final-checked")
+        ledger = self.feature / "findings.jsonl"  # flowy-cost.py does not take the broken lines
+        ledger.write_text("".join(json.dumps(row) + "\n" for row in self.ledger()))
+        r = self.tick("final")
+        self.assertEqual(r.stdout.strip(), "final-checked", r.stderr)
+        self.assertNotIn("warning", r.stderr)
         self.assertTrue((self.feature / "cost.md").exists())
+
+    # -- review findings
+
+    def commit_subject(self):
+        return git(self.wt, "log", "-1", "--format=%s").stdout.strip()
+
+    def test_commit_type_and_ticket(self):
+        self.plan_file.write_text(PLAN.replace("type: feat\n", "").replace("Demo step", "Fix login bug"))
+        self.make_worktree()
+        (self.feature / "1_plan.md").write_text("---\ntype: bugfix\n---\n")
+        self.write_sources()
+        self.assertEqual(self.result("commit")[0], "committed")
+        self.assertEqual(self.commit_subject(), "fix(demo): demo | Fix login bug")
+        with self.subTest("the task issue"):
+            self.set_task(issue="12")
+            (self.wt / "src" / "app.py").write_text("X = 2\n")
+            self.result("commit")
+            self.assertEqual(self.commit_subject(), "fix(demo): #12 | Fix login bug")
+        with self.subTest("the feature ticket, also in the PR title"):
+            state = self.state_file()
+            state["ticket"] = "#387"
+            (self.feature / "state.json").write_text(json.dumps(state))
+            (self.wt / "src" / "app.py").write_text("X = 3\n")
+            self.result("commit")
+            self.assertEqual(self.commit_subject(), "fix(demo): #387 | Fix login bug")
+            title, _ = flowy_tick_report.write_reports(self.task, {})
+            self.assertEqual(title, "fix(demo): #387 | Fix login bug")
+
+    def test_title_keywords(self):
+        for keyword in ("Closes #1", "fix: GH-2", "resolve o/r#3", "Fixes https://x/y"):
+            with self.subTest(keyword):
+                self.assertNotIn(keyword.split()[0].rstrip(":"), flowy_tick_report.inert(keyword, title=True))
+        self.assertEqual(flowy_tick_report.inert("Close idle sessions", title=True), "Close idle sessions")
+
+    def test_status_and_disputed(self):
+        confirmed = {"verdict": "CONFIRMED", "path": "a.py:1"}
+        self.assertEqual(flowy_tick_report.status(confirmed, {"proof": "a.py:2"}), "accepted")
+        self.assertEqual(flowy_tick_report.status({"verdict": "UNSETTLED"}, {"proof": "a.py:2"}), "rejected")
+        findings = [{"id": "SETTLED", "severity": "major", "protected": True},
+                    {"id": "NO-PATH", "severity": "major"}]
+        events = [("review-done", {"findings": findings}),
+                  ("verified", {"verdicts": [dict(confirmed, id="SETTLED"), {"id": "NO-PATH", "verdict": "CONFIRMED"}]})]
+        (self.feature / "events.jsonl").write_text("".join(
+            json.dumps({"task": "3", "type": kind, "data": data}) + "\n" for kind, data in events))
+        _, body = flowy_tick_report.write_reports(
+            self.task, {"resolutions": [{"id": i, "proof": "a.py:2"} for i in ("SETTLED", "NO-PATH")]})
+        disputed = pathlib.Path(body).read_text().split("Disputed findings settled by the fixer:")[1]
+        self.assertIn("NO-PATH", disputed)
+        self.assertNotIn("SETTLED", disputed)
+
+    def test_long_left_fits_the_result(self):
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        left = "".join(f"\nleft build/dépendance-{i:04d}-" + "é" * 80 for i in range(600))
+        for step, out in (("commit", "COMMIT-OK sha=abc files=1"), ("gate", "GATE-OK tree=abc")):
+            with self.subTest(step):
+                self.script(**{step: (out + left, 0)})
+                _, data = self.result(step)
+                self.assertLess(self.result_file.stat().st_size, 12000)
+                self.assertIn("left-0000", data["left"][0].replace("build/dépendance", "left"))
+                self.assertRegex(data["left"][-1], r"and \d+ more")
+
+    def test_red_invalid_details(self):
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        self.script(red=("RED-INVALID build\nbuild: app.py:3 undefined\nlog /p/red.log", 1))
+        reason = self.result("red")[1]["reason"]
+        for expected in ("build", "undefined", "log /p/red.log"):
+            self.assertIn(expected, reason)
+
+    def test_red_both_kinds(self):
+        self.plan_file.write_text(PLAN.replace(f"{TEST_TWO} | unit", f"{TEST_TWO} | integration"))
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        ok, unjudged, invalid = ("RED-OK", 0), ("RED-UNJUDGED no json", 3), ("RED-INVALID build", 1)
+        for unit, integration, expected in ((unjudged, invalid, "red-invalid"), (ok, unjudged, "red-unjudged")):
+            with self.subTest(expected):
+                self.script(**{"red:unit": unit, "red:integration": integration})
+                self.assertEqual(self.result("red")[0], expected)
+                self.assertEqual(len(self.calls("red")), 2)
+
+    def test_go_names(self):
+        rows = PLAN.replace(TEST_ONE, "internal/foo.TestParse/ok").replace(TEST_TWO, "foo.TestA")
+        self.plan_file.write_text(rows.replace("`tests/test_app.py`", "`internal/foo/foo_test.go`"))
+        self.make_worktree()
+        source = self.wt / "internal" / "foo" / "foo_test.go"
+        source.parent.mkdir(parents=True)
+        source.write_text('func TestParse(t *T) { t.Run("ok", f) }\nfunc TestA(t *T) {}\n')
+        self.fake_scripts()
+        self.script(red=("RED-OK", 0))
+        self.assertEqual(self.result("red")[0], "red-ok")
+        self.assertEqual(self.calls("red")[0]["argv"][-1], "./internal/foo")
+        self.assertNotIn("foo", self.calls("red")[0]["argv"])
+        with self.subTest("the subtest word without its top-level test"):
+            source.write_text("func TestA(t *T) { v, ok := m[k] }\n")
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertIn("TestParse", data["reason"])
+            self.assertNotIn("TestA", data["reason"])
+
+    def test_python_presence_needs_the_class(self):
+        self.make_worktree()
+        self.write_sources(TEST_FILE.replace("    def test_two", "    def other(self):\n        pass  # test_two\n\n\n"
+                                             "class Other(unittest.TestCase):\n    def test_two"))
+        kind, data = self.result("red")
+        self.assertEqual(kind, "red-invalid")
+        self.assertIn("test_two", data["reason"])
+        self.assertNotIn("test_one", data["reason"])
+
+    def test_generate_when_and_failure(self):
+        self.write_config(extra_steps=[
+            "    - {name: match, run: 'true', when: 'src/*.py'}",
+            "    - {name: other, run: 'true', when: 'docs/*'}",
+            "    - {name: pkgsonly, pkgs: 'x {pkgs}', when: 'src/*'}",
+            "    - {name: pkgsother, pkgs: 'x {pkgs}', when: 'docs/*'}"])
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        passed = ("PASS: x (1s)", 0)
+        self.script(run_match=passed, run_pkgsonly=passed)
+        self.assertEqual(self.result("generate")[0], "generated")
+        calls = [json.loads(l) for l in self.lines("calls.log")]
+        self.assertEqual([c["argv"] for c in calls], [["match"], ["pkgsonly", "./src"]])
+        self.script(run_match=("FAIL: match (exit 1, 1s) full log: /p/x.log\nboom", 1))
+        kind, data = self.result("generate")
+        self.assertEqual(kind, "step-failed")
+        self.assertIn("boom", data["text"])
+
+    def ci_step(self, module, *polls):
+        """ci() of a Step whose gh gives each poll's checks in turn, the last one for ever."""
+        step = object.__new__(module.Step)
+        step.flow, step.task, seen = {"pr": 7}, {}, []
+
+        def gh(*args):
+            checks = polls[min(len(seen), len(polls) - 1)]
+            seen.append(args)
+            return types.SimpleNamespace(stdout=json.dumps(checks), stderr="", returncode=0)
+
+        step.gh = gh
+        return step.ci(), len(seen)
+
+    def test_ci_waits_for_a_stable_set(self):
+        module = load_step()
+        fast, slow = check_entry("dco", "pass"), check_entry("unit-job", "pass")
+        with mock.patch.dict(os.environ, {"FLOWY_CI_INTERVAL": "0"}):
+            (kind, _), polls = self.ci_step(module, [fast], [fast, slow], [fast, slow])
+        self.assertEqual((kind, polls), ("ci-passed", 3))
+
+    def test_ci_without_checks_blocks_after_the_limit(self):
+        module = load_step()
+        now = [1000.0]
+        clock = types.SimpleNamespace(monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+        with mock.patch.object(module, "time", clock), mock.patch.dict(os.environ, {"FLOWY_CI_INTERVAL": "60"}):
+            (kind, data), polls = self.ci_step(module, [])
+        self.assertEqual((kind, data["cause"]), ("blocked", "metadata"))
+        self.assertEqual(polls, module.NO_CHECKS_LIMIT // 60 + 1)
 
     # -- the launcher's environment
 
