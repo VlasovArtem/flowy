@@ -10,7 +10,7 @@ from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.message import Message
 from textual.widget import Widget
-from textual.widgets import Button, DataTable, Input, RadioButton, RadioSet, Static
+from textual.widgets import Button, Input, RadioButton, RadioSet, Static
 
 import agterm
 
@@ -63,6 +63,7 @@ class AnswerForm(Widget):
         self.options = [str(o) for o in need.get("options") or []]
         self.sending = sending
         self._focus_wanted = False
+        self._refocus_send = False
 
     def compose(self) -> ComposeResult:
         # every dynamic value goes in as rich Text: Textual would parse a str as its own markup
@@ -83,7 +84,7 @@ class AnswerForm(Widget):
             yield Static(f"Esc list {HINT}", classes="hint")
             with ButtonRow(classes="buttons"):
                 yield Button("Jump to session j", id="jump")
-                yield Button("Send answer ⌃s", id="send", variant="primary", disabled=self.sending)
+                yield Button("Send answer ⏎ ⌃s", id="send", variant="primary", disabled=self.sending)
 
     def on_mount(self) -> None:
         self.update_preview()
@@ -107,7 +108,15 @@ class AnswerForm(Widget):
     def set_sending(self, sending: bool) -> None:
         self.sending = sending
         for button in self.query("#send"):
+            # a focused button that gets disabled hands the focus to Jump, so the body holds it meanwhile
+            if sending and button.has_focus:
+                self._refocus_send = True
+                self.screen.set_focus(self.query_one(".body"))
             button.disabled = sending
+            if not sending and self._refocus_send:
+                self._refocus_send = False
+                if self.query_one(".body").has_focus:
+                    button.focus()
 
     def answer(self) -> str:
         """The chosen option or the other text, with the note; "" while there is none."""
@@ -129,6 +138,12 @@ class AnswerForm(Widget):
     def on_input_changed(self, _event) -> None:
         self.update_preview()
 
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        send = self.query_one("#send", Button)
+        if not send.disabled:
+            send.focus()
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
         if event.button.id == "send":
@@ -137,7 +152,7 @@ class AnswerForm(Widget):
             self.screen.action_jump()
 
     def action_leave(self) -> None:
-        self.screen.query_one(DataTable).focus()
+        self.screen.leave_form()
 
     def action_send(self) -> None:
         text = self.answer()

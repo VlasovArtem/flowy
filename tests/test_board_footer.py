@@ -1,4 +1,4 @@
-"""The board's footer: when it overflows, "F2 More" lists every footer action (tui/screens/footer.py).
+"""The board's footer: when it overflows, ". More" lists every footer action (tui/screens/footer.py).
 
 Needs textual; skipped without it. The menu is driven only by what the terminal shows: clicks on its text, and keys."""
 import contextlib
@@ -26,7 +26,7 @@ else:
     from screens.workspace import WorkspaceScreen
 
 SIZES = ((40, 20), (80, 24), (120, 40))
-MORE = "F2 More"
+MORE = ". More"
 PREVIOUS, NEXT, CANCEL = "PgUp Previous", "PgDn Next", "Cancel Esc"
 TASKS = {"1": {"stage": "todo", "title": "first"}, "2": {"stage": "todo", "title": "second"}}
 SPEC = {"alpha": {"feat": {"tasks": TASKS}, "other": {"tasks": TASKS}}}
@@ -123,7 +123,7 @@ class FooterTest(BoardCase):
         await settle(pilot)
 
     async def open_more(self, pilot):
-        """Click "F2 More" on the footer row."""
+        """Click ". More" on the footer row."""
         app = pilot.app
         row = last_row(app)
         self.assertIn(MORE, row)
