@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""flowy-tick-step: run one script action of a task and write its result to $FLOWY_RESULT.
+
+  flowy-tick-step <kind> --task-dir T [--name CHECK]
+"""
+import sys
+
+
+def main(argv):
+    print("flowy-tick-step: not implemented", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

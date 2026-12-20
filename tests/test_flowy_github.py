@@ -481,6 +481,25 @@ class HostAndCommandTest(GhBase):
             self.assertEqual(len(self.calls()), n + 1)
             self.assertEqual((last["args"], last["host"], last["token"]), (["pr", "view", "5", "--web"], "ghe.example.com", ""))
 
+    def test_run_view_is_the_only_run_verb(self):
+        ra = self.configured()
+        args = ["run", "view", "123", "--job", "456", "--log-failed"]
+        r = self.gh(ra, *args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.calls()[-1]["args"], args)
+        self.assertTrue(self.calls()[-1]["token"].startswith("tok-a-"))
+        n = len(self.calls())
+        for verb in ("rerun", "cancel", "delete", "watch", "download", "list"):
+            with self.subTest(verb):
+                r = self.gh(ra, "run", verb, "123")
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("usage", r.stderr)
+                self.assertEqual(len(self.calls()), n)
+        with self.subTest("browser flag"):
+            r = self.gh(ra, "run", "view", "123", "--web")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertEqual(len(self.calls()), n)
+
 
 @unittest.skipUnless(HAS_YQ and shutil.which("zsh"), "yq and zsh are required")
 class ReviewerProfileTest(unittest.TestCase):
