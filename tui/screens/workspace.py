@@ -4,7 +4,7 @@ from __future__ import annotations
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.widgets import Footer, Static
+from textual.widgets import Static
 
 import agterm
 import board_links
@@ -16,6 +16,7 @@ from theme import DIM, RED, YELLOW
 from .base import REFUSED, BoardScreen, BoardTable, HeaderBar, orchestrator_session, rich_text, session_cell
 from .close import CloseDialog
 from .feature import FeatureScreen
+from .footer import BoardFooter
 from .inbox import InboxScreen
 from .stats import StatsScreen
 
@@ -49,7 +50,7 @@ class WorkspaceScreen(BoardScreen):
         yield HeaderBar()
         yield BoardTable("Open feature")
         yield Static("", id="detail")
-        yield Footer()
+        yield BoardFooter()
 
     def features(self) -> list[dict]:
         return [st for st in self.app.features if st["_ws"] == self.ws]

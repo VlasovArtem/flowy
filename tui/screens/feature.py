@@ -12,7 +12,7 @@ from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Grid, ItemGrid
-from textual.widgets import Footer, Static
+from textual.widgets import Static
 
 import agterm
 import board_links
@@ -30,6 +30,7 @@ from .change_plan import ChangePlanDialog, has_number, report, send_request
 from .cleanup import NOT_WRITTEN, CleanupDialog
 from .close import TIMEOUT, CloseDialog, failure, run_state
 from .deps import DepsScreen
+from .footer import BoardFooter
 from .task import TaskScreen
 
 GROUPS = {"failed": ("✕", "FAILED / ◆ BLOCKED / ⧖ STALLED", RED), "active": ("▶", "ACTIVE", GREEN),
@@ -199,7 +200,7 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         yield GroupedTable("Open task")
         yield Static("", id="detail")
         yield Static("", id="change", markup=False)
-        yield Footer()
+        yield BoardFooter()
 
     def refresh_data(self) -> None:
         self.reload()

@@ -24,6 +24,7 @@ from theme import BLUE, DIM, GREEN, RED, YELLOW
 
 from .close import failure, run_state
 from .confirm import ConfirmDialog
+from .footer import open_more
 
 STATUS_GLYPH = {"blocked": f"[b {RED}]◆ waiting[/]", "active": f"[{GREEN}]▶ running[/]",
                 "completed": f"[{YELLOW}]✓ done[/]", None: f"[{DIM}]· idle[/]", "closed": f"[{DIM}]✕ closed[/]"}
@@ -119,6 +120,11 @@ class HeaderBar(Vertical):
 
 class FlowyScreen(Screen):
     """A screen that rebuilds from the app's model when it resumes."""
+
+    BINDINGS = [Binding("f2", "more", "More", show=False)]
+
+    def action_more(self) -> None:
+        open_more(self)
 
     def on_screen_resume(self) -> None:
         # a resize while a screen above was shown changed the app's -narrow class; restyle this one before it fills

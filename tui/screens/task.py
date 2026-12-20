@@ -13,7 +13,7 @@ from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, HorizontalScroll, Vertical, VerticalScroll
-from textual.widgets import Footer, OptionList, Static
+from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
 
 import agterm
@@ -27,6 +27,7 @@ from .base import ClickAction, FeatureScreenBase, HeaderBar, repo_name, rich_tex
 from .change_plan import has_number, record_request, report, send_request
 from .close import CloseDialog, fresh_tasks
 from .confirm import ConfirmDialog
+from .footer import BoardFooter
 from .start import REFUSED, StartDialog
 
 FILES = {"p": ("0_plan.md", "plan"), "r": ("review.md", "review"), "o": ("result.md", "result"),
@@ -106,7 +107,7 @@ class TaskScreen(FeatureScreenBase):
             yield OptionList(id="deps")
             yield Static("", id="note")
             yield Static("", id="next")
-        yield Footer()
+        yield BoardFooter()
 
     def _task_dir(self) -> pathlib.Path:
         return self.st["_dir"] / "tasks" / self.n
