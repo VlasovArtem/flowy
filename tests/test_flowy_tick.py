@@ -489,7 +489,10 @@ class TickTest(Fixture, unittest.TestCase):
         self.assertIn("tq-3-1", r.stdout + r.stderr)
         self.assertEqual((self.claims(), self.launched()), (claims, launched))
         long = "x" * (flowy_events.MAX_TEXT + 1)
-        self.state("answer", "tq-3-1", long)
+        path = self.feature / "state.json"  # `answer` refuses it now: seed an answer stored by an older version
+        data = json.loads(path.read_text())
+        data["needs"][0]["answer"] = long
+        path.write_text(json.dumps(data))
         r = self.tick()
         self.assertIn("tq-3-1", r.stdout + r.stderr)
         self.assertIn(str(flowy_events.MAX_TEXT), r.stdout + r.stderr)
@@ -497,6 +500,9 @@ class TickTest(Fixture, unittest.TestCase):
         self.assertEqual(self.events("answered"), [])
         self.assertEqual(self.flow()["step"], "waiting")
         self.assertEqual((self.claims(), self.launched()), (claims, launched))
+        self.state("answer", "tq-3-1", "shorter")  # what the message asks for
+        self.tick()
+        self.assertEqual([e["data"]["answer"] for e in self.events("answered")], ["shorter"])
 
     def test_plan_review_level_reaches_the_config(self):
         self.todo()
@@ -672,7 +678,10 @@ class TickTest(Fixture, unittest.TestCase):
         with self.subTest("an answer that cannot be recorded"):
             self.ask(None)
             self.asked("tq-3-1")
-            self.state("answer", "tq-3-1", "AKIA" + "0" * 16)
+            path = self.feature / "state.json"  # `answer` refuses it now: seed an answer stored by an older version
+            data = json.loads(path.read_text())
+            data["needs"][0]["answer"] = "AKIA" + "0" * 16
+            path.write_text(json.dumps(data))
             r = self.refused("--wait", "3")
             self.assertIn("credential", r.stderr)
         with self.subTest("recover fails"):
@@ -706,7 +715,8 @@ class TickTest(Fixture, unittest.TestCase):
         self.state("need", "q1", "which?", "--task", "3")
         config = json.dumps(CONFIG)
         for args in (("answer", "q1", "A"), ("flow-start", "3", "--config", config), ("flow-continue", "3"),
-                     ("decide", "3"), ("done", "q1"), ("need", "q2", "other?"), ("task", "3", "note=x")):
+                     ("decide", "3"), ("done", "q1"), ("need", "q2", "other?"), ("task", "3", "note=x"),
+                     ("wait", "q1", "--timeout", "1")):
             with self.subTest(args[0]):
                 before = self.snapshot()
                 r = self.raw_state(*args, FLOWY_RESULT=str(self.t / "result.json"))

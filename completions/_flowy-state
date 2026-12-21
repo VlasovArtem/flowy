@@ -72,6 +72,7 @@ _flowy_state_commands() {
     'link:add or update a feature link'
     'need:record what the feature needs next'
     'done:mark feature done'
+    'wait:wait for the answer of a need'
     'init:initialize feature state'
     'orchestrator:set or clear orchestrator metadata'
     'stall-branch:record or clear a stalled branch'
