@@ -34,6 +34,8 @@ The default selection covers saved global accounts, including backups, or instal
 These scripts in `bin/` handle agterm sessions and setup.
 
 - `flowy`: detects the runtime (`flowy runtime`) and opens the board; jumps to sessions through agtermctl.
+- `flowy-action`: with spec `agterm: true`, runs an action's wrapper as the command of its own agterm session, closes it when the action ends or is recovered, and falls back to a headless child process when no session can be created.
+- `flowy_actions.py`: the `agtermctl` session helpers of `flowy-action` (create, list, close, `session.json`).
 - `flowy-status` updates the calling session and pane. Use `waiting` for a peer and `blocked` for human attention.
 - `flowy-msg`: sends and waits for messages between sessions (`agtermctl msg`).
 - `flowy-spawn`: starts a tagged companion session and prints its id.
