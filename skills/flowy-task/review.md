@@ -57,7 +57,7 @@ No new fix commit → no further round. There are at most 3 rounds; stop when a 
 - A disputed finding that nothing settles stays open and blocks.
 - A finding reported by both reviewers still goes to the verifier.
 - Severity disagreement: the higher wins.
-- Every ACCEPTED critical/major is fixed test-first. Minor: fix if cheap, else list as follow-up.
+- Every ACCEPTED critical/major is fixed test-first, by extending an existing test when one fits. Minor: fix if cheap, else list as follow-up.
 - Still open after the last round → keep the full evidence in review.md or result.md and run `flowy-task-step report blocked`; `--text` is a one-line, credential-free summary of at most 2,000 characters.
 
 ## review.md
