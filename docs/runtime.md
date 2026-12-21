@@ -39,6 +39,7 @@ Coordinators started before events send no events. Their `.run` files show up as
 - While the flow is active, the task takes only 1.1 events ([event-1.1.schema.json](event-1.1.schema.json)): one per open action and one `answered` per waiting question, each with the id `flowy_events.action_event_id` gives for it. A second one prints `duplicate <id>`. `event --check` runs the same checks and appends nothing. A task without an active flow refuses an event that has an `action` field (exit 1).
 - `flowy-state <F> decide <n>` applies the oldest unhandled event to the flow and saves flow, handled id and new actions in one write, then appends a `decision` line; a line a crash left out is added by the next `decide`, `flow-start` or `flow-continue`. An event whose action is no longer open is marked handled with a `refused` decision line. A blocked or failed flow keeps the flow from before that decision as `before`.
 - `events` does not list the 1.1 events and decision lines of a task with a flow, and `event-done` refuses them.
+- When `red` reports the same missing tests as the run before it, `decide` blocks the flow and names them instead of starting `tests` again ([ADR 0039](adr/0039-stop-when-red-repeats-missing-tests.md)). Fix their rows in "Tests first" of `0_plan.md`, then run `flowy tick <feature> --task <n>`.
 
 ### Action launcher
 
@@ -80,7 +81,7 @@ Files of `tasks/<n>/.run/actions/<action id>/` (mode 0700):
 
 Exit 1 also when the state lock stayed busy or an event could not be checked or recorded.
 
-`flowy-state <F> flow-continue <n>` starts a new attempt from the stored flow in one write ([ADR 0030](adr/0030-continue-started-tasks-in-a-new-session.md)) and prints the pending actions, `[]` for a flow that waits for an answer. A blocked or failed flow continues from `before`, any other from itself. The open actions get new ids; `count` restarts at their number, `validation` and `round` at 0 and `retries` empty. Step, continuation, question, queued questions, findings, unresolved issues, failures, `reviewed` and `pr` are kept, so finished steps are not repeated and the gate and review still apply. It is refused (exit 1) without an active flow, on a closed task or a `done` flow, while a launcher or process of the task is alive, and while a claimed action has no event or a logged event is undecided (run `recover` and `decide` first). Events of the earlier attempt are refused from then on.
+`flowy-state <F> flow-continue <n>` starts a new attempt from the stored flow in one write ([ADR 0030](adr/0030-continue-started-tasks-in-a-new-session.md)) and prints the pending actions, `[]` for a flow that waits for an answer. A blocked or failed flow continues from `before`, any other from itself. The open actions get new ids; `count` restarts at their number, `validation` and `round` at 0, `retries` is emptied and the remembered missing tests (`missing_tests`) are dropped. Step, continuation, question, queued questions, findings, unresolved issues, failures, `reviewed` and `pr` are kept, so finished steps are not repeated and the gate and review still apply. It is refused (exit 1) without an active flow, on a closed task or a `done` flow, while a launcher or process of the task is alive, and while a claimed action has no event or a logged event is undecided (run `recover` and `decide` first). Events of the earlier attempt are refused from then on.
 
 `attempt <n>` only raises the attempt: the flow becomes inactive and `flow-start` begins again from the first step. `flow-continue` raises it and keeps the flow active where it stopped.
 
@@ -112,10 +113,9 @@ Pilot with a board answer (2026-12-21): task `flaky-fifo-test` task 1 (atomic `s
 Known limits found by this pilot:
 
 1. An answer to a question is not carried into a later re-run of the same step, so the agent can ask again.
-2. A Tests-first row that names a module is read as package + test and never found.
-3. An agent wrote its test before asking the question the plan asked for first.
-4. Both pilot questions were free text because the agent supplied no options.
-5. Action sessions do not get every launcher environment variable.
+2. An agent wrote its test before asking the question the plan asked for first.
+3. Both pilot questions were free text because the agent supplied no options.
+4. Action sessions do not get every launcher environment variable.
 
 ## Board messages (agterm)
 

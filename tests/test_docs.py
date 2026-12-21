@@ -213,12 +213,23 @@ class DocsTest(unittest.TestCase):
         limits = record[record.lower().index("known limits"):]
         for name, pattern in (
             ("answer lost on re-run", r"re-?run"),
-            ("module in Tests first", r"module"),
             ("test before question", r"before (asking|the question)"),
             ("free text questions", r"free[- ]text"),
             ("action session environment", r"environment"),
         ):
             self.assertRegex(limits, pattern, "pilot known limit: " + name)
+
+    def test_docs_module_row_rule(self):
+        runtime = (ROOT / "docs" / "runtime.md").read_text()
+        tick = runtime[runtime.index("\n## Tick"):runtime.index("\n## Board messages")]
+        limits = tick[tick.lower().index("known limits found"):]
+        self.assertNotRegex(limits, r"names a module")
+        scripted = runtime[runtime.index("\n### Scripted flow"):runtime.index("\n### Action launcher")]
+        self.assertRegex(scripted, r"same missing tests")
+        form = (ROOT / "skills" / "flowy-feature" / "forms" / "task_plan.md").read_text()
+        rows = form[form.index("\n## Tests first"):form.index("\n## Steps")]
+        for pattern in (r"one test", r"module\.Class\.test_name"):
+            self.assertRegex(rows, pattern)
 
     def test_tick_runner_commands_work(self):
         text = SKILL.read_text()

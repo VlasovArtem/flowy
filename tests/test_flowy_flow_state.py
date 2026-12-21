@@ -257,6 +257,20 @@ class FlowStateTest(EventCase):
         with self.assertRaises(ValueError):
             flowy_events.check_schema({}, unknown, unknown, "")
 
+    def test_red_invalid_missing_schema(self):
+        schema = json.loads((ROOT / "docs/event-1.1.schema.json").read_text())
+        sample = {"v": "1.1", "id": "e", "feature": "f", "task": "1", "attempt": 1, "type": "red-invalid",
+                  "producer": {}, "ts": "now", "action": "a", "data": {"reason": "r"}}
+        for name, data in (("no missing", {}), ("a list of names", {"missing": ["a"]})):
+            with self.subTest(name):
+                flowy_events.check_schema(dict(sample, data={"reason": "r", **data}), schema, schema, "")
+        for name, missing in (("a text", "a"), ("a number in the list", [1])):
+            with self.subTest(name):
+                with self.assertRaises(flowy_events.EventError) as caught:
+                    flowy_events.check_schema(dict(sample, data={"reason": "r", "missing": missing}),
+                                              schema, schema, "")
+                self.assertEqual(caught.exception.field, "data.missing")
+
     def test_question_and_answer(self):
         self.start()
         self.step("branch-ready", self.action("branch"))
@@ -525,7 +539,8 @@ class FlowStateTest(EventCase):
         self.accept(e)
         good = self.flow()
         bad = {"retries": [1], "continuation": "x"}
-        bad.update({k: {} for k in ("failures", "findings", "prior", "unresolved", "queued", "resolutions")})
+        bad.update({k: {} for k in ("failures", "findings", "prior", "unresolved", "queued", "resolutions",
+                                   "missing_tests")})
         for key, value in bad.items():
             with self.subTest(key):
                 self.patch_task("1", flow=dict(good, **{key: value}))
