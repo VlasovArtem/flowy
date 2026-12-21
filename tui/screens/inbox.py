@@ -101,7 +101,8 @@ class InboxScreen(BoardScreen):
         yield BoardFooter()
 
     def refresh_data(self) -> None:
-        items = inbox_items([st for st in self.app.features if st["_ws"] == self.ws])
+        items = inbox_items([st for st in self.app.features if st["_ws"] == self.ws],
+                            self.app.live, self.app.live_complete)
         oldest = min((i["since"] for i in items if i["since"]), default="")
         self.query_one(HeaderBar).show(self.ws, "Inbox", counts=Text(f"{len(items)} items · oldest {_age(oldest)}"))
         rows, self.items = [], {}
@@ -195,7 +196,9 @@ class InboxScreen(BoardScreen):
         if need:
             lines.append(esc(need.get("text") or ""))
             lines += [f"○ {esc(o)}" for o in need.get("options") or []]
-            if not item["answerable"]:
+            if need.get("poll") and need.get("answer"):
+                lines += ["", f"answered: {esc(need['answer'])}"]
+            elif not item["answerable"]:
                 lines += ["", "answer in session"]
             elif item["kind"] == "plan-review":
                 lines += ["", "⏎ opens the review"]
@@ -214,7 +217,8 @@ class InboxScreen(BoardScreen):
         if need is None:
             self.app.push_screen(FeatureScreen(st, item["task"]))
         elif not item["answerable"]:
-            self.warn("answer in session", "information")
+            answered = need.get("poll") and need.get("answer")
+            self.warn("already answered" if answered else "answer in session", "information")
         elif item["kind"] == "question":
             self.update_panel()
             focused = self.focused
@@ -287,9 +291,21 @@ class InboxScreen(BoardScreen):
             if stored is None:
                 self._say(f"answer not recorded: {error}", "error")
                 return
+            if need.get("poll"):
+                self._recorded(st, need)
+                return
             self._send(st, need, f"ANSWER {need['id']}: {stored}", "answer", need["id"])
         finally:
             self.app.call_from_thread(self._answered, (st["feature"], need["id"]))
+
+    def _recorded(self, st: dict, need: dict) -> None:
+        """A polled answer is stored (on a worker thread): nothing is sent; a `tq-` one starts a tick."""
+        error = agterm.trigger_tick(st) if need["id"].startswith("tq-") else ""
+        if error:
+            self._say(f"{st['feature']}: {need['id']} recorded, tick not started: {error}", "error")
+        else:
+            self._say(f"{st['feature']}: {need['id']} recorded")
+        self.app.call_from_thread(self.app.action_refresh)
 
     def _send(self, st: dict, need: dict, message: str, kind: str, ref: str) -> None:
         """Deliver a recorded message (on a worker thread) and reload."""
@@ -310,6 +326,9 @@ class InboxScreen(BoardScreen):
             stored, error = record_answer(st, need["id"], f"reviewed reviews/plan-{k}.json")
             if stored is None:
                 self._say(f"review not recorded: {error}", "error")
+                return
+            if need.get("poll"):
+                self._recorded(st, need)
                 return
             self._send(st, need, f"REVIEW approve-plan reviews/plan-{k}.json", "review", str(k))
         except (OSError, ValueError) as e:

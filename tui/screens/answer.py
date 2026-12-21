@@ -13,6 +13,7 @@ from textual.widget import Widget
 from textual.widgets import Button, Input, RadioButton, RadioSet, Static
 
 import agterm
+import flowy_events  # agterm puts bin/ on sys.path
 
 from .confirm import HINT, ButtonRow
 
@@ -79,7 +80,8 @@ class AnswerForm(Widget):
             yield Input(placeholder="note (optional)", id="note")
             with Vertical(id="sends"):
                 yield Static("", id="preview", markup=False)
-                yield Static(Text(SESSION_GONE))
+                if not self.need.get("poll"):
+                    yield Static(Text(SESSION_GONE))
         with Vertical(classes="fixed"):
             yield Static(f"Esc list {HINT}", classes="hint")
             with ButtonRow(classes="buttons"):
@@ -129,8 +131,11 @@ class AnswerForm(Widget):
 
     def update_preview(self) -> None:
         for preview in self.query("#preview"):
-            preview.update(
-                Text(f'SENDS flowy-msg send {self.need["to"]} "ANSWER {self.need["id"]}: {self.answer() or "…"}"'))
+            text = self.answer() or "…"
+            if self.need.get("poll"):
+                preview.update(Text(f'RECORDS {self.need["id"]}: "{text}" (the asker reads it, nothing is sent)'))
+            else:
+                preview.update(Text(f'SENDS flowy-msg send {self.need["to"]} "ANSWER {self.need["id"]}: {text}"'))
 
     def on_radio_set_changed(self, _event) -> None:
         self.update_preview()
@@ -156,9 +161,11 @@ class AnswerForm(Widget):
 
     def action_send(self) -> None:
         text = self.answer()
-        if not agterm.has_agterm(self.st["_ws"]):
+        if not self.need.get("poll") and not agterm.has_agterm(self.st["_ws"]):  # a polled answer is not sent
             self.notify("needs agterm", severity="warning", markup=False)
         elif not text:
             self.notify("choose an option or type an answer", severity="warning", markup=False)
+        elif self.need.get("poll") and len(text) > flowy_events.MAX_TEXT:
+            self.notify(f"the answer is over {flowy_events.MAX_TEXT} characters", severity="warning", markup=False)
         else:
             self.post_message(self.Answered(self, text))

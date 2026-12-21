@@ -468,7 +468,8 @@ class TickTest(Fixture, unittest.TestCase):
             self.asked(f"tq-3-{k}")
             (need,) = self.needs()
             self.assertEqual(need["task"], "3")
-            self.assertNotIn("reply", need)
+            self.assertEqual(need.get("reply"), "board")
+            self.assertIs(need.get("poll"), True)
             self.assertIn("which one?" if k == 1 else "and then?", need["text"])
             self.tick()  # one need per continuation
             self.assertEqual([n["id"] for n in self.needs()], [f"tq-3-{k}"])

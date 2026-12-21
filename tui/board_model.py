@@ -11,6 +11,7 @@ from board_links import esc
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKSPACES = ROOT / "workspaces"
+POLLED_ID_RE = re.compile(r"tq-[0-9]+-[0-9]+")  # as in bin/flowy-state
 
 FEATURE_STAGES = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released", "closed"]
 TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "release-ready", "merged", "released",
@@ -101,6 +102,9 @@ def load_features(ws_dir: pathlib.Path | None = None) -> list[dict]:
             st = {"feature": d.name, "stage": m.group(1) if m else "?", "tasks": {}, "needs": [], "legacy": True}
         else:
             continue
+        for need in st.get("needs") or []:
+            if POLLED_ID_RE.fullmatch(str(need.get("id"))):  # polled however it was raised (AC-7)
+                need.update(reply="board", poll=True)
         st["_dir"] = d
         ws = d.parent.parent
         st["_ws"] = ws.name
@@ -177,8 +181,20 @@ def workspace_counts(features: list[dict]) -> dict:
     return counts
 
 
-def inbox_items(features: list[dict]) -> list[dict]:
-    """The inbox of the features: plan reviews, questions, then failed tasks, each group oldest first."""
+def _asker_gone(to, live: dict[str, dict] | None, complete: bool) -> bool:
+    """Whether the session of a need's `to` is known not to run; False without a snapshot or an address."""
+    if live is None or not to:
+        return False
+    info = live.get(str(to).split(":")[0].upper())
+    if info is None:
+        return complete  # absence proves death only in a complete snapshot
+    return bool(info.get("commandWait")) and not info.get("foreground")
+
+
+def inbox_items(features: list[dict], live: dict[str, dict] | None = None, complete: bool = False) -> list[dict]:
+    """The inbox of the features: plan reviews, questions, then failed tasks, each group oldest first.
+
+    With a live snapshot, a polled need whose asker is gone is marked."""
     items = []
     for st in features:
         if feature_group(st) == "hidden":
@@ -191,9 +207,14 @@ def inbox_items(features: list[dict]) -> list[dict]:
             marker = ("sent" if delivery == "sent" else
                       f"not delivered: {need.get('delivery_error') or '?'}" if delivery == "failed" else
                       "not delivered" if need.get("answer") else "")
+            polled = bool(need.get("poll"))
+            answered = polled and bool(need.get("answer"))  # nobody delivers it: the asker reads it
+            if polled:
+                marker = ("answered (polled)" if answered else
+                          "asker not live" if _asker_gone(need.get("to"), live, complete) else "")
             items.append({**base, "kind": "plan-review" if plan else "question", "task": need.get("task"),
                           "need": need, "since": str(need.get("since") or ""),
-                          "answerable": bool(board and need.get("to")), "marker": marker})
+                          "answerable": bool(board and (need.get("to") or polled) and not answered), "marker": marker})
         for k, task in (st.get("tasks") or {}).items():
             if task.get("stage") in BLOCKED_TASK_STAGES:
                 items.append({**base, "kind": "failed", "task": k, "need": None,

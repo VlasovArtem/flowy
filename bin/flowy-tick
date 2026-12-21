@@ -89,10 +89,10 @@ def read_state(fdir):
     return json.loads((fdir / "state.json").read_text(encoding="utf-8"))
 
 
-def state(fdir, *args):
+def state(fdir, *args, env=None):
     """`flowy-state`, again while the state lock is busy: no other trigger may follow this one."""
     for delay in (*BUSY_DELAYS, None):
-        r = subprocess.run([str(BIN / "flowy-state"), str(fdir), *args], capture_output=True, text=True)
+        r = subprocess.run([str(BIN / "flowy-state"), str(fdir), *args], capture_output=True, text=True, env=env)
         if delay is None or r.returncode != 2 or "lock busy" not in r.stderr:
             return r
         time.sleep(delay)
@@ -268,7 +268,13 @@ def ask(fdir, n):
         asked = next((e for e in reversed(events) if e.get("action") == action and e.get("task") == n
                       and e.get("data", {}).get("text")), {})
         text = one_line(f"task {n}: {asked.get('type', 'question')}: {asked.get('data', {}).get('text', '')}")
-        must_state(fdir, n, "need", need_id, text, "--task", n)
+        offered = asked.get("data", {}).get("options")
+        flags = [f for o in (offered if isinstance(offered, list) else []) if isinstance(o, str) and o.strip()
+                 for f in ("--option", o)]
+        # the tick has no asker session (ADR 0038): flowy-state must not take the caller's as the need's address
+        env = {k: v for k, v in os.environ.items() if k not in ("AGTERM_SESSION_ID", "AGTERM_PANE_ID")}
+        must_state(fdir, n, "need", need_id, text, "--task", n, "--reply", "board", "--poll", "--kind", "question",
+                   *flags, env=env)
         print(f"flowy-tick: need {need_id}: {text}")
         return False
     if "answer" not in need:
@@ -288,8 +294,8 @@ def ask(fdir, n):
     return True
 
 
-def must_state(fdir, n, *args):
-    r = state(fdir, *args)
+def must_state(fdir, n, *args, env=None):
+    r = state(fdir, *args, env=env)
     if r.returncode:
         raise TickError(f"task {n}: {r.stderr.strip()}")
 
