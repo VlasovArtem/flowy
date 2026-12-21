@@ -72,6 +72,10 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                is not decided (docs/runtime.md, Recovery and continue)
                                                flow-start and flow-continue close the open start and retry
                                                requests of the task in the same write
+  flow-pr-round <n> --round <k> [--only C1,C3] [--escalate]
+                                               start a PR round: a new attempt of the finished flow (step done,
+                                               a PR, a tick task) that begins with pr-fix; closes the open
+                                               start and retry requests; exit 1 while an action process is alive
   claim-next [--dry-run]                       apply the scheduling rules (bin/flowy_schedule.py) under the lock:
                                                store a claim (`tasks.<n>.run`) for every tick task to start,
                                                close or refuse the open start and retry requests, print the claims
@@ -177,7 +181,7 @@ KNOWN_COMMANDS = {
     "init", "orchestrator", "coordinator", "session", "stage", "link", "feature",
     "task", "stall-branch", "phase", "need", "done", "release", "close", "cleanup", "sync", "show",
     "event", "events", "event-done", "attempt",
-    "flow-start", "decide", "flow-continue", "claim-next", "claim-refuse", "wait",
+    "flow-start", "decide", "flow-continue", "flow-pr-round", "claim-next", "claim-refuse", "wait",
 }
 
 
@@ -605,6 +609,8 @@ def record_action_event(fdir, st, event, check):
                                       "stop: this attempt was replaced")
     if event["type"] == "claim-next":
         raise flowy_events.EventError("type", "claim-next is not accepted", "flow-start starts the flow")
+    if event["type"] == "pr-round":
+        raise flowy_events.EventError("type", "pr-round is not accepted", "flow-pr-round starts the round")
     for old in flowy_events.read_events(fdir):  # before the open check: a replay comes after the decision
         if (old.get("type") != "decision" and old.get("task") == event["task"] and old.get("attempt") == attempt
                 and old.get("action") == action and (old.get("type") == "answered") == answered):
@@ -786,6 +792,79 @@ def flow_continue(fdir, st, n):
     task.update(attempt=attempt + 1, flow=new, updated=now())
     close_task_requests(st, n)
     return actions, decision_line(n, new)
+
+
+def parse_pr_round(args):
+    """(n, round, only, escalate) of the `flow-pr-round` arguments; a wrong shape is a usage error (exit 2)."""
+    usage = "flow-pr-round <n> --round <k> [--only C1,C3] [--escalate]"
+    if not args:
+        die(usage)
+    n, rest, found = args[0], args[1:], {}
+    while rest:
+        flag = rest.pop(0)
+        if flag == "--escalate" and flag not in found:
+            found[flag] = True
+        elif flag in ("--round", "--only") and flag not in found and rest:
+            found[flag] = rest.pop(0)
+        else:
+            die(usage)
+    if "--round" not in found:
+        die(usage)
+    return n, found["--round"], found.get("--only"), "--escalate" in found
+
+
+def flow_pr_round(fdir, st, args):
+    """`flow-pr-round`: a new attempt of the finished flow of a tick task, beginning with pr-fix (ADR 0041)."""
+    n, raw_round, raw_only, escalate = parse_pr_round(args)
+
+    def refuse(reason):
+        refuse_flow("flow-pr-round", reason)
+
+    try:
+        task = open_task(st, n)
+    except flowy_events.EventError as e:
+        refuse(e)
+    if not re.fullmatch(r"[1-9][0-9]{0,8}", raw_round):
+        refuse(f"round must be a positive whole number, got {raw_round!r}")
+    only = [] if not raw_only else raw_only.split(",")
+    if raw_only is not None and not (only and all(ID_RE.fullmatch(i) and ".." not in i for i in only)):
+        refuse(f"--only must be comma separated ids of A-Za-z0-9._-, got {raw_only!r}")
+    if task.get("stage") in TERMINAL_TASK:
+        refuse(f"task {n} is {task['stage']}")
+    if not flowy_schedule.is_tick_task(task, "model"):
+        refuse(f"task {n} is not a tick task: a PR round runs on the tick")
+    stored = flowy_events.active_flow(task)
+    if stored is None:
+        refuse(f"task {n} has no active flow")
+    if stored.get("step") != "done":
+        refuse(f"the flow of task {n} is {stored.get('step')}, not done")
+    if not stored.get("pr"):
+        refuse(f"the flow of task {n} has no pull request")
+    config = stored.get("config")
+    old = task.get("attempt", 0)
+    flow = {"feature": fdir.name, "task": n, "attempt": old + 1, "step": "start", "open": [], "count": 0,
+            "pr": stored["pr"], "reviewed": True, "pr_round": {"round": int(raw_round), "only": only}}
+    try:
+        flowy_flow.check(flow, config)
+    except ValueError as e:
+        refuse(f"stored flow of task {n}: {e}")
+    repair_decision_line("flow-pr-round", fdir, n, stored, flowy_events.read_events(fdir))
+    busy = flowy_actions.alive(fdir / "tasks" / n)  # claims are made under the state lock, which we hold
+    if busy:
+        refuse(f"action {busy} still has a live launcher or process: run recover first")
+    event = {"v": "1.1", "id": flowy_events.action_event_id(n, old + 1, "pr-round"), "feature": fdir.name,
+             "task": n, "attempt": old + 1, "type": "pr-round", "producer": {"role": "flowy-state"},
+             "ts": now(), "action": "pr-round",
+             "data": {"round": int(raw_round), "only": only, "escalate": escalate}}
+    try:
+        flow, actions = flowy_flow.decide(flow, event, config)
+    except ValueError as e:
+        refuse(e)
+    flow["config"] = config
+    flow["last"] = {"event": event["id"], "step": flow["step"], "actions": [a["id"] for a in actions]}
+    task.update(attempt=old + 1, flow=flow, updated=now())
+    close_task_requests(st, n)
+    return actions, decision_line(n, flow)
 
 
 def close_task_requests(st, n):
@@ -2093,6 +2172,9 @@ def main():
             if len(args) != 1:
                 die("flow-continue <n>")
             actions, line = flow_continue(fdir, st, args[0])
+            out = json.dumps(actions)
+        elif cmd == "flow-pr-round":
+            actions, line = flow_pr_round(fdir, st, args)
             out = json.dumps(actions)
         elif cmd == "claim-next":
             order, deps = flowy_schedule_inputs.graph(fdir, st)  # from the state planned on
