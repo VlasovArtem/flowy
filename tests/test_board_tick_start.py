@@ -192,6 +192,54 @@ class StartTest(Refusals):
         self.assertEqual([str(test) for test, _ in result.failures + result.errors], [])
 
 
+class TextTest(Refusals):
+    TEXT = "use the existing helper ```now```"
+
+    def plan(self, t):
+        path = t.T / "0_plan.md"
+        path.write_text("# Task 2\n", encoding="utf-8")
+        return path
+
+    def test_text_is_appended_to_the_plan_before_the_tick(self):
+        t = Tick(self)
+        plan, seen = self.plan(t), []
+        run = t.run
+
+        def fake_run(argv, **kwargs):
+            if argv[1:2] == ["tick"]:
+                seen.append(plan.read_text(encoding="utf-8"))
+            return run(argv, **kwargs)
+
+        t.run = fake_run
+        self.assertEqual(t.tick(payload={"task": 2, "text": f"  {self.TEXT}\n"}), (True, ""))
+        self.assertEqual(seen, [f"# Task 2\n\n{headless._dev_note(self.TEXT)}\n"])
+
+    def test_text_is_not_appended_by_a_refused_start(self):
+        t = Tick(self)
+        plan = self.plan(t)
+        self.assert_refused(t, t.tick(payload={"task": 2, "worktree": False, "text": self.TEXT}), "worktree")
+        self.assertEqual(plan.read_text(encoding="utf-8"), "# Task 2\n")
+
+    def test_text_is_refused_on_an_active_flow(self):
+        t = Tick(self, needs=["task-2"], **running_flow())
+        t.claim()
+        plan = self.plan(t)
+        self.assert_refused(t, t.tick(payload={"task": 2, "text": self.TEXT}), "text")
+        self.assertEqual(plan.read_text(encoding="utf-8"), "# Task 2\n")
+        self.assertNotIn(("done", "task-2"), t.log)
+
+
+class ClosedPrTest(unittest.TestCase):
+    def test_refused_tick_start_drops_the_closed_pr(self):
+        for note, extra in (("PR #12 closed unmerged", ["pr="]), ("PR #12 closed unmerged, see log", [])):
+            with self.subTest(note):
+                t = Tick(self, runner="tick", stage="failed", attempt=1, pr="12", note=note)
+                t.tick_result = (1, "flowy-tick: done\n")
+                self.assertFalse(t.tick()[0])
+                self.assertEqual([c for c in t.log if c[0] == "task"],
+                                 [("task", "2", "note=start refused: done", *extra)])
+
+
 class RetryTest(Refusals):
     def test_retry_tick_task(self):
         for needs, stage in ((["task-2"], "failed"), ([], "blocked")):
@@ -232,9 +280,6 @@ class RetryTest(Refusals):
             t.st["tasks"]["2"]["worktree"] = str(t.root / "gone")
             t.save()
             self.assert_refused(t, t.tick(), "worktree")
-        with self.subTest("runner changed to model"):
-            t = Tick(self, **{**running_flow("failed"), "runner": "model"})
-            self.assert_refused(t, t.tick(), "model")
 
 
 @unittest.skipIf(board is None, "textual is not installed")
@@ -331,6 +376,51 @@ class StartScreenTest(TickScreenCase):
                 self.assertEqual(self.requests(), [])
 
 
+class UnreadableRunnerScreenTest(TickScreenCase):
+    TASKS = (("start", {"stage": "todo", "title": "second"}, "not started"),
+             ("retry", {"stage": "failed", "title": "second", "attempt": 1}, "not retried"))
+
+    async def test_unreadable_runner_keeps_the_app_running(self):
+        for press, task, message in self.TASKS:
+            with self.subTest(press), workspaces(spec({"2": task})):
+                self.use_agterm(True)
+                self.fakes(tick=True)
+                headless.tick_task.side_effect = RuntimeError("broken flowy.yaml")
+                async with board.Board().run_test(size=(160, 50)) as pilot:
+                    if press == "start":
+                        await open_task(pilot, "2")
+                        await pilot.press("s")
+                        await settle(pilot)
+                        pilot.app.screen.query_one("#confirm").press()
+                    else:
+                        await open_feature(pilot)
+                        await highlight(pilot, "t:2")
+                        await pilot.press("t")
+                    await settle(pilot)
+                    found = notes(pilot.app)
+                    self.assertTrue(pilot.app.is_running)
+                self.assertTrue([m for m in found if message in m and "broken flowy.yaml" in m], found)
+                self.start_tick.assert_not_called()
+                self.assertEqual(self.requests(), [])
+
+
+class QuestionScreenTest(TickScreenCase):
+    async def test_start_waits_for_an_unanswered_tick_question(self):
+        for extra, blocked in (({}, True), ({"answer": "yes"}, False)):
+            state = spec({"2": {"stage": "implementation", "title": "second", "runner": "tick", "attempt": 1}})
+            state["alpha"]["feat"]["needs"] = [{"id": "tq-2-1", "text": "which?", "task": 2, **extra}]
+            with self.subTest(blocked=blocked), workspaces(state):
+                self.use_agterm(False)
+                self.fakes(tick=True)
+                async with board.Board().run_test(size=(160, 50)) as pilot:
+                    await open_task(pilot, "2")
+                    await pilot.press("s")
+                    await settle(pilot)
+                    screen, found = screen_name(pilot.app), notes(pilot.app)
+                self.assertEqual("answer its question in the Inbox first" in found, blocked, found)
+                self.assertEqual(screen == "StartDialog", not blocked, found)
+
+
 class RetryScreenTest(TickScreenCase):
     TICK_TASK = {"stage": "failed", "title": "second", "runner": "tick", "attempt": 1}
 
@@ -343,6 +433,17 @@ class RetryScreenTest(TickScreenCase):
                     await self.press_retry()
                 send.assert_not_called()
                 self.assert_tick_started("retry", {"task": 2})
+
+    async def test_tick_retry_keeps_the_start_gate(self):
+        for on in (True, False):
+            with self.subTest(agterm=on), workspaces(spec({"2": self.TICK_TASK})):
+                self.use_agterm(on)
+                self.fakes(tick=True)
+                with mock.patch.object(headless, "start_gate", return_value="gate says no"):
+                    found = await self.press_retry()
+                self.assertTrue([m for m in found if "gate says no" in m], found)
+                self.start_tick.assert_not_called()
+                self.assertEqual(self.requests(), [])
 
     async def test_retry_model_task_sends_request(self):
         with workspaces(spec({"2": {"stage": "failed", "title": "second", "attempt": 1}})):

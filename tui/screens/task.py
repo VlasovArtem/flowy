@@ -399,7 +399,9 @@ class TaskScreen(FeatureScreenBase):
                 why = self.running_refusal(running)
             elif not has_number(self.n):
                 why = "start: task has no number"
-            elif any(re.fullmatch(rf"q-{self.n}-\d+", str(need.get("id"))) for need in st.get("needs") or []):
+            elif any(re.fullmatch(rf"t?q-{self.n}-\d+", str(need.get("id")))
+                     and not (str(need.get("id")).startswith("tq-") and need.get("answer"))
+                     for need in st.get("needs") or []):
                 why = "answer its question in the Inbox first"
             elif rid := self.open_start():
                 why = f"start already requested ({rid})"

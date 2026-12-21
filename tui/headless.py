@@ -234,14 +234,21 @@ def tick_task(st: dict, n: int) -> bool:
     return task.get("stage") == "todo" and not task.get("attempt", 0) and configured_runner(st) == "tick"
 
 
+def _append_note(plan: pathlib.Path, block: str) -> None:
+    """Add the block to the task plan, once: a retried start carries the same text. No plan is left to the tick."""
+    if not plan.is_file():
+        return
+    written = plan.read_bytes()
+    if block.encode() not in written:
+        plan.write_bytes(written.rstrip(b"\n") + f"\n\n{block}\n".encode())
+
+
 def _tick(st: dict, n: int, feature_dir: pathlib.Path, payload: dict) -> str:
     """Check task n and run `flowy tick` for it: the refusal, or "" when the tick succeeded."""
     if payload.get("worktree") is False:
         return "a tick task always uses a worktree"
     state = _state(st)
     task = (state.get("tasks") or {}).get(str(n)) or {}
-    if task.get("runner") == "model":
-        return f"the runner of task {n} is model"
     worktree = task.get("worktree")
     if task.get("runner") == "tick" and worktree and not os.path.isdir(os.path.expanduser(worktree)):
         return f"the recorded worktree is missing: {worktree}"
@@ -249,14 +256,20 @@ def _tick(st: dict, n: int, feature_dir: pathlib.Path, payload: dict) -> str:
         folders = flowy_actions.action_folders(feature_dir / "tasks" / str(n))
         if any(flowy_actions.launcher_alive(folder) for folder in folders):
             return "already running"
+    flow = flowy_events.active_flow(task)
+    restart = not flow or flow.get("step") in flowy_events.ENDED_STEPS  # `--task` refuses a flow that has not ended
+    text = (payload.get("text") or "").strip()
+    if text and not restart:  # only `--task` renews plan_hash: an edited plan would block a running flow
+        return f"the flow of task {n} is still active, so the start text cannot be added: start it without text"
     if any(need.get("id") == f"task-{n}" for need in state.get("needs") or []):
         closed = agterm.run_flowy_state(feature_dir, "done", f"task-{n}")
         if closed.returncode != 0:
             return f"could not close need task-{n}: {(closed.stderr or '').strip()}"
     argv = [str(ROOT / "bin" / "flowy"), "tick", feature_dir.name]
-    flow = flowy_events.active_flow(task)
-    if not flow or flow.get("step") in flowy_events.ENDED_STEPS:  # `--task` refuses a flow that has not ended
+    if restart:
         argv += ["--task", str(n)]
+    if text:
+        _append_note(feature_dir / "tasks" / str(n) / "0_plan.md", _dev_note(text))
     done = subprocess.run(argv, capture_output=True, text=True, timeout=330, env={**os.environ, "FLOWY_WS": st["_ws"]})
     if done.returncode == 0:
         return ""
@@ -274,11 +287,12 @@ def _close_request(feature_dir: pathlib.Path, rid: str) -> tuple[bool, str]:
     return True, f"request {rid} not closed: {problem}" if problem else ""
 
 
-def _report_failure(feature_dir: pathlib.Path, n: int, rid: str, error: str, note: str) -> tuple[bool, str]:
-    """Write the one-line note and close the request of a start that failed: (False, error)."""
+def _report_failure(feature_dir: pathlib.Path, n: int, rid: str, error: str, note: str,
+                    *fields: str) -> tuple[bool, str]:
+    """Write the one-line note (and `fields`) and close the request of a start that failed: (False, error)."""
     line = " ".join(note.split())[:300]
     open_ = ""
-    for args in (("task", str(n), f"note={line}"), ("request-done", rid)):
+    for args in (("task", str(n), f"note={line}", *fields), ("request-done", rid)):
         try:
             done = agterm.run_flowy_state(feature_dir, *args)
             if args[0] == "request-done" and done.returncode != 0:
@@ -299,7 +313,10 @@ def start_tick(st: dict, n: int, rid: str, payload: dict) -> tuple[bool, str]:
     except Exception as e:  # noqa: BLE001 - any failure is reported as the task note
         error = str(e) or type(e).__name__
     if error:
-        return _report_failure(feature_dir, n, rid, error, f"start refused: {error}")
+        # the closed-PR note is what tells the next continue to drop that PR: drop it before the note is lost
+        task = (_state(st).get("tasks") or {}).get(str(n)) or {}
+        closed = CLOSED_NOTE_RE.fullmatch(str(task.get("note") or ""))
+        return _report_failure(feature_dir, n, rid, error, f"start refused: {error}", *(["pr="] if closed else []))
     return _close_request(feature_dir, rid)
 
 
