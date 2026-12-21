@@ -428,6 +428,7 @@ class TickTest(Fixture, unittest.TestCase):
         before = fourth()
         r = self.refused("--task", "4")
         self.assertIn("task 3", r.stderr)
+        self.assertIn("1 of 1", r.stderr)  # the cap of the core path
         self.assertEqual(fourth(), before)
         self.drive(("blocked", {"text": "no access", "cause": "scope"}))
         self.tick("--task", "4")
