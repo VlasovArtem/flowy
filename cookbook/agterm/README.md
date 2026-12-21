@@ -51,6 +51,7 @@ These scripts in `bin/` handle agterm sessions and setup.
 - `flowy-tick`: sets `agterm: true` in action specs when `flowy runtime` prints `agterm`; raises a task's question as a board need without the caller's agterm session, so the need has no asker session to message.
 - `flowy_tick_spec.py`: writes that `agterm` key into the action spec.
 - `flowy_schedule.py`: the pure scheduling rules (which tasks may start, which requests end); the agterm runtime sets the cap.
+- `flowy_schedule_inputs.py`: gathers the inputs of the scheduling rules that need a process: the workspace config (through `flowy`) and the task graph; `claim-next` lists live agterm sessions only for model tasks.
 - `flowy-tick-step`: runs one script action of a task and writes its result file; its children run without the agterm session.
 - `flowy-task-step`: the coordinator's mechanical steps (`branch`, `commit`, `ship`, `state`); `branch` records the agterm session in `state.json`; `commit` commits only the plan's Files paths.
 - `flowy-runner`: the plain-script validation runner that runs in a companion.
