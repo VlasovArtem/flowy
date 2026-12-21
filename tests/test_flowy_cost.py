@@ -495,6 +495,11 @@ class BindTest(unittest.TestCase):
     def prompt(self, text, **extra):
         return self.user(text, **extra)
 
+    def queued(self, text, mode="prompt", origin="human", **extra):
+        return {"type": "attachment", "timestamp": self.stamp(),
+                "attachment": {"type": "queued_command", "commandMode": mode, "origin": {"kind": origin}, "prompt": text},
+                **extra}
+
     def req(self, rid, input_tokens, model="claude-sonnet-5-5"):
         return {"type": "assistant", "timestamp": self.stamp(), "requestId": f"r{rid}",
                 "message": {"id": f"m{rid}", "model": model, "usage": {"input_tokens": input_tokens, "output_tokens": 0}}}
@@ -509,7 +514,8 @@ class BindTest(unittest.TestCase):
         """Write the transcript (dicts, or raw lines) and run the hook on it."""
         def line(r):
             return (r if isinstance(r, str) else json.dumps(r)) + "\n"
-        path = write(self.root, f"t{self.runs}.jsonl", "".join(map(line, records)))
+        path = write(self.root, f"t{self.runs}.jsonl", "")
+        path.write_bytes(b"".join(r + b"\n" if isinstance(r, bytes) else line(r).encode() for r in records))
         if sub:
             first = next(r["timestamp"] for r in records if isinstance(r, dict) and "timestamp" in r)
             write(self.root, f"t{self.runs}/subagents/x.jsonl", "".join(line({**r, "timestamp": first}) for r in sub))
@@ -560,7 +566,9 @@ class BindTest(unittest.TestCase):
         for name, between in (("text prompt", lambda: self.prompt("also fix the typo")),
                               ("other arguments", lambda: self.prompt("/flowy-feature 999")),
                               ("model command", lambda: self.prompt(command("/model"))),
-                              ("compact summary", self.summary)):
+                              ("compact summary", self.summary),
+                              ("queued prompt", lambda: self.queued("also fix the typo")),
+                              ("queued blocks", lambda: self.queued([{"type": "text", "text": "also fix the typo"}]))):
             with self.subTest(name):
                 self.fresh()
                 self.record([self.prompt(SLASH_FEATURE), self.req(1, 100), between(), self.bind(self.a), self.req(2, 400)])
@@ -576,6 +584,12 @@ class BindTest(unittest.TestCase):
         self.assertEqual((self.a / "cost" / "s1.json").read_bytes(), before)
         self.assertEqual(self.tokens(self.b), 1200)
         self.assertEqual(self.snapshot(self.b).get("before_bind", {}).get("requests"), 2)
+
+    def test_bind_return_to_earlier_feature(self):
+        self.record([self.prompt(SLASH_FEATURE), self.req(1, 100), self.bind(self.a), self.req(2, 200),
+                     self.bind(self.b), self.req(3, 400), self.bind(self.a), self.req(4, 800)])
+        self.assertEqual(self.tokens(), 800)
+        self.assertEqual(self.snapshot().get("before_bind", {}).get("requests"), 3)
 
     def test_bind_repeated_line_same_feature(self):
         for name, head, want in (("clean", lambda: [], 700),
@@ -605,6 +619,9 @@ class BindTest(unittest.TestCase):
                    self.req(1, 100), self.prompt("[Request interrupted by user]"), self.prompt(SLASH_FEATURE),
                    self.prompt("<task-notification>done</task-notification>"), self.prompt("subagent task", isSidechain=True),
                    self.user([{"type": "tool_result", "tool_use_id": "t", "content": "ok"}]),
+                   self.queued("from a peer", origin="peer", isMeta=True), self.queued("from a peer", origin="peer"),
+                   self.queued("done", mode="task-notification"),
+                   self.queued("<task-notification>done</task-notification>", mode="task-notification", origin="task-notification"),
                    self.bind(self.a), self.req(2, 400)]
         self.record(records)
         self.assertEqual(self.tokens(), 500)
@@ -641,11 +658,16 @@ class BindTest(unittest.TestCase):
                ["usage", "user"],
                {"type": "user", "timestamp": self.stamp(), "message": "usage"},
                {"type": "user", "timestamp": self.stamp(), "message": {"content": None, "usage": None, "role": "user"}},
-               {"type": "user", "timestamp": self.stamp(), "message": {"content": ["usage", "user"]}}]
+               {"type": "user", "timestamp": self.stamp(), "message": {"content": ["usage", "user"]}},
+               {"type": "attachment", "attachment": "queued_command", "usage": "user"},
+               {"type": "attachment", "attachment": {"type": "queued_command", "commandMode": "prompt", "origin": "human",
+                                                     "prompt": "usage"}, "message": {"role": "user", "usage": None}},
+               self.queued(None, usage="user"), self.queued(["usage", "user"])]
         bad = [r if isinstance(r, str) else json.dumps(r) for r in bad]
         for line in bad:
-            self.assertIn('"usage"', line)
-            self.assertIn('"user"', line)
+            self.assertTrue('"queued_command"' in line or ('"usage"' in line and '"user"' in line), line)
+        # a write cut inside a multi-byte character
+        bad.append('{"type": "user", "usage": "\u044f'.encode()[:-1])
         self.record([start, before, *bad, self.bind(self.a), self.req(2, 400)])
         self.assertEqual(self.tokens(), 500)
 

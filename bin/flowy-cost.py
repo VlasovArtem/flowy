@@ -2,8 +2,9 @@
 """Per-task AI cost tracking for the cs-* workflow.
 
 record  - hook entry (Stop / SessionEnd). Reads hook JSON on stdin. Does nothing
-          unless FLOWY_TASK_DIR is set. Writes an idempotent per-session snapshot to
-          $FLOWY_TASK_DIR/cost/<session_id>.json, then re-renders cost.md.
+          unless FLOWY_TASK_DIR is set or the transcript has a FLOWY-BIND line (see
+          `bound`). Writes an idempotent per-session snapshot to
+          <that dir>/cost/<session_id>.json, then re-renders cost.md.
 render  - render cost.md for a task dir, or a feature dir (sums all tasks).
 Never raises in hook mode: a cost failure must not break a session.
 """
@@ -31,7 +32,7 @@ def scan(paths, since=None, pricing=None, until=None):
     seen, per_model = set(), {}
     for p in paths:
         try:
-            fh = open(p, encoding="utf-8")
+            fh = open(p, encoding="utf-8", errors="replace")
         except OSError:
             continue
         with fh:
@@ -102,13 +103,23 @@ START = re.compile(r"^(?:run\s+)?`?/flowy-feature(?=[\s`]|$)", re.I)
 
 
 def _prompt(rec):
-    """Stripped text of a record the user typed, else None (also for anything of an unexpected shape)."""
-    if not isinstance(rec, dict) or rec.get("type") != "user":
+    """Stripped text of a record the user typed, else None (also for anything of an unexpected shape).
+    A prompt typed while a turn is running is a `queued_command` attachment, not a `user` record."""
+    if not isinstance(rec, dict) or rec.get("type") not in ("user", "attachment"):
         return None
     if rec.get("isMeta") or rec.get("isSidechain") or rec.get("isCompactSummary"):
         return None
-    msg = rec.get("message")
-    content = msg.get("content") if isinstance(msg, dict) else None
+    if rec["type"] == "user":
+        msg = rec.get("message")
+        content = msg.get("content") if isinstance(msg, dict) else None
+    else:
+        att = rec.get("attachment")
+        if not isinstance(att, dict) or att.get("type") != "queued_command" or att.get("commandMode") != "prompt":
+            return None
+        origin = att.get("origin")
+        if not isinstance(origin, dict) or origin.get("kind") != "human":
+            return None
+        content = att.get("prompt")
     if isinstance(content, list):
         if not content or not all(isinstance(b, dict) and b.get("type") != "tool_result" for b in content):
             return None
@@ -134,11 +145,12 @@ def bound(tp, cwd=None):
     hit = feature = since = start = None
     clean = True
     try:
-        with open(tp, encoding="utf-8") as fh:
+        with open(tp, encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 binds = "FLOWY-BIND=" in line and '"tool_result"' in line
                 # the history is parsed only while it can still decide whether the session is clean
-                history = clean and hit is None and ('"user"' in line or '"usage"' in line or "isCompactSummary" in line)
+                history = clean and hit is None and (
+                    '"user"' in line or '"usage"' in line or '"queued_command"' in line or "isCompactSummary" in line)
                 if not binds and not history:
                     continue
                 try:
