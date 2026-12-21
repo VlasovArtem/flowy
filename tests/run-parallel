@@ -36,6 +36,7 @@ EXCLUDED_SLOW = (
     "test_board_shortcuts",
     "test_flowy_action",
     "test_flowy_action_recover",
+    "test_flowy_tick",  # temporary: to be re-enabled
 )
 
 # Test-file stems that take over 10 s, slowest first, in submission priority (submitted first, in

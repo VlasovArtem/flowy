@@ -16,6 +16,8 @@ in CI, `test_board_screens`, `test_board_start`, `test_board_actions`, `test_boa
 reported as skips. `tests/run-parallel --all` also runs them; one can be run by hand with
 `python3 -m unittest tests.<name>`.
 
+2026-12-21: `test_flowy_tick` (375 s in CI) is also left out, temporarily; the developer will re-enable it.
+
 ## Alternatives considered
 - Split the slow files into several (plan decision D3) - not done; the developer chose to exclude them.
 
