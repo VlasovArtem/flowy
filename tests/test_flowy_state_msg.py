@@ -85,7 +85,7 @@ class CheckMsgTest(unittest.TestCase):
         self.assertEqual(len(reqs), 2)
         self.assertEqual(reqs[0]["kind"], "start-task")
         self.assertEqual([r["status"] for r in reqs], ["done", "open"])
-        self.assertEqual(reqs[0]["payload"], {"task": 2})
+        self.assertEqual(reqs[0]["payload"], {"task": 2, "seen": {"attempt": 0, "stopped": False}})
         self.assertIs(reqs[1]["payload"]["force"], True)
 
     def test_request_start_task_invalid(self):
