@@ -188,6 +188,28 @@ def group_state(folder):
     return "ours" if started == record.get("started") else "gone"
 
 
+def leader_alive(folder):
+    """True while the process of proc.json lives: same boot, same start time, not a zombie. One lookup per call."""
+    record = process_record(folder)
+    if record is None or record.get("boot") != boot_id():
+        return False
+    pid = record["pid"]
+    if sys.platform.startswith("linux"):
+        try:
+            fields = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        except (OSError, IndexError):
+            return False
+        state, started = fields[0], fields[19]
+    else:
+        env = dict(os.environ, LC_ALL="C", TZ="UTC")
+        out = subprocess.run(["ps", "-o", "stat=", "-o", "lstart=", "-p", str(pid)], env=env,
+                             capture_output=True, text=True).stdout.split(None, 1)
+        if len(out) < 2:
+            return False
+        state, started = out[0], out[1].strip()
+    return not state.startswith("Z") and started == record.get("started")
+
+
 def lock_claim(folder):
     """The claim locked by us: its descriptor, -1 when a launcher holds it, None when there is no claim."""
     try:
