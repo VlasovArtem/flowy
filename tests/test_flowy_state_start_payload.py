@@ -31,7 +31,7 @@ class StartPayloadTest(unittest.TestCase):
         payload = {"task": 1, "force": False, "text": "hi", "worktree": False}
         r = self.request(payload)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.stored()[0]["payload"], payload)
+        self.assertEqual(self.stored()[0]["payload"], {**payload, "seen": {"attempt": 0, "stopped": False}})
 
     def test_text_limits(self):
         r = self.request({"task": 1, "text": "x" * 2000})
@@ -76,7 +76,7 @@ class StartPayloadTest(unittest.TestCase):
     def test_old_payload_still_valid(self):
         r = self.request({"task": 1, "force": True})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.stored()[0]["payload"], {"task": 1, "force": True})
+        self.assertEqual(self.stored()[0]["payload"], {"task": 1, "force": True, "seen": {"attempt": 0, "stopped": False}})
 
     def test_run_in_field(self):
         for value in ("worktree", "checkout"):
