@@ -32,6 +32,12 @@ Stubs needed so the tests compile: <signatures>
 ## Generation
 <names of commands.generate steps, in order | none>
 
+## Invariants
+Owns and Must keep come from `1_plan.md`. Use `none: <reason>` only when the task also adds no stored copy, repair pass or send path. List every one under Adds: the implementer reports blocked when the work needs one that this plan does not name.
+- Owns: <invariants this task introduces>
+- Must keep: <invariants of other tasks>
+- Adds: <every stored copy, repair pass or send path this task adds>
+
 ## Review focus
 <caller-trace targets: functions whose result changes and their callers; checklist items from the template; ADRs that apply (number + rule)>
 

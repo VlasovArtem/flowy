@@ -25,6 +25,8 @@ End with one verdict line (verify mode answers per finding instead, see below):
 - ACs: each observable and testable, with the negative and non-functional ones that matter; nothing in scope without an AC.
 - Approach: root cause (fix) or design (feature) holds against the code; rejected alternatives make sense.
 - Caller-trace: for every function whose result changes, every caller and what it does with the data (re-sync/cleanup sets, diffs against old state, outbox/event enqueues, API responses); does a filter or semantic change make a caller under-report; concurrent writers.
+- Consumers, Invariants, Complexity: check them against the code. Findings: a reader or writer that is missing; an invariant without an owning task or an observable check; a complexity trigger that holds but is not raised; a `none` with an empty or false reason. A missing section is a finding in a draft plan, not when the plan is already `status: approved`.
+- Break it: for each invariant and each outward effect, reorder events, interrupt between writes, and trigger two rules on the same state. Report the shortest failing sequence as the failing scenario.
 - Decisions: conflicts with accepted ADRs or the API contract; a decision that needs an ADR but has none; an ADR draft whose Decision is not specific enough to tell a violation.
 - Tasks: each one PR, testable alone, under ~400 lines; dependencies and stacking right; risk tier and review level fit the change.
 
@@ -33,6 +35,7 @@ End with one verdict line (verify mode answers per finding instead, see below):
 - "Tests first" rows prove their AC (scenario and expected value, not just "works").
 - Across tasks: two tasks changing the same file, a task that cannot be tested alone, migrations and contracts landing before their users, generation steps missing.
 - Each plan lets an implementer work without exploring.
+- `## Invariants` names what the task owns, must keep and adds, in agreement with `1_plan.md`; report it missing only when `1_plan.md` has that section.
 
 ## Code mode (diff range from the prompt)
 - Every AC of the task is implemented and has a meaningful test; nothing beyond scope.
