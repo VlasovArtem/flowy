@@ -199,6 +199,21 @@ def _launch(st: dict, n: int, feature_dir: pathlib.Path, task_dir: pathlib.Path,
     return ""
 
 
+def configured_runner(st: dict) -> str:
+    """The workspace's `planning.runner`, "model" when not set. Blocks: call from a thread worker."""
+    raise NotImplementedError("configured_runner")
+
+
+def tick_task(st: dict, n: int) -> bool:
+    """Whether starting task n is a tick start. Blocks: call from a thread worker."""
+    return False
+
+
+def start_tick(st: dict, n: int, rid: str, payload: dict) -> tuple[bool, str]:
+    """Run `flowy tick` for task n and close the request: (ok, error). Blocks: call from a thread worker."""
+    return False, "not implemented"
+
+
 def start_headless(st: dict, n: int, rid: str, payload: dict) -> tuple[bool, str]:
     """Prepare the folder, fill the brief, launch the coordinator, close the request: (ok, error).
 
