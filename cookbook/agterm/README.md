@@ -9,7 +9,7 @@ Every flowy role (coordinator, implementer, fixer, validation runners, reviewers
 - macOS (agterm is a macOS terminal).
 
 ## Setup
-Install agterm and start flowy from one of its sessions. With automatic detection, `flowy runtime` prints `agterm` when `agtermctl` is on PATH and `AGTERM_ENABLED=1`. Force a choice in `flowy.yaml` with `runtime: auto | agterm | harness`, or for one shell with `FLOWY_RUNTIME=harness`. With `runtime: agterm` and no agterm, flowy stops with an error instead of falling back.
+Install agterm and start flowy from one of its sessions. With automatic detection, `flowy runtime` prints `agterm` when `agtermctl` is on PATH and `AGTERM_ENABLED=1`. Force a choice in `flowy.yaml` with `runtime: auto | agterm | harness`, or for one shell with `FLOWY_RUNTIME=harness`. With `runtime: agterm` and no agterm, flowy stops with an error instead of falling back. `flowy tick` is the exception: it then runs its actions headless and writes the reason to the task's `.run/tick.log`. Under agterm, tick actions whose provider is `openai` also run headless, so that they keep `OPENAI_API_KEY`.
 
 Start the board in its own session:
 
@@ -30,10 +30,17 @@ The default selection covers saved global accounts, including backups, or instal
 ## How it works
 `flowy runtime` is the extension point. When it prints `agterm`, the skills spawn companions with `flowy-spawn`, wait for results with `flowy-msg read` (a 270 s wait that keeps the model's prompt cache warm) and receive messages such as `EVENT <id>` and `REVMUX-DONE`. The step-by-step mapping is in [docs/runtime.md](../../docs/runtime.md).
 
+## Action sessions and board answers
+With `planning.runner: tick`, each agent or script action under agterm runs in its own action session, which is closed when the action ends. Actions of the `openai` provider run headless instead, and an action whose session cannot be created runs as a child process; see [docs/runtime.md](../../docs/runtime.md#tick).
+
+Answers from the board reach the asker in one of two ways. A need raised with `--reply board` is sent to the asking session as a message. A need raised with `--poll` (planning questions and approvals, and the `tq-` questions of a tick task) is only recorded; the asker reads it with `flowy-state <feature folder> wait <id>`.
+
 ## Scripts
 These scripts in `bin/` handle agterm sessions and setup.
 
 - `flowy`: detects the runtime (`flowy runtime`) and opens the board; jumps to sessions through agtermctl.
+- `flowy-action`: with spec `agterm: true`, runs an action's wrapper as the command of its own agterm session, closes it when the action ends or is recovered, and falls back to a headless child process when no session can be created.
+- `flowy_actions.py`: the `agtermctl` session helpers of `flowy-action` (create, list, close, `session.json`).
 - `flowy-status` updates the calling session and pane. Use `waiting` for a peer and `blocked` for human attention.
 - `flowy-msg`: sends and waits for messages between sessions (`agtermctl msg`).
 - `flowy-spawn`: starts a tagged companion session and prints its id.
@@ -41,6 +48,8 @@ These scripts in `bin/` handle agterm sessions and setup.
 - `flowy-state`: records the orchestrator's agterm session and pane for the board.
 - `flowy_notify.py`: when the runtime is `agterm`, `flowy-state` notifies about new Inbox items with `agtermctl notify` through it.
 - `flowy-state-hook.py`: Claude Code PostToolUse/SessionEnd hook; syncs the board after `git push`, `flowy gh pr create` (installed path or bare) or the legacy `gh pr create` and marks the active task stalled on session end. It always exits 0 and makes no model calls.
+- `flowy-tick`: sets `agterm: true` in action specs when `flowy runtime` prints `agterm`; raises a task's question as a board need without the caller's agterm session, so the need has no asker session to message.
+- `flowy_tick_spec.py`: writes that `agterm` key into the action spec.
 - `flowy-tick-step`: runs one script action of a task and writes its result file; its children run without the agterm session.
 - `flowy-task-step`: the coordinator's mechanical steps (`branch`, `commit`, `ship`, `state`); `branch` records the agterm session in `state.json`; `commit` commits only the plan's Files paths.
 - `flowy-runner`: the plain-script validation runner that runs in a companion.

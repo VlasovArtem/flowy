@@ -11,22 +11,25 @@
       claimed one whose launcher is gone it stops the process and, when the action is still open and has no
       event, records its result or `agent-exited` with `recovered: true` (`RECORDED`); else `STOPPED` when
       there was a process. `UNPROVEN <n> <action> pgid=<id>`: a group without its leader is left alone, exit 1.
+      In every case it also closes the action's agterm session when session.json does not mark it closed.
 
 The spec is a JSON object, written by the caller outside .run/actions: either `argv`, or `provider`, `model`,
-`effort`, `brief` (a file) and `allow` (claude only); both take `cwd`, `grace` (0-600 s), `role` and `name`.
+`effort`, `brief` (a file) and `allow` (claude only); both take `cwd`, `grace` (0-600 s), `role`, `name` and `agterm` (bool: run the
+agent in an agterm session, as a child when the session cannot be made).
 `_wrap` is internal: it leads the process group of the agent."""
-import hashlib, json, os, pathlib, re, signal, subprocess, sys, threading, time, uuid
+import errno, hashlib, json, os, pathlib, re, secrets, signal, stat, subprocess, sys, threading, time, uuid
 
 sys.dont_write_bytecode = True
 BIN = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))  # python3 -I does not add it
 import flowy_events, flowy_flow  # noqa: E402
-from flowy_actions import (ActionError, action_dir, action_folders, boot_id, claim, group_state,  # noqa: E402
-                           has_exited, is_open, lock_claim, process_record, read_result, read_small, read_task,
-                           signal_group, start_time, state_lock, write_atomic)
+from flowy_actions import (ActionError, action_dir, action_folders, boot_id, claim, close_session,  # noqa: E402
+                           group_state, has_exited, is_open, leader_alive, lock_claim, process_record, read_result,
+                           read_session, read_small, read_task, session_command, session_name, session_new, sessions,
+                           signal_group, start_time, state_lock, write_atomic, write_session)
 
 ADAPTERS = BIN.parent / "adapters" / "agents"
-COMMON_KEYS = {"cwd", "grace", "role", "name"}
+COMMON_KEYS = {"cwd", "grace", "role", "name", "agterm"}
 PROVIDER_KEYS = {"provider", "model", "effort", "brief", "allow"}
 NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,60}")
 POLL = 0.2
@@ -60,6 +63,7 @@ def load_spec(path):
     for key in ("name", "role"):
         need(key not in spec or isinstance(spec[key], str) and NAME_RE.fullmatch(spec[key]),
              f"{key}: use 1-60 of A-Za-z0-9._-")
+    need(isinstance(spec.setdefault("agterm", False), bool), "agterm: not a boolean")
     cwd = spec.setdefault("cwd", os.getcwd())
     need(isinstance(cwd, str) and os.path.isdir(cwd), "cwd: not a directory")
     spec["cwd"] = os.path.realpath(cwd)
@@ -122,81 +126,208 @@ def footer(kind, result):
 
 
 def prepare(fdir, n, held, spec):
-    """Write the brief and the launch line; returns (command, environment) and adds the ledger row."""
+    """Write the brief; returns the environment of the agent."""
     folder, kind = held["folder"], held["action"]["kind"]
     task_dir, brief, result = fdir / "tasks" / n, folder / "brief.md", folder / "result.json"
     text = spec["brief_text"].rstrip("\n")
     prompt = (text + "\n\n" if text else "") + footer(kind, result)
     # claude takes the prompt as an argument and would read a leading "-" as an option
     brief.write_text("\n" + prompt if prompt.startswith("-") else prompt)
-    env = dict(os.environ, FLOWY_TASK_DIR=str(task_dir), FLOWY_STEP=kind, FLOWY_SPAWN=held["spawn"],
-               FLOWY_AGENT_SESSION="1", FLOWY_STATE_HOOK="off", FLOWY_RESULT=str(result))
-    provider, session_id, log_root = "exec", "", ""
+    return dict(os.environ, FLOWY_TASK_DIR=str(task_dir), FLOWY_STEP=kind, FLOWY_SPAWN=held["spawn"],
+                FLOWY_AGENT_SESSION="1", FLOWY_STATE_HOOK="off", FLOWY_RESULT=str(result))
+
+
+def launch_line(held, spec, env, headless):
+    """The command of the agent and the session id it carries, "" without one."""
     if "argv" in spec:
-        command = spec["argv"]
-    else:
-        provider = spec["provider"]
-        session = str(uuid.uuid4())
-        allow = spec["allow"] + ([f"Write(/{result})"] if provider == "claude" else [])
-        r = subprocess.run([str(ADAPTERS / provider), str(brief), spec["model"], spec["effort"], *allow],
-                           env=dict(env, FLOWY_HEADLESS="1", FLOWY_CLAUDE_HEADLESS="1", FLOWY_CLAUDE_RESUME="",
-                                    FLOWY_CLAUDE_SESSION_ID=session),
-                           cwd=spec["cwd"], capture_output=True, text=True, timeout=60)
-        if r.returncode or not r.stdout.strip():
-            raise OSError(f"adapter {provider} failed: {r.stderr.strip()}")
-        (folder / "launch.sh").write_text(r.stdout)
-        command = ["bash", str(folder / "launch.sh")]
-        if provider == "claude":
-            session_id = session
-        log_root = {"codex": os.environ.get("CODEX_HOME", ""), "agy": os.environ.get("HOME", "")}.get(provider, "")
-    # the ledger of flowy-spawn (ADR 0007), with the same keys
+        return spec["argv"], ""
+    folder, provider = held["folder"], spec["provider"]
+    session = str(uuid.uuid4())
+    allow = spec["allow"] + ([f"Write(/{folder / 'result.json'})"] if provider == "claude" else [])
+    flag = "1" if headless else "0"
+    r = subprocess.run([str(ADAPTERS / provider), str(folder / "brief.md"), spec["model"], spec["effort"], *allow],
+                       env=dict(env, FLOWY_HEADLESS=flag, FLOWY_CLAUDE_HEADLESS=flag, FLOWY_CLAUDE_RESUME="",
+                                FLOWY_CLAUDE_SESSION_ID=session),
+                       cwd=spec["cwd"], capture_output=True, text=True, timeout=60)
+    if r.returncode or not r.stdout.strip():
+        raise OSError(f"adapter {provider} failed: {r.stderr.strip()}")
+    (folder / "launch.sh").write_text(r.stdout)
+    # an interactive claude is not given the id, so the ledger must not name it
+    carried = session if provider == "claude" and session in r.stdout else ""
+    return ["bash", str(folder / "launch.sh")], carried
+
+
+def ledger(fdir, n, held, spec, session_id, in_session):
+    """The row of flowy-spawn (ADR 0007), with the same keys."""
+    kind, provider = held["action"]["kind"], spec.get("provider", "exec")
+    # the launcher's CODEX_HOME is not forwarded to a session, so name the default root: the reader of the cost
+    # may have another CODEX_HOME, and it still falls back to that one
+    home = os.environ.get("HOME", "")
+    codex = os.path.join(home, ".codex") if in_session else os.environ.get("CODEX_HOME", "")
+    roots = {"codex": codex, "agy": home}
+    brief = (held["folder"] / "brief.md").read_bytes().rstrip(b"\n")
     row = {"spawn": held["spawn"], "name": spec.get("name", kind), "step": kind, "role": spec.get("role", kind),
            "provider": provider, "model": spec.get("model", ""), "started": int(time.time()), "cwd": spec["cwd"],
-           "brief_sha256": hashlib.sha256(brief.read_bytes().rstrip(b"\n")).hexdigest(), "log_root": log_root}
+           "brief_sha256": hashlib.sha256(brief).hexdigest(), "log_root": roots.get(provider, "")}
     if session_id:
         row["session_id"] = session_id
-    with open(task_dir / ".run" / "sessions.jsonl", "a") as f:
+    with open(fdir / "tasks" / n / ".run" / "sessions.jsonl", "a") as f:
         f.write(json.dumps(row) + "\n")
-    return command, env
+
+
+def tick_log(fdir, n, text):
+    """One line in the task's tick.log; never fails the launcher."""
+    try:
+        with open(fdir / "tasks" / n / ".run" / "tick.log", "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} flowy-action: {flowy_events.one_line(text)}\n")
+    except OSError as exc:
+        print(f"flowy-action: cannot write tick.log: {exc}", file=sys.stderr)
+
+
+class Wrapper:
+    """The wrapper of one action. `pid` and `started` come from its proc.json; `popen` is set only when the
+    launcher started it as its child, so that the launcher reaps it."""
+
+    def __init__(self, folder, nonce, popen=None):
+        self.folder, self.nonce, self.popen = folder, nonce, popen
+        self.pid = popen.pid if popen else None
+        self.started = None
+        self.fd = None  # the write end of the FIFO, open from `go` to `stop_group`
+
+    def ended(self):
+        """True once the leader is gone. A child is only seen, not reaped, so its pid and group stay ours."""
+        if self.popen:
+            return has_exited(self.popen.pid)
+        return self.pid is not None and not leader_alive(self.folder)
+
+
+def new_launch(folder):
+    """A new nonce and the FIFO; returns the nonce."""
+    nonce = secrets.token_hex(8)
+    write_atomic(folder / "nonce", nonce)  # a wrapper of an older launch finds another one here and ends
+    try:
+        os.mkfifo(folder / "go", 0o600)
+    except FileExistsError:
+        if not stat.S_ISFIFO(os.lstat(folder / "go").st_mode):
+            raise
+        # a wrapper of an abandoned launch may hold the old one open and would read our `go`
+        os.unlink(folder / "go")
+        os.mkfifo(folder / "go", 0o600)
+    return nonce
+
+
+def wrapper_line(folder, nonce, command):
+    return [sys.executable, "-I", str(BIN / "flowy-action"), "_wrap", str(folder), nonce, *command]
 
 
 def start_wrapper(folder, command, env, cwd):
-    """The wrapper, leader of a new group; it starts the command only after `go`."""
+    """The wrapper, leader of a new group; it starts the command only after `go <nonce>` through the FIFO."""
+    nonce = new_launch(folder)
     with open(folder / "output.log", "ab") as log:
-        return subprocess.Popen([sys.executable, "-I", str(BIN / "flowy-action"), "_wrap", str(folder), *command],
-                                stdin=subprocess.PIPE, stdout=log, stderr=log, cwd=cwd, env=env,
-                                start_new_session=True)
+        popen = subprocess.Popen(wrapper_line(folder, nonce, command), stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd=cwd, env=env,
+                                 start_new_session=True)
+    return Wrapper(folder, nonce, popen)
+
+
+def start_session(fdir, n, held, spec, command, env):
+    """The wrapper as the command of a new agterm session and the record of session.json; None, with the
+    reason in tick.log, when there is no session (one that was made anyway is closed)."""
+    folder, log = held["folder"], lambda text: tick_log(fdir, n, text)
+    name = session_name(fdir.name, n, held["attempt"], held["action"]["kind"])
+    # only what the agent needs; the new session has its own session and pane ids
+    variables = {key: value for key, value in env.items()
+                 if key in ("PATH", "HOME", "FLOWY_WS", "FLOWY_TASK_DIR", "FLOWY_STEP", "FLOWY_SPAWN",
+                            "FLOWY_AGENT_SESSION", "FLOWY_STATE_HOOK", "FLOWY_RESULT")
+                 or key.startswith("AGTERM_")
+                 and key not in ("AGTERM_SESSION_ID", "AGTERM_PANE_ID", "AGTERM_PANE", "AGTERM_WORKSPACE_ID")}
+    window = os.environ.get("AGTERM_WINDOW_ID", "")
+    record = None
+    try:
+        nonce = new_launch(folder)
+        # parallel actions of one kind share the name: those listed now are never closed by it
+        others = [sid for sid, listed in sessions(window).items() if listed == name]
+        marker = {"name": name, "id": None, "closed": False, "window": window, "others": others}
+        write_session(folder, marker)
+        record = marker  # only now can a session of ours exist
+        line = session_command(variables, wrapper_line(folder, nonce, command))
+        record["id"] = session_new(name, spec["cwd"], line, window)
+        write_session(folder, record)
+    except (OSError, ValueError) as exc:
+        log(f"no agterm session, running as a child: {exc}")
+        close_session(folder, record, log)
+        return None
+    return Wrapper(folder, nonce), record
 
 
 def wait_ready(wrapper, folder):
-    """True once proc.json exists. `go` is sent only then, so a missing proc.json proves no agent started."""
+    """True once the wrapper of this launch has written proc.json. `go` is sent only then, so a missing
+    proc.json proves no agent started."""
     end = time.monotonic() + READY_WAIT
-    while not (folder / "proc.json").exists():
-        if has_exited(wrapper.pid) or time.monotonic() >= end:
+    while True:
+        record = process_record(folder)
+        if record and record.get("nonce") == wrapper.nonce:
+            wrapper.pid, wrapper.started = record["pid"], record.get("started")
+            return True
+        if wrapper.ended() or time.monotonic() >= end:
             return False
         time.sleep(0.02)
-    return True
 
 
 def go(wrapper):
+    """Open the write end of the FIFO (the wrapper opened its read end before proc.json) and send the nonce."""
+    end = time.monotonic() + 5
+    while True:
+        try:
+            wrapper.fd = os.open(wrapper.folder / "go", os.O_WRONLY | os.O_NONBLOCK)
+            break
+        except OSError as exc:
+            if exc.errno != errno.ENXIO or wrapper.ended() or time.monotonic() >= end:
+                return  # the wrapper is gone: watch sees it
+            time.sleep(0.02)
     try:
-        wrapper.stdin.write(b"go\n")
-        wrapper.stdin.flush()
+        os.write(wrapper.fd, f"go {wrapper.nonce}\n".encode())
     except OSError:
-        pass  # the wrapper is gone: watch sees it
+        pass
 
 
-def wrap(folder, command):
-    """Lead the group: record who we are, wait for go, run the command, stay until the group is stopped."""
-    # a handler, not SIG_IGN, which the command would inherit
-    signal.signal(signal.SIGTERM, lambda *_: None)
-    pid = os.getpid()
-    write_atomic(folder / "proc.json", json.dumps({"pid": pid, "boot": boot_id(), "started": start_time(pid)}))
-    if sys.stdin.buffer.readline().strip() != b"go":
+def fifo_wait():
+    try:
+        return float(os.environ.get("FLOWY_ACTION_FIFO_WAIT", READY_WAIT))
+    except ValueError:
+        return float(READY_WAIT)
+
+
+def wrap(folder, nonce, command):
+    """Lead the group: open the FIFO, record who we are, wait for `go <nonce>`, run the command, stay until the
+    launcher closes the FIFO or the group is told to stop."""
+    try:
+        if (folder / "nonce").read_text().strip() != nonce:
+            return  # a late wrapper of an abandoned launch touches neither the FIFO nor proc.json
+    except OSError:
         return
+    stopping = threading.Event()
+    # handlers, not SIG_IGN, which the command would inherit
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT):
+        signal.signal(sig, lambda *_: stopping.set())
+    fifo = os.open(folder / "go", os.O_RDONLY | os.O_NONBLOCK)
+    pid = os.getpid()
+    write_atomic(folder / "proc.json", json.dumps({"pid": pid, "boot": boot_id(), "started": start_time(pid),
+                                                   "nonce": nonce}))
+    line, end = b"", time.monotonic() + fifo_wait()
+    while b"\n" not in line and not stopping.is_set() and time.monotonic() < end:
+        try:
+            line += os.read(fifo, 256)  # b"" without a writer, and again after it closed
+        except BlockingIOError:
+            pass
+        time.sleep(0.02)
+    if line.partition(b"\n")[0].strip() != f"go {nonce}".encode() or stopping.is_set():
+        return  # nothing was started, so there is no group to stop
+    if os.getpgrp() != pid:
+        os.setpgid(0, 0)
+        foreground()
     waiter = None
     try:
-        child = subprocess.Popen(command, stdin=subprocess.DEVNULL)
+        child = subprocess.Popen(command)  # the stdin of the wrapper: a pty, or /dev/null for a child launch
     except (OSError, ValueError) as exc:
         print(f"flowy-action: cannot start: {exc}", file=sys.stderr, flush=True)
         write_atomic(folder / "exit", "127\n")
@@ -211,7 +342,30 @@ def wrap(folder, command):
 
         waiter = threading.Thread(target=report, daemon=True)
         waiter.start()
-    sys.stdin.buffer.read()  # ends only when the launcher is dead
+    while not stopping.is_set():
+        try:
+            if os.read(fifo, 256) == b"":  # the launcher closed it (or died)
+                break
+        except BlockingIOError:
+            pass
+        time.sleep(0.05)
+    stop_own_group(waiter)
+
+
+def foreground():
+    """Make our new group the foreground group of the terminal on stdin, or the command stops at its first read."""
+    if not os.isatty(0):
+        return
+    old = signal.signal(signal.SIGTTOU, signal.SIG_IGN)  # tcsetpgrp from a background group raises it
+    try:
+        os.tcsetpgrp(0, os.getpgrp())
+    except OSError:
+        pass  # not our controlling terminal
+    finally:
+        signal.signal(signal.SIGTTOU, old)  # restored: the command does not inherit the ignore
+
+
+def stop_own_group(waiter):
     signal_group(os.getpgrp(), signal.SIGTERM)
     if waiter:
         waiter.join(STOP_WAIT)
@@ -261,7 +415,7 @@ def watch(fdir, n, held, wrapper, result, grace):
     grace_end, next_open = None, 0
     while True:
         result.poll()
-        if (held["folder"] / "exit").exists() or has_exited(wrapper.pid):
+        if (held["folder"] / "exit").exists() or wrapper.ended():
             result.poll()  # it may have been written just before the exit
             return "done"
         now = time.monotonic()
@@ -279,17 +433,20 @@ def watch(fdir, n, held, wrapper, result, grace):
 
 
 def stop_group(wrapper, folder):
-    """TERM, up to 5 seconds for the command to end, KILL; only then is the leader reaped."""
-    if signal_group(wrapper.pid, signal.SIGTERM):
-        end = time.monotonic() + STOP_WAIT
-        while time.monotonic() < end and not (folder / "exit").exists() and signal_group(wrapper.pid, 0):
-            time.sleep(0.05)
-        signal_group(wrapper.pid, signal.SIGKILL)
-    wrapper.wait()
+    """TERM, up to 5 seconds for the command to end, KILL; only then is the leader reaped, and the FIFO closed."""
     try:
-        wrapper.stdin.close()
-    except OSError:
-        pass
+        pgid = wrapper.pid
+        if pgid and (wrapper.popen or group_state(folder) == "ours") and signal_group(pgid, signal.SIGTERM):
+            end = time.monotonic() + STOP_WAIT
+            while time.monotonic() < end and not (folder / "exit").exists() and signal_group(pgid, 0):
+                time.sleep(0.05)
+            signal_group(pgid, signal.SIGKILL)
+        if wrapper.popen:
+            wrapper.popen.wait()
+    finally:
+        if wrapper.fd is not None:
+            os.close(wrapper.fd)
+            wrapper.fd = None
 
 
 def envelope(fdir, n, held, type_, data):
@@ -342,6 +499,24 @@ def record(fdir, n, held, type_, data, extra=None):
     return 1
 
 
+def start_agent(fdir, n, held, spec):
+    """Start the wrapper, in a session when the spec asks for one; returns it and the session record."""
+    env = prepare(fdir, n, held, spec)
+    started = None
+    if spec["agterm"]:
+        command, session_id = launch_line(held, spec, env, headless=False)
+        started = start_session(fdir, n, held, spec, command, env)
+    if not started:
+        command, session_id = launch_line(held, spec, env, headless=True)
+    try:
+        ledger(fdir, n, held, spec, session_id, bool(started))  # before `go`, so before the agent runs
+        return started or (start_wrapper(held["folder"], command, env, spec["cwd"]), None)
+    except BaseException:
+        if started:
+            close_session(held["folder"], started[1], lambda text: tick_log(fdir, n, text))
+        raise
+
+
 def run(fdir, n, action_id, spec_path):
     spec = load_spec(spec_path)
     held = claim(fdir, n, action_id, spec.get("name"))
@@ -349,17 +524,24 @@ def run(fdir, n, action_id, spec_path):
         print(held)
         return 0
     try:
-        command, env = prepare(fdir, n, held, spec)
-        wrapper = start_wrapper(held["folder"], command, env, spec["cwd"])
+        wrapper, session = start_agent(fdir, n, held, spec)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"flowy-action: cannot start: {exc}", file=sys.stderr)
         return record(fdir, n, held, "agent-exited", {"code": -1})
+    try:
+        return supervise(fdir, n, held, wrapper, spec["grace"])
+    finally:  # after the event is recorded: a hung agtermctl does not delay it
+        close_session(held["folder"], session, lambda text: tick_log(fdir, n, text))
+
+
+def supervise(fdir, n, held, wrapper, grace):
+    """Watch the started wrapper, stop its group and record the event; returns the exit status."""
     result = Result(fdir, n, held)
     try:
         end = "done"  # a wrapper that is not ready ran nothing
         if wait_ready(wrapper, held["folder"]):
             go(wrapper)
-            end = watch(fdir, n, held, wrapper, result, spec["grace"])
+            end = watch(fdir, n, held, wrapper, result, grace)
     finally:
         stop_group(wrapper, held["folder"])
     if end == "closed":
@@ -443,7 +625,10 @@ def repair(fdir, n, folder):
                 return 1
         return record(fdir, n, held, "agent-exited", {"code": exit_code(folder)}, {"recovered": True})
     finally:
-        os.close(fd)
+        try:
+            close_session(folder, read_session(folder), lambda text: tick_log(fdir, n, text))
+        finally:
+            os.close(fd)
 
 
 def recover(fdir, only=None):
@@ -468,8 +653,8 @@ def recover(fdir, only=None):
 
 
 def main(argv):
-    if len(argv) >= 3 and argv[0] == "_wrap":
-        wrap(pathlib.Path(argv[1]), argv[2:])
+    if len(argv) >= 4 and argv[0] == "_wrap":
+        wrap(pathlib.Path(argv[1]), argv[2], argv[3:])
         return 0
     recovering = argv[:1] == ["recover"] and len(argv) in (2, 3)
     if not recovering and (len(argv) != 6 or argv[0] != "run" or argv[4] != "--spec"):

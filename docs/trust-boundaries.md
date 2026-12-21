@@ -141,6 +141,8 @@ No session has a GitHub host in its network list, because a host is allowed for 
 - It runs with a clean environment and fixed program paths, ignores repo hooks and repo Git settings that start programs, and never runs code from the repo. Workspace commands (build, lint, tests) run inside the sandbox.
 - `agtermctl` is not available to agents directly, because it can type into the developer's terminal or the board. Scripts offer only spawn, message and close, for sessions of the same feature.
 
+**Actions of a flow.** With `FLOWY_RESULT` set (the agent of an action), `flowy-state` refuses `answer`, `flow-start`, `flow-continue`, `decide`, `done`, `need`, `task` and `wait`: the action only reports its result. This is a check of an environment variable, not a boundary. An agent that unsets the variable passes it, so it stops mistakes, not a hostile agent.
+
 **Subagents.** A subagent has its parent's sandbox.
 - The implementer, the validation fixer and the PR fixer have the same file and host limits as the coordinator row. The extra scripts a coordinator calls do not trust their caller, so sharing is safe for writes. The read-only GitHub command needs no approval, so a hook that checks `agent_type` refuses it for these subagents. Where that hook is missing, they can read GitHub text that was withheld from them; this is an accepted gap that doctor reports.
 - The PR fixer's main session therefore runs with the coordinator limits, not the orchestrator's.

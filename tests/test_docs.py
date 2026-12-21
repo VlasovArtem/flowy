@@ -119,6 +119,107 @@ class DocsTest(unittest.TestCase):
         self.assertIn("`tick`", doc)
         self.assertRegex(doc, r"[Dd]efault[^\n]{0,40}`model`|`model`[^\n]{0,40}default")
 
+    def test_docs_planning_waits(self):
+        text = SKILL.read_text()
+        asking = text[text.index("**Asking the developer.**"):text.index("Check `cost.md`")]
+        for needle in ("--reply board --poll", "flowy-state $F wait <id>", "124", "check-msg"):
+            self.assertIn(needle, asking)
+
+        runtime = (ROOT / "docs" / "runtime.md").read_text()
+        tick = runtime[runtime.index("\n## Tick"):runtime.index("\n## Board messages")]
+        for needle in ("agterm: true", "session.json", "flowy-state <F> wait", "--poll"):
+            self.assertIn(needle, tick)
+        refusals = [p for p in TRUST.read_text().split("\n\n") if "FLOWY_RESULT" in p]
+        self.assertTrue(any("`wait`" in p for p in refusals), "trust-boundaries.md: wait refusal missing")
+        cookbook = (ROOT / "cookbook" / "agterm" / "README.md").read_text()
+        for needle in ("action session", "--poll"):
+            self.assertIn(needle, cookbook)
+        self.assertRegex((ROOT / "README.md").read_text(), r"[Pp]olled")
+
+    def test_docs_tick_answer_paths(self):
+        text = SKILL.read_text()
+        step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]
+        bullet = next(l for l in step5.splitlines() if l.startswith("- A need `tq-<n>-<k>`"))
+        # the tick closes the need once it has recorded the answer, so `wait` may find none
+        for needle in ("wait: no need tq-", "the tick took the answer", "flowy tick <feature> --wait <n>",
+                       "any other exit 1", "cannot record", "2000 characters", "replacement"):
+            self.assertIn(needle, bullet)
+        # only agterm has a board to wait on
+        for needle in ("`flowy runtime` prints `agterm`", "core runtime", "AskUserQuestion"):
+            self.assertIn(needle, bullet)
+
+        runtime = (ROOT / "docs" / "runtime.md").read_text()
+        tick = runtime[runtime.index("\n## Tick"):runtime.index("\n## Board messages")]
+        for needle in ("wait: no need", "cannot record"):
+            self.assertIn(needle, tick)
+
+    def test_docs_polled_need_closed(self):
+        text = SKILL.read_text()
+        asking = text[text.index("**Asking the developer.**"):text.index("Check `cost.md`")]
+        planning = asking[asking.index("While planning"):asking.index("While coordinators run")]
+        for needle in ("as data", "`done <id>`"):
+            self.assertIn(needle, planning)
+
+    def test_docs_action_session_exceptions(self):
+        cookbook = (ROOT / "cookbook" / "agterm" / "README.md").read_text()
+        section = cookbook.partition("\n## Action sessions and board answers\n")[2].partition("\n## ")[0]
+        for needle in ("`openai`", "headless", "child process"):
+            self.assertIn(needle, section)
+
+    def test_docs_review_path_checked(self):
+        text = SKILL.read_text()
+        step3 = text[text.index("## 3. Plan"):text.index("## 4. Task files")]
+        board = step3[step3.index("- Board review"):step3.index("- `claude`: show a summary")]
+        for needle in ("--poll", "wait approve-plan", "reviewed <path>", "flowy-review-notes $F <path>",
+                       "inside the feature folder"):
+            self.assertIn(needle, board)
+
+    def test_docs_skill_tick_wait(self):
+        text = SKILL.read_text()
+        step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]
+        tick = step5[step5.index("Runner `tick`:"):step5.index("Every launch counts an attempt")]
+        for needle in ("flowy tick <feature> --wait <n>", "no `flowy-msg`", "answered on the board",
+                       "already has an answer"):
+            self.assertIn(needle, tick)
+        self.assertNotIn("flowy-msg read", tick)
+        self.assertNotIn("not answerable on the board", tick)
+
+    def test_docs_no_known_limit(self):
+        for doc in (ROOT / "docs" / "runtime.md", CONFIG_DOC, ROOT / "README.md",
+                    ROOT / "cookbook" / "agterm" / "README.md"):
+            text = doc.read_text()
+            self.assertNotIn("ignores `planning.runner`", text, doc.name)
+            self.assertNotIn("do not start a tick task from the board", text, doc.name)
+
+    def test_docs_pilot_record(self):
+        runtime = (ROOT / "docs" / "runtime.md").read_text()
+        tick = runtime[runtime.index("\n## Tick"):runtime.index("\n## Board messages")]
+        start = tick.find("`flaky-fifo-test`")
+        self.assertNotEqual(start, -1, "no pilot record for task flaky-fifo-test in the Tick section")
+        record = tick[tick.rfind("\n\n", 0, start):]
+        for name, pattern in (
+            ("cost", r"\$2\.10\b"),
+            ("cost source", r"cost\.md"),
+            ("sessions", r"\b27\b[^\n]{0,40}sessions|[Ss]essions[^\n]{0,10}\b27\b"),
+            ("session source", r"session\.json"),
+            ("questions answered from the board",
+             r"`tq-1-1`[^.\n]*`tq-1-2`[^.\n]*\banswered by the developer from the board Inbox\b"),
+            ("flowy-msg calls", r"`flowy-msg` calls for the task: 0(?!\.?\d)"),
+            ("CI", r"PR #438, CI green\b"),
+            ("not a clean run", r"[Nn]ot [^\n]{0,20}clean"),
+            ("known limits", r"[Kk]nown limits"),
+        ):
+            self.assertRegex(record, pattern, "pilot record: " + name)
+        limits = record[record.lower().index("known limits"):]
+        for name, pattern in (
+            ("answer lost on re-run", r"re-?run"),
+            ("module in Tests first", r"module"),
+            ("test before question", r"before (asking|the question)"),
+            ("free text questions", r"free[- ]text"),
+            ("action session environment", r"environment"),
+        ):
+            self.assertRegex(limits, pattern, "pilot known limit: " + name)
+
     def test_tick_runner_commands_work(self):
         text = SKILL.read_text()
         step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]
