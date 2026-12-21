@@ -2,14 +2,19 @@
 
 `agtermctl` is a fake on PATH: it logs its argv, keeps a session tree in a file and runs a session command with
 `sh -c` in a clean environment, as agterm would (not the launcher's)."""
+import fcntl
+import importlib.machinery
+import importlib.util
 import json
 import os
 import pathlib
 import shlex
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
+from unittest import mock
 
 from tests import test_flowy_action as run_tests
 from tests import test_flowy_action_recover as recover_tests
@@ -18,6 +23,14 @@ from tests.helpers import BIN, write
 
 sys.path.insert(0, str(BIN))
 import flowy_actions  # noqa: E402
+
+
+def load_launcher():
+    """bin/flowy-action as a module (it has no .py name)."""
+    loader = importlib.machinery.SourceFileLoader("flowy_action_bin", str(BIN / "flowy-action"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
 
 AGTERMCTL_STUB = r'''#!/usr/bin/env python3
 import json, os, pathlib, signal, subprocess, sys
@@ -48,6 +61,14 @@ if argv[:2] == ["session", "new"]:
     if mode == "fail":
         print("error: name-rejected-by-stub", file=sys.stderr)
         sys.exit(1)
+    if mode == "sibling":  # this launch makes nothing; a parallel one of the same name made its session meanwhile
+        sessions.append({"id": "S-SIB", "name": value("--name"), "pid": 0})
+        save()
+        print("error: name-rejected-by-stub", file=sys.stderr)
+        sys.exit(1)
+    if mode == "unwritable":  # session.json cannot be replaced once the session exists
+        os.remove(marker)
+        os.mkdir(marker)
     made = [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
     sid = "S-%d" % sum(r["argv"][:2] == ["session", "new"] for r in made)
     session = {"id": sid, "name": value("--name"), "pid": 0}
@@ -68,7 +89,13 @@ if argv[:2] == ["session", "new"]:
     save()
     print(json.dumps({"result": {"id": sid}}))
 elif argv[:2] == ["session", "close"]:
+    events = os.environ.get("STUB_EVENTS")
+    if events:
+        call["events"] = pathlib.Path(events).read_text() if os.path.exists(events) else ""
     log()
+    if os.environ.get("STUB_WINDOW_ERROR"):
+        print("error: " + os.environ["STUB_WINDOW_ERROR"], file=sys.stderr)
+        sys.exit(1)
     sid = value("--target")
     fails = root / "close-fails"
     left = int(fails.read_text()) if fails.exists() else 0
@@ -90,6 +117,9 @@ elif argv[:2] == ["session", "close"]:
     print(json.dumps({"result": {}}))
 elif argv[:1] == ["tree"]:
     log()
+    if os.environ.get("STUB_WINDOW_ERROR"):
+        print("error: " + os.environ["STUB_WINDOW_ERROR"], file=sys.stderr)
+        sys.exit(1)
     print(json.dumps({"result": {"tree": {"workspaces": [
         {"id": "W", "sessions": [{"id": s["id"], "name": s["name"]} for s in sessions]}]}}}))
 else:
@@ -529,3 +559,136 @@ class SessionTest(events.EventCase):
             code, err = seen["calls"][verb]
             self.assertEqual(code, 1, verb)
             self.assertIn("refused inside an action", err, verb)
+
+    def sibling(self, n, session, live=False):
+        """Another action folder of the task with a session.json; `live` holds its claim, as a launcher does."""
+        folder = self.adir(n, "sibling")
+        folder.mkdir(parents=True)
+        (folder / "claim.json").write_text("{}")
+        (folder / "session.json").write_text(json.dumps(session))
+        if live:
+            fd = os.open(folder / "claim.json", os.O_RDONLY)
+            self.addCleanup(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        return folder
+
+    def test_later_sibling_survives_fallback(self):
+        cases = {"its id is recorded": ("S-SIB", False), "still pending, launcher alive": (None, True)}
+        for n, (case, (sid, live)) in enumerate(cases.items(), 1):
+            n = str(n)
+            with self.subTest(case):
+                (self.stub / "calls.jsonl").unlink(missing_ok=True)
+                (self.stub / "tree.json").unlink(missing_ok=True)
+                aid = self.new_task(n)
+                self.sibling(n, {"name": self.name_of(n), "id": sid, "closed": False}, live)
+                p = self.launch(n, aid, self.session_fields(*self.done_steps()), env={"STUB_NEW": "sibling"})
+                self.assert_recorded(self.finish(p), n, aid, "branch-ready", {})
+                self.assertEqual(self.calls("session", "close"), [])
+                self.assertEqual([s["id"] for s in self.tree()], ["S-SIB"])
+                if live:
+                    self.assertIn("S-SIB", self.tick_log(n))
+                    self.assertIs(self.session_file(self.adir(n, aid))["closed"], False)
+
+    def test_later_sibling_survives_recover(self):
+        cases = {"its id is recorded": ("S-SIB", False), "still pending, launcher alive": (None, True)}
+        for n, (case, (sid, live)) in enumerate(cases.items(), 1):
+            n = str(n)
+            with self.subTest(case):
+                (self.stub / "calls.jsonl").unlink(missing_ok=True)
+                aid = self.new_task(n)
+                folder = self.dead_session(n, aid, {"name": "n", "id": None, "closed": False}, listed=False)
+                self.sibling(n, {"name": "n", "id": sid, "closed": not live}, live)
+                (self.stub / "tree.json").write_text(json.dumps([{"id": "S-SIB", "name": "n", "pid": 0}]))
+                self.recover(n)
+                self.assertEqual(self.calls("session", "close"), [])
+                self.assertEqual([s["id"] for s in self.tree()], ["S-SIB"])
+                if live:
+                    self.assertIn("S-SIB", self.tick_log(n))
+                    self.assertIs(self.session_file(folder)["closed"], False)
+
+    def test_event_recorded_before_close(self):
+        aid = self.new_task("1")
+        p = self.launch("1", aid, self.session_fields(*self.done_steps(), grace=0),
+                        env={"STUB_EVENTS": str(self.dir / "events.jsonl")})
+        self.assert_recorded(self.finish(p), "1", aid, "branch-ready", {})
+        [close] = self.calls("session", "close")
+        self.assertIn(self.event_of("1", aid)["id"], close["events"])
+
+    def test_agtermctl_timeouts(self):
+        done = subprocess.CompletedProcess([], 0, json.dumps({"result": {"id": "S-1", "tree": {"workspaces": []}}}), "")
+        with mock.patch.object(flowy_actions.subprocess, "run", return_value=done) as run:
+            flowy_actions.sessions("")
+            self.assertEqual(run.call_args.kwargs["timeout"], 5)
+            flowy_actions.close_one("S-1", "")
+            self.assertEqual(run.call_args.kwargs["timeout"], 5)
+            flowy_actions.session_new("n", "/", "true", "")
+            self.assertEqual(run.call_args.kwargs["timeout"], 20)
+
+    def test_window_gone_or_not_open(self):
+        for n, (error, closed) in enumerate((("no such window: WIN-1", True), ("window not open: WIN-1", False)), 1):
+            n = str(n)
+            for i, sid in enumerate(("S-7", None)):
+                with self.subTest(error, sid=sid):
+                    task = str(int(n) * 2 - i)
+                    aid = self.new_task(task)
+                    folder = self.dead_session(task, aid, {"name": "n", "id": sid, "closed": False, "window": "WIN-1"})
+                    self.env["STUB_WINDOW_ERROR"] = error
+                    self.recover(task)
+                    del self.env["STUB_WINDOW_ERROR"]
+                    self.assertIs(self.session_file(folder)["closed"], closed)
+                    self.assertEqual("not closed" in self.tick_log(task), not closed)
+
+    def test_pane_and_workspace_not_forwarded(self):
+        aid = self.new_task("1")
+        env = {"AGTERM_PANE": "right", "AGTERM_WORKSPACE_ID": "WS-9", "AGTERM_ENABLED": "1"}
+        self.assert_recorded(self.finish(self.launch("1", aid, self.session_fields(*self.done_steps()), env=env)),
+                             "1", aid, "branch-ready", {})
+        [new] = self.calls("session", "new")
+        words = shlex.split(self.option(new, "--command"))
+        keys = [w.partition("=")[0] for w in words[1:words.index("_wrap")]]
+        self.assertIn("AGTERM_ENABLED", keys)
+        self.assertNotIn("AGTERM_PANE", keys)
+        self.assertNotIn("AGTERM_WORKSPACE_ID", keys)
+
+    def test_codex_log_root_in_session(self):
+        aid = self.new_task("1")
+        write(self.bin, "codex", CLAUDE).chmod(0o755)
+        fields = self.brief_fields("Do the BRANCH job.\n", provider="codex") | {"agterm": True}
+        env = {"CODEX_HOME": str(self.tmp / "codex-account")}
+        self.assert_recorded(self.finish(self.launch("1", aid, fields, env=env)), "1", aid, "branch-ready", {})
+        [row] = (self.dir / "tasks" / "1" / ".run" / "sessions.jsonl").read_text().splitlines()
+        self.assertEqual(json.loads(row)["log_root"], os.path.join(self.env["HOME"], ".codex"))
+
+    def test_unwritable_session_json(self):
+        aid = self.new_task("1")
+        folder = self.adir("1", aid)
+        fields = self.session_fields(["append", self.path("ran")], *self.done_steps())
+        p = self.launch("1", aid, fields, env={"STUB_NEW": "unwritable",
+                                               "STUB_SESSION_JSON": str(folder / "session.json")})
+        self.assert_recorded(self.finish(p), "1", aid, "branch-ready", {})
+        self.assertEqual([self.target(c) for c in self.calls("session", "close")], ["S-1"])
+        self.assertEqual(self.tree(), [])
+        self.assertEqual(self.path("ran").read_text(), "run\n")
+        self.assertEqual(len(self.events_of("1")), 1)
+        log = self.tick_log()
+        self.assertIn("running as a child", log)
+        self.assertIn("session S-1 closed, but session.json was not saved", log)
+        self.assertNotIn("not closed", log)
+        with self.subTest("no marker: no session was made, so none is reported"):
+            (self.stub / "calls.jsonl").unlink(missing_ok=True)
+            aid = self.new_task("2")
+            (self.adir("2", aid) / "session.json").mkdir(parents=True)
+            p = self.launch("2", aid, self.session_fields(*self.done_steps()))
+            self.assert_recorded(self.finish(p), "2", aid, "branch-ready", {})
+            self.assertEqual(self.calls("session", "new"), [])
+            self.assertEqual(self.calls("session", "close"), [])
+            self.assertNotIn("not closed", self.tick_log("2"))
+
+    def test_new_launch_replaces_the_fifo(self):
+        launcher = load_launcher()
+        launcher.new_launch(self.tmp)
+        fd = os.open(self.tmp / "go", os.O_RDONLY | os.O_NONBLOCK)  # the wrapper of an abandoned launch
+        self.addCleanup(os.close, fd)
+        launcher.new_launch(self.tmp)
+        self.assertTrue(stat.S_ISFIFO(os.lstat(self.tmp / "go").st_mode))
+        self.assertNotEqual(os.fstat(fd).st_ino, os.lstat(self.tmp / "go").st_ino)

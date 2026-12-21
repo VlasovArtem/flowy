@@ -11,6 +11,7 @@
       claimed one whose launcher is gone it stops the process and, when the action is still open and has no
       event, records its result or `agent-exited` with `recovered: true` (`RECORDED`); else `STOPPED` when
       there was a process. `UNPROVEN <n> <action> pgid=<id>`: a group without its leader is left alone, exit 1.
+      In every case it also closes the action's agterm session when session.json does not mark it closed.
 
 The spec is a JSON object, written by the caller outside .run/actions: either `argv`, or `provider`, `model`,
 `effort`, `brief` (a file) and `allow` (claude only); both take `cwd`, `grace` (0-600 s), `role`, `name` and `agterm` (bool: run the
@@ -159,8 +160,11 @@ def launch_line(held, spec, env, headless):
 def ledger(fdir, n, held, spec, session_id, in_session):
     """The row of flowy-spawn (ADR 0007), with the same keys."""
     kind, provider = held["action"]["kind"], spec.get("provider", "exec")
-    # a session does not get CODEX_HOME, so its logs are below the default root
-    roots = {"codex": "" if in_session else os.environ.get("CODEX_HOME", ""), "agy": os.environ.get("HOME", "")}
+    # the launcher's CODEX_HOME is not forwarded to a session, so name the default root: the reader of the cost
+    # may have another CODEX_HOME, and it still falls back to that one
+    home = os.environ.get("HOME", "")
+    codex = os.path.join(home, ".codex") if in_session else os.environ.get("CODEX_HOME", "")
+    roots = {"codex": codex, "agy": home}
     brief = (held["folder"] / "brief.md").read_bytes().rstrip(b"\n")
     row = {"spawn": held["spawn"], "name": spec.get("name", kind), "step": kind, "role": spec.get("role", kind),
            "provider": provider, "model": spec.get("model", ""), "started": int(time.time()), "cwd": spec["cwd"],
@@ -206,6 +210,9 @@ def new_launch(folder):
     except FileExistsError:
         if not stat.S_ISFIFO(os.lstat(folder / "go").st_mode):
             raise
+        # a wrapper of an abandoned launch may hold the old one open and would read our `go`
+        os.unlink(folder / "go")
+        os.mkfifo(folder / "go", 0o600)
     return nonce
 
 
@@ -231,15 +238,17 @@ def start_session(fdir, n, held, spec, command, env):
     variables = {key: value for key, value in env.items()
                  if key in ("PATH", "HOME", "FLOWY_WS", "FLOWY_TASK_DIR", "FLOWY_STEP", "FLOWY_SPAWN",
                             "FLOWY_AGENT_SESSION", "FLOWY_STATE_HOOK", "FLOWY_RESULT")
-                 or key.startswith("AGTERM_") and key not in ("AGTERM_SESSION_ID", "AGTERM_PANE_ID")}
+                 or key.startswith("AGTERM_")
+                 and key not in ("AGTERM_SESSION_ID", "AGTERM_PANE_ID", "AGTERM_PANE", "AGTERM_WORKSPACE_ID")}
     window = os.environ.get("AGTERM_WINDOW_ID", "")
     record = None
     try:
         nonce = new_launch(folder)
         # parallel actions of one kind share the name: those listed now are never closed by it
         others = [sid for sid, listed in sessions(window).items() if listed == name]
-        record = {"name": name, "id": None, "closed": False, "window": window, "others": others}
-        write_session(folder, record)
+        marker = {"name": name, "id": None, "closed": False, "window": window, "others": others}
+        write_session(folder, marker)
+        record = marker  # only now can a session of ours exist
         line = session_command(variables, wrapper_line(folder, nonce, command))
         record["id"] = session_new(name, spec["cwd"], line, window)
         write_session(folder, record)
@@ -519,17 +528,22 @@ def run(fdir, n, action_id, spec_path):
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"flowy-action: cannot start: {exc}", file=sys.stderr)
         return record(fdir, n, held, "agent-exited", {"code": -1})
+    try:
+        return supervise(fdir, n, held, wrapper, spec["grace"])
+    finally:  # after the event is recorded: a hung agtermctl does not delay it
+        close_session(held["folder"], session, lambda text: tick_log(fdir, n, text))
+
+
+def supervise(fdir, n, held, wrapper, grace):
+    """Watch the started wrapper, stop its group and record the event; returns the exit status."""
     result = Result(fdir, n, held)
     try:
         end = "done"  # a wrapper that is not ready ran nothing
         if wait_ready(wrapper, held["folder"]):
             go(wrapper)
-            end = watch(fdir, n, held, wrapper, result, spec["grace"])
+            end = watch(fdir, n, held, wrapper, result, grace)
     finally:
-        try:
-            stop_group(wrapper, held["folder"])
-        finally:
-            close_session(held["folder"], session, lambda text: tick_log(fdir, n, text))
+        stop_group(wrapper, held["folder"])
     if end == "closed":
         print("STOPPED")
         return 0
