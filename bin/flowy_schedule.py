@@ -24,7 +24,8 @@ def is_tick_task(task, runner):
 def open_claim(task, runner):
     """The task's `run` while it is an open claim (attempt above the task's, not refused), else None."""
     run = task.get("run")
-    if not is_tick_task(task, runner) or not isinstance(run, dict) or run.get("refused"):
+    if (not is_tick_task(task, runner) or task.get("stage") in TERMINAL or not isinstance(run, dict)
+            or run.get("refused")):
         return None
     attempt = run.get("attempt")
     if type(attempt) is int and attempt > (task.get("attempt") or 0):
@@ -33,10 +34,13 @@ def open_claim(task, runner):
 
 
 def running(tasks, runner, live):
-    """Numbers of the running tasks: a tick flow that has not ended, an open claim, a live model coordinator."""
+    """Numbers of the running tasks: a tick flow that has not ended, an open claim, a live model coordinator.
+
+    A key that is not a whole number (`3a`) stays a string, after the numbers; `live` may hold it as such.
+    """
     out = []
-    for key in sorted(tasks, key=int):
-        task, n = tasks[key], int(key)
+    for key in sorted(tasks, key=lambda k: (not str(k).isdigit(), int(k) if str(k).isdigit() else 0, str(k))):
+        task, n = tasks[key], (int(key) if str(key).isdigit() else key)
         if task.get("stage") in TERMINAL:
             continue
         if is_tick_task(task, runner):
@@ -70,12 +74,19 @@ def _saw_stop(request, task):
 
 
 def plan(state, order, deps, runner, cap, live, auto=True):
-    """{picks: [{task, mode, request, attempt}], close: [request ids], refuse: [...], waiting: {request: why}}."""
+    """{picks: [{task, mode, request, attempt}], close: [request ids], refuse: [...], waiting: {request: why}}.
+
+    Input contract: `order` (plan order), the keys and values of `deps` ({n: [n]}) and `live` hold int task
+    numbers, while `state["tasks"]` is keyed by strings. A task missing from `deps` has no dependencies, so a
+    string-keyed `deps` silently means none. Tasks with a non-numeric key are never picked; they only count
+    toward the cap (a model task by its string key in `live`). `auto=False` picks only requested tasks and
+    open claims.
+    """
     out = {"picks": [], "close": [], "refuse": [], "waiting": {}}
     tasks = state.get("tasks") or {}
     if state.get("stage") in ("closed", "released"):
         return out
-    ticks = {int(k): t for k, t in tasks.items() if is_tick_task(t, runner)}
+    ticks = {int(k): t for k, t in tasks.items() if str(k).isdigit() and is_tick_task(t, runner)}
     if not ticks:
         return out
     approval = any(n.get("id") in APPROVAL_NEEDS for n in state.get("needs") or [])
@@ -128,14 +139,16 @@ def plan(state, order, deps, runner, cap, live, auto=True):
         refuse = None
         if stage in TERMINAL:
             refuse = (f"the task is {stage}", False)
+        elif stage == "failed" and CLOSED_NOTE_RE.fullmatch(str(task.get("note") or "")):
+            refuse = (task["note"], True)  # before the done flow: sync's note must stay
         elif flow and flow.get("step") == "done":
             refuse = ("the flow is done", False)
-        elif stage == "failed" and CLOSED_NOTE_RE.fullmatch(str(task.get("note") or "")):
-            refuse = (task["note"], True)
         if refuse:
             out["refuse"].append({"request": rid, "task": n, "reason": refuse[0], "keep_note": refuse[1]})
         elif _stopped(task) and not claim and n not in picked and _saw_stop(request, task):
-            if used >= cap:
+            if approval and stage == "todo":
+                out["waiting"][rid] = "waits for the plan approval"
+            elif used >= cap:
                 out["waiting"][rid] = queued
             else:
                 pick(n, "continue", rid, attempt + 1)
