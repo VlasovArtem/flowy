@@ -13,7 +13,7 @@ Commands: use only the ones from the workspace, `~/git/flowy/bin/flowy ws comman
 
 Test-first:
 1. Stubs first when the tests reference symbols that do not exist: correct signatures returning zero values or a "not implemented" error, so the tests compile.
-2. Write every row of "Tests first" (the plan's test names exactly), with assertions on values, not just "no error", and the failure paths the rows list.
+2. Write every row of "Tests first" (the plan's test names exactly), with assertions on values, not just "no error", and the failure paths the rows list. An `extend` row adds a case to the named test and keeps its existing expectations; a `replace` row also deletes the old test. Add no test that the table does not list. (A review finding fixed test-first may add one; extend an existing test when one fits.)
 3. The tests must fail on an assertion or "not implemented", never on a compile, import or setup error.
 4. Then the minimum code to make them pass, following "Steps".
 

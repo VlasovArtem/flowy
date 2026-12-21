@@ -31,7 +31,7 @@ On a continue (a `Continue:` block near the end of this brief), after phase 1 go
 
 ## 3. RED
 1. `WRITE-TESTS` → wait for `TESTS-WRITTEN files=...`.
-2. Check against the plan's "Tests first" table: every row present, names match, no implementation beyond stubs. Wrong → `FIX-TESTS <what>`.
+2. Check against the plan's "Tests first" table: every row present, names match, its Action followed, no test beyond the table, no implementation beyond stubs. Wrong → `FIX-TESTS <what>`.
 3. `~/git/flowy/bin/flowy-task-step red --task-dir {{TASK_DIR}} --repo <this session's working directory> [--kind integration] <touched pkgs>` (run it once per kind that has rows in the table). It prints one line:
    - `RED-OK` → RED is valid.
    - `RED-INVALID <reason>` → send the printed reason and details to the implementer as `FIX-TESTS` (a package aborted by panic: stubs must return errors, never panic).

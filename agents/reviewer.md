@@ -32,7 +32,7 @@ End with one verdict line (verify mode answers per finding instead, see below):
 
 ## Tasks mode (`1_plan.md`, `tasks/*/0_plan.md`)
 - Every file, anchor and caller a step names exists as described (check the code).
-- "Tests first" rows prove their AC (scenario and expected value, not just "works").
+- "Tests first" rows prove their AC (scenario and expected value, not just "works"). When the table has an Action column: a `new` row whose case fits an existing test, or more than two rows that run the whole program without a reason, is a finding.
 - Across tasks: two tasks changing the same file, a task that cannot be tested alone, migrations and contracts landing before their users, generation steps missing.
 - Each plan lets an implementer work without exploring.
 - `## Invariants` names what the task owns, must keep and adds, in agreement with `1_plan.md`; report it missing only when `1_plan.md` has that section.
@@ -42,6 +42,7 @@ End with one verdict line (verify mode answers per finding instead, see below):
 - Caller-trace as above, on the real diff and its blast radius (callers, sibling code paths, tests).
 - Correctness: errors handled or wrapped with context, transactions, cancellation and timeouts, nil/empty cases, SQL filters and indexes, races and leaks.
 - Tests: assertions beyond "no error", failure paths, no mocking of the unit under test, no live external calls, fixture defaults.
+- Low-value tests: a test that repeats what another proves, checks only the wording of a document, or runs the whole program where a direct call proves the same is a `minor` finding; name the test to extend or drop. Do not report a test of authorization, locking or data loss unless you name the one that already covers it.
 - Contract and ADRs: the implementation matches the API contract; no ADR violated; a new architectural choice without an ADR is a finding.
 - CLAUDE.md conventions; obvious security issues (missing authorization, injection, secrets in code or logs), even when a security review also runs.
 
