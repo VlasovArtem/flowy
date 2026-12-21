@@ -148,7 +148,7 @@ RAISED: two paths
         new = f"{name} | {'integration' if row == 2 else 'unit'} | s | e |"
         write(self.feat, "tasks/1/0_plan.md", task.replace(old + kind, new))
         rc, out = self.analyze()
-        return rc, out, [line for line in out if line.startswith("FAIL ")]
+        return rc, out, [line for line in out if line.startswith("FAIL task ")]
 
     def assert_one_row_refused(self, rc, out, failed, name):
         self.assertEqual(rc, 1, out)

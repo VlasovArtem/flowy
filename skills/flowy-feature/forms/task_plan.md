@@ -21,6 +21,7 @@ One literal repo-relative file path per row, in backticks when it has a space; n
 
 ## Tests first
 Every AC of this task maps to at least one row (`flowy-analyze` checks it). Write these before the code; they must fail on assertions first.
+Each row names one test: `module.Class.test_name` for Python, `pkg.TestName` or `pkg.TestName/sub` for Go, never a module, file or class (`flowy-analyze` refuses it).
 | # | AC | Test (package.Name/sub) | Kind | Scenario | Expected |
 |---|---|---|---|---|---|
 

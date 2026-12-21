@@ -42,6 +42,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0036](0036-exclude-slowest-test-files.md) | Leave the slowest test files out of the default run | Accepted | quality |
 | [0037](0037-feature-branch-threshold-and-early-feature-pr.md) | Make a feature branch only for three or more tasks, and open its PR at the first task merge | Accepted | structure |
 | [0038](0038-tick-actions-in-agterm-sessions-and-polled-answers.md) | Run tick actions in agterm sessions and deliver board answers by state | Accepted | structure |
+| [0039](0039-stop-when-red-repeats-missing-tests.md) | Stop a tick flow when red repeats the same missing tests | Accepted | structure |
 
 ## Cost levers, by expected effect
 

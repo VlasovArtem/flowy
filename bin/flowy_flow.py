@@ -93,7 +93,7 @@ def check(task, config):
     _named(isinstance(task, dict), "task", "not an object")
     _named(isinstance(task.get("retries", {}), dict), "task.retries", "not an object")
     _named(isinstance(task.get("continuation"), (dict, type(None))), "task.continuation", "not an object")
-    for key in ("failures", "findings", "prior", "unresolved", "queued", "resolutions"):
+    for key in ("failures", "findings", "prior", "unresolved", "queued", "resolutions", "missing_tests"):
         _named(isinstance(task.get(key, []), list), f"task.{key}", "not a list")
     try:
         event = {"v": "1.1", "type": "claim-next", "id": "check", "action": "claim-next", "ts": "check",
@@ -130,6 +130,7 @@ def resume(flow, before, attempt, event_id, config):
         if len(task["open"]) > config["max_actions"]:
             raise ValueError("more open actions than the action limit")
         actions = [dict(a, id=f"{event_id}.{i}", status="pending") for i, a in enumerate(task["open"])]
+        task.pop("missing_tests", None)
         task.update(attempt=attempt, open=actions, count=len(actions), validation=0, round=0, retries={})
         return task, deepcopy(actions)
     except (KeyError, TypeError, AttributeError) as exc:
@@ -240,6 +241,8 @@ def _advance(t, event, cfg):
             t.update(continuation=None, question=None)
             if decision == "valid":
                 return one("commit-tests")
+            if "missing_tests" in t:
+                t["missing_tests"] = []
             return one("tests", reason=data["reason"])
         if question == "test-change" and decision in ("allow", "refuse"):
             return resume(decision)
@@ -259,6 +262,15 @@ def _advance(t, event, cfg):
     if pair in direct:
         return one(direct[pair])
     if pair == ("red", "red-invalid"):
+        missing = data.get("missing", [])
+        _require(isinstance(missing, list) and all(map(_text, missing)))
+        if missing and set(missing) == set(t.get("missing_tests", [])):
+            more = f" and {len(missing) - 10} more" if len(missing) > 10 else ""
+            names = ", ".join(name[:150] for name in missing[:10])
+            return stop(f"red reports the same missing tests again: {names}{more}; "
+                        'check their rows in "Tests first" of 0_plan.md')
+        if missing or "missing_tests" in t:
+            t["missing_tests"] = missing
         return one("tests", reason=data["reason"])
     if pair == ("generate", "generated"):
         return validate()
