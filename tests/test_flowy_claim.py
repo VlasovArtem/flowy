@@ -294,14 +294,14 @@ class ClaimTest(unittest.TestCase):
         flow = {"attempt": 1, "step": "run", "open": [], "count": 0}
         self.put(tasks={"1": todo(), "2": {"stage": "implementation", "runner": "tick", "attempt": 1, "flow": flow}},
                  requests=[{"id": "r1", "kind": "start-task", "payload": {"task": 2}, "status": "open"}])
-        before, listing = self.raw(), sorted(os.listdir(self.dir))
+        before = self.raw()
         out = json.loads(self.ok("claim-next", "--dry-run"))
         self.assertIsInstance(out, dict)
         self.assertEqual([p["task"] for p in out["picks"]], [1])
         self.assertEqual(out["requests"]["close"], ["r1"])
         self.assertEqual(out["needs"], [])
         self.assertEqual(self.raw(), before)
-        self.assertEqual(sorted(os.listdir(self.dir)), listing)
+        self.assertEqual(sorted(set(os.listdir(self.dir)) - {".state.lock"}), ["state.json"])  # no state.md either
 
     def test_no_tick_task_writes_nothing(self):
         self.config(runner=None, cap="0")  # a cap that would be refused: it is never looked at
