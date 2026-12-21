@@ -168,6 +168,26 @@ def run_flowy_state(fdir: pathlib.Path, cmd: str, *args: str, timeout: int = 60,
                                    capture_output=True, text=True, timeout=timeout, **kwargs)
 
 
+def trigger_tick(st: dict) -> str:
+    """Start a detached `flowy tick <feature>` that logs to `.run/tick.log`: "" or why it did not start."""
+    fdir = pathlib.Path(st["_dir"])
+    env = {k: v for k, v in os.environ.items() if k not in AGENT_VARS}
+    env["FLOWY_WS"] = st["_ws"]
+    try:
+        (fdir / ".run").mkdir(exist_ok=True)
+        with open(fdir / ".run" / "tick.log", "a", encoding="utf-8") as log:
+            try:
+                subprocess.Popen([str(ROOT / "bin" / "flowy"), "tick", st["feature"]], cwd=fdir, env=env,
+                                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                 start_new_session=True)
+            except OSError as e:
+                log.write(f"board: tick not started: {e}\n")
+                return str(e)
+    except OSError as e:
+        return str(e)
+    return ""
+
+
 @functools.cache
 def has_agterm(ws: str) -> bool:
     """Whether the workspace's runtime is agterm (cached for the board's lifetime)."""
@@ -430,7 +450,10 @@ def deliver(st: dict, text: str, *, need_id: str | None = None, to: str | None =
             brief_ref: str, live: dict[str, dict], complete: bool, run=subprocess.run) -> bool:
     """Send a board message; with need_id, record the answer as sent or failed.
 
-    `live` and `complete` (from live_snapshot()) are required; a review `brief_ref` is the number k."""
+    `live` and `complete` (from live_snapshot()) are required; a review `brief_ref` is the number k.
+    A polled need is not delivered: its asker reads the answer."""
+    if need_id and any(n.get("id") == need_id and n.get("poll") for n in st.get("needs") or []):
+        return True
     fdir = pathlib.Path(st["_dir"])
     with _locks.setdefault(str(fdir), threading.Lock()):
         error = _route(_fresh(st, run), text, to, brief_kind, brief_ref, live, complete, run)

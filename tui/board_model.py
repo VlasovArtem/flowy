@@ -177,8 +177,20 @@ def workspace_counts(features: list[dict]) -> dict:
     return counts
 
 
-def inbox_items(features: list[dict]) -> list[dict]:
-    """The inbox of the features: plan reviews, questions, then failed tasks, each group oldest first."""
+def _asker_gone(to, live: dict[str, dict] | None, complete: bool) -> bool:
+    """Whether the session of a need's `to` is known not to run; False without a snapshot or an address."""
+    if live is None or not to:
+        return False
+    info = live.get(str(to).split(":")[0].upper())
+    if info is None:
+        return complete  # absence proves death only in a complete snapshot
+    return bool(info.get("commandWait")) and not info.get("foreground")
+
+
+def inbox_items(features: list[dict], live: dict[str, dict] | None = None, complete: bool = False) -> list[dict]:
+    """The inbox of the features: plan reviews, questions, then failed tasks, each group oldest first.
+
+    With a live snapshot, a polled need whose asker is gone is marked."""
     items = []
     for st in features:
         if feature_group(st) == "hidden":
@@ -191,9 +203,14 @@ def inbox_items(features: list[dict]) -> list[dict]:
             marker = ("sent" if delivery == "sent" else
                       f"not delivered: {need.get('delivery_error') or '?'}" if delivery == "failed" else
                       "not delivered" if need.get("answer") else "")
+            polled = bool(need.get("poll"))
+            answered = polled and bool(need.get("answer"))  # nobody delivers it: the asker reads it
+            if polled:
+                marker = ("answered (polled)" if answered else
+                          "asker not live" if _asker_gone(need.get("to"), live, complete) else "")
             items.append({**base, "kind": "plan-review" if plan else "question", "task": need.get("task"),
                           "need": need, "since": str(need.get("since") or ""),
-                          "answerable": bool(board and need.get("to")), "marker": marker})
+                          "answerable": bool(board and (need.get("to") or polled) and not answered), "marker": marker})
         for k, task in (st.get("tasks") or {}).items():
             if task.get("stage") in BLOCKED_TASK_STAGES:
                 items.append({**base, "kind": "failed", "task": k, "need": None,
