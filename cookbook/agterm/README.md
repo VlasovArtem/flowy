@@ -41,6 +41,7 @@ These scripts in `bin/` handle agterm sessions and setup.
 - `flowy-state`: records the orchestrator's agterm session and pane for the board.
 - `flowy_notify.py`: when the runtime is `agterm`, `flowy-state` notifies about new Inbox items with `agtermctl notify` through it.
 - `flowy-state-hook.py`: Claude Code PostToolUse/SessionEnd hook; syncs the board after `git push`, `flowy gh pr create` (installed path or bare) or the legacy `gh pr create` and marks the active task stalled on session end. It always exits 0 and makes no model calls.
+- `flowy-tick`: raises a task's question as a board need without the caller's agterm session, so the need has no asker session to message.
 - `flowy-tick-step`: runs one script action of a task and writes its result file; its children run without the agterm session.
 - `flowy-task-step`: the coordinator's mechanical steps (`branch`, `commit`, `ship`, `state`); `branch` records the agterm session in `state.json`; `commit` commits only the plan's Files paths.
 - `flowy-runner`: the plain-script validation runner that runs in a companion.
