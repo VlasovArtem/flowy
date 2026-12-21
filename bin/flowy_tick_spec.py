@@ -49,6 +49,9 @@ For each finding with status `disputed`, add an entry to `resolutions` with its 
 - `proof`: the `file:line` that makes the scenario impossible. It closes a protected finding only; the review
   report lists it as rejected.
 A disputed finding without such evidence stays open."""
+FIX_MINORS = """The minor findings are optional and nobody verified them. After the findings above, fix a minor one only when
+it is real and the fix is small, inside the Files table and without a design change. Never report `question` or
+`blocked` because of one. List the ids you fixed in `minors_fixed`; the others become follow-ups in the PR."""
 
 
 def _workspace_env(fdir):
@@ -304,6 +307,9 @@ def _inputs(task, action):
         elif "issues" in action:
             parts += _findings("Finding", action["issues"])
             parts.append(FIX_ISSUES)
+            if action.get("minors"):
+                parts += _findings("Minor finding", action["minors"])
+                parts.append(FIX_MINORS)
         else:
             failed = action.get("failures") or []
             parts.append(_fence("Failed checks", ", ".join(failed)))

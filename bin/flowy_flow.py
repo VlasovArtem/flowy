@@ -316,7 +316,8 @@ def _advance(t, event, cfg):
         unresolved = data["unresolved"]
         _require(isinstance(unresolved, list) and all(map(_text, unresolved)))
         if "issues" in action:
-            remaining = _remaining(action["issues"], data)
+            minors = {f["id"] for f in action.get("minors", [])}  # optional for the fixer: never open
+            remaining = _remaining(action["issues"], dict(data, unresolved=[i for i in unresolved if i not in minors]))
             if data.get("resolutions"):
                 t.setdefault("resolutions", []).extend(data["resolutions"])
             if "unresolved" in t:
@@ -356,7 +357,8 @@ def _advance(t, event, cfg):
         merged = _merge(t.get("unresolved", []) + findings)
         serious = [f for f in merged if f["severity"] in ("critical", "major")]
         if serious:
-            return one("verify", findings=serious)
+            minors = [f for f in merged if f["severity"] == "minor"]
+            return one("verify", findings=serious, **({"minors": minors} if minors else {}))
         t["reviewed"] = True
         return one("ship")
 
@@ -366,7 +368,9 @@ def _advance(t, event, cfg):
             t["unresolved"] = issues
         if not issues or rounds >= review_limit:
             t["reviewed"] = True
-        return one("fix", issues=issues) if issues else one("ship")
+        if not issues:
+            return one("ship")
+        return one("fix", issues=issues, **({"minors": action["minors"]} if action.get("minors") else {}))
     if pair == ("ship", "shipped"):
         t["pr"] = data["pr"]
         return one("ci")

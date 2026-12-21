@@ -15,6 +15,7 @@ import flowy_scope
 
 HERE = pathlib.Path(__file__).resolve().parent
 RANK = {"minor": 0, "major": 1, "critical": 2}
+FOLLOW_UP = "follow-up"  # an unfixed minor finding; the ledger has no such status and keeps "dropped"
 TEXT_LIMIT = 1000
 _KEYWORDS = r"\b(c)(lose[sd]?)\b|\b(f)(ix(?:es|ed)?)\b|\b(r)(esolve[sd]?)\b"
 _KEYWORD = re.compile(f"(?i){_KEYWORDS}")
@@ -115,11 +116,11 @@ def _rows(path):
 
 
 def history(events, flow, names):
-    """(findings by id, verdicts by id, resolutions by id, validation lines) of a task's events.
+    """(findings by id, verdicts by id, resolutions by id, fixed minor ids, validation lines) of a task's events.
 
     `names` maps a spawn to its name: the producer of a logged result is the launcher, not the reviewer.
     """
-    findings, verdicts, resolutions, validation = {}, {}, {}, []
+    findings, verdicts, resolutions, fixed, validation = {}, {}, {}, set(), []
     for e in events:
         kind, data = e.get("type"), e.get("data") or {}
         producer = e.get("producer") or {}
@@ -133,12 +134,14 @@ def history(events, flow, names):
             verdicts.update({v["id"]: v for v in _items(data, "verdicts")})
         elif kind == "fixed":
             resolutions.update({r["id"]: r for r in _items(data, "resolutions")})
+            claimed = data.get("minors_fixed")
+            fixed.update(i for i in (claimed if isinstance(claimed, list) else []) if isinstance(i, str))
         elif kind == "checks-passed":
             validation.append(f"passed: {data.get('result')}")
         elif kind == "checks-failed":
             validation.append("failed: " + ", ".join(map(str, data.get("failed") or [])))
     resolutions.update({r["id"]: r for r in _items(flow, "resolutions")})
-    return findings, verdicts, resolutions, validation
+    return findings, verdicts, resolutions, fixed, validation
 
 
 def status(verdict, resolution):
@@ -170,8 +173,9 @@ def add_to_ledger(feature_dir, n, findings):
             continue
         note = f"{fid} {' '.join(str(f.get('text') or f.get('title') or '').split())}"[:TEXT_LIMIT].replace("\0", "")
         severity = f.get("severity") if f.get("severity") in RANK else "minor"
+        ledger_status = "dropped" if f["status"] == FOLLOW_UP else f["status"]
         cmd = [sys.executable, "-I", str(HERE / "flowy-findings"), "add", str(feature_dir), "--stage=review",
-               f"--task={n}", f"--reviewer={f['reviewer']}", f"--severity={severity}", f"--status={f['status']}",
+               f"--task={n}", f"--reviewer={f['reviewer']}", f"--severity={severity}", f"--status={ledger_status}",
                f"--note={note}"]
         verdict = str(f["verdict"].get("verdict", "")).lower()
         if verdict in ("confirmed", "refuted", "unsettled"):
@@ -201,12 +205,15 @@ def write_reports(task_dir, flow, pr=None, done=False):
     state = json.loads((feature_dir / "state.json").read_text(encoding="utf-8"))
     task = (state.get("tasks") or {}).get(n) or {}
     events = [e for e in flowy_events.read_events(feature_dir) if str(e.get("task")) == n]
-    by_id, verdicts, resolutions, validation = history(events, flow or {}, spawn_names(task_dir))
+    by_id, verdicts, resolutions, fixed, validation = history(events, flow or {}, spawn_names(task_dir))
 
     findings = []
     for fid, f in by_id.items():
         verdict, resolution = verdicts.get(fid, {}), resolutions.get(fid, {})
-        findings.append(dict(f, verdict=verdict, resolution=resolution, status=status(verdict, resolution)))
+        state_of = status(verdict, resolution)
+        if f.get("severity") == "minor" and not verdict:  # the verifier sees critical and major findings only
+            state_of = "accepted" if fid in fixed else FOLLOW_UP
+        findings.append(dict(f, verdict=verdict, resolution=resolution, status=state_of))
     add_to_ledger(feature_dir, n, findings)
 
     name = " ".join(inert(front.get("title") or task.get("title") or f"task {n}", title=True).split())
@@ -220,14 +227,24 @@ def write_reports(task_dir, flow, pr=None, done=False):
     covered = {ac: [name for ids, name, _ in rows if ac in ids] for ac in acs}
     checks = fenced("\n".join(validation[-20:]) or "no check results recorded")
     counts = {s: sum(f["status"] == s for f in findings) for s in ("accepted", "rejected", "dropped")}
-    summary = f"Accepted: {counts['accepted']}. Rejected: {counts['rejected']}. Dropped: {counts['dropped']}."
+    minors = [f for f in findings if f["status"] == FOLLOW_UP]
+    summary = (f"Accepted: {counts['accepted']}. Rejected: {counts['rejected']}. Dropped: {counts['dropped']}. "
+               f"Minor follow-ups: {len(minors)}.")
+    follow_ups = []
+    if minors:
+        lines = []
+        for f in minors:
+            place = f" {f['file']}:{f.get('line', '')}" if f.get("file") else ""
+            text = " ".join(str(f.get("text") or f.get("title") or "").split())
+            lines.append(f"{f['id']}{place}: {text}"[:TEXT_LIMIT])
+        follow_ups = ["", "Minor follow-ups (not verified, not fixed):", fenced("\n".join(lines))]
 
     result = [f"# Result: task {cell(n)} - {name}", "",
               f"PR: {pr} (draft) · branch {front.get('branch', '')} · "
               f"base {cell(task.get('base') or front.get('base') or 'main')}",
               f"Status: {'DONE' if done else 'IN PROGRESS'}", "", "## ACs", "| AC | Tests |", "|---|---|"]
     result += [f"| {ac} | {', '.join(map(cell, covered[ac])) or 'none'} |" for ac in acs]
-    result += ["", "## Validation", checks, "", f"## Review ({level})", summary, "",
+    result += ["", "## Validation", checks, "", f"## Review ({level})", summary, *follow_ups, "",
                "## Deviations from the plan", "- none recorded", "", "## Cost", "See cost.md.", ""]
     (task_dir / "result.md").write_text("\n".join(result), encoding="utf-8")
 
@@ -247,7 +264,7 @@ def write_reports(task_dir, flow, pr=None, done=False):
     (task_dir / "review.md").write_text("\n".join(review + texts) + "\n", encoding="utf-8")
 
     body = ["## ACs", fenced("\n".join(f"{ac}: {', '.join(covered[ac]) or 'none'}" for ac in acs)), "",
-            "## Validation", checks, "", f"## Review ({level})", summary]
+            "## Validation", checks, "", f"## Review ({level})", summary, *follow_ups]
     disputed = [f for f in findings if f["resolution"] and not confirmed(f["verdict"])]
     if disputed:
         lines = []

@@ -1,6 +1,6 @@
 # Fix
 
-You fix every failure or finding below, in one pass. The task plan says what the change is for.
+You fix every failure or finding below, in one pass; only findings titled "Minor finding" are optional. The task plan says what the change is for.
 
 - Fix the code, not the test. Never change an approved test without asking: report `question` with `kind: test-change`. A reproducing test for a finding is a new test.
 - A fix that needs a design change, or the same failure surviving two of your fixes: report `blocked`.

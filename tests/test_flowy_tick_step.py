@@ -643,6 +643,30 @@ class StepTest(Fixture, unittest.TestCase):
         self.assertIn("NO-PATH", disputed)
         self.assertNotIn("SETTLED", disputed)
 
+    def test_minor_follow_ups(self):
+        findings = [{"id": "MAJOR", "severity": "major", "text": "major text"},
+                    {"id": "DONE", "severity": "minor", "text": "done text"},
+                    {"id": "OPEN", "severity": "minor", "file": "a.py", "line": 7, "text": "Closes #1 @x open text"}]
+        events = [("review-done", {"findings": findings}),
+                  ("verified", {"verdicts": [{"id": "MAJOR", "verdict": "CONFIRMED", "path": "a.py:1"}]}),
+                  ("fixed", {"unresolved": [], "minors_fixed": ["DONE", "MAJOR", "UNKNOWN", {}]}),
+                  ("fixed", {"unresolved": [], "minors_fixed": "OPEN"})]
+        (self.feature / "events.jsonl").write_text("".join(
+            json.dumps({"task": "3", "type": kind, "data": data}) + "\n" for kind, data in events))
+        _, body = flowy_tick_report.write_reports(self.task, {})
+        for path in (pathlib.Path(body), self.task / "result.md"):
+            with self.subTest(path.name):
+                text = path.read_text()
+                self.assertIn("Accepted: 2. Rejected: 0. Dropped: 0. Minor follow-ups: 1.", text)
+                self.assertIn("OPEN a.py:7", text)
+                self.assertIn("open text", text)
+                self.assertNotIn("done text", text)
+                self.assertNotIn("Disputed", text)
+                self.assert_inert(text)
+        self.assertRegex((self.task / "review.md").read_text(), r"\| OPEN \| minor \|.*\| follow-up \|")
+        self.assertEqual({r["note"].split()[0]: r["status"] for r in self.ledger()},
+                         {"MAJOR": "accepted", "DONE": "accepted", "OPEN": "dropped"})
+
     def test_long_left_fits_the_result(self):
         self.make_worktree()
         self.write_sources()
