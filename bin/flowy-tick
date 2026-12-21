@@ -20,7 +20,7 @@ that could not be advanced or recovered (the others still are), a refused `--tas
 waits up to 300 s for the lock), or `--wait` on a task that has no flow or could not be advanced while its flow
 has not ended. Exit 2: bad arguments or no such feature.
 With FLOWY_TEST=1, FLOWY_TICK_FAKE=<script> prints the specs and FLOWY_TICK_HOOK=<dir> pauses at set points."""
-import fcntl, hashlib, importlib.machinery, importlib.util, json, os, pathlib, re, subprocess, sys, time
+import fcntl, functools, hashlib, importlib.machinery, importlib.util, json, os, pathlib, re, subprocess, sys, time
 
 sys.dont_write_bytecode = True
 BIN = pathlib.Path(__file__).resolve().parent
@@ -174,12 +174,19 @@ def runner_alive(marker):
         return False
 
 
+@functools.cache
+def agterm_runtime():
+    """True when `flowy runtime` prints agterm; asked once per process, an error means harness."""
+    r = subprocess.run([str(BIN / "flowy"), "runtime"], capture_output=True, text=True)
+    return not r.returncode and r.stdout.strip() == "agterm"
+
+
 def prepare_spec(fdir, n, action, flow):
     """Build the spec of the action and check it as the launcher will; raises when it cannot be used."""
     path = fdir / "tasks" / n / ".run" / "specs" / f"{action['id']}.json"
     fake = test_env("FLOWY_TICK_FAKE")
     if not fake:
-        flowy_tick_spec.build_spec(fdir, n, action, flow)
+        flowy_tick_spec.build_spec(fdir, n, action, flow, agterm=agterm_runtime())
     elif not path.is_file():
         r = subprocess.run([fake, "spec", action["kind"], n, action["id"], action.get("name", action["kind"])],
                            capture_output=True, text=True)
