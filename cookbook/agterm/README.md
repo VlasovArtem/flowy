@@ -9,7 +9,7 @@ Every flowy role (coordinator, implementer, fixer, validation runners, reviewers
 - macOS (agterm is a macOS terminal).
 
 ## Setup
-Install agterm and start flowy from one of its sessions. With automatic detection, `flowy runtime` prints `agterm` when `agtermctl` is on PATH and `AGTERM_ENABLED=1`. Force a choice in `flowy.yaml` with `runtime: auto | agterm | harness`, or for one shell with `FLOWY_RUNTIME=harness`. With `runtime: agterm` and no agterm, flowy stops with an error instead of falling back.
+Install agterm and start flowy from one of its sessions. With automatic detection, `flowy runtime` prints `agterm` when `agtermctl` is on PATH and `AGTERM_ENABLED=1`. Force a choice in `flowy.yaml` with `runtime: auto | agterm | harness`, or for one shell with `FLOWY_RUNTIME=harness`. With `runtime: agterm` and no agterm, flowy stops with an error instead of falling back. `flowy tick` is the exception: it then runs its actions headless and writes the reason to the task's `.run/tick.log`. Under agterm, tick actions whose provider is `openai` also run headless, so that they keep `OPENAI_API_KEY`.
 
 Start the board in its own session:
 
@@ -43,7 +43,8 @@ These scripts in `bin/` handle agterm sessions and setup.
 - `flowy-state`: records the orchestrator's agterm session and pane for the board.
 - `flowy_notify.py`: when the runtime is `agterm`, `flowy-state` notifies about new Inbox items with `agtermctl notify` through it.
 - `flowy-state-hook.py`: Claude Code PostToolUse/SessionEnd hook; syncs the board after `git push`, `flowy gh pr create` (installed path or bare) or the legacy `gh pr create` and marks the active task stalled on session end. It always exits 0 and makes no model calls.
-- `flowy-tick`: raises a task's question as a board need without the caller's agterm session, so the need has no asker session to message.
+- `flowy-tick`: sets `agterm: true` in action specs when `flowy runtime` prints `agterm`; raises a task's question as a board need without the caller's agterm session, so the need has no asker session to message.
+- `flowy_tick_spec.py`: writes that `agterm` key into the action spec.
 - `flowy-tick-step`: runs one script action of a task and writes its result file; its children run without the agterm session.
 - `flowy-task-step`: the coordinator's mechanical steps (`branch`, `commit`, `ship`, `state`); `branch` records the agterm session in `state.json`; `commit` commits only the plan's Files paths.
 - `flowy-runner`: the plain-script validation runner that runs in a companion.

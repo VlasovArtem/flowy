@@ -351,7 +351,7 @@ def _brief(task, action):
     return f"RANGE: {rng}\n\n{text}" if rng else text
 
 
-def build_spec(fdir, n, action, flow):
+def build_spec(fdir, n, action, flow, agterm=False):
     """Write the brief and the spec of the action once; returns the spec."""
     kind = action["kind"]
     if kind not in SCRIPT_KINDS + AGENT_KINDS:
@@ -378,6 +378,8 @@ def build_spec(fdir, n, action, flow):
         brief = folder / f"{action['id']}.md"
         spec = {"provider": provider, "model": model, "effort": effort, "brief": str(brief), "allow": allow,
                 "cwd": cwd, "role": role, "name": _name(action)}
+    if agterm and spec.get("provider") != "openai":  # a child keeps OPENAI_API_KEY, a session does not
+        spec["agterm"] = True
     if not spec["cwd"]:
         raise ValueError("no worktree recorded for the task")
     text = None if brief is None else _brief(task, action)

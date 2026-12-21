@@ -315,6 +315,21 @@ def read_session(folder):
     return session if isinstance(session, dict) and isinstance(session.get("name"), str) else None
 
 
+TREES = {}  # window -> the listing, or why it failed, shared by the closes of this process (one `recover` run)
+
+
+def listed(window):
+    """`sessions(window)`, read once per process for the check after a failed close."""
+    if window not in TREES:
+        try:
+            TREES[window] = sessions(window)
+        except OSError as exc:
+            TREES[window] = exc
+    if isinstance(TREES[window], OSError):
+        raise TREES[window]
+    return TREES[window]
+
+
 def close_one(sid, window):
     """None once the session is gone, else why it is not. A failing close is retried once."""
     error = ""
@@ -324,7 +339,7 @@ def close_one(sid, window):
             if not r.returncode:
                 return None
             error = failure(r)
-            if sid not in sessions(window):
+            if sid not in listed(window):
                 return None
         except OSError as exc:
             error = error or str(exc)
@@ -361,7 +376,8 @@ def close_session(folder, session, log):
             ids = [sid] if isinstance(sid, str) and SESSION_ID_RE.fullmatch(sid) and sid != "active" else []
         else:
             others = session.get("others") or []
-            ids = [i for i, name in sessions(window).items() if name == session["name"] and i not in others]
+            TREES[window] = listing = sessions(window)  # read now: an older one may lack the session
+            ids = [i for i, name in listing.items() if name == session["name"] and i not in others]
             if ids:  # read after the tree: a sibling writes its marker before it makes its session
                 siblings, unknown = recorded_sessions(folder, session["name"])
                 ids = [i for i in ids if i not in siblings]
