@@ -201,7 +201,7 @@ class DocsTest(unittest.TestCase):
             ("pull request", r"PR #438\b"),
             ("cost", r"\$2\.10\b"),
             ("cost source", r"cost\.md"),
-            ("sessions", r"\b26\b[^\n]{0,40}sessions|[Ss]essions[^\n]{0,10}\b26\b"),
+            ("sessions", r"\b27\b[^\n]{0,40}sessions|[Ss]essions[^\n]{0,10}\b27\b"),
             ("session source", r"session\.json"),
             ("first question id", r"\btq-1-1\b"),
             ("second question id", r"\btq-1-2\b"),
