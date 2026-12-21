@@ -32,7 +32,7 @@ def load_step():
     loader.exec_module(module)
     return module
 
-AGENT_KINDS = {"tests", "implement", "fix", "review", "verify", "decider"}
+AGENT_KINDS = {"tests", "implement", "fix", "review", "verify", "decider", "pr-fix"}
 STRIPPED = ("FLOWY_RESULT", "FLOWY_AGENT_SESSION", "AGTERM_SESSION_ID", "FLOWY_STATE_HOOK")
 TEST_ONE = "tests.test_app.AppTest.test_one"
 TEST_TWO = "tests.test_app.AppTest.test_two"
