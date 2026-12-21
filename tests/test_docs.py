@@ -191,6 +191,38 @@ class DocsTest(unittest.TestCase):
             self.assertNotIn("ignores `planning.runner`", text, doc.name)
             self.assertNotIn("do not start a tick task from the board", text, doc.name)
 
+    def test_docs_pilot_record(self):
+        runtime = (ROOT / "docs" / "runtime.md").read_text()
+        tick = runtime[runtime.index("\n## Tick"):runtime.index("\n## Board messages")]
+        start = tick.find("`flaky-fifo-test`")
+        self.assertNotEqual(start, -1, "no pilot record for task flaky-fifo-test in the Tick section")
+        record = tick[tick.rfind("\n\n", 0, start):]
+        for name, pattern in (
+            ("pull request", r"PR #438\b"),
+            ("cost", r"\$2\.10\b"),
+            ("cost source", r"cost\.md"),
+            ("sessions", r"\b26\b[^\n]{0,40}sessions|[Ss]essions[^\n]{0,10}\b26\b"),
+            ("session source", r"session\.json"),
+            ("first question id", r"\btq-1-1\b"),
+            ("second question id", r"\btq-1-2\b"),
+            ("answerer", r"answered[^\n]{0,40}developer|developer[^\n]{0,40}answered"),
+            ("answer channel", r"Inbox"),
+            ("flowy-msg calls", r"`flowy-msg`[^\n]{0,40}(\b0\b|\bzero\b|\bnone\b)|\b[Nn]o `flowy-msg`"),
+            ("CI", r"CI[^\n]{0,20}green|green CI"),
+            ("not a clean run", r"[Nn]ot [^\n]{0,20}clean"),
+            ("known limits", r"[Kk]nown limits"),
+        ):
+            self.assertRegex(record, pattern, "pilot record: " + name)
+        limits = record[record.lower().index("known limits"):]
+        for name, pattern in (
+            ("answer lost on re-run", r"re-?run"),
+            ("module in Tests first", r"module"),
+            ("test before question", r"before (asking|the question)"),
+            ("free text questions", r"free[- ]text"),
+            ("action session environment", r"environment"),
+        ):
+            self.assertRegex(limits, pattern, "pilot known limit: " + name)
+
     def test_tick_runner_commands_work(self):
         text = SKILL.read_text()
         step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]
