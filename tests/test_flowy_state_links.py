@@ -2,12 +2,11 @@
 import json
 import os
 import pathlib
-import stat
 import subprocess
 import tempfile
 import unittest
 
-from tests.helpers import BIN
+from tests.helpers import BIN, write_exec
 
 SCRIPT = str(BIN / "flowy-state")
 
@@ -39,8 +38,7 @@ class StateLinksTest(unittest.TestCase):
         self.bindir = self.root / "fakebin"
         self.bindir.mkdir()
         fake = self.bindir / "flowy"
-        fake.write_text(FAKE_FLOWY)
-        fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+        write_exec(fake, FAKE_FLOWY)
         self.log = self.root / "fake.log"
 
     def st(self, *args, fdir=None, out="", rc=0):

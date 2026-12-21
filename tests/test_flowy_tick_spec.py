@@ -13,7 +13,7 @@ import unittest
 from importlib.machinery import SourceFileLoader
 from unittest.mock import patch
 
-from tests.helpers import BIN, ROOT, write
+from tests.helpers import BIN, copy_tree, ROOT, write
 
 SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "generate", "check", "gate", "ship", "ci", "final")
 AGENT_KINDS = ("tests", "implement", "fix", "review", "verify", "decider")
@@ -103,9 +103,8 @@ class SpecTest(unittest.TestCase):
         base = pathlib.Path(tempfile.mkdtemp(prefix="flowy-tickspec-")).resolve()
         self.addCleanup(shutil.rmtree, base, ignore_errors=True)
         self.fh = base / "engine"
-        ignore = shutil.ignore_patterns("__pycache__")
         for folder in ("bin", "adapters", "skills"):
-            shutil.copytree(ROOT / folder, self.fh / folder, symlinks=True, ignore=ignore)
+            copy_tree(ROOT / folder, self.fh / folder)
         self.repo = base / "repo"
         self.worktree = base / "worktree"
         self.repo.mkdir()

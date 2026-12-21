@@ -1,11 +1,10 @@
 """`flowy-task-step commit`: only the paths in the plan's Files table are committed (ADR 0019)."""
 import os
-import shutil
 import subprocess
 import unittest
 
 from tests import test_flowy_task_step as ts
-from tests.helpers import BIN, write
+from tests.helpers import BIN, copy_tree, write
 
 FORBIDDEN = {"clean", "stash", "reset", "checkout", "restore"}
 ARGS = ("--type", "test", "--scope", "x", "--ticket", "3", "--summary", "s")
@@ -489,7 +488,7 @@ class TaskCommitTest(ts.GitFixtureMixin, unittest.TestCase):
         self.start({"new.py": "new"})
         self.write("new.py")
         engine = self.root / "engine"
-        shutil.copytree(BIN, engine / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+        copy_tree(BIN, engine / "bin")
         write(engine, "workspaces/t/flowy.yaml",
               f'repo: {self.repo}\ngit:\n  commit: "{{ticket}} {{type}}: {{summary}}"\n')
         r = subprocess.run([str(engine / "bin" / "flowy-task-step"), "commit", "--task-dir", str(self.task),

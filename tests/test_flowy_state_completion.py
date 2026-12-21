@@ -2,10 +2,11 @@ import json
 import os
 import pathlib
 import shutil
-import stat
 import subprocess
 import tempfile
 import unittest
+
+from tests.helpers import write_exec
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 COMPLETION_SCRIPT = ROOT / "completions" / "_flowy-state"
@@ -69,11 +70,6 @@ _flowy_state
 """
 
 
-def _write_executable(path: pathlib.Path, content: str) -> None:
-    path.write_text(content)
-    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-
-
 @unittest.skipUnless(shutil.which("zsh"), "zsh not installed")
 class FlowyStateCompletionTest(unittest.TestCase):
     def _run_completion(self, words, current, *, env):
@@ -113,7 +109,7 @@ class FlowyStateCompletionTest(unittest.TestCase):
                 },
             }))
 
-            _write_executable(
+            write_exec(
                 bindir / "flowy",
                 f"""#!/bin/sh
 if [ "$1" = "list" ]; then
@@ -216,7 +212,7 @@ exit 1
             # (a) flowy exits 1 with stderr output
             fail_bin = root / "fail_bin"
             fail_bin.mkdir()
-            _write_executable(fail_bin / "flowy", "#!/bin/sh\necho 'boom error' >&2\nexit 1\n")
+            write_exec(fail_bin / "flowy", "#!/bin/sh\necho 'boom error' >&2\nexit 1\n")
             env_fail = self._base_env(bindir=fail_bin, home=root)
 
             for words, cur in ((["flowy-state", ""], 2), (["flowy-state", "myws", ""], 3)):
@@ -242,7 +238,7 @@ exit 1
             missing_fdir_bin = root / "missing_fdir_bin"
             missing_fdir_bin.mkdir()
             missing_dir = root / "does_not_exist"
-            _write_executable(
+            write_exec(
                 missing_fdir_bin / "flowy",
                 f"""#!/bin/sh
 if [ "$1" = "ws" ] && [ "$2" = "features" ]; then

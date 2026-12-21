@@ -5,14 +5,13 @@ import os
 import pathlib
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest import mock
 
-from tests.helpers import BIN
+from tests.helpers import BIN, write_exec
 
 sys.path.insert(0, str(BIN))
 from flowy_github import TokenError, token_env  # noqa: E402
@@ -120,8 +119,7 @@ class CloseTest(unittest.TestCase):
         self.fake.mkdir()
         for name, body in (("gh", FAKE_GH), ("agtermctl", FAKE_AGTERMCTL), ("flowy", FAKE_FLOWY)):
             p = self.fake / name
-            p.write_text(body)
-            p.chmod(p.stat().st_mode | stat.S_IEXEC)
+            write_exec(p, body)
         self.gh()
         self.sessions(["S0", "S2"])
 
@@ -556,7 +554,7 @@ class CloseTest(unittest.TestCase):
         self.workspace()
         self.write_state()
         # what bin/flowy does on an unreadable or invalid flowy.yaml: yq's error, exit 1
-        (self.fake / "flowy").write_text("#!/bin/sh\necho 'Error: bad file' >&2\nexit 1\n")
+        write_exec(self.fake / "flowy", "#!/bin/sh\necho 'Error: bad file' >&2\nexit 1\n")
         r = self.run_state("close", "--dry-run")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("Error: bad file", r.stderr)

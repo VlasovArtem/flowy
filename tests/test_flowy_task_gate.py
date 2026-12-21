@@ -2,12 +2,12 @@
 import importlib.machinery
 import importlib.util
 import json
-import shutil
 import subprocess
 import sys
 import unittest
 from unittest import mock
 
+from tests.helpers import copy_tree
 from tests.test_flowy_task_worktree import BRANCH, HAS_YQ, PLAN, ROOT, Fixture, git, write_exec
 
 REFUSAL = "multiple dependencies not supported yet"
@@ -17,7 +17,7 @@ REFUSAL = "multiple dependencies not supported yet"
 class GateTest(Fixture, unittest.TestCase):
     def setUp(self):
         self.make_fixture()
-        shutil.copytree(ROOT / "tui", self.fh / "tui", ignore=shutil.ignore_patterns("__pycache__"))
+        copy_tree(ROOT / "tui", self.fh / "tui")
         for n in ("1", "2"):
             self.state("task", n, "stage=merged", f"title=dep{n}")
 

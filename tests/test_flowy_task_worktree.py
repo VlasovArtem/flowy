@@ -3,12 +3,11 @@ import json
 import os
 import pathlib
 import shutil
-import stat
 import subprocess
 import tempfile
 import unittest
 
-from tests.helpers import BIN, ROOT
+from tests.helpers import BIN, copy_tree, ROOT, write_exec
 
 BRANCH = "feature/demo/3-step"
 HAS_YQ = shutil.which("yq") is not None
@@ -28,13 +27,6 @@ review: standard
 
 def git(cwd, *args, check=True):
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=check)
-
-
-def write_exec(path, body):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(body)
-    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return path
 
 
 class Fixture:
@@ -57,8 +49,8 @@ class Fixture:
         git(self.repo, "push", "-q", "-u", "origin", "main")
 
         self.fh = self.t / "flowy"
-        shutil.copytree(BIN, self.fh / "bin", ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.copytree(ROOT / "adapters", self.fh / "adapters", ignore=shutil.ignore_patterns("__pycache__"))
+        copy_tree(BIN, self.fh / "bin")
+        copy_tree(ROOT / "adapters", self.fh / "adapters")
         shutil.copy2(ROOT / "pricing.json", self.fh / "pricing.json")
         self.ws_dir = self.fh / "workspaces" / "ws"
         self.write_config()

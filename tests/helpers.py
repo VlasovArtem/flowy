@@ -1,6 +1,10 @@
 """Shared helpers for the tests of the bin/ scripts (stdlib only)."""
+import atexit
+import hashlib
 import importlib.util
+import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 from importlib.machinery import SourceFileLoader
@@ -35,14 +39,84 @@ def write(base, rel, text):
     return p
 
 
+_script_store = None
+
+
+def script_store():
+    """The folder with one read-only file per distinct script text: the run's own (tests/run-parallel) or this process's."""
+    global _script_store
+    if _script_store is None:
+        shared = os.environ.get("TESTS_SCRIPT_STORE")
+        if shared and os.path.isdir(shared):
+            _script_store = pathlib.Path(shared)
+        else:
+            _script_store = pathlib.Path(tempfile.mkdtemp(prefix="flowy-scripts-"))
+            atexit.register(shutil.rmtree, _script_store, ignore_errors=True)
+    return _script_store
+
+
+def _link_script(data, path):
+    """`path` becomes a hard link to the stored script with this content.
+
+    macOS checks every new executable file on its first run (about 0.1 s, one at a time for the whole machine), so
+    equal scripts share one file. It is read-only: an edit in place fails instead of changing the other tests' scripts."""
+    entry = script_store() / hashlib.sha256(data).hexdigest()
+    if not entry.exists():
+        fd, tmp = tempfile.mkstemp(dir=entry.parent)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, 0o555)
+        os.replace(tmp, entry)
+    if os.path.lexists(path):
+        os.unlink(path)
+    try:
+        os.link(entry, path)
+    except OSError:  # another file system, or too many links
+        shutil.copy2(entry, path)
+
+
+def write_exec(path, text):
+    """An executable script at `path`, replacing any file there; to change it later, call this again."""
+    p = pathlib.Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    _link_script(text.encode(), p)
+    return p
+
+
+def _copy_file(src, dst):
+    """copytree's copy_function: scripts are shared, other files are copied."""
+    if os.access(src, os.X_OK):
+        _link_script(pathlib.Path(src).read_bytes(), dst)
+        return dst
+    return shutil.copy2(src, dst)
+
+
+def copy_tree(src, dst):
+    """A copy of the engine folder `src` (bin/, adapters/, skills/) without `__pycache__`; see `_link_script`."""
+    return shutil.copytree(src, dst, copy_function=_copy_file, ignore=shutil.ignore_patterns("__pycache__"))
+
+
+def clone_fixture(template, root):
+    """A copy of the fixture folder `template` at the new path `root`, with its own absolute path repointed (ADR 0025)."""
+    old, new = str(template).encode(), str(root).encode()
+
+    def copy(src, dst):
+        data = pathlib.Path(src).read_bytes()
+        if old not in data or b"\0" in data:
+            return _copy_file(src, dst)
+        pathlib.Path(dst).write_bytes(data.replace(old, new))
+        os.chmod(dst, os.stat(src).st_mode | 0o200)
+        return dst
+
+    return shutil.copytree(template, root, symlinks=True, copy_function=copy)
+
+
 def stub_bin(tmp, names):
     """Create executable no-op scripts named `names` in `tmp`; returns the directory."""
     d = pathlib.Path(tmp)
     d.mkdir(parents=True, exist_ok=True)
     for n in names:
-        p = d / n
-        p.write_text("#!/bin/sh\nexit 0\n")
-        p.chmod(0o755)
+        write_exec(d / n, "#!/bin/sh\nexit 0\n")
     return d
 
 
@@ -75,10 +149,7 @@ sys.exit(rc)
 def fake_cli(path, answer="", code=0):
     """An executable fake agent CLI: appends {argv, stdin} per call to `<path>.calls`, prints `answer`
     (stdin is read only when the argv has a `-` argument), exits `code` (stderr text when non-zero)."""
-    p = pathlib.Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(FAKE_CLI)
-    p.chmod(0o755)
+    p = write_exec(path, FAKE_CLI)
     pathlib.Path(str(p) + ".answer").write_text(answer)
     pathlib.Path(str(p) + ".code").write_text(str(code))
     pathlib.Path(str(p) + ".calls").unlink(missing_ok=True)

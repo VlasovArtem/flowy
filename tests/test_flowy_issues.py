@@ -3,13 +3,12 @@ import json
 import os
 import pathlib
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 
-from tests.helpers import BIN
+from tests.helpers import BIN, copy_tree, write_exec
 
 FAKE_FLOWY = """#!/usr/bin/env python3
 import os, sys
@@ -93,7 +92,7 @@ class FlowyIssuesTest(unittest.TestCase):
         self.root = pathlib.Path(self._tmp.name).resolve()
         # a registered workspace of a copied engine, so the shared runner resolves the owner
         self.home = self.root / "flowyhome"
-        shutil.copytree(BIN, self.home / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+        copy_tree(BIN, self.home / "bin")
         self.script = str(self.home / "bin" / "flowy-issues")
         self.repo = self.root / "repo"
         self.repo.mkdir()
@@ -134,8 +133,7 @@ class FlowyIssuesTest(unittest.TestCase):
 
     def _install_bin(self, name, content):
         p = self.bindir / name
-        p.write_text(content)
-        p.chmod(p.stat().st_mode | stat.S_IXUSR)
+        write_exec(p, content)
         return p
 
     def _init_feature(self, title="Demo feature", tasks=None, issue=None, github_repo="VlasovArtem/flowy"):
@@ -185,8 +183,7 @@ class FlowyIssuesTest(unittest.TestCase):
             for name in ("flowy",):
                 src = self.bindir / name
                 dst = nogh / name
-                dst.write_text(src.read_text())
-                dst.chmod(dst.stat().st_mode | stat.S_IXUSR)
+                write_exec(dst, src.read_text())
             env["PATH"] = f"{nogh}{os.pathsep}{pathlib.Path(sys.executable).resolve().parent}{os.pathsep}{self.yq_dir}{os.pathsep}/usr/bin:/bin"
         if extra_env:
             env.update(extra_env)
@@ -562,7 +559,7 @@ class FlowyIssuesWorkspaceTokenTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = pathlib.Path(self._tmp.name).resolve()
         self.home = self.root / "flowyhome"
-        shutil.copytree(BIN, self.home / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+        copy_tree(BIN, self.home / "bin")
         self.fake = self.root / "fake"
         self.fake.mkdir()
         self.outside = self.root / "outside"
@@ -570,8 +567,7 @@ class FlowyIssuesWorkspaceTokenTest(unittest.TestCase):
         for name, body in (("gh", WS_FAKE_GH), ("token.sh", WS_TOKEN_SH)):
             p = self.root / "tools" / name
             p.parent.mkdir(exist_ok=True)
-            p.write_text(body)
-            p.chmod(p.stat().st_mode | stat.S_IXUSR)
+            write_exec(p, body)
         (self.root / "tools" / "flowy").symlink_to(self.home / "bin" / "flowy")  # the copied engine wins on PATH
         repo = self.root / "repo"
         repo.mkdir()

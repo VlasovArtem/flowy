@@ -6,14 +6,13 @@ import pathlib
 import re
 import shlex
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 
-from tests.helpers import BIN, ROOT
+from tests.helpers import BIN, copy_tree, ROOT, write_exec
 
 HAS_YQ = shutil.which("yq") is not None
 
@@ -51,14 +50,6 @@ def git(cwd, *args):
                    capture_output=True)
 
 
-def make_exec(path, body):
-    p = pathlib.Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(body)
-    p.chmod(p.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return p
-
-
 @unittest.skipUnless(HAS_YQ, "yq is required")
 class GhBase(unittest.TestCase):
     def setUp(self):
@@ -67,9 +58,9 @@ class GhBase(unittest.TestCase):
         self.base = pathlib.Path(tmp.name).resolve()
         self.fake = self.base / "fake"
         self.fake.mkdir()
-        make_exec(self.base / "fakebin" / "gh", FAKE_GH)
+        write_exec(self.base / "fakebin" / "gh", FAKE_GH)
         self.home = self.base / "flowyhome"
-        shutil.copytree(BIN, self.home / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+        copy_tree(BIN, self.home / "bin")
         (self.home / "workspaces").mkdir()
         self.outside = self.base / "outside"
         self.outside.mkdir()
@@ -81,7 +72,7 @@ class GhBase(unittest.TestCase):
         git(r, "init", "-q", "-b", "main")
         if remote:
             git(r, "remote", "add", "origin", remote.format(name=name))
-        make_exec(r / "tools" / "token.sh", TOKEN_SH.format(name=name))
+        write_exec(r / "tools" / "token.sh", TOKEN_SH.format(name=name))
         (r / "README").write_text("x\n")
         git(r, "add", "-A")
         git(r, "commit", "-q", "-m", "init")
@@ -390,7 +381,7 @@ class GitEnvAndAliasTest(GhBase):
     def test_explicit_repo_url_does_not_resolve_ssh_alias(self):
         ra = self.repo("a")
         self.ws("a", ra)
-        make_exec(self.base / "fakebin" / "ssh", "#!/bin/sh\necho 'hostname github.com'\n")
+        write_exec(self.base / "fakebin" / "ssh", "#!/bin/sh\necho 'hostname github.com'\n")
         r = self.gh(ra, "pr", "view", "5", "-R", "ssh://git@myalias/o/a")
         self.assertNotEqual(r.returncode, 0)
         self.no_gh_call()
@@ -508,8 +499,8 @@ class ReviewerProfileTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.base = pathlib.Path(tmp.name).resolve()
         self.fh = self.base / "flowy"
-        shutil.copytree(BIN, self.fh / "bin", ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.copytree(ROOT / "adapters", self.fh / "adapters", ignore=shutil.ignore_patterns("__pycache__"))
+        copy_tree(BIN, self.fh / "bin")
+        copy_tree(ROOT / "adapters", self.fh / "adapters")
         shutil.copy2(ROOT / "pricing.json", self.fh / "pricing.json")
         self.repo = self.base / "repo"
         self.repo.mkdir()

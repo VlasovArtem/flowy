@@ -1,12 +1,11 @@
 """Doc/skill wiring checks for ADR 0009 (spec lint step)."""
 import os
 import pathlib
-import shutil
 import subprocess
 import tempfile
 import unittest
 
-from tests.helpers import BIN, ROOT, load_version_module, run, write
+from tests.helpers import BIN, copy_tree, load_version_module, ROOT, run, write
 
 SKILL = ROOT / "skills" / "flowy-feature" / "SKILL.md"
 FORM = ROOT / "skills" / "flowy-feature" / "forms" / "0_specs.md"
@@ -845,7 +844,7 @@ class AutomationDocsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
             fh = base / "flowy"
-            shutil.copytree(BIN, fh / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+            copy_tree(BIN, fh / "bin")
             repo = base / "repo"
             repo.mkdir()
             subprocess.run(["git", "init", "-q", str(repo)], check=True)

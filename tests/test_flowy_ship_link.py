@@ -3,11 +3,11 @@ import json
 import os
 import pathlib
 import shutil
-import stat
 import subprocess
 import time
 import unittest
 
+from tests.helpers import write_exec
 from tests.test_flowy_evidence import BRANCH, ROWS, GateFixture
 
 REAL_GIT = shutil.which("git")
@@ -21,13 +21,24 @@ OPEN_ISSUE = """echo '{"state":"OPEN"}'"""
 
 
 def write_executable(path, script):
-    path.write_text("#!/bin/sh\n" + script)
-    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    write_exec(path, "#!/bin/sh\n" + script)
 
 
 class ShipLinkTest(GateFixture, unittest.TestCase):
-    def setUp(self):
-        super().setUp()
+    def _paths(self, root):
+        super()._paths(root)
+        self.bindir = root / "fakebin"
+        self.push_log = root / "push-calls.log"
+        self.gh_log = root / "gh-calls.log"
+        self.token_log = root / "gh-token.log"
+        self.body_file = root / "body.txt"
+        self.pr_body = root / "pr-body.txt"
+        self.pr_body_path = root / "pr-body-path.txt"
+        self.env["PATH"] = f"{self.bindir}{os.pathsep}{self.env['PATH']}"
+
+    def _build(self):
+        """Up to a commit that passed every check: each test starts at `ship`."""
+        super()._build()
         for rel, text in FILES.items():
             self.edit(rel, text)
         self.git("add", "--", *FILES)
@@ -42,20 +53,10 @@ class ShipLinkTest(GateFixture, unittest.TestCase):
         self.state("init", "--title", "F")
         self.state("task", "1", "stage=implementation", f"branch={BRANCH}")
 
-        bindir = self.root / "fakebin"
-        bindir.mkdir()
-        self.push_log = self.root / "push-calls.log"
-        self.gh_log = self.root / "gh-calls.log"
-        self.token_log = self.root / "gh-token.log"
-        self.body_file = self.root / "body.txt"
-        self.pr_body = self.root / "pr-body.txt"
-        self.pr_body_path = self.root / "pr-body-path.txt"
-        write_executable(bindir / "git",
-                         f'if [ "$1" = "push" ]; then echo "$*" >> "{self.push_log}"; fi\n'
+        write_executable(self.bindir / "git",
+                         f'if [ "$1" = "push" ]; then echo "$*" >> "${{0%/*}}/../push-calls.log"; fi\n'
                          f'exec "{REAL_GIT}" "$@"\n')
-        self.bindir = bindir
         self.fake_gh()
-        self.env["PATH"] = f"{bindir}{os.pathsep}{self.env['PATH']}"
 
         self.edit("a.txt", "work\n")
         self.run_all()
@@ -76,17 +77,17 @@ class ShipLinkTest(GateFixture, unittest.TestCase):
             self.state("task", "1", f"issue={task}")
 
     def fake_gh(self, view=OPEN_ISSUE, create="echo https://github.com/o/r/pull/77"):
-        write_executable(self.bindir / "gh", f'''echo "$*" >> "{self.gh_log}"
+        write_executable(self.bindir / "gh", f'''echo "$*" >> "${{0%/*}}/../gh-calls.log"
 case "$1 $2" in
 "issue view")
-  echo "$GH_TOKEN" >> "{self.token_log}"
+  echo "$GH_TOKEN" >> "${{0%/*}}/../gh-token.log"
   {view}
   ;;
 "pr create")
   while [ $# -gt 0 ]; do
     case "$1" in
-    --body-file) printf '%s' "$2" > "{self.pr_body_path}"; cp "$2" "{self.pr_body}" ;;
-    --body) printf '%s' "$2" > "{self.pr_body}" ;;
+    --body-file) printf '%s' "$2" > "${{0%/*}}/../pr-body-path.txt"; cp "$2" "${{0%/*}}/../pr-body.txt" ;;
+    --body) printf '%s' "$2" > "${{0%/*}}/../pr-body.txt" ;;
     esac
     shift
   done

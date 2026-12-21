@@ -11,7 +11,6 @@ import pathlib
 import pty
 import select
 import shutil
-import stat
 import subprocess
 import tempfile
 import time
@@ -19,7 +18,7 @@ import unittest
 import uuid
 from unittest import mock
 
-from tests.helpers import BIN, ROOT, load_version_module
+from tests.helpers import BIN, load_version_module, ROOT, write_exec
 
 mod = load_version_module()
 
@@ -73,8 +72,7 @@ class Base(unittest.TestCase):
         self.fakebin = t / "fakebin"
         self.fakebin.mkdir()
         g = self.fakebin / "git"
-        g.write_text(FAKE_GIT)
-        g.chmod(g.stat().st_mode | stat.S_IXUSR)
+        write_exec(g, FAKE_GIT)
         self.log = t / "git.log"
         self.env = {
             "HOME": str(self.home),

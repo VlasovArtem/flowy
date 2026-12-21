@@ -4,12 +4,11 @@ import os
 import pathlib
 import re
 import shlex
-import shutil
 import subprocess
 import tempfile
 import unittest
 
-from tests.helpers import BIN
+from tests.helpers import BIN, copy_tree
 
 PKG = "example.com/m/p"
 UNIT_ROW = "| 1 | AC-1 | p.TestA | unit | s | e |\n"
@@ -44,7 +43,7 @@ class RedStepTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = pathlib.Path(tmp.name).resolve()
         self.home = self.root / "home"
-        shutil.copytree(BIN, self.home / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+        copy_tree(BIN, self.home / "bin")
         self.ws = self.home / "workspaces" / "t"
         self.feature = self.ws / "features" / "f"
         self.task = self.feature / "tasks" / "1"

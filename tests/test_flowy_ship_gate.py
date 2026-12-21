@@ -3,11 +3,10 @@ import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 import unittest
 
-from tests.helpers import BIN
+from tests.helpers import BIN, write_exec
 from tests.test_flowy_evidence import BRANCH, ROWS, GateFixture
 
 REAL_GIT = shutil.which("git")
@@ -19,13 +18,19 @@ ALL_STEPS = ("lint", "unit", "integration")
 
 
 def write_executable(path, script):
-    path.write_text("#!/bin/sh\n" + script)
-    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    write_exec(path, "#!/bin/sh\n" + script)
 
 
 class ShipGateTest(GateFixture, unittest.TestCase):
-    def setUp(self):
-        super().setUp()
+    def _paths(self, root):
+        super()._paths(root)
+        self.bindir = root / "fakebin"
+        self.push_log = root / "push-calls.log"
+        self.gh_log = root / "gh-calls.log"
+        self.env["PATH"] = f"{self.bindir}{os.pathsep}{self.env['PATH']}"
+
+    def _build(self):
+        super()._build()
         for rel, text in FILES.items():
             self.edit(rel, text)
         self.git("add", "--", *FILES)
@@ -40,16 +45,10 @@ class ShipGateTest(GateFixture, unittest.TestCase):
         self.state("init", "--title", "F")
         self.state("task", "1", "stage=implementation", f"branch={BRANCH}")
 
-        bindir = self.root / "fakebin"
-        bindir.mkdir()
-        self.push_log = self.root / "push-calls.log"
-        self.gh_log = self.root / "gh-calls.log"
-        write_executable(bindir / "git",
-                         f'if [ "$1" = "push" ]; then echo "$*" >> "{self.push_log}"; fi\n'
+        write_executable(self.bindir / "git",
+                         f'if [ "$1" = "push" ]; then echo "$*" >> "${{0%/*}}/../push-calls.log"; fi\n'
                          f'exec "{REAL_GIT}" "$@"\n')
-        self.bindir = bindir
         self.fake_gh("echo https://github.com/o/r/pull/77\n")
-        self.env["PATH"] = f"{bindir}{os.pathsep}{self.env['PATH']}"
 
     # --- helpers
 
@@ -61,7 +60,7 @@ class ShipGateTest(GateFixture, unittest.TestCase):
         return json.loads((self.feature / "state.json").read_text())["tasks"]["1"]
 
     def fake_gh(self, script):
-        write_executable(self.bindir / "gh", f'echo "$*" >> "{self.gh_log}"\n' + script)
+        write_executable(self.bindir / "gh", f'echo "$*" >> "${{0%/*}}/../gh-calls.log"\n' + script)
 
     def calls(self, log):
         return log.read_text().splitlines() if log.exists() else []

@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
-from tests.helpers import BIN, ROOT, stub_bin, write
+from tests.helpers import BIN, copy_tree, ROOT, stub_bin, write
 
 HAS_YQ = shutil.which("yq") is not None
 SYSTEM_PATH = "/usr/bin:/bin"
@@ -97,7 +97,7 @@ class ReviewEngineTest(unittest.TestCase):
         self.stubs.mkdir()
         # an isolated flowy home with one workspace, so the config comes from a controlled flowy.yaml
         self.fh = base / "flowy"
-        shutil.copytree(BIN, self.fh / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+        copy_tree(BIN, self.fh / "bin")
         self.repo = base / "repo"
         self.repo.mkdir()
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)

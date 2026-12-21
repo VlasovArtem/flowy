@@ -3,12 +3,11 @@ import json
 import os
 import pathlib
 import shutil
-import stat
 import subprocess
 import tempfile
 import unittest
 
-from tests.helpers import BIN
+from tests.helpers import BIN, copy_tree, write_exec
 
 # data-driven from gh.json: {"view": {n: state}, "list": [n], "fail_create": count, "fail_edit": count,
 # "fail_ready": count,
@@ -67,13 +66,12 @@ class FeaturePrFixture:
         self.root = pathlib.Path(self._tmp.name).resolve()
         # a registered workspace of a copied engine, so the shared gh runner resolves the owner
         home = self.root / "flowyhome"
-        shutil.copytree(BIN, home / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+        copy_tree(BIN, home / "bin")
         self.script = str(home / "bin" / "flowy-feature-pr")
         self.fake = self.root / "fake"
         self.fake.mkdir()
         gh = self.fake / "gh"
-        gh.write_text(FAKE_GH)
-        gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+        write_exec(gh, FAKE_GH)
         (self.fake / "flowy").symlink_to(home / "bin" / "flowy")
         self.gh()
 
@@ -258,7 +256,7 @@ class FeaturePrTest(FeaturePrFixture, unittest.TestCase):
 
     def test_git_base_lookup_error_reported(self):
         self.push_branch()
-        (self.root / "flowyhome" / "bin" / "flowy").write_text("#!/bin/sh\necho 'flowy: boom' >&2\nexit 1\n")
+        write_exec(self.root / "flowyhome" / "bin" / "flowy", "#!/bin/sh\necho 'flowy: boom' >&2\nexit 1\n")
         self.write_state()
         r = self.run_pr()
         self.assert_failed(r)

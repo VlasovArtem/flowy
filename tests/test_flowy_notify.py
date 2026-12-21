@@ -2,7 +2,6 @@
 import json
 import os
 import pathlib
-import stat
 import subprocess
 import sys
 import tempfile
@@ -10,7 +9,7 @@ import time
 import unittest
 from unittest import mock
 
-from tests.helpers import BIN
+from tests.helpers import BIN, write_exec
 from tests.test_flowy_state_sync import FAKE_GH
 
 sys.path.insert(0, str(BIN))
@@ -56,8 +55,7 @@ class CliTest(unittest.TestCase):
         for name, body in (("gh", FAKE_GH), ("agtermctl", FAKE_AGTERMCTL),
                            ("osascript", FAKE_DESKTOP), ("notify-send", FAKE_DESKTOP)):
             p = self.fake / name
-            p.write_text(body)
-            p.chmod(p.stat().st_mode | stat.S_IEXEC)
+            write_exec(p, body)
         (self.fake / "gh.json").write_text("{}")
         self.write_state({})
 
