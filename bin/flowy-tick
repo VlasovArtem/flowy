@@ -176,9 +176,11 @@ def runner_alive(marker):
 
 @functools.cache
 def agterm_runtime():
-    """True when `flowy runtime` prints agterm; asked once per process, an error means harness."""
+    """(`flowy runtime` prints agterm, why it failed or None); asked once per process, an error means harness."""
     r = subprocess.run([str(BIN / "flowy"), "runtime"], capture_output=True, text=True)
-    return not r.returncode and r.stdout.strip() == "agterm"
+    if r.returncode:
+        return False, one_line(r.stderr) or f"exit {r.returncode}"
+    return r.stdout.strip() == "agterm", None
 
 
 def prepare_spec(fdir, n, action, flow):
@@ -186,7 +188,13 @@ def prepare_spec(fdir, n, action, flow):
     path = fdir / "tasks" / n / ".run" / "specs" / f"{action['id']}.json"
     fake = test_env("FLOWY_TICK_FAKE")
     if not fake:
-        flowy_tick_spec.build_spec(fdir, n, action, flow, agterm=agterm_runtime())
+        agterm, problem = agterm_runtime()
+        if problem:
+            log = fdir / "tasks" / n / ".run" / "tick.log"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with open(log, "a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} flowy-tick: flowy runtime: {problem}\n")
+        flowy_tick_spec.build_spec(fdir, n, action, flow, agterm=agterm)
     elif not path.is_file():
         r = subprocess.run([fake, "spec", action["kind"], n, action["id"], action.get("name", action["kind"])],
                            capture_output=True, text=True)
@@ -226,18 +234,37 @@ def launch(fdir, n):
     return False
 
 
+def recover_actions(fdir, n):
+    """`flowy-action recover` of the task; True when it succeeded."""
+    r = subprocess.run([str(BIN / "flowy-action"), "recover", str(fdir), n], capture_output=True, text=True)
+    if r.returncode:
+        print(f"flowy-tick: task {n}: recover: {(r.stdout + r.stderr).strip()}", file=sys.stderr)
+    return not r.returncode
+
+
+def unclosed_session(fdir, n, task):
+    """True when an action of the task's flow left a session.json that is not marked closed."""
+    if not isinstance(task.get("flow"), dict):
+        return False
+    for path in (fdir / "tasks" / n / ".run" / "actions").glob("*/session.json"):
+        try:
+            if json.loads(path.read_text(encoding="utf-8")).get("closed") is False:
+                return True
+        except (OSError, ValueError, AttributeError):
+            continue
+    return False
+
+
 def recover_and_decide(fdir, n):
     """Repair what dead launchers left and decide every unhandled event; True when recover succeeded."""
-    recover = subprocess.run([str(BIN / "flowy-action"), "recover", str(fdir), n], capture_output=True, text=True)
-    if recover.returncode:
-        print(f"flowy-tick: task {n}: recover: {(recover.stdout + recover.stderr).strip()}", file=sys.stderr)
+    recovered = recover_actions(fdir, n)
     while True:
         r = state(fdir, "decide", n)
         if r.returncode:
             raise TickError(f"task {n}: {r.stderr.strip()}")
         if not r.stdout.strip():
             break
-    return not recover.returncode
+    return recovered
 
 
 def question_needs(current, n):
@@ -338,6 +365,9 @@ def tick(fdir, failed=None):
                     try:
                         if not flowy_events.active_flow(task):
                             drop_needs(fdir, n, question_needs(current, n))
+                            # a closed task or an old attempt: only its leftover sessions still need a pass
+                            if unclosed_session(fdir, n, task) and not recover_actions(fdir, n):
+                                failed.add(n)
                             continue
                         due, recovered = advance(fdir, n)
                         if due:

@@ -378,7 +378,7 @@ def build_spec(fdir, n, action, flow, agterm=False):
         brief = folder / f"{action['id']}.md"
         spec = {"provider": provider, "model": model, "effort": effort, "brief": str(brief), "allow": allow,
                 "cwd": cwd, "role": role, "name": _name(action)}
-    if agterm:
+    if agterm and spec.get("provider") != "openai":  # a child keeps OPENAI_API_KEY, a session does not
         spec["agterm"] = True
     if not spec["cwd"]:
         raise ValueError("no worktree recorded for the task")

@@ -9,7 +9,7 @@ Every flowy role (coordinator, implementer, fixer, validation runners, reviewers
 - macOS (agterm is a macOS terminal).
 
 ## Setup
-Install agterm and start flowy from one of its sessions. With automatic detection, `flowy runtime` prints `agterm` when `agtermctl` is on PATH and `AGTERM_ENABLED=1`. Force a choice in `flowy.yaml` with `runtime: auto | agterm | harness`, or for one shell with `FLOWY_RUNTIME=harness`. With `runtime: agterm` and no agterm, flowy stops with an error instead of falling back.
+Install agterm and start flowy from one of its sessions. With automatic detection, `flowy runtime` prints `agterm` when `agtermctl` is on PATH and `AGTERM_ENABLED=1`. Force a choice in `flowy.yaml` with `runtime: auto | agterm | harness`, or for one shell with `FLOWY_RUNTIME=harness`. With `runtime: agterm` and no agterm, flowy stops with an error instead of falling back. `flowy tick` is the exception: it then runs its actions headless and writes the reason to the task's `.run/tick.log`. Under agterm, tick actions whose provider is `openai` also run headless, so that they keep `OPENAI_API_KEY`.
 
 Start the board in its own session:
 

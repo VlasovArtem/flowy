@@ -3,7 +3,9 @@
 The real spec builder runs (FLOWY_TICK_FAKE unset); `flowy-tick-step` of the copied engine and `claude` are fakes,
 and `agtermctl` is the fake of test_flowy_action_session."""
 import json
+import re
 import shutil
+import subprocess
 import sys
 import unittest
 
@@ -164,6 +166,67 @@ class TickSessionTest(Fixture, unittest.TestCase):
         self.assertTrue(session["closed"])
         self.assertEqual(self.task_state(), task)
         self.assertEqual(flowy_events.read_events(self.feature), events)
+
+    def test_openai_agent_has_no_agterm_key(self):
+        config = self.ws_dir / "flowy.yaml"
+        config.write_text(config.read_text().replace(
+            "implementer: {provider: claude, model: claude-sonnet-5-5}", "implementer: {provider: openai, model: m}"))
+        self.state("task", "3", f"worktree={self.repo}")
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import flowy_tick_spec as s; "
+                "print(s.build_spec(sys.argv[2], '3', {'id': 'a1', 'kind': 'tests'}, {}, agterm=True))")
+        r = subprocess.run([sys.executable, "-B", "-c", code, str(self.fh / "bin"), str(self.feature)],
+                           cwd=self.repo, env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        spec = self.specs()["agent"]
+        self.assertEqual(spec["provider"], "openai")
+        self.assertNotIn("agterm", spec)
+
+    def test_closed_task_leftover_is_closed(self):
+        fails = self.stub / "close-fails"
+        fails.write_text("1000")
+        self.start("agterm")
+        self.assertEqual(len(self.tree()), 1, self.tick_log())
+        plan = self.state("close", "--task", "3", "--dry-run").stdout
+        self.state("close", "--task", "3", "--expect", re.search(r"(?m)^expect (\w+)", plan).group(1))
+        self.assertEqual(self.task_state()["stage"], "closed")
+        task, events = self.task_state(), flowy_events.read_events(self.feature)
+
+        fails.write_text("0")
+        self.tick()
+        self.assertEqual(self.tree(), [], self.tick_log())
+        (session,) = self.sessions()
+        self.assertTrue(session["closed"])
+        self.assertEqual(self.task_state(), task)
+        self.assertEqual(flowy_events.read_events(self.feature), events)
+
+    def test_runtime_error_is_logged(self):
+        del self.env["AGTERM_ENABLED"]
+        self.start("agterm", ["branch-ready", {}])
+        specs = self.specs()
+        self.assertEqual(sorted(specs), ["agent", "script"], self.tick_log())
+        for spec in specs.values():
+            self.assertNotIn("agterm", spec)
+        r = subprocess.run([str(self.fh / "bin" / "flowy"), "runtime"], cwd=self.repo, env=self.env,
+                           capture_output=True, text=True)
+        self.assertTrue(r.stderr.strip())
+        self.assertIn(f"flowy-tick: flowy runtime: {flowy_events.one_line(r.stderr)}", self.tick_log())
+
+    def leftover_tick(self, branch, count):
+        """Leave `count` sessions that cannot be closed, then count the calls of one pass."""
+        (self.stub / "close-fails").write_text("1000")
+        self.start("agterm", branch)
+        self.assertEqual(len(self.tree()), count, self.tick_log())
+        (self.stub / "calls.jsonl").unlink()
+        self.tick()
+        self.assertEqual(len(self.calls("session", "close")), 2 * count, self.calls())
+        self.assertLessEqual(len(self.calls("tree")), 1, self.calls())
+        self.assertEqual([s["closed"] for s in self.sessions()], [False] * count)
+
+    def test_failed_close_reads_the_tree_once(self):
+        self.leftover_tick(STOP, 1)
+
+    def test_leftovers_share_one_tree(self):
+        self.leftover_tick(["branch-ready", {}], 2)
 
     def test_agtermctl_call_counts(self):
         self.start("agterm")
