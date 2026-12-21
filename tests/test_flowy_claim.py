@@ -33,9 +33,15 @@ path = root / "cfg" / (ws + ".json")
 if not path.exists():
     sys.exit("fake flowy: no workspace " + repr(ws))
 cfg = json.loads(path.read_text())
-time.sleep(cfg.get("sleep", 0))
+if cfg.get("gate"):  # block until the test releases this call (its number in calls.log)
+    gate = root / ("release-" + str(len((root / "calls.log").read_text().splitlines())))
+    deadline = time.time() + 30
+    while not gate.exists() and time.time() < deadline:
+        time.sleep(0.01)
 args = sys.argv[1:]
 if args == ["runtime"]:
+    if cfg.get("runtime") == "fail":
+        sys.exit("fake flowy: runtime failed")
     print(cfg.get("runtime", "agterm"))
 elif len(args) == 2 and args[0] == "ws":
     value = cfg.get(args[1])
@@ -91,7 +97,7 @@ class ClaimTest(unittest.TestCase):
     # helpers
 
     def config(self, ws="ws", **cfg):
-        """The fake flowy's answers for a workspace: runner, cap, runtime, sleep."""
+        """The fake flowy's answers for a workspace: runner, cap, runtime, gate."""
         keys = {"runner": "planning.runner", "cap": "planning.max_parallel_tasks"}
         (self.root / "cfg" / f"{ws}.json").write_text(
             json.dumps({keys.get(k, k): v for k, v in cfg.items() if v is not None}))
@@ -138,13 +144,21 @@ class ClaimTest(unittest.TestCase):
         code = 0
         with mock.patch.object(sys, "argv", ["flowy-state", str(self.dir), *args]), \
                 mock.patch.object(mod, "write_state", spy), \
-                mock.patch.object(mod.flowy_schedule_inputs, "config", return_value=(runner, cap)), \
+                mock.patch.object(mod.flowy_schedule_inputs, "runner", return_value=runner), \
+                mock.patch.object(mod.flowy_schedule_inputs, "cap", return_value=cap), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
                 mod.main()
             except SystemExit as e:
                 code = e.code or 0
         return code, out.getvalue(), err.getvalue(), len(writes)
+
+    def wait_calls(self, count):
+        """Bounded polling until `flowy` ran `count` times (ADR 0025: no fixed sleeps)."""
+        deadline = time.time() + 30
+        while len(self.calls()) < count and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertGreaterEqual(len(self.calls()), count, self.calls())
 
     def calls(self):
         log = self.root / "calls.log"
@@ -217,18 +231,24 @@ class ClaimTest(unittest.TestCase):
         self.assertNotIn("run", st["tasks"]["1"])
 
     def test_two_processes_claim_once(self):
-        self.config(runner="tick", cap=2, sleep=0.2)
         self.put(tasks={"1": todo(), "2": todo(), "3": todo()})
-        procs = [subprocess.Popen([self.script, str(self.dir), "claim-next"], cwd=self.cwd, env=self.env,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
+        with open(self.dir / ".state.lock", "a") as hold:
+            fcntl.flock(hold, fcntl.LOCK_EX)
+            procs = [subprocess.Popen([self.script, str(self.dir), "claim-next"], cwd=self.cwd, env=self.env,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
+            self.wait_calls(6)  # both read the state and the config, and wait for the lock
+            flow = {"attempt": 1, "step": "run", "open": [], "count": 0}  # what a pass that ran first left behind
+            tasks = self.state()["tasks"]
+            tasks["3"] = {"stage": "implementation", "runner": "tick", "attempt": 1, "flow": flow}
+            self.put(tasks=tasks)
+            fcntl.flock(hold, fcntl.LOCK_UN)
         results = [p.communicate(timeout=60) + (p.returncode,) for p in procs]
         for out, err, code in results:
             self.assertEqual(code, 0, err)
         claimed = {n for n, t in self.state()["tasks"].items() if "run" in t}
-        self.assertEqual(len(claimed), 2, self.state()["tasks"])
+        self.assertEqual(claimed, {"1"}, self.state()["tasks"])  # one slot was left: planned on the locked state
         for out, _, _ in results:
-            self.assertEqual({str(p["task"]) for p in json.loads(out)}, claimed)  # open claims, never a third
-        self.assertEqual({t["run"]["attempt"] for t in self.state()["tasks"].values() if "run" in t}, {1})
+            self.assertEqual([p["task"] for p in json.loads(out)], [1])  # the second prints the open claim
 
     def test_start_closes_request_in_one_write(self):
         reqs = [{"id": "r1", "kind": "start-task", "payload": {"task": 1}, "status": "open"},
@@ -298,42 +318,156 @@ class ClaimTest(unittest.TestCase):
         out = json.loads(self.ok("claim-next", "--dry-run"))
         self.assertIsInstance(out, dict)
         self.assertEqual([p["task"] for p in out["picks"]], [1])
-        self.assertEqual(out["requests"]["close"], ["r1"])
+        self.assertEqual(out["requests"], [{"request": "r1", "do": "close"}])
         self.assertEqual(out["needs"], [])
         self.assertEqual(self.raw(), before)
         self.assertEqual(sorted(set(os.listdir(self.dir)) - {".state.lock"}), ["state.json"])  # no state.md either
 
+    def test_dry_run_lists(self):
+        refused = {"attempt": 1, "step": "done", "open": [], "count": 0}
+        self.put(tasks={"1": {"stage": "failed", "runner": "tick", "attempt": 1, "flow": refused}},
+                 requests=[{"id": "r1", "kind": "retry", "payload": {"task": 1}, "status": "open"}])
+        out = json.loads(self.ok("claim-next", "--dry-run"))
+        self.assertEqual(out, {"picks": [], "requests": [{"request": "r1", "do": "refuse"}], "needs": []})
+        # a request that waits at the cap is no work
+        self.put(tasks={"1": todo(), "2": todo()}, requests=[
+            {"id": "r1", "kind": "start-task", "payload": {"task": 2}, "status": "open"}])
+        self.config(runner="tick", cap=1, runtime="harness")
+        self.put(tasks={"1": {"stage": "implementation", "runner": "tick", "attempt": 1,
+                              "flow": {"attempt": 1, "step": "run", "open": [], "count": 0}}, "2": todo()})
+        self.assertEqual(json.loads(self.ok("claim-next", "--dry-run")), {"picks": [], "requests": [], "needs": []})
+        # nothing to do, also on the early return
+        for tasks, stage in (({"1": {"stage": "merged", "runner": "tick", "attempt": 1}}, "in-progress"),
+                             ({"1": todo()}, "closed")):
+            self.put(tasks=tasks, stage=stage, requests=[])
+            self.assertEqual(json.loads(self.ok("claim-next", "--dry-run")),
+                             {"picks": [], "requests": [], "needs": []})
+
     def test_no_tick_task_writes_nothing(self):
         self.config(runner=None, cap="0")  # a cap that would be refused: it is never looked at
-        self.put(tasks={"1": {"stage": "implementation", "runner": "model", "attempt": 1},
-                        "2": {"stage": "pr-review", "runner": "model", "attempt": 1}})
+        model = {"stage": "implementation", "runner": "model", "attempt": 1}
+        for tasks, stage in (({"1": model, "2": {"stage": "pr-review", "runner": "model", "attempt": 1}}, "in-progress"),
+                             ({"1": model, "2": todo(runner="model")}, "in-progress"),  # a todo model task
+                             ({"1": todo(runner="model")}, "in-progress"),
+                             ({"1": todo(runner="tick")}, "closed"),  # a closed or released feature
+                             ({"1": todo(runner="tick")}, "released")):
+            with self.subTest(tasks=tasks, stage=stage):
+                self.put(tasks=tasks, stage=stage)
+                before = self.raw()
+                r = self.cs("claim-next")
+                self.assertEqual((r.returncode, json.loads(r.stdout)), (0, []), r.stderr)
+                self.assertEqual(self.raw(), before)
+        self.assertFalse([c for c in self.calls() if "max_parallel" in c or c.endswith("runtime")], self.calls())  # runner only
+
+    def test_unknown_liveness_counts_as_running(self):
+        bindir = self.root / "fakebin"
+        bindir.mkdir()
+        ctl = bindir / "agtermctl"
+        ctl.write_text("#!/bin/sh\nexit 1\n")
+        ctl.chmod(0o755)
+        env = {"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}", "AGTERM_ENABLED": "1"}
+        self.config(runner="tick", cap=1)
+        model = {"stage": "implementation", "runner": "model", "attempt": 1, "session": "S-2"}
+        self.put(tasks={"1": todo(), "2": model})
         before = self.raw()
-        r = self.cs("claim-next")
-        self.assertEqual((r.returncode, json.loads(r.stdout)), (0, []), r.stderr)
+        self.assertEqual(json.loads(self.ok("claim-next", env=env)), [])  # agtermctl fails: the session may be at work
         self.assertEqual(self.raw(), before)
-        self.assertEqual(self.calls(), [])
+        self.config(runner="tick", cap=2)
+        self.assertEqual([p["task"] for p in json.loads(self.ok("claim-next", env=env))], [1])  # one slot is left
+
+    def test_graph_dependencies(self):
+        self.put(tasks={"1": todo(), "2": todo(depends=[1]), "3": todo(), "4": todo()})
+        self.config(runner="tick", cap=4)
+        picks = json.loads(self.ok("claim-next"))
+        self.assertEqual([p["task"] for p in picks], [1, 3, 4])  # 2 waits for 1
+        (self.dir / "1_plan.md").write_text("# P\n\n## Tasks\n| # | Title | Depends | Base | Review | Branch |\n"
+                                           "|---|---|---|---|---|---|\n| 1 | a | - | m | s | b1 |\n"
+                                           "| 2 | b | - | m | s | b2 |\n| 3 | c | 4 | m | s | b3 |\n"
+                                           "| 4 | d | - | m | s | b4 |\n")
+        self.put(tasks={"3": todo(), "4": todo()})  # 3 depends on 4 from the plan; the plan order is 3, 4
+        dry = json.loads(self.ok("claim-next", "--dry-run"))
+        self.assertEqual([p["task"] for p in dry["picks"]], [4])
+
+    def test_graph_read_under_the_lock(self):
+        self.put(tasks={"1": todo(), "2": todo()})
+        with open(self.dir / ".state.lock", "a") as hold:
+            fcntl.flock(hold, fcntl.LOCK_EX)
+            proc = subprocess.Popen([self.script, str(self.dir), "claim-next"], cwd=self.cwd, env=self.env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.wait_calls(3)
+            self.put(tasks={"1": todo(), "2": todo(depends=[1])})  # written while the pass waits for the lock
+            fcntl.flock(hold, fcntl.LOCK_UN)
+        out, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertEqual([p["task"] for p in json.loads(out)], [1])
+
+    def test_claim_refuse_uses_the_workspace_runner(self):
+        self.put(tasks={"1": todo()})
+        self.ok("claim-next")
+        self.config(runner="model", cap=2)  # the workspace changed its runner after the claim
+        before = self.raw()
+        r = self.cs("claim-refuse", "1", "why")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.raw(), before)
+
+    def test_non_canonical_task_key(self):
+        self.put(tasks={"01": todo(runner="tick"), "2": todo()})
+        picks = json.loads(self.ok("claim-next"))
+        self.assertEqual([p["task"] for p in picks], [2])
+        self.assertEqual(json.loads(self.ok("claim-next", "--dry-run"))["picks"], picks)
+
+    def test_flow_continue_closes_requests_in_one_write(self):
+        self.put(tasks={"1": todo()})
+        self.ok("flow-start", "1", "--config", json.dumps(CONFIG))
+        st = self.state()
+        flow = st["tasks"]["1"]["flow"]
+        before = {k: v for k, v in flow.items() if k not in ("config", "last", "before")}
+        flow.update(step="blocked", reason="action limit", before=before)
+        st["tasks"]["1"]["stage"] = "blocked"
+        st["requests"] = [{"id": "r1", "kind": "retry", "payload": {"task": 1}, "status": "open"},
+                          {"id": "r2", "kind": "start-task", "payload": {"task": 1}, "status": "open"},
+                          {"id": "r3", "kind": "retry", "payload": {"task": 2}, "status": "open"}]
+        (self.dir / "state.json").write_text(json.dumps(st))
+        code, out, err, writes = self.inproc("flow-continue", "1")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(writes, 1)
+        st = self.state()
+        self.assertEqual(st["tasks"]["1"]["attempt"], 2)
+        self.assertEqual({r["id"]: r["status"] for r in st["requests"]}, {"r1": "done", "r2": "done", "r3": "open"})
+
+    def test_config_failures(self):
+        self.put(tasks={"1": todo(), "2": todo(), "3": todo()})
+        for runtime in ("harness", "fail"):  # the core path and a runtime that cannot be read: one at a time
+            with self.subTest(runtime=runtime):
+                self.config(runner="tick", cap=2, runtime=runtime)
+                picks = json.loads(self.ok("claim-next", "--dry-run"))["picks"]
+                self.assertEqual([p["task"] for p in picks], [1])
+        other = self.feature("nowhere", tasks={"1": todo()})  # no config of its workspace: flowy fails
+        before = self.raw(other)
+        r = self.cs("claim-next", fdir=other)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.raw(other), before)
 
     def test_config_read_before_lock(self):
-        self.config(runner="tick", cap=2, sleep=0.5)
+        self.config(runner="tick", cap=2, gate=True)
         self.put(tasks={"1": todo()})
         proc = subprocess.Popen([self.script, str(self.dir), "claim-next"], cwd=self.cwd, env=self.env,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         free = []
         with open(self.dir / ".state.lock", "a") as probe:
-            for delay in (0.3, 0.5, 0.5):  # inside the first, second and third fake flowy call
-                time.sleep(delay)
-                if proc.poll() is not None:
-                    break
+            for call in (1, 2, 3):  # each fake flowy call waits for its release file
+                self.wait_calls(call)
                 try:
                     fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     free.append(True)
                     fcntl.flock(probe, fcntl.LOCK_UN)
                 except BlockingIOError:
                     free.append(False)
+                (self.root / f"release-{call}").write_text("")
         out, err = proc.communicate(timeout=60)
         self.assertEqual(proc.returncode, 0, err)
         self.assertEqual(free, [True, True, True], "the state lock was held while flowy ran")
-        self.assertEqual(len(self.calls()), 3, self.calls())  # runtime, planning.runner, planning.max_parallel_tasks
+        self.assertEqual(len(self.calls()), 3, self.calls())  # planning.runner, runtime, planning.max_parallel_tasks
         self.assertEqual([p["task"] for p in json.loads(out)], [1])
 
     def test_no_agtermctl_without_model_session(self):
@@ -404,10 +538,12 @@ class ClaimTest(unittest.TestCase):
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                 self.assertIn("planning.max_parallel_tasks", r.stderr)
                 self.assertEqual(self.raw(), before)
-            with self.subTest(cap=cap, tasks="model"):
-                self.put(tasks={"1": {"stage": "implementation", "runner": "model", "attempt": 1}})
-                r = self.cs("claim-next")
-                self.assertEqual((r.returncode, json.loads(r.stdout)), (0, []), r.stderr)
+            for model in ({"stage": "implementation", "runner": "model", "attempt": 1}, todo(runner="model")):
+                with self.subTest(cap=cap, tasks="model", stage=model["stage"]):
+                    self.config(runner="model", cap=cap)
+                    self.put(tasks={"1": model})
+                    r = self.cs("claim-next")
+                    self.assertEqual((r.returncode, json.loads(r.stdout)), (0, []), r.stderr)
 
     def test_workspace_of_the_feature_is_used(self):
         self.config("alpha", runner="tick", cap=1)

@@ -70,14 +70,18 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
   flow-continue <n>                            start a new attempt from the stored flow, prints the pending
                                                actions; exit 1 while an action process is alive or an event
                                                is not decided (docs/runtime.md, Recovery and continue)
+                                               flow-start and flow-continue close the open start and retry
+                                               requests of the task in the same write
   claim-next [--dry-run]                       apply the scheduling rules (bin/flowy_schedule.py) under the lock:
                                                store a claim (`tasks.<n>.run`) for every tick task to start,
                                                close or refuse the open start and retry requests, print the claims
                                                as a JSON array {task, mode, request, attempt}. --dry-run prints
-                                               {picks, requests, needs} and writes nothing. Exit 1: an invalid
-                                               planning.max_parallel_tasks, or flowy cannot be read
+                                               {picks, requests: [{request, do: close|refuse}], needs} and
+                                               writes nothing. Exit 1: an invalid planning.max_parallel_tasks,
+                                               or flowy cannot be read
   claim-refuse <n> "<reason>"                  end the open claim of task n: the reason (one line) is stored in
-                                               `run.refused` and the task note; exit 1 without an open claim
+                                               `run.refused` and the task note, and its request is closed;
+                                               exit 1 without an open claim
   events [--all]                               unhandled events, one JSON line each, status new or stale
                                                (--all adds handled ones); unfinished tasks with only .run
                                                files show as legacy rows, and each ended flow as the final
@@ -794,34 +798,43 @@ def close_task_requests(st, n):
 
 def request_seen(task):
     """What a start or retry request saw under the lock: {attempt, stopped} (ADR 0040)."""
-    flow = flowy_events.active_flow(task)
-    return {"attempt": task.get("attempt") or 0,
-            "stopped": bool(flow) and flow.get("step") in ("blocked", "failed")}
+    return {"attempt": task.get("attempt") or 0, "stopped": flowy_schedule.stopped(task)}
 
 
 def claim_inputs(fdir, path):
-    """(order, deps, runner, cap, live) for `claim-next`, read before the state lock; None when nothing can start.
+    """(runner, cap, live) for `claim-next`, read before the state lock; None when nothing can start.
 
-    A feature with no tick task and no todo task needs none of it: no flowy, no agtermctl, no cap check."""
+    No flowy, no agtermctl and no cap check for a closed or released feature, or one with no tick task. The task
+    graph is not read here: it comes from the state under the lock."""
     if not path.exists():
         die("no state.json: run init first")
     st = json.loads(path.read_text())
     tasks = st.get("tasks") or {}
-    if not any(t.get("runner") == "tick" or t.get("stage") == "todo" for t in tasks.values()):
+    if st.get("stage") in ("closed", "released") or not any(
+            t.get("runner") == "tick" or t.get("stage") == "todo" for t in tasks.values()):
         return None
     try:
-        runner, cap = flowy_schedule_inputs.config(fdir)
+        runner = flowy_schedule_inputs.runner(fdir)
+        if not any(flowy_schedule.is_tick_task(t, runner) for t in tasks.values()):
+            return None
+        cap = flowy_schedule_inputs.cap(fdir)
     except (ValueError, flowy_schedule_inputs.InputError) as e:
         refuse_flow("claim-next", e)
-    order, deps = flowy_schedule_inputs.graph(fdir, st)
     models = {n: t for n, t in tasks.items()
               if not flowy_schedule.is_tick_task(t, runner) and t.get("stage") not in TERMINAL_TASK}
-    sessions = None
-    if any(t.get("session") and t.get("stage") in CLAIM_STAGES for t in models.values()):
-        sessions = fetch_live_sessions()
+    recorded = {n for n, t in models.items() if t.get("session") and t.get("stage") in CLAIM_STAGES}
+    sessions = fetch_live_sessions() if recorded else None
+    # unknown liveness counts as running, as in sync: a recorded session may be at work
     live = {int(n) if n.isdigit() else n for n, t in models.items()
-            if coordinator_running(fdir, n, t.get("session"), sessions)}
-    return order, deps, runner, cap, live
+            if coordinator_running(fdir, n, t.get("session"), sessions) or (sessions is None and n in recorded)}
+    return runner, cap, live
+
+
+def dry_run_output(result):
+    """`claim-next --dry-run`: the three lists of AC-22; a pass has work when one of them is not empty."""
+    requests = ([{"request": rid, "do": "close"} for rid in result["close"]]
+                + [{"request": r["request"], "do": "refuse"} for r in result["refuse"]])
+    return json.dumps({"picks": result["picks"], "requests": requests, "needs": []})
 
 
 def apply_claims(st, result, runner):
@@ -852,13 +865,13 @@ def apply_claims(st, result, runner):
     return changed
 
 
-def refuse_claim(st, n, reason):
+def refuse_claim(st, n, reason, runner):
     """`claim-refuse`: end the open claim of task n; the reason is one line."""
     task = (st.get("tasks") or {}).get(n)
-    claim = flowy_schedule.open_claim(task, "tick") if task else None
+    claim = flowy_schedule.open_claim(task, runner) if task else None
     if claim is None:
         refuse_flow("claim-refuse", f"task {n} has no open claim")
-    reason = one_line(reason)[:flowy_events.MAX_TEXT] or "refused"
+    reason = flowy_events.one_line(reason) or "refused"
     claim["refused"] = reason
     task.update(note=f"start refused: {reason}", updated=now())
     for r in st.get("requests") or []:
@@ -1866,9 +1879,16 @@ def main():
             die("claim-next [--dry-run]")
         claim = claim_inputs(fdir, path)
         if claim is None:
-            print(json.dumps({"picks": [], "requests": {"close": [], "refuse": [], "waiting": {}}, "needs": []})
-                  if args else "[]")
+            print(dry_run_output({"picks": [], "close": [], "refuse": []}) if args else "[]")
             return
+    runner = None
+    if cmd == "claim-refuse":  # the same runner as claim-next: flowy runs before the lock
+        if len(args) != 2:
+            die('claim-refuse <n> "<reason>"')
+        try:
+            runner = flowy_schedule_inputs.runner(fdir)
+        except flowy_schedule_inputs.InputError as e:
+            refuse_flow("claim-refuse", e)
     if cmd == "release":
         check_feature_pr_merged(fdir)  # gh runs without the lock
     with open(fdir / ".state.lock", "w") as lock:
@@ -2075,19 +2095,19 @@ def main():
             actions, line = flow_continue(fdir, st, args[0])
             out = json.dumps(actions)
         elif cmd == "claim-next":
-            result = flowy_schedule.plan(st, *claim)
+            order, deps = flowy_schedule_inputs.graph(fdir, st)  # from the state planned on
+            result = flowy_schedule.plan(st, order, deps, *claim)
             if args:  # --dry-run
-                print(json.dumps({"picks": result["picks"], "needs": [],
-                                  "requests": {k: result[k] for k in ("close", "refuse", "waiting")}}))
+                print(dry_run_output(result))
                 return
-            if not apply_claims(st, result, claim[2]):
+            if not apply_claims(st, result, claim[0]):
                 print(json.dumps(result["picks"]))
                 return  # nothing to change: state.json is not written
             out = json.dumps(result["picks"])
         elif cmd == "claim-refuse":
             if len(args) != 2:
                 die('claim-refuse <n> "<reason>"')
-            refuse_claim(st, args[0], args[1])
+            refuse_claim(st, args[0], args[1], runner)
         elif cmd == "decide":
             if len(args) != 1:
                 die("decide <n>")
