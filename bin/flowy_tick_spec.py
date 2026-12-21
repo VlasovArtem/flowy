@@ -20,7 +20,7 @@ import flowy_tick_report
 HERE = pathlib.Path(__file__).resolve().parent
 BRIEFS = HERE.parent / "skills" / "flowy-task" / "tick"
 SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "generate", "check", "gate", "ship", "ci", "final")
-AGENT_KINDS = ("tests", "implement", "fix", "review", "verify", "decider")
+AGENT_KINDS = ("tests", "implement", "fix", "review", "verify", "decider", "pr-fix")
 LOG_LINES = 60
 LOG_CHARS = 8000
 
@@ -251,6 +251,8 @@ def _role(task, action, flow):
     if kind == "fix":
         second = action.get("issues") and flow.get("round", 0) >= 2
         return "escalation" if second else "fixer", "fixer"
+    if kind == "pr-fix":
+        return ("escalation" if action.get("escalate") else "fixer"), "fixer"
     if kind == "review":
         name = action["name"]
         if name == "second":
@@ -318,6 +320,9 @@ def _inputs(task, action):
                 if tail:
                     parts.append(_fence(f"End of the {name} log ({path})", tail))
             parts.append("Report `unresolved` as an empty list.")
+    if kind == "pr-fix":
+        items = ", ".join(action.get("only") or []) or "every open item"
+        parts.append(f"Round: {action['round']}. Items: {items}.")
     if kind == "verify":
         parts += _findings("Finding", action["findings"])
     if kind == "review":
@@ -331,7 +336,7 @@ def _inputs(task, action):
             else:
                 label = " (full range: no reviewed commit recorded)"
         parts.append(f"Diff under review{label}: `git diff {rng}`")
-    if kind in ("tests", "implement", "fix"):
+    if kind in ("tests", "implement", "fix", "pr-fix"):
         test_one, build, _ = task.commands()
         if test_one:
             parts.append(f"Run one test with: `{test_one}`")

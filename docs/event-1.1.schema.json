@@ -57,6 +57,8 @@
         "fixed",
         "generated",
         "implemented",
+        "pr-fixed",
+        "pr-round",
         "question",
         "red-invalid",
         "red-ok",
@@ -135,7 +137,7 @@
       "maxLength": 2000,
       "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
       "minLength": 1,
-      "description": "Open action ID, except claim-next uses the claim-next sentinel and answered uses the waiting task continuation.id (original interrupted action, not the decider ID)."
+      "description": "Open action ID, except claim-next and pr-round use their own type as the sentinel and answered uses the waiting task continuation.id (original interrupted action, not the decider ID)."
     }
   },
   "allOf": [
@@ -154,6 +156,8 @@
     {"if": {"properties": {"type": {"const": "shipped"}}}, "then": {"properties": {"data": {"type": "object", "required": ["pr"], "properties": {"pr": {"$ref": "#/$defs/pr"}}}}}},
     {"if": {"properties": {"type": {"const": "agent-exited"}}}, "then": {"properties": {"data": {"type": "object", "required": ["code"], "properties": {"code": {"type": "integer"}}}}}},
     {"if": {"properties": {"type": {"const": "final-checked"}}}, "then": {"properties": {"data": {"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}}}}},
+    {"if": {"properties": {"type": {"const": "pr-round"}}}, "then": {"properties": {"action": {"const": "pr-round"}, "data": {"type": "object", "required": ["round"], "properties": {"round": {"type": "integer", "minimum": 1}, "only": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 64}}, "escalate": {"type": "boolean"}}}}}},
+    {"if": {"properties": {"type": {"const": "pr-fixed"}}}, "then": {"properties": {"data": {"type": "object", "required": ["changed"], "properties": {"changed": {"type": "boolean"}}}}}},
     {"if": {"properties": {"type": {"const": "claim-next"}}}, "then": {"properties": {"action": {"const": "claim-next"}, "data": {"type": "object"}}}},
     {"if": {"properties": {"type": {"const": "fixed"}}}, "then": {"properties": {"data": {"type": "object", "required": ["unresolved"], "properties": {"unresolved": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 2000}, "description": "Open finding IDs. Empty for CI and validation fixes."}, "minors_fixed": {"description": "IDs of the optional minor findings that were fixed. Only reported, never checked: a wrong value does not refuse the event."}, "resolutions": {"type": "array", "items": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 2000}, "test": {"type": "string", "minLength": 1, "maxLength": 2000}, "passed": {"type": "boolean"}, "proof": {"type": "string", "pattern": "^\\S+:[1-9][0-9]*$"}}}}}}}}}
   ],
