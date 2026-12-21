@@ -2,7 +2,7 @@
 
 Used by flowy-action, and by flowy-state (`alive`, `action_dir`, with the state lock held). An action's files are in <feature>/tasks/<n>/.run/actions/<action id>/. What an agent
 writes there is data: it is checked, never run."""
-import contextlib, fcntl, functools, json, math, os, pathlib, signal, stat, subprocess, sys, time
+import contextlib, fcntl, functools, json, math, os, pathlib, re, shlex, signal, stat, subprocess, sys, time
 
 import flowy_events
 
@@ -22,11 +22,6 @@ def write_atomic(path, text):
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
-
-
-def session_name(feature, n, attempt, kind):
-    """The name of the agterm session of an action (stub)."""
-    return ""
 
 
 def action_dir(fdir, n, action_id):
@@ -249,3 +244,109 @@ def alive(task_dir):
     """The id of the first action of the task with a live launcher or process, else None."""
     return next((folder.name for folder in action_folders(task_dir)
                  if launcher_alive(folder) or group_state(folder) != "gone"), None)
+
+
+# the agterm session that hosts the wrapper of an action
+
+SESSION_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]*")
+
+
+def session_name(feature, n, attempt, kind):
+    return re.sub(r"[^A-Za-z0-9._# -]", "-", f"{feature}#{n}.{attempt} {kind}")
+
+
+def session_command(variables, command):
+    """One shell line: the session runs in agterm's environment, so the variables travel in it."""
+    return shlex.join(["env", *(f"{key}={value}" for key, value in variables.items()), *command])
+
+
+def agtermctl(args, window):
+    """The finished `agtermctl` call; OSError when it cannot run or does not answer."""
+    socket = os.environ.get("AGTERM_SOCKET")
+    place = (["--socket", socket] if socket else []) + (["--window", window] if window else [])
+    try:
+        return subprocess.run(["agtermctl", *args, *place], capture_output=True, text=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        raise OSError(f"agtermctl {' '.join(args[:2])}: no answer") from None
+
+
+def failure(r):
+    return r.stderr.strip() or r.stdout.strip() or f"agtermctl exit {r.returncode}"
+
+
+def session_new(name, cwd, command, window):
+    """The id of a new, not selected session running `command`."""
+    r = agtermctl(["session", "new", "--no-select", "--name", name, "--cwd", cwd, "--json", "--command", command],
+                  window)
+    if r.returncode:
+        raise OSError(failure(r))
+    try:
+        sid = json.loads(r.stdout)["result"]["id"]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        sid = None
+    if not (isinstance(sid, str) and SESSION_ID_RE.fullmatch(sid)):
+        raise OSError(f"unexpected answer of session new: {r.stdout.strip()[:200]}")
+    return sid
+
+
+def sessions(window):
+    """{id: name} of the sessions that `tree` lists; OSError when it cannot be read."""
+    r = agtermctl(["tree", "--json"], window)
+    if r.returncode:
+        raise OSError(failure(r))
+    try:
+        return {s["id"]: s.get("name") for ws in json.loads(r.stdout)["result"]["tree"]["workspaces"]
+                for s in ws["sessions"]}
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        raise OSError("unexpected answer of tree") from None
+
+
+def write_session(folder, session):
+    write_atomic(folder / "session.json", json.dumps(session))
+
+
+def read_session(folder):
+    try:
+        session = json.loads(read_small(folder / "session.json") or b"")
+    except (ValueError, RecursionError):
+        return None
+    return session if isinstance(session, dict) and isinstance(session.get("name"), str) else None
+
+
+def close_one(sid, window):
+    """None once the session is gone, else why it is not. A failing close is retried once."""
+    error = ""
+    for _ in range(2):
+        try:
+            r = agtermctl(["session", "close", "--target", sid], window)
+            if not r.returncode:
+                return None
+            error = failure(r)
+            if sid not in sessions(window):
+                return None
+        except OSError as exc:
+            error = error or str(exc)
+    return error
+
+
+def close_session(folder, session, log):
+    """Close what `session` (the record of session.json) names and keep the outcome; problems go to `log`.
+    Without an id (a pending marker) it is found by name, sparing the sessions that had it before."""
+    if not session or session.get("closed"):
+        return
+    window = session.get("window") if isinstance(session.get("window"), str) else ""
+    sid = session.get("id")
+    try:
+        if sid:
+            # `active` would close whatever the user looks at
+            ids = [sid] if isinstance(sid, str) and SESSION_ID_RE.fullmatch(sid) and sid != "active" else []
+        else:
+            others = session.get("others") or []
+            ids = [i for i, name in sessions(window).items() if name == session["name"] and i not in others]
+        errors = [f"{i}: {error}" for i in ids if (error := close_one(i, window))]
+        if errors:
+            log(f"session not closed: {'; '.join(errors)}")
+            return
+        write_session(folder, dict(session, closed=True))
+    except OSError as exc:
+        log(f"session {sid or session['name']} not closed: {exc}")

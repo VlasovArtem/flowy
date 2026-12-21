@@ -48,7 +48,8 @@ if argv[:2] == ["session", "new"]:
     if mode == "fail":
         print("error: name-rejected-by-stub", file=sys.stderr)
         sys.exit(1)
-    sid = "S-%d" % (len((root / "calls.jsonl").read_text().splitlines()))
+    made = [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
+    sid = "S-%d" % sum(r["argv"][:2] == ["session", "new"] for r in made)
     session = {"id": sid, "name": value("--name"), "pid": 0}
     if mode == "badjson":  # the session exists but its command is held back, and the answer is unreadable
         (root / "held-command").write_text(value("--command"))
@@ -291,7 +292,7 @@ class SessionTest(events.EventCase):
         self.assert_recorded(self.finish(self.launch("1", aid, fields)), "1", aid, "branch-ready", {})
         [new] = self.calls("session", "new")
         self.assertIn(str(self.adir("1", aid)), shlex.split(self.option(new, "--command")))
-        self.assertEqual(self.option(new, "--name"), "a b--touch x---touch x--#1.1 branch")
+        self.assertEqual(self.option(new, "--name"), f"a b--touch x---touch x--#1.{self.task('1')['attempt']} branch")
         for where in (pathlib.Path(self.repo), self.dir.parent, self.dir, self.tmp):
             self.assertFalse((where / "x").exists(), where)
 
@@ -439,6 +440,29 @@ class SessionTest(events.EventCase):
         self.assertEqual((folder / "proc.json").read_bytes(), before)
         self.assertEqual(self.path("ran").read_text(), "run\n")
 
+    def test_earlier_session_of_the_same_name_is_kept(self):
+        def seed(name, *ids):
+            (self.stub / "tree.json").write_text(json.dumps([{"id": i, "name": name, "pid": 0} for i in ids]))
+
+        with self.subTest("ambiguous session new"):
+            aid = self.new_task("1")
+            seed(self.name_of("1"), "S-OLD")
+            p = self.launch("1", aid, self.session_fields(*self.done_steps()), env={"STUB_NEW": "badjson"})
+            self.assert_recorded(self.finish(p), "1", aid, "branch-ready", {})
+            self.assertEqual([self.target(c) for c in self.calls("session", "close")], ["S-1"])
+            self.assertEqual([s["id"] for s in self.tree()], ["S-OLD"])
+        with self.subTest("recover with only the pending marker"):
+            (self.stub / "calls.jsonl").unlink(missing_ok=True)
+            aid = self.new_task("2")
+            folder = self.dead("2", aid)
+            (folder / "session.json").write_text(json.dumps(
+                {"name": "n2", "id": None, "closed": False, "others": ["S-OLD"]}))
+            seed("n2", "S-OLD", "S-9")
+            self.recover("2")
+            self.assertEqual([self.target(c) for c in self.calls("session", "close")], ["S-9"])
+            self.assertEqual([s["id"] for s in self.tree()], ["S-OLD"])
+            self.assertIs(self.session_file(folder)["closed"], True)
+
     def claude_run(self, n, env=None):
         """One claude action with `agterm: true`; returns (action id, its ledger rows, the fake claude's calls)."""
         aid = self.new_task(n)
@@ -485,7 +509,8 @@ class SessionTest(events.EventCase):
         out = self.path("refused.json")
         fields = {"agterm": True, "argv": [sys.executable, str(script), str(BIN / "flowy-state"), str(self.dir),
                                            str(out)]}
-        env = {"FLOWY_WS": "ws-test", "AGTERM_SESSION_ID": "PARENT", "UNRELATED_SECRET": "s3cret-value"}
+        env = {"FLOWY_WS": "ws-test", "AGTERM_SESSION_ID": "PARENT", "AGTERM_PANE_ID": "PANE",
+               "AGTERM_SOCKET": str(self.path("sock")), "UNRELATED_SECRET": "s3cret-value"}
         self.assert_recorded(self.finish(self.launch("1", aid, fields, env=env)), "1", aid, "branch-ready", {})
         seen = json.loads(out.read_text())
         self.assertEqual(seen["env"]["FLOWY_RESULT"], str(self.adir("1", aid) / "result.json"))
@@ -495,10 +520,11 @@ class SessionTest(events.EventCase):
         self.assertEqual(seen["env"]["FLOWY_STATE_HOOK"], "off")
         self.assertEqual(seen["env"]["FLOWY_SPAWN"], f"implementer-{self.dir.name}-{aid}")
         self.assertEqual(seen["env"]["FLOWY_WS"], "ws-test")
-        self.assertEqual(seen["env"]["AGTERM_SESSION_ID"], "PARENT")
+        self.assertEqual(seen["env"]["AGTERM_SOCKET"], env["AGTERM_SOCKET"])
         self.assertNotIn("UNRELATED_SECRET", seen["env"])
         [new] = self.calls("session", "new")
-        self.assertNotIn("s3cret-value", self.option(new, "--command"))
+        for hidden in ("s3cret-value", "AGTERM_SESSION_ID", "AGTERM_PANE_ID"):
+            self.assertNotIn(hidden, self.option(new, "--command"))
         for verb in ("answer", "wait", "need"):
             code, err = seen["calls"][verb]
             self.assertEqual(code, 1, verb)
