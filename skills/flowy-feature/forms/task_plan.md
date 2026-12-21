@@ -32,6 +32,12 @@ Stubs needed so the tests compile: <signatures>
 ## Generation
 <names of commands.generate steps, in order | none>
 
+## Invariants
+From `1_plan.md`, or `none: <reason>`. The implementer reports blocked on anything under Adds that is missing here.
+- Owns: <invariants this task introduces>
+- Must keep: <invariants of other tasks>
+- Adds: <every stored copy, repair pass or send path this task adds>
+
 ## Review focus
 <caller-trace targets: functions whose result changes and their callers; checklist items from the template; ADRs that apply (number + rule)>
 

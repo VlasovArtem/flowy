@@ -232,6 +232,8 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 
 The plan lists its **decisions**. One that adds a dependency, changes a data model or contract others rely on, introduces a cross-cutting pattern, or departs from an accepted ADR gets an ADR draft (`adr/<NNNN>-<slug>.md` in the feature folder, numbered by `flowy-adr next`). The task that introduces the decision copies it into the repo's ADR folder, so the ADR ships and is reviewed with the code.
 
+The plan also names the **consumers** of what changes, the **invariants** of shared state, and its **complexity**. Each section can be `none: <reason>`. A raised complexity flag names the cheapest cut that keeps the goal, is shown at approval, and is logged in automation runs.
+
 **Plan review loop** (medium and high risk): reviewers in spec mode run in parallel, one lens each, and end with `APPROVE`, `REVISE` or `REJECT-APPROACH`. The plan is revised in place and reviewed again, from round 2 as a delta review (previous findings + the plan diff). It stops when no critical/major finding is open, when a resolved finding comes back (no progress), or at the max rounds. Only `REJECT-APPROACH` rewrites the approach. Open findings go to the developer with the plan.
 
 | Risk | Max rounds | Plan reviewers (lenses) | Task-plan analysts |
@@ -313,7 +315,7 @@ The workspace is a local git repo. flowy-feature commits the feature folder afte
 ```
 features/<KEY>_<slug>/
 ├── 0_specs.md           # AC-n, scope, constraints, pointers
-├── 1_plan.md            # approach, decisions, risk tier, tasks, budget, plan review log
+├── 1_plan.md            # approach, decisions, consumers, invariants, complexity, risk tier, tasks, budget, plan review log
 ├── adr/<NNNN>-*.md      # ADR drafts; the task that introduces each copies it into the repo
 ├── state.md             # phase, per-task status, AC → task map, verify checklist, Next (resume point)
 ├── state.json           # same state for the board (written by flowy-state)
