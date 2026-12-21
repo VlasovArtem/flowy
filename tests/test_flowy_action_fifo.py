@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 
 from tests import test_flowy_action as run_tests
@@ -64,6 +65,42 @@ class FifoTest(run_tests.ActionTest):
 
     def ends(self, p, what="the wrapper to end"):
         self.wait_for(lambda: p.poll() is not None, what)
+
+    def patch_task(self, n, **fields):
+        """As the inherited one, but atomic: a wrapper or launcher may read state.json at any moment."""
+        st = self.state()
+        st["tasks"].setdefault(n, {"stage": "implementation"}).update(fields)
+        tmp = self.dir / "state.json.tmp"
+        tmp.write_text(json.dumps(st))
+        os.replace(tmp, self.dir / "state.json")
+
+    # the test helpers
+
+    def test_patch_task_is_atomic(self):
+        self.patch_task("1", filler="x" * 1_000_000)  # a large file widens the window of a partial write
+        started, done = threading.Event(), threading.Event()
+        reads, errors = [], []
+
+        def read():
+            while not done.is_set():
+                try:
+                    self.state()
+                except (OSError, ValueError) as e:
+                    errors.append(repr(e))
+                reads.append(1)
+                started.set()
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        try:
+            self.assertTrue(started.wait(10), "the reader did not start")
+            for i in range(200):
+                self.patch_task("1", attempt=i)
+        finally:
+            done.set()
+            reader.join(10)
+        self.assertEqual(errors[:3], [], f"{len(errors)} of {len(reads)} reads saw a partial state.json")
+        self.assertEqual(self.state()["tasks"]["1"]["attempt"], 199)
 
     # the wrapper by hand
 
