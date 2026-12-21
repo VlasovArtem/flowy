@@ -136,6 +136,36 @@ class DocsTest(unittest.TestCase):
             self.assertIn(needle, cookbook)
         self.assertRegex((ROOT / "README.md").read_text(), r"[Pp]olled")
 
+    def test_docs_tick_answer_paths(self):
+        text = SKILL.read_text()
+        step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]
+        bullet = next(l for l in step5.splitlines() if l.startswith("- A need `tq-<n>-<k>`"))
+        # the tick closes the need once it has recorded the answer, so `wait` may find none
+        for needle in ("wait: no need tq-", "the tick took the answer", "flowy tick <feature> --wait <n>",
+                       "any other exit 1", "cannot record", "2000 characters", "replacement"):
+            self.assertIn(needle, bullet)
+        # only agterm has a board to wait on
+        for needle in ("`flowy runtime` prints `agterm`", "core runtime", "AskUserQuestion"):
+            self.assertIn(needle, bullet)
+
+        runtime = (ROOT / "docs" / "runtime.md").read_text()
+        tick = runtime[runtime.index("\n## Tick"):runtime.index("\n## Board messages")]
+        for needle in ("wait: no need", "cannot record"):
+            self.assertIn(needle, tick)
+
+    def test_docs_polled_need_closed(self):
+        text = SKILL.read_text()
+        asking = text[text.index("**Asking the developer.**"):text.index("Check `cost.md`")]
+        planning = asking[asking.index("While planning"):asking.index("While coordinators run")]
+        for needle in ("as data", "`done <id>`"):
+            self.assertIn(needle, planning)
+
+    def test_docs_action_session_exceptions(self):
+        cookbook = (ROOT / "cookbook" / "agterm" / "README.md").read_text()
+        section = cookbook.partition("\n## Action sessions and board answers\n")[2].partition("\n## ")[0]
+        for needle in ("`openai`", "headless", "child process"):
+            self.assertIn(needle, section)
+
     def test_docs_review_path_checked(self):
         text = SKILL.read_text()
         step3 = text[text.index("## 3. Plan"):text.index("## 4. Task files")]
