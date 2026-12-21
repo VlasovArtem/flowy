@@ -138,7 +138,7 @@ class FifoTest(run_tests.ActionTest):
         p = self.wrapper(folder, "n1", sys.executable, "-c", SLEEPER, str(child))
         fd = self.send(folder, "go n1\n")
         try:
-            self.wait_for(child.exists, "the child to start")
+            self.wait_for(lambda: child.exists() and child.read_text(), "the child to start")  # not only created
             member = int(child.read_text())
             os.kill(p.pid, sig)
             began = time.monotonic()

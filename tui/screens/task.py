@@ -51,6 +51,79 @@ DUPLICATE = "start already requested"
 _start_lock = threading.Lock()
 
 
+def running_state(st: dict, n: str) -> tuple[str, str | None, dict[str, dict]] | None:
+    """("live", session or None for a headless pid, snapshot), ("unknown", session, snapshot), or None
+    when task n is not running. The snapshot is the one that gave the answer (empty for a headless pid).
+
+    Blocks: call from a thread worker."""
+    if headless.headless_alive(st["_dir"] / "tasks" / n) is not None:
+        return "live", None, {}
+    sid = (fresh_tasks(st).get(n) or {}).get("session")
+    if not sid or not agterm.has_agterm(st["_ws"]):
+        return None
+    live, complete = agterm.live_snapshot()
+    info = agterm.live_info(sid, live)
+    if agterm.is_live(info):
+        return "live", sid, live
+    return ("unknown", sid, live) if info is None and not complete else None
+
+
+def running_refusal(running: tuple[str, str | None, dict[str, dict]], n: str) -> str:
+    if running[0] == "live":
+        return "already running"
+    return f"cannot verify: the session of task {n} may be live"
+
+
+def gate_refusal(st: dict, n: int) -> str:
+    """headless.start_gate, with a crash reported as a refusal. Blocks: call from a thread worker."""
+    try:
+        return headless.start_gate(st, n)
+    except Exception as e:  # noqa: BLE001 - an unhandled worker error would exit the app
+        return f"start gate failed: {e}"
+
+
+def shared_folder_conflict(st: dict, n: str, worktree: bool) -> str | None:
+    """Why the current folder cannot be shared with the other running coordinators, else None.
+
+    A current-folder start needs no other coordinator; a worktree start needs none in the current folder.
+    A coordinator is running, or about to run while its start request is open. Call before this start's
+    request is recorded. Blocks: call from a thread worker."""
+    unknown = "cannot verify running coordinators"
+    try:
+        state = json.loads((st["_dir"] / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return f"{unknown}: state.json unreadable"
+    starting = {str(p.get("task")) for r in state.get("requests") or []
+                if r.get("kind") == "start-task" and r.get("status") == "open"
+                and (p := r.get("payload") or {}) and (not worktree or p.get("worktree") is False)}
+    others = {k: t for k, t in (state.get("tasks") or {}).items()
+              if k != n and t.get("stage") not in ("merged", "released", "closed")
+              and (not worktree or t.get("run_in") == "checkout" or k in starting)}
+    live, complete = (agterm.live_snapshot() if any(t.get("session") for t in others.values())
+                      else ({}, True))
+    unseen = None
+    for k, t in others.items():
+        sid = t.get("session")
+        info = agterm.live_info(sid, live) if sid else None
+        if (k in starting or headless.headless_alive(st["_dir"] / "tasks" / k) is not None
+                or agterm.is_live(info)):
+            if worktree:
+                return f"cannot start: task {k} is running in the current folder"
+            return f"cannot start in the current folder: task {k} is running"
+        if sid and info is None and not complete:
+            unseen = k
+    return f"{unknown}: the session of task {unseen} may be live" if unseen else None
+
+
+def start_refusal(st: dict, n: int, worktree: bool) -> str:
+    """Why task n must not be started from the board now, or "": it runs, the folder is taken, or the start gate.
+
+    Blocks: call from a thread worker."""
+    if running := running_state(st, str(n)):
+        return running_refusal(running, str(n))
+    return shared_folder_conflict(st, str(n), worktree) or gate_refusal(st, n)
+
+
 class TaskScreen(FeatureScreenBase):
     CSS = f"""
     TaskScreen VerticalScroll {{ padding: 0 1; }}
@@ -299,25 +372,11 @@ class TaskScreen(FeatureScreenBase):
                      and (r.get("payload") or {}).get("task") == int(self.n)), None)
 
     def running_state(self, st: dict) -> tuple[str, str | None, dict[str, dict]] | None:
-        """("live", session or None for a headless pid, snapshot), ("unknown", session, snapshot), or None
-        when not running. The snapshot is the one that gave the answer (empty for a headless pid).
-
-        Blocks: call from a thread worker."""
-        if headless.headless_alive(st["_dir"] / "tasks" / self.n) is not None:
-            return "live", None, {}
-        sid = (fresh_tasks(st).get(self.n) or {}).get("session")
-        if not sid or not agterm.has_agterm(st["_ws"]):
-            return None
-        live, complete = agterm.live_snapshot()
-        info = agterm.live_info(sid, live)
-        if agterm.is_live(info):
-            return "live", sid, live
-        return ("unknown", sid, live) if info is None and not complete else None
+        """`running_state` of this screen's task. Blocks: call from a thread worker."""
+        return running_state(st, self.n)
 
     def running_refusal(self, running: tuple[str, str | None, dict[str, dict]]) -> str:
-        if running[0] == "live":
-            return "already running"
-        return f"cannot verify: the session of task {self.n} may be live"
+        return running_refusal(running, self.n)
 
     def action_start(self) -> None:
         self.reload()
@@ -345,7 +404,7 @@ class TaskScreen(FeatureScreenBase):
             elif rid := self.open_start():
                 why = f"start already requested ({rid})"
             else:
-                why = self._gate_refusal(st, int(self.n))
+                why = gate_refusal(st, int(self.n))
         finally:
             self._starting = False
         if running and running[0] == "live" and running[1]:
@@ -362,13 +421,6 @@ class TaskScreen(FeatureScreenBase):
         if not agterm.jump(sid.split(":")[0], live):
             self.warn(f"could not select session {sid[:8]}", "error")
 
-    def _gate_refusal(self, st: dict, n: int) -> str:
-        """headless.start_gate, with a crash reported as a refusal. Blocks: call from a thread worker."""
-        try:
-            return headless.start_gate(st, n)
-        except Exception as e:  # noqa: BLE001 - an unhandled worker error would exit the app
-            return f"start gate failed: {e}"
-
     def confirm_start(self) -> None:
         if self.app.screen is not self:  # the developer moved on while the gate ran
             return
@@ -384,93 +436,68 @@ class TaskScreen(FeatureScreenBase):
                     payload["worktree"] = False
                 self._starting = True
                 self.warn("starting task…", "information")
-                if agterm.has_agterm(self.st["_ws"]):
-                    self._start(self.st, int(self.n), payload)
-                else:
-                    self._start_headless(self.st, int(self.n), payload)
+                self._dispatch_start(self.st, int(self.n), payload)
 
         self.app.push_screen(dialog, chosen)
 
     def shared_folder_conflict(self, st: dict, worktree: bool) -> str | None:
-        """Why the current folder cannot be shared with the other running coordinators, else None.
-
-        A current-folder start needs no other coordinator; a worktree start needs none in the current folder.
-        A coordinator is running, or about to run while its start request is open. Call before this start's
-        request is recorded. Blocks: call from a thread worker."""
-        unknown = "cannot verify running coordinators"
-        try:
-            state = json.loads((st["_dir"] / "state.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return f"{unknown}: state.json unreadable"
-        starting = {str(p.get("task")) for r in state.get("requests") or []
-                    if r.get("kind") == "start-task" and r.get("status") == "open"
-                    and (p := r.get("payload") or {}) and (not worktree or p.get("worktree") is False)}
-        others = {k: t for k, t in (state.get("tasks") or {}).items()
-                  if k != self.n and t.get("stage") not in ("merged", "released", "closed")
-                  and (not worktree or t.get("run_in") == "checkout" or k in starting)}
-        live, complete = (agterm.live_snapshot() if any(t.get("session") for t in others.values())
-                          else ({}, True))
-        unseen = None
-        for k, t in others.items():
-            sid = t.get("session")
-            info = agterm.live_info(sid, live) if sid else None
-            if (k in starting or headless.headless_alive(st["_dir"] / "tasks" / k) is not None
-                    or agterm.is_live(info)):
-                if worktree:
-                    return f"cannot start: task {k} is running in the current folder"
-                return f"cannot start in the current folder: task {k} is running"
-            if sid and info is None and not complete:
-                unseen = k
-        return f"{unknown}: the session of task {unseen} may be live" if unseen else None
+        """`shared_folder_conflict` of this screen's task. Blocks: call from a thread worker."""
+        return shared_folder_conflict(st, self.n, worktree)
 
     @work(thread=True)
-    def _start(self, st: dict, n: int, payload: dict) -> None:
+    def _dispatch_start(self, st: dict, n: int, payload: dict) -> None:
+        """A tick task runs `flowy tick`; another goes to the orchestrator, or starts headless outside agterm."""
         try:
-            with _start_lock:
-                if running := self.running_state(st):
-                    self.app.call_from_thread(self.warn, self.running_refusal(running))
-                    return
-                if why := self.shared_folder_conflict(st, payload.get("worktree", True)):
-                    self.app.call_from_thread(self.warn, why)
-                    return
-                sent = send_request(st, "start-task", payload)
-            if sent[0] is None and DUPLICATE in sent[1]:
-                self.app.call_from_thread(self.warn, sent[1][sent[1].index(DUPLICATE):])
+            try:
+                tick = headless.tick_task(st, n)
+            except Exception as e:  # noqa: BLE001 - an unhandled worker error would exit the app
+                self.app.call_from_thread(self.warn, f"task {n} not started: {e}", "error")
                 return
-            self.app.call_from_thread(report, self.app, st, *sent)
-        finally:
-            self._starting = False
-
-    @work(thread=True)
-    def _start_headless(self, st: dict, n: int, payload: dict) -> None:
-        try:
-            with _start_lock:
-                if running := self.running_state(st):
-                    self.app.call_from_thread(self.warn, self.running_refusal(running))
-                    return
-                if why := self.shared_folder_conflict(st, payload.get("worktree", True)):
-                    self.app.call_from_thread(self.warn, why)
-                    return
-                # the dialog may have been open for long; no orchestrator re-gates a headless start
-                if why := self._gate_refusal(st, n):
-                    self.app.call_from_thread(self.warn, why)
-                    return
-                rid, why = record_request(st, "start-task", payload)
-            if rid is None:
-                if DUPLICATE in why:
-                    self.app.call_from_thread(self.warn, why[why.index(DUPLICATE):])
-                else:
-                    self.app.call_from_thread(self.warn, f"request not recorded: {why}", "error")
-                return
-            ok, error = headless.start_headless(st, n, rid, payload)
-            if ok and error:
-                self.app.call_from_thread(self.warn, f"task {n} started headless, but {error}", "warning")
+            if not tick and agterm.has_agterm(st["_ws"]):
+                self._start(st, n, payload)
             else:
-                self.app.call_from_thread(self.warn, f"task {n} started headless" if ok else f"task {n} not started: {error}",
-                                          "information" if ok else "error")
-            self.app.call_from_thread(self.app.action_refresh)
+                self._start_here(st, n, payload, tick)
         finally:
             self._starting = False
+
+    def _start(self, st: dict, n: int, payload: dict) -> None:
+        """Send the start request to the orchestrator. Blocks: call from a thread worker."""
+        with _start_lock:
+            if running := self.running_state(st):
+                self.app.call_from_thread(self.warn, self.running_refusal(running))
+                return
+            if why := self.shared_folder_conflict(st, payload.get("worktree", True)):
+                self.app.call_from_thread(self.warn, why)
+                return
+            sent = send_request(st, "start-task", payload)
+        if sent[0] is None and DUPLICATE in sent[1]:
+            self.app.call_from_thread(self.warn, sent[1][sent[1].index(DUPLICATE):])
+            return
+        self.app.call_from_thread(report, self.app, st, *sent)
+
+    def _start_here(self, st: dict, n: int, payload: dict, tick: bool) -> None:
+        """Start from the board, by `flowy tick` or a headless coordinator. Blocks: call from a thread worker."""
+        with _start_lock:
+            # the dialog may have been open for long; no orchestrator re-gates a start from the board
+            if why := start_refusal(st, n, payload.get("worktree", True)):
+                self.app.call_from_thread(self.warn, why)
+                return
+            rid, why = record_request(st, "start-task", payload)
+        if rid is None:
+            if DUPLICATE in why:
+                self.app.call_from_thread(self.warn, why[why.index(DUPLICATE):])
+            else:
+                self.app.call_from_thread(self.warn, f"request not recorded: {why}", "error")
+            return
+        start = headless.start_tick if tick else headless.start_headless
+        ok, error = start(st, n, rid, payload)
+        started = f"task {n} started on tick" if tick else f"task {n} started headless"
+        if ok and error:
+            self.app.call_from_thread(self.warn, f"{started}, but {error}", "warning")
+        else:
+            self.app.call_from_thread(self.warn, started if ok else f"task {n} not started: {error}",
+                                      "information" if ok else "error")
+        self.app.call_from_thread(self.app.action_refresh)
 
     def action_view(self, name: str) -> None:
         self.view_file(self.st["_dir"] / "tasks" / self.n / name, "text" if name == "log.md" else "markdown")

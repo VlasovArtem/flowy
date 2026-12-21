@@ -170,7 +170,8 @@ class FlowTest(unittest.TestCase):
         tick = {ROOT / "bin" / name for name in ("flowy-tick", "flowy_tick_spec.py", "flowy_tick_report.py",
                                                  "flowy-tick-step")}
         allowed = {ROOT / "bin" / name for name in ("flowy_flow.py", "flowy_events.py", "flowy-state")} | launcher
-        state = ROOT / "bin" / "flowy-state"  # it asks flowy_actions what is still alive
+        # they ask flowy_actions what is still alive: state before a new flow, the board before a tick start
+        askers = {ROOT / "bin" / "flowy-state", ROOT / "tui" / "headless.py"}
         callers = [ROOT / "bin" / name for name in
                    ("flowy-task-step", "flowy-spawn", "flowy-automation", "flowy-state-hook.py")]
         for path in [*callers, *launcher]:
@@ -184,7 +185,7 @@ class FlowTest(unittest.TestCase):
                     self.assertNotIn(b"flowy_flow", text, str(path))
                 if path not in launcher | tick:
                     self.assertNotIn(b"flowy-action", text, str(path))
-                    if path != state:
+                    if path not in askers:
                         self.assertNotIn(b"flowy_actions", text, str(path))
                 if folder != "bin" or path in callers:
                     self.assertNotIn(b"flow-start", text, str(path))

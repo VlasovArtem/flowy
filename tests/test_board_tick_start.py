@@ -23,11 +23,11 @@ class Tick(Launch):
 
     `log` holds the state writes and the tick runs in order."""
 
-    def __init__(self, case, runner="tick", needs=(), **task):
+    def __init__(self, case, config="tick", needs=(), **task):
         super().__init__(case)
         self.st["tasks"]["2"] = {"branch": test_board_headless.BRANCH, "base": "main", "stage": "todo", **task}
         self.st["needs"] = [{"id": i, "text": "t", "task": 2} for i in needs]
-        self.runner = runner  # a string, or (exit, stderr)
+        self.config = config  # planning.runner: a string, or (exit, stderr)
         self.tick_result = (0, "")
         self.tick_error = None
         self.log = []
@@ -41,9 +41,9 @@ class Tick(Launch):
     def run(self, argv, **kwargs):
         if argv[1:2] == ["ws"]:
             self.runs.append((argv, kwargs))
-            if isinstance(self.runner, tuple):
-                return subprocess.CompletedProcess(argv, self.runner[0], "", self.runner[1])
-            return subprocess.CompletedProcess(argv, 0, f"{self.runner}\n", "")
+            if isinstance(self.config, tuple):
+                return subprocess.CompletedProcess(argv, self.config[0], "", self.config[1])
+            return subprocess.CompletedProcess(argv, 0, f"{self.config}\n", "")
         if argv[1:2] == ["tick"]:
             self.runs.append((argv, kwargs))
             self.log.append(("tick", *argv[2:]))
@@ -161,7 +161,7 @@ class StartTest(Refusals):
     def test_start_model_unchanged(self):
         for name, runner in (("unset", UNSET), ("model", "model")):
             with self.subTest(name):
-                t = Tick(self, runner=runner)
+                t = Tick(self, config=runner)
                 self.assertIs(t.is_tick(), False)
                 self.assertEqual(t.start(), (True, ""))
                 self.assertEqual(t.ticks(), [])
@@ -170,7 +170,7 @@ class StartTest(Refusals):
                 self.assertIn(("attempt", "2"), t.log)
 
     def test_unreadable_runner_config_starts_nothing(self):
-        t = Tick(self, runner=(2, "flowy: broken flowy.yaml\n"))
+        t = Tick(self, config=(2, "flowy: broken flowy.yaml\n"))
         ok, error = t.start()
         self.assertFalse(ok)
         self.assertIn("broken flowy.yaml", error)

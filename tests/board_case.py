@@ -42,7 +42,8 @@ class BoardCase(unittest.IsolatedAsyncioTestCase):
     no waiting for CPU idle (`tests/textual_idle.py`).
 
     Tests that need the real `agterm.live_snapshot` call `real_live_snapshot()`; the start gate passes
-    unless a test calls `real_start_gate()`. The feature page runs no cleanup status refresh unless a test calls
+    unless a test calls `real_start_gate()`. No task is a tick task unless a test patches `headless.tick_task`
+    (the real one runs `flowy ws planning.runner`). The feature page runs no cleanup status refresh unless a test calls
     `real_cleanup_status()`.
     """
 
@@ -52,9 +53,10 @@ class BoardCase(unittest.IsolatedAsyncioTestCase):
             return
         self._live_snapshot = mock.patch.object(agterm, "live_snapshot", return_value=({}, True))
         self._start_gate = mock.patch.object(headless, "start_gate", return_value="")
+        self._tick_task = mock.patch.object(headless, "tick_task", return_value=False)
         self._cleanup_status = mock.patch.object(FeatureScreen, "refresh_cleanup_status")
         settings = mock.patch.object(flowy_cleanup, "_workspace_config", fake_workspace_config)
-        patchers = [settings, self._cleanup_status, self._start_gate, mock.patch.object(agterm, "has_agterm", return_value=False), self._live_snapshot,
+        patchers = [settings, self._cleanup_status, self._start_gate, self._tick_task, mock.patch.object(agterm, "has_agterm", return_value=False), self._live_snapshot,
                     mock.patch.object(board.Board, "REFRESH_EVERY", 0), mock.patch.object(board.Board, "SYNC_EVERY", 0),
                     mock.patch.object(board.Board, "CLEANUP_EVERY", 0),
                     # Textual waits for an idle process; wait for the messages instead (ADR 0035)
