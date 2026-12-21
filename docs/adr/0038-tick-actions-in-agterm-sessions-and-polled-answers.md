@@ -4,6 +4,7 @@ Status: Accepted
 Date: 2026-12-20
 Feature: event-driven-coordinator-4
 Supersedes: 0033 (in part: point 4, the wrapper as the launcher's child, its stdin pipe and `waitid`, when the action runs in an agterm session) | Amends: 0017 (in part: a polled need is not delivered by message) | Superseded by: -
+Amended by: 0040 (point 6: the board records the request and runs a plain pass)
 
 ## Context
 - ADR 0032 rollout step 4: under agterm each action runs in its own session, and the board records answers and requests with `flowy-state`, then triggers the tick; planning waits with `flowy-state wait` (points 11 and 12).
