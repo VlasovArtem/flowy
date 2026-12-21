@@ -3,7 +3,7 @@
 Status: Accepted
 Date: 2026-12-21
 Feature: 446_tests-first-module-row
-Supersedes: - | Superseded by: -
+Supersedes: - (amends 0032: a repeated red-invalid with the same missing tests blocks the task) | Superseded by: -
 
 ## Context
 In ADR 0032 a `red-invalid` result always starts the test writer again, with the reason. When a "Tests first" row names something that is not one test (a module), the tests stay missing whatever the agent writes: only the plan can be fixed, and agents may not change it. The only bound was the limit on all actions of an attempt. In a pilot (PR #438) the third test writer worked this out itself and reported `blocked`.

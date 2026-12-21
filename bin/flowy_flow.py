@@ -268,7 +268,8 @@ def _advance(t, event, cfg):
             more = f" and {len(missing) - 10} more" if len(missing) > 10 else ""
             names = ", ".join(name[:150] for name in missing[:10])
             return stop(f"red reports the same missing tests again: {names}{more}; "
-                        'check their rows in "Tests first" of 0_plan.md')
+                        'check their rows in "Tests first" of 0_plan.md, or whether a stub panic aborted '
+                        'the package (see the red log)')
         if missing or "missing_tests" in t:
             t["missing_tests"] = missing
         return one("tests", reason=data["reason"])

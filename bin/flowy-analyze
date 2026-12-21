@@ -65,13 +65,22 @@ def names_no_test(name, files, root):
         return bool(dotted) and (probe(path, pathlib.Path.is_file)
                                  or any(f == path or f.endswith("/" + path) for f in files))
 
+    def folder(path):
+        return probe(path, pathlib.Path.is_dir) or any(f.startswith(path + "/") for f in files)
+
+    def go_package(path):
+        return probe(path, pathlib.Path.is_dir) or any(
+            f.endswith("_test.go") and f.rpartition("/")[0] == path for f in files)
+
     prefix, _, leaf = name.rpartition(".")
-    if module(name) or (module(prefix) and re.fullmatch(r"[A-Z]\w*", leaf)):
+    if module(name):
         return True
-    if GO_TEST.match(name):
-        return False
-    return (name.endswith((".py", "_test.go")) or name in files
-            or probe(name, pathlib.Path.is_dir) or any(f.startswith(name + "/") for f in files))
+    if (module(prefix) and re.fullmatch(r"[A-Z]\w*", leaf)
+            and not (GO_TEST.match(leaf) and go_package(prefix))):
+        return True
+    if name in files or probe(name, pathlib.Path.exists) or folder(name) or folder(name.replace(".", "/")):
+        return True
+    return not GO_TEST.match(name) and name.endswith((".py", "_test.go"))
 
 
 def main():

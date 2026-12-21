@@ -20,6 +20,7 @@ from tests.helpers import BIN, ROOT
 from tests.test_flowy_task_worktree import BRANCH, HAS_YQ, Fixture, git, write_exec
 
 sys.path.insert(0, str(BIN))
+import flowy_actions  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_flow  # noqa: E402
 import flowy_tick_report  # noqa: E402
@@ -706,6 +707,23 @@ class StepTest(Fixture, unittest.TestCase):
             self.assertEqual(kind, "red-invalid")
             self.assertNotIn("missing", data)
             self.assertEqual(len(self.calls("red")), 2)
+
+    def test_long_missing_names_fit_the_result(self):
+        self.make_worktree()
+        self.write_sources()
+        row = next(line for line in PLAN.splitlines() if TEST_TWO in line)
+        for case, fill in (("ascii", "x"), ("non-ascii", "é")):
+            with self.subTest(case):
+                names = [f"{TEST_TWO}_{i:03d}_" + fill * 200 for i in range(200)]
+                self.plan_file.write_text(PLAN.replace(row, "\n".join(row.replace(TEST_TWO, n) for n in names)))
+                kind, data = self.result("red")
+                self.assertEqual(kind, "red-invalid")
+                self.assertLess(self.result_file.stat().st_size, flowy_actions.MAX_RESULT)
+                self.assertEqual(data["missing"], [n[:150] for n in names[:len(data["missing"])]])
+                if case == "ascii":
+                    self.assertEqual(len(data["missing"]), 50)
+                else:
+                    self.assertGreater(len(data["missing"]), 0)
 
     def test_red_both_kinds(self):
         self.plan_file.write_text(PLAN.replace(f"{TEST_TWO} | unit", f"{TEST_TWO} | integration"))

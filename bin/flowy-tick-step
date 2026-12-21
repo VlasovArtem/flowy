@@ -22,6 +22,7 @@ LEFT_COUNT = 50
 LEFT_BYTES = 8000  # as JSON; a result over 16 KB is refused
 MISSING_COUNT = 50
 MISSING_LENGTH = 150
+MISSING_BYTES = 15000  # reason and data.missing as JSON, leaving room for the envelope
 _CONTROL = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|[\x00-\x1f\x7f-\x9f]")
 _PYTHON_TEST = re.compile(r"^((?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*)\.[A-Z]\w*\.(test\w*)$")
 _GO_TEST = re.compile(r"^(.*?)\.((?:Test|Benchmark|Fuzz|Example)\w*(?:/.*)?)$")
@@ -46,9 +47,15 @@ def clean(value):
 
 
 def red_invalid(reason, names):
-    """The red-invalid result; `names` are the planned tests not found, when nothing else is wrong."""
-    names = [name[:MISSING_LENGTH] for name in list(dict.fromkeys(names))[:MISSING_COUNT]]
-    return "red-invalid", {"reason": reason, **({"missing": names} if names else {})}
+    """The red-invalid result; `names` are the planned tests not found in the source or not reported by the run."""
+    kept, size = [], len(json.dumps(one_line(reason)[:flowy_events.MAX_TEXT]))
+    for name in list(dict.fromkeys(names))[:MISSING_COUNT]:
+        name = one_line(name)[:MISSING_LENGTH]
+        size += len(json.dumps(name)) + 2
+        if size > MISSING_BYTES:
+            break
+        kept.append(name)
+    return "red-invalid", {"reason": reason, **({"missing": kept} if kept else {})}
 
 
 def left_over(lines):

@@ -160,7 +160,8 @@ RAISED: two paths
     def test_refuses_rows_that_name_no_single_test(self):
         task = self.module_row_repo()
         names = ("tests.test_a", "tests.test_new", "test_new", "tests/test_a.py", "tests.test_a.T",
-                 "tests.test_a.TestFoo", "internal/foo/foo_test.go", "internal/foo")
+                 "tests.test_a.TestFoo", "tests/test_a.T", "tests/test_a.TestFoo",
+                 "internal/foo/foo_test.go", "internal/foo")
         for name, row in [(name, 1) for name in names] + [("tests.test_a", 2)]:
             with self.subTest(name, row=row):
                 self.assert_one_row_refused(*self.rows_about_tests(task, name, row), name)
@@ -169,6 +170,36 @@ RAISED: two paths
                 rc, out, failed = self.rows_about_tests(task, name)
                 self.assertNotIn("Traceback", "\n".join(out))
                 self.assertEqual((rc, failed), (0, []), out[-3:])
+
+    def test_refuses_dotted_package_folders(self):
+        task = self.module_row_repo()
+        write(self.repo, "tests/fixtures/data.json", "")
+        for name in ("tests.fixtures", "internal.foo"):
+            with self.subTest(name):
+                self.assert_one_row_refused(*self.rows_about_tests(task, name), name)
+
+    def test_refuses_paths_that_look_like_go_tests(self):
+        task = self.module_row_repo().replace(
+            "| `tests/test_new.py` | new | x |\n",
+            "| `tests/test_new.py` | new | x |\n| `Tests/test_b.py` | new | x |\n"
+            "| `Examples/foo_test.go` | new | x |\n")
+        for name in ("Tests/test_b.py", "Examples/foo_test.go", "Tests"):
+            with self.subTest(name):
+                self.assert_one_row_refused(*self.rows_about_tests(task, name), name)
+
+    def test_refuses_an_existing_folder_with_nothing_in_files(self):
+        write(self.repo, "tests/test_a.py", "")
+        self.assert_one_row_refused(*self.rows_about_tests(TASK, "tests"), "tests")
+
+    def test_accepts_go_test_beside_a_python_file_of_the_package_name(self):
+        task = self.module_row_repo()
+        write(self.repo, "internal/foo.py", "")
+        write(self.repo, "internal/bar.py", "")
+        write(self.repo, "internal/bar/bar.go", "")
+        for name in ("internal/foo.TestParse", "internal/bar.TestParse"):
+            with self.subTest(name):
+                rc, out, failed = self.rows_about_tests(task, name)
+                self.assertEqual((rc, failed), (0, []), out)
 
     def test_accepts_single_test_names(self):
         task = self.module_row_repo()

@@ -539,7 +539,8 @@ class FlowStateTest(EventCase):
         self.accept(e)
         good = self.flow()
         bad = {"retries": [1], "continuation": "x"}
-        bad.update({k: {} for k in ("failures", "findings", "prior", "unresolved", "queued", "resolutions")})
+        bad.update({k: {} for k in ("failures", "findings", "prior", "unresolved", "queued", "resolutions",
+                                   "missing_tests")})
         for key, value in bad.items():
             with self.subTest(key):
                 self.patch_task("1", flow=dict(good, **{key: value}))
