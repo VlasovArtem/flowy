@@ -36,7 +36,8 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                agterm session[:pane]). Ids: 1-64 of A-Za-z0-9._- without "..".
                                                --poll (needs --reply board; --to optional) marks the need as
                                                polled: nobody delivers the answer, the asker reads it with wait,
-                                               and the first answer wins (also for tq- needs; at most 2000 characters)
+                                               and the first answer wins (also for tq- needs; an empty one, a credential or over
+                                               2000 characters is refused)
   wait <id> [--timeout <seconds>]              print the answer of a need once it has one (exit 0); 1..3600 s,
                                                default 270; exit 124 on timeout, 1 when the need is missing, its
                                                task is closed or its flow is done|blocked|failed. Read-only, no lock
@@ -250,16 +251,29 @@ def parse_need(args):
         return need
     if need["reply"] != "board":
         die("--reply must be board")
-    if "to" not in need and need.get("poll"):
-        pass  # polled: nothing is delivered, so no address
-    elif "to" not in need:
+    if "to" not in need:
         session, pane = os.environ.get("AGTERM_SESSION_ID"), os.environ.get("AGTERM_PANE_ID")
-        if not session:
+        if session:
+            need["to"] = f"{session}:{pane}" if pane else session
+        elif not need.get("poll"):  # a polled need is not delivered, so it may have no address
             die("--reply board needs --to or an agterm session")
-        need["to"] = f"{session}:{pane}" if pane else session
     if "to" in need and not SESSION_RE.fullmatch(need["to"]):
         die(f"--to invalid: {need['to']!r}")
     return need
+
+
+def answer_problem(text):
+    """Why the tick's `answered` event would reject this answer (normalised as the tick does), or None."""
+    if not isinstance(text, str):
+        return "not text"
+    text = " ".join(flowy_events.CONTROL_RE.sub(" ", text).split())
+    if not text:
+        return "empty"
+    try:
+        flowy_events.check_string(text, "answer")
+    except flowy_events.EventError as e:
+        return e.problem
+    return None
 
 
 def answer_need(st, args):
@@ -285,12 +299,14 @@ def answer_need(st, args):
         if not text:
             die("answer text is empty")
         if need.get("poll") is True or POLLED_ID_RE.fullmatch(need["id"]):
-            if "answer" in need:  # first answer wins
+            # the first answer wins, unless the tick could never record it (stored by an older version)
+            if "answer" in need and answer_problem(need["answer"]) is None:
                 print(f"need {need['id']} is already answered: {need['answer']}", file=sys.stderr)
                 print(need["answer"])
                 sys.exit(1)
-            if len(text) > flowy_events.MAX_TEXT:
-                print(f"answer is over {flowy_events.MAX_TEXT} characters", file=sys.stderr)
+            problem = answer_problem(text)
+            if problem:  # never repeats the text: it may be a credential
+                print(f"answer refused: {problem}", file=sys.stderr)
                 sys.exit(1)
         need["answer"], need["answered"] = text, now()
         need.pop("delivery", None)
@@ -306,7 +322,7 @@ def wait_need(path, args):
     for a in it:
         if a == "--timeout":
             raw = next(it, "")
-            if not raw.isdigit() or not 1 <= int(raw) <= 3600:
+            if not re.fullmatch(r"[0-9]{1,4}", raw) or not 1 <= int(raw) <= 3600:
                 die(f"wait: --timeout must be a whole number of seconds from 1 to 3600, got {raw!r}")
             timeout = int(raw)
         elif nid is None:
@@ -344,8 +360,8 @@ def wait_need(path, args):
             if isinstance(task, dict):
                 if task.get("stage") == "closed":
                     fail(f"task {need['task']} is closed")
-                flow = task.get("flow")
-                if isinstance(flow, dict) and flow.get("step") in ("done", "blocked", "failed"):
+                flow = flowy_events.active_flow(task)  # a flow of an older attempt says nothing
+                if flow and flow.get("step") in flowy_events.ENDED_STEPS:
                     fail(f"the flow of task {need['task']} is {flow['step']}")
         if time.monotonic() >= deadline:
             if st is None:
@@ -1740,9 +1756,7 @@ def main():
         print(out)
         sys.exit(0 if trusted else 1)
     if cmd == "wait":  # read-only, polls without the lock
-        if not path.exists():
-            die("no state.json: run init first")
-        wait_need(path, args)
+        wait_need(path, args)  # a missing state.json is retried there
         return
     if cmd == "events":  # read-only too
         if args not in ([], ["--all"]):

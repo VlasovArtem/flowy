@@ -500,6 +500,9 @@ class TickTest(Fixture, unittest.TestCase):
         self.assertEqual(self.events("answered"), [])
         self.assertEqual(self.flow()["step"], "waiting")
         self.assertEqual((self.claims(), self.launched()), (claims, launched))
+        self.state("answer", "tq-3-1", "shorter")  # what the message asks for
+        self.tick()
+        self.assertEqual([e["data"]["answer"] for e in self.events("answered")], ["shorter"])
 
     def test_plan_review_level_reaches_the_config(self):
         self.todo()
@@ -675,7 +678,10 @@ class TickTest(Fixture, unittest.TestCase):
         with self.subTest("an answer that cannot be recorded"):
             self.ask(None)
             self.asked("tq-3-1")
-            self.state("answer", "tq-3-1", "AKIA" + "0" * 16)
+            path = self.feature / "state.json"  # `answer` refuses it now: seed an answer stored by an older version
+            data = json.loads(path.read_text())
+            data["needs"][0]["answer"] = "AKIA" + "0" * 16
+            path.write_text(json.dumps(data))
             r = self.refused("--wait", "3")
             self.assertIn("credential", r.stderr)
         with self.subTest("recover fails"):
