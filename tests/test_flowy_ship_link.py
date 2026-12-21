@@ -1,13 +1,17 @@
 """`flowy-task-step ship` requires an open task issue on GitHub features and links it from the PR body."""
+import importlib.machinery
+import importlib.util
 import json
 import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import time
 import unittest
+from unittest import mock
 
-from tests.helpers import write_exec
+from tests.helpers import BIN, write_exec
 from tests.test_flowy_evidence import BRANCH, ROWS, GateFixture
 
 REAL_GIT = shutil.which("git")
@@ -22,6 +26,35 @@ OPEN_ISSUE = """echo '{"state":"OPEN"}'"""
 
 def write_executable(path, script):
     write_exec(path, "#!/bin/sh\n" + script)
+
+
+def load_task_step():
+    loader = importlib.machinery.SourceFileLoader("flowy_task_step_link", str(BIN / "flowy-task-step"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    with mock.patch.object(sys, "path", [str(BIN), *sys.path]):
+        loader.exec_module(module)
+    return module
+
+
+class LinkedBodyTest(unittest.TestCase):
+    """The rules for the link lines; ShipLinkTest checks that `ship` uses them."""
+
+    def test_link_lines(self):
+        linked_body = load_task_step().linked_body
+        both = f"\n\n{CLOSES}\n{PART_OF}\n"
+        url = "https://github.com/{}/issues/{}"
+        cases = {
+            "only one missing": (f"Summary\n\n{CLOSES}\n", f"\n\n{PART_OF}\n"),
+            "any case": (f"closes #{TASK}\nPART OF #{PARENT}\n", None),
+            "issue URL": (f"Closes {url.format('o/r', TASK)}\npart of {url.format('o/r', PARENT)}\n", None),
+            "URL of another repo": (f"Closes {url.format('other/lib', TASK)}\n"
+                                    f"Part of {url.format('other/lib', PARENT)}\n", both),
+            "other numbers": ("Closes #510\nPart of #5\nCloses #52\n", both),
+        }
+        for name, (body, added) in cases.items():
+            with self.subTest(name):
+                expected = body if added is None else body.rstrip("\n") + added
+                self.assertEqual(linked_body(body, "o/r", TASK, PARENT), expected)
 
 
 class ShipLinkTest(GateFixture, unittest.TestCase):
@@ -164,36 +197,10 @@ esac
 
         self.assertEqual((body.count("Summary only"), body.count(CLOSES), body.count(PART_OF)), (1, 1, 1), body)
 
-    def test_appends_only_missing_line(self):
-        self.link()
-
-        body = self.shipped_body(f"Summary\n\n{CLOSES}\n")
-
-        self.assertEqual((body.count(CLOSES), body.count(PART_OF)), (1, 1), body)
-
     def test_complete_body_unchanged(self):
         self.link()
 
         self.assert_unchanged_after_check(f"Summary\n\n{CLOSES}\n{PART_OF}\n\n")
-
-    def test_case_insensitive_match(self):
-        self.link()
-
-        self.assert_unchanged_after_check(f"closes #{TASK}\nPART OF #{PARENT}\n")
-
-    def test_issue_url_form_counts(self):
-        self.link()
-
-        self.assert_unchanged_after_check(f"Closes https://github.com/o/r/issues/{TASK}\n"
-                                          f"part of https://github.com/o/r/issues/{PARENT}\n")
-
-    def test_other_repo_url_does_not_count(self):
-        self.link()
-
-        body = self.shipped_body(f"Closes https://github.com/other/lib/issues/{TASK}\n"
-                                 f"Part of https://github.com/other/lib/issues/{PARENT}\n")
-
-        self.assertEqual((body.count(CLOSES), body.count(PART_OF)), (1, 1), body)
 
     def test_relative_body_file_resolves_in_repo(self):
         self.link()
@@ -220,17 +227,6 @@ esac
 
         self.assertEqual((code, lines[:1]), (1, ["SHIP-BLOCKED body file unreadable"]), err)
         self.assertEqual((self.create_calls(), self.calls(self.push_log)), ([], []))
-
-    def test_wrong_issue_number_does_not_count(self):
-        self.link()
-        original = "Closes #510\nPart of #5\nCloses #52\n"
-
-        body = self.shipped_body(original)
-
-        self.assertTrue(body.startswith(original.rstrip("\n")), body)
-        added = body[len(original.rstrip("\n")):].split("\n")
-        self.assertIn(CLOSES, added, body)
-        self.assertIn(PART_OF, added, body)
 
     def test_no_feature_issue_only_closes(self):
         self.link(parent=None)

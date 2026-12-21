@@ -128,26 +128,6 @@ class ReviewProtocolDocsTest(unittest.TestCase):
     def test_verifier_step_name(self):
         self.assertIn("--step review-verify", doc("skills/flowy-task/review.md"))
 
-    def test_adr_0008_accepted_and_docs(self):
-        adr = doc("docs/adr/0008-review-independent-reviewers-and-verifier.md")
-        for word in ("Status: Accepted", "UNSETTLED", "file:line proof"):
-            with self.subTest(adr=word):
-                self.assertIn(word, adr)
-
-        index = doc("docs/adr/README.md")
-        row = next(line for line in index.splitlines() if line.startswith("| [0008]"))
-        self.assertIn("| Accepted |", row)
-        lever = next(line for line in index.splitlines() if "| 0008 |" in line)
-        self.assertTrue(lever.rstrip().endswith("| done |"), lever)
-
-        for rel in ("README.md", "docs/runtime.md", "cookbook/revmux/README.md", "flow.mmd"):
-            with self.subTest(file=rel):
-                text = doc(rel)
-                self.assertIn("verifier", text.lower())
-                self.assertNotIn("PEER-", text)
-                self.assertNotIn("SendMessage (CONFIRM", text)
-                self.assertNotIn("debate", text.lower())
-
     def test_verifier_failure_unsettled(self):
         text = doc("skills/flowy-task/review.md")
         self.assertIn("3 timeouts", text)

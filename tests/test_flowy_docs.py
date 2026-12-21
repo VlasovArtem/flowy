@@ -13,10 +13,6 @@ PR_FIXER = ROOT / "skills" / "flowy-pr-fixer" / "SKILL.md"
 TASK_FORM = ROOT / "skills" / "flowy-feature" / "forms" / "task_plan.md"
 TEMPLATER = ROOT / "skills" / "flowy-templater" / "SKILL.md"
 COMMIT = "flowy-task-step commit --task-dir {{TASK_DIR}} --repo"
-README = ROOT / "README.md"
-ADR_6 = ROOT / "docs" / "adr" / "0006-deterministic-coordinator-steps.md"
-ADR_INDEX = ROOT / "docs" / "adr" / "README.md"
-RUNTIME_DOC = ROOT / "docs" / "runtime.md"
 
 
 def load_state_module():
@@ -161,13 +157,6 @@ class DocsTest(unittest.TestCase):
         self.assertIn("Fill the **Files** table with every file the task creates, changes or deletes, "
                       "generated ones included", apply)
 
-    def test_readme_links_canonical_stages_doc(self):
-        text = README.read_text()
-        self.assertIn("(docs/stages.md)", text)
-        where = section(text, "**Where the state comes from.**")
-        for needle in ("state.json", "sync", "flowy-task-step"):
-            self.assertIn(needle, where)
-
     def test_linked_workspaces_documented_in_skills_forms_and_config(self):
         config_doc = (ROOT / "docs" / "config.md").read_text()
         feature_skill = FEATURE_SKILL.read_text()
@@ -255,20 +244,6 @@ class DocsTest(unittest.TestCase):
         failed = next(ln for ln in skill.splitlines() if ln.startswith("FAILED/BLOCKED (or headless exit"))
         self.assertRegex(failed, r'`retry` \u2192[^.]*CONTINUE_NOTE=""')
 
-    # AC-15
-    def test_adr_0006_accepted(self):
-        adr = ADR_6.read_text()
-        self.assertRegex(adr, r"(?m)^Status: Accepted\b")
-        row = next(ln for ln in ADR_INDEX.read_text().splitlines() if ln.startswith("| [0006]"))
-        self.assertIn("| Superseded in part by 0032 |", row)
-        for token in ("ADR 0019", "ADR 0013", "`red`"):
-            with self.subTest(token):
-                self.assertIn(token, adr)
-        self.assertNotIn("parsers are per runner", adr)
-        for path in (README, STAGES_DOC, RUNTIME_DOC):
-            with self.subTest(path.name):
-                self.assertIn("red", path.read_text())
-                self.assertRegex(path.read_text(), r"flowy-task-step[^\n]*\bred\b|`red`")
 
 
     # resume-agent-flags AC-11

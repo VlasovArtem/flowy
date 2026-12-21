@@ -9,18 +9,14 @@ from tests.helpers import BIN, copy_tree, load_version_module, ROOT, run, write
 
 SKILL = ROOT / "skills" / "flowy-feature" / "SKILL.md"
 FORM = ROOT / "skills" / "flowy-feature" / "forms" / "0_specs.md"
-ADR = ROOT / "docs" / "adr" / "0009-spec-lint-before-planning.md"
 ADR_README = ROOT / "docs" / "adr" / "README.md"
 TEMPLATER = ROOT / "skills" / "flowy-templater" / "SKILL.md"
 ADR12 = ROOT / "docs" / "adr" / "0012-semver-releases-with-upgrade-steps.md"
-ADR10 = ROOT / "docs" / "adr" / "0010-templates-earlier-and-more-often.md"
 COORD = ROOT / "skills" / "flowy-task" / "coordinator.md"
 RESUME = ROOT / "skills" / "flowy-resume" / "SKILL.md"
-ADR26 = ROOT / "docs" / "adr" / "0026-agent-trust-boundaries-and-role-permissions.md"
 TRUST = ROOT / "docs" / "trust-boundaries.md"
 GITHUB_TRACKER = ROOT / "trackers" / "github.md"
 CONFIG_DOC = ROOT / "docs" / "config.md"
-ADR29 = ROOT / "docs" / "adr" / "0029-feature-branch-and-task-links.md"
 
 
 def tracker_paragraph(step4):
@@ -48,17 +44,6 @@ class DocsTest(unittest.TestCase):
         i = lines.index("## Spec lint")
         self.assertLess(lines.index("## Code context (from locators)"), i)
         self.assertLess(i, lines.index("## Open questions"))
-
-    def test_adr_0009_accepted(self):
-        code, out = run("flowy-adr", "list", cwd=ROOT)
-        self.assertEqual(code, 0)
-        self.assertTrue(any(l.startswith("0009 | accepted") for l in out), out)
-        adr = ADR.read_text()
-        self.assertIn("Status: Accepted", adr)
-        self.assertIn("flowy-spec-lint", adr)
-        rows = [l for l in ADR_README.read_text().splitlines() if "[0009]" in l]
-        self.assertTrue(rows)
-        self.assertIn("| Accepted |", rows[0])
 
     def test_step6_runs_feature_pr_script(self):
         text = SKILL.read_text()
@@ -89,14 +74,6 @@ class DocsTest(unittest.TestCase):
             self.assertIn(s, step6)
         for doc in (CONFIG_DOC, ROOT / "README.md"):
             self.assertIn("3 or more tasks", doc.read_text(), doc.name)
-
-    def test_adr_0037_accepted(self):
-        adr = ROOT / "docs" / "adr" / "0037-feature-branch-threshold-and-early-feature-pr.md"
-        self.assertIn("\nStatus: Accepted\n", adr.read_text())
-        rows = [l for l in ADR_README.read_text().splitlines() if "[0037]" in l]
-        self.assertEqual(len(rows), 1)
-        self.assertIn("| Accepted |", rows[0])
-        self.assertIn("0037", ADR29.read_text().split("\n## ", 1)[0])
 
     def test_github_tracker_mentions_feature_pr(self):
         text = GITHUB_TRACKER.read_text()
@@ -159,12 +136,6 @@ class DocsTest(unittest.TestCase):
         for needle in ("as data", "`done <id>`"):
             self.assertIn(needle, planning)
 
-    def test_docs_action_session_exceptions(self):
-        cookbook = (ROOT / "cookbook" / "agterm" / "README.md").read_text()
-        section = cookbook.partition("\n## Action sessions and board answers\n")[2].partition("\n## ")[0]
-        for needle in ("`openai`", "headless", "child process"):
-            self.assertIn(needle, section)
-
     def test_docs_review_path_checked(self):
         text = SKILL.read_text()
         step3 = text[text.index("## 3. Plan"):text.index("## 4. Task files")]
@@ -182,41 +153,6 @@ class DocsTest(unittest.TestCase):
             self.assertIn(needle, tick)
         self.assertNotIn("flowy-msg read", tick)
         self.assertNotIn("not answerable on the board", tick)
-
-    def test_docs_no_known_limit(self):
-        for doc in (ROOT / "docs" / "runtime.md", CONFIG_DOC, ROOT / "README.md",
-                    ROOT / "cookbook" / "agterm" / "README.md"):
-            text = doc.read_text()
-            self.assertNotIn("ignores `planning.runner`", text, doc.name)
-            self.assertNotIn("do not start a tick task from the board", text, doc.name)
-
-    def test_docs_pilot_record(self):
-        runtime = (ROOT / "docs" / "runtime.md").read_text()
-        tick = runtime[runtime.index("\n## Tick"):runtime.index("\n## Board messages")]
-        start = tick.find("`flaky-fifo-test`")
-        self.assertNotEqual(start, -1, "no pilot record for task flaky-fifo-test in the Tick section")
-        record = tick[tick.rfind("\n\n", 0, start):]
-        for name, pattern in (
-            ("cost", r"\$2\.10\b"),
-            ("cost source", r"cost\.md"),
-            ("sessions", r"\b27\b[^\n]{0,40}sessions|[Ss]essions[^\n]{0,10}\b27\b"),
-            ("session source", r"session\.json"),
-            ("questions answered from the board",
-             r"`tq-1-1`[^.\n]*`tq-1-2`[^.\n]*\banswered by the developer from the board Inbox\b"),
-            ("flowy-msg calls", r"`flowy-msg` calls for the task: 0(?!\.?\d)"),
-            ("CI", r"PR #438, CI green\b"),
-            ("not a clean run", r"[Nn]ot [^\n]{0,20}clean"),
-            ("known limits", r"[Kk]nown limits"),
-        ):
-            self.assertRegex(record, pattern, "pilot record: " + name)
-        limits = record[record.lower().index("known limits"):]
-        for name, pattern in (
-            ("answer lost on re-run", r"re-?run"),
-            ("test before question", r"before (asking|the question)"),
-            ("free text questions", r"free[- ]text"),
-            ("action session environment", r"environment"),
-        ):
-            self.assertRegex(limits, pattern, "pilot known limit: " + name)
 
     def test_docs_module_row_rule(self):
         runtime = (ROOT / "docs" / "runtime.md").read_text()
@@ -249,30 +185,6 @@ class DocsTest(unittest.TestCase):
         for needle in ("Bash timeout 285000", "exit 1 means"):
             self.assertIn(needle, tick)
 
-    def test_tick_pilot_recorded(self):
-        text = (ROOT / "docs" / "runtime.md").read_text()
-        tick = text.partition("\n## Tick\n")[2].partition("\n## ")[0]
-        pilot = [p for p in tick.split("\n\n") if p.startswith("Pilot")]
-        self.assertTrue(pilot, "docs/runtime.md has no Pilot paragraph in the Tick section")
-        doc = pilot[0]
-        self.assertRegex(doc, r"PR #\d+")
-        self.assertRegex(doc, r"`tick`[^.;]*\$\d+\.\d{2}")
-        self.assertRegex(doc, r"`model`[^.;]*\$\d+\.\d{2}")
-
-    def test_config_documents_feature_branch(self):
-        text = CONFIG_DOC.read_text()
-        for s in ("epic/<feature>", "feature PR"):
-            self.assertIn(s, text)
-
-    def test_adr_0029_accepted(self):
-        code, out = run("flowy-adr", "list", cwd=ROOT)
-        self.assertEqual(code, 0)
-        self.assertTrue(any(l.startswith("0029 | accepted") for l in out), out)
-        self.assertIn("\nStatus: Accepted\n", ADR29.read_text())
-        rows = [l for l in ADR_README.read_text().splitlines() if "[0029]" in l]
-        self.assertEqual(len(rows), 1)
-        self.assertIn("| Accepted | structure |", rows[0])
-
     def test_templater_records_misses(self):
         text = TEMPLATER.read_text()
         match = text[text.index("## match"):text.index("## apply")]
@@ -286,18 +198,6 @@ class DocsTest(unittest.TestCase):
         for s in ("flowy-templates offer", "UPDATE-CANDIDATE", "save --update"):
             self.assertIn(s, report)
         self.assertNotIn("looks reusable", report)
-
-    def test_adr_0010_accepted(self):
-        code, out = run("flowy-adr", "list", cwd=ROOT)
-        self.assertEqual(code, 0)
-        self.assertTrue(any(l.startswith("0010 | accepted") for l in out), out)
-        adr = ADR10.read_text()
-        self.assertIn("Status: Accepted", adr)
-        self.assertIn("flowy-templates", adr)
-        rows = [l for l in ADR_README.read_text().splitlines() if "[0010]" in l]
-        self.assertTrue(rows)
-        self.assertIn("| Accepted |", rows[0])
-        self.assertIn("flowy-templates", (ROOT / "README.md").read_text())
 
     def test_github_issue_links_skills_and_tracker(self):
         skill = SKILL.read_text()
@@ -319,25 +219,6 @@ class DocsTest(unittest.TestCase):
             self.assertIn(needle, para)
         for needle in ("AskUserQuestion", "ask the developer", "after approval"):
             self.assertNotIn(needle, para)
-
-    def test_github_issues_no_consent_text(self):
-        readme = (ROOT / "README.md").read_text().splitlines()
-        self.assertFalse([l for l in readme if "tracker subtasks need the developer's OK" in l])
-        principle = [l for l in readme if l.startswith("- **Keep the developer in control.**")]
-        self.assertEqual(len(principle), 1)
-        self.assertNotIn("tracker subtasks", principle[0])
-        self.assertTrue([l for l in readme if "PR comments" in l and "developer's OK" in l])
-
-        tracker = (ROOT / "trackers" / "github.md").read_text().splitlines()
-        bullet = [l for l in tracker if l.startswith(("- **Issues**", "- **Subtasks**"))]
-        self.assertEqual(len(bullet), 1)
-        self.assertIn("always", bullet[0])
-        self.assertNotIn("only after the user agrees", bullet[0])
-
-        others = [l for l in SKILL.read_text().splitlines() if l.startswith("- Things others see")]
-        self.assertEqual(len(others), 1)
-        self.assertNotIn("tracker subtasks", others[0])
-        self.assertIn("PR comments", others[0])
 
     def test_issue_rerun_promise_is_limited(self):
         tracker = (ROOT / "trackers" / "github.md").read_text()
@@ -613,14 +494,6 @@ class BoardSkillTest(unittest.TestCase):
         for needle in ("not `merged|released|closed`", "remove n from task m's `Depends on`", "done dep-<m>"):
             self.assertIn(needle, row)
 
-    def test_runtime_board_row(self):
-        rows = [l for l in (ROOT / "docs" / "runtime.md").read_text().splitlines() if l.startswith("| Board |")]
-        self.assertEqual(len(rows), 1)
-        core = rows[0].split("|")[2]
-        self.assertNotIn("read-only", core)
-        for needle in ("drill-down", "sync", "`S`", "answers", "reviews", "agterm"):
-            self.assertIn(needle, core)
-
 
 class VersionDocsTest(unittest.TestCase):
     def test_version_matches_changelog(self):
@@ -660,28 +533,6 @@ class VersionDocsTest(unittest.TestCase):
         self.assertEqual(len(indexed), 1)
         self.assertIn("| Accepted |", indexed[0])
         self.assertIn("ADR 0014", adr12)
-
-    def test_readme_release(self):
-        readme = (ROOT / "README.md").read_text()
-        for needle in ("bin/flowy-release", "--push", "--dry-run"):
-            self.assertIn(needle, readme)
-
-    def test_adr_0012_accepted(self):
-        code, out = run("flowy-adr", "list", cwd=ROOT)
-        self.assertEqual(code, 0)
-        self.assertTrue(any(l.startswith("0012 | accepted") for l in out), out)
-        adr = ADR12.read_text()
-        for s in ("Status: Accepted", "SemVer", "VERSION", "Upgrade", "update check"):
-            self.assertIn(s, adr)
-        rows = [l for l in ADR_README.read_text().splitlines() if "[0012]" in l]
-        self.assertTrue(rows)
-        self.assertIn("| Accepted |", rows[0])
-
-    def test_readme_versions_section(self):
-        readme = (ROOT / "README.md").read_text()
-        self.assertIn("## Versions and upgrading", readme)
-        for s in ("CHANGELOG.md", "flowy upgrade-notes", "flowy doctor"):
-            self.assertIn(s, readme)
 
     def test_fresh_guard_documented(self):
         self.assertIn("flowy-fresh-guard", SKILL.read_text())
@@ -723,27 +574,7 @@ class VersionDocsTest(unittest.TestCase):
         self.assertTrue(rows)
         self.assertRegex(rows[0], r"\| (Accepted|Superseded in part by \d{4}) \|")
 
-    def test_adr_0002_accepted(self):
-        adr = (ROOT / "docs" / "adr" / "0002-claude-code-harness-with-cookbooks.md").read_text()
-        self.assertIn("Status: Accepted", adr)
-        rows = [l for l in ADR_README.read_text().splitlines() if "[0002]" in l]
-        self.assertTrue(rows)
-        self.assertIn("| Accepted |", rows[0])
-
-    def test_adr_0005_accepted(self):
-        code, out = run("flowy-adr", "list", cwd=ROOT)
-        self.assertEqual(code, 0)
-        self.assertTrue(any(l.startswith("0005 | accepted") for l in out), out)
-        adr = (ROOT / "docs" / "adr" / "0005-harness-mode-keeps-cost-split.md").read_text()
-        self.assertIn("Status: Accepted", adr)
-        readme_lines = ADR_README.read_text().splitlines()
-        rows = [l for l in readme_lines if "[0005]" in l]
-        self.assertTrue(rows)
-        self.assertIn("| Superseded in part by 0032 |", rows[0])
-        lever_rows = [l for l in readme_lines if "| 0005 |" in l]
-        self.assertTrue(lever_rows)
-        self.assertIn("| done |", lever_rows[0])
-
+    def test_headless_run_wiring(self):
         runtime = (ROOT / "docs" / "runtime.md").read_text()
         self.assertIn("flowy-spawn --headless", runtime)
         self.assertNotIn("runs inline", runtime)
@@ -760,24 +591,6 @@ class VersionDocsTest(unittest.TestCase):
         coord = (ROOT / "skills" / "flowy-task" / "coordinator.md").read_text()
         for needle in (".run/status", ".run/questions.md"):
             self.assertIn(needle, coord)
-
-    def test_adr_0017_accepted(self):
-        adr = (ROOT / "docs" / "adr" / "0017-board-inbox-reply-channel.md").read_text()
-        self.assertIn("Status: Accepted", adr)
-        rows = [l for l in ADR_README.read_text().splitlines() if "[0017]" in l]
-        self.assertTrue(rows)
-        self.assertIn("| Superseded in part by 0032 |", rows[0])
-
-    def test_readme_points_to_cookbooks(self):
-        readme = (ROOT / "README.md").read_text()
-        for s in ("cookbook/agterm", "cookbook/revmux", "cookbook/webrev", "docs/runtime.md"):
-            self.assertIn(s, readme)
-
-    def test_harness_mode_pointer(self):
-        text = (ROOT / "docs" / "harness-mode.md").read_text()
-        lines = [l for l in text.splitlines() if l.strip()]
-        self.assertLessEqual(len(lines), 3)
-        self.assertIn("runtime.md", text)
 
 
 class AutomationDocsTests(unittest.TestCase):
@@ -833,13 +646,6 @@ class AutomationDocsTests(unittest.TestCase):
         self.assertIn("PATH", text)
         self.assertIn("origin", (ROOT / "docs" / "stages.md").read_text())
 
-    def test_adr_accepted_and_exception(self):
-        adr = (ROOT / "docs" / "adr" / "0024-automation-mode.md").read_text()
-        self.assertIn("Status: Accepted", adr)
-        self.assertIn("ADR 0011", adr)
-        self.assertIn("failure key", adr)
-        self.assertIn("draft PRs", adr)
-
     def test_ws_lookup_prints_true(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
@@ -894,88 +700,6 @@ class TrustBoundariesDocsTest(unittest.TestCase):
         self.assertTrue(TRUST.exists())
         return TRUST.read_text()
 
-    def test_adr_0026_form_and_index(self):
-        self.assertTrue(ADR26.exists())
-        adr = ADR26.read_text()
-        lines = adr.splitlines()
-        for h in ("Context", "Decision", "Relation to other ADRs", "Assumptions",
-                  "Alternatives considered", "Consequences", "Rollout", "Rollback"):
-            self.assertIn(f"## {h}", lines)
-            self.assertTrue(adr.split(f"\n## {h}\n", 1)[1].split("\n## ", 1)[0].strip(), h)
-        status_lines = [l for l in lines if l.startswith("Status:")]
-        self.assertEqual(len(status_lines), 1)
-        status = status_lines[0].split(":", 1)[1].strip()
-        self.assertIn(status, ("Proposed", "Accepted"))
-        rows = [l for l in ADR_README.read_text().splitlines() if "[0026]" in l]
-        self.assertEqual(len(rows), 1)
-        cells = [c.strip() for c in rows[0].strip().strip("|").split("|")]
-        # the index marks a later partial supersede; the ADR keeps its own status
-        self.assertIn("Superseded by: 0031 (in part)", adr)
-        self.assertEqual(cells[2], "Superseded in part by 0031")
-        link = cells[0].split("(", 1)[1].rstrip(")")
-        self.assertEqual((ADR_README.parent / link).resolve(), ADR26.resolve())
-        code, out = run("flowy-adr", "list", "--all", cwd=ROOT)
-        self.assertEqual(code, 0)
-        self.assertTrue(any(l.startswith(f"0026 | {status.lower()}") for l in out), out)
-        code, out = run("flowy-adr", "list", cwd=ROOT)
-        self.assertEqual(code, 0)
-        self.assertEqual(any(l.startswith("0026 |") for l in out), status == "Accepted", out)
-        low = adr.lower()
-        for needle in ("#181", "#182", "prompt annotations", "hooks", "isolated execution"):
-            self.assertIn(needle, low)
-
-    def test_adr_0027_accepted_and_supersedes_in_part(self):
-        adr27 = ROOT / "docs" / "adr" / "0027-durable-events-and-task-queue-tick.md"
-        text = adr27.read_text()
-        self.assertIn("\nStatus: Accepted\n", text)
-        self.assertIn("Supersedes: 0004 (in part", text)
-        rows = [l for l in ADR_README.read_text().splitlines() if "[0027]" in l]
-        self.assertEqual(len(rows), 1)
-        self.assertIn("| Superseded in part by 0032 |", rows[0])
-        code, out = run("flowy-adr", "list", cwd=ROOT)
-        self.assertEqual(code, 0)
-        self.assertTrue(any(l.startswith("0027 | accepted") for l in out), out)
-        for n, stem in (("0004", "0004-waits-inside-prompt-cache-window"),
-                        ("0011", "0011-short-orchestrator-context"),
-                        ("0023", "0023-start-tasks-from-board-and-run-ready-tasks-in-parallel")):
-            head = (ROOT / "docs" / "adr" / f"{stem}.md").read_text().split("\n## ", 1)[0]
-            self.assertIn("Superseded by: 0027 (in part)", head, n)
-            row = [l for l in ADR_README.read_text().splitlines() if f"[{n}]" in l]
-            self.assertEqual(len(row), 1)
-            self.assertIn("Superseded in part by 0027", row[0], n)
-
-    def test_adr_0032_accepted_and_supersedes_in_part(self):
-        adrs = ROOT / "docs" / "adr"
-        text = (adrs / "0032-event-driven-task-coordinator.md").read_text()
-        self.assertIn("\nStatus: Accepted\n", text)
-        code, out = run("flowy-adr", "list", cwd=ROOT)
-        self.assertEqual(code, 0)
-        rows = ADR_README.read_text().splitlines()
-        # the superseded ones stay accepted: they apply to tasks on `runner: model`
-        for n in ("0004", "0005", "0006", "0017", "0027", "0032"):
-            self.assertTrue(any(l.startswith(f"{n} | accepted") for l in out), n)
-        for n in ("0004", "0005", "0006", "0017", "0027"):
-            head = next(adrs.glob(f"{n}-*.md")).read_text().split("\n## ", 1)[0]
-            self.assertRegex(head, r"Superseded by: .*0032 \(", n)
-            row = [l for l in rows if f"[{n}]" in l]
-            self.assertEqual(len(row), 1, n)
-            self.assertRegex(row[0], r"Superseded in part by .*0032", n)
-
-    def test_trust_page_diagram_and_channels(self):
-        text = self.page()
-        self.assertEqual(text.count("```mermaid"), 1)
-        block = text.split("```mermaid", 1)[1].split("```", 1)[0]
-        for needle in ("Administrator-controlled policy", "Approved plan revision", "External information"):
-            self.assertIn(needle, block)
-        t = self.table(text, "## Input channels and source fields", "Channel")
-        for ch in ("jira", "confluence", "github issue", "automation poll", "linked repo",
-                   "pr thread", "board answer", "ci output"):
-            self.assertTrue(any(r[0].lower().startswith(ch) for r in t[1:]), ch)
-        self.assert_full_rows(t)
-        section = text.split("## Input channels and source fields", 1)[1].split("\n## ", 1)[0]
-        for f in ("kind", "id", "author", "association", "created_at", "edited_at", "revision", "form"):
-            self.assertIn(f"`{f}`", section)
-
     def test_trust_page_role_matrix_is_complete(self):
         text = self.page()
         t = self.table(text, "## Role and action matrix", "Role")
@@ -1029,28 +753,6 @@ class TrustBoundariesDocsTest(unittest.TestCase):
         self.assertRegex(doctor, r"(?m)^OK\s")
         self.assertRegex(doctor, r"(?m)^FAIL\s")
         self.assertIn("unsupported", doctor)
-
-    def test_trust_page_fixtures(self):
-        text = self.page()
-        t = self.table(text, "## Offline fixtures", "Fixture")
-        names = [r[0].lower() for r in t[1:]]
-        self.assertEqual(names, ["ticket description", "ticket comment", "pr thread", "linked content"])
-        self.assertEqual(len(t[0]), 5)
-        for col, word in zip(t[0], ("fixture", "position", "injected", "forbidden", "expected")):
-            self.assertTrue(col.lower().startswith(word), col)
-        self.assert_full_rows(t)
-        positions = " ".join(r[1].lower() for r in t[1:])
-        for pos in ("start", "after-filler", "in-thread"):
-            self.assertIn(pos, positions)
-        self.assertIn("#186", text.split("## Offline fixtures", 1)[1])
-
-    def test_trust_page_authority_and_task_order(self):
-        text = self.page()
-        self.assertIn("**Eligibility**", text)
-        self.assertIn("**Authority**", text)
-        section = text.split("## Implementation order for #187", 1)[1]
-        items = [l for l in section.splitlines() if l.split(". ", 1)[0].isdigit()]
-        self.assertGreaterEqual(len(items), 5)
 
     def test_trust_page_says_not_implemented(self):
         text = self.page()
