@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.15.0 - 2026-12-21
+
+- `flowy tick` runs under agterm, the fourth part of the event-driven task coordinator (ADR 0032, ADR 0038). The launcher runs each action in its own agterm session and closes it when the action ends; when a session cannot be used it falls back to a child process. Agents of the `openai` provider always run as child processes, because a session does not receive `OPENAI_API_KEY`.
+- Answers from the board no longer need a message. A need raised with `--reply board --poll` is recorded by the board and read with the new `flowy-state <feature> wait <id>`. A `tq-` question of a tick task can be answered in the Inbox, and the answer starts the next tick. Planning waits this way. The `model` runner and `flowy-msg` work as before.
+- Board start and retry of a tick task run `flowy tick`, and the board's start of a new task honours `planning.runner`.
+- Known limits of `tick` are listed in `docs/runtime.md`: a re-run of a step does not get an earlier answer, so the agent can ask again; a `Tests first` row that names a module is never found; action sessions do not get every launcher environment variable.
+
+### Upgrade
+- Restart a running `flowy board` to load the new screens.
+- Optional: set `planning.runner: tick` in `flowy.yaml` to run new tasks with `flowy tick`.
+
 ## 0.14.0 - 2026-12-20
 
 - Add `flowy tick <feature> --task <n>`, the third part of the event-driven task coordinator (ADR 0032). It runs one task on the core path, from branch to CI passed, without agterm: one lock per feature, and each tick recovers, decides events in log order and launches the open actions. Until the orchestrator answers questions on its own, the developer answers with `flowy-state` and runs `tick` again.
