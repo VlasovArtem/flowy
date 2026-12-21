@@ -2,13 +2,12 @@
 import json
 import os
 import pathlib
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 
-from tests.helpers import BIN
+from tests.helpers import BIN, clone_fixture, write_exec
 
 sys.path.insert(0, str(BIN))
 import flowy_cleanup  # noqa: E402
@@ -132,10 +131,8 @@ class CleanupCase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = pathlib.Path(tmp.name).resolve() / "root"
-        shutil.copytree(self._template, root, symlinks=True)
+        clone_fixture(self._template, root)
         self._paths(root)
-        config = self.repo / ".git" / "config"  # the only copied file that holds an absolute path
-        config.write_text(config.read_text().replace(str(self._template), str(root)))
         self.configure()
         self.tasks = {}
         self.feature_pr = None  # the number of the feature PR, as `pr` in state.json
@@ -163,8 +160,7 @@ class CleanupCase(unittest.TestCase):
         (self.tmp / "home").mkdir()
         self.fake.mkdir()
         for name, text in (("gh", FAKE_GH), ("flowy", FAKE_FLOWY)):
-            (self.fake / name).write_text(text)
-            (self.fake / name).chmod(0o755)
+            write_exec(self.fake / name, text)
         self.git("init", "-q", "--bare", "-b", self.base, str(self.origin), cwd=self.tmp)
         self.git("init", "-q", "-b", self.base, str(self.repo), cwd=self.tmp)
         self.git("remote", "add", "origin", ORIGIN_URL)

@@ -3,14 +3,13 @@ import json
 import os
 import pathlib
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from tests.helpers import BIN, write
+from tests.helpers import BIN, write, write_exec
 
 
 REVMUX_STUB = """#!/usr/bin/env python3
@@ -104,13 +103,11 @@ class FlowyReviewRunTest(unittest.TestCase):
         write(self.task_dir, "0_plan.md", "TASK_PLAN_BODY\n")
 
         self.stub = self.base / "revmux"
-        self.stub.write_text(REVMUX_STUB)
-        self.stub.chmod(self.stub.stat().st_mode | stat.S_IEXEC)
+        write_exec(self.stub, REVMUX_STUB)
 
         # Fake agtermctl first on PATH: records notifications, never reaches a real session.
         self.fake_bin = self.base / "fakebin"
-        agtermctl = write(self.fake_bin, "agtermctl", AGTERMCTL_STUB)
-        agtermctl.chmod(agtermctl.stat().st_mode | stat.S_IEXEC)
+        write_exec(self.fake_bin / "agtermctl", AGTERMCTL_STUB)
         self.agterm_log = self.base / "agtermctl.log"
         self.summary_path = self.task_dir / ".run" / "revmux-r1.json"
 

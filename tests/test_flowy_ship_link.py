@@ -1,13 +1,17 @@
 """`flowy-task-step ship` requires an open task issue on GitHub features and links it from the PR body."""
+import importlib.machinery
+import importlib.util
 import json
 import os
 import pathlib
 import shutil
-import stat
 import subprocess
+import sys
 import time
 import unittest
+from unittest import mock
 
+from tests.helpers import BIN, write_exec
 from tests.test_flowy_evidence import BRANCH, ROWS, GateFixture
 
 REAL_GIT = shutil.which("git")
@@ -21,13 +25,53 @@ OPEN_ISSUE = """echo '{"state":"OPEN"}'"""
 
 
 def write_executable(path, script):
-    path.write_text("#!/bin/sh\n" + script)
-    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    write_exec(path, "#!/bin/sh\n" + script)
+
+
+def load_task_step():
+    loader = importlib.machinery.SourceFileLoader("flowy_task_step_link", str(BIN / "flowy-task-step"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    with mock.patch.object(sys, "path", [str(BIN), *sys.path]):
+        loader.exec_module(module)
+    return module
+
+
+class LinkedBodyTest(unittest.TestCase):
+    """The rules for the link lines; ShipLinkTest checks that `ship` uses them."""
+
+    def test_link_lines(self):
+        linked_body = load_task_step().linked_body
+        both = f"\n\n{CLOSES}\n{PART_OF}\n"
+        url = "https://github.com/{}/issues/{}"
+        cases = {
+            "only one missing": (f"Summary\n\n{CLOSES}\n", f"\n\n{PART_OF}\n"),
+            "any case": (f"closes #{TASK}\nPART OF #{PARENT}\n", None),
+            "issue URL": (f"Closes {url.format('o/r', TASK)}\npart of {url.format('o/r', PARENT)}\n", None),
+            "URL of another repo": (f"Closes {url.format('other/lib', TASK)}\n"
+                                    f"Part of {url.format('other/lib', PARENT)}\n", both),
+            "other numbers": ("Closes #510\nPart of #5\nCloses #52\n", both),
+        }
+        for name, (body, added) in cases.items():
+            with self.subTest(name):
+                expected = body if added is None else body.rstrip("\n") + added
+                self.assertEqual(linked_body(body, "o/r", TASK, PARENT), expected)
 
 
 class ShipLinkTest(GateFixture, unittest.TestCase):
-    def setUp(self):
-        super().setUp()
+    def _paths(self, root):
+        super()._paths(root)
+        self.bindir = root / "fakebin"
+        self.push_log = root / "push-calls.log"
+        self.gh_log = root / "gh-calls.log"
+        self.token_log = root / "gh-token.log"
+        self.body_file = root / "body.txt"
+        self.pr_body = root / "pr-body.txt"
+        self.pr_body_path = root / "pr-body-path.txt"
+        self.env["PATH"] = f"{self.bindir}{os.pathsep}{self.env['PATH']}"
+
+    def _build(self):
+        """Up to a commit that passed every check: each test starts at `ship`."""
+        super()._build()
         for rel, text in FILES.items():
             self.edit(rel, text)
         self.git("add", "--", *FILES)
@@ -42,20 +86,10 @@ class ShipLinkTest(GateFixture, unittest.TestCase):
         self.state("init", "--title", "F")
         self.state("task", "1", "stage=implementation", f"branch={BRANCH}")
 
-        bindir = self.root / "fakebin"
-        bindir.mkdir()
-        self.push_log = self.root / "push-calls.log"
-        self.gh_log = self.root / "gh-calls.log"
-        self.token_log = self.root / "gh-token.log"
-        self.body_file = self.root / "body.txt"
-        self.pr_body = self.root / "pr-body.txt"
-        self.pr_body_path = self.root / "pr-body-path.txt"
-        write_executable(bindir / "git",
-                         f'if [ "$1" = "push" ]; then echo "$*" >> "{self.push_log}"; fi\n'
+        write_executable(self.bindir / "git",
+                         f'if [ "$1" = "push" ]; then echo "$*" >> "${{0%/*}}/../push-calls.log"; fi\n'
                          f'exec "{REAL_GIT}" "$@"\n')
-        self.bindir = bindir
         self.fake_gh()
-        self.env["PATH"] = f"{bindir}{os.pathsep}{self.env['PATH']}"
 
         self.edit("a.txt", "work\n")
         self.run_all()
@@ -76,17 +110,17 @@ class ShipLinkTest(GateFixture, unittest.TestCase):
             self.state("task", "1", f"issue={task}")
 
     def fake_gh(self, view=OPEN_ISSUE, create="echo https://github.com/o/r/pull/77"):
-        write_executable(self.bindir / "gh", f'''echo "$*" >> "{self.gh_log}"
+        write_executable(self.bindir / "gh", f'''echo "$*" >> "${{0%/*}}/../gh-calls.log"
 case "$1 $2" in
 "issue view")
-  echo "$GH_TOKEN" >> "{self.token_log}"
+  echo "$GH_TOKEN" >> "${{0%/*}}/../gh-token.log"
   {view}
   ;;
 "pr create")
   while [ $# -gt 0 ]; do
     case "$1" in
-    --body-file) printf '%s' "$2" > "{self.pr_body_path}"; cp "$2" "{self.pr_body}" ;;
-    --body) printf '%s' "$2" > "{self.pr_body}" ;;
+    --body-file) printf '%s' "$2" > "${{0%/*}}/../pr-body-path.txt"; cp "$2" "${{0%/*}}/../pr-body.txt" ;;
+    --body) printf '%s' "$2" > "${{0%/*}}/../pr-body.txt" ;;
     esac
     shift
   done
@@ -163,36 +197,10 @@ esac
 
         self.assertEqual((body.count("Summary only"), body.count(CLOSES), body.count(PART_OF)), (1, 1, 1), body)
 
-    def test_appends_only_missing_line(self):
-        self.link()
-
-        body = self.shipped_body(f"Summary\n\n{CLOSES}\n")
-
-        self.assertEqual((body.count(CLOSES), body.count(PART_OF)), (1, 1), body)
-
     def test_complete_body_unchanged(self):
         self.link()
 
         self.assert_unchanged_after_check(f"Summary\n\n{CLOSES}\n{PART_OF}\n\n")
-
-    def test_case_insensitive_match(self):
-        self.link()
-
-        self.assert_unchanged_after_check(f"closes #{TASK}\nPART OF #{PARENT}\n")
-
-    def test_issue_url_form_counts(self):
-        self.link()
-
-        self.assert_unchanged_after_check(f"Closes https://github.com/o/r/issues/{TASK}\n"
-                                          f"part of https://github.com/o/r/issues/{PARENT}\n")
-
-    def test_other_repo_url_does_not_count(self):
-        self.link()
-
-        body = self.shipped_body(f"Closes https://github.com/other/lib/issues/{TASK}\n"
-                                 f"Part of https://github.com/other/lib/issues/{PARENT}\n")
-
-        self.assertEqual((body.count(CLOSES), body.count(PART_OF)), (1, 1), body)
 
     def test_relative_body_file_resolves_in_repo(self):
         self.link()
@@ -219,17 +227,6 @@ esac
 
         self.assertEqual((code, lines[:1]), (1, ["SHIP-BLOCKED body file unreadable"]), err)
         self.assertEqual((self.create_calls(), self.calls(self.push_log)), ([], []))
-
-    def test_wrong_issue_number_does_not_count(self):
-        self.link()
-        original = "Closes #510\nPart of #5\nCloses #52\n"
-
-        body = self.shipped_body(original)
-
-        self.assertTrue(body.startswith(original.rstrip("\n")), body)
-        added = body[len(original.rstrip("\n")):].split("\n")
-        self.assertIn(CLOSES, added, body)
-        self.assertIn(PART_OF, added, body)
 
     def test_no_feature_issue_only_closes(self):
         self.link(parent=None)

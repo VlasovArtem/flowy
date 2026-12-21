@@ -22,7 +22,7 @@ from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from tests import test_flowy_flow_state as flow_state
-from tests.helpers import BIN, ROOT, write
+from tests.helpers import BIN, ROOT, write, write_exec
 from tests.test_flowy_events import BRANCH, REPO_NAME, EventCase
 
 sys.path.insert(0, str(BIN))
@@ -341,9 +341,7 @@ class ActionTest(EventCase):
         return env, requests
 
     def cli(self, name):
-        path = write(self.tmp, f"fake-{name}", CLI)
-        path.chmod(0o755)
-        return path
+        return write_exec(self.tmp / f"fake-{name}", CLI)
 
     def calls(self, path):
         log = pathlib.Path(f"{path}.calls")

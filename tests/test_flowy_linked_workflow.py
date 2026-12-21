@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.helpers import ROOT
+from tests.helpers import copy_tree, ROOT, write_exec
 
 FAKE_AGENT = r"""#!/usr/bin/env python3
 import json, os, subprocess, sys
@@ -75,9 +75,9 @@ class LinkedWorkflowTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.engine = self.root / "engine"
-        shutil.copytree(ROOT / "bin", self.engine / "bin", ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.copytree(ROOT / "skills", self.engine / "skills", ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.copytree(ROOT / "adapters", self.engine / "adapters", ignore=shutil.ignore_patterns("__pycache__"))
+        copy_tree(ROOT / "bin", self.engine / "bin")
+        copy_tree(ROOT / "skills", self.engine / "skills")
+        copy_tree(ROOT / "adapters", self.engine / "adapters")
         self.home = self.root / "home"
         self.backup = self.home / ".codex-backup"
         self.backup.mkdir(parents=True)
@@ -130,8 +130,7 @@ class LinkedWorkflowTest(unittest.TestCase):
         self.env.pop("FLOWY_CONFIG", None)
         for provider in ("claude", "codex", "agy"):
             binary = self.root / provider
-            binary.write_text(FAKE_AGENT)
-            binary.chmod(0o755)
+            write_exec(binary, FAKE_AGENT)
             self.env[f"FLOWY_{provider.upper()}_BIN"] = str(binary)
         global_accounts = self.home / ".config" / "flowy" / "accounts.json"
         global_accounts.parent.mkdir(parents=True)

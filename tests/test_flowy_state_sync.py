@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from tests.helpers import BIN
+from tests.helpers import BIN, write_exec
 from tests.test_flowy_docs import load_state_module
 
 sys.path.insert(0, str(BIN))
@@ -73,8 +73,7 @@ class SyncTest(unittest.TestCase):
         self.fake.mkdir()
         for name, body in (("gh", FAKE_GH), ("agtermctl", FAKE_AGTERMCTL)):
             p = self.fake / name
-            p.write_text(body)
-            p.chmod(p.stat().st_mode | stat.S_IEXEC)
+            write_exec(p, body)
         self.gh({})
         self.sessions([])
 
@@ -463,8 +462,7 @@ class SyncTest(unittest.TestCase):
             "sys.exit(2)\n"
         )
         p = self.fake / "flowy"
-        p.write_text(body)
-        p.chmod(p.stat().st_mode | stat.S_IEXEC)
+        write_exec(p, body)
         return fdir
 
     def _write_state_at(self, fdir, tasks, stage="in-progress", md=None, repo="default"):

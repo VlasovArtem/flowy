@@ -5,12 +5,11 @@ import os
 import pathlib
 import re
 import shutil
-import stat
 import subprocess
 import tempfile
 import unittest
 
-from tests.helpers import BIN
+from tests.helpers import BIN, copy_tree, write_exec
 
 HAS_YQ = shutil.which("yq") is not None
 
@@ -169,14 +168,6 @@ def git(cwd, *args):
                    capture_output=True)
 
 
-def make_exec(path, body):
-    p = pathlib.Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(body)
-    p.chmod(p.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return p
-
-
 @unittest.skipUnless(HAS_YQ, "yq is required")
 class FeedbackBase(unittest.TestCase):
     def setUp(self):
@@ -185,9 +176,9 @@ class FeedbackBase(unittest.TestCase):
         self.base = pathlib.Path(tmp.name).resolve()
         self.fake = self.base / "fake"
         self.fake.mkdir()
-        make_exec(self.base / "fakebin" / "gh", FAKE_GH)
+        write_exec(self.base / "fakebin" / "gh", FAKE_GH)
         self.home = self.base / "flowyhome"
-        shutil.copytree(BIN, self.home / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+        copy_tree(BIN, self.home / "bin")
         (self.home / "workspaces").mkdir()
         (self.fake / "graphql.json").write_text(json.dumps(GRAPHQL))
         # wsA owns the task; wsB registers the checkout the feedback is read from, with a different credential
@@ -210,7 +201,7 @@ class FeedbackBase(unittest.TestCase):
         return r.resolve()
 
     def workspace(self, name, repo):
-        script = make_exec(self.base / "tokens" / f"{name}.sh", TOKEN_SH.format(name=name))
+        script = write_exec(self.base / "tokens" / f"{name}.sh", TOKEN_SH.format(name=name))
         d = self.home / "workspaces" / name
         d.mkdir(parents=True)
         (d / "flowy.yaml").write_text(f"repo: {repo}\ngithub:\n  token_cmd: {script}\n"

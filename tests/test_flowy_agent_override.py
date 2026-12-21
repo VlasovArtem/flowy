@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from tests.helpers import BIN, ROOT, write
+from tests.helpers import BIN, copy_tree, ROOT, write
 
 sys.path.insert(0, str(BIN))
 import flowy_agents  # noqa: E402
@@ -222,8 +222,8 @@ class OverrideCliTest(unittest.TestCase):
             found = shutil.which(tool)
             (self.stubs / tool).symlink_to(found)
         self.fh = self.base / "flowy"
-        shutil.copytree(BIN, self.fh / "bin", ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.copytree(ROOT / "adapters", self.fh / "adapters", ignore=shutil.ignore_patterns("__pycache__"))
+        copy_tree(BIN, self.fh / "bin")
+        copy_tree(ROOT / "adapters", self.fh / "adapters")
         shutil.copy2(ROOT / "pricing.json", self.fh / "pricing.json")
         self.repo = self.base / "repo"
         self.repo.mkdir()

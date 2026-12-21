@@ -8,16 +8,16 @@ import tempfile
 import time
 import unittest
 
-from tests.helpers import run_env
+from tests.helpers import run_env, write_exec
 
 SPEC = ("# Specs\n## Acceptance criteria\n- **AC-1** a\n- **AC-2** b\n## Scope\n- In: x\n"
         "## Spec lint\n- OLD-RESOLUTION\n")
 FAKE = """#!/bin/sh
-printf '%s\\n' "$@" > {T}/argv
-printf '%s\\n%s\\n' "$FLOWY_TASK_DIR" "$FLOWY_STEP" > {T}/env
-cat > {T}/stdin
-cat {T}/answer
-exit $(cat {T}/code 2>/dev/null || echo 0)
+printf '%s\\n' "$@" > "${0%/*}"/argv
+printf '%s\\n%s\\n' "$FLOWY_TASK_DIR" "$FLOWY_STEP" > "${0%/*}"/env
+cat > "${0%/*}"/stdin
+cat "${0%/*}"/answer
+exit $(cat "${0%/*}"/code 2>/dev/null || echo 0)
 """
 
 
@@ -34,8 +34,7 @@ class FlowySpecLintTest(unittest.TestCase):
         self.feat.mkdir(parents=True)
         (self.feat / "0_specs.md").write_text(SPEC)
         self.fake = self.tmp / "fake"
-        self.fake.write_text(FAKE.format(T=self.tmp))
-        self.fake.chmod(0o755)
+        write_exec(self.fake, FAKE)
         (self.tmp / "answer").write_text("[]")
 
     def answer(self, text):
@@ -175,7 +174,7 @@ class FlowySpecLintTest(unittest.TestCase):
         self.assertFalse((self.feat / "spec-lint.json").exists())
 
     def test_timeout_error(self):
-        self.fake.write_text("#!/bin/sh\nexec sleep 5\n")
+        write_exec(self.fake, "#!/bin/sh\nexec sleep 5\n")
         start = time.time()
         code, out, err = self.run_lint(env={"FLOWY_SPEC_LINT_TIMEOUT": "1"})
         self.assertLess(time.time() - start, 4)

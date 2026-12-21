@@ -3,12 +3,11 @@ import os
 import pathlib
 import re
 import shutil
-import stat
 import subprocess
 import tempfile
 import unittest
 
-from tests.helpers import BIN
+from tests.helpers import BIN, clone_fixture, copy_tree, write_exec
 
 BRANCH = "feature/demo/3-step"
 PLAN = f"""---
@@ -44,8 +43,7 @@ def plan_text(branch=BRANCH, base="main", title="Demo step"):
 
 
 def write_executable(path, script):
-    path.write_text("#!/bin/sh\n" + script)
-    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    write_exec(path, "#!/bin/sh\n" + script)
 
 
 class GitFixtureMixin:
@@ -74,9 +72,9 @@ class GitFixtureMixin:
         env, bindir = GitFixtureMixin._env(root)
         bindir.mkdir()
         write_executable(bindir / "git",
-                         f'if [ "$1" = "push" ]; then echo "$*" >> "{root / "push-calls.log"}"; fi\n'
+                         f'if [ "$1" = "push" ]; then echo "$*" >> "${{0%/*}}/../push-calls.log"; fi\n'
                          f'exec "{REAL_GIT}" "$@"\n')
-        write_executable(bindir / "gh", f'echo "$*" >> "{root / "gh-calls.log"}"\necho https://github.com/o/r/pull/77\n')
+        write_executable(bindir / "gh", f'echo "$*" >> "${{0%/*}}/../gh-calls.log"\necho https://github.com/o/r/pull/77\n')
         subprocess.run([str(BIN / "flowy-state"), str(feature), "init", "--title", "Demo"], check=True,
                        env=env, cwd=repo, capture_output=True)
         subprocess.run([str(BIN / "flowy-state"), str(feature), "task", "3", "stage=todo"],
@@ -109,25 +107,7 @@ class GitFixtureMixin:
         base = pathlib.Path(tempfile.mkdtemp(prefix="flowy-taskstep-")).resolve()
         self.addCleanup(shutil.rmtree, base, ignore_errors=True)
         root = base / "root"
-        shutil.copytree(self._template, root, symlinks=True)
-        old, new = str(self._template).encode(), str(root).encode()
-        for dirpath, dirnames, filenames in os.walk(root):
-            if pathlib.Path(dirpath).name == ".git" and "objects" in dirnames:
-                dirnames.remove("objects")
-            for name in filenames:
-                path = pathlib.Path(dirpath, name)
-                if path.is_symlink():
-                    continue
-                data = path.read_bytes()
-                if b"\0" in data or old not in data:
-                    continue
-                try:
-                    data.decode("utf-8")
-                except UnicodeDecodeError:
-                    continue
-                with open(path, "r+b") as f:  # in place: keeps the mode
-                    f.write(data.replace(old, new))
-                    f.truncate()
+        clone_fixture(self._template, root)
         self.root = root
         self.origin = root / "origin.git"
         self.repo = root / "repo"
@@ -150,7 +130,7 @@ class GitFixtureMixin:
         return r.returncode, r.stdout, r.stderr
 
     def fake_gh(self, script):
-        write_executable(self.bindir / "gh", f'echo "$*" >> "{self.gh_log}"\n' + script)
+        write_executable(self.bindir / "gh", 'echo "$*" >> "${0%/*}/../gh-calls.log"\n' + script)
 
     def clear_logs(self):
         self.push_log.unlink(missing_ok=True)
@@ -821,10 +801,14 @@ class TaskStepTest(GitFixtureMixin, unittest.TestCase):
         self.assertNotIn("edited", (self.feature / "state.json").read_text())
         self.assertEqual(json.loads((self.feature / "state.json").read_text())["repo"], str(self.repo))
         self.assertEqual(git(self.repo, "remote", "get-url", "origin").stdout.strip(), str(self.origin))
-        for name in ("git", "gh"):
-            text = (self.bindir / name).read_text()
-            self.assertIn(str(self.root), text)
-            self.assertNotIn(str(self._template), text)
+        subprocess.run(["gh", "probe"], env=self.env, check=True, capture_output=True)
+        git_wrapper = subprocess.run([str(self.bindir / "git"), "push", "--dry-run", "origin", "main"], cwd=self.repo,
+                                     env=self.env, capture_output=True, text=True)
+        self.assertEqual(git_wrapper.returncode, 0, git_wrapper.stderr)
+        self.assertEqual(self.gh_log.read_text(), "probe\n")
+        self.assertEqual(self.push_log.read_text(), "push --dry-run origin main\n")
+        for log in ("gh-calls.log", "push-calls.log"):
+            self.assertFalse((self._template / log).exists(), log)
 
     def test_fixture_cleanup(self):
         roots = []
@@ -886,7 +870,7 @@ class TaskStepTest(GitFixtureMixin, unittest.TestCase):
         `owner`, and replace the fake git/gh with logging ones. Returns the copied flowy-task-step."""
         home = self.root / "flowyhome"
         if not home.exists():
-            shutil.copytree(BIN, home / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+            copy_tree(BIN, home / "bin")
             for name in ("owner", "stale"):
                 (home / "workspaces" / name / "features").mkdir(parents=True)
             stale_repo = self.root / "stale-repo"

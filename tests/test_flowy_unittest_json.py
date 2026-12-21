@@ -3,14 +3,13 @@ import json
 import os
 import pathlib
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
 
-from tests.helpers import BIN
+from tests.helpers import BIN, copy_tree
 
 RUNNER = BIN / "flowy-unittest-json"
 
@@ -89,7 +88,7 @@ class RedHarness(RunnerBase):
     def setUp(self):
         super().setUp()
         self.home = self.dir / "home"
-        shutil.copytree(BIN, self.home / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+        copy_tree(BIN, self.home / "bin")
         self.ws = self.home / "workspaces" / "t"
         self.feature = self.ws / "features" / "f"
         self.task = self.feature / "tasks" / "1"

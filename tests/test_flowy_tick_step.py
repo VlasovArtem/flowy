@@ -16,7 +16,7 @@ import types
 import unittest
 from unittest import mock
 
-from tests.helpers import BIN, ROOT
+from tests.helpers import BIN, clone_fixture, copy_tree, ROOT
 from tests.test_flowy_task_worktree import BRANCH, HAS_YQ, Fixture, git, write_exec
 
 sys.path.insert(0, str(BIN))
@@ -81,7 +81,7 @@ Do the thing. ACs covered: AC-1, AC-2.
 # a fake of flowy-task-step / flowy-run: scripted output per subcommand, every call logged
 FAKE_SCRIPT = """#!/usr/bin/env python3
 import json, os, pathlib, sys
-T = pathlib.Path({t!r})
+T = pathlib.Path(__file__).resolve().parents[2]
 key = {prefix!r} + sys.argv[1]
 with open(T / "calls.log", "a") as f:
     f.write(json.dumps({{"key": key, "argv": sys.argv[1:], "cwd": os.getcwd()}}) + "\\n")
@@ -97,7 +97,7 @@ sys.exit(code)
 
 FAKE_GH = """#!/usr/bin/env python3
 import json, pathlib, sys
-T = pathlib.Path({t!r})
+T = pathlib.Path(__file__).resolve().parents[1]
 args = sys.argv[1:]
 URL = "https://github.com/o/r/pull/7"
 
@@ -158,7 +158,7 @@ class StepTest(Fixture, unittest.TestCase):
         cls._template.addCleanup = cls.addClassCleanup
         cls._template.make_fixture()
         # flowy-task-step reads 1_plan.md with it
-        shutil.copytree(ROOT / "tui", cls._template.fh / "tui", ignore=shutil.ignore_patterns("__pycache__"))
+        copy_tree(ROOT / "tui", cls._template.fh / "tui")
 
     def fresh(self):
         """A copy of the class fixture with its absolute paths repointed."""
@@ -166,18 +166,7 @@ class StepTest(Fixture, unittest.TestCase):
         base = pathlib.Path(tempfile.mkdtemp(prefix="flowy-tickstep-")).resolve()
         self.addCleanup(shutil.rmtree, base, ignore_errors=True)
         root = base / "root"
-        shutil.copytree(template.t, root, symlinks=True)
-        old, new = str(template.t).encode(), str(root).encode()
-        for dirpath, dirnames, filenames in os.walk(root):
-            if "objects" in dirnames and "HEAD" in filenames:
-                dirnames.remove("objects")
-            for name in filenames:
-                path = pathlib.Path(dirpath, name)
-                data = path.read_bytes()
-                if not path.is_symlink() and b"\0" not in data and old in data:
-                    with open(path, "r+b") as f:  # in place: keeps the mode
-                        f.write(data.replace(old, new))
-                        f.truncate()
+        clone_fixture(template.t, root)
 
         def moved(path):
             return root / path.relative_to(template.t)
@@ -195,7 +184,7 @@ class StepTest(Fixture, unittest.TestCase):
         for name in STRIPPED:
             self.env.pop(name, None)
         fakebin = self.t / "fakebin"
-        write_exec(fakebin / "gh", FAKE_GH.format(t=str(self.t)))
+        write_exec(fakebin / "gh", FAKE_GH.format())
         self.env.update(PATH=f"{fakebin}{os.pathsep}{self.env['PATH']}", FLOWY_CI_INTERVAL="0.1")
         self.plan_file = self.task / "0_plan.md"
         self.plan_file.write_text(PLAN)
@@ -268,7 +257,7 @@ class StepTest(Fixture, unittest.TestCase):
 
     def fake_scripts(self):
         for name, prefix in (("flowy-task-step", ""), ("flowy-run", "run:")):
-            write_exec(self.fh / "bin" / name, FAKE_SCRIPT.format(t=str(self.t), prefix=prefix))
+            write_exec(self.fh / "bin" / name, FAKE_SCRIPT.format(prefix=prefix))
 
     def script(self, **outputs):
         """outputs: key -> (stdout, exit[, stderr]); `run_x` stands for the flowy-run check x."""

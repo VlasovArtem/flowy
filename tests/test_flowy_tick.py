@@ -20,7 +20,7 @@ import tempfile
 import time
 import unittest
 
-from tests.helpers import BIN
+from tests.helpers import BIN, clone_fixture, write_exec
 from tests.test_flowy_task_worktree import HAS_YQ, Fixture
 
 sys.path.insert(0, str(BIN))
@@ -32,8 +32,8 @@ FINDING = {"id": "f1", "severity": "major", "text": "bug"}
 
 FAKE = r'''#!{python}
 import json, os, pathlib, subprocess, sys, time
-T = pathlib.Path({t!r})
-FEATURE, STATE = {feature!r}, {state!r}
+T = pathlib.Path(__file__).resolve().parent
+FEATURE, STATE = str(T / {feature!r}), str(T / {state!r})
 table = json.loads((T / "fake.json").read_text())
 
 
@@ -105,18 +105,7 @@ class TickTest(Fixture, unittest.TestCase):
         base = pathlib.Path(tempfile.mkdtemp(prefix="flowy-tick-")).resolve()
         self.addCleanup(shutil.rmtree, base, ignore_errors=True)
         root = base / "root"
-        shutil.copytree(template.t, root, symlinks=True)
-        old, new = str(template.t).encode(), str(root).encode()
-        for dirpath, dirnames, filenames in os.walk(root):
-            if "objects" in dirnames and "HEAD" in filenames:
-                dirnames.remove("objects")
-            for name in filenames:
-                path = pathlib.Path(dirpath, name)
-                data = path.read_bytes()
-                if not path.is_symlink() and b"\0" not in data and old in data:
-                    with open(path, "r+b") as f:  # in place: keeps the mode
-                        f.write(data.replace(old, new))
-                        f.truncate()
+        clone_fixture(template.t, root)
         self.t = root
         for attr in ("origin", "repo", "fh", "ws_dir", "feature", "task", "worktree_path"):
             setattr(self, attr, root / getattr(template, attr).relative_to(template.t))
@@ -127,9 +116,8 @@ class TickTest(Fixture, unittest.TestCase):
         self.doCleanups()  # stops the processes of an earlier subtest while its folder is still there
         self.copy_template()
         self.fake = self.t / "fake-agent"
-        self.fake.write_text(FAKE.format(python=sys.executable, t=str(self.t), feature=str(self.feature),
-                                         state=str(self.fh / "bin" / "flowy-state")))
-        self.fake.chmod(0o755)
+        write_exec(self.fake, FAKE.format(python=sys.executable, feature=str(self.feature.relative_to(self.t)),
+                                          state=str((self.fh / "bin" / "flowy-state").relative_to(self.t))))
         self.hook = self.t / "hook"
         self.hook.mkdir()
         self.behave()
@@ -692,7 +680,7 @@ class TickTest(Fixture, unittest.TestCase):
             script = self.fh / "bin" / "flowy-action"
             guard = 'if __name__ == "__main__":'
             head, _, tail = script.read_text().rpartition(guard)
-            script.write_text(f'{head}{guard}\n    if sys.argv[1:2] == ["recover"]:\n'
+            write_exec(script, f'{head}{guard}\n    if sys.argv[1:2] == ["recover"]:\n'
                               f'        sys.exit("UNPROVEN")\n{tail}')
             self.env["FLOWY_WAIT"] = "1"
             self.assertIn("UNPROVEN", self.refused("--wait", "3").stderr)
@@ -806,7 +794,7 @@ class TickTest(Fixture, unittest.TestCase):
         script = self.fh / "bin" / "flowy-action"
         guard = 'if __name__ == "__main__":'
         head, _, tail = script.read_text().rpartition(guard)
-        script.write_text(f'{head}{guard}\n    if sys.argv[1:2] == ["recover"]:\n'
+        write_exec(script, f'{head}{guard}\n    if sys.argv[1:2] == ["recover"]:\n'
                           f'        sys.exit("UNPROVEN")\n{tail}')
         r = self.refused()
         self.assertIn("UNPROVEN", r.stderr)

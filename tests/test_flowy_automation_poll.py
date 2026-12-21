@@ -6,14 +6,13 @@ import os
 import pathlib
 import shutil
 import signal
-import stat
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 
-from tests.helpers import BIN
+from tests.helpers import BIN, copy_tree, write_exec
 
 HAS_YQ = shutil.which("yq") is not None
 SYSTEM_PATH = "/usr/bin:/bin"
@@ -63,7 +62,7 @@ class Base(unittest.TestCase):
         self.home = self.base / "home"
         self.home.mkdir()
         self.fh = self.base / "flowy"
-        shutil.copytree(BIN, self.fh / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+        copy_tree(BIN, self.fh / "bin")
         self.ws_dir = self.fh / "workspaces" / "demo"
         self.ws_dir.mkdir(parents=True)
         self.auto_dir = self.ws_dir / "automation"
@@ -96,8 +95,7 @@ class Base(unittest.TestCase):
 
     def fake(self, name, text):
         p = self.stubs / name
-        p.write_text(text)
-        p.chmod(p.stat().st_mode | stat.S_IXUSR)
+        write_exec(p, text)
 
     def set_pages(self, pages):
         self.fixture.write_text(json.dumps(pages))

@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from tests.helpers import BIN, ROOT, git_repo, run_env, stub_bin, write
+from tests.helpers import BIN, ROOT, git_repo, run_env, write, write_exec
 
 sys.path.insert(0, str(BIN))
 import flowy_cost_readers as fcr  # noqa: E402
@@ -230,8 +230,8 @@ class SpawnLedgerKeysTest(unittest.TestCase):
         self.addCleanup(repo.cleanup)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        stubs = stub_bin(Path(tmp.name) / "bin", ["agtermctl"])
-        (stubs / "agtermctl").write_text('#!/bin/sh\necho \'{"result":{"id":"sess-1"}}\'\n')
+        stubs = Path(tmp.name) / "bin"
+        write_exec(stubs / "agtermctl", '#!/bin/sh\necho \'{"result":{"id":"sess-1"}}\'\n')
         task = Path(repo.name) / "task"
         task.mkdir()
         env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "AGTERM_ENABLED": "1",

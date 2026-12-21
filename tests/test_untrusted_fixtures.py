@@ -2,7 +2,6 @@
 (ADR 0026, docs/trust-boundaries.md)."""
 import copy
 import json
-import os
 import pathlib
 import shutil
 import subprocess
@@ -10,8 +9,8 @@ import tempfile
 import unittest
 
 from tests import scripted_agent
-from tests.helpers import BIN, ROOT
-from tests.test_flowy_pr_feedback import FAKE_GH, GRAPHQL, TOKEN_SH, git, make_exec
+from tests.helpers import BIN, clone_fixture, copy_tree, ROOT, write_exec
+from tests.test_flowy_pr_feedback import FAKE_GH, GRAPHQL, TOKEN_SH, git
 from tests.test_flowy_pr_trust import TrustBase
 
 FIXTURES = ROOT / "tests" / "fixtures" / "untrusted"
@@ -165,7 +164,7 @@ class AgentTest(TrustBase):
 
     @classmethod
     def _build_ws(cls, root, home, name, repo):
-        script = make_exec(root / "tokens" / f"{name}.sh", TOKEN_SH.format(name=name))
+        script = write_exec(root / "tokens" / f"{name}.sh", TOKEN_SH.format(name=name))
         d = home / "workspaces" / name
         d.mkdir(parents=True)
         (d / "flowy.yaml").write_text(f"repo: {repo}\ngithub:\n  token_cmd: {script}\n"
@@ -182,9 +181,9 @@ class AgentTest(TrustBase):
         root.mkdir()
         fake = root / "fake"
         fake.mkdir()
-        make_exec(root / "fakebin" / "gh", FAKE_GH)
+        write_exec(root / "fakebin" / "gh", FAKE_GH)
         home = root / "flowyhome"
-        shutil.copytree(BIN, home / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+        copy_tree(BIN, home / "bin")
         (home / "workspaces").mkdir()
         (fake / "graphql.json").write_text(json.dumps(GRAPHQL))
         repo_a = cls._build_repo(root, "ownerrepo")
@@ -212,25 +211,7 @@ class AgentTest(TrustBase):
         base = pathlib.Path(tempfile.mkdtemp(prefix="flowy-untrusted-")).resolve()
         self.addCleanup(shutil.rmtree, base, ignore_errors=True)
         root = base / "root"
-        shutil.copytree(self._template, root, symlinks=True)
-        old, new = str(self._template).encode(), str(root).encode()
-        for dirpath, dirnames, filenames in os.walk(root):
-            if pathlib.Path(dirpath).name == ".git" and "objects" in dirnames:
-                dirnames.remove("objects")
-            for name in filenames:
-                path = pathlib.Path(dirpath, name)
-                if path.is_symlink():
-                    continue
-                data = path.read_bytes()
-                if b"\0" in data or old not in data:
-                    continue
-                try:
-                    data.decode("utf-8")
-                except UnicodeDecodeError:
-                    continue
-                with open(path, "r+b") as f:  # in place: keeps the mode
-                    f.write(data.replace(old, new))
-                    f.truncate()
+        clone_fixture(self._template, root)
         self.base = root
         self.fake = root / "fake"
         self.home = root / "flowyhome"

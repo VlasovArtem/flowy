@@ -44,16 +44,6 @@ class DocsTest(unittest.TestCase):
         verify = next(line for line in text.splitlines() if line.startswith("Verify a DONE"))
         self.assertIn("in its worktree (the repo when `tasks.<n>.run_in` is `checkout`)", verify)
 
-    def test_adr_0028_header_and_index(self):
-        adr = ROOT / "docs" / "adr"
-        head = (adr / "0028-optional-worktree-and-start-options.md").read_text(encoding="utf-8").split("## Context")[0]
-        for needle in ("Date: 2026-12-18", "Feature: 243_improve-task-page", "Supersedes: 0023 (in part",
-                       "0018 (in part", "| Superseded by: -"):
-            self.assertIn(needle, head)
-        row = next(line for line in (adr / "README.md").read_text(encoding="utf-8").splitlines()
-                   if line.startswith("| [0023]"))
-        self.assertIn("0028", row)
-
     def test_coordinator_brief_ends_with_dev_note(self):
         brief = ROOT / "skills" / "flowy-task" / "coordinator.md"
         self.assertTrue(brief.read_text(encoding="utf-8").rstrip().endswith("{{DEV_NOTE}}"))

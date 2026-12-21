@@ -19,7 +19,7 @@ from unittest import mock
 from tests import test_flowy_action as run_tests
 from tests import test_flowy_action_recover as recover_tests
 from tests import test_flowy_events as events
-from tests.helpers import BIN, write
+from tests.helpers import BIN, write, write_exec
 
 sys.path.insert(0, str(BIN))
 import flowy_actions  # noqa: E402
@@ -200,7 +200,7 @@ class SessionTest(events.EventCase):
         self.stub.mkdir()
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
-        write(self.bin, "agtermctl", AGTERMCTL_STUB).chmod(0o755)
+        write_exec(self.bin / "agtermctl", AGTERMCTL_STUB)
         self.env = {k: v for k, v in self.env.items() if not k.startswith(("FLOWY_", "AGTERM", "STUB_"))}
         self.env.update(FLOWY_NOTIFY="off", FLOWY_STATE_LOCK_TIMEOUT="30", STUB_DIR=str(self.stub),
                         PATH=f"{self.bin}{os.pathsep}{self.env['PATH']}")
@@ -496,8 +496,7 @@ class SessionTest(events.EventCase):
     def claude_run(self, n, env=None):
         """One claude action with `agterm: true`; returns (action id, its ledger rows, the fake claude's calls)."""
         aid = self.new_task(n)
-        claude = write(self.bin, "claude", CLAUDE)
-        claude.chmod(0o755)
+        claude = write_exec(self.bin / "claude", CLAUDE)
         pathlib.Path(f"{claude}.calls").unlink(missing_ok=True)
         fields = self.brief_fields("Do the BRANCH job.\n", provider="claude") | {"agterm": True}
         self.assert_recorded(self.finish(self.launch(n, aid, fields, env=env)), n, aid, "branch-ready", {})
@@ -652,7 +651,7 @@ class SessionTest(events.EventCase):
 
     def test_codex_log_root_in_session(self):
         aid = self.new_task("1")
-        write(self.bin, "codex", CLAUDE).chmod(0o755)
+        write_exec(self.bin / "codex", CLAUDE)
         fields = self.brief_fields("Do the BRANCH job.\n", provider="codex") | {"agterm": True}
         env = {"CODEX_HOME": str(self.tmp / "codex-account")}
         self.assert_recorded(self.finish(self.launch("1", aid, fields, env=env)), "1", aid, "branch-ready", {})

@@ -3,13 +3,12 @@ import json
 import os
 import pathlib
 import shutil
-import stat
 import subprocess
 import tempfile
 import unittest
 import uuid
 
-from tests.helpers import BIN, ROOT, write
+from tests.helpers import BIN, copy_tree, ROOT, write, write_exec
 
 HAS_YQ = shutil.which("yq") is not None
 SYSTEM_PATH = "/usr/bin:/bin"
@@ -31,14 +30,6 @@ def make_env(stub_dir, home, extra=None):
     return env
 
 
-def write_exec(path, body):
-    p = pathlib.Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(body)
-    p.chmod(p.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return p
-
-
 @unittest.skipUnless(HAS_YQ, "yq is required")
 class HeadlessSpawnTest(unittest.TestCase):
     def setUp(self):
@@ -52,8 +43,8 @@ class HeadlessSpawnTest(unittest.TestCase):
 
         # Isolated flowy home so workspace config, adapters, and pricing come from temp dir only
         self.fh = self.base / "flowy"
-        shutil.copytree(BIN, self.fh / "bin", ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.copytree(ROOT / "adapters", self.fh / "adapters", ignore=shutil.ignore_patterns("__pycache__"))
+        copy_tree(BIN, self.fh / "bin")
+        copy_tree(ROOT / "adapters", self.fh / "adapters")
         shutil.copy2(ROOT / "pricing.json", self.fh / "pricing.json")
 
         self.repo = self.base / "repo"

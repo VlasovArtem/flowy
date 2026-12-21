@@ -10,9 +10,11 @@ A file over the time budget only warns. The timeout kill is best-effort for
 grandchildren that start their own session: only the child's process group is killed.
 """
 import argparse
+import atexit
 import math
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -83,6 +85,7 @@ SLOW_FIRST = (
 lock = threading.Lock()
 live = {}  # pid -> Popen
 stopping = False
+script_store = None  # shared by the test files of a run, see tests/helpers.py
 
 
 def positive_int(text):
@@ -146,7 +149,7 @@ def run_one(module, cwd, log_path, timeout):
                 proc = subprocess.Popen(
                     [sys.executable, "-m", "unittest", module],
                     cwd=cwd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
-                    env={**os.environ, "PYTHON_COLORS": "0"},
+                    env={**os.environ, "PYTHON_COLORS": "0", "TESTS_SCRIPT_STORE": script_store},
                 )
                 live[proc.pid] = proc
             try:
@@ -182,6 +185,7 @@ def on_signal(signum, _frame):
         pids = list(live)
     for pid in pids:
         kill_group(pid)
+    shutil.rmtree(script_store, ignore_errors=True)
     sys.stdout.flush()
     os._exit(128 + signum)
 
@@ -195,6 +199,7 @@ def order_files(files):
 
 
 def main():
+    global script_store
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("-j", type=positive_int, default=default_jobs(),
                         help="parallel files (default: 2 per core, at most 16 to keep timing tests stable)")
@@ -226,6 +231,8 @@ def main():
         if excluded:
             print("NOT RUN (slow, use --all): %s" % ", ".join(excluded), flush=True)
 
+    script_store = tempfile.mkdtemp(prefix="flowy-scripts-")
+    atexit.register(shutil.rmtree, script_store, ignore_errors=True)
     signal.signal(signal.SIGINT, on_signal)
     signal.signal(signal.SIGTERM, on_signal)
 

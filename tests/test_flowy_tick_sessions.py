@@ -10,7 +10,7 @@ import sys
 import unittest
 
 from tests import test_flowy_tick as tick_tests
-from tests.helpers import BIN, write
+from tests.helpers import BIN, write_exec
 from tests.test_flowy_action_session import AGTERMCTL_STUB
 from tests.test_flowy_task_worktree import HAS_YQ, Fixture
 
@@ -22,9 +22,10 @@ STEP = r'''#!{python}
 import json, os, pathlib, subprocess, sys
 if sys.argv[1] != "branch":
     sys.exit("unexpected step " + sys.argv[1])
-type_, data = json.loads(pathlib.Path({t!r}, "step.json").read_text())
+T = pathlib.Path(__file__).resolve().parents[2]
+type_, data = json.loads((T / "step.json").read_text())
 env = {{k: v for k, v in os.environ.items() if k != "FLOWY_RESULT"}}
-subprocess.run([{state!r}, {feature!r}, "task", "3", "stage=implementation", "worktree=" + {repo!r}],
+subprocess.run([T / {state!r}, T / {feature!r}, "task", "3", "stage=implementation", "worktree=" + str(T / {repo!r})],
                check=True, capture_output=True, env=env)
 pathlib.Path(os.environ["FLOWY_RESULT"]).write_text(json.dumps({{"type": type_, "data": data}}))
 '''
@@ -73,13 +74,12 @@ class TickSessionTest(Fixture, unittest.TestCase):
         self.stub.mkdir()
         self.path_bin = self.t / "path-bin"
         self.path_bin.mkdir()
-        write(self.path_bin, "agtermctl", AGTERMCTL_STUB).chmod(0o755)
-        claude = write(self.path_bin, "claude", CLAUDE.format(python=sys.executable))
-        claude.chmod(0o755)
+        write_exec(self.path_bin / "agtermctl", AGTERMCTL_STUB)
+        claude = write_exec(self.path_bin / "claude", CLAUDE.format(python=sys.executable))
         step = self.fh / "bin" / "flowy-tick-step"
-        step.write_text(STEP.format(python=sys.executable, t=str(self.t), feature=str(self.feature),
-                                    state=str(self.fh / "bin" / "flowy-state"), repo=str(self.repo)))
-        step.chmod(0o755)
+        write_exec(step, STEP.format(python=sys.executable, **{
+            name: str(path.relative_to(self.t)) for name, path in
+            (("feature", self.feature), ("state", self.fh / "bin" / "flowy-state"), ("repo", self.repo))}))
         config = self.ws_dir / "flowy.yaml"
         config.write_text(config.read_text().replace(
             "agents:\n", "agents:\n  implementer: {provider: claude, model: claude-sonnet-5-5}\n"))

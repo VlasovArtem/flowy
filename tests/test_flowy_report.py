@@ -12,7 +12,7 @@ import tempfile
 import time
 import unittest
 
-from tests.helpers import BIN, fake_calls, fake_cli
+from tests.helpers import BIN, copy_tree, fake_calls, fake_cli
 from tests.test_flowy_events import REPO_NAME, EventCase
 
 URL = f"https://github.com/{REPO_NAME}/pull/12"
@@ -269,7 +269,7 @@ class TestReportRetry(ReportCase):
     def setUp(self):
         super().setUp()
         copy = self.tmp / "bin"
-        shutil.copytree(BIN, copy, ignore=shutil.ignore_patterns("__pycache__"))
+        copy_tree(BIN, copy)
         (copy / "flowy-state").rename(copy / "flowy-state.real")
         (copy / "flowy-state").write_text(LOGGING_STATE)
         (copy / "flowy-state").chmod(0o755)

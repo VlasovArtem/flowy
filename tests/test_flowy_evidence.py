@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from tests.helpers import BIN, write
+from tests.helpers import BIN, clone_fixture, copy_tree, write
 
 BRANCH = "feature/f/1-gate"
 BASE_FILES = {".gitignore": "ignored.log\n", "a.txt": "aaaa\n", "keep.txt": "keep\n", "gone.txt": "gone\n",
@@ -33,20 +33,37 @@ class GateFixture:
 
     Commands source a script from `self.ctl` (outside the repo), so a test changes what a check does
     without changing the configured command.
+
+    `_build` runs once per class; each test gets its own copy (ADR 0025 rule 1). A subclass extends `_paths` and `_build`.
     """
 
-    def setUp(self):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._template = cls._temp_root(cls.addClassCleanup)
+        cls._template.mkdir()
+        builder = cls()
+        builder._paths(cls._template)
+        builder._build()
+
+    @staticmethod
+    def _temp_root(add_cleanup):
         tmp = tempfile.TemporaryDirectory(prefix="flowy gate ")  # the space exercises shell quoting
-        self.addCleanup(tmp.cleanup)
-        self.root = pathlib.Path(tmp.name).resolve()
+        add_cleanup(tmp.cleanup)
+        return pathlib.Path(tmp.name).resolve() / "root"
+
+    def setUp(self):
+        root = self._temp_root(self.addCleanup)
+        clone_fixture(self._template, root)
+        self._paths(root)
+
+    def _paths(self, root):
+        self.root = root
         self.home = self.root / "home"
-        shutil.copytree(BIN, self.home / "bin", ignore=shutil.ignore_patterns("__pycache__"))
         self.ws = self.home / "workspaces" / "t"
         self.feature = self.ws / "features" / "f"
         self.task = self.feature / "tasks" / "1"
-        self.task.mkdir(parents=True)
         self.ctl = self.root / "ctl"
-        self.ctl.mkdir()
         self.repo = self.root / "repo"
         self.origin = self.root / "origin.git"
         self.env = {k: v for k, v in os.environ.items()
@@ -54,6 +71,10 @@ class GateFixture:
         self.env.update(HOME=str(self.root), FLOWY_HOME=str(self.home), FLOWY_WS="t",
                         FLOWY_TASK_DIR=str(self.task))
 
+    def _build(self):
+        copy_tree(BIN, self.home / "bin")
+        self.task.mkdir(parents=True)
+        self.ctl.mkdir()
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True, env=self.env)
         subprocess.run(["git", "init", "-q", "-b", "main", str(self.repo)], check=True, env=self.env)
         self.git("config", "user.name", "T")

@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-from tests.helpers import BIN, ROOT
+from tests.helpers import BIN, copy_tree, ROOT, write_exec
 
 HAS_YQ = shutil.which("yq") is not None
 SYSTEM_PATH = "/usr/bin:/bin"
@@ -31,7 +31,7 @@ class Base(unittest.TestCase):
         self.home = self.base / "home"
         self.home.mkdir()
         self.fh = self.base / "flowy"
-        shutil.copytree(BIN, self.fh / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+        copy_tree(BIN, self.fh / "bin")
         self.ws_dir = self.fh / "workspaces" / "demo"
         self.ws_dir.mkdir(parents=True)
         self.auto_dir = self.ws_dir / "automation"
@@ -219,8 +219,7 @@ class ConfigTests(Base):
     def enabled_poll_setup(self):
         """poll with an enabled config lists issues: needs github.repo and a gh that prints no issues."""
         gh = self.base / "stubs" / "gh"
-        gh.write_text("#!/bin/sh\necho '[]'\n")
-        gh.chmod(0o755)
+        write_exec(gh, "#!/bin/sh\necho '[]'\n")
         (self.base / "repo").mkdir(exist_ok=True)
 
     def test_valid_enabled_config(self):

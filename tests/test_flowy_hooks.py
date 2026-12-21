@@ -9,7 +9,7 @@ import time
 import unittest
 from importlib.machinery import SourceFileLoader
 
-from tests.helpers import BIN
+from tests.helpers import BIN, write_exec
 
 HOOK = BIN / "flowy-state-hook.py"
 OLD = "2026-01-01T00:00:00"
@@ -46,8 +46,7 @@ class HooksTest(unittest.TestCase):
         git(self.repo, "symbolic-ref", "HEAD", "refs/heads/feature/x/1-a")
         for name, body in (("flowy", FAKE_FLOWY), ("state", FAKE_STATE)):
             p = self.fake / name
-            p.write_text(body)
-            p.chmod(0o755)
+            write_exec(p, body)
 
     def env(self, real_state=False, **extra):
         e = {**os.environ, "FAKE_DIR": str(self.fake), "FLOWY_HOOK_FLOWY": str(self.fake / "flowy"),
@@ -192,8 +191,7 @@ class HooksTest(unittest.TestCase):
 
     def test_hook_sync_skips_feature_pr(self):
         self.feature("x", {"1": {"stage": "implementation", "branch": "feature/x/1-a"}})
-        state = self.fake / "state"
-        state.write_text('#!/bin/sh\necho "$2 $FLOWY_SYNC_NO_FEATURE_PR" >> "$FAKE_DIR/state.log"\n')
+        write_exec(self.fake / "state", '#!/bin/sh\necho "$2 $FLOWY_SYNC_NO_FEATURE_PR" >> "$FAKE_DIR/state.log"\n')
         self.assertSilentOk(self.hook(self.post("git push")))
         self.assertEqual(self.state_log(), ["sync 1"])
 
