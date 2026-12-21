@@ -152,6 +152,68 @@ class FlowTest(unittest.TestCase):
             task, _ = resume(dict(before, step="implement"), dict(before, step="red"), 3, "ev", config)
             self.assertEqual(task["step"], "implement")
 
+    CONFIG = {"timeout": 9, "max_actions": 50, "checks": ["lint"], "reviewers": ["a"]}
+
+    def feed(self, task, typ, data, event_id):
+        """One event for the first open action of the flow."""
+        event = {"v": "1.1", "id": event_id, "feature": "f", "task": "1", "attempt": task["attempt"], "type": typ,
+                 "producer": {}, "ts": "now", "action": task["open"][0]["id"], "data": data}
+        return decide(task, event, self.CONFIG)
+
+    def red_twice(self, first, second, between=()):
+        """red (first) -> tests -> red (`between`, then second); returns (flow before, flow, actions)."""
+        task = {"feature": "f", "task": "1", "attempt": 1, "step": "red", "count": 1,
+                "open": [{"id": "a", "kind": "red", "status": "pending", "timeout": 9}]}
+        events = [("red-invalid", first), ("tests-written", {}), *between, ("red-invalid", second)]
+        for i, (typ, data) in enumerate(events):
+            before = task
+            task, actions = self.feed(task, typ, data, f"e{i}")
+        return before, task, actions
+
+    @staticmethod
+    def invalid(*names, reason="missing tests"):
+        return dict({"reason": reason}, **({"missing": list(names)} if names else {}))
+
+    def assert_stopped(self, task, actions, named):
+        self.assertEqual((task["step"], task["open"], actions), ("blocked", [], []), task)
+        for expected in (*named, "Tests first"):
+            self.assertIn(expected, task["reason"])
+
+    def test_red_repeat_missing(self):
+        with self.subTest("the same set in another order"):
+            _, task, actions = self.red_twice(self.invalid("t.one", "t.two"), self.invalid("t.two", "t.one"))
+            self.assert_stopped(task, actions, ("t.one", "t.two"))
+        with self.subTest("12 names: 10 are named"):
+            names = [f"t.test_{i:02d}" for i in range(12)]
+            _, task, actions = self.red_twice(self.invalid(*names), self.invalid(*names))
+            self.assert_stopped(task, actions, (*names[:10], "and 2 more"))
+            for name in names[10:]:
+                self.assertNotIn(name, task["reason"])
+        same = self.invalid("t.one", "t.two")
+        other = [("red-invalid", self.invalid(reason="panic")), ("tests-written", {})]
+        unjudged = [("red-unjudged", {"text": "no json"}),
+                    ("decided", {"decision": "invalid", "reason": "still wrong"}), ("tests-written", {})]
+        cases = {"fewer names": (same, self.invalid("t.one", reason="one left"), ()),
+                 "another verdict between": (same, same, other),
+                 "an unjudged run decided invalid between": (same, same, unjudged),
+                 "no missing, the same reason": (self.invalid(reason="panic"), self.invalid(reason="panic"), ())}
+        for name, (first, second, between) in cases.items():
+            with self.subTest(name):
+                _, task, actions = self.red_twice(first, second, between)
+                self.assertEqual(task["step"], "tests", task.get("reason"))
+                self.assertEqual([(a["kind"], a["reason"]) for a in actions], [("tests", second["reason"])])
+
+    def test_resume_drops_missing_tests(self):
+        same = self.invalid("t.one")
+        before, flow, actions = self.red_twice(same, same)
+        self.assert_stopped(flow, actions, ("t.one",))
+        task, actions = resume(flow, before, 2, "ev", self.CONFIG)
+        self.assertNotIn("missing_tests", task)
+        self.assertEqual([a["kind"] for a in task["open"]], ["red"])
+        task, actions = self.feed(task, "red-invalid", same, "e9")
+        self.assertEqual(task["step"], "tests", task.get("reason"))
+        self.assertEqual([a["kind"] for a in actions], ["tests"])
+
     def test_resume_refusals(self):
         flow, before, config = self.stopped()
         cases = {"done": (dict(before, step="done", open=[]), None, config),

@@ -135,6 +135,61 @@ RAISED: two paths
                         self.assertEqual(rc, 1, out)
                         self.assertTrue(any(x.startswith("FAIL task 1: ") and named in x for x in failed), out)
 
+    def module_row_repo(self):
+        """A repo with a test module, and a task whose Files adds a Python and a Go test file."""
+        write(self.repo, "tests/test_a.py", "")
+        return TASK.replace("| `src/a.py` | changed | x |\n",
+                            "| `src/a.py` | changed | x |\n| `tests/test_new.py` | new | x |\n"
+                            "| `internal/foo/foo_test.go` | new | x |\n")
+
+    def rows_about_tests(self, task, name, row=1):
+        old = {1: "tests.test_a.T.test_one", 2: "tests.test_a.T.test_two"}[row]
+        kind = " | unit | s | e |"
+        new = f"{name} | {'integration' if row == 2 else 'unit'} | s | e |"
+        write(self.feat, "tasks/1/0_plan.md", task.replace(old + kind, new))
+        rc, out = self.analyze()
+        return rc, out, [line for line in out if line.startswith("FAIL ")]
+
+    def assert_one_row_refused(self, rc, out, failed, name):
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(len(failed), 1, out)
+        self.assertTrue(failed[0].startswith("FAIL task 1: "), out)
+        for expected in (name, "module.Class.test_name"):
+            self.assertIn(expected, failed[0])
+
+    def test_refuses_rows_that_name_no_single_test(self):
+        task = self.module_row_repo()
+        names = ("tests.test_a", "tests.test_new", "test_new", "tests/test_a.py", "tests.test_a.T",
+                 "tests.test_a.TestFoo", "internal/foo/foo_test.go", "internal/foo")
+        for name, row in [(name, 1) for name in names] + [("tests.test_a", 2)]:
+            with self.subTest(name, row=row):
+                self.assert_one_row_refused(*self.rows_about_tests(task, name, row), name)
+        for name in ("x" * 5000, "tests." + "x" * 5000):
+            with self.subTest("long name", start=name[:6]):
+                rc, out, failed = self.rows_about_tests(task, name)
+                self.assertNotIn("Traceback", "\n".join(out))
+                self.assertEqual((rc, failed), (0, []), out[-3:])
+
+    def test_accepts_single_test_names(self):
+        task = self.module_row_repo()
+        for name in ("tests.test_a.T.test_one", "tests.test_a.test_one", "T.test_one", "test_one",
+                     "internal/foo.TestParse", "internal/foo.TestParse/reads_a.py", "foo.TestA", "TestA/ok",
+                     "`tests.test_a.T.test_one`"):
+            with self.subTest(name):
+                rc, out, failed = self.rows_about_tests(task, name)
+                self.assertEqual((rc, failed), (0, []), out)
+
+    def test_module_row_of_finished_task_is_not_reported(self):
+        task = self.module_row_repo()
+        for stage in ("merged", "released", "closed", "todo"):
+            with self.subTest(stage):
+                write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": stage}}}))
+                rc, out, failed = self.rows_about_tests(task, "tests.test_a")
+                if stage == "todo":
+                    self.assert_one_row_refused(rc, out, failed, "tests.test_a")
+                else:
+                    self.assertEqual((rc, failed), (0, []), out)
+
     def test_analyze_accepts_path_with_space(self):
         write(self.feat, "tasks/1/0_plan.md", TASK.replace("`src/a.py`", "`src/a b.py`"))
         write(self.repo, "src/a b.py", "")

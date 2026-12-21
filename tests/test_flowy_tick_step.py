@@ -675,6 +675,38 @@ class StepTest(Fixture, unittest.TestCase):
         for expected in ("build", "undefined", "log /p/red.log"):
             self.assertIn(expected, reason)
 
+    def test_red_reports_missing_names(self):
+        self.make_worktree()
+        with self.subTest("a planned test is not in the source"):
+            self.write_sources(TEST_FILE.replace("def test_two", "def other"))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertEqual(data.get("missing"), [TEST_TWO])
+            self.assertEqual(data["reason"], f"missing tests: {TEST_TWO}")
+        self.write_sources()
+        self.fake_scripts()
+        with self.subTest("the script verdict is missing"):
+            out = f"RED-INVALID missing {TEST_ONE}\nmissing {TEST_ONE}\nmissing {TEST_TWO}\nlog /p/red.log"
+            self.script(red=(out, 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertEqual(data.get("missing"), [TEST_ONE, TEST_TWO])
+            self.assertEqual(data["reason"],
+                             f"missing {TEST_ONE} log /p/red.log missing {TEST_ONE} / missing {TEST_TWO}")
+        with self.subTest("another verdict that lists a missing test"):
+            self.script(red=(f"RED-INVALID build\nbuild: app.py:3 undefined\nmissing {TEST_ONE}\nlog /p/red.log", 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertNotIn("missing", data)
+        with self.subTest("missing in unit, broken build in integration"):
+            self.plan_file.write_text(PLAN.replace(f"{TEST_TWO} | unit", f"{TEST_TWO} | integration"))
+            self.script(**{"red:unit": (f"RED-INVALID missing {TEST_ONE}\nmissing {TEST_ONE}", 1),
+                           "red:integration": ("RED-INVALID build", 1)})
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertNotIn("missing", data)
+            self.assertEqual(len(self.calls("red")), 2)
+
     def test_red_both_kinds(self):
         self.plan_file.write_text(PLAN.replace(f"{TEST_TWO} | unit", f"{TEST_TWO} | integration"))
         self.make_worktree()
