@@ -16,7 +16,7 @@ from unittest.mock import patch
 from tests.helpers import BIN, copy_tree, ROOT, write
 
 SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "generate", "check", "gate", "ship", "ci", "final")
-AGENT_KINDS = ("tests", "implement", "fix", "review", "verify", "decider")
+AGENT_KINDS = ("tests", "implement", "fix", "review", "verify", "decider", "pr-fix")
 FORBIDDEN_GRANTS = ("flowy-msg", "agtermctl", "gh ", "rtk", "flowy-state")
 
 PLAN = """---
@@ -160,6 +160,7 @@ class SpecTest(unittest.TestCase):
             "review": {"name": "reviewer"},
             "verify": {"findings": [finding("reviewer-1")]},
             "decider": {"question": "question", "text": "which one?"},
+            "pr-fix": {"round": 1, "only": [], "escalate": False},
         }[kind]
         return self.action(kind, **dict(defaults, **params))
 
