@@ -2,13 +2,17 @@
 """Advance every task of a feature that has an active flow (ADR 0032, 0033).
 
   flowy-tick <feature>
-      One pass, and another while a caller asked for it: repair what dead launchers left, decide every unhandled
-      event, write the task stage and start a detached `--run` for each open action without a claim (after three
-      that claimed nothing, the flow stops). A stop is written once; a merged or released task is left alone. A second
+      One pass, and another while a caller asked for it: `flowy-state sync` first (once per plain pass, a failure is
+      a line of <feature>/.run/tick.log), then repair what dead launchers left, decide every unhandled event, write
+      the task stage and start a detached `--run` for each open action without a claim (after three that claimed
+      nothing, the flow stops); then `flowy-state claim-next` and the start of every pick, up to the cap of
+      planning.max_parallel_tasks (ADR 0040; 1 unless the runtime is agterm). A start that is refused ends the claim
+      (`claim-refuse`, the reason is the task note). A stop is written once; a merged or released task is left alone. A second
       caller leaves `<feature>/.run/tick.again` and exits 0. A waiting flow gets the need `tq-<n>-<k>`; its answer
       (`flowy-state answer`) resumes the flow.
   flowy-tick <feature> --task <n>
-      Start task n on the tick (`planning.runner: tick`), or continue its stopped flow; then a pass.
+      Start task n on the tick (`planning.runner: tick`), or continue its stopped flow; then a pass. Refused while
+      the cap is reached.
   flowy-tick <feature> --wait <n>
       A pass, then wait (FLOWY_WAIT seconds, 270) for the flow of task n to end or to ask; prints it. Exit 124:
       it still runs.
@@ -25,7 +29,7 @@ import fcntl, functools, hashlib, importlib.machinery, importlib.util, json, os,
 sys.dont_write_bytecode = True
 BIN = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))  # python3 -I does not add it
-import flowy_events, flowy_evidence, flowy_tick_report, flowy_tick_spec  # noqa: E402
+import flowy_events, flowy_evidence, flowy_schedule, flowy_schedule_inputs, flowy_tick_report, flowy_tick_spec  # noqa: E402
 from flowy_actions import action_dir, start_time, write_atomic  # noqa: E402
 from flowy_events import one_line  # noqa: E402
 
@@ -34,6 +38,7 @@ MAX_LAUNCHES = 3  # runners started for an action that none of them claimed
 BUSY_DELAYS = (0.5, 1, 2)  # as `flowy-action record`
 LOCK_WAIT = 300  # `--task` waits this long for the tick lock
 WAIT = 270  # `--wait`
+SYNC_TIMEOUT = 120  # `flowy-state sync` of a plain pass
 FLOW_TIMEOUT, MAX_ACTIONS = 3600, 40
 
 
@@ -343,13 +348,106 @@ def advance(fdir, n):
     return launch(fdir, n), recovered
 
 
-def tick(fdir, failed=None):
+def feature_log(fdir, text):
+    """One line in <feature>/.run/tick.log."""
+    folder = fdir / ".run"
+    folder.mkdir(exist_ok=True)
+    with open(folder / "tick.log", "a", encoding="utf-8") as f:
+        f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} flowy-tick: {one_line(text)}\n")
+
+
+def sync_feature(fdir):
+    """`flowy-state sync` before the lock: merged and closed PRs reach the state. A failure is only logged."""
+    try:
+        r = subprocess.run([str(BIN / "flowy-state"), str(fdir), "sync"], capture_output=True, text=True,
+                           timeout=SYNC_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        feature_log(fdir, f"sync: timed out after {SYNC_TIMEOUT} s")
+        return
+    except OSError as exc:
+        feature_log(fdir, f"sync: {exc}")
+        return
+    problem = one_line(r.stderr)
+    if r.returncode or problem:  # gh failures are warnings on stderr with exit 0
+        feature_log(fdir, f"sync: {f'exit {r.returncode}: ' if r.returncode else ''}{problem}")
+
+
+def claim_next(fdir):
+    """`flowy-state claim-next`: the picks to start ({task, mode, request, attempt}); none, with a line in the
+    log, when it fails."""
+    r = state(fdir, "claim-next")
+    if r.returncode:
+        feature_log(fdir, f"claim-next: {one_line(r.stderr) or f'exit {r.returncode}'}")
+        return []
+    try:
+        picks = json.loads(r.stdout)
+        if not isinstance(picks, list):
+            raise ValueError("not a list")
+    except ValueError as exc:
+        feature_log(fdir, f"claim-next: unreadable answer: {exc}")
+        return []
+    return picks
+
+
+def pass_over(fdir, current, n, task, again, failed):
+    """One task of a pass; a broken task is added to `failed` and never stops the others."""
+    try:
+        if not flowy_events.active_flow(task):
+            drop_needs(fdir, n, question_needs(current, n))
+            # a closed task or an old attempt: only its leftover sessions still need a pass
+            if unclosed_session(fdir, n, task) and not recover_actions(fdir, n):
+                failed.add(n)
+            return
+        due, recovered = advance(fdir, n)
+        if due:
+            again.touch()
+        if not recovered:
+            failed.add(n)
+    except Exception as exc:  # one broken task must not stop the others
+        print(f"flowy-tick: task {n}: {exc}", file=sys.stderr)
+        failed.add(n)
+
+
+def start_picks(fdir, again, failed):
+    """Claim the next tasks and start each pick, then advance it so its first action starts in this pass.
+
+    A pick that cannot be started ends its claim with the reason; the slot is free for another pass."""
+    for pick in claim_next(fdir):
+        try:
+            n = str(pick["task"])
+        except (KeyError, TypeError):
+            feature_log(fdir, f"claim-next: unreadable pick {pick!r}")
+            continue
+        try:
+            current = read_state(fdir)
+            stopped = flowy_events.active_flow(current["tasks"][n]) if pick.get("mode") == "continue" else None
+            begin_flow(fdir, n, stopped)
+        except TickError as exc:
+            r = state(fdir, "claim-refuse", n, str(exc))
+            if r.returncode:  # the claim is still open: no pass would end differently, so no requeue loop
+                feature_log(fdir, f"claim-refuse {n}: {one_line(r.stderr) or f'exit {r.returncode}'}")
+                failed.add(n)
+            else:
+                again.touch()  # the slot is free: the next ready task starts in another pass
+            continue
+        except Exception as exc:  # one broken task must not stop the others
+            print(f"flowy-tick: task {n}: {exc}", file=sys.stderr)
+            failed.add(n)
+            continue
+        current = read_state(fdir)
+        pass_over(fdir, current, n, current["tasks"][n], again, failed)
+
+
+def tick(fdir, failed=None, sync=False):
     """Pass over the tasks while `tick.again` asks for it, under the tick lock; returns the exit status.
 
-    The tasks that could not be advanced or recovered are added to `failed`."""
+    The tasks that could not be advanced or recovered are added to `failed`. `sync`: `flowy-state sync` first, once
+    (a plain pass only: the passes of the action runners do not call gh)."""
     failed = set() if failed is None else failed
     folder = fdir / ".run"
     folder.mkdir(exist_ok=True)
+    if sync:
+        sync_feature(fdir)
     again = folder / "tick.again"
     again.touch()  # before the lock: the holder looks at it after its last pass and after it unlocks
     while again.exists():
@@ -362,21 +460,8 @@ def tick(fdir, failed=None):
                 again.unlink(missing_ok=True)
                 current = read_state(fdir)
                 for n, task in current.get("tasks", {}).items():
-                    try:
-                        if not flowy_events.active_flow(task):
-                            drop_needs(fdir, n, question_needs(current, n))
-                            # a closed task or an old attempt: only its leftover sessions still need a pass
-                            if unclosed_session(fdir, n, task) and not recover_actions(fdir, n):
-                                failed.add(n)
-                            continue
-                        due, recovered = advance(fdir, n)
-                        if due:
-                            again.touch()
-                        if not recovered:
-                            failed.add(n)
-                    except Exception as exc:  # one broken task must not stop the others
-                        print(f"flowy-tick: task {n}: {exc}", file=sys.stderr)
-                        failed.add(n)
+                    pass_over(fdir, current, n, task, again, failed)
+                start_picks(fdir, again, failed)
             hook("unlock")
     return 1 if failed else 0
 
@@ -412,15 +497,6 @@ def lock_tick(lock):
             time.sleep(0.1)
 
 
-def configured_runner(fdir):
-    r = subprocess.run([str(BIN / "flowy"), "ws", "planning.runner"], capture_output=True, text=True)
-    if not r.returncode:
-        return r.stdout.strip()
-    if "planning.runner not set" in r.stderr:
-        return "model"
-    raise TickError(f"planning.runner: {r.stderr.strip()}")
-
-
 def flow_config(fdir, plan):
     """The config of a new flow (D4 of the feature plan)."""
     level = flowy_tick_report.frontmatter(plan).get("review") or "standard"
@@ -433,8 +509,12 @@ def flow_config(fdir, plan):
     checks = [name for name in flowy_evidence.CHECKS if flowy_evidence.entry(commands, name)]
     if not checks:
         raise TickError(f"no check command configured ({', '.join(flowy_evidence.CHECKS)})")
+    try:
+        reviewers = flowy_tick_spec.reviewers(level)
+    except ValueError as exc:
+        raise TickError(str(exc)) from None
     return {"timeout": FLOW_TIMEOUT, "max_actions": MAX_ACTIONS, "level": level, "checks": checks,
-            "reviewers": flowy_tick_spec.reviewers(level)}
+            "reviewers": reviewers}
 
 
 def dependencies(fdir, current, n):
@@ -448,8 +528,21 @@ def dependencies(fdir, current, n):
     return board_model.task_graph(current, plan)["tasks"][n]["deps"]
 
 
-def check_start(fdir, n):
-    """Refuse a `--task` that must not run; returns the flow to continue, or None for a new one."""
+def schedule_inputs(fdir):
+    """(runner, cap, live model tasks), read before the tick lock: it runs `flowy` and maybe agtermctl."""
+    try:
+        runner = flowy_schedule_inputs.runner(fdir)
+        cap = flowy_schedule_inputs.cap(fdir)
+        live = flowy_schedule_inputs.live_models(fdir, read_state(fdir).get("tasks", {}), runner)
+    except (flowy_schedule_inputs.InputError, ValueError) as exc:
+        raise TickError(str(exc)) from None
+    return runner, cap, live
+
+
+def check_start(fdir, n, inputs):
+    """Refuse a `--task` that must not run; returns the flow to continue, or None for a new one.
+
+    `inputs`: `schedule_inputs`, read before the lock."""
     current = read_state(fdir)
     tasks = current.get("tasks", {})
     task = tasks.get(n)
@@ -458,8 +551,8 @@ def check_start(fdir, n):
     stage = task.get("stage")
     if stage in ("merged", "released", "closed"):
         raise TickError(f"task {n} is {stage}")
+    runner, cap, live = inputs
     if task.get("runner") != "tick":
-        runner = configured_runner(fdir)
         if runner != "tick":
             raise TickError(f"planning.runner is {runner}, not tick")
         if stage != "todo" or task.get("attempt", 0):
@@ -477,11 +570,10 @@ def check_start(fdir, n):
         for need in current.get("needs", []):
             if need["id"] in ("approve-plan", "plan-ok"):
                 raise TickError(f"the plan waits for approval ({need['id']})")
-    for other, record in tasks.items():
-        running = flowy_events.active_flow(record)
-        if (other != n and record.get("runner") == "tick" and record.get("stage") not in ("merged", "released")
-                and running and running.get("step") not in flowy_events.ENDED_STEPS):
-            raise TickError(f"task {other} is unfinished on the tick: one task at a time")
+    busy = [k for k in flowy_schedule.running(tasks, runner, live) if str(k) != n]
+    if len(busy) >= cap:
+        raise TickError(f"{len(busy)} of {cap} tasks are running ({', '.join(f'task {k}' for k in busy)}): "
+                        "start it when one has ended")
     return flow
 
 
@@ -500,22 +592,29 @@ def start_task(fdir, n):
 
 def take_task(fdir, n):
     """Under the tick lock, check task n and start or continue its flow."""
+    inputs = schedule_inputs(fdir)
     with open(fdir / ".run" / "tick.lock", "a") as lock:
         lock_tick(lock)
-        flow = check_start(fdir, n)
-        try:
-            plan = (fdir / "tasks" / n / "0_plan.md").read_bytes()
-        except OSError as exc:
-            raise TickError(f"task {n}: no plan: {exc}") from None
-        plan_hash = f"plan_hash={hashlib.sha256(plan).hexdigest()}"
-        if flow:
-            recover_and_decide(fdir, n)
-            must_state(fdir, n, "task", n, plan_hash)  # first: the new attempt must not see the old hash
-            must_state(fdir, n, "flow-continue", n)
-        else:
-            config = flow_config(fdir, plan.decode(errors="replace"))
-            must_state(fdir, n, "task", n, "runner=tick", plan_hash)
-            must_state(fdir, n, "flow-start", n, "--config", json.dumps(config))
+        begin_flow(fdir, n, check_start(fdir, n, inputs))
+
+
+def begin_flow(fdir, n, flow):
+    """Under the tick lock, after the checks: start the flow of task n, or continue its stopped `flow`.
+
+    Shared by `--task` and the picks of `claim-next`; raises TickError when it cannot be started."""
+    try:
+        plan = (fdir / "tasks" / n / "0_plan.md").read_bytes()
+    except OSError as exc:
+        raise TickError(f"task {n}: no plan: {exc}") from None
+    plan_hash = f"plan_hash={hashlib.sha256(plan).hexdigest()}"
+    if flow:
+        recover_and_decide(fdir, n)
+        must_state(fdir, n, "task", n, plan_hash)  # first: the new attempt must not see the old hash
+        must_state(fdir, n, "flow-continue", n)
+    else:
+        config = flow_config(fdir, plan.decode(errors="replace"))
+        must_state(fdir, n, "task", n, "runner=tick", plan_hash)
+        must_state(fdir, n, "flow-start", n, "--config", json.dumps(config))
 
 
 def wait_task(fdir, n):
@@ -570,7 +669,7 @@ def main(argv):
         fdir = find_feature(argv[0])
         if len(argv) == 3:
             return modes[argv[1]](fdir, argv[2])
-        return tick(fdir) if len(argv) == 1 else run_action(fdir, argv[2], argv[3])
+        return tick(fdir, sync=True) if len(argv) == 1 else run_action(fdir, argv[2], argv[3])
     except TickError as exc:
         print(f"flowy-tick: {exc}", file=sys.stderr)
         return exc.code
