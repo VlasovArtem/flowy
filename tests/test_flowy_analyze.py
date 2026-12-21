@@ -63,6 +63,30 @@ class FlowyAnalyzeTest(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(out, ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"])
 
+    def test_new_plan_sections_pass(self):
+        sections = """## Consumers
+| Changed item | Writers | Named readers (count) | Expected behaviour |
+|---|---|---|---|
+| 1 | a | b (1) | c |
+
+## Invariants
+| Invariant | Owning task | Tasks that must keep it | Breaking example | Observable check |
+|---|---|---|---|---|
+| AC-9 holds | 1 | 1 | x | y |
+
+## Complexity
+RAISED: two paths
+| 1 | goal |
+| AC-9 | cut |
+
+"""
+        write(self.feat, "1_plan.md", PLAN.replace("## Tasks\n", sections + "## Tasks\n"))
+        write(self.feat, "tasks/1/0_plan.md",
+              TASK + "## Invariants\n- Owns: AC-9 holds\n- Must keep: none\n- Adds: a stored copy\n")
+        rc, out = self.analyze()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out, ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"])
+
     def test_reports_each_kind_of_gap(self):
         write(self.feat, "0_specs.md", SPECS.replace("## Scope", "- **AC-3** c\n## Scope"))
         write(self.feat, "1_plan.md", PLAN.replace("| 1 | one | - |", "| 1 | one | 9 |"))
