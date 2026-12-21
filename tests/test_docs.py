@@ -198,17 +198,14 @@ class DocsTest(unittest.TestCase):
         self.assertNotEqual(start, -1, "no pilot record for task flaky-fifo-test in the Tick section")
         record = tick[tick.rfind("\n\n", 0, start):]
         for name, pattern in (
-            ("pull request", r"PR #438\b"),
             ("cost", r"\$2\.10\b"),
             ("cost source", r"cost\.md"),
             ("sessions", r"\b27\b[^\n]{0,40}sessions|[Ss]essions[^\n]{0,10}\b27\b"),
             ("session source", r"session\.json"),
-            ("first question id", r"\btq-1-1\b"),
-            ("second question id", r"\btq-1-2\b"),
-            ("answerer", r"answered[^\n]{0,40}developer|developer[^\n]{0,40}answered"),
-            ("answer channel", r"Inbox"),
-            ("flowy-msg calls", r"`flowy-msg`[^\n]{0,40}(\b0\b|\bzero\b|\bnone\b)|\b[Nn]o `flowy-msg`"),
-            ("CI", r"CI[^\n]{0,20}green|green CI"),
+            ("questions answered from the board",
+             r"`tq-1-1`[^.\n]*`tq-1-2`[^.\n]*\banswered by the developer from the board Inbox\b"),
+            ("flowy-msg calls", r"`flowy-msg` calls for the task: 0(?!\.?\d)"),
+            ("CI", r"PR #438, CI green\b"),
             ("not a clean run", r"[Nn]ot [^\n]{0,20}clean"),
             ("known limits", r"[Kk]nown limits"),
         ):

@@ -114,7 +114,7 @@ Known limits found by this pilot:
 1. An answer to a question is not carried into a later re-run of the same step, so the agent can ask again.
 2. A Tests-first row that names a module is read as package + test and never found.
 3. An agent wrote its test before asking the question the plan asked for first.
-4. Questions are free text (no options).
+4. Both pilot questions were free text because the agent supplied no options.
 5. Action sessions do not get every launcher environment variable.
 
 ## Board messages (agterm)
