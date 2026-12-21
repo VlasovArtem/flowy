@@ -66,6 +66,14 @@ class FifoTest(run_tests.ActionTest):
     def ends(self, p, what="the wrapper to end"):
         self.wait_for(lambda: p.poll() is not None, what)
 
+    def patch_task(self, n, **fields):
+        """As the inherited one, but atomic: a wrapper or launcher may read state.json at any moment."""
+        st = self.state()
+        st["tasks"].setdefault(n, {"stage": "implementation"}).update(fields)
+        tmp = self.dir / "state.json.tmp"
+        tmp.write_text(json.dumps(st))
+        os.replace(tmp, self.dir / "state.json")
+
     # the test helpers
 
     def test_patch_task_is_atomic(self):
