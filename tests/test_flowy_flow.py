@@ -117,6 +117,34 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(actions[0]["kind"], "verify")
         self.assertEqual(actions[0]["findings"], [issue])
 
+    def test_minors_ride_along(self):
+        major, minor = {"id": "m", "severity": "major"}, {"id": "n", "severity": "minor"}
+        case = next(c for c in CASES if c["name"] == "verify batch")
+
+        def step(task, typ, data, event_id):
+            event = dict(case["event"], type=typ, id=event_id, action=task["open"][0]["id"], data=data)
+            return decide(task, event, case["config"])
+
+        start = dict(case["task"], findings=[minor], round=1)
+        task, [ship] = step(start, "review-done", {"findings": []}, "alone")
+        self.assertEqual((ship["kind"], task["reviewed"]), ("ship", True))
+
+        task, [verify] = step(start, "review-done", {"findings": [major]}, "r")
+        self.assertEqual((verify["kind"], verify["findings"], verify["minors"]), ("verify", [major], [minor]))
+        refuted = {"verdicts": [{"id": "m", "verdict": "REFUTED", "path": "a:1"}]}
+        self.assertEqual(step(task, "verified", refuted, "v")[1][0]["kind"], "ship")
+        task, [fix] = step(task, "verified", {"verdicts": [{"id": "m", "verdict": "CONFIRMED", "path": "a:1"}]}, "v")
+        self.assertEqual(([i["id"] for i in fix["issues"]], fix["minors"]), (["m"], [minor]))
+
+        for name, data in (("left out", {"unresolved": []}),
+                           ("reported open", {"unresolved": ["n"]}),
+                           ("fixed", {"unresolved": [], "minors_fixed": ["n"]})):
+            with self.subTest(name):
+                after, actions = step(task, "fixed", data, "x")
+                self.assertEqual({a["kind"] for a in actions}, {"check"}, after.get("reason"))
+        after, _ = step(task, "fixed", {"unresolved": ["m", "n"]}, "x")
+        self.assertEqual((after["step"], after["reason"]), ("blocked", "review limit"))
+
     def stopped(self):
         """A blocked flow and the flow as it was before the decision that blocked it."""
         config = {"timeout": 9, "max_actions": 4, "checks": ["lint"], "reviewers": ["a"]}

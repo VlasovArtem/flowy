@@ -314,6 +314,15 @@ class SpecTest(unittest.TestCase):
         self.assertIn("CI-ERROR-SENTINEL", text)
         self.assertNotIn("CI-LATER-SENTINEL", text)
 
+    def test_fix_brief_marks_minors_optional(self):
+        issues = [{"id": "M-1", "severity": "major", "status": "accepted", "text": "MAJOR-SENTINEL"}]
+        self.assertNotIn("minors_fixed", self.brief(self.action("fix", issues=issues)))
+        minors = [{"id": "N-1", "severity": "minor", "text": "MINOR-SENTINEL"}]
+        text = self.brief(self.action("fix", issues=issues, minors=minors))
+        _, _, optional = text.partition("MAJOR-SENTINEL")
+        for expected in ("MINOR-SENTINEL", "optional", "minors_fixed"):
+            self.assertIn(expected, optional)
+
     def test_reviewer_ids_and_grants(self):
         names = ("reviewer", "second")
         briefs = {n: self.brief(self.agent_action("review", name=n)) for n in names}
