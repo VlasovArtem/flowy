@@ -33,7 +33,7 @@ Stubs needed so the tests compile: <signatures>
 <names of commands.generate steps, in order | none>
 
 ## Invariants
-From `1_plan.md`, or `none: <reason>`. The implementer reports blocked on anything under Adds that is missing here.
+Owns and Must keep come from `1_plan.md`. Use `none: <reason>` only when the task also adds no stored copy, repair pass or send path. List every one under Adds: the implementer reports blocked when the work needs one that this plan does not name.
 - Owns: <invariants this task introduces>
 - Must keep: <invariants of other tasks>
 - Adds: <every stored copy, repair pass or send path this task adds>

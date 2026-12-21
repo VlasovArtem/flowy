@@ -35,7 +35,8 @@ class PlanSectionsDocsTest(unittest.TestCase):
     def test_plan_form_complexity(self):
         self.assert_all(self.plan_section("Complexity"), (
             "RAISED:", "none: <reason>", "repair pass", "two paths", "more than six states",
-            "three or more writers", "`Files` rows", "goal", "cheapest cut", "loses"))
+            "three or more writers", "`Files` rows", "goal", "cheapest cut", "loses",
+            "two or more stored copies", "the goal; what drives the size"))
 
     def test_task_form_invariants(self):
         self.assert_all(heading_section(doc(TASK_FORM), "Invariants"), (
@@ -56,7 +57,8 @@ class PlanSectionsDocsTest(unittest.TestCase):
         self.assert_all(heading_section(doc("agents/reviewer.md"), "Spec mode"), (
             "Consumers", "Invariants", "Complexity", "is not raised", "empty or false reason", "Break it",
             "reorder events", "interrupt between writes", "trigger two rules on the same state",
-            "shortest failing sequence"))
+            "shortest failing sequence", "a reader or writer that is missing",
+            "without an owning task or an observable check"))
 
     def test_implementer_briefs_block(self):
         for rel in BRIEFS:

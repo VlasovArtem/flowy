@@ -38,7 +38,7 @@ The first line is `RAISED: <which triggers hold>` when any of these holds, else 
 - a fact has two or more stored copies that must agree, or needs a repair pass
 - an outward effect can be retried or sent by two paths
 - a lifecycle has more than six states, or three or more writers
-- the secondary parts have more tasks or `Files` rows than the parts that serve the goal
+- the secondary parts have more tasks or expected `Files` rows than the parts that serve the goal
 
 When raised, add one line each: the goal; what drives the size; the cheapest cut that keeps the goal; what that cut loses.
 
