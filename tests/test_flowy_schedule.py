@@ -131,6 +131,12 @@ class ScheduleTest(unittest.TestCase):
              dict(refuse=[{"request": "r1", "task": 1, "reason": "the task is released", "keep_note": False}])),
             ("closed", {1: task("closed", 1, "tick")}, "retry", None, dict(),
              dict(refuse=[{"request": "r1", "task": 1, "reason": "the task is closed", "keep_note": False}])),
+            ("closed PR with a done flow", {1: task("failed", 1, "tick", "done", note=closed_pr)}, "retry", stopped,
+             dict(), dict(refuse=[{"request": "r1", "task": 1, "reason": closed_pr, "keep_note": True}])),
+            ("todo continuation waits for the approval", {1: task("todo", 1, "tick", "blocked")}, "retry", stopped,
+             dict(needs=["plan-ok"]), dict(waiting={"r1": "waits for the plan approval"})),
+            ("todo continuation without a need", {1: task("todo", 1, "tick", "blocked")}, "retry", stopped, dict(),
+             dict(picks=[(1, "continue", "r1")])),
             ("closed PR", {1: task("failed", 1, "tick", "failed", note=closed_pr)}, "retry", stopped, dict(),
              dict(refuse=[{"request": "r1", "task": 1, "reason": closed_pr, "keep_note": True}])),
             ("failed with another note", {1: task("failed", 1, "tick", "failed", note="PR #12 closed unmerged!")},
@@ -164,13 +170,16 @@ class ScheduleTest(unittest.TestCase):
                 self.assertEqual({k: v for k, v in result.items() if k != "picks"},
                                  {k: v for k, v in expected.items() if k != "picks"})
         with self.subTest("closed PR asked twice"):
-            st = state({1: task("failed", 1, "tick", "failed", note=closed_pr)},
-                       requests=[req("r1", "retry", 1, stopped)])
-            first = go(st)
-            second = go(st)
-            self.assertEqual(first["refuse"], second["refuse"])
-            self.assertEqual(second["refuse"][0]["reason"], closed_pr)
-            self.assertEqual(second["picks"], [])
+            one = task("failed", 1, "tick", "failed", note=closed_pr)
+            first = go(state({1: one}, requests=[req("r1", "retry", 1, stopped)]))
+            self.assertEqual(first["refuse"][0]["keep_note"], True)
+            after = dict(one)
+            if not first["refuse"][0]["keep_note"]:
+                after["note"] = f"start refused: {first['refuse'][0]['reason']}"
+            second = go(state({1: after}, requests=[req("r1", "retry", 1, stopped, status="done"),
+                                                    req("r2", "retry", 1, stopped)]))
+            self.assertEqual(second["refuse"], [{"request": "r2", "task": 1, "reason": closed_pr, "keep_note": True}])
+            self.assertEqual((second["picks"], second["close"], second["waiting"]), ([], [], {}))
 
     def test_request_while_running_never_continues(self):
         st = state({1: task("blocked", 1, "tick", "blocked")},
@@ -275,6 +284,35 @@ class ScheduleTest(unittest.TestCase):
             self.assertFalse(flowy_schedule.is_tick_task(task(runner="model"), "tick"))
             self.assertFalse(flowy_schedule.is_tick_task(task("blocked", 1), "tick"))
             self.assertFalse(flowy_schedule.is_tick_task(task(attempt=1), "tick"))
+
+    def test_terminal_task_with_open_claim(self):
+        for stage in ("merged", "released", "closed"):
+            with self.subTest(stage=stage):
+                ended = task(stage, 1, "tick", run={"attempt": 2, "request": "r1"})
+                self.assertIsNone(flowy_schedule.open_claim(ended, "tick"))
+                st = state({1: ended, 2: task()}, requests=[req("r1", "retry", 1)])
+                result = go(st, order=[2], cap=1)
+                self.assertEqual(picks(result), [(2, "start", None)])
+                self.assertEqual(result["refuse"], [{"request": "r1", "task": 1, "reason": f"the task is {stage}",
+                                                     "keep_note": False}])
+                self.assertEqual((result["close"], result["waiting"]), ([], {}))
+
+    def test_non_numeric_task_keys(self):
+        tasks = {"1": task(), "3a": task("implementation", 1, "model"), "3b": task(runner="tick"),
+                 "x": task("merged", 1, "tick")}
+        self.assertEqual(flowy_schedule.running(tasks, "tick", {"3a"}), ["3a"])
+        self.assertEqual(flowy_schedule.running(tasks, "tick", set()), [])
+        result = go(state({}) | {"tasks": tasks}, order=[1], cap=2, live=["3a"])
+        self.assertEqual(picks(result), [(1, "start", None)])
+        result = go(state({}) | {"tasks": tasks}, order=[1], cap=1, live=["3a"])
+        self.assertEqual(picks(result), [])
+
+    def test_mixed_feature_model_request_untouched(self):
+        st = state({1: task("blocked", 1, "model", "blocked"), 2: task()},
+                   requests=[req("r1", "retry", 1, {"attempt": 1, "stopped": True})])
+        result = go(st, order=[2])
+        self.assertEqual(picks(result), [(2, "start", None)])
+        self.assertEqual((result["close"], result["refuse"], result["waiting"]), ([], [], {}))
 
     def test_without_requests_when_not_automatic(self):
         st = state({1: task(), 2: task()}, requests=[req("r1", "start-task", 2)])
