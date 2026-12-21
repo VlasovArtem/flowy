@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.16.0 - 2026-12-21
+
+- A feature plan (`1_plan.md`) has three new sections: `## Consumers`, `## Invariants` and `## Complexity`. A `RAISED:` line in `## Complexity` is shown when the plan is approved in chat, and the automation log records the flag.
+- A task plan (`0_plan.md`) has a `## Invariants` section. Implementers stop as blocked when a task adds a stored copy, repair pass or send path that the plan does not name.
+- The plan reviewer checks the new sections and tries to break the invariants. Plans that are already approved are not rejected for lacking them.
+
+### Upgrade
+- none
+
 ## 0.15.0 - 2026-12-21
 
 - `flowy tick` runs under agterm, the fourth part of the event-driven task coordinator (ADR 0032, ADR 0038). The launcher runs each action in its own agterm session and closes it when the action ends; when a session cannot be used it falls back to a child process. Agents of the `openai` provider always run as child processes, because a session does not receive `OPENAI_API_KEY`.
