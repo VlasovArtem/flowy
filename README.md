@@ -206,7 +206,7 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 
 - **PreToolUse (Read)** runs `flowy-read-guard.py` to enforce the 300-line rule.
 - **UserPromptSubmit** runs `flowy-fresh-guard.py`: blocks `/flowy-feature` in a session with prior chat.
-- **Stop / SessionEnd** run `flowy-cost.py record`. A session is linked to a task by the `FLOWY_TASK_DIR` and `FLOWY_STEP` env vars that `flowy-spawn` sets. The orchestrator links itself by echoing `FLOWY-BIND=<features>/<feature> step=orchestrator`.
+- **Stop / SessionEnd** run `flowy-cost.py record`. A session is linked to a task by the `FLOWY_TASK_DIR` and `FLOWY_STEP` env vars that `flowy-spawn` sets. The orchestrator links itself by echoing `FLOWY-BIND=<features>/<feature> step=orchestrator`. It counts from its first request when it was started for that one feature and asked nothing else before the line; otherwise it counts from the line on and `cost.md` shows the rest as `Left out`.
 - **PostToolUse (Bash, async)** runs `flowy-state-hook.py`: after `git push`, `flowy gh pr create` (installed path or bare) or the legacy `gh pr create` on a task branch it runs `flowy-state <feature> sync`. Sync only reconciles PRs already recorded on the task (`flowy-task-step ship` records the number); it does not discover a PR created by hand. **SessionEnd** also runs it: the task on that branch goes to `stalled` through `stall-branch` (only `implementation` and `ai-review`, only the same agterm session). `FLOWY_STATE_HOOK=off` disables it (set for helper `claude -p` calls).
 
 ## Steps in detail
