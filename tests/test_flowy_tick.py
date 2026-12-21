@@ -705,7 +705,8 @@ class TickTest(Fixture, unittest.TestCase):
         config = json.dumps(CONFIG)
         for args in (("answer", "q1", "A"), ("flow-start", "3", "--config", config), ("flow-continue", "3"),
                      ("decide", "3"), ("done", "q1"), ("need", "q2", "other?"), ("task", "3", "note=x"),
-                     ("wait", "q1", "--timeout", "1")):
+                     ("wait", "q1", "--timeout", "1"), ("claim-next",), ("claim-refuse", "3", "x"),
+                     ("request", "start-task", '{"task": 3}'), ("request-done", "r1"), ("sync",), ("3", "sync")):
             with self.subTest(args[0]):
                 before = self.snapshot()
                 r = self.raw_state(*args, FLOWY_RESULT=str(self.t / "result.json"))

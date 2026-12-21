@@ -148,6 +148,7 @@ import flowy_actions  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_feature_pr_state  # noqa: E402
 import flowy_flow  # noqa: E402
+import flowy_schedule_inputs  # noqa: E402
 
 FEATURE_STAGES = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released", "closed"]
 TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "release-ready", "merged", "released",
