@@ -116,17 +116,21 @@ class PollTest(BoardCase):
         tick.set_task(runner="tick")
         question = ["question", {"k": 1, "text": "which one?", "options": ["A", "B"]}]
         tick.behave(tests=[question], decider=[["decided", {"decision": "ask"}]])
+        tick.env.update(AGTERM_SESSION_ID="TICK-SESSION", AGTERM_PANE_ID="left")  # the tick has no asker
         tick.tick()
         tick.asked("tq-3-1")
         (need,) = tick.needs()
         self.assertEqual((need.get("reply"), need.get("poll"), need.get("kind"), need.get("options")),
                          ("board", True, "question", ["A", "B"]))
         self.assertEqual(need["task"], "3")
+        self.assertNotIn("to", need)
         self.assertIn("which one?", need["text"])
 
     async def test_board_answer_triggers_tick(self):
-        for label, extra in (("no address", {}), ("with address", {"to": screens.ADDR})):
-            with self.subTest(label), feature(polled(**extra)) as fdir, processes() as seen:
+        for label, extra, has_agterm in (("no address", {}, True), ("with address", {"to": screens.ADDR}, True),
+                                         ("harness", {}, False)):
+            with self.subTest(label), feature(polled(**extra)) as fdir, processes() as seen, \
+                    mock.patch.object(agterm, "has_agterm", return_value=has_agterm):
                 async with board.Board().run_test(size=SIZE) as pilot:
                     await screens.open_inbox(pilot)
                     await self.send(pilot, "tq-1-1", "use A")
@@ -246,6 +250,13 @@ class PollTest(BoardCase):
                 self.assertEqual(screens.forms(pilot.app), [])
                 self.assertEqual(seen, [])
 
+    def test_tq_id_without_poll_is_polled(self):
+        old = {"id": "tq-3-1", "text": "which one?", "task": None, "since": "2026-01-02T10:00:00"}
+        with feature(old):
+            (item,) = board_model.inbox_items(board_model.load_features())
+        self.assertEqual((item["need"].get("reply"), item["need"].get("poll"), item["answerable"]),
+                         ("board", True, True))
+
     async def test_poll_need_no_message(self):
         with self.subTest("question"), feature(polled("q1", to=screens.ADDR)) as fdir, processes() as seen, \
                 mock.patch.object(agterm, "deliver", return_value=True) as deliver:
@@ -283,9 +294,12 @@ class PollTest(BoardCase):
 
     async def test_asker_not_live_shown(self):
         live = {"ASKER-1": deliver_tests.session("ASKER-1")}
-        for label, snapshot, gone in (("gone", {}, True), ("live", live, False)):
+        exited = {"ASKER-1": deliver_tests.session("ASKER-1", exited=True)}
+        for label, snapshot, complete, gone in (("gone", {}, True, True), ("live", live, True, False),
+                                                ("incomplete snapshot", {}, False, False),
+                                                ("exited", exited, True, True)):
             with self.subTest(label), feature(polled("q1", "keep?", to=screens.ADDR)), \
-                    mock.patch.object(agterm, "live_snapshot", return_value=(snapshot, True)):
+                    mock.patch.object(agterm, "live_snapshot", return_value=(snapshot, complete)):
                 async with board.Board().run_test(size=SIZE) as pilot:
                     await screens.open_inbox(pilot)
                     row = "\n".join(screens.row_lines(pilot.app, "n:feat:q1"))

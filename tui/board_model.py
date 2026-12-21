@@ -11,6 +11,7 @@ from board_links import esc
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKSPACES = ROOT / "workspaces"
+POLLED_ID_RE = re.compile(r"tq-[0-9]+-[0-9]+")  # as in bin/flowy-state
 
 FEATURE_STAGES = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released", "closed"]
 TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "release-ready", "merged", "released",
@@ -101,6 +102,9 @@ def load_features(ws_dir: pathlib.Path | None = None) -> list[dict]:
             st = {"feature": d.name, "stage": m.group(1) if m else "?", "tasks": {}, "needs": [], "legacy": True}
         else:
             continue
+        for need in st.get("needs") or []:
+            if POLLED_ID_RE.fullmatch(str(need.get("id"))):  # polled however it was raised (AC-7)
+                need.update(reply="board", poll=True)
         st["_dir"] = d
         ws = d.parent.parent
         st["_ws"] = ws.name

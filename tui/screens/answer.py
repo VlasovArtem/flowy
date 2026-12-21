@@ -161,7 +161,7 @@ class AnswerForm(Widget):
 
     def action_send(self) -> None:
         text = self.answer()
-        if not agterm.has_agterm(self.st["_ws"]):
+        if not self.need.get("poll") and not agterm.has_agterm(self.st["_ws"]):  # a polled answer is not sent
             self.notify("needs agterm", severity="warning", markup=False)
         elif not text:
             self.notify("choose an option or type an answer", severity="warning", markup=False)
