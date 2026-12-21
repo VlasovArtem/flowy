@@ -102,6 +102,21 @@ The orchestrator handles only the final row (`flow-<n>-<attempt>` in `flowy-stat
 
 Pilot: task `tick-usage-flags` (name `tick --task/--wait` in usage and completion; 3 files, risk low), PR #415, outcome `done` with CI green. The `tick` run cost $1.64 in total in its `cost.md` (there is no coordinator session, and the orchestrator session that drove it is not counted). Comparable `model` tasks (review `fast`, at most 3 files) cost $0.74, $1.02 and $1.35. Review differs: the tick review is one reviewer, not revmux. It was not a clean single run: script steps inherited `FLOWY_STATE_HOOK=off`, so hook tests failed and the flow looped (fixed by PR #413). The run was stopped twice by hand (once for that bug, once because it had been restarted on the old engine) and then continued with `flowy tick <feature> --task <n>`.
 
+Pilot with a board answer (2026-12-21): task `flaky-fifo-test` task 1 (atomic `state.json` write in `FifoTest`; 1 file, risk low), PR #438, CI green, merged into the epic branch.
+
+- Cost: $2.10 API-equivalent (the task's `cost.md`).
+- Sessions: 27 agterm action sessions (`.run/actions/*/session.json`).
+- Questions: `tq-1-1` and `tq-1-2` (the same question), both answered by the developer from the board Inbox (`override`). `flowy-msg` calls for the task: 0.
+- Not one clean run: a Tests-first row of the plan named a whole module, so `red` reported missing tests and looped. The orchestrator edited the plan mid-run, the flow blocked (`0_plan.md changed after the task started`) and was continued with `flowy tick flaky-fifo-test --task 1` (attempt 2). The orchestrator drove the board start in the board's TUI.
+
+Known limits found by this pilot:
+
+1. An answer to a question is not carried into a later re-run of the same step, so the agent can ask again.
+2. A Tests-first row that names a module is read as package + test and never found.
+3. An agent wrote its test before asking the question the plan asked for first.
+4. Both pilot questions were free text because the agent supplied no options.
+5. Action sessions do not get every launcher environment variable.
+
 ## Board messages (agterm)
 
 Under agterm the developer answers from the board ([ADR 0017](adr/0017-board-inbox-reply-channel.md)). The asker records a need with `--reply board` and waits with `flowy-msg read`; the board records the answer or request with `flowy-state`, then sends one of these messages. A polled need (`--poll`, see [Tick](#tick)) is recorded only: no message is sent and the asker reads it with `flowy-state <F> wait <id>`. The core runtime asks with AskUserQuestion and sends none.

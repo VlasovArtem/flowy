@@ -191,6 +191,35 @@ class DocsTest(unittest.TestCase):
             self.assertNotIn("ignores `planning.runner`", text, doc.name)
             self.assertNotIn("do not start a tick task from the board", text, doc.name)
 
+    def test_docs_pilot_record(self):
+        runtime = (ROOT / "docs" / "runtime.md").read_text()
+        tick = runtime[runtime.index("\n## Tick"):runtime.index("\n## Board messages")]
+        start = tick.find("`flaky-fifo-test`")
+        self.assertNotEqual(start, -1, "no pilot record for task flaky-fifo-test in the Tick section")
+        record = tick[tick.rfind("\n\n", 0, start):]
+        for name, pattern in (
+            ("cost", r"\$2\.10\b"),
+            ("cost source", r"cost\.md"),
+            ("sessions", r"\b27\b[^\n]{0,40}sessions|[Ss]essions[^\n]{0,10}\b27\b"),
+            ("session source", r"session\.json"),
+            ("questions answered from the board",
+             r"`tq-1-1`[^.\n]*`tq-1-2`[^.\n]*\banswered by the developer from the board Inbox\b"),
+            ("flowy-msg calls", r"`flowy-msg` calls for the task: 0(?!\.?\d)"),
+            ("CI", r"PR #438, CI green\b"),
+            ("not a clean run", r"[Nn]ot [^\n]{0,20}clean"),
+            ("known limits", r"[Kk]nown limits"),
+        ):
+            self.assertRegex(record, pattern, "pilot record: " + name)
+        limits = record[record.lower().index("known limits"):]
+        for name, pattern in (
+            ("answer lost on re-run", r"re-?run"),
+            ("module in Tests first", r"module"),
+            ("test before question", r"before (asking|the question)"),
+            ("free text questions", r"free[- ]text"),
+            ("action session environment", r"environment"),
+        ):
+            self.assertRegex(limits, pattern, "pilot known limit: " + name)
+
     def test_tick_runner_commands_work(self):
         text = SKILL.read_text()
         step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]
