@@ -123,7 +123,8 @@ class TickTest(Fixture, unittest.TestCase):
         self.behave()
         for name in ("FLOWY_AGENT_SESSION", "FLOWY_RESULT"):
             self.env.pop(name, None)
-        self.env.update(FLOWY_TEST="1", FLOWY_TICK_FAKE=str(self.fake), FLOWY_TICK_HOOK=str(self.hook))
+        self.env.update(FLOWY_TEST="1", FLOWY_TICK_FAKE=str(self.fake), FLOWY_TICK_HOOK=str(self.hook),
+                        FLOWY_RUNTIME="harness")  # the cap is read in every pass: not from the developer's shell
         self.procs = []
         self.addCleanup(self.stop_all)  # runs before the temp dir is removed
         self.state("flow-start", "3", "--config", json.dumps(CONFIG))
