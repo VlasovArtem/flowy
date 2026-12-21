@@ -2,8 +2,9 @@
 """Per-task AI cost tracking for the cs-* workflow.
 
 record  - hook entry (Stop / SessionEnd). Reads hook JSON on stdin. Does nothing
-          unless FLOWY_TASK_DIR is set. Writes an idempotent per-session snapshot to
-          $FLOWY_TASK_DIR/cost/<session_id>.json, then re-renders cost.md.
+          unless FLOWY_TASK_DIR is set or the transcript has a FLOWY-BIND line (see
+          `bound`). Writes an idempotent per-session snapshot to
+          <that dir>/cost/<session_id>.json, then re-renders cost.md.
 render  - render cost.md for a task dir, or a feature dir (sums all tasks).
 Never raises in hook mode: a cost failure must not break a session.
 """
@@ -27,11 +28,11 @@ def model_key(m, pricing):
     return m
 
 
-def scan(paths, since=None, pricing=None):
+def scan(paths, since=None, pricing=None, until=None):
     seen, per_model = set(), {}
     for p in paths:
         try:
-            fh = open(p, encoding="utf-8")
+            fh = open(p, encoding="utf-8", errors="replace")
         except OSError:
             continue
         with fh:
@@ -42,12 +43,16 @@ def scan(paths, since=None, pricing=None):
                     rec = json.loads(line)
                 except ValueError:
                     continue
-                msg = rec.get("message") or {}
+                msg = rec.get("message") if isinstance(rec, dict) else None
+                if not isinstance(msg, dict):
+                    continue
                 u, mid, model = msg.get("usage"), msg.get("id"), msg.get("model")
                 if not u or not model or model == "<synthetic>":
                     continue
                 if since and (rec.get("timestamp") or "") < since:
                     continue  # before the FLOWY-BIND line: not this feature's cost
+                if until and (rec.get("timestamp") or "") >= until:
+                    continue  # from the FLOWY-BIND line on: counted, not left out
                 key = (mid, rec.get("requestId"))
                 if mid and key in seen:
                     continue
@@ -94,32 +99,98 @@ def price(per_model, pricing):
 BIND = re.compile(r"^FLOWY-BIND=(\S+) step=([\w-]+)$", re.M)
 
 
-def bound(tp):
+START = re.compile(r"^(?:run\s+)?`?/flowy-feature(?=[\s`]|$)", re.I)
+
+
+def _prompt(rec):
+    """Stripped text of a record the user typed, else None (also for anything of an unexpected shape).
+    A prompt typed while a turn is running is a `queued_command` attachment, not a `user` record."""
+    if not isinstance(rec, dict) or rec.get("type") not in ("user", "attachment"):
+        return None
+    if rec.get("isMeta") or rec.get("isSidechain") or rec.get("isCompactSummary"):
+        return None
+    if rec["type"] == "user":
+        msg = rec.get("message")
+        content = msg.get("content") if isinstance(msg, dict) else None
+    else:
+        att = rec.get("attachment")
+        if not isinstance(att, dict) or att.get("type") != "queued_command" or att.get("commandMode") != "prompt":
+            return None
+        origin = att.get("origin")
+        if not isinstance(origin, dict) or origin.get("kind") != "human":
+            return None
+        content = att.get("prompt")
+    if isinstance(content, list):
+        if not content or not all(isinstance(b, dict) and b.get("type") != "tool_result" for b in content):
+            return None
+        content = " ".join(b["text"] for b in content if isinstance(b.get("text"), str))
+    if not isinstance(content, str):
+        return None
+    text = content.strip()
+    return None if text.startswith(("<task-notification>", "<local-command-", "[Request interrupted")) else text
+
+
+def _starts_feature(text):
+    command = text.startswith(("<command-message>", "<command-name>")) and "<command-name>/flowy-feature</command-name>" in text
+    return command or bool(START.match(text)) or text.startswith("Read the Flowy resume skill at ")
+
+
+def bound(tp, cwd=None):
     """Untagged sessions (the orchestrator) tag themselves by printing a line
     'FLOWY-BIND=<feature dir> step=<step>' from a command (absolute, or relative to cwd); the last one wins.
-    Returns (dir, step, timestamp of that line): only usage from then on counts for the feature."""
-    hit = None
+    Returns (dir, step, since). `since` is None for a clean session, which counts from its first request: every
+    bind line names one feature, a prompt that starts that feature comes before the first one, no request or
+    compact summary comes before that prompt, and no other prompt or compact summary between it and the line.
+    Otherwise `since` is the timestamp of the first line of the last run of bind lines for one feature."""
+    hit = feature = since = start = None
+    clean = True
     try:
-        with open(tp, encoding="utf-8") as fh:
+        with open(tp, encoding="utf-8", errors="replace") as fh:
             for line in fh:
-                if "FLOWY-BIND=" not in line or '"tool_result"' not in line:
+                binds = "FLOWY-BIND=" in line and '"tool_result"' in line
+                # the history is parsed only while it can still decide whether the session is clean
+                history = clean and hit is None and (
+                    '"user"' in line or '"usage"' in line or '"queued_command"' in line or "isCompactSummary" in line)
+                if not binds and not history:
                     continue
                 try:
                     rec = json.loads(line)
-                    content = (rec.get("message") or {}).get("content") or []
                 except ValueError:
                     continue
-                for block in content if isinstance(content, list) else []:
+                if not isinstance(rec, dict):
+                    continue
+                msg = rec.get("message")
+                msg = msg if isinstance(msg, dict) else {}
+                if history:
+                    text = _prompt(rec)
+                    if rec.get("isCompactSummary"):
+                        clean = False
+                    elif start is None and msg.get("usage") and msg.get("model") not in (None, "<synthetic>"):
+                        clean = False
+                    elif text is not None:
+                        same = " ".join(text.split())
+                        if start is not None:
+                            clean = same == start
+                        elif _starts_feature(text):
+                            start = same
+                content, ts = msg.get("content"), rec.get("timestamp")
+                if not binds or not ts or not isinstance(content, list):
+                    continue
+                for block in content:
                     if not isinstance(block, dict) or block.get("type") != "tool_result":
                         continue
                     c = block.get("content")
                     texts = [c] if isinstance(c, str) else [x.get("text", "") for x in c or [] if isinstance(x, dict)]
                     for t in texts:
                         for m in BIND.finditer(t):
-                            hit = m.groups() + (rec.get("timestamp") or None,)
+                            target = pathlib.Path(cwd or ".", m.group(1)).resolve()
+                            if target != feature:
+                                clean = clean and feature is None and start is not None
+                                feature, since = target, ts
+                            hit = m.groups()
     except OSError:
         pass
-    return hit
+    return hit and hit + (None if clean else since,)
 
 
 def record():
@@ -130,7 +201,7 @@ def record():
     task_dir = os.environ.get("FLOWY_TASK_DIR")
     since = None
     if not task_dir:
-        b = bound(tp)
+        b = bound(tp, hook.get("cwd"))
         if not b:
             return
         task_dir = b[0]
@@ -150,6 +221,11 @@ def record():
         "models": per_model,
         "usd": price(per_model, pricing),
     }
+    if since:
+        before = scan([tp] + sub, None, pricing, until=since)
+        requests = sum(t["messages"] for t in before.values())
+        if requests:
+            snap["before_bind"] = {"requests": requests, "usd": price(before, pricing)}
     out = task / "cost"
     out.mkdir(parents=True, exist_ok=True)
     tmp = out / (sid + ".json.tmp")
@@ -265,12 +341,13 @@ def _duration(s):
 
 
 def summarize(d):
-    """The data both outputs are made of: total, by_step, by_provider, by_role, by_model, sessions, coverage (+ internals)."""
+    """The data both outputs are made of: total, by_step, by_provider, by_role, by_model, sessions, coverage, before_bind (+ internals)."""
     d = pathlib.Path(d).resolve()
     sys.path.insert(0, str(BASE / "bin"))
     import flowy_cost_readers
     spawned = _load_ledger(d)
     items, sessions, snaps = [], [], []
+    left = {"sessions": 0, "requests": 0, "usd": 0}
     for s in flowy_cost_readers.load_snapshots(d):
         try:
             part = []
@@ -285,6 +362,11 @@ def summarize(d):
                 part[0] = (*part[0][:3], top)
         except (KeyError, TypeError, AttributeError):
             continue
+        b = s.get("before_bind")
+        if isinstance(b, dict) and all(isinstance(b.get(k), (int, float)) for k in ("requests", "usd")):
+            left["sessions"] += 1
+            left["requests"] += b["requests"]
+            left["usd"] = round(left["usd"] + b["usd"], 4)
         e = spawned.get(s.get("spawn")) or {}
         step = s["step"] if isinstance(s.get("step"), str) and s["step"] else "unknown"
         info = {
@@ -336,7 +418,7 @@ def summarize(d):
         "total": total, "by_step": by_step,
         "by_provider": by_provider, "by_role": by_role,
         "by_model": _group(items, lambda i, m: (m,), ("model",)),
-        "sessions": sessions, "coverage": coverage,
+        "sessions": sessions, "coverage": coverage, "before_bind": left,
         "_spawned": spawned, "_snaps": [i for i, _ in snaps],
         "_unpriced": {i["session_id"] for i, part in snaps if any(usd is None for _, _, usd, _ in part)},
     }
@@ -407,6 +489,10 @@ def render(d, sessions=False, sm=None):
     if rows:
         top = max(rows.items(), key=lambda kv: kv[1]["usd"])[0]
         lines += ["", f"Most expensive: {top[0]} ({short(top[1])})."]
+    left = sm["before_bind"]
+    if left["sessions"]:
+        lines += ["", f"Left out: {left['sessions']} session(s) with usage before the FLOWY-BIND line "
+                      f"({left['requests']} requests, {USD}{left['usd']:.2f}); it may belong to other work."]
     lines += group_table("By provider:", "provider", sm["by_provider"])
     lines += group_table("By role:", "role", sm["by_role"])
     lines += group_table("By model:", "model", sm["by_model"])

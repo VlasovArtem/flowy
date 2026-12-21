@@ -39,6 +39,17 @@ class CostDocsTest(unittest.TestCase):
                 self.assertNotIn(f"{reader} session", still_open)
         self.assertIn("120 s", section(adr, "Decision"))
 
+    def test_docs_state_bind_rule(self):
+        config = section((DOCS / "config.md").read_text(), "Cost (`cost.md`)")
+        for needle in ("**What a session is charged for.**", "first request", "FLOWY-BIND", "Left out", "before_bind"):
+            with self.subTest(config=needle):
+                self.assertIn(needle, config)
+        hook = next(line for line in README.read_text().splitlines() if "FLOWY-BIND=" in line)
+        self.assertIn("first request", hook)
+        skill = (ROOT / "skills" / "flowy-feature" / "SKILL.md").read_text()
+        self.assertIn("from its first request", skill)
+        self.assertNotIn("counting only usage after that line", skill)
+
 
 if __name__ == "__main__":
     unittest.main()

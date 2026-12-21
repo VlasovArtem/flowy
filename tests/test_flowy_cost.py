@@ -439,10 +439,237 @@ class FlowyCostTest(unittest.TestCase):
         self.assertIn("long_context", entry)
         self.assertAlmostEqual(entry["usd"], 0.1, delta=0.0001)
 
+    def test_render_left_out_line(self):
+        write(self.d, "tasks/1/cost/plain.json", mk("plain", 1.0))
+        sm = self.cost_json()
+        self.assertEqual(sm.get("before_bind"), {"sessions": 0, "requests": 0, "usd": 0})
+        self.assertNotIn("Left out", (self.d / "cost.md").read_text())
+
+        write(self.d, "tasks/1/cost/a.json", mk("a", 2.0, before_bind={"requests": 2, "usd": 1.5}))
+        write(self.d, "tasks/1/cost/b.json", mk("b", 3.0, before_bind={"requests": 1, "usd": 0.25}))
+        write(self.d, "tasks/1/cost/x.json", mk("x", 4.0, before_bind="x"))
+        sm = self.cost_json()
+        self.assertEqual(sm["before_bind"], {"sessions": 2, "requests": 3, "usd": 1.75})
+        self.assertEqual(sm["total"], 10.0)
+        md = (self.d / "cost.md").read_text()
+        self.assertEqual([line for line in md.splitlines() if line.startswith("Left out")],
+                         [f"Left out: 2 session(s) with usage before the FLOWY-BIND line (3 requests, {fc.USD}1.75); "
+                          "it may belong to other work."])
+        self.assertIn(f"API-equivalent total: {fc.USD}10.00", md)
+
     def test_output_tokens_do_not_count_toward_prompt_length(self):
         total, m = self.cost(("claude-haiku-5-5", {"input_tokens": 90000, "output_tokens": 20000}))
         self.assertNotIn("long_context", m["claude-haiku-5-5"])
         self.assertAlmostEqual(total, 0.019, delta=0.0001)
+
+
+SLASH_FEATURE = ("<command-message>flowy-feature</command-message>\n"
+                 "<command-name>/flowy-feature</command-name>\n<command-args>451</command-args>")
+
+
+def command(name):
+    return f"<command-name>{name}</command-name>\n<command-message>{name[1:]}</command-message>\n<command-args></command-args>"
+
+
+class BindTest(unittest.TestCase):
+    """The `record` hook for a session that links itself with a FLOWY-BIND line."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.a = self.root / "feat-a"
+        self.b = self.root / "feat-b"
+        self.a.mkdir()
+        self.b.mkdir()
+        self.runs = 0
+        self.clock = 0
+
+    def stamp(self):
+        self.clock += 1
+        return f"2026-12-01T10:{self.clock // 60:02d}:{self.clock % 60:02d}.000Z"
+
+    def user(self, content, **extra):
+        return {"type": "user", "timestamp": self.stamp(), "message": {"role": "user", "content": content}, **extra}
+
+    def prompt(self, text, **extra):
+        return self.user(text, **extra)
+
+    def queued(self, text, mode="prompt", origin="human", **extra):
+        return {"type": "attachment", "timestamp": self.stamp(),
+                "attachment": {"type": "queued_command", "commandMode": mode, "origin": {"kind": origin}, "prompt": text},
+                **extra}
+
+    def req(self, rid, input_tokens, model="claude-sonnet-5-5"):
+        return {"type": "assistant", "timestamp": self.stamp(), "requestId": f"r{rid}",
+                "message": {"id": f"m{rid}", "model": model, "usage": {"input_tokens": input_tokens, "output_tokens": 0}}}
+
+    def bind(self, d, step="orchestrator"):
+        return self.user([{"type": "tool_result", "tool_use_id": "t", "content": f"FLOWY-BIND={d} step={step}"}])
+
+    def summary(self):
+        return self.user("This session is being continued from a previous conversation.", isCompactSummary=True)
+
+    def record(self, records, sub=(), env=None):
+        """Write the transcript (dicts, or raw lines) and run the hook on it."""
+        def line(r):
+            return (r if isinstance(r, str) else json.dumps(r)) + "\n"
+        path = write(self.root, f"t{self.runs}.jsonl", "")
+        path.write_bytes(b"".join(r + b"\n" if isinstance(r, bytes) else line(r).encode() for r in records))
+        if sub:
+            first = next(r["timestamp"] for r in records if isinstance(r, dict) and "timestamp" in r)
+            write(self.root, f"t{self.runs}/subagents/x.jsonl", "".join(line({**r, "timestamp": first}) for r in sub))
+        payload = json.dumps({"session_id": "s1", "transcript_path": str(path), "cwd": str(self.root),
+                              "hook_event_name": "Stop"})
+        clean = {k: v for k, v in os.environ.items() if k not in ("FLOWY_TASK_DIR", "FLOWY_STEP", "FLOWY_SPAWN")}
+        r = subprocess.run([sys.executable, str(BIN / "flowy-cost.py"), "record"], input=payload, text=True,
+                           capture_output=True, env={**clean, "HOME": self.tmp.name, **(env or {})})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr, "")
+
+    def fresh(self):
+        """A new transcript and no snapshots, for the next subtest."""
+        self.runs += 1
+        for d in (self.a, self.b):
+            (d / "cost" / "s1.json").unlink(missing_ok=True)
+
+    def snapshot(self, d=None):
+        return json.loads(((d or self.a) / "cost" / "s1.json").read_text())
+
+    def tokens(self, d=None):
+        return sum(m["input"] for m in self.snapshot(d)["models"].values())
+
+    def test_bind_clean_session_counts_from_first_request(self):
+        start = self.prompt(SLASH_FEATURE)
+        first, second = self.req(1, 100), self.req(2, 200)
+        self.record([start, first, second, second, self.bind(self.a), self.req(3, 400)], sub=[self.req(4, 1000)])
+        snap = self.snapshot()
+        self.assertEqual(self.tokens(), 1700)
+        self.assertEqual(sum(m["messages"] for m in snap["models"].values()), 4)
+        self.assertNotIn("before_bind", snap)
+        self.assertEqual(snap["step"], "orchestrator")
+
+    def test_bind_earlier_work_not_counted(self):
+        for name, head in (("earlier prompt", lambda: [self.prompt("fix the typo"), self.req(1, 100)]),
+                           ("compact summary", lambda: [self.summary()])):
+            with self.subTest(name):
+                self.fresh()
+                self.record([*head(), self.prompt(SLASH_FEATURE), self.req(2, 200), self.bind(self.a), self.req(3, 400)])
+                self.assertEqual(self.tokens(), 400)
+
+    def test_bind_without_start_prompt_not_counted(self):
+        self.record([self.prompt("look at the plan"), self.req(1, 100), self.bind(self.a), self.req(2, 400)])
+        self.assertEqual(self.tokens(), 400)
+        self.assertEqual(self.snapshot().get("before_bind", {}).get("requests"), 1)
+
+    def test_bind_other_prompt_before_line_not_clean(self):
+        for name, between in (("text prompt", lambda: self.prompt("also fix the typo")),
+                              ("other arguments", lambda: self.prompt("/flowy-feature 999")),
+                              ("model command", lambda: self.prompt(command("/model"))),
+                              ("compact summary", self.summary),
+                              ("queued prompt", lambda: self.queued("also fix the typo")),
+                              ("queued blocks", lambda: self.queued([{"type": "text", "text": "also fix the typo"}]))):
+            with self.subTest(name):
+                self.fresh()
+                self.record([self.prompt(SLASH_FEATURE), self.req(1, 100), between(), self.bind(self.a), self.req(2, 400)])
+                self.assertEqual(self.tokens(), 400)
+
+    def test_bind_two_features(self):
+        records = [self.prompt(SLASH_FEATURE), self.req(1, 100), self.bind(self.a), self.req(2, 200)]
+        self.record(records)
+        self.assertEqual(self.tokens(self.a), 300)
+        before = (self.a / "cost" / "s1.json").read_bytes()
+        records += [self.bind(self.b), self.req(3, 400), self.bind(self.b), self.req(4, 800)]
+        self.record(records)
+        self.assertEqual((self.a / "cost" / "s1.json").read_bytes(), before)
+        self.assertEqual(self.tokens(self.b), 1200)
+        self.assertEqual(self.snapshot(self.b).get("before_bind", {}).get("requests"), 2)
+
+    def test_bind_return_to_earlier_feature(self):
+        self.record([self.prompt(SLASH_FEATURE), self.req(1, 100), self.bind(self.a), self.req(2, 200),
+                     self.bind(self.b), self.req(3, 400), self.bind(self.a), self.req(4, 800)])
+        self.assertEqual(self.tokens(), 800)
+        self.assertEqual(self.snapshot().get("before_bind", {}).get("requests"), 3)
+
+    def test_bind_repeated_line_same_feature(self):
+        for name, head, want in (("clean", lambda: [], 700),
+                                 ("not clean", lambda: [self.prompt("hi"), self.req(9, 50)], 600)):
+            with self.subTest(name):
+                self.fresh()
+                self.record([*head(), self.prompt(SLASH_FEATURE), self.req(1, 100), self.bind(self.a), self.req(2, 200),
+                             self.bind(self.a.name, step="other"), self.req(3, 400)])
+                self.assertEqual(self.tokens(), want)
+                self.assertEqual(self.snapshot()["step"], "other")
+
+    def test_bind_start_prompt_forms(self):
+        resume = "Read the Flowy resume skill at /x and the handoff at /y."
+        for text, want in ((SLASH_FEATURE, 500), ("/flowy-feature 451", 500),
+                           ("Run `/flowy-feature 451_x`; resume from state.md", 500), ("run /flowy-feature 451", 500),
+                           (resume, 500), ([{"type": "text", "text": "/flowy-feature 451"}], 500),
+                           ("/flowy-features 1", 400), ("why does /flowy-feature fail?", 400), ("/flowy-feature-x", 400)):
+            with self.subTest(text=text):
+                self.fresh()
+                self.record([self.prompt(text), self.req(1, 100), self.bind(self.a), self.req(2, 400)])
+                self.assertEqual(self.tokens(), want)
+
+    def test_bind_ignores_non_prompts(self):
+        records = [self.prompt(command("/clear")), self.prompt(command("/model")), self.prompt(command("/login")),
+                   self.prompt("<local-command-stdout>ok</local-command-stdout>"),
+                   self.prompt(SLASH_FEATURE), self.prompt("Base directory for this skill: /x", isMeta=True),
+                   self.req(1, 100), self.prompt("[Request interrupted by user]"), self.prompt(SLASH_FEATURE),
+                   self.prompt("<task-notification>done</task-notification>"), self.prompt("subagent task", isSidechain=True),
+                   self.user([{"type": "tool_result", "tool_use_id": "t", "content": "ok"}]),
+                   self.queued("from a peer", origin="peer", isMeta=True), self.queued("from a peer", origin="peer"),
+                   self.queued("done", mode="task-notification"),
+                   self.queued("<task-notification>done</task-notification>", mode="task-notification", origin="task-notification"),
+                   self.bind(self.a), self.req(2, 400)]
+        self.record(records)
+        self.assertEqual(self.tokens(), 500)
+        self.assertNotIn("before_bind", self.snapshot())
+
+    def test_bind_left_out_in_snapshot(self):
+        head = [self.prompt("hi"), self.req(1, 1000000), self.req(2, 7, model="gpt-9")]
+        self.record([*head, self.bind(self.a), self.req(3, 400)], sub=[self.req(4, 500000)])
+        snap = self.snapshot()
+        self.assertEqual(snap.get("before_bind"), {"requests": 3, "usd": 3.0})
+        self.assertEqual(snap["usd"], 0.0008)
+        self.assertEqual(list(snap["models"]), ["claude-sonnet-5-5"])
+        self.assertEqual(self.tokens(), 400)
+
+        with self.subTest("only unpriced before the bind"):
+            self.fresh()
+            self.record([self.prompt("hi"), self.req(2, 7, model="gpt-9"), self.bind(self.a), self.req(3, 400)])
+            self.assertEqual(self.snapshot().get("before_bind"), {"requests": 1, "usd": 0})
+
+    def test_task_dir_env_ignores_bind(self):
+        records = [self.prompt("hi"), self.req(1, 100), self.bind(self.b), self.req(2, 400)]
+        self.record(records, env={"FLOWY_TASK_DIR": str(self.a)})
+        self.assertEqual(self.tokens(self.a), 500)
+        self.assertNotIn("before_bind", self.snapshot(self.a))
+        self.assertFalse((self.b / "cost").exists())
+
+        self.fresh()
+        self.record([r for r in records if r != records[2]])
+        self.assertEqual(list(self.root.glob("**/cost/*.json")), [])
+
+    def test_bind_malformed_records(self):
+        start, before = self.prompt(SLASH_FEATURE), self.req(1, 100)
+        bad = ['{"type": "user", "usage": ',
+               ["usage", "user"],
+               {"type": "user", "timestamp": self.stamp(), "message": "usage"},
+               {"type": "user", "timestamp": self.stamp(), "message": {"content": None, "usage": None, "role": "user"}},
+               {"type": "user", "timestamp": self.stamp(), "message": {"content": ["usage", "user"]}},
+               {"type": "attachment", "attachment": "queued_command", "usage": "user"},
+               {"type": "attachment", "attachment": {"type": "queued_command", "commandMode": "prompt", "origin": "human",
+                                                     "prompt": "usage"}, "message": {"role": "user", "usage": None}},
+               self.queued(None, usage="user"), self.queued(["usage", "user"])]
+        bad = [r if isinstance(r, str) else json.dumps(r) for r in bad]
+        for line in bad:
+            self.assertTrue('"queued_command"' in line or ('"usage"' in line and '"user"' in line), line)
+        # a write cut inside a multi-byte character
+        bad.append('{"type": "user", "usage": "\u044f'.encode()[:-1])
+        self.record([start, before, *bad, self.bind(self.a), self.req(2, 400)])
+        self.assertEqual(self.tokens(), 500)
 
 
 class FindingsVerdictTest(unittest.TestCase):
