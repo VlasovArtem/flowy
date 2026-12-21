@@ -3,6 +3,7 @@
 Fake agents wait on a release file per task, never on sleep; `gh` and `agtermctl` are fakes (tests/tick_case.py)."""
 import fcntl
 import json
+import os
 import subprocess
 import unittest
 
@@ -34,6 +35,7 @@ class ScheduleTickTest(tick_case.TickCase):
         self.add_task(2)
         (self.feature / "tasks" / "1" / "0_plan.md").unlink()
         self.tick()
+        self.assertTrue(self.started(2), self.tstate(2))  # pins `again.touch()`: the next task starts in this call
         first = self.tstate(1)
         self.assertTrue(first["note"].startswith("start refused: "), first)
         self.assertTrue(first["run"]["refused"], first)
@@ -117,6 +119,23 @@ class ScheduleTickTest(tick_case.TickCase):
         self.assertIn("task 2", r.stderr)
         self.assertIn("2 of 2", r.stderr)
         self.assertEqual(self.tstate(3), before)
+
+    def test_task_refused_at_cap_by_live_model_coordinator(self):
+        self.agterm(cap=1)
+        self.add_task(1, stage="implementation")  # a model task: no tick runner, no claim
+        run = self.feature / "tasks" / "1" / ".run"
+        run.mkdir(parents=True, exist_ok=True)
+        (run / "coordinator.pid").write_text(str(os.getpid()))  # a live process
+        self.add_task(2)
+        before = self.tstate(2)
+        r = self.refused("--task", "2")
+        self.assertIn("task 1", r.stderr)
+        self.assertIn("1 of 1", r.stderr)
+        self.assertEqual(self.tstate(2), before)
+        (run / "coordinator.pid").unlink()  # the coordinator is gone: the slot is free
+        self.behave(branch=["wait"])
+        self.tick("--task", "2")
+        self.assertTrue(self.started(2), self.tstate(2))
 
     def test_broken_task_does_not_stop_others(self):
         self.agterm(cap=2)
