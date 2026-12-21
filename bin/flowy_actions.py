@@ -24,6 +24,11 @@ def write_atomic(path, text):
     os.replace(tmp, path)
 
 
+def session_name(feature, n, attempt, kind):
+    """The name of the agterm session of an action (stub)."""
+    return ""
+
+
 def action_dir(fdir, n, action_id):
     return fdir / "tasks" / n / ".run" / "actions" / action_id
 
