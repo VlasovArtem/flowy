@@ -61,7 +61,8 @@ def parse_cap(value, runtime):
     return 2 if value is None else value
 
 
-def _stopped(task):
+def stopped(task):
+    """The task's active flow is blocked or failed: a retry continues it."""
     flow = active_flow(task)
     return bool(flow) and flow.get("step") in ("blocked", "failed")
 
@@ -78,7 +79,7 @@ def plan(state, order, deps, runner, cap, live, auto=True):
 
     Input contract: `order` (plan order), the keys and values of `deps` ({n: [n]}) and `live` hold int task
     numbers, while `state["tasks"]` is keyed by strings. A task missing from `deps` has no dependencies, so a
-    string-keyed `deps` silently means none. Tasks with a non-numeric key are never picked; they only count
+    string-keyed `deps` silently means none. Tasks with a key that is not a canonical whole number (`3a`, `01`) are never picked; they only count
     toward the cap (a model task by its string key in `live`). `auto=False` picks only requested tasks and
     open claims.
     """
@@ -86,7 +87,8 @@ def plan(state, order, deps, runner, cap, live, auto=True):
     tasks = state.get("tasks") or {}
     if state.get("stage") in ("closed", "released"):
         return out
-    ticks = {int(k): t for k, t in tasks.items() if str(k).isdigit() and is_tick_task(t, runner)}
+    ticks = {int(k): t for k, t in tasks.items()
+             if str(k).isdigit() and str(int(k)) == str(k) and is_tick_task(t, runner)}  # `01` is never picked
     if not ticks:
         return out
     approval = any(n.get("id") in APPROVAL_NEEDS for n in state.get("needs") or [])
@@ -106,7 +108,7 @@ def plan(state, order, deps, runner, cap, live, auto=True):
     for n in sorted(ticks):  # open claims count already
         claim = open_claim(ticks[n], runner)
         if claim and not (approval and ticks[n].get("stage") == "todo"):
-            pick(n, "continue" if _stopped(ticks[n]) else "start", claim.get("request"), claim["attempt"])
+            pick(n, "continue" if stopped(ticks[n]) else "start", claim.get("request"), claim["attempt"])
 
     requested = set()
     for request in state.get("requests") or []:
@@ -145,7 +147,7 @@ def plan(state, order, deps, runner, cap, live, auto=True):
             refuse = ("the flow is done", False)
         if refuse:
             out["refuse"].append({"request": rid, "task": n, "reason": refuse[0], "keep_note": refuse[1]})
-        elif _stopped(task) and not claim and n not in picked and _saw_stop(request, task):
+        elif stopped(task) and not claim and n not in picked and _saw_stop(request, task):
             if approval and stage == "todo":
                 out["waiting"][rid] = "waits for the plan approval"
             elif used >= cap:
