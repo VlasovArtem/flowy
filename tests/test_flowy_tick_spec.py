@@ -223,12 +223,16 @@ class SpecTest(unittest.TestCase):
                      "unresolved", "resolutions", "proof")),
             "tests": (self.agent_action("tests", reason="REASON-SENTINEL"), ("REASON-SENTINEL",)),
             "implement": (self.agent_action("implement", answer="ANSWER-SENTINEL"), ("ANSWER-SENTINEL",)),
+            "pr-fix": (self.agent_action("pr-fix", round=2, only=["C1", "C3"]), ("Round: 2", "C1, C3")),
         }
         for name, (action, expected) in cases.items():
             with self.subTest(name):
                 text = self.brief(action)
                 for needle in ("PLAN-SENTINEL", "AC-SENTINEL", *expected):
                     self.assertIn(needle, text)
+        with self.subTest("pr-fix, every open item"):
+            text = self.brief(self.agent_action("pr-fix", round=1, only=[]))
+            self.assertIn("every open item", text)
         with self.subTest("built once"):
             action = cases["tests"][0]
             path = self.task / ".run" / "specs" / f"{action['id']}.md"
@@ -351,7 +355,7 @@ class SpecTest(unittest.TestCase):
             with self.subTest(kind):
                 self.assertTrue(any(tool in e for e in allow[kind]), allow[kind])
                 self.assertIn("Read", allow[kind])
-        for kind in ("tests", "implement", "fix"):
+        for kind in ("tests", "implement", "fix", "pr-fix"):
             self.assertTrue(any("mytest-runner" in e for e in allow[kind]), kind)
             self.assertIn("Edit", allow[kind])
         self.assertNotIn("Edit", allow["review"])
@@ -368,6 +372,8 @@ class SpecTest(unittest.TestCase):
             (self.agent_action("review", name="reviewer"), 1, "reviewer_heavy"),
             (self.agent_action("review", name="security"), 1, "reviewer_heavy"),
             (self.agent_action("verify"), 1, "reviewer"),
+            (self.agent_action("pr-fix", escalate=False), 1, "fixer"),
+            (self.agent_action("pr-fix", escalate=True), 1, "escalation"),
         )
         for action, round_, role in cases:
             with self.subTest(action["kind"], role=role, round=round_):

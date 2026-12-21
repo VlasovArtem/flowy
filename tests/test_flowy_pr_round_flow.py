@@ -110,6 +110,8 @@ class PrRoundFlowTest(EventCase):
             "merged": (stage("merged"), "1", ["--round", "1"]),
             "released": (stage("released"), "1", ["--round", "1"]),
             "closed": (stage("closed"), "1", ["--round", "1"]),
+            "closed unmerged": (lambda: self.patch_task("1", stage="failed", note="PR #7 closed unmerged"),
+                                "1", ["--round", "1"]),
             "unknown task": (lambda: None, "9", ["--round", "1"]),
             "round zero": (lambda: None, "1", ["--round", "0"]),
             "round negative": (lambda: None, "1", ["--round", "-1"]),

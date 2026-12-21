@@ -93,7 +93,7 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
   event-done <id>                              mark an event, legacy row or final row handled
   attempt <n>                                  start the next attempt of a task, prints its number;
                                                refused for a runner: tick task
-                                               (event, event-done, attempt, flow-start, decide and flow-continue refuse with exit 1)
+                                               (event, event-done, attempt, flow-start, decide, flow-continue and flow-pr-round refuse with exit 1)
                                                With FLOWY_RESULT set (the agent of an action) only event, events,
                                                show and check-msg run: every other command, also wait, exits 1
   release                                      ship: every merged task and the feature become released
@@ -831,6 +831,8 @@ def flow_pr_round(fdir, st, args):
         refuse(f"--only must be comma separated ids of A-Za-z0-9._-, got {raw_only!r}")
     if task.get("stage") in TERMINAL_TASK:
         refuse(f"task {n} is {task['stage']}")
+    if task.get("stage") == "failed" and CLOSED_NOTE_RE.fullmatch(str(task.get("note") or "")):
+        refuse(f"task {n} is closed: its pull request was closed unmerged")
     if not flowy_schedule.is_tick_task(task, "model"):
         refuse(f"task {n} is not a tick task: a PR round runs on the tick")
     stored = flowy_events.active_flow(task)
