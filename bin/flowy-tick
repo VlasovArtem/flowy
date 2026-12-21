@@ -424,9 +424,11 @@ def start_picks(fdir, again, failed):
             begin_flow(fdir, n, stopped)
         except TickError as exc:
             r = state(fdir, "claim-refuse", n, str(exc))
-            if r.returncode:
+            if r.returncode:  # the claim is still open: no pass would end differently, so no requeue loop
                 feature_log(fdir, f"claim-refuse {n}: {one_line(r.stderr) or f'exit {r.returncode}'}")
-            again.touch()  # the slot is free: the next ready task starts in another pass
+                failed.add(n)
+            else:
+                again.touch()  # the slot is free: the next ready task starts in another pass
             continue
         except Exception as exc:  # one broken task must not stop the others
             print(f"flowy-tick: task {n}: {exc}", file=sys.stderr)
@@ -507,8 +509,12 @@ def flow_config(fdir, plan):
     checks = [name for name in flowy_evidence.CHECKS if flowy_evidence.entry(commands, name)]
     if not checks:
         raise TickError(f"no check command configured ({', '.join(flowy_evidence.CHECKS)})")
+    try:
+        reviewers = flowy_tick_spec.reviewers(level)
+    except ValueError as exc:
+        raise TickError(str(exc)) from None
     return {"timeout": FLOW_TIMEOUT, "max_actions": MAX_ACTIONS, "level": level, "checks": checks,
-            "reviewers": flowy_tick_spec.reviewers(level)}
+            "reviewers": reviewers}
 
 
 def dependencies(fdir, current, n):
@@ -522,8 +528,21 @@ def dependencies(fdir, current, n):
     return board_model.task_graph(current, plan)["tasks"][n]["deps"]
 
 
-def check_start(fdir, n):
-    """Refuse a `--task` that must not run; returns the flow to continue, or None for a new one."""
+def schedule_inputs(fdir):
+    """(runner, cap, live model tasks), read before the tick lock: it runs `flowy` and maybe agtermctl."""
+    try:
+        runner = flowy_schedule_inputs.runner(fdir)
+        cap = flowy_schedule_inputs.cap(fdir)
+        live = flowy_schedule_inputs.live_models(fdir, read_state(fdir).get("tasks", {}), runner)
+    except (flowy_schedule_inputs.InputError, ValueError) as exc:
+        raise TickError(str(exc)) from None
+    return runner, cap, live
+
+
+def check_start(fdir, n, inputs):
+    """Refuse a `--task` that must not run; returns the flow to continue, or None for a new one.
+
+    `inputs`: `schedule_inputs`, read before the lock."""
     current = read_state(fdir)
     tasks = current.get("tasks", {})
     task = tasks.get(n)
@@ -532,11 +551,7 @@ def check_start(fdir, n):
     stage = task.get("stage")
     if stage in ("merged", "released", "closed"):
         raise TickError(f"task {n} is {stage}")
-    try:
-        runner = flowy_schedule_inputs.runner(fdir)
-        cap = flowy_schedule_inputs.cap(fdir)
-    except (flowy_schedule_inputs.InputError, ValueError) as exc:
-        raise TickError(str(exc)) from None
+    runner, cap, live = inputs
     if task.get("runner") != "tick":
         if runner != "tick":
             raise TickError(f"planning.runner is {runner}, not tick")
@@ -555,8 +570,7 @@ def check_start(fdir, n):
         for need in current.get("needs", []):
             if need["id"] in ("approve-plan", "plan-ok"):
                 raise TickError(f"the plan waits for approval ({need['id']})")
-    # a model task that is at work is not counted here: its liveness is only known to `flowy-state claim-next`
-    busy = [k for k in flowy_schedule.running(tasks, runner, set()) if str(k) != n]
+    busy = [k for k in flowy_schedule.running(tasks, runner, live) if str(k) != n]
     if len(busy) >= cap:
         raise TickError(f"{len(busy)} of {cap} tasks are running ({', '.join(f'task {k}' for k in busy)}): "
                         "start it when one has ended")
@@ -578,9 +592,10 @@ def start_task(fdir, n):
 
 def take_task(fdir, n):
     """Under the tick lock, check task n and start or continue its flow."""
+    inputs = schedule_inputs(fdir)
     with open(fdir / ".run" / "tick.lock", "a") as lock:
         lock_tick(lock)
-        begin_flow(fdir, n, check_start(fdir, n))
+        begin_flow(fdir, n, check_start(fdir, n, inputs))
 
 
 def begin_flow(fdir, n, flow):
