@@ -44,6 +44,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0038](0038-tick-actions-in-agterm-sessions-and-polled-answers.md) | Run tick actions in agterm sessions and deliver board answers by state | Accepted | structure |
 | [0039](0039-stop-when-red-repeats-missing-tests.md) | Stop a tick flow when red repeats the same missing tests | Accepted | structure |
 | [0040](0040-schedule-tick-tasks-with-claims.md) | Schedule the tick tasks of a feature with claims in state.json | Accepted | structure |
+| [0041](0041-run-pr-fix-rounds-in-the-task-flow.md) | Run a PR fix round as a new attempt of the task's flow | Accepted | structure |
 
 ## Cost levers, by expected effect
 

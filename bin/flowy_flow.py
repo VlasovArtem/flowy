@@ -71,6 +71,7 @@ RESULTS = {kind: types if kind == "decider" else types + ("question", "blocked",
                "ci": ("ci-passed", "ci-failed"),
                "final": ("final-checked",),
                "decider": ("decided",),
+               "pr-fix": ("pr-fixed",),
            }.items()}
 
 
@@ -178,6 +179,11 @@ def _advance(t, event, cfg):
         return stop("developer required")
     if step == "start" and not pending and (typ, aid) == ("claim-next", "claim-next"):
         return one("branch")
+    if step == "start" and not pending and (typ, aid) == ("pr-round", "pr-round"):
+        only = data["only"]
+        _require(type(data["round"]) is int and data["round"] > 0 and type(data["escalate"]) is bool)
+        _require(isinstance(only, list) and all(map(_text, only)))
+        return one("pr-fix", round=data["round"], only=only, escalate=data["escalate"])
 
     continuation = t.get("continuation")
     question = t.get("question")
@@ -275,6 +281,9 @@ def _advance(t, event, cfg):
         return one("tests", reason=data["reason"])
     if pair == ("generate", "generated"):
         return validate()
+    if pair == ("pr-fix", "pr-fixed"):
+        _require(type(data["changed"]) is bool)
+        return one("generate" if data["changed"] else "final")
 
     if kind in ("check", "gate") and typ in ("checks-passed", "checks-failed"):
         failures = t.get("failures", [])
