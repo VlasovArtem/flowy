@@ -49,6 +49,11 @@ Prints the result of each call; branch, ship and state record progress in state.
       run commands.<kind>.json (test events, `{pkgs}` shell-quoted), judge the planned tests of that kind (ADR 0006):
       one result line, then at most 60 detail lines and `log <path>`; never writes state or results
 
+branch and worktree take a repository lock (<git common dir>/flowy-repo.lock) and wait for it up to
+FLOWY_REPO_LOCK_TIMEOUT seconds (default 120); BRANCH-BLOCKED / WORKTREE-BLOCKED reasons: `repository lock busy`
+(timeout), `cannot lock repository` (the lock file cannot be opened or locked). The closed-task refusal is checked
+again once the lock is held.
+
 branch, worktree, gate, ship and commit without --base take the base from state.json, else the plan's Tasks table,
 else the task plan, else git.base (gate, ship and commit fall back to main).
 Feature branch (the feature-branch ADR): on a GitHub repo, a task without depends whose base is git.base uses
@@ -196,6 +201,12 @@ def blocked(ctx, prefix, short, what, err, paths=(), lines=()):
     sys.exit(1)
 
 
+def reload_state(ctx):
+    """Re-read state.json after waiting for a lock: another step may have changed the task meanwhile."""
+    ctx["state"] = read_state(ctx["feature_dir"])
+    ctx["task_state"] = (ctx["state"].get("tasks") or {}).get(ctx["task_n"], {})
+
+
 @contextlib.contextmanager
 def repo_lock(ctx, prefix):
     """One lock per repository (<git common dir>/flowy-repo.lock) so parallel tasks do not race on fetch and branches.
@@ -209,17 +220,23 @@ def repo_lock(ctx, prefix):
         limit = float(os.environ.get("FLOWY_REPO_LOCK_TIMEOUT") or 120)
     except ValueError:
         limit = 120.0
-    with open(pathlib.Path(out.strip()) / "flowy-repo.lock", "a") as lock:
+    try:
+        lock = open(pathlib.Path(out.strip()) / "flowy-repo.lock", "a")
+    except OSError as e:
+        blocked(ctx, prefix, "cannot lock repository", "cannot lock repository", str(e))
+    with lock:
         deadline = time.monotonic() + limit
         while True:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
-            except OSError:
+            except BlockingIOError:
                 if time.monotonic() >= deadline:
                     blocked(ctx, prefix, "repository lock busy",
                             "repository lock busy: another flowy step holds it, retry the step", "")
                 time.sleep(0.1)
+            except OSError as e:
+                blocked(ctx, prefix, "cannot lock repository", "cannot lock repository", str(e))
         yield
 
 
@@ -620,6 +637,8 @@ def cmd_branch(ctx, branch, base):
             blocked(ctx, "BRANCH", "dirty working tree", "dirty working tree: commit or clean tracked changes first",
                     "")
     with repo_lock(ctx, "BRANCH"):
+        reload_state(ctx)
+        refuse_closed(ctx)
         code, _, err = run(["git", "fetch", "origin"], repo)
         if code:
             blocked(ctx, "BRANCH", "git fetch failed", "git fetch failed", err)
@@ -668,6 +687,8 @@ def cmd_worktree(ctx, base):
     path = (ws_dir.parent / ".worktrees" / f"{ws_dir.name}-{feature}-{ctx['task_n']}").resolve()
     created = False
     with repo_lock(ctx, "WORKTREE"):
+        reload_state(ctx)
+        refuse_closed(ctx)
         code, _, err = run(["git", "fetch", "origin"], repo)
         if code:
             blocked(ctx, "WORKTREE", "git fetch failed", "git fetch failed", err)
