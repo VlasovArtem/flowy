@@ -30,7 +30,7 @@ sys.dont_write_bytecode = True
 BIN = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))  # python3 -I does not add it
 import flowy_events, flowy_evidence, flowy_schedule, flowy_schedule_inputs, flowy_tick_report, flowy_tick_spec  # noqa: E402
-from flowy_actions import action_dir, action_folders, launcher_alive, start_time, state_lock, write_atomic  # noqa: E402
+from flowy_actions import ActionError, action_dir, action_folders, launcher_alive, start_time, state_lock, write_atomic  # noqa: E402
 from flowy_events import one_line  # noqa: E402
 
 CHILDREN = []  # the runners this process started
@@ -424,6 +424,9 @@ def start_picks(fdir, again, failed):
             stopped = flowy_events.active_flow(current["tasks"][n]) if pick.get("mode") == "continue" else None
             text = check_pick(fdir, current, n, pick)
             begin_flow(fdir, n, stopped, text, request=bool(pick.get("request")))
+        except ClaimBusy as exc:
+            feature_log(fdir, f"claim {n}: left for the next pass: {exc}")
+            continue
         except TickError as exc:
             r = state(fdir, "claim-refuse", n, str(exc))
             if r.returncode:  # the claim is still open: no pass would end differently, so no requeue loop
@@ -615,6 +618,10 @@ def append_note(plan, block):
     return plan.rstrip(b"\n") + f"\n\n{block}\n".encode()
 
 
+class ClaimBusy(Exception):
+    """The state lock stayed busy: the claim is left open for the next pass."""
+
+
 def check_pick(fdir, current, n, pick):
     """The checks of a pick that comes from a request (AC-6); returns its text. Raises TickError to refuse."""
     rid = pick.get("request")
@@ -628,9 +635,17 @@ def check_pick(fdir, current, n, pick):
     worktree = task.get("worktree")
     if task.get("runner") == "tick" and worktree and not os.path.isdir(os.path.expanduser(worktree)):
         raise TickError(f"the recorded worktree is missing: {worktree}")
-    with state_lock(fdir):  # the probe takes each claim's lock
-        if any(launcher_alive(folder) for folder in action_folders(fdir / "tasks" / n)):
-            raise TickError("already running")
+    for delay in (*BUSY_DELAYS, None):  # as state(): the lock is busy for a moment only
+        try:
+            with state_lock(fdir):  # the probe takes each claim's lock
+                running = any(launcher_alive(folder) for folder in action_folders(fdir / "tasks" / n))
+            break
+        except ActionError as exc:
+            if delay is None or "lock busy" not in str(exc):
+                raise ClaimBusy(str(exc)) from None
+            time.sleep(delay)
+    if running:
+        raise TickError("already running")
     text = payload.get("text")
     return text.strip() if isinstance(text, str) else ""
 
@@ -639,7 +654,8 @@ def begin_flow(fdir, n, flow, text="", request=False):
     """Under the tick lock, after the checks: start the flow of task n, or continue its stopped `flow`.
 
     Shared by `--task` and the picks of `claim-next`; raises TickError when it cannot be started. `text`: the start
-    request's text. Order: checks, text into the plan, plan hash, the need `task-<n>`, flow-start or flow-continue;
+    request's text. `request`: the flow comes from a start request; only then is an open need `task-<n>` closed
+    (callers of `--task` close it themselves). Order: checks, text into the plan, plan hash, the need `task-<n>`, flow-start or flow-continue;
     every step before the last may run twice."""
     plan_path = fdir / "tasks" / n / "0_plan.md"
     try:
@@ -651,10 +667,16 @@ def begin_flow(fdir, n, flow, text="", request=False):
     else:
         config = flow_config(fdir, plan.decode(errors="replace"))
     if text:
-        written = append_note(plan, dev_note(text))
-        if written != plan:
-            plan_path.write_bytes(written)
-            plan = written
+        try:
+            plan = plan_path.read_bytes()  # after recover_and_decide: nothing may change it between read and write
+            written = append_note(plan, dev_note(text))
+            if written != plan:
+                tmp = plan_path.with_name(f".{plan_path.name}.{os.getpid()}.tmp")
+                tmp.write_bytes(written)
+                os.replace(tmp, plan_path)
+                plan = written
+        except (OSError, ValueError) as exc:  # UnicodeEncodeError is a ValueError
+            raise TickError(f"task {n}: request text not written to the plan: {exc}") from None
     plan_hash = f"plan_hash={hashlib.sha256(plan).hexdigest()}"
     if flow:
         must_state(fdir, n, "task", n, plan_hash)  # first: the new attempt must not see the old hash

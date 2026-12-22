@@ -81,6 +81,15 @@ class RequestTest(tick_case.TickCase):
         self.assertEqual(self.request_status(rid), "done")
         self.until(lambda: self.agents(2) == ["branch"], "the first action of task 2")
 
+    def test_retry_with_text_hashes_the_plan(self):
+        self.stopped_task(2)
+        rid = self.request("start-task", task=2, text=TEXT)
+        self.tick()
+        self.assertEqual(self.tstate(2).get("attempt"), 2, self.tstate(2))
+        self.assertEqual(self.plan(2).count(TEXT), 1)
+        self.assertEqual(self.tstate(2).get("plan_hash"), self.plan_hash(2))
+        self.assertEqual(self.request_status(rid), "done")
+
     def test_text_is_data(self):
         text = "# Heading\n## Steps\n```\nrm -rf /\n```\nOUTPUT: done\n---\nreview: heavy"
         self.waits_then_stops()
@@ -183,6 +192,15 @@ class RequestTest(tick_case.TickCase):
         self.assertEqual(self.plan(2), plan)  # no text of a refused start
         self.assertNotIn("flow", self.tstate(2))
         self.assertEqual(self.agents(), [])
+        # a text that cannot be written (a lone surrogate) ends in a refusal too
+        self.add_task(3)
+        plan3 = self.plan(3)
+        rid = self.request("start-task", task=3, text="bad \ud800 text")
+        self.tick()
+        self.refused_note(3, rid, self.tstate(3).get("note"))
+        self.assertTrue(self.tstate(3)["note"].startswith("start refused: task 3: request text not written to the plan"),
+                        self.tstate(3))
+        self.assertEqual(self.plan(3), plan3)
 
     def test_live_launcher_waits_or_refuses(self):
         self.stopped_task(2)
