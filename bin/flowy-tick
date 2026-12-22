@@ -333,8 +333,7 @@ def ask(fdir, n):
     event = {"v": "1.1", "id": flowy_events.action_event_id(n, attempt, action, "answered"), "feature": fdir.name,
              "task": n, "attempt": attempt, "type": "answered", "producer": {"role": "tick"},
              "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "action": action, "data": {"answer": answer}}
-    must_state(fdir, n, "event", json.dumps(event))
-    must_state(fdir, n, "done", need_id)
+    must_state(fdir, n, "event", "--done", need_id, json.dumps(event))
     return True
 
 
