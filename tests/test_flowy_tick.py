@@ -473,6 +473,8 @@ class TickTest(Fixture, unittest.TestCase):
             seen.append((flowy_events.action_event_id("3", 1, continuation, "answered"), answer))
             self.state("answer", f"tq-3-{k}", answer)
             self.tick()
+            self.assertNotIn(f"tq-3-{k}", [n["id"] for n in self.needs()])
+            self.assertIn(seen[-1][0], [e["id"] for e in self.events("answered")])
         self.ended("done")
         self.assertEqual(self.needs(), [])
         self.assertEqual([(e["id"], e["data"]["answer"]) for e in self.events("answered")], seen)
@@ -714,7 +716,8 @@ class TickTest(Fixture, unittest.TestCase):
         for args in (("answer", "q1", "A"), ("flow-start", "3", "--config", config), ("flow-continue", "3"),
                      ("decide", "3"), ("done", "q1"), ("need", "q2", "other?"), ("task", "3", "note=x"),
                      ("wait", "q1", "--timeout", "1"), ("claim-next",), ("claim-refuse", "3", "x"),
-                     ("request", "start-task", '{"task": 3}'), ("request-done", "r1"), ("sync",), ("3", "sync")):
+                     ("request", "start-task", '{"task": 3}'), ("request-done", "r1"), ("sync",), ("3", "sync"),
+                     ("event", "--done", "q1", "{}")):
             with self.subTest(args[0]):
                 before = self.snapshot()
                 r = self.raw_state(*args, FLOWY_RESULT=str(self.t / "result.json"))
