@@ -47,6 +47,16 @@ class PrRoundTest(tick_case.TickCase):
         loader.exec_module(module)
         return module
 
+    def configure(self, runner="tick", cap=None):
+        """One check command: a flow that ends is all these tests need, and every action costs a second."""
+        super().configure(runner, cap, checks=("unit",))
+
+    def add_task(self, n, *args, **kw):
+        """The plan asks for a fast review (one reviewer): a flow with fewer actions."""
+        super().add_task(n, *args, **kw)
+        plan = self.feature / "tasks" / str(n) / "0_plan.md"
+        plan.write_text(plan.read_text().replace("review: standard", "review: fast"))
+
     def new_dir(self):
         folder = pathlib.Path(tempfile.mkdtemp(prefix="flowy-round-")).resolve()
         self.addCleanup(lambda: shutil.rmtree(folder, ignore_errors=True))
