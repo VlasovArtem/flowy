@@ -57,7 +57,7 @@ A start (board `s` or `START`) accepts `todo`, `implementation`, `ai-review`, `b
 
 **Stages of a tick task** (`planning.runner: tick`, [runtime.md](runtime.md#tick)). The stages are the same as above; `flowy tick` and its script steps set them: `implementation` from the branch step until review (and for a fix, check or gate before there is a PR), `ai-review` while the flow reviews or verifies, `pr-review` once the draft PR is shipped. A flow that stops sets `blocked` or `failed` with its reason, once per attempt; `flowy tick <feature> --task <n>` continues it and clears the note. A waiting flow keeps its stage and raises the need `tq-<n>-<k>`.
 
-**Stages of a PR round.** A round is a new attempt of the flow of a `done` task ([ADR 0041](adr/0041-run-pr-fix-rounds-in-the-task-flow.md)): the tick sets the stages as for any tick flow (`implementation` while the fix, generate, checks and gate run, `ai-review` while CI is verified, `pr-review` again once the round ends). A round that stops sets `blocked` or `failed` as any flow, and `--task <n>` continues it. While it runs it counts against the queue gate and the cap.
+**Stages of a PR round.** A round is a new attempt of the flow of a `done` task ([ADR 0041](adr/0041-run-pr-fix-rounds-in-the-task-flow.md)): the task stays `pr-review` during the round, because it always has a PR. A round that stops sets `blocked` or `failed` as any flow, and `--task <n>` continues it and returns it to `pr-review`. A running round counts against the cap only; the queue gate is the feature stage.
 
 ## Open PR precedence
 

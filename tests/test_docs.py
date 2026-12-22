@@ -278,22 +278,26 @@ class DocsTest(unittest.TestCase):
         tick = runtime[runtime.index("\n## Tick"):runtime.index("\n## Board messages")]
         for needle in ("claim-next", "max_parallel_tasks", "stage in-progress", "launchd",
                        "StartInterval", "flowy tick <feature>", "cannot write the round file",
-                       "FLOWY-BIND", "without a price", "depend on each other"):
+                       "without a price", "depend on each other", "--pr-round", "Start anyway",
+                       "EnvironmentVariables", "StandardErrorPath", "the cap is reached"):
             self.assertIn(needle, tick)
-        self.assertIn("max_parallel_tasks", CONFIG_DOC.read_text())
-        self.assertIn("budget", CONFIG_DOC.read_text())
+        self.assertNotIn("FLOWY-BIND", tick)
+        config = CONFIG_DOC.read_text()
+        self.assertIn("1.5 x the feature's `budget_usd`", config)
+        self.assertIn("claim-next", config)
         stages = (docs / "stages.md").read_text()
         self.assertIn("PR round", stages)
-        self.assertIn("in-progress", stages)
+        self.assertIn("stays `pr-review` during the round", stages)
         readme = (ROOT / "README.md").read_text()
-        for needle in ("queued", "dependenc"):
+        for needle in ("queued", "Start anyway", "--pr-round"):
             self.assertIn(needle, readme)
         feature = SKILL.read_text()
         step5 = feature[feature.index("## 5. Run the tasks"):feature.index("## 6. Report")]
         for needle in ("flowy-state $F stage in-progress", "flowy tick <feature>", "--wait <n>", "claim-next"):
             self.assertIn(needle, step5)
         resume = RESUME.read_text()
-        self.assertIn("flowy tick", resume)
+        self.assertIn("claim-next", resume)
+        self.assertIn("starts the tasks that are ready", resume)
         self.assertIn("claim-next", runtime)
         old = ("one runs at a time", "one tick task", "another tick task")
         for path in (*docs.glob("*.md"), *(ROOT / "skills").glob("*/SKILL.md"), ROOT / "README.md",
@@ -311,6 +315,8 @@ class DocsTest(unittest.TestCase):
             self.assertIn(needle, tick)
         for banned in ("flowy-msg", "flowy-spawn", "git switch"):
             self.assertNotIn(banned, tick)
+        for needle in ("flowy-pr-post", "leave out steps 2 and 3", "step: done", "step: blocked"):
+            self.assertIn(needle, tick)
         self.assertIn("flowy-pr-post", text)
         self.assertLess(text.index("AskUserQuestion", text.index("## 4. Replies")),
                         text.index("flowy-pr-post", text.index("## 4. Replies")))
