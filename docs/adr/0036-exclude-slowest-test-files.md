@@ -22,6 +22,10 @@ reported as skips. `tests/run-parallel --all` also runs them; one can be run by 
 before; about 30 s of CPU) is also left out, on the developer's decision, to bring the epic's CI run back toward
 `main`'s. Re-enable it when the per-action cost of a flow (about 0.5 s) is lower.
 
+2026-12-22 (later): CI of the epic still took 5m38s, so `test_flowy_tick_needs`, `test_flowy_tick_requests` and
+`test_flowy_tick_schedule` (together about 100 s of CPU of real tick passes) are left out too, until the per-action
+cost of a flow is lower. Decided by the developer.
+
 ## Alternatives considered
 - Split the slow files into several (plan decision D3) - not done; the developer chose to exclude them.
 
