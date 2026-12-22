@@ -120,7 +120,7 @@ planning:                           # optional; flowy-feature steps 3.4, 4b and 
   rounds:    {low: 0, medium: 2, high: 3}   # plan review -> revise rounds; delta review from round 2
   reviewers: {low: 0, medium: 1, high: 2}   # parallel plan reviewers, one lens each
   analysts:  {low: 0, medium: 1, high: 2}   # task-plan analysts after flowy-analyze (script, always runs)
-  max_parallel_tasks: 2   # agterm: coordinators running at once (flowy-feature step 5); the core path always runs one
+  max_parallel_tasks: 2   # agterm: tasks running at once (flowy-feature step 5; `flowy tick` reads it too); the core path always runs one
   runner: model           # model | tick: who runs a task (see Task runner below)
 adr:
   dir: docs/adr                     # optional; default: the first of docs/adr, docs/adrs, docs/decisions,
@@ -135,7 +135,7 @@ board:
   stale_after: 30m                  # optional; s|m|h|d; the board flags implementation/ai-review tasks with a dead session older than this as stale? (display only); press `u` on the board to open the selected issue/PR URL
 ```
 
-**Task runner.** `planning.runner` chooses who runs a task: `model`, the default (a coordinator session), or `tick` (`flowy tick <feature> --task <n>` drives the stored flow, and the orchestrator handles only the final row; see [runtime.md](runtime.md)). `flowy ws planning.runner` exits non-zero when it is unset (exit 2), which means `model`.
+**Task runner.** `planning.runner` chooses who runs a task: `model`, the default (a coordinator session), or `tick` (`flowy tick <feature> --task <n>` drives the stored flow, and the orchestrator handles only the final row; see [runtime.md](runtime.md)). `flowy ws planning.runner` exits non-zero when it is unset (exit 2), which means `model`. `flowy tick` reads `planning.max_parallel_tasks` as the cap of running tick tasks (2 when not set, 1 outside agterm; an invalid value stops `claim-next` with exit 1). The budget stop of a tick feature: above 1.5 x the feature's `budget_usd` (a fixed factor, not `default_usd` or `stop_factor`; no stop when it is not set), or when the cost cannot be read, only tasks the developer requested start, and a `budget` need is raised ([runtime.md](runtime.md#tick)).
 
 **Feature branch.** With `github.repo` set and 3 or more tasks that are not `closed`, the first task creates `epic/<feature>` from `git.base` (an existing one is used when it shares history with `git.base`), and tasks without dependencies base on it; a task with a dependency stacks on that dependency. With fewer tasks there is no feature branch and task PRs go into `git.base`; a recorded feature branch is kept whatever the count becomes. When the first task merges, `flowy-state <feature> sync` runs `bin/flowy-feature-pr <feature-dir>`, which opens one draft feature PR from it into `git.base`. Once every task is merged it rewrites the body and marks the PR ready, and you merge it; a task added or reopened after that turns it back into a draft. A failure prints `FEATURE-PR-FAILED` and never fails the sync. `flowy-state <feature> release` waits for that merge, refuses while the feature PR is not opened yet, and refuses when the branch holds commits the merged PR does not; `close` closes the open feature PR (and deletes the branch with `--delete-branch`). Without `github.repo` nothing changes.
 

@@ -15,7 +15,7 @@ Set with `flowy-state <dir> stage <name>`, or derived by `flowy-state <dir> sync
 | `todo` | created, nothing started | default; set explicitly with `stage todo` |
 | `planning` | specs and plan being written | `init`; flowy-feature, steps 1-3 |
 | `decomposition` | plan approved, task files and analyze | flowy-feature after plan approval (also templated features at step 4) |
-| `in-progress` | at least one task is running or open | flowy-feature when the first coordinator starts or the first `flowy tick --task` succeeds; `sync` |
+| `in-progress` | at least one task is running or open | flowy-feature when the first coordinator starts, or `flowy-state <F> stage in-progress` opens the queue of tick tasks (`claim-next` starts tasks without a request only then); the first `flowy tick --task` succeeds; `sync` |
 | `release-ready` | every non-closed task is `merged` or `released` | `sync`; `close --task <n>` when the last open task is closed |
 | `released` | shipped | `flowy-state release` |
 | `closed` | decided not to do it | `flowy-state close` |
@@ -56,6 +56,8 @@ A start (board `s` or `START`) accepts `todo`, `implementation`, `ai-review`, `b
 `testing` and `release-ready` are notes for the developer: they no longer count towards the feature's `release-ready` (only `merged` and `released` do). `closed` tasks are ignored when the feature stage is derived.
 
 **Stages of a tick task** (`planning.runner: tick`, [runtime.md](runtime.md#tick)). The stages are the same as above; `flowy tick` and its script steps set them: `implementation` from the branch step until review (and for a fix, check or gate before there is a PR), `ai-review` while the flow reviews or verifies, `pr-review` once the draft PR is shipped. A flow that stops sets `blocked` or `failed` with its reason, once per attempt; `flowy tick <feature> --task <n>` continues it and clears the note. A waiting flow keeps its stage and raises the need `tq-<n>-<k>`.
+
+**Stages of a PR round.** A round is a new attempt of the flow of a `done` task ([ADR 0041](adr/0041-run-pr-fix-rounds-in-the-task-flow.md)): the task stays `pr-review` during the round, because it always has a PR. A round that stops sets `blocked` or `failed` as any flow, and `--task <n>` continues it and returns it to `pr-review`. A running round counts against the cap only; the queue gate is the feature stage.
 
 ## Open PR precedence
 

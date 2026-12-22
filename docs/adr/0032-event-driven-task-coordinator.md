@@ -4,6 +4,7 @@ Status: Accepted
 Date: 2026-12-19
 Feature: event-driven-coordinator (#180; #181 transitions, #183 recovery, #158 and #185 scheduling)
 Supersedes: 0004 (the rest of it: no model session waits), 0005 (the coordinator as its own model session), 0006 (in part: its rejection of a scripted coordinator), 0017 (in part: delivery by message), 0027 (in part: who reports, points 7 and 9, and the phases of point 10) | Superseded by: 0033 (in part: point 3, the status `started` is not written to state.json)
+Amended by: 0041 (a finished flow can take a PR round as a new attempt)
 
 ## Context
 - ADR 0027 made events between a coordinator and the orchestrator durable: `events.jsonl`, attempts, `event-done`. `flowy tick` and `claim-next`, its phases 2 and 3, are not built.

@@ -76,13 +76,16 @@ _flowy_state_commands() {
     'init:initialize feature state'
     'orchestrator:set or clear orchestrator metadata'
     'stall-branch:record or clear a stalled branch'
+    'claim-next:pick the tick tasks to start'
+    'claim-refuse:refuse the open claim of a task'
+    'flow-pr-round:start a PR round of a finished flow'
   )
   _describe -t commands 'flowy-state command' cmds
 }
 
 _flowy_state_is_command() {
   case $1 in
-    sync|show|stage|phase|task|link|need|done|init|orchestrator|stall-branch) return 0 ;;
+    sync|show|stage|phase|task|link|need|done|init|orchestrator|stall-branch|claim-next|claim-refuse|flow-pr-round) return 0 ;;
     *) return 1 ;;
   esac
 }

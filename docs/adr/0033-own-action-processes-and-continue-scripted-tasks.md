@@ -4,6 +4,7 @@ Status: Accepted
 Date: 2026-12-19
 Feature: event-driven-coordinator-2
 Supersedes: 0032 (in part: point 3, the status `started` is not written to state.json) | Superseded by: -
+Amended by: 0041 (a new attempt can also start from a `done` flow, for a PR round)
 
 ## Context
 - ADR 0032 points 4, 7 and 8 ask for a claim per action, one atomic commit of each decision, and recovery when the launcher is gone. They do not say how a script knows that a launcher or an agent process is still its own. The repo checks liveness with `kill -0` on a pid file (bin/flowy-state `coordinator_running`), which a reused pid defeats.

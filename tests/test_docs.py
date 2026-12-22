@@ -272,6 +272,63 @@ class DocsTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(any(l.startswith("0015 | accepted") for l in out), out)
 
+    def test_docs_claim_next(self):
+        docs = ROOT / "docs"
+        runtime = (docs / "runtime.md").read_text()
+        tick = runtime[runtime.index("\n## Tick"):runtime.index("\n## Board messages")]
+        for needle in ("claim-next", "max_parallel_tasks", "stage in-progress", "launchd",
+                       "StartInterval", "flowy tick <feature>", "cannot write the round file",
+                       "without a price", "depend on each other", "--pr-round", "Start anyway",
+                       "EnvironmentVariables", "StandardErrorPath", "the cap is reached"):
+            self.assertIn(needle, tick)
+        self.assertNotIn("FLOWY-BIND", tick)
+        config = CONFIG_DOC.read_text()
+        self.assertIn("1.5 x the feature's `budget_usd`", config)
+        self.assertIn("claim-next", config)
+        stages = (docs / "stages.md").read_text()
+        self.assertIn("PR round", stages)
+        self.assertIn("stays `pr-review` during the round", stages)
+        readme = (ROOT / "README.md").read_text()
+        for needle in ("queued", "Start anyway", "--pr-round"):
+            self.assertIn(needle, readme)
+        feature = SKILL.read_text()
+        step5 = feature[feature.index("## 5. Run the tasks"):feature.index("## 6. Report")]
+        for needle in ("flowy-state $F stage in-progress", "flowy tick <feature>", "--wait <n>", "claim-next"):
+            self.assertIn(needle, step5)
+        resume = RESUME.read_text()
+        self.assertIn("claim-next", resume)
+        self.assertIn("starts the tasks that are ready", resume)
+        self.assertIn("claim-next", runtime)
+        old = ("one runs at a time", "one tick task", "another tick task")
+        for path in (*docs.glob("*.md"), *(ROOT / "skills").glob("*/SKILL.md"), ROOT / "README.md",
+                     ROOT / "cookbook" / "agterm" / "README.md"):
+            text = path.read_text()
+            for phrase in old:
+                self.assertNotIn(phrase, text, f"{path}: {phrase}")
+
+    def test_docs_pr_fixer_tick(self):
+        text = (ROOT / "skills" / "flowy-pr-fixer" / "SKILL.md").read_text()
+        start = text.index("**Tick task")
+        end = text.find("\n## ", start)
+        tick = text[start:end if end != -1 else len(text)]
+        for needle in ("tasks.<n>.runner", "--pr-round", "--wait"):
+            self.assertIn(needle, tick)
+        for banned in ("flowy-msg", "flowy-spawn", "git switch"):
+            self.assertNotIn(banned, tick)
+        for needle in ("flowy-pr-post", "leave out steps 2 and 3", "step: done", "step: blocked"):
+            self.assertIn(needle, tick)
+        self.assertIn("flowy-pr-post", text)
+        self.assertLess(text.index("AskUserQuestion", text.index("## 4. Replies")),
+                        text.index("flowy-pr-post", text.index("## 4. Replies")))
+
+    def test_docs_pr_fixer_model_path_kept(self):
+        text = (ROOT / "skills" / "flowy-pr-fixer" / "SKILL.md").read_text()
+        start = text.index("**Tick task")
+        end = text.find("\n## ", start)
+        rest = text[:start] + (text[end:] if end != -1 else "")
+        for needle in ("`implementer` subagent", "flowy-spawn", "flowy-msg read"):
+            self.assertIn(needle, rest)
+
 
 class BoardSkillTest(unittest.TestCase):
     """Task 11: under agterm the skills wait on the board (ADR 0017)."""
@@ -770,6 +827,7 @@ class TrustBoundariesDocsTest(unittest.TestCase):
         self.assertIn("not implemented", head.lower())
         self.assertIn("(adr/0026-agent-trust-boundaries-and-role-permissions.md)", head)
         self.assertTrue((TRUST.parent / "adr" / "0026-agent-trust-boundaries-and-role-permissions.md").exists())
+
 
 
 if __name__ == "__main__":
