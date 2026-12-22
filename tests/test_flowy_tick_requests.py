@@ -204,6 +204,14 @@ class RequestTest(tick_case.TickCase):
         fcntl.flock(held, fcntl.LOCK_EX)
         return held
 
+    def lock_free(self):
+        with open(self.feature / ".run" / "tick.lock", "a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            return True
+
     def test_task_with_open_request_runs_the_pass(self):
         self.waits_then_stops()
         self.agterm(cap=5)
@@ -214,6 +222,7 @@ class RequestTest(tick_case.TickCase):
             self.assertEqual(self.request_status(rid), "done")
             self.assertEqual(self.tstate(3).get("attempt"), 2, self.tstate(3))
         with self.subTest("refused start"):
+            self.until(lambda: not self.running() and self.lock_free(), "the runner and pass of (a) to end")
             self.add_task(4)
             self.held_claim(4)
             rid = self.request("start-task", task=4)
