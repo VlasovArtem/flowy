@@ -41,14 +41,15 @@ EXCLUDED_SLOW = (
     "test_flowy_action",
     "test_flowy_action_recover",
     "test_flowy_tick",  # temporary: to be re-enabled
+    "test_flowy_pr_round",  # ADR 0036, 2026-12-22: the longest file of the epic's tick tests
+    "test_flowy_tick_needs",  # ADR 0036, 2026-12-22: real tick passes, about 0.5 s per flow action
+    "test_flowy_tick_requests",  # (same)
+    "test_flowy_tick_schedule",  # (same)
 )
 
 # Test-file stems that take over 10 s, slowest first, in submission priority (submitted first, in
 # this order, so they overlap the rest; actual start order depends on -j).
 SLOW_FIRST = (
-    "test_flowy_tick_schedule",
-    "test_flowy_tick_needs",
-    "test_flowy_tick_requests",
     "test_flowy_pr_trust",
     "test_flowy_task_commit",
     "test_flowy_ship_gate",

@@ -150,9 +150,9 @@ class TickCase(Fixture, unittest.TestCase):
 
     # --- setup
 
-    def configure(self, runner="tick", cap=None):
+    def configure(self, runner="tick", cap=None, checks=("lint", "build", "unit")):
         """A workspace with check commands, `planning.runner` (None: unset) and `planning.max_parallel_tasks`."""
-        self.write_config(extra_steps=["  lint: 'true'", "  build: 'true'", "  unit: 'true'"])
+        self.write_config(extra_steps=[f"  {name}: 'true'" for name in checks])
         planning = ([f"  runner: {runner}"] if runner else []) + ([f"  max_parallel_tasks: {cap}"] if cap else [])
         if planning:
             with open(self.ws_dir / "flowy.yaml", "a") as f:
