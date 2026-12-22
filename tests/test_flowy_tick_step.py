@@ -395,6 +395,16 @@ class StepTest(Fixture, unittest.TestCase):
         subject = git(self.wt, "log", "-1", "--format=%s").stdout
         self.assertTrue(subject.startswith("test"), subject)
         self.assertIn("add tests for Demo step", subject)
+        self.set_task(flow={"attempt": 4, "step": "commit", "open": [], "pr_round": {"round": 1, "only": []}})
+        (self.wt / "src" / "app.py").write_text("X = 4\n")
+        count = int(git(self.wt, "rev-list", "--count", "HEAD").stdout)
+        self.assertEqual(self.result("commit")[0], "committed")
+        subject = git(self.wt, "log", "-1", "--format=%s").stdout
+        self.assertTrue(subject.startswith("fix"), subject)
+        self.assertIn("address review comments (round 1)", subject)
+        self.assertEqual(int(git(self.wt, "rev-list", "--count", "HEAD").stdout), count + 1)
+        self.assertEqual(self.result("commit")[0], "committed")  # nothing changed: no second commit
+        self.assertEqual(int(git(self.wt, "rev-list", "--count", "HEAD").stdout), count + 1)
 
     def test_ship_repeated(self):
         self.make_worktree()
@@ -403,6 +413,17 @@ class StepTest(Fixture, unittest.TestCase):
         for _ in range(2):
             kind, data = self.result("ship")
             self.assertEqual((kind, int(data["pr"])), ("shipped", 7))
+        self.assertEqual(len(self.lines("created")), 1)
+        self.assertEqual(git(self.origin, "rev-parse", BRANCH).stdout, git(self.wt, "rev-parse", "HEAD").stdout)
+        self.set_task(pr="7", flow={"attempt": 4, "step": "ship", "open": [], "pr": 7,
+                                    "pr_round": {"round": 1, "only": []}})
+        (self.wt / "src" / "app.py").write_text("X = 5\n")
+        git(self.wt, "add", "-A")
+        git(self.wt, "commit", "-q", "-m", "round fix")
+        kind, data = self.result("ship")
+        self.assertEqual((kind, int(data["pr"])), ("shipped", 7))
+        calls = [json.loads(line) for line in self.lines("gh.log")]
+        self.assertFalse([c for c in calls if c[:2] in (["pr", "edit"], ["pr", "ready"])], calls)
         self.assertEqual(len(self.lines("created")), 1)
         self.assertEqual(git(self.origin, "rev-parse", BRANCH).stdout, git(self.wt, "rev-parse", "HEAD").stdout)
 
@@ -466,6 +487,31 @@ class StepTest(Fixture, unittest.TestCase):
         result = (self.task / "result.md").read_text()
         self.assertIn("Status: DONE", result)
         self.assertIn("PR: #", result.replace("\u200b", ""))
+
+    def test_final_resets_approved(self):
+        self.final_setup()
+        self.set_task(pr="7", flow={"attempt": 4, "step": "final", "open": [], "pr": 7,
+                                    "pr_round": {"round": 1, "only": []}})
+        replies = self.task / "pr" / "replies.json"
+        replies.parent.mkdir(exist_ok=True)
+        replies.write_text(json.dumps([{"id": "t1", "kind": "thread", "reply_to": 5, "body": "done", "approved": True},
+                                       {"id": "t2", "kind": "comment", "body": "", "approved": True}]))
+        (self.wt / "stray_file.txt").write_text("left by the fixer\n")
+        kind, data = self.result("final")
+        self.assertEqual(kind, "blocked")
+        self.assertIn("stray_file.txt", data["text"])
+        self.assertTrue(all(r["approved"] for r in json.loads(replies.read_text())), "blocked: replies untouched")
+        (self.wt / "stray_file.txt").unlink()
+        kind, data = self.result("final")  # the fixer left no round file
+        self.assertEqual(kind, "blocked")
+        self.assertIn("round-1.md", data["text"])
+        self.assertTrue(all(r["approved"] for r in json.loads(replies.read_text())), "blocked: replies untouched")
+        (self.task / "pr" / "round-1.md").write_text("what the round did\n")
+        self.assertEqual(self.result("final"), ("final-checked", {"ok": True}))
+        rows = json.loads(replies.read_text())
+        self.assertEqual([r["id"] for r in rows], ["t1", "t2"])
+        self.assertEqual([r["approved"] for r in rows], [False, False])
+        self.assertEqual(rows[0]["body"], "done")
 
     def test_final_out_of_plan(self):
         self.final_setup("extra_file.txt")

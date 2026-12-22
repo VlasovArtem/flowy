@@ -18,6 +18,7 @@
 #   tick <feature>               advance every task of the feature that has an active flow (bin/flowy-tick)
 #   tick <feature> --task <n>    start or continue task n on the tick
 #   tick <feature> --wait <n>    wait for the flow of task n to end or ask
+#   tick <feature> --pr-round <n> [--only C1,C3] [--escalate]   run a PR round of task n's finished flow
 #   runtime      agterm | harness: where companions run. FLOWY_RUNTIME, then flowy.yaml `runtime`
 #                (auto | agterm | harness, default auto); auto = agterm when agtermctl is on PATH
 #                and this shell is inside agterm (AGTERM_ENABLED=1), else harness (docs/harness-mode.md)
@@ -105,5 +106,5 @@ case ${1:-} in
   version) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_version.py" version "$@" ;;
   upgrade-notes) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_version.py" upgrade-notes "$@" ;;
   automation) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-automation" "$@" ;;
-  *) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

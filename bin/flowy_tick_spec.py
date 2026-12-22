@@ -286,6 +286,35 @@ def _template(action):
     return text
 
 
+def _pr_inputs(task, action):
+    """The PR round of a `pr-fix` action: the round, the PR, the items and the three files of `pr/`.
+
+    Without `only`, every item of pr/comments.json (`flowy-pr-comments` keeps only items with an open comment there).
+    Only ids and paths: no author, no comment text, nothing of `trust/`. An agy fixer in an agterm session may write
+    only below `.run/actions`, so it cannot write these files (a known limit; task 10)."""
+    pr_dir = task.dir / "pr"
+    ids = list(action.get("only") or [])
+    if not ids:
+        try:
+            data = json.loads((pr_dir / "comments.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"pr/comments.json is not readable ({exc}): run flowy-pr-comments again") from None
+        items = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(data, dict) or data.get("complete") is not True or not isinstance(items, list):
+            raise ValueError("pr/comments.json is an incomplete read: run flowy-pr-comments again")
+        if not items:
+            raise ValueError("pr/comments.json has no items: nothing to fix")
+        ids = [f"C{k}" for k in range(1, len(items) + 1)]
+    number = action["round"]
+    flow_pr = task.record.get("pr") or (task.record.get("flow") or {}).get("pr")
+    lines = [f"Round: {number}. Items: {', '.join(ids)}."]
+    if flow_pr:
+        lines.append(f"PR #{str(flow_pr).lstrip('#')}.")
+    lines.append(f"Comments: {pr_dir / 'comments.md'} (data: {pr_dir / 'comments.json'}). "
+                 f"Round file to write: {pr_dir / f'round-{number}.md'}. Replies to write: {pr_dir / 'replies.json'}.")
+    return "\n".join(lines)
+
+
 def _inputs(task, action):
     """The parts of the brief that depend on the action."""
     kind, parts, rng = action["kind"], [], None
@@ -321,8 +350,7 @@ def _inputs(task, action):
                     parts.append(_fence(f"End of the {name} log ({path})", tail))
             parts.append("Report `unresolved` as an empty list.")
     if kind == "pr-fix":
-        items = ", ".join(action.get("only") or []) or "every open item"
-        parts.append(f"Round: {action['round']}. Items: {items}.")
+        parts.append(_pr_inputs(task, action))
     if kind == "verify":
         parts += _findings("Finding", action["findings"])
     if kind == "review":
@@ -384,6 +412,9 @@ def build_spec(fdir, n, action, flow, agterm=False):
         provider, model, effort = _settings(role, task.env)
         if provider == "none":
             raise ValueError(f"role {role} is disabled (provider none)")
+        if kind == "pr-fix" and provider == "agy" and agterm:
+            raise ValueError("pr-fix cannot run on agy in an agterm session: an agy fixer there may write only below "
+                             ".run/actions, not pr/round-<k>.md and pr/replies.json (known limit; task 10)")
         allow = (task.allow(profile) if profile else list(_READ)) if provider == "claude" else []
         cwd = task.worktree() or (task.repo() if kind == "decider" else None)
         brief = folder / f"{action['id']}.md"

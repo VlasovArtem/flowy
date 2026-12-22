@@ -21,6 +21,12 @@
       it still runs.
   flowy-tick <feature> --run <n> <action>
       `flowy-action run` with the spec of the action, then a pass.
+  flowy-tick <feature> --pr-round <n> [--only C1,C3] [--escalate]
+      A PR round of the finished flow of task n (ADR 0041): checks the task, the flow and pr/comments.json (a complete
+      read, not older than the last pr/round-*.md; `C<k>` is the k-th item), fast-forwards the clean worktree to
+      origin, resets `approved` in pr/replies.json, stores the plan hash, `flowy-state flow-pr-round`, then a pass.
+      The cap does not refuse it; a running round counts against the cap for automatic starts. Refused (exit 1)
+      when FLOWY_RESULT is set.
 
 The workspace is `flowy ws features`: FLOWY_WS or the cwd's. Exit 1: a closed or released feature, a task
 that could not be advanced or recovered (the others still are), a refused `--task` (the reason is on stderr; it
@@ -33,7 +39,7 @@ sys.dont_write_bytecode = True
 BIN = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))  # python3 -I does not add it
 import flowy_events, flowy_evidence, flowy_schedule, flowy_schedule_inputs, flowy_tick_report, flowy_tick_spec  # noqa: E402
-from flowy_actions import ActionError, action_dir, action_folders, launcher_alive, start_time, state_lock, write_atomic  # noqa: E402
+from flowy_actions import ActionError, action_dir, alive, action_folders, launcher_alive, start_time, state_lock, write_atomic  # noqa: E402
 from flowy_events import one_line  # noqa: E402
 
 CHILDREN = []  # the runners this process started
@@ -854,13 +860,194 @@ def wait_task(fdir, n):
     return 0 if stopped(task, flow) else 124
 
 
+ONLY_RE = re.compile(r"C[0-9]+(,C[0-9]+)*")
+ROUND_FILE = re.compile(r"round-[0-9]+\.md")
+GIT_TIMEOUT = 120
+
+
+def round_items(task_dir, only, pr=None):
+    """(round number, item ids) of the next PR round of the task folder; raises TickError to refuse.
+
+    The ids are those of `--only` (checked against the items of pr/comments.json: `C<k>` is the k-th item, as
+    `flowy-pr-comments` numbers them), else all of them. The round is 1 + the round files. pr/comments.json must be a
+    complete read of the pull request `pr` (when given) that is not older than the last round file."""
+    folder = pathlib.Path(task_dir) / "pr"
+    path = folder / "comments.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        modified = path.stat().st_mtime
+    except FileNotFoundError:
+        raise TickError(f"no pr/comments.json in {task_dir}: run flowy-pr-comments first") from None
+    except (OSError, ValueError) as exc:
+        raise TickError(f"pr/comments.json is not readable ({exc}): run flowy-pr-comments again") from None
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or data.get("complete") is not True or not isinstance(items, list):
+        raise TickError("pr/comments.json is an incomplete read: run flowy-pr-comments again")
+    if pr is not None and str(data.get("pr")) != str(pr):
+        raise TickError(f"pr/comments.json is of PR {data.get('pr')}, the task has PR {pr}: "
+                        "run flowy-pr-comments again")
+    if not items:
+        raise TickError("pr/comments.json has no open items: nothing to fix")
+    rounds = [p for p in folder.iterdir() if ROUND_FILE.fullmatch(p.name) and p.is_file()]
+    try:
+        if rounds and max(p.stat().st_mtime for p in rounds) > modified:
+            raise TickError("pr/comments.json is older than the last round file: run flowy-pr-comments again")
+    except OSError as exc:
+        raise TickError(f"pr/ cannot be read: {exc}") from None
+    if only is None:
+        ids = [f"C{k}" for k in range(1, len(items) + 1)]
+    else:
+        if not ONLY_RE.fullmatch(only):
+            raise TickError("--only must be comma separated ids like C1,C3")
+        ids = only.split(",")
+        missing = [i for i in ids if not 1 <= int(i[1:]) <= len(items)]
+        if missing:
+            raise TickError(f"--only: no such item {', '.join(missing)} (pr/comments.json has {len(items)})")
+    return 1 + len(rounds), ids
+
+
+def git_in(worktree, *args):
+    try:
+        return subprocess.run(["git", "-C", str(worktree), *args], capture_output=True, text=True,
+                              timeout=GIT_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise TickError(f"git {args[0]} in {worktree}: {exc}") from None
+
+
+def update_worktree(worktree, branch):
+    """Fast-forward the clean worktree to origin/<branch>; raises TickError to refuse, with HEAD unchanged."""
+    if not worktree or not os.path.isdir(worktree):
+        raise TickError(f"the worktree is missing: {worktree}")
+    if not branch or branch.startswith("-"):
+        raise TickError(f"the branch of the task is not usable: {branch!r}")
+    head = git_in(worktree, "rev-parse", "--abbrev-ref", "HEAD")
+    if head.returncode or head.stdout.strip() != branch:
+        raise TickError(f"the worktree {worktree} is not on branch {branch}")
+    dirty = git_in(worktree, "status", "--porcelain", "-uall")
+    if dirty.returncode:
+        raise TickError(f"git status in {worktree}: {one_line(dirty.stderr)}")
+    if dirty.stdout.strip():
+        files = ", ".join(line[3:] for line in dirty.stdout.splitlines()[:5])
+        raise TickError(f"the worktree {worktree} has uncommitted changes: {files}")
+    fetch = git_in(worktree, "fetch", "origin")  # the base too: the checks of the round read it
+    if fetch.returncode:
+        raise TickError(f"git fetch origin failed: {one_line(fetch.stderr)}")
+    merge = git_in(worktree, "merge", "--ff-only", "--no-overwrite-ignore", f"refs/remotes/origin/{branch}")
+    if merge.returncode:
+        raise TickError(f"the worktree {worktree} cannot fast-forward to origin/{branch}: {one_line(merge.stderr)}")
+
+
+def check_agent():
+    if os.environ.get("FLOWY_RESULT"):
+        raise TickError("FLOWY_RESULT is set: a PR round is started by the developer, not by an agent")
+
+
+def check_round(fdir, n):
+    """Refuse a PR round that must not run; returns (task, the replies of pr/replies.json or None). Reads only."""
+    check_agent()
+    task = read_state(fdir).get("tasks", {}).get(n)
+    if task is None:
+        raise TickError(f"task {n} is not registered")
+    if task.get("stage") in ("merged", "released", "closed"):
+        raise TickError(f"task {n} is {task['stage']}")
+    if task.get("stage") == "failed" and flowy_schedule.CLOSED_NOTE_RE.fullmatch(str(task.get("note") or "")):
+        raise TickError(f"task {n} is closed: its pull request was closed unmerged")
+    if not flowy_schedule.is_tick_task(task, "model"):
+        raise TickError(f"task {n} is not a tick task: a PR round runs on the tick")
+    flow = flowy_events.active_flow(task)
+    if flow is None:
+        raise TickError(f"task {n} has no active flow")
+    if flow.get("step") != "done":
+        raise TickError(f"the flow of task {n} is {flow.get('step')}, not done")
+    if not flow.get("pr"):
+        raise TickError(f"the flow of task {n} has no pull request")
+    try:
+        with state_lock(fdir):  # claims are made under this lock
+            busy = alive(fdir / "tasks" / n)
+    except ActionError as exc:
+        raise TickError(f"the state lock: {exc}") from None
+    if busy:
+        raise TickError(f"action {busy} still has a live launcher or process: run recover first")
+    replies = fdir / "tasks" / n / "pr" / "replies.json"
+    try:
+        rows = json.loads(replies.read_text(encoding="utf-8"))
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+            raise ValueError("not a list of replies")
+    except FileNotFoundError:
+        rows = None
+    except (OSError, ValueError) as exc:
+        raise TickError(f"pr/replies.json is not readable: {exc}") from None
+    return task, rows
+
+
+def start_round(fdir, n, only, escalate):
+    """`--pr-round`: check and prepare the PR round of task n, start it, then a pass; returns the exit status."""
+    (fdir / ".run").mkdir(exist_ok=True)
+    try:
+        take_round(fdir, n, only, escalate)
+    except TickError:
+        if (fdir / ".run" / "tick.again").exists():  # a caller left its pass to us while we held the lock
+            tick(fdir)
+        raise
+    return tick(fdir)
+
+
+def take_round(fdir, n, only, escalate):
+    """Check and prepare the round of task n, then start its flow.
+
+    Everything that can refuse comes before the first write; the worktree is brought to origin before the lock."""
+    check_agent()
+    sync_feature(fdir)  # a merged or closed PR must reach the state first
+    task, _ = check_round(fdir, n)
+    task_dir = fdir / "tasks" / n
+    round_items(task_dir, only, flowy_events.active_flow(task).get("pr"))
+    update_worktree(task.get("worktree") and os.path.expanduser(task["worktree"]), task.get("branch"))
+    with open(fdir / ".run" / "tick.lock", "a") as lock:
+        lock_tick(lock)
+        task, rows = check_round(fdir, n)  # again: the flow may have changed while the worktree was updated
+        number, ids = round_items(task_dir, only, flowy_events.active_flow(task).get("pr"))
+        try:
+            plan = (task_dir / "0_plan.md").read_bytes()
+        except OSError as exc:
+            raise TickError(f"task {n}: no plan: {exc}") from None
+        if rows is not None:  # a reply is posted only after the developer approved it: never an earlier approval
+            write_atomic(task_dir / "pr" / "replies.json",
+                         json.dumps([{**row, "approved": False} for row in rows], indent=1) + "\n")
+        must_state(fdir, n, "task", n, f"plan_hash={hashlib.sha256(plan).hexdigest()}")
+        args = ["flow-pr-round", n, "--round", str(number)]
+        if only is not None:
+            args += ["--only", ",".join(ids)]
+        must_state(fdir, n, *args, *(["--escalate"] if escalate else []))
+
+
+def parse_round(argv):
+    """(task, only, escalate) of `<feature> --pr-round <n> [--only C1,C3] [--escalate]`, else None."""
+    if len(argv) < 3 or argv[1] != "--pr-round" or not re.fullmatch(r"[0-9]+", argv[2]):
+        return None
+    only, escalate, rest = None, False, argv[3:]
+    while rest:
+        flag = rest.pop(0)
+        if flag == "--escalate" and not escalate:
+            escalate = True
+        elif flag == "--only" and only is None and rest:
+            only = rest.pop(0)
+        else:
+            return None
+    return argv[2], only, escalate
+
+
 def main(argv):
     modes = {"--task": start_task, "--wait": wait_task}
-    if not (len(argv) == 1 or len(argv) == 3 and argv[1] in modes or len(argv) == 4 and argv[1] == "--run"):
-        print("usage: flowy-tick <feature> [--task <n> | --wait <n> | --run <n> <action>]", file=sys.stderr)
+    pr_round = parse_round(argv)
+    if not (pr_round or len(argv) == 1 or len(argv) == 3 and argv[1] in modes
+            or len(argv) == 4 and argv[1] == "--run"):
+        print("usage: flowy-tick <feature> [--task <n> | --wait <n> | --run <n> <action> | "
+              "--pr-round <n> [--only C1,C3] [--escalate]]", file=sys.stderr)
         return 2
     try:
         fdir = find_feature(argv[0])
+        if pr_round:
+            return start_round(fdir, *pr_round)
         if len(argv) == 3:
             return modes[argv[1]](fdir, argv[2])
         return tick(fdir, sync=True) if len(argv) == 1 else run_action(fdir, argv[2], argv[3])
