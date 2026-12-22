@@ -757,7 +757,9 @@ def queued_reason(fdir, n):
     try:
         check_start(fdir, n, schedule_inputs(fdir))
     except TickError as exc:
-        return str(exc)
+        reason = str(exc)
+        # the caller's line already names the task: "task 3 depends on ..." reads "depends on ..." after it
+        return reason.removeprefix(f"task {n} ") or "waiting"
     return "waiting"
 
 

@@ -238,6 +238,7 @@ class RequestTest(tick_case.TickCase):
             r = self.run_tick("--task", "6")
             self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
             self.assertIn(f"task 6: request {rid} is queued: ", r.stderr)
+            self.assertNotIn("queued: task 6", r.stderr)  # the task is named once
             self.assertEqual(self.request_status(rid), "open")
             self.assertFalse(self.tstate(6).get("attempt"), self.tstate(6))
         with self.subTest("the pass fails"):
