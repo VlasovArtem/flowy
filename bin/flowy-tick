@@ -598,6 +598,11 @@ def take_task(fdir, n):
         begin_flow(fdir, n, check_start(fdir, n, inputs))
 
 
+def dev_note(text):
+    """Stub: the start request's text as a fenced data block (task 5)."""
+    return ""
+
+
 def begin_flow(fdir, n, flow):
     """Under the tick lock, after the checks: start the flow of task n, or continue its stopped `flow`.
 
