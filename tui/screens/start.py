@@ -48,7 +48,7 @@ class StartDialog(ConfirmDialog):
             lines.append(f"Choose {verb.lower()} anyway to run it now.")
             lines.append("")
         lines.append("The board records a request; the orchestrator, a headless coordinator or `flowy tick` "
-                     "runs the task. A tick task cannot skip its dependencies.")
+                     "runs the task. A tick task waits for its dependencies unless you start it anyway.")
         super().__init__(f"{verb} task #{n}", lines, f"{verb} anyway" if self.unmet else verb)
         self._text = Input(id="text", placeholder="optional text appended to the request")
         # a continue stays in the folder that holds the work

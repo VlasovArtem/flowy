@@ -356,7 +356,7 @@ class UnreadableRunnerScreenTest(TickScreenCase):
                         await open_task(pilot, "2")
                         await pilot.press("s")
                         await settle(pilot)
-                        pilot.app.screen.query_one("#confirm").press()
+                        self.assertNotEqual(screen_name(pilot.app), "StartDialog", "no dialog opens")
                     else:
                         await open_feature(pilot)
                         await highlight(pilot, "t:2")

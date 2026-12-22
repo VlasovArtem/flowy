@@ -123,9 +123,41 @@ def run_tick(features: list[dict], run=subprocess.run, timeout: int = 60) -> Tic
                 result.warnings.append(f"PR list truncated at {PR_LIMIT} ({repo})")
             for st in group:
                 _sync_feature(st, path, timeout, result)
+                _trigger_pass(st, result)
     finally:
         agterm.remove_tmpdir(tmpdir)
     return result
+
+
+def _has_tick_work(st: dict) -> bool:
+    """Whether a pass could have work: a tick task, or a new task that the workspace's runner may make one."""
+    return any(t.get("runner") == "tick" or (t.get("stage") == "todo" and not t.get("runner") and not t.get("attempt"))
+               for t in (st.get("tasks") or {}).values() if isinstance(t, dict))
+
+
+def _trigger_pass(st: dict, result: TickResult) -> None:
+    """After the sync: start a detached pass when the dry run of `claim-next` has work (picks, requests, needs).
+
+    Runs in the sync worker thread. The pass starts tasks, never the board."""
+    if st.get("stage") in HIDDEN_STAGES or not _has_tick_work(st):
+        return
+    name = st["_dir"].name
+    try:
+        done = agterm.run_flowy_state(st["_dir"], "claim-next", "--dry-run", timeout=20)
+        if done.returncode != 0:
+            result.failures.append(f"{name}: claim-next: {_reason(done)}")
+            return
+        work = json.loads(done.stdout)
+        if not any(work.get(key) for key in ("picks", "requests", "needs")):
+            return
+    except subprocess.TimeoutExpired:
+        result.failures.append(f"{name}: claim-next: timeout")
+        return
+    except (OSError, ValueError, AttributeError) as e:
+        result.failures.append(f"{name}: claim-next: {e}")
+        return
+    if error := agterm.trigger_tick(st):
+        result.failures.append(f"{name}: tick not started: {error}")
 
 
 def _sync_feature(st: dict, path: str, timeout: int, result: TickResult) -> None:

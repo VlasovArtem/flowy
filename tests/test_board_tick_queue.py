@@ -261,6 +261,7 @@ class QueueTest(TickScreenCase):
         holder.wait(timeout=tick_case.WAIT)
         self.assertEqual(result, [("information", "")])
         self.assertEqual(f.tstate(2).get("attempt"), 1)
+        f.until(lambda: f.agents(2), "the branch agent of task 2")
         self.assertEqual(f.agents(2).count("branch"), 1, f.agents(2))
         state = json.loads((f.feature / "state.json").read_text())
         self.assertEqual([r["status"] for r in state["requests"] if r["id"] == rid], ["done"])
