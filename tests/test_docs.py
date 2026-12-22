@@ -336,6 +336,9 @@ class DocsTest(unittest.TestCase):
         self.assertIn("Merged task PR", step1)
         self.assertLess(para.index("Plan-only session"), para.index("flowy-pr-post"))
         self.assertLess(para.index("--planner"), para.index("flowy-pr-post"))
+        for needle in ("Leave out steps 1.3 and 1.5", "never switch branch", "AskUserQuestion"):
+            self.assertIn(needle, para)
+        self.assertLess(para.index("AskUserQuestion"), para.index("request add-task"))
 
     def test_docs_pr_fixer_model_path_kept(self):
         text = (ROOT / "skills" / "flowy-pr-fixer" / "SKILL.md").read_text()

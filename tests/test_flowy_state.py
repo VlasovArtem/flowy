@@ -962,6 +962,13 @@ class StateTest(unittest.TestCase):
             self.assertEqual(r.returncode, 1, r.stderr)
             self.assertEqual(self.raw_state(), before)
             self.assertFalse((sub / ".run").exists() and list((sub / ".run").glob("plan-*")))
+        with self.subTest("marker not writable"):
+            sub = fresh()
+            (sub / ".run").write_text("not a folder")
+            before = self.raw_state()
+            r = ask("--planner", "S1:P1")
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertEqual(self.raw_state(), before)
         with self.subTest("outside agterm"):
             sub = fresh()
             before = self.raw_state()

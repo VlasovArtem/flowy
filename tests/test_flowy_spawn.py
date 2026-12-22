@@ -249,6 +249,12 @@ exit 7
             self.assertIn(kept, allowed["fixer"])
         self.assertNotIn(f"Bash(mkdir {features}/*)", allowed["coordinator"])
         self.assertIn("Bash(mkdir *)", allowed["coordinator"])
+        with self.subTest("ws features prints nothing"):
+            r = self.spawn("--headless", "--dry-run", "--name", "feat#1", "--step", "pr-fix", "--model", "claude-sonnet-5-5",
+                           "--profile", "fixer", "--brief", str(self.brief), extra_env={"FAKE_FEATURES": ""})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            line = next(l for l in r.stdout.splitlines() if "allowedTools" in l)
+            self.assertNotIn("Bash(mkdir", line.replace("\\", ""))
 
     def test_headless_dry_run(self):
         marker = self.base / "should-not-exist"
