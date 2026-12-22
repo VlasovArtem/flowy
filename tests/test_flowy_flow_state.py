@@ -469,6 +469,7 @@ class FlowStateTest(EventCase):
                 self.assertEqual(self.snapshot(), before)
                 self.assertIn("tq-1-1", [n["id"] for n in self.state()["needs"]])
         for args in (["--done"], ["--done", "tq-1-1"], ["--done", "tq-1-1", "--check", raw],
+                     ["--done", "tq-1-1", "--check"], ["--done", "--check", raw],
                      ["--check", "--done", "tq-1-1", raw], ["--done", "bad id!", raw]):
             with self.subTest(args=args):
                 before = self.snapshot()

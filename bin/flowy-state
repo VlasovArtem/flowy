@@ -1901,7 +1901,7 @@ def main():
         print(__doc__, file=sys.stderr)
         sys.exit(2)
     cmd, args = rest[0], rest[1:]
-    if cmd not in ALLOWED_IN_ACTIONS and os.environ.get("FLOWY_RESULT"):
+    if os.environ.get("FLOWY_RESULT") and (cmd not in ALLOWED_IN_ACTIONS or (cmd == "event" and "--done" in args)):
         print(f"flowy-state: {cmd}: refused inside an action (FLOWY_RESULT is set): report the result instead",
               file=sys.stderr)
         sys.exit(1)
@@ -2145,7 +2145,7 @@ def main():
             if done:
                 if len(args) != 3:
                     die(usage)
-                if not ID_RE.fullmatch(args[1]) or ".." in args[1]:
+                if not ID_RE.fullmatch(args[1]) or ".." in args[1] or {"--check", "--done"} & set(args[1:]):
                     die(usage)
             elif len(args) != 1 + check or "--done" in args:
                 die(usage)
