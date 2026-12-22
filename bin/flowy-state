@@ -65,15 +65,16 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                same lock (used by the tick to record an answer)
   event --check '<json>'                       the same checks, prints `valid` (or `duplicate <id>` when one is
                                                already logged) and appends nothing
-  flow-start <n> --config <json>               start the flow of a task at a new attempt, prints the
+  flow-start <n> --config <json> [--done task-<n>]  start the flow of a task at a new attempt, prints the
                                                actions (docs/runtime.md, Scripted flow)
   decide <n>                                   apply the oldest unhandled 1.1 event to the flow, prints the
                                                new actions; prints nothing when there is none
-  flow-continue <n>                            start a new attempt from the stored flow, prints the pending
+  flow-continue <n> [--done task-<n>]           start a new attempt from the stored flow, prints the pending
                                                actions; exit 1 while an action process is alive or an event
                                                is not decided (docs/runtime.md, Recovery and continue)
                                                flow-start and flow-continue close the open start and retry
-                                               requests of the task in the same write
+                                               requests of the task in the same write; --done removes that
+                                               need in the same write
   flow-pr-round <n> --round <k> [--only C1,C3] [--escalate]
                                                start a PR round: a new attempt of the finished flow (step done,
                                                a PR, a tick task) that begins with pr-fix; closes the open
@@ -663,7 +664,22 @@ def repair_decision_line(cmd, fdir, n, flow, events):
             refuse_flow(cmd, f"decision line not written: {e}")
 
 
-def flow_start(fdir, st, n, raw_config):
+def close_need(st, need_id):
+    """Remove the need `need_id` (if any) from the state: part of the write of a successful flow start."""
+    if need_id:
+        st["needs"] = [x for x in st.get("needs") or [] if x.get("id") != need_id]
+
+
+def parse_done_arg(rest, n, usage):
+    """The optional trailing `--done task-<n>` of flow-start/flow-continue: the id, or None; a usage error (exit 2)."""
+    if not rest:
+        return None
+    if len(rest) != 2 or rest[0] != "--done" or rest[1] != f"task-{n}":
+        die(usage)
+    return rest[1]
+
+
+def flow_start(fdir, st, n, raw_config, done=None):
     """`flow-start`: store a new flow and its first action; returns (actions, decision line)."""
     try:
         task = open_task(st, n)
@@ -697,6 +713,7 @@ def flow_start(fdir, st, n, raw_config):
     flow["last"] = {"event": event["id"], "step": flow["step"], "actions": [a["id"] for a in actions]}
     task.update(attempt=old + 1, flow=flow, updated=now())
     close_task_requests(st, n)
+    close_need(st, done)
     return actions, decision_line(n, flow)
 
 
@@ -749,7 +766,7 @@ def decide_next(fdir, st, n):
     return actions, decision_line(n, new)
 
 
-def flow_continue(fdir, st, n):
+def flow_continue(fdir, st, n, done=None):
     """`flow-continue`: the stored flow as a new attempt; returns (actions, decision line)."""
     def refuse(reason):
         refuse_flow("flow-continue", reason)
@@ -795,6 +812,7 @@ def flow_continue(fdir, st, n):
     new["last"] = {"event": event_id, "step": new["step"], "actions": [a["id"] for a in actions]}
     task.update(attempt=attempt + 1, flow=new, updated=now())
     close_task_requests(st, n)
+    close_need(st, done)
     return actions, decision_line(n, new)
 
 
@@ -2160,14 +2178,18 @@ def main():
                 return  # only the log changes: state.json is not written
             st["needs"] = [x for x in st["needs"] if x["id"] != args[1]]
         elif cmd == "flow-start":
-            if len(args) != 3 or args[1] != "--config":
-                die("flow-start <n> --config <json>")
-            actions, line = flow_start(fdir, st, args[0], args[2])
+            usage = "flow-start <n> --config <json> [--done task-<n>]"
+            if len(args) < 3 or args[1] != "--config":
+                die(usage)
+            done_id = parse_done_arg(args[3:], args[0], usage)
+            actions, line = flow_start(fdir, st, args[0], args[2], done=done_id)
             out = json.dumps(actions)
         elif cmd == "flow-continue":
-            if len(args) != 1:
-                die("flow-continue <n>")
-            actions, line = flow_continue(fdir, st, args[0])
+            usage = "flow-continue <n> [--done task-<n>]"
+            if not args:
+                die(usage)
+            done_id = parse_done_arg(args[1:], args[0], usage)
+            actions, line = flow_continue(fdir, st, args[0], done=done_id)
             out = json.dumps(actions)
         elif cmd == "flow-pr-round":
             actions, line = flow_pr_round(fdir, st, args)

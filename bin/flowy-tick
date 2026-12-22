@@ -15,7 +15,8 @@
       `close task <m>` closes the task with its PR and issue) and `budget`; any other answer asks again.
   flowy-tick <feature> --task <n>
       Start task n on the tick (`planning.runner: tick`), or continue its stopped flow; then a pass. Refused while
-      the cap is reached.
+      the cap is reached. With an open start or retry request of the task, runs the feature pass and reports that
+      request's outcome.
   flowy-tick <feature> --wait <n>
       A pass, then wait (FLOWY_WAIT seconds, 270) for the flow of task n to end or to ask; prints it. Exit 124:
       it still runs.
@@ -376,12 +377,16 @@ def sync_feature(fdir):
         feature_log(fdir, f"sync: {f'exit {r.returncode}: ' if r.returncode else ''}{problem}")
 
 
+CLAIM_ERRORS = []  # the failures of `claim-next` in this process, for `--task`
+
+
 def claim_next(fdir):
     """`flowy-state claim-next`: the picks to start ({task, mode, request, attempt}); none, with a line in the
     log, when it fails."""
     r = state(fdir, "claim-next")
     if r.returncode:
         feature_log(fdir, f"claim-next: {one_line(r.stderr) or f'exit {r.returncode}'}")
+        CLAIM_ERRORS.append(one_line(r.stderr) or f"claim-next: exit {r.returncode}")
         return []
     try:
         picks = json.loads(r.stdout)
@@ -706,25 +711,72 @@ def check_start(fdir, n, inputs):
     return flow
 
 
+def open_request(current, n):
+    """The first open start or retry request of task n, or None."""
+    return next((r for r in current.get("requests") or []
+                 if r.get("status") == "open" and r.get("kind") in flowy_schedule.REQUEST_KINDS
+                 and str((r.get("payload") or {}).get("task")) == n), None)
+
+
 def start_task(fdir, n):
-    """`--task`: start or continue task n; returns the exit status."""
+    """`--task`: start or continue task n; returns the exit status.
+
+    With an open start or retry request of the task, runs the feature pass and reports that request's outcome."""
     folder = fdir / ".run"
     folder.mkdir(exist_ok=True)
     try:
-        take_task(fdir, n)
+        handed = take_task(fdir, n)
     except TickError:
         if (folder / "tick.again").exists():  # a caller left its pass to us while we held the lock
             tick(fdir)
         raise
-    return tick(fdir)
+    if handed is None:
+        return tick(fdir)
+    rid, before = handed
+    CLAIM_ERRORS.clear()
+    status = tick(fdir)  # the lock is released: the pass takes it itself
+    current = read_state(fdir)
+    request = next((r for r in current.get("requests") or [] if r.get("id") == rid), {})
+    task = current.get("tasks", {}).get(n) or {}
+    if request.get("status") == "open":
+        if status:
+            raise TickError(f"task {n}: {CLAIM_ERRORS[-1] if CLAIM_ERRORS else f'the pass failed (exit {status})'}"
+                            f"; request {rid} stays open")
+        raise TickError(f"task {n}: request {rid} is queued: {queued_reason(fdir, n)}")
+    note = task.get("note") or ""
+    grew = (task.get("attempt") or 0) > before
+    if not grew and note.startswith("start refused: "):
+        raise TickError(f"task {n}: {note}")
+    if not grew and not flowy_events.active_flow(task):
+        raise TickError(f"task {n}: request {rid} was closed without a start")
+    return status
+
+
+def queued_reason(fdir, n):
+    """Why the open request of task n waits: the scheduling rule that holds it back (as `check_start`), else "waiting"."""
+    try:
+        check_start(fdir, n, schedule_inputs(fdir))
+    except TickError as exc:
+        reason = str(exc)
+        # the caller's line already names the task: "task 3 depends on ..." reads "depends on ..." after it
+        return reason.removeprefix(f"task {n} ") or "waiting"
+    return "waiting"
 
 
 def take_task(fdir, n):
-    """Under the tick lock, check task n and start or continue its flow."""
+    """Under the tick lock, check task n and start or continue its flow.
+
+    With an open start or retry request of the task, nothing is started: returns (request id, attempt) so that the
+    pass answers it; else None."""
     inputs = schedule_inputs(fdir)
     with open(fdir / ".run" / "tick.lock", "a") as lock:
         lock_tick(lock)
+        current = read_state(fdir)
+        request = open_request(current, n)
+        if request is not None:
+            return request["id"], (current.get("tasks", {}).get(n) or {}).get("attempt") or 0
         begin_flow(fdir, n, check_start(fdir, n, inputs))
+    return None
 
 
 def dev_note(text):
@@ -779,7 +831,7 @@ def begin_flow(fdir, n, flow, text="", request=False):
 
     Shared by `--task` and the picks of `claim-next`; raises TickError when it cannot be started. `text`: the start
     request's text. `request`: the flow comes from a start request; only then is an open need `task-<n>` closed
-    (callers of `--task` close it themselves). Order: checks, text into the plan, plan hash, the need `task-<n>`, flow-start or flow-continue;
+    (callers of `--task` close it themselves). Order: checks, text into the plan, plan hash, flow-start or flow-continue (which closes the need `task-<n>` in its write);
     every step before the last may run twice."""
     plan_path = fdir / "tasks" / n / "0_plan.md"
     try:
@@ -807,12 +859,11 @@ def begin_flow(fdir, n, flow, text="", request=False):
     else:
         must_state(fdir, n, "task", n, "runner=tick", plan_hash)
     hook("hashed")
-    if request and any(need.get("id") == f"task-{n}" for need in read_state(fdir).get("needs") or []):
-        must_state(fdir, n, "done", f"task-{n}")
+    extra = ["--done", f"task-{n}"] if request else []  # the start closes the need in its own write
     if flow:
-        must_state(fdir, n, "flow-continue", n)
+        must_state(fdir, n, "flow-continue", n, *extra)
     else:
-        must_state(fdir, n, "flow-start", n, "--config", json.dumps(config))
+        must_state(fdir, n, "flow-start", n, "--config", json.dumps(config), *extra)
     hook("started")
 
 

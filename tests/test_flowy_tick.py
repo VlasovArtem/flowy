@@ -361,6 +361,7 @@ class TickTest(Fixture, unittest.TestCase):
         self.state("task", "2", "stage=pr-review")
         self.state("task", "3", "depends=2")
         self.refused_unchanged("--task", "3", says=("depend",))
+        self.assertEqual(json.loads((self.feature / "state.json").read_text()).get("requests", []), [])
         for stage in ("merged", "released"):
             with self.subTest(stage):
                 self.todo()

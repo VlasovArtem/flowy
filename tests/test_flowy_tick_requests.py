@@ -10,7 +10,9 @@ import importlib.util
 import json
 import os
 import signal
+import subprocess
 import sys
+import time
 import unittest
 
 from tests import tick_case
@@ -125,12 +127,157 @@ class RequestTest(tick_case.TickCase):
         self.state("need", "other", "stays")
         rid = self.request("retry", task=2)
         self.tick()
-        needs = json.loads((self.feature / "state.json").read_text())["needs"]
+        state = json.loads((self.feature / "state.json").read_text())  # one read: need and attempt are one write
+        needs = state["needs"]
         self.assertEqual([n["id"] for n in needs if n["id"] in ("task-2", "other")], ["other"])
-        task = self.tstate(2)
+        task = state["tasks"]["2"]
         self.assertEqual(task.get("attempt"), 2, task)  # continued, not restarted
         self.assertEqual(self.request_status(rid), "done")
         self.assertNotIn("Developer note", self.plan(2))  # a retry carries no text
+
+    def needs(self):
+        return [n["id"] for n in json.loads((self.feature / "state.json").read_text())["needs"]]
+
+    def test_start_request_closes_task_need(self):
+        self.waits_then_stops()
+        self.add_task(2)
+        self.state("need", "task-2", "start it")
+        rid = self.request("start-task", task=2)
+        self.tick()
+        self.assertEqual(self.tstate(2).get("attempt"), 1, self.tstate(2))
+        self.assertNotIn("task-2", self.needs())
+        self.assertEqual(self.request_status(rid), "done")
+
+    def test_refused_continue_keeps_task_need(self):
+        self.stopped_task(2)
+        self.state("need", "task-2", "blocked: look at it")
+        rid = self.request("retry", task=2)
+        attempt = self.tstate(2).get("attempt")
+        e = {"v": "1.1", "id": "late-1", "feature": self.feature.name, "task": "2", "attempt": attempt,
+             "type": "blocked", "producer": {"role": "script"}, "ts": "2026-12-19T10:00:00",
+             "action": f"t2-a{attempt}-late", "data": {"text": "late"}}
+        self.hold("hashed")  # after recover and decide, before the start: an event arrives now
+        p = self.start_tick()
+        self.reached("hashed")
+        with open(self.feature / "events.jsonl", "a") as log:
+            log.write(json.dumps(e) + "\n")
+        (self.hook / "hashed.go").write_text("")
+        p.wait(timeout=tick_case.WAIT)
+        task = self.tstate(2)
+        self.assertTrue(task.get("note", "").startswith("start refused: "), task)
+        self.assertEqual(self.request_status(rid), "done")
+        self.assertEqual(task.get("attempt"), attempt, task)
+        self.assertIn("task-2", self.needs())
+
+    def test_refused_start_keeps_task_need(self):
+        self.waits_then_stops()
+        self.add_task(2)
+        self.state("need", "task-2", "start it")
+        folder = self.feature / "tasks" / "2" / ".run" / "actions" / "x"
+        folder.mkdir(parents=True)
+        claim = folder / "claim.json"
+        claim.write_text("{}")
+        rid = self.request("start-task", task=2)
+        with open(claim) as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.tick()
+            task = self.tstate(2)
+            self.assertTrue(task.get("note", "").startswith("start refused: "), task)
+            self.assertEqual(self.request_status(rid), "done")
+            self.assertFalse(task.get("attempt"), task)
+            self.assertIn("task-2", self.needs())
+
+    # --- `--task` with an open request hands it to the pass (ADR 0040)
+
+    def run_tick(self, *args):
+        """`flowy tick` that may exit with any status."""
+        return subprocess.run(self.command(*args), cwd=self.repo, env=self.env, capture_output=True, text=True,
+                              timeout=tick_case.WAIT)
+
+    def held_claim(self, n):
+        """An action folder of task n whose claim lock is held: the caller keeps the returned file open."""
+        folder = self.feature / "tasks" / str(n) / ".run" / "actions" / "x"
+        folder.mkdir(parents=True)
+        (folder / "claim.json").write_text("{}")
+        held = open(folder / "claim.json")
+        self.addCleanup(held.close)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        return held
+
+    def lock_free(self):
+        with open(self.feature / ".run" / "tick.lock", "a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            return True
+
+    def test_task_with_open_request_runs_the_pass(self):
+        self.waits_then_stops()
+        self.agterm(cap=5)
+        self.stopped_task(3)
+        with self.subTest("retry continues"):
+            rid = self.request("retry", task=3)
+            self.tick("--task", "3")
+            self.assertEqual(self.request_status(rid), "done")
+            self.assertEqual(self.tstate(3).get("attempt"), 2, self.tstate(3))
+        with self.subTest("refused start"):
+            self.until(lambda: not self.running() and self.lock_free(), "the runner and pass of (a) to end")
+            self.add_task(4)
+            self.held_claim(4)
+            rid = self.request("start-task", task=4)
+            r = self.run_tick("--task", "4")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("task 4: start refused: ", r.stderr)
+            self.assertEqual(self.request_status(rid), "done")
+            self.assertFalse(self.tstate(4).get("attempt"), self.tstate(4))
+        with self.subTest("queued behind a dependency"):
+            self.add_task(5, stage="pr-review")
+            self.add_task(6, depends=(5,))
+            rid = self.request("start-task", task=6)
+            r = self.run_tick("--task", "6")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn(f"task 6: request {rid} is queued: ", r.stderr)
+            self.assertNotIn("queued: task 6", r.stderr)  # the task is named once
+            self.assertEqual(self.request_status(rid), "open")
+            self.assertFalse(self.tstate(6).get("attempt"), self.tstate(6))
+        with self.subTest("the pass fails"):
+            self.configure(cap="not-a-number")
+            self.add_task(7)
+            rid = self.request("start-task", task=7)
+            r = self.run_tick("--task", "7")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertTrue(r.stderr.strip(), "the pass's error line")
+            self.assertNotIn("not implemented", r.stderr)
+            self.assertEqual(self.request_status(rid), "open")
+            self.assertFalse(self.tstate(7).get("attempt"), self.tstate(7))
+
+    def test_task_and_pass_race_one_attempt(self):
+        self.waits_then_stops()
+        self.agterm(cap=5)
+        with self.subTest("the pass holds the lock first"):
+            self.add_task(3)
+            rid = self.request("start-task", task=3)
+            self.hold("hashed")
+            p = self.start_tick()
+            self.reached("hashed")  # the pass holds the tick lock, the request is claimed
+            q = subprocess.Popen(self.command("--task", "3"), cwd=self.repo, env=self.env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True, start_new_session=True)
+            self.procs.append(q)
+            time.sleep(0.5)  # --task waits for the lock
+            (self.hook / "hashed.go").write_text("")
+            p.wait(timeout=tick_case.WAIT)
+            out, err = q.communicate(timeout=tick_case.WAIT)
+            self.assertEqual(q.returncode, 1, out + err)
+            self.assertIn("already running", err)
+            self.assertEqual(self.request_status(rid), "done")
+            self.assertEqual(self.tstate(3).get("attempt"), 1, self.tstate(3))
+        with self.subTest("--task takes the lock first"):
+            self.add_task(4)
+            rid = self.request("start-task", task=4)
+            self.tick("--task", "4")
+            self.assertEqual(self.request_status(rid), "done")
+            self.assertEqual(self.tstate(4).get("attempt"), 1, self.tstate(4))
 
     # --- a tick that dies
 

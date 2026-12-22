@@ -66,6 +66,9 @@ class ParseScopeTest(unittest.TestCase):
                 self.assertEqual(rows, {})
                 self.assertTrue(errors)
         self.assertEqual(flowy_scope.parse_scope(f"## Files \t\n{other}"), ({"other.py": "new"}, []))
+        with self.subTest("fenced Files heading before the real one"):
+            text = f"```\n## Files\n{other}```\n\n{plan('a.py')}"
+            self.assertEqual(flowy_scope.parse_scope(text), ({"a.py": "new"}, []))
 
     def test_missing_or_empty_table_is_an_error(self):
         for name, text in (("empty plan", ""), ("no section", "# Task\n"), ("no table", "## Files\nnone\n"),
@@ -75,6 +78,55 @@ class ParseScopeTest(unittest.TestCase):
                 rows, errors = flowy_scope.parse_scope(text)
                 self.assertEqual(rows, {})
                 self.assertTrue(errors)
+
+
+class SectionTest(unittest.TestCase):
+    TABLE = "| File | Kind |\n|---|---|\n| a.py | new |\n"
+
+    def fenced(self, opener="```", closer="```"):
+        return f"## Files\n{self.TABLE}{opener}\n## Tests first\n{self.TABLE}{closer}\n"
+
+    def test_fenced_heading_is_not_a_section(self):
+        for name, opener, closer in (("backtick", "```", "```"), ("tilde", "~~~", "~~~"),
+                                     ("info string", "```markdown", "```"), ("tilde info", "~~~md", "~~~")):
+            with self.subTest(name):
+                self.assertEqual(flowy_scope.section(self.fenced(opener, closer), "Tests first"), "")
+
+    def test_fence_does_not_end_section(self):
+        text = self.fenced()
+        body = flowy_scope.section(text, "Files", exact=True)
+        self.assertEqual(body, text[len("## Files\n"):])
+        for part in (self.TABLE, "```\n", "## Tests first\n"):
+            self.assertIn(part, body)
+
+    def test_heading_after_closed_fence(self):
+        text = self.fenced() + "## Tests first\nreal body\n"
+        self.assertEqual(flowy_scope.section(text, "Tests first"), "real body\n")
+        self.assertEqual(flowy_scope.section(text, "Files", exact=True), text[len("## Files\n"):text.index("## Tests first\nreal")])
+
+    def test_fence_rules(self):
+        # (name, text before the probe heading, whether `## Probe` is found as a heading)
+        cases = [
+            ("unclosed fence runs to the end", "```\ntext\n", False),
+            ("tilde line inside a backtick fence does not close", "```\n~~~\n", False),
+            ("4-backtick opener not closed by 3", "````\n```\n", False),
+            ("4-backtick opener closed by 4", "````\n````\n", True),
+            ("longer closer closes", "```\n`````\n", True),
+            ("closer with trailing text does not close", "```\n``` text\n", False),
+            ("closer with trailing spaces closes", "```\n```  \n", True),
+            ("opener indented 4 spaces is not a fence", "    ```\n", True),
+            ("opener indented 3 spaces is a fence", "   ```\n", False),
+            ("closer indented 3 spaces closes", "```\n   ```\n", True),
+            ("closer indented 4 spaces does not close", "```\n    ```\n", False),
+            ("backtick info string with a backtick is not a fence", "```a`b\n", True),
+            ("tilde info string with a backtick is a fence", "~~~a`b\n", False),
+            ("list item fence is not a fence", "- ```\n", True),
+            ("blockquote fence is not a fence", "> ```\n", True),
+        ]
+        for name, before, found in cases:
+            with self.subTest(name):
+                text = f"## Head\n{before}## Probe\nbody\n"
+                self.assertEqual(flowy_scope.section(text, "Probe"), "body\n" if found else "")
 
 
 if __name__ == "__main__":
