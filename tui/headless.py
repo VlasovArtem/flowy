@@ -20,6 +20,7 @@ import flowy_events  # noqa: E402
 
 DEAD = "exited without status, see coordinator.log"
 CLOSED_NOTE_RE = re.compile(r"PR #\S+ closed unmerged")  # the note `flowy-state sync` writes
+WAIT_LIMIT, WAIT_STEP = 30, 0.5  # seconds: how long, and how often, a tick start looks for its request to close
 
 
 def run_dir(task_dir: pathlib.Path) -> pathlib.Path:
