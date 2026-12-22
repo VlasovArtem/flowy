@@ -473,6 +473,8 @@ class TickTest(Fixture, unittest.TestCase):
             seen.append((flowy_events.action_event_id("3", 1, continuation, "answered"), answer))
             self.state("answer", f"tq-3-{k}", answer)
             self.tick()
+            self.assertNotIn(f"tq-3-{k}", [n["id"] for n in self.needs()])
+            self.assertIn(seen[-1][0], [e["id"] for e in self.events("answered")])
         self.ended("done")
         self.assertEqual(self.needs(), [])
         self.assertEqual([(e["id"], e["data"]["answer"]) for e in self.events("answered")], seen)
