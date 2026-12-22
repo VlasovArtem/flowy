@@ -479,6 +479,19 @@ class DeliverTest(unittest.TestCase):
                     self.assertEqual(len(states), 1, states)
                     self.assertFalse(self.run_dir.exists(), "no brief for a timeout")
 
+    def test_deliver_timeout_at_recorded_orchestrator_forms(self):
+        alias = {"CONV-1": session("S1")}  # the conversation alias of session S1
+        cases = [("alias record", "conv-1", alias), ("SID:PANE record", "S1:p0", snapshot("S1"))]
+        for name, record, live in cases:
+            with self.subTest(name):
+                shutil.rmtree(self.run_dir, ignore_errors=True)
+                st = self.state(record, since=3600)
+                run = FakeRun(send_timeout={"S1"})
+                self.assertIs(self.deliver(st, run, live, to="S9:p1"), False)
+                self.assertEqual(len(run.argvs(MSG)), 1, run.argvs(MSG))
+                self.assertEqual(run.argvs(SPAWN), [])
+                self.assertEqual(run.argvs(STATE)[-1], self.state_argv("answer", "q1", "--failed", "timeout"))
+
     def test_polled_answer_replaces_dead_orchestrator(self):
         tick_ids = ("tq-3-1", "dep-4", "budget")
         cases = [  # name, orchestrator, since, snapshot, complete, need changes, spawns

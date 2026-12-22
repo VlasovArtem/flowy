@@ -317,7 +317,7 @@ class WaitAnyTest(Base):
     def test_wait_any_lists_until_done(self):
         r1, r2 = self.request("r1", age=30), self.request("r2", "revise-plan", 30)
         r2["payload"] = {"text": "change it"}
-        q1 = self.polled("q1", "blue", task=2, to="S1")
+        q1 = self.polled("q1", "blue", task="2", to="S1")  # as `need --task 2` stores it
         self.seed([q1], [r1, r2], {"2": {"stage": "implementation", "runner": "tick"}})
         before = (self.dir / "state.json").read_bytes()
         expected = [{"kind": "answer", "id": "q1", "task": 2, "answer": "blue"},
@@ -339,6 +339,23 @@ class WaitAnyTest(Base):
                 r = self.st("wait", *args)
                 self.assertEqual((r.returncode, r.stdout), (2, ""), r.stderr)
                 self.assertIn("wait --any [--timeout <seconds 1-3600>]", r.stderr)
+
+    def test_wait_any_shows_a_new_answer_during_the_wait(self):
+        self.seed([self.polled("h1", "x", to="S9:left")], [])
+        self.marker("r9", "S9")
+        calls = []
+
+        def sleep(_):  # a new answer is written while the wait runs
+            calls.append(1)
+            if len(calls) == 2:
+                st = self.state()
+                st["needs"].append(self.polled("n1", "new"))
+                self.write_state(st)
+        with mock.patch.object(self.module.time, "sleep", side_effect=sleep):
+            code, out, fetch = self.run_any("--any", "--timeout", "30", live={"S9": ("S9", None)})
+        self.assertEqual((code, self.ids(out)), (0, ["n1"]))
+        self.assertGreaterEqual(len(calls), 2)
+        self.assertEqual(fetch.call_count, 1, "the listing is fetched once across iterations")
 
     def test_wait_any_leaves_out(self):
         live = {"S9": ("S9", None), "C2": ("C2", None)}

@@ -416,7 +416,9 @@ def _route(st: dict, text: str, to: str | None, kind: str, ref: str, live: dict[
     """Hand text to the asker, the orchestrator or a new session; "" on success, else why not."""
     ws = st["_ws"]
     orch = st.get("orchestrator") or {}
-    orch_sid = str(orch["session"]).upper() if orch.get("session") else None
+    orch_address = (_target(f"{orch['session']}:{orch.get('pane') or ''}", live, complete, recent_orchestrator(st))
+                    if orch.get("session") else None)
+    orch_sid = orch_address.partition(":")[0].upper() if orch_address else None
     tried: set[str] = set()  # a session is tried once, whatever address names it
 
     def attempt(address: str | None) -> str | None:
@@ -435,8 +437,7 @@ def _route(st: dict, text: str, to: str | None, kind: str, ref: str, live: dict[
         if outcome in ("", "timeout"):
             return outcome
     if orch.get("session"):
-        outcome = attempt(_target(f"{orch['session']}:{orch.get('pane') or ''}", live, complete,
-                                  recent_orchestrator(st)))
+        outcome = attempt(orch_address)
         if outcome in ("", "timeout"):
             return outcome
     try:
@@ -498,8 +499,7 @@ def revive(st: dict, need: dict, *, live: dict[str, dict], complete: bool, run=s
         orch = st.get("orchestrator") or {}
         if to and _target(to, live, complete) is not None:
             return ""
-        if orch.get("session") and _target(f"{orch['session']}:{orch.get('pane') or ''}", live, complete,
-                                           recent_orchestrator(st)) is not None:
+        if tries_orchestrator(st, live, complete):
             return ""
         try:
             brief = _write_brief(st, need["answer"], "answer", nid)

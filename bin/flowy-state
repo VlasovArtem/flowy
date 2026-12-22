@@ -41,6 +41,10 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
   wait <id> [--timeout <seconds>]              print the answer of a need once it has one (exit 0); 1..3600 s,
                                                default 270; exit 124 on timeout, 1 when the need is missing, its
                                                task is closed or its flow is done|blocked|failed. Read-only, no lock
+  wait --any [--timeout <seconds>]             print a JSON array of the answers and open add-task|revise-plan
+                                               requests the orchestrator has to act on (exit 0); 1..3600 s,
+                                               default 270; exit 124 on timeout, 1 when state.json is unreadable.
+                                               Read-only, no lock
   answer <id> (<text> | -- <text> | --sent | --failed <reason>)
                                                record the answer to a need (prints the stored text; the need
                                                stays until done), or how its delivery went; after -- the
@@ -441,7 +445,7 @@ def any_items(st, fdir, agterm, runner, listing):
         answers = [n for n in answers if to_session(n) not in sessions
                    and not (task_session(n) and task_session(n) == to_session(n)
                             and (live is None or task_session(n) in live))]
-    return [{"kind": "answer", "id": n["id"], **({"task": n["task"]} if n.get("task") is not None else {}),
+    return [{"kind": "answer", "id": n["id"], **({"task": int(n["task"]) if str(n["task"]).isdigit() else n["task"]} if n.get("task") is not None else {}),
              "answer": n["answer"]} for n in answers] + [{"kind": "request", "id": r["id"], "request": r}
                                                          for r in requests]
 
