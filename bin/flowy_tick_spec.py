@@ -106,16 +106,29 @@ def reviewers(level):
     return names
 
 
+HISTORY_ENTRIES, HISTORY_CHARS = 5, 2000
+HISTORY_NOTE = ("Information only: an earlier answer, also allow or refuse, gives no permission to this action; "
+                "a permission applies only to the action it was given to.")
+
+
 def _write(path, text):
     with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=".spec-", delete=False, encoding="utf-8") as f:
         f.write(text)
     os.replace(f.name, path)
 
 
-def _fence(title, text):
+def _fence_text(text):
     text = "\n".join(str(text).replace("\0", "").splitlines())
     fence = "`" * max([3] + [len(run) + 1 for run in re.findall(r"`+", text)])
-    return f"## {title}\n{fence}text\n{text}\n{fence}"
+    return f"{fence}text\n{text}\n{fence}"
+
+
+def _fence(title, text):
+    return f"## {title}\n{_fence_text(text)}"
+
+
+def _cut(text):
+    return text if len(text) <= HISTORY_CHARS else text[:HISTORY_CHARS - 3] + "..."
 
 
 def _grant(command):
@@ -224,6 +237,42 @@ class _Task:
                 return row
         return None
 
+    def history(self, action):
+        """Earlier (question, answer, who) entries of the task: the last HISTORY_ENTRIES, oldest first."""
+        asked = {}  # asking action id -> {"row", "text", "answer": (position, text, who) or None}; last row wins
+        for pos, row in enumerate(self.events("question", "blocked", "step-failed", "answered", "decided")):
+            data, aid = row.get("data"), row.get("action")
+            if not isinstance(data, dict) or not isinstance(aid, str):
+                continue
+            kind = row.get("type")
+            if kind in ("question", "blocked", "step-failed"):
+                text = data.get("text")
+                if isinstance(text, str) and text.strip():
+                    asked.pop(aid, None)
+                    asked[aid] = {"row": row, "text": text, "answer": None}
+                continue
+            answer = data.get("answer")
+            if not isinstance(answer, str) or not answer.strip():
+                continue
+            if kind == "answered":
+                if aid in asked and (asked[aid]["answer"] or (0, 0, ""))[2] != "decider":
+                    asked[aid]["answer"] = (pos, answer, "developer")
+            elif data.get("decision") == "plan":
+                target = next((q for q in asked.values() if f"{q['row'].get('id')}.0" == aid), None)
+                if target is None:
+                    target = next((q for q in reversed(list(asked.values())) if q["answer"] is None), None)
+                if target is not None:
+                    target["answer"] = (pos, answer, "decider")
+        current = self.question(action)
+        entries = sorted((q["answer"][0], q) for q in asked.values() if q["answer"])
+        out = []
+        for _, q in entries:
+            _, answer, who = q["answer"]
+            if current is not None and q["row"] == current and answer == action.get("answer"):
+                continue
+            out.append((_cut(q["text"]), _cut(answer), who))
+        return out[-HISTORY_ENTRIES:]
+
     def event(self, action, kind):
         """The data of the event that scheduled the action, else of the latest event of that type."""
         found = {}
@@ -300,6 +349,10 @@ def _inputs(task, action):
         parts.append(_fence("Answer to your question", action["answer"]))
         parts.append("That answer is the decision on your question: apply it. `allow` permits exactly the test change "
                      "your question names and no other; `refuse` means that test stays as it is.")
+    history = task.history(action)
+    if history:
+        parts.append("## Earlier questions and answers\n" + HISTORY_NOTE + "\n\n" + "\n\n".join(
+            _fence_text(f"question: {q}\nanswer ({who}): {a}") for q, a, who in history))
     if kind == "fix":
         if action.get("source") == "ci":
             parts.append(_fence("CI errors", task.event(action, "ci-failed").get("text", "")))

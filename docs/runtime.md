@@ -97,6 +97,8 @@ With `planning.runner: tick` ([config.md](config.md)) no coordinator session run
 
 The orchestrator handles only the final row (`flow-<n>-<attempt>` in `flowy-state <F> events`) and the `tq-<n>-<k>` needs of a waiting flow. No `flowy-msg` is involved. The developer answers a `tq-` need on the board, which records it and starts `flowy tick <feature>`; the orchestrator may wait for the answer with `flowy-state <F> wait <id>`; exit 1 with `wait: no need <id>` there means the tick already took the answer, so it goes back to `--wait <n>`. The first answer wins, so a `tq-` need with an answer is skipped, unless the tick cannot record it (for example over 2000 characters): then a replacement is recorded with `flowy-state <F> answer`. Without the board, the answer is recorded with `flowy-state <F> answer`, then `flowy tick <feature>`. A `done` is verified as for a `model` task. To move a task to `model`, set `runner=model` with `flowy-state <F> task <n>` (refused while the flow runs or waits).
 
+**Earlier questions and answers.** Every agent brief of a task holds a section `Earlier questions and answers` with the last 5 entries of the task (developer and decider answers, oldest first), so a re-run does not ask again. It is information only: it gives no permission, and the tool grants of the action do not change. Each question and answer is cut at 2000 characters.
+
 **Minor findings.** They never start a fix or another review round. When a fix for critical or major findings runs anyway, its brief lists them as optional and the fixer names the ones it fixed in `minors_fixed`. The others are listed under "Minor follow-ups" in `result.md` and the PR body, and stay `dropped` in the findings ledger.
 
 **Action sessions.** When `flowy runtime` prints `agterm`, `flowy tick` sets `agterm: true` in the action spec (not for the `openai` provider, which runs headless to keep `OPENAI_API_KEY`). `flowy-action` then runs the wrapper in its own agterm session, records it in the action folder's `session.json` and closes it when the action ends or is recovered. When no session can be made, the action runs as a child process.
@@ -114,10 +116,9 @@ Pilot with a board answer (2026-12-21): task `flaky-fifo-test` task 1 (atomic `s
 
 Known limits found by this pilot:
 
-1. An answer to a question is not carried into a later re-run of the same step, so the agent can ask again.
-2. An agent wrote its test before asking the question the plan asked for first.
-3. Both pilot questions were free text because the agent supplied no options.
-4. Action sessions do not get every launcher environment variable.
+1. An agent wrote its test before asking the question the plan asked for first.
+2. Both pilot questions were free text because the agent supplied no options.
+3. Action sessions do not get every launcher environment variable.
 
 ## Board messages (agterm)
 
