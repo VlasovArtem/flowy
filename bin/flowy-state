@@ -394,6 +394,11 @@ def wait_need(path, args):
         time.sleep(min(1, max(0.0, deadline - time.monotonic())))
 
 
+def wait_any(fdir, path, args):
+    """`wait --any`: print the answers and requests waiting for the orchestrator (stub: not implemented)."""
+    die("wait --any: not implemented")
+
+
 def is_task(st, n):
     return type(n) is int and str(n) in st.get("tasks", {})
 
@@ -1945,7 +1950,10 @@ def main():
         print(out)
         sys.exit(0 if trusted else 1)
     if cmd == "wait":  # read-only, polls without the lock
-        wait_need(path, args)  # a missing state.json is retried there
+        if args[:1] == ["--any"]:
+            wait_any(fdir, path, args)
+        else:
+            wait_need(path, args)  # a missing state.json is retried there
         return
     if cmd == "events":  # read-only too
         if args not in ([], ["--all"]):

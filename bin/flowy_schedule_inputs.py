@@ -45,15 +45,20 @@ def runner(fdir):
     return _setting(fdir, "planning.runner") or "model"
 
 
+def runtime(fdir):
+    """`flowy runtime` stripped; `harness` on any error."""
+    result = _flowy(fdir, "runtime")
+    return result.stdout.strip() if not result.returncode else "harness"
+
+
 def cap(fdir):
     """The effective cap: 1 unless the runtime is agterm (any error of `flowy runtime` is `harness`), else
     planning.max_parallel_tasks. An invalid value raises ValueError; a `flowy ws` that fails raises InputError."""
-    result = _flowy(fdir, "runtime")
-    runtime = result.stdout.strip() if not result.returncode else "harness"
+    kind = runtime(fdir)
     value = _setting(fdir, flowy_schedule.CAP_KEY)
     if value is not None and re.fullmatch(r"-?\d+", value):
         value = int(value)
-    return flowy_schedule.parse_cap(value, runtime)
+    return flowy_schedule.parse_cap(value, kind)
 
 
 def graph(fdir, state):
@@ -107,6 +112,11 @@ def fetch_live_sessions():
         return {**aliases, **live}
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired):
         return None
+
+
+def live_planners(fdir, live):
+    """{rid: session} of the live plan-only sessions of the feature (stub: not implemented)."""
+    return {}
 
 
 def coordinator_running(fdir, n, session, live):

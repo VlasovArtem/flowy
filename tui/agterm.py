@@ -461,3 +461,8 @@ def deliver(st: dict, text: str, *, need_id: str | None = None, to: str | None =
             outcome = ["--failed", error] if error else ["--sent"]
             _try(lambda: run_flowy_state(fdir, "answer", need_id, *outcome, run=run))
     return not error
+
+
+def revive(st: dict, need: dict, *, live: dict[str, dict], complete: bool, run=subprocess.run) -> str:
+    """Start an orchestrator for a polled answer when its asker and the orchestrator are gone (stub: not implemented)."""
+    return ""

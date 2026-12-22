@@ -329,6 +329,27 @@ class DocsTest(unittest.TestCase):
         for needle in ("`implementer` subagent", "flowy-spawn", "flowy-msg read"):
             self.assertIn(needle, rest)
 
+    def test_docs_tick_orchestrator_waits(self):
+        flat = lambda text: " ".join(text.split())
+        text = SKILL.read_text()
+        asking = flat(text[text.index("**Asking the developer.**"):text.index("\n- **", text.index("**Asking the developer.**") + 5)])
+        step5 = flat(text[text.index("## 5. Run the tasks"):text.index("## 6. Report")])
+        for part, name in ((asking, "Asking the developer"), (step5, "step 5")):
+            for needle in ("flowy-state $F wait --any --timeout 3600",
+                           "FLOWY_WAIT=3600 ~/git/flowy/bin/flowy tick <feature> --wait"):
+                self.assertIn(needle, part, name)
+        self.assertIn("`--poll`", asking)
+        self.assertIn("all tick tasks", asking)
+        self.assertIn("flowy-msg", asking)
+        for needle in ("refused", "event-done", "nothing to wait for"):
+            self.assertIn(needle, step5)
+        runtime = flat((ROOT / "docs" / "runtime.md").read_text())
+        tick = runtime[runtime.index("## Tick"):runtime.index("## Board messages")]
+        board = runtime[runtime.index("## Board messages"):runtime.index("## Task worktrees")]
+        self.assertIn("wait --any", tick)
+        self.assertIn("failed: timeout", board)
+        self.assertIn("result refused", runtime)
+
 
 class BoardSkillTest(unittest.TestCase):
     """Task 11: under agterm the skills wait on the board (ADR 0017)."""
@@ -827,7 +848,6 @@ class TrustBoundariesDocsTest(unittest.TestCase):
         self.assertIn("not implemented", head.lower())
         self.assertIn("(adr/0026-agent-trust-boundaries-and-role-permissions.md)", head)
         self.assertTrue((TRUST.parent / "adr" / "0026-agent-trust-boundaries-and-role-permissions.md").exists())
-
 
 
 if __name__ == "__main__":

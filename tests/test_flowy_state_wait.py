@@ -1,5 +1,6 @@
 """bin/flowy-state wait and need --poll: polled answers, first answer wins, the wait loop (run as a subprocess)."""
 import contextlib
+import datetime
 import importlib.machinery
 import importlib.util
 import io
@@ -255,6 +256,139 @@ class PollTest(Base):
         self.ok("answer", "q1", "first")
         self.ok("answer", "q1", "second")
         self.assertEqual(self.need("q1")["answer"], "second")
+
+
+def ago(seconds):
+    return (datetime.datetime.now() - datetime.timedelta(seconds=seconds)).isoformat(timespec="seconds")
+
+
+class WaitAnyTest(Base):
+    """wait --any: the answers and requests the orchestrator of a tick feature has to act on, read from state.json."""
+
+    def setUp(self):
+        super().setUp()
+        self.module = load_state()
+        self.init()
+
+    def seed(self, needs=(), requests=(), tasks=None):
+        st = self.state()
+        st["needs"], st["requests"] = list(needs), list(requests)
+        st["tasks"] = tasks or {}
+        self.write_state(st)
+
+    def polled(self, nid, answer="x", **extra):
+        return {"id": nid, "text": "t?", "reply": "board", "poll": True, "since": ago(60), "answer": answer, **extra}
+
+    def request(self, rid, kind="add-task", age=60, status="open"):
+        return {"id": rid, "kind": kind, "payload": {"title": "T", "what": "W", "depends_on": []}, "status": status,
+                "since": ago(age)}
+
+    def marker(self, rid, text, age=0):
+        path = self.dir / ".run" / f"plan-{rid}.session"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text + "\n")
+        if age:
+            os.utime(path, (time.time() - age, time.time() - age))
+
+    def run_any(self, *args, runtime="agterm", runner="model", live=None):
+        """(exit code, stdout, fetch mock) of wait_any in process; code 0 when it returns."""
+        inputs = self.module.flowy_schedule_inputs
+        out, code = io.StringIO(), 0
+        with mock.patch.object(inputs, "fetch_live_sessions", return_value=live) as fetch, \
+                mock.patch.object(inputs, "runtime", return_value=runtime), \
+                mock.patch.object(inputs, "runner", return_value=runner), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                self.module.wait_any(self.dir, self.dir / "state.json", list(args))
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue(), fetch
+
+    def items(self, out):
+        try:
+            return json.loads(out)
+        except ValueError:
+            return f"not JSON: {out!r}"
+
+    def ids(self, out):
+        items = self.items(out)
+        return [i["id"] for i in items] if isinstance(items, list) else items
+
+    def test_wait_any_lists_until_done(self):
+        r1, r2 = self.request("r1", age=30), self.request("r2", "revise-plan", 30)
+        r2["payload"] = {"text": "change it"}
+        q1 = self.polled("q1", "blue", task=2, to="S1")
+        self.seed([q1], [r1, r2], {"2": {"stage": "implementation", "runner": "tick"}})
+        before = (self.dir / "state.json").read_bytes()
+        expected = [{"kind": "answer", "id": "q1", "task": 2, "answer": "blue"},
+                    {"kind": "request", "id": "r1", "request": r1},
+                    {"kind": "request", "id": "r2", "request": r2}]
+        for _ in range(2):
+            code, out, _ = self.run_any("--any", "--timeout", "5", runtime="harness")
+            self.assertEqual((code, self.items(out)), (0, expected))
+        self.assertEqual((self.dir / "state.json").read_bytes(), before, "wait --any writes nothing")
+        self.ok("done", "q1")
+        self.ok("request-done", "r1")
+        code, out, _ = self.run_any("--any", "--timeout", "5", runtime="harness")
+        self.assertEqual((code, self.ids(out)), (0, ["r2"]))
+        self.ok("request-done", "r2")
+        code, out, _ = self.run_any("--any", "--timeout", "1", runtime="harness")
+        self.assertEqual((code, out), (124, ""))
+        for args in (("--any", "--timeout", "0"), ("--any", "q1"), ("--any", "--timeout", "3601")):
+            with self.subTest(args=args):
+                r = self.st("wait", *args)
+                self.assertEqual((r.returncode, r.stdout), (2, ""), r.stderr)
+                self.assertIn("wait --any [--timeout <seconds 1-3600>]", r.stderr)
+
+    def test_wait_any_leaves_out(self):
+        live = {"S9": ("S9", None), "C2": ("C2", None)}
+        control = self.polled("c1")
+        tick = {"runner": "tick", "stage": "todo"}
+        cases = [  # name, needs, requests, tasks, markers {rid: (text, age)}, runtime, listing, listed ids, fetches
+            ("tq", [self.polled("tq-3-1")], [], {}, {}, "agterm", live, [], 0),
+            ("budget", [self.polled("budget")], [], {}, {}, "agterm", live, [], 0),
+            ("dep of a tick task", [self.polled("dep-4")], [], {"4": tick}, {}, "agterm", live, [], 0),
+            ("dep of a model task", [self.polled("dep-5")], [], {"5": {"stage": "todo", "runner": "model"}}, {},
+             "agterm", live, ["dep-5"], 0),
+            ("no board reply", [{**self.polled("n1"), "reply": None}], [], {}, {}, "agterm", live, [], 0),
+            ("unanswered", [{k: v for k, v in self.polled("n2").items() if k != "answer"}], [], {}, {}, "agterm",
+             live, [], 0),
+            ("start-task", [], [self.request("r1", "start-task")], {}, {}, "agterm", live, [], 0),
+            ("fresh add-task", [], [self.request("r1", age=5)], {}, {}, "agterm", live, [], 0),
+            ("done request", [], [self.request("r1", status="done")], {}, {}, "agterm", live, [], 0),
+            ("live planner", [], [self.request("r3")], {}, {"r3": ("S9", 0)}, "agterm", live, [], 1),
+            ("need to the planner", [self.polled("n3", to="S9:left")], [self.request("r3")], {},
+             {"r3": ("S9", 0)}, "agterm", live, [], 1),
+            ("pending 30 s", [], [self.request("r3")], {}, {"r3": ("pending", 30)}, "agterm", live, [], 0),
+            ("pending 200 s", [], [self.request("r3")], {}, {"r3": ("pending", 200)}, "agterm", live, ["r3"], 0),
+            ("planner gone", [], [self.request("r3")], {}, {"r3": ("S9", 0)}, "agterm", {"OTHER": ("OTHER", None)},
+             ["r3"], 1),
+            ("planner address", [], [self.request("r3")], {}, {"r3": ("S9:p1", 0)}, "agterm", live, [], 1),
+            ("unknown listing", [self.polled("n5", to="S9")], [self.request("r3")], {}, {"r3": ("S9", 0)},
+             "agterm", None, [], 1),
+            ("not agterm", [self.polled("n6", to="S9:left")], [self.request("r3")], {}, {"r3": ("S9", 0)},
+             "harness", live, ["n6", "r3"], 0),
+            ("task session live", [self.polled("n7", task=2, to="C2:left")], [],
+             {"2": {"stage": "implementation", "session": "C2", "runner": "model"}}, {}, "agterm", live, [], 1),
+            ("task session gone", [self.polled("n7", task=2, to="C2:left")], [],
+             {"2": {"stage": "implementation", "session": "C2", "runner": "model"}}, {}, "agterm",
+             {"S9": ("S9", None)}, ["n7"], 1),
+        ]
+        for name, needs, requests, tasks, markers, runtime, listing, listed, fetches in cases:
+            with self.subTest(name):
+                for old in (self.dir / ".run").glob("plan-*.session") if (self.dir / ".run").exists() else ():
+                    old.unlink()
+                self.seed([control, *needs], requests, tasks)
+                for rid, (text, age) in markers.items():
+                    self.marker(rid, text, age)
+                code, out, fetch = self.run_any("--any", "--timeout", "5", runtime=runtime, live=listing)
+                self.assertEqual(code, 0)
+                self.assertEqual(sorted(self.ids(out)), sorted(["c1", *listed]))
+                self.assertLessEqual(fetch.call_count, 1)
+                if not fetches:
+                    self.assertEqual(fetch.call_count, 0, "no item depends on a session")
+                if name == "planner address":
+                    self.assertEqual(self.module.flowy_schedule_inputs.live_planners(self.dir, live), {"r3": "S9"})
 
 
 if __name__ == "__main__":
