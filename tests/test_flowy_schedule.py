@@ -394,6 +394,18 @@ class NeedsRulesTest(unittest.TestCase):
         items = flowy_schedule.needs(st, {2: [1]}, "model", None)
         self.assertEqual(items, [{"id": "dep-3", "do": "close"}])
 
+    def test_started_task_without_runner_is_a_models_under_planning_tick(self):
+        for stage, step in (("todo", None), ("implementation", None), ("blocked", "blocked")):
+            with self.subTest(stage=stage):
+                st = state({1: task("closed", 1), 2: task(stage, 1, step=step)})
+                st["needs"] = [{"id": "dep-2", "text": "x", "answer": "drop dependency"}]
+                self.assertEqual(flowy_schedule.needs(st, {2: [1]}, "tick", None), [])
+
+    def test_closed_never_started_task_without_runner_still_closes_its_need(self):
+        st = state({1: task("closed", 1, "tick"), 2: task("closed")})
+        st["needs"] = [{"id": "dep-2", "text": "x"}]
+        self.assertEqual(flowy_schedule.needs(st, {2: [1]}, "tick", None), [{"id": "dep-2", "do": "close"}])
+
     def test_dependency_need_of_a_zero_padded_key_is_not_raised(self):
         st = state({1: task("closed")})
         st["tasks"]["02"] = task()
