@@ -50,11 +50,13 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                stays until done), or how its delivery went; after -- the
                                                argument is the text even if it is --sent or --failed
   done <id>                                    that thing is resolved
-  request <kind> <json>                        record a change request, prints its id (r<k>). Kinds:
+  request <kind> <json> [--planner ADDR]       record a change request, prints its id (r<k>). Kinds:
                                                add-task {"title","what","depends_on":[n,...]},
                                                revise-plan {"text"}, retry {"task":n} (failed, blocked or
                                                stalled task), start-task {"task":n,"force":bool,"text"?:str<=2000,"worktree"?:bool}
                                                (refused, exit 2, while another start-task request for the task is open)
+                                               --planner ADDR (add-task, agterm only): also writes the planner marker
+                                               .run/plan-<rid>.session; exit 3 "planner already running: <rid>"
   request-done <rid>                           mark a request done
   check-msg "<message>"                        the ADR 0017 trust rule: is this board message backed by
                                                state.json? Prints `<kind> <id>` (exit 0) or the reason
@@ -171,6 +173,7 @@ import flowy_cleanup  # noqa: E402
 import flowy_notify  # noqa: E402
 import flowy_actions  # noqa: E402
 import flowy_events  # noqa: E402
+import flowy_trust  # noqa: E402
 import flowy_feature_pr_state  # noqa: E402
 import flowy_flow  # noqa: E402
 import flowy_schedule  # noqa: E402
@@ -997,6 +1000,33 @@ def close_task_requests(st, n):
         if (r.get("status") == "open" and r.get("kind") in flowy_schedule.REQUEST_KINDS
                 and str((r.get("payload") or {}).get("task")) == str(n)):
             r["status"] = "done"
+
+
+def planner_running(fdir, st, live):
+    """The id of a request whose plan-only session runs (or may start: an add-task request under PENDING_SECONDS
+    old has no marker yet), or None. Reads only."""
+    for r in st.get("requests", []):  # before the marker scan: a marker published in between is then seen by it
+        if r.get("kind") != "add-task" or r.get("status") != "open":
+            continue
+        if (fdir / ".run" / f"plan-{r['id']}.session").exists():
+            continue
+        if _since_age(r.get("since")) < flowy_schedule_inputs.PENDING_SECONDS:
+            return r["id"]
+    found = flowy_schedule_inputs.live_planners(fdir, live)
+    if found:
+        return sorted(found, key=lambda r: (len(r), r))[0]
+    return None
+
+
+def write_planner_marker(fdir, rid, addr):
+    """`<fdir>/.run/plan-<rid>.session` holding `addr`, mode 0600 (exit 1 when it cannot be written)."""
+    path = fdir / ".run" / f"plan-{rid}.session"
+    try:
+        path.parent.mkdir(exist_ok=True)
+        flowy_trust.write_private(path, addr + "\n")
+    except OSError as e:
+        print(f"flowy-state: planner marker not written: {e}", file=sys.stderr)
+        sys.exit(1)
 
 
 def request_seen(task):
@@ -2065,6 +2095,22 @@ def main():
         if claim is None:
             print(dry_run_output({"picks": [], "close": [], "refuse": []}) if args else "[]")
             return
+    planner = live = None
+    if cmd == "request" and "--planner" in args:  # agtermctl runs before the lock, never under it
+        usage = "request <kind> <json> [--planner ADDR]"
+        i = args.index("--planner")
+        if i + 1 >= len(args):
+            die(usage)
+        planner, args = args[i + 1], args[:i] + args[i + 2:]
+        if len(args) != 2:
+            die(usage)
+        if args[0] != "add-task":
+            die("--planner only goes with add-task")
+        if not SESSION_RE.fullmatch(planner):
+            die(f"--planner invalid: {planner!r}")
+        if flowy_schedule_inputs.runtime(fdir) != "agterm":
+            die("--planner needs agterm")
+        live = flowy_schedule_inputs.fetch_live_sessions()
     runner = None
     if cmd == "claim-refuse":  # the same runner as claim-next: flowy runs before the lock
         if len(args) != 2:
@@ -2363,8 +2409,13 @@ def main():
             st["needs"] = [n for n in st["needs"] if n["id"] != args[0]]
         elif cmd == "request":
             if len(args) != 2:
-                die("request <kind> <json>")
+                die("request <kind> <json> [--planner ADDR]")
             payload = check_request(st, args[0], args[1])
+            if planner:
+                busy = planner_running(fdir, st, live)
+                if busy:
+                    print(f"planner already running: {busy}", file=sys.stderr)
+                    sys.exit(3)
             requests = st.setdefault("requests", [])
             if args[0] == "start-task":
                 for r in requests:
@@ -2375,6 +2426,8 @@ def main():
                 payload["seen"] = request_seen(st["tasks"][str(payload["task"])])
             out = f"r{len(requests) + 1}"
             requests.append({"id": out, "kind": args[0], "payload": payload, "status": "open", "since": now()})
+            if planner:
+                write_planner_marker(fdir, out, planner)  # before write_state: no request without its marker
         elif cmd == "request-done":
             if len(args) != 1 or not REQUEST_ID_RE.fullmatch(args[0]):
                 die("request-done r<k>")
@@ -2385,7 +2438,15 @@ def main():
             req["status"] = "done"
         else:
             die(f"unknown command {cmd}")
-        items = write_state(fdir, st)
+        try:
+            items = write_state(fdir, st)
+        except BaseException:  # no marker for a request that was not saved
+            if planner and cmd == "request":
+                try:
+                    (fdir / ".run" / f"plan-{out}.session").unlink()
+                except OSError:
+                    pass
+            raise
         if line:
             try:
                 flowy_events.append(fdir, line)

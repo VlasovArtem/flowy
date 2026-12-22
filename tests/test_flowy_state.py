@@ -862,6 +862,121 @@ class StateTest(unittest.TestCase):
         self.assertEqual([(q["id"], q["status"]) for q in self.state()["requests"]],
                          [("r1", "done"), ("r2", "open"), ("r3", "open")])
 
+    def test_request_add_task_with_planner(self):
+        """`request add-task --planner ADDR` records the request and the planner marker under one lock."""
+        from tests.test_flowy_action_session import AGTERMCTL_STUB
+        stub = self.dir / "stub"
+        stub.mkdir()
+        (stub / "tree.json").write_text(json.dumps([{"id": "S1", "name": "a", "pid": 0},
+                                                   {"id": "S9", "name": "b", "pid": 0}]))
+        bindir = self.dir / "ctl"
+        bindir.mkdir()
+        listing = AGTERMCTL_STUB.replace('elif argv[:1] == ["tree"]:', 'elif argv[:2] == ["window", "list"]:\n'
+                                         '    print(json.dumps({"result": {"windows": []}}))\n'
+                                         'elif argv[:1] == ["tree"]:')
+        self.assertIn('"window", "list"', listing)
+        (bindir / "agtermctl").write_text(listing)
+        (bindir / "agtermctl").chmod(0o755)
+        env = {"FLOWY_RUNTIME": "agterm", "AGTERM_ENABLED": "1", "STUB_DIR": str(stub), "FLOWY_NOTIFY": "off",
+               "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"}
+        payload = json.dumps({"title": "Review comments of PR #105", "what": "C1,C2 of <task-dir>/pr/comments.md",
+                              "depends_on": []})
+        root = self.dir
+        count = [0]
+
+        def fresh():
+            count[0] += 1
+            sub = root / f"f{count[0]}"
+            sub.mkdir()
+            self.dir = sub
+            self.init()
+            return sub
+
+        def ask(*extra, payload=payload, kind="add-task"):
+            return self.st("request", kind, payload, *extra, env=env)
+
+        def marker(sub, rid):
+            return sub / ".run" / f"plan-{rid}.session"
+
+        sub = fresh()
+        with self.subTest("a: no marker"):
+            r = ask("--planner", "S1:P1")
+            self.assertEqual((r.returncode, r.stdout), (0, "r1\n"), r.stderr)
+            self.assertEqual([(q["id"], q["status"]) for q in self.state()["requests"]], [("r1", "open")])
+            self.assertEqual(marker(sub, "r1").read_text(), "S1:P1\n")
+            self.assertEqual(stat.S_IMODE(marker(sub, "r1").stat().st_mode), 0o600)
+        with self.subTest("b: pending marker of r1"):
+            marker(sub, "r1").write_text("pending")
+            before = self.raw_state()
+            r = ask("--planner", "S1:P1")
+            self.assertEqual(r.returncode, 3, r.stderr)
+            self.assertIn("planner already running: r1", r.stderr)
+            self.assertEqual(self.raw_state(), before)
+            self.assertFalse(marker(sub, "r2").exists())
+        with self.subTest("c: marker of a session that is not listed"):
+            marker(sub, "r1").write_text("S5:P1\n")
+            r = ask("--planner", "S1:P1")
+            self.assertEqual((r.returncode, r.stdout), (0, "r2\n"), r.stderr)
+            self.assertEqual(marker(sub, "r2").read_text(), "S1:P1\n")
+        with self.subTest("g: a listed planner of r1"):
+            sub = fresh()
+            self.assertEqual(ask("--planner", "S1:P1").stdout, "r1\n")
+            before = self.raw_state()
+            r = ask("--planner", "S9:P1")
+            self.assertEqual(r.returncode, 3, r.stderr)
+            self.assertIn("planner already running: r1", r.stderr)
+            self.assertEqual(self.raw_state(), before)
+            self.assertFalse(marker(sub, "r2").exists())
+        for name, age, code in (("h: recent request without a marker", 30, 3), ("i: old request without a marker", 200, 0)):
+            with self.subTest(name):
+                sub = fresh()
+                self.assertEqual(self.ok("request", "add-task", payload).stdout, "r1\n")
+                st = self.state()
+                st["requests"][0]["since"] = (datetime.datetime.now()
+                                              - datetime.timedelta(seconds=age)).isoformat(timespec="seconds")
+                (sub / "state.json").write_text(json.dumps(st))
+                before = self.raw_state()
+                r = ask("--planner", "S9:P1")
+                self.assertEqual(r.returncode, code, r.stderr)
+                if code:
+                    self.assertIn("planner already running: r1", r.stderr)
+                    self.assertEqual(self.raw_state(), before)
+                    self.assertFalse(marker(sub, "r2").exists())
+                else:
+                    self.assertEqual(r.stdout, "r2\n")
+                    self.assertEqual(marker(sub, "r2").read_text(), "S9:P1\n")
+        for name, args, kind, body in (("d: revise-plan", ("--planner", "S1:P1"), "revise-plan", '{"text":"x"}'),
+                                       ("e: invalid address", ("--planner", "bad addr!"), "add-task", payload),
+                                       ("e: address missing", ("--planner",), "add-task", payload)):
+            with self.subTest(name):
+                sub = fresh()
+                before = self.raw_state()
+                r = ask(*args, payload=body, kind=kind)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertEqual(self.raw_state(), before)
+                self.assertFalse((sub / ".run").exists() and list((sub / ".run").glob("plan-*")))
+        with self.subTest("f: inside an action"):
+            sub = fresh()
+            before = self.raw_state()
+            r = self.st("request", "add-task", payload, "--planner", "S1:P1", env={**env, "FLOWY_RESULT": str(sub / "r.json")})
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertEqual(self.raw_state(), before)
+            self.assertFalse((sub / ".run").exists() and list((sub / ".run").glob("plan-*")))
+        with self.subTest("marker not writable"):
+            sub = fresh()
+            (sub / ".run").write_text("not a folder")
+            before = self.raw_state()
+            r = ask("--planner", "S1:P1")
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertEqual(self.raw_state(), before)
+        with self.subTest("outside agterm"):
+            sub = fresh()
+            before = self.raw_state()
+            r = self.st("request", "add-task", payload, "--planner", "S1:P1", env={**env, "FLOWY_RUNTIME": "harness"})
+            self.assertEqual(r.returncode, 2, r.stderr)
+            self.assertIn("--planner needs agterm", r.stderr)
+            self.assertEqual(self.raw_state(), before)
+
     def test_request_validates_payload(self):
         self.init()
         self.ok("task", "1", "stage=todo")
