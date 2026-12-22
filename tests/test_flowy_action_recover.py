@@ -604,19 +604,26 @@ class RecoverTest(events.EventCase):
             self.assertEqual(self.flow("4")["continuation"]["id"], lint)
 
     def test_continue_refusals(self):
-        names = ("live", "unproven", "claimed", "logged", "done", "closed", "no flow", "inactive")
+        names = ("live", "unproven", "claimed", "logged", "done", "closed", "merged", "released",
+                 "merged no flow", "no flow", "inactive")
         n = {name: str(i) for i, name in enumerate(names, 1)}
-        aids = {name: self.new_task(n[name]) for name in names if name != "no flow"}
+        aids = {name: self.new_task(n[name]) for name in names if name not in ("no flow", "merged no flow")}
         self.patch_task(n["no flow"], stage="implementation", branch=events.BRANCH, attempt=1)
+        self.patch_task(n["merged no flow"], stage="merged", branch=events.BRANCH, attempt=1)
         self.claimed(n["live"], aids["live"])
         self.orphan_group(n["unproven"], aids["unproven"])
         self.dead(n["claimed"], aids["claimed"])
         self.accept(self.make("branch-ready", aids["logged"], n=n["logged"]))
         self.set_flow(n["done"], step="done", open=[])
         self.patch_task(n["closed"], stage="closed")
+        self.patch_task(n["merged"], stage="merged")
+        self.patch_task(n["released"], stage="released")
         self.ok("attempt", n["inactive"])
         reasons = {"live": aids["live"], "unproven": aids["unproven"], "claimed": "run recover and decide first",
-                   "logged": "run recover and decide first", "done": "done", "closed": "closed",
+                   "logged": "run recover and decide first", "done": "done",
+                   "closed": f"task {n['closed']} is closed", "merged": f"task {n['merged']} is merged",
+                   "released": f"task {n['released']} is released",
+                   "merged no flow": f"task {n['merged no flow']} is merged",
                    "no flow": "has no active flow", "inactive": "has no active flow"}
         for name in names:
             with self.subTest(name):

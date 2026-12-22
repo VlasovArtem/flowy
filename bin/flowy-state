@@ -755,11 +755,11 @@ def flow_continue(fdir, st, n):
     task = st.get("tasks", {}).get(n)
     if task is None:
         refuse(f"task {n} is not registered")
+    if task.get("stage") in TERMINAL_TASK:
+        refuse(f"task {n} is {task['stage']}")
     events = flowy_events.read_events(fdir)
     stored = task.get("flow")
     repair_decision_line("flow-continue", fdir, n, stored, events)
-    if task.get("stage") == "closed":
-        refuse(f"task {n} is closed")
     if flowy_events.active_flow(task) is None:
         refuse(f"task {n} has no active flow")
     if stored.get("step") == "done":
