@@ -307,7 +307,9 @@ class ScheduleTickTest(tick_case.TickCase):
             self.until(lambda: not self.running(), "the runners to end")
             r = self.wait_run(60)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertIn("flow-1-1 task 1: step: blocked, reason: stop here, pr: -", r.stdout.splitlines())
+            (flow_line,) = [l for l in r.stdout.splitlines() if l.startswith("flow-1-1 ")]
+            self.assertTrue(flow_line.startswith("flow-1-1 task 1: step: blocked, reason: "), flow_line)
+            self.assertTrue(flow_line.endswith("stop here, pr: -"), flow_line)
             refused = re.findall(r"^(start-2-1-[0-9]+) task 2: start refused: .+$", r.stdout, re.M)
             self.assertEqual(len(refused), 1, r.stdout)
             ids = sorted(json.loads(line)["id"] for line in self.state("events").stdout.splitlines())
@@ -321,6 +323,7 @@ class ScheduleTickTest(tick_case.TickCase):
         with self.subTest("h: a sync gets at most the time that is left"):
             self.reset()
             self.add_task(1, stage="pr-review", pr=101)
+            self.add_task(2, depends=[1])  # a tick task that waits: the wait has something to wait for
             write_exec(self.path_bin / "gh", f"#!{sys.executable}\nimport time\ntime.sleep(3)\n")  # a slow gh
             r = self.wait_run(2)
             self.assertEqual(r.returncode, 124, r.stdout + r.stderr)

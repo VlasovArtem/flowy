@@ -20,6 +20,13 @@
   flowy-tick <feature> --wait <n>
       A pass, then wait (FLOWY_WAIT seconds, 270) for the flow of task n to end or to ask; prints it. Exit 124:
       it still runs.
+  flowy-tick <feature> --wait
+      Plain passes (with a sync) every 30 s for up to FLOWY_WAIT seconds, so a dependent task starts after a merge
+      without a board. Prints a line for each task that started (`task <n>: started`) or was merged, released or
+      closed, and for each final row not yet handled (`flow-<n>-<k> task <n>: step: ..., reason: ..., pr: ...`, or
+      `start-<n>-<k>-<stamp> task <n>: start refused: <why>`); the first pass that has lines ends the wait. Exit 0:
+      lines, or every tick task is merged, released or closed (`nothing to wait for`); 1: a task could not be
+      advanced or the state cannot be read; 124: the time ran out.
   flowy-tick <feature> --run <n> <action>
       `flowy-action run` with the spec of the action, then a pass.
   flowy-tick <feature> --pr-round <n> [--only C1,C3] [--escalate]
@@ -34,7 +41,7 @@ that could not be advanced or recovered (the others still are), a refused `--tas
 waits up to 300 s for the lock), or `--wait` on a task that has no flow or could not be advanced while its flow
 has not ended. Exit 2: bad arguments or no such feature.
 With FLOWY_TEST=1, FLOWY_TICK_FAKE=<script> prints the specs and FLOWY_TICK_HOOK=<dir> pauses at set points."""
-import fcntl, functools, hashlib, importlib.machinery, importlib.util, json, os, pathlib, re, subprocess, sys, time
+import contextlib, fcntl, functools, hashlib, importlib.machinery, importlib.util, json, os, pathlib, re, subprocess, sys, time
 
 sys.dont_write_bytecode = True
 BIN = pathlib.Path(__file__).resolve().parent
@@ -48,6 +55,7 @@ MAX_LAUNCHES = 3  # runners started for an action that none of them claimed
 BUSY_DELAYS = (0.5, 1, 2)  # as `flowy-action record`
 LOCK_WAIT = 300  # `--task` waits this long for the tick lock
 WAIT = 270  # `--wait`
+POLL = 30  # seconds between the passes of `--wait` without a task number
 SYNC_TIMEOUT = 120  # `flowy-state sync` of a plain pass
 FLOW_TIMEOUT, MAX_ACTIONS = 3600, 40
 
@@ -361,13 +369,18 @@ def feature_log(fdir, text):
         f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} flowy-tick: {one_line(text)}\n")
 
 
-def sync_feature(fdir):
-    """`flowy-state sync` before the lock: merged and closed PRs reach the state. A failure is only logged."""
+def sync_feature(fdir, timeout=SYNC_TIMEOUT):
+    """`flowy-state sync` before the lock: merged and closed PRs reach the state. A failure is only logged.
+
+    It gets `timeout` seconds; below one second it is skipped."""
+    if timeout < 1:
+        feature_log(fdir, "sync: no time left")
+        return
     try:
         r = subprocess.run([str(BIN / "flowy-state"), str(fdir), "sync"], capture_output=True, text=True,
-                           timeout=SYNC_TIMEOUT)
+                           timeout=timeout)
     except subprocess.TimeoutExpired:
-        feature_log(fdir, f"sync: timed out after {SYNC_TIMEOUT} s")
+        feature_log(fdir, f"sync: timed out after {timeout:g} s")
         return
     except OSError as exc:
         feature_log(fdir, f"sync: {exc}")
@@ -569,16 +582,16 @@ def start_picks(fdir, again, failed):
     return len(picks)
 
 
-def tick(fdir, failed=None, sync=False):
+def tick(fdir, failed=None, sync=False, sync_timeout=SYNC_TIMEOUT):
     """Pass over the tasks while `tick.again` asks for it, under the tick lock; returns the exit status.
 
     The tasks that could not be advanced or recovered are added to `failed`. `sync`: `flowy-state sync` first, once
-    (a plain pass only: the passes of the action runners do not call gh)."""
+    (a plain pass only: the passes of the action runners do not call gh), for at most `sync_timeout` seconds."""
     failed = set() if failed is None else failed
     folder = fdir / ".run"
     folder.mkdir(exist_ok=True)
     if sync:
-        sync_feature(fdir)
+        sync_feature(fdir, sync_timeout)
     again = folder / "tick.again"
     again.touch()  # before the lock: the holder looks at it after its last pass and after it unlocks
     while again.exists():
@@ -867,12 +880,17 @@ def begin_flow(fdir, n, flow, text="", request=False):
     hook("started")
 
 
-def wait_task(fdir, n):
-    """`--wait`: wait until the flow of task n stops or asks; returns the exit status."""
+def wait_end():
+    """The monotonic time at which `--wait` gives up (FLOWY_WAIT seconds from now)."""
     try:
-        end = time.monotonic() + float(os.environ.get("FLOWY_WAIT") or WAIT)
+        return time.monotonic() + float(os.environ.get("FLOWY_WAIT") or WAIT)
     except ValueError:
         raise TickError("FLOWY_WAIT is not a number of seconds", 2) from None
+
+
+def wait_task(fdir, n):
+    """`--wait <n>`: wait until the flow of task n stops or asks; returns the exit status."""
+    end = wait_end()
 
     def current():
         task = read_state(fdir).get("tasks", {}).get(n) or {}
@@ -908,6 +926,66 @@ def wait_task(fdir, n):
     if n in failed:
         return 1
     return 0 if stopped(task, flow) else 124
+
+
+DONE_STAGES = ("merged", "released", "closed")
+
+
+def wait_feature(fdir):
+    """`--wait` without a task: plain passes (with a sync) every POLL seconds until something started, merged or
+    ended, or FLOWY_WAIT ran out; prints it. Returns the exit status: 0, 1 (a task could not be advanced), 124."""
+    end = wait_end()
+    poll = POLL
+    if test_env("FLOWY_TICK_POLL"):
+        poll = float(test_env("FLOWY_TICK_POLL"))
+
+    def tasks_of():
+        try:
+            return read_state(fdir)
+        except (ValueError, OSError) as exc:
+            raise TickError(f"feature state cannot be read: {exc}") from None
+
+    try:
+        runner = flowy_schedule_inputs.runner(fdir)
+    except flowy_schedule_inputs.InputError as exc:
+        raise TickError(str(exc)) from None
+    before = {n: (t.get("stage"), t.get("attempt") or 0) for n, t in tasks_of().get("tasks", {}).items()}
+    while time.monotonic() < end:
+        failed = set()
+        with contextlib.redirect_stdout(sys.stderr):  # stdout is the report: the need lines of a pass go to stderr
+            tick(fdir, failed, sync=True, sync_timeout=max(0, end - time.monotonic()))
+        current = tasks_of()
+        lines = []
+        for n, task in current.get("tasks", {}).items():
+            stage, attempt = before.get(n, (None, 0))
+            if (task.get("attempt") or 0) > attempt:
+                lines.append(f"task {n}: started")
+            if task.get("stage") in DONE_STAGES and stage not in DONE_STAGES:
+                lines.append(f"task {n}: {task['stage']}")
+            before[n] = (task.get("stage"), task.get("attempt") or 0)
+        for row in flowy_events.final_rows(current, flowy_events.read_events(fdir)):
+            if row["id"] in current["tasks"][row["task"]].get("handled", []):
+                continue
+            data = row["data"]
+            if row["type"] == "refused":
+                lines.append(f"{row['id']} task {row['task']}: start refused: {data.get('text')}")
+            else:
+                lines.append(f"{row['id']} task {row['task']}: step: {row['type']}, "
+                             f"reason: {data.get('text') or '-'}, pr: {data.get('pr') or '-'}")
+        if lines:
+            print("\n".join(lines), flush=True)
+        if failed:
+            print(f"flowy-tick: could not advance task(s) {', '.join(sorted(failed))}", file=sys.stderr)
+            return 1
+        if lines:
+            return 0
+        tick_tasks = [t for t in current.get("tasks", {}).values()
+                      if isinstance(t, dict) and flowy_schedule.is_tick_task(t, runner)]
+        if all(t.get("stage") in DONE_STAGES for t in tick_tasks):
+            print("nothing to wait for")
+            return 0
+        time.sleep(max(0, min(poll, end - time.monotonic())))
+    return 124
 
 
 ONLY_RE = re.compile(r"C[0-9]+(,C[0-9]+)*")
@@ -1090,14 +1168,16 @@ def main(argv):
     modes = {"--task": start_task, "--wait": wait_task}
     pr_round = parse_round(argv)
     if not (pr_round or len(argv) == 1 or len(argv) == 3 and argv[1] in modes
-            or len(argv) == 4 and argv[1] == "--run"):
-        print("usage: flowy-tick <feature> [--task <n> | --wait <n> | --run <n> <action> | "
+            or len(argv) == 2 and argv[1] == "--wait" or len(argv) == 4 and argv[1] == "--run"):
+        print("usage: flowy-tick <feature> [--task <n> | --wait [<n>] | --run <n> <action> | "
               "--pr-round <n> [--only C1,C3] [--escalate]]", file=sys.stderr)
         return 2
     try:
         fdir = find_feature(argv[0])
         if pr_round:
             return start_round(fdir, *pr_round)
+        if len(argv) == 2:
+            return wait_feature(fdir)
         if len(argv) == 3:
             return modes[argv[1]](fdir, argv[2])
         return tick(fdir, sync=True) if len(argv) == 1 else run_action(fdir, argv[2], argv[3])

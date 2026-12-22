@@ -88,7 +88,7 @@ _flowy() {
       local -a words=("${(@)words[2,-1]}")
       local CURRENT=$((CURRENT - 1))
       _arguments '--task[start or continue a task]:task number:' \
-        '--wait[wait for the flow of a task to end or ask]:task number:' \
+        '--wait[wait for a task, or the whole feature without a number]::task number:' \
         '--pr-round[run a PR round of a finished task]:task number:' \
         '--only[comment ids of the PR round]:comment ids:' \
         '--escalate[run the PR round with the escalation role]' \
