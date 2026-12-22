@@ -341,13 +341,14 @@ def _duration(s):
 
 
 def summarize(d):
-    """The data both outputs are made of: total, by_step, by_provider, by_role, by_model, sessions, coverage, before_bind (+ internals)."""
+    """The data both outputs are made of: total, by_step, by_provider, by_role, by_model, sessions, coverage, before_bind, uncounted (+ internals)."""
     d = pathlib.Path(d).resolve()
     sys.path.insert(0, str(BASE / "bin"))
     import flowy_cost_readers
     spawned = _load_ledger(d)
     items, sessions, snaps = [], [], []
     left = {"sessions": 0, "requests": 0, "usd": 0}
+    uncounted = []
     for s in flowy_cost_readers.load_snapshots(d):
         try:
             part = []
@@ -367,6 +368,7 @@ def summarize(d):
             left["sessions"] += 1
             left["requests"] += b["requests"]
             left["usd"] = round(left["usd"] + b["usd"], 4)
+        uncounted += [u for u in s.get("uncounted") or [] if isinstance(u, dict) and isinstance(u.get("tokens"), (int, float))]
         e = spawned.get(s.get("spawn")) or {}
         step = s["step"] if isinstance(s.get("step"), str) and s["step"] else "unknown"
         info = {
@@ -418,7 +420,7 @@ def summarize(d):
         "total": total, "by_step": by_step,
         "by_provider": by_provider, "by_role": by_role,
         "by_model": _group(items, lambda i, m: (m,), ("model",)),
-        "sessions": sessions, "coverage": coverage, "before_bind": left,
+        "sessions": sessions, "coverage": coverage, "before_bind": left, "uncounted": uncounted,
         "_spawned": spawned, "_snaps": [i for i, _ in snaps],
         "_unpriced": {i["session_id"] for i, part in snaps if any(usd is None for _, _, usd, _ in part)},
     }
@@ -470,7 +472,7 @@ def render(d, sessions=False, sm=None):
         budget = json.loads((d / "state.json").read_text()).get("budget_usd")
     except (OSError, ValueError):
         pass
-    notcounted = len(untracked) + len(sm["_unpriced"])
+    notcounted = len(untracked) + len(sm["_unpriced"]) + len(sm["uncounted"])
     warn = f" · **{notcounted} session(s) not counted: the total is a lower bound**" if notcounted else ""
     split = f" (tasks {USD}{total - orch:.2f} + orchestrator {USD}{orch:.2f})" if orch else ""
     vs = f" · budget {USD}{budget:.0f}: {total / budget * 100:.0f}% used" if budget else ""
@@ -493,6 +495,12 @@ def render(d, sessions=False, sm=None):
     if left["sessions"]:
         lines += ["", f"Left out: {left['sessions']} session(s) with usage before the FLOWY-BIND line "
                       f"({left['requests']} requests, {USD}{left['usd']:.2f}); it may belong to other work."]
+    if sm["uncounted"]:
+        names = {}
+        for u in sm["uncounted"]:
+            names[u.get("name")] = names.get(u.get("name"), 0) + u["tokens"]
+        lines += ["", "Not counted: review stages with a token total only ("
+                  + ", ".join(f"{n} {fmt(t)}" for n, t in sorted(names.items(), key=lambda kv: -kv[1])) + ")."]
     lines += group_table("By provider:", "provider", sm["by_provider"])
     lines += group_table("By role:", "role", sm["by_role"])
     lines += group_table("By model:", "model", sm["by_model"])
