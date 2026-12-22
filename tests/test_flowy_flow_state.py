@@ -176,6 +176,80 @@ class FlowStateTest(EventCase):
                 self.assertEqual(r.stdout, "")
                 self.assertEqual(self.snapshot(), before)
 
+    # --done task-<n>
+
+    def needs(self):
+        return [n["id"] for n in self.state()["needs"]]
+
+    def test_flow_start_continue_done_need(self):
+        config = json.dumps(CONFIG)
+        with self.subTest("flow-start closes the need with the attempt"):
+            self.ok("need", "task-1", "look at it")
+            self.ok("need", "other", "stays")
+            actions = json.loads("\n".join(self.ok("flow-start", "1", "--config", config, "--done", "task-1")))
+            self.assertEqual([a["kind"] for a in actions], ["branch"])
+            self.assertEqual(self.task()["attempt"], 2)
+            self.assertEqual(self.needs(), ["other"])
+        with self.subTest("flow-continue with --done and an undecided event refuses and keeps the need"):
+            self.ok("need", "task-1", "look at it")
+            self.accept(self.make("branch-ready", self.action("branch")))
+            before = self.snapshot()
+            r = self.cmd("flow-continue", "1", "--done", "task-1")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertRegex(r.stderr, r"^flowy-state: flow-continue: ")
+            self.assertEqual(self.snapshot(), before)
+            self.assertIn("task-1", self.needs())
+        with self.subTest("flow-continue with --done closes the need with the attempt"):
+            self.decide()
+            attempt = self.task()["attempt"]
+            self.ok("flow-continue", "1", "--done", "task-1")
+            self.assertEqual(self.task()["attempt"], attempt + 1)
+            self.assertNotIn("task-1", self.needs())
+            self.assertIn("other", self.needs())
+        with self.subTest("flow-continue without --done leaves the need"):
+            self.ok("need", "task-1", "again")
+            attempt = self.task()["attempt"]
+            self.ok("flow-continue", "1")
+            self.assertEqual(self.task()["attempt"], attempt + 1)
+            self.assertIn("task-1", self.needs())
+        with self.subTest("--done with no such open need succeeds and changes no need"):
+            self.ok("done", "task-1")
+            needs = self.state()["needs"]
+            attempt = self.task()["attempt"]
+            self.ok("flow-continue", "1", "--done", "task-1")
+            self.assertEqual(self.task()["attempt"], attempt + 1)
+            self.assertEqual(self.state()["needs"], needs)
+        with self.subTest("flow-start with --done and no such need"):
+            self.patch_task("2", attempt=0)
+            needs = self.state()["needs"]
+            self.ok("flow-start", "2", "--config", config, "--done", "task-2")
+            self.assertEqual(self.task("2")["attempt"], 2)
+            self.assertEqual(self.state()["needs"], needs)
+
+    def test_done_need_other_id_refused(self):
+        config = json.dumps(CONFIG)
+        self.ok("need", "task-1", "x")
+        self.ok("need", "other", "y")
+        self.ok("need", "task-9", "z")
+        self.start()
+        cases = {"other id": ("--done", "other"), "other task": ("--done", "task-9"), "no id": ("--done",),
+                 "task-1x": ("--done", "task-1x")}
+        for cmd, base in (("flow-start", ("flow-start", "1", "--config", config)), ("flow-continue", ("flow-continue", "1"))):
+            for name, extra in cases.items():
+                with self.subTest(cmd=cmd, case=name):
+                    before = self.snapshot()
+                    r = self.cmd(*base, *extra)
+                    self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                    self.assertIn("--done task-", r.stderr)
+                    self.assertNotIn("Traceback", r.stderr)
+                    self.assertEqual(self.snapshot(), before)
+
+    def test_usage_lists_done(self):
+        r = self.cmd()
+        text = r.stdout + r.stderr
+        self.assertIn("flow-start <n> --config <json> [--done task-<n>]", text)
+        self.assertIn("flow-continue <n> [--done task-<n>]", text)
+
     # AC-2
 
     def test_event_admission(self):

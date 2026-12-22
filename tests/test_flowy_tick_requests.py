@@ -125,12 +125,65 @@ class RequestTest(tick_case.TickCase):
         self.state("need", "other", "stays")
         rid = self.request("retry", task=2)
         self.tick()
-        needs = json.loads((self.feature / "state.json").read_text())["needs"]
+        state = json.loads((self.feature / "state.json").read_text())  # one read: need and attempt are one write
+        needs = state["needs"]
         self.assertEqual([n["id"] for n in needs if n["id"] in ("task-2", "other")], ["other"])
-        task = self.tstate(2)
+        task = state["tasks"]["2"]
         self.assertEqual(task.get("attempt"), 2, task)  # continued, not restarted
         self.assertEqual(self.request_status(rid), "done")
         self.assertNotIn("Developer note", self.plan(2))  # a retry carries no text
+
+    def needs(self):
+        return [n["id"] for n in json.loads((self.feature / "state.json").read_text())["needs"]]
+
+    def test_start_request_closes_task_need(self):
+        self.waits_then_stops()
+        self.add_task(2)
+        self.state("need", "task-2", "start it")
+        rid = self.request("start-task", task=2)
+        self.tick()
+        self.assertEqual(self.tstate(2).get("attempt"), 1, self.tstate(2))
+        self.assertNotIn("task-2", self.needs())
+        self.assertEqual(self.request_status(rid), "done")
+
+    def test_refused_continue_keeps_task_need(self):
+        self.stopped_task(2)
+        self.state("need", "task-2", "blocked: look at it")
+        rid = self.request("retry", task=2)
+        attempt = self.tstate(2).get("attempt")
+        e = {"v": "1.1", "id": "late-1", "feature": self.feature.name, "task": "2", "attempt": attempt,
+             "type": "blocked", "producer": {"role": "script"}, "ts": "2026-12-19T10:00:00",
+             "action": f"t2-a{attempt}-late", "data": {"text": "late"}}
+        self.hold("hashed")  # after recover and decide, before the start: an event arrives now
+        p = self.start_tick()
+        self.reached("hashed")
+        with open(self.feature / "events.jsonl", "a") as log:
+            log.write(json.dumps(e) + "\n")
+        (self.hook / "hashed.go").write_text("")
+        p.wait(timeout=tick_case.WAIT)
+        task = self.tstate(2)
+        self.assertTrue(task.get("note", "").startswith("start refused: "), task)
+        self.assertEqual(self.request_status(rid), "done")
+        self.assertEqual(task.get("attempt"), attempt, task)
+        self.assertIn("task-2", self.needs())
+
+    def test_refused_start_keeps_task_need(self):
+        self.waits_then_stops()
+        self.add_task(2)
+        self.state("need", "task-2", "start it")
+        folder = self.feature / "tasks" / "2" / ".run" / "actions" / "x"
+        folder.mkdir(parents=True)
+        claim = folder / "claim.json"
+        claim.write_text("{}")
+        rid = self.request("start-task", task=2)
+        with open(claim) as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.tick()
+            task = self.tstate(2)
+            self.assertTrue(task.get("note", "").startswith("start refused: "), task)
+            self.assertEqual(self.request_status(rid), "done")
+            self.assertFalse(task.get("attempt"), task)
+            self.assertIn("task-2", self.needs())
 
     # --- a tick that dies
 
