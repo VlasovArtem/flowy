@@ -9,10 +9,33 @@ def section(text, heading, exact=False):
     """Lines of a `## heading` section (up to the next `## `).
 
     By default the heading is a case-insensitive prefix; with exact=True the line must be `## heading` itself.
+    Lines inside a fenced code block (``` or ~~~) are never headings.
     """
-    start = rf"^## {re.escape(heading)}[ \t]*$\n?" if exact else rf"(?i:^##\s+{re.escape(heading)})[^\n]*\n"
-    m = re.search(rf"{start}(.*?)(?=^##\s|\Z)", text, re.M | re.S)
-    return m.group(1) if m else ""
+    if exact:
+        is_start = re.compile(rf"## {re.escape(heading)}[ \t]*\n?\Z").match
+    else:
+        is_start = re.compile(rf"(?i:##\s+{re.escape(heading)})[^\n]*\n").match
+    body = None
+    fence = None  # (char, length) of the open fence
+    for line in text.splitlines(keepends=True):
+        bare = line.rstrip("\r\n")
+        if fence:
+            m = re.fullmatch(r" {0,3}(`+|~+)[ \t]*", bare)
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= fence[1]:
+                fence = None
+        else:
+            m = re.match(r" {0,3}(`{3,}|~{3,})(.*)$", bare)
+            if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+                fence = (m.group(1)[0], len(m.group(1)))
+            elif body is None:
+                if is_start(line):
+                    body = []
+                continue
+            elif re.match(r"##\s", line):
+                break
+        if body is not None:
+            body.append(line)
+    return "".join(body) if body is not None else ""
 
 
 def table(body):
