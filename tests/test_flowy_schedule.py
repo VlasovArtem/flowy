@@ -319,6 +319,66 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual(picks(go(st, order=[1, 2], auto=False)), [(2, "start", "r1")])
 
 
+class NeedsRulesTest(unittest.TestCase):
+    """flowy_schedule.needs, budget_stop and need_key: the rules of the needs `dep-<m>` and `budget`."""
+
+    def test_budget_stop_boundary(self):
+        for cost, stops in ((70, False), (90, False), (90.01, True), (95, True)):
+            with self.subTest(cost=cost):
+                reason = flowy_schedule.budget_stop(60, {"total": cost})
+                self.assertEqual(reason is not None, stops)
+                if stops:
+                    self.assertIn("above 1.5 x the budget", reason)
+        self.assertIsNone(flowy_schedule.budget_stop(None, {"total": 1000}))
+        self.assertIn("unreadable", flowy_schedule.budget_stop(60, {"error": "x"}))
+        self.assertIn("not read", flowy_schedule.budget_stop(60, None))
+
+    def test_need_key(self):
+        self.assertEqual(flowy_schedule.need_key("A. Cost so far: $9. Limits: x"), "A.")
+        self.assertEqual(flowy_schedule.need_key("A. Read error: boom. Limits: x"), "A.")
+        self.assertTrue(flowy_schedule.LIMITS.startswith("Limits:"))
+
+    def test_budget_need_identity_ignores_the_error(self):
+        st = state({2: task()})
+        st["budget_usd"] = 60
+        first = flowy_schedule.needs(st, {}, "tick", {"error": "a.json: bad"})
+        self.assertEqual([(i["id"], i["do"]) for i in first], [("budget", "raise")])
+        st["needs"] = [{"id": "budget", "text": first[0]["text"], "options": first[0]["options"], "poll": True}]
+        self.assertEqual(flowy_schedule.needs(st, {}, "tick", {"error": "b.json: other"}), [])
+        self.assertEqual([i["do"] for i in flowy_schedule.needs(st, {}, "tick", {"total": 100})], ["again"])
+
+    def test_budget_options(self):
+        st = state({2: task()})
+        st["budget_usd"] = 60
+        known = flowy_schedule.needs(st, {}, "tick", {"total": 91})[0]
+        self.assertEqual(known["options"], ["raise the budget to $92", flowy_schedule.KEEP_OPTION])
+        self.assertIn("without a known price", known["text"])
+        bad = flowy_schedule.needs(st, {}, "tick", {"error": "x"})[0]
+        self.assertEqual(bad["options"], [flowy_schedule.FREE_OPTION, flowy_schedule.KEEP_OPTION])
+
+    def test_budget_not_raised_when_nothing_would_start(self):
+        for stage, needs in (("planning", ()), ("in-progress", ("approve-plan",)), ("in-progress", ("plan-ok",))):
+            with self.subTest(stage=stage, needs=needs):
+                st = state({2: task()}, stage=stage, needs=needs)
+                st["budget_usd"] = 60
+                self.assertEqual(flowy_schedule.needs(st, {}, "tick", {"total": 100}), [])
+        st = state({2: task()})
+        st["budget_usd"] = 60
+        self.assertEqual(len(flowy_schedule.needs(st, {}, "tick", {"total": 100})), 1)
+
+    def test_drop_keeps_the_other_dependencies(self):
+        st = state({1: task("closed"), 2: task(), 4: task("merged")})
+        st["needs"] = [{"id": "dep-2", "text": "Task 2 depends on task 1, which is closed. Drop the dependency or "
+                                              "close task 2.", "answer": flowy_schedule.DROP_OPTION}]
+        items = flowy_schedule.needs(st, {2: [1, 4]}, "tick", None)
+        self.assertEqual(items, [{"id": "dep-2", "do": "apply", "act": "drop", "task": 2, "depends": [4]}])
+
+    def test_dependency_need_of_a_zero_padded_key_is_not_raised(self):
+        st = state({1: task("closed")})
+        st["tasks"]["02"] = task()
+        self.assertEqual(flowy_schedule.needs(st, {2: [1]}, "tick", None), [])
+
+
 def tasks_dict(tasks):
     return {str(n): t for n, t in tasks.items()}
 
