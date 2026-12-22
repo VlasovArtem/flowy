@@ -41,6 +41,7 @@ EXCLUDED_SLOW = (
     "test_flowy_action",
     "test_flowy_action_recover",
     "test_flowy_tick",  # temporary: to be re-enabled
+    "test_flowy_pr_round",  # ADR 0036, 2026-12-22: the longest file of the epic's tick tests
 )
 
 # Test-file stems that take over 10 s, slowest first, in submission priority (submitted first, in

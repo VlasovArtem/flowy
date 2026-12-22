@@ -18,6 +18,10 @@ reported as skips. `tests/run-parallel --all` also runs them; one can be run by 
 
 2026-12-21: `test_flowy_tick` (375 s in CI) is also left out, temporarily; the developer will re-enable it.
 
+2026-12-22: `test_flowy_pr_round` (about 65 s alone after its done-task flows were made to run once per process, 133 s
+before; about 30 s of CPU) is also left out, on the developer's decision, to bring the epic's CI run back toward
+`main`'s. Re-enable it when the per-action cost of a flow (about 0.5 s) is lower.
+
 ## Alternatives considered
 - Split the slow files into several (plan decision D3) - not done; the developer chose to exclude them.
 
