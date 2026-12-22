@@ -196,7 +196,7 @@ class NeedsTest(tick_case.TickCase):
         self.assertTrue(self.untouched(2), self.tstate(2))  # cap 1: task 1 holds the slot
         self.close_task(1)
         self.release(1)
-        self.until(lambda: not self.running(), "the runners to end")
+        self.until(lambda: not self.running(self.launched(1)), "the runners of task 1 to end")  # task 2 may run already
         self.tick()
         self.until(lambda: self.started(2), "task 2 to start")
         self.assertEqual(self.tstate(1)["stage"], "closed")

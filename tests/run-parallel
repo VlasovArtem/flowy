@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Run each test file as its own unittest process, N at a time (ADR 0025).
 
-Every `test*.py` file in the tests dir, except EXCLUDED_SLOW unless --all (ADR 0036),
+With names (`tests/run-parallel tests.test_a tests.test_b`) only those files run, excluded ones included.
+Else every `test*.py` file in the tests dir, except EXCLUDED_SLOW unless --all (ADR 0036),
 runs as `python -m unittest <pkg>.<stem>` from the dir's parent, with its output in `<log-dir>/<stem>.log`. Results per file:
 OK, FAIL, ERROR (import error, no tests, crash, no summary), SKIP (a skipped test
 fails the run, ADR 0016) and TIMEOUT. Exit 0 only when every file that ran is OK.
@@ -21,6 +22,7 @@ import sys
 import tempfile
 import threading
 import time
+import unittest
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -44,6 +46,9 @@ EXCLUDED_SLOW = (
 # Test-file stems that take over 10 s, slowest first, in submission priority (submitted first, in
 # this order, so they overlap the rest; actual start order depends on -j).
 SLOW_FIRST = (
+    "test_flowy_tick_schedule",
+    "test_flowy_tick_needs",
+    "test_flowy_tick_requests",
     "test_flowy_pr_trust",
     "test_flowy_task_commit",
     "test_flowy_ship_gate",
@@ -81,6 +86,14 @@ SLOW_FIRST = (
     "test_flowy_task_red",
     "test_extension_points",
 )
+
+# Files whose tests are spread over this many processes: one process would take minutes.
+SHARDS = {
+    "test_flowy_tick": 4,
+    "test_flowy_tick_needs": 2,
+    "test_flowy_tick_schedule": 2,
+    "test_flowy_tick_requests": 2,
+}
 
 lock = threading.Lock()
 live = {}  # pid -> Popen
@@ -138,8 +151,29 @@ def kill_group(pid):
         pass
 
 
-def run_one(module, cwd, log_path, timeout):
-    """Run one module; return (module, result, seconds, log_path)."""
+def flatten(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from flatten(item)
+        else:
+            yield item
+
+
+def run_shard(module, shard):
+    """The child of a split file: runs every n-th test of the module, from the k-th on (`shard` is `k/n`)."""
+    k, n = map(int, shard.split("/"))
+    sys.path[0] = os.getcwd()  # as `python -m unittest` does
+    tests = list(flatten(unittest.defaultTestLoader.loadTestsFromName(module)))
+    result = unittest.TextTestRunner().run(unittest.TestSuite(tests[k - 1::n]))
+    return 0 if result.wasSuccessful() else 1
+
+
+def run_one(module, cwd, log_path, timeout, shard=None):
+    """Run one module, or one shard of it; return (label, result, seconds, log_path)."""
+    command = [sys.executable, "-m", "unittest", module]
+    if shard:
+        command = [sys.executable, str(Path(__file__).resolve()), "--shard", shard, module]
+        module = "%s[%s]" % (module, shard)
     start = time.monotonic()
     try:
         with open(log_path, "wb") as log:
@@ -147,7 +181,7 @@ def run_one(module, cwd, log_path, timeout):
                 if stopping:
                     return module, ERROR, 0.0, log_path
                 proc = subprocess.Popen(
-                    [sys.executable, "-m", "unittest", module],
+                    command,
                     cwd=cwd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
                     env={**os.environ, "PYTHON_COLORS": "0", "TESTS_SCRIPT_STORE": script_store},
                 )
@@ -203,12 +237,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("-j", type=positive_int, default=default_jobs(),
                         help="parallel files (default: 2 per core, at most 16 to keep timing tests stable)")
+    parser.add_argument("names", nargs="*", help="test files to run, as tests.test_x, test_x or tests/test_x.py")
+    parser.add_argument("--shard", help=argparse.SUPPRESS)
     parser.add_argument("--all", action="store_true", help="also run the excluded slow files")
     parser.add_argument("--tests-dir", default=str(Path(__file__).resolve().parent))
     parser.add_argument("--log-dir", default=None)
     parser.add_argument("--timeout", type=finite_float(0, True), default=600.0, help="seconds per file")
     parser.add_argument("--budget", type=finite_float(0, False), default=60.0, help="warn over this many seconds")
     args = parser.parse_args()
+    if args.shard:
+        return run_shard(args.names[0], args.shard)
 
     if args.log_dir is None:
         log_dir = Path(tempfile.mkdtemp(prefix="flowy-tests-"))
@@ -225,7 +263,13 @@ def main():
     if not files:
         print("no test files found in %s" % tests_dir)
         return 1
-    if not args.all:
+    if args.names:
+        wanted = {re.split(r"[./]", re.sub(r"\.py$", "", name))[-1] for name in args.names}
+        unknown = wanted - {f.stem for f in files}
+        if unknown:
+            parser.error("no such test file: %s" % ", ".join(sorted(unknown)))
+        files = [f for f in files if f.stem in wanted]
+    elif not args.all:
         excluded = [f.stem for f in files if f.stem in EXCLUDED_SLOW]
         files = [f for f in files if f.stem not in EXCLUDED_SLOW]
         if excluded:
@@ -240,9 +284,10 @@ def main():
     counts = {}
     with ThreadPoolExecutor(max_workers=args.j) as pool:
         futures = [
-            pool.submit(run_one, "%s.%s" % (tests_dir.name, f.stem), str(tests_dir.parent),
-                        log_dir / (f.stem + ".log"), args.timeout)
-            for f in files
+            pool.submit(run_one, "%s.%s" % (tests_dir.name, stem), str(tests_dir.parent),
+                        log_dir / (stem + (".%d" % k if n > 1 else "") + ".log"), args.timeout,
+                        "%d/%d" % (k, n) if n > 1 else None)
+            for stem, n in ((f.stem, SHARDS.get(f.stem, 1)) for f in files) for k in range(1, n + 1)
         ]
         for future in as_completed(futures):
             module, result, seconds, log_path = future.result()
@@ -262,7 +307,7 @@ def main():
                     print("WARN %s over budget: %.1fs > %gs" % (module, seconds, args.budget), flush=True)
 
     print("summary: " + ", ".join("%s=%d" % (k, counts[k]) for k in sorted(counts)))
-    return 0 if counts.get(OK, 0) == len(files) else 1
+    return 0 if counts.get(OK, 0) == len(futures) else 1
 
 
 if __name__ == "__main__":

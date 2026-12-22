@@ -44,6 +44,8 @@ def note(name, line):
 
 if sys.argv[1] == "spec":
     kind, n, action, name = sys.argv[2:6]
+    if (T / "stop").exists():  # the test is over: the flow blocks here instead of running to its end
+        sys.exit("the test is over")
     note("specs.log", kind + " " + action)
     if kind in table.get("broken", []):
         sys.exit("fake builder failed")
@@ -63,6 +65,8 @@ if step == "wait":
     end = time.monotonic() + 40
     while not (T / "release").exists() and time.monotonic() < end:
         time.sleep(0.02)
+    if (T / "stop").exists():
+        sys.exit(0)
     step = None
 # a script step runs its own commands without it, as `flowy-tick-step` does
 ENV = {{k: v for k, v in os.environ.items() if k != "FLOWY_RESULT"}}
@@ -179,14 +183,16 @@ class TickTest(Fixture, unittest.TestCase):
                 pass
         return records
 
-    def running(self):
-        pids = [str(r["pid"]) for r in self.launched()]
+    def running(self, launched=None):
+        """The live runners, of all launches or of the given ones."""
+        pids = [str(r["pid"]) for r in (self.launched() if launched is None else launched)]
         if not pids:
             return []
         out = subprocess.run(["ps", "-o", "pid=,stat=", "-p", ",".join(pids)], capture_output=True, text=True).stdout
         return [int(pid) for pid, stat in (l.split() for l in out.splitlines()) if not stat.startswith("Z")]
 
     def stop_all(self):
+        (self.t / "stop").write_text("")
         (self.t / "release").write_text("")
         for point in ("unlock", "run"):
             (self.hook / f"{point}.hold").unlink(missing_ok=True)
