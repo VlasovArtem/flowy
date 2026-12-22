@@ -766,6 +766,13 @@ class ActionTest(EventCase):
                      "data.text: over 2000 characters", ()),
             "long path": (error + "data." + "q" * 5000 + ": over 2000 characters; shorten it", "data.<other>", ()),
             "newline": (error + "data.text: bad\nsecond line", "data.text", ("second line",)),
+            "colon in key": (error + "data.note: the password is hunter2: control character; send one line",
+                             "data.<other>: control character; send one line", ("hunter2",)),
+            "event field": (error + "event: over 65536 bytes; shorten it", "event: over 65536 bytes", ()),
+            "numeric key": (error + "data.4111111111111111: control character; send one line",
+                            "data.<other>: control", ("4111",)),
+            "indexed key": (error + "data.text[4111111111111111]: control character; send one line",
+                            "data.<other>: control", ("4111",)),
             "not an event": ("Traceback (most recent call last):\nboom", "refused by flowy-state", ("boom",)),
         }
         for name, (stderr, start, absent) in table.items():
@@ -785,13 +792,14 @@ class ActionTest(EventCase):
         for name, text in files.items():
             with self.subTest(name):
                 path = write(self.tmp, "r.json", text)
-                self.assertIsNone(flowy_actions.read_result(path))
-                reason = flowy_actions.result_problem(path)
+                value, reason = flowy_actions.parse_result(path.read_bytes())
+                self.assertIsNone(value)
                 self.assertTrue(reason)
                 for text in (token, "mine"):
                     self.assertNotIn(text, reason)
         write(self.tmp, "ok.json", result("blocked", {"text": "x"}))
-        self.assertIsNone(flowy_actions.result_problem(self.tmp / "ok.json"))
+        self.assertIsNone(flowy_actions.parse_result((self.tmp / "ok.json").read_bytes())[1])
+        self.assertIn("16384", flowy_actions.parse_result(None)[1])
         # a type that is not in the schema is never named
         action = load_action()
         aid = self.new_task("1")

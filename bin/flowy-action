@@ -23,7 +23,7 @@ sys.dont_write_bytecode = True
 BIN = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))  # python3 -I does not add it
 import flowy_events, flowy_flow  # noqa: E402
-from flowy_actions import (MAX_RESULT, ActionError, action_dir, action_folders, boot_id, claim, close_session,  # noqa: E402
+from flowy_actions import (ActionError, action_dir, action_folders, boot_id, claim, close_session,  # noqa: E402
                            group_state, has_exited, is_open, leader_alive, lock_claim, parse_result,
                            process_record, read_session, read_small, read_task, refusal_reason, session_command,
                            session_name, session_new, sessions, signal_group, start_time, state_lock,
@@ -390,12 +390,12 @@ class Result:
         self.fdir, self.n, self.held = fdir, n, held
         self.path = held["folder"] / "result.json"
         self.seen = self.pending = self.accepted = self.version = None
-        self.refused = self.refused_key = self.first_refusal = None
+        self.refused = self.first_refusal = None
         self.error = ""
 
     def refuse(self, reason):
         """Keep and log the reason; called once per version of the file."""
-        self.refused, self.refused_key = reason, self.version
+        self.refused = reason
         self.first_refusal = self.first_refusal or time.monotonic()
         tick_log(self.fdir, self.n, f"result refused: {reason}")
 
@@ -409,8 +409,7 @@ class Result:
         if st is None:
             return
         kind = self.held["action"]["kind"]
-        value, problem = parse_result(raw) if raw is not None else (None, f"not a regular file of at most "
-                                                                    f"{MAX_RESULT} bytes")
+        value, problem = parse_result(raw)
         if value is None:
             self.refuse(f"result: {problem}")
         elif value["type"] not in flowy_flow.RESULTS[kind]:  # checked first, so that an agent cannot report agent-exited

@@ -150,6 +150,8 @@ def read_small(path):
 
 def parse_result(raw):
     """(value, problem) of the bytes of a result file: {"type", "data"} or a fixed reason. Holds nothing of the file."""
+    if raw is None:
+        return None, f"not a regular file of at most {MAX_RESULT} bytes"
     try:
         text = raw.decode().strip()
         lines = text.split("\n")
@@ -163,20 +165,6 @@ def parse_result(raw):
     if not isinstance(value["data"], dict):
         return None, "data is not an object"
     return value, None
-
-
-def read_result(path):
-    """{"type", "data"} of a result file, or None when it is not (yet) valid."""
-    raw = read_small(path)
-    return None if raw is None else parse_result(raw)[0]
-
-
-def result_problem(path):
-    """Why a result file is not valid: a fixed text that holds nothing of the file; None when it is valid or absent."""
-    raw = read_small(path)
-    if raw is None:
-        return f"not a regular file of at most {MAX_RESULT} bytes" if os.path.lexists(path) else None
-    return parse_result(raw)[1]
 
 
 def _property_names(node, names):
@@ -195,12 +183,11 @@ def refusal_reason(stderr, schema):
     only the fields the schema knows (any other segment of the field path is `<other>`)."""
     prefix = "flowy-state: event: "
     line = next((x for x in stderr.splitlines() if x.startswith(prefix)), None)
-    field, sep, rest = (line or "")[len(prefix):].partition(": ")
+    field, sep, rest = (line or "")[len(prefix):].rpartition(": ")  # the agent-chosen part is inside the field
     if not sep:
         return "refused by flowy-state"
-    known = _property_names(schema, set())
-    segments = [seg if seg.isdigit() or re.sub(r"\[\d+\]", "", seg) in known else "<other>"
-                for seg in field.split(".")]
+    known = _property_names(schema, {"event"})
+    segments = [seg if seg in known else "<other>" for seg in field.split(".")]
     return flowy_events.one_line(f"{'.'.join(segments)}: {rest}")
 
 
