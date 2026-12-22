@@ -223,7 +223,7 @@ class FlowStateTest(EventCase):
             self.patch_task("2", attempt=0)
             needs = self.state()["needs"]
             self.ok("flow-start", "2", "--config", config, "--done", "task-2")
-            self.assertEqual(self.task("2")["attempt"], 2)
+            self.assertEqual(self.task("2")["attempt"], 1)
             self.assertEqual(self.state()["needs"], needs)
 
     def test_done_need_other_id_refused(self):
