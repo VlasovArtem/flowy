@@ -320,11 +320,15 @@ and prints the shell line that starts the agent. With `FLOWY_HEADLESS=1` (set by
 
 ## Cost (`cost.md`)
 
-`flowy-cost.py render <task-or-feature-dir> [--sessions] [--json]` writes `cost.md` from the snapshots in `cost/*.json`. `--sessions` adds a table with one row per session. `--json` prints `total`, `by_step`, `by_provider`, `by_role`, `by_model`, `sessions`, `coverage` and `before_bind` instead of the path of `cost.md`.
+`flowy-cost.py render <task-or-feature-dir> [--sessions] [--json]` writes `cost.md` from the snapshots in `cost/*.json`. `--sessions` adds a table with one row per session. `--json` prints `total`, `by_step`, `by_provider`, `by_role`, `by_model`, `sessions`, `coverage`, `before_bind` and `uncounted` instead of the path of `cost.md`.
 
 All dollars are **API-equivalent**: tokens times the prices in `pricing.json`. The `Billing` column is `subscription` for a Codex session whose log names a plan other than `api`, `API-equivalent` otherwise, and `mixed` for a row that combines both.
 
 **What a session is charged for.** A session started by `flowy-spawn` counts in full. A session that links itself by printing a `FLOWY-BIND` line counts from its first request when it was started for that one feature: `/flowy-feature` or `flowy resume` first, nothing else asked before the line, and one feature bound. Any other such session counts from its `FLOWY-BIND` line; its snapshot holds the rest in `before_bind`, and `cost.md` shows it as `Left out`, outside the total. Snapshots written before this change are not rebuilt.
+
+**revmux.** `render` from the command line also writes one snapshot per finished review round, from the archive in `<task>/.run/revmux/`. The Claude finders are priced from their recorded usage. Synthesis, verify and the Codex finder have only a token total there: `cost.md` lists them as `Not counted`, and the total is then a lower bound.
+
+**New model prices.** The same `render` fills in snapshots that were `unpriced` when written, once `pricing.json` has the model.
 
 **Codex and agy.** Their logs are read only by `render` from the command line (which `flowy-task-step ship` also runs), not by the cost hook.
 

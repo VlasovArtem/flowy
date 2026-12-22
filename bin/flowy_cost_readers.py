@@ -1,4 +1,4 @@
-"""Codex and agy cost readers (ADR 0007): spawn ledger, matcher, snapshot I/O and provider parsing."""
+"""Codex, agy and revmux cost readers (ADR 0007): spawn ledger, matcher, snapshot I/O and provider parsing."""
 import datetime, hashlib, json, os, pathlib, re, urllib.parse
 
 WINDOW = 120
@@ -553,3 +553,105 @@ def _agy_sync(fr):
 
 
 READERS["agy"] = _agy_sync
+
+
+# revmux archives: <task>/.run/revmux/<task name>/<round>/manifest.json, plus agents/<name>.jsonl per Claude finder.
+# Claude finders report exact usage in their `result` record. The other stages (synthesis, verify) and the Codex
+# finder only have a token total in the manifest: those go to `uncounted`, never into dollars.
+REVMUX_USAGE = {"input": "inputTokens", "output": "outputTokens", "cache_read": "cacheReadInputTokens",
+                "cache_write_5m": "cacheCreationEphemeral5mInputTokens",
+                "cache_write_1h": "cacheCreationEphemeral1hInputTokens"}
+
+
+def _revmux_agent(path, models):
+    """Add the usage of one finder log to `models`; False when it has none. The usage of a session is cumulative, so
+    its last `result` record counts; a retried finder has one session per try."""
+    last = {}
+    try:
+        for r in _jsonl(path):
+            if r.get("type") == "result" and isinstance(r.get("modelUsage"), dict) and r["modelUsage"]:
+                last[r.get("session_id")] = r["modelUsage"]
+    except OSError:
+        return False
+    for usage in last.values():
+        for name, u in usage.items():
+            t = {f: _num(u.get(k)) or 0 for f, k in REVMUX_USAGE.items()}
+            if not t["cache_write_5m"] and not t["cache_write_1h"]:  # older CLIs do not split the cache writes
+                t["cache_write_5m"] = _num(u.get("cacheCreationInputTokens")) or 0
+            usd = _usd(name, t)
+            t["usd"] = _num(u.get("costUSD")) if usd is None else usd
+            m = models.setdefault(name, dict.fromkeys(REVMUX_USAGE, 0) | {"usd": 0})
+            for f in REVMUX_USAGE:
+                m[f] += t[f]
+            m["usd"] = None if m["usd"] is None or t["usd"] is None else round(m["usd"] + t["usd"], 4)
+    return bool(last)
+
+
+def parse_revmux(run):
+    """The snapshot fields of one finished revmux round, or None without a manifest."""
+    manifest = _read(run / "manifest.json")
+    if not isinstance(manifest, dict):
+        return None
+    models, uncounted = {}, []
+    for a in manifest.get("agents") or []:
+        if not _revmux_agent(run / "agents" / f"{a.get('name')}.jsonl", models) and _num(a.get("tokens")):
+            uncounted.append({"name": a.get("name"), "model": a.get("actual_model") or a.get("requested_model"),
+                              "tokens": a["tokens"]})
+    for st in manifest.get("stages") or []:
+        if st.get("name") != "find" and _num(st.get("tokens")):  # `find` is the sum of the agents
+            uncounted.append({"name": st["name"], "model": st.get("model"), "tokens": st["tokens"]})
+    snap = {"provider": "revmux", "role": "reviewer", "step": "review", "billing": "API-equivalent", "partial": False,
+            "models": models, "usd": round(sum(t["usd"] or 0 for t in models.values()), 4), "uncounted": uncounted}
+    if _num(manifest.get("duration_ms")) is not None:
+        snap["duration_s"] = round(manifest["duration_ms"] / 1000, 3)
+    return snap
+
+
+def _revmux_sync(fr):
+    """One snapshot per finished round. No spawn matching: the archive is already inside the task folder."""
+    written = []
+    for path in sorted(pathlib.Path(fr).glob("**/.run/revmux/*/*/manifest.json")):
+        run, task_dir = path.parent, path.parents[4]
+        sid = f"revmux-{run.parent.name}-{run.name}"
+        try:
+            st = path.stat()
+            src = {"path": str(path), "size": st.st_size, "mtime": st.st_mtime}
+            old = _read(task_dir / "cost" / f"{sid}.json")
+            if isinstance(old, dict) and old.get("source") == src:
+                continue
+            snap = parse_revmux(run)
+        except Exception:  # one broken archive does not hide the others
+            continue
+        if snap and not write_snapshot(task_dir, sid, {**snap, "source": src}):
+            written.append(sid)
+    return {"written": written}
+
+
+READERS["revmux"] = _revmux_sync
+
+
+def _reprice(fr):
+    """Fill in snapshots written before their model had a price. Finished sessions never run the hook again, and the
+    board and flowy-stats read `usd` from the files."""
+    for path in sorted(pathlib.Path(fr).glob("**/cost/*.json")):
+        snap = _read(path)
+        models = snap.get("models") if isinstance(snap, dict) else None
+        if not isinstance(models, dict):
+            continue
+        changed = False
+        for name, t in models.items():
+            if isinstance(t, dict) and "usd" in t and t["usd"] is None:
+                t["usd"] = _usd(name, t)
+                changed |= t["usd"] is not None
+        if not changed:
+            continue
+        snap["usd"] = round(sum(t.get("usd") or 0 for t in models.values() if isinstance(t, dict)), 4)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_text(json.dumps(snap, indent=1))
+            tmp.replace(path)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+
+
+READERS["reprice"] = _reprice

@@ -840,5 +840,70 @@ class AgyPricingTest(AgyCase):
                                                    + 50 * p["output"]) / 1e6, 4))
 
 
+def result(session="s-1", model="claude-opus-5-6", inp=1000, out=100, read=10_000, write5=2000, cost=9.0):
+    return json.dumps({"type": "result", "session_id": session, "modelUsage": {model: {
+        "inputTokens": inp, "outputTokens": out, "cacheReadInputTokens": read, "cacheCreationInputTokens": write5,
+        "cacheCreationEphemeral5mInputTokens": write5, "cacheCreationEphemeral1hInputTokens": 0,
+        "costUSD": cost}}}) + "\n"
+
+
+class RevmuxReaderTest(CodexCase):
+    """0.018 USD for one default `result`: 1000 x 4 + 100 x 20 + 10000 x 0.2 + 2000 x 5, per 1M tokens."""
+
+    def round(self, logs, stages=(), name="r1", tokens=500):
+        run = f".run/revmux/f-task-1/{name}"
+        for agent, text in logs.items():
+            if text is not None:
+                write(self.task, f"{run}/agents/{agent}.jsonl", text)
+        write(self.task, f"{run}/manifest.json", json.dumps({
+            "duration_ms": 2000, "agents": [{"name": a, "actual_model": "m", "tokens": tokens} for a in logs],
+            "stages": [{"name": "find", "tokens": 999}, *stages]}))
+
+    def test_round_counts_in_total_and_review_stage(self):
+        write(self.root / "f", "findings.jsonl", json.dumps(
+            {"stage": "review-r1", "severity": "major", "status": "accepted"}) + "\n")
+        self.round({"bugs": result(), "docs": result("s-2")})
+        md = self.render()
+        self.assertIn("total: $0.04**", md)
+        self.assertIn("| review | 1 | 0 | 1 | 0 | 0 | 0.04 | 0.04 |", md)
+        self.assertNotIn("not counted", md)
+        s = self.snapshot("revmux-f-task-1-r1")
+        self.assertEqual((s["usd"], s["duration_s"], s["uncounted"]), (0.036, 2, []))
+
+    def test_token_only_stages_are_reported_not_priced(self):
+        self.round({"bugs": result(), "adversarial": None}, [{"name": "verify", "model": "opus", "tokens": 7000}])
+        md = self.render()
+        self.assertIn("total: $0.02**", md)
+        self.assertIn("2 session(s) not counted", md)
+        self.assertIn("(verify 7k, adversarial 500)", md)
+
+    def test_last_result_per_session_and_retries_add(self):
+        self.round({"bugs": result(inp=1) + result() + result("retry")})
+        self.render()
+        self.assertEqual(self.snapshot("revmux-f-task-1-r1")["usd"], 0.036)
+
+    def test_model_without_price_uses_reported_cost(self):
+        self.round({"bugs": result(model="claude-next")})
+        self.render()
+        self.assertEqual(self.snapshot("revmux-f-task-1-r1")["usd"], 9.0)
+
+    def test_broken_or_running_round_does_not_hide_others(self):
+        write(self.task, ".run/revmux/f-task-1/r0/manifest.json", '{"agents": [1]}')
+        write(self.task, ".run/revmux/f-task-1/r2/agents/bugs.jsonl", result())
+        self.round({"bugs": result()})
+        self.assertEqual(fcr.READERS["revmux"](self.root)["written"], ["revmux-f-task-1-r1"])
+        self.assertEqual(fcr.READERS["revmux"](self.root)["written"], [])
+
+
+class RepriceTest(CodexCase):
+    def test_finished_session_gets_a_later_price(self):
+        t = {"input": 1_000_000, "output": 0, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0, "usd": None}
+        write(self.task, "cost/a-1.json", json.dumps({"session_id": "a-1", "step": "orchestrator", "usd": 1.5, "models": {
+            "claude-opus-5-6": t, "no-price": t, "claude-sonnet-5-5": {**t, "usd": 1.5}}}))
+        self.render()
+        s = self.snapshot()
+        self.assertEqual((s["usd"], s["models"]["claude-opus-5-6"]["usd"], s["models"]["no-price"]["usd"]), (5.5, 4.0, None))
+
+
 if __name__ == "__main__":
     unittest.main()
