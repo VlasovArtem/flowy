@@ -139,7 +139,8 @@ RAISED: two paths
         """A repo with a test module, and a task whose Files adds a Python and a Go test file."""
         write(self.repo, "tests/test_a.py", "")
         return TASK.replace("| `src/a.py` | changed | x |\n",
-                            "| `src/a.py` | changed | x |\n| `tests/test_new.py` | new | x |\n"
+                            "| `src/a.py` | changed | x |\n| `tests/test_a.py` | changed | x |\n"
+                            "| `tests/test_new.py` | new | x |\n"
                             "| `internal/foo/foo_test.go` | new | x |\n")
 
     def rows_about_tests(self, task, name, row=1):
@@ -189,10 +190,14 @@ RAISED: two paths
 
     def test_refuses_an_existing_folder_with_nothing_in_files(self):
         write(self.repo, "tests/test_a.py", "")
-        self.assert_one_row_refused(*self.rows_about_tests(TASK, "tests"), "tests")
+        task = TASK.replace("| `src/a.py` | changed | x |\n",
+                            "| `src/a.py` | changed | x |\n| `tests/test_a.py` | changed | x |\n")
+        self.assert_one_row_refused(*self.rows_about_tests(task, "tests"), "tests")
 
     def test_accepts_go_test_beside_a_python_file_of_the_package_name(self):
-        task = self.module_row_repo()
+        task = self.module_row_repo().replace(
+            "| `internal/foo/foo_test.go` | new | x |\n",
+            "| `internal/foo/foo_test.go` | new | x |\n| `internal/bar/bar_test.go` | new | x |\n")
         write(self.repo, "internal/foo.py", "")
         write(self.repo, "internal/bar.py", "")
         write(self.repo, "internal/bar/bar.go", "")
@@ -209,6 +214,75 @@ RAISED: two paths
             with self.subTest(name):
                 rc, out, failed = self.rows_about_tests(task, name)
                 self.assertEqual((rc, failed), (0, []), out)
+
+    def test_test_file_not_in_files(self):
+        def with_files(*rows):
+            extra = "".join("| `{}` | {} | x |\n".format(*r.split(" | ")) for r in rows)
+            return TASK.replace("| `src/a.py` | changed | x |\n", "| `src/a.py` | changed | x |\n" + extra)
+
+        def check(task, name, stage="todo"):
+            write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": stage}}}))
+            task = task.replace("tests.test_a.T.test_two | unit", "T.test_two | unit")
+            return self.rows_about_tests(task, name)
+
+        def assert_one(rc, out, failed, expected):
+            self.assertEqual(rc, 1, out)
+            self.assertEqual(failed, [f"FAIL task 1: {expected}"], out)
+
+        def assert_clean(rc, out, failed):
+            self.assertEqual((rc, failed), (0, []), out)
+
+        not_in_files = ("'Tests first' row tests.test_a.T.test_one is in tests/test_a.py, "
+                        "which is not in Files")
+        with self.subTest("a: file on disk, not in Files"):
+            write(self.repo, "tests/test_a.py", "")
+            assert_one(*check(with_files(), "tests.test_a.T.test_one"), not_in_files)
+        with self.subTest("b: file on disk and in Files"):
+            assert_clean(*check(with_files("tests/test_a.py | changed"), "tests.test_a.T.test_one"))
+        with self.subTest("c: new file in Files, not on disk"):
+            assert_clean(*check(with_files("tests/test_new.py | new"), "tests.test_new.T.test_x"))
+        with self.subTest("d: Files row in a service subfolder"):
+            (self.repo / "tests/test_a.py").unlink()
+            assert_clean(*check(with_files("svc/tests/test_a.py | new"), "tests.test_a.T.test_one"))
+        with self.subTest("e: file nowhere, tests/ is a repo folder"):
+            write(self.repo, "tests/other.txt", "")
+            assert_one(*check(with_files(), "tests.test_gone.T.test_x"),
+                       "'Tests first' row tests.test_gone.T.test_x names a test file that does not exist "
+                       "and is not in Files")
+        with self.subTest("f: first part is no repo folder"):
+            assert_clean(*check(with_files(), "nope.test_gone.T.test_x"))
+        with self.subTest("g: Go package on disk, no _test.go row"):
+            write(self.repo, "internal/bar/bar.go", "")
+            rc, out, failed = check(with_files(), "internal/bar.TestParse")
+            self.assertEqual((rc, len(failed)), (1, 1), out)
+            for expected in ("internal/bar.TestParse", "internal/bar", "_test.go row"):
+                self.assertIn(expected, failed[0])
+        with self.subTest("h: Go package with a _test.go row"):
+            assert_clean(*check(with_files("internal/bar/bar_test.go | new"), "internal/bar.TestParse"))
+        with self.subTest("i: Go sub-test name with a dot, no folder"):
+            assert_clean(*check(with_files(), "internal/foo.TestParse/reads_a.py"))
+        with self.subTest("j: Go form is checked first"):
+            rc, out, failed = check(with_files(), "tests.TestParse")
+            self.assertEqual((rc, len(failed)), (1, 1), out)
+            self.assertIn("Go package tests", failed[0])
+            self.assertIn("_test.go row", failed[0])
+            self.assertNotIn("test file", failed[0])
+        with self.subTest("m: repo folder named like the package's last part"):
+            write(self.repo, "config/x.txt", "")
+            assert_clean(*check(with_files("internal/config/config_test.go | new"), "config.TestLoad"))
+        with self.subTest("n: Go split with a dotted sub-test name"):
+            name = "internal/bar.TestParse/reads_a.py"
+            assert_clean(*check(with_files("internal/bar/bar_test.go | new"), name))
+            rc, out, failed = check(with_files(), name)
+            self.assertEqual((rc, len(failed)), (1, 1), out)
+            self.assertIn("Go package internal/bar", failed[0])
+        for name in ("test_one", "T.test_one"):
+            with self.subTest("k: unplaceable name", name=name):
+                assert_clean(*check(with_files(), name))
+        write(self.repo, "tests/test_a.py", "")
+        for stage in ("merged", "released", "closed"):
+            with self.subTest("l: finished task", stage=stage):
+                assert_clean(*check(with_files(), "tests.test_a.T.test_one", stage))
 
     def test_module_row_of_finished_task_is_not_reported(self):
         task = self.module_row_repo()
