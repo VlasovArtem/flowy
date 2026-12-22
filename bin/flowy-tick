@@ -10,6 +10,9 @@
       (`claim-refuse`, the reason is the task note). A stop is written once; a merged or released task is left alone. A second
       caller leaves `<feature>/.run/tick.again` and exits 0. A waiting flow gets the need `tq-<n>-<k>`; its answer
       (`flowy-state answer`) resumes the flow.
+      The needs step comes first (`flowy-state needs-plan`): it raises, applies and closes the polled needs
+      `dep-<m>` (a task depends on a closed one: answer `drop dependency` or `close task <m>`; the exact text
+      `close task <m>` closes the task with its PR and issue) and `budget`; any other answer asks again.
   flowy-tick <feature> --task <n>
       Start task n on the tick (`planning.runner: tick`), or continue its stopped flow; then a pass. Refused while
       the cap is reached.
@@ -308,12 +311,8 @@ def ask(fdir, n):
                       and e.get("data", {}).get("text")), {})
         text = one_line(f"task {n}: {asked.get('type', 'question')}: {asked.get('data', {}).get('text', '')}")
         offered = asked.get("data", {}).get("options")
-        flags = [f for o in (offered if isinstance(offered, list) else []) if isinstance(o, str) and o.strip()
-                 for f in ("--option", o)]
-        # the tick has no asker session (ADR 0038): flowy-state must not take the caller's as the need's address
-        env = {k: v for k, v in os.environ.items() if k not in ("AGTERM_SESSION_ID", "AGTERM_PANE_ID")}
         must_state(fdir, n, "need", need_id, text, "--task", n, "--reply", "board", "--poll", "--kind", "question",
-                   *flags, env=env)
+                   *option_flags(offered), env=tick_env())
         print(f"flowy-tick: need {need_id}: {text}")
         return False
     if "answer" not in need:
@@ -389,6 +388,121 @@ def claim_next(fdir):
     return picks
 
 
+CLOSE_TIMEOUT = 60  # `flowy-state close` calls gh
+
+
+def tick_env():
+    """The tick has no asker session (ADR 0038): flowy-state must not take the caller's as a need's address."""
+    return {k: v for k, v in os.environ.items() if k not in ("AGTERM_SESSION_ID", "AGTERM_PANE_ID")}
+
+
+def option_flags(options):
+    """`--option <text>` for each usable option."""
+    return [f for o in (options if isinstance(options, list) else []) if isinstance(o, str) and o.strip()
+            for f in ("--option", o)]
+
+
+def state_problem(fdir, *args, env=None):
+    """`flowy-state` with the args: None when it succeeded, else its one-line stderr or `exit <rc>`."""
+    r = state(fdir, *args, env=env)
+    return None if not r.returncode else one_line(r.stderr) or f"exit {r.returncode}"
+
+
+def raise_need(fdir, item):
+    """`flowy-state need` for a polled need of `needs-plan`; the problem or None. The caller runs `done` first
+    when it asks again."""
+    args = ["need", item["id"], item["text"]]
+    if item.get("task") is not None:
+        args += ["--task", str(item["task"])]
+    return state_problem(fdir, *args, *option_flags(item.get("options")), "--reply", "board", "--poll",
+                         env=tick_env())
+
+
+def close_dependent(fdir, n):
+    """`flowy-state close --task n` with the hash of its dry run (outward: PR and issue); the problem or None."""
+    base = [str(BIN / "flowy-state"), str(fdir), "close", "--task", str(n)]
+    try:
+        dry = subprocess.run([*base, "--dry-run"], capture_output=True, text=True, timeout=CLOSE_TIMEOUT)
+        lines = dry.stdout.splitlines()
+        if dry.returncode or not lines or not lines[-1].startswith("expect "):
+            return one_line(dry.stderr or dry.stdout) or f"dry run: exit {dry.returncode}"
+        done = subprocess.run([*base, "--expect", lines[-1].split()[1]], capture_output=True, text=True,
+                              timeout=CLOSE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return f"timed out after {CLOSE_TIMEOUT} s"
+    except OSError as exc:
+        return str(exc)
+    return None if not done.returncode else one_line(done.stderr or done.stdout) or f"exit {done.returncode}"
+
+
+def still_planned(fdir, item):
+    """True when `needs-plan` still holds this item: the state did not change since it was read."""
+    r = state(fdir, "needs-plan")
+    try:
+        return not r.returncode and item in json.loads(r.stdout)
+    except ValueError:
+        return False
+
+
+def apply_item(fdir, item):
+    """Execute one item of `needs-plan`; (problem or None, True when an answer was applied)."""
+    nid, do, act = item["id"], item["do"], item.get("act")
+    if do == "close":
+        return state_problem(fdir, "done", nid), False
+    if do in ("raise", "again"):
+        problem = state_problem(fdir, "done", nid) if do == "again" else None
+        if not problem:
+            if item.get("note"):
+                state(fdir, "task", str(item["task"]), f"note={one_line(item['note'])}")
+            problem = raise_need(fdir, item)
+        return problem, False
+    if act in ("drop", "budget") and not still_planned(fdir, item):
+        return "the state changed since the plan was read; left for the next pass", False
+    if act == "drop":
+        problem = state_problem(fdir, "task", str(item["task"]), "depends=" + ",".join(str(d) for d in item["depends"]))
+        problem = problem or state_problem(fdir, "done", nid)
+        if problem:
+            state(fdir, "task", str(item["task"]), f"note=drop dependency failed: {one_line(problem)}")
+    elif act == "close":
+        problem = close_dependent(fdir, item["task"])
+        if problem:
+            state(fdir, "task", str(item["task"]), f"note=close failed: {one_line(problem)}")
+        else:
+            problem = state_problem(fdir, "done", nid)
+    elif act == "budget":
+        problem = state_problem(fdir, "init", "--budget", str(item["budget"])) or state_problem(fdir, "done", nid)
+    else:
+        return f"unknown work {item!r}", False
+    return problem, not problem
+
+
+def apply_needs(fdir):
+    """Execute `flowy-state needs-plan` before `claim-next`: raise, ask again, apply an exact answer, close.
+
+    A step that fails is a line of the log (a close also a task note) and never stops the pass. True when an
+    answer was applied (the caller plans again); a failure is never retried in the same pass."""
+    r = state(fdir, "needs-plan")
+    try:
+        if r.returncode:
+            raise ValueError(one_line(r.stderr) or f"exit {r.returncode}")
+        items = json.loads(r.stdout)
+        if not isinstance(items, list):
+            raise ValueError("not a list")
+    except ValueError as exc:
+        feature_log(fdir, f"needs-plan: {exc}")
+        return False
+    applied = False
+    for item in items:
+        try:
+            problem, done = apply_item(fdir, item)
+            applied = applied or done
+            if problem:
+                feature_log(fdir, f"need {item['id']}: {item['do']}: {problem}")
+        except (KeyError, TypeError) as exc:
+            feature_log(fdir, f"needs-plan: unreadable item {item!r}: {exc}")
+    return applied
+
+
 def pass_over(fdir, current, n, task, again, failed):
     """One task of a pass; a broken task is added to `failed` and never stops the others."""
     try:
@@ -412,7 +526,8 @@ def start_picks(fdir, again, failed):
     """Claim the next tasks and start each pick, then advance it so its first action starts in this pass.
 
     A pick that cannot be started ends its claim with the reason; the slot is free for another pass."""
-    for pick in claim_next(fdir):
+    picks = claim_next(fdir)
+    for pick in picks:
         try:
             n = str(pick["task"])
         except (KeyError, TypeError):
@@ -441,6 +556,7 @@ def start_picks(fdir, again, failed):
             continue
         current = read_state(fdir)
         pass_over(fdir, current, n, current["tasks"][n], again, failed)
+    return len(picks)
 
 
 def tick(fdir, failed=None, sync=False):
@@ -466,7 +582,10 @@ def tick(fdir, failed=None, sync=False):
                 current = read_state(fdir)
                 for n, task in current.get("tasks", {}).items():
                     pass_over(fdir, current, n, task, again, failed)
-                start_picks(fdir, again, failed)
+                if apply_needs(fdir):
+                    again.touch()  # an applied answer changes what is ready: plan again
+                if start_picks(fdir, again, failed):
+                    apply_needs(fdir)  # a started task no longer needs `dep-<m>`
             hook("unlock")
     return 1 if failed else 0
 
