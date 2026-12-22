@@ -434,7 +434,7 @@ Open a task and press **`s`**. The board offers **Start** for a new task or **Co
 
 - Leave **new worktree** enabled to isolate the task. Turn it off to use the current checkout, which requires exclusive use while the coordinator runs. Continue keeps the recorded folder.
 - With agterm, the board sends the request to the orchestrator. In harness mode, the board starts a headless coordinator.
-- A tick task (`planning.runner: tick`) is different: in both cases the board itself starts and retries it with `flowy tick`, always in a worktree (turning **new worktree** off is refused). It cannot skip unmet dependencies. Your note is added to the task plan; while its flow is still active, a start with a note is refused.
+- A tick task (`planning.runner: tick`) is different: in both cases the board itself starts and retries it with `flowy tick`, always in a worktree (turning **new worktree** off is refused). It cannot skip unmet dependencies. Starts are queued: with `planning.runner: tick`, `flowy tick <feature>` (the board, the orchestrator or a timer) starts tasks whose dependencies are merged, up to `planning.max_parallel_tasks`, while the feature stage is `in-progress`; a start you ask for waits for a free slot or a dependency and is closed with a reason when it is refused. Your note is added to the task plan; while its flow is still active, a start with a note is refused.
 - Press **`w`** on a merged, released or closed task to review and confirm worktree removal. The task branch is kept.
 
 ### Cleanup and statistics

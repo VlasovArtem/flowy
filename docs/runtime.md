@@ -91,11 +91,37 @@ With `planning.runner: tick` ([config.md](config.md)) no coordinator session run
 
 | Command | Does |
 |---|---|
-| `flowy tick <feature>` | one pass over every task with an active flow: recover, decide the unhandled events, write the task stage, start a detached runner for each open action without a claim. A second caller leaves `.run/tick.again` and exits 0 |
-| `flowy tick <feature> --task <n>` | start task `<n>`, or continue its stopped flow, then a pass. Refused (exit 1) while another tick task is unfinished, so one runs at a time |
+| `flowy tick <feature>` | one pass: `flowy-state claim-next` picks the tasks to start (see Claims), then every task with an active flow: recover, decide the unhandled events, write the task stage, start a detached runner for each open action without a claim. A second caller leaves `.run/tick.again` and exits 0 |
+| `flowy tick <feature> --task <n>` | start task `<n>`, or continue its stopped flow, then a pass. Refused (exit 1) with the reason on stderr when the task is not ready (an unmet dependency, a flow that runs) |
+| `flowy tick <feature> --pr-round <n> [--only C1,C3] [--escalate]` | run a PR round of the finished flow of task `<n>`: a new attempt that begins with `pr-fix` ([ADR 0041](adr/0041-run-pr-fix-rounds-in-the-task-flow.md)); `flowy-pr-fixer` calls it. It is not refused by the cap but counts as a running task |
 | `flowy tick <feature> --wait <n>` | a pass, then wait (`FLOWY_WAIT` seconds, 270) until the flow ends or asks; prints step, reason and PR. Exit 124: it still runs |
 
 The orchestrator handles only the final row (`flow-<n>-<attempt>` in `flowy-state <F> events`) and the `tq-<n>-<k>` needs of a waiting flow. No `flowy-msg` is involved. The developer answers a `tq-` need on the board, which records it and starts `flowy tick <feature>`; the orchestrator may wait for the answer with `flowy-state <F> wait <id>`; exit 1 with `wait: no need <id>` there means the tick already took the answer, so it goes back to `--wait <n>`. The first answer wins, so a `tq-` need with an answer is skipped, unless the tick cannot record it (for example over 2000 characters): then a replacement is recorded with `flowy-state <F> answer`. Without the board, the answer is recorded with `flowy-state <F> answer`, then `flowy tick <feature>`. A `done` is verified as for a `model` task. To move a task to `model`, set `runner=model` with `flowy-state <F> task <n>` (refused while the flow runs or waits).
+
+**Claims and the queue.** `flowy-state <F> claim-next` is the only place that picks tick tasks ([ADR 0040](adr/0040-schedule-tick-tasks-with-claims.md)): it stores a claim for each task to start, in this order: open claims, open `start-task` and `retry` requests, then `todo` tasks in plan order. A task is picked only when its dependencies are `merged` or `released`. Tasks without a request start only while the feature stage is `in-progress`: the orchestrator opens the queue once with `flowy-state <F> stage in-progress`, after the plan is approved and the task plans are checked, so registering tasks starts nothing. The cap is `planning.max_parallel_tasks` (2 when not set; the core path and any runtime but agterm run 1); a model coordinator, a PR round and a flow that waits for the developer count. A refused request is closed with a reason (`claim-refuse`) and shows in the task note. Two tasks that change the same file must depend on each other in the plan: nothing checks the overlap.
+
+**Needs of the queue.** The needs `dep-<m>` (a dependency problem of a task) and `budget` are raised and closed by the tick. `budget` is raised when the feature cost is above 1.5 x `budget_usd`: then only requested tasks start. The tick executes the plan of `flowy-state <F> needs-plan`.
+
+**PR round.** After a task is `done` with a PR, `flowy-pr-fixer` collects the comments, asks about withheld ones, and runs `flowy tick <feature> --pr-round <n>`, then waits with `--wait <n>`. The fix runs as an action of the flow, then generate, checks, gate, commit, push and CI. The flow never posts: replies are drafts with `approved: false` until the developer approves them in the skill.
+
+**Timer.** Outside the board a merge starts the next task only at the next pass. A launchd job closes the gap (`~/Library/LaunchAgents/dev.flowy.tick.plist`, load it with `launchctl load`; `StartInterval` 300 is 5 minutes). Outside agterm the cap is 1 and actions run without sessions:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>dev.flowy.tick</string>
+  <key>ProgramArguments</key><array>
+    <string>/Users/me/git/flowy/bin/flowy</string><string>tick</string><string>my-feature</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/me/git/my-service</string>
+  <key>StartInterval</key><integer>300</integer>
+</dict></plist>
+```
+
+**Known limits.**
+- A PR round: an agy fixer in an agterm session cannot write the round file, so the round stops.
+- The budget stop: it cannot count sessions without a price, and it cannot count usage before the session is bound with `FLOWY-BIND` (#451); this limit goes away when #451 is merged.
 
 **Minor findings.** They never start a fix or another review round. When a fix for critical or major findings runs anyway, its brief lists them as optional and the fixer names the ones it fixed in `minors_fixed`. The others are listed under "Minor follow-ups" in `result.md` and the PR body, and stay `dropped` in the findings ledger.
 
