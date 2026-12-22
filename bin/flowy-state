@@ -83,6 +83,8 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                {picks, requests: [{request, do: close|refuse}], needs} and
                                                writes nothing. Exit 1: an invalid planning.max_parallel_tasks,
                                                or flowy cannot be read
+  needs-plan                                   JSON list {id, do, ...} of the work on the needs dep-<m> and
+                                               budget (flowy_schedule.needs); the tick executes it. Writes nothing
   claim-refuse <n> "<reason>"                  end the open claim of task n: the reason (one line) is stored in
                                                `run.refused` and the task note, and its request is closed;
                                                exit 1 without an open claim
@@ -153,7 +155,7 @@ stderr and never fails the write. Lock wait: FLOWY_STATE_LOCK_TIMEOUT seconds (5
 gh and github.token_cmd timeout for sync, release and close: FLOWY_GH_TIMEOUT seconds (10); the
 feature PR run of sync has its own 40 s limit.
 """
-import copy, datetime, fcntl, functools, hashlib, json, math, os, pathlib, re, shlex, shutil, signal, subprocess, sys, time
+import copy, datetime, fcntl, functools, hashlib, importlib.util, json, math, os, pathlib, re, shlex, shutil, signal, subprocess, sys, time
 import urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -181,7 +183,7 @@ KNOWN_COMMANDS = {
     "init", "orchestrator", "coordinator", "session", "stage", "link", "feature",
     "task", "stall-branch", "phase", "need", "done", "release", "close", "cleanup", "sync", "show",
     "event", "events", "event-done", "attempt",
-    "flow-start", "decide", "flow-continue", "flow-pr-round", "claim-next", "claim-refuse", "wait",
+    "flow-start", "decide", "flow-continue", "flow-pr-round", "claim-next", "claim-refuse", "needs-plan", "wait",
 }
 
 
@@ -882,8 +884,35 @@ def request_seen(task):
     return {"attempt": task.get("attempt") or 0, "stopped": flowy_schedule.stopped(task)}
 
 
+def read_cost(fdir):
+    """{"total": usd} or {"error": why}: the cost of the feature, read before the state lock (never writes).
+
+    Every `cost/*.json` of the feature and its tasks must parse to an object, else the cost is unreadable; the
+    shared reader skips corrupt files, so it is not enough."""
+    root = pathlib.Path(fdir)
+    for path in sorted([*root.glob("cost/*.json"), *root.glob("tasks/*/cost/*.json")]):
+        try:
+            if not isinstance(json.loads(path.read_text(encoding="utf-8")), dict):
+                return {"error": f"{path.relative_to(root)} is not an object"}
+        except (OSError, ValueError) as e:
+            return {"error": f"{path.relative_to(root)}: {flowy_events.one_line(e)}"}
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "flowy_cost_script", str(pathlib.Path(__file__).resolve().parent / "flowy-cost.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        total = module.summarize(root)["total"]
+        if type(total) not in (int, float) or not math.isfinite(total):
+            raise ValueError(f"total {total!r}")
+        return {"total": total}
+    except Exception as e:  # a cost that cannot be read stops the starts; it must not stop the tick
+        return {"error": flowy_events.one_line(f"{type(e).__name__}: {e}")}
+
+
 def claim_inputs(fdir, path):
-    """(runner, cap, live) for `claim-next`, read before the state lock; None when nothing can start.
+    """(runner, cap, live, cost) for `claim-next`, read before the state lock; None when nothing can start.
+
+    `cost` is read only when `budget_usd` is set, else None.
 
     No flowy, no agtermctl and no cap check for a closed or released feature, or one with no tick task. The task
     graph is not read here: it comes from the state under the lock."""
@@ -902,14 +931,14 @@ def claim_inputs(fdir, path):
     except (ValueError, flowy_schedule_inputs.InputError) as e:
         refuse_flow("claim-next", e)
     live = flowy_schedule_inputs.live_models(fdir, tasks, runner)
-    return runner, cap, live
+    return runner, cap, live, (read_cost(fdir) if st.get("budget_usd") is not None else None)
 
 
-def dry_run_output(result):
+def dry_run_output(result, needs=()):
     """`claim-next --dry-run`: the three lists of AC-22; a pass has work when one of them is not empty."""
     requests = ([{"request": rid, "do": "close"} for rid in result["close"]]
                 + [{"request": r["request"], "do": "refuse"} for r in result["refuse"]])
-    return json.dumps({"picks": result["picks"], "requests": requests, "needs": []})
+    return json.dumps({"picks": result["picks"], "requests": requests, "needs": [n["id"] for n in needs]})
 
 
 def apply_claims(st, result, runner):
@@ -1906,9 +1935,9 @@ def main():
         list_events(fdir, path, args == ["--all"])
         return
     claim = None
-    if cmd == "claim-next":  # flowy and agtermctl run before the lock, never under it
-        if args not in ([], ["--dry-run"]):
-            die("claim-next [--dry-run]")
+    if cmd in ("claim-next", "needs-plan"):  # flowy, agtermctl and the cost run before the lock, never under it
+        if args not in ([], ["--dry-run"]) or (cmd == "needs-plan" and args):
+            die("claim-next [--dry-run] | needs-plan")
         claim = claim_inputs(fdir, path)
         if claim is None:
             print(dry_run_output({"picks": [], "close": [], "refuse": []}) if args else "[]")
@@ -1951,7 +1980,7 @@ def main():
                       "stage": "planning", "repo": repo or None, "budget_usd": None,
                       "orchestrator": None, "needs": [], "tasks": {}, "created": now()}
             if "--budget" in opts:
-                st["budget_usd"] = float(opts["--budget"])
+                st["budget_usd"] = None if opts["--budget"] == "none" else float(opts["--budget"])
             if "--title" in opts:
                 st["title"] = opts["--title"]
             if "--origin" in opts:
@@ -2129,11 +2158,16 @@ def main():
         elif cmd == "flow-pr-round":
             actions, line = flow_pr_round(fdir, st, args)
             out = json.dumps(actions)
+        elif cmd == "needs-plan":
+            order, deps = flowy_schedule_inputs.graph(fdir, st)
+            print(json.dumps(flowy_schedule.needs(st, deps, claim[0], claim[3])))
+            return
         elif cmd == "claim-next":
             order, deps = flowy_schedule_inputs.graph(fdir, st)  # from the state planned on
-            result = flowy_schedule.plan(st, order, deps, *claim)
+            stop = flowy_schedule.budget_stop(st.get("budget_usd"), claim[3])
+            result = flowy_schedule.plan(st, order, deps, *claim[:3], auto=stop is None)
             if args:  # --dry-run
-                print(dry_run_output(result))
+                print(dry_run_output(result, flowy_schedule.needs(st, deps, claim[0], claim[3])))
                 return
             if not apply_claims(st, result, claim[0]):
                 print(json.dumps(result["picks"]))
