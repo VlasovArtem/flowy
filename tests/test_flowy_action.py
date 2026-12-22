@@ -26,6 +26,7 @@ from tests.helpers import BIN, ROOT, write, write_exec
 from tests.test_flowy_events import BRANCH, REPO_NAME, EventCase
 
 sys.path.insert(0, str(BIN))
+import flowy_actions  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_flow  # noqa: E402
 
@@ -647,6 +648,8 @@ class ActionTest(EventCase):
             "other key": json.dumps({"type": "branch-ready", "data": {}, "id": "mine"}),
             "fence": fenced,
         }
+        rule = {"not JSON": "not JSON", "type of another kind": "type", "agent-exited by the agent": "type",
+                "newline in text": "data.text", "over 16 KiB": "16384", "other key": "only the keys type and data"}
         running = {}
         for i, (name, text) in enumerate(cases.items(), 1):
             aid = self.new_task(str(i))
@@ -658,7 +661,11 @@ class ActionTest(EventCase):
                 if name == "fence":
                     self.assert_recorded(lines, n, aid, "branch-ready", {"note": "fence"})
                 else:
-                    self.assert_recorded(lines, n, aid, "agent-exited", {"code": 4})
+                    e = self.assert_recorded(lines, n, aid, "agent-exited")
+                    self.assertEqual(set(e["data"]), {"code", "rejected"})
+                    self.assertEqual(e["data"]["code"], 4)
+                    self.assertIn(rule[name], e["data"]["rejected"])
+                    self.assertNotIn("\n", e["data"]["rejected"])
 
     def test_result_file_kinds(self):
         valid = write(self.tmp, "valid.json", result("branch-ready"))
@@ -669,8 +676,143 @@ class ActionTest(EventCase):
             running[name] = (str(i), aid, self.launch(str(i), aid, {"argv": self.argv(step)}))
         for name, (n, aid, p) in running.items():
             with self.subTest(name):
-                self.assert_recorded(self.finish(p, timeout=20), n, aid, "agent-exited", {"code": 0})
+                e = self.assert_recorded(self.finish(p, timeout=20), n, aid, "agent-exited")
+                self.assertEqual(e["data"]["code"], 0)
+                self.assertIn("not a regular file", e["data"].get("rejected", ""))
                 self.assertFalse((self.adir(n, aid) / "accepted.json").exists())
+
+    def refusals(self, n):
+        """The `result refused: ` lines of the tick.log of task n."""
+        log = self.dir / "tasks" / n / ".run" / "tick.log"
+        text = log.read_text() if log.exists() else ""
+        return [line for line in text.splitlines() if "result refused: " in line]
+
+    def test_refused_result_is_reported(self):
+        token = "ghp_" + "a1" * 18
+        grace = 1
+        valid = result("branch-ready", {"note": "late"})
+        cases = {
+            "a": ["nonsense"],
+            "b": [result("tests-written")],
+            "d": [result("blocked", {"text": f"use {token}"})],
+        }
+        for case, (text,) in cases.items():
+            with self.subTest(case):
+                n = {"a": "1", "b": "2", "d": "3"}[case]
+                aid = self.new_task(n)
+                self.rewrite(lambda t: t[n]["flow"]["open"][0].update(timeout=600))
+                go = self.path(f"go-{case}")
+                steps = [self.rec(case), ["result", text]]
+                if case == "b":  # the same content again, a new file version
+                    steps += [["wait", go], ["result", text]]
+                p = self.launch(n, aid, {"argv": self.argv(*steps, ["hang"]), "grace": grace})
+                self.record(case, p)
+                if case == "b":
+                    self.wait_for(lambda: len(self.refusals(n)) == 1, "the first refusal in tick.log", p)
+                    go.write_text("x")
+                began = time.monotonic()
+                lines = self.finish(p, timeout=grace + 15)
+                self.assertLess(time.monotonic() - began, grace + 5)  # not the 600 s limit
+                e = self.assert_recorded(lines, n, aid, "agent-exited")
+                self.assertEqual(set(e["data"]), {"code", "rejected"})
+                self.assertTrue(e["data"]["rejected"])
+                self.assertNotIn(token, e["data"]["rejected"])
+                self.assertEqual(len(self.refusals(n)), 1, self.refusals(n))
+                self.assertNotIn(token, "\n".join(self.refusals(n)))
+        with self.subTest("c"):
+            aid = self.new_task("4")
+            self.rewrite(lambda t: t["4"]["flow"]["open"][0].update(timeout=600))
+            p = self.launch("4", aid, {"argv": self.argv(["result", "nonsense"], ["result", valid], ["hang"]),
+                                       "grace": grace})
+            self.assert_recorded(self.finish(p, timeout=grace + 15), "4", aid, "branch-ready", {"note": "late"})
+            self.assertNotIn("rejected", self.event_of("4", aid)["data"])
+        with self.subTest("e"):
+            aid = self.new_task("5")
+            self.rewrite(lambda t: t["5"]["flow"]["open"][0].update(timeout=600))
+            go = self.path("go-e")
+            p = self.launch("5", aid, {"argv": self.argv(self.rec("e"), ["wait", go], ["result", valid], ["hang"]),
+                                       "grace": grace}, env={"FLOWY_STATE_LOCK_TIMEOUT": "1"})
+            self.record("e", p)
+            with state_lock(self.dir):
+                go.write_text("x")
+                release = time.monotonic() + 2
+                self.wait_for(lambda: time.monotonic() >= release, "the hold of the state lock")
+            self.assert_recorded(self.finish(p, timeout=grace + 20), "5", aid, "branch-ready", {"note": "late"})
+            self.assertEqual(self.refusals("5"), [])
+        with self.subTest("f"):
+            action = load_action()
+            aid = self.new_task("6")
+            held = {"folder": self.tmp, "action": {"id": aid, "kind": "branch"}, "attempt": 1, "spawn": "s"}
+            refusal = subprocess.CompletedProcess(
+                [], 1, "", "flowy-state: event: data.text: looks like a credential; remove the secret\n")
+            done = subprocess.CompletedProcess([], 0, "", "")
+            with mock.patch.object(action, "is_open", return_value=True), \
+                    mock.patch.object(action, "state_event", side_effect=[refusal, done]) as sent, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(action.record(self.dir, "6", held, "blocked", {"text": f"use {token}"}), 0)
+            last = sent.call_args_list[-1].args[-1]
+            self.assertEqual(last["type"], "agent-exited")
+            self.assertTrue(last["data"]["rejected"].startswith("data.text: looks like a credential"), last["data"])
+            self.assertEqual(len(self.refusals("6")), 1, self.refusals("6"))
+
+    def test_refusal_names_no_agent_text(self):
+        schema = json.loads(flowy_events.SCHEMA_PATH.read_text())
+        error = "flowy-state: event: "
+        table = {
+            "secret key": (error + "data.zzz.secret: looks like a credential; remove the secret",
+                           "data.<other>.<other>: looks like a credential", ("zzz",)),
+            "long": (error + "data.text: over 2000 characters; shorten it or point to a file in refs",
+                     "data.text: over 2000 characters", ()),
+            "long path": (error + "data." + "q" * 5000 + ": over 2000 characters; shorten it", "data.<other>", ()),
+            "newline": (error + "data.text: bad\nsecond line", "data.text", ("second line",)),
+            "not an event": ("Traceback (most recent call last):\nboom", "refused by flowy-state", ("boom",)),
+        }
+        for name, (stderr, start, absent) in table.items():
+            with self.subTest(name):
+                reason = flowy_actions.refusal_reason(stderr, schema)
+                self.assertTrue(reason.startswith(start), reason)
+                self.assertNotIn("\n", reason)
+                self.assertLessEqual(len(reason), 2000)
+                for text in absent:
+                    self.assertNotIn(text, reason)
+        self.assertNotIn("q" * 20, flowy_actions.refusal_reason(table["long path"][0], schema))
+        token = "ghp_" + "a1" * 18
+        files = {"unknown top key": json.dumps({"type": "blocked", "data": {"text": token}, "mine": 1}),
+                 "token as key": json.dumps({"type": "blocked", "data": {}, token: 1}),
+                 "not an object": json.dumps({"type": "blocked", "data": [token]}),
+                 "not JSON": token}
+        for name, text in files.items():
+            with self.subTest(name):
+                path = write(self.tmp, "r.json", text)
+                self.assertIsNone(flowy_actions.read_result(path))
+                reason = flowy_actions.result_problem(path)
+                self.assertTrue(reason)
+                for text in (token, "mine"):
+                    self.assertNotIn(text, reason)
+        write(self.tmp, "ok.json", result("blocked", {"text": "x"}))
+        self.assertIsNone(flowy_actions.result_problem(self.tmp / "ok.json"))
+        # a type that is not in the schema is never named
+        action = load_action()
+        aid = self.new_task("1")
+        folder = self.tmp / "unknown-type"
+        folder.mkdir()
+        write(folder, "result.json", result("sk-live-xyz"))
+        held = {"folder": folder, "action": {"id": aid, "kind": "branch"}, "attempt": 1, "spawn": "s"}
+        poll = action.Result(self.dir, "1", held)
+        poll.poll()
+        self.assertIn("<other>", poll.refused or "")
+        self.assertNotIn("sk-live-xyz", poll.refused or "")
+        self.assertIsNone(poll.accepted)
+
+    def test_footer_names_field_rules(self):
+        footer = load_action().footer
+        for kind in ("implement", "pr-fix"):
+            with self.subTest(kind):
+                text = footer(kind, "/r")
+                [line] = [x for x in text.splitlines() if x.startswith("- question:")]
+                self.assertIn('"k": <whole number, 1 or more>', line)
+                self.assertIn('optional "kind" (one of question, test-change)', line)
+                self.assertIn('"text": <one line of text>', line)
 
     def test_siblings_stopped(self):
         self.to_reviews()

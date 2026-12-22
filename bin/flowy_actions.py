@@ -167,6 +167,16 @@ def read_result(path):
     return value
 
 
+def result_problem(path):
+    """Why a result file is not valid, a fixed text that holds nothing of the file; None when it is valid."""
+    return None
+
+
+def refusal_reason(stderr, schema):
+    """A safe one-line reason from the refusal of `flowy-state event`: no value, no unknown key."""
+    return ""
+
+
 def process_record(folder):
     """What the wrapper wrote about itself in proc.json, or None."""
     try:

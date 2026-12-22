@@ -320,7 +320,8 @@ class RecoverTest(events.EventCase):
         live["die"]()
         cases = {"valid": ("branch-ready", {"note": "v"}),
                  "accepted": ("branch-ready", {"note": "first"}),
-                 "invalid": ("agent-exited", {"code": -1, "recovered": True}),
+                 "invalid": ("agent-exited", {"code": -1, "recovered": True,
+                                              "rejected": "type: tests-written is not allowed for branch"}),
                  "exit": ("agent-exited", {"code": 4, "recovered": True}),
                  "none": ("agent-exited", {"code": -1, "recovered": True})}
         for name, (type_, data) in cases.items():

@@ -379,6 +379,7 @@ class Result:
         self.fdir, self.n, self.held = fdir, n, held
         self.path = held["folder"] / "result.json"
         self.seen = self.pending = self.accepted = None
+        self.refused = self.refused_key = self.first_refusal = None
         self.error = ""
 
     def poll(self):
