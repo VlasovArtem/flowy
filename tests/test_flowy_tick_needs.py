@@ -215,6 +215,23 @@ class NeedsTest(tick_case.TickCase):
         self.tick()
         self.assertIsNone(self.need("dep-5"), self.needs())
 
+    def test_model_task_dep_need_is_untouched(self):
+        self.behave(branch=["wait"])
+        self.add_task(1)
+        self.close_task(1)
+        self.add_task(2, depends=[1])
+        self.state("task", "1", "runner=model")
+        self.state("task", "2", "runner=model")
+        self.state("need", "dep-2", "The orchestrator needs an answer.", "--option", "go on", "--option", "stop")
+        for answered in (False, True):
+            if answered:
+                self.state("answer", "dep-2", "go on")
+            before = self.whole_state()
+            self.assertEqual(self.dry_run(), {"picks": [], "requests": [], "needs": []})
+            self.tick()
+            self.assertEqual(self.whole_state()["needs"], before["needs"])
+            self.assertEqual(self.whole_state()["tasks"], before["tasks"])
+
     # --- budget
 
     def test_over_budget_no_auto_pick(self):
