@@ -11,6 +11,21 @@ REQUEST_KINDS = ("start-task", "retry")
 APPROVAL_NEEDS = ("approve-plan", "plan-ok")
 CLOSED_NOTE_RE = re.compile(r"PR #\S+ closed unmerged")  # the note `flowy-state sync` writes
 CAP_KEY = "planning.max_parallel_tasks"
+BUDGET_FACTOR = 1.5  # automatic picks stop only above this multiple of the budget
+
+
+def canonical(key):
+    """A task key that is a canonical whole number (`2`, not `02` or `3a`): the only keys plan ever picks."""
+    return str(key).isdigit() and str(int(key)) == str(key)
+
+
+def approval_open(state):
+    return any(n.get("id") in APPROVAL_NEEDS for n in state.get("needs") or [])
+
+
+def auto_open(state):
+    """Automatic picks are allowed by the feature: in progress and no plan approval waits."""
+    return state.get("stage") == "in-progress" and not approval_open(state)
 
 
 def is_tick_task(task, runner):
@@ -88,10 +103,10 @@ def plan(state, order, deps, runner, cap, live, auto=True):
     if state.get("stage") in ("closed", "released"):
         return out
     ticks = {int(k): t for k, t in tasks.items()
-             if str(k).isdigit() and str(int(k)) == str(k) and is_tick_task(t, runner)}  # `01` is never picked
+             if canonical(k) and is_tick_task(t, runner)}  # `01` is never picked
     if not ticks:
         return out
-    approval = any(n.get("id") in APPROVAL_NEEDS for n in state.get("needs") or [])
+    approval = approval_open(state)
     used = len(running(tasks, runner, live))
     picked = set()
 
@@ -158,7 +173,7 @@ def plan(state, order, deps, runner, cap, live, auto=True):
         else:
             out["close"].append(rid)
 
-    if auto and state.get("stage") == "in-progress" and not approval:
+    if auto and auto_open(state):
         for n in order:
             task = ticks.get(n)
             if (task is None or used >= cap or n in picked or n in requested or task.get("stage") != "todo"
@@ -176,9 +191,9 @@ def plan(state, order, deps, runner, cap, live, auto=True):
 
 DROP_OPTION, KEEP_OPTION, FREE_OPTION = "drop dependency", "keep it stopped", "start tasks without the budget check"
 RAISE_RE = re.compile(r"raise the budget to \$(\d+)")
-LIMITS = ("Limits: the cost counts only what the readers saw, so a running session may lag. "
-          "FLOWY-BIND: a session not yet bound to a task is not counted (issue 451).")
-_COST_SPLIT = re.compile(r" (?:Cost so far|Limits):")
+LIMITS = ("Limits: the cost counts only what the readers saw, so a running session may lag; "
+          "a session without a known price is not in the total, so the stop can come late.")
+_COST_SPLIT = re.compile(r" (?:Cost so far|Read error|Limits):")  # `Limits:` must stay a prefix of LIMITS
 
 
 def need_key(text):
@@ -187,14 +202,15 @@ def need_key(text):
 
 
 def budget_stop(budget, cost):
-    """Why automatic picks stop (a reason), or None. `cost` is {"total": usd} or {"error": why}; None when unread."""
+    """Why automatic picks stop (a stable reason), or None. `cost` is {"total": usd} or {"error": why}; None when
+    unread. The cost stops them only above BUDGET_FACTOR x the budget."""
     if budget is None:
         return None
     if not isinstance(cost, dict):
         return "the cost was not read"
     if "error" in cost:
-        return f"the cost is unreadable ({cost['error']})"
-    return "the cost is over the budget" if cost["total"] > budget else None
+        return "the cost is unreadable"
+    return f"the cost is above {BUDGET_FACTOR:g} x the budget" if cost["total"] > budget * BUDGET_FACTOR else None
 
 
 def _dep_wanted(state, deps, runner):
@@ -202,7 +218,7 @@ def _dep_wanted(state, deps, runner):
     tasks = state.get("tasks") or {}
     out = {}
     for key, task in tasks.items():
-        if not str(key).isdigit() or not is_tick_task(task, runner) or task.get("stage") != "todo":
+        if not canonical(key) or not is_tick_task(task, runner) or task.get("stage") != "todo":
             continue
         n = int(key)
         if task.get("attempt") or open_claim(task, runner):
@@ -214,10 +230,12 @@ def _dep_wanted(state, deps, runner):
 
 
 def _ready(state, deps, runner):
-    """A tick task that an automatic pick would start (todo, no attempt, dependencies met)."""
+    """A tick task that an automatic pick would start (todo, no attempt, dependencies met), the feature allowing it."""
+    if not auto_open(state):
+        return False
     tasks = state.get("tasks") or {}
     for key, task in tasks.items():
-        if (str(key).isdigit() and is_tick_task(task, runner) and task.get("stage") == "todo"
+        if (canonical(key) and is_tick_task(task, runner) and task.get("stage") == "todo"
                 and not task.get("attempt") and not open_claim(task, runner)
                 and not (isinstance(task.get("run"), dict) and task["run"].get("refused"))
                 and all((tasks.get(str(d)) or {}).get("stage") in ("merged", "released")
@@ -269,11 +287,13 @@ def needs(state, deps, runner, cost):
             out.append({"id": "budget", "do": "close"})
         return out
     total = cost.get("total") if isinstance(cost, dict) else None
-    key = f"Task starts are stopped: {reason}. Budget ${budget:g}."
-    options = [KEEP_OPTION, FREE_OPTION]
-    if isinstance(total, (int, float)) and "error" not in cost:
-        options.insert(1, f"raise the budget to ${int(total) + 1}")
-    text = key + (f" Cost so far: ${total:.2f}." if isinstance(total, (int, float)) else "") + " " + LIMITS
+    key = f"Task starts are stopped: {reason}. Budget ${budget:g}."  # the read error is display only
+    options = [FREE_OPTION, KEEP_OPTION]
+    if isinstance(total, (int, float)):
+        options = [f"raise the budget to ${int(total) + 1}", KEEP_OPTION]
+    detail = f" Read error: {cost['error']}." if isinstance(cost, dict) and "error" in cost else ""
+    text = (key + detail + (f" Cost so far: ${total:.2f}." if isinstance(total, (int, float)) else "")
+            + " " + LIMITS)
     item = {"id": "budget", "text": text, "options": options}
     if need is None:
         if _ready(state, deps, runner):

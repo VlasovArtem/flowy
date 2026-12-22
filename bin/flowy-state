@@ -3,7 +3,7 @@
 flowy-state <workspace> <feature> <command> ... : the machine-readable state of a feature (state.json),
 read by the flowy board TUI. Agents write it only through this script (locked, atomic).
 
-  init --title T [--ticket K] [--budget USD] [--origin automation]
+  init --title T [--ticket K] [--budget USD|none] [--origin automation]
                                                create state.json (keeps it if present); records repo
   orchestrator [session-id [pane-id]]          record the feature's orchestrator/coordinator session
                                                (aliases: coordinator, session; default: this agterm session);
@@ -920,12 +920,14 @@ def claim_inputs(fdir, path):
         die("no state.json: run init first")
     st = json.loads(path.read_text())
     tasks = st.get("tasks") or {}
-    if st.get("stage") in ("closed", "released") or not any(
-            t.get("runner") == "tick" or t.get("stage") == "todo" for t in tasks.values()):
+    held = any(isinstance(n, dict) and (n.get("id") == "budget" or str(n.get("id")).startswith("dep-"))
+               for n in st.get("needs") or [])  # its need must still be closed when no task is left to start
+    if st.get("stage") in ("closed", "released") or not (held or any(
+            t.get("runner") == "tick" or t.get("stage") == "todo" for t in tasks.values())):
         return None
     try:
         runner = flowy_schedule_inputs.runner(fdir)
-        if not any(flowy_schedule.is_tick_task(t, runner) for t in tasks.values()):
+        if not held and not any(flowy_schedule.is_tick_task(t, runner) for t in tasks.values()):
             return None
         cap = flowy_schedule_inputs.cap(fdir)
     except (ValueError, flowy_schedule_inputs.InputError) as e:

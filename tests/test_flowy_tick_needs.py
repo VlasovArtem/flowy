@@ -136,6 +136,33 @@ class NeedsTest(tick_case.TickCase):
             self.assertTrue(need.get("poll"), need)
             self.assertTrue(self.untouched(2), task)
 
+    def test_failed_close_keeps_the_answer(self):
+        self.closed_dependency()
+        self.tick()
+        self.state("task", "2", "pr=42")  # the close goes to gh
+        self.state("answer", "dep-2", CLOSE)
+        self.gh_fails()
+        self.tick()
+        self.assertNotEqual(self.tstate(2)["stage"], "closed", self.tstate(2))
+        self.assertEqual(self.need("dep-2").get("answer"), CLOSE)
+        self.assertTrue(str(self.tstate(2).get("note")).startswith("close failed:"), self.tstate(2))
+
+    def test_dep_need_raised_once_is_not_planned_again(self):
+        self.closed_dependency()
+        self.assertEqual(self.dry_run()["needs"], ["dep-2"])
+        self.tick()
+        self.assertIsNotNone(self.need("dep-2"))
+        self.assertEqual(self.dry_run()["needs"], [])  # open and unanswered: no work
+
+    def test_close_items_emitted_without_a_task_to_start(self):
+        self.closed_dependency()
+        self.tick()
+        self.assertIsNotNone(self.need("dep-2"))
+        self.close_task(2)  # the dependent is closed by hand: no task is left for the tick
+        self.assertEqual(self.dry_run()["needs"], ["dep-2"])
+        self.tick()
+        self.assertIsNone(self.need("dep-2"), self.needs())
+
     def test_dep_need_closed(self):
         self.closed_dependency()
         self.tick()
@@ -210,8 +237,7 @@ class NeedsTest(tick_case.TickCase):
         self.assertIsNotNone(need)
         self.assertEqual(len(self.needs("budget")), 1)
         self.assertTrue(need.get("poll"), need)
-        for option in (KEEP, NOCHECK, RAISE92):
-            self.assertIn(option, need["options"])
+        self.assertEqual(need["options"], [RAISE92, KEEP])  # the total is known: no way round the check
         self.assertTrue(self.untouched(2), self.tstate(2))
         self.state("answer", "budget", KEEP)
         self.tick()
@@ -265,7 +291,7 @@ class NeedsTest(tick_case.TickCase):
         old = self.need("budget")
         self.assertEqual(old.get("answer"), KEEP)
         self.budget(95)  # raised by hand ...
-        self.cost(100)  # ... and the cost passes the new limit
+        self.cost(150)  # ... and the cost passes the new limit (above 1.5 x 95 = 142.5)
         self.tick()
         new = self.need("budget")
         self.assertIsNotNone(new, self.needs())
@@ -274,6 +300,15 @@ class NeedsTest(tick_case.TickCase):
         self.assertNotIn("60", new["text"])
         self.assertEqual(len(self.needs("budget")), 1)
         self.assertTrue(self.untouched(2), self.tstate(2))
+
+    def test_budget_stops_only_above_one_and_a_half(self):
+        self.behave(branch=["wait"])
+        self.add_task(2)
+        self.budget(60)
+        for cost, stops in ((70, False), (90, False), (90.01, True)):
+            self.cost(cost)
+            r = self.run_state("claim-next", "--dry-run")
+            self.assertEqual((cost, bool(json.loads(r.stdout)["picks"])), (cost, not stops), r.stdout)
 
     def test_dry_run_reports_budget_need(self):
         self.over_budget()
