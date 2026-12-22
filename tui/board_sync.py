@@ -287,7 +287,7 @@ CODE_WARNING = "board code changed on disk: restart the board"
 class CodeWatch:
     """Digests of the flowy files this process has loaded: tells when one now differs from the disk.
 
-    Each file below `root` is read once, the first time it is seen; later checks read only stored paths and new ones."""
+    Each file below `root` is digested the first time it is seen; every check rereads the stored files."""
 
     def __init__(self, root=agterm.ROOT, modules=None) -> None:
         self.root = pathlib.Path(root).resolve()
@@ -299,7 +299,7 @@ class CodeWatch:
         try:
             with open(path, "rb") as f:
                 return hashlib.sha256(f.read()).hexdigest()
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
             return None
 
     def check(self) -> bool:

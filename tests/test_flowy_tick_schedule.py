@@ -235,7 +235,13 @@ class ScheduleTickTest(tick_case.TickCase):
 
     def test_feature_wait_ends(self):
         with self.subTest("a: every tick task is merged"):
-            self.add_task(1, stage="merged")
+            for n in (1, 2, 3):
+                self.add_task(n, stage="merged")
+                self.state("task", str(n), "runner=tick")
+            path = self.feature / "state.json"  # `flowy-state task` does not set released or closed
+            data = json.loads(path.read_text())
+            data["tasks"]["2"]["stage"], data["tasks"]["3"]["stage"] = "released", "closed"
+            path.write_text(json.dumps(data))
             r = self.wait_run(60)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertEqual(r.stdout.strip(), "nothing to wait for")
@@ -249,8 +255,9 @@ class ScheduleTickTest(tick_case.TickCase):
             self.assertEqual(r.returncode, 124, r.stdout + r.stderr)
             self.assertEqual(r.stdout, "")
             self.assertTrue(self.untouched(2), self.tstate(2))
-            syncs = self.gh_calls(101)  # one `gh pr view` per sync of the open PR
-            self.assertTrue(1 <= syncs <= 1 + 2 // 1, syncs)  # no pass after the limit
+            # a pass is a `gh pr view` of the open PR, or a sync skipped for lack of time
+            passes = self.gh_calls(101) + self.feature_log().count("sync: no time left")
+            self.assertTrue(1 <= passes <= 1 + 2 // 1, passes)  # no pass after the limit
         with self.subTest("c: a task that cannot be recovered fails the wait; the others still start"):
             self.reset()
             self.agterm(cap=2)
@@ -274,6 +281,8 @@ class ScheduleTickTest(tick_case.TickCase):
             (self.feature / "state.json").write_text("{not json")
             r = self.wait_run(5)
             self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("feature state cannot be read", r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
         with self.subTest("e: FLOWY_WAIT is not a number"):
             self.reset()
             self.add_task(1)
@@ -331,6 +340,8 @@ class ScheduleTickTest(tick_case.TickCase):
             self.assertTrue(limits, self.feature_log())
             self.assertTrue(all(limit <= 2 for limit in limits), limits)
             self.assertLess(limits[-1], 2, limits)  # what was left of the wait, not the 120 s of a plain pass
+            passes = self.gh_calls(101) + self.feature_log().count("sync: no time left")
+            self.assertTrue(1 <= passes + len(limits) <= 2, (passes, limits))
 
 
 if __name__ == "__main__":

@@ -344,6 +344,18 @@ class SyncTest(unittest.TestCase):
                 result = tick()
                 self.assertNotIn(warning, result.warnings)
                 self.assertFalse(result.code_toast)
+            late = root / "c.py"  # a module that appears after the first check is watched too
+            late.write_text("C = 1\n")
+            mods.append(types.SimpleNamespace(__file__=str(late)))
+            with self.subTest("a module seen later: unchanged"):
+                self.assertNotIn(warning, tick().warnings)
+            late.write_text("C = 2\n")
+            with self.subTest("a module seen later: edited"):
+                result = tick()
+                self.assertEqual(result.warnings.count(warning), 1)
+                self.assertTrue(result.code_toast)
+            late.write_text("C = 1\n")
+            self.assertNotIn(warning, tick().warnings)
             outside.write_text("B = 2\n")  # not below the root: never read
             source.write_text("A = 2\n")
             with self.subTest("edited"):

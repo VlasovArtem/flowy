@@ -278,7 +278,8 @@ def final_rows(state, events):
     for n, task in state.get("tasks", {}).items():
         run = task.get("run")
         refused = task.get("stage") == "todo" and task.get("runner") != "model" and isinstance(run, dict) \
-            and run.get("refused")
+            and run.get("refused") and type(run.get("attempt")) is int \
+            and run["attempt"] > (task.get("attempt") or 0)  # as open_claim: an older refusal is not current
         if refused:
             stamp = re.sub(r"[^0-9]", "", str(run.get("started") or ""))  # each claim has its own stamp
             rows.append({"id": f"start-{n}-{run.get('attempt')}-{stamp}", "task": n, "attempt": run.get("attempt"),

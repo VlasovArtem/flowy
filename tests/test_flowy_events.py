@@ -244,6 +244,15 @@ class EventsTest(EventCase):
             state = {"tasks": {"1": {"stage": "todo", "runner": "model",
                                      "run": run("2026-12-22T10:00:00", refused="no plan")}}}
             self.assertEqual(flowy_events.final_rows(state, []), [])
+        with self.subTest("a refused run of an earlier attempt is no row"):
+            old = {"stage": "todo", "attempt": 1, "run": run("2026-12-22T10:00:00", refused="no plan"),
+                   "flow": {"attempt": 1, "step": "running"}}
+            self.assertEqual(flowy_events.final_rows({"tasks": {"1": old}}, []), [])
+        with self.subTest("an earlier refused run keeps the ended flow row"):
+            old = {"stage": "todo", "attempt": 1, "run": run("2026-12-22T10:00:00", refused="no plan"),
+                   "flow": {"attempt": 1, "step": "done", "pr": 7}}
+            rows = flowy_events.final_rows({"tasks": {"1": old}}, [])
+            self.assertEqual([r["id"] for r in rows], ["flow-1-1"])
         with self.subTest("flow rows are unchanged"):
             state = {"tasks": {"1": {"stage": "todo", "run": run("2026-12-22T10:00:00", refused="no plan")},
                                "2": {"stage": "in-progress", "attempt": 1,

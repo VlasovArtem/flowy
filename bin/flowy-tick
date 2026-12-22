@@ -101,7 +101,10 @@ def find_feature(name):
     fdir = (features / name).resolve()
     if fdir.parent != features or not (fdir / "state.json").is_file():
         raise TickError(f"no feature {name} in {features}", 2)
-    stage = read_state(fdir).get("stage")
+    try:
+        stage = read_state(fdir).get("stage")
+    except (ValueError, OSError) as exc:
+        raise TickError(f"feature state cannot be read: {exc}", 1) from None
     if stage in ("closed", "released"):
         raise TickError(f"feature {name} is {stage}")
     os.environ["FLOWY_WS"] = features.parent.name  # for every command and runner below
@@ -952,6 +955,7 @@ def wait_feature(fdir):
     before = {n: (t.get("stage"), t.get("attempt") or 0) for n, t in tasks_of().get("tasks", {}).items()}
     while time.monotonic() < end:
         failed = set()
+        CLAIM_ERRORS.clear()
         with contextlib.redirect_stdout(sys.stderr):  # stdout is the report: the need lines of a pass go to stderr
             tick(fdir, failed, sync=True, sync_timeout=max(0, end - time.monotonic()))
         current = tasks_of()
@@ -985,6 +989,8 @@ def wait_feature(fdir):
             print("nothing to wait for")
             return 0
         time.sleep(max(0, min(poll, end - time.monotonic())))
+    if CLAIM_ERRORS:
+        print(f"flowy-tick: claim-next: {CLAIM_ERRORS[-1]}", file=sys.stderr)
     return 124
 
 
