@@ -291,6 +291,18 @@ class SpecTest(unittest.TestCase):
                 for line in data.splitlines():
                     self.assertTrue(any(line in l for l in lines), line)
 
+    def test_retry_brief_has_the_refusal(self):
+        self.event("x1", "agent-exited", {"code": 0, "rejected": "R-REASON"}, action="x1")
+        self.event("y1", "agent-exited", {"code": 0}, action="y1")
+        text = self.brief(self.agent_action("implement", id="x1.0"))
+        holding = [b for b in fenced_blocks(text) if "R-REASON" in b]
+        self.assertEqual(len(holding), 1, text)
+        self.assertIn("write a valid result", text.lower())
+        self.assertNotIn("result.json", text)
+        for aid in ("y1.0", "ev9.0"):
+            with self.subTest(aid):
+                self.assertNotIn("R-REASON", self.brief(self.agent_action("implement", id=aid)))
+
     def test_decider_role(self):
         spec, _ = self.build(self.agent_action("decider"))
         self.assertEqual((spec["role"], spec["provider"], spec["model"]),

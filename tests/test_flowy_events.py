@@ -276,6 +276,18 @@ class EventsTest(EventCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertEqual(self.snapshot(), before)
 
+    def test_stop_note_names_the_refusal(self):
+        flow = {"attempt": 1, "reason": "retry limit"}
+
+        def events(data):
+            return [{"id": "x1", "type": "agent-exited", "task": "1", "attempt": 1, "data": data},
+                    {"id": "d1", "type": "decision", "task": "1", "attempt": 1, "reason": "retry limit",
+                     "event": "x1"}]
+
+        refused = events({"code": 0, "rejected": "type: not allowed"})
+        self.assertEqual(flowy_events.stop_note(refused, "1", flow), "retry limit: result refused: type: not allowed")
+        self.assertEqual(flowy_events.stop_note(events({"code": 0}), "1", flow), "retry limit")
+
 
 class TestDelivery(EventCase):
     def test_replay_is_noop(self):

@@ -254,6 +254,9 @@ def _advance(t, event, cfg):
             return resume(decision)
         if question in ("question", "blocked", "step-failed") and decision == "plan":
             return resume(data["answer"])
+        if question == "question" and decision in ("allow", "refuse"):  # a plain question has no allow or refuse: ask
+            t["step"] = "waiting"
+            return t, []
         return stop("invalid decision")
 
     direct = {

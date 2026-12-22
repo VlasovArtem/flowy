@@ -24,7 +24,7 @@ from tests.helpers import BIN, write
 
 sys.path.insert(0, str(BIN))
 import flowy_events  # noqa: E402
-from flowy_actions import boot_id, claim, start_time  # noqa: E402
+from flowy_actions import boot_id, claim, parse_result, read_small, start_time  # noqa: E402
 
 ACTION = run_tests.ACTION
 
@@ -320,7 +320,8 @@ class RecoverTest(events.EventCase):
         live["die"]()
         cases = {"valid": ("branch-ready", {"note": "v"}),
                  "accepted": ("branch-ready", {"note": "first"}),
-                 "invalid": ("agent-exited", {"code": -1, "recovered": True}),
+                 "invalid": ("agent-exited", {"code": -1, "recovered": True,
+                                              "rejected": "type: tests-written is not allowed for branch"}),
                  "exit": ("agent-exited", {"code": 4, "recovered": True}),
                  "none": ("agent-exited", {"code": -1, "recovered": True})}
         for name, (type_, data) in cases.items():
@@ -455,7 +456,7 @@ class RecoverTest(events.EventCase):
         with mock.patch.dict(os.environ, self.env, clear=True):
             result.poll()
         self.assertEqual(result.accepted, {"type": "branch-ready", "data": data})
-        self.assertEqual(module.read_result(held["folder"] / "accepted.json"), result.accepted)
+        self.assertEqual(parse_result(read_small(held["folder"] / "accepted.json"))[0], result.accepted)
 
     def test_recover_result_check_lock_busy(self):
         aid = self.new_task("1")
