@@ -43,6 +43,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0037](0037-feature-branch-threshold-and-early-feature-pr.md) | Make a feature branch only for three or more tasks, and open its PR at the first task merge | Accepted | structure |
 | [0038](0038-tick-actions-in-agterm-sessions-and-polled-answers.md) | Run tick actions in agterm sessions and deliver board answers by state | Accepted | structure |
 | [0039](0039-stop-when-red-repeats-missing-tests.md) | Stop a tick flow when red repeats the same missing tests | Accepted | structure |
+| [0042](0042-hand-over-after-plan-approval.md) | Hand over to a fresh planning session after plan approval | Accepted | cost |
 
 ## Cost levers, by expected effect
 

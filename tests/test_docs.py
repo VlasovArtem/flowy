@@ -631,6 +631,16 @@ class AutomationDocsTests(unittest.TestCase):
         self.assertIn("no hand-off", sec)
         self.assertIn("one session", sec)
 
+    def test_skill_hands_over_after_plan_approval(self):
+        text = SKILL.read_text()
+        plan = text[text.index("## 3. Plan"):text.index("## 4. Task files")]
+        rule = plan[plan.index("7. Hand over after approval"):]
+        for needle in ("3 or more tasks", "planning model", "Once per feature", "templated", "automation", "flowy resume",
+                       "## Notes for the task files", "then stop (--plan-only)"):
+            self.assertIn(needle, rule)
+        self.assertIn("only the step 3.7 hand-over uses `--role orchestrator`", text)
+        self.assertIn("Notes for the task files", text[text.index("## 4. Task files"):text.index("## 4b.")])
+
     def test_config_documents_keys(self):
         text = (ROOT / "docs" / "config.md").read_text()
         self.assertIn("automation:", text)

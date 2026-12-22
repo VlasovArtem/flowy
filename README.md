@@ -254,7 +254,7 @@ Each task gets one independently reviewable PR, usually under 400 changed lines.
 ### 4. Task run (`flowy-task`, coordinator)
 `flowy-feature` fills `coordinator.md` for each ready task. In agterm, it starts coordinators with `flowy-spawn --top`, each in its own worktree. Set `planning.max_parallel_tasks` in `flowy.yaml` to limit concurrent coordinators (default 2). Harness mode runs one coordinator at a time with `flowy-spawn --headless`. You can also [start or continue a task from the board](#starting-and-continuing-tasks).
 
-**Orchestrator handoff.** The orchestrator records the next step, acceptance criteria and verification checklist in `state.md`. It waits for all running coordinators before handing off to a fresh session. In agterm it starts that session itself. In harness mode it prompts you to run `/flowy-feature <feature>` again or continue after `/compact`. See [task worktrees](docs/runtime.md#task-worktrees) and [ADR 0011](docs/adr/0011-short-orchestrator-context.md).
+**Orchestrator handoff.** The orchestrator records the next step, acceptance criteria and verification checklist in `state.md`. With 3 or more tasks it also hands off once after plan approval, so the task plans are written in a short context. It waits for all running coordinators before handing off to a fresh session. In agterm it starts that session itself. In harness mode it prompts you to run `/flowy-feature <feature>` again or continue after `/compact`. See [task worktrees](docs/runtime.md#task-worktrees) and [ADR 0011](docs/adr/0011-short-orchestrator-context.md) and [ADR 0042](docs/adr/0042-hand-over-after-plan-approval.md).
 
 The coordinator works through these phases:
 
