@@ -38,6 +38,8 @@ def note(name, line):
 
 if sys.argv[1] == "spec":
     kind, n, action, name = sys.argv[2:6]
+    if (T / "stop").exists():  # the test is over: the flow blocks here instead of running to its end
+        sys.exit("the test is over")
     note("specs.log", n + " " + kind + " " + action)
     print(json.dumps({{"argv": [sys.argv[0], "agent", kind], "cwd": FEATURE, "grace": 0, "name": kind}}))
     sys.exit(0)
@@ -55,6 +57,8 @@ if step == "wait":
     end = time.monotonic() + 40
     while not ((T / ("release-" + n)).exists() or (T / "release").exists()) and time.monotonic() < end:
         time.sleep(0.02)
+    if (T / "stop").exists():
+        sys.exit(0)
     step = None
 ENV = {{k: v for k, v in os.environ.items() if k != "FLOWY_RESULT"}}
 if kind == "branch":
@@ -203,9 +207,9 @@ class TickCase(Fixture, unittest.TestCase):
         task = self.tstate(n)
         return not (task.get("flow") or task.get("attempt") or task.get("run") or task.get("runner"))
 
-    def launched(self):
+    def launched(self, n="*"):
         records = []
-        for path in (self.feature / "tasks").glob("*/.run/specs/*.launched"):
+        for path in (self.feature / "tasks").glob(f"{n}/.run/specs/*.launched"):
             try:
                 records.append(json.loads(path.read_text()))
             except (OSError, ValueError):

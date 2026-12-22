@@ -212,7 +212,7 @@ class RunParallelTest(unittest.TestCase):
         spec = importlib.util.spec_from_loader("run_parallel_rank", loader)
         mod = importlib.util.module_from_spec(spec)
         loader.exec_module(mod)
-        ranked = list(mod.SLOW_FIRST)
+        ranked = [s for s in mod.SLOW_FIRST if s not in mod.SHARDS]  # a stub has too few tests to split
         self.assertGreaterEqual(len(ranked), 3)
         present = [ranked[2], ranked[0]]  # ranked[1] stays absent; creation order != rank order
         unknown = ["test_b_unknown", "test_a_unknown", "testalpha"]  # incl. a non-underscore name
@@ -242,7 +242,7 @@ class RunParallelTest(unittest.TestCase):
         loader.exec_module(mod)
         names = list(mod.SLOW_FIRST + mod.EXCLUDED_SLOW)
         self.assertEqual(len(names), len(set(names)), names)
-        self.assertEqual([n for n in names if not (ROOT / "tests" / (n + ".py")).is_file()], [])
+        self.assertEqual([n for n in (*names, *mod.SHARDS) if not (ROOT / "tests" / (n + ".py")).is_file()], [])
 
     def test_sigterm_kills_children(self):
         pidfile = self.tmp / "child.pid"
@@ -310,6 +310,31 @@ class RunParallelTest(unittest.TestCase):
         r = self.run_runner("--all")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("pkg.test_flowy_cleanup OK", r.stdout)
+
+    def test_named_files_only(self):
+        for name in ("test_a.py", "test_b.py", "test_flowy_cleanup.py"):
+            self.module(name, PASSING)
+        r = self.run_runner("pkg.test_a", "tests/test_flowy_cleanup.py")  # the second is excluded by default
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("summary: OK=2", r.stdout)
+        self.assertNotIn("test_b", r.stdout)
+        r = self.run_runner("pkg.test_a", "test_nope")
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("test_nope", r.stderr)
+
+    def test_split_file_runs_each_test_once(self):
+        ran = self.tmp / "ran"
+        body = "import unittest\nclass T(unittest.TestCase):\n" + "".join(
+            "    def test_%d(self):\n        open(%r, 'a').write('%d\\n')\n        self.assertNotEqual(%d, FAILING)\n" % (i, str(ran), i, i)
+            for i in range(9))
+        for failing, code in ((-1, 0), (6, 1)):
+            with self.subTest(failing=failing):
+                ran.unlink(missing_ok=True)
+                self.module("test_flowy_tick.py", body + "FAILING = %d\n" % failing)
+                r = self.run_runner("test_flowy_tick")
+                self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+                self.assertEqual(sorted(ran.read_text().split()), [str(i) for i in range(9)])
+                self.assertIn("pkg.test_flowy_tick[1/4] ", r.stdout)
 
     def test_runner_is_executable(self):
         self.assertTrue(os.access(RUNNER, os.X_OK))
