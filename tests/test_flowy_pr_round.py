@@ -3,6 +3,7 @@
 The checks of the round (`round_items`, `update_worktree`) are called directly on plain folders and repos; the
 refusals run `main` in this process; one test runs the whole program. Fake agents and `gh` are those of
 tests/tick_case.py."""
+import atexit
 import fcntl
 import hashlib
 import importlib.machinery
@@ -12,6 +13,7 @@ import json
 import os
 import pathlib
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -231,12 +233,58 @@ class PrRoundTest(tick_case.TickCase):
                 os.chdir(old)
         return code, err.getvalue()
 
+    DONE = {}  # n -> what the flow of task n left in a fixture; made once per process (see done_task)
+    LOGS = ("agents.log", "specs.log", "gh.log")
+
     def done_task(self, n):
-        """Task n with a flow that ran to its end on the fake agent, and a PR."""
+        """Task n with a flow that ran to its end on the fake agent, and a PR.
+
+        The flow runs once per task number and process (about 8 s, 13 actions); the next test that needs the task
+        gets what the flow left: its state entry, its events, its folder and its lines of the fake agent's logs."""
+        if n in self.DONE:
+            return self.restore_done(n)
         self.add_task(n)
         self.tick()
         self.ended(n)
         self.assertEqual(self.tstate(n).get("pr"), 100 + n)
+        self.DONE[n] = self.save_done(n)
+
+    def mine(self, name, line, n):
+        """The log line belongs to task n: `<n> <kind> ...` in agents.log and specs.log, the PR in gh.log."""
+        return line.split()[:1] == [str(100 + n if name == "gh.log" else n)]
+
+    def save_done(self, n):
+        events = [line for line in (self.feature / "events.jsonl").read_text().splitlines()
+                  if json.loads(line).get("task") == str(n)]
+        logs = {name: [l for l in self.lines(name) if self.mine(name, l, n)] for name in self.LOGS}
+        folder = pathlib.Path(tempfile.mkdtemp(prefix="flowy-done-")).resolve()
+        atexit.register(shutil.rmtree, folder, True)
+        shutil.copytree(self.feature / "tasks" / str(n), folder / "task", symlinks=True,  # not the FIFOs (`go`)
+                        ignore=lambda src, names: [x for x in names if stat.S_ISFIFO(os.lstat(os.path.join(src, x)).st_mode)])
+        return {"root": str(self.t), "task": self.tstate(n), "events": events, "logs": logs, "folder": folder / "task"}
+
+    def restore_done(self, n):
+        saved = self.DONE[n]
+        fix = lambda text: text.replace(saved["root"], str(self.t))  # the paths of the fixture it was made in
+        target = self.feature / "tasks" / str(n)
+        self.assertFalse(target.exists(), "the task is already there")
+        shutil.copytree(saved["folder"], target, symlinks=True,
+                        copy_function=lambda src, dst: self.copy_repointed(src, dst, saved["root"]))
+        path = self.feature / "state.json"
+        state = json.loads(path.read_text())
+        state["tasks"][str(n)] = json.loads(fix(json.dumps(saved["task"])))
+        path.write_text(json.dumps(state, indent=2) + "\n")
+        with open(self.feature / "events.jsonl", "a") as f:
+            f.writelines(fix(line) + "\n" for line in saved["events"])
+        for name, lines in saved["logs"].items():
+            if lines:
+                with open(self.t / name, "a") as f:
+                    f.writelines(fix(line) + "\n" for line in lines)
+
+    def copy_repointed(self, src, dst, root):
+        data = pathlib.Path(src).read_bytes()
+        pathlib.Path(dst).write_bytes(data.replace(root.encode(), str(self.t).encode()) if b"\0" not in data else data)
+        os.chmod(dst, os.stat(src).st_mode | 0o200)
 
     def worktree_of(self, n):
         """A real worktree of task n on its branch, at the commit of origin; recorded in the state."""
@@ -257,16 +305,16 @@ class PrRoundTest(tick_case.TickCase):
 
     def test_pr_round_refused(self):
         self.behave(**{"2:branch": ["wait"]})
-        for n in (4, 5):
+        for n in (7, 5):
             self.done_task(n)
-        self.state("task", "4", "stage=merged")
+        self.state("task", "7", "stage=merged")
         self.add_task(2)
         self.tick()  # waits at its branch step: a flow that is not done
         self.until(lambda: self.step(2) == "branch", "task 2 to wait")
         self.add_task(1, pr=101, stage="pr-review")
         self.state("task", "1", "runner=model")  # a model task
         cases = []
-        for n in (1, 2, 4, 5):
+        for n in (1, 2, 7, 5):
             plan, replies = self.seed_round_files(n)
             cases.append((n, plan, replies))
         files = {n: (plan, replies) for n, plan, replies in cases}
@@ -277,7 +325,7 @@ class PrRoundTest(tick_case.TickCase):
         for name, argv, env, reason in (
                 ("a model task", ["--pr-round", "1"], {}, "not a tick task"),
                 ("a flow that is not done", ["--pr-round", "2"], {}, "not done"),
-                ("a merged task", ["--pr-round", "4"], {}, "merged"),
+                ("a merged task", ["--pr-round", "7"], {}, "merged"),
                 ("FLOWY_RESULT is set", ["--pr-round", "5"], {"FLOWY_RESULT": str(self.t / "result.json")},
                  "FLOWY_RESULT"),
                 ("a task that is not registered", ["--pr-round", "9"], {}, "task 9")):
@@ -326,12 +374,12 @@ class PrRoundTest(tick_case.TickCase):
 
     def test_pr_round_refused_by_the_pull_request(self):
         """The PR is checked first: a merged or closed one reaches the state before the round is checked."""
-        for n in (5, 6):
+        for n in (5, 7):
             self.done_task(n)
             self.worktree_of(n)
-        files = {n: self.seed_round_files(n) for n in (5, 6)}
-        self.gh_states(**{"105": "MERGED", "106": "CLOSED"})
-        for n, reason in ((5, "merged"), (6, "closed")):
+        files = {n: self.seed_round_files(n) for n in (5, 7)}
+        self.gh_states(**{"105": "MERGED", "107": "CLOSED"})
+        for n, reason in ((5, "merged"), (7, "closed")):
             with self.subTest(reason):
                 code, err = self.tick_main("--pr-round", str(n))
                 self.assertEqual(code, 1, err)
@@ -341,7 +389,7 @@ class PrRoundTest(tick_case.TickCase):
                 self.assertTrue(json.loads(replies.read_text())[0]["approved"])
                 self.assertEqual(self.tstate(n).get("plan_hash"), hashlib.sha256(plan.read_bytes()).hexdigest())
         self.assertEqual(self.agents(5).count("pr-fix"), 0)
-        self.assertEqual(self.agents(6).count("pr-fix"), 0)
+        self.assertEqual(self.agents(7).count("pr-fix"), 0)
 
     def test_refusal_in_the_lock_runs_the_left_pass(self):
         """A pass that a caller left to us (tick.again) runs after a refusal, as `--task` does."""
