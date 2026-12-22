@@ -779,7 +779,7 @@ def begin_flow(fdir, n, flow, text="", request=False):
 
     Shared by `--task` and the picks of `claim-next`; raises TickError when it cannot be started. `text`: the start
     request's text. `request`: the flow comes from a start request; only then is an open need `task-<n>` closed
-    (callers of `--task` close it themselves). Order: checks, text into the plan, plan hash, the need `task-<n>`, flow-start or flow-continue;
+    (callers of `--task` close it themselves). Order: checks, text into the plan, plan hash, flow-start or flow-continue (which closes the need `task-<n>` in its write);
     every step before the last may run twice."""
     plan_path = fdir / "tasks" / n / "0_plan.md"
     try:
@@ -807,12 +807,11 @@ def begin_flow(fdir, n, flow, text="", request=False):
     else:
         must_state(fdir, n, "task", n, "runner=tick", plan_hash)
     hook("hashed")
-    if request and any(need.get("id") == f"task-{n}" for need in read_state(fdir).get("needs") or []):
-        must_state(fdir, n, "done", f"task-{n}")
+    extra = ["--done", f"task-{n}"] if request else []  # the start closes the need in its own write
     if flow:
-        must_state(fdir, n, "flow-continue", n)
+        must_state(fdir, n, "flow-continue", n, *extra)
     else:
-        must_state(fdir, n, "flow-start", n, "--config", json.dumps(config))
+        must_state(fdir, n, "flow-start", n, "--config", json.dumps(config), *extra)
     hook("started")
 
 
