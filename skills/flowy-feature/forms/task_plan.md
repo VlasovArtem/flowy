@@ -15,7 +15,7 @@ For the implementer: everything needed is here. Do not explore beyond the files 
 <1-3 sentences; ACs covered: AC-1, AC-2>
 
 ## Files
-One literal repo-relative file path per row, in backticks when it has a space; no globs or directories. Kind: `new`, `changed` or `deleted`. A rename is two rows (old `deleted`, new `new`). Generated files are listed like any other. Only these paths can be committed.
+One literal repo-relative file path per row, in backticks when it has a space; no globs or directories. Kind: `new`, `changed` or `deleted`. A rename is two rows (old `deleted`, new `new`). Generated files are listed like any other. Only these paths can be committed. List the companion files a change predictably needs (the ADR index for a new ADR, the docs of a changed config key, tests that pin the changed behaviour); `flowy-analyze` checks some of them (the ADR index, the workspace's `analyze.rules`).
 | File | New / changed | What |
 |---|---|---|
 

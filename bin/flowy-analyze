@@ -16,7 +16,9 @@ Checks:
   - for the same tasks: each unit and integration row of "Tests first" names one test, not a module,
     class, file or folder
   - for the same tasks: the file of each "Tests first" test is in "Files"
+  - for open tasks: the analyze.rules of the workspace flowy.yaml (<ws>/features/<feature> -> <ws>/flowy.yaml): a matching row needs its companion row; WARN, or FAIL with level: fail
 """
+import fnmatch
 import json
 import os
 import pathlib
@@ -25,6 +27,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from flowy_links import YamlLoadError, load_yaml_json  # noqa: E402
 from flowy_red import planned_tests  # noqa: E402
 from flowy_scope import parse_scope, section, table  # noqa: E402
 
@@ -59,18 +62,79 @@ RULE_LEVELS = ("warn", "fail")
 
 
 def workspace_yaml(feat):
-    """The workspace flowy.yaml of <ws>/features/<feature>, or None. Stub: not implemented."""
-    return None
+    """The workspace flowy.yaml of <ws>/features/<feature>, or None."""
+    feat = pathlib.Path(feat)
+    if feat.parent.name != "features":
+        return None
+    path = feat.parent.parent / "flowy.yaml"
+    return path if path.is_file() else None
 
 
 def load_rules(path):
-    """(rules, errors) of analyze.rules in the workspace flowy.yaml. Stub: not implemented."""
-    return [], []
+    """(rules, errors) of analyze.rules in the workspace flowy.yaml; never raises on bad config."""
+    if path is None or not pathlib.Path(path).is_file():
+        return [], []
+    try:
+        data = load_yaml_json(pathlib.Path(path))
+    except (YamlLoadError, OSError) as e:
+        return [], [f"flowy.yaml: {e}"]
+    analyze = data.get("analyze")
+    if analyze is None:
+        return [], []
+    if not isinstance(analyze, dict):
+        return [], ["analyze.rules: must be a list"]
+    raw = analyze.get("rules")
+    if raw is None:
+        return [], []
+    if not isinstance(raw, list):
+        return [], ["analyze.rules: must be a list"]
+    rules, errors = [], []
+    for i, r in enumerate(raw):
+        where = f"analyze.rules[{i}]"
+        if not isinstance(r, dict):
+            errors.append(f"{where}: not a mapping")
+            continue
+        kind, level = r.get("kind", "any"), r.get("level", "warn")
+        need = r.get("need")
+        if not isinstance(r.get("when"), str):
+            errors.append(f"{where}: when must be a string")
+        elif not isinstance(need, str):
+            errors.append(f"{where}: need must be a string")
+        elif kind not in RULE_KINDS:
+            errors.append(f"{where}: kind must be one of new, changed, deleted, any")
+        elif level not in RULE_LEVELS:
+            errors.append(f"{where}: level must be warn or fail")
+        elif bad := [x for x in re.findall(r"\{(\w*)\}", need) if x not in ("dir", "name")]:
+            errors.append(f"{where}: unknown placeholder {{{bad[0]}}} in need")
+        else:
+            rules.append({"id": f"rules[{i}]", "when": r["when"], "kind": kind, "need": need,
+                          "level": level, "why": str(r.get("why") or "")})
+    return rules, errors
 
 
 def rule_findings(rows, rules):
-    """[(rule_id, need, level, message)] for rows missing their companion row. Stub: not implemented."""
-    return []
+    """[(rule_id, need, level, message)] for rows missing their companion row. Pure."""
+    out = []
+    for rule in rules:
+        seen = set()
+        for path, kind in rows.items():
+            k = rule["kind"]
+            if not (k == "any" or (k == "new" and "new" in kind) or (k == "changed" and "change" in kind)
+                    or (k == "deleted" and "delete" in kind)):
+                continue
+            if not fnmatch.fnmatchcase(path, rule["when"]):
+                continue
+            head, _, name = path.rpartition("/")
+            try:
+                need = rule["need"].format(dir=head, name=name)
+            except (KeyError, IndexError, ValueError):
+                continue
+            if need == path or need in rows or need in seen:
+                continue
+            seen.add(need)
+            why = f" ({rule['why']})" if rule["why"] else ""
+            out.append((rule["id"], need, rule["level"], f"{path} needs {need} in Files{why}"))
+    return out
 
 
 def names_no_test(name, files, root):
@@ -191,6 +255,10 @@ def main():
     state_p = feat / "state.json"
     task_states = json.loads(state_p.read_text()).get("tasks", {}) if state_p.is_file() else {}
 
+    rules, rule_errors = load_rules(workspace_yaml(feat))
+    for e in rule_errors:
+        fail(f"flowy.yaml {e}" if e.startswith("analyze") else e)
+
     covered = set()
     for p in sorted(feat.glob("tasks/*/0_plan.md")):
         n, text = p.parent.name, p.read_text()
@@ -214,6 +282,8 @@ def main():
         is_open = task_states.get(n, {}).get("stage") not in ("merged", "released", "closed")
         rows, errors = parse_scope(text)
         if is_open:
+            for _id, _need, level, msg in rule_findings(rows, rules):
+                (fail if level == "fail" else warn)(f"task {n}: {msg}")
             for e in errors:
                 fail(f"task {n}: {e}")
             for name in dict.fromkeys(planned_tests(text, "unit") + planned_tests(text, "integration")):
