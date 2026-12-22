@@ -379,7 +379,8 @@ class PrRoundTest(tick_case.TickCase):
             self.worktree_of(n)
         files = {n: self.seed_round_files(n) for n in (5, 7)}
         self.gh_states(**{"105": "MERGED", "107": "CLOSED"})
-        for n, reason in ((5, "merged"), (7, "closed")):
+        merged = "task 5 is merged: a round would push to a merged branch; run /flowy-pr-fixer 105 to plan a follow-up task"
+        for n, reason in ((5, merged), (7, "closed")):
             with self.subTest(reason):
                 code, err = self.tick_main("--pr-round", str(n))
                 self.assertEqual(code, 1, err)

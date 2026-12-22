@@ -228,6 +228,28 @@ exit 7
         self.assertIn(f"SESSION={sid2}", r_fail.stdout.splitlines())
         self.assertIn("failing-run-output", (task2 / ".run" / "coordinator.log").read_text())
 
+    def test_fixer_profile_mkdir_under_features(self):
+        real = self.fh / "bin" / "flowy"
+        shutil.move(str(real), str(self.fh / "bin" / "flowy-real"))
+        write_exec(real, '#!/bin/sh\nif [ "$1 $2" = "ws features" ]; then echo "$FAKE_FEATURES"; exit 0; fi\n'
+                         'exec "$(dirname "$0")/flowy-real" "$@"\n')
+        features = self.base / "features"
+        allowed = {}
+        for profile in ("fixer", "coordinator"):
+            r = self.spawn("--headless", "--dry-run", "--name", "feat#1", "--step", "pr-fix", "--model", "claude-sonnet-5-5",
+                           "--profile", profile,
+                           "--brief", str(self.brief), extra_env={"FAKE_FEATURES": str(features)})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            line = next(l for l in r.stdout.splitlines() if "--allowedTools" in l or "allowedTools" in l)
+            allowed[profile] = line.replace("\\", "")  # the script escapes the pattern for the shell
+        self.assertIn(f"Bash(mkdir {features}/*)", allowed["fixer"])
+        self.assertNotIn("Bash(mkdir *)", allowed["fixer"])
+        for kept in ("Read", "Grep", "Glob", "Edit", "Write", "Bash(git status*)", "Bash(git diff*)", "Bash(ls *)",
+                     "Bash(wc *)"):
+            self.assertIn(kept, allowed["fixer"])
+        self.assertNotIn(f"Bash(mkdir {features}/*)", allowed["coordinator"])
+        self.assertIn("Bash(mkdir *)", allowed["coordinator"])
+
     def test_headless_dry_run(self):
         marker = self.base / "should-not-exist"
         fake_claude = self.make_fake_claude(

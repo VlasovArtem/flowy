@@ -321,6 +321,22 @@ class DocsTest(unittest.TestCase):
         self.assertLess(text.index("AskUserQuestion", text.index("## 4. Replies")),
                         text.index("flowy-pr-post", text.index("## 4. Replies")))
 
+    def test_docs_pr_fixer_merged(self):
+        text = (ROOT / "skills" / "flowy-pr-fixer" / "SKILL.md").read_text()
+        start = text.index("**Merged task PR**")
+        end = text.find("\n\n", start)
+        para = text[start:end if end != -1 else len(text)]
+        for needle in ("--planner", "Plan-only session", "Review comments of PR #", "pr/comments.md", '"depends_on": []',
+                       "new feature", "flowy runtime"):
+            self.assertIn(needle, para)
+        for banned in ("stage=pr-review", "phase fixing", "git switch"):
+            self.assertNotIn(banned, para)
+        step1 = text[text.index("1. `~/git/flowy/bin/flowy gh pr view"):text.index("2. Task folder")]
+        self.assertNotIn("Closed/merged → stop", step1)
+        self.assertIn("Merged task PR", step1)
+        self.assertLess(para.index("Plan-only session"), para.index("flowy-pr-post"))
+        self.assertLess(para.index("--planner"), para.index("flowy-pr-post"))
+
     def test_docs_pr_fixer_model_path_kept(self):
         text = (ROOT / "skills" / "flowy-pr-fixer" / "SKILL.md").read_text()
         start = text.index("**Tick task")
