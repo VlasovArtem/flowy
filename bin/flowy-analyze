@@ -54,6 +54,25 @@ def ignored_paths(root, rows):
     return git("ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", *present) if present else set()
 
 
+RULE_KINDS = ("new", "changed", "deleted", "any")
+RULE_LEVELS = ("warn", "fail")
+
+
+def workspace_yaml(feat):
+    """The workspace flowy.yaml of <ws>/features/<feature>, or None. Stub: not implemented."""
+    return None
+
+
+def load_rules(path):
+    """(rules, errors) of analyze.rules in the workspace flowy.yaml. Stub: not implemented."""
+    return [], []
+
+
+def rule_findings(rows, rules):
+    """[(rule_id, need, level, message)] for rows missing their companion row. Stub: not implemented."""
+    return []
+
+
 def names_no_test(name, files, root):
     """True when a "Tests first" name is a module, class, file or folder, not one test."""
     def probe(path, check):
