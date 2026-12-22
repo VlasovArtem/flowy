@@ -133,6 +133,7 @@ class RequestTest(tick_case.TickCase):
                 self.waits_then_stops()
                 self.add_task(n)
                 rid = self.request("start-task", task=n, text=TEXT)
+                (self.hook / f"{point}.at").unlink(missing_ok=True)  # the pid of an earlier subtest
                 self.hold(point)
                 p = self.start_tick()
                 os.kill(self.reached(point), signal.SIGKILL)
