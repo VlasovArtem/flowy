@@ -32,7 +32,7 @@ ADAPTERS = BIN.parent / "adapters" / "agents"
 COMMON_KEYS = {"cwd", "grace", "role", "name", "agterm"}
 PROVIDER_KEYS = {"provider", "model", "effort", "brief", "allow"}
 NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,60}")
-POLL = 0.2
+POLL = 0.02 if os.environ.get("FLOWY_TEST") == "1" else 0.2  # tests only: a finished command is seen sooner
 STOP_WAIT = 5
 READY_WAIT = 30
 
