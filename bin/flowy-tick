@@ -1082,8 +1082,11 @@ def check_round(fdir, n):
     task = read_state(fdir).get("tasks", {}).get(n)
     if task is None:
         raise TickError(f"task {n} is not registered")
-    if task.get("stage") in ("merged", "released", "closed"):
-        raise TickError(f"task {n} is {task['stage']}")
+    if task.get("stage") in ("merged", "released"):
+        raise TickError(f"task {n} is {task['stage']}: a round would push to a merged branch; "
+                        f"run /flowy-pr-fixer {task.get('pr') or '<pr>'} to plan a follow-up task")
+    if task.get("stage") == "closed":
+        raise TickError(f"task {n} is closed")
     if task.get("stage") == "failed" and flowy_schedule.CLOSED_NOTE_RE.fullmatch(str(task.get("note") or "")):
         raise TickError(f"task {n} is closed: its pull request was closed unmerged")
     if not flowy_schedule.is_tick_task(task, "model"):
