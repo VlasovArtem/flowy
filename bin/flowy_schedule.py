@@ -170,3 +170,124 @@ def plan(state, order, deps, runner, cap, live, auto=True):
             pick(n, "start", None, 1)
             used += 1
     return out
+
+
+# --- needs: closed dependencies and the budget stop (ADR 0038, 0040)
+
+DROP_OPTION, KEEP_OPTION, FREE_OPTION = "drop dependency", "keep it stopped", "start tasks without the budget check"
+RAISE_RE = re.compile(r"raise the budget to \$(\d+)")
+LIMITS = ("Limits: the cost counts only what the readers saw, so a running session may lag. "
+          "FLOWY-BIND: a session not yet bound to a task is not counted (issue 451).")
+_COST_SPLIT = re.compile(r" (?:Cost so far|Limits):")
+
+
+def need_key(text):
+    """The need text without the cost and the limits: what tells that the reason or the budget changed."""
+    return _COST_SPLIT.split(str(text or ""))[0]
+
+
+def budget_stop(budget, cost):
+    """Why automatic picks stop (a reason), or None. `cost` is {"total": usd} or {"error": why}; None when unread."""
+    if budget is None:
+        return None
+    if not isinstance(cost, dict):
+        return "the cost was not read"
+    if "error" in cost:
+        return f"the cost is unreadable ({cost['error']})"
+    return "the cost is over the budget" if cost["total"] > budget else None
+
+
+def _dep_wanted(state, deps, runner):
+    """{n: [closed dependencies]} of the tick tasks that have not started."""
+    tasks = state.get("tasks") or {}
+    out = {}
+    for key, task in tasks.items():
+        if not str(key).isdigit() or not is_tick_task(task, runner) or task.get("stage") != "todo":
+            continue
+        n = int(key)
+        if task.get("attempt") or open_claim(task, runner):
+            continue
+        closed = [d for d in deps.get(n) or [] if (tasks.get(str(d)) or {}).get("stage") == "closed"]
+        if closed:
+            out[n] = closed
+    return out
+
+
+def _ready(state, deps, runner):
+    """A tick task that an automatic pick would start (todo, no attempt, dependencies met)."""
+    tasks = state.get("tasks") or {}
+    for key, task in tasks.items():
+        if (str(key).isdigit() and is_tick_task(task, runner) and task.get("stage") == "todo"
+                and not task.get("attempt") and not open_claim(task, runner)
+                and not (isinstance(task.get("run"), dict) and task["run"].get("refused"))
+                and all((tasks.get(str(d)) or {}).get("stage") in ("merged", "released")
+                        for d in deps.get(int(key)) or [])):
+            return True
+    return False
+
+
+def needs(state, deps, runner, cost):
+    """The work on the needs `dep-<m>` and `budget`: [{id, do, ...}], do one of raise, again, apply, close.
+
+    raise/again carry `text`, `options` (and `task`, `note`); apply carries `act` (drop, close, budget) and its
+    arguments. The dry run prints the ids; the pass executes the items. A polled need keeps its first answer, so
+    asking again is `done` and a new `need`."""
+    out = []
+    have = {n.get("id"): n for n in state.get("needs") or [] if isinstance(n, dict)}
+    wanted = _dep_wanted(state, deps, runner)
+    for nid in sorted(have):
+        if str(nid).startswith("dep-") and str(nid)[4:].isdigit() and int(str(nid)[4:]) not in wanted:
+            out.append({"id": nid, "do": "close"})
+    for n in sorted(wanted):
+        nid, closed = f"dep-{n}", wanted[n]
+        names = ", ".join(f"task {d}" for d in closed)
+        item = {"id": nid, "task": n, "options": [DROP_OPTION, f"close task {n}"],
+                "text": f"Task {n} depends on {names}, which is closed. Drop the dependency or close task {n}."}
+        need = have.get(nid)
+        if need is None:
+            out.append({**item, "do": "raise"})
+            continue
+        answer = need.get("answer")
+        if answer is None:
+            if need_key(need.get("text")) != item["text"]:
+                out.append({**item, "do": "again"})
+        elif need_key(need.get("text")) != item["text"]:
+            out.append({**item, "do": "again"})
+        elif answer == DROP_OPTION:
+            keep = [d for d in deps.get(n) or [] if d not in closed]
+            out.append({"id": nid, "do": "apply", "act": "drop", "task": n, "depends": keep})
+        elif answer == f"close task {n}":
+            out.append({"id": nid, "do": "apply", "act": "close", "task": n})
+        else:
+            out.append({**item, "do": "again", "note": f"{nid}: the answer {answer!r} is not one of the options; "
+                                                       "asked again"})
+    budget = state.get("budget_usd")
+    reason = budget_stop(budget, cost)
+    need = have.get("budget")
+    if reason is None:
+        if need is not None:
+            out.append({"id": "budget", "do": "close"})
+        return out
+    total = cost.get("total") if isinstance(cost, dict) else None
+    key = f"Task starts are stopped: {reason}. Budget ${budget:g}."
+    options = [KEEP_OPTION, FREE_OPTION]
+    if isinstance(total, (int, float)) and "error" not in cost:
+        options.insert(1, f"raise the budget to ${int(total) + 1}")
+    text = key + (f" Cost so far: ${total:.2f}." if isinstance(total, (int, float)) else "") + " " + LIMITS
+    item = {"id": "budget", "text": text, "options": options}
+    if need is None:
+        if _ready(state, deps, runner):
+            out.append({**item, "do": "raise"})
+        return out
+    answer = need.get("answer")
+    if need_key(need.get("text")) != key:
+        out.append({**item, "do": "again"})
+    elif answer is None or answer == KEEP_OPTION:
+        pass
+    elif answer == FREE_OPTION and answer in (need.get("options") or []):
+        out.append({"id": "budget", "do": "apply", "act": "budget", "budget": "none"})
+    elif RAISE_RE.fullmatch(str(answer)) and answer in (need.get("options") or []):
+        out.append({"id": "budget", "do": "apply", "act": "budget", "budget": RAISE_RE.fullmatch(answer).group(1)})
+    else:
+        out.append({**item, "do": "again"})
+    return out

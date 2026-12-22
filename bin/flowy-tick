@@ -389,6 +389,98 @@ def claim_next(fdir):
     return picks
 
 
+CLOSE_TIMEOUT = 60  # `flowy-state close` calls gh
+
+
+def bind_fixed(fdir):
+    """True when issue 451 (sessions not bound to a task are not counted) is closed by a merged fix; any doubt is False."""
+    from flowy_github import GitHubError, run_gh
+    try:
+        r = run_gh(["issue", "view", "451", "--json", "state"], cwd=str(fdir), feature_dir=str(fdir), timeout=10)
+        return r.returncode == 0 and json.loads(r.stdout).get("state") == "CLOSED"
+    except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired, GitHubError):
+        return False
+
+
+def raise_need(fdir, item):
+    """`flowy-state need` for a polled need of `needs-plan` (done first when it asks again); the stderr or None."""
+    text = item["text"]
+    if item["id"] == "budget" and bind_fixed(fdir):
+        text = re.sub(r" FLOWY-BIND:[^()]*\([^)]*\)\.?", "", text)
+    args = ["need", item["id"], text]
+    if item.get("task") is not None:
+        args += ["--task", str(item["task"])]
+    for option in item.get("options") or []:
+        args += ["--option", option]
+    r = state(fdir, *args, "--reply", "board", "--poll")
+    return None if not r.returncode else one_line(r.stderr) or f"exit {r.returncode}"
+
+
+def close_dependent(fdir, n):
+    """`flowy-state close --task n` with the hash of its dry run (outward: PR and issue); the problem or None."""
+    base = [str(BIN / "flowy-state"), str(fdir), "close", "--task", str(n)]
+    try:
+        dry = subprocess.run([*base, "--dry-run"], capture_output=True, text=True, timeout=CLOSE_TIMEOUT)
+        lines = dry.stdout.splitlines()
+        if dry.returncode or not lines or not lines[-1].startswith("expect "):
+            return one_line(dry.stderr or dry.stdout) or f"dry run: exit {dry.returncode}"
+        done = subprocess.run([*base, "--expect", lines[-1].split()[1]], capture_output=True, text=True,
+                              timeout=CLOSE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return f"timed out after {CLOSE_TIMEOUT} s"
+    except OSError as exc:
+        return str(exc)
+    return None if not done.returncode else one_line(done.stderr or done.stdout) or f"exit {done.returncode}"
+
+
+def apply_needs(fdir, failed):
+    """Execute `flowy-state needs-plan` before `claim-next`: raise, ask again, apply an exact answer, close.
+
+    A step that fails is a line of the log (a close also a task note) and never stops the pass."""
+    r = state(fdir, "needs-plan")
+    try:
+        if r.returncode:
+            raise ValueError(one_line(r.stderr) or f"exit {r.returncode}")
+        items = json.loads(r.stdout)
+        if not isinstance(items, list):
+            raise ValueError("not a list")
+    except ValueError as exc:
+        feature_log(fdir, f"needs-plan: {exc}")
+        return
+    for item in items:
+        try:
+            nid, do = item["id"], item["do"]
+            problem = None
+            if do == "close":
+                problem = None if not (x := state(fdir, "done", nid)).returncode else one_line(x.stderr)
+            elif do in ("raise", "again"):
+                if do == "again" and (x := state(fdir, "done", nid)).returncode:
+                    problem = one_line(x.stderr)
+                elif item.get("note"):
+                    state(fdir, "task", str(item["task"]), f"note={one_line(item['note'])}")
+                problem = problem or raise_need(fdir, item)
+            elif item.get("act") == "drop":
+                x = state(fdir, "task", str(item["task"]), "depends=" + ",".join(str(d) for d in item["depends"]))
+                problem = one_line(x.stderr) if x.returncode else None
+                problem = problem or (one_line(y.stderr) if (y := state(fdir, "done", nid)).returncode else None)
+            elif item.get("act") == "close":
+                problem = close_dependent(fdir, item["task"])
+                if problem:
+                    state(fdir, "task", str(item["task"]), f"note=close failed: {one_line(problem)}")
+                elif (y := state(fdir, "done", nid)).returncode:
+                    problem = one_line(y.stderr)
+            elif item.get("act") == "budget":
+                x = state(fdir, "init", "--budget", str(item["budget"]))
+                problem = one_line(x.stderr) if x.returncode else None
+                problem = problem or (one_line(y.stderr) if (y := state(fdir, "done", nid)).returncode else None)
+            else:
+                problem = f"unknown work {item!r}"
+            if problem:
+                feature_log(fdir, f"need {nid}: {do}: {problem}")
+        except (KeyError, TypeError) as exc:
+            feature_log(fdir, f"needs-plan: unreadable item {item!r}: {exc}")
+
+
 def pass_over(fdir, current, n, task, again, failed):
     """One task of a pass; a broken task is added to `failed` and never stops the others."""
     try:
@@ -412,7 +504,8 @@ def start_picks(fdir, again, failed):
     """Claim the next tasks and start each pick, then advance it so its first action starts in this pass.
 
     A pick that cannot be started ends its claim with the reason; the slot is free for another pass."""
-    for pick in claim_next(fdir):
+    picks = claim_next(fdir)
+    for pick in picks:
         try:
             n = str(pick["task"])
         except (KeyError, TypeError):
@@ -441,6 +534,7 @@ def start_picks(fdir, again, failed):
             continue
         current = read_state(fdir)
         pass_over(fdir, current, n, current["tasks"][n], again, failed)
+    return len(picks)
 
 
 def tick(fdir, failed=None, sync=False):
@@ -466,7 +560,9 @@ def tick(fdir, failed=None, sync=False):
                 current = read_state(fdir)
                 for n, task in current.get("tasks", {}).items():
                     pass_over(fdir, current, n, task, again, failed)
-                start_picks(fdir, again, failed)
+                apply_needs(fdir, failed)
+                if start_picks(fdir, again, failed):
+                    apply_needs(fdir, failed)  # a started task no longer needs `dep-<m>`
             hook("unlock")
     return 1 if failed else 0
 

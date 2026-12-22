@@ -342,7 +342,8 @@ class NeedsTest(tick_case.TickCase):
         end = time.monotonic() + 10
         while not marker.exists() and p.poll() is None and time.monotonic() < end:
             time.sleep(0.01)
-        self.assertTrue(marker.exists(), "the cost was never read: " + str(p.communicate()))
+        if not marker.exists():
+            self.fail("the cost was never read: " + str(p.communicate()))
         self.assertIsNone(p.poll(), "the cost read ended before it was probed")
         with open(self.feature / ".state.lock", "w") as lock:
             try:
