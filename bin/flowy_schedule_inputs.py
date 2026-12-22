@@ -12,11 +12,13 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 import flowy_events
 import flowy_schedule
 
 BIN = pathlib.Path(__file__).resolve().parent
+PENDING_SECONDS = 120  # a plan-only marker reading `pending` counts this long
 CLAIM_STAGES = ("todo", "implementation", "ai-review")  # a model coordinator runs in these stages
 
 
@@ -45,15 +47,20 @@ def runner(fdir):
     return _setting(fdir, "planning.runner") or "model"
 
 
+def runtime(fdir):
+    """`flowy runtime` stripped; `harness` on any error."""
+    result = _flowy(fdir, "runtime")
+    return result.stdout.strip() if not result.returncode else "harness"
+
+
 def cap(fdir):
     """The effective cap: 1 unless the runtime is agterm (any error of `flowy runtime` is `harness`), else
     planning.max_parallel_tasks. An invalid value raises ValueError; a `flowy ws` that fails raises InputError."""
-    result = _flowy(fdir, "runtime")
-    runtime = result.stdout.strip() if not result.returncode else "harness"
+    kind = runtime(fdir)
     value = _setting(fdir, flowy_schedule.CAP_KEY)
     if value is not None and re.fullmatch(r"-?\d+", value):
         value = int(value)
-    return flowy_schedule.parse_cap(value, runtime)
+    return flowy_schedule.parse_cap(value, kind)
 
 
 def graph(fdir, state):
@@ -107,6 +114,33 @@ def fetch_live_sessions():
         return {**aliases, **live}
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired):
         return None
+
+
+def live_planners(fdir, live):
+    """{rid: session} of the plan-only sessions of the feature that count as live (read-only, files only).
+
+    A marker `<fdir>/.run/plan-<rid>.session` reading `pending` counts while it is under PENDING_SECONDS old (session
+    "pending"). One naming a session or an address (`<sid>` the board writes, `<sid>:<pane>` of `request add-task
+    --planner`) counts when `live` is None (unknown) or has the session (upper-cased); that session is returned. An
+    unreadable marker counts (session None). `live` is `fetch_live_sessions()`; keep in step with `_planner_running`
+    of tui/agterm.py."""
+    found = {}
+    for marker in sorted((pathlib.Path(fdir) / ".run").glob("plan-*.session")):
+        rid = marker.name[len("plan-"):-len(".session")]
+        try:
+            text = marker.read_text(encoding="utf-8").strip()
+            age = time.time() - marker.stat().st_mtime
+        except (OSError, ValueError):
+            found[rid] = None
+            continue
+        if text == "pending":
+            if age < PENDING_SECONDS:
+                found[rid] = "pending"
+            continue
+        sid = text.split(":")[0].upper()
+        if live is None or sid in live:
+            found[rid] = sid
+    return found
 
 
 def coordinator_running(fdir, n, session, live):

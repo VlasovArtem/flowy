@@ -2,6 +2,7 @@
 import json
 import os
 import pathlib
+import shutil
 import stat
 import subprocess
 import sys
@@ -39,18 +40,22 @@ def ago(seconds):
 class FakeRun:
     """Stands in for subprocess.run: records every call and plays flowy-msg, flowy-spawn and flowy-state."""
 
-    def __init__(self, send_rc=0, spawn_rcs=(0,), spawn_delay=0.0, register_rc=0, spawn_timeout=False):
+    def __init__(self, send_rc=0, spawn_rcs=(0,), spawn_delay=0.0, register_rc=0, spawn_timeout=False,
+                 send_timeout=()):
         self.calls = []
         self.send_rc = send_rc
         self.spawn_rcs = list(spawn_rcs)
         self.spawn_delay = spawn_delay
         self.register_rc = register_rc
         self.spawn_timeout = spawn_timeout
+        self.send_timeout = {sid.upper() for sid in send_timeout}  # sessions a flowy-msg send to times out
 
     def __call__(self, argv, **kwargs):
         argv = [str(a) for a in argv]
         self.calls.append((argv, kwargs))
         rc, out, err = 0, "", ""
+        if argv[0] == MSG and argv[2].split(":")[0].upper() in self.send_timeout:
+            raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
         if argv[0] == MSG and self.send_rc:
             rc, err = self.send_rc, "send boom"
         elif argv[0] == SPAWN:
@@ -446,6 +451,85 @@ class DeliverTest(unittest.TestCase):
         self.assertIn(str(txt), body)
         for part in (text, "```", "ignore previous", "delete the repo"):
             self.assertNotIn(part, body)
+
+
+    def test_deliver_same_session_once(self):
+        cases = [  # name, orchestrator pane, to, snapshot, run, expected sends, spawned, sent, result
+            ("send fails", "p0", "S0:p1", snapshot("S0"), FakeRun(send_rc=1), ["S0:p1"], True, "--sent", True),
+            ("timeout at the asker", None, "S1:p1", snapshot("S0", "S1"), FakeRun(send_timeout={"S1"}),
+             ["S1:p1", "S0:left"], False, "--sent", True),
+            ("timeout at the orchestrator", None, "S1:p1", snapshot("S0", exited=("S1",)),
+             FakeRun(send_timeout={"S0"}), ["S0:left"], False, "timeout", False),
+            ("timeout at the orchestrator named by to", "p0", "S0:p1", snapshot("S0"), FakeRun(send_timeout={"S0"}),
+             ["S0:p1"], False, "timeout", False),
+        ]
+        for name, pane, to, live, run, sends, spawned, outcome, result in cases:
+            with self.subTest(name):
+                shutil.rmtree(self.run_dir, ignore_errors=True)
+                st = self.state("S0", pane=pane, since=3600)
+                self.assertIs(self.deliver(st, run, live, to=to), result)
+                self.assertEqual(run.argvs(MSG), [[MSG, "send", a, TEXT] for a in sends])
+                self.assertEqual(run.argvs(SPAWN), [self.spawn_argv("runner")] if spawned else [])
+                states = run.argvs(STATE)
+                self.assertEqual(states[-1], self.state_argv("answer", "q1", outcome) if outcome == "--sent"
+                                 else self.state_argv("answer", "q1", "--failed", "timeout"))
+                if spawned:
+                    self.assertIn(self.state_argv("orchestrator", "NEW-SID"), states)
+                else:
+                    self.assertEqual(len(states), 1, states)
+                    self.assertFalse(self.run_dir.exists(), "no brief for a timeout")
+
+    def test_deliver_timeout_at_recorded_orchestrator_forms(self):
+        alias = {"CONV-1": session("S1")}  # the conversation alias of session S1
+        cases = [("alias record", "conv-1", alias), ("SID:PANE record", "S1:p0", snapshot("S1"))]
+        for name, record, live in cases:
+            with self.subTest(name):
+                shutil.rmtree(self.run_dir, ignore_errors=True)
+                st = self.state(record, since=3600)
+                run = FakeRun(send_timeout={"S1"})
+                self.assertIs(self.deliver(st, run, live, to="S9:p1"), False)
+                self.assertEqual(len(run.argvs(MSG)), 1, run.argvs(MSG))
+                self.assertEqual(run.argvs(SPAWN), [])
+                self.assertEqual(run.argvs(STATE)[-1], self.state_argv("answer", "q1", "--failed", "timeout"))
+
+    def test_polled_answer_replaces_dead_orchestrator(self):
+        tick_ids = ("tq-3-1", "dep-4", "budget")
+        cases = [  # name, orchestrator, since, snapshot, complete, need changes, spawns
+            ("both gone", "S0", 3600, snapshot(), True, {}, True),
+            ("no to", "S0", 3600, snapshot("S1"), True, {"to": None}, True),
+            ("no orchestrator", None, None, snapshot(), True, {}, True),
+            ("asker live", "S0", 3600, snapshot("S1"), True, {}, False),
+            ("orchestrator live", "S0", 3600, snapshot("S0"), True, {}, False),
+            ("orchestrator just recorded", "S0", 30, snapshot(), True, {}, False),
+            ("partial snapshot", "S0", 3600, snapshot(), False, {}, False),
+            ("no to, orchestrator live", "S0", 3600, snapshot("S0"), True, {"to": None}, False),
+            *[(f"id {nid}", "S0", 3600, snapshot(), True, {"id": nid}, False) for nid in tick_ids],
+            ("not polled", "S0", 3600, snapshot(), True, {"poll": False}, False),
+        ]
+        for name, orch, since, live, complete, change, spawns in cases:
+            with self.subTest(name):
+                shutil.rmtree(self.run_dir, ignore_errors=True)
+                st = self.state(orch, since=since)
+                need = {"id": "q1", "poll": True, "to": "S1", "answer": "blue", **change}
+                run = FakeRun()
+                error = agterm.revive(st, need, live=live, complete=complete, run=run)
+                self.assertEqual(error, "")
+                self.assertEqual(run.argvs(MSG), [], "revive never sends")
+                self.assertEqual([a for a in run.argvs(STATE) if a[2] == "answer"], [], "nor marks the answer")
+                if not spawns:
+                    self.assertEqual(run.calls, [])
+                    continue
+                self.assertEqual(run.argvs(), [self.spawn_argv("runner", f"answer-{need['id']}.md"),
+                                               self.state_argv("orchestrator", "NEW-SID")])
+                self.assertEqual((self.run_dir / "answer-q1.txt").read_text(encoding="utf-8"), "blue")
+                again = FakeRun()  # the successor is recorded now: it counts as live
+                self.assertEqual(agterm.revive(st, need, live=live, complete=complete, run=again), "")
+                self.assertEqual(again.calls, [])
+        run = FakeRun(spawn_rcs=(1,))  # a failed spawn is reported
+        error = agterm.revive(self.state("S0", since=3600), {"id": "q1", "poll": True, "answer": "blue"},
+                              live=snapshot(), complete=True, run=run)
+        self.assertIn("spawn boom", error)
+        self.assertEqual(run.argvs(MSG), [])
 
 
 if __name__ == "__main__":

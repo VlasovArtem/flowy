@@ -41,6 +41,10 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
   wait <id> [--timeout <seconds>]              print the answer of a need once it has one (exit 0); 1..3600 s,
                                                default 270; exit 124 on timeout, 1 when the need is missing, its
                                                task is closed or its flow is done|blocked|failed. Read-only, no lock
+  wait --any [--timeout <seconds>]             print a JSON array of the answers and open add-task|revise-plan
+                                               requests the orchestrator has to act on (exit 0); 1..3600 s,
+                                               default 270; exit 124 on timeout, 1 when state.json is unreadable.
+                                               Read-only, no lock
   answer <id> (<text> | -- <text> | --sent | --failed <reason>)
                                                record the answer to a need (prints the stored text; the need
                                                stays until done), or how its delivery went; after -- the
@@ -228,7 +232,7 @@ RETRY_STAGES = ("failed", "blocked", "stalled")
 ALLOWED_IN_ACTIONS = {"event", "events", "show", "check-msg"}
 CLAIM_STAGES = flowy_schedule_inputs.CLAIM_STAGES  # a model coordinator runs in todo to ai-review
 POLLED_ID_RE = re.compile(r"tq-[0-9]+-[0-9]+")
-WAIT_USAGE = "wait <id> [--timeout <seconds 1-3600>]"
+WAIT_USAGE = "wait <id> [--timeout <seconds 1-3600>] | wait --any [--timeout <seconds 1-3600>]"
 NEED_USAGE = ("need <id> <text> [--task n] [--option T]... [--reply board [--to ADDR] [--poll]] "
               "[--kind question|plan-review]")
 ANSWER_USAGE = "answer <id> (<text> | -- <text> | --sent | --failed <reason>)"
@@ -387,6 +391,102 @@ def wait_need(path, args):
                 flow = flowy_events.active_flow(task)  # a flow of an older attempt says nothing
                 if flow and flow.get("step") in flowy_events.ENDED_STEPS:
                     fail(f"the flow of task {need['task']} is {flow['step']}")
+        if time.monotonic() >= deadline:
+            if st is None:
+                fail(f"state.json unreadable: {err}")
+            sys.exit(124)
+        time.sleep(min(1, max(0.0, deadline - time.monotonic())))
+
+
+def _since_age(since):
+    """Seconds since an ISO time; infinite when it cannot be read (the item is then old enough to list)."""
+    try:
+        return (datetime.datetime.now() - datetime.datetime.fromisoformat(since)).total_seconds()
+    except (TypeError, ValueError):
+        return math.inf
+
+
+def any_items(st, fdir, agterm, runner, listing):
+    """The items `wait --any` lists for one read of the state: answers in needs order, then requests."""
+    inputs = flowy_schedule_inputs
+    tasks = st.get("tasks") if isinstance(st.get("tasks"), dict) else {}
+    answers = []
+    for need in st["needs"]:
+        nid = need.get("id") if isinstance(need, dict) else None
+        if not isinstance(nid, str) or need.get("reply") != "board" or not isinstance(need.get("answer"), str):
+            continue
+        dep = re.fullmatch(r"dep-([0-9]+)", nid)
+        if nid.startswith("tq-") or nid == "budget" or (
+                dep and isinstance(tasks.get(dep.group(1)), dict)
+                and flowy_schedule.is_tick_task(tasks[dep.group(1)], runner)):
+            continue
+        answers.append(need)
+    requests = [r for r in (st.get("requests") if isinstance(st.get("requests"), list) else [])
+                if isinstance(r, dict) and isinstance(r.get("id"), str) and r.get("status") == "open"
+                and r.get("kind") in ("add-task", "revise-plan") and _since_age(r.get("since")) >= 10]
+    if agterm and (answers or requests):
+        def task_session(need):  # the session of the model task the need is about, upper-cased, else None
+            task = tasks.get(str(need.get("task"))) if need.get("task") is not None else None
+            if isinstance(task, dict) and task.get("session") and not flowy_schedule.is_tick_task(task, runner):
+                return str(task["session"]).upper()
+            return None
+
+        def to_session(need):
+            return str(need["to"]).split(":")[0].upper() if need.get("to") else None
+        planners = inputs.live_planners(fdir, None)  # the markers that name a session need the listing
+        named = any(sid not in (None, "pending") for sid in planners.values())
+        if named or any(task_session(n) and task_session(n) == to_session(n) for n in answers):
+            live = listing()
+            planners = inputs.live_planners(fdir, live)
+        else:
+            live = None
+        sessions = {sid for sid in planners.values() if sid not in (None, "pending")}
+        requests = [r for r in requests if r["id"] not in planners]
+        answers = [n for n in answers if to_session(n) not in sessions
+                   and not (task_session(n) and task_session(n) == to_session(n)
+                            and (live is None or task_session(n) in live))]
+    return [{"kind": "answer", "id": n["id"], **({"task": int(n["task"]) if str(n["task"]).isdigit() else n["task"]} if n.get("task") is not None else {}),
+             "answer": n["answer"]} for n in answers] + [{"kind": "request", "id": r["id"], "request": r}
+                                                         for r in requests]
+
+
+def wait_any(fdir, path, args):
+    """`wait --any`: print what the orchestrator of a tick feature has to act on, as a JSON array; exit 124 on
+    timeout, 1 when the state was never readable. Read-only: it never takes the lock and never writes."""
+    timeout, it = 270, iter(args[1:])
+    for a in it:
+        raw = next(it, "") if a == "--timeout" else None
+        if raw is None or not re.fullmatch(r"[0-9]{1,4}", raw) or not 1 <= int(raw) <= 3600:
+            die(WAIT_USAGE)
+        timeout = int(raw)
+
+    def fail(msg):
+        print(f"flowy-state: wait: {msg}", file=sys.stderr)
+        sys.exit(1)
+    agterm = flowy_schedule_inputs.runtime(fdir) == "agterm"
+    try:
+        runner = flowy_schedule_inputs.runner(fdir)
+    except flowy_schedule_inputs.InputError:
+        runner = "model"  # a dep- need is then listed, never hidden
+    seen = [None, None]  # when the listing was fetched, the listing
+
+    def listing():  # agtermctl at most every 10 s, and only when an item depends on a session
+        if seen[0] is None or time.monotonic() - seen[0] >= 10:
+            seen[:] = [time.monotonic(), flowy_schedule_inputs.fetch_live_sessions()]
+        return seen[1]
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            st = json.loads(path.read_text())
+        except (OSError, ValueError, RecursionError) as e:  # a missing or half-written file: retry until the deadline
+            st, err = None, e
+        if st is not None:
+            if not isinstance(st, dict) or not isinstance(st.get("needs"), list):
+                fail("state.json has no needs list")
+            items = any_items(st, fdir, agterm, runner, listing)
+            if items:
+                print(json.dumps(items))
+                return
         if time.monotonic() >= deadline:
             if st is None:
                 fail(f"state.json unreadable: {err}")
@@ -1945,7 +2045,10 @@ def main():
         print(out)
         sys.exit(0 if trusted else 1)
     if cmd == "wait":  # read-only, polls without the lock
-        wait_need(path, args)  # a missing state.json is retried there
+        if args[:1] == ["--any"]:
+            wait_any(fdir, path, args)
+        else:
+            wait_need(path, args)  # a missing state.json is retried there
         return
     if cmd == "events":  # read-only too
         if args not in ([], ["--all"]):

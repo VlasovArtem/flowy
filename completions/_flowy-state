@@ -72,7 +72,7 @@ _flowy_state_commands() {
     'link:add or update a feature link'
     'need:record what the feature needs next'
     'done:mark feature done'
-    'wait:wait for the answer of a need'
+    'wait:wait for the answer of a need, or --any for answers and requests'
     'init:initialize feature state'
     'orchestrator:set or clear orchestrator metadata'
     'stall-branch:record or clear a stalled branch'
@@ -103,6 +103,14 @@ _flowy_state() {
   if (( CURRENT == 2 )); then
     _flowy_state_workspaces
     _directories
+    return 0
+  fi
+
+  if [[ $words[CURRENT-1] == wait ]]; then  # wait <id> | wait --any, both with --timeout
+    compadd -- --any --timeout
+    return 0
+  elif [[ $words[CURRENT-1] == --any ]]; then
+    compadd -- --timeout
     return 0
   fi
 
