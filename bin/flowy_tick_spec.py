@@ -331,6 +331,11 @@ def _inputs(task, action):
         parts.append(_fence("Answer to your question", action["answer"]))
         parts.append("That answer is the decision on your question: apply it. `allow` permits exactly the test change "
                      "your question names and no other; `refuse` means that test stays as it is.")
+    refusal = next((row.get("data", {}).get("rejected") for row in task.events("agent-exited")
+                    if row.get("id") == action["id"].rsplit(".", 1)[0]), None)
+    if refusal:
+        parts.append(_fence("Your last result was refused", refusal))
+        parts.append("Write a valid result file this time: one JSON object of an allowed type, as the footer says.")
     if kind == "fix":
         if action.get("source") == "ci":
             parts.append(_fence("CI errors", task.event(action, "ci-failed").get("text", "")))

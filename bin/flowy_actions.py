@@ -148,11 +148,8 @@ def read_small(path):
     return raw if len(raw) <= MAX_RESULT else None
 
 
-def read_result(path):
-    """{"type", "data"} of a result file, or None when it is not (yet) valid."""
-    raw = read_small(path)
-    if raw is None:
-        return None
+def parse_result(raw):
+    """(value, problem) of the bytes of a result file: {"type", "data"} or a fixed reason. Holds nothing of the file."""
     try:
         text = raw.decode().strip()
         lines = text.split("\n")
@@ -160,21 +157,51 @@ def read_result(path):
             text = "\n".join(lines[1:-1])
         value = json.loads(text)
     except (ValueError, RecursionError):
-        return None
-    if not (isinstance(value, dict) and set(value) == {"type", "data"}
-            and isinstance(value["type"], str) and isinstance(value["data"], dict)):
-        return None
-    return value
+        return None, "not JSON"
+    if not (isinstance(value, dict) and set(value) == {"type", "data"} and isinstance(value["type"], str)):
+        return None, "not one object with only the keys type and data"
+    if not isinstance(value["data"], dict):
+        return None, "data is not an object"
+    return value, None
+
+
+def read_result(path):
+    """{"type", "data"} of a result file, or None when it is not (yet) valid."""
+    raw = read_small(path)
+    return None if raw is None else parse_result(raw)[0]
 
 
 def result_problem(path):
-    """Why a result file is not valid, a fixed text that holds nothing of the file; None when it is valid."""
-    return None
+    """Why a result file is not valid: a fixed text that holds nothing of the file; None when it is valid or absent."""
+    raw = read_small(path)
+    if raw is None:
+        return f"not a regular file of at most {MAX_RESULT} bytes" if os.path.lexists(path) else None
+    return parse_result(raw)[1]
+
+
+def _property_names(node, names):
+    if isinstance(node, dict):
+        names.update(node.get("properties", {}))
+        for value in node.values():
+            _property_names(value, names)
+    elif isinstance(node, list):
+        for value in node:
+            _property_names(value, names)
+    return names
 
 
 def refusal_reason(stderr, schema):
-    """A safe one-line reason from the refusal of `flowy-state event`: no value, no unknown key."""
-    return ""
+    """A safe one-line reason from the refusal of `flowy-state event`: it keeps the problem and the fix, and names
+    only the fields the schema knows (any other segment of the field path is `<other>`)."""
+    prefix = "flowy-state: event: "
+    line = next((x for x in stderr.splitlines() if x.startswith(prefix)), None)
+    field, sep, rest = (line or "")[len(prefix):].partition(": ")
+    if not sep:
+        return "refused by flowy-state"
+    known = _property_names(schema, set())
+    segments = [seg if seg.isdigit() or re.sub(r"\[\d+\]", "", seg) in known else "<other>"
+                for seg in field.split(".")]
+    return flowy_events.one_line(f"{'.'.join(segments)}: {rest}")
 
 
 def process_record(folder):

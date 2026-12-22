@@ -264,7 +264,7 @@ def stop_note(events, n, flow):
                  if e.get("type") == "decision" and e.get("task") == n and e.get("attempt") == flow.get("attempt")
                  and e.get("reason") and not e.get("refused")), None)
     data = next((e.get("data", {}) for e in events if e.get("id") == stop), {})
-    text = data.get("text")
+    text = data.get("text") or (f"result refused: {data['rejected']}" if data.get("rejected") else "")
     if not text:
         paths = ((key, data.get(key)) for key in ("left", "out_of_plan"))
         text = "; ".join(f"{key.replace('_', ' ')} {', '.join(map(str, v)) if isinstance(v, list) else v}"

@@ -2,7 +2,7 @@
 
 You fix every failure or finding below, in one pass; only findings titled "Minor finding" are optional. The task plan says what the change is for.
 
-- Fix the code, not the test. Never change an approved test without asking: report `question` with `kind: test-change`. A reproducing test for a finding is a new test.
+- Fix the code, not the test. Never change an approved test without asking: report `{"type": "question", "data": {"k": 1, "kind": "test-change", "text": "..."}}`. A reproducing test for a finding is a new test.
 - A fix that needs a design change, or the same failure surviving two of your fixes: report `blocked`.
 - Change only the paths of the plan's Files table. Never hand-write generated files (the generate step runs them).
 - Follow the repo's CLAUDE.md / AGENTS.md. Never commit, push, switch branches, stash or reset.

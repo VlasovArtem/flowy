@@ -742,6 +742,7 @@ class ActionTest(EventCase):
         with self.subTest("f"):
             action = load_action()
             aid = self.new_task("6")
+            (self.dir / "tasks" / "6" / ".run").mkdir(parents=True, exist_ok=True)
             held = {"folder": self.tmp, "action": {"id": aid, "kind": "branch"}, "attempt": 1, "spawn": "s"}
             refusal = subprocess.CompletedProcess(
                 [], 1, "", "flowy-state: event: data.text: looks like a credential; remove the secret\n")
@@ -794,6 +795,7 @@ class ActionTest(EventCase):
         # a type that is not in the schema is never named
         action = load_action()
         aid = self.new_task("1")
+        (self.dir / "tasks" / "1" / ".run").mkdir(parents=True, exist_ok=True)
         folder = self.tmp / "unknown-type"
         folder.mkdir()
         write(folder, "result.json", result("sk-live-xyz"))
