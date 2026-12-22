@@ -1,8 +1,9 @@
 """Inputs of the scheduling rules (ADR 0040): the workspace config (runs `flowy`) and the task graph (files only).
 
 `flowy-state claim-next` reads the config before it takes the state lock and the graph under it, from the state it
-plans on. Callers: `flowy-state claim-next` and `claim-refuse`, and `flowy tick --task` (the runner, the cap and
-`live_models`, the live model coordinators that count against the cap).
+plans on. Callers: `flowy-state claim-next` and `claim-refuse`, `flowy tick --task` (the runner, the cap and
+`live_models`, the live model coordinators that count against the cap), and `tui/headless.py` (the board's `queued`
+and `waits` texts).
 """
 import json
 import os

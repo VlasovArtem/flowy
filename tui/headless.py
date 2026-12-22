@@ -9,17 +9,20 @@ import re
 import signal
 import subprocess
 import sys
+import time
 
 import agterm
 import board_model
 
 ROOT = agterm.ROOT
 sys.path.append(str(ROOT / "bin"))
-import flowy_actions  # noqa: E402
-import flowy_events  # noqa: E402
+import flowy_schedule  # noqa: E402
+import flowy_schedule_inputs  # noqa: E402
 
 DEAD = "exited without status, see coordinator.log"
 CLOSED_NOTE_RE = re.compile(r"PR #\S+ closed unmerged")  # the note `flowy-state sync` writes
+REFUSED = "start refused: "  # the task note of a start that the tick refused
+WAIT_LIMIT, WAIT_STEP = 30, 0.5  # seconds: how long, and how often, a tick start looks for its request to close
 
 
 def run_dir(task_dir: pathlib.Path) -> pathlib.Path:
@@ -234,48 +237,6 @@ def tick_task(st: dict, n: int) -> bool:
     return task.get("stage") == "todo" and not task.get("attempt", 0) and configured_runner(st) == "tick"
 
 
-def _append_note(plan: pathlib.Path, block: str) -> None:
-    """Add the block to the task plan, once: a retried start carries the same text. No plan is left to the tick."""
-    if not plan.is_file():
-        return
-    written = plan.read_bytes()
-    if block.encode() not in written:
-        plan.write_bytes(written.rstrip(b"\n") + f"\n\n{block}\n".encode())
-
-
-def _tick(st: dict, n: int, feature_dir: pathlib.Path, payload: dict) -> str:
-    """Check task n and run `flowy tick` for it: the refusal, or "" when the tick succeeded."""
-    if payload.get("worktree") is False:
-        return "a tick task always uses a worktree"
-    state = _state(st)
-    task = (state.get("tasks") or {}).get(str(n)) or {}
-    worktree = task.get("worktree")
-    if task.get("runner") == "tick" and worktree and not os.path.isdir(os.path.expanduser(worktree)):
-        return f"the recorded worktree is missing: {worktree}"
-    with flowy_actions.state_lock(feature_dir):  # the probe takes each claim's lock
-        folders = flowy_actions.action_folders(feature_dir / "tasks" / str(n))
-        if any(flowy_actions.launcher_alive(folder) for folder in folders):
-            return "already running"
-    flow = flowy_events.active_flow(task)
-    restart = not flow or flow.get("step") in flowy_events.ENDED_STEPS  # `--task` refuses a flow that has not ended
-    text = (payload.get("text") or "").strip()
-    if text and not restart:  # only `--task` renews plan_hash: an edited plan would block a running flow
-        return f"the flow of task {n} is still active, so the start text cannot be added: start it without text"
-    if any(need.get("id") == f"task-{n}" for need in state.get("needs") or []):
-        closed = agterm.run_flowy_state(feature_dir, "done", f"task-{n}")
-        if closed.returncode != 0:
-            return f"could not close need task-{n}: {(closed.stderr or '').strip()}"
-    argv = [str(ROOT / "bin" / "flowy"), "tick", feature_dir.name]
-    if restart:
-        argv += ["--task", str(n)]
-    if text:
-        _append_note(feature_dir / "tasks" / str(n) / "0_plan.md", _dev_note(text))
-    done = subprocess.run(argv, capture_output=True, text=True, timeout=330, env={**os.environ, "FLOWY_WS": st["_ws"]})
-    if done.returncode == 0:
-        return ""
-    return (done.stderr or "").replace("flowy-tick: ", "").strip() or f"flowy tick failed (exit {done.returncode})"
-
-
 def _close_request(feature_dir: pathlib.Path, rid: str) -> tuple[bool, str]:
     """Close the request of a start that succeeded: (True, warning or "")."""
     try:
@@ -287,12 +248,11 @@ def _close_request(feature_dir: pathlib.Path, rid: str) -> tuple[bool, str]:
     return True, f"request {rid} not closed: {problem}" if problem else ""
 
 
-def _report_failure(feature_dir: pathlib.Path, n: int, rid: str, error: str, note: str,
-                    *fields: str) -> tuple[bool, str]:
-    """Write the one-line note (and `fields`) and close the request of a start that failed: (False, error)."""
-    line = " ".join(note.split())[:300]
+def _report_failure(feature_dir: pathlib.Path, n: int, rid: str, error: str) -> tuple[bool, str]:
+    """Write the one-line note and close the request of a start that failed: (False, error)."""
+    line = " ".join(error.split())[:300]
     open_ = ""
-    for args in (("task", str(n), f"note={line}", *fields), ("request-done", rid)):
+    for args in (("task", str(n), f"note={line}"), ("request-done", rid)):
         try:
             done = agterm.run_flowy_state(feature_dir, *args)
             if args[0] == "request-done" and done.returncode != 0:
@@ -303,21 +263,69 @@ def _report_failure(feature_dir: pathlib.Path, n: int, rid: str, error: str, not
     return False, error + open_
 
 
-def start_tick(st: dict, n: int, rid: str, payload: dict) -> tuple[bool, str]:
-    """Run `flowy tick` for task n and close the request: (ok, error).
-
-    Blocks: call from a thread worker."""
+def _waiting(st: dict, state: dict, n: int, request: dict) -> str:
+    """Why the open request of task n has not started it yet: what the tick's plan says."""
     feature_dir = pathlib.Path(st["_dir"]).resolve()
+    task = (state.get("tasks") or {}).get(str(n)) or {}
     try:
-        error = _tick(st, n, feature_dir, payload)
-    except Exception as e:  # noqa: BLE001 - any failure is reported as the task note
-        error = str(e) or type(e).__name__
-    if error:
-        # the closed-PR note is what tells the next continue to drop that PR: drop it before the note is lost
-        task = (_state(st).get("tasks") or {}).get(str(n)) or {}
-        closed = CLOSED_NOTE_RE.fullmatch(str(task.get("note") or ""))
-        return _report_failure(feature_dir, n, rid, error, f"start refused: {error}", *(["pr="] if closed else []))
-    return _close_request(feature_dir, rid)
+        if task.get("stage") == "todo" and flowy_schedule.approval_open(state):
+            return "waits for the plan approval"  # plan() has no entry for a todo task with an open claim
+        order, deps = flowy_schedule_inputs.graph(feature_dir, state)
+        runner = flowy_schedule_inputs.runner(feature_dir)
+        cap = flowy_schedule_inputs.cap(feature_dir)
+        live = flowy_schedule_inputs.live_models(feature_dir, state.get("tasks") or {}, runner)
+        why = flowy_schedule.plan(state, order, deps, runner, cap, live)["waiting"].get(request["id"])
+        if why:
+            return why
+    except Exception:  # noqa: BLE001 - what the pass does is still its own; this only explains the wait
+        pass
+    return "a pass is at work, see the task note"
+
+
+def _closed(state: dict, n: int, request: dict | None) -> tuple[str, str]:
+    """(severity, text) of a request that is no longer open: started, refused, or nothing."""
+    task = (state.get("tasks") or {}).get(str(n)) or {}
+    seen = ((request or {}).get("payload") or {}).get("seen")
+    if (task.get("attempt") or 0) > ((seen or {}).get("attempt") or 0):
+        return "information", ""
+    if request is None:  # gone from the state: only the task's note can say
+        note = str(task.get("note") or "")
+        reason = note[len(REFUSED):] if note.startswith(REFUSED) else ""
+    else:  # both refusals store the reason on the request; a note may be left by an earlier request
+        reason = request.get("reason")
+    if reason:
+        return "error", str(reason)
+    return "warning", "nothing started: the task was already running"
+
+
+def start_tick(st: dict, n: int, rid: str, payload: dict) -> tuple[str, str]:
+    """Run a plain `flowy tick` for the feature, wait for request `rid` to close and say what came of it:
+    (severity, text), severity information, warning or error; "" is a started task.
+
+    The tick decides: it starts the request, queues it, or refuses it with a note. Blocks: call from a thread worker."""
+    feature_dir = pathlib.Path(st["_dir"]).resolve()
+    argv = [str(ROOT / "bin" / "flowy"), "tick", feature_dir.name]
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=330,
+                              env={**os.environ, "FLOWY_WS": st["_ws"]})
+    except (OSError, subprocess.SubprocessError) as e:
+        return "error", str(e) or type(e).__name__
+    # the exit is the whole feature's (another task may have failed): the request says what came of this start
+    failed = ""
+    if done.returncode != 0:
+        failed = ((done.stderr or "").replace("flowy-tick: ", "").strip()
+                  or f"flowy tick failed (exit {done.returncode})")
+    deadline = time.monotonic() + (0 if failed else WAIT_LIMIT)
+    while True:
+        state = _state(st)
+        request = next((r for r in state.get("requests") or [] if r.get("id") == rid), None)
+        if request is None or request.get("status") != "open":
+            return _closed(state, n, request)
+        if failed:
+            return "error", f"{failed}; the request stays queued"
+        if time.monotonic() >= deadline:
+            return "information", _waiting(st, state, n, request)
+        time.sleep(WAIT_STEP)
 
 
 def start_headless(st: dict, n: int, rid: str, payload: dict) -> tuple[bool, str]:
@@ -329,10 +337,11 @@ def start_headless(st: dict, n: int, rid: str, payload: dict) -> tuple[bool, str
     task_dir = feature_dir / "tasks" / str(n)
     try:
         if tick_task(st, n):
-            return start_tick(st, n, rid, payload)
+            severity, text = start_tick(st, n, rid, payload)
+            return severity != "error", text
         error = _launch(st, n, feature_dir, task_dir, payload)
     except Exception as e:  # noqa: BLE001 - any failure is reported as the task note
         error = str(e) or type(e).__name__
     if error:
-        return _report_failure(feature_dir, n, rid, error, error)
+        return _report_failure(feature_dir, n, rid, error)
     return _close_request(feature_dir, rid)

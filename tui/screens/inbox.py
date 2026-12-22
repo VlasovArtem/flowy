@@ -299,8 +299,9 @@ class InboxScreen(BoardScreen):
             self.app.call_from_thread(self._answered, (st["feature"], need["id"]))
 
     def _recorded(self, st: dict, need: dict) -> None:
-        """A polled answer is stored (on a worker thread): nothing is sent; a `tq-` one starts a tick."""
-        error = agterm.trigger_tick(st) if need["id"].startswith("tq-") else ""
+        """A polled answer is stored (on a worker thread): nothing is sent; a `tq-`, `dep-` or `budget` one starts a pass."""
+        nid = need["id"]
+        error = agterm.trigger_tick(st) if nid.startswith(("tq-", "dep-")) or nid == "budget" else ""
         if error:
             self._say(f"{st['feature']}: {need['id']} recorded, tick not started: {error}", "error")
         else:
