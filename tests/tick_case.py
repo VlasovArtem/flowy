@@ -72,7 +72,8 @@ ok = {{"branch": ("branch-ready", {{}}), "tests": ("tests-written", {{}}), "red"
       "commit": ("committed", {{}}), "review": ("review-done", {{"findings": []}}),
       "verify": ("verified", {{"verdicts": []}}),
       "fix": ("fixed", {{"unresolved": []}}), "ship": ("shipped", {{"pr": 100 + int(n)}}), "ci": ("ci-passed", {{}}),
-      "final": ("final-checked", {{"ok": True}}), "decider": ("decided", {{"decision": "fail"}})}}
+      "final": ("final-checked", {{"ok": True}}), "decider": ("decided", {{"decision": "fail"}}),
+      "pr-fix": ("pr-fixed", {{"changed": False}})}}
 type_, data = step or ok[kind]
 pathlib.Path(os.environ["FLOWY_RESULT"]).write_text(json.dumps({{"type": type_, "data": data}}))
 '''

@@ -233,6 +233,25 @@ class SpecTest(unittest.TestCase):
         with self.subTest("pr-fix, every open item"):
             text = self.brief(self.agent_action("pr-fix", round=1, only=[]))
             self.assertIn("every open item", text)
+        pr_dir = self.task / "pr"
+        pr_dir.mkdir()
+        items = [{"id": f"thread-{k}", "kind": "thread", "body": f"item {k}"} for k in (1, 2)]
+        (pr_dir / "comments.json").write_text(json.dumps({
+            "complete": True, "pr": 7, "items": items,
+            "withheld": [{"id": "w1", "author": "WITHHELD-AUTHOR", "reason": "not eligible"}]}))
+        self.state({"worktree": str(self.worktree), "pr": 7})
+        flow = {"step": "pr-fix", "round": 0, "pr": 7}
+        paths = [str(pr_dir / name) for name in ("comments.md", "round-2.md", "replies.json")]
+        for name, action, ids in (("pr-fix, one item", self.agent_action("pr-fix", round=2, only=["C1"]), "C1"),
+                                  ("pr-fix, all items", self.agent_action("pr-fix", round=2, only=[]), "C1, C2")):
+            with self.subTest(name):
+                text = self.brief(action, flow)
+                for needle in ("Round: 2", ids, "PR #7", *paths):
+                    self.assertIn(needle, text)
+                for needle in ("WITHHELD-AUTHOR", "trust/"):
+                    self.assertNotIn(needle, text)
+        with self.subTest("pr-fix, one item leaves the others out"):
+            self.assertNotIn("C2", self.brief(self.agent_action("pr-fix", round=2, only=["C1"]), flow))
         with self.subTest("built once"):
             action = cases["tests"][0]
             path = self.task / ".run" / "specs" / f"{action['id']}.md"

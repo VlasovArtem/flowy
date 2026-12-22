@@ -854,6 +854,16 @@ def wait_task(fdir, n):
     return 0 if stopped(task, flow) else 124
 
 
+def round_items(task_dir, only):
+    """(round number, item ids) of the next PR round of the task folder; raises TickError to refuse. Stub."""
+    raise TickError("not implemented: round_items")
+
+
+def update_worktree(worktree, branch):
+    """Fast-forward the worktree to origin/<branch>; raises TickError to refuse. Stub."""
+    raise TickError("not implemented: update_worktree")
+
+
 def main(argv):
     modes = {"--task": start_task, "--wait": wait_task}
     if not (len(argv) == 1 or len(argv) == 3 and argv[1] in modes or len(argv) == 4 and argv[1] == "--run"):
