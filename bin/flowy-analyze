@@ -15,6 +15,7 @@ Checks:
     and no listed file is ignored by git and untracked
   - for the same tasks: each unit and integration row of "Tests first" names one test, not a module,
     class, file or folder
+  - for the same tasks: the file of each "Tests first" test is in "Files"
 """
 import json
 import os
@@ -29,6 +30,7 @@ from flowy_scope import parse_scope, section, table  # noqa: E402
 
 AC = re.compile(r"\bAC-\d+\b")
 GO_TEST = re.compile(r"^(?:.*\.)?(?:Test|Benchmark|Fuzz|Example)\w*(?:/.*)?$")
+GO_NAME = re.compile(r"^(?P<pkg>.+?)\.(?P<test>(?:Test|Benchmark|Fuzz|Example)\w*)(?:/.*)?$")
 
 
 def frontmatter(text):
@@ -81,6 +83,34 @@ def names_no_test(name, files, root):
     if name in files or probe(name, pathlib.Path.exists) or folder(name) or folder(name.replace(".", "/")):
         return True
     return not GO_TEST.match(name) and name.endswith((".py", "_test.go"))
+
+
+def test_file_finding(name, files, root):
+    """The finding (text after "task <n>: ") when the file of a "Tests first" test is not in Files, else None."""
+    def probe(path, check):
+        try:
+            return bool(root) and check(root / path)
+        except OSError:  # too long for a path
+            return False
+
+    go = GO_NAME.match(name)
+    if go:
+        pkg = go.group("pkg")
+        if probe(pkg, pathlib.Path.is_dir) and not any(
+                f.endswith("_test.go") and f.rpartition("/")[0] == pkg for f in files):
+            return f"'Tests first' row {name} is in Go package {pkg}, which has no _test.go row in Files"
+        return None
+    parts = name.split(".")
+    for k in range(len(parts) - 1, 0, -1):
+        path = "/".join(parts[:k]) + ".py"
+        in_files = any(f == path or f.endswith("/" + path) for f in files)
+        if in_files:
+            return None
+        if probe(path, pathlib.Path.is_file):
+            return f"'Tests first' row {name} is in {path}, which is not in Files"
+    if len(parts) >= 3 and probe(parts[0], pathlib.Path.is_dir):
+        return f"'Tests first' row {name} names a test file that does not exist and is not in Files"
+    return None
 
 
 def main():
@@ -168,6 +198,8 @@ def main():
                 if names_no_test(name, rows, root):
                     fail(f"task {n}: 'Tests first' row names no single test: {name}; name one test: "
                          "module.Class.test_name, in Go pkg.TestName or pkg.TestName/sub")
+                elif finding := test_file_finding(name, rows, root):
+                    fail(f"task {n}: {finding}")
         ignored = ignored_paths(root, rows) if is_open and root else set()
         for f, kind in rows.items():
             if root is None:
