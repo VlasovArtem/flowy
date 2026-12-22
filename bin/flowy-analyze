@@ -31,9 +31,6 @@ from flowy_scope import parse_scope, section, table  # noqa: E402
 
 AC = re.compile(r"\bAC-\d+\b")
 GO_TEST = re.compile(r"^(?:.*\.)?(?:Test|Benchmark|Fuzz|Example)\w*(?:/.*)?$")
-ADR_FILE = re.compile(r"^\d{4}-[^/]*\.md$")
-HERE = pathlib.Path(__file__).resolve().parent
-_ADR_DIRS = {}
 GO_NAME = re.compile(r"^(?P<pkg>.+?)\.(?P<test>(?:Test|Benchmark|Fuzz|Example)\w*)(?:/.*)?$")
 
 
@@ -118,6 +115,11 @@ def test_file_finding(name, files, root):
     if len(parts) >= 3 and probe(parts[0], pathlib.Path.is_dir):
         return f"'Tests first' row {name} names a test file that does not exist and is not in Files"
     return None
+
+
+ADR_FILE = re.compile(r"^\d{4}-[^/]*\.md$")
+HERE = pathlib.Path(__file__).resolve().parent
+_ADR_DIRS = {}
 
 
 def adr_dir(root):
