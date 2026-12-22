@@ -284,6 +284,49 @@ RAISED: two paths
             with self.subTest("l: finished task", stage=stage):
                 assert_clean(*check(with_files(), "tests.test_a.T.test_one", stage))
 
+    def with_adr_rows(self, *rows):
+        extra = "".join("| `{}` | {} | x |\n".format(*r.split(" | ")) for r in rows)
+        return TASK.replace("| `src/a.py` | changed | x |\n", "| `src/a.py` | changed | x |\n" + extra)
+
+    def test_new_adr_needs_index(self):
+        write(self.repo, "docs/adr/README.md", "# ADRs\n")
+        write(self.feat, "tasks/1/0_plan.md", self.with_adr_rows("docs/adr/0007-x.md | new"))
+        rc, out = self.analyze()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAIL task 1: docs/adr/0007-x.md is a new ADR but docs/adr/README.md "
+                      "(the ADR index) is not in Files", out)
+        write(self.feat, "tasks/1/0_plan.md",
+              self.with_adr_rows("docs/adr/0007-x.md | new", "docs/adr/README.md | changed"))
+        rc, out = self.analyze()
+        self.assertEqual((rc, out), (0, ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"]))
+
+    def test_adr_index_rule_silent_cases(self):
+        import shutil
+        index = ("docs/adr/README.md | changed",)
+        cases = {
+            "a: index row present": (["docs/adr/README.md", "docs/adr/0001-old.md"],
+                                     ("docs/adr/0007-x.md | new",) + index, "todo"),
+            "b: no README in repo": (["docs/adr/0001-old.md"], ("docs/adr/0007-x.md | new",), "todo"),
+            "c: no ADR folder": ([], ("docs/adr/0007-x.md | new",), "todo"),
+            "d: ADR row changed": (["docs/adr/README.md", "docs/adr/0007-x.md"],
+                                   ("docs/adr/0007-x.md | changed",), "todo"),
+            "e: README and template only": (["docs/adr/README.md", "docs/adr/0001-old.md"],
+                                            ("docs/adr/template.md | new",), "todo"),
+            "e2: new README only": (["docs/adr/0001-old.md"], ("docs/adr/README.md | new",), "todo"),
+            "f: merged task": (["docs/adr/README.md", "docs/adr/0001-old.md"],
+                               ("docs/adr/0007-x.md | new",), "merged"),
+        }
+        for name, (files, rows, stage) in cases.items():
+            with self.subTest(name):
+                shutil.rmtree(self.repo / "docs", ignore_errors=True)
+                for f in files:
+                    write(self.repo, f, "# x\n")
+                write(self.feat, "tasks/1/0_plan.md", self.with_adr_rows(*rows))
+                write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": stage}}}))
+                rc, out = self.analyze()
+                self.assertEqual(rc, 0, out)
+                self.assertFalse([l for l in out if "the ADR index" in l], out)
+
     def test_module_row_of_finished_task_is_not_reported(self):
         task = self.module_row_repo()
         for stage in ("merged", "released", "closed", "todo"):
