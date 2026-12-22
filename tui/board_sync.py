@@ -33,6 +33,7 @@ class TickResult:
     by_feature: dict = dataclasses.field(default_factory=dict)  # feature dir -> its last change
     drafts: set[tuple[str, int]] = dataclasses.field(default_factory=set)  # (repo, PR number) of open drafts
     listed: set[str] = dataclasses.field(default_factory=set)  # repos whose PRs were listed
+    code_toast: bool = False  # the loaded code differs from the disk, and this tick is the first to see it
 
 
 def repo_of(st: dict) -> tuple[str, str] | None:
@@ -278,11 +279,27 @@ class Cleaner:
             self._busy.release()
 
 
+CODE_WARNING = "board code changed on disk: restart the board"
+
+
+class CodeWatch:
+    """Digests of the loaded flowy files (stub: reports no change yet)."""
+
+    def __init__(self, root=agterm.ROOT, modules=None) -> None:
+        self.root = root
+        self.modules = modules or (lambda: list(sys.modules.values()))
+        self.stale = False
+
+    def check(self) -> bool:
+        return False
+
+
 class Ticker:
     """Runs one tick at a time: a Textual worker cannot stop a running thread, so a lock does."""
 
-    def __init__(self) -> None:
+    def __init__(self, watch=None) -> None:
         self._busy = threading.Lock()
+        self.watch = watch or CodeWatch()
 
     def try_tick(self, features: list[dict], run=subprocess.run, timeout: int = 60,
                  on_start=None) -> TickResult | str:

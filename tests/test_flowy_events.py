@@ -220,6 +220,40 @@ class TestEnvelope(EventCase):
 
 
 class EventsTest(EventCase):
+    def test_refused_start_is_a_final_row(self):
+        def row(n, started, text):
+            return {"id": f"start-{n}-1-{started}", "task": n, "attempt": 1, "type": "refused",
+                    "data": {"text": text, "pr": None}, "status": "new"}
+
+        def run(started, **extra):
+            return {"attempt": 1, "started": started, **extra}
+
+        # the normal case: planning.runner is tick and `claim-refuse` writes no `runner`
+        state = {"tasks": {"1": {"stage": "todo", "run": run("2026-12-22T10:00:00", refused="no plan")}}}
+        self.assertEqual(flowy_events.final_rows(state, []), [row("1", "20261222100000", "no plan")])
+        with self.subTest("a second refusal has its own id"):
+            state["tasks"]["1"]["run"] = run("2026-12-22T11:30:00", refused="no plan")
+            self.assertEqual(flowy_events.final_rows(state, []), [row("1", "20261222113000", "no plan")])
+        with self.subTest("runner tick"):
+            state["tasks"]["1"]["runner"] = "tick"
+            self.assertEqual(flowy_events.final_rows(state, []), [row("1", "20261222113000", "no plan")])
+        with self.subTest("an open claim is no row"):
+            state = {"tasks": {"1": {"stage": "todo", "run": run("2026-12-22T10:00:00")}}}
+            self.assertEqual(flowy_events.final_rows(state, []), [])
+        with self.subTest("a model task is no row"):
+            state = {"tasks": {"1": {"stage": "todo", "runner": "model",
+                                     "run": run("2026-12-22T10:00:00", refused="no plan")}}}
+            self.assertEqual(flowy_events.final_rows(state, []), [])
+        with self.subTest("flow rows are unchanged"):
+            state = {"tasks": {"1": {"stage": "todo", "run": run("2026-12-22T10:00:00", refused="no plan")},
+                               "2": {"stage": "in-progress", "attempt": 1,
+                                     "flow": {"attempt": 1, "step": "done", "pr": 7}}}}
+            rows = flowy_events.final_rows(state, [])
+            self.assertEqual(sorted(r["id"] for r in rows), ["flow-2-1", "start-1-1-20261222100000"])
+            flow_row = next(r for r in rows if r["id"] == "flow-2-1")
+            self.assertEqual((flow_row["task"], flow_row["attempt"], flow_row["type"], flow_row["data"]["pr"]),
+                             ("2", 1, "done", 7))
+
     def test_events_unchanged_without_flow(self):
         first, second = event("e-1"), event("e-2", "question", {"text": "which?", "k": 1})
         for e in (first, second):
