@@ -61,6 +61,8 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                prints `ok <id>`, or `duplicate <id>` for a replay (no write)
                                                A task with an active flow takes 1.1 events
                                                (docs/event-1.1.schema.json), one per open action
+  event --done <need-id> '<json>'              the same as `event`, and closes the need <need-id> under the
+                                               same lock (used by the tick to record an answer)
   event --check '<json>'                       the same checks, prints `valid` (or `duplicate <id>` when one is
                                                already logged) and appends nothing
   flow-start <n> --config <json>               start the flow of a task at a new attempt, prints the
@@ -755,11 +757,11 @@ def flow_continue(fdir, st, n):
     task = st.get("tasks", {}).get(n)
     if task is None:
         refuse(f"task {n} is not registered")
+    if task.get("stage") in TERMINAL_TASK:
+        refuse(f"task {n} is {task['stage']}")
     events = flowy_events.read_events(fdir)
     stored = task.get("flow")
     repair_decision_line("flow-continue", fdir, n, stored, events)
-    if task.get("stage") == "closed":
-        refuse(f"task {n} is closed")
     if flowy_events.active_flow(task) is None:
         refuse(f"task {n} has no active flow")
     if stored.get("step") == "done":
@@ -1899,7 +1901,7 @@ def main():
         print(__doc__, file=sys.stderr)
         sys.exit(2)
     cmd, args = rest[0], rest[1:]
-    if cmd not in ALLOWED_IN_ACTIONS and os.environ.get("FLOWY_RESULT"):
+    if os.environ.get("FLOWY_RESULT") and (cmd not in ALLOWED_IN_ACTIONS or (cmd == "event" and "--done" in args)):
         print(f"flowy-state: {cmd}: refused inside an action (FLOWY_RESULT is set): report the result instead",
               file=sys.stderr)
         sys.exit(1)
@@ -2137,14 +2139,26 @@ def main():
                 t["stage"] = "stalled"
                 t["updated"] = now()
         elif cmd == "event":
+            usage = "event [--check] '<json>' | event --done <need-id> '<json>'"
+            done = args[:1] == ["--done"]
             check = args[:1] == ["--check"]
-            if len(args) != 1 + check:
-                die("event [--check] '<json>'")
+            if done:
+                if len(args) != 3:
+                    die(usage)
+                if not ID_RE.fullmatch(args[1]) or ".." in args[1] or {"--check", "--done"} & set(args[1:]):
+                    die(usage)
+            elif len(args) != 1 + check or "--done" in args:
+                die(usage)
+            if done and not any(x["id"] == args[1] for x in st["needs"]):
+                refuse_event(f"no need {args[1]}")
             try:
-                print(record_event(fdir, st, args[-1], check))
+                out = record_event(fdir, st, args[-1], check)
             except flowy_events.EventError as e:
                 refuse_event(e)
-            return  # only the log changes: state.json is not written
+            if not done:
+                print(out)
+                return  # only the log changes: state.json is not written
+            st["needs"] = [x for x in st["needs"] if x["id"] != args[1]]
         elif cmd == "flow-start":
             if len(args) != 3 or args[1] != "--config":
                 die("flow-start <n> --config <json>")
