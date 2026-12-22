@@ -329,6 +329,21 @@ class SpecTest(unittest.TestCase):
             self.assertIn(("BOTH-Q", "answer (decider): decider-answer"), pairs)
             self.assertNotIn(("BOTH-Q", "answer (developer): dev-answer"), pairs)
 
+    def test_history_pairs_decider_with_nearest_unanswered(self):
+        self.ask("a", "A-Q", None)
+        self.ask("b", "B-Q", None)
+        self.row("d1", "decided", {"decision": "plan", "answer": "FOR-B"}, "a.0")
+        self.row("d2", "decided", {"decision": "plan", "answer": "FOR-A"}, "a.0")
+        self.row("d3", "decided", {"decision": "plan", "answer": "SKIPPED"}, "a.0")
+        pairs = self.entries(self.brief(self.agent_action("implement")))
+        self.assertEqual(pairs, [("B-Q", "answer (decider): FOR-B"), ("A-Q", "answer (decider): FOR-A")])
+
+    def test_history_skips_unencodable_text(self):
+        self.ask("s1", "SURR-Q", "bad\ud800")
+        self.ask("s2", "ok-q", "ok-a")
+        text = self.brief(self.agent_action("implement"))
+        self.assertEqual(self.entries(text), [("ok-q", "answer (developer): ok-a")])
+
     def test_history_is_information_only(self):
         self.ask("q1", "MAY-I", "allow")
         for kind in ("implement", "decider"):

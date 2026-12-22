@@ -117,6 +117,14 @@ def _write(path, text):
     os.replace(f.name, path)
 
 
+def _encodable(text):
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _fence_text(text):
     text = "\n".join(str(text).replace("\0", "").splitlines())
     fence = "`" * max([3] + [len(run) + 1 for run in re.findall(r"`+", text)])
@@ -247,18 +255,19 @@ class _Task:
             kind = row.get("type")
             if kind in ("question", "blocked", "step-failed"):
                 text = data.get("text")
-                if isinstance(text, str) and text.strip():
+                if isinstance(text, str) and text.strip() and _encodable(text):
                     asked.pop(aid, None)
                     asked[aid] = {"row": row, "text": text, "answer": None}
                 continue
             answer = data.get("answer")
-            if not isinstance(answer, str) or not answer.strip():
+            if not isinstance(answer, str) or not answer.strip() or not _encodable(answer):
                 continue
             if kind == "answered":
                 if aid in asked and (asked[aid]["answer"] or (0, 0, ""))[2] != "decider":
                     asked[aid]["answer"] = (pos, answer, "developer")
             elif data.get("decision") == "plan":
-                target = next((q for q in asked.values() if f"{q['row'].get('id')}.0" == aid), None)
+                target = next((q for q in asked.values() if f"{q['row'].get('id')}.0" == aid
+                               and q["answer"] and q["answer"][2] == "developer"), None)
                 if target is None:
                     target = next((q for q in reversed(list(asked.values())) if q["answer"] is None), None)
                 if target is not None:
