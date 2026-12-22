@@ -742,11 +742,23 @@ def start_task(fdir, n):
         if status:
             raise TickError(f"task {n}: {CLAIM_ERRORS[-1] if CLAIM_ERRORS else f'the pass failed (exit {status})'}"
                             f"; request {rid} stays open")
-        raise TickError(f"task {n}: request {rid} is queued: waiting")
+        raise TickError(f"task {n}: request {rid} is queued: {queued_reason(fdir, n)}")
     note = task.get("note") or ""
-    if (task.get("attempt") or 0) <= before and note.startswith("start refused: "):
+    grew = (task.get("attempt") or 0) > before
+    if not grew and note.startswith("start refused: "):
         raise TickError(f"task {n}: {note}")
+    if not grew and not flowy_events.active_flow(task):
+        raise TickError(f"task {n}: request {rid} was closed without a start")
     return status
+
+
+def queued_reason(fdir, n):
+    """Why the open request of task n waits: the scheduling rule that holds it back (as `check_start`), else "waiting"."""
+    try:
+        check_start(fdir, n, schedule_inputs(fdir))
+    except TickError as exc:
+        return str(exc)
+    return "waiting"
 
 
 def take_task(fdir, n):
