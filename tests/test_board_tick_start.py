@@ -31,7 +31,8 @@ class Tick(Launch):
         self.runtime = "harness"
         self.tick_result = (0, "")
         self.tick_error = None
-        self.effect = "start"  # what the pass did to the request: start, refuse, closed (nothing started), none
+        self.effect = "start"  # what the pass did to the request: start, refuse, keep_note, closed (nothing), none
+        self.effect_on_failure = False  # the pass ended with a non-zero exit, but still acted on the request
         self.requests = [self.request()]
         self.log = []
         self.save()
@@ -50,8 +51,11 @@ class Tick(Launch):
             r["status"] = "done"
         if self.effect == "start":
             task["attempt"] = (task.get("attempt") or 0) + 1
-        elif self.effect == "refuse":
-            task["note"] = "start refused: x"
+        elif self.effect in ("refuse", "keep_note"):
+            for r in self.requests:
+                r["reason"] = "x" if self.effect == "refuse" else "PR #12 closed unmerged"
+            if self.effect == "refuse":
+                task["note"] = "start refused: x"
         self.save()
 
     def save(self):
@@ -78,7 +82,7 @@ class Tick(Launch):
             self.log.append(("tick", *argv[2:]))
             if self.tick_error:
                 raise self.tick_error
-            if self.tick_result[0] == 0:
+            if self.tick_result[0] == 0 or self.effect_on_failure:
                 self.apply_effect()
             return subprocess.CompletedProcess(argv, self.tick_result[0], "", self.tick_result[1])
         return super().run(argv, **kwargs)
@@ -155,10 +159,12 @@ class StartTest(unittest.TestCase):
         t = Tick(self)
         t.tick_result = (1, f"flowy-tick: {reason}\n")
         t.effect = "none"
+        t.requests = [t.request(status="open")]  # the pass did not get to it
+        t.save()
         ok, error = t.start()
         self.assertFalse(ok)
-        self.assertEqual(error, reason)
-        self.assertEqual(t.tick(), ("error", reason))
+        self.assertEqual(error, f"{reason}; the request stays queued")
+        self.assertEqual(t.tick(), ("error", f"{reason}; the request stays queued"))
         self.assertEqual(t.popens, [])
         self.assert_nothing_written(t)
 
@@ -212,7 +218,8 @@ class StartTest(unittest.TestCase):
 
 class TextTest(unittest.TestCase):
     def test_text_is_left_to_the_tick(self):
-        """The tick adds the start text to the plan and refuses it on an active flow (tests/test_flowy_tick_requests)."""
+        """The board never writes the start text: the tick adds it to the plan when it starts or continues the task
+        (tests/test_flowy_tick_requests); a request on a running flow is closed and its text is not used."""
         for task in ({}, running_flow()):
             with self.subTest(active=bool(task)):
                 t = Tick(self, **task)
@@ -229,10 +236,11 @@ class ClosedPrTest(unittest.TestCase):
         for note in ("PR #12 closed unmerged", "PR #12 closed unmerged, see log"):
             with self.subTest(note):
                 t = Tick(self, runner="tick", stage="failed", attempt=1, pr="12", note=note)
-                t.effect = "refuse"
+                t.effect = "keep_note"  # the real refusal: the reason is on the request, the PR note stays
                 t.requests[0]["payload"]["seen"]["attempt"] = 1
-                self.assertEqual(t.tick()[0], "error")
+                self.assertEqual(t.tick(), ("error", "PR #12 closed unmerged"))
                 self.assertEqual([c for c in t.log if c[0] == "task"], [])
+                self.assertEqual(t.st["tasks"]["2"]["note"], note)
 
 
 class RetryTest(unittest.TestCase):
@@ -269,9 +277,11 @@ class TickScreenCase(BoardCase):
             self.threads.append(threading.current_thread())
             return tick
 
+        self.outcome = ("information", "")
+
         def fake_start_tick(st, n, rid, payload):
             self.threads.append(threading.current_thread())
-            return "information", ""
+            return self.outcome
 
         def patch(target, name, **kwargs):
             patcher = mock.patch.object(target, name, **kwargs)

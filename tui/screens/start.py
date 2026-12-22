@@ -45,7 +45,7 @@ class StartDialog(ConfirmDialog):
             lines.append("")
         if self.unmet:
             lines.append("Dependencies not done: " + ", ".join(f"#{d} {stage}" for d, stage in self.unmet) + ".")
-            lines.append(f"Choose {verb.lower()} anyway to run it now.")
+            lines.append(f"Choose {verb.lower()} anyway to request a start without waiting for the dependencies.")
             lines.append("")
         lines.append("The board records a request; the orchestrator, a headless coordinator or `flowy tick` "
                      "runs the task. A tick task waits for its dependencies unless you start it anyway.")

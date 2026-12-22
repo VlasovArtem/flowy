@@ -16,6 +16,7 @@ from board_model import HIDDEN_STAGES
 sys.path.insert(0, str(agterm.ROOT / "bin"))
 
 import flowy_cleanup  # noqa: E402
+import flowy_schedule  # noqa: E402
 from flowy_github import TokenError, token_env  # noqa: E402
 
 PR_LIMIT = 500
@@ -105,6 +106,7 @@ def run_tick(features: list[dict], run=subprocess.run, timeout: int = 60) -> Tic
             repo = key[1]
             if error:
                 result.failures.append(f"{repo}: {error}")
+                _probe(group, result)
                 continue
             try:
                 out, prs = _list_prs(key, env, run, timeout)
@@ -112,9 +114,11 @@ def run_tick(features: list[dict], run=subprocess.run, timeout: int = 60) -> Tic
                 agterm.write_private(path, out)
             except subprocess.TimeoutExpired:
                 result.failures.append(f"{repo}: timeout")
+                _probe(group, result)
                 continue
             except (OSError, ValueError, TypeError) as e:
                 result.failures.append(f"{repo}: {e}")
+                _probe(group, result)
                 continue
             result.listed.add(repo)
             result.drafts.update((repo, pr.get("number")) for pr in prs
@@ -129,10 +133,15 @@ def run_tick(features: list[dict], run=subprocess.run, timeout: int = 60) -> Tic
     return result
 
 
+def _probe(group: list[dict], result: TickResult) -> None:
+    """The dry run reads local state only: a failed PR listing does not skip it (a merge may be recorded already)."""
+    for st in group:
+        _trigger_pass(st, result)
+
+
 def _has_tick_work(st: dict) -> bool:
     """Whether a pass could have work: a tick task, or a new task that the workspace's runner may make one."""
-    return any(t.get("runner") == "tick" or (t.get("stage") == "todo" and not t.get("runner") and not t.get("attempt"))
-               for t in (st.get("tasks") or {}).values() if isinstance(t, dict))
+    return any(flowy_schedule.is_tick_task(t, "tick") for t in (st.get("tasks") or {}).values() if isinstance(t, dict))
 
 
 def _trigger_pass(st: dict, result: TickResult) -> None:

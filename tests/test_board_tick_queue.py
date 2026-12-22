@@ -72,7 +72,34 @@ class QueueTest(TickScreenCase):
         self.assertEqual(t.log, [("tick", "feat")])
         t = Tick(self)
         t.tick_result = (1, "flowy-tick: lock busy\n")
-        self.assertEqual(self.open_pass(t), ("error", "lock busy"))
+        self.assertEqual(self.open_pass(t), ("error", "lock busy; the request stays queued"))
+
+    def test_board_failure_of_another_task(self):
+        """The pass exits 1 for task 1 (UNPROVEN) but handled the request: the outcome comes from the request."""
+        err = "flowy-tick: task 1: recover: UNPROVEN\n"
+        for effect, seen, expect in (("start", 0, ("information", "")),
+                                     ("closed", 0, ("warning", "nothing started: the task was already running")),
+                                     ("keep_note", 0, ("error", "PR #12 closed unmerged"))):
+            with self.subTest(effect):
+                t = Tick(self)
+                t.tick_result, t.effect_on_failure = (1, err), True
+                self.assertEqual(self.open_pass(t, effect=effect, seen=seen), expect)
+        with self.subTest("still open"):
+            t = Tick(self)
+            t.tick_result, t.effect_on_failure = (1, err), True
+            self.assertEqual(self.open_pass(t), ("error", "task 1: recover: UNPROVEN; the request stays queued"))
+
+    def test_board_refusal_reason_of_the_request(self):
+        """A refusal that keeps the task note (closed PR) has its reason on the request only."""
+        t = Tick(self, stage="failed", attempt=1, note="PR #12 closed unmerged")
+        self.assertEqual(self.open_pass(t, effect="keep_note", seen=1), ("error", "PR #12 closed unmerged"))
+        self.assertEqual(t.st["tasks"]["2"]["note"], "PR #12 closed unmerged")
+
+    def test_board_stale_refusal_note_is_not_a_reason(self):
+        """A closed request without a reason was not refused: an older `start refused:` note is not its reason."""
+        t = Tick(self, note="start refused: task 2: no plan", attempt=1)
+        self.assertEqual(self.open_pass(t, effect="closed", seen=1),
+                         ("warning", "nothing started: the task was already running"))
 
     def test_board_closed_without_start(self):
         t = Tick(self)
@@ -99,7 +126,7 @@ class QueueTest(TickScreenCase):
         self.assertIn(["ws", "planning.max_parallel_tasks"], [argv[1:] for argv, _ in t.runs])
 
 
-    def run_sync(self, features, dry):
+    def run_sync(self, features, dry, gh=None):
         """board_sync.run_tick with `dry(feature name)` -> (exit, stdout, stderr) for the dry runs: (result, passes)."""
         def state(argv, kwargs):
             if "claim-next" in argv:
@@ -108,7 +135,7 @@ class QueueTest(TickScreenCase):
                 return dry(argv[1].rsplit("/", 1)[-1])
             return 0, "ok\n", ""
 
-        fake = FakeRun(state=state)
+        fake = FakeRun(state=state, gh=gh)
         with mock.patch.object(subprocess, "run", fake), mock.patch.object(agterm, "trigger_tick",
                                                                            return_value="") as trigger:
             result = board_sync.run_tick(features, run=fake)
@@ -127,6 +154,14 @@ class QueueTest(TickScreenCase):
                 self.assertEqual(result.failures, [])
                 dry = [argv for argv, _ in fake.state_calls if "claim-next" in argv]
                 self.assertEqual(sorted(a[1].rsplit("/", 1)[-1] for a in dry), ["a", "b"])
+
+    def test_failed_listing_still_probes(self):
+        """The dry run reads local state: a merge recorded elsewhere is not left waiting for a PR listing."""
+        work = json.dumps({**EMPTY, "picks": [{"task": 1, "mode": "start", "request": None, "attempt": 1}]})
+        result, passes, _ = self.run_sync([feature("a", tasks=self.TICK_TASKS)], lambda name: (0, work, ""),
+                                          gh=lambda argv, kwargs: (1, "", "gh broke\n"))
+        self.assertEqual(passes, ["a"])
+        self.assertEqual(len([f for f in result.failures if "gh broke" in f]), 1, result.failures)
 
     def test_no_trigger_without_work(self):
         todo = {"1": {"stage": "todo"}}  # no runner, no attempt: the config may make it a tick task
@@ -169,6 +204,47 @@ class QueueTest(TickScreenCase):
                 gate.assert_not_called()
                 self.assertEqual([c for c in run.call_args_list if "flowy-task-step" in str(c.args[0][0])], [])
                 self.assert_tick_started("start-task", {"task": 2, "force": False})
+
+    async def test_board_retry_has_no_start_gate(self):
+        tasks = {**self.TASKS, "2": {"stage": "failed", "title": "second", "attempt": 1, "depends": [1, 3]}}
+        with workspaces(spec(tasks)):
+            self.use_agterm(False)
+            self.fakes(tick=True)
+            with mock.patch.object(headless, "start_gate", return_value="gate says no") as gate:
+                await self.press_retry()
+            gate.assert_not_called()
+            self.assert_tick_started("retry", {"task": 2})
+
+    async def test_board_shows_the_outcome(self):
+        """The text and severity of a tick start or retry as the screens show them."""
+        for press, verb in (("start", "started"), ("retry", "retried")):
+            for outcome, expect in ((("error", "lock busy"), f"task 2 not {verb}: lock busy"),
+                                    (("information", "queued: 1 of 1 running"), "task 2: queued: 1 of 1 running"),
+                                    (("information", ""), f"task 2 {verb} on tick")):
+                task = ({"stage": "todo", "title": "second"} if press == "start"
+                        else {"stage": "failed", "title": "second", "attempt": 1})
+                with self.subTest(press=press, outcome=outcome), workspaces(spec({"2": task})):
+                    self.use_agterm(False)
+                    self.fakes(tick=True)
+                    self.outcome = outcome
+                    found = await (self.confirm_start() if press == "start" else self.press_retry())
+                    self.assertIn(expect, found)
+
+    async def test_board_tick_start_without_worktree_is_refused_at_once(self):
+        """The tick refuses a start without a worktree only once it picks it: a queued one would block other starts."""
+        with workspaces(spec(self.TASKS)):
+            self.use_agterm(False)
+            self.fakes(tick=True)
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_task(pilot, "2")
+                await pilot.press("s")
+                await settle(pilot)
+                pilot.app.screen.query_one("#worktree").value = False
+                pilot.app.screen.query_one("#confirm").press()
+                await settle(pilot)
+                self.assertIn("a tick task always uses a worktree", notes(pilot.app))
+            self.assertEqual(self.requests(), [])
+            self.start_tick.assert_not_called()
 
     async def test_board_dialog_opens_without_gate(self):
         with workspaces(spec(self.TASKS)):

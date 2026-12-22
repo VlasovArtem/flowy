@@ -485,6 +485,9 @@ class TaskScreen(FeatureScreenBase):
 
     def _start_here(self, st: dict, n: int, payload: dict, tick: bool) -> None:
         """Start from the board, by `flowy tick` or a headless coordinator. Blocks: call from a thread worker."""
+        if tick and payload.get("worktree") is False:  # the tick refuses it once it picks it; queued, it blocks others
+            self.app.call_from_thread(self.warn, "a tick task always uses a worktree")
+            return
         with _start_lock:
             # the dialog may have been open for long; no orchestrator re-gates a start from the board
             if why := start_refusal(st, n, payload.get("worktree", True), gate=not tick):

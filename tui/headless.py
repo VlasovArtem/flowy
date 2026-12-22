@@ -248,12 +248,11 @@ def _close_request(feature_dir: pathlib.Path, rid: str) -> tuple[bool, str]:
     return True, f"request {rid} not closed: {problem}" if problem else ""
 
 
-def _report_failure(feature_dir: pathlib.Path, n: int, rid: str, error: str, note: str,
-                    *fields: str) -> tuple[bool, str]:
-    """Write the one-line note (and `fields`) and close the request of a start that failed: (False, error)."""
-    line = " ".join(note.split())[:300]
+def _report_failure(feature_dir: pathlib.Path, n: int, rid: str, error: str) -> tuple[bool, str]:
+    """Write the one-line note and close the request of a start that failed: (False, error)."""
+    line = " ".join(error.split())[:300]
     open_ = ""
-    for args in (("task", str(n), f"note={line}", *fields), ("request-done", rid)):
+    for args in (("task", str(n), f"note={line}"), ("request-done", rid)):
         try:
             done = agterm.run_flowy_state(feature_dir, *args)
             if args[0] == "request-done" and done.returncode != 0:
@@ -265,25 +264,19 @@ def _report_failure(feature_dir: pathlib.Path, n: int, rid: str, error: str, not
 
 
 def _waiting(st: dict, state: dict, n: int, request: dict) -> str:
-    """Why the open request of task n has not started it yet: what the tick's plan would say."""
+    """Why the open request of task n has not started it yet: what the tick's plan says."""
     feature_dir = pathlib.Path(st["_dir"]).resolve()
-    tasks = state.get("tasks") or {}
-    task = tasks.get(str(n)) or {}
-    fresh = task.get("stage") == "todo"
+    task = (state.get("tasks") or {}).get(str(n)) or {}
     try:
-        if fresh and flowy_schedule.approval_open(state):
-            return "waits for the plan approval"
-        if fresh and not task.get("attempt") and not (request.get("payload") or {}).get("force"):
-            _, deps = flowy_schedule_inputs.graph(feature_dir, state)
-            for dep in deps.get(n) or []:
-                if (tasks.get(str(dep)) or {}).get("stage") not in ("merged", "released"):
-                    return f"waits for task {dep}"
+        if task.get("stage") == "todo" and flowy_schedule.approval_open(state):
+            return "waits for the plan approval"  # plan() has no entry for a todo task with an open claim
+        order, deps = flowy_schedule_inputs.graph(feature_dir, state)
         runner = flowy_schedule_inputs.runner(feature_dir)
         cap = flowy_schedule_inputs.cap(feature_dir)
-        live = flowy_schedule_inputs.live_models(feature_dir, tasks, runner)
-        used = len([k for k in flowy_schedule.running(tasks, runner, live) if k != n])
-        if used >= cap:
-            return f"queued: {used} of {cap} running"
+        live = flowy_schedule_inputs.live_models(feature_dir, state.get("tasks") or {}, runner)
+        why = flowy_schedule.plan(state, order, deps, runner, cap, live)["waiting"].get(request["id"])
+        if why:
+            return why
     except Exception:  # noqa: BLE001 - what the pass does is still its own; this only explains the wait
         pass
     return "a pass is at work, see the task note"
@@ -295,8 +288,11 @@ def _closed(state: dict, n: int, request: dict | None) -> tuple[str, str]:
     seen = ((request or {}).get("payload") or {}).get("seen")
     if (task.get("attempt") or 0) > ((seen or {}).get("attempt") or 0):
         return "information", ""
-    note = str(task.get("note") or "")
-    reason = (request or {}).get("reason") or (note[len(REFUSED):] if note.startswith(REFUSED) else "")
+    if request is None:  # gone from the state: only the task's note can say
+        note = str(task.get("note") or "")
+        reason = note[len(REFUSED):] if note.startswith(REFUSED) else ""
+    else:  # both refusals store the reason on the request; a note may be left by an earlier request
+        reason = request.get("reason")
     if reason:
         return "error", str(reason)
     return "warning", "nothing started: the task was already running"
@@ -314,15 +310,19 @@ def start_tick(st: dict, n: int, rid: str, payload: dict) -> tuple[str, str]:
                               env={**os.environ, "FLOWY_WS": st["_ws"]})
     except (OSError, subprocess.SubprocessError) as e:
         return "error", str(e) or type(e).__name__
+    # the exit is the whole feature's (another task may have failed): the request says what came of this start
+    failed = ""
     if done.returncode != 0:
-        return "error", ((done.stderr or "").replace("flowy-tick: ", "").strip()
-                         or f"flowy tick failed (exit {done.returncode})")
-    deadline = time.monotonic() + WAIT_LIMIT
+        failed = ((done.stderr or "").replace("flowy-tick: ", "").strip()
+                  or f"flowy tick failed (exit {done.returncode})")
+    deadline = time.monotonic() + (0 if failed else WAIT_LIMIT)
     while True:
         state = _state(st)
         request = next((r for r in state.get("requests") or [] if r.get("id") == rid), None)
         if request is None or request.get("status") != "open":
             return _closed(state, n, request)
+        if failed:
+            return "error", f"{failed}; the request stays queued"
         if time.monotonic() >= deadline:
             return "information", _waiting(st, state, n, request)
         time.sleep(WAIT_STEP)
@@ -343,5 +343,5 @@ def start_headless(st: dict, n: int, rid: str, payload: dict) -> tuple[bool, str
     except Exception as e:  # noqa: BLE001 - any failure is reported as the task note
         error = str(e) or type(e).__name__
     if error:
-        return _report_failure(feature_dir, n, rid, error, error)
+        return _report_failure(feature_dir, n, rid, error)
     return _close_request(feature_dir, rid)
