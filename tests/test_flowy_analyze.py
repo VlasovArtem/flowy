@@ -267,6 +267,15 @@ RAISED: two paths
             self.assertIn("Go package tests", failed[0])
             self.assertIn("_test.go row", failed[0])
             self.assertNotIn("test file", failed[0])
+        with self.subTest("m: repo folder named like the package's last part"):
+            write(self.repo, "config/x.txt", "")
+            assert_clean(*check(with_files("internal/config/config_test.go | new"), "config.TestLoad"))
+        with self.subTest("n: Go split with a dotted sub-test name"):
+            name = "internal/bar.TestParse/reads_a.py"
+            assert_clean(*check(with_files("internal/bar/bar_test.go | new"), name))
+            rc, out, failed = check(with_files(), name)
+            self.assertEqual((rc, len(failed)), (1, 1), out)
+            self.assertIn("Go package internal/bar", failed[0])
         for name in ("test_one", "T.test_one"):
             with self.subTest("k: unplaceable name", name=name):
                 assert_clean(*check(with_files(), name))

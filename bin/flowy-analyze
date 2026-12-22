@@ -96,8 +96,11 @@ def test_file_finding(name, files, root):
     go = GO_NAME.match(name)
     if go:
         pkg = go.group("pkg")
-        if probe(pkg, pathlib.Path.is_dir) and not any(
-                f.endswith("_test.go") and f.rpartition("/")[0] == pkg for f in files):
+        def in_package(f):
+            d = f.rpartition("/")[0]
+            return f.endswith("_test.go") and (d == pkg or d.endswith("/" + pkg))
+
+        if probe(pkg, pathlib.Path.is_dir) and not any(in_package(f) for f in files):
             return f"'Tests first' row {name} is in Go package {pkg}, which has no _test.go row in Files"
         return None
     parts = name.split(".")
