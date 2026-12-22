@@ -444,6 +444,16 @@ class SpecTest(unittest.TestCase):
                     self.spec_module.build_spec(self.fdir, "1", action, {"step": "review", "round": 1})
                 self.assertEqual(list((self.task / ".run" / "specs").glob(f"{action['id']}.*")), [])
 
+    def test_second_reviewer_lookup_fails(self):
+        os.environ["FLOWY_WS"] = "ws"
+        failed = subprocess.CompletedProcess([], 2, "", "flowy: cannot read flowy.yaml\n")
+        with patch.object(self.spec_module, "_flowy", return_value=failed):
+            for level in ("standard", "heavy"):
+                with self.subTest(level):
+                    with self.assertRaisesRegex(ValueError, r"^agents\.second_reviewer: .*cannot read flowy\.yaml"):
+                        self.spec_module.reviewers(level)
+            self.assertEqual(self.spec_module.reviewers("fast"), ["reviewer"])
+
     def git(self, *args):
         return subprocess.run(["git", "-C", str(self.worktree), "-c", "user.name=t", "-c", "user.email=t@t",
                                "-c", "commit.gpgsign=false", *args], check=True, capture_output=True,
