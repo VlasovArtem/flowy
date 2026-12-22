@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import os
+import pathlib
 import subprocess
 import sys
 import threading
@@ -33,6 +35,7 @@ class TickResult:
     by_feature: dict = dataclasses.field(default_factory=dict)  # feature dir -> its last change
     drafts: set[tuple[str, int]] = dataclasses.field(default_factory=set)  # (repo, PR number) of open drafts
     listed: set[str] = dataclasses.field(default_factory=set)  # repos whose PRs were listed
+    code_toast: bool = False  # the loaded code differs from the disk, and this tick is the first to see it
 
 
 def repo_of(st: dict) -> tuple[str, str] | None:
@@ -278,11 +281,51 @@ class Cleaner:
             self._busy.release()
 
 
+CODE_WARNING = "board code changed on disk: restart the board"
+
+
+class CodeWatch:
+    """Digests of the flowy files this process has loaded: tells when one now differs from the disk.
+
+    Each file below `root` is digested the first time it is seen; every check rereads the stored files."""
+
+    def __init__(self, root=agterm.ROOT, modules=None) -> None:
+        self.root = pathlib.Path(root).resolve()
+        self.modules = modules or (lambda: list(sys.modules.values()))
+        self.digests: dict[str, str | None] = {}
+        self.stale = False  # the last answer
+
+    def _digest(self, path: str) -> str | None:
+        try:
+            with open(path, "rb") as f:
+                return hashlib.sha256(f.read()).hexdigest()
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+
+    def check(self) -> bool:
+        """True when a stored file has another digest now, or is gone."""
+        for module in self.modules():
+            name = getattr(module, "__file__", None)
+            if not isinstance(name, str) or name in self.digests:
+                continue
+            try:
+                path = pathlib.Path(name).resolve()
+            except (OSError, RuntimeError):
+                continue
+            if "__pycache__" in path.parts or not path.is_relative_to(self.root) or not path.is_file():
+                continue  # other roots, bytecode, zip or frozen modules
+            self.digests[name] = self._digest(str(path))
+        self.stale = any(self._digest(str(pathlib.Path(name).resolve())) != digest
+                         for name, digest in self.digests.items())
+        return self.stale
+
+
 class Ticker:
     """Runs one tick at a time: a Textual worker cannot stop a running thread, so a lock does."""
 
-    def __init__(self) -> None:
+    def __init__(self, watch=None) -> None:
         self._busy = threading.Lock()
+        self.watch = watch or CodeWatch()
 
     def try_tick(self, features: list[dict], run=subprocess.run, timeout: int = 60,
                  on_start=None) -> TickResult | str:
@@ -291,13 +334,27 @@ class Ticker:
         if not self._busy.acquire(blocking=False):
             return "skipped"
         try:
-            if on_start:
-                on_start()
-            return run_tick(features, run=run, timeout=timeout)
-        except Exception as e:
-            return TickResult(failures=[f"sync: {e}"])
+            try:
+                if on_start:
+                    on_start()
+                result = run_tick(features, run=run, timeout=timeout)
+            except Exception as e:
+                result = TickResult(failures=[f"sync: {e}"])
+            self._code(result)
+            return result
         finally:
             self._busy.release()
+
+    def _code(self, result: TickResult) -> None:
+        """Warn when the loaded code differs from the disk; a toast only for the first tick that sees it."""
+        was = self.watch.stale
+        try:
+            now = self.watch.check()
+        except OSError:
+            now = False
+        if now:
+            result.warnings.append(CODE_WARNING)
+        result.code_toast = now and not was
 
 
 def sync_now(st: dict) -> subprocess.CompletedProcess:

@@ -17,6 +17,7 @@ class TickUsageTest(unittest.TestCase):
         output = run.stdout + run.stderr
         self.assertIn("tick <feature> --task <n>", output)
         self.assertIn("tick <feature> --wait <n>", output)
+        self.assertRegex(output, r"tick <feature> --wait +wait for the feature")
         # the usage is a line range of the header comment: its end must not be cut off
         self.assertIn("(AskUserQuestion in the session)", output)
 
@@ -29,6 +30,7 @@ class TickUsageTest(unittest.TestCase):
         self.assertIn("--task[", case)
         self.assertIn("--wait[", case)
         self.assertIn("task number", case)
+        self.assertRegex(case, r"--wait\[[^\]]*\]::task number")  # two colons: the number is optional
 
 
     def test_completions_pr_round(self):

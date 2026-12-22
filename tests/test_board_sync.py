@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import types
 import unittest
 from unittest import mock
 
@@ -322,6 +323,70 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(result.failures, ["sync: no space left"])
         with self.patched(fake):
             self.assertEqual(ticker.try_tick([feature("a")], run=fake).failures, [])
+
+    def test_old_code_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as other:
+            root, source, outside = pathlib.Path(tmp), pathlib.Path(tmp) / "a.py", pathlib.Path(other) / "b.py"
+            source.write_text("A = 1\n")
+            outside.write_text("B = 1\n")
+            mods = [types.SimpleNamespace(__file__=str(source)), types.SimpleNamespace(__file__=str(outside)),
+                    types.SimpleNamespace(__file__=None), types.SimpleNamespace()]
+            ticker = board_sync.Ticker(watch=board_sync.CodeWatch(root, modules=lambda: mods))
+            fake = FakeRun()
+
+            def tick():
+                with self.patched(fake):
+                    return ticker.try_tick([], run=fake)
+
+            warning = "board code changed on disk: restart the board"
+            self.assertEqual(board_sync.CODE_WARNING, warning)
+            with self.subTest("unchanged"):
+                result = tick()
+                self.assertNotIn(warning, result.warnings)
+                self.assertFalse(result.code_toast)
+            late = root / "c.py"  # a module that appears after the first check is watched too
+            late.write_text("C = 1\n")
+            mods.append(types.SimpleNamespace(__file__=str(late)))
+            with self.subTest("a module seen later: unchanged"):
+                self.assertNotIn(warning, tick().warnings)
+            late.write_text("C = 2\n")
+            with self.subTest("a module seen later: edited"):
+                result = tick()
+                self.assertEqual(result.warnings.count(warning), 1)
+                self.assertTrue(result.code_toast)
+            late.write_text("C = 1\n")
+            self.assertNotIn(warning, tick().warnings)
+            outside.write_text("B = 2\n")  # not below the root: never read
+            source.write_text("A = 2\n")
+            with self.subTest("edited"):
+                result = tick()
+                self.assertEqual(result.warnings.count(warning), 1)
+                self.assertTrue(result.code_toast)
+            source.write_text("A = 3\n")
+            with self.subTest("edited again: no second toast while it differs"):
+                result = tick()
+                self.assertEqual(result.warnings.count(warning), 1)
+                self.assertFalse(result.code_toast)
+            source.write_text("A = 1\n")
+            with self.subTest("restored"):
+                result = tick()
+                self.assertNotIn(warning, result.warnings)
+                self.assertFalse(result.code_toast)
+            source.unlink()
+            with self.subTest("deleted"):
+                result = tick()
+                self.assertEqual(result.warnings.count(warning), 1)
+                self.assertTrue(result.code_toast)
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as other:
+            outside = pathlib.Path(other) / "b.py"
+            outside.write_text("B = 1\n")
+            watch = board_sync.CodeWatch(pathlib.Path(tmp), modules=lambda: [types.SimpleNamespace(__file__=str(outside))])
+            with self.subTest("a file outside the root is never watched"):
+                self.assertFalse(watch.check())
+                outside.write_text("B = 2\n")
+                self.assertFalse(watch.check())
+                outside.unlink()
+                self.assertFalse(watch.check())
 
     def test_sync_tick_falls_back_to_workspace_repo(self):
         fake = FakeRun()

@@ -158,6 +158,8 @@ class Board(App):
         # a repo whose list failed keeps what it had
         self.drafts = {d for d in self.drafts if d[0] not in result.listed} | result.drafts
         self.failures, self.warnings = result.failures, result.warnings
+        if result.code_toast:
+            self.notify(board_sync.CODE_WARNING, severity="warning", markup=False)
         self.refresh_screens()
         self.action_refresh()
 
