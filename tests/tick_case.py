@@ -74,6 +74,10 @@ ok = {{"branch": ("branch-ready", {{}}), "tests": ("tests-written", {{}}), "red"
       "fix": ("fixed", {{"unresolved": []}}), "ship": ("shipped", {{"pr": 100 + int(n)}}), "ci": ("ci-passed", {{}}),
       "final": ("final-checked", {{"ok": True}}), "decider": ("decided", {{"decision": "fail"}}),
       "pr-fix": ("pr-fixed", {{"changed": False}})}}
+if kind == "pr-fix":  # the round file of the round, as the fixer writes it
+    rounds = json.loads((pathlib.Path(FEATURE) / "state.json").read_text())["tasks"][n]["flow"]["pr_round"]["round"]
+    (pathlib.Path(os.environ["FLOWY_TASK_DIR"]) / "pr").mkdir(exist_ok=True)
+    (pathlib.Path(os.environ["FLOWY_TASK_DIR"]) / "pr" / f"round-{{rounds}}.md").write_text("round\n")
 type_, data = step or ok[kind]
 pathlib.Path(os.environ["FLOWY_RESULT"]).write_text(json.dumps({{"type": type_, "data": data}}))
 '''

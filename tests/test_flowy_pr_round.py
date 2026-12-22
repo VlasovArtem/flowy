@@ -3,6 +3,7 @@
 The checks of the round (`round_items`, `update_worktree`) are called directly on plain folders and repos; the
 refusals run `main` in this process; one test runs the whole program. Fake agents and `gh` are those of
 tests/tick_case.py."""
+import fcntl
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -81,6 +82,12 @@ class PrRoundTest(tick_case.TickCase):
                 with self.assertRaises(tick.TickError) as caught:
                     tick.round_items(task, only)
                 self.assertIn(reason, str(caught.exception))
+        with self.subTest("comments.json of another pull request"):
+            self.assertEqual(tick.round_items(task, "C1", 7), (3, ["C1"]))
+            with self.assertRaises(tick.TickError) as caught:
+                tick.round_items(task, "C1", 8)
+            self.assertIn("PR 7", str(caught.exception))
+            self.assertIn("flowy-pr-comments", str(caught.exception))
         with self.subTest("comments.json older than the last round file"):
             touch(path, time.time() - 200)
             with self.assertRaises(tick.TickError) as caught:
@@ -135,11 +142,11 @@ class PrRoundTest(tick_case.TickCase):
             git(path, "checkout", "-q", BRANCH)
         return origin, worktree, other
 
-    def push_commit(self, clone, name):
+    def push_commit(self, clone, name, branch=BRANCH):
         (clone / name).write_text(name + "\n")
         git(clone, "add", "-A")
         git(clone, "commit", "-q", "-m", name)
-        git(clone, "push", "-q", "origin", BRANCH)
+        git(clone, "push", "-q", "origin", branch)
 
     def test_worktree_behind_and_diverged(self):
         tick = load_tick()
@@ -167,18 +174,37 @@ class PrRoundTest(tick_case.TickCase):
             before = git(worktree, "rev-parse", "HEAD").stdout
             with self.assertRaises(tick.TickError) as caught:
                 tick.update_worktree(str(worktree), BRANCH)
-            self.assertIn("a.txt", str(caught.exception) + git(worktree, "status", "--porcelain").stdout)
+            self.assertIn("a.txt", str(caught.exception))
             self.assertEqual(git(worktree, "rev-parse", "HEAD").stdout, before)
             self.assertEqual((worktree / "a.txt").read_text(), "changed\n")
-        with self.subTest("an untracked file"):
+        with self.subTest("an untracked file, inside a new folder"):
             origin, worktree, other = self.clones()
-            (worktree / "new.txt").write_text("x\n")
+            (worktree / "newdir").mkdir()
+            (worktree / "newdir" / "new.txt").write_text("x\n")
+            with self.assertRaises(tick.TickError) as caught:
+                tick.update_worktree(str(worktree), BRANCH)
+            self.assertIn("newdir/new.txt", str(caught.exception))
+        with self.subTest("the base is fetched too"):
+            origin, worktree, other = self.clones()
+            git(other, "checkout", "-q", "main")
+            self.push_commit(other, "m.txt", "main")
+            tick.update_worktree(str(worktree), BRANCH)
+            self.assertEqual(git(worktree, "rev-parse", "origin/main").stdout, git(other, "rev-parse", "HEAD").stdout)
+        with self.subTest("an ignored file that origin adds is never overwritten"):
+            origin, worktree, other = self.clones()
+            (other / ".gitignore").write_text("secret.txt\n")
+            self.push_commit(other, "keep.txt")
+            git(worktree, "pull", "-q", "--ff-only", "origin", BRANCH)
+            (worktree / "secret.txt").write_text("mine\n")  # ignored here
+            (other / "secret.txt").write_text("theirs\n")
+            git(other, "add", "-f", "secret.txt")
+            git(other, "commit", "-q", "-m", "track the secret")
+            git(other, "push", "-q", "origin", BRANCH)
+            before = git(worktree, "rev-parse", "HEAD").stdout
             with self.assertRaises(tick.TickError):
                 tick.update_worktree(str(worktree), BRANCH)
-        with self.subTest("the worktree is missing"):
-            origin, worktree, other = self.clones()
-            with self.assertRaises(tick.TickError):
-                tick.update_worktree(str(worktree / "gone"), BRANCH)
+            self.assertEqual((worktree / "secret.txt").read_text(), "mine\n")
+            self.assertEqual(git(worktree, "rev-parse", "HEAD").stdout, before)
 
     # --- the refusals and the whole program
 
@@ -213,7 +239,7 @@ class PrRoundTest(tick_case.TickCase):
 
     def seed_round_files(self, n, text="PLAN"):
         task = self.feature / "tasks" / str(n)
-        comments(task)
+        comments(task, pr=100 + n)
         replies = task / "pr" / "replies.json"
         replies.write_text(json.dumps([{"id": "thread-1", "kind": "thread", "reply_to": 5, "body": "done",
                                         "approved": True}]))
@@ -257,6 +283,78 @@ class PrRoundTest(tick_case.TickCase):
             self.assertEqual(snapshot(), before)
         self.assertEqual(self.agents(1), [])
 
+    def test_pr_round_refused_by_the_task(self):
+        """A task that looks fine to the tick but is not: every refusal leaves state, plan and replies as they were."""
+        for n in (5, 7, 8, 9):
+            self.done_task(n)
+        worktree = self.worktree_of(8)
+        self.worktree_of(5)
+        files = {n: self.seed_round_files(n) for n in (5, 7, 8, 9)}
+        snapshot = lambda: ((self.feature / "state.json").read_bytes(),
+                            {n: (plan.read_bytes(), replies.read_bytes()) for n, (plan, replies) in files.items()})
+        claim = self.feature / "tasks" / "7" / ".run" / "actions" / "ev1.0"
+        claim.mkdir(parents=True)
+        (claim / "claim.json").write_text("{}")
+        held = os.open(claim / "claim.json", os.O_RDONLY)  # a live launcher holds the claim
+        self.addCleanup(os.close, held)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        (worktree / "stray.txt").write_text("a change\n")
+        comments(self.feature / "tasks" / "9", pr=7)  # of another pull request
+        before = snapshot()
+        for name, argv, reason in (
+                ("a live action", ["--pr-round", "7"], "live launcher"),
+                ("a worktree with a change", ["--pr-round", "8"], "stray.txt"),
+                ("an id that is not an item", ["--pr-round", "5", "--only", "C9"], "C9"),
+                ("an id of the wrong shape", ["--pr-round", "5", "--only", "C1; rm"], "--only"),
+                ("comments.json of another PR", ["--pr-round", "9"], "PR 7")):
+            with self.subTest(name):
+                code, err = self.tick_main(*argv)
+                self.assertEqual(code, 1, err)
+                self.assertIn(reason, err)
+                self.assertEqual(snapshot(), before)
+        self.assertEqual(self.agents(5).count("pr-fix"), 0)
+
+    def test_pr_round_refused_by_the_pull_request(self):
+        """The PR is checked first: a merged or closed one reaches the state before the round is checked."""
+        for n in (5, 6):
+            self.done_task(n)
+            self.worktree_of(n)
+        files = {n: self.seed_round_files(n) for n in (5, 6)}
+        self.gh_states(**{"105": "MERGED", "106": "CLOSED"})
+        for n, reason in ((5, "merged"), (6, "closed")):
+            with self.subTest(reason):
+                code, err = self.tick_main("--pr-round", str(n))
+                self.assertEqual(code, 1, err)
+                self.assertIn(reason, err)
+                self.assertEqual(self.step(n), "done")
+                plan, replies = files[n]
+                self.assertTrue(json.loads(replies.read_text())[0]["approved"])
+                self.assertEqual(self.tstate(n).get("plan_hash"), hashlib.sha256(plan.read_bytes()).hexdigest())
+        self.assertEqual(self.agents(5).count("pr-fix"), 0)
+        self.assertEqual(self.agents(6).count("pr-fix"), 0)
+
+    def test_refusal_in_the_lock_runs_the_left_pass(self):
+        """A pass that a caller left to us (tick.again) runs after a refusal, as `--task` does."""
+        self.done_task(5)
+        self.worktree_of(5)
+        self.seed_round_files(5)
+        ran = []
+        tick = self.load()
+        again = self.feature / ".run" / "tick.again"
+        again.parent.mkdir(exist_ok=True)
+
+        def pass_over(fdir, *args, **kw):
+            ran.append(fdir)
+            return 0
+
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(tick, "tick", pass_over), \
+                mock.patch.object(tick, "update_worktree"), \
+                mock.patch.object(tick, "check_round", side_effect=[(self.tstate(5), None), tick.TickError("late")]):
+            again.write_text("")
+            with self.assertRaises(tick.TickError):
+                tick.start_round(self.feature, "5", None, False)
+        self.assertEqual(ran, [self.feature])
+
     def test_round_starts_and_ends(self):
         self.behave(**{"2:branch": ["wait"]})
         self.done_task(1)
@@ -271,12 +369,20 @@ class PrRoundTest(tick_case.TickCase):
         plan.write_text(plan.read_text().rstrip("\n") + "\n| `src/extra.py` | new | a row added after done |\n")
         digest = hashlib.sha256(plan.read_bytes()).hexdigest()
         self.assertNotEqual(self.tstate(1).get("plan_hash"), digest)
-        head = git(worktree, "rev-parse", "HEAD").stdout
+        origin = git(self.repo, "remote", "get-url", "origin").stdout.strip()
+        other = self.t / "other-clone"  # a push of the developer while the task was done
+        subprocess.run(["git", "clone", "-q", origin, str(other)], check=True, capture_output=True)
+        for k, v in (("user.name", "T"), ("user.email", "t@example.com"), ("commit.gpgsign", "false")):
+            git(other, "config", k, v)
+        git(other, "checkout", "-q", f"{BRANCH}-1")
+        self.push_commit(other, "pushed.txt", f"{BRANCH}-1")
+        head = git(other, "rev-parse", "HEAD").stdout
+        self.assertNotEqual(git(worktree, "rev-parse", "HEAD").stdout, head)
         attempt = self.tstate(1)["attempt"]
-        self.tick("--pr-round", "1", "--escalate")
+        self.tick("--pr-round", "1", "--only", "C2", "--escalate")
         self.until(lambda: (self.tstate(1).get("flow") or {}).get("pr_round") and self.step(1) == "done",
                    "the round to end")
-        self.assertEqual(self.tstate(1)["flow"]["pr_round"], {"round": 1, "only": []})
+        self.assertEqual(self.tstate(1)["flow"]["pr_round"], {"round": 1, "only": ["C2"]})
         self.assertEqual(self.tstate(1)["stage"], "pr-review")
         self.assertEqual(self.tstate(1)["plan_hash"], digest)
         self.assertEqual(self.tstate(1)["attempt"], attempt + 1)
@@ -284,7 +390,9 @@ class PrRoundTest(tick_case.TickCase):
         rows = json.loads(replies.read_text())
         self.assertEqual([r["approved"] for r in rows], [False])
         self.assertEqual(rows[0]["body"], "done")
-        self.assertEqual(git(worktree, "rev-parse", "HEAD").stdout, head)
+        self.assertEqual(git(worktree, "rev-parse", "HEAD").stdout, head)  # fast-forwarded to the push
+        self.assertTrue((worktree / "pushed.txt").is_file())
+        self.assertTrue((self.feature / "tasks" / "1" / "pr" / "round-1.md").is_file())
         self.assertTrue(self.untouched(4), self.tstate(4))  # the round did not free a slot for it
         self.assertEqual(self.step(2), "branch")
         self.release(2)

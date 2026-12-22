@@ -296,13 +296,18 @@ def _pr_inputs(task, action):
     ids = list(action.get("only") or [])
     if not ids:
         try:
-            items = json.loads((pr_dir / "comments.json").read_text(encoding="utf-8")).get("items") or []
-        except (OSError, ValueError, AttributeError):
-            items = []
+            data = json.loads((pr_dir / "comments.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"pr/comments.json is not readable ({exc}): run flowy-pr-comments again") from None
+        items = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(data, dict) or data.get("complete") is not True or not isinstance(items, list):
+            raise ValueError("pr/comments.json is an incomplete read: run flowy-pr-comments again")
+        if not items:
+            raise ValueError("pr/comments.json has no items: nothing to fix")
         ids = [f"C{k}" for k in range(1, len(items) + 1)]
     number = action["round"]
     flow_pr = task.record.get("pr") or (task.record.get("flow") or {}).get("pr")
-    lines = [f"Round: {number}. Items: {', '.join(ids) or 'every open item'}."]
+    lines = [f"Round: {number}. Items: {', '.join(ids)}."]
     if flow_pr:
         lines.append(f"PR #{str(flow_pr).lstrip('#')}.")
     lines.append(f"Comments: {pr_dir / 'comments.md'} (data: {pr_dir / 'comments.json'}). "
@@ -407,6 +412,9 @@ def build_spec(fdir, n, action, flow, agterm=False):
         provider, model, effort = _settings(role, task.env)
         if provider == "none":
             raise ValueError(f"role {role} is disabled (provider none)")
+        if kind == "pr-fix" and provider == "agy" and agterm:
+            raise ValueError("pr-fix cannot run on agy in an agterm session: an agy fixer there may write only below "
+                             ".run/actions, not pr/round-<k>.md and pr/replies.json (known limit; task 10)")
         allow = (task.allow(profile) if profile else list(_READ)) if provider == "claude" else []
         cwd = task.worktree() or (task.repo() if kind == "decider" else None)
         brief = folder / f"{action['id']}.md"

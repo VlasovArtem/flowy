@@ -502,6 +502,11 @@ class StepTest(Fixture, unittest.TestCase):
         self.assertIn("stray_file.txt", data["text"])
         self.assertTrue(all(r["approved"] for r in json.loads(replies.read_text())), "blocked: replies untouched")
         (self.wt / "stray_file.txt").unlink()
+        kind, data = self.result("final")  # the fixer left no round file
+        self.assertEqual(kind, "blocked")
+        self.assertIn("round-1.md", data["text"])
+        self.assertTrue(all(r["approved"] for r in json.loads(replies.read_text())), "blocked: replies untouched")
+        (self.task / "pr" / "round-1.md").write_text("what the round did\n")
         self.assertEqual(self.result("final"), ("final-checked", {"ok": True}))
         rows = json.loads(replies.read_text())
         self.assertEqual([r["id"] for r in rows], ["t1", "t2"])

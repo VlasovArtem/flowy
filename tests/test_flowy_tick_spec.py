@@ -160,7 +160,7 @@ class SpecTest(unittest.TestCase):
             "review": {"name": "reviewer"},
             "verify": {"findings": [finding("reviewer-1")]},
             "decider": {"question": "question", "text": "which one?"},
-            "pr-fix": {"round": 1, "only": [], "escalate": False},
+            "pr-fix": {"round": 1, "only": ["C1"], "escalate": False},
         }[kind]
         return self.action(kind, **dict(defaults, **params))
 
@@ -230,11 +230,19 @@ class SpecTest(unittest.TestCase):
                 text = self.brief(action)
                 for needle in ("PLAN-SENTINEL", "AC-SENTINEL", *expected):
                     self.assertIn(needle, text)
-        with self.subTest("pr-fix, every open item"):
-            text = self.brief(self.agent_action("pr-fix", round=1, only=[]))
-            self.assertIn("every open item", text)
         pr_dir = self.task / "pr"
         pr_dir.mkdir()
+        for name, content in (("no comments.json", None), ("an unreadable one", "{not json"),
+                              ("an incomplete read", json.dumps({"complete": False, "items": [{"id": "t"}]})),
+                              ("no items", json.dumps({"complete": True, "items": []}))):
+            with self.subTest(f"pr-fix without ids, {name}"):  # no fallback to `every open item`
+                (pr_dir / "comments.json").unlink(missing_ok=True)
+                if content is not None:
+                    (pr_dir / "comments.json").write_text(content)
+                action = self.agent_action("pr-fix", round=1, only=[])
+                with self.assertRaisesRegex(ValueError, "comments.json"):
+                    self.spec_module.build_spec(self.fdir, "1", action, {"step": "pr-fix", "round": 0})
+                self.assertEqual(list((self.task / ".run" / "specs").glob(f"{action['id']}.*")), [])
         items = [{"id": f"thread-{k}", "kind": "thread", "body": f"item {k}"} for k in (1, 2)]
         (pr_dir / "comments.json").write_text(json.dumps({
             "complete": True, "pr": 7, "items": items,
@@ -398,6 +406,16 @@ class SpecTest(unittest.TestCase):
             with self.subTest(action["kind"], role=role, round=round_):
                 spec, _ = self.build(action, {"step": action["kind"], "round": round_})
                 self.assertEqual((spec["role"], spec["provider"], spec["model"]), (role, "claude", ROLES[role]))
+
+        with self.subTest("pr-fix on agy in an agterm session"):
+            self.roles({r: m for r, m in ROLES.items() if r != "fixer"}, extra=["fixer: {provider: agy, model: m-fixer}"])
+            action = self.agent_action("pr-fix")
+            with self.assertRaisesRegex(ValueError, r"agy.*\.run/actions"):
+                self.spec_module.build_spec(self.fdir, "1", action, {"step": "pr-fix", "round": 1}, agterm=True)
+            self.assertEqual(list((self.task / ".run" / "specs").glob(f"{action['id']}.*")), [])
+            spec = self.spec_module.build_spec(self.fdir, "1", action, {"step": "pr-fix", "round": 1})  # headless
+            self.assertEqual(spec["provider"], "agy")
+            self.roles(ROLES)
 
         self.plan("standard")
         spec, _ = self.build(self.agent_action("review", name="reviewer"))

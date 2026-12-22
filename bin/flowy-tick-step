@@ -432,6 +432,9 @@ class Step:
             if dirty:
                 return blocked("the worktree has uncommitted changes after the round: " + ", ".join(
                     one_line(f)[:200] for f in dirty[:10]), "scope")
+            number = self.flow["pr_round"].get("round")
+            if not (self.task_dir / "pr" / f"round-{number}.md").is_file():
+                return blocked(f"the fixer wrote no pr/round-{number}.md", "scope")
             self.reset_approved()
         if self.plan_changed():
             return blocked("0_plan.md changed after the task started", "scope")
