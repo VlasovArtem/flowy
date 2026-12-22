@@ -373,6 +373,27 @@ class NeedsRulesTest(unittest.TestCase):
         items = flowy_schedule.needs(st, {2: [1, 4]}, "tick", None)
         self.assertEqual(items, [{"id": "dep-2", "do": "apply", "act": "drop", "task": 2, "depends": [4]}])
 
+    def test_model_task_dep_need_is_left_alone(self):
+        text = "Task 2 depends on task 1, which is closed. Drop the dependency or close task 2."
+        for answer in ({}, {"answer": "drop dependency"}):
+            with self.subTest(answer=answer):
+                st = state({1: task("closed", runner="model"), 2: task(runner="model")})
+                st["needs"] = [{"id": "dep-2", "text": text, **answer}, {"id": "dep-9", "text": "x"},
+                               {"id": "budget", "text": "x"}]
+                st["budget_usd"] = 60
+                for runner in ("tick", "model"):
+                    self.assertEqual(flowy_schedule.needs(st, {2: [1]}, runner, {"total": 1}), [])
+
+    def test_mixed_feature_closes_only_tick_needs(self):
+        st = state({1: task("closed", runner="model"), 2: task(runner="model"), 3: task("closed", runner="tick"),
+                    4: task(runner="tick", attempt=1, step="red")})
+        st["needs"] = [{"id": "dep-2"}, {"id": "dep-4"}, {"id": "dep-7"}]
+        items = flowy_schedule.needs(st, {2: [1]}, "model", None)
+        self.assertEqual(items, [{"id": "dep-4", "do": "close"}])
+        st["needs"] = [{"id": "dep-2", "answer": "drop dependency"}, {"id": "dep-3"}]
+        items = flowy_schedule.needs(st, {2: [1]}, "model", None)
+        self.assertEqual(items, [{"id": "dep-3", "do": "close"}])
+
     def test_dependency_need_of_a_zero_padded_key_is_not_raised(self):
         st = state({1: task("closed")})
         st["tasks"]["02"] = task()

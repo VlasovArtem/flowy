@@ -920,14 +920,12 @@ def claim_inputs(fdir, path):
         die("no state.json: run init first")
     st = json.loads(path.read_text())
     tasks = st.get("tasks") or {}
-    held = any(isinstance(n, dict) and (n.get("id") == "budget" or str(n.get("id")).startswith("dep-"))
-               for n in st.get("needs") or [])  # its need must still be closed when no task is left to start
-    if st.get("stage") in ("closed", "released") or not (held or any(
-            t.get("runner") == "tick" or t.get("stage") == "todo" for t in tasks.values())):
-        return None
+    if st.get("stage") in ("closed", "released") or not any(
+            t.get("runner") in (None, "", "tick") for t in tasks.values()):
+        return None  # no task that can be the tick's (a closed one still has its need to close)
     try:
         runner = flowy_schedule_inputs.runner(fdir)
-        if not held and not any(flowy_schedule.is_tick_task(t, runner) for t in tasks.values()):
+        if not any(flowy_schedule.tick_owned(t, runner) for t in tasks.values()):
             return None
         cap = flowy_schedule_inputs.cap(fdir)
     except (ValueError, flowy_schedule_inputs.InputError) as e:

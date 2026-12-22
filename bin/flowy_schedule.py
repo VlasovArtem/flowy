@@ -28,12 +28,17 @@ def auto_open(state):
     return state.get("stage") == "in-progress" and not approval_open(state)
 
 
+def tick_owned(task, runner):
+    """The task belongs to the tick: `tasks.<n>.runner` is tick, or it has none and planning.runner is tick."""
+    own = task.get("runner")
+    return own == "tick" if own else runner == "tick"
+
+
 def is_tick_task(task, runner):
     """`tasks.<n>.runner` is tick; or no runner, no attempt, stage todo and planning.runner is tick."""
-    own = task.get("runner")
-    if own:
-        return own == "tick"
-    return runner == "tick" and not task.get("attempt") and task.get("stage") == "todo"
+    if task.get("runner"):
+        return tick_owned(task, runner)
+    return tick_owned(task, runner) and not task.get("attempt") and task.get("stage") == "todo"
 
 
 def open_claim(task, runner):
@@ -251,11 +256,16 @@ def needs(state, deps, runner, cost):
     arguments. The dry run prints the ids; the pass executes the items. A polled need keeps its first answer, so
     asking again is `done` and a new `need`."""
     out = []
+    tasks = state.get("tasks") or {}
+    if not any(tick_owned(t, runner) for t in tasks.values()):
+        return out  # a feature of model tasks: every need is the orchestrator's
     have = {n.get("id"): n for n in state.get("needs") or [] if isinstance(n, dict)}
     wanted = _dep_wanted(state, deps, runner)
     for nid in sorted(have):
         if str(nid).startswith("dep-") and str(nid)[4:].isdigit() and int(str(nid)[4:]) not in wanted:
-            out.append({"id": nid, "do": "close"})
+            owner = tasks.get(str(int(str(nid)[4:])))
+            if owner is not None and tick_owned(owner, runner):  # a model or unknown task's need is left alone
+                out.append({"id": nid, "do": "close"})
     for n in sorted(wanted):
         nid, closed = f"dep-{n}", wanted[n]
         names = ", ".join(f"task {d}" for d in closed)
