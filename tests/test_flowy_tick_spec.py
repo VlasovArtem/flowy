@@ -166,7 +166,8 @@ class SpecTest(unittest.TestCase):
 
     def build(self, action, flow=None):
         """(returned spec, the spec file as `flowy-action` loads it)."""
-        spec = self.spec_module.build_spec(self.fdir, "1", action, flow or {"step": action["kind"], "round": 1})
+        spec = self.spec_module.build_spec(self.fdir, "1", action,
+                                           flow or {"step": action["kind"], "round": 1, "attempt": 1})
         path = self.task / ".run" / "specs" / f"{action['id']}.json"
         self.assertTrue(path.is_file(), f"no spec file for {action['kind']}")
         self.assertEqual(json.loads(path.read_text()), spec)
@@ -204,7 +205,7 @@ class SpecTest(unittest.TestCase):
                     self.state({"worktree": str(self.worktree)})
                 params = {"name": "unit"} if kind == "check" else {}
                 spec, _ = self.build(self.action(kind, **params))
-                self.assertEqual(set(spec) - {"name", "role", "grace"}, {"argv", "cwd"})
+                self.assertEqual(set(spec) - {"name", "role", "grace"}, {"argv", "cwd", "kind", "attempt"})
                 self.assertEqual(spec["argv"][:4], [str(self.fh / "bin" / "flowy-tick-step"), kind,
                                                     "--task-dir", str(self.task)])
                 self.assertEqual(spec["argv"][4:], ["--name", "unit"] if kind == "check" else [])
@@ -214,6 +215,15 @@ class SpecTest(unittest.TestCase):
             self.spec_module.build_spec(self.fdir, "1", unknown, {"step": "nonsense"})
         self.assertFalse((self.task / ".run" / "specs" / f"{unknown['id']}.json").exists())
         self.assertFalse((self.task / ".run" / "actions").exists())
+
+    def test_spec_records_kind_and_attempt(self):
+        action = self.agent_action("review")
+        spec = self.spec_module.build_spec(self.fdir, "1", action, {"step": "review", "round": 1, "attempt": 2})
+        self.assertEqual(spec["kind"], "review")
+        self.assertEqual(spec["attempt"], 2)
+        on_disk = json.loads((self.task / ".run" / "specs" / f"{action['id']}.json").read_text())
+        self.assertEqual(on_disk["kind"], "review")
+        self.assertEqual(on_disk["attempt"], 2)
 
     def test_brief_has_plan_and_inputs(self):
         cases = {

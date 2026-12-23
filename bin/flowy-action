@@ -315,6 +315,12 @@ def fifo_wait():
         return float(READY_WAIT)
 
 
+def relay(command, log_path, on_error):
+    """Stub: run `command` on a pty and relay its output to fd 1 and `log_path`; returns the Popen. Not used by
+    `wrap` yet; `on_error(text)` gets the reason when the log cannot be opened."""
+    return subprocess.Popen(command)
+
+
 def wrap(folder, nonce, command):
     """Lead the group: open the FIFO, record who we are, wait for `go <nonce>`, run the command, stay until the
     launcher closes the FIFO or the group is told to stop."""
