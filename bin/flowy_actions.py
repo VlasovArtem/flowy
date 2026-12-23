@@ -300,8 +300,8 @@ def failure(r):
 
 def session_new(name, cwd, command, window, parent=None):
     """The id of a new, not selected session running `command`."""
-    r = agtermctl(["session", "new", "--no-select", "--name", name, "--cwd", cwd, "--json", "--command", command],
-                  window, timeout=20)
+    r = agtermctl(["session", "new", "--no-select", *(["--parent", parent] if parent else []), "--name", name,
+                   "--cwd", cwd, "--json", "--command", command], window, timeout=20)
     if r.returncode:
         raise OSError(failure(r))
     try:
@@ -423,10 +423,78 @@ def close_session(folder, session, log):
 
 # the parent session of the actions of one task
 
+TASK_SESSION = "task-session.json"
+
+
+@contextlib.contextmanager
+def task_lock(task_dir):
+    (task_dir / ".run").mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + 30
+    with open(task_dir / ".run" / "task-session.lock", "w") as lock:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ActionError("task lock busy", 1) from None
+                time.sleep(0.05)
+        yield
+
+
+def read_task_session(task_dir):
+    """(record, reason): the record when the file is usable; else None and why (None when there is no file)."""
+    path = task_dir / ".run" / TASK_SESSION
+    try:
+        record = json.loads(path.read_text())
+    except FileNotFoundError:
+        return None, None
+    except (OSError, ValueError, RecursionError) as exc:
+        return None, f"{TASK_SESSION} unusable: {exc}"
+    if isinstance(record, dict) and isinstance(record.get("id"), str) and SESSION_ID_RE.fullmatch(record["id"]):
+        return record, None
+    return None, f"{TASK_SESSION} unusable: no session id"
+
+
 def task_session(task_dir, window, log):
     """The id of the live parent session of the task, made when there is none; None when it cannot be."""
-    return None
+    try:
+        with task_lock(task_dir):
+            record, reason = read_task_session(task_dir)
+            if reason:
+                log(reason)
+            if record and not record.get("closed") and record.get("window") == window \
+                    and record["id"] in sessions(window):
+                return record["id"]
+            name = re.sub(r"[^A-Za-z0-9._# -]", "-", f"{task_dir.parents[1].name}#{task_dir.name}")
+            command = shlex.join(["tail", "-n", "+1", "-F", str(task_dir / ".run" / "tick.log")])
+            sid = session_new(name, str(task_dir), command, window)
+            write_atomic(task_dir / ".run" / TASK_SESSION,
+                         json.dumps({"id": sid, "name": name, "window": window, "closed": False}))
+            return sid
+    except (OSError, ValueError, ActionError) as exc:
+        log(f"no task session, action session is top-level: {exc}")
+        return None
 
 
 def close_task_session(task_dir, log):
     """Close the parent session of the task unless one of its actions is alive."""
+    try:
+        with task_lock(task_dir):
+            record, reason = read_task_session(task_dir)
+            if reason:
+                log(reason)
+            if not record or record.get("closed"):
+                return
+            with state_lock(task_dir.parents[1]):
+                busy = alive(task_dir)
+            if busy:
+                return
+            window = record.get("window") if isinstance(record.get("window"), str) else ""
+            error = close_one(record["id"], window)
+            if error:
+                log(f"task session {record['id']} not closed: {error}")
+                return
+            write_atomic(task_dir / ".run" / TASK_SESSION, json.dumps(dict(record, closed=True)))
+    except (OSError, ActionError) as exc:
+        log(f"task session not closed: {exc}")

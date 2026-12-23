@@ -47,7 +47,7 @@ sys.dont_write_bytecode = True
 BIN = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))  # python3 -I does not add it
 import flowy_events, flowy_evidence, flowy_schedule, flowy_schedule_inputs, flowy_tick_report, flowy_tick_spec  # noqa: E402
-from flowy_actions import ActionError, action_dir, alive, action_folders, launcher_alive, start_time, state_lock, write_atomic  # noqa: E402
+from flowy_actions import ActionError, close_task_session, action_dir, alive, action_folders, launcher_alive, start_time, state_lock, write_atomic  # noqa: E402
 from flowy_events import one_line  # noqa: E402
 
 CHILDREN = []  # the runners this process started
@@ -372,6 +372,21 @@ def feature_log(fdir, text):
         f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} flowy-tick: {one_line(text)}\n")
 
 
+def task_log(fdir, n, text):
+    try:
+        with open(fdir / "tasks" / n / ".run" / "tick.log", "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} flowy-tick: {one_line(text)}\n")
+    except OSError:
+        pass
+
+
+def close_parents(fdir):
+    for n, task in read_state(fdir).get("tasks", {}).items():
+        ended = (task.get("flow") or {}).get("step") in flowy_events.ENDED_STEPS or task.get("stage") in DONE_STAGES
+        if ended and (fdir / "tasks" / n / ".run" / "task-session.json").exists():
+            close_task_session(fdir / "tasks" / n, lambda text, n=n: task_log(fdir, n, text))
+
+
 def sync_feature(fdir, timeout=SYNC_TIMEOUT):
     """`flowy-state sync` before the lock: merged and closed PRs reach the state. A failure is only logged.
 
@@ -612,6 +627,7 @@ def tick(fdir, failed=None, sync=False, sync_timeout=SYNC_TIMEOUT):
                     again.touch()  # an applied answer changes what is ready: plan again
                 if start_picks(fdir, again, failed):
                     apply_needs(fdir)  # a started task no longer needs `dep-<m>`
+                close_parents(fdir)
             hook("unlock")
     return 1 if failed else 0
 
