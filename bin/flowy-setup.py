@@ -19,6 +19,7 @@ import flowy_models  # noqa: E402
 import flowy_picker  # noqa: E402
 import flowy_skills  # noqa: E402
 import flowy_trust  # noqa: E402
+import flowy_wscmds  # noqa: E402
 SETTINGS = HOME / ".claude" / "settings.json"
 TTY = sys.stdin.isatty()
 
@@ -1828,6 +1829,25 @@ def cmd_doctor(o):
                 check(f"[{n}] linked_workspaces ({target})", False, f"{d['message']}; {d['hint']}")
             if not res["diagnostics"] and res["links"]:
                 check(f"[{n}] linked_workspaces ({len(res['links'])})", True)
+            linked_repos = [l.get("repo") for l in res["links"] if l.get("repo")]
+        else:
+            linked_repos = []
+        if cfg.get("repo") and cfg.get("commands") is not None:
+            git_cfg = cfg.get("git")
+            base = git_cfg.get("base") if isinstance(git_cfg, dict) and git_cfg.get("base") else "main"
+            try:
+                findings = flowy_wscmds.check(y, expand(cfg["repo"]), linked_repos, base)
+            except (flowy_links.YamlLoadError, OSError) as err:
+                findings = []
+                note(f"[{n}] workspace commands not checked: {err}")
+            for level, key, problem, fix in findings:
+                if level == "FAIL":
+                    check(f"[{n}] commands.{key}", False, f"{problem} - {fix}")
+                else:
+                    note(f"[{n}] commands.{key}: {problem}")
+            total = len(flowy_wscmds.entries_of(cfg["commands"]))
+            if total and not any(f[0] == "FAIL" for f in findings):
+                check(f"[{n}] workspace commands: {total} checked", True)
         trust_problems = flowy_trust.problems(cfg)
         for setting, message in trust_problems:
             check(f"[{n}] {setting}", False, message)

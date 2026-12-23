@@ -30,9 +30,10 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from flowy_links import YamlLoadError, load_yaml_json  # noqa: E402
+from flowy_links import YamlLoadError, load_yaml_json, resolve_linked_workspaces  # noqa: E402
 from flowy_red import planned_tests  # noqa: E402
 from flowy_scope import parse_scope, section, table  # noqa: E402
+import flowy_wscmds  # noqa: E402
 
 AC = re.compile(r"\bAC-\d+\b")
 GO_TEST = re.compile(r"^(?:.*\.)?(?:Test|Benchmark|Fuzz|Example)\w*(?:/.*)?$")
@@ -381,6 +382,19 @@ def main():
     git_base = git_base_of(workspace_yaml(feat))
     for e in rule_errors:
         fail(f"flowy.yaml {e}" if e.startswith("analyze") else e)
+    ws_yaml = workspace_yaml(feat)
+    if ws_yaml is not None:
+        try:
+            ws_cfg = load_yaml_json(ws_yaml)
+            ws_repo = ws_cfg.get("repo")
+            if ws_cfg.get("commands") is not None and isinstance(ws_repo, str) and ws_repo:
+                links = resolve_linked_workspaces(ws_yaml.parent, cfg=ws_cfg) if ws_cfg.get("linked_workspaces") else {"links": []}
+                linked = [l["repo"] for l in links["links"] if l.get("repo")]
+                for level, key, problem, fix in flowy_wscmds.check(
+                        ws_yaml, pathlib.Path(os.path.expanduser(ws_repo)), linked, git_base):
+                    (fail if level == "FAIL" else warn)(f"{key}: {problem}" + (f" - {fix}" if fix else ""))
+        except (YamlLoadError, OSError, AttributeError) as err:
+            warn(f"workspace commands not checked: {err}")
 
     covered = set()
     for p in sorted(feat.glob("tasks/*/0_plan.md")):

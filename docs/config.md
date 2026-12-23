@@ -62,7 +62,7 @@ commands:                           # everything the flow runs; nothing else is 
     run: make test.integration
     pkgs: go test -v {pkgs} -count=1 -p 1
     json: go test -json {pkgs} -count=1 -p 1  # optional, as under unit
-  build: go build ./... && go vet ./...   # fast check before a rerun
+  build: go build ./...             # fast check before a rerun
   test_one: go test {pkgs} -run {name}    # one test while implementing
   packages: Go packages, e.g. ./internal/foo/...   # how to name a package (text for the agents)
 
@@ -140,6 +140,8 @@ board:
 **Feature branch.** With `github.repo` set and 3 or more tasks that are not `closed`, the first task creates `epic/<feature>` from `git.base` (an existing one is used when it shares history with `git.base`), and all tasks (also those with dependencies) base on it; an explicit stacked base (a dependency branch) stays. With fewer tasks there is no feature branch and task PRs go into `git.base`; a recorded feature branch is kept whatever the count becomes. When the first task merges, `flowy-state <feature> sync` runs `bin/flowy-feature-pr <feature-dir>`, which opens one draft feature PR from it into `git.base`. Once every task is merged it rewrites the body and marks the PR ready, and you merge it; a task added or reopened after that turns it back into a draft. A failure prints `FEATURE-PR-FAILED` and never fails the sync. `flowy-state <feature> release` waits for that merge, refuses while the feature PR is not opened yet, and refuses when the branch holds commits the merged PR does not; `close` closes the open feature PR (and deletes the branch with `--delete-branch`). Without `github.repo` nothing changes.
 
 In `commands`, `lint`, `build`, `unit`, `integration` and each matching `generate` step are required before ship: `flowy-task-step ship` pushes only when each has a full pass on HEAD, and `flowy-task-step gate` reports the missing ones. An empty command (missing, `""` or `{}`) is not required. A check with only `pkgs` is reported as `no run command`: add `run`.
+
+`flowy doctor` and `flowy-analyze` check each command without running it: a quote, `|`, `&&`, `;`, `$(`, a backtick or `(` (in the part before the first `{` for `{pkgs}`/`{name}` commands, else anywhere) breaks the allow rule built for it, so put such a one-liner in a tracked script (e.g. `scripts/build.sh`) and name that. A relative path or bare name must be tracked on the `git.base` branch (a script that is only untracked or staged is missing from a task worktree) or, for a bare name, be on PATH. An absolute path is not tracked: it must not point into a repo checkout or a `.worktrees` folder, which change or are removed. A failure prints `FAIL <key>: <problem> - <fix>` and exits 1; an empty or malformed entry, or a repo where git cannot answer, prints a `WARN` and leaves the exit code unchanged.
 
 - `when` is matched against the files changed since the merge base with `origin/<base>`: `*` also crosses `/`, and `**/` matches zero or more folders. A `generate` step without `when` is always required; one with only `pkgs` is required only when its `when` matches.
 - With a task folder, `flowy-run` records each of these checks and the tree it ran on in `<task-dir>/validate/results/` (`<step>.json`; for a step that also has `run`, a run over some packages goes to `<step>.narrowed.json` and does not count as a full pass; for a step with only `pkgs`, the package run is the full run and counts).

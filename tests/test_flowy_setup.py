@@ -322,6 +322,58 @@ class FlowySetupTest(unittest.TestCase):
         _, out = self._doctor_cookbooks({})
         self.assertFalse([l for l in out.splitlines() if l.startswith(("ok   cookbook", "FAIL cookbook"))])
 
+    def _doctor_workspace(self, commands_yaml):
+        """Run doctor against one workspace whose repo is a git repo with a committed scripts/build.sh."""
+        import contextlib, io, os, pathlib, subprocess, tempfile, types
+        from unittest.mock import patch
+        m = self._load()
+        with tempfile.TemporaryDirectory() as d:
+            home = pathlib.Path(d).resolve()
+            repo = home / "svc"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            (repo / "scripts").mkdir()
+            (repo / "scripts" / "build.sh").write_text("#!/bin/sh\n")
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                            "commit", "-q", "-m", "i"], check=True)
+            ws = home / "workspaces" / "w"
+            ws.mkdir(parents=True)
+            (ws / "flowy.yaml").write_text(f"repo: {repo}\ncommands:\n{commands_yaml}")
+            real_yq = m.shutil.which("yq")
+            bindir = home / "stubbin"
+            bindir.mkdir()
+            (bindir / "yq").symlink_to(real_yq)
+            buf = io.StringIO()
+            with (
+                patch.dict(os.environ, {"HOME": str(home), "PATH": f"{bindir}:/usr/bin:/bin"}, clear=True),
+                patch.object(m, "HOME", home),
+                patch.object(m, "WSROOT", home / "workspaces"),
+                patch.object(m, "SETTINGS", home / ".claude" / "settings.json"),
+                patch.object(m.flowy_accounts, "probe", return_value="CLI not installed"),
+                contextlib.redirect_stdout(buf),
+            ):
+                rc = m.cmd_doctor(types.SimpleNamespace(yes=True))
+            return rc, buf.getvalue().splitlines()
+
+    # AC-5
+    def test_doctor_workspace_commands(self):
+        _, out = self._doctor_workspace("  build: scripts/build.sh\n  unit: {pkgs: 'ls {pkgs}'}\n")
+        self.assertIn("ok   [w] workspace commands: 2 checked", out)
+        self.assertFalse([l for l in out if l.startswith("FAIL [w] commands.")], out)
+        _, out = self._doctor_workspace("  build: \"sh -c 'make && make test'\"\n  lint: scripts/build.sh\n")
+        fails = [l for l in out if l.startswith("FAIL [w] commands.")]
+        self.assertEqual(len(fails), 1, out)
+        self.assertIn("commands.build", fails[0])
+        self.assertIn("use a tracked script (e.g. scripts/build.sh) and put its path in flowy.yaml", fails[0])
+        self.assertFalse([l for l in out if "workspace commands:" in l and l.startswith("ok")], out)
+        rc, out = self._doctor_workspace("  build: scripts/missing.sh\n")
+        self.assertNotEqual(rc, 0)
+        self.assertTrue([l for l in out if l.startswith("FAIL [w] commands.build")], out)
+        rc, out = self._doctor_workspace("  build: ''\n")
+        self.assertTrue([l for l in out if l.startswith("note ") and "build" in l and "no command" in l], out)
+        self.assertFalse([l for l in out if l.startswith("FAIL [w] commands.")], out)
+
 
 if __name__ == "__main__":
     unittest.main()
