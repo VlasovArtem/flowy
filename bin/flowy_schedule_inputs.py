@@ -53,6 +53,17 @@ def runtime(fdir):
     return result.stdout.strip() if not result.returncode else "harness"
 
 
+def companion_layout(fdir):
+    """tick.companion_layout of the feature's workspace: `standard` or `tui`; `standard` when not set.
+    InputError (the reason) when `flowy ws` rejects the value or fails: the caller logs it and uses `standard`."""
+    value = _setting(fdir, "tick.companion_layout")
+    if value is None:
+        return "standard"
+    if value not in ("standard", "tui"):
+        raise InputError(f"tick.companion_layout: invalid value '{value}'")
+    return value
+
+
 def cap(fdir):
     """The effective cap: 1 unless the runtime is agterm (any error of `flowy runtime` is `harness`), else
     planning.max_parallel_tasks. An invalid value raises ValueError; a `flowy ws` that fails raises InputError."""

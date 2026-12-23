@@ -62,6 +62,9 @@ case ${1:-} in
       effective_agent_accounts) exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" workspace-accounts "$d/flowy.yaml" ;;
       effective_agents) exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" workspace-agents "$d/flowy.yaml" ;;
       linked_workspaces) exec python3 -I "$FLOWY_HOME/bin/flowy_links.py" resolve "$d" ;;
+      tick.companion_layout)
+        v=$(yq -r 'if (.tick // {}) | has("companion_layout") then .tick.companion_layout else "standard" end' "$d/flowy.yaml")
+        case $v in standard|tui) echo "$v" ;; *) die "invalid tick.companion_layout '$v' (standard | tui)" ;; esac ;;
       agents.*) exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" workspace-role "$d/flowy.yaml" "$2" ;;
       *) v=$(yq -r ".$2" "$d/flowy.yaml"); [ "$v" != null ] || die "$2 not set in $d/flowy.yaml"; echo "$v" ;;
     esac ;;

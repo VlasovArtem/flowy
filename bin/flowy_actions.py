@@ -302,10 +302,10 @@ class SessionRefused(OSError):
     """agtermctl answered with a clean non-zero exit: no session was made."""
 
 
-def session_new(name, cwd, command, window, parent=None):
-    """The id of a new, not selected session running `command`."""
+def session_new(name, cwd, command, window, parent=None, wait=False):
+    """The id of a new, not selected session running `command`; with `wait` it stays open after the command ends."""
     r = agtermctl(["session", "new", "--no-select", *(["--parent", parent] if parent else []), "--name", name,
-                   "--cwd", cwd, "--json", "--command", command], window, timeout=20)
+                   "--cwd", cwd, "--json", *(["--wait"] if wait else []), "--command", command], window, timeout=20)
     if r.returncode:
         raise SessionRefused(failure(r))
     try:
@@ -329,6 +329,23 @@ def sessions(window):
                 for s in ws["sessions"]}
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         raise OSError("unexpected answer of tree") from None
+
+
+def pane_id(sid, window):
+    """The pane id of the left surface of session `sid` from `tree`; None when it is not listed."""
+    r = agtermctl(["tree", "--json"], window)
+    if r.returncode:
+        raise OSError(failure(r))
+    try:
+        for ws in json.loads(r.stdout)["result"]["tree"]["workspaces"]:
+            for s in ws["sessions"]:
+                if s.get("id") == sid:
+                    for surface in s.get("surfaces") or []:
+                        if surface.get("kind") == "left" and isinstance(surface.get("paneID"), str):
+                            return surface["paneID"]
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        raise OSError("unexpected answer of tree") from None
+    return None
 
 
 def write_session(folder, session):
@@ -461,8 +478,9 @@ def read_task_session(task_dir):
     return None, f"{TASK_SESSION} unusable: no session id"
 
 
-def task_session(task_dir, window, log):
-    """The id of the live parent session of the task, made when there is none; None when it cannot be."""
+def task_session(task_dir, window, log, layout="standard"):
+    """The id of the live parent session of the task, made when there is none; None when it cannot be.
+    Layout `tui` runs the task page in it (ADR 0045); `standard` tails tick.log."""
     try:
         with task_lock(task_dir):
             record, reason = read_task_session(task_dir)
@@ -478,10 +496,25 @@ def task_session(task_dir, window, log):
                 replaced += [r for r in record.get("replaced", []) if isinstance(r, dict)
                              and isinstance(r.get("id"), str) and isinstance(r.get("window"), str)]
             name = re.sub(r"[^A-Za-z0-9._# -]", "-", f"{task_dir.parents[1].name}#{task_dir.name}")
-            command = shlex.join(["tail", "-n", "+1", "-F", str(task_dir / ".run" / "tick.log")])
-            sid = session_new(name, str(task_dir), command, window)
+            tui = layout == "tui"
+            if tui:
+                command = shlex.join([str(pathlib.Path(__file__).resolve().parent / "flowy-task-view"),
+                                      str(task_dir.parents[1]), task_dir.name])
+            else:
+                command = shlex.join(["tail", "-n", "+1", "-F", str(task_dir / ".run" / "tick.log")])
+            sid = session_new(name, str(task_dir), command, window, wait=tui)
+            pane = None
+            if tui:
+                try:
+                    pane = pane_id(sid, window)
+                except OSError as exc:
+                    log(f"no pane id of the task session: {exc}")
+                else:
+                    if pane is None:
+                        log("no pane id of the task session")
             write_atomic(task_dir / ".run" / TASK_SESSION,
                          json.dumps({"id": sid, "name": name, "window": window, "closed": False,
+                                     **({"pane": pane} if pane else {}),
                                      **({"replaced": replaced} if replaced else {})}))
             return sid
     except (OSError, ValueError, ActionError) as exc:

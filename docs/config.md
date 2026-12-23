@@ -88,6 +88,8 @@ agents:                             # role -> provider, model, effort (optional)
   spec_lint:       {provider: claude, model: claude-haiku-5-5}   # flowy-spec-lint (claude | codex | agy | none)
   stats:           {provider: claude, model: claude-haiku-5-5}   # flowy-stats suggest (claude | none)
 
+tick:                               # optional
+  companion_layout: standard        # standard | tui: the task companion shows tail of tick.log, or the task page (docs/runtime.md#tick)
 runtime: auto                       # auto (agterm companions when inside agterm, else harness subagents) | agterm | harness
                                     # FLOWY_RUNTIME overrides it per shell; see docs/runtime.md
 review:
