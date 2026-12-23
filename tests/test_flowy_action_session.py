@@ -84,8 +84,11 @@ if argv[:2] == ["session", "new"]:
         save()
         print("{not json")
         sys.exit(0)
+    shell = ["/bin/sh", "-c", value("--command")]
+    if os.environ.get("STUB_PTY") == "1":  # the command gets a pty as stdin, as in agterm
+        shell = [sys.executable, "-c", "import pty,sys; pty.spawn(sys.argv[1:])", *shell]
     with open(root / (sid + ".log"), "ab") as out:
-        child = subprocess.Popen(["/bin/sh", "-c", value("--command")], cwd=value("--cwd"),
+        child = subprocess.Popen(shell, cwd=value("--cwd"),
                                  env={"PATH": "/usr/bin:/bin"}, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
                                  start_new_session=True)
     session["pid"] = child.pid
@@ -314,6 +317,30 @@ class SessionTest(events.EventCase):
             other = self.new_task("2")
             self.finish(self.launch("2", other, {"agterm": "yes", "argv": ["true"]}), code=2)
             self.assertFalse(self.adir("2", other).exists())
+
+    def printing_argv(self, text):
+        """An agent that prints `text` and then reports its result."""
+        code = ("import os, sys\nprint(sys.argv[1], flush=True)\n"
+                "open(os.environ['FLOWY_RESULT'], 'w').write(sys.argv[2])")
+        return [sys.executable, "-c", code, text, run_tests.result("branch-ready")]
+
+    def log_has(self, folder, text):
+        path = folder / "output.log"
+        return lambda: path.is_file() and text in path.read_text(errors="replace")
+
+    def test_agterm_action_writes_output_log(self):
+        aid = self.new_task("1")
+        fields = {"agterm": True, "argv": self.printing_argv("hello-out")}
+        self.assert_recorded(self.finish(self.launch("1", aid, fields, env={"STUB_PTY": "1"})), "1", aid,
+                             "branch-ready", {})
+        self.wait_for(self.log_has(self.adir("1", aid), "hello-out"), "hello-out in output.log")
+
+    def test_fixer_writes_output_log(self):
+        aid = self.new_task("1")
+        fields = {"agterm": True, "role": "fixer", "name": "fixer", "argv": self.printing_argv("fixer-out")}
+        self.assert_recorded(self.finish(self.launch("1", aid, fields, env={"STUB_PTY": "1"})), "1", aid,
+                             "branch-ready", {})
+        self.wait_for(self.log_has(self.adir("1", aid), "fixer-out"), "fixer-out in output.log")
 
     def test_parent_created_with_live_view(self):
         aid = self.new_task("1")
