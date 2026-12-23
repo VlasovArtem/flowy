@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
+from flowy_events import MAX_TEXT
 from flowy_flow import decide, resume
 
 CASES = json.loads((ROOT / "tests/fixtures/flow/transitions.json").read_text())
@@ -217,6 +218,39 @@ class FlowTest(unittest.TestCase):
             self.assert_stopped(task, actions, (*names[:10], "and 2 more"))
             for name in names[10:]:
                 self.assertNotIn(name, task["reason"])
+        hint = ('check "Tests first" rows: names are pkg.Class.test (Python), pkg.TestName (Go) or '
+                'crate::mod::test (Rust); an #[ignore] test is not run')
+        with self.subTest("the reason: names, the red log, the naming hint"):
+            red = "missing a::t log /p/red-unit-1.log missing a::t"
+            _, task, actions = self.red_twice(self.invalid("a::t", "b::t", reason=red),
+                                              self.invalid("a::t", "b::t", reason=red))
+            self.assert_stopped(task, actions, ("a::t", "b::t"))
+            self.assertEqual(task["reason"], "red reports the same missing tests again: a::t, b::t; "
+                                             "log /p/red-unit-1.log; " + hint)
+        with self.subTest("no red run (present precheck): no log segment"):
+            pre = self.invalid("a::t", "b::t", reason="missing tests: a::t, b::t")
+            _, task, actions = self.red_twice(pre, pre)
+            self.assert_stopped(task, actions, ("a::t", "b::t"))
+            self.assertNotIn("; log ", task["reason"])
+            self.assertNotIn("\n", task["reason"])
+            self.assertEqual(task["reason"], "red reports the same missing tests again: a::t, b::t; " + hint)
+        with self.subTest("the hint names the three forms"):
+            _, task, _ = self.red_twice(self.invalid("a::t"), self.invalid("a::t"))
+            for form in ("pkg.Class.test", "pkg.TestName", "crate::mod::test"):
+                self.assertIn(form, task["reason"])
+        with self.subTest("too long: names shrink first, the log path stays whole"):
+            names = [f"{i:02d}" + "n" * 148 for i in range(50)]
+            log = "/p/" + "d" * 290 + ".log"
+            red = f"missing x log {log} missing x"
+            _, task, actions = self.red_twice(self.invalid(*names, reason=red), self.invalid(*names, reason=red))
+            self.assertEqual((task["step"], actions), ("blocked", []))
+            self.assertLessEqual(len(task["reason"]), MAX_TEXT)
+            self.assertIn(f"log {log}", task["reason"])
+            self.assertIn("Tests first", task["reason"])
+            self.assertIn("more", task["reason"])
+            self.assertIn(names[0], task["reason"])
+            self.assertNotIn(names[49], task["reason"])
+            self.assertNotIn("\n", task["reason"])
         same = self.invalid("t.one", "t.two")
         other = [("red-invalid", self.invalid(reason="panic")), ("tests-written", {})]
         unjudged = [("red-unjudged", {"text": "no json"}),
