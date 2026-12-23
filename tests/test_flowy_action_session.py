@@ -136,8 +136,8 @@ elif argv[:1] == ["tree"]:
         sys.exit(1)
     print(json.dumps({"result": {"tree": {"workspaces": [
         {"id": "W", "sessions": [{"id": s["id"], "name": s["name"],
-                                                                      "surfaces": [{"kind": "left", "paneID": "P-" + s["id"]}],
-                                                                      **{k: s[k] for k in ("foreground", "commandWait") if k in s}}
+                                                                      "surfaces": s.get("surfaces") or [{"kind": "left", "paneID": "P-" + s["id"]}],
+                                                                      **{k: s[k] for k in ("foreground", "commandWait", "splitForeground") if k in s}}
                                                                      for s in sessions]}]}}}))
 elif argv[:2] == ["session", "restart"]:
     log()
