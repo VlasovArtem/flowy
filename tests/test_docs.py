@@ -163,7 +163,8 @@ class DocsTest(unittest.TestCase):
         self.assertRegex(scripted, r"same missing tests")
         form = (ROOT / "skills" / "flowy-feature" / "forms" / "task_plan.md").read_text()
         rows = form[form.index("\n## Tests first"):form.index("\n## Steps")]
-        for pattern in (r"one test", r"module\.Class\.test_name"):
+        for pattern in (r"one test", r"module\.Class\.test_name",
+                        r"Kind: `unit` or `integration`", r"refuses any other Kind"):
             self.assertRegex(rows, pattern)
 
     def test_tick_runner_commands_work(self):
