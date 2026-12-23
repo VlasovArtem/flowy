@@ -1,0 +1,114 @@
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from tests.helpers import BIN
+
+SCRIPT = BIN / "flowy-stop-guard.py"
+
+
+def run(payload, env=None, raw=None, cwd=None):
+    stdin = raw if raw is not None else json.dumps(payload)
+    e = {k: v for k, v in os.environ.items() if k not in ("AGTERM_SESSION_ID", "FLOWY_STOP_PS")}
+    e.update(env or {})
+    return subprocess.run(["python3", "-I", str(SCRIPT)], input=stdin, capture_output=True, text=True,
+                          env=e, cwd=cwd, timeout=10)
+
+
+class StopGuardTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.feature = self.dir / "f"
+        self.feature.mkdir()
+
+    def state(self, needs):
+        (self.feature / "state.json").write_text(json.dumps({"needs": needs}))
+
+    def transcript(self, bind=True):
+        lines = [{"type": "user", "message": {"content": "hi"}}]
+        if bind:
+            lines.append({"type": "user", "message": {"content": [{
+                "type": "tool_result", "tool_use_id": "t1",
+                "content": f"FLOWY-BIND={self.feature} step=orchestrator"}]}})
+        p = self.dir / "t.jsonl"
+        p.write_text("\n".join(json.dumps(l) for l in lines) + "\n")
+        return p
+
+    def payload(self, active=False, bind=True):
+        return {"transcript_path": str(self.transcript(bind)), "stop_hook_active": active, "cwd": str(self.dir)}
+
+    def assertAllowed(self, r):
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, "")
+
+    POLLED = [{"id": "approve-plan", "poll": True, "reply": "board"}]
+
+    def test_blocks_with_open_polled_need(self):
+        self.state(self.POLLED)
+        r = run(self.payload(), env={"FLOWY_STOP_PS": ""})
+        self.assertEqual(r.returncode, 0)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("wait --any", out["reason"])
+        self.assertIn(str(self.feature), out["reason"])
+        self.assertIn("approve-plan", out["reason"])
+
+    def test_stop_hook_active_allows(self):
+        self.state(self.POLLED)
+        self.assertAllowed(run(self.payload(active=True), env={"FLOWY_STOP_PS": ""}))
+
+    def test_allowed_cases(self):
+        env = {"FLOWY_STOP_PS": ""}
+        with self.subTest("no needs"):
+            self.state([])
+            self.assertAllowed(run(self.payload(), env=env))
+        with self.subTest("non-polled need only"):
+            self.state([{"id": "x", "reply": "board"}, {"id": "y", "poll": False}, "junk"])
+            self.assertAllowed(run(self.payload(), env=env))
+        with self.subTest("no bind line"):
+            self.state(self.POLLED)
+            self.assertAllowed(run(self.payload(bind=False), env=env))
+        with self.subTest("no state.json"):
+            (self.feature / "state.json").unlink()
+            self.assertAllowed(run(self.payload(), env=env))
+        with self.subTest("malformed stdin"):
+            self.assertAllowed(run(None, env=env, raw="not json"))
+
+    def test_other_session_need_ignored(self):
+        self.state([{"id": "approve-plan", "poll": True, "to": "AAA:1"}])
+        self.assertAllowed(run(self.payload(), env={"FLOWY_STOP_PS": "", "AGTERM_SESSION_ID": "BBB"}))
+
+    def test_own_session_need_blocks(self):
+        self.state([{"id": "approve-plan", "poll": True, "to": "bbb:1"}])
+        r = run(self.payload(), env={"FLOWY_STOP_PS": "", "AGTERM_SESSION_ID": "BBB"})
+        self.assertEqual(json.loads(r.stdout)["decision"], "block")
+
+    def test_running_waiter_allows(self):
+        self.state(self.POLLED)
+        ps = f"/bin/zsh\npython3 /x/bin/flowy-state {self.feature} wait --any --timeout 3600\n"
+        self.assertAllowed(run(self.payload(), env={"FLOWY_STOP_PS": ps}))
+
+    def test_waiter_for_other_folder_does_not_allow(self):
+        self.state(self.POLLED)
+        ps = "python3 /x/bin/flowy-state /elsewhere/g wait --any\n"
+        r = run(self.payload(), env={"FLOWY_STOP_PS": ps})
+        self.assertEqual(json.loads(r.stdout)["decision"], "block")
+
+    def test_error_is_silent(self):
+        self.state(self.POLLED)
+        env = {"FLOWY_STOP_PS": ""}
+        for r in (run(None, env=env, raw="garbage"),
+                  run({"transcript_path": str(self.dir / "missing.jsonl")}, env=env),
+                  run({"transcript_path": str(self.dir)}, env=env),
+                  run({}, env=env)):
+            self.assertAllowed(r)
+            self.assertLessEqual(len(r.stderr.strip().splitlines()), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

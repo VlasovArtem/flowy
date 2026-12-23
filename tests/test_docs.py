@@ -388,6 +388,10 @@ class DocsTest(unittest.TestCase):
             line = failures[failures.index(name):].split(" - ")[0]
             self.assertRegex(line, r"\b(did not come back|came back)\b", name)
 
+    def test_stop_guard_documented(self):
+        self.assertIn("flowy-stop-guard", SKILL.read_text())
+        self.assertIn("flowy-stop-guard", (ROOT / "README.md").read_text())
+
 class BoardSkillTest(unittest.TestCase):
     """Task 11: under agterm the skills wait on the board (ADR 0017)."""
 
