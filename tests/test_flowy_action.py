@@ -538,6 +538,7 @@ class ActionTest(EventCase):
             "argv and provider": provider | {"brief": clean, "argv": argv},
             "neither": {},
             "unknown key": {"argv": argv, "extra": 1},
+            "source not a string": {"argv": argv, "source": 3},
             "grace too long": {"argv": argv, "grace": 601},
             "negative grace": {"argv": argv, "grace": -1},
             "argv not a list": {"argv": "true"},
@@ -558,7 +559,7 @@ class ActionTest(EventCase):
             self.assertFalse((self.adir("1", aid) / "claim.json").exists())
         self.assertEqual(self.events_of("1"), [])
         # the same action still runs with a good spec, at the largest grace
-        lines = self.finish(self.launch("1", aid, {"argv": argv, "grace": 600}))
+        lines = self.finish(self.launch("1", aid, {"argv": argv, "grace": 600, "source": "review"}))
         self.assert_recorded(lines, "1", aid, "branch-ready")
 
     def test_end_conditions(self):

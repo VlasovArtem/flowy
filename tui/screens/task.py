@@ -22,7 +22,7 @@ import flowy_task_view as tv
 import headless
 from board_links import esc
 from board_model import DEFAULT_STALE_AFTER, LABEL, TIMELINE, format_time, task_cost, task_graph, task_is_stale, timeline
-from task_header import TaskHeader, header_fields
+from task_header import TaskHeader, details, header_fields
 from theme import BLUE, DIM, GREEN, YELLOW
 
 from .base import ClickAction, FeatureScreenBase, HeaderBar, repo_name, rich_text, session_cell
@@ -271,6 +271,7 @@ class TaskScreen(FeatureScreenBase):
                   "base": esc(task.get("base") or "-"), "worktree": self.worktree_cell(task), "session": session,
                   "Created at": format_time(task.get("created")),
                   "Updated at": format_time(task.get("updated")), "cost": "-" if cost is None else f"${cost:.2f}"}
+        values.update(details(self._task_dir(), task))
         if self._open_start:
             values["request"] = "start requested"
         if (status := headless.headless_status(self._task_dir())) is not None:

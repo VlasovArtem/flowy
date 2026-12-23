@@ -14,7 +14,7 @@ from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal
-from textual.widgets import Button, RichLog
+from textual.widgets import Button, DataTable, RichLog, Static
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "bin"))
@@ -29,7 +29,8 @@ PAGE_CSS = """
 #stages { height: auto; padding: 0 1; }
 #stages Button { height: 1; min-width: 0; border: none; padding: 0 1; margin-right: 1; }
 #stages Button.-shown { background: $block-cursor-background; text-style: bold; }
-#log { height: 1fr; padding: 0 1; }
+#facts-line { height: auto; padding: 0 1; }
+#log, #journal { height: 1fr; padding: 0 1; }
 .-narrow #stages { layout: vertical; }
 .-narrow #stages Button { width: 100%; margin-right: 0; }
 """
@@ -39,8 +40,13 @@ class TaskPage(App):
     TITLE = "flowy task"
     CSS = SHARED_CSS + PAGE_CSS
     ENABLE_COMMAND_PALETTE = False
-    BINDINGS = [Binding(str(i + 1), f"pin('{s}')", tv.LABELS[s], show=False) for i, s in enumerate(tv.STAGES)] + [
-        Binding("0", "unpin", "Follow", show=False), Binding("f", "unpin", "Follow", show=False)]
+    BINDINGS = [Binding(str(i + 1), f"pin('{s}')", tv.LABELS[s], show=False, priority=True)
+                for i, s in enumerate(tv.STAGES)] + [
+        Binding("0", "unpin", "Follow", show=False, priority=True),
+        Binding("f", "unpin", "Follow", show=False, priority=True),
+        Binding("left", "move(-1)", "Previous stage", show=False, priority=True),
+        Binding("right", "move(1)", "Next stage", show=False, priority=True),
+        Binding("l", "toggle_raw", "Raw log", show=False, priority=True)]
 
     def __init__(self, fdir, n, pin=None, interval=2.0):
         super().__init__()
@@ -52,6 +58,8 @@ class TaskPage(App):
         self._runner = False  # a status thread is running
         self._closing = False
         self._shown = None
+        self.raw = False
+        self.stage_now = None  # the stage the page shows now
 
     def compose(self) -> ComposeResult:
         yield TaskHeader({}, id="task-header")
@@ -61,6 +69,8 @@ class TaskPage(App):
                 b.can_focus = False
                 b.active_effect_duration = 0
                 yield b
+        yield Static("", id="facts-line")
+        yield DataTable(id="journal", cursor_type="row")
         yield RichLog(id="log", max_lines=tv.TAIL, wrap=True, markup=False, highlight=False)
 
     def on_mount(self) -> None:
@@ -106,6 +116,16 @@ class TaskPage(App):
         self.pinned = None
         self.refresh_now()
 
+    def action_move(self, step: int) -> None:
+        now = self.pinned or self.stage_now or tv.STAGES[0]
+        i = tv.STAGES.index(now) if now in tv.STAGES else 0
+        self.action_pin(tv.STAGES[min(max(i + step, 0), len(tv.STAGES) - 1)])
+
+    def action_toggle_raw(self) -> None:
+        self.raw = not self.raw
+        self._shown = None
+        self.refresh_now()
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         stage = (event.button.id or "").removeprefix("stage-")
         if stage in tv.STAGES:
@@ -126,9 +146,11 @@ class TaskPage(App):
                 text = tv.stage_log(view, "plan", lines=PLAN_LINES)
             else:
                 text = tv.stage_log(view, shown) if shown else "no log yet"
+            rows = tv.journal(view, shown) if shown and shown != "plan" else []
+            facts = tv.stage_facts(view, shown) if shown else []
         self._submit_status(view)  # agtermctl may hang: it never delays the page below
         try:
-            self.call_from_thread(self._apply, fields, shown, text)
+            self.call_from_thread(self._apply, fields, shown, text, rows, facts)
         except Exception:  # noqa: BLE001 - the app is closing
             pass
 
@@ -155,17 +177,29 @@ class TaskPage(App):
         if final:
             self.status.clear()
 
-    def _apply(self, fields: dict, shown, text: str) -> None:
+    def _apply(self, fields: dict, shown, text: str, rows=(), facts=()) -> None:
+        self.stage_now = shown
         self.query_one(TaskHeader).update_fields(fields)
         for stage in tv.STAGES:
             self.query_one(f"#stage-{stage}", Button).set_class(stage == shown, "-shown")
-        if (shown, text) == self._shown:
+        line = "  ·  ".join(f"{k} {v}" for k, v in facts)
+        self.query_one("#facts-line", Static).update(Text(line, no_wrap=True, overflow="ellipsis"))
+        self.query_one("#facts-line").display = bool(line) and not self.raw
+        use_journal = bool(rows) and not self.raw
+        table, log = self.query_one("#journal", DataTable), self.query_one("#log", RichLog)
+        table.display, log.display = use_journal, not use_journal
+        key = (shown, text, tuple(tuple(r.items()) for r in rows), self.raw)
+        if key == self._shown:
             return
-        self._shown = (shown, text)
-        log = self.query_one("#log", RichLog)
+        self._shown = key
+        table.clear(columns=True)
+        table.add_columns("step", "status", "start", "duration", "cost", "outcome", "attempt")
+        for r in rows:
+            table.add_row(*(str(r[k]) for k in ("step", "status", "start", "duration", "cost", "outcome",
+                                                "attempt")))
         log.max_lines = None if shown == "plan" else tv.TAIL  # the plan is shown whole and scrolls
         log.clear()
-        for line in text.splitlines():
-            log.write(Text.from_ansi(line.replace("\r", "")), scroll_end=shown != "plan")
+        for ln in text.splitlines():
+            log.write(Text.from_ansi(ln.replace("\r", "")), scroll_end=shown != "plan")
         if shown == "plan":
             log.scroll_home(animate=False)

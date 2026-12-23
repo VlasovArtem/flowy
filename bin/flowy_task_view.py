@@ -9,11 +9,12 @@ import os
 import pathlib
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 
-STAGES = ("plan", "implementation", "validate", "review", "pr-review", "pr-fixes")
+STAGES = ("plan", "implementation", "validate", "review", "fix", "pr-review", "pr-fixes", "merged")
 LABELS = {"plan": "Plan", "implementation": "Implementation", "validate": "Validate", "review": "Review",
-          "pr-review": "PR review", "pr-fixes": "PR fixes"}
+          "fix": "Fix", "pr-review": "PR review", "pr-fixes": "PR fixes", "merged": "Merged"}
 # the one table: action kind -> stage of the page (every kind of the flow RESULTS table)
 KIND_STAGE = {
     **dict.fromkeys(("branch", "tests", "red", "commit-tests", "implement", "commit"), "implementation"),
@@ -36,7 +37,10 @@ TAIL = 200
 PLACEHOLDER = "-"
 
 
-def stage_of(kind):
+def stage_of(kind, source=None):
+    """The page stage of an action kind; a `fix` whose source is a review is the Fix stage (else Validate)."""
+    if kind == "fix" and source == "review":
+        return "fix"
     return KIND_STAGE.get(kind, kind)
 
 
@@ -260,7 +264,9 @@ def actions(view):
         kind = next((v for v in (spec.get("kind"), (entry or {}).get("kind")) if isinstance(v, str) and v), "unknown")
         attempt = next((v for v in (spec.get("attempt"), (entry or {}).get("attempt"))
                         if type(v) is int), flow_attempt if entry else 0)
-        found.append(Action(folder.name, kind, attempt, stage_of(kind), _started(folder), folder, _ended(folder)))
+        source = spec.get("source") if isinstance(spec.get("source"), str) else None
+        found.append(Action(folder.name, kind, attempt, stage_of(kind, source), _started(folder), folder,
+                            _ended(folder)))
     found.sort(key=lambda a: (a.started, a.id))
     seen_pr_fix = set()
     for a in found:
@@ -283,6 +289,8 @@ def active_action(view, found=None):
 
 
 def active_stage(view):
+    if view.task.get("stage") == "merged":
+        return "merged"
     a = active_action(view)
     return a.stage if a else None
 
@@ -322,20 +330,172 @@ def stage_log(view, stage, lines=TAIL, follow=True):
     return "no log yet"
 
 
+STATUS_BAD = ("failed",)
+
+
+def _duration(seconds):
+    seconds = int(seconds)
+    return f"{seconds // 60}m{seconds % 60:02d}s"
+
+
+def _result(a):
+    """result.json of an action as (type, data); (None, {}) when missing or malformed."""
+    rec = _read_json(a.folder / "result.json")
+    if not rec or not isinstance(rec.get("type"), str):
+        return None, {}
+    data = rec.get("data")
+    return rec["type"], data if isinstance(data, dict) else {}
+
+
+def _exit_code(a):
+    try:
+        return int((a.folder / "exit").read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _status(a, rtype):
+    if not a.ended:
+        return "running"
+    if rtype == "blocked":
+        return "blocked"
+    if rtype and (rtype.endswith("failed") or rtype == "step-failed"):
+        return "failed"
+    code = _exit_code(a)
+    if code is None:
+        return "?"
+    return "ok" if code == 0 else "failed"
+
+
+def _action_cost(view, a):
+    """`$0.12` of the cost file of the action's session (session.json), `-` when unknown."""
+    session = (_read_json(a.folder / "session.json") or {}).get("session_id")
+    if not isinstance(session, str) or not session:
+        return PLACEHOLDER
+    for path in sorted((view.task_dir / "cost").glob("*.json")):
+        rec = _read_json(path)
+        if rec and rec.get("session_id") == session:
+            models = rec.get("models")
+            try:
+                total = sum(float(m.get("usd", 0)) for m in models.values()) if isinstance(models, dict) else float(rec["usd"])
+            except (TypeError, ValueError, AttributeError, KeyError):
+                return PLACEHOLDER
+            return f"${total:.2f}"
+    return PLACEHOLDER
+
+
+def _severities(findings):
+    counts = {}
+    for f in findings if isinstance(findings, list) else []:
+        sev = f.get("severity") if isinstance(f, dict) else None
+        counts[str(sev or "?")] = counts.get(str(sev or "?"), 0) + 1
+    return counts
+
+
+def _outcome(rtype, data):
+    if rtype is None:
+        return PLACEHOLDER
+    failed = data.get("failed")
+    if isinstance(failed, list) and failed:
+        text = f"{', '.join(map(str, failed))} failed"
+        return f"{text}: {data['sig']}" if isinstance(data.get("sig"), str) and data["sig"] else text
+    if "findings" in data:
+        counts = _severities(data["findings"])
+        return ", ".join(f"{n} {sev}" for sev, n in counts.items()) if counts else "no findings"
+    if isinstance(data.get("pr"), (int, str)) and data["pr"] != "":
+        return f"PR #{data['pr']}"
+    for key in ("text", "result"):
+        if isinstance(data.get(key), str) and data[key]:
+            return data[key]
+    return rtype
+
+
 def journal(view, stage):
-    """One row per action of the stage in start order: step, status, start, duration, cost, outcome, attempt (task 8)."""
-    return []
+    """One row per action of the stage, grouped by attempt, then in start order: step, status, start, duration, cost,
+    outcome, attempt. Built from the action files only; a missing or half written file gives `-` (task 8)."""
+    rows = []
+    for a in sorted((a for a in actions(view) if a.stage == stage), key=lambda a: (a.attempt, a.started, a.id)):
+        spec = _read_json(view.task_dir / ".run" / "specs" / f"{a.id}.json") or {}
+        rtype, data = _result(a)
+        step = f"{a.kind} {spec['name']}" if isinstance(spec.get("name"), str) and spec["name"] else a.kind
+        duration = PLACEHOLDER
+        if a.ended and a.started:
+            try:
+                took = (a.folder / "exit").stat().st_mtime - a.started
+                duration = _duration(took) if took >= 0 else PLACEHOLDER
+            except OSError:
+                pass
+        rows.append({"id": a.id, "step": step, "status": _status(a, rtype),
+                     "start": time.strftime("%H:%M", time.localtime(a.started)) if a.started else PLACEHOLDER,
+                     "duration": duration, "cost": _action_cost(view, a),
+                     "outcome": _outcome(rtype, data) if a.ended else PLACEHOLDER, "attempt": a.attempt})
+    return rows
+
+
+def _results(view, kinds):
+    return [_result(a) for a in actions(view) if a.kind in kinds and a.ended]
 
 
 def stage_facts(view, stage):
-    """The (label, value) facts of one stage (task 8)."""
+    """The (label, value) facts of one stage; never raises (task 8)."""
+    try:
+        return _stage_facts(view, stage)
+    except Exception:  # noqa: BLE001 - facts are decoration, the page must keep refreshing
+        return []
+
+
+def _stage_facts(view, stage):
+    task = view.task
+    flow = active_flow(view) or {}
+    found = actions(view)
+    if stage == "implementation":
+        return [("branch", _text(task.get("branch"))), ("base", _text(task.get("base")))]
+    if stage == "validate":
+        facts = [("rounds", _text(flow.get("round"))), ("fixes", _text(flow.get("fixes")))]
+        last = next((d for t, d in reversed(_results(view, ("check", "gate", "ci"))) if isinstance(d.get("failed"), list)
+                     and d["failed"]), None)
+        facts.append(("last failing check", _outcome("checks-failed", last) if last else PLACEHOLDER))
+        return facts
+    if stage == "review":
+        reviews = [a for a in found if a.kind == "review"]
+        names = []
+        for a in reviews:
+            spec = _read_json(view.task_dir / ".run" / "specs" / f"{a.id}.json") or {}
+            names.append(spec["name"] if isinstance(spec.get("name"), str) and spec["name"] else "review")
+        counts = {}
+        for t, d in _results(view, ("review",)):
+            for sev, n in _severities(d.get("findings")).items():
+                counts[sev] = counts.get(sev, 0) + n
+        return [("reviewers", ", ".join(dict.fromkeys(names)) or PLACEHOLDER),
+                ("findings", ", ".join(f"{sev} {n}" for sev, n in counts.items()) or "none")]
+    if stage == "fix":
+        fixes = [a for a in found if a.stage == "fix"]
+        reviews = [d for t, d in _results(view, ("review",)) if "findings" in d]
+        if not fixes and reviews and not any(d["findings"] for d in reviews if isinstance(d["findings"], list)):
+            return [("status", "skipped: review had no findings")]
+        total = sum(len(d["findings"]) for d in reviews if isinstance(d["findings"], list))
+        return [("fixes", str(len(fixes))), ("issues fixed", str(total) if fixes and total else PLACEHOLDER)]
+    if stage == "pr-review":
+        return [("PR", f"#{task['pr']}" if task.get("pr") not in (None, "") else PLACEHOLDER),
+                ("state", _text(task.get("stage"))), ("unresolved threads", _text(task.get("threads")))]
+    if stage == "pr-fixes":
+        return [("rounds", str(sum(1 for a in found if a.kind == "pr-fix")))]
+    if stage == "merged":
+        return [("merged", _text(str(task.get("updated") or "")[:10]))]
     return []
 
 
 def once_text(fdir, n, lines=20):
     view = load(fdir, n)
     h = header(view)
-    out = [f"{key}: {h[key]}" for key in ("stage", "step", "attempt", "pr", "need", "cost")]
+    shown = dict(h)
+    attempts = [a.attempt for a in actions(view)]
+    if h["attempt"] != PLACEHOLDER:
+        try:
+            shown["attempt"] = f"{h['attempt']} of {max([int(h['attempt']), *attempts])}"
+        except ValueError:
+            pass
+    out = [f"{key}: {shown[key]}" for key in ("stage", "step", "attempt", "pr", "need", "cost")]
     if h["error"]:
         out.append(f"error: {h['error']}")
     found = actions(view)
@@ -343,4 +503,13 @@ def once_text(fdir, n, lines=20):
         if stage != "plan" and any(a.stage == stage and a.log.is_file() for a in found):
             out.append(f"== {stage} ==")
             out.append(stage_log(view, stage, lines, follow=False))
+        if stage != "plan" and any(a.stage == stage for a in found):
+            out.extend(f"{k}: {v}" for k, v in stage_facts(view, stage))
+            last = None
+            for row in journal(view, stage):
+                if row["attempt"] != last:
+                    last = row["attempt"]
+                    out.append(f"attempt {last}")
+                out.append(" | ".join(str(row[k]) for k in
+                                      ("step", "status", "start", "duration", "cost", "outcome")))
     return "\n".join(out) + "\n"

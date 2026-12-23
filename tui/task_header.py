@@ -24,6 +24,25 @@ def header_fields(view) -> dict:
     return fields
 
 
+def review_level(task_dir) -> str:
+    """`review:` of tasks/<n>/0_plan.md front matter, `-` when absent."""
+    try:
+        text = (pathlib.Path(task_dir) / "0_plan.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return "-"
+    if text.startswith("---"):
+        for line in text.split("---", 2)[1].splitlines():
+            if line.startswith("review:"):
+                return line.split(":", 1)[1].strip() or "-"
+    return "-"
+
+
+def details(task_dir, task: dict) -> dict:
+    """The detail values shared by the board's task screen and the page: review level and attempts."""
+    attempt = task.get("attempt")
+    return {"review": review_level(task_dir), "attempts": "-" if attempt in (None, "") else str(attempt)}
+
+
 class TaskHeader(Widget):
     DEFAULT_CSS = "TaskHeader { height: auto; padding: 0 1; }"
 
