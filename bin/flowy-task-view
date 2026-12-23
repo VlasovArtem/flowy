@@ -1,13 +1,78 @@
 #!/usr/bin/env python3
-"""flowy-task-view <feature-dir> <n> [--once] [--lines N] [--pin STAGE]. Stub."""
+"""flowy-task-view <feature-dir> <n> [--once] [--lines N] [--pin STAGE]: the status page of one task (read-only).
+
+--once prints the header and the last lines of each stage log (stdlib only). Without it, the Textual page of
+tui/task_page.py runs; Textual lives in <repo>/.venv (made by tui/board), so the script re-execs itself there."""
+import argparse
+import os
+import pathlib
+import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import flowy_task_view as tv  # noqa: E402
+
+
+def parse_args(argv):
+    p = argparse.ArgumentParser(prog="flowy-task-view", description="Status page of a flowy task.")
+    p.add_argument("feature_dir")
+    p.add_argument("n", type=int)
+    p.add_argument("--once", action="store_true", help="print the header and the last lines of each stage log, exit")
+    p.add_argument("--lines", type=int, default=20, help="lines per stage log with --once (default 20)")
+    p.add_argument("--pin", choices=tv.STAGES, help="start with this stage's log pinned")
+    return p.parse_args(argv)
+
+
+def _root():
+    here = pathlib.Path(os.path.abspath(__file__)).parent
+    for base in (here, pathlib.Path(os.path.realpath(__file__)).parent):
+        if (base / "flowy_task_view.py").exists():
+            return base.parent
+    return here.parent
+
+
+def _venv_ready(python):
+    return python.exists() and subprocess.run([str(python), "-c", "import textual"], capture_output=True).returncode == 0
 
 
 def run_page(args):
-    return 3
+    root = _root()
+    venv_python = root / ".venv" / "bin" / "python"
+    try:
+        import textual  # noqa: F401
+    except ImportError as e:
+        if os.environ.get("FLOWY_TASK_VIEW_REEXEC") == "1" or str(sys.executable) == str(venv_python):
+            print(f"task page not available: {e}", file=sys.stderr)
+            sys.exit(3)
+        if not _venv_ready(venv_python):  # as tui/board does
+            try:
+                subprocess.run(["python3", "-m", "venv", str(root / ".venv")], check=True)
+                subprocess.run([str(root / ".venv" / "bin" / "pip"), "install", "-q", "--disable-pip-version-check",
+                                "textual"], check=True)
+            except (OSError, subprocess.CalledProcessError) as err:
+                print(f"task page not available: {err}", file=sys.stderr)
+                sys.exit(3)
+        os.environ["FLOWY_TASK_VIEW_REEXEC"] = "1"
+        os.execv(str(venv_python), [str(venv_python), *sys.argv])
+        return
+    sys.path.insert(0, str(root / "tui"))
+    try:
+        from task_page import TaskPage
+    except ImportError as e:
+        print(f"task page not available: {e}", file=sys.stderr)
+        sys.exit(3)
+    TaskPage(args.feature_dir, args.n, pin=args.pin).run()
 
 
-def main():
+def main(argv=None):
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    if not tv.known(tv.load(args.feature_dir, args.n)):
+        print(f"flowy-task-view: unknown task {args.n} in {args.feature_dir}", file=sys.stderr)
+        return 1
+    if args.once:
+        sys.stdout.write(tv.once_text(args.feature_dir, args.n, args.lines))
+        return 0
+    run_page(args)
     return 0
 
 
