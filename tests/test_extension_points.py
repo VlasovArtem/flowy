@@ -3,6 +3,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -83,6 +84,46 @@ class RuntimeTest(unittest.TestCase):
         env = self.env(FLOWY_ANNOTATE=str(ann), FLOWY_RUNTIME="agterm", AGTERM_ENABLED="1")
         code, out, _ = flowy("doc-review", env=env, cwd=self.tmp.name)
         self.assertEqual((code, out), (0, "claude"))
+
+
+    VALID = (("", 3), ("tick:\n  max_fixes: null\n", 3), ("tick:\n  max_fixes:\n", 3),
+             ("tick:\n  max_fixes: 5\n", 5), ("tick:\n  max_fixes: 1\n", 1), ("tick:\n  max_fixes: 10\n", 10))
+    INVALID = ("0", "11", "-1", "true", "3.0", '""', "abc", "2.5")
+
+    @unittest.skipUnless(HAS_YQ, "yq is required")
+    def test_max_fixes_setting(self):
+        base = pathlib.Path(self.tmp.name)
+        fh, repo = base / "flowy", base / "repo"
+        repo.mkdir()
+        copy_tree(BIN, fh / "bin")
+        feature = fh / "workspaces" / "ws" / "features" / "feat"
+        feature.mkdir(parents=True)
+        env = self.env(FLOWY_WS="ws")
+        reader = ("import sys; sys.path.insert(0, sys.argv[1]); import flowy_schedule_inputs as m\n"
+                  "try:\n    print(m.max_fixes(sys.argv[2]))\n"
+                  "except m.InputError as exc:\n    print('ERR', exc); sys.exit(3)\n")
+
+        def read(extra):
+            write(fh, "workspaces/ws/flowy.yaml", f"repo: {repo}\n{extra}")
+            ws = subprocess.run([str(fh / "bin" / "flowy"), "ws", "tick.max_fixes"], cwd=repo, env=env,
+                                capture_output=True, text=True, timeout=60)
+            py = subprocess.run([sys.executable, "-I", "-c", reader, str(fh / "bin"), str(feature)], cwd=repo,
+                                env=env, capture_output=True, text=True, timeout=60)
+            return ws, py
+
+        for yaml, expected in self.VALID:
+            with self.subTest(yaml=yaml):
+                ws, py = read(yaml)
+                self.assertEqual((ws.returncode, ws.stdout.strip()), (0, str(expected)), ws.stderr)
+                self.assertEqual((py.returncode, py.stdout.strip()), (0, str(expected)), py.stderr)
+        for text in self.INVALID:
+            with self.subTest(invalid=text):
+                ws, py = read(f"tick:\n  max_fixes: {text}\n")
+                self.assertNotEqual(ws.returncode, 0)
+                self.assertEqual(ws.stdout.strip(), "")
+                self.assertIn("invalid tick.max_fixes", ws.stderr)
+                self.assertEqual(py.returncode, 3, py.stdout + py.stderr)
+                self.assertIn("tick.max_fixes", py.stdout)
 
 
 @unittest.skipUnless(HAS_YQ, "yq is required")

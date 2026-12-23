@@ -270,8 +270,9 @@ class RecoverTest(events.EventCase):
         opened = [dict(a, id=f"{event}.{i}", status="pending") for i, a in enumerate(before["open"])]
         self.assertEqual(actions, opened)
         flow = self.flow(n)
-        expected = dict(before, attempt=attempt, open=opened, count=len(opened), validation=0, round=0,
+        expected = dict(before, attempt=attempt, open=opened, count=len(opened), fixes=0, round=0,
                         retries={})
+        expected.pop("validation", None)
         self.assertEqual({k: v for k, v in flow.items() if k not in ("config", "last", "before")},
                          {k: v for k, v in expected.items() if k not in ("config", "last", "before")})
         self.assertEqual(flow["config"], flow_state.CONFIG)
@@ -530,7 +531,7 @@ class RecoverTest(events.EventCase):
     def test_continue(self):
         self.new_task("1")
         finding = {"id": "F1", "severity": "major"}
-        self.set_flow("1", step="implement", count=7, validation=2, round=1, retries={"implement": 1},
+        self.set_flow("1", step="implement", count=7, fixes=2, round=1, retries={"implement": 1},
                       findings=[finding], unresolved=[finding], failures=["lint"], reviewed=True,
                       pr="https://github.com/o/r/pull/1",
                       open=[{"kind": "implement", "id": "x.0", "status": "pending", "timeout": 30}],

@@ -49,6 +49,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0043](0043-orchestrator-reads-answers-from-state.md) | The orchestrator of a tick feature reads answers and requests from the state | Accepted | structure |
 | [0044](0044-tick-actions-as-companions-of-a-task-session.md) | Run a tick task's action sessions as companions of one task session | Accepted | structure |
 | [0045](0045-stop-when-a-check-fails-the-same-after-a-fix.md) | Stop a fix loop when a check fails the same after a fix | Accepted | structure |
+| [0047](0047-count-fixes-not-check-rounds.md) | Count fixes, not check rounds, in the tick flow limit | Accepted | structure |
 
 ## Cost levers, by expected effect
 

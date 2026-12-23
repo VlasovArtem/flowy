@@ -122,6 +122,8 @@ planning:                           # optional; flowy-feature steps 3.4, 4b and 
   analysts:  {low: 0, medium: 1, high: 2}   # task-plan analysts after flowy-analyze (script, always runs)
   max_parallel_tasks: 2   # agterm: tasks running at once (flowy-feature step 5; `flowy tick` reads it too); the core path always runs one
   runner: model           # model | tick: who runs a task (see Task runner below)
+tick:
+  max_fixes: 3         # optional; integer 1 to 10, default 3: fixes a failed check gets in a tick flow (see below)
 adr:
   dir: docs/adr                     # optional; default: the first of docs/adr, docs/adrs, docs/decisions,
                                     # docs/architecture/decisions, doc/adr, adr, documentation/adr (bin/flowy-adr)
@@ -134,6 +136,8 @@ read_guard:
 board:
   stale_after: 30m                  # optional; s|m|h|d; the board flags implementation/ai-review tasks with a dead session older than this as stale? (display only); press `u` on the board to open the selected issue/PR URL
 ```
+
+**Fix limit.** `tick.max_fixes` (integer 1 to 10, default 3; anything else makes `flowy tick` refuse to start the flow) is read when a flow starts and stored in the flow config as `max_fixes`; `max_actions` is 40 plus 6 for every unit above 3. N fixes for failed checks allow up to N+1 check rounds: a targeted recheck is part of its fix and does not use up the count, review fixes are not counted, CI fixes are. The flow ends `failed` with `validation limit` when a check still fails after the Nth fix. A check that fails the same after a fix stops earlier ([ADR 0045](adr/0045-stop-when-a-check-fails-the-same-after-a-fix.md)). A changed setting applies to the next flow; a continued flow keeps its stored value.
 
 **Task runner.** `planning.runner` chooses who runs a task: `model`, the default (a coordinator session), or `tick` (`flowy tick <feature> --task <n>` drives the stored flow, and the orchestrator handles only the final row; see [runtime.md](runtime.md)). `flowy ws planning.runner` exits non-zero when it is unset (exit 2), which means `model`. `flowy tick` reads `planning.max_parallel_tasks` as the cap of running tick tasks (2 when not set, 1 outside agterm; an invalid value stops `claim-next` with exit 1). The budget stop of a tick feature: above 1.5 x the feature's `budget_usd` (a fixed factor, not `default_usd` or `stop_factor`; no stop when it is not set), or when the cost cannot be read, only tasks the developer requested start, and a `budget` need is raised ([runtime.md](runtime.md#tick)).
 

@@ -33,11 +33,13 @@ def _flowy(fdir, *args):
 
 
 def _setting(fdir, key):
-    """`flowy ws <key>` stripped; None when the key is not set; InputError when flowy cannot answer."""
+    """`flowy ws <key>` stripped; None when the key is not set; InputError when flowy cannot answer.
+
+    `tick.max_fixes` maps a missing key to 3 itself, so any nonzero exit for it is an error."""
     result = _flowy(fdir, "ws", key)
     if not result.returncode:
         return result.stdout.strip()
-    if f"{key} not set" in result.stderr:
+    if key != "tick.max_fixes" and f"{key} not set" in result.stderr:
         return None
     raise InputError(f"{key}: {flowy_events.one_line(result.stderr) or f'exit {result.returncode}'}")
 
@@ -45,6 +47,20 @@ def _setting(fdir, key):
 def runner(fdir):
     """planning.runner of the feature's workspace (`model` when not set)."""
     return _setting(fdir, "planning.runner") or "model"
+
+
+def max_fixes(fdir):
+    """tick.max_fixes of the feature's workspace: an integer 1 to 10 (3 when not set); InputError otherwise."""
+    value = _setting(fdir, "tick.max_fixes")
+    if value is None:
+        return 3
+    try:
+        n = int(value)
+    except ValueError:
+        raise InputError(f"invalid tick.max_fixes '{value}' (integer 1 to 10)") from None
+    if not 1 <= n <= 10:
+        raise InputError(f"invalid tick.max_fixes '{value}' (integer 1 to 10)")
+    return n
 
 
 def runtime(fdir):

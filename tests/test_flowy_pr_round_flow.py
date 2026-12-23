@@ -34,7 +34,7 @@ class PrRoundFlowTest(EventCase):
     def done_flow(self, **over):
         flow = {"feature": "feat", "task": "1", "attempt": 3, "step": "done", "open": [], "count": 9, "pr": 7,
                 "reviewed": True, "missing_tests": ["t.one"], "findings": [{"id": "F1", "severity": "major"}],
-                "unresolved": [], "failures": ["lint"], "round": 1, "validation": 2, "retries": {"check": 1},
+                "unresolved": [], "failures": ["lint"], "round": 1, "fixes": 2, "retries": {"check": 1},
                 "config": CFG, "last": {"event": OLD_EVENT, "step": "done", "actions": []}}
         flow.update(over)
         return {k: v for k, v in flow.items() if v is not None}
@@ -74,7 +74,7 @@ class PrRoundFlowTest(EventCase):
         self.assertEqual((flow["pr"], flow["reviewed"], flow["config"]), (7, True, CFG))
         self.assertEqual(flow["pr_round"], {"round": 2, "only": ["C1", "C3"]})
         self.assertLessEqual(set(flow), KEPT)
-        for gone in ("missing_tests", "findings", "unresolved", "failures", "round", "validation", "retries",
+        for gone in ("missing_tests", "findings", "unresolved", "failures", "round", "fixes", "validation", "retries",
                      "before", "reason"):
             self.assertNotIn(gone, flow)
         self.assertEqual(flow["last"], {"event": event, "step": "pr-fix", "actions": [f"{event}.0"]})
@@ -211,11 +211,17 @@ class PrRoundFlowTest(EventCase):
         with self.subTest("checks fail three times"):
             [fix] = self.start_round()
             self.step("pr-fixed", fix["id"], {"changed": True})
-            self.run_round(("generated", {}), ("checks-failed", {"failed": ["lint"]}), ("fixed", {"unresolved": []}),
-                           ("checks-passed", {"result": "ok"}), ("checks-failed", {"failed": ["lint"]}),
-                           ("fixed", {"unresolved": []}), ("checks-passed", {"result": "ok"}),
+            opened = self.run_round(("generated", {}), ("checks-failed", {"failed": ["lint"]}),
+                                    ("fixed", {"unresolved": []}), ("checks-passed", {"result": "ok"}),
+                                    ("checks-failed", {"failed": ["lint"]}), ("fixed", {"unresolved": []}),
+                                    ("checks-passed", {"result": "ok"}), ("checks-failed", {"failed": ["lint"]}))
+            self.assertEqual(opened.count("fix"), 3)  # the third failed round still gets its fix
+            flow = self.flow()
+            self.assertEqual((flow["step"], flow["fixes"]), ("fix", 3))
+            self.run_round(("fixed", {"unresolved": []}), ("checks-passed", {"result": "ok"}),
                            ("checks-failed", {"failed": ["lint"]}))
             flow = self.flow()
+            self.assertEqual(flow["fixes"], 3)
             self.assertEqual((flow["step"], flow["reason"], flow["open"]), ("failed", "validation limit", []))
         with self.subTest("the agent ends twice without a result"):
             self.fresh()
