@@ -126,8 +126,15 @@ def open_need(view):
 
 
 def need_panel(view):
-    """{id, kind, text, options, since} of the open need of the task, else None."""
-    return None
+    """{id, kind, text, options, since} of the open need of the task, else None. The text is data, never cut."""
+    need = open_need(view)
+    if not need:
+        return None
+    options = need.get("options")
+    return {"id": _text(need.get("id")), "kind": _text(need.get("kind") or "question"),
+            "text": str(need.get("text", "")),
+            "options": [str(o) for o in options] if isinstance(options, list) else [],
+            "since": _text(need.get("since"))}
 
 
 @functools.lru_cache(maxsize=1)

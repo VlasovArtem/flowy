@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pathlib
 import signal
+import subprocess
 import sys
 import threading
 
@@ -29,11 +30,26 @@ PAGE_CSS = """
 #stages { height: auto; padding: 0 1; }
 #stages Button { height: 1; min-width: 0; border: none; padding: 0 1; margin-right: 1; }
 #stages Button.-shown { background: $block-cursor-background; text-style: bold; }
+#need-panel { height: auto; padding: 0 1; border: round $warning; }
 #facts-line { height: auto; padding: 0 1; }
 #log, #journal { height: 1fr; padding: 0 1; }
 .-narrow #stages { layout: vertical; }
 .-narrow #stages Button { width: 100%; margin-right: 0; }
 """
+
+
+def default_opener(fdir, n, need_id):
+    """Ask flowy-task-view which command opens the need and run it; the opened tool answers, not the page."""
+    script = pathlib.Path(__file__).resolve().parent.parent / "bin" / "flowy-task-view"
+    r = subprocess.run([sys.executable, str(script), str(fdir), str(n), "--open-need", need_id],
+                       capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout).strip().splitlines()[-1:] or "open-need failed")
+    cmd = r.stdout.strip()
+    if cmd.startswith("run: "):
+        subprocess.run(cmd[5:], shell=True, timeout=5, stdin=subprocess.DEVNULL, capture_output=True)
+    elif cmd:
+        raise RuntimeError(cmd.splitlines()[0])
 
 
 class TaskPage(App):
@@ -46,6 +62,7 @@ class TaskPage(App):
         Binding("f", "unpin", "Follow", show=False, priority=True),
         Binding("left", "move(-1)", "Previous stage", show=False, priority=True),
         Binding("right", "move(1)", "Next stage", show=False, priority=True),
+        Binding("a", "open_need", "Open need", show=False, priority=True),
         Binding("l", "toggle_raw", "Raw log", show=False, priority=True)]
 
     def __init__(self, fdir, n, pin=None, interval=2.0, opener=None):
@@ -73,6 +90,7 @@ class TaskPage(App):
                 b.can_focus = False
                 b.active_effect_duration = 0
                 yield b
+        yield Static("", id="need-panel")
         yield Static("", id="facts-line")
         yield DataTable(id="journal", cursor_type="row")
         yield RichLog(id="log", max_lines=tv.TAIL, wrap=True, markup=False, highlight=False)
@@ -130,6 +148,19 @@ class TaskPage(App):
         self._shown = None
         self.refresh_now()
 
+    def action_open_need(self) -> None:
+        panel = tv.need_panel(tv.load(self.fdir, self.n))
+        if panel:
+            self._open_need(panel["id"])
+
+    @work(thread=True, exclusive=False)
+    def _open_need(self, need_id: str) -> None:
+        """Run the opener (never answers): a failure is one line in tick.log."""
+        try:
+            (self.opener or default_opener)(str(self.fdir), self.n, need_id)
+        except Exception as e:  # noqa: BLE001
+            self.status.log(f"open need {need_id} failed: {e}")
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         stage = (event.button.id or "").removeprefix("stage-")
         if stage in tv.STAGES:
@@ -156,9 +187,10 @@ class TaskPage(App):
             else:
                 text = tv.stage_log(view, shown) if shown else "no log yet"
             facts = tv.stage_facts(view, shown) if shown else []
+            need = tv.need_panel(view)
         self._submit_status(view)  # agtermctl may hang: it never delays the page below
         try:
-            self.call_from_thread(self._apply, fields, shown, text, rows, facts, details)
+            self.call_from_thread(self._apply, fields, shown, text, rows, facts, details, need)
         except Exception:  # noqa: BLE001 - the app is closing
             pass
 
@@ -193,7 +225,7 @@ class TaskPage(App):
                 self._shown = None
                 self.refresh_now()
 
-    def _apply(self, fields: dict, shown, text: str, rows=(), facts=(), details=None) -> None:
+    def _apply(self, fields: dict, shown, text: str, rows=(), facts=(), details=None, need=None) -> None:
         if shown != self.stage_now:
             self.selected = None
         self.stage_now = shown
@@ -201,6 +233,15 @@ class TaskPage(App):
         self.query_one(TaskDetails).update_fields(details or {})
         for stage in tv.STAGES:
             self.query_one(f"#stage-{stage}", Button).set_class(stage == shown, "-shown")
+        panel = self.query_one("#need-panel", Static)
+        if need:
+            body = Text(f"need {need['id']} ({need['kind']}) since {need['since']}\n", style="bold")
+            body.append(need["text"])
+            for i, o in enumerate(need["options"], 1):
+                body.append(f"\n  {i}. {o}")
+            body.append("\n[a] open where it is answered", style="dim")
+            panel.update(body)
+        panel.display = bool(need)
         line = "  ·  ".join(f"{k} {v}" for k, v in facts)
         self.query_one("#facts-line", Static).update(Text(line, no_wrap=True, overflow="ellipsis"))
         self.query_one("#facts-line").display = bool(line) and not self.raw

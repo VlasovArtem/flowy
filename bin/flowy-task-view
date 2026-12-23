@@ -29,7 +29,25 @@ def parse_args(argv):
                    help="with --once, print the last lines of each stage log (default; --no-raw prints facts and journal only)")
     p.add_argument("--lines", type=_positive, default=20, help="lines per stage log with --once (default 20)")
     p.add_argument("--pin", choices=tv.STAGES, help="start with this stage's log pinned")
+    p.add_argument("--open-need", metavar="ID", help="print the command that opens this need, exit")
     return p.parse_args(argv)
+
+
+def open_need_command(fdir, n, need_id):
+    """`run: <command>` for a plan review under agterm; else the board hint and the answer command. Never answers."""
+    import shlex
+    view = tv.load(fdir, n)
+    need = next((x for x in view.state.get("needs", []) if isinstance(x, dict) and x.get("id") == need_id), None) \
+        if isinstance(view.state.get("needs"), list) else None
+    if need is None:
+        return None
+    flowy = pathlib.Path(os.path.realpath(__file__)).parent / "flowy"
+    if need.get("kind") == "plan-review":
+        r = subprocess.run([str(flowy), "doc-review"], capture_output=True, text=True, timeout=5)
+        if r.returncode == 0 and r.stdout.startswith("annotate-document"):
+            return f"run: {r.stdout.strip()} {shlex.quote(str(pathlib.Path(fdir) / 'tasks' / str(n) / '0_plan.md'))}"
+    return (f"answer need {need_id} in the board (flowy board), or: "
+            f"flowy-state {shlex.quote(str(fdir))} answer {need_id} -- <text>")
 
 
 def _root():
@@ -78,6 +96,16 @@ def main(argv=None):
     if not tv.known(tv.load(args.feature_dir, args.n)):
         print(f"flowy-task-view: unknown task {args.n} in {args.feature_dir}", file=sys.stderr)
         return 1
+    if args.open_need:
+        try:
+            cmd = open_need_command(args.feature_dir, args.n, args.open_need)
+        except (OSError, subprocess.SubprocessError) as e:
+            cmd = f"open failed: {e}"
+        if cmd is None:
+            print(f"flowy-task-view: unknown need {args.open_need}", file=sys.stderr)
+            return 1
+        print(cmd)
+        return 0
     if args.once:
         sys.stdout.write(tv.once_text(args.feature_dir, args.n, args.lines, args.raw))
         return 0
