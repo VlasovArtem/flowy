@@ -15,18 +15,33 @@ sys.path.insert(0, str(ROOT / "tui"))
 sys.path.insert(0, str(BIN))
 try:
     from textual.widgets import Button, Input, TextArea
-    from task_header import TaskHeader
+    from task_header import TaskDetails, TaskHeader
     from task_page import TaskPage
 except ImportError:
     TaskPage = None
 import flowy_task_status  # noqa: E402
 import flowy_task_view as tv  # noqa: E402
 
-STAGE_IDS = ("plan", "implementation", "validate", "review", "pr-review", "pr-fixes")
+STAGE_IDS = ("plan", "implementation", "validate", "review", "fix", "pr-review", "pr-fixes", "merged")
 
 
 def log_text(app):
     return "\n".join(strip.text for strip in app.query_one("#log").lines)
+
+
+def screen_text(app):
+    """The text of every shown log, table and static of the page (the journal or the raw log, whichever is on)."""
+    out = []
+    for w in app.query("RichLog, DataTable, Static"):
+        if not (w.display and w.visible and w.region.area):
+            continue
+        if w.__class__.__name__ == "RichLog":
+            out += [strip.text for strip in w.lines]
+        elif w.__class__.__name__ == "DataTable":
+            out += [" ".join(str(c) for c in w.get_row_at(i)) for i in range(w.row_count)]
+        else:
+            out.append(w.render().plain if hasattr(w.render(), "plain") else str(w.render()))
+    return "\n".join(out)
 
 
 def header_text(app):
@@ -103,7 +118,8 @@ class TaskPageTest(BoardCase):
             buttons = [b for b in app.query(Button) if b.id and b.id.startswith("stage-")]
             self.assertEqual([b.id for b in buttons], [f"stage-{s}" for s in STAGE_IDS])
             self.assertEqual([str(b.label) for b in buttons],
-                             ["Plan", "Implementation", "Validate", "Review", "PR review", "PR fixes"])
+                             ["Plan", "Implementation", "Validate", "Review", "Fix", "PR review", "PR fixes",
+                              "Merged"])
             self.assertEqual(active_stages(app), ["validate"])
             await pilot.press("4")  # the stage keys follow the button order (AC-27): 4 is Review
             await self.settle(pilot)
@@ -113,6 +129,101 @@ class TaskPageTest(BoardCase):
             await self.settle(pilot)
             self.assertEqual(active_stages(app), ["validate"])
             self.assertIsNone(app.pinned)
+
+    def finish(self, i, result):
+        (self.task / ".run" / "actions" / f"t1-a1-{i:016x}.0" / "result.json").write_text(json.dumps(result))
+
+    async def test_number_keys_switch_stage(self):
+        self.two_stages()
+        async with self.page().run_test(size=(120, 40)) as pilot:
+            app = pilot.app
+            await self.settle(pilot)
+            for i, stage in enumerate(STAGE_IDS, 1):
+                await pilot.press(str(i))
+                await self.settle(pilot)
+                self.assertEqual(app.pinned, stage, f"key {i}")
+                self.assertEqual(active_stages(app), [stage])
+            with self.subTest("whatever has focus"):
+                app.query_one("#log").focus()
+                await pilot.pause()
+                await pilot.press("3")
+                await self.settle(pilot)
+                self.assertEqual(app.pinned, "validate")
+                await pilot.press("2")
+                await self.settle(pilot)
+                self.assertEqual(app.pinned, "implementation")
+            with self.subTest("left and right move one stage"):
+                await pilot.press("right")
+                await self.settle(pilot)
+                self.assertEqual(app.pinned, "validate")
+                await pilot.press("right", "right")
+                await self.settle(pilot)
+                self.assertEqual(app.pinned, "fix")
+                await pilot.press("left")
+                await self.settle(pilot)
+                self.assertEqual(app.pinned, "review")
+            with self.subTest("the ends stay"):
+                await pilot.press("8")
+                await pilot.press("right")
+                await self.settle(pilot)
+                self.assertEqual(app.pinned, "merged")
+                await pilot.press("1", "left")
+                await self.settle(pilot)
+                self.assertEqual(app.pinned, "plan")
+            with self.subTest("0 and f follow"):
+                for key in ("0", "f"):
+                    await pilot.press("4")
+                    await pilot.press(key)
+                    await self.settle(pilot)
+                    self.assertIsNone(app.pinned)
+                    self.assertEqual(active_stages(app), ["validate"])
+
+    async def test_details_and_selected_step_log(self):
+        self.action(1, "check", 100, "FIRST-FAIL\n")
+        self.finish(1, {"type": "checks-failed", "data": {"failed": ["unit"]}})
+        self.action(2, "check", 200, "SECOND-PASS\n")
+        self.finish(2, {"type": "checks-passed", "data": {"result": "ok"}})
+        state = json.loads((self.fdir / "state.json").read_text())
+        state["tasks"]["1"].update(issue=99, branch="feature/x", base="main-b", attempt=1)
+        (self.fdir / "state.json").write_text(json.dumps(state))
+        async with self.page().run_test(size=(120, 40)) as pilot:
+            app = pilot.app
+            await self.settle(pilot)
+            text = app.query_one(TaskDetails).render().plain
+            for part in ("#99", "feature/x", "main-b", "attempt 1 of 1"):
+                self.assertIn(part, text)
+            app.query_one("#journal").move_cursor(row=0)
+            await self.settle(pilot)
+            await pilot.press("l")
+            await self.settle(pilot)
+            self.assertIn("FIRST-FAIL", screen_text(app))
+            self.assertNotIn("SECOND-PASS", screen_text(app))
+
+    async def test_raw_log_toggle(self):
+        self.action(1, "implement", 100, "impl line 1\nimpl line 2\n")
+        self.action(2, "check", 200, "RAW-CHECK-OUTPUT\n")
+        self.finish(2, {"type": "checks-failed", "data": {"failed": ["unit"], "sig": "test_alpha_breaks"}})
+        self.flow("check")
+        async with self.page().run_test(size=(120, 40)) as pilot:
+            app = pilot.app
+            await self.settle(pilot)
+            journal = screen_text(app)
+            self.assertIn("check", journal)  # the journal row of the step
+            self.assertIn("unit failed", journal)
+            self.assertNotIn("RAW-CHECK-OUTPUT", journal)  # the raw output is not the default view
+            await pilot.press("l")
+            await self.settle(pilot)
+            self.assertIn("RAW-CHECK-OUTPUT", screen_text(app))
+            self.assertNotIn("unit failed", screen_text(app))
+            await pilot.press("l")
+            await self.settle(pilot)
+            self.assertNotIn("RAW-CHECK-OUTPUT", screen_text(app))
+            self.assertIn("unit failed", screen_text(app))
+            with self.subTest("a pinned stage keeps the toggle"):
+                await pilot.press("2", "l")
+                await self.settle(pilot)
+                self.assertIn("impl line 2", screen_text(app))
+                self.assertNotIn("RAW-CHECK-OUTPUT", screen_text(app))
 
     async def test_pin_holds_stage(self):
         self.two_stages()

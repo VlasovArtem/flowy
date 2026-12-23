@@ -489,6 +489,8 @@ def build_spec(fdir, n, action, flow, agterm=False):
                 "cwd": cwd, "role": role, "name": _name(action)}
     spec["kind"] = kind
     spec["attempt"] = flow.get("attempt", 0)
+    if kind == "fix":  # what the fix answers: a failed check, review findings or CI (the page's Validate/Fix stage)
+        spec["source"] = action.get("source") or ("review" if action.get("issues") else "check")
     if agterm and spec.get("provider") != "openai":  # a child keeps OPENAI_API_KEY, a session does not
         spec["agterm"] = True
     if not spec["cwd"]:

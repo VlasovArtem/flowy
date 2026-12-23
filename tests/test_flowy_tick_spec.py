@@ -216,6 +216,29 @@ class SpecTest(unittest.TestCase):
         self.assertFalse((self.task / ".run" / "specs" / f"{unknown['id']}.json").exists())
         self.assertFalse((self.task / ".run" / "actions").exists())
 
+    def test_fix_spec_has_source(self):
+        cases = {
+            "check": self.agent_action("fix"),  # failures of a check
+            "review": self.agent_action("fix", failures=None, issues=[finding("reviewer-1", status="accepted")]),
+            "ci": self.agent_action("fix", source="ci", failures=["ci"]),
+        }
+        cases["review"].pop("failures")
+        for source, action in cases.items():
+            with self.subTest(source):
+                spec, loaded = self.build(action)
+                self.assertEqual(spec["source"], source)
+                self.assertEqual(loaded.get("source"), source)
+                on_disk = json.loads((self.task / ".run" / "specs" / f"{action['id']}.json").read_text())
+                self.assertEqual(on_disk["source"], source)
+        with self.subTest("written once"):
+            action = cases["check"]
+            again = self.spec_module.build_spec(self.fdir, "1", dict(action, issues=[finding("reviewer-1")]),
+                                                {"step": "fix", "round": 1, "attempt": 1})
+            self.assertEqual(again["source"], "check")
+        with self.subTest("other kinds carry none"):
+            spec, _ = self.build(self.agent_action("implement"))
+            self.assertNotIn("source", spec)
+
     def test_spec_records_kind_and_attempt(self):
         action = self.agent_action("review")
         spec = self.spec_module.build_spec(self.fdir, "1", action, {"step": "review", "round": 1, "attempt": 2})

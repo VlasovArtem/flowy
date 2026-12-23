@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from importlib.machinery import SourceFileLoader
@@ -17,7 +18,7 @@ from unittest.mock import patch
 from tests.helpers import BIN
 
 SCRIPT = BIN / "flowy-task-view"
-STAGE_NAMES = ("plan", "implementation", "validate", "review", "pr-review", "pr-fixes")
+STAGE_NAMES = ("plan", "implementation", "validate", "review", "fix", "pr-review", "pr-fixes", "merged")
 MARK = "————"
 
 
@@ -77,13 +78,14 @@ class Case(unittest.TestCase):
         flow.update(extra)
         self.state({"attempt": attempt, "flow": flow})
 
-    def action(self, aid, kind, attempt=1, started=100, log=None, ended=True):
-        """An action folder; `started` is the mtime of its claim.json (the start order); a live one has a real process."""
+    def action(self, aid, kind, attempt=1, started=100, log=None, ended=True, **extra):
+        """An action folder; `started` is the mtime of its claim.json (the start order); a live one has a real process.
+        `extra` goes into the spec (source, name)."""
         folder = self.task / ".run" / "actions" / aid
         folder.mkdir(parents=True)
         specs = self.task / ".run" / "specs"
         specs.mkdir(parents=True, exist_ok=True)
-        (specs / f"{aid}.json").write_text(json.dumps({"kind": kind, "attempt": attempt}))
+        (specs / f"{aid}.json").write_text(json.dumps({"kind": kind, "attempt": attempt, **extra}))
         claim = folder / "claim.json"
         claim.write_text("{}")
         os.utime(claim, (started, started))
@@ -114,6 +116,32 @@ class Case(unittest.TestCase):
 
     def text(self, stage, lines=200):
         return self.view.stage_log(self.loaded(), stage, lines)
+
+    T0 = 1_700_000_000
+
+    def finish(self, aid, result=None, code=0, took=None, session=None):
+        """result.json / exit (mtime = start + took) of an action; a cost file `session` is linked to it."""
+        folder = self.task / ".run" / "actions" / aid
+        if result is not None:
+            (folder / "result.json").write_text(json.dumps(result))
+        if code is not None:
+            (folder / "exit").write_text(f"{code}\n")
+            if took is not None:
+                start = (folder / "claim.json").stat().st_mtime
+                os.utime(folder / "exit", (start + took, start + took))
+        if session:
+            (folder / "session.json").write_text(json.dumps({"session_id": session, "id": session}))
+            with open(self.task / ".run" / "sessions.jsonl", "a") as f:
+                f.write(json.dumps({"spawn": aid, "step": "x", "session_id": session}) + "\n")
+
+    def cost_for(self, session, usd):
+        d = self.task / "cost"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"{session}.json").write_text(json.dumps(
+            {"step": "implement", "session_id": session, "models": {"m": {"input": 10, "output": 5, "usd": usd}}}))
+
+    def rows(self, stage):
+        return self.view.journal(self.loaded(), stage)
 
 
 class HeaderTest(Case):
@@ -197,6 +225,77 @@ class StageTest(Case):
             stages = {a.id: a.stage for a in self.view.actions(self.loaded())}
             self.assertEqual([stages[i] for i in ids], ["validate", "validate", "pr-fixes", "pr-fixes", "pr-fixes"])
             self.assertEqual(stages[later], "validate")
+
+    def test_review_stage_only_review_actions(self):
+        impl, rev, ver, dec = (real_id(1, d * 16) for d in "abcd")
+        self.action(impl, "implement", started=100, log="IMPLEMENT-NOISE\n" * 500)
+        self.action(rev, "review", started=200, log="review text\n", name="reviewer")
+        self.action(ver, "verify", started=300, log="verify text\n")
+        self.action(dec, "decider", started=400, log="decider text\n")
+        for step, ids in (("review", [rev]), ("verify", [ver]), ("implement", [impl])):
+            with self.subTest(f"flow {step}"):
+                self.flow(step, open_ids=ids)
+                rows = self.rows("review")
+                self.assertEqual([r["step"].split()[0] for r in rows], ["review", "verify", "decider"])
+                for text in (self.text("review"), self.view.stage_log(self.loaded(), "review", 200, follow=False)):
+                    self.assertNotIn("IMPLEMENT-NOISE", text)
+                    self.assertIn("review text", text)
+                    self.assertIn("verify text", text)
+        with self.subTest("implementation keeps its own"):
+            self.assertEqual([r["step"].split()[0] for r in self.rows("implementation")], ["implement"])
+        with self.subTest("review stage without review actions"):
+            shutil.rmtree(self.task / ".run" / "actions" / rev)
+            shutil.rmtree(self.task / ".run" / "actions" / ver)
+            shutil.rmtree(self.task / ".run" / "actions" / dec)
+            self.assertEqual(self.rows("review"), [])
+            self.assertNotIn("IMPLEMENT-NOISE", self.text("review"))
+
+    def test_fix_stage_mapping(self):
+        check_fix, review_fix, ci_fix = (real_id(1, d * 16) for d in "abc")
+        self.action(check_fix, "fix", started=100, log="a\n", source="check")
+        self.action(review_fix, "fix", started=200, log="b\n", source="review")
+        self.action(ci_fix, "fix", started=300, log="c\n", source="ci")
+        self.flow("review")
+        stages = {a.id: a.stage for a in self.view.actions(self.loaded())}
+        self.assertEqual(stages[check_fix], "validate")
+        self.assertEqual(stages[review_fix], "fix")
+        self.assertEqual(stages[ci_fix], "validate")
+        self.assertEqual([r["step"].split()[0] for r in self.rows("fix")], ["fix"])
+        self.assertIn("b", self.text("fix"))
+        with self.subTest("a fix without a source stays in validate"):
+            old = real_id(1, "d" * 16)
+            self.action(old, "fix", started=400, log="d\n")
+            self.assertEqual({a.id: a.stage for a in self.view.actions(self.loaded())}[old], "validate")
+        with self.subTest("a review fix after a pr-fix is a PR fix"):
+            pr_fix, later = real_id(1, "e" * 16), real_id(1, "f" * 16)
+            self.action(pr_fix, "pr-fix", started=500, log="p\n")
+            self.action(later, "fix", started=600, log="q\n", source="review")
+            self.assertEqual({a.id: a.stage for a in self.view.actions(self.loaded())}[later], "pr-fixes")
+
+        with self.subTest("no findings: the Fix stage is skipped"):
+            shutil.rmtree(self.task / ".run")
+            rev = real_id(1, "a" * 16)
+            self.action(rev, "review", started=100, log="r\n", name="reviewer")
+            self.finish(rev, {"type": "review-done", "data": {"findings": []}})
+            self.flow("ship")
+            facts = " ".join(f"{k} {v}" for k, v in self.view.stage_facts(self.loaded(), "fix"))
+            self.assertIn("skipped: review had no findings", facts)
+            self.assertEqual(self.rows("fix"), [])
+            fx = real_id(1, "b" * 16)
+            self.action(fx, "fix", started=200, log="f\n", source="review")
+            facts = " ".join(f"{k} {v}" for k, v in self.view.stage_facts(self.loaded(), "fix"))
+            self.assertNotIn("skipped", facts)
+
+    def test_stage_order_and_merged(self):
+        self.assertEqual(self.view.STAGES, ("plan", "implementation", "validate", "review", "fix", "pr-review",
+                                            "pr-fixes", "merged"))
+        self.assertEqual([self.view.LABELS[s] for s in self.view.STAGES],
+                         ["Plan", "Implementation", "Validate", "Review", "Fix", "PR review", "PR fixes", "Merged"])
+        self.action(real_id(1, "a" * 16), "check", started=100, log="c\n")
+        self.state({"stage": "merged", "attempt": 1, "pr": 7, "flow": {"attempt": 1, "step": "done", "open": []}})
+        self.assertEqual(self.view.active_stage(self.loaded()), "merged")
+        self.state({"stage": "pr-review", "attempt": 1, "pr": 7, "flow": {"attempt": 1, "step": "done", "open": []}})
+        self.assertEqual(self.view.active_stage(self.loaded()), "validate")  # not merged: the last action decides
 
 
 class LogTest(Case):
@@ -311,6 +410,145 @@ class LogTest(Case):
         self.assertIn("c3", out)
         self.assertEqual(self.snapshot(), before)
 
+    def test_journal_rows(self):
+        impl, c1, fx, c2, c3 = (real_id(1, d * 16) for d in "abcde")
+        t0 = self.T0
+        self.action(impl, "implement", started=t0, log="i\n")
+        self.finish(impl, {"type": "implemented", "data": {}}, took=240, session="s-impl")
+        self.cost_for("s-impl", 0.12)
+        self.action(c1, "check", started=t0 + 300, log="c\n", name="unit")
+        self.finish(c1, {"type": "checks-failed", "data": {"failed": ["unit"], "sig": "test_alpha_breaks"}}, took=20)
+        self.action(fx, "fix", started=t0 + 400, log="f\n", source="check")
+        self.finish(fx, {"type": "fixed", "data": {}}, took=65)
+        self.action(c2, "check", started=t0 + 500, log="c\n", name="unit")
+        self.finish(c2, {"type": "checks-passed", "data": {"result": "ok"}}, took=15)
+        self.action(c3, "check", started=t0 + 600, log="c\n", ended=False, name="lint")
+        self.flow("check", open_ids=[c3])
+        with self.subTest("implementation"):
+            (row,) = self.rows("implementation")
+            self.assertIn("implement", row["step"])
+            self.assertEqual(row["status"], "ok")
+            self.assertEqual(row["start"], time.strftime("%H:%M", time.localtime(t0)))
+            self.assertEqual(row["duration"], "4m00s")
+            self.assertEqual(row["cost"], "$0.12")
+            self.assertEqual(row["attempt"], 1)
+        with self.subTest("validate"):
+            rows = self.rows("validate")
+            self.assertEqual([r["status"] for r in rows], ["failed", "ok", "ok", "running"])
+            self.assertEqual([r["step"].split()[0] for r in rows], ["check", "fix", "check", "check"])
+            self.assertIn("unit failed", rows[0]["outcome"])
+            self.assertIn("test_alpha_breaks", rows[0]["outcome"])
+            self.assertEqual(rows[0]["duration"], "0m20s")
+            self.assertEqual(rows[1]["duration"], "1m05s")
+            self.assertEqual(rows[0]["cost"], "-")  # no cost file for the action
+            self.assertTrue(all(r["attempt"] == 1 for r in rows))
+
+    def test_journal_missing_files(self):
+        half, bare = real_id(1, "a" * 16), real_id(1, "b" * 16)
+        self.action(half, "check", started=self.T0, log=None, ended=False)  # claimed, nothing written yet
+        folder = self.task / ".run" / "actions" / bare  # a folder with no claim, spec, result or exit
+        folder.mkdir(parents=True)
+        self.flow("check", open_ids=[half])
+        before = self.snapshot()
+        rows = self.rows("validate")
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "running")
+        for key in ("duration", "cost", "outcome"):
+            self.assertEqual(rows[0][key], "-", key)
+        with self.subTest("garbage result.json"):
+            (self.task / ".run" / "actions" / half / "result.json").write_text("{not json")
+            (self.task / ".run" / "actions" / half / "exit").write_text("junk\n")
+            rows = self.rows("validate")
+            self.assertEqual(len(rows), 1)
+            self.assertIn(rows[0]["status"], ("failed", "?", "running"))
+            self.assertEqual(rows[0]["outcome"], "-")
+        with self.subTest("no state"):
+            (self.fdir / "state.json").unlink()
+            self.assertIsInstance(self.rows("validate"), list)
+
+    def test_stage_facts(self):
+        impl, c1, rev, ver, fx, pf = (real_id(1, d * 16) for d in "abcdef")
+        self.action(impl, "implement", started=100, log="i\n")
+        self.action(c1, "check", started=200, log="c\n", name="unit")
+        self.finish(c1, {"type": "checks-failed", "data": {"failed": ["unit"], "sig": "test_beta"}})
+        self.action(rev, "review", started=300, log="r\n", name="reviewer")
+        self.finish(rev, {"type": "review-done", "data": {"findings": [
+            {"id": "reviewer-1", "severity": "major", "text": "a"}, {"id": "reviewer-2", "severity": "major", "text": "b"}]}})
+        self.action(ver, "verify", started=400, log="v\n")
+        self.action(fx, "fix", started=500, log="f\n", source="review")
+        self.action(pf, "pr-fix", started=600, log="p\n")
+        self.state({"stage": "merged", "attempt": 1, "pr": 12, "issue": 99, "branch": "feature/x", "base": "main-base",
+                    "updated": "2026-12-20T10:00:00",
+                    "flow": {"attempt": 1, "step": "done", "open": [], "round": 2, "fixes": 1}})
+        view = self.loaded()
+
+        def facts(stage):
+            out = self.view.stage_facts(view, stage)
+            self.assertTrue(all(isinstance(f, tuple) and len(f) == 2 for f in out), out)
+            return " | ".join(f"{k}: {v}" for k, v in out)
+
+        self.assertIn("feature/x", facts("implementation"))
+        self.assertIn("main-base", facts("implementation"))
+        validate = facts("validate")
+        self.assertIn("test_beta", validate)
+        self.assertIn("unit", validate)
+        self.assertRegex(validate, r"2")  # rounds
+        self.assertRegex(validate, r"\b1\b")  # fixes
+        review = facts("review")
+        self.assertIn("reviewer", review)
+        self.assertRegex(review, r"major\D*2|2\D*major")
+        self.assertIn("12", facts("pr-review"))
+        self.assertTrue(facts("pr-fixes"))
+        self.assertIn("2026-12-20", facts("merged"))
+        self.assertEqual(self.view.stage_facts(view, "plan"), self.view.stage_facts(view, "plan"))  # never raises
+        with self.subTest("no state"):
+            (self.fdir / "state.json").unlink()
+            for stage in self.view.STAGES:
+                self.assertIsInstance(self.view.stage_facts(self.loaded(), stage), list)
+
+    def test_journal_groups_attempts(self):
+        a1, a2, a3 = (real_id(att, d * 16) for att, d in ((1, "a"), (2, "b"), (2, "c")))
+        self.action(a1, "check", attempt=1, started=100, log="x\n", name="unit")
+        self.finish(a1, {"type": "checks-failed", "data": {"failed": ["unit"]}})
+        self.action(a2, "check", attempt=2, started=300, log="y\n", name="unit")
+        self.finish(a2, {"type": "checks-passed", "data": {"result": "ok"}})
+        self.action(a3, "fix", attempt=2, started=200, log="z\n", source="check")  # started before a2, still attempt 2
+        self.state({"stage": "implementation", "attempt": 2, "flow": {"attempt": 2, "step": "review", "open": []}})
+        rows = self.rows("validate")
+        self.assertEqual([r["attempt"] for r in rows], [1, 2, 2])
+        self.assertEqual([r["step"].split()[0] for r in rows[1:]], ["fix", "check"])
+        out = self.view.once_text(self.fdir, 1, 20)
+        self.assertIn("attempt: 2 of 2", out)
+        self.assertIn("attempt 2", out.replace("attempt: 2 of 2", ""))  # the group line of the journal
+
+    def test_journal_cost_by_spawn_and_result_status(self):
+        a, b, c = (real_id(1, d * 16) for d in "abc")
+        self.action(a, "implement", started=100, log="x\n")
+        (self.task / ".run" / "actions" / a / "claim.json").write_text(json.dumps({"spawn": f"implement-feat-{a}"}))
+        self.cost_for("sess-1", 0.12)
+        rec = json.loads((self.task / "cost" / "sess-1.json").read_text())
+        (self.task / "cost" / "sess-1.json").write_text(json.dumps({**rec, "spawn": f"implement-feat-{a}"}))
+        self.action(b, "red", started=200, log="y\n")
+        self.finish(b, {"type": "red-invalid", "data": {}})  # exit 0, but the flow sends the task back
+        self.action(c, "check", started=300, log="z\n", name="unit")  # exit 0 without a result
+        self.state({"stage": "implementation", "attempt": 1, "flow": {"attempt": 1, "step": "review", "open": []}})
+        rows = {r["id"]: r for r in self.rows("implementation") + self.rows("validate")}
+        self.assertEqual(rows[a]["cost"], "$0.12")
+        self.assertEqual(rows[b]["status"], "failed")
+        self.assertNotEqual(rows[c]["status"], "ok")
+
+    def test_issues_fixed_needs_evidence(self):
+        v, f = real_id(1, "a" * 16), real_id(1, "b" * 16)
+        self.action(v, "verify", started=100, log="v\n")
+        self.finish(v, {"type": "verified", "data": {"verdicts": [
+            {"id": "r-1", "verdict": "CONFIRMED"}, {"id": "r-2", "verdict": "CONFIRMED"}]}})
+        self.action(f, "fix", started=200, ended=False, source="review")
+        self.state({"stage": "implementation", "attempt": 1, "flow": {"attempt": 1, "step": "fix", "open": []}})
+        self.assertIn(("issues fixed", "-"), self.view.stage_facts(self.loaded(), "fix"))
+        (self.task / ".run" / "actions" / f / "exit").write_text("0\n")
+        self.finish(f, {"type": "fixed", "data": {"unresolved": ["r-2"]}})
+        self.assertIn(("issues fixed", "1"), self.view.stage_facts(self.loaded(), "fix"))
 
 
 class FindingsTest(Case):

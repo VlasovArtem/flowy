@@ -30,7 +30,7 @@ from flowy_actions import (ActionError, action_dir, action_folders, boot_id, cla
                            write_atomic, write_session)
 
 ADAPTERS = BIN.parent / "adapters" / "agents"
-COMMON_KEYS = {"cwd", "grace", "role", "name", "agterm", "kind", "attempt"}
+COMMON_KEYS = {"cwd", "grace", "role", "name", "agterm", "kind", "attempt", "source"}
 PROVIDER_KEYS = {"provider", "model", "effort", "brief", "allow"}
 NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,60}")
 POLL = 0.02 if os.environ.get("FLOWY_TEST") == "1" else 0.2  # tests only: a finished command is seen sooner
@@ -67,6 +67,7 @@ def load_spec(path):
     need(isinstance(spec.setdefault("agterm", False), bool), "agterm: not a boolean")
     need("kind" not in spec or isinstance(spec["kind"], str) and NAME_RE.fullmatch(spec["kind"]),
          "kind: use 1-60 of A-Za-z0-9._-")
+    need(isinstance(spec.get("source", ""), str), "source: not a string")
     need("attempt" not in spec or type(spec["attempt"]) is int and spec["attempt"] >= 0,
          "attempt: not an integer of 0 or more")
     cwd = spec.setdefault("cwd", os.getcwd())
