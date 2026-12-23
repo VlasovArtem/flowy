@@ -123,6 +123,25 @@ RAISED: two paths
         rc, out = self.analyze()
         self.assertEqual([x for x in out if "base" in x], [], out)
 
+    def test_plan_base_missing_prints_failure_not_crash(self):
+        write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": "todo", "base": "epic/x"}}}))
+        write(self.feat, "tasks/1/0_plan.md", TASK.replace("base: main\n", ""))
+        rc, out = self.analyze()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAIL task 1: frontmatter 'base' is empty", out)
+        self.assertTrue(any(x.startswith("FAIL analyze") or x.startswith("FAIL") for x in out), out)
+
+    def test_plan_base_quoted_and_explicit_stack_mismatch(self):
+        write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": "todo", "base": "main"}}}))
+        write(self.feat, "tasks/1/0_plan.md", TASK.replace("base: main", 'base: "main"'))
+        rc, out = self.analyze()
+        self.assertEqual([x for x in out if x.startswith("WARN") and "base" in x], [], out)
+        state = {"branch": "epic/demo", "tasks": {"1": {"stage": "todo", "base": "epic/demo"}}}
+        write(self.feat, "state.json", json.dumps(state))
+        write(self.feat, "tasks/1/0_plan.md", TASK.replace("base: main", "base: feature/dep"))
+        rc, out = self.analyze()
+        self.assertEqual(len([x for x in out if x.startswith("WARN task 1:") and "base" in x]), 1, out)
+
     def test_dependency_cycle_fails(self):
         plan = PLAN.replace("| 1 | one | - |", "| 1 | one | 2 |").replace(
             "| 1 | one | 2 | main | fast | b1 |", "| 1 | one | 2 | main | fast | b1 |\n| 2 | two | 1 | main | fast | b2 |")

@@ -73,6 +73,18 @@ def workspace_yaml(feat):
     return path if path.is_file() else None
 
 
+def git_base_of(path):
+    """git.base of the workspace flowy.yaml, "main" when absent or unreadable."""
+    if path is None or not pathlib.Path(path).is_file():
+        return "main"
+    try:
+        git = load_yaml_json(pathlib.Path(path)).get("git")
+    except (YamlLoadError, OSError, AttributeError):
+        return "main"
+    base = git.get("base") if isinstance(git, dict) else None
+    return base if isinstance(base, str) and base else "main"
+
+
 def load_rules(path):
     """(rules, errors) of analyze.rules in the workspace flowy.yaml; never raises on bad config."""
     if path is None or not pathlib.Path(path).is_file():
@@ -366,6 +378,7 @@ def main():
     feat_branch = feat_state.get("branch")
 
     rules, rule_errors = load_rules(workspace_yaml(feat))
+    git_base = git_base_of(workspace_yaml(feat))
     for e in rule_errors:
         fail(f"flowy.yaml {e}" if e.startswith("analyze") else e)
 
@@ -393,8 +406,9 @@ def main():
         rows, errors = parse_scope(text)
         if is_open:
             sbase = task_states.get(n, {}).get("base")
-            if sbase and sbase != fm["base"] and sbase != feat_branch:
-                warn(f"task {n}: plan base '{fm['base']}' differs from state.json base '{sbase}'")
+            pbase = fm.get("base", "").strip("\"'")
+            if pbase and sbase and sbase != pbase and not (sbase == feat_branch and pbase == git_base):
+                warn(f"task {n}: plan base '{pbase}' differs from state.json base '{sbase}'")
             for _id, _need, level, msg in rule_findings(rows, rules):
                 (fail if level == "fail" else warn)(f"task {n}: {msg}")
             for e in errors:
