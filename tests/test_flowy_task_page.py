@@ -425,6 +425,66 @@ class TaskPageTest(BoardCase):
         self.assertEqual((pathlib.Path(fdir), int(n), need_id), (self.fdir, 1, "q-1-1"))
         self.assertEqual(self.snapshot(), before)  # the page wrote no answer and no file
 
+    def run_default_opener(self, stdout, returncode=0):
+        import task_page
+        done = mock.Mock(returncode=returncode, stdout=stdout, stderr="")
+        with mock.patch.object(task_page.subprocess, "run", return_value=done):
+            return task_page.default_opener(self.fdir, 1, "q-1-1")
+
+    def test_default_opener_returns_board_hint(self):
+        self.assertEqual(self.run_default_opener("answer need q-1-1 in the board"), "answer need q-1-1 in the board")
+
+    def test_default_opener_nonzero_exit_is_one_line_error(self):
+        import task_page
+        with mock.patch.object(task_page, "LAUNCH_WAIT", 5):
+            with self.assertRaises(RuntimeError) as cm:
+                self.run_default_opener("run: sh -c 'echo boom >&2; exit 3'")
+        self.assertEqual(str(cm.exception), "exit 3: boom")
+
+    def test_default_opener_command_not_found_raises(self):
+        with self.assertRaises(OSError):
+            self.run_default_opener("run: /nonexistent/flowy-webrev review x")
+
+    def test_default_opener_running_tool_is_success(self):
+        import task_page
+        with mock.patch.object(task_page, "LAUNCH_WAIT", 0.2):
+            self.assertIsNone(self.run_default_opener("run: sleep 1"))
+
+    def test_default_opener_passes_id_as_one_option(self):
+        import task_page
+        done = mock.Mock(returncode=0, stdout="hint", stderr="")
+        with mock.patch.object(task_page.subprocess, "run", return_value=done) as run:
+            task_page.default_opener(self.fdir, 1, "-question")
+        self.assertIn("--open-need=-question", run.call_args[0][0])
+
+    async def test_opener_failure_goes_to_tick_log(self):
+        self.two_stages()
+        self.set_need()
+
+        def boom(*a):
+            raise RuntimeError("exit 3: boom")
+
+        async with self.page(opener=boom).run_test(size=(120, 40)) as pilot:
+            await self.settle(pilot)
+            await pilot.press("a")
+            for _ in range(50):
+                if (self.task / ".run" / "tick.log").exists():
+                    break
+                await pilot.pause(0.05)
+        self.assertIn("open need q-1-1 failed: exit 3: boom", (self.task / ".run" / "tick.log").read_text())
+
+    async def test_opener_hint_is_shown_on_the_page(self):
+        self.two_stages()
+        self.set_need()
+        async with self.page(opener=lambda *a: "answer need q-1-1 in the board").run_test(size=(120, 40)) as pilot:
+            await self.settle(pilot)
+            await pilot.press("a")
+            for _ in range(50):
+                if pilot.app._notifications:
+                    break
+                await pilot.pause(0.05)
+            self.assertIn("answer need q-1-1", " ".join(n.message for n in pilot.app._notifications))
+
     async def test_narrow_header_shows_attempt(self):
         self.two_stages()
         async with self.page().run_test(size=(60, 30)) as pilot:

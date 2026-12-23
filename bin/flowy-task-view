@@ -8,6 +8,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import flowy_task_view as tv  # noqa: E402
@@ -33,19 +34,34 @@ def parse_args(argv):
     return p.parse_args(argv)
 
 
+def _review_script():
+    """The annotate-document entry point (<dir>/scripts/webrev.py) when `flowy doc-review` names its directory."""
+    flowy = pathlib.Path(os.path.realpath(__file__)).parent / "flowy"
+    r = subprocess.run([str(flowy), "doc-review"], capture_output=True, text=True, timeout=5)
+    head, _, directory = r.stdout.strip().partition(" ")
+    if r.returncode != 0 or head != "annotate-document" or not directory:
+        return None
+    script = pathlib.Path(directory) / "scripts" / "webrev.py"
+    return script if os.access(script, os.X_OK) else None
+
+
 def open_need_command(fdir, n, need_id):
-    """`run: <command>` for a plan review under agterm; else the board hint and the answer command. Never answers."""
+    """`run: <argv, shell-quoted>` for a plan review of this task under agterm (annotate-document's webrev.py, as the
+    board runs it); else the board hint and the answer command (no board command takes a need id: known limit). The
+    feature's approve-plan need has no task, so it is reviewed in the board. Never answers."""
     import shlex
     view = tv.load(fdir, n)
-    need = next((x for x in view.state.get("needs", []) if isinstance(x, dict) and x.get("id") == need_id), None) \
-        if isinstance(view.state.get("needs"), list) else None
+    needs = view.state.get("needs")
+    need = next((x for x in needs if isinstance(x, dict) and x.get("id") == need_id), None) \
+        if isinstance(needs, list) else None
     if need is None:
         return None
-    flowy = pathlib.Path(os.path.realpath(__file__)).parent / "flowy"
-    if need.get("kind") == "plan-review":
-        r = subprocess.run([str(flowy), "doc-review"], capture_output=True, text=True, timeout=5)
-        if r.returncode == 0 and r.stdout.startswith("annotate-document"):
-            return f"run: {r.stdout.strip()} {shlex.quote(str(pathlib.Path(fdir) / 'tasks' / str(n) / '0_plan.md'))}"
+    if need.get("kind") == "plan-review" and str(need.get("task")) == str(n):
+        script = _review_script()
+        if script is not None:
+            out = os.path.join(tempfile.mkdtemp(prefix="flowy-task-view-"), "result")
+            return "run: " + shlex.join([str(script), "review", str(pathlib.Path(fdir) / "tasks" / str(n) / "0_plan.md"),
+                                         "--output", out, "--title", f"need {need_id}"])
     return (f"answer need {need_id} in the board (flowy board), or: "
             f"flowy-state {shlex.quote(str(fdir))} answer {need_id} -- <text>")
 

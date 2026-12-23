@@ -5,6 +5,7 @@ calls no flowy-msg. The pin lives in memory only."""
 from __future__ import annotations
 
 import pathlib
+import shlex
 import signal
 import subprocess
 import sys
@@ -38,18 +39,33 @@ PAGE_CSS = """
 """
 
 
+LAUNCH_WAIT = 1.5  # an opened tool that exits nonzero within this time is a failure; one still running is the review
+
+
 def default_opener(fdir, n, need_id):
-    """Ask flowy-task-view which command opens the need and run it; the opened tool answers, not the page."""
+    """Ask flowy-task-view which command opens the need and start it; the opened tool answers, not the page.
+
+    Returns None when a tool was started, else the text to show (the board hint). Raises RuntimeError with one line."""
     script = pathlib.Path(__file__).resolve().parent.parent / "bin" / "flowy-task-view"
-    r = subprocess.run([sys.executable, str(script), str(fdir), str(n), "--open-need", need_id],
+    r = subprocess.run([sys.executable, str(script), str(fdir), str(n), f"--open-need={need_id}"],
                        capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
     if r.returncode != 0:
-        raise RuntimeError((r.stderr or r.stdout).strip().splitlines()[-1:] or "open-need failed")
+        lines = (r.stderr or r.stdout).strip().splitlines()
+        raise RuntimeError(lines[-1] if lines else "open-need failed")
     cmd = r.stdout.strip()
-    if cmd.startswith("run: "):
-        subprocess.run(cmd[5:], shell=True, timeout=5, stdin=subprocess.DEVNULL, capture_output=True)
-    elif cmd:
-        raise RuntimeError(cmd.splitlines()[0])
+    if not cmd.startswith("run: "):
+        return cmd or None
+    proc = subprocess.Popen(shlex.split(cmd[5:]), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        err = proc.communicate(timeout=LAUNCH_WAIT)[1]
+    except subprocess.TimeoutExpired:  # the interactive review is running: reap it in the background
+        threading.Thread(target=proc.communicate, daemon=True).start()
+        return None
+    if proc.returncode != 0:
+        lines = (err or "").strip().splitlines()
+        raise RuntimeError(f"exit {proc.returncode}: {lines[-1]}" if lines else f"exit {proc.returncode}")
+    return None
 
 
 class TaskPage(App):
@@ -157,9 +173,15 @@ class TaskPage(App):
     def _open_need(self, need_id: str) -> None:
         """Run the opener (never answers): a failure is one line in tick.log."""
         try:
-            (self.opener or default_opener)(str(self.fdir), self.n, need_id)
+            hint = (self.opener or default_opener)(str(self.fdir), self.n, need_id)
         except Exception as e:  # noqa: BLE001
             self.status.log(f"open need {need_id} failed: {e}")
+            return
+        if hint:  # no tool to open: show how to answer it
+            try:
+                self.call_from_thread(self.notify, str(hint), timeout=20)
+            except Exception:  # noqa: BLE001 - the app is closing
+                pass
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         stage = (event.button.id or "").removeprefix("stage-")

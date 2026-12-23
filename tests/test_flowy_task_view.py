@@ -687,3 +687,56 @@ class CliTest(Case):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OpenNeedTest(Case):
+    def setUp(self):
+        super().setUp()
+        self.script = load_script()
+
+    def need(self, **kw):
+        self.state(needs=[{"id": "n-1", "task": 1, "text": "t", **kw}])
+
+    def test_plan_review_runs_webrev_as_an_argument_list(self):
+        self.need(kind="plan-review")
+        webrev = self.root / "scripts" / "webrev.py"
+        with patch.object(self.script, "_review_script", return_value=webrev):
+            cmd = self.script.open_need_command(self.fdir, 1, "n-1")
+        import shlex
+        argv = shlex.split(cmd.removeprefix("run: "))
+        self.assertTrue(cmd.startswith("run: "))
+        self.assertEqual(argv[:3], [str(webrev), "review", str(self.fdir / "tasks" / "1" / "0_plan.md")])
+        self.assertNotIn("annotate-document", cmd)
+
+    def test_question_gives_board_hint_with_answer_command(self):
+        self.need()
+        cmd = self.script.open_need_command(self.fdir, 1, "n-1")
+        self.assertFalse(cmd.startswith("run: "))
+        self.assertIn("answer n-1 -- <text>", cmd)
+
+    def test_plan_review_without_recipe_gives_hint(self):
+        self.need(kind="plan-review")
+        with patch.object(self.script, "_review_script", return_value=None):
+            self.assertIn("flowy board", self.script.open_need_command(self.fdir, 1, "n-1"))
+
+    def test_feature_approve_plan_goes_to_the_board(self):
+        self.state(needs=[{"id": "approve-plan", "task": None, "kind": "plan-review", "text": "t"}])
+        with patch.object(self.script, "_review_script", return_value=self.root / "w.py"):
+            self.assertIn("flowy board", self.script.open_need_command(self.fdir, 1, "approve-plan"))
+
+    def test_unknown_need_exits_1(self):
+        self.need()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = self.script.main([str(self.fdir), "1", "--open-need=nope"])
+        self.assertEqual(rc, 1)
+        self.assertIn("unknown need", err.getvalue())
+
+    def test_option_like_id_is_accepted_as_one_argument(self):
+        self.need(id="-question")
+        self.state(needs=[{"id": "-question", "task": 1, "text": "t"}])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = self.script.main([str(self.fdir), "1", "--open-need=-question"])
+        self.assertEqual(rc, 0)
+        self.assertIn("-question", out.getvalue())
