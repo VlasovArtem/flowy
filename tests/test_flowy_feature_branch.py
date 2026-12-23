@@ -12,7 +12,8 @@ EPIC = "epic/demo"
 # these set up their own task count; every other test gets the three tasks a feature branch needs
 OWN_TASKS = {"test_three_tasks_create_feature_branch", "test_two_tasks_keep_base",
              "test_recorded_branch_kept_below_threshold",
-             "test_started_task_keeps_base_when_third_task_added"}
+             "test_started_task_keeps_base_when_third_task_added",
+             "test_dependent_task_keeps_base_below_threshold"}
 
 
 @unittest.skipUnless(HAS_YQ, "yq is required to read flowy.yaml")
@@ -218,12 +219,36 @@ class FeatureBranchTest(GitFixtureMixin, unittest.TestCase):
         self.assertIsNone(self.origin_ref(EPIC))
         self.assertNotIn("branch", self.feature_state())
 
-    def test_dependency_wins_when_plan_base_is_git_base(self):
+    def test_dependent_task_bases_on_feature_branch(self):
+        self.commit_and_push(EPIC, "dep.txt")
         self.state("task", "2", "stage=todo")
+        self.state("task", "3", "depends=2")
+        self.assert_branch_ok(self.run_branch(), EPIC)
+        self.assertEqual(self.task_state()["base"], EPIC)
+        self.assertEqual(self.feature_state().get("branch"), EPIC)
+        self.assertEqual(self.sha(BRANCH), self.origin_ref(EPIC))
+        self.assertEqual(git(self.repo, "merge-base", "--is-ancestor", self.origin_ref(EPIC), BRANCH,
+                             check=False).returncode, 0)
+        self.assertIn("dep.txt", git(self.repo, "ls-tree", "--name-only", BRANCH).stdout.split())
+
+    def test_dependent_task_keeps_base_below_threshold(self):
+        self.register("2", "3")
         self.state("task", "3", "depends=2")
         self.assert_branch_ok(self.run_branch(), "main")
         self.assertEqual(self.task_state()["base"], "main")
         self.assertIsNone(self.origin_ref(EPIC))
+        self.assertNotIn("branch", self.feature_state())
+
+    def test_worktree_ensures_feature_branch_for_dependent_task(self):
+        self.state("task", "2", "stage=todo")
+        self.state("task", "3", "depends=2")
+        code, out, err = self.run_worktree()
+        self.assertEqual(code, 0, out + err)
+        path = out.strip().splitlines()[-1]
+        self.assertIsNotNone(self.origin_ref(EPIC))
+        self.assertEqual(self.feature_state().get("branch"), EPIC)
+        self.assertEqual(git(path, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip(), BRANCH)
+        self.assertEqual(git(path, "merge-base", "--is-ancestor", f"origin/{EPIC}", "HEAD", check=False).returncode, 0)
 
     def test_in_flight_feature_gets_no_feature_branch(self):
         self.state("task", "2", "stage=implementation", "branch=feature/demo/2-x")

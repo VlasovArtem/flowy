@@ -56,8 +56,8 @@ again once the lock is held.
 
 branch, worktree, gate, ship and commit without --base take the base from state.json, else the plan's Tasks table,
 else the task plan, else git.base (gate, ship and commit fall back to main).
-Feature branch (the feature-branch ADR): on a GitHub repo, a task without depends whose base is git.base uses
-epic/<feature> instead. branch and worktree create it on origin from origin/<git.base>, or reuse it when it shares
+Feature branch (the feature-branch ADR): on a GitHub repo, every task (also with depends) whose base is git.base uses
+epic/<feature> instead; an explicit other base (a stacked dependency branch) stays. branch and worktree create it on origin from origin/<git.base>, or reuse it when it shares
 history with origin/<git.base>, and record it with `flowy-state feature`; a feature with fewer than 3 non-closed
 tasks, or with tasks already started, and no recorded feature branch keeps git.base. BRANCH-BLOCKED reasons: `feature branch not based`, `feature branch push
 failed`, `feature branch not recorded`, `git ls-remote failed`. ship, gate and commit use the recorded branch and
@@ -328,8 +328,8 @@ def feature_branch_name(ctx):
 
 
 def uses_feature_branch(ctx):
-    """Only tasks without a dependency, on a GitHub repo, are based on the feature branch (the feature-branch ADR)."""
-    return bool(ctx["state"].get("github_repo") and not ctx["task_state"].get("depends") and ctx["repo_dir"].is_dir())
+    """Every task (also a dependent one) on a GitHub repo is based on the feature branch (the feature-branch ADR)."""
+    return bool(ctx["state"].get("github_repo") and ctx["repo_dir"].is_dir())
 
 
 def effective_base(ctx, prefix, base, strict=True):

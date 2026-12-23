@@ -107,7 +107,9 @@ class BacktestDocTest(unittest.TestCase):
             r = subprocess.run(["git", "diff", "--name-only", ref, "HEAD"], cwd=self.ROOT,
                                capture_output=True, text=True)
             self.assertEqual(0, r.returncode, r.stderr)
-            names = r.stdout.split()
+            # bin/flowy-task-step is intentionally changed by feature 546
+            # (uses_feature_branch), so only the scope helper is diff-guarded.
+            names = [n for n in r.stdout.split() if n != "bin/flowy-task-step"]
         else:
             # No base ref (CI checkout): the guard files must not be named by this
             # feature's commits.

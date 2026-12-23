@@ -11,6 +11,8 @@ ADR 0029 creates `epic/<feature>` for every GitHub feature with an independent t
 ## Decision
 We will create the feature branch only when the feature has 3 or more non-closed registered tasks at the time the first branch is made; a recorded feature branch is kept whatever the count becomes. `flowy-state sync` will run `bin/flowy-feature-pr` after the state lock is released whenever the feature branch needs a PR (none recorded and a task merged) or a final update (all non-closed tasks merged and the recorded issue list differs), or must go back to draft (a recorded list and an unmerged task). The script opens a draft, and when all tasks are merged it rewrites the body and marks the PR ready. It records the body's issue list as `pr_issues`; if a task is later unmerged again, the PR goes back to draft. `release` also requires that the merged PR covers the feature branch. A failure never fails sync.
 
+Every task on the feature branch, also one with `depends`, bases on it once the feature has one; an explicit stacked base (a dependency branch) stays, and `flowy-analyze` warns when a plan `Base` differs from the stored `base` (this supersedes the "tasks without dependencies" rule of ADR 0029).
+
 ## Alternatives considered
 - An empty commit on the new branch, PR opened at once - the developer preferred no artificial commit.
 - Let the orchestrator model open the PR - merges happen after its session ended.
