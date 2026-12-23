@@ -345,7 +345,7 @@ RAISED: two paths
                 "only unit or integration is allowed")
 
     def fail_lines(self, out):
-        return [x for x in out if x.startswith("FAIL ")]
+        return [x for x in out if x.startswith("FAIL task ")]
 
     def test_refuses_tests_first_kinds_other_than_unit_or_integration(self):
         cases = [(k, f"| 1 | AC-1 | tests.test_a.T.test_one | {k} | s | e |")
