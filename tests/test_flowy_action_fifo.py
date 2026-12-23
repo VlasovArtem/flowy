@@ -5,6 +5,7 @@ files with a bounded poll (ADR 0025)."""
 import json
 import os
 import pty
+import select
 import signal
 import subprocess
 import sys
@@ -254,17 +255,18 @@ class FifoTest(run_tests.ActionTest):
         os.mkfifo(folder / "go")
         return folder
 
-    def pty_wrapper(self, folder, nonce, *command):
+    def pty_wrapper(self, folder, nonce, *command, to_tty=False):
         """A wrapper that leads its own session and has a pty slave as stdin; returns it, the launcher end of the
         FIFO is `send`."""
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         try:
             p = subprocess.Popen([sys.executable, "-I", ACTION, "_wrap", str(folder), nonce, *command], stdin=slave,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=self.env,
-                                 start_new_session=True)
+                                 stdout=slave if to_tty else subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 env=self.env, start_new_session=True)
         finally:
             os.close(slave)
+        p.master = master
         self.pgids.add(p.pid)
 
         def stop():
@@ -319,6 +321,78 @@ class FifoTest(run_tests.ActionTest):
         self.ends(p)
         tick = (self.dir / "tasks" / "1" / ".run" / "tick.log").read_text().splitlines()
         self.assertEqual(len([line for line in tick if "output.log" in line]), 1, tick)
+
+    def test_output_reaches_the_terminal(self):
+        folder = self.task_folder()
+        p = self.pty_wrapper(folder, "n1", "sh", "-c", "echo to-term", to_tty=True)
+        fd = self.send(folder, "go n1\n")
+        try:
+            self.wait_for((folder / "exit").exists, "the exit file")
+            got = b""
+            end = time.monotonic() + 5
+            while b"to-term" not in got and time.monotonic() < end:
+                if select.select([p.master], [], [], 0.1)[0]:
+                    got += os.read(p.master, 4096)
+            self.assertIn(b"to-term", got)
+            self.wait_for(self.log_has(folder, "to-term"), "the output in output.log")
+        finally:
+            os.close(fd)
+        self.ends(p)
+
+    def test_ctrl_c_interrupts_a_cooked_command(self):
+        folder, ready = self.task_folder(), self.path("ready")
+        code = "import time,sys;open(sys.argv[1],'w').close();time.sleep(60)"
+        p = self.pty_wrapper(folder, "n1", sys.executable, "-c", code, str(ready))
+        fd = self.send(folder, "go n1\n")
+        try:
+            self.wait_for(ready.exists, "the command")
+            os.write(p.master, b"\x03")
+            self.wait_for((folder / "exit").exists, "the command to stop on Ctrl-C")
+            self.assertNotEqual((folder / "exit").read_text().strip(), "0")
+        finally:
+            os.close(fd)
+        self.ends(p)
+
+    def test_large_paste_does_not_stall_output(self):
+        folder, done = self.task_folder(), self.path("done")
+        code = ("import sys,tty,time;tty.setraw(0);sys.stdout.write('A'*300000);sys.stdout.flush();"
+                "n=0\nwhile n<400000: n+=len(sys.stdin.buffer.read1(65536))\nopen(sys.argv[1],'w').close()")
+        p = self.pty_wrapper(folder, "n1", sys.executable, "-c", code, str(done))
+        fd = self.send(folder, "go n1\n")
+        try:
+            def feed():
+                os.set_blocking(p.master, False)
+                data, sent = b"x" * 400000, 0
+                end = time.monotonic() + 20
+                while sent < len(data) and time.monotonic() < end:
+                    select.select([], [p.master], [], 0.1)
+                    try:
+                        sent += os.write(p.master, data[sent:sent + 65536])
+                    except BlockingIOError:
+                        pass
+                return sent == len(data)
+            self.wait_for(lambda: (folder / "output.log").exists() and (folder / "output.log").stat().st_size >= 300000,
+                          "the output, which the command writes before it reads")  # and the relay is in raw mode
+            threading.Thread(target=feed, daemon=True).start()
+            self.wait_for(done.exists, "the command to read the whole paste")
+            self.wait_for((folder / "exit").exists, "the exit file")
+        finally:
+            os.close(fd)
+        self.ends(p)
+
+    def test_fifo_output_log_falls_back(self):
+        folder, ran = self.task_folder(), self.path("ran")
+        os.mkfifo(folder / "output.log")
+        p = self.pty_wrapper(folder, "n1", sys.executable, "-c", TOUCH, str(ran))
+        fd = self.send(folder, "go n1\n")
+        try:
+            self.wait_for(ran.exists, "the command to run without a log")
+            self.wait_for((folder / "exit").exists, "the exit file")
+        finally:
+            os.close(fd)
+        self.ends(p)
+        tick = (self.dir / "tasks" / "1" / ".run" / "tick.log").read_text()
+        self.assertIn("output.log", tick)
 
     # a real launcher
 

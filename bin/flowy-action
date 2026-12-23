@@ -337,12 +337,37 @@ class RelayProc(subprocess.Popen):
         return code
 
 
+def open_log(path):
+    """The output.log as a regular file, appended; a FIFO, a link, a directory or anything else raises OSError and
+    never blocks."""
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NONBLOCK | os.O_NOFOLLOW, 0o644)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file")
+        return os.fdopen(fd, "ab")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+RESTORE = []  # terminal restorers of the relay, run on every exit path (also before the forced kill)
+
+
+def restore_terminal():
+    while RESTORE:
+        saved = RESTORE.pop()
+        try:
+            termios.tcsetattr(0, termios.TCSANOW, saved)
+        except (termios.error, OSError):
+            pass
+
+
 def relay(command, log_path, on_error):
     """Run `command` on a new pty (it keeps a TTY) and relay its output to fd 1 and `log_path`; returns the Popen.
     The command stays in our process group. `on_error(text)` gets the reason when the log cannot be opened; the
     command then runs as without the capture."""
     try:
-        log = open(log_path, "ab")
+        log = open_log(log_path)
     except OSError as exc:
         on_error(f"{pathlib.Path(log_path).name}: {exc}")
         return subprocess.Popen(command)
@@ -361,42 +386,67 @@ def relay(command, log_path, on_error):
         log.close()
         raise
     os.close(slave)
+    os.set_blocking(master, False)
     signal.signal(signal.SIGWINCH, lambda *_: _copy_winsize(0, master))
     try:
         saved = termios.tcgetattr(0)
         tty.setraw(0, termios.TCSANOW)
+        RESTORE.append(saved)
     except (termios.error, OSError):
-        saved = None
+        pass
+
+    def keys(data):
+        """The raw outer terminal gives a byte for Ctrl-C; the slave has no foreground group, so deliver the signal
+        of a cooked command ourselves. A raw application (ISIG off) gets the key as it is."""
+        try:
+            attrs = termios.tcgetattr(master)
+        except (termios.error, OSError):
+            return data
+        if not attrs[3] & termios.ISIG:
+            return data
+        table = {attrs[6][termios.VINTR]: signal.SIGINT, attrs[6][termios.VQUIT]: signal.SIGQUIT}
+        out = bytearray()
+        for byte in data:
+            sig = table.get(bytes([byte]))
+            if sig is None:
+                out.append(byte)
+            elif proc.poll() is None:
+                try:
+                    os.kill(proc.pid, sig)
+                except OSError:
+                    pass
+        return bytes(out)
 
     def pump():
-        reading = True
+        reading, pending = True, b""
         try:
             while True:
+                want = [master] + ([0] if reading and len(pending) < 65536 else [])
                 try:
-                    ready, _, _ = select.select([master] + ([0] if reading else []), [], [])
+                    ready, writable, _ = select.select(want, [master] if pending else [], [])
                 except (OSError, ValueError):
                     return
                 if master in ready:
                     try:
                         data = os.read(master, 65536)
+                    except BlockingIOError:
+                        data = None
                     except OSError:
                         return  # EIO: the command and its children closed the slave
-                    if not data:
+                    if data == b"":
                         return
-                    view = data
-                    try:
-                        while view:
-                            view = view[os.write(1, view):]
-                    except OSError:
-                        pass
-                    try:
-                        log.write(data)
-                    except (OSError, ValueError):
-                        pass
-                    try:
-                        log.flush()
-                    except (OSError, ValueError):
-                        pass
+                    if data:
+                        view = data
+                        try:
+                            while view:
+                                view = view[os.write(1, view):]
+                        except OSError:
+                            pass
+                        try:
+                            log.write(data)
+                            log.flush()
+                        except (OSError, ValueError):
+                            pass
                 if reading and 0 in ready:
                     try:
                         data = os.read(0, 65536)
@@ -405,21 +455,20 @@ def relay(command, log_path, on_error):
                     if not data:
                         reading = False
                     else:
-                        try:
-                            os.write(master, data)
-                        except OSError:
-                            pass
+                        pending += keys(data)
+                if pending and master in writable:
+                    try:
+                        pending = pending[os.write(master, pending):]
+                    except BlockingIOError:
+                        pass
+                    except OSError:
+                        pending = b""
         finally:
-            if saved is not None:
-                try:
-                    termios.tcsetattr(0, termios.TCSANOW, saved)
-                except (termios.error, OSError):
-                    pass
-            for fd in (master,):
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
+            restore_terminal()
+            try:
+                os.close(master)
+            except OSError:
+                pass
             log.close()
 
     thread = threading.Thread(target=pump, daemon=True)
@@ -512,6 +561,7 @@ def stop_own_group(waiter):
     signal_group(os.getpgrp(), signal.SIGTERM)
     if waiter:
         waiter.join(STOP_WAIT)
+    restore_terminal()  # before the kill takes the pump with it
     signal_group(os.getpgrp(), signal.SIGKILL)
 
 
