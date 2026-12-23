@@ -412,6 +412,10 @@ def restart_views(fdir):
             restart_view(task_dir, window, log, trees[window])
 
 
+def snapshot_pages(fdir):
+    """Write `.run/page.txt` once when a task's flow reached PR review (not implemented yet)."""
+
+
 def close_parents(fdir):
     for n, task in read_state(fdir).get("tasks", {}).items():
         ended = parent_ended(task)

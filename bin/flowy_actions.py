@@ -545,7 +545,7 @@ def restart_view(task_dir, window, log, tree):
         log(f"view not restarted: {exc}")
 
 
-def task_session(task_dir, window, log, layout="standard"):
+def task_session(task_dir, window, log, layout="standard", restore=False):
     """The id of the live parent session of the task, made when there is none; None when it cannot be.
     Layout `tui` runs the task page in it (ADR 0045); `standard` tails tick.log."""
     try:

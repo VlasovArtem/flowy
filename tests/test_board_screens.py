@@ -1510,6 +1510,48 @@ class ScreensTest(BoardCase):
                 await pilot.pause()
                 open_url.assert_called_once_with("https://github.com/owner/repo/pull/7")
 
+    async def test_open_page_key(self):
+        spec = {"alpha": {"feat": {"tasks": {"1": {"stage": "pr-review", "pr": 7}}}}}
+        calls = []
+
+        def record(args, *rest, **kwargs):
+            if isinstance(args, (list, tuple)) and args and pathlib.Path(str(args[0])).name == "flowy-task-view":
+                calls.append([str(a) for a in args])
+                return subprocess.CompletedProcess(args, 0, "", "")
+            return real_run(args, *rest, **kwargs)
+
+        class FakePopen:
+            def __init__(self, args, *rest, **kwargs):
+                calls.append([str(a) for a in args])
+
+            def wait(self, *a, **k):
+                return 0
+
+            def communicate(self, *a, **k):
+                return "", ""
+
+            def poll(self):
+                return 0
+
+        real_run, real_popen = subprocess.run, subprocess.Popen
+
+        def popen(args, *rest, **kwargs):
+            if isinstance(args, (list, tuple)) and args and pathlib.Path(str(args[0])).name == "flowy-task-view":
+                return FakePopen(args, *rest, **kwargs)
+            return real_popen(args, *rest, **kwargs)
+
+        with workspaces(spec) as root, mock.patch.object(subprocess, "run", record), \
+                mock.patch.object(subprocess, "Popen", popen):
+            fdir = root / "alpha/features/feat"
+            async with board.Board().run_test() as pilot:
+                await open_task(pilot)
+                await pilot.press("v")
+                await settle(pilot)
+        self.assertEqual(len(calls), 1, calls)
+        args = calls[0]
+        self.assertEqual(pathlib.Path(args[0]).name, "flowy-task-view")
+        self.assertEqual([str(pathlib.Path(args[1]).resolve()), *args[2:]], [str(fdir.resolve()), "1", "--open"])
+
     async def test_task_screen_diff_failure(self):
         task = {"stage": "pr-review", "branch": "feature/x"}
         spec = {"alpha": {"feat": {"repo": "/src/repo", "tasks": {"1": task}}}}

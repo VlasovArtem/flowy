@@ -29,6 +29,8 @@ def parse_args(argv):
                    help="with --once, print the last lines of each stage log (default; --no-raw prints facts and journal only)")
     p.add_argument("--lines", type=_positive, default=20, help="lines per stage log with --once (default 20)")
     p.add_argument("--pin", choices=tv.STAGES, help="start with this stage's log pinned")
+    p.add_argument("--open", action="store_true", help="make (or find) the parent session of the task, exit")
+    p.add_argument("--snapshot", action="store_true", help="with --once, print the text the tick pass stores")
     return p.parse_args(argv)
 
 
@@ -77,6 +79,9 @@ def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
     if not tv.known(tv.load(args.feature_dir, args.n)):
         print(f"flowy-task-view: unknown task {args.n} in {args.feature_dir}", file=sys.stderr)
+        return 1
+    if args.open:
+        print("flowy-task-view: --open is not implemented", file=sys.stderr)
         return 1
     if args.once:
         sys.stdout.write(tv.once_text(args.feature_dir, args.n, args.lines, args.raw))
