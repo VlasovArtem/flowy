@@ -49,6 +49,11 @@ Prints the result of each call; branch, ship and state record progress in state.
       run commands.<kind>.json (test events, `{pkgs}` shell-quoted), judge the planned tests of that kind (ADR 0006):
       one result line, then at most 60 detail lines and `log <path>`; never writes state or results
 
+branch and worktree take a repository lock (<git common dir>/flowy-repo.lock) and wait for it up to
+FLOWY_REPO_LOCK_TIMEOUT seconds (default 120); BRANCH-BLOCKED / WORKTREE-BLOCKED reasons: `repository lock busy`
+(timeout), `cannot lock repository` (the lock file cannot be opened or locked). The closed-task refusal is checked
+again once the lock is held.
+
 branch, worktree, gate, ship and commit without --base take the base from state.json, else the plan's Tasks table,
 else the task plan, else git.base (gate, ship and commit fall back to main).
 Feature branch (the feature-branch ADR): on a GitHub repo, a task without depends whose base is git.base uses
@@ -84,7 +89,7 @@ gives `CLEAR-BLOCKED dirty worktree: <git's reason>` (stdout, exit 1); the board
 exit 1 on stderr, including a partial removal (registration gone, files left at the named path, not deleted). It runs
 on a closed task.
 """
-import argparse, hashlib, json, os, pathlib, re, shlex, shutil, subprocess, sys, tempfile, time
+import argparse, contextlib, fcntl, hashlib, json, os, pathlib, re, shlex, shutil, subprocess, sys, tempfile, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -194,6 +199,45 @@ def blocked(ctx, prefix, short, what, err, paths=(), lines=()):
     for line in lines:
         print(line)
     sys.exit(1)
+
+
+def reload_state(ctx):
+    """Re-read state.json after waiting for a lock: another step may have changed the task meanwhile."""
+    ctx["state"] = read_state(ctx["feature_dir"])
+    ctx["task_state"] = (ctx["state"].get("tasks") or {}).get(ctx["task_n"], {})
+
+
+@contextlib.contextmanager
+def repo_lock(ctx, prefix):
+    """One lock per repository (<git common dir>/flowy-repo.lock) so parallel tasks do not race on fetch and branches.
+
+    Lock order: this lock first, then the state lock. The descriptor is not inheritable, children do not keep it.
+    """
+    code, out, err = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], ctx["repo_dir"])
+    if code:
+        blocked(ctx, prefix, "git rev-parse failed", "git rev-parse failed", err)
+    try:
+        limit = float(os.environ.get("FLOWY_REPO_LOCK_TIMEOUT") or 120)
+    except ValueError:
+        limit = 120.0
+    try:
+        lock = open(pathlib.Path(out.strip()) / "flowy-repo.lock", "a")
+    except OSError as e:
+        blocked(ctx, prefix, "cannot lock repository", "cannot lock repository", str(e))
+    with lock:
+        deadline = time.monotonic() + limit
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    blocked(ctx, prefix, "repository lock busy",
+                            "repository lock busy: another flowy step holds it, retry the step", "")
+                time.sleep(0.1)
+            except OSError as e:
+                blocked(ctx, prefix, "cannot lock repository", "cannot lock repository", str(e))
+        yield
 
 
 def literal_branch(name, repo):
@@ -592,17 +636,20 @@ def cmd_branch(ctx, branch, base):
         if out.strip():
             blocked(ctx, "BRANCH", "dirty working tree", "dirty working tree: commit or clean tracked changes first",
                     "")
-    code, _, err = run(["git", "fetch", "origin"], repo)
-    if code:
-        blocked(ctx, "BRANCH", "git fetch failed", "git fetch failed", err)
-    if not explicit:
-        base = ensure_feature_branch(ctx, "BRANCH", base)
-    exists = run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], repo)[0] == 0
-    cmd = ["git", "switch", branch] if exists else ["git", "switch", "-c", branch, f"origin/{base}"]
-    if not continuing:
-        code, _, err = run(cmd, repo)
+    with repo_lock(ctx, "BRANCH"):
+        reload_state(ctx)
+        refuse_closed(ctx)
+        code, _, err = run(["git", "fetch", "origin"], repo)
         if code:
-            blocked(ctx, "BRANCH", "git switch failed", "git switch failed", err)
+            blocked(ctx, "BRANCH", "git fetch failed", "git fetch failed", err)
+        if not explicit:
+            base = ensure_feature_branch(ctx, "BRANCH", base)
+        exists = run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], repo)[0] == 0
+        cmd = ["git", "switch", branch] if exists else ["git", "switch", "-c", branch, f"origin/{base}"]
+        if not continuing:
+            code, _, err = run(cmd, repo)
+            if code:
+                blocked(ctx, "BRANCH", "git switch failed", "git switch failed", err)
     fields = ["stage=implementation", f"branch={branch}", f"base={base}", "note="]
     if os.environ.get("AGTERM_SESSION_ID"):
         fields.append(f"session={os.environ['AGTERM_SESSION_ID']}")
@@ -638,42 +685,45 @@ def cmd_worktree(ctx, base):
     ws_dir = feature_dir.parent.parent
     feature = re.sub(r"[^A-Za-z0-9._-]", "_", ctx["plan"].get("feature") or feature_dir.name)
     path = (ws_dir.parent / ".worktrees" / f"{ws_dir.name}-{feature}-{ctx['task_n']}").resolve()
-    code, _, err = run(["git", "fetch", "origin"], repo)
-    if code:
-        blocked(ctx, "WORKTREE", "git fetch failed", "git fetch failed", err)
-    if not explicit:
-        base = ensure_feature_branch(ctx, "WORKTREE", base)
-    listed, err = worktrees(repo)
-    if listed is None:
-        blocked(ctx, "WORKTREE", "git worktree list failed", "git worktree list failed", err)
-    stale = [p for p in listed if not p.is_dir()]  # deleted without `git worktree remove`
-    if stale:
-        run(["git", "worktree", "prune"], repo)
+    created = False
+    with repo_lock(ctx, "WORKTREE"):
+        reload_state(ctx)
+        refuse_closed(ctx)
+        code, _, err = run(["git", "fetch", "origin"], repo)
+        if code:
+            blocked(ctx, "WORKTREE", "git fetch failed", "git fetch failed", err)
+        if not explicit:
+            base = ensure_feature_branch(ctx, "WORKTREE", base)
         listed, err = worktrees(repo)
         if listed is None:
             blocked(ctx, "WORKTREE", "git worktree list failed", "git worktree list failed", err)
-    ref = f"refs/heads/{branch}"
-    created = False
-    if path in listed:
-        if listed[path] != ref:
-            on = (listed[path] or "a detached HEAD").removeprefix("refs/heads/")
-            blocked(ctx, "WORKTREE", "wrong branch in worktree",
-                    f"wrong branch in worktree {path}: on {on}, expected {branch}: git worktree remove {path}", "")
-    else:
-        if path.exists():
-            blocked(ctx, "WORKTREE", "path exists", f"path exists and is not a worktree of {repo}: {path}", "")
-        for other, other_ref in listed.items():
-            if other_ref == ref:
-                blocked(ctx, "WORKTREE", "branch checked out elsewhere",
-                        f"branch {branch} is checked out in {other}", "")
-        exists = run(["git", "show-ref", "--verify", "--quiet", ref], repo)[0] == 0
-        path.parent.mkdir(parents=True, exist_ok=True)
-        cmd = (["git", "worktree", "add", str(path), branch] if exists
-               else ["git", "worktree", "add", "-b", branch, str(path), f"origin/{base}"])
-        code, _, err = run(cmd, repo)
-        if code:
-            blocked(ctx, "WORKTREE", "git worktree add failed", "git worktree add failed", err)
-        created = True
+        stale = [p for p in listed if not p.is_dir()]  # deleted without `git worktree remove`
+        if stale:
+            run(["git", "worktree", "prune"], repo)
+            listed, err = worktrees(repo)
+            if listed is None:
+                blocked(ctx, "WORKTREE", "git worktree list failed", "git worktree list failed", err)
+        ref = f"refs/heads/{branch}"
+        if path in listed:
+            if listed[path] != ref:
+                on = (listed[path] or "a detached HEAD").removeprefix("refs/heads/")
+                blocked(ctx, "WORKTREE", "wrong branch in worktree",
+                        f"wrong branch in worktree {path}: on {on}, expected {branch}: git worktree remove {path}", "")
+        else:
+            if path.exists():
+                blocked(ctx, "WORKTREE", "path exists", f"path exists and is not a worktree of {repo}: {path}", "")
+            for other, other_ref in listed.items():
+                if other_ref == ref:
+                    blocked(ctx, "WORKTREE", "branch checked out elsewhere",
+                            f"branch {branch} is checked out in {other}", "")
+            exists = run(["git", "show-ref", "--verify", "--quiet", ref], repo)[0] == 0
+            path.parent.mkdir(parents=True, exist_ok=True)
+            cmd = (["git", "worktree", "add", str(path), branch] if exists
+                   else ["git", "worktree", "add", "-b", branch, str(path), f"origin/{base}"])
+            code, _, err = run(cmd, repo)
+            if code:
+                blocked(ctx, "WORKTREE", "git worktree add failed", "git worktree add failed", err)
+            created = True
     if created:
         generate_worktree(ctx, ws_dir, path)
     set_state(ctx, f"worktree={path}")

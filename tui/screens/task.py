@@ -115,13 +115,13 @@ def shared_folder_conflict(st: dict, n: str, worktree: bool) -> str | None:
     return f"{unknown}: the session of task {unseen} may be live" if unseen else None
 
 
-def start_refusal(st: dict, n: int, worktree: bool) -> str:
+def start_refusal(st: dict, n: int, worktree: bool, gate: bool = True) -> str:
     """Why task n must not be started from the board now, or "": it runs, the folder is taken, or the start gate.
 
-    Blocks: call from a thread worker."""
+    A tick task has no gate here (`gate=False`): the tick checks it. Blocks: call from a thread worker."""
     if running := running_state(st, str(n)):
         return running_refusal(running, str(n))
-    return shared_folder_conflict(st, str(n), worktree) or gate_refusal(st, n)
+    return shared_folder_conflict(st, str(n), worktree) or (gate_refusal(st, n) if gate else "")
 
 
 class TaskScreen(FeatureScreenBase):
@@ -406,7 +406,13 @@ class TaskScreen(FeatureScreenBase):
             elif rid := self.open_start():
                 why = f"start already requested ({rid})"
             else:
-                why = gate_refusal(st, int(self.n))
+                try:
+                    tick = headless.tick_task(st, int(self.n))
+                except Exception as e:  # noqa: BLE001 - an unhandled worker error would exit the app
+                    why = f"task {self.n} not started: {e}"
+                    self.app.call_from_thread(self.warn, why, "error")
+                    return
+                why = "" if tick else gate_refusal(st, int(self.n))  # the tick checks its own tasks
         finally:
             self._starting = False
         if running and running[0] == "live" and running[1]:
@@ -479,9 +485,12 @@ class TaskScreen(FeatureScreenBase):
 
     def _start_here(self, st: dict, n: int, payload: dict, tick: bool) -> None:
         """Start from the board, by `flowy tick` or a headless coordinator. Blocks: call from a thread worker."""
+        if tick and payload.get("worktree") is False:  # the tick refuses it once it picks it; queued, it blocks others
+            self.app.call_from_thread(self.warn, "a tick task always uses a worktree")
+            return
         with _start_lock:
             # the dialog may have been open for long; no orchestrator re-gates a start from the board
-            if why := start_refusal(st, n, payload.get("worktree", True)):
+            if why := start_refusal(st, n, payload.get("worktree", True), gate=not tick):
                 self.app.call_from_thread(self.warn, why)
                 return
             rid, why = record_request(st, "start-task", payload)
@@ -491,9 +500,14 @@ class TaskScreen(FeatureScreenBase):
             else:
                 self.app.call_from_thread(self.warn, f"request not recorded: {why}", "error")
             return
-        start = headless.start_tick if tick else headless.start_headless
-        ok, error = start(st, n, rid, payload)
-        started = f"task {n} started on tick" if tick else f"task {n} started headless"
+        if tick:
+            severity, text = headless.start_tick(st, n, rid, payload)
+            self.app.call_from_thread(self.warn, f"task {n} not started: {text}" if severity == "error"
+                                      else f"task {n}: {text}" if text else f"task {n} started on tick", severity)
+            self.app.call_from_thread(self.app.action_refresh)
+            return
+        ok, error = headless.start_headless(st, n, rid, payload)
+        started = f"task {n} started headless"
         if ok and error:
             self.app.call_from_thread(self.warn, f"{started}, but {error}", "warning")
         else:

@@ -24,15 +24,16 @@ BIN = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))  # python3 -I does not add it
 import flowy_events, flowy_flow  # noqa: E402
 from flowy_actions import (ActionError, action_dir, action_folders, boot_id, claim, close_session,  # noqa: E402
-                           group_state, has_exited, is_open, leader_alive, lock_claim, process_record, read_result,
-                           read_session, read_small, read_task, session_command, session_name, session_new, sessions,
-                           signal_group, start_time, state_lock, write_atomic, write_session)
+                           group_state, has_exited, is_open, leader_alive, lock_claim, parse_result,
+                           process_record, read_session, read_small, read_task, refusal_reason, session_command,
+                           session_name, session_new, SessionRefused, sessions, task_session, signal_group, start_time, state_lock,
+                           write_atomic, write_session)
 
 ADAPTERS = BIN.parent / "adapters" / "agents"
 COMMON_KEYS = {"cwd", "grace", "role", "name", "agterm"}
 PROVIDER_KEYS = {"provider", "model", "effort", "brief", "allow"}
 NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,60}")
-POLL = 0.2
+POLL = 0.02 if os.environ.get("FLOWY_TEST") == "1" else 0.2  # tests only: a finished command is seen sooner
 STOP_WAIT = 5
 READY_WAIT = 30
 
@@ -90,23 +91,33 @@ def load_spec(path):
     return spec
 
 
-def fields(schema):
-    """The required keys of an object schema, with their allowed values and the keys of list items."""
+def fields(schema, optional=False):
+    """The required keys of an object schema with the rule of each value; `optional` adds the optional keys that
+    have a list of allowed values."""
     out = []
+    props = schema.get("properties", {})
     for key in schema.get("required", []):
-        prop = schema.get("properties", {}).get(key, {})
+        prop = props.get(key, {})
         item = prop.get("items", {})
         if "enum" in prop:
-            key += f" (one of {', '.join(prop['enum'])})"
+            out.append(f'"{key}" (one of {", ".join(prop["enum"])})')
         elif item.get("required"):
-            key += f" (a list of objects, each needs {fields(item)})"
-        out.append(key)
+            out.append(f'"{key}" (a list of objects, each needs {fields(item)})')
+        elif prop.get("type") == "integer" and prop.get("minimum") == 1:
+            out.append(f'"{key}": <whole number, 1 or more>')
+        elif prop.get("type") == "string" and "maxLength" in prop:
+            out.append(f'"{key}": <one line of text>')
+        else:
+            out.append(f'"{key}"')
+    if optional:
+        out += [f'optional "{key}" (one of {", ".join(prop["enum"])})' for key, prop in props.items()
+                if "enum" in prop and key not in schema.get("required", [])]
     return ", ".join(out)
 
 
 def needs(data):
     """What `data` of one event type must hold, conditional keys included."""
-    text = f"data needs {fields(data)}" if data.get("required") else "data may be {}"
+    text = f"data needs {fields(data, True)}" if data.get("required") else "data may be {}"
     for rule in data.get("allOf", []):
         [(key, cond)] = rule["if"]["properties"].items()
         text += f"; when {key} is {cond['const']}, {cond['const']} needs {', '.join(rule['then']['required'])}"
@@ -243,6 +254,7 @@ def start_session(fdir, n, held, spec, command, env):
     window = os.environ.get("AGTERM_WINDOW_ID", "")
     record = None
     try:
+        parent = task_session(fdir / "tasks" / n, window, log)
         nonce = new_launch(folder)
         # parallel actions of one kind share the name: those listed now are never closed by it
         others = [sid for sid, listed in sessions(window).items() if listed == name]
@@ -250,7 +262,13 @@ def start_session(fdir, n, held, spec, command, env):
         write_session(folder, marker)
         record = marker  # only now can a session of ours exist
         line = session_command(variables, wrapper_line(folder, nonce, command))
-        record["id"] = session_new(name, spec["cwd"], line, window)
+        try:
+            record["id"] = session_new(name, spec["cwd"], line, window, parent)
+        except SessionRefused as exc:  # nothing was made, so a second launch cannot clash with the first
+            if not parent:
+                raise
+            log(f"companion session not made, top-level instead: {exc}")
+            record["id"] = session_new(name, spec["cwd"], line, window)
         write_session(folder, record)
     except (OSError, ValueError) as exc:
         log(f"no agterm session, running as a child: {exc}")
@@ -373,13 +391,39 @@ def stop_own_group(waiter):
 
 
 class Result:
-    """The result file of an action; the first valid read is kept."""
+    """The result file of an action; the first valid read is kept. `refused` is the reason of the latest refusal."""
 
     def __init__(self, fdir, n, held):
         self.fdir, self.n, self.held = fdir, n, held
         self.path = held["folder"] / "result.json"
-        self.seen = self.pending = self.accepted = None
+        self.seen = self.pending = self.accepted = self.version = None
+        self.refused = self.first_refusal = None
         self.error = ""
+
+    def refuse(self, reason):
+        """Keep and log the reason; called once per version of the file."""
+        self.refused = reason
+        self.first_refusal = self.first_refusal or time.monotonic()
+        tick_log(self.fdir, self.n, f"result refused: {reason}")
+
+    def read(self, st, key):
+        """A new stat key: judge the file when its content is a new version."""
+        raw = read_small(self.path) if st else None
+        version = hashlib.sha256(raw).hexdigest() if raw is not None else f"stat:{key}"
+        if version == self.version:  # written again with the same content
+            return
+        self.version, self.pending = version, None
+        if st is None:
+            return
+        kind = self.held["action"]["kind"]
+        value, problem = parse_result(raw)
+        if value is None:
+            self.refuse(f"result: {problem}")
+        elif value["type"] not in flowy_flow.RESULTS[kind]:  # checked first, so that an agent cannot report agent-exited
+            named = value["type"] if value["type"] in schema_types() else "<other>"
+            self.refuse(f"type: {named} is not allowed for {kind}")
+        else:
+            self.pending = value
 
     def poll(self):
         """Read the file when it changed and ask flowy-state; without an answer it is asked again."""
@@ -392,25 +436,32 @@ class Result:
         key = st and (st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns)
         if key != self.seen:
             self.seen = key
-            value = read_result(self.path)
-            kind = self.held["action"]["kind"]
-            # checked first, so that an agent cannot report agent-exited
-            self.pending = value if value and value["type"] in flowy_flow.RESULTS[kind] else None
+            self.read(st, key)
         if not self.pending:
             return
         event = envelope(self.fdir, self.n, self.held, self.pending["type"], self.pending["data"])
         r = state_event(self.fdir, "--check", event)
         if r.returncode == 0:
-            self.accepted, self.pending = self.pending, None
+            self.accepted, self.pending, self.refused = self.pending, None, None
             write_atomic(self.held["folder"] / "accepted.json", flowy_events.dumps(self.accepted))
         elif refused(r):
             self.pending = None
+            self.refuse(refusal_reason(r.stderr, load_schema()))
         else:  # lock busy, or flowy-state failed: not known yet
             self.error = r.stderr.strip()
 
 
+def load_schema():
+    return json.loads(flowy_events.SCHEMA_PATH.read_text())
+
+
+def schema_types():
+    return load_schema()["properties"]["type"]["enum"]
+
+
 def watch(fdir, n, held, wrapper, result, grace):
-    """Wait for the end of the action; returns "closed", "timeout" or "done"."""
+    """Wait for the end of the action; returns "closed", "timeout", "rejected" (a result was refused and `grace`
+    passed without a valid one) or "done"."""
     deadline = time.monotonic() + held["action"]["timeout"]
     grace_end, next_open = None, 0
     while True:
@@ -427,6 +478,9 @@ def watch(fdir, n, held, wrapper, result, grace):
             grace_end = grace_end or now + grace
             if now >= min(grace_end, deadline):
                 return "done"
+        elif result.refused and not result.pending:  # the grace is not restarted by a later refusal
+            if now >= min(result.first_refusal + grace, deadline):
+                return "rejected"
         elif now >= deadline:
             return "timeout"
         time.sleep(POLL)
@@ -494,7 +548,10 @@ def record(fdir, n, held, type_, data, extra=None):
             print("STOPPED")
             return 0
         if type_ != "agent-exited" and refused(r):
-            return record(fdir, n, held, "agent-exited", {"code": exit_code(held["folder"])}, extra)
+            reason = refusal_reason(r.stderr, load_schema())
+            tick_log(fdir, n, f"result refused: {reason}")
+            return record(fdir, n, held, "agent-exited", {"code": exit_code(held["folder"])},
+                          dict(extra or {}, rejected=reason))
     print(f"flowy-action: event not recorded: {r.stderr.strip()}", file=sys.stderr)
     return 1
 
@@ -553,6 +610,8 @@ def supervise(fdir, n, held, wrapper, grace):
         print(f"flowy-action: the result was not checked: {result.error}", file=sys.stderr)
         return 1
     data = {"code": exit_code(held["folder"])}
+    if result.refused:  # "rejected", or "done" with a file that was never valid
+        data["rejected"] = result.refused
     if end == "timeout":
         data["timeout"] = True
     return record(fdir, n, held, "agent-exited", data)
@@ -623,7 +682,10 @@ def repair(fdir, n, folder):
             if result.pending:  # valid or not is unknown: leave it for the next repair
                 print(f"flowy-action: the result was not checked: {result.error}", file=sys.stderr)
                 return 1
-        return record(fdir, n, held, "agent-exited", {"code": exit_code(folder)}, {"recovered": True})
+        extra = {"recovered": True}
+        if result.refused:
+            extra["rejected"] = result.refused
+        return record(fdir, n, held, "agent-exited", {"code": exit_code(folder)}, extra)
     finally:
         try:
             close_session(folder, read_session(folder), lambda text: tick_log(fdir, n, text))

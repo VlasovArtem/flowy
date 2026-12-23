@@ -31,7 +31,7 @@ The default selection covers saved global accounts, including backups, or instal
 `flowy runtime` is the extension point. When it prints `agterm`, the skills spawn companions with `flowy-spawn`, wait for results with `flowy-msg read` (a 270 s wait that keeps the model's prompt cache warm) and receive messages such as `EVENT <id>` and `REVMUX-DONE`. The step-by-step mapping is in [docs/runtime.md](../../docs/runtime.md).
 
 ## Action sessions and board answers
-With `planning.runner: tick`, each agent or script action under agterm runs in its own action session, which is closed when the action ends. Actions of the `openai` provider run headless instead, and an action whose session cannot be created runs as a child process; see [docs/runtime.md](../../docs/runtime.md#tick).
+With `planning.runner: tick`, up to `planning.max_parallel_tasks` tasks run at once, so several action sessions can be open at the same time (one per running action). Each agent or script action under agterm runs in its own action session, which is closed when the action ends. Actions of the `openai` provider run headless instead, and an action whose session cannot be created runs as a child process; see [docs/runtime.md](../../docs/runtime.md#tick).
 
 Answers from the board reach the asker in one of two ways. A need raised with `--reply board` is sent to the asking session as a message. A need raised with `--poll` (planning questions and approvals, and the `tq-` questions of a tick task) is only recorded; the asker reads it with `flowy-state <feature folder> wait <id>`.
 
@@ -50,6 +50,8 @@ These scripts in `bin/` handle agterm sessions and setup.
 - `flowy-state-hook.py`: Claude Code PostToolUse/SessionEnd hook; syncs the board after `git push`, `flowy gh pr create` (installed path or bare) or the legacy `gh pr create` and marks the active task stalled on session end. It always exits 0 and makes no model calls.
 - `flowy-tick`: sets `agterm: true` in action specs when `flowy runtime` prints `agterm`; raises a task's question as a board need without the caller's agterm session, so the need has no asker session to message.
 - `flowy_tick_spec.py`: writes that `agterm` key into the action spec.
+- `flowy_schedule.py`: the pure scheduling rules (which tasks may start, which requests end); the agterm runtime sets the cap.
+- `flowy_schedule_inputs.py`: gathers the inputs of the scheduling rules that need a process: the workspace config (through `flowy`) and the task graph; `claim-next` lists live agterm sessions only for model tasks.
 - `flowy-tick-step`: runs one script action of a task and writes its result file; its children run without the agterm session.
 - `flowy-task-step`: the coordinator's mechanical steps (`branch`, `commit`, `ship`, `state`); `branch` records the agterm session in `state.json`; `commit` commits only the plan's Files paths.
 - `flowy-runner`: the plain-script validation runner that runs in a companion.

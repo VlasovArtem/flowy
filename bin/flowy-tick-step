@@ -278,6 +278,9 @@ class Step:
     def commit(self):
         kind = flowy_tick_report.commit_type(self.front, self.feature_dir)
         summary = "apply review fixes" if self.flow.get("round", 0) > 0 else self.title()
+        pr_round = self.flow.get("pr_round")
+        if isinstance(pr_round, dict):  # a PR round (ADR 0041)
+            kind, summary = "fix", f"address review comments (round {pr_round.get('round')})"
         return self.commit_step(kind, self.front.get("scope", ""), summary)
 
     def flowy_run(self, check, *packages):
@@ -408,7 +411,31 @@ class Step:
             parts.append(label + log[-(room - len(label)):])
         return "".join(parts)
 
+    def reset_approved(self):
+        """A PR round: no reply stays approved; the developer approves the new drafts."""
+        path = self.task_dir / "pr" / "replies.json"
+        try:
+            rows = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError) as e:
+            raise Failure(f"pr/replies.json is not readable: {e}") from None
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+            raise Failure("pr/replies.json is not a list of replies")
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps([{**r, "approved": False} for r in rows], indent=1) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+
     def final(self):
+        if isinstance(self.flow.get("pr_round"), dict):
+            dirty = [l[3:] for l in self.git("status", "--porcelain", "-uall").splitlines()]
+            if dirty:
+                return blocked("the worktree has uncommitted changes after the round: " + ", ".join(
+                    one_line(f)[:200] for f in dirty[:10]), "scope")
+            number = self.flow["pr_round"].get("round")
+            if not (self.task_dir / "pr" / f"round-{number}.md").is_file():
+                return blocked(f"the fixer wrote no pr/round-{number}.md", "scope")
+            self.reset_approved()
         if self.plan_changed():
             return blocked("0_plan.md changed after the task started", "scope")
         scope, errors = flowy_scope.parse_scope(self.plan)

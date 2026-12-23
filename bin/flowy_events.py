@@ -264,7 +264,7 @@ def stop_note(events, n, flow):
                  if e.get("type") == "decision" and e.get("task") == n and e.get("attempt") == flow.get("attempt")
                  and e.get("reason") and not e.get("refused")), None)
     data = next((e.get("data", {}) for e in events if e.get("id") == stop), {})
-    text = data.get("text")
+    text = data.get("text") or (f"result refused: {data['rejected']}" if data.get("rejected") else "")
     if not text:
         paths = ((key, data.get(key)) for key in ("left", "out_of_plan"))
         text = "; ".join(f"{key.replace('_', ' ')} {', '.join(map(str, v)) if isinstance(v, list) else v}"
@@ -273,9 +273,18 @@ def stop_note(events, n, flow):
 
 
 def final_rows(state, events):
-    """One row per flow that has ended, for the orchestrator (handled ones included)."""
+    """One row per flow that has ended or start that was refused, for the orchestrator (handled ones included)."""
     rows = []
     for n, task in state.get("tasks", {}).items():
+        run = task.get("run")
+        refused = task.get("stage") == "todo" and task.get("runner") != "model" and isinstance(run, dict) \
+            and run.get("refused") and type(run.get("attempt")) is int \
+            and run["attempt"] > (task.get("attempt") or 0)  # as open_claim: an older refusal is not current
+        if refused:
+            stamp = re.sub(r"[^0-9]", "", str(run.get("started") or ""))  # each claim has its own stamp
+            rows.append({"id": f"start-{n}-{run.get('attempt')}-{stamp}", "task": n, "attempt": run.get("attempt"),
+                         "type": "refused", "data": {"pr": task.get("pr"), "text": run["refused"]}, "status": "new"})
+            continue
         flow = active_flow(task)
         if flow is None or flow.get("step") not in ENDED_STEPS:
             continue

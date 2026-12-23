@@ -1,5 +1,4 @@
 """START and RETRY from the board run `flowy tick` for a tick task (tui/headless.py)."""
-import fcntl
 import json
 import subprocess
 import threading
@@ -28,17 +27,51 @@ class Tick(Launch):
         self.st["tasks"]["2"] = {"branch": test_board_headless.BRANCH, "base": "main", "stage": "todo", **task}
         self.st["needs"] = [{"id": i, "text": "t", "task": 2} for i in needs]
         self.config = config  # planning.runner: a string, or (exit, stderr)
+        self.settings = {}  # other `flowy ws` keys; a missing one is "not set"
+        self.runtime = "harness"
         self.tick_result = (0, "")
         self.tick_error = None
+        self.effect = "start"  # what the pass did to the request: start, refuse, keep_note, closed (nothing), none
+        self.effect_on_failure = False  # the pass ended with a non-zero exit, but still acted on the request
+        self.requests = [self.request()]
         self.log = []
+        self.save()
+
+    def request(self, status="done", seen=0, kind="start-task", rid="r5", **extra):
+        """A request of task 2 as `flowy-state request` records it."""
+        return {"id": rid, "kind": kind, "status": status, "since": "t",
+                "payload": {"task": 2, "seen": {"attempt": seen, "stopped": False}, **extra}}
+
+    def apply_effect(self):
+        """The pass of the fake tick: the request closed and, for `start`, the attempt raised."""
+        task = self.st["tasks"]["2"]
+        if self.effect == "none":
+            return
+        for r in self.requests:
+            r["status"] = "done"
+        if self.effect == "start":
+            task["attempt"] = (task.get("attempt") or 0) + 1
+        elif self.effect in ("refuse", "keep_note"):
+            for r in self.requests:
+                r["reason"] = "x" if self.effect == "refuse" else "PR #12 closed unmerged"
+            if self.effect == "refuse":
+                task["note"] = "start refused: x"
         self.save()
 
     def save(self):
         state = {"feature": "feat", "stage": "in-progress", "tasks": self.st["tasks"], "needs": self.st["needs"],
-                 "requests": []}
+                 "requests": self.requests}
         (self.F / "state.json").write_text(json.dumps(state), encoding="utf-8")
 
     def run(self, argv, **kwargs):
+        if argv[1:2] == ["runtime"]:
+            self.runs.append((argv, kwargs))
+            return subprocess.CompletedProcess(argv, 0, f"{self.runtime}\n", "")
+        if argv[1:2] == ["ws"] and argv[2] != "planning.runner":
+            self.runs.append((argv, kwargs))
+            if argv[2] in self.settings:
+                return subprocess.CompletedProcess(argv, 0, f"{self.settings[argv[2]]}\n", "")
+            return subprocess.CompletedProcess(argv, 2, "", f"flowy: {argv[2]} not set\n")
         if argv[1:2] == ["ws"]:
             self.runs.append((argv, kwargs))
             if isinstance(self.config, tuple):
@@ -49,6 +82,8 @@ class Tick(Launch):
             self.log.append(("tick", *argv[2:]))
             if self.tick_error:
                 raise self.tick_error
+            if self.tick_result[0] == 0 or self.effect_on_failure:
+                self.apply_effect()
             return subprocess.CompletedProcess(argv, self.tick_result[0], "", self.tick_result[1])
         return super().run(argv, **kwargs)
 
@@ -57,7 +92,9 @@ class Tick(Launch):
         return super().state(fdir, cmd, *args, **kwargs)
 
     def tick(self, rid="r5", payload=None):
-        with self.patched():
+        """headless.start_tick: (severity, text)."""
+        with self.patched(), mock.patch.object(headless, "WAIT_LIMIT", 0.3), \
+                mock.patch.object(headless, "WAIT_STEP", 0.01):
             return headless.start_tick(self.st, 2, rid, payload or {"task": 2})
 
     def is_tick(self):
@@ -87,21 +124,12 @@ def running_flow(step="implement", attempt=1):
             "flow": {"attempt": attempt, "step": step, "open": [{"id": "a1"}]}}
 
 
-class Refusals(unittest.TestCase):
-    def assert_refused(self, t, result, *words):
-        ok, error = result
-        self.assertFalse(ok)
-        self.assertEqual(t.ticks(), [], "no tick runs")
-        self.assertEqual(t.popens, [], "no coordinator starts")
-        note = t.note()
-        self.assertIsNotNone(note, t.log)
-        for word in words:
-            self.assertIn(word, note)
-            self.assertIn(word, error)
-        self.assertIn(("request-done", "r5"), t.log)
+class StartTest(unittest.TestCase):
+    """The board runs a plain `flowy tick <feature>`; the refusals, the text and the closing are the tick's."""
 
+    def assert_nothing_written(self, t):
+        self.assertEqual([c for c in t.log if c[0] != "tick"], [], "the board writes no note, request or need")
 
-class StartTest(Refusals):
     def test_start_tick_runs_flowy_tick(self):
         for name, task in (("config", {}), ("recorded", {"runner": "tick"})):
             with self.subTest(name):
@@ -109,14 +137,14 @@ class StartTest(Refusals):
                 self.assertIs(t.is_tick(), True)
                 self.assertEqual(t.start(), (True, ""))
                 [(argv, kwargs)] = t.ticks()
-                self.assertEqual(argv, t.tick_argv("--task", "2"))
+                self.assertEqual(argv, t.tick_argv())
                 self.assertEqual(kwargs["timeout"], 330)
                 self.assertEqual(kwargs["env"]["FLOWY_WS"], "alpha")
                 self.assertFalse((t.T / ".run" / "coordinator.md").exists())
                 self.assertFalse((t.T / ".run" / "coordinator.pid").exists())
                 self.assertEqual(t.popens, [])
                 self.assertEqual([a for a, _ in t.runs if str(a[0]).endswith(("fill.sh", "flowy-task-step"))], [])
-                self.assertEqual(t.log, [("tick", "feat", "--task", "2"), ("request-done", "r5")])
+                self.assertEqual(t.log, [("tick", "feat")])
 
     def test_runner_is_read_from_the_workspace_config(self):
         t = Tick(self)
@@ -126,25 +154,19 @@ class StartTest(Refusals):
         self.assertEqual(argv, [str(headless.ROOT / "bin" / "flowy"), "ws", "planning.runner"])
         self.assertEqual(kwargs["env"]["FLOWY_WS"], "alpha")
 
-    def test_start_tick_refusal_note(self):
-        reason = "task 2 depends on task 1, which is not merged"
+    def test_start_tick_failure_is_the_tick_stderr(self):
+        reason = "lock busy: another tick is at work, try again"
         t = Tick(self)
         t.tick_result = (1, f"flowy-tick: {reason}\n")
+        t.effect = "none"
+        t.requests = [t.request(status="open")]  # the pass did not get to it
+        t.save()
         ok, error = t.start()
         self.assertFalse(ok)
-        self.assertIn(reason, error)
-        self.assertEqual(t.note(), f"start refused: {reason}")
-        self.assertEqual(t.log, [("tick", "feat", "--task", "2"), ("task", "2", f"note=start refused: {reason}"),
-                                 ("request-done", "r5")])
+        self.assertEqual(error, f"{reason}; the request stays queued")
+        self.assertEqual(t.tick(), ("error", f"{reason}; the request stays queued"))
         self.assertEqual(t.popens, [])
-
-    def test_start_tick_refusal_note_is_one_short_line(self):
-        t = Tick(self)
-        t.tick_result = (1, "flowy-tick: " + "word\n" * 200)
-        self.assertFalse(t.start()[0])
-        self.assertTrue(t.note().startswith("start refused: word word"), t.note())
-        self.assertNotIn("\n", t.note())
-        self.assertLessEqual(len(t.note()), 300)
+        self.assert_nothing_written(t)
 
     def test_start_tick_that_cannot_run_is_reported(self):
         for error in (OSError("no flowy"), subprocess.TimeoutExpired("flowy", 330)):
@@ -154,9 +176,9 @@ class StartTest(Refusals):
                 ok, why = t.start()
                 self.assertFalse(ok)
                 self.assertTrue(why)
-                self.assertIsNotNone(t.note())
-                self.assertIn(("request-done", "r5"), t.log)
+                self.assertEqual(t.tick()[0], "error")
                 self.assertEqual(t.popens, [])
+                self.assert_nothing_written(t)
 
     def test_start_model_unchanged(self):
         for name, runner in (("unset", UNSET), ("model", "model")):
@@ -180,9 +202,11 @@ class StartTest(Refusals):
     def test_active_flow_dead_launcher_continues(self):
         t = Tick(self, **running_flow())
         t.claim()  # nobody holds it: the launcher is gone
-        self.assertEqual(t.start(), (True, ""))
+        t.effect = "closed"
+        t.requests[0] = t.request(seen=1)
+        self.assertEqual(t.tick()[0], "warning")
         self.assertEqual([argv for argv, _ in t.ticks()], [t.tick_argv()])
-        self.assertEqual(t.log, [("tick", "feat"), ("request-done", "r5")])
+        self.assertEqual(t.log, [("tick", "feat")])
 
     def test_existing_suite_unchanged(self):
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(test_board_headless.HeadlessTests)
@@ -192,63 +216,42 @@ class StartTest(Refusals):
         self.assertEqual([str(test) for test, _ in result.failures + result.errors], [])
 
 
-class TextTest(Refusals):
-    TEXT = "use the existing helper ```now```"
-
-    def plan(self, t):
-        path = t.T / "0_plan.md"
-        path.write_text("# Task 2\n", encoding="utf-8")
-        return path
-
-    def test_text_is_appended_to_the_plan_before_the_tick(self):
-        t = Tick(self)
-        plan, seen = self.plan(t), []
-        run = t.run
-
-        def fake_run(argv, **kwargs):
-            if argv[1:2] == ["tick"]:
-                seen.append(plan.read_text(encoding="utf-8"))
-            return run(argv, **kwargs)
-
-        t.run = fake_run
-        self.assertEqual(t.tick(payload={"task": 2, "text": f"  {self.TEXT}\n"}), (True, ""))
-        self.assertEqual(seen, [f"# Task 2\n\n{headless._dev_note(self.TEXT)}\n"])
-
-    def test_text_is_not_appended_by_a_refused_start(self):
-        t = Tick(self)
-        plan = self.plan(t)
-        self.assert_refused(t, t.tick(payload={"task": 2, "worktree": False, "text": self.TEXT}), "worktree")
-        self.assertEqual(plan.read_text(encoding="utf-8"), "# Task 2\n")
-
-    def test_text_is_refused_on_an_active_flow(self):
-        t = Tick(self, needs=["task-2"], **running_flow())
-        t.claim()
-        plan = self.plan(t)
-        self.assert_refused(t, t.tick(payload={"task": 2, "text": self.TEXT}), "text")
-        self.assertEqual(plan.read_text(encoding="utf-8"), "# Task 2\n")
-        self.assertNotIn(("done", "task-2"), t.log)
+class TextTest(unittest.TestCase):
+    def test_text_is_left_to_the_tick(self):
+        """The board never writes the start text: the tick adds it to the plan when it starts or continues the task
+        (tests/test_flowy_tick_requests); a request on a running flow is closed and its text is not used."""
+        for task in ({}, running_flow()):
+            with self.subTest(active=bool(task)):
+                t = Tick(self, **task)
+                plan = t.T / "0_plan.md"
+                plan.write_text("# Task 2\n", encoding="utf-8")
+                t.tick(payload={"task": 2, "text": "use the helper", "worktree": False})
+                self.assertEqual(plan.read_text(encoding="utf-8"), "# Task 2\n")
+                self.assertEqual([argv for argv, _ in t.ticks()], [t.tick_argv()])
+                self.assertEqual(t.log, [("tick", "feat")])
 
 
 class ClosedPrTest(unittest.TestCase):
-    def test_refused_tick_start_drops_the_closed_pr(self):
-        for note, extra in (("PR #12 closed unmerged", ["pr="]), ("PR #12 closed unmerged, see log", [])):
+    def test_refused_tick_start_leaves_the_closed_pr_to_the_tick(self):
+        for note in ("PR #12 closed unmerged", "PR #12 closed unmerged, see log"):
             with self.subTest(note):
                 t = Tick(self, runner="tick", stage="failed", attempt=1, pr="12", note=note)
-                t.tick_result = (1, "flowy-tick: done\n")
-                self.assertFalse(t.tick()[0])
-                self.assertEqual([c for c in t.log if c[0] == "task"],
-                                 [("task", "2", "note=start refused: done", *extra)])
+                t.effect = "keep_note"  # the real refusal: the reason is on the request, the PR note stays
+                t.requests[0]["payload"]["seen"]["attempt"] = 1
+                self.assertEqual(t.tick(), ("error", "PR #12 closed unmerged"))
+                self.assertEqual([c for c in t.log if c[0] == "task"], [])
+                self.assertEqual(t.st["tasks"]["2"]["note"], note)
 
 
-class RetryTest(Refusals):
+class RetryTest(unittest.TestCase):
     def test_retry_tick_task(self):
         for needs, stage in ((["task-2"], "failed"), ([], "blocked")):
             with self.subTest(needs=needs, stage=stage):
                 t = Tick(self, needs=needs, **{**running_flow("failed"), "stage": stage})
                 self.assertIs(t.is_tick(), True)
-                self.assertEqual(t.tick(), (True, ""))
-                done = [("done", "task-2")] if needs else []
-                self.assertEqual(t.log, [*done, ("tick", "feat", "--task", "2"), ("request-done", "r5")])
+                t.requests[0] = t.request(kind="retry", seen=1)
+                self.assertEqual(t.tick(payload={"task": 2}), ("information", ""))
+                self.assertEqual(t.log, [("tick", "feat")])
                 self.assertEqual(t.popens, [])
 
     def test_started_model_task_stays(self):
@@ -263,24 +266,6 @@ class RetryTest(Refusals):
                 self.assertEqual(t.ticks(), [])
                 self.assertEqual(len(t.popens), 1)
 
-    def test_tick_worktree_false_refused(self):
-        t = Tick(self)
-        self.assert_refused(t, t.tick(payload={"task": 2, "worktree": False}), "worktree")
-
-    def test_start_already_running(self):
-        t = Tick(self, needs=["task-2"], **running_flow())
-        with open(t.claim()) as held:
-            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)  # the launcher holds it for its whole life
-            self.assert_refused(t, t.tick(), "already running")
-        self.assertNotIn(("done", "task-2"), t.log)
-
-    def test_missing_worktree_refused(self):
-        with self.subTest("recorded worktree is gone"):
-            t = Tick(self, **running_flow("failed"))
-            t.st["tasks"]["2"]["worktree"] = str(t.root / "gone")
-            t.save()
-            self.assert_refused(t, t.tick(), "worktree")
-
 
 @unittest.skipIf(board is None, "textual is not installed")
 class TickScreenCase(BoardCase):
@@ -292,9 +277,11 @@ class TickScreenCase(BoardCase):
             self.threads.append(threading.current_thread())
             return tick
 
+        self.outcome = ("information", "")
+
         def fake_start_tick(st, n, rid, payload):
             self.threads.append(threading.current_thread())
-            return True, ""
+            return self.outcome
 
         def patch(target, name, **kwargs):
             patcher = mock.patch.object(target, name, **kwargs)
@@ -363,18 +350,6 @@ class StartScreenTest(TickScreenCase):
             self.assertEqual(send.call_args.args[1:], ("start-task", {"task": 2, "force": False}))
             self.start_tick.assert_not_called()
 
-    async def test_tick_start_keeps_the_start_gate(self):
-        for on in (True, False):
-            with self.subTest(agterm=on), workspaces(spec({"2": {"stage": "todo", "title": "second"}})):
-                self.use_agterm(on)
-                self.fakes(tick=True)
-                # passes when the dialog opens, refuses at the confirm
-                with mock.patch.object(headless, "start_gate", side_effect=["", "gate says no"]):
-                    found = await self.confirm_start()
-                self.assertTrue([m for m in found if "gate says no" in m], found)
-                self.start_tick.assert_not_called()
-                self.assertEqual(self.requests(), [])
-
 
 class UnreadableRunnerScreenTest(TickScreenCase):
     TASKS = (("start", {"stage": "todo", "title": "second"}, "not started"),
@@ -391,7 +366,7 @@ class UnreadableRunnerScreenTest(TickScreenCase):
                         await open_task(pilot, "2")
                         await pilot.press("s")
                         await settle(pilot)
-                        pilot.app.screen.query_one("#confirm").press()
+                        self.assertNotEqual(screen_name(pilot.app), "StartDialog", "no dialog opens")
                     else:
                         await open_feature(pilot)
                         await highlight(pilot, "t:2")
@@ -433,17 +408,6 @@ class RetryScreenTest(TickScreenCase):
                     await self.press_retry()
                 send.assert_not_called()
                 self.assert_tick_started("retry", {"task": 2})
-
-    async def test_tick_retry_keeps_the_start_gate(self):
-        for on in (True, False):
-            with self.subTest(agterm=on), workspaces(spec({"2": self.TICK_TASK})):
-                self.use_agterm(on)
-                self.fakes(tick=True)
-                with mock.patch.object(headless, "start_gate", return_value="gate says no"):
-                    found = await self.press_retry()
-                self.assertTrue([m for m in found if "gate says no" in m], found)
-                self.start_tick.assert_not_called()
-                self.assertEqual(self.requests(), [])
 
     async def test_retry_model_task_sends_request(self):
         with workspaces(spec({"2": {"stage": "failed", "title": "second", "attempt": 1}})):

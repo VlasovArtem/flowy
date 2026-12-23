@@ -1,0 +1,172 @@
+"""Inputs of the scheduling rules (ADR 0040): the workspace config (runs `flowy`) and the task graph (files only).
+
+`flowy-state claim-next` reads the config before it takes the state lock and the graph under it, from the state it
+plans on. Callers: `flowy-state claim-next` and `claim-refuse`, `flowy tick --task` (the runner, the cap and
+`live_models`, the live model coordinators that count against the cap), and `tui/headless.py` (the board's `queued`
+and `waits` texts).
+"""
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+import flowy_events
+import flowy_schedule
+
+BIN = pathlib.Path(__file__).resolve().parent
+PENDING_SECONDS = 120  # a plan-only marker reading `pending` counts this long
+CLAIM_STAGES = ("todo", "implementation", "ai-review")  # a model coordinator runs in these stages
+
+
+class InputError(Exception):
+    """An input that cannot be read: the reason is for the user."""
+
+
+def _flowy(fdir, *args):
+    """The `flowy` next to this script, run for the workspace the feature belongs to."""
+    env = dict(os.environ, FLOWY_WS=pathlib.Path(fdir).resolve().parent.parent.name)
+    return subprocess.run([str(BIN / "flowy"), *args], capture_output=True, text=True, env=env)
+
+
+def _setting(fdir, key):
+    """`flowy ws <key>` stripped; None when the key is not set; InputError when flowy cannot answer."""
+    result = _flowy(fdir, "ws", key)
+    if not result.returncode:
+        return result.stdout.strip()
+    if f"{key} not set" in result.stderr:
+        return None
+    raise InputError(f"{key}: {flowy_events.one_line(result.stderr) or f'exit {result.returncode}'}")
+
+
+def runner(fdir):
+    """planning.runner of the feature's workspace (`model` when not set)."""
+    return _setting(fdir, "planning.runner") or "model"
+
+
+def runtime(fdir):
+    """`flowy runtime` stripped; `harness` on any error."""
+    result = _flowy(fdir, "runtime")
+    return result.stdout.strip() if not result.returncode else "harness"
+
+
+def cap(fdir):
+    """The effective cap: 1 unless the runtime is agterm (any error of `flowy runtime` is `harness`), else
+    planning.max_parallel_tasks. An invalid value raises ValueError; a `flowy ws` that fails raises InputError."""
+    kind = runtime(fdir)
+    value = _setting(fdir, flowy_schedule.CAP_KEY)
+    if value is not None and re.fullmatch(r"-?\d+", value):
+        value = int(value)
+    return flowy_schedule.parse_cap(value, kind)
+
+
+def graph(fdir, state):
+    """(order, deps): the task numbers in plan order (the Tasks table first, then the rest) and {n: [n]}.
+
+    Dependencies are those of the board: `depends` of the task in state, else 1_plan.md."""
+    sys.path.append(str(BIN.parent / "tui"))
+    import board_model
+    try:
+        plan = (pathlib.Path(fdir) / "1_plan.md").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        plan = ""
+    tasks = state.get("tasks") or {}
+    keys = [k for k in board_model.plan_tasks(plan) if k in tasks]
+    keys += [k for k in sorted(tasks, key=board_model.task_order) if k not in keys]
+    info = board_model.task_graph(state, plan)["tasks"]
+    order = [int(k) for k in keys if str(k).isdigit()]
+    deps = {int(k): [int(d) for d in info.get(k, {}).get("deps", []) if str(d).isdigit()]
+            for k in keys if str(k).isdigit()}
+    return order, deps
+
+
+def fetch_live_sessions():
+    """{upper-cased session id or conversation alias: (agterm session id, window id)} of the live agterm sessions,
+    or None when liveness is unknown (not in agterm, agtermctl fails)."""
+    if not shutil.which("agtermctl") or not (os.environ.get("AGTERM_ENABLED") == "1" or os.environ.get("AGTERM_SOCKET")):
+        return None
+    sock = ["--socket", os.environ["AGTERM_SOCKET"]] if os.environ.get("AGTERM_SOCKET") else []
+
+    def ctl(*a):
+        out = subprocess.run(["agtermctl", *a, "--json", *sock], capture_output=True, text=True, timeout=5)
+        if out.returncode != 0:
+            raise ValueError("agtermctl failed")
+        return json.loads(out.stdout)
+
+    try:
+        wl = ctl("window", "list") or {}
+        windows = [w["id"] for w in (wl.get("result") or {}).get("windows", []) if w.get("open")] or [None]
+        live, aliases = {}, {}
+        for wid in windows:
+            t = ctl("tree", *(["--window", wid] if wid else [])) or {}
+            for ws in ((t.get("result") or {}).get("tree") or {}).get("workspaces", []):
+                for s in ws.get("sessions", []):
+                    fg = s.get("foreground") or []
+                    if s.get("commandWait") and not fg:
+                        continue  # `session new --wait` keeps a session after its command exited
+                    live[s["id"].upper()] = (s["id"], wid)
+                    for i, tok in enumerate(fg):
+                        if tok in ("--resume", "-r", "--session-id") and i + 1 < len(fg):
+                            aliases[fg[i + 1].upper()] = (s["id"], wid)
+        return {**aliases, **live}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired):
+        return None
+
+
+def live_planners(fdir, live):
+    """{rid: session} of the plan-only sessions of the feature that count as live (read-only, files only).
+
+    A marker `<fdir>/.run/plan-<rid>.session` reading `pending` counts while it is under PENDING_SECONDS old (session
+    "pending"). One naming a session or an address (`<sid>` the board writes, `<sid>:<pane>` of `request add-task
+    --planner`) counts when `live` is None (unknown) or has the session (upper-cased); that session is returned. An
+    unreadable marker counts (session None). `live` is `fetch_live_sessions()`; keep in step with `_planner_running`
+    of tui/agterm.py."""
+    found = {}
+    for marker in sorted((pathlib.Path(fdir) / ".run").glob("plan-*.session")):
+        rid = marker.name[len("plan-"):-len(".session")]
+        try:
+            text = marker.read_text(encoding="utf-8").strip()
+            age = time.time() - marker.stat().st_mtime
+        except (OSError, ValueError):
+            found[rid] = None
+            continue
+        if text == "pending":
+            if age < PENDING_SECONDS:
+                found[rid] = "pending"
+            continue
+        sid = text.split(":")[0].upper()
+        if live is None or sid in live:
+            found[rid] = sid
+    return found
+
+
+def coordinator_running(fdir, n, session, live):
+    """The task's recorded session is live, or its headless coordinator.pid names a live process."""
+    if live is not None and session and str(session).upper() in live:
+        return True
+    try:
+        pid = int((pathlib.Path(fdir) / "tasks" / str(n) / ".run" / "coordinator.pid").read_text().strip())
+        if pid <= 0:
+            return False
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except (OSError, OverflowError, ValueError):
+        return False
+    return True
+
+
+def live_models(fdir, tasks, runner):
+    """The numbers of the model tasks that are at work (for `flowy_schedule.running`).
+
+    agtermctl runs only when a model task has a recorded session in a CLAIM_STAGES stage (AC-18); unknown liveness
+    of such a session counts as running, as in sync: it may be at work."""
+    models = {n: t for n, t in tasks.items()
+              if not flowy_schedule.is_tick_task(t, runner) and t.get("stage") not in flowy_schedule.TERMINAL}
+    recorded = {n for n, t in models.items() if t.get("session") and t.get("stage") in CLAIM_STAGES}
+    sessions = fetch_live_sessions() if recorded else None
+    return {int(n) if n.isdigit() else n for n, t in models.items()
+            if coordinator_running(fdir, n, t.get("session"), sessions) or (sessions is None and n in recorded)}

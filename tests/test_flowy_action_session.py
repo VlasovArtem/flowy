@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import shlex
 import signal
 import stat
@@ -58,6 +59,9 @@ if argv[:2] == ["session", "new"]:
         call["session_json"] = json.loads(pathlib.Path(marker).read_text())
     log()
     mode = os.environ.get("STUB_NEW", "ok")
+    if os.environ.get("STUB_NEW_FAIL_NAME") == value("--name") or (mode == "fail-parent" and "--parent" in argv):
+        print("error: refused-by-stub " + value("--name"), file=sys.stderr)
+        sys.exit(1)
     if mode == "fail":
         print("error: name-rejected-by-stub", file=sys.stderr)
         sys.exit(1)
@@ -66,13 +70,15 @@ if argv[:2] == ["session", "new"]:
         save()
         print("error: name-rejected-by-stub", file=sys.stderr)
         sys.exit(1)
-    if mode == "unwritable":  # session.json cannot be replaced once the session exists
+    if mode == "unwritable" and marker and os.path.exists(marker):  # session.json cannot be replaced once it exists
         os.remove(marker)
         os.mkdir(marker)
     made = [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
     sid = "S-%d" % sum(r["argv"][:2] == ["session", "new"] for r in made)
     session = {"id": sid, "name": value("--name"), "pid": 0}
-    if mode == "badjson":  # the session exists but its command is held back, and the answer is unreadable
+    if "--parent" in argv:
+        session["parent"] = value("--parent")
+    if mode == "badjson" or (mode == "badjson-parent" and "--parent" in argv):  # the session exists but its command is held back, and the answer is unreadable
         (root / "held-command").write_text(value("--command"))
         sessions.append(session)
         save()
@@ -228,6 +234,21 @@ class SessionTest(events.EventCase):
         path = self.stub / "tree.json"
         return json.loads(path.read_text()) if path.exists() else []
 
+    def action_tree(self):
+        """The sessions of the tree that host an action (`<feature>#<n>.<attempt> <kind>`), not a task's parent."""
+        return [s for s in self.tree() if re.search(r"#\d+\.\d+ ", s["name"])]
+
+    def new_calls(self, parent=False):
+        """The `session new` calls: those of the actions, or with `parent` those of the task parents."""
+        return [c for c in self.calls("session", "new")
+                if bool(re.search(r"#\d+\.\d+ ", self.option(c, "--name"))) != parent]
+
+    def parent_name(self, n="1"):
+        return f"{self.dir.name}#{n}"
+
+    def task_record(self, n="1"):
+        return json.loads((self.dir / "tasks" / n / ".run" / "task-session.json").read_text())
+
     def target(self, call):
         return call["argv"][call["argv"].index("--target") + 1]
 
@@ -251,10 +272,10 @@ class SessionTest(events.EventCase):
     def name_of(self, n, kind="branch"):
         return f"{self.dir.name}#{n}.{self.task(n)['attempt']} {kind}"
 
-    def assert_one_close(self, folder, sid="S-1"):
+    def assert_one_close(self, folder, sid="S-2"):  # S-1 is the parent of the task
         closes = self.calls("session", "close")
         self.assertEqual([self.target(c) for c in closes], [sid], closes)
-        self.assertEqual(self.tree(), [])
+        self.assertEqual(self.action_tree(), [])
         self.assertIs(self.session_file(folder)["closed"], True)
 
     def dead_session(self, n, aid, marker, listed=True, **files):
@@ -273,8 +294,9 @@ class SessionTest(events.EventCase):
         env = {"AGTERM_SOCKET": str(self.path("sock")), "AGTERM_WINDOW_ID": "WIN-1"}
         fields = self.session_fields(self.rec("a"), *self.done_steps())
         self.assert_recorded(self.finish(self.launch("1", aid, fields, env=env)), "1", aid, "branch-ready", {})
-        [new] = self.calls("session", "new")
+        [new] = self.new_calls()
         argv = new["argv"]
+        self.assertEqual(self.option(new, "--parent"), "S-1")
         self.assertIn("--no-select", argv)
         self.assertIn("--json", argv)
         self.assertEqual(self.option(new, "--name"), self.name_of("1"))
@@ -293,19 +315,194 @@ class SessionTest(events.EventCase):
             self.finish(self.launch("2", other, {"agterm": "yes", "argv": ["true"]}), code=2)
             self.assertFalse(self.adir("2", other).exists())
 
+    def test_parent_created_with_live_view(self):
+        aid = self.new_task("1")
+        env = {"AGTERM_WINDOW_ID": "WIN-1"}
+        self.assert_recorded(self.finish(self.launch("1", aid, self.session_fields(*self.done_steps()), env=env)),
+                             "1", aid, "branch-ready", {})
+        task_dir = self.dir / "tasks" / "1"
+        first, second = self.calls("session", "new")
+        self.assertEqual(self.option(first, "--name"), self.parent_name())
+        self.assertNotIn("--parent", first["argv"])
+        self.assertEqual(self.option(first, "--cwd"), str(task_dir))
+        self.assertEqual(self.option(first, "--window"), "WIN-1")
+        self.assertEqual(shlex.split(self.option(first, "--command")),
+                         ["tail", "-n", "+1", "-F", str(task_dir / ".run" / "tick.log")])
+        self.assertEqual(self.option(second, "--name"), self.name_of("1"))
+        self.assertEqual(self.task_record(), {"id": "S-1", "name": self.parent_name(), "window": "WIN-1",
+                                              "closed": False})
+        self.assertEqual([s["name"] for s in self.tree() if "parent" not in s], [self.parent_name()])
+
+    def test_parent_reused_across_actions(self):
+        aid = self.new_task("1")
+        self.assert_recorded(self.finish(self.launch("1", aid, self.session_fields(*self.done_steps()))),
+                             "1", aid, "branch-ready", {})
+        self.decide("1")
+        [other] = self.open_actions("1")
+        self.assertNotEqual(other["id"], aid)
+        fields = self.session_fields(["result", run_tests.result("tests-written")])
+        self.finish(self.launch("1", other["id"], fields))
+        parents = [c for c in self.calls("session", "new") if self.option(c, "--name") == self.parent_name()]
+        self.assertEqual(len(parents), 1, self.calls("session", "new"))
+        actions = self.new_calls()
+        self.assertEqual(len(actions), 2)
+        for call in actions:
+            self.assertEqual(self.option(call, "--parent"), "S-1")
+        self.assertEqual(self.task_record()["id"], "S-1")
+
+    def test_dead_parent_replaced(self):
+        def write_record(n, record):
+            run = self.dir / "tasks" / n / ".run"
+            run.mkdir(parents=True, exist_ok=True)
+            (run / "task-session.json").write_text(record if isinstance(record, str) else json.dumps(record))
+
+        def launched(n, **extra):
+            (self.stub / "calls.jsonl").unlink(missing_ok=True)
+            aid = self.new_task(n)
+            self.assert_recorded(self.finish(self.launch(n, aid, self.session_fields(*self.done_steps()))),
+                                 n, aid, "branch-ready", {})
+            [parent] = [c for c in self.calls("session", "new") if self.option(c, "--name") == self.parent_name(n)]
+            self.assertNotIn("--parent", parent["argv"])
+            [call] = self.new_calls()
+            self.assertEqual(self.option(call, "--parent"), "S-1")
+            self.assertEqual(self.task_record(n), {"id": "S-1", "name": self.parent_name(n), "window": "",
+                                                   "closed": False, **extra})
+
+        with self.subTest("not in the tree"):
+            write_record("1", {"id": "S-GONE", "name": self.parent_name(), "window": "", "closed": False})
+            launched("1", replaced=[{"id": "S-GONE", "window": ""}])
+        with self.subTest("closed, its id still listed"):
+            (self.stub / "tree.json").write_text(json.dumps([{"id": "S-OLD", "name": self.parent_name("2"), "pid": 0}]))
+            write_record("2", {"id": "S-OLD", "name": self.parent_name("2"), "window": "", "closed": True})
+            launched("2")
+        for n, text in (("3", "{not json"), ("4", '{"id": 5}')):
+            with self.subTest("unusable record", text=text):
+                write_record(n, text)
+                launched(n)
+                self.assertEqual(len(self.tick_log(n).splitlines()), 1, self.tick_log(n))
+                self.assertIn("task-session.json", self.tick_log(n))
+                write_record(n, text)
+                (self.stub / "calls.jsonl").unlink(missing_ok=True)
+                logged = []
+                with mock.patch.dict(os.environ, {"STUB_DIR": str(self.stub), "PATH": self.env["PATH"]}):
+                    flowy_actions.close_task_session(self.dir / "tasks" / n, logged.append)
+                self.assertEqual(self.calls("session", "close"), [])
+
+    def test_parent_fallback_top_level(self):
+        with self.subTest("the parent cannot be made"):
+            aid = self.new_task("1")
+            p = self.launch("1", aid, self.session_fields(["append", self.path("ran-a")], *self.done_steps()),
+                            env={"STUB_NEW_FAIL_NAME": self.parent_name()})
+            self.assert_recorded(self.finish(p), "1", aid, "branch-ready", {})
+            [parent, action] = self.calls("session", "new")
+            self.assertEqual(self.option(parent, "--name"), self.parent_name())
+            self.assertEqual(self.option(action, "--name"), self.name_of("1"))
+            self.assertNotIn("--parent", action["argv"])
+            self.assertEqual(self.path("ran-a").read_text(), "run\n")
+            self.assertEqual([s["name"] for s in self.tree()], [])
+            self.assertEqual(self.session_file(self.adir("1", aid))["id"], "S-2")
+            self.assertFalse((self.dir / "tasks" / "1" / ".run" / "task-session.json").exists())
+            self.assertEqual(len(self.tick_log("1").splitlines()), 1, self.tick_log("1"))
+            self.assertIn(self.parent_name(), self.tick_log("1"))
+        with self.subTest("a call with --parent fails"):
+            (self.stub / "calls.jsonl").unlink(missing_ok=True)
+            aid = self.new_task("2")
+            p = self.launch("2", aid, self.session_fields(["append", self.path("ran-b")], *self.done_steps()),
+                            env={"STUB_NEW": "fail-parent"})
+            self.assert_recorded(self.finish(p), "2", aid, "branch-ready", {})
+            parent, with_parent, without = self.calls("session", "new")
+            self.assertEqual(self.option(parent, "--name"), self.parent_name("2"))
+            self.assertEqual(self.option(with_parent, "--parent"), "S-1")
+            self.assertEqual(self.option(without, "--name"), self.name_of("2"))
+            self.assertNotIn("--parent", without["argv"])
+            self.assertEqual(self.path("ran-b").read_text(), "run\n")
+            self.assertEqual(self.session_file(self.adir("2", aid))["id"], "S-3")
+            self.assertEqual(len(self.tick_log("2").splitlines()), 1, self.tick_log("2"))
+
+    def test_parent_alive_in_other_window_is_kept(self):
+        run = self.dir / "tasks" / "1" / ".run"
+        run.mkdir(parents=True)
+        record = {"id": "S-LIVE", "name": self.parent_name(), "window": "WIN-2", "closed": False}
+        (run / "task-session.json").write_text(json.dumps(record))
+        (self.stub / "tree.json").write_text(json.dumps([{"id": "S-LIVE", "name": self.parent_name(), "pid": 0}]))
+        aid = self.new_task("1")
+        env = {"AGTERM_WINDOW_ID": "WIN-1"}
+        self.assert_recorded(self.finish(self.launch("1", aid, self.session_fields(*self.done_steps()), env=env)),
+                             "1", aid, "branch-ready", {})
+        self.assertEqual(self.task_record(), record)
+        [call] = self.calls("session", "new")
+        self.assertEqual(self.option(call, "--name"), self.name_of("1"))
+        self.assertNotIn("--parent", call["argv"])
+
+    def test_replaced_parent_is_closed_too(self):
+        run = self.dir / "tasks" / "1" / ".run"
+        run.mkdir(parents=True)
+        (run / "task-session.json").write_text(json.dumps(
+            {"id": "S-GONE", "name": self.parent_name(), "window": "", "closed": False}))
+        aid = self.new_task("1")
+        self.assert_recorded(self.finish(self.launch("1", aid, self.session_fields(*self.done_steps()))),
+                             "1", aid, "branch-ready", {})
+        self.assertEqual(self.task_record()["id"], "S-1")
+        (self.stub / "calls.jsonl").unlink(missing_ok=True)
+        with mock.patch.dict(os.environ, {"STUB_DIR": str(self.stub), "PATH": self.env["PATH"]}):
+            flowy_actions.close_task_session(self.dir / "tasks" / "1", lambda text: None)
+        self.assertEqual({self.target(c) for c in self.calls("session", "close")}, {"S-1", "S-GONE"})
+        self.assertIs(self.task_record()["closed"], True)
+
+    def test_active_selector_is_not_a_parent_id(self):
+        run = self.dir / "tasks" / "1" / ".run"
+        run.mkdir(parents=True)
+        (run / "task-session.json").write_text(json.dumps(
+            {"id": "active", "name": self.parent_name(), "window": "", "closed": False}))
+        record, reason = flowy_actions.read_task_session(self.dir / "tasks" / "1")
+        self.assertIsNone(record)
+        self.assertIn("task-session.json", reason)
+
+    def test_unreadable_answer_with_parent_is_not_retried(self):
+        aid = self.new_task("1")
+        fields = self.session_fields(["append", self.path("ran")], *self.done_steps())
+        p = self.launch("1", aid, fields, env={"STUB_NEW": "badjson-parent"})
+        self.assert_recorded(self.finish(p), "1", aid, "branch-ready", {})
+        self.assertEqual(len(self.calls("session", "new")), 2)  # the parent and one action call, no retry
+        self.assertEqual(self.path("ran").read_text(), "run\n")
+        self.assertEqual(self.action_tree(), [])
+
+    def test_parent_kept_while_action_alive(self):
+        task_dir = self.dir / "tasks" / "1"
+        (task_dir / ".run").mkdir(parents=True)
+        record = {"id": "S-1", "name": self.parent_name(), "window": "", "closed": False}
+        (task_dir / ".run" / "task-session.json").write_text(json.dumps(record))
+        (self.stub / "tree.json").write_text(json.dumps([{"id": "S-1", "name": self.parent_name(), "pid": 0}]))
+        folder = self.sibling("1", {"name": "n", "id": None, "closed": True})
+        fd = os.open(folder / "claim.json", os.O_RDONLY)
+        self.addCleanup(lambda: os.close(fd) if fd >= 0 else None)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        logged = []
+        with mock.patch.dict(os.environ, {"STUB_DIR": str(self.stub), "PATH": self.env["PATH"],
+                                          "FLOWY_STATE_LOCK_TIMEOUT": "30"}):
+            flowy_actions.close_task_session(task_dir, logged.append)
+            self.assertEqual(self.calls("session", "close"), [])
+            self.assertIs(self.task_record()["closed"], False)
+            os.close(fd)
+            fd = -1
+            flowy_actions.close_task_session(task_dir, logged.append)
+        self.assertEqual([self.target(c) for c in self.calls("session", "close")], ["S-1"])
+        self.assertIs(self.task_record()["closed"], True)
+        self.assertEqual(self.tree(), [])
+
     def test_session_json_pending_then_id(self):
         aid = self.new_task("1")
         folder = self.adir("1", aid)
         fields = self.session_fields(*self.done_steps())
         self.finish(self.launch("1", aid, fields, env={"STUB_SESSION_JSON": str(folder / "session.json")}))
-        [new] = self.calls("session", "new")
+        [new] = self.new_calls()
         pending = new.get("session_json")
         self.assertIsNotNone(pending, "no marker before `session new`")
         self.assertEqual(pending["name"], self.name_of("1"))
         self.assertFalse(pending.get("id"))
         self.assertFalse(pending.get("closed"))
         saved = self.session_file(folder)
-        self.assertEqual((saved["name"], saved["id"], saved["closed"]), (self.name_of("1"), "S-1", True))
+        self.assertEqual((saved["name"], saved["id"], saved["closed"]), (self.name_of("1"), "S-2", True))
 
     def test_session_name_sanitised(self):
         self.assertEqual(flowy_actions.session_name("a b/c", "1", 1, "branch"), "a b-c#1.1 branch")
@@ -320,7 +517,7 @@ class SessionTest(events.EventCase):
         aid = self.new_task("1")
         fields = self.session_fields(*self.done_steps())
         self.assert_recorded(self.finish(self.launch("1", aid, fields)), "1", aid, "branch-ready", {})
-        [new] = self.calls("session", "new")
+        [new] = self.new_calls()
         self.assertIn(str(self.adir("1", aid)), shlex.split(self.option(new, "--command")))
         self.assertEqual(self.option(new, "--name"), f"a b--touch x---touch x--#1.{self.task('1')['attempt']} branch")
         for where in (pathlib.Path(self.repo), self.dir.parent, self.dir, self.tmp):
@@ -371,13 +568,13 @@ class SessionTest(events.EventCase):
                 aid = self.new_task(n)
                 lines = self.finish(self.launch(n, aid, self.session_fields(*self.done_steps(), grace=0)))
                 self.assert_recorded(lines, n, aid, "branch-ready", {})
-                self.assertEqual([self.target(c) for c in self.calls("session", "close")], ["S-1", "S-1"])
+                self.assertEqual([self.target(c) for c in self.calls("session", "close")], ["S-2", "S-2"])
                 saved = self.session_file(self.adir(n, aid))
                 self.assertIs(saved["closed"], fails == 1)
                 if fails == 1:
-                    self.assertEqual(self.tree(), [])
+                    self.assertEqual(self.action_tree(), [])
                 else:
-                    self.assertIn("S-1", self.tick_log(n))
+                    self.assertIn("S-2", self.tick_log(n))
                     self.assertIn("close-refused-by-stub", self.tick_log(n))
 
     def test_recover_closes_session(self):
@@ -387,7 +584,7 @@ class SessionTest(events.EventCase):
             pgid = self.record("a", p)["pgid"]
             p.kill()
             p.wait()
-            self.assertEqual(len(self.tree()), 1)
+            self.assertEqual(len(self.action_tree()), 1)
             self.recover("1")
             self.assert_gone(pgid)
             self.assert_one_close(self.adir("1", aid))
@@ -434,19 +631,19 @@ class SessionTest(events.EventCase):
         child = self.path("grandchild")
         p = self.launch("1", aid, self.session_fields(["grandchild", child], self.rec("a"), ["hang"]))
         record = self.record("a", p)
-        self.assertEqual([s["name"] for s in self.tree()], [self.name_of("1")])
+        self.assertEqual([s["name"] for s in self.action_tree()], [self.name_of("1")])
         self.rewrite(lambda t: t["1"].update(stage="closed"))
         self.assertEqual(self.finish(p, timeout=15), ["STOPPED"])
         self.assert_gone(record["pgid"])
         self.wait_for(lambda: not run_tests.alive(int(child.read_text())), "the grandchild to end")
-        self.assertEqual(self.tree(), [])
+        self.assertEqual(self.action_tree(), [])
 
     def test_fallback_child(self):
         aid = self.new_task("1")
         fields = self.session_fields(["append", self.path("ran")], *self.done_steps())
         p = self.launch("1", aid, fields, env={"STUB_NEW": "fail"})
         self.assert_recorded(self.finish(p), "1", aid, "branch-ready", {})
-        self.assertEqual(len(self.calls("session", "new")), 1)
+        self.assertEqual(len(self.calls("session", "new")), 2)  # the parent and the action
         self.assertEqual(self.path("ran").read_text(), "run\n")
         self.assertEqual(self.tree(), [])
         self.assertEqual(len(self.events_of("1")), 1)
@@ -459,8 +656,8 @@ class SessionTest(events.EventCase):
         p = self.launch("1", aid, fields, env={"STUB_NEW": "badjson"})
         self.assert_recorded(self.finish(p), "1", aid, "branch-ready", {})
         self.assertTrue(self.calls("tree"))
-        self.assertEqual([self.target(c) for c in self.calls("session", "close")], ["S-1"])
-        self.assertEqual(self.tree(), [])
+        self.assertEqual([self.target(c) for c in self.calls("session", "close")], ["S-2"])
+        self.assertEqual(self.action_tree(), [])
         self.assertTrue(self.tick_log())
         before = (folder / "proc.json").read_bytes()
         held = (self.stub / "held-command").read_text()
@@ -479,8 +676,8 @@ class SessionTest(events.EventCase):
             seed(self.name_of("1"), "S-OLD")
             p = self.launch("1", aid, self.session_fields(*self.done_steps()), env={"STUB_NEW": "badjson"})
             self.assert_recorded(self.finish(p), "1", aid, "branch-ready", {})
-            self.assertEqual([self.target(c) for c in self.calls("session", "close")], ["S-1"])
-            self.assertEqual([s["id"] for s in self.tree()], ["S-OLD"])
+            self.assertEqual([self.target(c) for c in self.calls("session", "close")], ["S-2"])
+            self.assertEqual([s["id"] for s in self.action_tree()], ["S-OLD"])
         with self.subTest("recover with only the pending marker"):
             (self.stub / "calls.jsonl").unlink(missing_ok=True)
             aid = self.new_task("2")
@@ -506,7 +703,7 @@ class SessionTest(events.EventCase):
 
     def test_cost_row_in_session(self):
         aid, rows, calls = self.claude_run("1")
-        self.assertEqual(len(self.calls("session", "new")), 1)
+        self.assertEqual(len(self.calls("session", "new")), 2)  # the parent and the action
         [row], [call] = rows, calls
         spawn = f"implementer-{self.dir.name}-{aid}"
         self.assertEqual((row["spawn"], row["provider"]), (spawn, "claude"))
@@ -517,14 +714,14 @@ class SessionTest(events.EventCase):
     def test_session_interactive_and_fallback_headless(self):
         with self.subTest("in a session: interactive"):
             _, rows, calls = self.claude_run("1")
-            self.assertEqual(len(self.calls("session", "new")), 1)
+            self.assertEqual(len(self.calls("session", "new")), 2)
             [row], [call] = rows, calls
             self.assertNotIn("-p", call["argv"])
         with self.subTest("no session: headless child"):
             (self.stub / "calls.jsonl").unlink(missing_ok=True)
             aid, rows, calls = self.claude_run("2", env={"STUB_NEW": "fail"})
-            self.assertEqual(len(self.calls("session", "new")), 1)
-            self.assertEqual(self.tree(), [])
+            self.assertEqual(len(self.calls("session", "new")), 2)
+            self.assertEqual(self.action_tree(), [])
             [row], [call] = rows, calls
             self.assertEqual(row["spawn"], f"implementer-{self.dir.name}-{aid}")
             self.assertEqual(call["argv"][0], "-p")
@@ -551,7 +748,7 @@ class SessionTest(events.EventCase):
         self.assertEqual(seen["env"]["FLOWY_WS"], "ws-test")
         self.assertEqual(seen["env"]["AGTERM_SOCKET"], env["AGTERM_SOCKET"])
         self.assertNotIn("UNRELATED_SECRET", seen["env"])
-        [new] = self.calls("session", "new")
+        [new] = self.new_calls()
         for hidden in ("s3cret-value", "AGTERM_SESSION_ID", "AGTERM_PANE_ID"):
             self.assertNotIn(hidden, self.option(new, "--command"))
         for verb in ("answer", "wait", "need"):
@@ -583,7 +780,7 @@ class SessionTest(events.EventCase):
                 p = self.launch(n, aid, self.session_fields(*self.done_steps()), env={"STUB_NEW": "sibling"})
                 self.assert_recorded(self.finish(p), n, aid, "branch-ready", {})
                 self.assertEqual(self.calls("session", "close"), [])
-                self.assertEqual([s["id"] for s in self.tree()], ["S-SIB"])
+                self.assertEqual([s["id"] for s in self.action_tree()], ["S-SIB"])
                 if live:
                     self.assertIn("S-SIB", self.tick_log(n))
                     self.assertIs(self.session_file(self.adir(n, aid))["closed"], False)
@@ -642,7 +839,7 @@ class SessionTest(events.EventCase):
         env = {"AGTERM_PANE": "right", "AGTERM_WORKSPACE_ID": "WS-9", "AGTERM_ENABLED": "1"}
         self.assert_recorded(self.finish(self.launch("1", aid, self.session_fields(*self.done_steps()), env=env)),
                              "1", aid, "branch-ready", {})
-        [new] = self.calls("session", "new")
+        [new] = self.new_calls()
         words = shlex.split(self.option(new, "--command"))
         keys = [w.partition("=")[0] for w in words[1:words.index("_wrap")]]
         self.assertIn("AGTERM_ENABLED", keys)
@@ -665,13 +862,13 @@ class SessionTest(events.EventCase):
         p = self.launch("1", aid, fields, env={"STUB_NEW": "unwritable",
                                                "STUB_SESSION_JSON": str(folder / "session.json")})
         self.assert_recorded(self.finish(p), "1", aid, "branch-ready", {})
-        self.assertEqual([self.target(c) for c in self.calls("session", "close")], ["S-1"])
-        self.assertEqual(self.tree(), [])
+        self.assertEqual([self.target(c) for c in self.calls("session", "close")], ["S-2"])
+        self.assertEqual(self.action_tree(), [])
         self.assertEqual(self.path("ran").read_text(), "run\n")
         self.assertEqual(len(self.events_of("1")), 1)
         log = self.tick_log()
         self.assertIn("running as a child", log)
-        self.assertIn("session S-1 closed, but session.json was not saved", log)
+        self.assertIn("session S-2 closed, but session.json was not saved", log)
         self.assertNotIn("not closed", log)
         with self.subTest("no marker: no session was made, so none is reported"):
             (self.stub / "calls.jsonl").unlink(missing_ok=True)
@@ -679,7 +876,7 @@ class SessionTest(events.EventCase):
             (self.adir("2", aid) / "session.json").mkdir(parents=True)
             p = self.launch("2", aid, self.session_fields(*self.done_steps()))
             self.assert_recorded(self.finish(p), "2", aid, "branch-ready", {})
-            self.assertEqual(self.calls("session", "new"), [])
+            self.assertEqual(self.new_calls(), [])
             self.assertEqual(self.calls("session", "close"), [])
             self.assertNotIn("not closed", self.tick_log("2"))
 

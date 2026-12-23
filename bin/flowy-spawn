@@ -85,7 +85,8 @@ base=("Bash(agtermctl msg *)" "Bash(agtermctl tree *)" "Bash($FL/bin/flowy-msg *
 case $profile in
   coordinator) allow+=(Read Grep Glob Edit Write Agent Skill SendMessage "Bash(agtermctl *)" "Bash(git *)" "Bash(gh *)" "Bash(ls *)" "Bash(cat *)" "Bash(wc *)" "Bash(mkdir *)" "Bash(date *)" "Bash(python3 *)") ;;
   implementer) allow+=(Read Grep Glob Edit Write "Bash(git status*)" "Bash(git diff*)" "Bash(git log*)" "Bash(git show*)" "Bash(ls *)" "Bash(wc *)") ;;
-  fixer)       allow+=(Read Grep Glob Edit Write "Bash(git status*)" "Bash(git diff*)" "Bash(ls *)" "Bash(wc *)") ;;
+  fixer)       allow+=(Read Grep Glob Edit Write "Bash(git status*)" "Bash(git diff*)" "Bash(ls *)" "Bash(wc *)")
+               features=$(ws features); [[ -n $features ]] && allow+=("Bash(mkdir $features/*)") ;;
   reviewer)
     # no engine-wide or rtk-wide grant: neither wrapper mutations nor deterministic Flowy write helpers are preapproved
     base=("Bash(agtermctl msg *)" "Bash(agtermctl tree *)" "Bash($FL/bin/flowy-msg *)")

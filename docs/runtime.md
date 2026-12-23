@@ -47,6 +47,8 @@ Coordinators started before events send no events. Their `.run` files show up as
 
 The spec is a JSON object written by the caller, outside `.run/actions`. It has either `argv` (a list of strings, run without a shell) or `provider` (an adapter of `adapters/agents/`), `model` (required for `claude` and `openai`), `effort`, `brief` (a file without an `OUTPUT:` line) and `allow` (extra allowed tools, `claude` only). Both forms take `cwd`, `grace` (0-600 seconds, default 30: the time left for a voluntary exit after the result), `role` and `name`. Any other key is refused.
 
+A refused result is reported, not lost. When `flowy-state` refuses the result file (a type or field the action kind does not allow, a text over the limit, a file that is not valid), `flowy-action` writes `result refused: <reason>` to `.run/tick.log`, once per version of the file; a file written again with the same content is not judged again. The agent may then write a valid file: the first valid one still counts. When none arrives within `grace` seconds after the first refusal (the grace is not restarted by a later refusal, and the action time limit still applies), the event is `agent-exited` with `rejected: <reason>`. The reason goes only into the brief of the next action ("Your last result was refused"), as data, and never the rejected file. A second refusal ends the flow `failed`, and the task note names the refusal.
+
 The agent gets the brief with a footer that names the result file and the result types of the action kind, and `FLOWY_TASK_DIR`, `FLOWY_STEP`, `FLOWY_SPAWN` (`<name>-<feature folder name>-<action id>`, unique across features), `FLOWY_AGENT_SESSION=1`, `FLOWY_STATE_HOOK=off` and `FLOWY_RESULT`. Each start adds a row to `.run/sessions.jsonl` for cost tracking. The result is one object `{"type", "data"}` in a regular file of at most 16 KiB, optionally in one code fence. The first valid read counts. Without one, the event is `agent-exited` with `code` (the exit code; negative for a signal, -1 when unknown), and `timeout: true` when the action's time limit passed.
 
 The process group of the action is stopped (TERM, then KILL as soon as the command has ended, at the latest after 5 seconds) when it ends, when the action is no longer open, and when the launcher dies.
@@ -91,17 +93,56 @@ With `planning.runner: tick` ([config.md](config.md)) no coordinator session run
 
 | Command | Does |
 |---|---|
-| `flowy tick <feature>` | one pass over every task with an active flow: recover, decide the unhandled events, write the task stage, start a detached runner for each open action without a claim. A second caller leaves `.run/tick.again` and exits 0 |
-| `flowy tick <feature> --task <n>` | start task `<n>`, or continue its stopped flow, then a pass. Refused (exit 1) while another tick task is unfinished, so one runs at a time |
+| `flowy tick <feature>` | one pass: `flowy-state sync` (only this form runs it, so a merge is seen), then every task with an active flow: recover, decide the unhandled events, write the task stage, start a detached runner for each open action without a claim; then the needs of the queue, then `flowy-state claim-next` picks the tasks to start (see Claims), so a flow that ends in this pass frees its slot for the pick. A second caller leaves `.run/tick.again` and exits 0 |
+| `flowy tick <feature> --task <n>` | start task `<n>`, or continue its stopped flow, then a pass. Refused (exit 1) with the reason on stderr when the task is not ready (an unmet dependency, a flow that runs, or the cap is reached: `N of M tasks are running`) |
+| `flowy tick <feature> --pr-round <n> [--only C1,C3] [--escalate]` | run a PR round of the finished flow of task `<n>`: a new attempt that begins with `pr-fix` ([ADR 0041](adr/0041-run-pr-fix-rounds-in-the-task-flow.md)); `flowy-pr-fixer` calls it. It is not refused by the cap but counts as a running task |
 | `flowy tick <feature> --wait <n>` | a pass, then wait (`FLOWY_WAIT` seconds, 270) until the flow ends or asks; prints step, reason and PR. Exit 124: it still runs |
 
 The orchestrator handles only the final row (`flow-<n>-<attempt>` in `flowy-state <F> events`) and the `tq-<n>-<k>` needs of a waiting flow. No `flowy-msg` is involved. The developer answers a `tq-` need on the board, which records it and starts `flowy tick <feature>`; the orchestrator may wait for the answer with `flowy-state <F> wait <id>`; exit 1 with `wait: no need <id>` there means the tick already took the answer, so it goes back to `--wait <n>`. The first answer wins, so a `tq-` need with an answer is skipped, unless the tick cannot record it (for example over 2000 characters): then a replacement is recorded with `flowy-state <F> answer`. Without the board, the answer is recorded with `flowy-state <F> answer`, then `flowy tick <feature>`. A `done` is verified as for a `model` task. To move a task to `model`, set `runner=model` with `flowy-state <F> task <n>` (refused while the flow runs or waits).
+
+A `refused` row is a start the tick refused for a `todo` tick task (`<row id> task <n>: start refused: <reason>`): the orchestrator tells the developer the reason with a polled need `task-<n>` on the board, then runs `flowy-state <F> event-done <row id>`. `flowy tick <feature> --wait` with nothing left to wait for prints `nothing to wait for`; the orchestrator then stops waiting.
+
+**The orchestrator's waits.** In a feature whose open tasks are all tick tasks, the orchestrator of the board runtime ([ADR 0043](adr/0043-orchestrator-reads-answers-from-state.md)) uses no `flowy-msg`. Every need it raises is polled (`--poll`), and it runs two bounded commands in the background and starts each again when it ends: `flowy-state <F> wait --any --timeout 3600` and `FLOWY_WAIT=3600 flowy tick <feature> --wait`. `wait --any [--timeout <seconds 1-3600>]` (default 270) is read-only: it takes no lock, writes nothing and prints the same JSON array until an item is closed (`done` for a need, `request-done` for a request), so an answer is acted on once. Exit 0 prints the array, 124 means nothing came before the timeout, 1 means `state.json` was never readable or has no needs list, 2 is a usage error. The items:
+
+- `{"kind":"answer","id":<need>,"task":<n>,"answer":<text>}` for each need with `reply: board` and a string answer (`task` only when the need has one), except the `tq-` needs and `budget`, and the `dep-<m>` needs of a tick task (the tick applies those). Answers come in the order of `needs`.
+- `{"kind":"request","id":<rid>,"request":{...}}` for each open `add-task` and `revise-plan` request at least 10 s old (the planner marker of a plan-only session is written just after the request is recorded). `start-task` and `retry` requests are the tick's and are never listed.
+
+Under agterm it also leaves out what a session handles: a request whose plan-only session is live (`.run/plan-<rid>.session` reads `pending` for less than 120 s, or names a live session, as `<sid>` or `<sid>:<pane>`), every need addressed to that session, and a `--task <n>` need addressed to the live coordinator of a model task `<n>`. The live sessions are read with `agtermctl` only when an item depends on one, at most every 10 s; when the list cannot be read, a session counts as live, so items stay hidden until `agtermctl` works again. Outside agterm the markers and sessions are ignored and every item is listed. With an open model task the orchestrator keeps `flowy-msg read`.
+
+**Claims and the queue.** `flowy-state <F> claim-next` is the only place that picks tick tasks ([ADR 0040](adr/0040-schedule-tick-tasks-with-claims.md)): it stores a claim for each task to start, in this order: open claims, open `start-task` and `retry` requests, then `todo` tasks in plan order. A new start without `force` is picked only when its dependencies are `merged` or `released`; a request with `force: true` (the board's **Start anyway**) skips that check, and the continue of a stopped flow has none. Tasks without a request start only while the feature stage is `in-progress`: the orchestrator opens the queue once with `flowy-state <F> stage in-progress`, after the plan is approved and the task plans are checked, so registering tasks starts nothing before that (once the queue is open, raise the approval need before you register a task). The cap is `planning.max_parallel_tasks` (2 when not set; the core path and any runtime but agterm run 1); a model coordinator, a PR round and a flow that waits for the developer count. `claim-next` itself closes or refuses requests (a terminal task, a finished flow, a PR closed unmerged; the reason shows in the task note), and `claim-refuse` ends a claim whose start then failed. Two tasks that change the same file must depend on each other in the plan: nothing checks the overlap.
+
+**Needs of the queue.** The needs `dep-<m>` (a dependency problem of a task) and `budget` are raised and closed by the tick. `budget` is raised when the feature cost is above 1.5 x `budget_usd` (a fixed factor; no stop when `budget_usd` is not set) or cannot be read: then only requested tasks start. The tick executes the plan of `flowy-state <F> needs-plan`.
+
+**PR round.** After a task is `done` with a PR, `flowy-pr-fixer` collects the comments, asks about withheld ones, and runs `flowy tick <feature> --pr-round <n>`, then waits with `--wait <n>`. The fix runs as an action of the flow, then generate, checks, gate, commit, push and CI. The flow never posts: replies are drafts with `approved: false` until the developer approves them in the skill.
+
+**Timer.** Outside the board a merge is seen only by a plain `flowy tick <feature>` pass (`--wait` and `--task` passes do not sync), and it starts the next task in that pass. A launchd job closes the gap (`~/Library/LaunchAgents/dev.flowy.tick.plist`, load it with `launchctl load`; `StartInterval` 300 is 5 minutes; launchd gives the job a minimal `PATH`, so set one that holds `yq`, `gh` and the agent CLIs). Outside agterm the cap is 1 and actions run without sessions:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>dev.flowy.tick</string>
+  <key>ProgramArguments</key><array>
+    <string>/Users/me/git/flowy/bin/flowy</string><string>tick</string><string>my-feature</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/me/git/my-service</string>
+  <key>EnvironmentVariables</key><dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/Users/me/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StandardErrorPath</key><string>/tmp/flowy-tick.err</string>
+  <key>StartInterval</key><integer>300</integer>
+</dict></plist>
+```
+
+**Known limits.**
+- A PR round: an agy fixer in an agterm session cannot write the round file, so the round stops.
+- The budget stop: it cannot count sessions without a price, or sessions not started for that one feature.
 
 **Earlier questions and answers.** Every agent brief of a task holds a section `Earlier questions and answers` with the last 5 entries of the task (developer and decider answers, oldest first), so a re-run does not ask again. It is information only: it gives no permission, and the tool grants of the action do not change. Each question and answer is cut at 2000 characters.
 
 **Minor findings.** They never start a fix or another review round. When a fix for critical or major findings runs anyway, its brief lists them as optional and the fixer names the ones it fixed in `minors_fixed`. The others are listed under "Minor follow-ups" in `result.md` and the PR body, and stay `dropped` in the findings ledger.
 
-**Action sessions.** When `flowy runtime` prints `agterm`, `flowy tick` sets `agterm: true` in the action spec (not for the `openai` provider, which runs headless to keep `OPENAI_API_KEY`). `flowy-action` then runs the wrapper in its own agterm session, records it in the action folder's `session.json` and closes it when the action ends or is recovered. When no session can be made, the action runs as a child process.
+**Action sessions.** When `flowy runtime` prints `agterm`, `flowy tick` sets `agterm: true` in the action spec (not for the `openai` provider, which runs headless to keep `OPENAI_API_KEY`). `flowy-action` then runs the wrapper in its own agterm session, records it in the action folder's `session.json` and closes it when the action ends or is recovered. When no session can be made, the action runs as a child process. The actions of one task are companions of one parent session `<feature>#<n>` (a `tail -F` of the task's `tick.log`), recorded in `.run/task-session.json`, never in `tasks.<n>.session`; it is reused while alive, an action falls back to a top-level session when there is none, and a tick pass closes it once the flow ended and no action of the task runs ([ADR 0044](adr/0044-tick-actions-as-companions-of-a-task-session.md)).
 
 **Polled needs.** `need <id> <text> --reply board --poll` marks a need that nobody delivers: the board records the answer and the asker reads it with `flowy-state <F> wait <id> [--timeout <seconds>]` (default 270; exit 0 prints the answer, 124 times out, 1 when it can never come). `tq-` needs are always polled.
 
@@ -120,9 +161,48 @@ Known limits found by this pilot:
 2. Both pilot questions were free text because the agent supplied no options.
 3. Action sessions do not get every launcher environment variable.
 
+Pilots of step 5 (the tick scheduler opens the queue; 2026-12-22 and 2026-12-23). Sources: each pilot feature's `pilot-facts.md` or `state.md`, `cost.md`, `events.jsonl` and `.run/actions/*/{claim,session}.json`.
+
+Pilot 1 `flowy-state-small-fixes`: ran on `main` with the old tick, a baseline. One task at a time: a plain `flowy tick <feature>` started nothing, each task needed `flowy tick --task <n>`, and task 2 was refused while task 1 ran, so the tasks did not overlap. PRs #489, #490, #491; after #489 and #490 merged, task 3 was started with `--task 3`. The developer's review of #491 had nothing to fix, so no PR round ran. Cost $5.33 of $12 (tasks $2.83, orchestrator $2.50; a lower bound).
+
+Pilot 2 `flowy-small-fixes-2`: PRs #498, #499, #501 and feature PR #500. It proved that one plain `flowy tick` opens the queue without `--task`, that tasks 1 and 2 overlap, that a retry continues without `--task`, and a PR round on an open PR (#501: commit 6af47af, CI green, reply approved and posted). Cost $4.77 of $12 (lower bound). Failures, with the task of this feature that fixed each:
+
+- No pass runs on a merge: the dependent task waited for the next `flowy tick` (task 12).
+- A refused agent result (a non-integer question `k`) was dropped silently and the agent waited an hour (task 13).
+- `allow` on a plain question ended `blocked` (task 13).
+- A merged PR refused a review round with no way on (task 14).
+- A board answer reached the orchestrator late and twice, and parallel `flowy-msg read` loops read one queue (task 15).
+- A test file missing from the Files table passed analyze (task 16).
+
+Pilot 3 `analyze-missing-rows` (issue #450; three low-risk tick tasks based on `epic/event-driven-coordinator-5`): PRs #519 (task 1), #518 (task 2) and #520 (task 3, depends on 1 and 2), all merged. The queue was opened once (`flowy-state <F> stage in-progress`, one plain `flowy tick <feature>`); no task was started by hand.
+
+- Overlapping sessions: tasks 1 and 2 ran at once in attempt 1 (`claim.json` and `session.json`: task 1 actions 23:30:38–23:47:24, task 2 23:30:39–23:43:32 local, `branch` claims within 1 s).
+- The dependent start: #518 merged 05:03:10Z, #519 05:03:24Z; task 3 was claimed at 05:03:31Z with no command. The feature wait printed `task 3: started`; whether the board or the feature wait ran the claiming pass is not recorded (`.run/tick.log` is empty).
+- PR round (`--pr-round`): no comment was left on pilot 3's own PRs, so the round ran on a second tick feature, `analyze-test-kinds` (PR #523). The developer left one comment (`bin/flowy-analyze:392`); `/flowy-pr-fixer 523` changed no code, so there was no commit; the reply was approved by the developer and posted; CI green; the tick recorded `pr-fixed` (`changed: false`) and `final-checked` as attempt 2; the round cost $0.42.
+- `flowy-msg` calls: 0 in the tasks' `.run` files of both features, 0 in pilot 3's orchestrator (it waited with `flowy-state <F> wait --any` and `flowy tick <feature> --wait`, 26 waits).
+- Cost: $6.40 of $12 for `analyze-missing-rows` (tasks $4.04, orchestration $2.36); $4.16 of $5 for `analyze-test-kinds`.
+
+Pilot 2 failures in pilot 3:
+
+- No pass on a merge (12): did not come back; task 3 was claimed 7 s after #519 merged.
+- Refused agent result dropped silently (13): did not come back; not exercised, no agent result was refused.
+- `allow` on a plain question ended blocked (13): did not come back; task 3 attempt 3 asked a `test-change` question, the decider answered `allow` and the task shipped.
+- Merged PR refused a round (14): did not come back; not exercised, the round on #523 ran before the merge.
+- Board answer late and twice (15): did not come back; the `retry` and `automate` answers for task 3 each reached the orchestrator once through `wait --any`, with no `flowy-msg`.
+- Test file not in Files passed analyze (16): did not come back; not exercised, no such row in the plans.
+
+Known limits found by pilots 1 to 3:
+
+1. `flowy-analyze` passed `Tests first` rows whose Kind was `manual`, which the red step runs as unit tests, so task 3 stopped at red twice (fixed by #523: analyze now refuses Kinds other than `unit` and `integration`).
+2. Every task pays a decider call at red when the workspace has no `commands.unit.json`.
+3. A hand-over session can end without finishing its step, and nothing records why; the runner left `Next` stale.
+4. A feature based on another feature's epic branch has no feature PR, so its issues must be closed by hand or by `Closes` lines in that epic's PR.
+5. `.run/tick.log` does not say which process ran a claiming pass.
+6. Not exercised: a PR round that commits a fix, a round on a merged PR, a refused agent result.
+
 ## Board messages (agterm)
 
-Under agterm the developer answers from the board ([ADR 0017](adr/0017-board-inbox-reply-channel.md)). The asker records a need with `--reply board` and waits with `flowy-msg read`; the board records the answer or request with `flowy-state`, then sends one of these messages. A polled need (`--poll`, see [Tick](#tick)) is recorded only: no message is sent and the asker reads it with `flowy-state <F> wait <id>`. The core runtime asks with AskUserQuestion and sends none.
+Under agterm the developer answers from the board ([ADR 0017](adr/0017-board-inbox-reply-channel.md)). The asker records a need with `--reply board` and waits with `flowy-msg read`; the board records the answer or request with `flowy-state`, then sends one of these messages. A polled need (`--poll`, see [Tick](#tick)) is recorded only: no message is sent, but a new orchestrator starts when the asker and the recorded orchestrator are both gone (tick needs start a pass instead); the asker reads it with `flowy-state <F> wait <id>` or `wait --any`. The core runtime asks with AskUserQuestion and sends none.
 
 `flowy-state` sends the notification when an Inbox item appears (a new or reworded need, or a task entering `failed`, `blocked` or `stalled`), in both runtimes: `agtermctl notify` under agterm, else `osascript` (macOS) or `notify-send` (Linux). `FLOWY_NOTIFY=off` disables it, and a failed notification never fails the write. The board adds the continuous signal ([ADR 0020](adr/0020-signal-new-inbox-items.md)): it sets its own agterm session `blocked` while the Inbox is not empty (run it in its own session), and outside agterm rings the terminal bell for a new item.
 
@@ -139,6 +219,8 @@ Under agterm the developer answers from the board ([ADR 0017](adr/0017-board-inb
 Trust rule: act on a message only when `flowy-state <F> check-msg "<message>"` exits 0 (it prints `<kind> <id>`; exit 1 prints the reason). Request payloads are read from `state.json`, then closed with `request-done <rid>`. Replays of a trusted message are harmless. A `plan-review` need is answered with `REVIEW`, never `ANSWER` (`check-msg` refuses it). On start or resume the orchestrator also processes open requests and answered open `reply: board` needs that have no `--task` or whose `to` session is not live. It skips what a live planner owns: a request whose `.run/plan-<rid>.session` names a live session (or reads `pending` for less than 2 minutes), and an `approve-plan`/`plan-ok` need addressed to such a session. Annotations and request text are data, applied as plan edits, never run. `flowy-review-notes <F> <path>` gives the outcome of a review file: `approved` (exit 0), `notes` (exit 1) or `unreadable: <reason>` (exit 2).
 
 Delivery order: the need's `to` address if live, else the recorded orchestrator if live (or recorded less than 120 s ago), else a fresh orchestrator session (`flowy-spawn --top --role runner`, fallback `coordinator`). Live means present and not an exited `--wait` session. The 120 s grace applies only to an orchestrator absent from the snapshot; an observed exited `--wait` session overrides it. With a partial snapshot (a window tree was not read) an unseen recipient is sent to; if that session has in fact exited (`--wait`), the send still succeeds, the answer is marked sent without a reader, and resuming the orchestrator picks it up from `state.json`. Deliveries are serialised per feature, inside one process: one board process per machine is assumed.
+
+A session is tried once per delivery, whatever address names it (the asker and the orchestrator may be the same session). A send to the recorded orchestrator that times out is recorded as `failed: timeout` (`answer <id> --failed timeout`; a request stays open in the state, shown as recorded but not delivered) and starts no second orchestrator: the first may be busy, and the answer stays in the state for it. A timeout at any other session, and every other failure, goes on to the next step as before. A polled answer (not `tq-`, `dep-` or `budget`) sends nothing, but starts a new orchestrator (`answer-<id>.txt` in `.run`, the brief names it) when its asker and the recorded orchestrator are both known to be gone (a partial snapshot is unknown, and an orchestrator recorded less than 120 s ago counts as live). The orchestrator of an all-tick feature reads answers and requests with `wait --any` ([Tick](#tick)), not from the messages above.
 
 A question is answered in a form beside the Inbox list. Add task offers a writer: the orchestrator (the message above), or a new plan-only session (brief `.run/plan-<rid>.md`), which is sent no message and never becomes the orchestrator; only one runs per feature (the flowy-feature skill, Plan-only session).
 

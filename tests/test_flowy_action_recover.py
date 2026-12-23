@@ -24,7 +24,7 @@ from tests.helpers import BIN, write
 
 sys.path.insert(0, str(BIN))
 import flowy_events  # noqa: E402
-from flowy_actions import boot_id, claim, start_time  # noqa: E402
+from flowy_actions import boot_id, claim, parse_result, read_small, start_time  # noqa: E402
 
 ACTION = run_tests.ACTION
 
@@ -320,7 +320,8 @@ class RecoverTest(events.EventCase):
         live["die"]()
         cases = {"valid": ("branch-ready", {"note": "v"}),
                  "accepted": ("branch-ready", {"note": "first"}),
-                 "invalid": ("agent-exited", {"code": -1, "recovered": True}),
+                 "invalid": ("agent-exited", {"code": -1, "recovered": True,
+                                              "rejected": "type: tests-written is not allowed for branch"}),
                  "exit": ("agent-exited", {"code": 4, "recovered": True}),
                  "none": ("agent-exited", {"code": -1, "recovered": True})}
         for name, (type_, data) in cases.items():
@@ -455,7 +456,7 @@ class RecoverTest(events.EventCase):
         with mock.patch.dict(os.environ, self.env, clear=True):
             result.poll()
         self.assertEqual(result.accepted, {"type": "branch-ready", "data": data})
-        self.assertEqual(module.read_result(held["folder"] / "accepted.json"), result.accepted)
+        self.assertEqual(parse_result(read_small(held["folder"] / "accepted.json"))[0], result.accepted)
 
     def test_recover_result_check_lock_busy(self):
         aid = self.new_task("1")
@@ -604,19 +605,26 @@ class RecoverTest(events.EventCase):
             self.assertEqual(self.flow("4")["continuation"]["id"], lint)
 
     def test_continue_refusals(self):
-        names = ("live", "unproven", "claimed", "logged", "done", "closed", "no flow", "inactive")
+        names = ("live", "unproven", "claimed", "logged", "done", "closed", "merged", "released",
+                 "merged no flow", "no flow", "inactive")
         n = {name: str(i) for i, name in enumerate(names, 1)}
-        aids = {name: self.new_task(n[name]) for name in names if name != "no flow"}
+        aids = {name: self.new_task(n[name]) for name in names if name not in ("no flow", "merged no flow")}
         self.patch_task(n["no flow"], stage="implementation", branch=events.BRANCH, attempt=1)
+        self.patch_task(n["merged no flow"], stage="merged", branch=events.BRANCH, attempt=1)
         self.claimed(n["live"], aids["live"])
         self.orphan_group(n["unproven"], aids["unproven"])
         self.dead(n["claimed"], aids["claimed"])
         self.accept(self.make("branch-ready", aids["logged"], n=n["logged"]))
         self.set_flow(n["done"], step="done", open=[])
         self.patch_task(n["closed"], stage="closed")
+        self.patch_task(n["merged"], stage="merged")
+        self.patch_task(n["released"], stage="released")
         self.ok("attempt", n["inactive"])
         reasons = {"live": aids["live"], "unproven": aids["unproven"], "claimed": "run recover and decide first",
-                   "logged": "run recover and decide first", "done": "done", "closed": "closed",
+                   "logged": "run recover and decide first", "done": "done",
+                   "closed": f"task {n['closed']} is closed", "merged": f"task {n['merged']} is merged",
+                   "released": f"task {n['released']} is released",
+                   "merged no flow": f"task {n['merged no flow']} is merged",
                    "no flow": "has no active flow", "inactive": "has no active flow"}
         for name in names:
             with self.subTest(name):

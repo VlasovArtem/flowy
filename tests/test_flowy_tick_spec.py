@@ -16,7 +16,7 @@ from unittest.mock import patch
 from tests.helpers import BIN, copy_tree, ROOT, write
 
 SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "generate", "check", "gate", "ship", "ci", "final")
-AGENT_KINDS = ("tests", "implement", "fix", "review", "verify", "decider")
+AGENT_KINDS = ("tests", "implement", "fix", "review", "verify", "decider", "pr-fix")
 FORBIDDEN_GRANTS = ("flowy-msg", "agtermctl", "gh ", "rtk", "flowy-state")
 
 PLAN = """---
@@ -160,6 +160,7 @@ class SpecTest(unittest.TestCase):
             "review": {"name": "reviewer"},
             "verify": {"findings": [finding("reviewer-1")]},
             "decider": {"question": "question", "text": "which one?"},
+            "pr-fix": {"round": 1, "only": ["C1"], "escalate": False},
         }[kind]
         return self.action(kind, **dict(defaults, **params))
 
@@ -222,12 +223,43 @@ class SpecTest(unittest.TestCase):
                      "unresolved", "resolutions", "proof")),
             "tests": (self.agent_action("tests", reason="REASON-SENTINEL"), ("REASON-SENTINEL",)),
             "implement": (self.agent_action("implement", answer="ANSWER-SENTINEL"), ("ANSWER-SENTINEL",)),
+            "pr-fix": (self.agent_action("pr-fix", round=2, only=["C1", "C3"]), ("Round: 2", "C1, C3")),
         }
         for name, (action, expected) in cases.items():
             with self.subTest(name):
                 text = self.brief(action)
                 for needle in ("PLAN-SENTINEL", "AC-SENTINEL", *expected):
                     self.assertIn(needle, text)
+        pr_dir = self.task / "pr"
+        pr_dir.mkdir()
+        for name, content in (("no comments.json", None), ("an unreadable one", "{not json"),
+                              ("an incomplete read", json.dumps({"complete": False, "items": [{"id": "t"}]})),
+                              ("no items", json.dumps({"complete": True, "items": []}))):
+            with self.subTest(f"pr-fix without ids, {name}"):  # no fallback to `every open item`
+                (pr_dir / "comments.json").unlink(missing_ok=True)
+                if content is not None:
+                    (pr_dir / "comments.json").write_text(content)
+                action = self.agent_action("pr-fix", round=1, only=[])
+                with self.assertRaisesRegex(ValueError, "comments.json"):
+                    self.spec_module.build_spec(self.fdir, "1", action, {"step": "pr-fix", "round": 0})
+                self.assertEqual(list((self.task / ".run" / "specs").glob(f"{action['id']}.*")), [])
+        items = [{"id": f"thread-{k}", "kind": "thread", "body": f"item {k}"} for k in (1, 2)]
+        (pr_dir / "comments.json").write_text(json.dumps({
+            "complete": True, "pr": 7, "items": items,
+            "withheld": [{"id": "w1", "author": "WITHHELD-AUTHOR", "reason": "not eligible"}]}))
+        self.state({"worktree": str(self.worktree), "pr": 7})
+        flow = {"step": "pr-fix", "round": 0, "pr": 7}
+        paths = [str(pr_dir / name) for name in ("comments.md", "round-2.md", "replies.json")]
+        for name, action, ids in (("pr-fix, one item", self.agent_action("pr-fix", round=2, only=["C1"]), "C1"),
+                                  ("pr-fix, all items", self.agent_action("pr-fix", round=2, only=[]), "C1, C2")):
+            with self.subTest(name):
+                text = self.brief(action, flow)
+                for needle in ("Round: 2", ids, "PR #7", *paths):
+                    self.assertIn(needle, text)
+                for needle in ("WITHHELD-AUTHOR", "trust/"):
+                    self.assertNotIn(needle, text)
+        with self.subTest("pr-fix, one item leaves the others out"):
+            self.assertNotIn("C2", self.brief(self.agent_action("pr-fix", round=2, only=["C1"]), flow))
         with self.subTest("built once"):
             action = cases["tests"][0]
             path = self.task / ".run" / "specs" / f"{action['id']}.md"
@@ -258,6 +290,18 @@ class SpecTest(unittest.TestCase):
                 lines = [l.strip() for l in holding[0].splitlines()]
                 for line in data.splitlines():
                     self.assertTrue(any(line in l for l in lines), line)
+
+    def test_retry_brief_has_the_refusal(self):
+        self.event("x1", "agent-exited", {"code": 0, "rejected": "R-REASON"}, action="x1")
+        self.event("y1", "agent-exited", {"code": 0}, action="y1")
+        text = self.brief(self.agent_action("implement", id="x1.0"))
+        holding = [b for b in fenced_blocks(text) if "R-REASON" in b]
+        self.assertEqual(len(holding), 1, text)
+        self.assertIn("write a valid result", text.lower())
+        self.assertNotIn("result.json", text)
+        for aid in ("y1.0", "ev9.0"):
+            with self.subTest(aid):
+                self.assertNotIn("R-REASON", self.brief(self.agent_action("implement", id=aid)))
 
     # -- earlier questions and answers
 
@@ -557,7 +601,7 @@ class SpecTest(unittest.TestCase):
             with self.subTest(kind):
                 self.assertTrue(any(tool in e for e in allow[kind]), allow[kind])
                 self.assertIn("Read", allow[kind])
-        for kind in ("tests", "implement", "fix"):
+        for kind in ("tests", "implement", "fix", "pr-fix"):
             self.assertTrue(any("mytest-runner" in e for e in allow[kind]), kind)
             self.assertIn("Edit", allow[kind])
         self.assertNotIn("Edit", allow["review"])
@@ -574,11 +618,23 @@ class SpecTest(unittest.TestCase):
             (self.agent_action("review", name="reviewer"), 1, "reviewer_heavy"),
             (self.agent_action("review", name="security"), 1, "reviewer_heavy"),
             (self.agent_action("verify"), 1, "reviewer"),
+            (self.agent_action("pr-fix", escalate=False), 1, "fixer"),
+            (self.agent_action("pr-fix", escalate=True), 1, "escalation"),
         )
         for action, round_, role in cases:
             with self.subTest(action["kind"], role=role, round=round_):
                 spec, _ = self.build(action, {"step": action["kind"], "round": round_})
                 self.assertEqual((spec["role"], spec["provider"], spec["model"]), (role, "claude", ROLES[role]))
+
+        with self.subTest("pr-fix on agy in an agterm session"):
+            self.roles({r: m for r, m in ROLES.items() if r != "fixer"}, extra=["fixer: {provider: agy, model: m-fixer}"])
+            action = self.agent_action("pr-fix")
+            with self.assertRaisesRegex(ValueError, r"agy.*\.run/actions"):
+                self.spec_module.build_spec(self.fdir, "1", action, {"step": "pr-fix", "round": 1}, agterm=True)
+            self.assertEqual(list((self.task / ".run" / "specs").glob(f"{action['id']}.*")), [])
+            spec = self.spec_module.build_spec(self.fdir, "1", action, {"step": "pr-fix", "round": 1})  # headless
+            self.assertEqual(spec["provider"], "agy")
+            self.roles(ROLES)
 
         self.plan("standard")
         spec, _ = self.build(self.agent_action("review", name="reviewer"))
@@ -606,6 +662,16 @@ class SpecTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "second_reviewer is disabled"):
                     self.spec_module.build_spec(self.fdir, "1", action, {"step": "review", "round": 1})
                 self.assertEqual(list((self.task / ".run" / "specs").glob(f"{action['id']}.*")), [])
+
+    def test_second_reviewer_lookup_fails(self):
+        os.environ["FLOWY_WS"] = "ws"
+        failed = subprocess.CompletedProcess([], 2, "", "flowy: cannot read flowy.yaml\n")
+        with patch.object(self.spec_module, "_flowy", return_value=failed):
+            for level in ("standard", "heavy"):
+                with self.subTest(level):
+                    with self.assertRaisesRegex(ValueError, r"^agents\.second_reviewer: .*cannot read flowy\.yaml"):
+                        self.spec_module.reviewers(level)
+            self.assertEqual(self.spec_module.reviewers("fast"), ["reviewer"])
 
     def git(self, *args):
         return subprocess.run(["git", "-C", str(self.worktree), "-c", "user.name=t", "-c", "user.email=t@t",

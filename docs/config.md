@@ -120,7 +120,7 @@ planning:                           # optional; flowy-feature steps 3.4, 4b and 
   rounds:    {low: 0, medium: 2, high: 3}   # plan review -> revise rounds; delta review from round 2
   reviewers: {low: 0, medium: 1, high: 2}   # parallel plan reviewers, one lens each
   analysts:  {low: 0, medium: 1, high: 2}   # task-plan analysts after flowy-analyze (script, always runs)
-  max_parallel_tasks: 2   # agterm: coordinators running at once (flowy-feature step 5); the core path always runs one
+  max_parallel_tasks: 2   # agterm: tasks running at once (flowy-feature step 5; `flowy tick` reads it too); the core path always runs one
   runner: model           # model | tick: who runs a task (see Task runner below)
 adr:
   dir: docs/adr                     # optional; default: the first of docs/adr, docs/adrs, docs/decisions,
@@ -135,7 +135,7 @@ board:
   stale_after: 30m                  # optional; s|m|h|d; the board flags implementation/ai-review tasks with a dead session older than this as stale? (display only); press `u` on the board to open the selected issue/PR URL
 ```
 
-**Task runner.** `planning.runner` chooses who runs a task: `model`, the default (a coordinator session), or `tick` (`flowy tick <feature> --task <n>` drives the stored flow, and the orchestrator handles only the final row; see [runtime.md](runtime.md)). `flowy ws planning.runner` exits non-zero when it is unset (exit 2), which means `model`.
+**Task runner.** `planning.runner` chooses who runs a task: `model`, the default (a coordinator session), or `tick` (`flowy tick <feature> --task <n>` drives the stored flow, and the orchestrator handles only the final row; see [runtime.md](runtime.md)). `flowy ws planning.runner` exits non-zero when it is unset (exit 2), which means `model`. `flowy tick` reads `planning.max_parallel_tasks` as the cap of running tick tasks (2 when not set, 1 outside agterm; an invalid value stops `claim-next` with exit 1). The budget stop of a tick feature: above 1.5 x the feature's `budget_usd` (a fixed factor, not `default_usd` or `stop_factor`; no stop when it is not set), or when the cost cannot be read, only tasks the developer requested start, and a `budget` need is raised ([runtime.md](runtime.md#tick)).
 
 **Feature branch.** With `github.repo` set and 3 or more tasks that are not `closed`, the first task creates `epic/<feature>` from `git.base` (an existing one is used when it shares history with `git.base`), and tasks without dependencies base on it; a task with a dependency stacks on that dependency. With fewer tasks there is no feature branch and task PRs go into `git.base`; a recorded feature branch is kept whatever the count becomes. When the first task merges, `flowy-state <feature> sync` runs `bin/flowy-feature-pr <feature-dir>`, which opens one draft feature PR from it into `git.base`. Once every task is merged it rewrites the body and marks the PR ready, and you merge it; a task added or reopened after that turns it back into a draft. A failure prints `FEATURE-PR-FAILED` and never fails the sync. `flowy-state <feature> release` waits for that merge, refuses while the feature PR is not opened yet, and refuses when the branch holds commits the merged PR does not; `close` closes the open feature PR (and deletes the branch with `--delete-branch`). Without `github.repo` nothing changes.
 
@@ -380,6 +380,30 @@ at most 10 findings (ADR 0009). It prints one line per finding (`kind ref: text 
 `spec-lint.json` on success. Exit 0 no findings (or `SKIP`), 1 findings, 2 error. Config is
 `agents.spec_lint` in `<feature-dir>/../../flowy.yaml`, else in the current workspace; providers are `claude`, `codex`, `agy` and `none`.
 When the model answered but every finding was invalid, the line is `PASS no valid findings (N dropped)`. `FLOWY_SPEC_LINT_TIMEOUT` (seconds, default 180) falls back to 180 when it is not a positive number.
+
+## Analyze rules (`bin/flowy-analyze`)
+
+`flowy-analyze` checks the Files table of each open task plan (stage not `merged`, `released` or `closed`) for missing rows, before any task runs. The built-in rule: a `new` numbered ADR (`<adr dir>/<NNNN>-<slug>.md`) needs the row `<adr dir>/README.md` when that index exists; a miss is a FAIL.
+
+A workspace adds its own rules in `<ws>/flowy.yaml` (the feature folder is `<ws>/features/<feature>`):
+
+| Key | Meaning |
+|---|---|
+| `when` | glob over repo-relative paths of the Files rows; Python `fnmatch` semantics, `*` also matches `/` |
+| `kind` | `new`, `changed`, `deleted` or `any` (default `any`) |
+| `need` | repo-relative path that must also be in Files (any kind); `{dir}` is the matched row's folder, `{name}` its file name |
+| `level` | `warn` (default) or `fail` |
+| `why` | optional text shown in the line |
+
+When a row matches `when` and `kind` and no row equals the expanded `need`, the task gets `WARN task <n>: <row> needs <need> in Files (<why>)` (a `FAIL` line with `level: fail`), once per task and needed path. A row equal to its own `need` never triggers the rule. WARN lines are for the planner to check and never block a task; use `level: fail` only for a rule that is always true. Config errors are FAIL lines `flowy.yaml analyze.rules[<i>]: ...`; the other rules still run.
+
+```yaml
+analyze:
+  rules:
+    - {when: "cookbook/*/*.md", kind: new, need: "{dir}/README.md", why: "a new cookbook page is listed in its README"}
+```
+
+`flowy-analyze --backtest <features-dir>` (run in the repo) applies the built-in rule and the rules of the `flowy.yaml` one level above `<features-dir>` to every `tasks/<n>/0_plan.md` under it, with no stage gating. It prints `<feature> task <n> <rule> <need> <verdict>` per finding (`<rule>` is `adr-index` or `rules[<i>]`), then `backtest: <k> plans, <c> catch, <f> false-alarm, <u> unknown`, and exits 0 (2 when the folder is missing or the cwd is not a git repo). `catch`: the task's merged PR changed the needed path; `false-alarm`: the merge exists and did not change it; `unknown`: no `pr` in `state.json` or no `Merge pull request #<pr> ` commit in the local history (squash and rebase merges). It reads local git history only, no `gh`. The result for the flowy workspace is in `docs/analyze-backtest.md`.
 
 ## Statistics suggestions (`bin/flowy-stats suggest`)
 

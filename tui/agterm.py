@@ -25,7 +25,7 @@ AGTERM = "agtermctl"
 SOCKET = ["--socket", os.environ["AGTERM_SOCKET"]] if os.environ.get("AGTERM_SOCKET") else []
 ME = os.environ.get("AGTERM_SESSION_ID")
 MY_WINDOW = os.environ.get("AGTERM_WINDOW_ID")
-ALLOWED_STATE_CMDS = {"sync", "release", "close", "answer", "request", "orchestrator", "request-done", "task", "attempt", "done", "cleanup"}
+ALLOWED_STATE_CMDS = {"sync", "release", "close", "answer", "request", "orchestrator", "request-done", "task", "attempt", "done", "cleanup", "claim-next"}
 ADDRESS_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]*")
 NEED_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")  # flowy-state's rule for need ids
 BRIEF_KINDS = {"answer", "request", "review"}
@@ -227,12 +227,17 @@ def _try(call) -> tuple[subprocess.CompletedProcess | None, str]:
     return None, lines[-1] if lines else f"exit {done.returncode}"
 
 
-def send_msg(to: str, text: str, *, ws: str, run=subprocess.run) -> bool:
+def _send(to: str, text: str, *, ws: str, run=subprocess.run) -> str:
+    """"" when flowy-msg delivered text to `to`, else why not (`timeout` included)."""
     if not ADDRESS_RE.fullmatch(to):
-        return False
-    done, _ = _try(lambda: run([str(ROOT / "bin" / "flowy-msg"), "send", to, text],
-                               env={**os.environ, "FLOWY_WS": ws}, capture_output=True, text=True, timeout=30))
-    return done is not None
+        return "invalid address"
+    _, error = _try(lambda: run([str(ROOT / "bin" / "flowy-msg"), "send", to, text],
+                                env={**os.environ, "FLOWY_WS": ws}, capture_output=True, text=True, timeout=30))
+    return error
+
+
+def send_msg(to: str, text: str, *, ws: str, run=subprocess.run) -> bool:
+    return not _send(to, text, ws=ws, run=run)
 
 
 def spawn_orchestrator(ws: str, st: dict, brief_path: pathlib.Path, *, run=subprocess.run) -> tuple[str | None, str]:
@@ -410,15 +415,31 @@ def _route(st: dict, text: str, to: str | None, kind: str, ref: str, live: dict[
            run) -> str:
     """Hand text to the asker, the orchestrator or a new session; "" on success, else why not."""
     ws = st["_ws"]
-    if to:
-        address = _target(to, live, complete)
-        if address and send_msg(address, text, ws=ws, run=run):
-            return ""
     orch = st.get("orchestrator") or {}
-    if orch.get("session"):
-        address = _target(f"{orch['session']}:{orch.get('pane') or ''}", live, complete, recent_orchestrator(st))
-        if address and send_msg(address, text, ws=ws, run=run):
+    orch_address = (_target(f"{orch['session']}:{orch.get('pane') or ''}", live, complete, recent_orchestrator(st))
+                    if orch.get("session") else None)
+    orch_sid = orch_address.partition(":")[0].upper() if orch_address else None
+    tried: set[str] = set()  # a session is tried once, whatever address names it
+
+    def attempt(address: str | None) -> str | None:
+        """"" when the text was sent; "timeout" when the send to the recorded orchestrator timed out (no second
+        orchestrator then); "skipped" for an address not worth trying or a failed send: go on to the next step."""
+        if not address or address.split(":")[0].upper() in tried:
+            return "skipped"
+        tried.add(address.split(":")[0].upper())
+        error = _send(address, text, ws=ws, run=run)
+        if not error:
             return ""
+        return "timeout" if error == "timeout" and address.split(":")[0].upper() == orch_sid else "skipped"
+
+    if to:
+        outcome = attempt(_target(to, live, complete))
+        if outcome in ("", "timeout"):
+            return outcome
+    if orch.get("session"):
+        outcome = attempt(orch_address)
+        if outcome in ("", "timeout"):
+            return outcome
     try:
         brief = _write_brief(st, text, kind, ref)
     except (OSError, ValueError) as e:
@@ -461,3 +482,33 @@ def deliver(st: dict, text: str, *, need_id: str | None = None, to: str | None =
             outcome = ["--failed", error] if error else ["--sent"]
             _try(lambda: run_flowy_state(fdir, "answer", need_id, *outcome, run=run))
     return not error
+
+
+def revive(st: dict, need: dict, *, live: dict[str, dict], complete: bool, run=subprocess.run) -> str:
+    """Start an orchestrator for a polled answer when its asker and the recorded orchestrator are both gone.
+
+    "" when nothing was needed or the orchestrator was started, else why not. It never sends a message and never
+    marks the answer: a polled asker reads it from the state."""
+    nid = str(need.get("id") or "")
+    if not need.get("poll") or nid.startswith(("tq-", "dep-")) or nid == "budget":
+        return ""
+    fdir = pathlib.Path(st["_dir"])
+    with _locks.setdefault(str(fdir), threading.Lock()):
+        st = _fresh(st, run)
+        to = need.get("to")
+        orch = st.get("orchestrator") or {}
+        if to and _target(to, live, complete) is not None:
+            return ""
+        if tries_orchestrator(st, live, complete):
+            return ""
+        try:
+            brief = _write_brief(st, need["answer"], "answer", nid)
+        except (OSError, ValueError, KeyError) as e:
+            return str(e)
+        replaced = _disk_record(fdir)  # before the spawn: the new session may record itself
+        sid, error = spawn_orchestrator(st["_ws"], st, brief, run=run)
+        if sid is None:
+            return error
+        if not _register(fdir, sid, run):
+            _spawned[str(fdir)] = (sid, datetime.datetime.now().isoformat(timespec="seconds"), replaced)
+    return ""

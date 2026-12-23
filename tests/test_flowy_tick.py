@@ -44,6 +44,8 @@ def note(name, line):
 
 if sys.argv[1] == "spec":
     kind, n, action, name = sys.argv[2:6]
+    if (T / "stop").exists():  # the test is over: the flow blocks here instead of running to its end
+        sys.exit("the test is over")
     note("specs.log", kind + " " + action)
     if kind in table.get("broken", []):
         sys.exit("fake builder failed")
@@ -63,6 +65,8 @@ if step == "wait":
     end = time.monotonic() + 40
     while not (T / "release").exists() and time.monotonic() < end:
         time.sleep(0.02)
+    if (T / "stop").exists():
+        sys.exit(0)
     step = None
 # a script step runs its own commands without it, as `flowy-tick-step` does
 ENV = {{k: v for k, v in os.environ.items() if k != "FLOWY_RESULT"}}
@@ -123,7 +127,8 @@ class TickTest(Fixture, unittest.TestCase):
         self.behave()
         for name in ("FLOWY_AGENT_SESSION", "FLOWY_RESULT"):
             self.env.pop(name, None)
-        self.env.update(FLOWY_TEST="1", FLOWY_TICK_FAKE=str(self.fake), FLOWY_TICK_HOOK=str(self.hook))
+        self.env.update(FLOWY_TEST="1", FLOWY_TICK_FAKE=str(self.fake), FLOWY_TICK_HOOK=str(self.hook),
+                        FLOWY_RUNTIME="harness")  # the cap is read in every pass: not from the developer's shell
         self.procs = []
         self.addCleanup(self.stop_all)  # runs before the temp dir is removed
         self.state("flow-start", "3", "--config", json.dumps(CONFIG))
@@ -178,14 +183,16 @@ class TickTest(Fixture, unittest.TestCase):
                 pass
         return records
 
-    def running(self):
-        pids = [str(r["pid"]) for r in self.launched()]
+    def running(self, launched=None):
+        """The live runners, of all launches or of the given ones."""
+        pids = [str(r["pid"]) for r in (self.launched() if launched is None else launched)]
         if not pids:
             return []
         out = subprocess.run(["ps", "-o", "pid=,stat=", "-p", ",".join(pids)], capture_output=True, text=True).stdout
         return [int(pid) for pid, stat in (l.split() for l in out.splitlines()) if not stat.startswith("Z")]
 
     def stop_all(self):
+        (self.t / "stop").write_text("")
         (self.t / "release").write_text("")
         for point in ("unlock", "run"):
             (self.hook / f"{point}.hold").unlink(missing_ok=True)
@@ -354,6 +361,7 @@ class TickTest(Fixture, unittest.TestCase):
         self.state("task", "2", "stage=pr-review")
         self.state("task", "3", "depends=2")
         self.refused_unchanged("--task", "3", says=("depend",))
+        self.assertEqual(json.loads((self.feature / "state.json").read_text()).get("requests", []), [])
         for stage in ("merged", "released"):
             with self.subTest(stage):
                 self.todo()
@@ -428,6 +436,7 @@ class TickTest(Fixture, unittest.TestCase):
         before = fourth()
         r = self.refused("--task", "4")
         self.assertIn("task 3", r.stderr)
+        self.assertIn("1 of 1", r.stderr)  # the cap of the core path
         self.assertEqual(fourth(), before)
         self.drive(("blocked", {"text": "no access", "cause": "scope"}))
         self.tick("--task", "4")
@@ -465,6 +474,8 @@ class TickTest(Fixture, unittest.TestCase):
             seen.append((flowy_events.action_event_id("3", 1, continuation, "answered"), answer))
             self.state("answer", f"tq-3-{k}", answer)
             self.tick()
+            self.assertNotIn(f"tq-3-{k}", [n["id"] for n in self.needs()])
+            self.assertIn(seen[-1][0], [e["id"] for e in self.events("answered")])
         self.ended("done")
         self.assertEqual(self.needs(), [])
         self.assertEqual([(e["id"], e["data"]["answer"]) for e in self.events("answered")], seen)
@@ -705,7 +716,9 @@ class TickTest(Fixture, unittest.TestCase):
         config = json.dumps(CONFIG)
         for args in (("answer", "q1", "A"), ("flow-start", "3", "--config", config), ("flow-continue", "3"),
                      ("decide", "3"), ("done", "q1"), ("need", "q2", "other?"), ("task", "3", "note=x"),
-                     ("wait", "q1", "--timeout", "1")):
+                     ("wait", "q1", "--timeout", "1"), ("claim-next",), ("claim-refuse", "3", "x"),
+                     ("request", "start-task", '{"task": 3}'), ("request-done", "r1"), ("sync",), ("3", "sync"),
+                     ("event", "--done", "q1", "{}")):
             with self.subTest(args[0]):
                 before = self.snapshot()
                 r = self.raw_state(*args, FLOWY_RESULT=str(self.t / "result.json"))

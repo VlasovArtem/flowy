@@ -292,19 +292,27 @@ class InboxScreen(BoardScreen):
                 self._say(f"answer not recorded: {error}", "error")
                 return
             if need.get("poll"):
-                self._recorded(st, need)
+                self._recorded(st, need, stored)
                 return
             self._send(st, need, f"ANSWER {need['id']}: {stored}", "answer", need["id"])
         finally:
             self.app.call_from_thread(self._answered, (st["feature"], need["id"]))
 
-    def _recorded(self, st: dict, need: dict) -> None:
-        """A polled answer is stored (on a worker thread): nothing is sent; a `tq-` one starts a tick."""
-        error = agterm.trigger_tick(st) if need["id"].startswith("tq-") else ""
-        if error:
-            self._say(f"{st['feature']}: {need['id']} recorded, tick not started: {error}", "error")
+    def _recorded(self, st: dict, need: dict, stored: str) -> None:
+        """A polled answer is stored (on a worker thread): nothing is sent. A `tq-`, `dep-` or `budget` one starts a
+        pass; any other starts an orchestrator when its asker and the recorded one are gone."""
+        nid = need["id"]
+        if nid.startswith(("tq-", "dep-")) or nid == "budget":
+            error = agterm.trigger_tick(st)
+            problem = "tick not started"
         else:
-            self._say(f"{st['feature']}: {need['id']} recorded")
+            live, complete = agterm.live_snapshot()
+            error = agterm.revive(st, {**need, "answer": stored}, live=live, complete=complete)
+            problem = "orchestrator not started"
+        if error:
+            self._say(f"{st['feature']}: {nid} recorded, {problem}: {error}", "error")
+        else:
+            self._say(f"{st['feature']}: {nid} recorded")
         self.app.call_from_thread(self.app.action_refresh)
 
     def _send(self, st: dict, need: dict, message: str, kind: str, ref: str) -> None:
@@ -328,7 +336,7 @@ class InboxScreen(BoardScreen):
                 self._say(f"review not recorded: {error}", "error")
                 return
             if need.get("poll"):
-                self._recorded(st, need)
+                self._recorded(st, need, stored)
                 return
             self._send(st, need, f"REVIEW approve-plan reviews/plan-{k}.json", "review", str(k))
         except (OSError, ValueError) as e:

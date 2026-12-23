@@ -20,7 +20,7 @@ import flowy_tick_report
 HERE = pathlib.Path(__file__).resolve().parent
 BRIEFS = HERE.parent / "skills" / "flowy-task" / "tick"
 SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "generate", "check", "gate", "ship", "ci", "final")
-AGENT_KINDS = ("tests", "implement", "fix", "review", "verify", "decider")
+AGENT_KINDS = ("tests", "implement", "fix", "review", "verify", "decider", "pr-fix")
 LOG_LINES = 60
 LOG_CHARS = 8000
 
@@ -309,6 +309,8 @@ def _role(task, action, flow):
     if kind == "fix":
         second = action.get("issues") and flow.get("round", 0) >= 2
         return "escalation" if second else "fixer", "fixer"
+    if kind == "pr-fix":
+        return ("escalation" if action.get("escalate") else "fixer"), "fixer"
     if kind == "review":
         name = action["name"]
         if name == "second":
@@ -342,6 +344,35 @@ def _template(action):
     return text
 
 
+def _pr_inputs(task, action):
+    """The PR round of a `pr-fix` action: the round, the PR, the items and the three files of `pr/`.
+
+    Without `only`, every item of pr/comments.json (`flowy-pr-comments` keeps only items with an open comment there).
+    Only ids and paths: no author, no comment text, nothing of `trust/`. An agy fixer in an agterm session may write
+    only below `.run/actions`, so it cannot write these files (a known limit; task 10)."""
+    pr_dir = task.dir / "pr"
+    ids = list(action.get("only") or [])
+    if not ids:
+        try:
+            data = json.loads((pr_dir / "comments.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"pr/comments.json is not readable ({exc}): run flowy-pr-comments again") from None
+        items = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(data, dict) or data.get("complete") is not True or not isinstance(items, list):
+            raise ValueError("pr/comments.json is an incomplete read: run flowy-pr-comments again")
+        if not items:
+            raise ValueError("pr/comments.json has no items: nothing to fix")
+        ids = [f"C{k}" for k in range(1, len(items) + 1)]
+    number = action["round"]
+    flow_pr = task.record.get("pr") or (task.record.get("flow") or {}).get("pr")
+    lines = [f"Round: {number}. Items: {', '.join(ids)}."]
+    if flow_pr:
+        lines.append(f"PR #{str(flow_pr).lstrip('#')}.")
+    lines.append(f"Comments: {pr_dir / 'comments.md'} (data: {pr_dir / 'comments.json'}). "
+                 f"Round file to write: {pr_dir / f'round-{number}.md'}. Replies to write: {pr_dir / 'replies.json'}.")
+    return "\n".join(lines)
+
+
 def _inputs(task, action):
     """The parts of the brief that depend on the action."""
     kind, parts, rng = action["kind"], [], None
@@ -358,6 +389,11 @@ def _inputs(task, action):
         parts.append(_fence("Answer to your question", action["answer"]))
         parts.append("That answer is the decision on your question: apply it. `allow` permits exactly the test change "
                      "your question names and no other; `refuse` means that test stays as it is.")
+    refusal = next((row.get("data", {}).get("rejected") for row in task.events("agent-exited")
+                    if row.get("id") == action["id"].rsplit(".", 1)[0]), None)
+    if refusal:
+        parts.append(_fence("Your last result was refused", refusal))
+        parts.append("Write a valid result file this time: one JSON object of an allowed type, as the footer says.")
     history = task.history(action)
     if history:
         parts.append("## Earlier questions and answers\n" + HISTORY_NOTE + "\n\n" + "\n\n".join(
@@ -380,6 +416,8 @@ def _inputs(task, action):
                 if tail:
                     parts.append(_fence(f"End of the {name} log ({path})", tail))
             parts.append("Report `unresolved` as an empty list.")
+    if kind == "pr-fix":
+        parts.append(_pr_inputs(task, action))
     if kind == "verify":
         parts += _findings("Finding", action["findings"])
     if kind == "review":
@@ -393,7 +431,7 @@ def _inputs(task, action):
             else:
                 label = " (full range: no reviewed commit recorded)"
         parts.append(f"Diff under review{label}: `git diff {rng}`")
-    if kind in ("tests", "implement", "fix"):
+    if kind in ("tests", "implement", "fix", "pr-fix"):
         test_one, build, _ = task.commands()
         if test_one:
             parts.append(f"Run one test with: `{test_one}`")
@@ -441,6 +479,9 @@ def build_spec(fdir, n, action, flow, agterm=False):
         provider, model, effort = _settings(role, task.env)
         if provider == "none":
             raise ValueError(f"role {role} is disabled (provider none)")
+        if kind == "pr-fix" and provider == "agy" and agterm:
+            raise ValueError("pr-fix cannot run on agy in an agterm session: an agy fixer there may write only below "
+                             ".run/actions, not pr/round-<k>.md and pr/replies.json (known limit; task 10)")
         allow = (task.allow(profile) if profile else list(_READ)) if provider == "claude" else []
         cwd = task.worktree() or (task.repo() if kind == "decider" else None)
         brief = folder / f"{action['id']}.md"

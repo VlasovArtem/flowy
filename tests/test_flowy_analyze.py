@@ -139,7 +139,8 @@ RAISED: two paths
         """A repo with a test module, and a task whose Files adds a Python and a Go test file."""
         write(self.repo, "tests/test_a.py", "")
         return TASK.replace("| `src/a.py` | changed | x |\n",
-                            "| `src/a.py` | changed | x |\n| `tests/test_new.py` | new | x |\n"
+                            "| `src/a.py` | changed | x |\n| `tests/test_a.py` | changed | x |\n"
+                            "| `tests/test_new.py` | new | x |\n"
                             "| `internal/foo/foo_test.go` | new | x |\n")
 
     def rows_about_tests(self, task, name, row=1):
@@ -189,10 +190,14 @@ RAISED: two paths
 
     def test_refuses_an_existing_folder_with_nothing_in_files(self):
         write(self.repo, "tests/test_a.py", "")
-        self.assert_one_row_refused(*self.rows_about_tests(TASK, "tests"), "tests")
+        task = TASK.replace("| `src/a.py` | changed | x |\n",
+                            "| `src/a.py` | changed | x |\n| `tests/test_a.py` | changed | x |\n")
+        self.assert_one_row_refused(*self.rows_about_tests(task, "tests"), "tests")
 
     def test_accepts_go_test_beside_a_python_file_of_the_package_name(self):
-        task = self.module_row_repo()
+        task = self.module_row_repo().replace(
+            "| `internal/foo/foo_test.go` | new | x |\n",
+            "| `internal/foo/foo_test.go` | new | x |\n| `internal/bar/bar_test.go` | new | x |\n")
         write(self.repo, "internal/foo.py", "")
         write(self.repo, "internal/bar.py", "")
         write(self.repo, "internal/bar/bar.go", "")
@@ -210,6 +215,116 @@ RAISED: two paths
                 rc, out, failed = self.rows_about_tests(task, name)
                 self.assertEqual((rc, failed), (0, []), out)
 
+    def test_test_file_not_in_files(self):
+        def with_files(*rows):
+            extra = "".join("| `{}` | {} | x |\n".format(*r.split(" | ")) for r in rows)
+            return TASK.replace("| `src/a.py` | changed | x |\n", "| `src/a.py` | changed | x |\n" + extra)
+
+        def check(task, name, stage="todo"):
+            write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": stage}}}))
+            task = task.replace("tests.test_a.T.test_two | unit", "T.test_two | unit")
+            return self.rows_about_tests(task, name)
+
+        def assert_one(rc, out, failed, expected):
+            self.assertEqual(rc, 1, out)
+            self.assertEqual(failed, [f"FAIL task 1: {expected}"], out)
+
+        def assert_clean(rc, out, failed):
+            self.assertEqual((rc, failed), (0, []), out)
+
+        not_in_files = ("'Tests first' row tests.test_a.T.test_one is in tests/test_a.py, "
+                        "which is not in Files")
+        with self.subTest("a: file on disk, not in Files"):
+            write(self.repo, "tests/test_a.py", "")
+            assert_one(*check(with_files(), "tests.test_a.T.test_one"), not_in_files)
+        with self.subTest("b: file on disk and in Files"):
+            assert_clean(*check(with_files("tests/test_a.py | changed"), "tests.test_a.T.test_one"))
+        with self.subTest("c: new file in Files, not on disk"):
+            assert_clean(*check(with_files("tests/test_new.py | new"), "tests.test_new.T.test_x"))
+        with self.subTest("d: Files row in a service subfolder"):
+            (self.repo / "tests/test_a.py").unlink()
+            assert_clean(*check(with_files("svc/tests/test_a.py | new"), "tests.test_a.T.test_one"))
+        with self.subTest("e: file nowhere, tests/ is a repo folder"):
+            write(self.repo, "tests/other.txt", "")
+            assert_one(*check(with_files(), "tests.test_gone.T.test_x"),
+                       "'Tests first' row tests.test_gone.T.test_x names a test file that does not exist "
+                       "and is not in Files")
+        with self.subTest("f: first part is no repo folder"):
+            assert_clean(*check(with_files(), "nope.test_gone.T.test_x"))
+        with self.subTest("g: Go package on disk, no _test.go row"):
+            write(self.repo, "internal/bar/bar.go", "")
+            rc, out, failed = check(with_files(), "internal/bar.TestParse")
+            self.assertEqual((rc, len(failed)), (1, 1), out)
+            for expected in ("internal/bar.TestParse", "internal/bar", "_test.go row"):
+                self.assertIn(expected, failed[0])
+        with self.subTest("h: Go package with a _test.go row"):
+            assert_clean(*check(with_files("internal/bar/bar_test.go | new"), "internal/bar.TestParse"))
+        with self.subTest("i: Go sub-test name with a dot, no folder"):
+            assert_clean(*check(with_files(), "internal/foo.TestParse/reads_a.py"))
+        with self.subTest("j: Go form is checked first"):
+            rc, out, failed = check(with_files(), "tests.TestParse")
+            self.assertEqual((rc, len(failed)), (1, 1), out)
+            self.assertIn("Go package tests", failed[0])
+            self.assertIn("_test.go row", failed[0])
+            self.assertNotIn("test file", failed[0])
+        with self.subTest("m: repo folder named like the package's last part"):
+            write(self.repo, "config/x.txt", "")
+            assert_clean(*check(with_files("internal/config/config_test.go | new"), "config.TestLoad"))
+        with self.subTest("n: Go split with a dotted sub-test name"):
+            name = "internal/bar.TestParse/reads_a.py"
+            assert_clean(*check(with_files("internal/bar/bar_test.go | new"), name))
+            rc, out, failed = check(with_files(), name)
+            self.assertEqual((rc, len(failed)), (1, 1), out)
+            self.assertIn("Go package internal/bar", failed[0])
+        for name in ("test_one", "T.test_one"):
+            with self.subTest("k: unplaceable name", name=name):
+                assert_clean(*check(with_files(), name))
+        write(self.repo, "tests/test_a.py", "")
+        for stage in ("merged", "released", "closed"):
+            with self.subTest("l: finished task", stage=stage):
+                assert_clean(*check(with_files(), "tests.test_a.T.test_one", stage))
+
+    def adr_task(self, row, extra=""):
+        return TASK.replace("| `src/a.py` | changed | x |\n", "| `src/a.py` | changed | x |\n" + row + "\n" + extra)
+
+    def test_new_adr_needs_index(self):
+        write(self.repo, "docs/adr/README.md", "")
+        write(self.feat, "tasks/1/0_plan.md", self.adr_task("| `docs/adr/0007-x.md` | new | x |"))
+        rc, out = self.analyze()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAIL task 1: docs/adr/0007-x.md is a new ADR but docs/adr/README.md "
+                      "(the ADR index) is not in Files", out)
+        write(self.feat, "tasks/1/0_plan.md",
+              self.adr_task("| `docs/adr/0007-x.md` | new | x |", "| `docs/adr/README.md` | changed | x |\n"))
+        rc, out = self.analyze()
+        self.assertEqual((rc, out), (0, ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"]))
+
+    def test_adr_index_rule_silent_cases(self):
+        adr = "| `docs/adr/0007-x.md` | new | x |"
+        cases = {
+            "a: index row present": (adr, "| `docs/adr/README.md` | changed | x |\n", ["docs/adr/README.md"], None),
+            "b: no index in the repo": (adr, "", ["docs/adr/0001-y.md"], None),
+            "c: no ADR folder": (adr, "", [], None),
+            "d: row is changed": ("| `docs/adr/0007-x.md` | changed | x |", "",
+                                  ["docs/adr/README.md", "docs/adr/0007-x.md"], None),
+            "e: not a numbered ADR": ("| `docs/adr/template.md` | new | x |",
+                                      "| `docs/adr/README.md` | new | x |\n", ["docs/adr/0001-y.md"], None),
+            "f: merged task": (adr, "", ["docs/adr/README.md"], "merged"),
+        }
+        for name, (row, extra, files, stage) in cases.items():
+            with self.subTest(name):
+                for f in ("docs/adr/README.md", "docs/adr/0001-y.md", "docs/adr/0007-x.md"):
+                    (self.repo / f).unlink(missing_ok=True)
+                for f in files:
+                    write(self.repo, f, "")
+                (self.feat / "state.json").unlink(missing_ok=True)
+                if stage:
+                    write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": stage}}}))
+                write(self.feat, "tasks/1/0_plan.md", self.adr_task(row, extra))
+                rc, out = self.analyze()
+                self.assertEqual(rc, 0, out)
+                self.assertFalse([line for line in out if "the ADR index" in line], out)
+
     def test_module_row_of_finished_task_is_not_reported(self):
         task = self.module_row_repo()
         for stage in ("merged", "released", "closed", "todo"):
@@ -220,6 +335,75 @@ RAISED: two paths
                     self.assert_one_row_refused(rc, out, failed, "tests.test_a")
                 else:
                     self.assertEqual((rc, failed), (0, []), out)
+
+    ROW1 = "| 1 | AC-1 | tests.test_a.T.test_one | unit | s | e |"
+    ROW2 = "| 2 | AC-2 | tests.test_a.T.test_two | unit | s | e |"
+
+    @staticmethod
+    def kind_line(row, test, kind):
+        return (f"FAIL task 1: 'Tests first' row {row} ({test}) has Kind '{kind}'; "
+                "only unit or integration is allowed")
+
+    def fail_lines(self, out):
+        return [x for x in out if x.startswith("FAIL task ")]
+
+    def test_refuses_tests_first_kinds_other_than_unit_or_integration(self):
+        cases = [(k, f"| 1 | AC-1 | tests.test_a.T.test_one | {k} | s | e |")
+                 for k in ("manual", "", "unit test", "integration-only", "unit, integration", "**unit**")]
+        cases.append(("", "| 1 | AC-1 | tests.test_a.T.test_one |"))
+        for kind, row in cases:
+            with self.subTest(kind=kind, row=row):
+                (self.feat / "state.json").unlink(missing_ok=True)
+                write(self.feat, "tasks/1/0_plan.md", TASK.replace(self.ROW1, row))
+                rc, out = self.analyze()
+                self.assertEqual(rc, 1, out)
+                self.assertEqual(self.fail_lines(out),
+                                 [self.kind_line(1, "tests.test_a.T.test_one", kind)], out)
+
+    def test_accepts_unit_and_integration_kinds(self):
+        pairs = [("Integration", "`unit`"), (" UNIT ", "integration"), ("`integration`", "Unit")]
+        for k1, k2 in pairs:
+            with self.subTest(k1=k1, k2=k2):
+                task = TASK.replace(self.ROW1, self.ROW1.replace("| unit |", f"| {k1} |")) \
+                           .replace(self.ROW2, self.ROW2.replace("| unit |", f"| {k2} |"))
+                write(self.feat, "tasks/1/0_plan.md", task)
+                rc, out = self.analyze()
+                self.assertEqual((rc, out), (0, ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"]))
+
+    def test_reports_one_line_per_refused_kind(self):
+        task = TASK.replace(self.ROW1, self.ROW1.replace("| unit |", "| manual |")) \
+                   .replace(self.ROW2, self.ROW2.replace("| unit |", "| doc |"))
+        write(self.feat, "tasks/1/0_plan.md", task)
+        rc, out = self.analyze()
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.fail_lines(out), [
+            self.kind_line(1, "tests.test_a.T.test_one", "manual"),
+            self.kind_line(2, "tests.test_a.T.test_two", "doc")], out)
+        task = TASK.replace("| # | AC | Test | Kind | Scenario | Expected |\n|---|---|---|---|---|---|",
+                            "| # | AC | Test |\n|---|---|---|") \
+                   .replace(self.ROW1, "| 1 | AC-1 | tests.test_a.T.test_one |") \
+                   .replace(self.ROW2, "| 2 | AC-2 | tests.test_a.T.test_two |")
+        write(self.feat, "tasks/1/0_plan.md", task)
+        rc, out = self.analyze()
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.fail_lines(out), [
+            self.kind_line(1, "tests.test_a.T.test_one", ""),
+            self.kind_line(2, "tests.test_a.T.test_two", "")], out)
+
+    def test_kind_of_finished_task_is_not_reported(self):
+        write(self.feat, "tasks/1/0_plan.md", TASK.replace(self.ROW1, self.ROW1.replace("| unit |", "| manual |")))
+        states = {s: {"tasks": {"1": {"stage": s}}} for s in ("merged", "released", "closed", "todo")}
+        states["missing"] = {"tasks": {}}
+        for name, state in states.items():
+            with self.subTest(name):
+                write(self.feat, "state.json", json.dumps(state))
+                rc, out = self.analyze()
+                if name in ("todo", "missing"):
+                    self.assertEqual(rc, 1, out)
+                    self.assertEqual(self.fail_lines(out),
+                                     [self.kind_line(1, "tests.test_a.T.test_one", "manual")], out)
+                else:
+                    self.assertEqual((rc, self.fail_lines(out)), (0, []), out)
 
     def test_analyze_accepts_path_with_space(self):
         write(self.feat, "tasks/1/0_plan.md", TASK.replace("`src/a.py`", "`src/a b.py`"))

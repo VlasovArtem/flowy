@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import os
+import pathlib
 import subprocess
 import sys
 import threading
@@ -16,6 +18,7 @@ from board_model import HIDDEN_STAGES
 sys.path.insert(0, str(agterm.ROOT / "bin"))
 
 import flowy_cleanup  # noqa: E402
+import flowy_schedule  # noqa: E402
 from flowy_github import TokenError, token_env  # noqa: E402
 
 PR_LIMIT = 500
@@ -32,6 +35,7 @@ class TickResult:
     by_feature: dict = dataclasses.field(default_factory=dict)  # feature dir -> its last change
     drafts: set[tuple[str, int]] = dataclasses.field(default_factory=set)  # (repo, PR number) of open drafts
     listed: set[str] = dataclasses.field(default_factory=set)  # repos whose PRs were listed
+    code_toast: bool = False  # the loaded code differs from the disk, and this tick is the first to see it
 
 
 def repo_of(st: dict) -> tuple[str, str] | None:
@@ -105,6 +109,7 @@ def run_tick(features: list[dict], run=subprocess.run, timeout: int = 60) -> Tic
             repo = key[1]
             if error:
                 result.failures.append(f"{repo}: {error}")
+                _probe(group, result)
                 continue
             try:
                 out, prs = _list_prs(key, env, run, timeout)
@@ -112,9 +117,11 @@ def run_tick(features: list[dict], run=subprocess.run, timeout: int = 60) -> Tic
                 agterm.write_private(path, out)
             except subprocess.TimeoutExpired:
                 result.failures.append(f"{repo}: timeout")
+                _probe(group, result)
                 continue
             except (OSError, ValueError, TypeError) as e:
                 result.failures.append(f"{repo}: {e}")
+                _probe(group, result)
                 continue
             result.listed.add(repo)
             result.drafts.update((repo, pr.get("number")) for pr in prs
@@ -123,9 +130,46 @@ def run_tick(features: list[dict], run=subprocess.run, timeout: int = 60) -> Tic
                 result.warnings.append(f"PR list truncated at {PR_LIMIT} ({repo})")
             for st in group:
                 _sync_feature(st, path, timeout, result)
+                _trigger_pass(st, result)
     finally:
         agterm.remove_tmpdir(tmpdir)
     return result
+
+
+def _probe(group: list[dict], result: TickResult) -> None:
+    """The dry run reads local state only: a failed PR listing does not skip it (a merge may be recorded already)."""
+    for st in group:
+        _trigger_pass(st, result)
+
+
+def _has_tick_work(st: dict) -> bool:
+    """Whether a pass could have work: a tick task, or a new task that the workspace's runner may make one."""
+    return any(flowy_schedule.is_tick_task(t, "tick") for t in (st.get("tasks") or {}).values() if isinstance(t, dict))
+
+
+def _trigger_pass(st: dict, result: TickResult) -> None:
+    """After the sync: start a detached pass when the dry run of `claim-next` has work (picks, requests, needs).
+
+    Runs in the sync worker thread. The pass starts tasks, never the board."""
+    if st.get("stage") in HIDDEN_STAGES or not _has_tick_work(st):
+        return
+    name = st["_dir"].name
+    try:
+        done = agterm.run_flowy_state(st["_dir"], "claim-next", "--dry-run", timeout=20)
+        if done.returncode != 0:
+            result.failures.append(f"{name}: claim-next: {_reason(done)}")
+            return
+        work = json.loads(done.stdout)
+        if not any(work.get(key) for key in ("picks", "requests", "needs")):
+            return
+    except subprocess.TimeoutExpired:
+        result.failures.append(f"{name}: claim-next: timeout")
+        return
+    except (OSError, ValueError, AttributeError) as e:
+        result.failures.append(f"{name}: claim-next: {e}")
+        return
+    if error := agterm.trigger_tick(st):
+        result.failures.append(f"{name}: tick not started: {error}")
 
 
 def _sync_feature(st: dict, path: str, timeout: int, result: TickResult) -> None:
@@ -237,11 +281,51 @@ class Cleaner:
             self._busy.release()
 
 
+CODE_WARNING = "board code changed on disk: restart the board"
+
+
+class CodeWatch:
+    """Digests of the flowy files this process has loaded: tells when one now differs from the disk.
+
+    Each file below `root` is digested the first time it is seen; every check rereads the stored files."""
+
+    def __init__(self, root=agterm.ROOT, modules=None) -> None:
+        self.root = pathlib.Path(root).resolve()
+        self.modules = modules or (lambda: list(sys.modules.values()))
+        self.digests: dict[str, str | None] = {}
+        self.stale = False  # the last answer
+
+    def _digest(self, path: str) -> str | None:
+        try:
+            with open(path, "rb") as f:
+                return hashlib.sha256(f.read()).hexdigest()
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+
+    def check(self) -> bool:
+        """True when a stored file has another digest now, or is gone."""
+        for module in self.modules():
+            name = getattr(module, "__file__", None)
+            if not isinstance(name, str) or name in self.digests:
+                continue
+            try:
+                path = pathlib.Path(name).resolve()
+            except (OSError, RuntimeError):
+                continue
+            if "__pycache__" in path.parts or not path.is_relative_to(self.root) or not path.is_file():
+                continue  # other roots, bytecode, zip or frozen modules
+            self.digests[name] = self._digest(str(path))
+        self.stale = any(self._digest(str(pathlib.Path(name).resolve())) != digest
+                         for name, digest in self.digests.items())
+        return self.stale
+
+
 class Ticker:
     """Runs one tick at a time: a Textual worker cannot stop a running thread, so a lock does."""
 
-    def __init__(self) -> None:
+    def __init__(self, watch=None) -> None:
         self._busy = threading.Lock()
+        self.watch = watch or CodeWatch()
 
     def try_tick(self, features: list[dict], run=subprocess.run, timeout: int = 60,
                  on_start=None) -> TickResult | str:
@@ -250,13 +334,27 @@ class Ticker:
         if not self._busy.acquire(blocking=False):
             return "skipped"
         try:
-            if on_start:
-                on_start()
-            return run_tick(features, run=run, timeout=timeout)
-        except Exception as e:
-            return TickResult(failures=[f"sync: {e}"])
+            try:
+                if on_start:
+                    on_start()
+                result = run_tick(features, run=run, timeout=timeout)
+            except Exception as e:
+                result = TickResult(failures=[f"sync: {e}"])
+            self._code(result)
+            return result
         finally:
             self._busy.release()
+
+    def _code(self, result: TickResult) -> None:
+        """Warn when the loaded code differs from the disk; a toast only for the first tick that sees it."""
+        was = self.watch.stale
+        try:
+            now = self.watch.check()
+        except OSError:
+            now = False
+        if now:
+            result.warnings.append(CODE_WARNING)
+        result.code_toast = now and not was
 
 
 def sync_now(st: dict) -> subprocess.CompletedProcess:

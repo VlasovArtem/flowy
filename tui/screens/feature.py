@@ -493,19 +493,16 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         """Continue a tick task with `flowy tick`. Blocks: call from a thread worker."""
         payload = {"task": n}
         with _start_lock:
-            if why := start_refusal(st, n, True):
+            if why := start_refusal(st, n, True, gate=False):  # the tick checks its own tasks
                 self.app.call_from_thread(self.warn, why)
                 return
             rid, why = record_request(st, "retry", payload)
         if rid is None:
             self.app.call_from_thread(self.warn, f"request not recorded: {why}", "error")
             return
-        ok, error = headless.start_tick(st, n, rid, payload)
-        if ok and error:
-            self.app.call_from_thread(self.warn, f"task {n} retried on tick, but {error}", "warning")
-        else:
-            self.app.call_from_thread(self.warn, f"task {n} retried on tick" if ok else f"task {n} not retried: {error}",
-                                      "information" if ok else "error")
+        severity, text = headless.start_tick(st, n, rid, payload)
+        self.app.call_from_thread(self.warn, f"task {n} not retried: {text}" if severity == "error"
+                                  else f"task {n}: {text}" if text else f"task {n} retried on tick", severity)
         self.app.call_from_thread(self.app.action_refresh)
 
     def refresh_cleanup_status(self) -> None:

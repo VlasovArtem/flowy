@@ -314,8 +314,10 @@ class FifoTest(run_tests.ActionTest):
     def test_result_rules_oversize_invalid_late(self):
         cases = {
             "oversize": ([["result", result("branch-ready") + " " * 17000], ["exit", 4]],
-                         "agent-exited", {"code": 4}),
-            "invalid": ([["result", "nonsense"], ["exit", 4]], "agent-exited", {"code": 4}),
+                         "agent-exited",
+                         {"code": 4, "rejected": "result: not a regular file of at most 16384 bytes"}),
+            "invalid": ([["result", "nonsense"], ["exit", 4]], "agent-exited",
+                        {"code": 4, "rejected": "result: not JSON"}),
             "late": ([["result", result("branch-ready", {"note": "first"})], ["wait-accepted"],
                       ["result", result("branch-ready", {"note": "second"})], ["exit", 0]],
                      "branch-ready", {"note": "first"}),
