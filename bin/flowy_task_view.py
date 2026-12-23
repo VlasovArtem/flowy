@@ -322,6 +322,16 @@ def stage_log(view, stage, lines=TAIL, follow=True):
     return "no log yet"
 
 
+def journal(view, stage):
+    """One row per action of the stage in start order: step, status, start, duration, cost, outcome, attempt (task 8)."""
+    return []
+
+
+def stage_facts(view, stage):
+    """The (label, value) facts of one stage (task 8)."""
+    return []
+
+
 def once_text(fdir, n, lines=20):
     view = load(fdir, n)
     h = header(view)
