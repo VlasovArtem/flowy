@@ -371,6 +371,23 @@ class DocsTest(unittest.TestCase):
         self.assertIn("result refused", runtime)
 
 
+    def test_docs_pilot_step5(self):
+        text = (ROOT / "docs" / "runtime.md").read_text()
+        marker = "Pilots of step 5"
+        start = text.index(marker)
+        self.assertGreater(start, text.index("Pilot with a board answer (2026-12-21)"))
+        record = " ".join(text[start:text.index("## Board messages (agterm)")].split())
+        for needle in ("Pilot 1 `flowy-state-small-fixes`", "Pilot 2 `flowy-small-fixes-2`", "Pilot 3 `analyze-missing-rows`",
+                       "#519", "#518", "#520", "#523", "Overlapping sessions", "dependent start", "--pr-round",
+                       "Cost: $6.40", "`flowy-msg` calls: 0", "Known limits"):
+            self.assertIn(needle, record)
+        failures = record[record.index("Pilot 2 failures in pilot 3"):record.index("Known limits")]
+        for name in ("No pass on a merge (12)", "Refused agent result dropped silently (13)",
+                     "`allow` on a plain question ended blocked (13)", "Merged PR refused a round (14)",
+                     "Board answer late and twice (15)", "Test file not in Files passed analyze (16)"):
+            line = failures[failures.index(name):].split(" - ")[0]
+            self.assertRegex(line, r"\b(did not come back|came back)\b", name)
+
 class BoardSkillTest(unittest.TestCase):
     """Task 11: under agterm the skills wait on the board (ADR 0017)."""
 

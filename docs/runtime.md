@@ -160,6 +160,45 @@ Known limits found by this pilot:
 3. Both pilot questions were free text because the agent supplied no options.
 4. Action sessions do not get every launcher environment variable.
 
+Pilots of step 5 (the tick scheduler opens the queue; 2026-12-22 and 2026-12-23). Sources: each pilot feature's `pilot-facts.md` or `state.md`, `cost.md`, `events.jsonl` and `.run/actions/*/{claim,session}.json`.
+
+Pilot 1 `flowy-state-small-fixes`: ran on `main` with the old tick, a baseline. One task at a time: a plain `flowy tick <feature>` started nothing, each task needed `flowy tick --task <n>`, and task 2 was refused while task 1 ran, so the tasks did not overlap. PRs #489, #490, #491; after #489 and #490 merged, task 3 was started with `--task 3`. The developer's review of #491 had nothing to fix, so no PR round ran. Cost $5.33 of $12 (tasks $2.83, orchestrator $2.50; a lower bound).
+
+Pilot 2 `flowy-small-fixes-2`: PRs #498, #499, #501 and feature PR #500. It proved that one plain `flowy tick` opens the queue without `--task`, that tasks 1 and 2 overlap, that a retry continues without `--task`, and a PR round on an open PR (#501: commit 6af47af, CI green, reply approved and posted). Cost $4.77 of $12 (lower bound). Failures, with the task of this feature that fixed each:
+
+- No pass runs on a merge: the dependent task waited for the next `flowy tick` (task 12).
+- A refused agent result (a non-integer question `k`) was dropped silently and the agent waited an hour (task 13).
+- `allow` on a plain question ended `blocked` (task 13).
+- A merged PR refused a review round with no way on (task 14).
+- A board answer reached the orchestrator late and twice, and parallel `flowy-msg read` loops read one queue (task 15).
+- A test file missing from the Files table passed analyze (task 16).
+
+Pilot 3 `analyze-missing-rows` (issue #450; three low-risk tick tasks based on `epic/event-driven-coordinator-5`): PRs #519 (task 1), #518 (task 2) and #520 (task 3, depends on 1 and 2), all merged. The queue was opened once (`flowy-state <F> stage in-progress`, one plain `flowy tick <feature>`); no task was started by hand.
+
+- Overlapping sessions: tasks 1 and 2 ran at once in attempt 1 (`claim.json` and `session.json`: task 1 actions 23:30:38–23:47:24, task 2 23:30:39–23:43:32 local, `branch` claims within 1 s).
+- The dependent start: #518 merged 05:03:10Z, #519 05:03:24Z; task 3 was claimed at 05:03:31Z with no command. The feature wait printed `task 3: started`; whether the board or the feature wait ran the claiming pass is not recorded (`.run/tick.log` is empty).
+- PR round (`--pr-round`): no comment was left on pilot 3's own PRs, so the round ran on a second tick feature, `analyze-test-kinds` (PR #523). The developer left one comment (`bin/flowy-analyze:392`); `/flowy-pr-fixer 523` changed no code, so there was no commit; the reply was approved by the developer and posted; CI green; the tick recorded `pr-fixed` (`changed: false`) and `final-checked` as attempt 2; the round cost $0.42.
+- `flowy-msg` calls: 0 in the tasks' `.run` files of both features, 0 in pilot 3's orchestrator (it waited with `flowy-state <F> wait --any` and `flowy tick <feature> --wait`, 26 waits).
+- Cost: $6.40 of $12 for `analyze-missing-rows` (tasks $4.04, orchestration $2.36); $4.16 of $5 for `analyze-test-kinds`.
+
+Pilot 2 failures in pilot 3:
+
+- No pass on a merge (12): did not come back; task 3 was claimed 7 s after #519 merged.
+- Refused agent result dropped silently (13): did not come back; not exercised, no agent result was refused.
+- `allow` on a plain question ended blocked (13): did not come back; task 3 attempt 3 asked a `test-change` question, the decider answered `allow` and the task shipped.
+- Merged PR refused a round (14): did not come back; not exercised, the round on #523 ran before the merge.
+- Board answer late and twice (15): did not come back; the `retry` and `automate` answers for task 3 each reached the orchestrator once through `wait --any`, with no `flowy-msg`.
+- Test file not in Files passed analyze (16): did not come back; not exercised, no such row in the plans.
+
+Known limits found by pilots 1 to 3:
+
+1. `flowy-analyze` passed `Tests first` rows whose Kind was `manual`, which the red step runs as unit tests, so task 3 stopped at red twice (fixed by #523: analyze now refuses Kinds other than `unit` and `integration`).
+2. Every task pays a decider call at red when the workspace has no `commands.unit.json`.
+3. A hand-over session can end without finishing its step, and nothing records why; the runner left `Next` stale.
+4. A feature based on another feature's epic branch has no feature PR, so its issues must be closed by hand or by `Closes` lines in that epic's PR.
+5. `.run/tick.log` does not say which process ran a claiming pass.
+6. Not exercised: a PR round that commits a fix, a round on a merged PR, a refused agent result.
+
 ## Board messages (agterm)
 
 Under agterm the developer answers from the board ([ADR 0017](adr/0017-board-inbox-reply-channel.md)). The asker records a need with `--reply board` and waits with `flowy-msg read`; the board records the answer or request with `flowy-state`, then sends one of these messages. A polled need (`--poll`, see [Tick](#tick)) is recorded only: no message is sent, but a new orchestrator starts when the asker and the recorded orchestrator are both gone (tick needs start a pass instead); the asker reads it with `flowy-state <F> wait <id>` or `wait --any`. The core runtime asks with AskUserQuestion and sends none.
