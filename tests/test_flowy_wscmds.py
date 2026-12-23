@@ -1,5 +1,6 @@
 import os
 import pathlib
+import shutil
 import stat
 import subprocess
 import sys
@@ -154,7 +155,8 @@ class WscmdsTest(unittest.TestCase):
         got = self.one("build", "'a && b'", repo=plain)
         self.assertEqual([f[:2] for f in got], [("FAIL", "build")], got)
         # a command that needs no tracking check raises no warning
-        with patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}):
+        yq_dir = os.path.dirname(shutil.which("yq"))
+        with patch.dict(os.environ, {"PATH": f"{yq_dir}:/usr/bin:/bin"}):
             self.assertEqual(self.one("build", "ls", repo=plain), [])
 
 

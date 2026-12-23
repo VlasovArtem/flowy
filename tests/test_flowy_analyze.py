@@ -94,7 +94,9 @@ class FlowyAnalyzeTest(unittest.TestCase):
         self.assertEqual((rc, out), (0, ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"]))
         feat = self.make_ws_commands("repo: [unclosed\ncommands: {\n")
         rc, out = run("flowy-analyze", str(feat), cwd=self.repo)
-        self.assertEqual(rc, 0, out)
+        # the existing analyze.rules load already FAILs on the unreadable yaml; the new WARN adds no exit change
+        self.assertEqual(rc, 1, out)
+        self.assertTrue([x for x in out if x.startswith("FAIL flowy.yaml:")], out)
         self.assertTrue([x for x in out if x.startswith("WARN workspace commands not checked: ")], out)
 
     def test_new_plan_sections_pass(self):

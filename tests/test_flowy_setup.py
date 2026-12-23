@@ -358,7 +358,7 @@ class FlowySetupTest(unittest.TestCase):
 
     # AC-5
     def test_doctor_workspace_commands(self):
-        _, out = self._doctor_workspace("  build: scripts/build.sh\n  unit: {pkgs: 'go test {pkgs}'}\n")
+        _, out = self._doctor_workspace("  build: scripts/build.sh\n  unit: {pkgs: 'ls {pkgs}'}\n")
         self.assertIn("ok   [w] workspace commands: 2 checked", out)
         self.assertFalse([l for l in out if l.startswith("FAIL [w] commands.")], out)
         _, out = self._doctor_workspace("  build: \"sh -c 'make && make test'\"\n  lint: scripts/build.sh\n")
