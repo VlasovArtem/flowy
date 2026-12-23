@@ -68,8 +68,8 @@ case ${1:-} in
         elif [ "$t" = '!!int' ] && [[ $v =~ ^([1-9]|10)$ ]]; then echo "$v"
         else die "invalid tick.max_fixes '$v' (integer 1 to 10)"; fi ;;
       tick.companion_layout)
-              v=$(yq -r '.tick.companion_layout // "standard"' "$d/flowy.yaml")
-              case $v in standard|tui) echo "$v" ;; *) die "invalid tick.companion_layout '$v' (standard | tui)" ;; esac ;;
+        v=$(yq -r 'if (.tick // {}) | has("companion_layout") then .tick.companion_layout else "standard" end' "$d/flowy.yaml")
+        case $v in standard|tui) echo "$v" ;; *) die "invalid tick.companion_layout '$v' (standard | tui)" ;; esac ;;
       agents.*) exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" workspace-role "$d/flowy.yaml" "$2" ;;
       *) v=$(yq -r ".$2" "$d/flowy.yaml"); [ "$v" != null ] || die "$2 not set in $d/flowy.yaml"; echo "$v" ;;
     esac ;;

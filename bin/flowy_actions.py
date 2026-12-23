@@ -509,8 +509,9 @@ def task_session(task_dir, window, log, layout="standard"):
                     pane = pane_id(sid, window)
                 except OSError as exc:
                     log(f"no pane id of the task session: {exc}")
-                if pane is None:
-                    log("no pane id of the task session")
+                else:
+                    if pane is None:
+                        log("no pane id of the task session")
             write_atomic(task_dir / ".run" / TASK_SESSION,
                          json.dumps({"id": sid, "name": name, "window": window, "closed": False,
                                      **({"pane": pane} if pane else {}),

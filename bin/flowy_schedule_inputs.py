@@ -70,12 +70,14 @@ def runtime(fdir):
 
 
 def companion_layout(fdir):
-    """tick.companion_layout of the feature's workspace: `standard` or `tui` (`standard` when not set or unreadable)."""
-    try:
-        value = _setting(fdir, "tick.companion_layout")
-    except InputError:
+    """tick.companion_layout of the feature's workspace: `standard` or `tui`; `standard` when not set.
+    InputError (the reason) when `flowy ws` rejects the value or fails: the caller logs it and uses `standard`."""
+    value = _setting(fdir, "tick.companion_layout")
+    if value is None:
         return "standard"
-    return value if value in ("standard", "tui") else "standard"
+    if value not in ("standard", "tui"):
+        raise InputError(f"tick.companion_layout: invalid value '{value}'")
+    return value
 
 
 def cap(fdir):
