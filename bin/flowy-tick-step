@@ -26,6 +26,10 @@ MISSING_BYTES = 15000  # reason and data.missing as JSON, leaving room for the e
 _CONTROL = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|[\x00-\x1f\x7f-\x9f]")
 _PYTHON_TEST = re.compile(r"^((?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*)\.[A-Z]\w*\.(test\w*)$")
 _GO_TEST = re.compile(r"^(.*?)\.((?:Test|Benchmark|Fuzz|Example)\w*(?:/.*)?)$")
+_RUST_TEST = re.compile(r"^[A-Za-z_]\w*(?:::[A-Za-z_]\w*)+$")
+_BARE = re.compile(r"^[A-Za-z_]\w*$")
+_RUST_NOISE = re.compile(
+    r"//[^\n]*|/\*.*?\*/|(?<!\w)r(#*)\".*?\"\1|\"(?:\\.|[^\"\\])*\"|'(?:\\.[^']*|[^'\\])'", re.S)
 
 
 class Failure(Exception):
@@ -169,12 +173,55 @@ class Step:
         m = _GO_TEST.match(name)
         if m:
             return self.locate_go(m[1], m[2])
+        elif self.is_rust(name):
+            files, leaf = self.rust_files(), name.rsplit("::", 1)[-1]
+            defining = [f for f in files if self.rust_defines(f, leaf)]
+            return self.crate_name(defining or files), files, leaf
         else:
             package, _, leaf = name.rpartition(".")
             module = top / (package.replace(".", "/") + ".py")
             if package and module.is_file():
                 return package, [module], leaf
         return package, [top / p for p in flowy_scope.parse_scope(self.plan)[0]], leaf
+
+    def rust_files(self):
+        return [self.worktree / p for p in flowy_scope.parse_scope(self.plan)[0] if p.endswith(".rs")]
+
+    def is_rust(self, name):
+        return bool(_RUST_TEST.match(name) or (_BARE.match(name) and self.rust_files()))
+
+    def crate_name(self, files):
+        """Name of the nearest Cargo.toml package above the first file; "" when none."""
+        if not files:
+            return ""
+        top = self.worktree
+        folder = files[0].parent
+        while True:
+            manifest = folder / "Cargo.toml"
+            if manifest.is_file():
+                try:
+                    import tomllib  # Python 3.11+; older hosts read no crate
+                    package = tomllib.loads(manifest.read_text(encoding="utf-8")).get("package")
+                    name = package.get("name", "") if isinstance(package, dict) else ""
+                except (ImportError, OSError, ValueError):
+                    name = ""
+                if isinstance(name, str) and name:
+                    return name
+            if folder == top or folder == folder.parent:
+                return ""
+            folder = folder.parent
+
+    def rust_defines(self, f, leaf):
+        if not f.is_file():
+            return False
+        stat = f.stat()
+        cache = self.__dict__.setdefault("_rust_code", {})
+        key = (str(f), stat.st_mtime_ns, stat.st_size)
+        code = cache.get(key)
+        if code is None:
+            text = f.read_text(encoding="utf-8", errors="replace")
+            code = cache[key] = _RUST_NOISE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
+        return bool(re.search(rf"(?<!\w)fn\s+{re.escape(leaf)}(?!\w)", code))
 
     def locate_go(self, package, test):
         """As locate: the package as `./<folder>`, and only the files that define the top-level test."""
@@ -197,6 +244,8 @@ class Step:
 
     def present(self, name):
         _, files, leaf = self.locate(name)
+        if self.is_rust(name) and not _GO_TEST.match(name):
+            return any(self.rust_defines(f, leaf) for f in files)
         names = "|".join(re.escape(v) for v in {leaf, leaf.replace("_", " ")})
         pattern = re.compile(rf"(?<!\w)(?:{names})(?!\w)")
         python = _PYTHON_TEST.match(name)
@@ -234,8 +283,26 @@ class Step:
         invalid, unjudged = [], []
         absent, only_missing = [], True
         for kind in [k for k, names in planned.items() if names] or ["unit"]:
-            packages = sorted({self.locate(name)[0] for name in planned[kind]})
-            r = self.in_worktree("red", "--kind", kind, *packages)
+            rust, other, unresolved = set(), set(), False
+            for name in planned[kind]:
+                package = self.locate(name)[0]
+                if not self.is_rust(name):
+                    other.add(package)
+                elif package:
+                    rust.add(package)
+                else:
+                    unresolved = True
+            if unresolved and (rust or other):  # a Rust test without a crate cannot be judged
+                unjudged.append("no packages for every planned Rust test")
+                continue
+            args = sorted(other)
+            if len(rust) > 1:  # cargo needs `-p a -p b`; the template gives `-p {pkgs}`
+                ordered = sorted(rust)
+                args = [*args, ordered[0], *[x for p in ordered[1:] for x in ("-p", p)]]
+                args.insert(0, "--")
+            else:
+                args += sorted(rust)
+            r = self.in_worktree("red", "--kind", kind, *args)
             lines = r.stdout.strip().splitlines()
             verdict, _, detail = (lines[0] if lines else "").partition(" ")
             log = next((l for l in lines[1:] if l.startswith("log ")), "")

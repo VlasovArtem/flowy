@@ -814,6 +814,152 @@ class StepTest(Fixture, unittest.TestCase):
             self.assertEqual(kind, "red-invalid")
             self.assertIn("TestParse", data["reason"])
             self.assertNotIn("TestA", data["reason"])
+        with self.subTest("locate keeps Go and Python results"):
+            source.write_text('func TestParse(t *T) { t.Run("ok", f) }\n')
+            step = object.__new__(load_step().Step)
+            step.task, step.plan = {"worktree": str(self.wt)}, self.plan_file.read_text()
+            self.assertEqual(step.locate("internal/foo.TestParse/ok")[0], "./internal/foo")
+            self.assertEqual(step.locate(TEST_ONE)[0], "tests.test_app")
+
+    # -- Rust names
+
+    def rust_plan(self, files, names):
+        head = PLAN.split("## Files")[0]
+        rows = "".join(f"| `{f}` | new | x |\n" for f in files)
+        tests = "".join(f"| {i} | AC-1 | {n} | unit | s | ok |\n" for i, n in enumerate(names, 1))
+        return (head + "## Files\n| File | New / changed | What |\n|---|---|---|\n" + rows +
+                "\n## Tests first\n| # | AC | Test (package.Name/sub) | Kind | Scenario | Expected |\n"
+                "|---|---|---|---|---|---|\n" + tests + "\n## Steps\n1. Write it.\n")
+
+    def rust_setup(self, files, names, sources):
+        """A worktree with the plan's rows and the sources (path -> text) written, fake red scripts."""
+        self.plan_file.write_text(self.rust_plan(files, names))
+        if getattr(self, "wt", None) is None:
+            self.make_worktree()
+        for folder in ("app", "crates"):
+            shutil.rmtree(self.wt / folder, ignore_errors=True)
+        for path, text in sources.items():
+            target = self.wt / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+        self.fake_scripts()
+        self.script(red=("RED-OK", 0))
+
+    def cargo(self, name):
+        return f'[package]\nname = "{name}"\nversion = "0.1.0"\n'
+
+    def test_rust_names_present(self):
+        with self.subTest("module path and integration-style names"):
+            self.rust_setup(
+                ["app/Cargo.toml", "app/src/sessions_page.rs", "app/tests/sessions_page_ui.rs"],
+                ["sessions_page::tests::header_texts", "sessions_page_ui::fresh_start_shows_stored_cost"],
+                {"app/Cargo.toml": self.cargo("app"),
+                 "app/src/sessions_page.rs": "#[cfg(test)]\nmod tests {\n    #[test]\n    fn header_texts() {}\n}\n",
+                 "app/tests/sessions_page_ui.rs": "#[test]\nasync fn fresh_start_shows_stored_cost() {}\n"})
+            self.assertEqual(self.result("red")[0], "red-ok")
+            argv = self.calls("red")[0]["argv"]
+            self.assertEqual(argv[-1], "app")
+            self.assertEqual(argv.count("app"), 1)
+        with self.subTest("the module path need not match the file"):
+            self.rust_setup(["app/Cargo.toml", "app/src/a.rs", "app/src/b.rs"], ["a::tests::t"],
+                            {"app/Cargo.toml": self.cargo("app"), "app/src/a.rs": "fn other() {}\n",
+                             "app/src/b.rs": "#[test]\nfn t() {}\n"})
+            self.assertEqual(self.result("red")[0], "red-ok")
+            self.assertEqual(len(self.calls("red")), 1)
+        with self.subTest("quotes and urls before the fn"):
+            self.rust_setup(["app/Cargo.toml", "app/src/a.rs"], ["a::tests::t"],
+                            {"app/Cargo.toml": self.cargo("app"),
+                             "app/src/a.rs": "let q = '\"';\nlet u = \"http://x\";\n#[test]\nfn t() {}\n"})
+            self.assertEqual(self.result("red")[0], "red-ok")
+        with self.subTest("the crate that defines the test"):
+            self.rust_setup(["crates/core/Cargo.toml", "crates/core/src/lib.rs", "crates/ui/Cargo.toml",
+                             "crates/ui/src/lib.rs"], ["ui::tests::t"],
+                            {"crates/core/Cargo.toml": self.cargo("core"), "crates/core/src/lib.rs": "fn x() {}\n",
+                             "crates/ui/Cargo.toml": self.cargo("ui"), "crates/ui/src/lib.rs": "#[test]\nfn t() {}\n"})
+            self.assertEqual(self.result("red")[0], "red-ok")
+            self.assertEqual(self.calls("red")[0]["argv"][-1], "ui")
+
+    def test_rust_names_missing(self):
+        name = "sessions_page::tests::header_texts"
+        cases = {
+            "only outside Files": {"app/src/other.rs": "fn header_texts() {}\n"},
+            "line comment": {"app/src/sessions_page.rs": "// fn header_texts() {}\n"},
+            "block comment": {"app/src/sessions_page.rs": "/* fn header_texts */\nfn x() {}\n"},
+            "string": {"app/src/sessions_page.rs": 'let s = "fn header_texts";\n'},
+            "not a fn": {"app/src/sessions_page.rs": "let header_texts = 1;\n"},
+            "longer identifier": {"app/src/sessions_page.rs": "fn header_texts_more() {}\n"},
+        }
+        for label, sources in cases.items():
+            with self.subTest(label):
+                self.rust_setup(["app/Cargo.toml", "app/src/sessions_page.rs"], [name],
+                                {"app/Cargo.toml": self.cargo("app"), **sources})
+                kind, data = self.result("red")
+                self.assertEqual(kind, "red-invalid")
+                self.assertEqual(data["missing"], [name])
+                self.assertEqual(self.calls("red"), [])
+        with self.subTest("bare name in an .rs row"):
+            self.rust_setup(["app/Cargo.toml", "app/src/a.rs"], ["header_texts"],
+                            {"app/Cargo.toml": self.cargo("app"), "app/src/a.rs": "fn header_texts() {}\n"})
+            self.assertEqual(self.result("red")[0], "red-ok")
+        with self.subTest("bare name only in a .py row while an .rs row exists"):
+            self.rust_setup(["app/Cargo.toml", "app/src/a.rs", "src/app.py"], ["header_texts"],
+                            {"app/Cargo.toml": self.cargo("app"), "app/src/a.rs": "fn x() {}\n",
+                             "src/app.py": "def header_texts():\n    pass\n"})
+            kind, data = self.result("red")
+            self.assertEqual((kind, data.get("missing")), ("red-invalid", ["header_texts"]))
+        with self.subTest("bare name in a Python plan"):
+            self.plan_file.write_text(PLAN.replace(TEST_ONE, "test_one"))
+            self.write_sources()
+            self.fake_scripts()
+            self.script(red=("RED-OK", 0))
+            self.assertEqual(self.result("red")[0], "red-ok")
+
+    def test_rust_crate_package(self):
+        with self.subTest("the final gate finds the fn"):
+            files = ["src/app.py", "tests/test_app.py", "app/Cargo.toml", "app/src/a.rs"]
+            plan = self.rust_plan(files, [TEST_ONE, TEST_TWO, "a::tests::t"]).replace(
+                "| AC-1 | a::tests::t |", "| AC-2 | a::tests::t |")
+            self.final_setup(plan=plan)
+            (self.wt / "app/src").mkdir(parents=True)
+            (self.wt / "app/Cargo.toml").write_text(self.cargo("app"))
+            (self.wt / "app/src/a.rs").write_text("#[test]\nfn t() {}\n")
+            self.commit_sources()
+            (self.task / "result.md").write_text(
+                f"## ACs\n| AC-1 | {TEST_ONE} |\n| AC-1 | {TEST_TWO} |\n| AC-2 | a::tests::t |\n")
+            self.assertEqual(self.result("final"), ("final-checked", {"ok": True}))
+            (self.wt / "app/src/a.rs").write_text("// fn t() {}\n")
+            self.commit_sources()
+            kind, data = self.result("final")
+            self.assertEqual((kind, data.get("cause")), ("blocked", "metadata"))
+            self.assertIn("AC-2", data["text"])
+        with self.subTest("the name of the nearest Cargo.toml"):
+            self.rust_setup(["app/Cargo.toml", "app/src/a.rs"], ["a::tests::t"],
+                            {"app/Cargo.toml": self.cargo("my-app"), "app/src/a.rs": "fn t() {}\n"})
+            self.assertEqual(self.result("red")[0], "red-ok")
+            self.assertEqual(self.calls("red")[0]["argv"][-1], "my-app")
+        with self.subTest("no Cargo.toml: no empty package"):
+            self.rust_setup(["app/src/a.rs"], ["a::tests::t"], {"app/src/a.rs": "fn t() {}\n"})
+            self.script(red=("RED-UNJUDGED no packages", 3))
+            self.assertEqual(self.result("red")[0], "red-unjudged")
+            self.assertNotIn("", self.calls("red")[0]["argv"])
+        with self.subTest("two crates expand to -p a -p b"):
+            self.rust_setup(["alpha/Cargo.toml", "alpha/src/a.rs", "beta/Cargo.toml", "beta/src/b.rs"],
+                            ["a::tests::t", "b::tests::u"],
+                            {"alpha/Cargo.toml": self.cargo("alpha"), "alpha/src/a.rs": "fn t() {}\n",
+                             "beta/Cargo.toml": self.cargo("beta"), "beta/src/b.rs": "fn u() {}\n"})
+            self.assertEqual(self.result("red")[0], "red-ok")
+            self.assertEqual(self.calls("red")[0]["argv"][-3:], ["alpha", "-p", "beta"])
+        with self.subTest("a test without a crate leaves the kind unjudged"):
+            self.rust_setup(["alpha/Cargo.toml", "alpha/src/a.rs", "loose/b.rs"],
+                            ["a::tests::t", "b::tests::u"],
+                            {"alpha/Cargo.toml": self.cargo("alpha"), "alpha/src/a.rs": "fn t() {}\n",
+                             "loose/b.rs": "fn u() {}\n"})
+            self.assertEqual(self.result("red")[0], "red-unjudged")
+        with self.subTest("a manifest with a non-table package is skipped"):
+            self.rust_setup(["app/src/a.rs"], ["a::tests::t"],
+                            {"app/Cargo.toml": 'package = "alpha"\n', "app/src/a.rs": "fn t() {}\n"})
+            self.script(red=("RED-UNJUDGED no packages", 3))
+            self.assertEqual(self.result("red")[0], "red-unjudged")
 
     def test_python_presence_needs_the_class(self):
         self.make_worktree()
