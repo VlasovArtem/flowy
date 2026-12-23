@@ -72,7 +72,7 @@ class FlowTest(unittest.TestCase):
             for data in ({"failed": ["lint"]}, {"failed": ["lint"], "sig": "x.py:N: bad"},
                          {"failed": ["lint"], "sig": "s" * 200}):
                 flowy_events.check_schema(dict(sample, data=data), schema, schema, "")
-            for sig in (["a"], 5, "", "s" * 201, "a\x01b"):
+            for sig in (["a"], 5, "", "s" * 201, "a\x01b", "abc\n"):
                 with self.assertRaises(flowy_events.EventError, msg=repr(sig)) as caught:
                     flowy_events.check_schema(dict(sample, data={"failed": ["lint"], "sig": sig}),
                                               schema, schema, "")
@@ -383,20 +383,29 @@ class FlowTest(unittest.TestCase):
             self.assertEqual([a["kind"] for a in actions], ["fix"], task.get("reason"))
         with self.subTest("parallel checks: only the repeating one stops, after both reported"):
             for order in (("lint", "unit"), ("unit", "lint")):
-                with self.subTest(order=order):
-                    task = self.check_task(("lint", "unit"))
-                    task, _ = self.fail_check(task, order[0], f"{order[0]}: N", "p1")
-                    self.assertEqual(task["step"], "check")
-                    task, actions = self.fail_check(task, order[1], f"{order[1]}: N", "p2")
-                    self.assertEqual([a["kind"] for a in actions], ["fix"], task.get("reason"))
-                    task, actions = self.fix_round(task, "p3")
-                    self.assertEqual(sorted(a["name"] for a in actions), ["lint", "unit"])
-                    changed = order[0]
-                    repeated = order[1]
-                    task, actions = self.fail_check(task, changed, "changed: N", "p4")
-                    self.assertEqual((task["step"], actions), ("check", []), task.get("reason"))
-                    task, actions = self.fail_check(task, repeated, f"{repeated}: N", "p5")
-                    self.assert_repeat_stop(task, actions, repeated, f"{repeated}: N")
+                for repeat_first in (False, True):
+                    with self.subTest(order=order, repeat_first=repeat_first):
+                        task = self.check_task(("lint", "unit"))
+                        task, _ = self.fail_check(task, order[0], f"{order[0]}: N", "p1")
+                        task, actions = self.fail_check(task, order[1], f"{order[1]}: N", "p2")
+                        self.assertEqual([a["kind"] for a in actions], ["fix"], task.get("reason"))
+                        task, actions = self.fix_round(task, "p3")
+                        self.assertEqual(sorted(a["name"] for a in actions), ["lint", "unit"])
+                        repeated, changed = order if repeat_first else order[::-1]
+                        task, actions = self.fail_check(task, repeated, f"{repeated}: N", "p4")
+                        self.assertEqual((task["step"], actions), ("check", []), task.get("reason"))
+                        task, actions = self.fail_check(task, changed, "changed: N", "p5")
+                        self.assert_repeat_stop(task, actions, repeated, f"{repeated}: N")
+        with self.subTest("a repeat survives an early return until the sibling passes"):
+            task = self.check_task(("lint", "unit"))
+            task, _ = self.fail_check(task, "lint", "lint: N", "q1")
+            task, _ = self.fail_check(task, "unit", "unit: N", "q2")
+            task, _ = self.fix_round(task, "q3")
+            task, actions = self.fail_check(task, "lint", "lint: N", "q4")
+            self.assertEqual((task["step"], actions), ("check", []))
+            unit = next(a["id"] for a in task["open"] if a.get("name") == "unit")
+            task, actions = self.send(task, unit, "checks-passed", {"result": "ok"}, "q5")
+            self.assert_repeat_stop(task, actions, "lint", "lint: N")
         with self.subTest("a long signature still fits the reason"):
             long = "s" * 200
             task, _ = self.fail_check(self.check_task(), "lint", long, "e1")

@@ -350,6 +350,7 @@ class StepTest(Fixture, unittest.TestCase):
                 ("check FAIL a second FAIL header only", f"{header}\nFAIL: unit (exit 1, 2s)", None),
                 ("check FAIL header, FAIL:, text", f"{header}\nFAIL:\ntext", None),
                 ("check FAIL ANSI", f"{header}\n\x1b[31mboom 12", "ANSI"),
+                ("check FAIL credential look-alike", f"{header}\nghp_" + "a" * 22, None),
                 ("check FAIL long line", f"{header}\n" + "w" * 300, "w" * 200)):
             with self.subTest(name):
                 self.script(run_lint=(out, 1))
@@ -362,6 +363,13 @@ class StepTest(Fixture, unittest.TestCase):
                     self.assertTrue(data["sig"].endswith("boom N"), data["sig"])
                 else:
                     self.assertEqual(data["sig"], sig)
+        with self.subTest("check FAIL with empty output"):
+            self.script(run_lint=("", 1))
+            kind, data = self.result("check", "--name", "lint")
+            self.assertEqual((kind, data), ("checks-failed", {"failed": ["lint"]}))
+        with self.subTest("check infrastructure error stays an error"):
+            self.script(run_lint=("FAIL: unknown check lint (not in commands of y)", 2))
+            self.assertNotEqual(self.tick("check", "--name", "lint").returncode, 0)
         with self.subTest("gate never sends sig"):
             self.script(gate=("GATE-BLOCKED lint\nlint: no result 5", 1))
             kind, data = self.result("gate")
