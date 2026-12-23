@@ -191,6 +191,7 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 | `flowy-cost.py` | `record` is the Stop/SessionEnd hook that snapshots token usage per session. `render` builds `cost.md` for a task or a feature: API-equivalent dollars with tokens, sessions spawned but without a snapshot as `untracked (<provider>)`, models without a price in `pricing.json` as `unpriced` (never $0), and a by-stage findings table. The total says when it is a lower bound. |
 | `flowy-read-guard.py` | PreToolUse hook: in a workspace repo, sessions on `read_guard.models` (default opus and sonnet) read at most `read_guard.max_lines` lines at once. |
 | `flowy-fresh-guard.py` | UserPromptSubmit hook: blocks `/flowy-feature` in a session with prior chat (also after `/compact`); run `/clear` first. |
+| `flowy-stop-guard.py` | Stop hook: blocks ending the turn while the bound feature has an open polled need and no `flowy-state <dir> wait` process runs; tells the session to start `wait --any` in the background. |
 | `flowy-findings` | `add` appends a finding (stage, reviewer, lens, severity, status) to `<feature>/findings.jsonl`; `report` (or `flowy report --since 30d`) aggregates per stage and lens across features and flags drop candidates. `cost.md` gets a by-stage table from it. |
 | `flowy-judge` | Cheap yes/no or pick-one check (TypeSafe Jev or Claude Haiku); exit 0/1/2 for yes/no/unsure. See docs/config.md. |
 | `flowy-spec-lint` | Haiku check of a feature's `0_specs.md` before planning (vague, missing, conflicting ACs; at most 10). Writes `spec-lint.json`; exit 0/1/2 for none/findings/error. See docs/config.md. |
@@ -206,6 +207,7 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 
 - **PreToolUse (Read)** runs `flowy-read-guard.py` to enforce the 300-line rule.
 - **UserPromptSubmit** runs `flowy-fresh-guard.py`: blocks `/flowy-feature` in a session with prior chat.
+- **Stop** also runs `flowy-stop-guard.py`: blocks the end of a turn while the bound feature has an open polled need and no waiter runs (once per turn, `stop_hook_active` allows).
 - **Stop / SessionEnd** run `flowy-cost.py record`. A session is linked to a task by the `FLOWY_TASK_DIR` and `FLOWY_STEP` env vars that `flowy-spawn` sets. The orchestrator links itself by echoing `FLOWY-BIND=<features>/<feature> step=orchestrator`. It counts from its first request when it was started for that one feature and asked nothing else before the line; otherwise it counts from the line on and `cost.md` shows the rest as `Left out`.
 - **PostToolUse (Bash, async)** runs `flowy-state-hook.py`: after `git push`, `flowy gh pr create` (installed path or bare) or the legacy `gh pr create` on a task branch it runs `flowy-state <feature> sync`. Sync only reconciles PRs already recorded on the task (`flowy-task-step ship` records the number); it does not discover a PR created by hand. **SessionEnd** also runs it: the task on that branch goes to `stalled` through `stall-branch` (only `implementation` and `ai-review`, only the same agterm session). `FLOWY_STATE_HOOK=off` disables it (set for helper `claude -p` calls).
 

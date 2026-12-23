@@ -805,6 +805,7 @@ def claude_settings_plan(settings_path=None):
     add_hook("PreToolUse", "Read", f"python3 -I {fl}/bin/flowy-read-guard.py", 5)
     add_hook("UserPromptSubmit", None, f"python3 -I {fl}/bin/flowy-fresh-guard.py", 5)
     add_hook("Stop", None, f"python3 -I {fl}/bin/flowy-cost.py record", 10)
+    add_hook("Stop", None, f"python3 -I {fl}/bin/flowy-stop-guard.py", 5)
     add_hook("SessionEnd", None, f"python3 -I {fl}/bin/flowy-cost.py record", 10)
     state_hook = f'python3 -I "{fl}/bin/flowy-state-hook.py"'
     add_hook("PostToolUse", "Bash", state_hook, 30, run_async=True)
@@ -1146,7 +1147,7 @@ def interactive_init_wizard(o, saved_accounts, saved_agents, overrides):
         install_hooks = flowy_picker.confirm_toggle(
             "Install Claude Code hooks & permissions (~/.claude/settings.json)?",
             default=True,
-            hint="Already set up" if not hooks_changed else "Adds read-guard, fresh-guard, cost and board-state hooks and engine path",
+            hint="Already set up" if not hooks_changed else "Adds read-guard, fresh-guard, stop-guard, cost and board-state hooks and engine path",
         )
         flowy_picker.print_done("Claude hooks", "enabled" if install_hooks else "skipped")
     else:
@@ -1797,6 +1798,7 @@ def cmd_doctor(o):
         check("cost hook", "flowy-cost.py record" in cmds, "flowy init")
         check("read-guard hook", "flowy-read-guard.py" in cmds, "flowy init")
         check("fresh-guard hook", "flowy-fresh-guard.py" in cmds, "flowy init")
+        check("stop-guard hook", "flowy-stop-guard.py" in cmds, "flowy init")
         check("skills linked", (HOME / ".claude/skills/flowy-feature").exists(), "flowy init")
     else:
         for provider in global_accounts:
