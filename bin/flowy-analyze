@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """flowy-analyze <feature-dir>: deterministic checks of the plan and task files before any task runs.
+flowy-analyze --backtest <features-dir>: run the missing-row rules over past task plans and report each finding as catch, false-alarm or unknown by the task's merged PR.
 
 Run in the service repo (file checks are relative to its root). No model, no cost.
 Prints one line per finding (FAIL or WARN), then a summary line; exit 1 when anything FAILs.
@@ -229,7 +230,77 @@ def adr_index_findings(rows, root):
             if "new" in kind and path.rpartition("/")[0] == d and ADR_FILE.match(path.rpartition("/")[2])]
 
 
+def pr_number(value):
+    """The PR number of an int, a digit string, a URL or `#N`, else None."""
+    if value is None or isinstance(value, bool):
+        return None
+    m = re.search(r"(\d+)\D*$", str(value))
+    return int(m.group(1)) if m else None
+
+
+def merged_prs(root):
+    """{pr number: set of paths the merge commit changed vs its first parent}; local history only."""
+    log = subprocess.run(["git", "log", "--all", "--merges", "--format=%H%x00%s"], cwd=root,
+                         capture_output=True, text=True).stdout
+    out = {}
+    for line in log.splitlines():
+        sha, _, subject = line.partition("\x00")
+        m = re.match(r"Merge pull request #(\d+) ", subject)
+        if not m or int(m.group(1)) in out:
+            continue
+        diff = subprocess.run(["git", "diff", "--name-only", f"{sha}^1", sha], cwd=root,
+                              capture_output=True, text=True).stdout
+        out[int(m.group(1))] = {x for x in diff.splitlines() if x}
+    return out
+
+
+def backtest(features_dir, root):
+    """([line], (plans, catch, false-alarm, unknown)) for every tasks/<n>/0_plan.md under features_dir."""
+    rules, _ = load_rules(features_dir.parent / "flowy.yaml")
+    prs = merged_prs(root)
+    lines, counts = [], {"catch": 0, "false-alarm": 0, "unknown": 0}
+    plans = 0
+    for feat in sorted(p for p in features_dir.iterdir() if p.is_dir()):
+        try:
+            state = json.loads((feat / "state.json").read_text())
+        except (OSError, ValueError):
+            state = {}
+        tasks = state.get("tasks") if isinstance(state, dict) else None
+        tasks = tasks if isinstance(tasks, dict) else {}
+        for p in sorted(feat.glob("tasks/*/0_plan.md"),
+                        key=lambda q: (int(q.parent.name) if q.parent.name.isdigit() else 0, q.parent.name)):
+            n = p.parent.name
+            plans += 1
+            rows, _ = parse_scope(p.read_text())
+            found = [("adr-index", need) for need, _ in adr_index_findings(rows, root)]
+            found += [(rid, need) for rid, need, _lvl, _msg in rule_findings(rows, rules)]
+            entry = tasks.get(n)
+            pr = pr_number(entry.get("pr")) if isinstance(entry, dict) else None
+            for rule, need in dict.fromkeys(found):
+                if pr is None or pr not in prs:
+                    verdict = "unknown"
+                else:
+                    verdict = "catch" if need in prs[pr] else "false-alarm"
+                counts[verdict] += 1
+                lines.append(f"{feat.name} task {n} {rule} {need} {verdict}")
+    return lines, (plans, counts["catch"], counts["false-alarm"], counts["unknown"])
+
+
 def main():
+    if sys.argv[1:2] == ["--backtest"] and len(sys.argv) == 3:
+        features_dir = pathlib.Path(sys.argv[2]).expanduser().resolve()
+        if not features_dir.is_dir():
+            print(f"backtest: no features dir {features_dir}")
+            return 2
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
+        if not top:
+            print("backtest: not in a git repo")
+            return 2
+        lines, (k, c, f, u) = backtest(features_dir, pathlib.Path(top))
+        for line in lines:
+            print(line)
+        print(f"backtest: {k} plans, {c} catch, {f} false-alarm, {u} unknown")
+        return 0
     if len(sys.argv) != 2:
         print(__doc__.strip())
         return 2

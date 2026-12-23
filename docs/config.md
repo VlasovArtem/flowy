@@ -403,6 +403,8 @@ analyze:
     - {when: "cookbook/*/*.md", kind: new, need: "{dir}/README.md", why: "a new cookbook page is listed in its README"}
 ```
 
+`flowy-analyze --backtest <features-dir>` (run in the repo) applies the built-in rule and the rules of the `flowy.yaml` one level above `<features-dir>` to every `tasks/<n>/0_plan.md` under it, with no stage gating. It prints `<feature> task <n> <rule> <need> <verdict>` per finding (`<rule>` is `adr-index` or `rules[<i>]`), then `backtest: <k> plans, <c> catch, <f> false-alarm, <u> unknown`, and exits 0 (2 when the folder is missing or the cwd is not a git repo). `catch`: the task's merged PR changed the needed path; `false-alarm`: the merge exists and did not change it; `unknown`: no `pr` in `state.json` or no `Merge pull request #<pr> ` commit in the local history (squash and rebase merges). It reads local git history only, no `gh`. The result for the flowy workspace is in `docs/analyze-backtest.md`.
+
 ## Statistics suggestions (`bin/flowy-stats suggest`)
 
 `flowy-stats suggest --ws-dir <dir>`, or `s` on the board's Statistics screen, asks the `stats` role model (default
