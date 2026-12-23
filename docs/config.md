@@ -381,6 +381,28 @@ at most 10 findings (ADR 0009). It prints one line per finding (`kind ref: text 
 `agents.spec_lint` in `<feature-dir>/../../flowy.yaml`, else in the current workspace; providers are `claude`, `codex`, `agy` and `none`.
 When the model answered but every finding was invalid, the line is `PASS no valid findings (N dropped)`. `FLOWY_SPEC_LINT_TIMEOUT` (seconds, default 180) falls back to 180 when it is not a positive number.
 
+## Analyze rules (`bin/flowy-analyze`)
+
+`flowy-analyze` checks the Files table of each open task plan (stage not `merged`, `released` or `closed`) for missing rows, before any task runs. The built-in rule: a `new` numbered ADR (`<adr dir>/<NNNN>-<slug>.md`) needs the row `<adr dir>/README.md` when that index exists; a miss is a FAIL.
+
+A workspace adds its own rules in `<ws>/flowy.yaml` (the feature folder is `<ws>/features/<feature>`):
+
+| Key | Meaning |
+|---|---|
+| `when` | glob over repo-relative paths of the Files rows; Python `fnmatch` semantics, `*` also matches `/` |
+| `kind` | `new`, `changed`, `deleted` or `any` (default `any`) |
+| `need` | repo-relative path that must also be in Files (any kind); `{dir}` is the matched row's folder, `{name}` its file name |
+| `level` | `warn` (default) or `fail` |
+| `why` | optional text shown in the line |
+
+When a row matches `when` and `kind` and no row equals the expanded `need`, the task gets `WARN task <n>: <row> needs <need> in Files (<why>)` (a `FAIL` line with `level: fail`), once per task and needed path. A row equal to its own `need` never triggers the rule. WARN lines are for the planner to check and never block a task; use `level: fail` only for a rule that is always true. Config errors are FAIL lines `flowy.yaml analyze.rules[<i>]: ...`; the other rules still run.
+
+```yaml
+analyze:
+  rules:
+    - {when: "cookbook/*/*.md", kind: new, need: "{dir}/README.md", why: "a new cookbook page is listed in its README"}
+```
+
 ## Statistics suggestions (`bin/flowy-stats suggest`)
 
 `flowy-stats suggest --ws-dir <dir>`, or `s` on the board's Statistics screen, asks the `stats` role model (default

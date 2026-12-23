@@ -148,7 +148,9 @@ class DocsTest(unittest.TestCase):
                        "Kind: `new`, `changed` or `deleted`.",
                        "A rename is two rows (old `deleted`, new `new`).",
                        "Generated files are listed like any other.",
-                       "Only these paths can be committed."):
+                       "Only these paths can be committed.",
+                       "flowy-analyze",
+                       "ADR index"):
             with self.subTest(phrase):
                 self.assertIn(phrase, above)
 
@@ -190,6 +192,12 @@ class DocsTest(unittest.TestCase):
             with self.subTest(needle):
                 self.assertIn(needle, text)
 
+    def test_config_docs_analyze_rules(self):
+        text = (ROOT / "docs" / "config.md").read_text()
+        for needle in ("## Analyze rules", "analyze.rules", "when", "need", "{dir}", "{name}",
+                       "level: fail", "fnmatch"):
+            with self.subTest(needle):
+                self.assertIn(needle, text)
 
     # AC-13
     def test_coordinator_red_phase(self):
