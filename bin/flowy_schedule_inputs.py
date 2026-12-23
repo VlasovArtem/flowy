@@ -55,7 +55,11 @@ def runtime(fdir):
 
 def companion_layout(fdir):
     """tick.companion_layout of the feature's workspace: `standard` or `tui` (`standard` when not set or unreadable)."""
-    return ""  # not implemented
+    try:
+        value = _setting(fdir, "tick.companion_layout")
+    except InputError:
+        return "standard"
+    return value if value in ("standard", "tui") else "standard"
 
 
 def cap(fdir):
