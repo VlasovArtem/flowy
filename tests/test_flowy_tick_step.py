@@ -942,6 +942,24 @@ class StepTest(Fixture, unittest.TestCase):
             self.script(red=("RED-UNJUDGED no packages", 3))
             self.assertEqual(self.result("red")[0], "red-unjudged")
             self.assertNotIn("", self.calls("red")[0]["argv"])
+        with self.subTest("two crates expand to -p a -p b"):
+            self.rust_setup(["alpha/Cargo.toml", "alpha/src/a.rs", "beta/Cargo.toml", "beta/src/b.rs"],
+                            ["a::tests::t", "b::tests::u"],
+                            {"alpha/Cargo.toml": self.cargo("alpha"), "alpha/src/a.rs": "fn t() {}\n",
+                             "beta/Cargo.toml": self.cargo("beta"), "beta/src/b.rs": "fn u() {}\n"})
+            self.assertEqual(self.result("red")[0], "red-ok")
+            self.assertEqual(self.calls("red")[0]["argv"][-3:], ["alpha", "-p", "beta"])
+        with self.subTest("a test without a crate leaves the kind unjudged"):
+            self.rust_setup(["alpha/Cargo.toml", "alpha/src/a.rs", "loose/b.rs"],
+                            ["a::tests::t", "b::tests::u"],
+                            {"alpha/Cargo.toml": self.cargo("alpha"), "alpha/src/a.rs": "fn t() {}\n",
+                             "loose/b.rs": "fn u() {}\n"})
+            self.assertEqual(self.result("red")[0], "red-unjudged")
+        with self.subTest("a manifest with a non-table package is skipped"):
+            self.rust_setup(["app/src/a.rs"], ["a::tests::t"],
+                            {"app/Cargo.toml": 'package = "alpha"\n', "app/src/a.rs": "fn t() {}\n"})
+            self.script(red=("RED-UNJUDGED no packages", 3))
+            self.assertEqual(self.result("red")[0], "red-unjudged")
 
     def test_python_presence_needs_the_class(self):
         self.make_worktree()

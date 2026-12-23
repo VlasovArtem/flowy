@@ -8,7 +8,7 @@ nothing and exits 1. Children run without FLOWY_RESULT, FLOWY_AGENT_SESSION, AGT
 FLOWY_STATE_HOOK.
 FLOWY_CI_INTERVAL: seconds between the CI polls (default 30).
 """
-import argparse, ast, hashlib, json, os, pathlib, re, subprocess, sys, tempfile, time, tomllib
+import argparse, ast, hashlib, json, os, pathlib, re, subprocess, sys, tempfile, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -200,8 +200,10 @@ class Step:
             manifest = folder / "Cargo.toml"
             if manifest.is_file():
                 try:
-                    name = tomllib.loads(manifest.read_text(encoding="utf-8")).get("package", {}).get("name", "")
-                except (OSError, ValueError):
+                    import tomllib  # Python 3.11+; older hosts read no crate
+                    package = tomllib.loads(manifest.read_text(encoding="utf-8")).get("package")
+                    name = package.get("name", "") if isinstance(package, dict) else ""
+                except (ImportError, OSError, ValueError):
                     name = ""
                 if isinstance(name, str) and name:
                     return name
@@ -212,8 +214,13 @@ class Step:
     def rust_defines(self, f, leaf):
         if not f.is_file():
             return False
-        text = f.read_text(encoding="utf-8", errors="replace")
-        code = _RUST_NOISE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
+        stat = f.stat()
+        cache = self.__dict__.setdefault("_rust_code", {})
+        key = (str(f), stat.st_mtime_ns, stat.st_size)
+        code = cache.get(key)
+        if code is None:
+            text = f.read_text(encoding="utf-8", errors="replace")
+            code = cache[key] = _RUST_NOISE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
         return bool(re.search(rf"(?<!\w)fn\s+{re.escape(leaf)}(?!\w)", code))
 
     def locate_go(self, package, test):
@@ -276,9 +283,26 @@ class Step:
         invalid, unjudged = [], []
         absent, only_missing = [], True
         for kind in [k for k, names in planned.items() if names] or ["unit"]:
-            packages = sorted({self.locate(name)[0] for name in planned[kind]
-                               if self.locate(name)[0] or not self.is_rust(name)})
-            r = self.in_worktree("red", "--kind", kind, *packages)
+            rust, other, unresolved = set(), set(), False
+            for name in planned[kind]:
+                package = self.locate(name)[0]
+                if not self.is_rust(name):
+                    other.add(package)
+                elif package:
+                    rust.add(package)
+                else:
+                    unresolved = True
+            if unresolved and (rust or other):  # a Rust test without a crate cannot be judged
+                unjudged.append("no packages for every planned Rust test")
+                continue
+            args = sorted(other)
+            if len(rust) > 1:  # cargo needs `-p a -p b`; the template gives `-p {pkgs}`
+                ordered = sorted(rust)
+                args = [*args, ordered[0], *[x for p in ordered[1:] for x in ("-p", p)]]
+                args.insert(0, "--")
+            else:
+                args += sorted(rust)
+            r = self.in_worktree("red", "--kind", kind, *args)
             lines = r.stdout.strip().splitlines()
             verdict, _, detail = (lines[0] if lines else "").partition(" ")
             log = next((l for l in lines[1:] if l.startswith("log ")), "")
