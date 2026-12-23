@@ -256,6 +256,18 @@ Each task gets one independently reviewable PR, usually under 400 changed lines.
 
 **Orchestrator handoff.** The orchestrator records the next step, acceptance criteria and verification checklist in `state.md`. With 3 or more tasks it also hands off once after plan approval, so the task plans are written in a short context. It waits for all running coordinators before handing off to a fresh session. In agterm it starts that session itself. In harness mode it prompts you to run `/flowy-feature <feature>` again or continue after `/compact`. See [task worktrees](docs/runtime.md#task-worktrees) and [ADR 0011](docs/adr/0011-short-orchestrator-context.md) and [ADR 0042](docs/adr/0042-hand-over-after-plan-approval.md).
 
+**Task runner: two engines.** `planning.runner` in `flowy.yaml` chooses who runs a task. Both are supported; `model` is the default and is what you get when the key is not set (`flowy ws planning.runner` exits 2).
+
+| | `model` (default) | `tick` (opt-in) |
+|---|---|---|
+| Who runs a task | a coordinator session (a top-level agterm session, or a headless `claude -p` in harness mode) that drives the phases below | `flowy tick <feature>` advances a stored flow with no coordinator session; the orchestrator handles only the final row |
+| Start | the orchestrator launches the coordinator | `flowy-state <F> stage in-progress`, then one plain `flowy tick <feature>`: the queue starts every task whose dependencies are merged, up to `planning.max_parallel_tasks` (default 2); `--task <n>` starts one by hand |
+| Messages | `flowy-msg` (agterm) or `.run` files (harness) | none: the board and `flowy-state <F> wait --any` carry questions and answers |
+| After a merge | the orchestrator starts the next task | the next plain pass (the board, the orchestrator or a timer) starts it; see the timer example in [docs/runtime.md](docs/runtime.md#tick) |
+| PR feedback | `flowy-pr-fixer` runs a fixer | `flowy-pr-fixer` calls `flowy tick <feature> --pr-round <n>` |
+
+Set `planning.runner: tick` to switch a workspace; a task already started on one engine stays on it (`tasks.<n>.runner`). Pilots on real work, with what held and what did not, are in [docs/runtime.md](docs/runtime.md#tick). The phases below are the `model` path; the `tick` flow runs the same steps as scripted actions.
+
 The coordinator works through these phases:
 
 1. **Branch** from `origin/<base>`.
