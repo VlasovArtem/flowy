@@ -40,6 +40,18 @@ def one_line(text):
     return " ".join(_CONTROL.sub(" ", str(text)).split())
 
 
+def failure_signature(out):
+    """The first non-blank line after the FAIL: header, digits as N; "" when there is none."""
+    for line in out.splitlines()[1:]:
+        if not line.strip():
+            continue
+        if line.startswith("FAIL:"):
+            return ""
+        line = re.sub(r"\d+", "N", flowy_events.CONTROL_RE.sub(" ", line))
+        return " ".join(line.split())[:200]
+    return ""
+
+
 def clean(value):
     if isinstance(value, str):
         return one_line(value)[:flowy_events.MAX_TEXT]
@@ -391,7 +403,11 @@ class Step:
         passed, out = self.flowy_run(self.name)
         if passed:
             return "checks-passed", {"result": out}
-        return "checks-failed", {"failed": [self.name]}
+        data = {"failed": [self.name]}
+        sig = failure_signature(out)
+        if sig:
+            data["sig"] = sig
+        return "checks-failed", data
 
     def gate(self):
         r = self.in_worktree("gate")

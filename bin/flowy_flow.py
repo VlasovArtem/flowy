@@ -126,6 +126,10 @@ def check(task, config):
     _named(isinstance(task.get("continuation"), (dict, type(None))), "task.continuation", "not an object")
     for key in ("failures", "findings", "prior", "unresolved", "queued", "resolutions", "missing_tests"):
         _named(isinstance(task.get(key, []), list), f"task.{key}", "not a list")
+    _named(isinstance(task.get("fail_sigs", {}), dict) and all(map(_text, task.get("fail_sigs", {}).values())),
+           "task.fail_sigs", "not an object of non-empty strings")
+    _named(isinstance(task.get("repeats", []), list) and all(map(_text, task.get("repeats", []))),
+           "task.repeats", "not a list of strings")
     try:
         event = {"v": "1.1", "type": "claim-next", "id": "check", "action": "claim-next", "ts": "check",
                  "feature": task["feature"], "task": task["task"], "attempt": task["attempt"],
@@ -162,6 +166,8 @@ def resume(flow, before, attempt, event_id, config):
             raise ValueError("more open actions than the action limit")
         actions = [dict(a, id=f"{event_id}.{i}", status="pending") for i, a in enumerate(task["open"])]
         task.pop("missing_tests", None)
+        task.pop("fail_sigs", None)
+        task.pop("repeats", None)
         task.update(attempt=attempt, open=actions, count=len(actions), validation=0, round=0, retries={})
         return task, deepcopy(actions)
     except (KeyError, TypeError, AttributeError) as exc:
@@ -327,12 +333,30 @@ def _advance(t, event, cfg):
                 return stop()
             if kind == "check" and failed != [action["name"]]:
                 return stop()
+            if kind == "check":
+                sig = data.get("sig")
+                _require(sig is None or _text(sig))
+                name = action["name"]
+                sigs = t.get("fail_sigs", {})
+                if sig and sigs.get(name) == sig:
+                    t.setdefault("repeats", []).append(name)
+                if sig:
+                    t.setdefault("fail_sigs", {})[name] = sig
+                elif name in sigs:
+                    del sigs[name]
             failures = list(dict.fromkeys(failures + failed))
             if pending or sibling:
                 t["failures"] = failures
+        elif kind == "check":
+            t.get("fail_sigs", {}).pop(action["name"], None)
         if pending or sibling:
             return t, []
         if failures:
+            if t.get("repeats"):
+                name = t["repeats"][0]
+                t["repeats"] = []
+                sig = t["fail_sigs"][name]
+                return stop(f"{name} fails the same after a fix: {sig}"[:MAX_TEXT])
             if validation >= 3:
                 return stop("validation limit", "failed")
             if "failures" in t:
