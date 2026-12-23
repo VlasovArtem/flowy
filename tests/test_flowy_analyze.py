@@ -63,6 +63,40 @@ class FlowyAnalyzeTest(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(out, ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"])
 
+    def make_ws_commands(self, yaml_text):
+        ws = self.repo / "ws"
+        write(ws, "flowy.yaml", yaml_text)
+        feat = ws / "features" / "feat"
+        for rel in ("0_specs.md", "1_plan.md", "tasks/1/0_plan.md"):
+            write(feat, rel, (self.feat / rel).read_text())
+        return feat
+
+    # AC-7, AC-8, AC-10
+    def test_workspace_commands(self):
+        subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                        "commit", "-q", "--allow-empty", "-m", "i"], check=True)
+        marker = self.repo / "marker"
+        bad = f"repo: {self.repo}\ncommands:\n  build: \"sh -c 'a && b'\"\n  test_one: touch {marker}\n"
+        feat = self.make_ws_commands(bad)
+        rc, out = run("flowy-analyze", str(feat), cwd=self.repo)
+        self.assertEqual(rc, 1, out)
+        found = [x for x in out if x.startswith("FAIL build:")]
+        self.assertEqual(found, ["FAIL build: " + found[0][len("FAIL build: "):]], out)
+        self.assertIn("use a tracked script (e.g. scripts/build.sh) and put its path in flowy.yaml", found[0])
+        self.assertFalse(marker.exists())
+        feat = self.make_ws_commands(f"repo: {self.repo}\ncommands:\n  build: make -C {{pkgs}}\n  lint: ''\n")
+        rc, out = run("flowy-analyze", str(feat), cwd=self.repo)
+        self.assertEqual(rc, 0, out)
+        self.assertFalse([x for x in out if x.startswith("FAIL")], out)
+        self.assertIn("WARN lint: no command", out)
+        feat = self.make_ws_commands(f"repo: {self.repo}\ncommands:\n  build: make -C {{pkgs}}\n")
+        rc, out = run("flowy-analyze", str(feat), cwd=self.repo)
+        self.assertEqual((rc, out), (0, ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"]))
+        feat = self.make_ws_commands("repo: [unclosed\ncommands: {\n")
+        rc, out = run("flowy-analyze", str(feat), cwd=self.repo)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue([x for x in out if x.startswith("WARN workspace commands not checked: ")], out)
+
     def test_new_plan_sections_pass(self):
         sections = """## Consumers
 | Changed item | Writers | Named readers (count) | Expected behaviour |
