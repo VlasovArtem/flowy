@@ -917,20 +917,21 @@ class StepTest(Fixture, unittest.TestCase):
     def test_rust_crate_package(self):
         with self.subTest("the final gate finds the fn"):
             files = ["src/app.py", "tests/test_app.py", "app/Cargo.toml", "app/src/a.rs"]
-            plan = self.rust_plan(files, [TEST_ONE, TEST_TWO, "a::tests::t"]).replace("AC-1, AC-2.", "AC-1.")
+            plan = self.rust_plan(files, [TEST_ONE, TEST_TWO, "a::tests::t"]).replace(
+                "| AC-1 | a::tests::t |", "| AC-2 | a::tests::t |")
             self.final_setup(plan=plan)
             (self.wt / "app/src").mkdir(parents=True)
             (self.wt / "app/Cargo.toml").write_text(self.cargo("app"))
             (self.wt / "app/src/a.rs").write_text("#[test]\nfn t() {}\n")
             self.commit_sources()
             (self.task / "result.md").write_text(
-                f"## ACs\n| AC-1 | {TEST_ONE} |\n| AC-1 | {TEST_TWO} |\n| AC-1 | a::tests::t |\n")
+                f"## ACs\n| AC-1 | {TEST_ONE} |\n| AC-1 | {TEST_TWO} |\n| AC-2 | a::tests::t |\n")
             self.assertEqual(self.result("final"), ("final-checked", {"ok": True}))
             (self.wt / "app/src/a.rs").write_text("// fn t() {}\n")
             self.commit_sources()
             kind, data = self.result("final")
             self.assertEqual((kind, data.get("cause")), ("blocked", "metadata"))
-            self.assertIn("AC-1", data["text"])
+            self.assertIn("AC-2", data["text"])
         with self.subTest("the name of the nearest Cargo.toml"):
             self.rust_setup(["app/Cargo.toml", "app/src/a.rs"], ["a::tests::t"],
                             {"app/Cargo.toml": self.cargo("my-app"), "app/src/a.rs": "fn t() {}\n"})
