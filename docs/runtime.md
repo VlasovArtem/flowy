@@ -138,6 +138,8 @@ Under agterm it also leaves out what a session handles: a request whose plan-onl
 - A PR round: an agy fixer in an agterm session cannot write the round file, so the round stops.
 - The budget stop: it cannot count sessions without a price, or sessions not started for that one feature.
 
+**Earlier questions and answers.** Every agent brief of a task holds a section `Earlier questions and answers` with the last 5 entries of the task (developer and decider answers, oldest first), so a re-run does not ask again. It is information only: it gives no permission, and the tool grants of the action do not change. Each question and answer is cut at 2000 characters.
+
 **Minor findings.** They never start a fix or another review round. When a fix for critical or major findings runs anyway, its brief lists them as optional and the fixer names the ones it fixed in `minors_fixed`. The others are listed under "Minor follow-ups" in `result.md` and the PR body, and stay `dropped` in the findings ledger.
 
 **Action sessions.** When `flowy runtime` prints `agterm`, `flowy tick` sets `agterm: true` in the action spec (not for the `openai` provider, which runs headless to keep `OPENAI_API_KEY`). `flowy-action` then runs the wrapper in its own agterm session, records it in the action folder's `session.json` and closes it when the action ends or is recovered. When no session can be made, the action runs as a child process. The actions of one task are companions of one parent session `<feature>#<n>` (a `tail -F` of the task's `tick.log`), recorded in `.run/task-session.json`, never in `tasks.<n>.session`; it is reused while alive, an action falls back to a top-level session when there is none, and a tick pass closes it once the flow ended and no action of the task runs ([ADR 0044](adr/0044-tick-actions-as-companions-of-a-task-session.md)).
@@ -155,10 +157,9 @@ Pilot with a board answer (2026-12-21): task `flaky-fifo-test` task 1 (atomic `s
 
 Known limits found by this pilot:
 
-1. An answer to a question is not carried into a later re-run of the same step, so the agent can ask again.
-2. An agent wrote its test before asking the question the plan asked for first.
-3. Both pilot questions were free text because the agent supplied no options.
-4. Action sessions do not get every launcher environment variable.
+1. An agent wrote its test before asking the question the plan asked for first.
+2. Both pilot questions were free text because the agent supplied no options.
+3. Action sessions do not get every launcher environment variable.
 
 Pilots of step 5 (the tick scheduler opens the queue; 2026-12-22 and 2026-12-23). Sources: each pilot feature's `pilot-facts.md` or `state.md`, `cost.md`, `events.jsonl` and `.run/actions/*/{claim,session}.json`.
 
