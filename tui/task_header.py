@@ -44,29 +44,49 @@ class TaskHeader(Widget):
         except Exception:  # noqa: BLE001 - no running app
             return False
 
-    def _line(self, text: Text, keys) -> None:
-        for key in keys:
-            if text.plain:
-                text.append(" · ", style=DIM)
-            label = dict(PARTS)[key]
-            text.append(f"{label} ", style=DIM)
-            text.append(str(self.fields.get(key, "-")))
+    def _width(self) -> int:
+        width = self.size.width
+        if not width:
+            try:
+                width = self.app.size.width
+            except Exception:  # noqa: BLE001 - no running app
+                width = 80
+        return max(20, width - 2)  # the padding
+
+    def _line(self, keys, width, extra="") -> Text:
+        """One line that fits `width`: a long need is cut (with an ellipsis), the fields after it stay."""
+        need = " ".join(str(self.fields.get("need", "-")).split()) or "-"
+
+        def build(need_text):
+            text = Text(no_wrap=True, overflow="ellipsis")
+            for key in keys:
+                if text.plain:
+                    text.append(" · ", style=DIM)
+                text.append(f"{dict(PARTS)[key]} ", style=DIM)
+                text.append(need_text if key == "need" else str(self.fields.get(key, "-")))
+            if extra:
+                text.append(f" · {extra}", style=DIM)
+            return text
+
+        text = build(need)
+        if "need" in keys and text.cell_len > width:
+            keep = max(len(need) - (text.cell_len - width) - 1, 8)
+            text = build(need[:keep] + "…" if keep < len(need) else need)
+        text.truncate(width, overflow="ellipsis")
+        return text
 
     def render(self) -> Text:
-        out = []
+        width = self._width()
+        progress = self.fields.get("progress", "-")
+        progress = "" if progress == "-" else str(progress)
         if self.narrow():
-            first, second = Text(no_wrap=True, overflow="ellipsis"), Text(no_wrap=True, overflow="ellipsis")
-            self._line(first, ("stage", "step", "need"))
-            self._line(second, ("pr", "cost"))
-            if self.fields.get("progress", "-") != "-":
-                second.append(f" · {self.fields['progress']}", style=DIM)
-            out = [first, second]
+            out = [self._line(("stage", "step", "need"), width),
+                   self._line(("pr", "attempt", "cost"), width, progress)]
         else:
-            line = Text(no_wrap=True, overflow="ellipsis")
-            self._line(line, [k for k, _ in PARTS])
-            if self.fields.get("progress", "-") != "-":
-                line.append(f" · {self.fields['progress']}", style=DIM)
-            out = [line]
+            out = [self._line([k for k, _ in PARTS], width, progress)]
         if self.fields.get("error"):
-            out.append(Text(str(self.fields["error"]), style=RED + " dim", no_wrap=True, overflow="ellipsis"))
-        return Text("\n").join(out)
+            err = Text(" ".join(str(self.fields["error"]).split()), style=RED + " dim", no_wrap=True,
+                       overflow="ellipsis")
+            err.truncate(width, overflow="ellipsis")
+            out.append(err)
+        return Text("\n", no_wrap=True, overflow="ellipsis").join(out)
