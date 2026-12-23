@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tests.helpers import BIN, git_repo, write
+from tests.helpers import BIN, write
 
 sys.path.insert(0, str(BIN))
 import flowy_wscmds  # noqa: E402
@@ -29,18 +29,18 @@ def yaml_of(commands):
 
 class WscmdsTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = git_repo()
-        self.addCleanup(self.tmp.cleanup)
-        self.repo = pathlib.Path(self.tmp.name).resolve()
-        write(self.repo, "scripts/build.sh", "#!/bin/sh\n")
-        git(self.repo, "add", "scripts/build.sh")
-        git(self.repo, "commit", "-q", "-m", "init")
         self.other = tempfile.TemporaryDirectory()
         self.addCleanup(self.other.cleanup)
         self.out = pathlib.Path(self.other.name).resolve()
+        self.repo = self.out / "svc"
+        self.repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        write(self.repo, "scripts/build.sh", "#!/bin/sh\n")
+        git(self.repo, "add", "scripts/build.sh")
+        git(self.repo, "commit", "-q", "-m", "init")
 
     def run_check(self, lines, linked=(), repo=None, base="main", raw=None):
-        y = write(self.out, "flowy.yaml", raw if raw is not None else yaml_of(lines))
+        y = write(self.out, "a/ws/flowy.yaml", raw if raw is not None else yaml_of(lines))
         return flowy_wscmds.check(y, repo or self.repo, list(linked), base)
 
     def one(self, key, command, **kw):
@@ -61,6 +61,10 @@ class WscmdsTest(unittest.TestCase):
         self.assertEqual(got[0][3], QUOTE_FIX)
         # a quote after the { does not count
         self.assertEqual(self.run_check(["unit:", "  pkgs: 'go test {pkgs} -run \"x\"'"]), [])
+        # no {pkgs}/{name}: the whole text counts, so operators after ${VAR} or {{x}} are found
+        for command in ("go test ${FLAGS} ./... && go vet", "docker inspect -f {{.S}} x | grep y"):
+            with self.subTest(command=command):
+                self.assertEqual([f[:2] for f in self.one("build", f"'{command}'")], [("FAIL", "build")])
         # blank prefix
         got = self.run_check(["unit:", "  pkgs: '{pkgs}'"])
         self.assertEqual(len(got), 1, got)
@@ -92,6 +96,19 @@ class WscmdsTest(unittest.TestCase):
             got = self.run_check(["build: scripts/build.sh", "generate:", "  - name: proto", "    run: scripts/nope.sh"])
             self.assertEqual([f[:2] for f in got], [("FAIL", "generate.proto")], got)
 
+        # env assignment prefix and ~ are skipped / expanded
+            self.assertEqual(self.one("build", "CGO_ENABLED=0 mytool x"), [])
+            with patch.dict(os.environ, {"HOME": str(stub)}):
+                self.assertEqual(self.one("build", "~/mytool x"), [])
+            # a committed relative symlink pointing outside the repo is checked like an absolute path
+            (self.repo / "scripts/tool").symlink_to(self.out / "tools" / "t.sh")
+            git(self.repo, "add", "scripts/tool")
+            git(self.repo, "commit", "-q", "-m", "link")
+            self.assertEqual(self.one("build", "scripts/tool"), [])
+            # duplicate generate names: only the first entry is checked
+            got = self.run_check(["generate:", "  - name: p", "    run: scripts/build.sh", "  - name: p",
+                                  "    run: scripts/nope.sh"])
+            self.assertEqual(got, [])
         # base ref: tracked means committed on the base branch
         git(self.repo, "branch", "-M", "main")
         git(self.repo, "checkout", "-q", "-b", "feat")
@@ -101,19 +118,27 @@ class WscmdsTest(unittest.TestCase):
         got = self.one("build", "scripts/only-feat.sh", base="main")
         self.assertEqual([f[:2] for f in got], [("FAIL", "build")], got)
         self.assertEqual(self.one("build", "scripts/only-feat.sh", base="no-such-ref"), [])
+        # origin/<base> wins over the local base
+        git(self.repo, "update-ref", "refs/remotes/origin/feat", "HEAD")
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "main")
+        self.assertEqual([f[:2] for f in self.one("build", "scripts/only-feat.sh", base="main")], [("FAIL", "build")])
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertEqual(self.one("build", "scripts/only-feat.sh", base="main"), [])
 
     def test_absolute_paths(self):
         link = self.out / "link"
         link.symlink_to(self.repo)
-        wt = self.repo.parent / ".worktrees" / "wt1"
+        wt = self.out / ".worktrees" / "wt1"
         wt.mkdir(parents=True)
-        self.addCleanup(lambda: wt.rmdir())
-        self.addCleanup(lambda: wt.parent.rmdir() if not any(wt.parent.iterdir()) else None)
+        wt2 = self.out / "a" / ".worktrees" / "wt2"  # the workspace's worktrees: <ws dir>/../.worktrees
+        wt2.mkdir(parents=True)
+        (self.repo / "bin").mkdir()
+        (self.repo / "bin/python").symlink_to(shutil.which("python3"))  # .venv/bin/python layout
         linked = pathlib.Path(tempfile.mkdtemp(dir=self.out))
         outside = write(self.out, "tools/ok.sh", "")
         outside.chmod(outside.stat().st_mode | stat.S_IXUSR)
         for command in (f"{self.repo}/scripts/build.sh", f"{wt}/x.sh", f"{link}/scripts/build.sh",
-                        f"{linked}/y.sh"):
+                        f"{linked}/y.sh", f"{wt2}/x.sh", f"{self.repo}/bin/python -m x"):
             with self.subTest(command=command):
                 got = self.one("build", command, linked=[linked])
                 self.assertEqual([f[:2] for f in got], [("FAIL", "build")], got)
@@ -129,7 +154,14 @@ class WscmdsTest(unittest.TestCase):
             with self.subTest(key=key):
                 got = self.run_check([], raw=raw)
                 self.assertEqual(got, [("WARN", key, "no command", "")], got)
-        for raw in (yaml_of(["build: [a, b]"]), yaml_of(["build: {run: a, pkgs: b}"])):
+        # run and pkgs both strings: both are checked
+        got = self.run_check(["unit:", "  run: scripts/build.sh", "  pkgs: scripts/nope.sh {pkgs}"])
+        self.assertEqual([f[:2] for f in got], [("FAIL", "unit")], got)
+        self.assertEqual(self.run_check(["unit:", "  run: scripts/build.sh", "  pkgs: scripts/build.sh {pkgs}"]), [])
+        # NUL in a command
+        got = self.run_check([], raw='repo: x\ncommands:\n  build: "a\\0b"\n')
+        self.assertEqual([f[:3] for f in got], [("WARN", "build", "unsupported command shape")], got)
+        for raw in (yaml_of(["build: [a, b]"]), yaml_of(["build: {run: [a], pkgs: b}"])):
             with self.subTest(raw=raw):
                 got = self.run_check([], raw=raw)
                 self.assertEqual([f[:3] for f in got], [("WARN", "build", "unsupported command shape")], got)

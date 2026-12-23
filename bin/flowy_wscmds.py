@@ -4,6 +4,7 @@ Runs no command. check() raises YamlLoadError or OSError when the yaml cannot be
 """
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,7 @@ QUOTE_FIX = "use a tracked script (e.g. scripts/build.sh) and put its path in fl
 BLANK_PROBLEM = "prefix before '{' is empty, cannot build an allow rule"
 BLANK_FIX = "start the command with a tool name"
 ABS_FIX = "use a tracked relative path"
+ENV_ASSIGN = re.compile(r"^[A-Za-z_]\w*=")
 
 
 def _real(path):
@@ -47,7 +49,7 @@ class _Git:
             if probe.returncode != 0:
                 self.reason = (probe.stderr or "").strip() or "not a git repository"
                 return
-            for ref in (self.base, "HEAD"):
+            for ref in (f"origin/{self.base}" if self.base else None, self.base, "HEAD"):
                 if ref and self._git("rev-parse", "--verify", "-q", f"{ref}^{{commit}}").returncode == 0:
                     self.ref = ref
                     return
@@ -70,42 +72,53 @@ class _Git:
 
 
 def _text_of(value):
-    """(text, None) or (None, problem) for one command value."""
+    """([texts], None) or (None, problem) for one command value; run and pkgs are both checked."""
     if value is None:
         return None, "no command"
     if isinstance(value, str):
-        return (value, None) if value.strip() else (None, "no command")
-    if isinstance(value, dict):
-        run, pkgs = value.get("run"), value.get("pkgs")
-        if run and pkgs:
-            return None, "unsupported command shape"
-        text = run or pkgs
-        if text is None:
+        texts = [value]
+    elif isinstance(value, dict):
+        texts = [v for v in (value.get("run"), value.get("pkgs")) if v]
+        if not texts:
             return None, "no command"
-        if not isinstance(text, str):
-            return None, "unsupported command shape"
-        return (text, None) if text.strip() else (None, "no command")
-    return None, "unsupported command shape"
+    else:
+        return None, "unsupported command shape"
+    if not all(isinstance(t, str) for t in texts) or any("\0" in t for t in texts):
+        return None, "unsupported command shape"
+    texts = [t for t in texts if t.strip()]
+    return (texts, None) if texts else (None, "no command")
 
 
 def _check_text(key, text, repo, checkouts, git, which_dirs):
     """The first FAIL or WARN of one command text, or None."""
-    prefix = text.split("{", 1)[0] if "{" in text else text
+    templated = "{pkgs}" in text or "{name}" in text
+    prefix = text.split("{", 1)[0] if templated else text
     if any(op in prefix for op in OPERATORS):
         return ("FAIL", key, QUOTE_PROBLEM, QUOTE_FIX)
-    if "{" in text and not prefix.strip():
+    if templated and not prefix.strip():
         return ("FAIL", key, BLANK_PROBLEM, BLANK_FIX)
     tokens = prefix.split()
+    while tokens and ENV_ASSIGN.match(tokens[0]):
+        tokens.pop(0)
     if not tokens:
         return None
-    token = tokens[0]
+    token = os.path.expanduser(tokens[0])
     if token.startswith("/"):
-        return _outside_finding(key, _real(token), checkouts, which_dirs)
+        # a symlink inside a checkout (.venv/bin/python) may point out: test the lexical and parent-resolved forms too
+        forms = {_real(token), os.path.join(_real(os.path.dirname(token)), os.path.basename(token)),
+                 os.path.normpath(token)}
+        for form in sorted(forms):
+            found = _outside_finding(key, form, checkouts, which_dirs)
+            if found:
+                return found
+        return None
     if "/" in token:
         norm = os.path.normpath(token)
         real = _real(os.path.join(str(repo), token))
-        if norm.startswith("..") or not _inside(real, _real(repo)):
+        if norm == ".." or norm.startswith(".." + os.sep):
             return ("FAIL", key, f"{token} escapes the repo checkout, so a task worktree does not have it", ABS_FIX)
+        if not _inside(real, _real(repo)):  # a symlink pointing out: checked like an absolute path
+            return _outside_finding(key, real, checkouts, which_dirs) or _tracking_finding(key, token, norm, git)
         return _tracking_finding(key, token, norm, git)
     if shutil.which(token):
         return None
@@ -140,8 +153,12 @@ def entries_of(commands):
     entries = [(k, commands[k]) for k in KEYS if k in commands and commands[k] is not None]
     generate = commands.get("generate")
     if isinstance(generate, list):
+        seen = set()
         for i, g in enumerate(generate):
             name = g.get("name") if isinstance(g, dict) else None
+            if name and name in seen:
+                continue  # flowy-run resolves a duplicate name to the first entry
+            seen.add(name)
             entries.append((f"generate.{name or i}", g))
     elif generate is not None:
         entries.append(("generate", 0))  # not a list: reported as an unsupported shape
@@ -165,15 +182,18 @@ def check(workspace_yaml, repo, linked_repos, base):
             if real not in checkouts:
                 checkouts.append(real)
     worktrees = [_real(os.path.join(os.path.dirname(c), ".worktrees")) for c in checkouts]
+    worktrees.append(_real(pathlib.Path(workspace_yaml).resolve().parent.parent / ".worktrees"))
     git = _Git(repo, base)
 
     findings = []
     for key, value in entries:
-        text, problem = _text_of(value)
-        if text is None:
+        texts, problem = _text_of(value)
+        if texts is None:
             findings.append(("WARN", key, problem, ""))
             continue
-        found = _check_text(key, text, repo, checkouts, git, worktrees)
-        if found:
-            findings.append(found)
+        for text in texts:
+            found = _check_text(key, text, repo, checkouts, git, worktrees)
+            if found:
+                findings.append(found)
+                break
     return findings
