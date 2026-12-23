@@ -48,8 +48,9 @@ class TaskPage(App):
         Binding("right", "move(1)", "Next stage", show=False, priority=True),
         Binding("l", "toggle_raw", "Raw log", show=False, priority=True)]
 
-    def __init__(self, fdir, n, pin=None, interval=2.0):
+    def __init__(self, fdir, n, pin=None, interval=2.0, opener=None):
         super().__init__()
+        self.opener = opener  # callable(fdir, n, need_id) that opens the need where it is answered
         self.fdir, self.n, self.pinned, self.interval = pathlib.Path(fdir), int(n), pin, interval
         self.status = flowy_task_status.Status(self.fdir, self.n)
         self._lock = threading.Lock()  # one load at a time; held only for file reads, never for agtermctl

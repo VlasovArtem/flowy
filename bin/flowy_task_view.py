@@ -125,6 +125,11 @@ def open_need(view):
     return None
 
 
+def need_panel(view):
+    """{id, kind, text, options, since} of the open need of the task, else None."""
+    return None
+
+
 @functools.lru_cache(maxsize=1)
 def _cost_module():
     spec = importlib.util.spec_from_file_location("flowy_cost_for_view", str(pathlib.Path(__file__).resolve().parent / "flowy-cost.py"))

@@ -192,6 +192,25 @@ class HeaderTest(Case):
                 self.assertIsInstance(h["error"], str)
                 self.assertTrue(h["error"])
 
+    def test_need_panel(self):
+        self.state(needs=[
+            {"id": "q-1-1", "task": 1, "kind": "question", "text": "which db? " * 20, "options": ["pg", "sqlite"],
+             "since": "2026-01-02T03:04:05Z"},
+            {"id": "q-1-2", "task": 1, "kind": "question", "text": "answered", "answer": "x"}])
+        panel = self.view.need_panel(self.loaded())
+        self.assertEqual(panel["id"], "q-1-1")
+        self.assertEqual(panel["kind"], "question")
+        self.assertEqual(panel["text"], "which db? " * 20)  # whole, not cut
+        self.assertEqual(list(panel["options"]), ["pg", "sqlite"])
+        self.assertEqual(panel["since"], "2026-01-02T03:04:05Z")
+        with self.subTest("answered only"):
+            self.state(needs=[{"id": "q-1-2", "task": 1, "text": "answered", "answer": "x"},
+                              {"id": "q-2-1", "task": 2, "text": "other task"}])
+            self.assertIsNone(self.view.need_panel(self.loaded()))
+        with self.subTest("no state"):
+            (self.fdir / "state.json").unlink()
+            self.assertIsNone(self.view.need_panel(self.loaded()))
+
 
 class StageTest(Case):
     def test_stage_mapping_table(self):

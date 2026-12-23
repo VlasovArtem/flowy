@@ -379,6 +379,52 @@ class TaskPageTest(BoardCase):
                 self.assertIn("cost", header_text(pilot.app).splitlines()[-1])
                 self.assertIn("check line 2", log_text(pilot.app))
 
+    def set_need(self, answer=None):
+        need = {"id": "q-1-1", "task": 1, "kind": "question", "text": "which database should we use?",
+                "options": ["postgres", "sqlite"], "since": "2026-01-02T03:04:05Z"}
+        if answer:
+            need["answer"] = answer
+        state = json.loads((self.fdir / "state.json").read_text())
+        state["needs"] = [need]
+        (self.fdir / "state.json").write_text(json.dumps(state))
+
+    async def test_need_panel_shown_and_cleared(self):
+        self.two_stages()
+        async with self.page().run_test(size=(120, 40)) as pilot:
+            app = pilot.app
+            await self.settle(pilot)
+            self.assertNotIn("which database", screen_text(app))
+            self.assertIn("check line 2", log_text(app))
+            self.set_need()
+            await self.refresh(pilot)
+            text = screen_text(app)
+            for part in ("q-1-1", "which database should we use?", "postgres", "sqlite"):
+                self.assertIn(part, text)
+            self.assertIn("check line 2", log_text(app))  # the log area keeps its place
+            self.set_need(answer="postgres")
+            await self.refresh(pilot)
+            self.assertNotIn("which database", screen_text(app))
+            self.assertIn("check line 2", log_text(app))
+
+    async def test_key_a_opens_need(self):
+        self.two_stages()
+        self.set_need()
+        calls = []
+        page = self.page(opener=lambda *a: calls.append(a))
+        before = self.snapshot()
+        async with page.run_test(size=(120, 40)) as pilot:
+            await self.settle(pilot)
+            await pilot.press("a")
+            await self.settle(pilot)
+            for _ in range(50):  # the opener runs in a thread
+                if calls:
+                    break
+                await pilot.pause(0.05)
+        self.assertEqual(len(calls), 1)
+        fdir, n, need_id = calls[0]
+        self.assertEqual((pathlib.Path(fdir), int(n), need_id), (self.fdir, 1, "q-1-1"))
+        self.assertEqual(self.snapshot(), before)  # the page wrote no answer and no file
+
     async def test_narrow_header_shows_attempt(self):
         self.two_stages()
         async with self.page().run_test(size=(60, 30)) as pilot:
