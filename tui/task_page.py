@@ -1,19 +1,129 @@
-"""The Textual page of one task (flowy-task-view): header, stage buttons, log area. Read-only."""
+"""The Textual page of one task (read-only): header, stage buttons, follow/pin log area (AC-2, AC-5, AC-6, AC-27, AC-29).
+
+Reads through bin/flowy_task_view.py; writes no file (bin/flowy_task_status.py appends one tick.log error line) and
+calls no flowy-msg. The pin lives in memory only."""
 from __future__ import annotations
 
-from textual.app import App
+import pathlib
+import signal
+import sys
+import threading
+
+from rich.text import Text
+from textual import work
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal
+from textual.widgets import Button, RichLog
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "bin"))
+import flowy_task_status  # noqa: E402
+import flowy_task_view as tv  # noqa: E402
+from task_header import TaskHeader, header_fields  # noqa: E402
+from theme import FLOWY_THEME, NARROW_COLS, SHARED_CSS  # noqa: E402
+
+PAGE_CSS = """
+#stages { height: auto; padding: 0 1; }
+#stages Button { height: 1; min-width: 0; border: none; padding: 0 1; margin-right: 1; }
+#stages Button.-active { background: $block-cursor-background; text-style: bold; }
+#log { height: 1fr; padding: 0 1; }
+.-narrow #stages { layout: vertical; }
+.-narrow #stages Button { width: 100%; margin-right: 0; }
+"""
 
 
 class TaskPage(App):
-    """Stub. Ids: header `#task-header`, buttons `#stage-<stage>` (stage-plan, stage-implementation, stage-validate,
-    stage-review, stage-pr-review, stage-pr-fixes), log area `#log` (a RichLog). The shown stage's button has the
-    class `-active`; `pinned` is the pinned stage or None; `-narrow` is set under 80 columns."""
+    TITLE = "flowy task"
+    CSS = SHARED_CSS + PAGE_CSS
+    ENABLE_COMMAND_PALETTE = False
+    BINDINGS = [Binding(str(i + 1), f"pin('{s}')", tv.LABELS[s], show=False) for i, s in enumerate(tv.STAGES)] + [
+        Binding("0", "unpin", "Follow", show=False), Binding("f", "unpin", "Follow", show=False),
+        Binding("q", "quit", "Quit", show=False)]
 
     def __init__(self, fdir, n, pin=None, interval=2.0):
         super().__init__()
-        self.fdir, self.n, self.interval = fdir, int(n), interval
-        self.pinned = pin
+        self.fdir, self.n, self.pinned, self.interval = pathlib.Path(fdir), int(n), pin, interval
+        self.status = flowy_task_status.Status(self.fdir, self.n)
+        self._lock = threading.Lock()
+        self._shown = None
 
+    def compose(self) -> ComposeResult:
+        yield TaskHeader({}, id="task-header")
+        with Horizontal(id="stages"):
+            for i, stage in enumerate(tv.STAGES):
+                b = Button(tv.LABELS[stage], id=f"stage-{stage}", compact=True)
+                b.can_focus = False
+                b.active_effect_duration = 0
+                yield b
+        yield RichLog(id="log", max_lines=tv.TAIL, wrap=True, markup=False, highlight=False)
+
+    def on_mount(self) -> None:
+        self.register_theme(FLOWY_THEME)
+        self.theme = FLOWY_THEME.name
+        self.fit_layout(self.size.width)
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                self._loop_signal(sig)
+            except (NotImplementedError, RuntimeError, ValueError):
+                pass
+        self.refresh_now()
+        self.set_interval(self.interval, self.refresh_now)
+
+    def _loop_signal(self, sig) -> None:
+        import asyncio
+        asyncio.get_running_loop().add_signal_handler(sig, self.exit)
+
+    def on_unmount(self) -> None:
+        self.status.clear()
+
+    def on_resize(self, event) -> None:
+        self.fit_layout(event.size.width)
+
+    def fit_layout(self, width: int) -> None:
+        self.set_class(width < NARROW_COLS, "-narrow")
+        try:
+            self.query_one(TaskHeader).refresh(layout=True)
+        except Exception:  # noqa: BLE001 - not composed yet
+            pass
+
+    # -- pin
+    def action_pin(self, stage: str) -> None:
+        self.pinned = stage
+        self.refresh_now()
+
+    def action_unpin(self) -> None:
+        self.pinned = None
+        self.refresh_now()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        stage = (event.button.id or "").removeprefix("stage-")
+        if stage in tv.STAGES:
+            self.action_pin(stage)
+
+    # -- refresh
     def refresh_now(self) -> None:
-        """Reload the task's data and redraw now (what the interval timer does)."""
-        raise NotImplementedError("TaskPage.refresh_now")
+        self._refresh()
+
+    @work(thread=True)
+    def _refresh(self) -> None:
+        with self._lock:
+            view = tv.load(self.fdir, self.n)
+            fields = header_fields(view)
+            active = tv.active_stage(view)
+            shown = self.pinned or active
+            text = tv.stage_log(view, shown) if shown else "no log yet"
+            self.status.update(view)
+            self.call_from_thread(self._apply, fields, shown, text)
+
+    def _apply(self, fields: dict, shown, text: str) -> None:
+        self.query_one(TaskHeader).update_fields(fields)
+        for stage in tv.STAGES:
+            self.query_one(f"#stage-{stage}", Button).set_class(stage == shown, "-active")
+        if (shown, text) == self._shown:
+            return
+        self._shown = (shown, text)
+        log = self.query_one("#log", RichLog)
+        log.clear()
+        for line in text.splitlines():
+            log.write(Text.from_ansi(line.replace("\r", "")))

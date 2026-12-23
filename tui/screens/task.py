@@ -18,9 +18,11 @@ from textual.widgets.option_list import Option
 
 import agterm
 import board_links
+import flowy_task_view as tv
 import headless
 from board_links import esc
 from board_model import DEFAULT_STALE_AFTER, LABEL, TIMELINE, format_time, task_cost, task_graph, task_is_stale, timeline
+from task_header import TaskHeader, header_fields
 from theme import BLUE, DIM, GREEN, YELLOW
 
 from .base import ClickAction, FeatureScreenBase, HeaderBar, repo_name, rich_text, session_cell
@@ -163,6 +165,7 @@ class TaskScreen(FeatureScreenBase):
                     if i:
                         yield Static("→", classes="arrow")
                     yield Static("", classes="step")
+            yield TaskHeader({}, id="task-header")
             with Horizontal(id="boxes"):
                 yield Static("", id="facts")
                 with Vertical(id="files"):
@@ -196,6 +199,11 @@ class TaskScreen(FeatureScreenBase):
                 text.append(" stale?", style=YELLOW)
             widget.update(text)
             widget.set_class(state == "current", "-now")
+        fields = header_fields(tv.load(self.st["_dir"], int(self.n)))
+        board_cost = task_cost(self._task_dir())  # the same figure as the facts box below
+        if board_cost is not None:
+            fields["cost"] = f"${board_cost:.2f}"
+        self.query_one("#task-header", TaskHeader).update_fields(fields)
         self.box("#facts", self.facts(task))
         self.box("#diff-line", [f"[b]d[/]  diff [{DIM}]· origin/{esc(task.get('base') or 'master')}…branch[/]"])
         self.show_deps()

@@ -21,6 +21,7 @@ from textual.app import App
 from textual.binding import Binding
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "bin"))
 
 import agterm  # noqa: E402
 import board_model  # noqa: E402
