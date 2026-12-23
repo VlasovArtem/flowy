@@ -78,7 +78,7 @@ if argv[:2] == ["session", "new"]:
     session = {"id": sid, "name": value("--name"), "pid": 0}
     if "--parent" in argv:
         session["parent"] = value("--parent")
-    if mode == "badjson":  # the session exists but its command is held back, and the answer is unreadable
+    if mode == "badjson" or (mode == "badjson-parent" and "--parent" in argv):  # the session exists but its command is held back, and the answer is unreadable
         (root / "held-command").write_text(value("--command"))
         sessions.append(session)
         save()
@@ -356,7 +356,7 @@ class SessionTest(events.EventCase):
             run.mkdir(parents=True, exist_ok=True)
             (run / "task-session.json").write_text(record if isinstance(record, str) else json.dumps(record))
 
-        def launched(n):
+        def launched(n, **extra):
             (self.stub / "calls.jsonl").unlink(missing_ok=True)
             aid = self.new_task(n)
             self.assert_recorded(self.finish(self.launch(n, aid, self.session_fields(*self.done_steps()))),
@@ -366,11 +366,11 @@ class SessionTest(events.EventCase):
             [call] = self.new_calls()
             self.assertEqual(self.option(call, "--parent"), "S-1")
             self.assertEqual(self.task_record(n), {"id": "S-1", "name": self.parent_name(n), "window": "",
-                                                   "closed": False})
+                                                   "closed": False, **extra})
 
         with self.subTest("not in the tree"):
             write_record("1", {"id": "S-GONE", "name": self.parent_name(), "window": "", "closed": False})
-            launched("1")
+            launched("1", replaced=[{"id": "S-GONE", "window": ""}])
         with self.subTest("closed, its id still listed"):
             (self.stub / "tree.json").write_text(json.dumps([{"id": "S-OLD", "name": self.parent_name("2"), "pid": 0}]))
             write_record("2", {"id": "S-OLD", "name": self.parent_name("2"), "window": "", "closed": True})
@@ -418,6 +418,54 @@ class SessionTest(events.EventCase):
             self.assertEqual(self.path("ran-b").read_text(), "run\n")
             self.assertEqual(self.session_file(self.adir("2", aid))["id"], "S-3")
             self.assertEqual(len(self.tick_log("2").splitlines()), 1, self.tick_log("2"))
+
+    def test_parent_alive_in_other_window_is_kept(self):
+        run = self.dir / "tasks" / "1" / ".run"
+        run.mkdir(parents=True)
+        record = {"id": "S-LIVE", "name": self.parent_name(), "window": "WIN-2", "closed": False}
+        (run / "task-session.json").write_text(json.dumps(record))
+        (self.stub / "tree.json").write_text(json.dumps([{"id": "S-LIVE", "name": self.parent_name(), "pid": 0}]))
+        aid = self.new_task("1")
+        env = {"AGTERM_WINDOW_ID": "WIN-1"}
+        self.assert_recorded(self.finish(self.launch("1", aid, self.session_fields(*self.done_steps()), env=env)),
+                             "1", aid, "branch-ready", {})
+        self.assertEqual(self.task_record(), record)
+        [call] = self.calls("session", "new")
+        self.assertEqual(self.option(call, "--name"), self.name_of("1"))
+        self.assertNotIn("--parent", call["argv"])
+
+    def test_replaced_parent_is_closed_too(self):
+        run = self.dir / "tasks" / "1" / ".run"
+        run.mkdir(parents=True)
+        (run / "task-session.json").write_text(json.dumps(
+            {"id": "S-GONE", "name": self.parent_name(), "window": "", "closed": False}))
+        aid = self.new_task("1")
+        self.assert_recorded(self.finish(self.launch("1", aid, self.session_fields(*self.done_steps()))),
+                             "1", aid, "branch-ready", {})
+        self.assertEqual(self.task_record()["id"], "S-1")
+        (self.stub / "calls.jsonl").unlink(missing_ok=True)
+        with mock.patch.dict(os.environ, {"STUB_DIR": str(self.stub), "PATH": self.env["PATH"]}):
+            flowy_actions.close_task_session(self.dir / "tasks" / "1", lambda text: None)
+        self.assertEqual({self.target(c) for c in self.calls("session", "close")}, {"S-1", "S-GONE"})
+        self.assertIs(self.task_record()["closed"], True)
+
+    def test_active_selector_is_not_a_parent_id(self):
+        run = self.dir / "tasks" / "1" / ".run"
+        run.mkdir(parents=True)
+        (run / "task-session.json").write_text(json.dumps(
+            {"id": "active", "name": self.parent_name(), "window": "", "closed": False}))
+        record, reason = flowy_actions.read_task_session(self.dir / "tasks" / "1")
+        self.assertIsNone(record)
+        self.assertIn("task-session.json", reason)
+
+    def test_unreadable_answer_with_parent_is_not_retried(self):
+        aid = self.new_task("1")
+        fields = self.session_fields(["append", self.path("ran")], *self.done_steps())
+        p = self.launch("1", aid, fields, env={"STUB_NEW": "badjson-parent"})
+        self.assert_recorded(self.finish(p), "1", aid, "branch-ready", {})
+        self.assertEqual(len(self.calls("session", "new")), 2)  # the parent and one action call, no retry
+        self.assertEqual(self.path("ran").read_text(), "run\n")
+        self.assertEqual(self.action_tree(), [])
 
     def test_parent_kept_while_action_alive(self):
         task_dir = self.dir / "tasks" / "1"
