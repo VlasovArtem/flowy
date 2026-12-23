@@ -361,7 +361,9 @@ def main():
         fail("1_plan.md: the 'Depends on' column has a cycle")
 
     state_p = feat / "state.json"
-    task_states = json.loads(state_p.read_text()).get("tasks", {}) if state_p.is_file() else {}
+    feat_state = json.loads(state_p.read_text()) if state_p.is_file() else {}
+    task_states = feat_state.get("tasks", {})
+    feat_branch = feat_state.get("branch")
 
     rules, rule_errors = load_rules(workspace_yaml(feat))
     for e in rule_errors:
@@ -390,6 +392,9 @@ def main():
         is_open = task_states.get(n, {}).get("stage") not in ("merged", "released", "closed")
         rows, errors = parse_scope(text)
         if is_open:
+            sbase = task_states.get(n, {}).get("base")
+            if sbase and sbase != fm["base"] and sbase != feat_branch:
+                warn(f"task {n}: plan base '{fm['base']}' differs from state.json base '{sbase}'")
             for _id, _need, level, msg in rule_findings(rows, rules):
                 (fail if level == "fail" else warn)(f"task {n}: {msg}")
             for e in errors:

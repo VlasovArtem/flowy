@@ -328,8 +328,8 @@ def feature_branch_name(ctx):
 
 
 def uses_feature_branch(ctx):
-    """Only tasks without a dependency, on a GitHub repo, are based on the feature branch (the feature-branch ADR)."""
-    return bool(ctx["state"].get("github_repo") and not ctx["task_state"].get("depends") and ctx["repo_dir"].is_dir())
+    """Every task (also a dependent one) on a GitHub repo is based on the feature branch (the feature-branch ADR)."""
+    return bool(ctx["state"].get("github_repo") and ctx["repo_dir"].is_dir())
 
 
 def effective_base(ctx, prefix, base, strict=True):
