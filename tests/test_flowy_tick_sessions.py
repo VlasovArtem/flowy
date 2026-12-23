@@ -3,7 +3,9 @@
 The real spec builder runs (FLOWY_TICK_FAKE unset); `flowy-tick-step` of the copied engine and `claude` are fakes,
 and `agtermctl` is the fake of test_flowy_action_session."""
 import json
+import os
 import re
+import signal
 import shutil
 import subprocess
 import sys
@@ -88,10 +90,27 @@ class TickSessionTest(Fixture, unittest.TestCase):
                         FLOWY_CLAUDE_BIN=str(claude), AGTERM_ENABLED="1", STUB_DIR=str(self.stub),
                         PATH=f"{self.path_bin}:{self.env['PATH']}")
         self.procs = []
+        self.addCleanup(self.kill_stub_sessions)
         self.addCleanup(self.stop_all)  # runs before the temp dir is removed
         self.state("flow-start", "3", "--config", json.dumps(tick_tests.CONFIG))
 
     # --- helpers
+
+    def kill_stub_sessions(self):
+        """The `tail -F` of the parent sessions is a real process of the stub."""
+        pids = self.stub / "pids"
+        for pid in pids.read_text().split() if pids.exists() else []:
+            try:
+                os.killpg(int(pid), signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+    def parent_record(self):
+        """The task-session.json of task 3."""
+        return json.loads((self.task / ".run" / "task-session.json").read_text())
+
+    def target(self, call):
+        return call["argv"][call["argv"].index("--target") + 1]
 
     def start(self, runtime, branch=STOP):
         """Run the flow to its stop; `branch` is what the first action reports."""
@@ -135,6 +154,7 @@ class TickSessionTest(Fixture, unittest.TestCase):
             self.assertNotIn("agterm", spec)
         self.assertEqual(self.calls(), [])
         self.assertEqual(self.sessions(), [])
+        self.assertFalse((self.task / ".run" / "task-session.json").exists())
         self.assertEqual([e["data"]["text"] for e in self.events("blocked")], ["stop here"])
 
     def test_agterm_spec_key(self):
@@ -143,17 +163,37 @@ class TickSessionTest(Fixture, unittest.TestCase):
         self.assertEqual(sorted(specs), ["agent", "script"], self.tick_log())
         for kind, spec in specs.items():
             self.assertIs(spec.get("agterm"), True, kind)
-        self.assertEqual(len(self.calls("session", "new")), 2, self.tick_log())
-        self.assertEqual(len(self.calls("session", "close")), 2, self.tick_log())
+        self.tick()  # the pass that closes the parent once the actions are gone
+        self.assertEqual(len(self.calls("session", "new")), 3, self.tick_log())  # the parent and two actions
+        self.assertEqual(len(self.calls("session", "close")), 3, self.tick_log())
         self.assertEqual(self.tree(), [])
         self.assertEqual([s["closed"] for s in self.sessions()], [True, True])
         self.assertNotIn("running as a child", self.tick_log())
+
+    def test_parent_closed_after_flow_ends(self):
+        with self.subTest("a failing close is retried by the next pass"):
+            (self.stub / "close-fails").write_text("1000")
+            self.start("agterm", ["branch-ready", {}])
+            self.tick()
+            record = self.parent_record()
+            self.assertFalse(record["closed"], self.tick_log())
+            self.assertIn(f"task session {record['id']} not closed", self.tick_log())
+            (self.stub / "close-fails").write_text("0")
+            self.tick()
+        record = self.parent_record()
+        self.assertIs(record["closed"], True, self.tick_log())
+        self.assertEqual(self.tree(), [])
+        self.assertEqual(self.target(self.calls("session", "close")[-1]), record["id"])
+        self.assertFalse(self.task_state().get("session"))  # AC-8: never recorded in state.json
+        count = len(self.calls("session", "close"))
+        self.tick()
+        self.assertEqual(len(self.calls("session", "close")), count, self.calls("session", "close"))
 
     def test_pass_closes_leftover(self):
         fails = self.stub / "close-fails"
         fails.write_text("1000")  # every close fails until the file is rewritten
         self.start("agterm")
-        self.assertEqual(len(self.tree()), 1, self.tick_log())
+        self.assertEqual(len(self.tree()), 2, self.tick_log())  # the action and the parent
         (session,) = self.sessions()
         self.assertFalse(session["closed"])
         self.assertIn("session not closed", self.tick_log())
@@ -185,7 +225,7 @@ class TickSessionTest(Fixture, unittest.TestCase):
         fails = self.stub / "close-fails"
         fails.write_text("1000")
         self.start("agterm")
-        self.assertEqual(len(self.tree()), 1, self.tick_log())
+        self.assertEqual(len(self.tree()), 2, self.tick_log())  # the action and the parent
         plan = self.state("close", "--task", "3", "--dry-run").stdout
         self.state("close", "--task", "3", "--expect", re.search(r"(?m)^expect (\w+)", plan).group(1))
         self.assertEqual(self.task_state()["stage"], "closed")
@@ -215,11 +255,12 @@ class TickSessionTest(Fixture, unittest.TestCase):
         """Leave `count` sessions that cannot be closed, then count the calls of one pass."""
         (self.stub / "close-fails").write_text("1000")
         self.start("agterm", branch)
-        self.assertEqual(len(self.tree()), count, self.tick_log())
+        self.assertEqual(len(self.tree()), count + 1, self.tick_log())  # and the parent
         (self.stub / "calls.jsonl").unlink()
         self.tick()
-        self.assertEqual(len(self.calls("session", "close")), 2 * count, self.calls())
-        self.assertLessEqual(len(self.calls("tree")), 1, self.calls())
+        self.assertEqual(len(self.calls("session", "close")), 2 * (count + 1), self.calls())
+        self.assertLessEqual(len(self.calls("tree")), 2,  # one read each: the closes of the actions, the close of the parent
+                              self.calls())
         self.assertEqual([s["closed"] for s in self.sessions()], [False] * count)
 
     def test_failed_close_reads_the_tree_once(self):
@@ -230,8 +271,9 @@ class TickSessionTest(Fixture, unittest.TestCase):
 
     def test_agtermctl_call_counts(self):
         self.start("agterm")
-        self.assertEqual(len(self.calls("session", "new")), 1, self.tick_log())
-        self.assertEqual(len(self.calls("session", "close")), 1, self.tick_log())
+        self.tick()  # the pass that closes the parent once the action is gone
+        self.assertEqual(len(self.calls("session", "new")), 2, self.tick_log())  # the parent and the action
+        self.assertEqual(len(self.calls("session", "close")), 2, self.tick_log())
         self.assertLessEqual(len(self.calls("tree")), 1, self.calls("tree"))
         before = len(self.calls())
         for _ in range(2):  # a closed session is not asked about again

@@ -26,7 +26,7 @@ import flowy_events, flowy_flow  # noqa: E402
 from flowy_actions import (ActionError, action_dir, action_folders, boot_id, claim, close_session,  # noqa: E402
                            group_state, has_exited, is_open, leader_alive, lock_claim, parse_result,
                            process_record, read_session, read_small, read_task, refusal_reason, session_command,
-                           session_name, session_new, sessions, signal_group, start_time, state_lock,
+                           session_name, session_new, SessionRefused, sessions, task_session, signal_group, start_time, state_lock,
                            write_atomic, write_session)
 
 ADAPTERS = BIN.parent / "adapters" / "agents"
@@ -254,6 +254,7 @@ def start_session(fdir, n, held, spec, command, env):
     window = os.environ.get("AGTERM_WINDOW_ID", "")
     record = None
     try:
+        parent = task_session(fdir / "tasks" / n, window, log)
         nonce = new_launch(folder)
         # parallel actions of one kind share the name: those listed now are never closed by it
         others = [sid for sid, listed in sessions(window).items() if listed == name]
@@ -261,7 +262,13 @@ def start_session(fdir, n, held, spec, command, env):
         write_session(folder, marker)
         record = marker  # only now can a session of ours exist
         line = session_command(variables, wrapper_line(folder, nonce, command))
-        record["id"] = session_new(name, spec["cwd"], line, window)
+        try:
+            record["id"] = session_new(name, spec["cwd"], line, window, parent)
+        except SessionRefused as exc:  # nothing was made, so a second launch cannot clash with the first
+            if not parent:
+                raise
+            log(f"companion session not made, top-level instead: {exc}")
+            record["id"] = session_new(name, spec["cwd"], line, window)
         write_session(folder, record)
     except (OSError, ValueError) as exc:
         log(f"no agterm session, running as a child: {exc}")
