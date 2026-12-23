@@ -530,13 +530,21 @@ class TaskScreen(FeatureScreenBase):
 
     def action_open_page(self) -> None:
         """Open (or restore) the companion page of the task: `flowy-task-view <feature-dir> <n> --open`."""
-        argv = [str(headless.ROOT / "bin" / "flowy-task-view"), str(pathlib.Path(self.st["_dir"]).resolve()),
+        self._open_page(self.st)
+
+    @work(thread=True)
+    def _open_page(self, st: dict) -> None:
+        argv = [str(headless.ROOT / "bin" / "flowy-task-view"), str(pathlib.Path(st["_dir"]).resolve()),
                 self.n, "--open"]
         try:
-            subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             env={**os.environ, "FLOWY_WS": self.st["_ws"]}, start_new_session=True)
-        except OSError as e:
-            self.warn(f"page not opened: {e}", "error")
+            done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+                                  env={**os.environ, "FLOWY_WS": st["_ws"]})
+        except (OSError, subprocess.SubprocessError) as e:
+            self.app.call_from_thread(self.warn, f"page not opened: {e}", "error")
+            return
+        if done.returncode:
+            reason = (done.stderr or done.stdout or "").strip() or f"exit {done.returncode}"
+            self.app.call_from_thread(self.warn, f"page not opened: {reason}", "error")
 
     def action_diff(self) -> None:
         self.diff_task(self.n, self.task())

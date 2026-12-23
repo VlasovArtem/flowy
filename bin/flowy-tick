@@ -381,12 +381,12 @@ def task_log(fdir, n, text):
 
 
 def restart_views(fdir):
-    """Restart the task page of a live parent whose view died (tui layout only); one `tree` read per window."""
+    """Record parents the developer closed (AC-37) and restart the task page of a live parent whose view died
+    (tui layout only); one `tree` read per window."""
     try:
-        if flowy_schedule_inputs.companion_layout(fdir) != "tui":
-            return
+        tui = flowy_schedule_inputs.companion_layout(fdir) == "tui"
     except (flowy_schedule_inputs.InputError, ValueError):
-        return
+        tui = False
     trees = {}
     for n, task in read_state(fdir).get("tasks", {}).items():
         task_dir = fdir / "tasks" / n
@@ -394,7 +394,7 @@ def restart_views(fdir):
             continue
         log = lambda text, n=n: task_log(fdir, n, text)
         record, _ = read_task_session(task_dir)
-        if not record or record.get("closed") or not isinstance(record.get("pane"), str):
+        if not record or record.get("closed"):
             continue
         window = record.get("window") if isinstance(record.get("window"), str) else ""
         if window not in trees:
@@ -404,29 +404,44 @@ def restart_views(fdir):
                 trees[window] = None
                 log(f"view not checked: {exc}")
         if trees[window] is not None:
-            restart_view(task_dir, window, log, trees[window])
+            restart_view(task_dir, window, log, trees[window], restart=tui)
 
 
 PR_STAGES = ("pr-review", "testing", "release-ready", "merged", "released")
 
 
+SNAPSHOTS_PER_PASS = 5
+
+
 def snapshot_pages(fdir):
-    """Write `.run/page.txt` once when a task's flow reached PR review (AC-39): the tick pass is the writer."""
+    """Write `.run/page.txt` once when a task's flow reached PR review (AC-39): the tick pass is the writer.
+    The text has no raw log tails (`--no-raw`). A failure leaves `.run/page.failed`, so it is tried once; a pass
+    stores at most SNAPSHOTS_PER_PASS pages, so old tasks are backfilled over several passes."""
+    made = 0
     for n, task in read_state(fdir).get("tasks", {}).items():
         run = fdir / "tasks" / n / ".run"
-        if not task.get("pr") or (run / "page.txt").exists() or not run.is_dir():
+        if not task.get("pr") or (run / "page.txt").exists() or (run / "page.failed").exists() or not run.is_dir():
             continue
         if (task.get("flow") or {}).get("step") != "done" and task.get("stage") not in PR_STAGES:
             continue
+        if made >= SNAPSHOTS_PER_PASS:
+            break
+        made += 1
         try:
-            r = subprocess.run([sys.executable, str(BIN / "flowy-task-view"), str(fdir), n, "--once", "--snapshot"],
-                               capture_output=True, text=True, timeout=30)
+            r = subprocess.run([sys.executable, str(BIN / "flowy-task-view"), str(fdir), n, "--once", "--snapshot",
+                                "--no-raw"], capture_output=True, text=True, timeout=30)
             if r.returncode or not r.stdout.strip():
-                task_log(fdir, n, f"page not stored: {one_line(r.stderr) or f'exit {r.returncode}'}")
+                error = one_line(r.stderr) or f"exit {r.returncode}"
+            else:
+                write_atomic(run / "page.txt", r.stdout)
                 continue
-            write_atomic(run / "page.txt", r.stdout)
         except (OSError, subprocess.SubprocessError) as exc:
-            task_log(fdir, n, f"page not stored: {exc}")
+            error = str(exc)
+        task_log(fdir, n, f"page not stored: {error}")
+        try:
+            write_atomic(run / "page.failed", error + "\n")
+        except OSError:
+            pass
 
 
 def sync_feature(fdir, timeout=SYNC_TIMEOUT):

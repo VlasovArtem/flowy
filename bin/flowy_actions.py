@@ -500,26 +500,38 @@ VIEW_RESTARTS = "view-restarts"
 MAX_VIEW_RESTARTS = 3
 
 
-def restart_view(task_dir, window, log, tree):
-    """Restart the task page of a live parent whose view process died, at most 3 times per task.
-    `tree`: the raw session dicts of the parent's window."""
+def runs_view(entry, pane):
+    """True when the surface of `pane` in the `tree` entry has the task page in the foreground."""
+    surface = next((x for x in entry.get("surfaces") or [] if isinstance(x, dict) and x.get("paneID") == pane), None)
+    field = "foreground" if surface is None or surface.get("kind") == "left" else "splitForeground"
+    foreground = entry.get(field)
+    tokens = foreground if isinstance(foreground, list) else [foreground] if isinstance(foreground, str) else []
+    return any(isinstance(t, str) and t.rstrip("/").rsplit("/", 1)[-1] == "flowy-task-view" for t in tokens)
+
+
+def restart_view(task_dir, window, log, tree, restart=True):
+    """Record a parent the developer closed (AC-37) and, with `restart`, restart the task page of a live parent
+    whose view process died, at most 3 times per task. `tree`: the raw session dicts of the parent's window.
+    A parent missing from `tree` is looked up again under the lock before it is recorded as closed: the list may
+    be older than a parent that an action or `--open` made since."""
     try:
         with task_lock(task_dir):
             record, reason = read_task_session(task_dir)
             if reason:
                 log(reason)
-            if not record or record.get("closed") or not isinstance(record.get("pane"), str):
+            if not record or record.get("closed"):
                 return
+            own = record.get("window") if isinstance(record.get("window"), str) else window
             entry = next((s for s in tree if isinstance(s, dict) and s.get("id") == record["id"]), None)
+            if entry is None:
+                entry = next((s for s in tree_sessions(own) if isinstance(s, dict) and s.get("id") == record["id"]), None)
             if entry is None:  # the developer closed the parent: record it, never recreate it (AC-37)
                 write_atomic(task_dir / ".run" / TASK_SESSION, json.dumps(dict(record, closed=True)))
                 return
+            if not restart or not isinstance(record.get("pane"), str):
+                return
             # the recorded pane id is stable while panes swap: read the foreground of the surface that holds it
-            surface = next((x for x in entry.get("surfaces") or [] if isinstance(x, dict) and x.get("paneID") == record["pane"]), None)
-            field = "foreground" if surface is None or surface.get("kind") == "left" else "splitForeground"
-            foreground = entry.get(field)
-            tokens = foreground if isinstance(foreground, list) else [foreground] if isinstance(foreground, str) else []
-            if any(isinstance(t, str) and t.rstrip("/").rsplit("/", 1)[-1] == "flowy-task-view" for t in tokens):
+            if runs_view(entry, record["pane"]):
                 return
             path = task_dir / ".run" / VIEW_RESTARTS
             try:
@@ -533,7 +545,6 @@ def restart_view(task_dir, window, log, tree):
                 log("view restarts exhausted")
                 return
             write_atomic(path, str(count + 1))  # reserve the attempt before the call; no call when it cannot be kept
-            own = record.get("window") if isinstance(record.get("window"), str) else window
             try:
                 r = agtermctl(["session", "restart", "--target", record["id"], "--pane-id", record["pane"],
                                "--command", shlex.join(view_command(task_dir))], own)
@@ -544,6 +555,24 @@ def restart_view(task_dir, window, log, tree):
                 else f"view restarted ({count + 1}/{MAX_VIEW_RESTARTS})")
     except (OSError, ActionError) as exc:
         log(f"view not restarted: {exc}")
+
+
+def show_page(task_dir, record, window, log):
+    """Run the task page in the live parent when it does not run it (a `standard` parent tails tick.log); its
+    companions stay. Called under the task lock."""
+    try:
+        entry = next((s for s in tree_sessions(window) if isinstance(s, dict) and s.get("id") == record["id"]), None)
+        pane = record.get("pane") if isinstance(record.get("pane"), str) else pane_id(record["id"], window)
+        if entry is None or pane is None or runs_view(entry, pane):
+            return
+        r = agtermctl(["session", "restart", "--target", record["id"], "--pane-id", pane,
+                       "--command", shlex.join(view_command(task_dir))], window)
+        if r.returncode:
+            log(f"task page not shown: {failure(r)}")
+            return
+        write_atomic(task_dir / ".run" / TASK_SESSION, json.dumps(dict(record, pane=pane)))
+    except OSError as exc:
+        log(f"task page not shown: {exc}")
 
 
 def task_session(task_dir, window, log, layout="standard", restore=False):
@@ -559,6 +588,10 @@ def task_session(task_dir, window, log, layout="standard", restore=False):
             if record and not record.get("closed"):
                 own = record.get("window") if isinstance(record.get("window"), str) else ""
                 if record["id"] in sessions(own):  # alive where it was made, whatever window asks
+                    if restore:  # the developer asked for it: found in any window, with the page in it
+                        if layout == "tui":
+                            show_page(task_dir, record, own, log)
+                        return record["id"]
                     return record["id"] if own == window else None
                 replaced = [{"id": record["id"], "window": own}]
             if record:

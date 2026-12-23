@@ -519,6 +519,33 @@ class SessionTest(events.EventCase):
         self.assertEqual(len(self.parent_calls()), 1, self.calls("session", "new"))
         self.assertEqual(self.new_calls(), [])  # no action ran
 
+    def test_stale_tree_does_not_close_live_parent(self):
+        self.tui_home("tui")
+        aid = self.new_task("1")
+        self.finish(self.launch("1", aid, self.session_fields(*self.done_steps())))
+        task_dir = self.dir / "tasks" / "1"
+        logged = []
+        with mock.patch.dict(os.environ, {"STUB_DIR": str(self.stub), "PATH": self.env["PATH"]}):
+            # the tree was read before the parent was made: it lacks it, the live tree has it
+            flowy_actions.restart_view(task_dir, "", logged.append, [])
+        self.assertIs(self.task_record()["closed"], False, logged)
+
+    def test_open_restores_in_other_window_and_shows_page(self):
+        self.tui_home("standard")
+        self.new_task("1")
+        task_dir = self.dir / "tasks" / "1"
+        logged = []
+        with mock.patch.dict(os.environ, {"STUB_DIR": str(self.stub), "PATH": self.env["PATH"]}):
+            sid = flowy_actions.task_session(task_dir, "WIN-1", logged.append, layout="standard")
+            self.assertEqual(self.calls("session", "restart"), [])
+            self.assertEqual(flowy_actions.task_session(task_dir, "WIN-2", logged.append, layout="standard"), None)
+            self.assertEqual(flowy_actions.task_session(task_dir, "WIN-2", logged.append, layout="tui", restore=True), sid)
+        [restart] = self.calls("session", "restart")
+        self.assertEqual(self.option(restart, "--target"), sid)
+        self.assertEqual(self.option(restart, "--command"), shlex.join(flowy_actions.view_command(task_dir)))
+        self.assertEqual(len(self.parent_calls()), 1)
+        self.assertEqual(self.task_record()["pane"], "P-" + sid, logged)
+
     def test_parent_reused_across_actions(self):
         aid = self.new_task("1")
         self.assert_recorded(self.finish(self.launch("1", aid, self.session_fields(*self.done_steps()))),

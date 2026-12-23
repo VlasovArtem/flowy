@@ -270,6 +270,27 @@ class TickSessionTest(Fixture, unittest.TestCase):
             self.tick()
             self.assertEqual(page.read_text(), "KEPT\n", self.tick_log())
 
+    def test_snapshot_has_no_raw_log(self):
+        self.layout("tui")
+        self.start("agterm", ["branch-ready", {}])
+        for folder in (self.task / ".run" / "actions").glob("*"):
+            (folder / "output.log").write_text("RAW-DISTINCT-LINE\n")
+        self.set_step("done")
+        self.set_task(stage="pr-review", pr=7)
+        self.tick()
+        text = (self.task / ".run" / "page.txt").read_text()
+        self.assertIn("stage: pr-review", text)
+        self.assertNotIn("RAW-DISTINCT-LINE", text)
+
+    def test_standard_parent_closed_by_hand_is_recorded(self):
+        self.layout("standard")
+        self.start("agterm", ["branch-ready", {}])
+        record = self.parent_record()
+        (self.stub / "tree.json").write_text(json.dumps([r for r in self.tree() if r["id"] != record["id"]]))
+        self.tick()
+        self.assertIs(self.parent_record()["closed"], True, self.tick_log())
+        self.assertEqual(self.restarts(), [], self.tick_log())
+
     def test_close_logs_stay(self):
         self.layout("tui")
         self.start("agterm", ["branch-ready", {}])
@@ -520,11 +541,12 @@ class TickSessionTest(Fixture, unittest.TestCase):
         self.tick()  # closes the action; the parent stays (AC-37)
         self.assertEqual(len(self.calls("session", "new")), 2, self.tick_log())  # the parent and the action
         self.assertEqual(len(self.calls("session", "close")), 1, self.tick_log())
-        self.assertLessEqual(len(self.calls("tree")), 2, self.calls("tree"))
         before = len(self.calls())
-        for _ in range(2):  # a closed session is not asked about again
+        for _ in range(2):  # a live parent is read once per pass (AC-37); nothing is made, closed or restarted
             self.tick()
-        self.assertEqual(len(self.calls()), before, self.calls()[before:])
+        after = self.calls()[before:]
+        self.assertEqual([c for c in after if c["argv"][0] != "tree"], [], after)
+        self.assertLessEqual(len(after), 2, after)
 
 
 
