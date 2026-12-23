@@ -683,7 +683,8 @@ def flow_config(fdir, plan):
         max_fixes = flowy_schedule_inputs.max_fixes(fdir)
     except flowy_schedule_inputs.InputError as exc:
         raise TickError(str(exc)) from None
-    max_actions = MAX_ACTIONS + 6 * max(0, max_fixes - 3)
+    # a fix costs 5 actions plus its rechecks; each check beyond the first adds one run per round (fixes + 1 rounds)
+    max_actions = MAX_ACTIONS + 6 * max(0, max_fixes - 3) + (len(checks) - 1) * (max_fixes + 1)
     return {"timeout": FLOW_TIMEOUT, "max_actions": max_actions, "max_fixes": max_fixes, "level": level,
             "checks": checks, "reviewers": reviewers}
 

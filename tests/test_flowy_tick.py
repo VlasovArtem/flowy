@@ -268,19 +268,19 @@ class TickTest(Fixture, unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         return r
 
-    def configure(self, runner="tick", max_fixes=None):
+    def configure(self, runner="tick", max_fixes=None, steps=("lint", "build", "unit")):
         """A workspace with check commands, `planning.runner` (None: unset) and `tick.max_fixes` as yaml text."""
-        self.write_config(extra_steps=["  lint: 'true'", "  build: 'true'", "  unit: 'true'"])
+        self.write_config(extra_steps=[f"  {name}: 'true'" for name in steps])
         with open(self.ws_dir / "flowy.yaml", "a") as f:
             if runner is not None:
                 f.write(f"planning:\n  runner: {runner}\n")
             if max_fixes is not None:
                 f.write(f"tick:\n  max_fixes: {max_fixes}\n")
 
-    def todo(self, runner="tick", max_fixes=None):
+    def todo(self, runner="tick", max_fixes=None, steps=("lint", "build", "unit")):
         """A fresh fixture whose task 3 was never started."""
         self.fresh()
-        self.configure(runner, max_fixes)
+        self.configure(runner, max_fixes, steps)
         path = self.feature / "state.json"
         state = json.loads(path.read_text())
         for key in ("flow", "attempt", "handled", "runner", "plan_hash"):
@@ -346,7 +346,7 @@ class TickTest(Fixture, unittest.TestCase):
         task = self.task_state()
         self.assertEqual((task["runner"], task["attempt"], task["plan_hash"]), ("tick", 1, self.plan_hash()))
         config = task["flow"]["config"]
-        self.assertEqual((config["timeout"], config["max_actions"], config["level"]), (3600, 40, "standard"))
+        self.assertEqual((config["timeout"], config["max_actions"], config["level"]), (3600, 48, "standard"))
         self.assertEqual(config["max_fixes"], 3)
         self.assertEqual(config["checks"], ["lint", "build", "unit"])
         self.assertEqual(config["reviewers"][0], "reviewer")
@@ -360,20 +360,27 @@ class TickTest(Fixture, unittest.TestCase):
         self.assertEqual(self.task_state()["attempt"], 1)
 
     def test_start_max_fixes_setting(self):
-        with self.subTest("tick.max_fixes: 5 raises the action limit by 6 per unit above 3"):
+        with self.subTest("tick.max_fixes: 5 raises the action limit by 6 per unit above 3 plus the recheck term"):
             self.todo(max_fixes="5")
             self.behave(branch=["wait"])
             self.tick("--task", "3")
             self.until(lambda: len(self.claims()) == 1, "the branch claim")
             config = self.task_state()["flow"]["config"]
-            self.assertEqual((config["max_fixes"], config["max_actions"]), (5, 52))
-        with self.subTest("a limit below 3 keeps the action limit"):
+            self.assertEqual((config["max_fixes"], config["max_actions"]), (5, 64))
+        with self.subTest("four checks at the default limit cover an always-failing CI (52 actions)"):
+            self.todo(steps=("lint", "build", "unit", "integration"))
+            self.behave(branch=["wait"])
+            self.tick("--task", "3")
+            self.until(lambda: len(self.claims()) == 1, "the branch claim")
+            config = self.task_state()["flow"]["config"]
+            self.assertEqual((config["max_fixes"], len(config["checks"]), config["max_actions"]), (3, 4, 52))
+        with self.subTest("a limit below 3 keeps the base action limit plus the recheck term"):
             self.todo(max_fixes="1")
             self.behave(branch=["wait"])
             self.tick("--task", "3")
             self.until(lambda: len(self.claims()) == 1, "the branch claim")
             config = self.task_state()["flow"]["config"]
-            self.assertEqual((config["max_fixes"], config["max_actions"]), (1, 40))
+            self.assertEqual((config["max_fixes"], config["max_actions"]), (1, 44))
         for text in ("0", "11", "-1", "true", "3.0", '""', "abc", "2.5"):
             with self.subTest(refused=text):
                 self.todo(max_fixes=text)

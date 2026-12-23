@@ -33,11 +33,13 @@ def _flowy(fdir, *args):
 
 
 def _setting(fdir, key):
-    """`flowy ws <key>` stripped; None when the key is not set; InputError when flowy cannot answer."""
+    """`flowy ws <key>` stripped; None when the key is not set; InputError when flowy cannot answer.
+
+    `tick.max_fixes` maps a missing key to 3 itself, so any nonzero exit for it is an error."""
     result = _flowy(fdir, "ws", key)
     if not result.returncode:
         return result.stdout.strip()
-    if f"{key} not set" in result.stderr:
+    if key != "tick.max_fixes" and f"{key} not set" in result.stderr:
         return None
     raise InputError(f"{key}: {flowy_events.one_line(result.stderr) or f'exit {result.returncode}'}")
 
