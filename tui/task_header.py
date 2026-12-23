@@ -1,0 +1,92 @@
+"""The task header shared by the board's Task screen and the task page: one line wide, two lines narrow."""
+from __future__ import annotations
+
+import pathlib
+import sys
+
+from rich.text import Text
+from textual.widget import Widget
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "bin"))
+import flowy_task_view as tv  # noqa: E402
+
+from theme import DIM, NARROW_COLS, RED  # noqa: E402
+
+PARTS = (("stage", "stage"), ("step", "step"), ("attempt", "attempt"), ("pr", "PR"), ("need", "need"),
+         ("cost", "cost"))
+
+
+def header_fields(view) -> dict:
+    """tv.header plus the progress text `n/m` (or `-`)."""
+    fields = tv.header(view)
+    p = tv.progress(view)
+    fields["progress"] = f"{p[0]}/{p[1]}" if p else tv.PLACEHOLDER
+    return fields
+
+
+class TaskHeader(Widget):
+    DEFAULT_CSS = "TaskHeader { height: auto; padding: 0 1; }"
+
+    def __init__(self, fields: dict | None = None, **kw) -> None:
+        super().__init__(**kw)
+        self.fields = dict(fields or {})
+
+    def update_fields(self, fields: dict) -> None:
+        self.fields = dict(fields)
+        self.refresh(layout=True)
+
+    def on_resize(self) -> None:
+        self.refresh(layout=True)
+
+    def narrow(self) -> bool:
+        try:
+            return self.app.size.width < NARROW_COLS
+        except Exception:  # noqa: BLE001 - no running app
+            return False
+
+    def _width(self) -> int:
+        width = self.size.width
+        if not width:
+            try:
+                width = self.app.size.width
+            except Exception:  # noqa: BLE001 - no running app
+                width = 80
+        return max(20, width - 2)  # the padding
+
+    def _line(self, keys, width, extra="") -> Text:
+        """One line that fits `width`: a long need is cut (with an ellipsis), the fields after it stay."""
+        need = " ".join(str(self.fields.get("need", "-")).split()) or "-"
+
+        def build(need_text):
+            text = Text(no_wrap=True, overflow="ellipsis")
+            for key in keys:
+                if text.plain:
+                    text.append(" · ", style=DIM)
+                text.append(f"{dict(PARTS)[key]} ", style=DIM)
+                text.append(need_text if key == "need" else str(self.fields.get(key, "-")))
+            if extra:
+                text.append(f" · {extra}", style=DIM)
+            return text
+
+        text = build(need)
+        if "need" in keys and text.cell_len > width:
+            keep = max(len(need) - (text.cell_len - width) - 1, 8)
+            text = build(need[:keep] + "…" if keep < len(need) else need)
+        text.truncate(width, overflow="ellipsis")
+        return text
+
+    def render(self) -> Text:
+        width = self._width()
+        progress = self.fields.get("progress", "-")
+        progress = "" if progress == "-" else str(progress)
+        if self.narrow():
+            out = [self._line(("stage", "step", "need"), width),
+                   self._line(("pr", "attempt", "cost"), width, progress)]
+        else:
+            out = [self._line([k for k, _ in PARTS], width, progress)]
+        if self.fields.get("error"):
+            err = Text(" ".join(str(self.fields["error"]).split()), style=RED + " dim", no_wrap=True,
+                       overflow="ellipsis")
+            err.truncate(width, overflow="ellipsis")
+            out.append(err)
+        return Text("\n", no_wrap=True, overflow="ellipsis").join(out)

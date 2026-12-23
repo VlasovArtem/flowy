@@ -55,6 +55,7 @@ These scripts in `bin/` handle agterm sessions and setup.
 - `flowy-tick-step`: runs one script action of a task and writes its result file; its children run without the agterm session.
 - `flowy-task-step`: the coordinator's mechanical steps (`branch`, `commit`, `ship`, `state`); `branch` records the agterm session in `state.json`; `commit` commits only the plan's Files paths.
 - `flowy-runner`: the plain-script validation runner that runs in a companion.
+- `flowy_task_status.py`: the task page's agterm status, info and progress calls for the parent session (module of `flowy-task-view`).
 - `flowy-setup.py` and `flowy_agterm.py` handle `flowy init --agterm` and the optional checks in `flowy doctor`.
 
 ## Limits

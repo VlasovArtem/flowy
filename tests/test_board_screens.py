@@ -35,6 +35,7 @@ else:
     import board
     from screens.answer import AnswerForm
     from screens.inbox import ITEM_WIDTH
+    from task_header import TaskHeader
 
 EVIL = "[red]x[/] [link=file:///etc] :smile:"
 # tags rich's escape leaves alone but Textual's own markup parser would read
@@ -1436,6 +1437,11 @@ class ScreensTest(BoardCase):
                              "feature/x", "main-base", "dead-ses", "closed", "2026-01-02", "$1.25",
                              "waiting on reviewer"):
                     self.assertIn(part, text)
+                header = pilot.app.screen.query_one("#task-header", TaskHeader)
+                self.assertEqual((header.fields["stage"], header.fields["pr"], header.fields["cost"]),
+                                 ("ai-review", "#7", "$1.25"))
+                for part in ("ai-review", "#7", "$1.25"):
+                    self.assertIn(part, header.render().plain)
 
     async def test_task_screen_missing_targets(self):
         spec = {"alpha": {"feat": {"tasks": {"1": {"stage": "todo"}}}}}
