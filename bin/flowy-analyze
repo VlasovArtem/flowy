@@ -160,6 +160,8 @@ def names_no_test(name, files, root):
         return probe(path, pathlib.Path.is_dir) or any(
             f.endswith("_test.go") and f.rpartition("/")[0] == path for f in files)
 
+    if "::" in name:
+        return False
     prefix, _, leaf = name.rpartition(".")
     if module(name):
         return True
@@ -179,6 +181,10 @@ def test_file_finding(name, files, root):
         except OSError:  # too long for a path
             return False
 
+    if re.fullmatch(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)+", name):
+        if any(f.endswith(".rs") for f in files):
+            return None
+        return f"'Tests first' row {name} is a Rust test, and Files has no .rs row"
     go = GO_NAME.match(name)
     if go:
         pkg = go.group("pkg")
@@ -397,7 +403,7 @@ def main():
             for name in dict.fromkeys(planned_tests(text, "unit") + planned_tests(text, "integration")):
                 if names_no_test(name, rows, root):
                     fail(f"task {n}: 'Tests first' row names no single test: {name}; name one test: "
-                         "module.Class.test_name, in Go pkg.TestName or pkg.TestName/sub")
+                         "module.Class.test_name, in Go pkg.TestName or pkg.TestName/sub, in Rust crate::mod::test")
                 elif finding := test_file_finding(name, rows, root):
                     fail(f"task {n}: {finding}")
         ignored = ignored_paths(root, rows) if is_open and root else set()

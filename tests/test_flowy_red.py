@@ -46,6 +46,9 @@ class RedVerdictTest(unittest.TestCase):
         lines = failing("TestA") + failing("TestB") + passing("TestOld") + [ev("fail")]
         result, _ = judge(["foo.TestA", "foo.TestB"], *lines)
         self.assertEqual(result, "RED-OK")
+        stray, details = judge(["foo.TestA"], *(failing("TestA") + ["test x::y ... ok"]))
+        self.assertEqual(stray, "RED-OK")
+        self.assertNotIn("x::y", details)
 
     def test_build_error_new_go(self):
         importpath = f"{PKG} [{PKG}.test]"
@@ -282,3 +285,147 @@ class MatchTest(unittest.TestCase):
         self.assertTrue(flowy_red.matches("test_x.Class.method", "tests.test_x", "Class.method"))
         self.assertFalse(flowy_red.matches("oo.TestX", PKG, "TestX"))
         self.assertFalse(flowy_red.matches("foo.TestXY", PKG, "TestX"))
+        self.assertTrue(flowy_red.matches("m::tests::t", "app", "m::tests::t"))
+        self.assertTrue(flowy_red.matches("app::m::tests::t", "app", "m::tests::t"))
+        self.assertTrue(flowy_red.matches("my_app::m::t", "my-app", "m::t"))
+        self.assertFalse(flowy_red.matches("tests::t", "app", "m::other_tests::t"))
+        self.assertFalse(flowy_red.matches("m::tests::t", "app", "m::tests::t2"))
+        self.assertTrue(flowy_red._in_package("app::m::t", "app"))
+        self.assertFalse(flowy_red._in_package("m::t", "zzz"))
+
+
+def cargo(*lines):
+    return "\n".join(lines) + "\n"
+
+
+def judge_cargo(planned, text, exit_code=101):
+    events = flowy_red.parse_events(text)
+    result, details = flowy_red.verdict(planned, events, exit_code, True)
+    return result, "\n".join(details)
+
+
+HEADER = "     Running unittests src/lib.rs (target/debug/deps/app-1a2b)"
+
+
+def section(path, *body):
+    return ["failures:", "", f"---- {path} stdout ----", *body, "", "failures:", f"    {path}", "",
+            "test result: FAILED. 0 passed; 1 failed; 0 ignored"]
+
+
+class CargoParseTest(unittest.TestCase):
+    def test_cargo_verdicts(self):
+        text = cargo(HEADER, "running 4 tests",
+                     "test m::tests::a ... FAILED", "test m::tests::b ... ok", "test m::tests::c ... ignored",
+                     "test m::tests::boom - should panic ... FAILED", "",
+                     "failures:", "", "---- m::tests::a stdout ----",
+                     "thread 'm::tests::a' panicked at src/m.rs:3:5:", "assertion failed: x", "",
+                     "failures:", "    m::tests::a", "    m::tests::boom", "",
+                     "test result: FAILED. 1 passed; 2 failed; 1 ignored")
+        with self.subTest("red"):
+            result, _ = judge_cargo(["m::tests::a", "m::tests::boom"], text)
+            self.assertEqual(result, "RED-OK")
+        ok_text = cargo(HEADER, "running 2 tests", "test m::tests::b ... ok", "test m::tests::c ... ignored",
+                        "", "test result: ok. 1 passed; 0 failed; 1 ignored")
+        for planned, expected in (("m::tests::b", "RED-INVALID passes m::tests::b"),
+                                  ("m::tests::c", "RED-INVALID missing m::tests::c"),
+                                  ("m::tests::zz", "RED-INVALID missing m::tests::zz")):
+            with self.subTest(planned=planned):
+                result, _ = judge_cargo([planned], ok_text, exit_code=0)
+                self.assertEqual(result, expected)
+
+    def test_cargo_panics(self):
+        for message in ("assertion failed: x == 1", "not yet implemented", "not implemented",
+                        "called `Option::unwrap()` on a `None` value", "panic: x"):
+            with self.subTest(message=message):
+                text = cargo(HEADER, "test m::tests::a ... FAILED",
+                             *section("m::tests::a", "thread 'm::tests::a' panicked at src/m.rs:3:5:", message))
+                result, _ = judge_cargo(["m::tests::a"], text)
+                self.assertEqual(result, "RED-OK")
+        with self.subTest("fatal"):
+            text = cargo(HEADER, "running 1 test", "",
+                         "thread 'm::tests::a' has overflowed its stack",
+                         "fatal runtime error: stack overflow")
+            result, _ = judge_cargo(["m::tests::a"], text, exit_code=134)
+            self.assertEqual(result, "RED-INVALID error m::tests::a")
+
+    def test_cargo_build_error(self):
+        texts = (
+            cargo("   Compiling app v0.1.0", "error[E0425]: cannot find value `x` in this scope",
+                  " --> src/lib.rs:3:5", "",
+                  "error: could not compile `app` (lib test) due to 1 previous error"),
+            cargo("could not compile"),
+        )
+        for i, text in enumerate(texts):
+            with self.subTest(i=i):
+                result, details = judge_cargo(["m::tests::a"], text, exit_code=101)
+                self.assertEqual(result, "RED-INVALID build")
+                self.assertIn("build: ", details)
+                if i == 0:
+                    self.assertIn("cannot find value", details)
+
+    def test_cargo_several_blocks(self):
+        text = cargo(
+            "     Running unittests src/lib.rs (target/debug/deps/app-11)", "running 4 tests",
+            "test common::t ... ok", "test only::ok ... ok", "test only::ign ... ignored",
+            "test result: ok. 2 passed; 0 failed; 1 ignored", "",
+            "     Running tests/ui.rs (target/debug/deps/ui-22)", "running 3 tests",
+            "test common::t ... FAILED", "test only::ok ... ok", "test ui::case ... ok",
+            "test only::ign ... ignored",
+            *section("common::t", "thread 'common::t' panicked at tests/ui.rs:1:1:", "boom"),
+            "   Doc-tests app", "running 1 test", "test src/lib.rs - f (line 3) ... ok",
+            "test result: ok. 1 passed; 0 failed")
+        with self.subTest("any failed"):
+            result, _ = judge_cargo(["common::t"], text)
+            self.assertEqual(result, "RED-OK")
+        with self.subTest("details"):
+            _, details = judge_cargo(["common::t", "only::ok", "only::ign"], text)
+            self.assertIn("passes only::ok", details)
+            self.assertIn("missing only::ign", details)
+        with self.subTest("package"):
+            events = flowy_red.parse_events(text.replace("test common::t ... FAILED", "test common::t ... ok"))
+            result, _ = flowy_red.verdict(["ui::case"], events, 0, True)
+            self.assertEqual(result, "RED-INVALID passes ui::case")
+            pkgs = {e["Package"] for e in events.events if e.get("Test") == "ui::case"}
+            self.assertEqual(pkgs, {"ui"})
+            pkgs = {e["Package"] for e in events.events if e.get("Test") == "src/lib.rs - f (line 3)"}
+            self.assertEqual(pkgs, {"app"})
+
+    def test_cargo_bare_name_abort(self):
+        text = cargo(HEADER, "test t ... FAILED", "fatal runtime error: stack overflow")
+        result, details = judge_cargo(["t"], text)
+        self.assertEqual(result, "RED-INVALID error t", details)
+
+    def test_cargo_captured_json_stdout(self):
+        text = cargo(HEADER, "test m::t ... FAILED",
+                     *section("m::t", "thread 'm::t' panicked at src/m.rs:1:1:", '{"Action":"save"}'))
+        result, _ = judge_cargo(["m::t"], text)
+        self.assertEqual(result, "RED-OK")
+
+    def test_cargo_nested_runner_in_section(self):
+        text = cargo(HEADER, "test m::t ... FAILED",
+                     *section("m::t", "     Running target/debug/deps/nested-ab", "SIGSEGV"))
+        result, details = judge_cargo(["m::t"], text)
+        self.assertEqual(result, "RED-OK", details)
+
+    def test_cargo_header_forms_and_suffixes(self):
+        for header in ("     Running target/debug/deps/x-0a1b", "     Running tests/ui.rs (target/debug/deps/ui-0a1b)"):
+            events = flowy_red.parse_events(cargo(header, "test m::t ... ok"))
+            self.assertIn(header.split("deps/")[1].split("-")[0], {e.get("Package") for e in events.events})
+        events = flowy_red.parse_events(cargo(HEADER, "test m::t ... ignored, not now"))
+        result, _ = flowy_red.verdict(["m::t"], events, 0, True)
+        self.assertEqual(result, "RED-INVALID missing m::t")
+        result, details = judge_cargo(["m::t"], cargo(HEADER, "test m::t ... FAILED", "SIGSEGV: invalid memory"))
+        self.assertEqual(result, "RED-INVALID error m::t", details)
+
+    def test_cargo_zero_tests(self):
+        text = cargo("     Running unittests src/lib.rs (target/debug/deps/app-11)", "", "running 0 tests", "",
+                     "test result: ok. 0 passed; 0 failed; 0 ignored",
+                     "     Running tests/ui.rs (target/debug/deps/ui-22)", "", "running 0 tests", "",
+                     "test result: ok. 0 passed; 0 failed; 0 ignored")
+        events = flowy_red.parse_events(text)
+        result, _ = flowy_red.verdict(["m::tests::a"], events, 0, True)
+        self.assertEqual(result, "RED-INVALID missing m::tests::a")
+
+    def test_unknown_format(self):
+        with self.assertRaises(flowy_red.Unreadable):
+            flowy_red.parse_events("make: *** [all] Error 1\n")

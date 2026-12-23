@@ -10,10 +10,40 @@ The second return value contains only the newly scheduled subset of open.
 import re
 from copy import deepcopy
 
+from flowy_events import MAX_TEXT
+
 
 class _ActionLimit(Exception):
     """Abort the entire transition before publishing any partial batch."""
 
+
+
+_MISSING_HINT = ('check "Tests first" rows: names are pkg.Class.test (Python), pkg.TestName (Go) or '
+                 'crate::mod::test (Rust); an #[ignore] test is not run')
+
+
+def _same_missing_reason(missing, red_reason):
+    """One line: names; log <path> (when red ran); naming hint. Fits MAX_TEXT, the log path stays whole."""
+    found = re.search(r"(?:^|\s)log (\S+)", red_reason if isinstance(red_reason, str) else "")
+    log = f"log {found.group(1)}" if found else ""
+    head = "red reports the same missing tests again: "
+
+    def build(count, name_len, hint):
+        shown = ", ".join(name[:name_len] for name in missing[:count])
+        if count < len(missing):
+            shown += f" and {len(missing) - count} more"
+        return "; ".join(part for part in (head + shown, log, hint) if part)
+
+    for count in range(min(10, len(missing)), 0, -1):
+        text = build(count, 150, _MISSING_HINT)
+        if len(text) <= MAX_TEXT:
+            return text
+    over = len(build(1, 150, _MISSING_HINT)) - MAX_TEXT
+    hint = _MISSING_HINT[:max(0, len(_MISSING_HINT) - over)]
+    text = build(1, 150, hint)
+    if len(text) > MAX_TEXT:
+        text = build(1, max(1, 150 - (len(text) - MAX_TEXT)), "")
+    return text
 
 
 def _text(value):
@@ -274,11 +304,7 @@ def _advance(t, event, cfg):
         missing = data.get("missing", [])
         _require(isinstance(missing, list) and all(map(_text, missing)))
         if missing and set(missing) == set(t.get("missing_tests", [])):
-            more = f" and {len(missing) - 10} more" if len(missing) > 10 else ""
-            names = ", ".join(name[:150] for name in missing[:10])
-            return stop(f"red reports the same missing tests again: {names}{more}; "
-                        'check their rows in "Tests first" of 0_plan.md, or whether a stub panic aborted '
-                        'the package (see the red log)')
+            return stop(_same_missing_reason(missing, data.get("reason", "")))
         if missing or "missing_tests" in t:
             t["missing_tests"] = missing
         return one("tests", reason=data["reason"])

@@ -27,9 +27,10 @@ class Unreadable(Exception):
 class Events:
     """Parsed test output: `events` (JSON objects with an Action) and `text` (the other lines)."""
 
-    def __init__(self, events=None, text=None):
+    def __init__(self, events=None, text=None, rust=False):
         self.events = events or []
         self.text = text or []
+        self.rust = rust  # parsed from plain cargo output: bare planned names are Rust test names
 
 
 def planned_tests(plan_text, kind):
@@ -47,7 +48,18 @@ def planned_tests(plan_text, kind):
 
 def parse_events(text):
     events, other = [], []
+    in_section = False  # captured cargo test stdout: never a Go event
     for line in text.splitlines():
+        if in_section:
+            if _cargo_section_end(line):
+                in_section = False
+            else:
+                if line.strip():
+                    other.append(line)
+                continue
+        if _CARGO_SECTION.match(line):
+            in_section = True
+            continue
         try:
             obj = json.loads(line)
         except ValueError:
@@ -57,12 +69,89 @@ def parse_events(text):
         elif line.strip():
             other.append(line)
     if not events:
-        raise Unreadable("no test events")
+        cargo = _parse_cargo(text)
+        if cargo is None:
+            raise Unreadable("no test events")
+        return cargo
     return Events(events, other)
 
 
+_CARGO_HEADER = re.compile(r"^\s*Running (?:.*\()?(?:\S*/)?deps/([^/\s)]+?)-[0-9a-f]+\)?\s*$")
+_CARGO_DOC = re.compile(r"^\s*Doc-tests (\S+)")
+_CARGO_TEST = re.compile(r"^test (.+?)(?: - should panic)? \.\.\. (ok|FAILED|ignored)(?:,.*)?$")
+_CARGO_SECTION = re.compile(r"^---- (.+?) stdout ----$")
+_CARGO_RANK = {"fail": 2, "pass": 1, "skip": 0}
+_CARGO_ACTION = {"ok": "pass", "FAILED": "fail", "ignored": "skip"}
+_RUST_PATH = re.compile(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)+")
+
+
+def _cargo_section_end(line):
+    return line.startswith("---- ") or line.strip() == "failures:" or line.startswith("test result:")
+
+
+def _parse_cargo(text):
+    """Plain `cargo test` output as Go-shaped events, or None when it holds no known cargo marker."""
+    events, other, pending = [], [], []
+    outcomes = {}  # (crate, path) -> merged action: any fail, else any pass, else skip
+    crate, section, known, build = "", None, False, False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if section is not None:
+            if _cargo_section_end(line):
+                section = None
+            else:
+                if stripped:
+                    events.append({"Action": "output", "Package": crate, "Test": section, "Output": f"> {line}\n"})
+                continue
+        header = _CARGO_HEADER.match(line) or _CARGO_DOC.match(line)
+        if header:
+            crate, known = header.group(1), True
+            events.append({"Action": "start", "Package": crate})
+            continue
+        m = _CARGO_SECTION.match(line)
+        if m:
+            section = m.group(1)
+            continue
+        m = _CARGO_TEST.match(line)
+        if m:
+            known = True
+            key, action = (crate, m.group(1)), _CARGO_ACTION[m.group(2)]
+            if key not in outcomes or _CARGO_RANK[action] > _CARGO_RANK[outcomes[key]]:
+                outcomes[key] = action
+            continue
+        if "fatal runtime error" in line or "SIGSEGV" in line:
+            events.append({"Action": "output", "Package": crate, "Output": f"panic: {stripped}\n"})
+            other.append(line)
+            continue
+        if "could not compile" in line:
+            build, known = True, True
+            events.append({"Action": "build-fail", "Package": crate, "Output": "\n".join(pending + [line])})
+            pending = []
+            continue
+        if stripped.startswith(("error[", "error:")):
+            pending.append(line)
+        elif stripped:
+            other.append(line)
+    if not known and not build:
+        return None
+    if not build:
+        other.extend(pending)
+    for (pkg, path), action in outcomes.items():
+        events.append({"Action": "run", "Package": pkg, "Test": path})
+        events.append({"Action": action, "Package": pkg, "Test": path})
+    return Events(events, other, rust=True)
+
+
+def _rust_shaped(planned):
+    return bool(_RUST_PATH.fullmatch(planned))
+
+
 def matches(planned, package, test):
-    """A planned name matches when it equals package.test or ends it right after a `.` or `/`."""
+    """A planned name matches when it equals package.test or ends it right after a `.` or `/`;
+    a Rust path (`a::b::c`) matches crate::test or ends it right after `::`."""
+    if _rust_shaped(planned):
+        full = f"{package.replace('-', '_')}::{test}"
+        return full == planned or full.endswith("::" + planned)
     full = f"{package}.{test}"
     if full == planned:
         return True
@@ -70,6 +159,8 @@ def matches(planned, package, test):
 
 
 def _in_package(planned, package):
+    if _rust_shaped(planned):
+        return planned.split("::")[0] == package.replace("-", "_")
     for i, ch in enumerate(planned):
         if ch == "." and i:
             prefix = planned[:i]
@@ -169,6 +260,7 @@ def verdict(planned, events, exit_code, packages_given=True):
                     mark(f"{key[0]}.{key[1]}", REGRESS)
             if not started and real:
                 first = next((p for p in planned if _in_package(p, scope)), None)
+                first = first or next((p for p in planned if _rust_shaped(p) or events.rust), None)
                 if first:
                     mark(first, ERROR)
 
@@ -221,7 +313,7 @@ def verdict(planned, events, exit_code, packages_given=True):
         violations.insert(0, (BUILD, ""))
     order = sorted(violations, key=lambda v: PRECEDENCE.index(v[0]))
     details += [f"{kind} {name}" for kind, name in order if kind != BUILD]
-    if any(kind == MISSING and any(_in_package(name, pk) for pk in aborted) for kind, name in violations):
+    if any(kind == MISSING and any(_in_package(name, pk) or (events.rust and not _rust_shaped(name) and "." not in name) for pk in aborted) for kind, name in violations):
         details.append(ABORTED)
     if not order:
         return OK, details
