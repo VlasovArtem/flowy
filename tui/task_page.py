@@ -23,10 +23,12 @@ import flowy_task_view as tv  # noqa: E402
 from task_header import TaskHeader, header_fields  # noqa: E402
 from theme import FLOWY_THEME, NARROW_COLS, SHARED_CSS  # noqa: E402
 
+PLAN_LINES = 100000
+
 PAGE_CSS = """
 #stages { height: auto; padding: 0 1; }
 #stages Button { height: 1; min-width: 0; border: none; padding: 0 1; margin-right: 1; }
-#stages Button.-active { background: $block-cursor-background; text-style: bold; }
+#stages Button.-shown { background: $block-cursor-background; text-style: bold; }
 #log { height: 1fr; padding: 0 1; }
 .-narrow #stages { layout: vertical; }
 .-narrow #stages Button { width: 100%; margin-right: 0; }
@@ -38,14 +40,17 @@ class TaskPage(App):
     CSS = SHARED_CSS + PAGE_CSS
     ENABLE_COMMAND_PALETTE = False
     BINDINGS = [Binding(str(i + 1), f"pin('{s}')", tv.LABELS[s], show=False) for i, s in enumerate(tv.STAGES)] + [
-        Binding("0", "unpin", "Follow", show=False), Binding("f", "unpin", "Follow", show=False),
-        Binding("q", "quit", "Quit", show=False)]
+        Binding("0", "unpin", "Follow", show=False), Binding("f", "unpin", "Follow", show=False)]
 
     def __init__(self, fdir, n, pin=None, interval=2.0):
         super().__init__()
         self.fdir, self.n, self.pinned, self.interval = pathlib.Path(fdir), int(n), pin, interval
         self.status = flowy_task_status.Status(self.fdir, self.n)
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()  # one load at a time; held only for file reads, never for agtermctl
+        self._slock = threading.Lock()  # guards the status hand-off below
+        self._pending = None  # the newest view not yet sent to Status (older ones are dropped)
+        self._runner = False  # a status thread is running
+        self._closing = False
         self._shown = None
 
     def compose(self) -> ComposeResult:
@@ -75,7 +80,12 @@ class TaskPage(App):
         asyncio.get_running_loop().add_signal_handler(sig, self.exit)
 
     def on_unmount(self) -> None:
-        self.status.clear()
+        with self._slock:
+            self._closing = True
+            self._pending = None
+            idle = not self._runner
+        if idle:
+            self.status.clear()  # else the status thread clears after its in-flight write
 
     def on_resize(self, event) -> None:
         self.fit_layout(event.size.width)
@@ -112,18 +122,50 @@ class TaskPage(App):
             fields = header_fields(view)
             active = tv.active_stage(view)
             shown = self.pinned or active
-            text = tv.stage_log(view, shown) if shown else "no log yet"
-            self.status.update(view)
+            if shown == "plan":
+                text = tv.stage_log(view, "plan", lines=PLAN_LINES)
+            else:
+                text = tv.stage_log(view, shown) if shown else "no log yet"
+        self._submit_status(view)  # agtermctl may hang: it never delays the page below
+        try:
             self.call_from_thread(self._apply, fields, shown, text)
+        except Exception:  # noqa: BLE001 - the app is closing
+            pass
+
+    def _submit_status(self, view) -> None:
+        """Hand the newest view to the status thread; views queued behind a slow call are replaced, not stacked."""
+        with self._slock:
+            if self._closing:
+                return
+            self._pending = view
+            if self._runner:
+                return
+            self._runner = True
+        threading.Thread(target=self._status_loop, name="task-status").start()
+
+    def _status_loop(self) -> None:
+        while True:
+            with self._slock:
+                view, self._pending = self._pending, None
+                if view is None or self._closing:
+                    self._runner = False
+                    final = self._closing
+                    break
+            self.status.update(view)
+        if final:
+            self.status.clear()
 
     def _apply(self, fields: dict, shown, text: str) -> None:
         self.query_one(TaskHeader).update_fields(fields)
         for stage in tv.STAGES:
-            self.query_one(f"#stage-{stage}", Button).set_class(stage == shown, "-active")
+            self.query_one(f"#stage-{stage}", Button).set_class(stage == shown, "-shown")
         if (shown, text) == self._shown:
             return
         self._shown = (shown, text)
         log = self.query_one("#log", RichLog)
+        log.max_lines = None if shown == "plan" else tv.TAIL  # the plan is shown whole and scrolls
         log.clear()
         for line in text.splitlines():
-            log.write(Text.from_ansi(line.replace("\r", "")))
+            log.write(Text.from_ansi(line.replace("\r", "")), scroll_end=shown != "plan")
+        if shown == "plan":
+            log.scroll_home(animate=False)

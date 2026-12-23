@@ -4,6 +4,7 @@ import os
 import pathlib
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -18,6 +19,7 @@ try:
     from task_page import TaskPage
 except ImportError:
     TaskPage = None
+import flowy_task_status  # noqa: E402
 import flowy_task_view as tv  # noqa: E402
 
 STAGE_IDS = ("plan", "implementation", "validate", "review", "pr-review", "pr-fixes")
@@ -36,7 +38,7 @@ def button(app, stage):
 
 
 def active_stages(app):
-    return [s for s in STAGE_IDS if button(app, s).has_class("-active")]
+    return [s for s in STAGE_IDS if button(app, s).has_class("-shown")]
 
 
 @unittest.skipIf(TaskPage is None, "textual is not installed")
@@ -244,6 +246,98 @@ class TaskPageTest(BoardCase):
             self.assertIsNone(app.pinned)
             self.assertEqual(active_stages(app), ["validate"])
             self.assertIn("check line 2", log_text(app))
+
+    async def test_click_highlighted_stage_pins(self):
+        self.two_stages()
+        async with self.page().run_test(size=(120, 40)) as pilot:
+            app = pilot.app
+            await self.settle(pilot)
+            self.assertEqual(active_stages(app), ["validate"])
+            await pilot.click("#stage-validate")
+            await self.settle(pilot)
+            self.assertEqual(app.pinned, "validate")
+
+    async def test_long_need_stays_bounded(self):
+        self.two_stages()
+        self.flow("check", pr=7, need="word " * 300)
+        for size, rows in (((120, 40), 1), ((60, 30), 2)):
+            async with self.page().run_test(size=size) as pilot:
+                await self.settle(pilot)
+                header = pilot.app.query_one("#task-header", TaskHeader)
+                self.assertEqual(header.size.height, rows)
+                self.assertIn("cost", header_text(pilot.app).splitlines()[-1])
+                self.assertIn("check line 2", log_text(pilot.app))
+
+    async def test_narrow_header_shows_attempt(self):
+        self.two_stages()
+        async with self.page().run_test(size=(60, 30)) as pilot:
+            await self.settle(pilot)
+            self.assertIn("attempt 1", header_text(pilot.app).splitlines()[1])
+
+    async def test_hung_status_does_not_delay_page(self):
+        self.two_stages()
+        gate, calls = threading.Event(), []
+        self.addCleanup(gate.set)
+
+        def slow(status, view):
+            calls.append(view)
+            gate.wait(10)
+
+        with mock.patch.object(flowy_task_status.Status, "update", slow), \
+                mock.patch.object(flowy_task_status.Status, "clear"):
+            async with self.page().run_test(size=(120, 40)) as pilot:
+                await self.settle(pilot)
+                self.assertIn("check line 2", log_text(pilot.app))
+                for _ in range(3):
+                    await self.refresh(pilot)  # queued behind the hung call: coalesced, not stacked
+                await pilot.press("2")
+                await self.settle(pilot)
+                self.assertIn("impl line 2", log_text(pilot.app))
+                self.assertEqual(len(calls), 1)
+                gate.set()
+
+    async def test_status_updated_and_cleared_on_unmount(self):
+        self.two_stages()
+        updated = threading.Event()
+        with mock.patch.object(flowy_task_status.Status, "update", lambda s, v: updated.set()), \
+                mock.patch.object(flowy_task_status.Status, "clear") as clear:
+            async with self.page().run_test(size=(120, 40)) as pilot:
+                await self.settle(pilot)
+                self.assertTrue(updated.wait(5))
+            for _ in range(100):
+                if clear.called:
+                    break
+                threading.Event().wait(0.05)
+            clear.assert_called_once()
+
+    async def test_sigterm_exits_and_clears(self):
+        import signal
+        self.two_stages()
+        with mock.patch.object(flowy_task_status.Status, "update"), \
+                mock.patch.object(flowy_task_status.Status, "clear") as clear:
+            app = self.page()
+            async with app.run_test(size=(120, 40)) as pilot:
+                await self.settle(pilot)
+                os.kill(os.getpid(), signal.SIGTERM)
+                for _ in range(100):
+                    await pilot.pause()
+                    if not app.is_running:
+                        break
+            for _ in range(100):
+                if clear.called:
+                    break
+                threading.Event().wait(0.05)
+            clear.assert_called()
+
+    async def test_plan_shown_whole(self):
+        (self.task / "0_plan.md").write_text("".join(f"plan line {i}\n" for i in range(300)))
+        self.two_stages()
+        async with self.page().run_test(size=(120, 40)) as pilot:
+            await self.settle(pilot)
+            await pilot.press("1")
+            await self.settle(pilot)
+            self.assertIn("plan line 0", log_text(pilot.app))
+            self.assertGreater(len(pilot.app.query_one("#log").lines), 250)
 
 
 if __name__ == "__main__":
