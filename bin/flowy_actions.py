@@ -511,7 +511,8 @@ def restart_view(task_dir, window, log, tree):
             if not record or record.get("closed") or not isinstance(record.get("pane"), str):
                 return
             entry = next((s for s in tree if isinstance(s, dict) and s.get("id") == record["id"]), None)
-            if entry is None:
+            if entry is None:  # the developer closed the parent: record it, never recreate it (AC-37)
+                write_atomic(task_dir / ".run" / TASK_SESSION, json.dumps(dict(record, closed=True)))
                 return
             # the recorded pane id is stable while panes swap: read the foreground of the surface that holds it
             surface = next((x for x in entry.get("surfaces") or [] if isinstance(x, dict) and x.get("paneID") == record["pane"]), None)
@@ -547,7 +548,8 @@ def restart_view(task_dir, window, log, tree):
 
 def task_session(task_dir, window, log, layout="standard", restore=False):
     """The id of the live parent session of the task, made when there is none; None when it cannot be.
-    Layout `tui` runs the task page in it (ADR 0045); `standard` tails tick.log."""
+    Layout `tui` runs the task page in it (ADR 0045); `standard` tails tick.log. `restore`: the developer opens
+    the page of any task (`flowy-task-view --open`), also one whose flow ended; a closed record gets a new parent."""
     try:
         with task_lock(task_dir):
             record, reason = read_task_session(task_dir)

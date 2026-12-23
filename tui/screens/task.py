@@ -146,6 +146,7 @@ class TaskScreen(FeatureScreenBase):
         Binding("w", "clear_worktree", "Clear worktree"),
         *(Binding(key, f"view('{name}')", title.capitalize(), show=False) for key, (name, title) in FILES.items()),
         Binding("d", "diff", "Diff", show=False),
+        Binding("v", "open_page", "Companion page", show=False),
         Binding("q", "app.quit", "Quit", show=False),
     ]
 
@@ -526,6 +527,16 @@ class TaskScreen(FeatureScreenBase):
 
     def action_view(self, name: str) -> None:
         self.view_file(self.st["_dir"] / "tasks" / self.n / name, "text" if name == "log.md" else "markdown")
+
+    def action_open_page(self) -> None:
+        """Open (or restore) the companion page of the task: `flowy-task-view <feature-dir> <n> --open`."""
+        argv = [str(headless.ROOT / "bin" / "flowy-task-view"), str(pathlib.Path(self.st["_dir"]).resolve()),
+                self.n, "--open"]
+        try:
+            subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             env={**os.environ, "FLOWY_WS": self.st["_ws"]}, start_new_session=True)
+        except OSError as e:
+            self.warn(f"page not opened: {e}", "error")
 
     def action_diff(self) -> None:
         self.diff_task(self.n, self.task())

@@ -75,16 +75,29 @@ def run_page(args):
     TaskPage(args.feature_dir, args.n, pin=args.pin).run()
 
 
+def open_parent(args):
+    """Make (or find) the parent session of the task, whatever its flow state (ADR 0044 get-or-create)."""
+    import flowy_actions
+    task_dir = pathlib.Path(args.feature_dir).resolve() / "tasks" / str(args.n)
+    problems = []
+    sid = flowy_actions.task_session(task_dir, os.environ.get("AGTERM_WINDOW_ID", ""), problems.append,
+                                    layout="tui", restore=True)
+    if sid is None:
+        print("flowy-task-view: no task session: " + ("; ".join(problems) or "it cannot be made here"),
+              file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
     if not tv.known(tv.load(args.feature_dir, args.n)):
         print(f"flowy-task-view: unknown task {args.n} in {args.feature_dir}", file=sys.stderr)
         return 1
     if args.open:
-        print("flowy-task-view: --open is not implemented", file=sys.stderr)
-        return 1
+        return open_parent(args)
     if args.once:
-        sys.stdout.write(tv.once_text(args.feature_dir, args.n, args.lines, args.raw))
+        sys.stdout.write(tv.once_text(args.feature_dir, args.n, args.lines, args.raw, stored=not args.snapshot))
         return 0
     run_page(args)
     return 0
