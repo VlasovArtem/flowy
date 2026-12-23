@@ -522,6 +522,34 @@ class LogTest(Case):
         self.assertIn("attempt: 2 of 2", out)
         self.assertIn("attempt 2", out.replace("attempt: 2 of 2", ""))  # the group line of the journal
 
+    def test_journal_cost_by_spawn_and_result_status(self):
+        a, b, c = (real_id(1, d * 16) for d in "abc")
+        self.action(a, "implement", started=100, log="x\n")
+        (self.task / ".run" / "actions" / a / "claim.json").write_text(json.dumps({"spawn": f"implement-feat-{a}"}))
+        self.cost_for("sess-1", 0.12)
+        rec = json.loads((self.task / "cost" / "sess-1.json").read_text())
+        (self.task / "cost" / "sess-1.json").write_text(json.dumps({**rec, "spawn": f"implement-feat-{a}"}))
+        self.action(b, "red", started=200, log="y\n")
+        self.finish(b, {"type": "red-invalid", "data": {}})  # exit 0, but the flow sends the task back
+        self.action(c, "check", started=300, log="z\n", name="unit")  # exit 0 without a result
+        self.state({"stage": "implementation", "attempt": 1, "flow": {"attempt": 1, "step": "review", "open": []}})
+        rows = {r["id"]: r for r in self.rows("implementation") + self.rows("validate")}
+        self.assertEqual(rows[a]["cost"], "$0.12")
+        self.assertEqual(rows[b]["status"], "failed")
+        self.assertNotEqual(rows[c]["status"], "ok")
+
+    def test_issues_fixed_needs_evidence(self):
+        v, f = real_id(1, "a" * 16), real_id(1, "b" * 16)
+        self.action(v, "verify", started=100, log="v\n")
+        self.finish(v, {"type": "verified", "data": {"verdicts": [
+            {"id": "r-1", "verdict": "CONFIRMED"}, {"id": "r-2", "verdict": "CONFIRMED"}]}})
+        self.action(f, "fix", started=200, ended=False, source="review")
+        self.state({"stage": "implementation", "attempt": 1, "flow": {"attempt": 1, "step": "fix", "open": []}})
+        self.assertIn(("issues fixed", "-"), self.view.stage_facts(self.loaded(), "fix"))
+        (self.task / ".run" / "actions" / f / "exit").write_text("0\n")
+        self.finish(f, {"type": "fixed", "data": {"unresolved": ["r-2"]}})
+        self.assertIn(("issues fixed", "1"), self.view.stage_facts(self.loaded(), "fix"))
+
 
 class FindingsTest(Case):
     def test_claimed_without_proc_is_live(self):

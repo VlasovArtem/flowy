@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "tui"))
 sys.path.insert(0, str(BIN))
 try:
     from textual.widgets import Button, Input, TextArea
-    from task_header import TaskHeader
+    from task_header import TaskDetails, TaskHeader
     from task_page import TaskPage
 except ImportError:
     TaskPage = None
@@ -177,6 +177,27 @@ class TaskPageTest(BoardCase):
                     await self.settle(pilot)
                     self.assertIsNone(app.pinned)
                     self.assertEqual(active_stages(app), ["validate"])
+
+    async def test_details_and_selected_step_log(self):
+        self.action(1, "check", 100, "FIRST-FAIL\n")
+        self.finish(1, {"type": "checks-failed", "data": {"failed": ["unit"]}})
+        self.action(2, "check", 200, "SECOND-PASS\n")
+        self.finish(2, {"type": "checks-passed", "data": {"result": "ok"}})
+        state = json.loads((self.fdir / "state.json").read_text())
+        state["tasks"]["1"].update(issue=99, branch="feature/x", base="main-b", attempt=1)
+        (self.fdir / "state.json").write_text(json.dumps(state))
+        async with self.page().run_test(size=(120, 40)) as pilot:
+            app = pilot.app
+            await self.settle(pilot)
+            text = app.query_one(TaskDetails).render().plain
+            for part in ("#99", "feature/x", "main-b", "attempt 1 of 1"):
+                self.assertIn(part, text)
+            app.query_one("#journal").move_cursor(row=0)
+            await self.settle(pilot)
+            await pilot.press("l")
+            await self.settle(pilot)
+            self.assertIn("FIRST-FAIL", screen_text(app))
+            self.assertNotIn("SECOND-PASS", screen_text(app))
 
     async def test_raw_log_toggle(self):
         self.action(1, "implement", 100, "impl line 1\nimpl line 2\n")

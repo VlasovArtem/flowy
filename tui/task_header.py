@@ -24,6 +24,10 @@ def header_fields(view) -> dict:
     return fields
 
 
+DETAILS = (("attempts", "attempt"), ("issue", "issue"), ("branch", "branch"), ("base", "base"),
+           ("review", "review"))
+
+
 def review_level(task_dir) -> str:
     """`review:` of tasks/<n>/0_plan.md front matter, `-` when absent."""
     try:
@@ -41,6 +45,42 @@ def details(task_dir, task: dict) -> dict:
     """The detail values shared by the board's task screen and the page: review level and attempts."""
     attempt = task.get("attempt")
     return {"review": review_level(task_dir), "attempts": "-" if attempt in (None, "") else str(attempt)}
+
+
+def detail_fields(view) -> dict:
+    """The details block of the page (AC-35, AC-36): attempt `n of m`, issue, branch, base, review level."""
+    task = view.task
+    if not task:
+        return {}
+    return {"attempts": tv.attempts_text(view),
+            "issue": f"#{task['issue']}" if task.get("issue") not in (None, "") else tv.PLACEHOLDER,
+            "branch": tv._text(task.get("branch")), "base": tv._text(task.get("base")),
+            "review": review_level(view.task_dir)}
+
+
+class TaskDetails(Widget):
+    """The detail values shared with the board's task screen, wrapped over as many lines as the width needs."""
+    DEFAULT_CSS = "TaskDetails { height: auto; padding: 0 1; }"
+
+    def __init__(self, fields: dict | None = None, **kw) -> None:
+        super().__init__(**kw)
+        self.fields = dict(fields or {})
+
+    def update_fields(self, fields: dict) -> None:
+        self.fields = dict(fields)
+        self.refresh(layout=True)
+
+    def render(self) -> Text:
+        text = Text(overflow="fold")
+        for key, label in DETAILS:
+            if text.plain:
+                text.append(" · ", style=DIM)
+            text.append(f"{label} ", style=DIM)
+            text.append(str(self.fields.get(key, "-")))
+        return text
+
+    def get_content_height(self, container, viewport, width) -> int:
+        return max(1, len(self.render().wrap(self.app.console, max(width, 1))))
 
 
 class TaskHeader(Widget):

@@ -20,7 +20,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "bin"))
 import flowy_task_status  # noqa: E402
 import flowy_task_view as tv  # noqa: E402
-from task_header import TaskHeader, header_fields  # noqa: E402
+from task_header import TaskDetails, TaskHeader, detail_fields, header_fields  # noqa: E402
 from theme import FLOWY_THEME, NARROW_COLS, SHARED_CSS  # noqa: E402
 
 PLAN_LINES = 100000
@@ -59,10 +59,13 @@ class TaskPage(App):
         self._closing = False
         self._shown = None
         self.raw = False
+        self.selected = None  # id of the journal row (action) under the cursor
+        self._rows_key = None
         self.stage_now = None  # the stage the page shows now
 
     def compose(self) -> ComposeResult:
         yield TaskHeader({}, id="task-header")
+        yield TaskDetails({}, id="task-details")
         with Horizontal(id="stages"):
             for i, stage in enumerate(tv.STAGES):
                 b = Button(tv.LABELS[stage], id=f"stage-{stage}", compact=True)
@@ -140,17 +143,21 @@ class TaskPage(App):
         with self._lock:
             view = tv.load(self.fdir, self.n)
             fields = header_fields(view)
+            details = detail_fields(view)
             active = tv.active_stage(view)
             shown = self.pinned or active
+            rows = tv.journal(view, shown) if shown and shown != "plan" else []
+            selected = self.selected if any(r["id"] == self.selected for r in rows) else None
             if shown == "plan":
                 text = tv.stage_log(view, "plan", lines=PLAN_LINES)
+            elif self.raw and selected:  # the log of the selected step, with its own missing-log state
+                text = tv.action_log(view, selected)
             else:
                 text = tv.stage_log(view, shown) if shown else "no log yet"
-            rows = tv.journal(view, shown) if shown and shown != "plan" else []
             facts = tv.stage_facts(view, shown) if shown else []
         self._submit_status(view)  # agtermctl may hang: it never delays the page below
         try:
-            self.call_from_thread(self._apply, fields, shown, text, rows, facts)
+            self.call_from_thread(self._apply, fields, shown, text, rows, facts, details)
         except Exception:  # noqa: BLE001 - the app is closing
             pass
 
@@ -177,9 +184,20 @@ class TaskPage(App):
         if final:
             self.status.clear()
 
-    def _apply(self, fields: dict, shown, text: str, rows=(), facts=()) -> None:
+    def on_data_table_row_highlighted(self, event) -> None:
+        key = event.row_key.value if event.row_key is not None else None
+        if key is not None and key != self.selected:
+            self.selected = key
+            if self.raw:
+                self._shown = None
+                self.refresh_now()
+
+    def _apply(self, fields: dict, shown, text: str, rows=(), facts=(), details=None) -> None:
+        if shown != self.stage_now:
+            self.selected = None
         self.stage_now = shown
         self.query_one(TaskHeader).update_fields(fields)
+        self.query_one(TaskDetails).update_fields(details or {})
         for stage in tv.STAGES:
             self.query_one(f"#stage-{stage}", Button).set_class(stage == shown, "-shown")
         line = "  ·  ".join(f"{k} {v}" for k, v in facts)
@@ -188,15 +206,23 @@ class TaskPage(App):
         use_journal = bool(rows) and not self.raw
         table, log = self.query_one("#journal", DataTable), self.query_one("#log", RichLog)
         table.display, log.display = use_journal, not use_journal
-        key = (shown, text, tuple(tuple(r.items()) for r in rows), self.raw)
+        rows_key = (shown, tuple(tuple(r.items()) for r in rows))
+        if rows_key != self._rows_key:  # rebuild only when the rows changed; the cursor stays on its action id
+            self._rows_key = rows_key
+            table.clear(columns=True)
+            table.add_columns("step", "status", "start", "duration", "cost", "outcome", "attempt")
+            for r in rows:
+                table.add_row(*(str(r[k]) for k in ("step", "status", "start", "duration", "cost", "outcome",
+                                                    "attempt")), key=r["id"])
+            ids = [r["id"] for r in rows]
+            if self.selected in ids:
+                table.move_cursor(row=ids.index(self.selected), animate=False)
+            elif ids:
+                self.selected = ids[0]
+        key = (shown, text, self.raw)
         if key == self._shown:
             return
         self._shown = key
-        table.clear(columns=True)
-        table.add_columns("step", "status", "start", "duration", "cost", "outcome", "attempt")
-        for r in rows:
-            table.add_row(*(str(r[k]) for k in ("step", "status", "start", "duration", "cost", "outcome",
-                                                "attempt")))
         log.max_lines = None if shown == "plan" else tv.TAIL  # the plan is shown whole and scrolls
         log.clear()
         for ln in text.splitlines():
