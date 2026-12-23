@@ -110,6 +110,20 @@ class RuntimeTest(unittest.TestCase):
                                    capture_output=True, text=True, timeout=60)
                 self.assertEqual((r.returncode, r.stdout.strip()), (0, want), r.stderr)
 
+    @unittest.skipUnless(HAS_YQ, "yq is required")
+    def test_layout_false_and_null_rejected(self):
+        env = self.env(FLOWY_WS="ws")
+        for value in ("false", "null"):
+            with self.subTest(value=value):
+                fdir, fbin = self.layout_home(value)
+                r = subprocess.run([str(fbin / "flowy"), "ws", "tick.companion_layout"], cwd=self.tmp.name, env=env,
+                                   capture_output=True, text=True, timeout=60)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(f"invalid tick.companion_layout '{value}'", r.stderr)
+                with mock.patch.object(flowy_schedule_inputs, "BIN", fbin):
+                    with self.assertRaises(flowy_schedule_inputs.InputError):
+                        flowy_schedule_inputs.companion_layout(fdir)
+
     def test_doc_review(self):
         stub_bin(self.stubs, ["agtermctl"])
         ann = pathlib.Path(self.tmp.name) / "ann"

@@ -258,7 +258,11 @@ def start_session(fdir, n, held, spec, command, env):
     window = os.environ.get("AGTERM_WINDOW_ID", "")
     record = None
     try:
-        parent = task_session(fdir / "tasks" / n, window, log, flowy_schedule_inputs.companion_layout(fdir))
+        try:
+            layout = flowy_schedule_inputs.companion_layout(fdir)
+        except flowy_schedule_inputs.InputError:
+            layout = "standard"  # no workspace or unreadable setting: the default, nothing to report
+        parent = task_session(fdir / "tasks" / n, window, log, layout)
         nonce = new_launch(folder)
         # parallel actions of one kind share the name: those listed now are never closed by it
         others = [sid for sid, listed in sessions(window).items() if listed == name]
