@@ -298,7 +298,7 @@ def failure(r):
     return r.stderr.strip() or r.stdout.strip() or f"agtermctl exit {r.returncode}"
 
 
-def session_new(name, cwd, command, window):
+def session_new(name, cwd, command, window, parent=None):
     """The id of a new, not selected session running `command`."""
     r = agtermctl(["session", "new", "--no-select", "--name", name, "--cwd", cwd, "--json", "--command", command],
                   window, timeout=20)
@@ -419,3 +419,14 @@ def close_session(folder, session, log):
         write_session(folder, dict(session, closed=True))
     except OSError as exc:
         log(f"session {sid or session['name']} closed, but session.json was not saved: {exc}")
+
+
+# the parent session of the actions of one task
+
+def task_session(task_dir, window, log):
+    """The id of the live parent session of the task, made when there is none; None when it cannot be."""
+    return None
+
+
+def close_task_session(task_dir, log):
+    """Close the parent session of the task unless one of its actions is alive."""
