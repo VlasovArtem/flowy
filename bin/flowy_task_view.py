@@ -7,6 +7,8 @@ import importlib.util
 import json
 import os
 import pathlib
+import subprocess
+import sys
 from dataclasses import dataclass
 
 STAGES = ("plan", "implementation", "validate", "review", "pr-review", "pr-fixes")
@@ -114,7 +116,7 @@ def open_need(view):
     for need in needs if isinstance(needs, list) else []:
         if not isinstance(need, dict) or "answer" in need or need.get("task") is None:
             continue
-        if str(need["task"]) == str(view.n) and str(need["task"]).isdigit():
+        if str(need["task"]) == str(view.n):
             return need
     return None
 
@@ -140,6 +142,17 @@ def cost(view):
     return f"{'~' if approx else ''}${total:.2f}"
 
 
+def _open_entries(flow):
+    """The well-formed entries of flow.open: objects with a string id."""
+    entries = (flow or {}).get("open")
+    return [e for e in entries if isinstance(e, dict) and isinstance(e.get("id"), str)] if isinstance(entries, list) else []
+
+
+def _bad_open(flow):
+    entries = flow.get("open")
+    return entries is not None and (not isinstance(entries, list) or len(_open_entries(flow)) != len(entries))
+
+
 def _text(value):
     return PLACEHOLDER if value is None or value == "" else str(value)
 
@@ -152,12 +165,15 @@ def header(view):
     if not task:
         h["error"] = h["error"] or f"task {view.n} not in state.json"
         return h
+    if flow is not None and _bad_open(flow):
+        h["error"] = h["error"] or "flow.open is malformed"
+        return h
     h["stage"] = _text(task.get("stage"))
     h["attempt"] = _text(task.get("attempt"))
     h["pr"] = f"#{task['pr']}" if task.get("pr") not in (None, "") else PLACEHOLDER
     need = open_need(view)
     if need:
-        h["need"] = f"{need.get('id')}: {need.get('text', '')}"
+        h["need"] = f"{_text(need.get('id'))}: {need.get('text', '')}"
     h["cost"] = cost(view)
     if flow is None:
         h["error"] = h["error"] or "task has no flow"
@@ -186,7 +202,7 @@ def progress(view):
 
 
 def _process_alive(folder):
-    """True while the pid of proc.json exists (a signal 0 only probes; a zombie counts as gone)."""
+    """True while the pid of proc.json lives and is no zombie (a pid probe: this module stays a plain reader)."""
     record = _read_json(folder / "proc.json")
     pid = record.get("pid") if record else None
     if type(pid) is not int or pid <= 1:
@@ -195,23 +211,34 @@ def _process_alive(folder):
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    except OSError:  # EPERM: it exists under another user
+    except OSError:
         return True
-    return True
+    try:
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True,
+                               timeout=2, env=dict(os.environ, LC_ALL="C")).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return bool(state) and not state.startswith("Z")
 
 
 def _ended(folder):
-    return (folder / "exit").exists() or not _process_alive(folder)
+    """`exit` is there, or the wrapper is gone. A claimed action whose wrapper has not written proc.json yet is live."""
+    if (folder / "exit").exists():
+        return True
+    if not (folder / "proc.json").exists():
+        return not (folder / "claim.json").exists()
+    return not _process_alive(folder)
 
 
 def _started(folder):
-    for name in ("claim.json",):
-        try:
-            return (folder / name).stat().st_mtime
-        except OSError:
-            pass
+    """Start time: proc.json started is a text, so claim.json mtime, then the folder's creation time."""
     try:
-        return folder.stat().st_mtime
+        return (folder / "claim.json").stat().st_mtime
+    except OSError:
+        pass
+    try:
+        st = folder.stat()
+        return getattr(st, "st_birthtime", st.st_ctime)
     except OSError:
         return 0.0
 
@@ -219,17 +246,20 @@ def _started(folder):
 def actions(view):
     """Every action folder of the task, in start order, with its page stage."""
     root = view.task_dir / ".run" / "actions"
-    flow_open = {a.get("id"): a for a in (active_flow(view) or {}).get("open", []) if isinstance(a, dict)} \
-        if isinstance((active_flow(view) or {}).get("open"), list) else {}
+    flow = active_flow(view) or {}
+    flow_open = {a["id"]: a for a in _open_entries(flow)}
+    flow_attempt = flow.get("attempt") if isinstance(flow.get("attempt"), int) else 0
     found = []
     try:
         folders = [p for p in root.iterdir() if p.is_dir()]
     except OSError:
         folders = []
     for folder in folders:
-        spec = _read_json(view.task_dir / ".run" / "specs" / f"{folder.name}.json") or flow_open.get(folder.name) or {}
-        kind = spec.get("kind") if isinstance(spec.get("kind"), str) else "unknown"
-        attempt = spec.get("attempt") if isinstance(spec.get("attempt"), int) else 0
+        spec = _read_json(view.task_dir / ".run" / "specs" / f"{folder.name}.json") or {}
+        entry = flow_open.get(folder.name)
+        kind = next((v for v in (spec.get("kind"), (entry or {}).get("kind")) if isinstance(v, str) and v), "unknown")
+        attempt = next((v for v in (spec.get("attempt"), (entry or {}).get("attempt"))
+                        if type(v) is int), flow_attempt if entry else 0)
         found.append(Action(folder.name, kind, attempt, stage_of(kind), _started(folder), folder, _ended(folder)))
     found.sort(key=lambda a: (a.started, a.id))
     seen_pr_fix = set()
@@ -245,8 +275,8 @@ def active_action(view, found=None):
     found = actions(view) if found is None else found
     by_id = {a.id: a for a in found}
     flow = active_flow(view) or {}
-    for entry in flow.get("open", []) if isinstance(flow.get("open"), list) else []:
-        a = by_id.get(entry.get("id")) if isinstance(entry, dict) else None
+    for entry in _open_entries(flow):
+        a = by_id.get(entry["id"])
         if a and not a.ended:
             return a
     return found[-1] if found else None
@@ -264,12 +294,20 @@ def _read_lines(path):
         return None
 
 
-def stage_log(view, stage, lines=TAIL):
-    """The newest `lines` lines of the stage's logs (highest attempt, start order, delimited when several)."""
+def _tail(out, lines):
+    return out[-lines:] if lines > 0 else []
+
+
+def stage_log(view, stage, lines=TAIL, follow=True):
+    """The newest `lines` lines of the stage's logs (highest attempt, start order, delimited when several).
+    Following, the active action's missing log is answered first; `follow=False` prints archived logs as they are."""
     if stage == "plan":
         out = _read_lines(view.task_dir / "0_plan.md")
-        return "\n".join(out[-lines:]) if out is not None else "no log yet"
+        return "\n".join(_tail(out, lines)) if out is not None else "no log yet"
     found = actions(view)
+    current = active_action(view, found)
+    if follow and current is not None and current.stage == stage and not current.log.is_file():
+        return "no log: action ended" if current.ended else "waiting for log"
     mine = [a for a in found if a.stage == stage]
     with_log = [a for a in mine if a.log.is_file()]
     if with_log:
@@ -280,10 +318,7 @@ def stage_log(view, stage, lines=TAIL):
             if len(chosen) > 1:
                 out.append(f"{MARK} {a.kind} {a.id} {MARK}")
             out.extend(_read_lines(a.log) or [])
-        return "\n".join(out[-lines:])
-    current = active_action(view, found)
-    if current is not None and current.stage == stage:
-        return "no log: action ended" if current.ended else "waiting for log"
+        return "\n".join(_tail(out, lines))
     return "no log yet"
 
 
@@ -297,5 +332,5 @@ def once_text(fdir, n, lines=20):
     for stage in STAGES:
         if stage != "plan" and any(a.stage == stage and a.log.is_file() for a in found):
             out.append(f"== {stage} ==")
-            out.append(stage_log(view, stage, lines))
+            out.append(stage_log(view, stage, lines, follow=False))
     return "\n".join(out) + "\n"

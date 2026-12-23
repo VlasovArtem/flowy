@@ -13,12 +13,19 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import flowy_task_view as tv  # noqa: E402
 
 
+def _positive(text):
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return value
+
+
 def parse_args(argv):
     p = argparse.ArgumentParser(prog="flowy-task-view", description="Status page of a flowy task.")
     p.add_argument("feature_dir")
     p.add_argument("n", type=int)
     p.add_argument("--once", action="store_true", help="print the header and the last lines of each stage log, exit")
-    p.add_argument("--lines", type=int, default=20, help="lines per stage log with --once (default 20)")
+    p.add_argument("--lines", type=_positive, default=20, help="lines per stage log with --once (default 20)")
     p.add_argument("--pin", choices=tv.STAGES, help="start with this stage's log pinned")
     return p.parse_args(argv)
 

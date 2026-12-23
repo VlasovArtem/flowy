@@ -312,6 +312,38 @@ class LogTest(Case):
         self.assertEqual(self.snapshot(), before)
 
 
+
+class FindingsTest(Case):
+    def test_claimed_without_proc_is_live(self):
+        aid = real_id(1, "a" * 16)
+        folder = self.action(aid, "check", ended=True)
+        (folder / "exit").unlink()
+        self.flow("check", open_ids=[aid])
+        self.assertIn("waiting for log", self.text("validate"))
+
+    def test_spec_without_kind_falls_back_to_open_entry(self):
+        aid = real_id(2, "a" * 16)
+        folder = self.action(aid, "check", attempt=2)
+        (self.task / ".run" / "specs" / f"{aid}.json").write_text('{"x": 1}')
+        self.state({"attempt": 2, "flow": {"attempt": 2, "step": "check", "open": [{"id": aid, "kind": "check"}]}})
+        a = self.view.actions(self.loaded())[0]
+        self.assertEqual((a.kind, a.attempt, a.stage), ("check", 2, "validate"))
+
+    def test_current_missing_log_beats_older_log(self):
+        old, new = real_id(1, "a" * 16), real_id(2, "b" * 16)
+        self.action(old, "check", attempt=1, started=100, log="OLD\n")
+        self.action(new, "check", attempt=2, started=200, log=None)
+        self.flow("check", attempt=2, open_ids=[new])
+        self.assertEqual(self.text("validate"), "no log: action ended")
+        self.assertIn("OLD", self.view.stage_log(self.loaded(), "validate", 20, follow=False))
+
+    def test_malformed_open_id_does_not_crash(self):
+        self.action(real_id(1, "a" * 16), "check", log="x\n")
+        self.state({"attempt": 1, "flow": {"attempt": 1, "step": "check", "open": [{"id": []}]}})
+        self.assertTrue(self.view.header(self.loaded())["error"])
+        self.view.once_text(self.fdir, 1, 20)
+
+
 class CliTest(Case):
     def run_cli(self, *args):
         r = subprocess.run([sys.executable, str(SCRIPT), *map(str, args)], capture_output=True, text=True, timeout=60)
