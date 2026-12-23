@@ -10,6 +10,7 @@ import os
 import pathlib
 import re
 import shlex
+import shutil
 import signal
 import stat
 import subprocess
@@ -20,10 +21,11 @@ from unittest import mock
 from tests import test_flowy_action as run_tests
 from tests import test_flowy_action_recover as recover_tests
 from tests import test_flowy_events as events
-from tests.helpers import BIN, write, write_exec
+from tests.helpers import BIN, copy_tree, write, write_exec
 
 sys.path.insert(0, str(BIN))
 import flowy_actions  # noqa: E402
+import flowy_events  # noqa: E402
 
 
 def load_launcher():
@@ -130,7 +132,9 @@ elif argv[:1] == ["tree"]:
         print("error: " + os.environ["STUB_WINDOW_ERROR"], file=sys.stderr)
         sys.exit(1)
     print(json.dumps({"result": {"tree": {"workspaces": [
-        {"id": "W", "sessions": [{"id": s["id"], "name": s["name"]} for s in sessions]}]}}}))
+        {"id": "W", "sessions": [{"id": s["id"], "name": s["name"],
+                                                                      "surfaces": [{"kind": "left", "paneID": "P-" + s["id"]}]}
+                                                                     for s in sessions]}]}}}))
 else:
     log()
 '''
@@ -290,6 +294,31 @@ class SessionTest(events.EventCase):
                 [{"id": marker.get("id") or "S-9", "name": marker["name"], "pid": 0}]))
         return folder
 
+    def tui_home(self, layout):
+        """An own flowy home with a workspace `ws` whose tick.companion_layout is `layout` (None: not set); the
+        feature moves into it, so the launcher asks its own `flowy ws`. Returns the engine bin of that home."""
+        home = self.tmp / "fh"
+        flowy_bin = copy_tree(BIN, home / "bin")
+        yaml = f"repo: {self.repo}\n" + (f"tick:\n  companion_layout: {layout}\n" if layout else "")
+        write(home, "workspaces/ws/flowy.yaml", yaml)
+        (home / "docs").mkdir()
+        shutil.copy2(flowy_events.SCHEMA_PATH, home / "docs" / flowy_events.SCHEMA_PATH.name)
+        features = home / "workspaces" / "ws" / "features"
+        features.mkdir()
+        moved = features / self.dir.name
+        shutil.move(str(self.dir), str(moved))
+        self.dir = moved
+        patcher = mock.patch.object(run_tests, "ACTION", str(flowy_bin / "flowy-action"))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return flowy_bin
+
+    def view_command(self, flowy_bin, n="1"):
+        return shlex.join([str(flowy_bin / "flowy-task-view"), str(self.dir), n])
+
+    def parent_calls(self):
+        return [c for c in self.calls("session", "new") if not re.search(r"#\d+\.\d+ ", self.option(c, "--name"))]
+
     # tests
 
     def test_session_command_and_name(self):
@@ -359,6 +388,77 @@ class SessionTest(events.EventCase):
         self.assertEqual(self.task_record(), {"id": "S-1", "name": self.parent_name(), "window": "WIN-1",
                                               "closed": False})
         self.assertEqual([s["name"] for s in self.tree() if "parent" not in s], [self.parent_name()])
+
+    def test_parent_command_is_task_view(self):
+        flowy_bin = self.tui_home("tui")
+        aid = self.new_task("1")
+        env = {"AGTERM_WINDOW_ID": "WIN-1"}
+        self.assert_recorded(self.finish(self.launch("1", aid, self.session_fields(*self.done_steps()), env=env)),
+                             "1", aid, "branch-ready", {})
+        [parent] = self.parent_calls()
+        self.assertEqual(self.option(parent, "--name"), self.parent_name())
+        self.assertIn("--wait", parent["argv"])
+        self.assertEqual(self.option(parent, "--command"), self.view_command(flowy_bin))
+        self.assertEqual(self.task_record(), {"id": "S-1", "name": self.parent_name(), "window": "WIN-1",
+                                              "closed": False, "pane": "P-S-1"})
+        [action] = self.new_calls()
+        self.assertNotIn("--wait", action["argv"])
+        self.assertEqual(self.option(action, "--parent"), "S-1")
+
+    def test_standard_runs_tail(self):
+        self.tui_home("standard")
+        aid = self.new_task("1")
+        self.assert_recorded(self.finish(self.launch("1", aid, self.session_fields(*self.done_steps()))),
+                             "1", aid, "branch-ready", {})
+        [parent] = self.parent_calls()
+        task_dir = self.dir / "tasks" / "1"
+        self.assertEqual(shlex.split(self.option(parent, "--command")),
+                         ["tail", "-n", "+1", "-F", str(task_dir / ".run" / "tick.log")])
+        self.assertNotIn("--wait", parent["argv"])
+        self.assertNotIn("pane", self.task_record())
+        self.assertEqual(self.calls("tree"), [self.calls("tree")[0]] if self.calls("tree") else [])
+
+    def test_two_tasks_own_companions(self):
+        flowy_bin = self.tui_home("tui")
+        first, second = self.new_task("1"), self.new_task("2")
+        for n, aid in (("1", first), ("2", second)):
+            self.assert_recorded(self.finish(self.launch(n, aid, self.session_fields(*self.done_steps()))),
+                                 n, aid, "branch-ready", {})
+        commands = {self.option(c, "--name"): self.option(c, "--command") for c in self.parent_calls()}
+        self.assertEqual(commands, {self.parent_name("1"): self.view_command(flowy_bin, "1"),
+                                    self.parent_name("2"): self.view_command(flowy_bin, "2")})
+        self.assertNotEqual(self.task_record("1")["pane"], self.task_record("2")["pane"])
+        with mock.patch.dict(os.environ, {"STUB_DIR": str(self.stub), "PATH": self.env["PATH"]}):
+            flowy_actions.close_task_session(self.dir / "tasks" / "1", lambda text: None)
+        listed = [s["name"] for s in self.tree() if "parent" not in s]
+        self.assertEqual(listed, [self.parent_name("2")])
+        self.assertIs(self.task_record("1")["closed"], True)
+        self.assertIs(self.task_record("2")["closed"], False)
+
+    def test_no_agterm_no_companion(self):
+        self.tui_home("tui")
+        aid = self.new_task("1")
+        fields = {"argv": self.argv(["append", self.path("ran")], *self.done_steps())}
+        self.assert_recorded(self.finish(self.launch("1", aid, fields)), "1", aid, "branch-ready", {})
+        self.assertEqual(self.path("ran").read_text(), "run\n")
+        self.assertEqual(self.calls(), [])  # no session new, status, info, tree
+        self.assertFalse((self.dir / "tasks" / "1" / ".run" / "task-session.json").exists())
+
+    def test_close_logs_stay(self):
+        self.tui_home("tui")
+        aid = self.new_task("1")
+        run = self.dir / "tasks" / "1" / ".run"
+        run.mkdir(parents=True, exist_ok=True)
+        (run / "tick.log").write_text("earlier line\n")
+        fields = {"agterm": True, "argv": self.printing_argv("kept-out")}
+        self.assert_recorded(self.finish(self.launch("1", aid, fields, env={"STUB_PTY": "1"})), "1", aid,
+                             "branch-ready", {})
+        self.wait_for(self.log_has(self.adir("1", aid), "kept-out"), "kept-out in output.log")
+        with mock.patch.dict(os.environ, {"STUB_DIR": str(self.stub), "PATH": self.env["PATH"]}):
+            flowy_actions.close_task_session(self.dir / "tasks" / "1", lambda text: None)
+        self.assertIs(self.task_record()["closed"], True)
+        self.assertIn("kept-out", (self.adir("1", aid) / "output.log").read_text(errors="replace"))
+        self.assertIn("earlier line", (run / "tick.log").read_text())
 
     def test_parent_reused_across_actions(self):
         aid = self.new_task("1")
