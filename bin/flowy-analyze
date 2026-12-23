@@ -17,6 +17,7 @@ Checks:
     and no listed file is ignored by git and untracked
   - for the same tasks: each unit and integration row of "Tests first" names one test, not a module,
     class, file or folder
+  - for the same tasks: the Kind of each "Tests first" row is unit or integration (red runs any other Kind as a unit test)
   - for the same tasks: the file of each "Tests first" test is in "Files"
   - for open tasks: the analyze.rules of the workspace flowy.yaml (<ws>/features/<feature> -> <ws>/flowy.yaml): a matching row needs its companion row; WARN, or FAIL with level: fail
 """
@@ -387,6 +388,12 @@ def main():
                 (fail if level == "fail" else warn)(f"task {n}: {msg}")
             for e in errors:
                 fail(f"task {n}: {e}")
+            for cells in table(section(text, "Tests first")):
+                kind = cells[3].replace("`", "").strip() if len(cells) > 3 else ""
+                if kind.lower() not in ("unit", "integration"):
+                    test = cells[2].replace("`", "").strip() if len(cells) > 2 else ""
+                    fail(f"task {n}: 'Tests first' row {cells[0]} ({test}) has Kind '{kind}'; "
+                         "only unit or integration is allowed")
             for name in dict.fromkeys(planned_tests(text, "unit") + planned_tests(text, "integration")):
                 if names_no_test(name, rows, root):
                     fail(f"task {n}: 'Tests first' row names no single test: {name}; name one test: "

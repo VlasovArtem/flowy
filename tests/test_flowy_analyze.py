@@ -336,6 +336,75 @@ RAISED: two paths
                 else:
                     self.assertEqual((rc, failed), (0, []), out)
 
+    ROW1 = "| 1 | AC-1 | tests.test_a.T.test_one | unit | s | e |"
+    ROW2 = "| 2 | AC-2 | tests.test_a.T.test_two | unit | s | e |"
+
+    @staticmethod
+    def kind_line(row, test, kind):
+        return (f"FAIL task 1: 'Tests first' row {row} ({test}) has Kind '{kind}'; "
+                "only unit or integration is allowed")
+
+    def fail_lines(self, out):
+        return [x for x in out if x.startswith("FAIL task ")]
+
+    def test_refuses_tests_first_kinds_other_than_unit_or_integration(self):
+        cases = [(k, f"| 1 | AC-1 | tests.test_a.T.test_one | {k} | s | e |")
+                 for k in ("manual", "", "unit test", "integration-only", "unit, integration", "**unit**")]
+        cases.append(("", "| 1 | AC-1 | tests.test_a.T.test_one |"))
+        for kind, row in cases:
+            with self.subTest(kind=kind, row=row):
+                (self.feat / "state.json").unlink(missing_ok=True)
+                write(self.feat, "tasks/1/0_plan.md", TASK.replace(self.ROW1, row))
+                rc, out = self.analyze()
+                self.assertEqual(rc, 1, out)
+                self.assertEqual(self.fail_lines(out),
+                                 [self.kind_line(1, "tests.test_a.T.test_one", kind)], out)
+
+    def test_accepts_unit_and_integration_kinds(self):
+        pairs = [("Integration", "`unit`"), (" UNIT ", "integration"), ("`integration`", "Unit")]
+        for k1, k2 in pairs:
+            with self.subTest(k1=k1, k2=k2):
+                task = TASK.replace(self.ROW1, self.ROW1.replace("| unit |", f"| {k1} |")) \
+                           .replace(self.ROW2, self.ROW2.replace("| unit |", f"| {k2} |"))
+                write(self.feat, "tasks/1/0_plan.md", task)
+                rc, out = self.analyze()
+                self.assertEqual((rc, out), (0, ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"]))
+
+    def test_reports_one_line_per_refused_kind(self):
+        task = TASK.replace(self.ROW1, self.ROW1.replace("| unit |", "| manual |")) \
+                   .replace(self.ROW2, self.ROW2.replace("| unit |", "| doc |"))
+        write(self.feat, "tasks/1/0_plan.md", task)
+        rc, out = self.analyze()
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.fail_lines(out), [
+            self.kind_line(1, "tests.test_a.T.test_one", "manual"),
+            self.kind_line(2, "tests.test_a.T.test_two", "doc")], out)
+        task = TASK.replace("| # | AC | Test | Kind | Scenario | Expected |\n|---|---|---|---|---|---|",
+                            "| # | AC | Test |\n|---|---|---|") \
+                   .replace(self.ROW1, "| 1 | AC-1 | tests.test_a.T.test_one |") \
+                   .replace(self.ROW2, "| 2 | AC-2 | tests.test_a.T.test_two |")
+        write(self.feat, "tasks/1/0_plan.md", task)
+        rc, out = self.analyze()
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.fail_lines(out), [
+            self.kind_line(1, "tests.test_a.T.test_one", ""),
+            self.kind_line(2, "tests.test_a.T.test_two", "")], out)
+
+    def test_kind_of_finished_task_is_not_reported(self):
+        write(self.feat, "tasks/1/0_plan.md", TASK.replace(self.ROW1, self.ROW1.replace("| unit |", "| manual |")))
+        states = {s: {"tasks": {"1": {"stage": s}}} for s in ("merged", "released", "closed", "todo")}
+        states["missing"] = {"tasks": {}}
+        for name, state in states.items():
+            with self.subTest(name):
+                write(self.feat, "state.json", json.dumps(state))
+                rc, out = self.analyze()
+                if name in ("todo", "missing"):
+                    self.assertEqual(rc, 1, out)
+                    self.assertEqual(self.fail_lines(out),
+                                     [self.kind_line(1, "tests.test_a.T.test_one", "manual")], out)
+                else:
+                    self.assertEqual((rc, self.fail_lines(out)), (0, []), out)
+
     def test_analyze_accepts_path_with_space(self):
         write(self.feat, "tasks/1/0_plan.md", TASK.replace("`src/a.py`", "`src/a b.py`"))
         write(self.repo, "src/a b.py", "")
