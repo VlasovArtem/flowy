@@ -9,6 +9,7 @@
 - `flowy-analyze` compares the tests with the Files table, accepts workspace-configured missing-row rules, backtests them on past plans, requires an ADR index row for a new ADR, and refuses `Tests first` rows whose Kind is not `unit` or `integration`.
 - After plan approval a plan of 3 or more tasks is handed to a fresh planning session. Fixes: a need answer is applied under one lock, plan section readers skip fenced headings, `--task` hands an open start or retry request to the pass, and `flow-continue` refuses every terminal stage.
 - README describes both task runners. `docs/runtime.md` records three pilots on real work with their known limits (follow-ups in #528).
+- The tick flow counts fixes, not check rounds (ADR 0047). `tick.max_fixes` in `flowy.yaml` (integer 1 to 10, default 3) sets how many fixes a failed check gets; a targeted recheck is part of its fix, review fixes are not counted and CI fixes are. The flow state key `validation` is replaced by `fixes`, and `max_actions` grows by 6 per unit above 3.
 
 ### Upgrade
 - Restart a running `flowy board` to load the new screens.

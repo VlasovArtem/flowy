@@ -679,8 +679,13 @@ def flow_config(fdir, plan):
         reviewers = flowy_tick_spec.reviewers(level)
     except ValueError as exc:
         raise TickError(str(exc)) from None
-    return {"timeout": FLOW_TIMEOUT, "max_actions": MAX_ACTIONS, "level": level, "checks": checks,
-            "reviewers": reviewers}
+    try:
+        max_fixes = flowy_schedule_inputs.max_fixes(fdir)
+    except flowy_schedule_inputs.InputError as exc:
+        raise TickError(str(exc)) from None
+    max_actions = MAX_ACTIONS + 6 * max(0, max_fixes - 3)
+    return {"timeout": FLOW_TIMEOUT, "max_actions": max_actions, "max_fixes": max_fixes, "level": level,
+            "checks": checks, "reviewers": reviewers}
 
 
 def dependencies(fdir, current, n):

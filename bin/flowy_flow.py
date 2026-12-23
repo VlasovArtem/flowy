@@ -63,7 +63,7 @@ def _validate(task, event, config):
         _require(type(obj["attempt"]) is int and obj["attempt"] >= 0)
     _require(_text(task["step"]) and isinstance(task["open"], list))
     _require(isinstance(task.get("reviewed", False), bool))
-    for key in ("count", "round", "validation"):
+    for key in ("count", "round", "fixes"):
         n = task.get(key, 0)
         _require(type(n) is int and n >= 0)
     _require(all(_text(event[k]) for k in ("v", "type", "id", "action", "ts")))
@@ -75,6 +75,7 @@ def _validate(task, event, config):
             _require(isinstance(failed, list) and failed and all(map(_text, failed)))
     for key in ("max_actions", "timeout"):
         _require(type(config[key]) is int and config[key] > 0)
+    _require(config.get("max_fixes") is None or (type(config["max_fixes"]) is int and 1 <= config["max_fixes"] <= 10))
     for key in ("checks", "reviewers"):
         names = config[key]
         _require(isinstance(names, list) and names and all(map(_text, names)))
@@ -119,6 +120,8 @@ def check(task, config):
         names = config.get(key)
         _named(isinstance(names, list) and names and all(map(_text, names)) and len(set(names)) == len(names),
                f"config.{key}", "not a list of unique names")
+    _named(config.get("max_fixes") is None or (type(config["max_fixes"]) is int and 1 <= config["max_fixes"] <= 10),
+           "config.max_fixes", "not an integer from 1 to 10")
     _named(config.get("level", "standard") in ("fast", "standard", "heavy"), "config.level",
            "not fast, standard or heavy")
     _named(isinstance(task, dict), "task", "not an object")
@@ -168,7 +171,8 @@ def resume(flow, before, attempt, event_id, config):
         task.pop("missing_tests", None)
         task.pop("fail_sigs", None)
         task.pop("repeats", None)
-        task.update(attempt=attempt, open=actions, count=len(actions), validation=0, round=0, retries={})
+        task.pop("validation", None)
+        task.update(attempt=attempt, open=actions, count=len(actions), fixes=0, round=0, retries={})
         return task, deepcopy(actions)
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError("invalid task, event or config structure") from exc
@@ -179,7 +183,8 @@ def _advance(t, event, cfg):
     step, pending = t["step"], t["open"]
     rounds = t.get("round", 0)
     review_limit = 3 if cfg.get("level") == "heavy" else 1
-    validation = t.get("validation", 0)
+    fixes = t.get("fixes", 0)
+    max_fixes = cfg.get("max_fixes") or 3
 
     def stop(reason="unexpected event", state="blocked"):
         t.update(step=state, reason=reason, open=[])
@@ -204,9 +209,6 @@ def _advance(t, event, cfg):
         return emit(dict(kind=kind, **params))
 
     def validate():
-        if validation >= 3:
-            return stop("validation limit", "failed")
-        t["validation"] = validation + 1
         return emit(*(dict(kind="check", name=n) for n in cfg["checks"]))
 
     if event["v"] != "1.1" or any(t[k] != event[k] for k in ("feature", "task", "attempt")):
@@ -357,18 +359,15 @@ def _advance(t, event, cfg):
                 t["repeats"] = []
                 sig = t["fail_sigs"][name]
                 return stop(f"{name} fails the same after a fix: {sig}"[:MAX_TEXT])
-            if validation >= 3:
+            if fixes >= max_fixes:
                 return stop("validation limit", "failed")
+            t["fixes"] = fixes + 1
             if "failures" in t:
                 t["failures"] = []
             if kind == "gate" and data.get("generators"):
                 return one("fix", failures=failures, generators=data["generators"])
             return one("fix", failures=failures)
         if kind == "check":
-            if action.get("targeted"):
-                if validation >= 3:
-                    return stop("validation limit", "failed")
-                t["validation"] = validation + 1
             return one("gate")
         if data["result"] != "GATE-OK":
             return stop("missing GATE-OK")
@@ -438,6 +437,9 @@ def _advance(t, event, cfg):
         return one("ci")
     if pair == ("ci", "ci-failed"):
         t["reviewed"] = True
+        if fixes >= max_fixes:
+            return stop("validation limit", "failed")
+        t["fixes"] = fixes + 1
         return one("fix", source="ci", failures=["ci"])
     if pair == ("final", "final-checked"):
         if data["ok"] is not True:
