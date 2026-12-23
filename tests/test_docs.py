@@ -95,6 +95,19 @@ class DocsTest(unittest.TestCase):
         self.assertIn("`tick`", doc)
         self.assertRegex(doc, r"[Dd]efault[^\n]{0,40}`model`|`model`[^\n]{0,40}default")
 
+        config = CONFIG_DOC.read_text()
+        self.assertIn("max_fixes: 3", config)
+        paragraphs = [p for p in config.split("\n\n") if "tick.max_fixes" in p]
+        self.assertTrue(paragraphs, "docs/config.md does not describe tick.max_fixes")
+        rule = "\n\n".join(paragraphs)
+        for needle in ("1 to 10", "validation limit", "N+1", "targeted recheck", "review fixes", "CI fixes"):
+            self.assertIn(needle, rule)
+        runtime = (ROOT / "docs" / "runtime.md").read_text()
+        self.assertIn("max_fixes", runtime)
+        continued = [p for p in runtime.split("\n\n") if "attempt" in p and "continue" in p.lower()]
+        self.assertTrue(any("`fixes`" in p and "`validation`" not in p for p in continued),
+                        "docs/runtime.md: the continue paragraph names `fixes`, not `validation`")
+
     def test_docs_planning_waits(self):
         text = SKILL.read_text()
         asking = text[text.index("**Asking the developer.**"):text.index("Check `cost.md`")]

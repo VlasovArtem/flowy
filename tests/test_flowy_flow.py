@@ -159,12 +159,12 @@ class FlowTest(unittest.TestCase):
 
     def stopped(self):
         """A blocked flow and the flow as it was before the decision that blocked it."""
-        config = {"timeout": 9, "max_actions": 4, "checks": ["lint"], "reviewers": ["a"]}
+        config = {"timeout": 9, "max_actions": 4, "checks": ["lint"], "reviewers": ["a"], "max_fixes": 5}
         lint = {"kind": "check", "name": "lint", "id": "old.0", "status": "started", "timeout": 1}
         ask = {"kind": "decider", "question": "blocked", "text": "x", "id": "old.1", "status": "pending",
                "timeout": 1}
         before = {"feature": "f", "task": "1", "attempt": 2, "step": "decider", "open": [lint, ask], "count": 7,
-                  "validation": 2, "round": 1, "retries": {"check": 1}, "reviewed": True, "pr": "p",
+                  "fixes": 2, "validation": 2, "round": 1, "retries": {"check": 1}, "reviewed": True, "pr": "p",
                   "findings": [{"id": "F1", "severity": "major"}], "failures": ["lint"], "unresolved": [],
                   "continuation": {"kind": "check", "name": "unit", "id": "keep.0"}, "question": "blocked",
                   "queued": [{"action": {"kind": "check", "id": "keep.1"}, "question": "question", "text": "q"}]}
@@ -181,13 +181,17 @@ class FlowTest(unittest.TestCase):
                 self.assertEqual(args, original)
                 opened = [dict(a, id=f"ev.{i}", status="pending") for i, a in enumerate(before["open"])]
                 self.assertEqual(actions, opened)
-                self.assertEqual(task, dict(before, attempt=3, open=opened, count=2, validation=0, round=0,
-                                            retries={}))
+                kept = {k: v for k, v in before.items() if k != "validation"}
+                self.assertEqual(task, dict(kept, attempt=3, open=opened, count=2, fixes=0, round=0, retries={}))
+                self.assertNotIn("validation", task)
+                self.assertNotIn("max_fixes", task)
+                self.assertEqual(config["max_fixes"], 5)
         with self.subTest("a flow that was not stopped continues from itself"):
             waiting = dict(before, step="waiting", open=[])
             task, actions = resume(waiting, None, 3, "ev", config)
             self.assertEqual(actions, [])
-            self.assertEqual(task, dict(waiting, attempt=3, count=0, validation=0, round=0, retries={}))
+            kept = {k: v for k, v in waiting.items() if k != "validation"}
+            self.assertEqual(task, dict(kept, attempt=3, count=0, fixes=0, round=0, retries={}))
         with self.subTest("an old `before` is ignored when nothing stopped the flow"):
             task, _ = resume(dict(before, step="implement"), dict(before, step="red"), 3, "ev", config)
             self.assertEqual(task["step"], "implement")
@@ -298,29 +302,29 @@ class FlowTest(unittest.TestCase):
 
     SIG = "x.py:N:N: bad"
 
-    def check_task(self, names=("lint",), validation=1, **extra):
+    def check_task(self, names=("lint",), fixes=0, **extra):
         open_ = [{"id": f"c{i}", "kind": "check", "name": n, "status": "pending", "timeout": 9}
                  for i, n in enumerate(names)]
         return {"feature": "f", "task": "1", "attempt": 1, "step": "check", "open": open_, "count": 3,
-                "validation": validation, **extra}
+                "fixes": fixes, **extra}
 
-    def send(self, task, action_id, typ, data, event_id):
+    def send(self, task, action_id, typ, data, event_id, **cfg):
         event = {"v": "1.1", "id": event_id, "feature": "f", "task": "1", "attempt": task["attempt"],
                  "type": typ, "producer": {}, "ts": "now", "action": action_id, "data": data}
-        config = dict(self.CONFIG, checks=["lint", "unit"])
+        config = dict(self.CONFIG, checks=["lint", "unit"], **cfg)
         return decide(task, event, config)
 
-    def fail_check(self, task, name, sig, event_id, action_id=None):
+    def fail_check(self, task, name, sig, event_id, action_id=None, **cfg):
         action_id = action_id or next(a["id"] for a in task["open"] if a.get("name") == name)
         data = {"failed": [name]}
         if sig is not None:
             data["sig"] = sig
-        return self.send(task, action_id, "checks-failed", data, event_id)
+        return self.send(task, action_id, "checks-failed", data, event_id, **cfg)
 
-    def fix_round(self, task, event_id):
+    def fix_round(self, task, event_id, **cfg):
         """The open fix action answered: the checks run again."""
         fix = next(a for a in task["open"] if a["kind"] == "fix")
-        return self.send(task, fix["id"], "fixed", {"unresolved": []}, event_id)
+        return self.send(task, fix["id"], "fixed", {"unresolved": []}, event_id, **cfg)
 
     def assert_repeat_stop(self, task, actions, name, sig=SIG):
         self.assertEqual((task["step"], task["open"], actions), ("blocked", [], []), task)
@@ -362,9 +366,12 @@ class FlowTest(unittest.TestCase):
             task, _ = self.fix_round(task, "e5")
             task, actions = self.fail_check(task, "lint", self.SIG, "e6")
             self.assertEqual([a["kind"] for a in actions], ["fix"], task.get("reason"))
-        with self.subTest("a repeat on the last round stops, not the validation limit"):
-            last = dict(again, validation=3)
+        with self.subTest("a repeat on the last round stops, not the fixes limit"):
+            last = dict(again, fixes=3)
             task, actions = self.fail_check(last, "lint", self.SIG, "e3")
+            self.assert_repeat_stop(task, actions, "lint")
+            first = dict(again, fixes=0)
+            task, actions = self.fail_check(first, "lint", self.SIG, "e3")
             self.assert_repeat_stop(task, actions, "lint")
             task, actions = self.fail_check(last, "lint", "other: N", "e4")
             self.assertEqual((task["step"], task["reason"]), ("failed", "validation limit"))
@@ -373,10 +380,10 @@ class FlowTest(unittest.TestCase):
             self.assertNotIn("fail_sigs", old)
             task, actions = self.fail_check(old, "lint", None, "e1")
             self.assertEqual([a["kind"] for a in actions], ["fix"])
-            task, actions = self.fail_check(self.check_task(validation=3), "lint", None, "e1")
+            task, actions = self.fail_check(self.check_task(fixes=3), "lint", None, "e1")
             self.assertEqual((task["step"], task["reason"]), ("failed", "validation limit"))
         with self.subTest("a gate failure never stops early"):
-            gate = {"feature": "f", "task": "1", "attempt": 1, "step": "gate", "count": 3, "validation": 2,
+            gate = {"feature": "f", "task": "1", "attempt": 1, "step": "gate", "count": 3, "fixes": 2,
                     "fail_sigs": {"lint": self.SIG},
                     "open": [{"id": "g0", "kind": "gate", "status": "pending", "timeout": 9}]}
             task, actions = self.send(gate, "g0", "checks-failed", {"failed": ["lint"], "sig": self.SIG}, "e1")
@@ -413,6 +420,99 @@ class FlowTest(unittest.TestCase):
             task, actions = self.fail_check(task, "lint", long, "e3")
             self.assert_repeat_stop(task, actions, "lint", long)
             self.assertLessEqual(len(task["reason"]), MAX_TEXT)
+
+    def test_max_fixes_limit(self):
+        kinds = lambda actions: [a["kind"] for a in actions]
+        with self.subTest("the third fix is emitted, no fourth"):
+            task, actions = self.fail_check(self.check_task(fixes=2), "lint", None, "e1")
+            self.assertEqual(kinds(actions), ["fix"], task.get("reason"))
+            self.assertEqual(task["fixes"], 3)
+            task, actions = self.fix_round(task, "e2")
+            self.assertEqual([(a["kind"], a["name"]) for a in actions], [("check", "lint")])
+            self.assertEqual(task["fixes"], 3)
+            task, actions = self.fail_check(task, "lint", None, "e3")
+            self.assertEqual((task["step"], task["reason"], task["open"], actions),
+                             ("failed", "validation limit", [], []))
+            self.assertEqual(task["fixes"], 3)
+        with self.subTest("a configured limit of 5 allows five fixes"):
+            task = self.check_task(fixes=0)
+            for n in range(1, 6):
+                task, actions = self.fail_check(task, "lint", None, f"a{n}", max_fixes=5)
+                self.assertEqual((kinds(actions), task["fixes"]), (["fix"], n), task.get("reason"))
+                task, actions = self.fix_round(task, f"b{n}", max_fixes=5)
+            task, actions = self.fail_check(task, "lint", None, "z", max_fixes=5)
+            self.assertEqual((task["step"], task["reason"], actions), ("failed", "validation limit", []))
+            task, actions = self.fail_check(self.check_task(fixes=1), "lint", None, "y", max_fixes=1)
+            self.assertEqual((task["step"], task["reason"], actions), ("failed", "validation limit", []))
+
+    def test_max_fixes_recheck_and_gate(self):
+        kinds = lambda actions: [a["kind"] for a in actions]
+        task, _ = self.fail_check(self.check_task(), "lint", None, "g1")
+        self.assertEqual(task["fixes"], 1)
+        task, actions = self.fix_round(task, "g2")
+        task, actions = self.send(task, task["open"][0]["id"], "checks-passed", {"result": "ok"}, "g3")
+        self.assertEqual((kinds(actions), task["fixes"]), (["gate"], 1))
+        gate_id = task["open"][0]["id"]
+        task, actions = self.send(task, gate_id, "checks-passed", {"result": "GATE-OK"}, "g4")
+        self.assertEqual((kinds(actions), task["fixes"]), (["commit"], 1))
+        gate = {"feature": "f", "task": "1", "attempt": 1, "step": "gate", "count": 3, "fixes": 1,
+                "open": [{"id": "g0", "kind": "gate", "status": "pending", "timeout": 9}]}
+        task, actions = self.send(gate, "g0", "checks-failed", {"failed": ["lint"]}, "g5")
+        self.assertEqual((kinds(actions), task["fixes"]), (["fix"], 2), task.get("reason"))
+        task, actions = self.send(dict(gate, fixes=3), "g0", "checks-failed", {"failed": ["lint"]}, "g6")
+        self.assertEqual((task["step"], task["reason"], task["open"], actions),
+                         ("failed", "validation limit", [], []))
+        self.assertEqual(task["fixes"], 3)
+        task, _ = self.fail_check(self.check_task(), "lint", "a: N", "g7")
+        task, _ = self.fix_round(task, "g8")
+        task, actions = self.fail_check(task, "lint", "b: N", "g9")
+        self.assertEqual((kinds(actions), task["fixes"]), (["fix"], 2), task.get("reason"))
+        late = self.check_task(fixes=3, targeted=True)
+        late["open"][0]["targeted"] = True
+        task, actions = self.fail_check(late, "lint", "b: N", "g10")
+        self.assertEqual((task["step"], task["reason"], actions), ("failed", "validation limit", []))
+
+    def test_max_fixes_stored_flow(self):
+        kinds = lambda actions: [a["kind"] for a in actions]
+        old = self.check_task()
+        del old["fixes"]
+        old["validation"] = 3
+        self.assertNotIn("max_fixes", self.CONFIG)
+        task, actions = self.fail_check(old, "lint", None, "s1")
+        self.assertEqual((kinds(actions), task["fixes"], task["validation"]), (["fix"], 1, 3), task.get("reason"))
+        pending = self.check_task(validation=2)
+        del pending["fixes"]
+        pending["open"][0]["targeted"] = True
+        task, actions = self.send(pending, "c0", "checks-passed", {"result": "ok"}, "s2")
+        self.assertEqual(kinds(actions), ["gate"])
+        self.assertEqual(task.get("fixes", 0), 0)
+        self.assertEqual(task["validation"], 2)
+
+    def test_max_fixes_review_and_ci_fix(self):
+        kinds = lambda actions: [a["kind"] for a in actions]
+        review = {"feature": "f", "task": "1", "attempt": 1, "step": "fix", "count": 3, "fixes": 3, "round": 1,
+                  "open": [{"id": "r0", "kind": "fix", "status": "pending", "timeout": 9,
+                            "issues": [{"id": "m", "severity": "major"}]}]}
+        task, actions = self.send(review, "r0", "fixed", {"unresolved": []}, "r1")
+        self.assertEqual((kinds(actions), task["fixes"]), (["check", "check"], 3), task.get("reason"))
+        unit = next(a["id"] for a in task["open"] if a["name"] == "unit")
+        task, _ = self.send(task, unit, "checks-passed", {"result": "ok"}, "r2")
+        task, actions = self.fail_check(task, "lint", None, "r3")
+        self.assertEqual((task["step"], task["reason"], actions), ("failed", "validation limit", []))
+        self.assertEqual(task["fixes"], 3)
+        ci = {"feature": "f", "task": "1", "attempt": 1, "step": "ci", "count": 3, "fixes": 2, "reviewed": True,
+              "open": [{"id": "ci0", "kind": "ci", "status": "pending", "timeout": 9}]}
+        task, actions = self.send(ci, "ci0", "ci-failed", {"text": "boom"}, "ci1")
+        self.assertEqual(kinds(actions), ["fix"], task.get("reason"))
+        self.assertEqual((actions[0]["source"], task["fixes"]), ("ci", 3))
+        task, actions = self.send(task, actions[0]["id"], "fixed", {"unresolved": ["x"]}, "ci2")
+        self.assertEqual((task["step"], task["reason"], task["fixes"]), ("blocked", "unresolved fix", 3))
+        task, actions = self.send(dict(ci, fixes=3), "ci0", "ci-failed", {"text": "boom"}, "ci3")
+        self.assertEqual((task["step"], task["reason"], task["open"], actions),
+                         ("failed", "validation limit", [], []))
+        self.assertEqual(task["fixes"], 3)
+        task, actions = self.send(dict(ci, fixes=1), "ci0", "ci-failed", {"text": "boom"}, "ci4", max_fixes=1)
+        self.assertEqual((task["step"], task["reason"], actions), ("failed", "validation limit", []))
 
     def test_resume_refusals(self):
         flow, before, config = self.stopped()
