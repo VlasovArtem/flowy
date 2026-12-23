@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.17.0 - 2026-12-23
+
+- The event-driven task coordinator is complete (ADR 0032, ADR 0040, ADR 0043). With `planning.runner: tick`, `flowy tick <feature>` runs the whole queue: a plain pass syncs merges, starts every task whose dependencies are merged up to `planning.max_parallel_tasks` (default 2) and starts a dependent task at once after a merge. Tasks run in separate worktrees at the same time; a repository lock keeps their `worktree` and `branch` steps apart. The default runner stays `model` and both engines are supported.
+- `flowy tick <feature> --pr-round <n>` runs a PR round as part of the task flow, and `flowy-pr-fixer` calls it. Comments on a merged PR become a follow-up task.
+- The board queues task starts and retries, handles closed dependencies and a budget stop (1.5 x `budget_usd`), and the orchestrator reads answers and requests from `state.json` (`flowy-state <F> wait --any`) instead of `flowy-msg`. Actions of a tick task run as companions of one task session.
+- Tick briefs carry the earlier questions and answers of the task. A refused agent result is reported to the agent with the reason and retried, so a question with a bad `k` is no longer dropped. `allow` on a plain question no longer blocks the task.
+- `flowy-analyze` compares the tests with the Files table, accepts workspace-configured missing-row rules, backtests them on past plans, requires an ADR index row for a new ADR, and refuses `Tests first` rows whose Kind is not `unit` or `integration`.
+- After plan approval a plan of 3 or more tasks is handed to a fresh planning session. Fixes: a need answer is applied under one lock, plan section readers skip fenced headings, `--task` hands an open start or retry request to the pass, and `flow-continue` refuses every terminal stage.
+- README describes both task runners. `docs/runtime.md` records three pilots on real work with their known limits (follow-ups in #528).
+
+### Upgrade
+- Restart a running `flowy board` to load the new screens.
+- Optional: set `planning.runner: tick` in `flowy.yaml` to run new tasks with `flowy tick`. Without it nothing changes.
+
 ## 0.16.0 - 2026-12-21
 
 - A feature plan (`1_plan.md`) has three new sections: `## Consumers`, `## Invariants` and `## Complexity`. A `RAISED:` line in `## Complexity` is shown when the plan is approved in chat, and the automation log records the flag.
