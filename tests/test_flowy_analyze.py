@@ -165,7 +165,9 @@ RAISED: two paths
                  "internal/foo/foo_test.go", "internal/foo")
         for name, row in [(name, 1) for name in names] + [("tests.test_a", 2)]:
             with self.subTest(name, row=row):
-                self.assert_one_row_refused(*self.rows_about_tests(task, name, row), name)
+                rc, out, failed = self.rows_about_tests(task, name, row)
+                self.assert_one_row_refused(rc, out, failed, name)
+                self.assertIn("crate::mod::test", failed[0])
         for name in ("x" * 5000, "tests." + "x" * 5000):
             with self.subTest("long name", start=name[:6]):
                 rc, out, failed = self.rows_about_tests(task, name)
@@ -214,6 +216,11 @@ RAISED: two paths
             with self.subTest(name):
                 rc, out, failed = self.rows_about_tests(task, name)
                 self.assertEqual((rc, failed), (0, []), out)
+        rust = task.replace("| `src/a.py` | changed | x |\n", "| `src/a.py` | changed | x |\n| `app/src/m.rs` | new | x |\n")
+        for name in ("app::m::tests::t", "m::t"):
+            with self.subTest("Rust " + name):
+                rc, out, failed = self.rows_about_tests(rust, name)
+                self.assertEqual((rc, failed), (0, []), out)
 
     def test_test_file_not_in_files(self):
         def with_files(*rows):
@@ -234,6 +241,13 @@ RAISED: two paths
 
         not_in_files = ("'Tests first' row tests.test_a.T.test_one is in tests/test_a.py, "
                         "which is not in Files")
+        with self.subTest("rust row without an .rs Files row"):
+            rc, out, failed = check(with_files(), "app::m::tests::t")
+            self.assertEqual(rc, 1, out)
+            self.assertEqual(failed, ["FAIL task 1: 'Tests first' row app::m::tests::t is a Rust test, "
+                                      "and Files has no .rs row"], out)
+            rc, out, failed = check(with_files("app/src/m.rs | new"), "app::m::tests::t")
+            self.assertEqual((rc, failed), (0, []), out)
         with self.subTest("a: file on disk, not in Files"):
             write(self.repo, "tests/test_a.py", "")
             assert_one(*check(with_files(), "tests.test_a.T.test_one"), not_in_files)
