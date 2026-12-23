@@ -36,7 +36,7 @@ def load_launcher():
     return module
 
 AGTERMCTL_STUB = r'''#!/usr/bin/env python3
-import json, os, pathlib, signal, subprocess, sys
+import json, os, pathlib, shlex, signal, subprocess, sys
 root = pathlib.Path(os.environ["STUB_DIR"])
 argv = sys.argv[1:]
 tree = root / "tree.json"
@@ -86,6 +86,9 @@ if argv[:2] == ["session", "new"]:
         save()
         print("{not json")
         sys.exit(0)
+    if "--wait" in argv:  # a parent that runs the task page: its view is the foreground process
+        session["foreground"] = shlex.split(value("--command"))
+        session["commandWait"] = True
     shell = ["/bin/sh", "-c", value("--command")]
     if os.environ.get("STUB_PTY") == "1":  # the command gets a pty as stdin, as in agterm
         shell = [sys.executable, "-c", "import pty,sys; pty.spawn(sys.argv[1:])", *shell]
@@ -133,8 +136,19 @@ elif argv[:1] == ["tree"]:
         sys.exit(1)
     print(json.dumps({"result": {"tree": {"workspaces": [
         {"id": "W", "sessions": [{"id": s["id"], "name": s["name"],
-                                                                      "surfaces": [{"kind": "left", "paneID": "P-" + s["id"]}]}
+                                                                      "surfaces": [{"kind": "left", "paneID": "P-" + s["id"]}],
+                                                                      **{k: s[k] for k in ("foreground", "commandWait") if k in s}}
                                                                      for s in sessions]}]}}}))
+elif argv[:2] == ["session", "restart"]:
+    log()
+    found = [s for s in sessions if s["id"] == value("--target")]
+    if not found or "P-" + found[0]["id"] != value("--pane-id"):
+        print("error: no such pane", file=sys.stderr)
+        sys.exit(1)
+    found[0]["foreground"] = shlex.split(value("--command"))
+    found[0]["commandWait"] = True
+    save()
+    print(json.dumps({"result": {}}))
 else:
     log()
 '''
