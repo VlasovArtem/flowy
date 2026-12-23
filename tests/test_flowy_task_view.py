@@ -1,0 +1,400 @@
+"""bin/flowy_task_view.py and bin/flowy-task-view: the read-only data of a task page (header, stages, logs, --once)."""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from importlib.machinery import SourceFileLoader
+from unittest.mock import patch
+
+from tests.helpers import BIN
+
+SCRIPT = BIN / "flowy-task-view"
+STAGE_NAMES = ("plan", "implementation", "validate", "review", "pr-review", "pr-fixes")
+MARK = "————"
+
+
+def load_module(path=BIN / "flowy_task_view.py", name="flowy_task_view_under_test"):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(pathlib.Path(path).parent))
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.path.pop(0)
+    return mod
+
+
+def load_script(path=SCRIPT, name="flowy_task_view_script"):
+    loader = SourceFileLoader(name, str(path))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    sys.path.insert(0, str(pathlib.Path(path).parent))
+    try:
+        loader.exec_module(mod)
+    finally:
+        sys.path.pop(0)
+    return mod
+
+
+def real_id(attempt, digest, i=0):
+    """The shape of bin/flowy_events.py action_event_id: t<n>-a<attempt>-<16 hex>.<i>."""
+    return f"t1-a{attempt}-{digest}.{i}"
+
+
+class Case(unittest.TestCase):
+    """A temp feature dir with task 1."""
+
+    def setUp(self):
+        self.view = load_module()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = pathlib.Path(tmp.name)
+        self.fdir = self.root / "feat"
+        self.task = self.fdir / "tasks" / "1"
+        self.task.mkdir(parents=True)
+        self.procs = []
+        self.addCleanup(self.reap)
+
+    def reap(self):
+        for p in self.procs:
+            p.kill()
+            p.wait()
+
+    def state(self, task=None, needs=None):
+        base = {"stage": "implementation", "attempt": 1}
+        base.update(task or {})
+        (self.fdir / "state.json").write_text(json.dumps({"feature": "f", "tasks": {"1": base}, "needs": needs or []}))
+
+    def flow(self, step="check", open_ids=(), attempt=1, **extra):
+        flow = {"attempt": attempt, "step": step, "open": [{"id": i} for i in open_ids]}
+        flow.update(extra)
+        self.state({"attempt": attempt, "flow": flow})
+
+    def action(self, aid, kind, attempt=1, started=100, log=None, ended=True):
+        """An action folder; `started` is the mtime of its claim.json (the start order); a live one has a real process."""
+        folder = self.task / ".run" / "actions" / aid
+        folder.mkdir(parents=True)
+        specs = self.task / ".run" / "specs"
+        specs.mkdir(parents=True, exist_ok=True)
+        (specs / f"{aid}.json").write_text(json.dumps({"kind": kind, "attempt": attempt}))
+        claim = folder / "claim.json"
+        claim.write_text("{}")
+        os.utime(claim, (started, started))
+        if log is not None:
+            (folder / "output.log").write_text(log)
+        if ended:
+            (folder / "exit").write_text("0\n")
+        else:
+            actions = load_module(BIN / "flowy_actions.py", "flowy_actions_for_view_test")
+            proc = subprocess.Popen(["sleep", "60"])
+            self.procs.append(proc)
+            (folder / "proc.json").write_text(json.dumps(
+                {"pid": proc.pid, "boot": actions.boot_id(), "started": actions.start_time(proc.pid), "nonce": "n"}))
+        return folder
+
+    def cost(self, *totals):
+        d = self.task / "cost"
+        d.mkdir(parents=True, exist_ok=True)
+        for i, usd in enumerate(totals):
+            (d / f"s{i}.json").write_text(json.dumps(
+                {"step": "implement", "session_id": f"s{i}", "models": {"m": {"input": 10, "output": 5, "usd": usd}}}))
+
+    def snapshot(self):
+        return sorted((str(p), p.stat().st_mtime_ns, p.stat().st_size) for p in self.fdir.rglob("*"))
+
+    def loaded(self):
+        return self.view.load(self.fdir, 1)
+
+    def text(self, stage, lines=200):
+        return self.view.stage_log(self.loaded(), stage, lines)
+
+
+class HeaderTest(Case):
+    def test_header_fields_from_state(self):
+        self.state({"stage": "implementation", "attempt": 2, "pr": 41, "flow": {"attempt": 2, "step": "review"}},
+                   needs=[{"id": "q-1-1", "task": 1, "text": "which db?"}])
+        h = self.view.header(self.loaded())
+        self.assertEqual((h["stage"], h["step"], h["attempt"], h["pr"]), ("implementation", "review", "2", "#41"))
+        self.assertEqual(h["need"], "q-1-1: which db?")
+        self.state({"stage": "implementation", "attempt": 2, "flow": {"attempt": 2, "step": "review"}},
+                   needs=[{"id": "q-2-1", "task": 2, "text": "other task"},
+                          {"id": "q-1-2", "task": 1, "text": "answered", "answer": "x"}])
+        h = self.view.header(self.loaded())
+        self.assertEqual((h["pr"], h["need"]), ("-", "-"))
+
+    def test_cost_sum_and_dash(self):
+        self.state()
+        with self.subTest("no cost dir"):
+            self.assertEqual(self.view.header(self.loaded())["cost"], "-")
+        with self.subTest("two files"):
+            self.cost(1.0, 0.5)
+            self.assertEqual(self.view.header(self.loaded())["cost"], "$1.50")
+        with self.subTest("zero"):
+            shutil.rmtree(self.task / "cost")
+            self.cost(0, 0)
+            self.assertEqual(self.view.header(self.loaded())["cost"], "$0.00")
+
+    def test_cost_malformed_marks_tilde(self):
+        self.state()
+        self.cost(1.0)
+        (self.task / "cost" / "bad.json").write_text("[1, 2]")
+        self.assertEqual(self.view.header(self.loaded())["cost"], "~$1.00")
+        (self.task / "cost" / "bad.json").write_text("{not json")
+        self.assertEqual(self.view.header(self.loaded())["cost"], "~$1.00")
+
+    def test_missing_state_placeholders(self):
+        fields = ("stage", "step", "attempt", "pr", "need", "cost")
+        cases = {"no state.json": None, "invalid json": '{"feature": ', "task without flow": json.dumps(
+            {"feature": "f", "tasks": {"1": {"title": "t"}}, "needs": []})}
+        for name, text in cases.items():
+            with self.subTest(name):
+                state = self.fdir / "state.json"
+                state.unlink(missing_ok=True)
+                if text is not None:
+                    state.write_text(text)
+                h = self.view.header(self.loaded())
+                self.assertEqual({f: h[f] for f in fields}, {f: "-" for f in fields})
+                self.assertIsInstance(h["error"], str)
+                self.assertTrue(h["error"])
+
+
+class StageTest(Case):
+    def test_stage_mapping_table(self):
+        flow_py = load_module(BIN / "flowy_flow.py", "flowy_flow_for_view_test")
+        table = {
+            "implementation": ("branch", "tests", "red", "commit-tests", "implement", "commit"),
+            "validate": ("generate", "check", "gate", "ci", "fix"),
+            "review": ("review", "verify", "decider"),
+            "pr-review": ("ship", "final"),
+            "pr-fixes": ("pr-fix",),
+        }
+        expected = {kind: stage for stage, kinds in table.items() for kind in kinds}
+        self.assertEqual(set(expected), set(flow_py.RESULTS))
+        self.assertEqual(self.view.STAGES, STAGE_NAMES)
+        for kind, stage in expected.items():
+            with self.subTest(kind):
+                self.assertEqual(self.view.stage_of(kind), stage)
+                self.assertEqual(self.view.KIND_STAGE[kind], stage)
+        with self.subTest("unknown kind"):
+            self.assertEqual(self.view.stage_of("mystery"), "mystery")
+        with self.subTest("context"):
+            self.flow("pr-fix", attempt=1)
+            ids = [real_id(1, c * 16, i) for i, c in enumerate("abcde")]
+            self.action(ids[0], "check", started=100, log="c\n")
+            self.action(ids[1], "fix", started=110, log="f\n")  # a fix before any pr-fix
+            self.action(ids[2], "pr-fix", started=200, log="p\n")
+            self.action(ids[3], "fix", started=210, log="g\n")  # after a pr-fix of the same attempt
+            self.action(ids[4], "check", started=220, log="h\n")
+            later = real_id(2, "f" * 16)
+            self.action(later, "fix", attempt=2, started=300, log="n\n")  # a new attempt: no pr-fix yet
+            stages = {a.id: a.stage for a in self.view.actions(self.loaded())}
+            self.assertEqual([stages[i] for i in ids], ["validate", "validate", "pr-fixes", "pr-fixes", "pr-fixes"])
+            self.assertEqual(stages[later], "validate")
+
+
+class LogTest(Case):
+    def test_log_follows_active_action(self):
+        first, second, third = (real_id(1, d * 16) for d in "abc")
+        self.action(first, "implement", started=100, log="impl line\n")
+        self.action(second, "check", started=200, log="check line\n", ended=False)
+        self.flow("check", open_ids=[second])
+        self.assertEqual(self.view.active_stage(self.loaded()), "validate")
+        text = self.text("validate")
+        self.assertIn("check line", text)
+        self.assertNotIn(MARK, text)
+        (self.task / ".run" / "actions" / second / "exit").write_text("0\n")
+        self.action(third, "review", started=300, log="review line\n", ended=False)
+        self.flow("review", open_ids=[third])
+        self.assertEqual(self.view.active_stage(self.loaded()), "review")
+        self.assertIn("review line", self.text("review"))
+
+        steps = {"branch": 0, "tests": 1, "red": 2, "commit-tests": 3, "implement": 4, "commit": 4, "generate": 5,
+                 "check": 6, "gate": 6, "fix": 6, "review": 7, "verify": 7, "decider": 7, "ship": 8, "ci": 9,
+                 "pr-fix": 9, "final": 10}
+        for step, done in steps.items():
+            with self.subTest(step):
+                self.flow(step)
+                self.assertEqual(self.view.progress(self.loaded()), (done, 11))
+        extra = {
+            "start": ({}, (0, 11)),
+            "done": ({}, (11, 11)),
+            "blocked": ({"before": {"step": "check"}}, (6, 11)),
+            "failed": ({"before": {"step": "ship"}}, (8, 11)),
+            "waiting": ({"continuation": {"kind": "review"}}, (7, 11)),
+            "mystery": ({}, None),
+        }
+        for step, (fields, want) in extra.items():
+            with self.subTest(step):
+                self.flow(step, **fields)
+                self.assertEqual(self.view.progress(self.loaded()), want)
+
+    def test_log_wait_bounded(self):
+        ended, live = real_id(1, "a" * 16), real_id(1, "b" * 16)
+        self.action(ended, "check", started=100, log=None, ended=True)
+        self.flow("check", open_ids=[ended])
+        self.assertIn("no log: action ended", self.text("validate"))
+        shutil.rmtree(self.task / ".run")
+        self.action(live, "check", started=100, log=None, ended=False)
+        self.flow("check", open_ids=[live])
+        text = self.text("validate")
+        self.assertIn("waiting for log", text)
+        self.assertNotIn("error", text.lower())
+        self.assertIn("no log yet", self.text("review"))  # a pinned stage without a log
+
+    def test_latest_attempt_log(self):
+        # ids sort the reverse of the start order
+        old = real_id(1, "f" * 16)
+        late_first, late_second = real_id(2, "f" * 16), real_id(2, "0" * 16, 1)
+        self.action(old, "check", attempt=1, started=100, log="A1-old\n")
+        self.action(late_first, "check", attempt=2, started=200, log="A2-first\n")
+        self.action(late_second, "gate", attempt=2, started=300, log="A2-second\n")
+        self.flow("review", attempt=2)
+        text = self.text("validate")
+        self.assertNotIn("A1-old", text)
+        self.assertLess(text.index("A2-first"), text.index("A2-second"))
+
+    def test_combined_logs_delimiters(self):
+        check, fix = real_id(1, "f" * 16), real_id(1, "0" * 16, 1)
+        self.action(check, "check", started=100, log="check out\n")
+        self.action(fix, "fix", started=200, log="fix out\n")
+        self.flow("review")
+        text = self.text("validate")
+        first, second = f"{MARK} check {check} {MARK}", f"{MARK} fix {fix} {MARK}"
+        self.assertIn(first, text)
+        self.assertIn(second, text)
+        self.assertLess(text.index(first), text.index("check out"))
+        self.assertLess(text.index("check out"), text.index(second))
+        self.assertLess(text.index(second), text.index("fix out"))
+
+    def test_log_tail_200_lines(self):
+        a = "".join(f"a-{i:03d}\n" for i in range(1, 151))
+        b = "".join(f"b-{i:03d}\n" for i in range(1, 151))
+        self.action(real_id(1, "f" * 16), "check", started=100, log=a)
+        self.action(real_id(1, "0" * 16, 1), "fix", started=200, log=b)
+        self.flow("review")
+        lines = self.text("validate").splitlines()
+        self.assertEqual(len(lines), 200)
+        self.assertEqual(lines[-1], "b-150")
+        self.assertIn("b-001", lines)
+        self.assertNotIn("a-001", lines)
+
+    def test_view_writes_no_file(self):
+        aid = real_id(1, "a" * 16)
+        self.action(aid, "check", started=100, log="x\ny\n")
+        self.cost(1.0)
+        self.flow("review", open_ids=[aid])
+        before = self.snapshot()
+        view = self.loaded()
+        self.view.header(view)
+        self.view.stage_log(view, "validate")
+        self.view.once_text(self.fdir, 1, 20)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_once_prints_header_and_logs(self):
+        self.action(real_id(1, "a" * 16), "implement", started=100, log="i1\ni2\n")
+        self.action(real_id(1, "b" * 16), "check", started=200, log="c1\nc2\nc3\n")
+        self.state({"stage": "merged", "attempt": 1, "pr": 7, "flow": {"attempt": 1, "step": "done", "open": []}})
+        before = self.snapshot()
+        out = self.view.once_text(self.fdir, 1, lines=20)
+        for key in ("stage", "step", "attempt", "pr", "need", "cost"):
+            self.assertIn(f"{key}: ", out)
+        self.assertIn("== implementation ==", out)
+        self.assertIn("== validate ==", out)
+        self.assertNotIn("== review ==", out)
+        self.assertIn("c3", out)
+        self.assertEqual(self.snapshot(), before)
+
+
+class CliTest(Case):
+    def run_cli(self, *args):
+        r = subprocess.run([sys.executable, str(SCRIPT), *map(str, args)], capture_output=True, text=True, timeout=60)
+        return r.returncode, r.stdout, r.stderr
+
+    def test_once_output_shape(self):
+        self.action(real_id(1, "a" * 16), "implement", started=100, log="i1\ni2\ni3\ni4\n")
+        self.action(real_id(1, "b" * 16), "check", started=200, log="c1\nc2\nc3\nc4\nc5\n")
+        self.state({"stage": "implementation", "attempt": 1, "pr": 41, "flow": {"attempt": 1, "step": "review"}})
+        code, out, _ = self.run_cli(self.fdir, 1, "--once", "--lines", 3)
+        self.assertEqual(code, 0)
+        lines = out.splitlines()
+        self.assertEqual([x.split(":")[0] for x in lines[:6]], ["stage", "step", "attempt", "pr", "need", "cost"])
+        self.assertEqual(lines[0], "stage: implementation")
+        self.assertEqual(lines[3], "pr: #41")
+        at = lines.index("== validate ==")
+        self.assertEqual(lines[at + 1:at + 4], ["c3", "c4", "c5"])
+        at = lines.index("== implementation ==")
+        self.assertEqual(lines[at + 1:at + 4], ["i2", "i3", "i4"])
+
+    def test_once_unknown_task_exit1(self):
+        self.state()
+        with self.subTest("unknown task"):
+            code, _, err = self.run_cli(self.fdir, 9, "--once")
+            self.assertEqual(code, 1)
+            self.assertTrue(err.strip())
+        with self.subTest("partial state"):
+            (self.fdir / "state.json").write_text('{"feature": "f", "tasks": ')
+            code, out, _ = self.run_cli(self.fdir, 1, "--once")
+            self.assertEqual(code, 0)
+            self.assertIn("stage: -", out)
+        with self.subTest("unknown pin"):
+            code, _, err = self.run_cli(self.fdir, 1, "--once", "--pin", "nosuch")
+            self.assertEqual(code, 2)
+            self.assertIn("nosuch", err)
+
+    def test_pin_unknown_stage_exit2(self):
+        script = load_script()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+            script.parse_args(["fdir", "1", "--pin", "bogus"])
+        self.assertEqual(cm.exception.code, 2)
+        for stage in STAGE_NAMES:
+            self.assertIn(stage, err.getvalue())
+
+    def test_page_reexec_without_textual(self):
+        repo = self.root / "repo"
+        (repo / "bin").mkdir(parents=True)
+        (repo / ".venv" / "bin").mkdir(parents=True)
+        for name in ("flowy-task-view", "flowy_task_view.py"):
+            shutil.copy(BIN / name, repo / "bin" / name)
+        venv_python = repo / ".venv" / "bin" / "python"
+        venv_python.write_text("#!/bin/sh\nexit 0\n")  # `import textual` passes in the fake venv
+        venv_python.chmod(0o755)
+        script = load_script(repo / "bin" / "flowy-task-view", "flowy_task_view_script_copy")
+        args = types.SimpleNamespace(feature_dir=str(self.fdir), n=1, once=False, lines=20, pin=None)
+        argv = [str(repo / "bin" / "flowy-task-view"), str(self.fdir), "1"]
+
+        def call():
+            try:
+                return script.run_page(args)
+            except SystemExit as e:
+                return e.code
+
+        env = {k: v for k, v in os.environ.items() if k != "FLOWY_TASK_VIEW_REEXEC"}
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, env, clear=True), patch.dict(sys.modules, {"textual": None}), \
+                patch.object(sys, "argv", argv), patch.object(sys, "executable", "/usr/bin/python3"), \
+                patch("os.execv") as execv, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            call()
+            execv.assert_called_once()
+            path, new_argv = execv.call_args.args
+            self.assertEqual(path, str(venv_python))
+            self.assertEqual(new_argv[1:], argv)
+        with patch.dict(os.environ, {**env, "FLOWY_TASK_VIEW_REEXEC": "1"}, clear=True), \
+                patch.dict(sys.modules, {"textual": None}), patch.object(sys, "argv", argv), \
+                patch.object(sys, "executable", "/usr/bin/python3"), patch("os.execv") as execv, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = call()
+            execv.assert_not_called()
+        self.assertEqual(code, 3)
+        self.assertIn("task page not available", out.getvalue() + err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

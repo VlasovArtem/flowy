@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""flowy-task-view <feature-dir> <n> [--once] [--lines N] [--pin STAGE]. Stub."""
+import sys
+
+
+def run_page(args):
+    return 3
+
+
+def main():
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
