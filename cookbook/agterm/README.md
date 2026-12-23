@@ -48,6 +48,7 @@ These scripts in `bin/` handle agterm sessions and setup.
 - `flowy-state`: records the orchestrator's agterm session and pane for the board.
 - `flowy_notify.py`: when the runtime is `agterm`, `flowy-state` notifies about new Inbox items with `agtermctl notify` through it.
 - `flowy-state-hook.py`: Claude Code PostToolUse/SessionEnd hook; syncs the board after `git push`, `flowy gh pr create` (installed path or bare) or the legacy `gh pr create` and marks the active task stalled on session end. It always exits 0 and makes no model calls.
+- `flowy-stop-guard.py`: Claude Code Stop hook; blocks the end of a turn while the session's bound feature has an open polled need and no `flowy-state ... wait` runs. It compares the need's `to` with `AGTERM_SESSION_ID`, always exits 0 and makes no model calls.
 - `flowy-tick`: sets `agterm: true` in action specs when `flowy runtime` prints `agterm`; raises a task's question as a board need without the caller's agterm session, so the need has no asker session to message.
 - `flowy_tick_spec.py`: writes that `agterm` key into the action spec.
 - `flowy_schedule.py`: the pure scheduling rules (which tasks may start, which requests end); the agterm runtime sets the cap.

@@ -164,6 +164,11 @@ class FlowySetupTest(unittest.TestCase):
         self.assertEqual(src.count('add_hook("UserPromptSubmit", None, f"python3 -I {fl}/bin/flowy-fresh-guard.py"'), 1)
         self.assertIn('check("fresh-guard hook", "flowy-fresh-guard.py" in cmds', src)
 
+    def test_stop_guard_hook_registered(self):
+        src = (BIN / "flowy-setup.py").read_text()
+        self.assertEqual(src.count('add_hook("Stop", None, f"python3 -I {fl}/bin/flowy-stop-guard.py"'), 1)
+        self.assertIn('check("stop-guard hook", "flowy-stop-guard.py" in cmds', src)
+
     def test_fresh_guard_hook_init_idempotent_and_doctor(self):
         import contextlib, io, json, os, pathlib, tempfile, types
         from unittest.mock import patch
