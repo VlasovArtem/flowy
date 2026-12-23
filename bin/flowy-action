@@ -17,7 +17,7 @@ The spec is a JSON object, written by the caller outside .run/actions: either `a
 `effort`, `brief` (a file) and `allow` (claude only); both take `cwd`, `grace` (0-600 s), `role`, `name` and `agterm` (bool: run the
 agent in an agterm session, as a child when the session cannot be made).
 `_wrap` is internal: it leads the process group of the agent."""
-import errno, hashlib, json, os, pathlib, re, secrets, signal, stat, subprocess, sys, threading, time, uuid
+import errno, fcntl, hashlib, json, os, pathlib, pty, re, secrets, select, signal, stat, subprocess, sys, termios, threading, time, tty, uuid
 
 sys.dont_write_bytecode = True
 BIN = pathlib.Path(__file__).resolve().parent
@@ -30,7 +30,7 @@ from flowy_actions import (ActionError, action_dir, action_folders, boot_id, cla
                            write_atomic, write_session)
 
 ADAPTERS = BIN.parent / "adapters" / "agents"
-COMMON_KEYS = {"cwd", "grace", "role", "name", "agterm"}
+COMMON_KEYS = {"cwd", "grace", "role", "name", "agterm", "kind", "attempt"}
 PROVIDER_KEYS = {"provider", "model", "effort", "brief", "allow"}
 NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,60}")
 POLL = 0.02 if os.environ.get("FLOWY_TEST") == "1" else 0.2  # tests only: a finished command is seen sooner
@@ -65,6 +65,10 @@ def load_spec(path):
         need(key not in spec or isinstance(spec[key], str) and NAME_RE.fullmatch(spec[key]),
              f"{key}: use 1-60 of A-Za-z0-9._-")
     need(isinstance(spec.setdefault("agterm", False), bool), "agterm: not a boolean")
+    need("kind" not in spec or isinstance(spec["kind"], str) and NAME_RE.fullmatch(spec["kind"]),
+         "kind: use 1-60 of A-Za-z0-9._-")
+    need("attempt" not in spec or type(spec["attempt"]) is int and spec["attempt"] >= 0,
+         "attempt: not an integer of 0 or more")
     cwd = spec.setdefault("cwd", os.getcwd())
     need(isinstance(cwd, str) and os.path.isdir(cwd), "cwd: not a directory")
     spec["cwd"] = os.path.realpath(cwd)
@@ -315,6 +319,173 @@ def fifo_wait():
         return float(READY_WAIT)
 
 
+def _copy_winsize(src, dst):
+    try:
+        fcntl.ioctl(dst, termios.TIOCSWINSZ, fcntl.ioctl(src, termios.TIOCGWINSZ, b"\0" * 8))
+    except OSError:
+        pass
+
+
+class RelayProc(subprocess.Popen):
+    """The command on a pty; `wait` returns after the relay copied the last output."""
+    relay_thread = None
+
+    def wait(self, timeout=None):
+        code = super().wait(timeout)
+        if self.relay_thread is not None:
+            self.relay_thread.join(STOP_WAIT)
+        return code
+
+
+def open_log(path):
+    """The output.log as a regular file, appended; a FIFO, a link, a directory or anything else raises OSError and
+    never blocks."""
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NONBLOCK | os.O_NOFOLLOW, 0o644)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file")
+        return os.fdopen(fd, "ab")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+RESTORE = []  # terminal restorers of the relay, run on every exit path (also before the forced kill)
+
+
+def restore_terminal():
+    while RESTORE:
+        saved = RESTORE.pop()
+        try:
+            termios.tcsetattr(0, termios.TCSANOW, saved)
+        except (termios.error, OSError):
+            pass
+
+
+def relay(command, log_path, on_error):
+    """Run `command` on a new pty (it keeps a TTY) and relay its output to fd 1 and `log_path`; returns the Popen.
+    The command stays in our process group. `on_error(text)` gets the reason when the log cannot be opened; the
+    command then runs as without the capture."""
+    try:
+        log = open_log(log_path)
+    except OSError as exc:
+        on_error(f"{pathlib.Path(log_path).name}: {exc}")
+        return subprocess.Popen(command)
+    try:
+        master, slave = pty.openpty()
+    except OSError as exc:
+        log.close()
+        on_error(f"output.log: no pty: {exc}")
+        return subprocess.Popen(command)
+    _copy_winsize(0, slave)
+    try:
+        proc = RelayProc(command, stdin=slave, stdout=slave, stderr=slave)
+    except BaseException:
+        os.close(master)
+        os.close(slave)
+        log.close()
+        raise
+    os.close(slave)
+    os.set_blocking(master, False)
+    signal.signal(signal.SIGWINCH, lambda *_: _copy_winsize(0, master))
+    try:
+        saved = termios.tcgetattr(0)
+        tty.setraw(0, termios.TCSANOW)
+        RESTORE.append(saved)
+    except (termios.error, OSError):
+        pass
+
+    def keys(data):
+        """The raw outer terminal gives a byte for Ctrl-C; the slave has no foreground group, so deliver the signal
+        of a cooked command ourselves. A raw application (ISIG off) gets the key as it is."""
+        try:
+            attrs = termios.tcgetattr(master)
+        except (termios.error, OSError):
+            return data
+        if not attrs[3] & termios.ISIG:
+            return data
+        table = {attrs[6][termios.VINTR]: signal.SIGINT, attrs[6][termios.VQUIT]: signal.SIGQUIT}
+        out = bytearray()
+        for byte in data:
+            sig = table.get(bytes([byte]))
+            if sig is None:
+                out.append(byte)
+            elif proc.poll() is None:
+                try:
+                    os.kill(proc.pid, sig)
+                except OSError:
+                    pass
+        return bytes(out)
+
+    def pump():
+        reading, pending = True, b""
+        try:
+            while True:
+                want = [master] + ([0] if reading and len(pending) < 65536 else [])
+                try:
+                    ready, writable, _ = select.select(want, [master] if pending else [], [])
+                except (OSError, ValueError):
+                    return
+                if master in ready:
+                    try:
+                        data = os.read(master, 65536)
+                    except BlockingIOError:
+                        data = None
+                    except OSError:
+                        return  # EIO: the command and its children closed the slave
+                    if data == b"":
+                        return
+                    if data:
+                        view = data
+                        try:
+                            while view:
+                                view = view[os.write(1, view):]
+                        except OSError:
+                            pass
+                        try:
+                            log.write(data)
+                            log.flush()
+                        except (OSError, ValueError):
+                            pass
+                if reading and 0 in ready:
+                    try:
+                        data = os.read(0, 65536)
+                    except OSError:
+                        data = b""
+                    if not data:
+                        reading = False
+                    else:
+                        pending += keys(data)
+                if pending and master in writable:
+                    try:
+                        pending = pending[os.write(master, pending):]
+                    except BlockingIOError:
+                        pass
+                    except OSError:
+                        pending = b""
+        finally:
+            restore_terminal()
+            try:
+                os.close(master)
+            except OSError:
+                pass
+            log.close()
+
+    thread = threading.Thread(target=pump, daemon=True)
+    thread.start()
+    proc.relay_thread = thread
+    return proc
+
+
+def wrap_log(folder, text):
+    """One line in the tick.log of the task; the folder is <task>/.run/actions/<id>."""
+    try:
+        with open(folder.parent.parent / "tick.log", "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} flowy-action: {flowy_events.one_line(text)}\n")
+    except OSError:
+        pass
+
+
 def wrap(folder, nonce, command):
     """Lead the group: open the FIFO, record who we are, wait for `go <nonce>`, run the command, stay until the
     launcher closes the FIFO or the group is told to stop."""
@@ -345,7 +516,10 @@ def wrap(folder, nonce, command):
         foreground()
     waiter = None
     try:
-        child = subprocess.Popen(command)  # the stdin of the wrapper: a pty, or /dev/null for a child launch
+        if os.isatty(0):  # an agterm session: the command runs on a pty, its output is relayed and kept
+            child = relay(command, folder / "output.log", lambda text: wrap_log(folder, text))
+        else:
+            child = subprocess.Popen(command)  # /dev/null for a child launch, which writes output.log itself
     except (OSError, ValueError) as exc:
         print(f"flowy-action: cannot start: {exc}", file=sys.stderr, flush=True)
         write_atomic(folder / "exit", "127\n")
@@ -387,6 +561,7 @@ def stop_own_group(waiter):
     signal_group(os.getpgrp(), signal.SIGTERM)
     if waiter:
         waiter.join(STOP_WAIT)
+    restore_terminal()  # before the kill takes the pump with it
     signal_group(os.getpgrp(), signal.SIGKILL)
 
 
