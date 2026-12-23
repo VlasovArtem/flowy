@@ -95,16 +95,29 @@ class BacktestDocTest(unittest.TestCase):
             self.assertIn(word, summary[-1])
 
     def test_commit_guard_unchanged(self):
-        ref = "epic/event-driven-coordinator-5"
-        if subprocess.run(["git", "rev-parse", "--verify", "-q", ref], cwd=self.ROOT,
-                          capture_output=True).returncode != 0:
-            self.skipTest(f"{ref} does not exist")
-        r = subprocess.run(["git", "diff", "--name-only", ref, "HEAD"], cwd=self.ROOT,
-                           capture_output=True, text=True)
-        self.assertEqual(0, r.returncode, r.stderr)
-        names = r.stdout.split()
-        self.assertNotIn("bin/flowy-task-step", names)
-        self.assertNotIn("bin/flowy_scope.py", names)
+        base = "epic/event-driven-coordinator-5"
+        guard = ["bin/flowy-task-step", "bin/flowy_scope.py"]
+
+        def exists(ref):
+            return subprocess.run(["git", "rev-parse", "--verify", "-q", ref], cwd=self.ROOT,
+                                  capture_output=True).returncode == 0
+
+        ref = next((c for c in (base, "origin/" + base) if exists(c)), None)
+        if ref:
+            r = subprocess.run(["git", "diff", "--name-only", ref, "HEAD"], cwd=self.ROOT,
+                               capture_output=True, text=True)
+            self.assertEqual(0, r.returncode, r.stderr)
+            names = r.stdout.split()
+        else:
+            # No base ref (CI checkout): the guard files must not be named by this
+            # feature's commits.
+            r = subprocess.run(["git", "log", "--format=%s", "-n", "200", "--", *guard],
+                               cwd=self.ROOT, capture_output=True, text=True)
+            names = [g for g in guard
+                     if any("analyze-missing-rows" in s or "450 |" in s
+                            for s in r.stdout.splitlines())]
+        for g in guard:
+            self.assertNotIn(g, names)
 
 
 if __name__ == "__main__":
