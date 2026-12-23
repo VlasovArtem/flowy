@@ -513,7 +513,10 @@ def restart_view(task_dir, window, log, tree):
             entry = next((s for s in tree if isinstance(s, dict) and s.get("id") == record["id"]), None)
             if entry is None:
                 return
-            foreground = entry.get("foreground")
+            # the recorded pane id is stable while panes swap: read the foreground of the surface that holds it
+            surface = next((x for x in entry.get("surfaces") or [] if isinstance(x, dict) and x.get("paneID") == record["pane"]), None)
+            field = "foreground" if surface is None or surface.get("kind") == "left" else "splitForeground"
+            foreground = entry.get(field)
             tokens = foreground if isinstance(foreground, list) else [foreground] if isinstance(foreground, str) else []
             if any(isinstance(t, str) and t.rstrip("/").rsplit("/", 1)[-1] == "flowy-task-view" for t in tokens):
                 return
@@ -525,9 +528,10 @@ def restart_view(task_dir, window, log, tree):
             if count > MAX_VIEW_RESTARTS:
                 return
             if count == MAX_VIEW_RESTARTS:
+                write_atomic(path, str(MAX_VIEW_RESTARTS + 1))  # the marker first: a failed write must not repeat the line
                 log("view restarts exhausted")
-                write_atomic(path, str(MAX_VIEW_RESTARTS + 1))
                 return
+            write_atomic(path, str(count + 1))  # reserve the attempt before the call; no call when it cannot be kept
             own = record.get("window") if isinstance(record.get("window"), str) else window
             try:
                 r = agtermctl(["session", "restart", "--target", record["id"], "--pane-id", record["pane"],
@@ -535,7 +539,6 @@ def restart_view(task_dir, window, log, tree):
                 error = failure(r) if r.returncode else None
             except OSError as exc:
                 error = str(exc)
-            write_atomic(path, str(count + 1))
             log(f"view restart failed ({count + 1}/{MAX_VIEW_RESTARTS}): {error}" if error
                 else f"view restarted ({count + 1}/{MAX_VIEW_RESTARTS})")
     except (OSError, ActionError) as exc:
@@ -575,6 +578,10 @@ def task_session(task_dir, window, log, layout="standard"):
                 else:
                     if pane is None:
                         log("no pane id of the task session")
+            try:  # a new parent starts a fresh view: its restarts are counted anew
+                (task_dir / ".run" / VIEW_RESTARTS).unlink(missing_ok=True)
+            except OSError as exc:
+                log(f"view restart counter not reset: {exc}")
             write_atomic(task_dir / ".run" / TASK_SESSION,
                          json.dumps({"id": sid, "name": name, "window": window, "closed": False,
                                      **({"pane": pane} if pane else {}),

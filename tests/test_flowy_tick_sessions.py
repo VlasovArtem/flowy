@@ -292,6 +292,45 @@ class TickSessionTest(Fixture, unittest.TestCase):
             self.assertEqual(len(self.calls("session", "new")), before)
         self.assertEqual(len(self.parents()), 1)
 
+    def test_swapped_panes_follow_recorded_pane(self):
+        self.layout("tui")
+        self.start("agterm")
+        record = self.parent_record()
+        other = {"kind": "left", "paneID": "P-other"}
+        # the page now lives in the right pane: its command is in splitForeground
+        self.set_tree(foreground=["zsh"], commandWait=True, splitForeground=self.view_argv(),
+                      surfaces=[other, {"kind": "right", "paneID": record["pane"]}])
+        self.tick()
+        self.assertEqual(self.restarts(), [], self.tick_log())
+        self.set_tree(splitForeground=None)  # now that page died
+        self.tick()
+        self.assertEqual(len(self.restarts()), 1, self.tick_log())
+
+    def test_exhausted_counter_does_not_call_when_unwritable(self):
+        self.layout("tui")
+        self.start("agterm")
+        (self.task / ".run" / "view-restarts").mkdir()
+        self.kill_view()
+        for _ in range(3):
+            self.tick()
+        self.assertEqual(self.restarts(), [], self.tick_log())
+
+    def test_new_parent_resets_restart_counter(self):
+        sys.path.insert(0, str(self.fh / "bin"))
+        import flowy_actions
+        (self.task / ".run").mkdir(parents=True, exist_ok=True)
+        counter = self.task / ".run" / "view-restarts"
+        counter.write_text("4")
+        sid = "S-new"
+        orig = (flowy_actions.session_new, flowy_actions.pane_id)
+        flowy_actions.session_new = lambda *a, **k: sid
+        flowy_actions.pane_id = lambda *a, **k: "P-" + sid
+        try:
+            self.assertEqual(flowy_actions.task_session(self.task, "", lambda m: None, "tui"), sid)
+        finally:
+            flowy_actions.session_new, flowy_actions.pane_id = orig
+        self.assertFalse(counter.exists())
+
     def test_blocked_flow_keeps_parent(self):
         self.layout("tui")
         self.start("agterm")
