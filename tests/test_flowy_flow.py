@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
+import flowy_events
 from flowy_events import MAX_TEXT
 from flowy_flow import decide, resume
 
@@ -66,6 +67,16 @@ class FlowTest(unittest.TestCase):
                                ("final-checked", "ok", "boolean")):
             self.assertIn(key, rules[typ]["required"])
             self.assertEqual(rules[typ]["properties"][key]["type"], kind)
+        sample = next(c["event"] for c in CASES if c["event"]["type"] == "checks-failed")
+        with self.subTest("sig of checks-failed"):
+            for data in ({"failed": ["lint"]}, {"failed": ["lint"], "sig": "x.py:N: bad"},
+                         {"failed": ["lint"], "sig": "s" * 200}):
+                flowy_events.check_schema(dict(sample, data=data), schema, schema, "")
+            for sig in (["a"], 5, "", "s" * 201, "a\x01b", "abc\n"):
+                with self.assertRaises(flowy_events.EventError, msg=repr(sig)) as caught:
+                    flowy_events.check_schema(dict(sample, data={"failed": ["lint"], "sig": sig}),
+                                              schema, schema, "")
+                self.assertEqual(caught.exception.field, "data.sig")
 
     def replay(self, group):
         cases = [c for c in CASES if c["group"] == group]
@@ -275,6 +286,133 @@ class FlowTest(unittest.TestCase):
         task, actions = self.feed(task, "red-invalid", same, "e9")
         self.assertEqual(task["step"], "tests", task.get("reason"))
         self.assertEqual([a["kind"] for a in actions], ["tests"])
+
+    def test_resume_drops_fail_sigs(self):
+        flow, before, config = self.stopped()
+        extra = {"fail_sigs": {"lint": "x.py:N: bad"}, "repeats": ["lint"]}
+        task, _ = resume(dict(flow, **extra), dict(before, **extra), 3, "ev", config)
+        self.assertNotIn("fail_sigs", task)
+        self.assertNotIn("repeats", task)
+        task, _ = resume(dict(before, step="waiting", open=[], **extra), None, 3, "ev", config)
+        self.assertNotIn("fail_sigs", task)
+
+    SIG = "x.py:N:N: bad"
+
+    def check_task(self, names=("lint",), validation=1, **extra):
+        open_ = [{"id": f"c{i}", "kind": "check", "name": n, "status": "pending", "timeout": 9}
+                 for i, n in enumerate(names)]
+        return {"feature": "f", "task": "1", "attempt": 1, "step": "check", "open": open_, "count": 3,
+                "validation": validation, **extra}
+
+    def send(self, task, action_id, typ, data, event_id):
+        event = {"v": "1.1", "id": event_id, "feature": "f", "task": "1", "attempt": task["attempt"],
+                 "type": typ, "producer": {}, "ts": "now", "action": action_id, "data": data}
+        config = dict(self.CONFIG, checks=["lint", "unit"])
+        return decide(task, event, config)
+
+    def fail_check(self, task, name, sig, event_id, action_id=None):
+        action_id = action_id or next(a["id"] for a in task["open"] if a.get("name") == name)
+        data = {"failed": [name]}
+        if sig is not None:
+            data["sig"] = sig
+        return self.send(task, action_id, "checks-failed", data, event_id)
+
+    def fix_round(self, task, event_id):
+        """The open fix action answered: the checks run again."""
+        fix = next(a for a in task["open"] if a["kind"] == "fix")
+        return self.send(task, fix["id"], "fixed", {"unresolved": []}, event_id)
+
+    def assert_repeat_stop(self, task, actions, name, sig=SIG):
+        self.assertEqual((task["step"], task["open"], actions), ("blocked", [], []), task)
+        self.assertEqual(task["reason"], f"{name} fails the same after a fix: {sig}")
+
+    def test_check_repeat_blocks(self):
+        task, actions = self.fail_check(self.check_task(), "lint", self.SIG, "e1")
+        self.assertEqual([a["kind"] for a in actions], ["fix"])
+        self.assertEqual(task["fail_sigs"], {"lint": self.SIG})
+        task, actions = self.fix_round(task, "e2")
+        self.assertEqual([(a["kind"], a["name"]) for a in actions], [("check", "lint")])
+        task, actions = self.fail_check(task, "lint", self.SIG, "e3")
+        self.assert_repeat_stop(task, actions, "lint")
+        self.assertLessEqual(len(task["reason"]), MAX_TEXT)
+
+    def test_check_signature_rules(self):
+        first, _ = self.fail_check(self.check_task(), "lint", self.SIG, "e1")
+        again, _ = self.fix_round(first, "e2")
+        with self.subTest("a different signature"):
+            task, actions = self.fail_check(again, "lint", "other: N", "e3")
+            self.assertEqual([a["kind"] for a in actions], ["fix"], task.get("reason"))
+            self.assertEqual(task["fail_sigs"], {"lint": "other: N"})
+        with self.subTest("no signature: the entry is removed"):
+            task, actions = self.fail_check(again, "lint", None, "e3")
+            self.assertEqual([a["kind"] for a in actions], ["fix"], task.get("reason"))
+            self.assertNotIn("lint", task.get("fail_sigs", {}))
+            task, _ = self.fix_round(task, "e4")
+            task, actions = self.fail_check(task, "lint", self.SIG, "e5")
+            self.assertEqual([a["kind"] for a in actions], ["fix"], task.get("reason"))
+        with self.subTest("the stored signature is absent"):
+            task, actions = self.fail_check(self.check_task(), "lint", self.SIG, "e3")
+            self.assertEqual([a["kind"] for a in actions], ["fix"])
+        with self.subTest("a pass between clears the entry"):
+            task, actions = self.send(again, again["open"][0]["id"], "checks-passed", {"result": "ok"}, "e3")
+            self.assertNotIn("lint", task.get("fail_sigs", {}))
+            self.assertEqual([a["kind"] for a in actions], ["gate"])
+            task, actions = self.send(task, task["open"][0]["id"], "checks-failed", {"failed": ["lint"]}, "e4")
+            self.assertEqual([a["kind"] for a in actions], ["fix"], task.get("reason"))
+            task, _ = self.fix_round(task, "e5")
+            task, actions = self.fail_check(task, "lint", self.SIG, "e6")
+            self.assertEqual([a["kind"] for a in actions], ["fix"], task.get("reason"))
+        with self.subTest("a repeat on the last round stops, not the validation limit"):
+            last = dict(again, validation=3)
+            task, actions = self.fail_check(last, "lint", self.SIG, "e3")
+            self.assert_repeat_stop(task, actions, "lint")
+            task, actions = self.fail_check(last, "lint", "other: N", "e4")
+            self.assertEqual((task["step"], task["reason"]), ("failed", "validation limit"))
+        with self.subTest("a stored flow without signatures behaves as before"):
+            old = self.check_task()
+            self.assertNotIn("fail_sigs", old)
+            task, actions = self.fail_check(old, "lint", None, "e1")
+            self.assertEqual([a["kind"] for a in actions], ["fix"])
+            task, actions = self.fail_check(self.check_task(validation=3), "lint", None, "e1")
+            self.assertEqual((task["step"], task["reason"]), ("failed", "validation limit"))
+        with self.subTest("a gate failure never stops early"):
+            gate = {"feature": "f", "task": "1", "attempt": 1, "step": "gate", "count": 3, "validation": 2,
+                    "fail_sigs": {"lint": self.SIG},
+                    "open": [{"id": "g0", "kind": "gate", "status": "pending", "timeout": 9}]}
+            task, actions = self.send(gate, "g0", "checks-failed", {"failed": ["lint"], "sig": self.SIG}, "e1")
+            self.assertEqual([a["kind"] for a in actions], ["fix"], task.get("reason"))
+        with self.subTest("parallel checks: only the repeating one stops, after both reported"):
+            for order in (("lint", "unit"), ("unit", "lint")):
+                for repeat_first in (False, True):
+                    with self.subTest(order=order, repeat_first=repeat_first):
+                        task = self.check_task(("lint", "unit"))
+                        task, _ = self.fail_check(task, order[0], f"{order[0]}: N", "p1")
+                        task, actions = self.fail_check(task, order[1], f"{order[1]}: N", "p2")
+                        self.assertEqual([a["kind"] for a in actions], ["fix"], task.get("reason"))
+                        task, actions = self.fix_round(task, "p3")
+                        self.assertEqual(sorted(a["name"] for a in actions), ["lint", "unit"])
+                        repeated, changed = order if repeat_first else order[::-1]
+                        task, actions = self.fail_check(task, repeated, f"{repeated}: N", "p4")
+                        self.assertEqual((task["step"], actions), ("check", []), task.get("reason"))
+                        task, actions = self.fail_check(task, changed, "changed: N", "p5")
+                        self.assert_repeat_stop(task, actions, repeated, f"{repeated}: N")
+        with self.subTest("a repeat survives an early return until the sibling passes"):
+            task = self.check_task(("lint", "unit"))
+            task, _ = self.fail_check(task, "lint", "lint: N", "q1")
+            task, _ = self.fail_check(task, "unit", "unit: N", "q2")
+            task, _ = self.fix_round(task, "q3")
+            task, actions = self.fail_check(task, "lint", "lint: N", "q4")
+            self.assertEqual((task["step"], actions), ("check", []))
+            unit = next(a["id"] for a in task["open"] if a.get("name") == "unit")
+            task, actions = self.send(task, unit, "checks-passed", {"result": "ok"}, "q5")
+            self.assert_repeat_stop(task, actions, "lint", "lint: N")
+        with self.subTest("a long signature still fits the reason"):
+            long = "s" * 200
+            task, _ = self.fail_check(self.check_task(), "lint", long, "e1")
+            task, _ = self.fix_round(task, "e2")
+            task, actions = self.fail_check(task, "lint", long, "e3")
+            self.assert_repeat_stop(task, actions, "lint", long)
+            self.assertLessEqual(len(task["reason"]), MAX_TEXT)
 
     def test_resume_refusals(self):
         flow, before, config = self.stopped()

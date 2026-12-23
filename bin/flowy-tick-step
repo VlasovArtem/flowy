@@ -40,6 +40,23 @@ def one_line(text):
     return " ".join(_CONTROL.sub(" ", str(text)).split())
 
 
+def failure_signature(out):
+    """The first non-blank line after the FAIL: header, digits as N; "" when there is none."""
+    for line in out.splitlines()[1:]:
+        if not line.strip():
+            continue
+        if line.startswith("FAIL:"):
+            return ""
+        line = re.sub(r"\d+", "N", flowy_events.CONTROL_RE.sub(" ", line))
+        line = " ".join(line.split())[:200]
+        try:
+            flowy_events.check_string(line, "sig")
+        except flowy_events.EventError:
+            return ""  # the event would be refused (a credential look-alike): send no signature
+        return line
+    return ""
+
+
 def clean(value):
     if isinstance(value, str):
         return one_line(value)[:flowy_events.MAX_TEXT]
@@ -350,9 +367,11 @@ class Step:
             kind, summary = "fix", f"address review comments (round {pr_round.get('round')})"
         return self.commit_step(kind, self.front.get("scope", ""), summary)
 
-    def flowy_run(self, check, *packages):
-        """(passed, output) of one flowy-run check in the worktree."""
+    def flowy_run(self, check, *packages, empty_fails=False):
+        """(passed, output) of one flowy-run check in the worktree; empty_fails: a crash with no output is a failure."""
         r = run([HERE / "flowy-run", check, *packages], self.worktree)
+        if empty_fails and r.returncode and not r.stdout.strip():
+            return False, ""
         if r.returncode == 0 and r.stdout.startswith("PASS:"):
             return True, r.stdout
         if r.returncode and r.stdout.startswith(f"FAIL: {check} (exit "):
@@ -388,10 +407,14 @@ class Step:
     def check(self):
         if not self.name:
             raise Failure("check needs --name")
-        passed, out = self.flowy_run(self.name)
+        passed, out = self.flowy_run(self.name, empty_fails=True)
         if passed:
             return "checks-passed", {"result": out}
-        return "checks-failed", {"failed": [self.name]}
+        data = {"failed": [self.name]}
+        sig = failure_signature(out)
+        if sig:
+            data["sig"] = sig
+        return "checks-failed", data
 
     def gate(self):
         r = self.in_worktree("gate")
