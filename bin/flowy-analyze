@@ -11,6 +11,7 @@ Checks:
   - each tasks/<n>/0_plan.md: frontmatter (task, branch, base, review), ACs covered in Goal,
     every covered AC has a row in "Tests first", at most 300 lines
   - each row of "Files": `changed` files exist in the repo, `new` files do not exist yet
+  - for open tasks: a new numbered ADR (<adr dir>/NNNN-*.md) needs a Files row for <adr dir>/README.md when that index exists
   - for tasks not merged, released or closed (state.json): "Files" has rows, each one literal file path,
     and no listed file is ignored by git and untracked
   - for the same tasks: each unit and integration row of "Tests first" names one test, not a module,
@@ -199,6 +200,35 @@ def test_file_finding(name, files, root):
     return None
 
 
+ADR_FILE = re.compile(r"^\d{4}-[^/]*\.md$")
+HERE = pathlib.Path(__file__).resolve().parent
+_ADR_DIRS = {}
+
+
+def adr_dir(root):
+    """The ADR folder (relative to root) as `flowy-adr dir` resolves it, else None. Cached per root."""
+    if root is None:
+        return None
+    if root not in _ADR_DIRS:
+        r = subprocess.run([str(HERE / "flowy-adr"), "dir"], cwd=root, capture_output=True, text=True)
+        out = r.stdout.strip()
+        _ADR_DIRS[root] = out if r.returncode == 0 and out and out != "none in repo" else None
+    return _ADR_DIRS[root]
+
+
+def adr_index_findings(rows, root):
+    """[(needed path, message)] for each new numbered ADR in rows when the ADR index is not in rows."""
+    d = adr_dir(root)
+    if d is None or not (root / d / "README.md").is_file():
+        return []
+    index = f"{d}/README.md"
+    if index in rows:
+        return []
+    return [(index, f"{path} is a new ADR but {index} (the ADR index) is not in Files")
+            for path, kind in rows.items()
+            if "new" in kind and path.rpartition("/")[0] == d and ADR_FILE.match(path.rpartition("/")[2])]
+
+
 def main():
     if len(sys.argv) != 2:
         print(__doc__.strip())
@@ -306,6 +336,9 @@ def main():
                 warn(f"task {n}: {f} is marked new but already exists")
             elif "change" in kind and not exists:
                 fail(f"task {n}: {f} is marked changed but does not exist in the repo")
+        if is_open and root:
+            for _need, msg in adr_index_findings(rows, root):
+                fail(f"task {n}: {msg}")
     for a in spec_acs:
         if a not in covered:
             fail(f"{a}: covered by no task plan (Goal)")

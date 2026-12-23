@@ -284,6 +284,47 @@ RAISED: two paths
             with self.subTest("l: finished task", stage=stage):
                 assert_clean(*check(with_files(), "tests.test_a.T.test_one", stage))
 
+    def adr_task(self, row, extra=""):
+        return TASK.replace("| `src/a.py` | changed | x |\n", "| `src/a.py` | changed | x |\n" + row + "\n" + extra)
+
+    def test_new_adr_needs_index(self):
+        write(self.repo, "docs/adr/README.md", "")
+        write(self.feat, "tasks/1/0_plan.md", self.adr_task("| `docs/adr/0007-x.md` | new | x |"))
+        rc, out = self.analyze()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAIL task 1: docs/adr/0007-x.md is a new ADR but docs/adr/README.md "
+                      "(the ADR index) is not in Files", out)
+        write(self.feat, "tasks/1/0_plan.md",
+              self.adr_task("| `docs/adr/0007-x.md` | new | x |", "| `docs/adr/README.md` | changed | x |\n"))
+        rc, out = self.analyze()
+        self.assertEqual((rc, out), (0, ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"]))
+
+    def test_adr_index_rule_silent_cases(self):
+        adr = "| `docs/adr/0007-x.md` | new | x |"
+        cases = {
+            "a: index row present": (adr, "| `docs/adr/README.md` | changed | x |\n", ["docs/adr/README.md"], None),
+            "b: no index in the repo": (adr, "", ["docs/adr/0001-y.md"], None),
+            "c: no ADR folder": (adr, "", [], None),
+            "d: row is changed": ("| `docs/adr/0007-x.md` | changed | x |", "",
+                                  ["docs/adr/README.md", "docs/adr/0007-x.md"], None),
+            "e: not a numbered ADR": ("| `docs/adr/template.md` | new | x |",
+                                      "| `docs/adr/README.md` | new | x |\n", ["docs/adr/0001-y.md"], None),
+            "f: merged task": (adr, "", ["docs/adr/README.md"], "merged"),
+        }
+        for name, (row, extra, files, stage) in cases.items():
+            with self.subTest(name):
+                for f in ("docs/adr/README.md", "docs/adr/0001-y.md", "docs/adr/0007-x.md"):
+                    (self.repo / f).unlink(missing_ok=True)
+                for f in files:
+                    write(self.repo, f, "")
+                (self.feat / "state.json").unlink(missing_ok=True)
+                if stage:
+                    write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": stage}}}))
+                write(self.feat, "tasks/1/0_plan.md", self.adr_task(row, extra))
+                rc, out = self.analyze()
+                self.assertEqual(rc, 0, out)
+                self.assertFalse([line for line in out if "the ADR index" in line], out)
+
     def test_module_row_of_finished_task_is_not_reported(self):
         task = self.module_row_repo()
         for stage in ("merged", "released", "closed", "todo"):
