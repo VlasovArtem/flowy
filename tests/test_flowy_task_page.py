@@ -1,0 +1,250 @@
+"""tui/task_page.py: the Textual page of one task (read-only), driven with App.run_test (ADR 0035: no sleeps)."""
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from tests.board_case import BoardCase
+from tests.helpers import BIN, ROOT
+
+sys.path.insert(0, str(ROOT / "tui"))
+sys.path.insert(0, str(BIN))
+try:
+    from textual.widgets import Button, Input, TextArea
+    from task_header import TaskHeader
+    from task_page import TaskPage
+except ImportError:
+    TaskPage = None
+import flowy_task_view as tv  # noqa: E402
+
+STAGE_IDS = ("plan", "implementation", "validate", "review", "pr-review", "pr-fixes")
+
+
+def log_text(app):
+    return "\n".join(strip.text for strip in app.query_one("#log").lines)
+
+
+def header_text(app):
+    return app.query_one("#task-header", TaskHeader).render().plain
+
+
+def button(app, stage):
+    return app.query_one(f"#stage-{stage}", Button)
+
+
+def active_stages(app):
+    return [s for s in STAGE_IDS if button(app, s).has_class("-active")]
+
+
+@unittest.skipIf(TaskPage is None, "textual is not installed")
+class TaskPageTest(BoardCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.fdir = pathlib.Path(tmp.name) / "feat"
+        self.task = self.fdir / "tasks" / "1"
+        (self.task / ".run" / "actions").mkdir(parents=True)
+        (self.task / ".run" / "specs").mkdir()
+        env = {k: v for k, v in os.environ.items() if k not in ("AGTERM_SESSION_ID", "TERM_PROGRAM")}
+        patcher = mock.patch.dict(os.environ, env, clear=True)  # no agtermctl call, no escape on the real tty
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.flow("implement")
+
+    def flow(self, step, pr=None, need=None):
+        task = {"stage": "implementation", "attempt": 1, "flow": {"attempt": 1, "step": step, "open": []}}
+        if pr:
+            task["pr"] = pr
+        needs = [{"id": "q-1-1", "task": 1, "text": need}] if need else []
+        (self.fdir / "state.json").write_text(json.dumps({"feature": "f", "tasks": {"1": task}, "needs": needs}))
+
+    def action(self, i, kind, started, text):
+        aid = f"t1-a1-{i:016x}.0"
+        folder = self.task / ".run" / "actions" / aid
+        folder.mkdir(parents=True)
+        (self.task / ".run" / "specs" / f"{aid}.json").write_text(json.dumps({"kind": kind, "attempt": 1}))
+        claim = folder / "claim.json"
+        claim.write_text("{}")
+        os.utime(claim, (started, started))
+        (folder / "output.log").write_text(text)
+        (folder / "exit").write_text("0\n")
+
+    def snapshot(self):
+        return sorted((str(p), p.stat().st_mtime_ns, p.stat().st_size) for p in self.fdir.rglob("*"))
+
+    async def settle(self, pilot):
+        await pilot.pause()
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+
+    async def refresh(self, pilot):
+        pilot.app.refresh_now()
+        await self.settle(pilot)
+
+    def page(self, **kw):
+        kw.setdefault("interval", 3600)  # tests refresh by hand
+        return TaskPage(self.fdir, 1, **kw)
+
+    def two_stages(self):
+        self.action(1, "implement", 100, "impl line 1\nimpl line 2\n")
+        self.action(2, "check", 200, "check line 1\ncheck line 2\n")
+        self.flow("check")
+
+    async def test_buttons_and_keys(self):
+        self.two_stages()
+        async with self.page().run_test(size=(120, 40)) as pilot:
+            app = pilot.app
+            await self.settle(pilot)
+            buttons = [b for b in app.query(Button) if b.id and b.id.startswith("stage-")]
+            self.assertEqual([b.id for b in buttons], [f"stage-{s}" for s in STAGE_IDS])
+            self.assertEqual([str(b.label) for b in buttons],
+                             ["Plan", "Implementation", "Validate", "Review", "PR review", "PR fixes"])
+            self.assertEqual(active_stages(app), ["validate"])
+            await pilot.press("4")  # the stage keys follow the button order (AC-27): 4 is Review
+            await self.settle(pilot)
+            self.assertEqual(active_stages(app), ["review"])
+            self.assertEqual(app.pinned, "review")
+            await pilot.press("0")
+            await self.settle(pilot)
+            self.assertEqual(active_stages(app), ["validate"])
+            self.assertIsNone(app.pinned)
+
+    async def test_pin_holds_stage(self):
+        self.two_stages()
+        async with self.page().run_test(size=(120, 40)) as pilot:
+            app = pilot.app
+            await self.settle(pilot)
+            await pilot.press("2")
+            await self.settle(pilot)
+            self.assertIn("impl line 2", log_text(app))
+            self.action(3, "review", 300, "review line 1\n")
+            self.flow("review")
+            await self.refresh(pilot)
+            self.assertEqual(app.pinned, "implementation")
+            self.assertIn("impl line 2", log_text(app))
+            self.assertNotIn("review line 1", log_text(app))
+            self.assertIn("review", header_text(app))
+
+    async def test_button_click_pins(self):
+        self.two_stages()
+        self.action(3, "review", 300, "review line 1\n")
+        self.flow("review")
+        async with self.page().run_test(size=(120, 40)) as pilot:
+            app = pilot.app
+            await self.settle(pilot)
+            self.assertIn("review line 1", log_text(app))
+            await pilot.click("#stage-validate")
+            await self.settle(pilot)
+            self.assertEqual(app.pinned, "validate")
+            self.assertIn("check line 2", log_text(app))
+            self.assertNotIn("review line 1", log_text(app))
+
+    async def test_log_follows_active_action(self):
+        self.action(1, "implement", 100, "impl line 1\nimpl line 2\n")
+        async with self.page().run_test(size=(120, 40)) as pilot:
+            app = pilot.app
+            await self.settle(pilot)
+            self.assertIn("impl line 2", log_text(app))
+            self.action(2, "check", 200, "check line 1\ncheck line 2\n")
+            self.flow("check")
+            await self.refresh(pilot)
+            self.assertIsNone(app.pinned)
+            self.assertEqual(active_stages(app), ["validate"])
+            self.assertIn("check line 2", log_text(app))
+            self.assertNotIn("impl line", log_text(app))  # cleared on the switch (AC-24)
+
+    async def test_plan_tab_readonly(self):
+        plan = self.task / "0_plan.md"
+        plan.write_text("# Task 1\nthe plan text\n")
+        before = plan.stat().st_mtime_ns
+        self.two_stages()
+        async with self.page().run_test(size=(120, 40)) as pilot:
+            app = pilot.app
+            await self.settle(pilot)
+            await pilot.press("1")
+            await self.settle(pilot)
+            self.assertEqual(app.pinned, "plan")
+            self.assertIn("the plan text", log_text(app))
+            self.assertEqual(len(app.query(Input)) + len(app.query(TextArea)), 0)
+            await pilot.press("a", "b", "enter")
+            await self.settle(pilot)
+            self.assertNotIn("ab", log_text(app))
+        self.assertEqual(plan.stat().st_mtime_ns, before)
+        self.assertEqual(plan.read_text(), "# Task 1\nthe plan text\n")
+
+    async def test_narrow_layout_stacks(self):
+        self.two_stages()
+        self.flow("check", pr=7, need="which db?")
+        expected = tv.header(tv.load(self.fdir, 1))
+        async with self.page().run_test(size=(120, 40)) as pilot:
+            await self.settle(pilot)
+            wide = pilot.app.query_one("#task-header", TaskHeader).fields
+            self.assertEqual({k: wide[k] for k in expected if k != "error"},
+                             {k: expected[k] for k in expected if k != "error"})
+            self.assertFalse(pilot.app.has_class("-narrow"))
+            self.assertEqual(header_text(pilot.app).count("\n"), 0)
+        async with self.page().run_test(size=(60, 30)) as pilot:
+            app = pilot.app
+            await self.settle(pilot)
+            self.assertTrue(app.has_class("-narrow"))
+            lines = header_text(app).splitlines()
+            self.assertEqual(len(lines), 2)
+            for part in ("implementation", "check", "q-1-1"):
+                self.assertIn(part, lines[0])
+            for part in ("#7", expected["cost"]):
+                self.assertIn(part, lines[1])
+            self.assertEqual(app.query_one("#task-header", TaskHeader).fields["pr"], "#7")
+            regions = [button(app, s).region for s in STAGE_IDS]
+            self.assertEqual({r.x for r in regions}, {regions[0].x})
+            self.assertEqual([r.y for r in regions], sorted({r.y for r in regions}))
+
+    async def test_resize_switches(self):
+        self.two_stages()
+        async with self.page().run_test(size=(120, 40)) as pilot:
+            app = pilot.app
+            await self.settle(pilot)
+            fields = dict(app.query_one("#task-header", TaskHeader).fields)
+            self.assertFalse(app.has_class("-narrow"))
+            await pilot.resize_terminal(60, 30)
+            await self.settle(pilot)
+            self.assertTrue(app.has_class("-narrow"))
+            self.assertEqual(len(header_text(app).splitlines()), 2)
+            await pilot.resize_terminal(120, 40)
+            await self.settle(pilot)
+            self.assertFalse(app.has_class("-narrow"))
+            self.assertEqual(len(header_text(app).splitlines()), 1)
+            self.assertEqual(app.query_one("#task-header", TaskHeader).fields, fields)
+
+    async def test_view_writes_no_file(self):
+        self.two_stages()
+        (self.task / "0_plan.md").write_text("plan\n")
+        before = self.snapshot()
+        async with self.page().run_test(size=(120, 40)) as pilot:
+            app = pilot.app
+            await self.settle(pilot)
+            self.assertIn("check line 2", log_text(app))  # the page ran
+            for key in ("2", "1", "0", "f", "3"):
+                await pilot.press(key)
+                await self.refresh(pilot)
+            await pilot.click("#stage-review")
+            await self.refresh(pilot)
+        self.assertEqual(self.snapshot(), before)
+
+    async def test_unknown_key_ignored(self):
+        self.two_stages()
+        async with self.page().run_test(size=(120, 40)) as pilot:
+            app = pilot.app
+            await self.settle(pilot)
+            self.assertEqual(active_stages(app), ["validate"])
+            await pilot.press("x", "9")
+            await self.settle(pilot)
+            self.assertIsNone(app.pinned)
+            self.assertEqual(active_stages(app), ["validate"])
+            self.assertIn("check line 2", log_text(app))
+
+
+if __name__ == "__main__":
+    unittest.main()
