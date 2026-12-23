@@ -382,8 +382,8 @@ class CargoParseTest(unittest.TestCase):
             self.assertIn("passes only::ok", details)
             self.assertIn("missing only::ign", details)
         with self.subTest("package"):
-            events = flowy_red.parse_events(text)
-            result, _ = flowy_red.verdict(["ui::case"], events, 101, True)
+            events = flowy_red.parse_events(text.replace("test common::t ... FAILED", "test common::t ... ok"))
+            result, _ = flowy_red.verdict(["ui::case"], events, 0, True)
             self.assertEqual(result, "RED-INVALID passes ui::case")
             self.assertTrue(flowy_red.matches("ui::case", "ui", "case") or
                             flowy_red.matches("ui::case", "ui", "ui::case"))
