@@ -342,6 +342,31 @@ class StepTest(Fixture, unittest.TestCase):
             self.script(run_lint=("FAIL: lint (exit 1, 2s) full log: /p/lint.log\nx.py:1:1: bad", 1))
             kind, data = self.result("check", "--name", "lint")
             self.assertEqual((kind, data["failed"]), ("checks-failed", ["lint"]))
+            self.assertEqual(data["sig"], "x.py:N:N: bad")
+        header = "FAIL: lint (exit 1, 2s) full log: /p/lint.log"
+        for name, out, sig in (
+                ("check FAIL blank lines before the text", f"{header}\n\n  \nx.py:12 bad   7", "x.py:N bad N"),
+                ("check FAIL header only", header, None),
+                ("check FAIL a second FAIL header only", f"{header}\nFAIL: unit (exit 1, 2s)", None),
+                ("check FAIL header, FAIL:, text", f"{header}\nFAIL:\ntext", None),
+                ("check FAIL ANSI", f"{header}\n\x1b[31mboom 12", "ANSI"),
+                ("check FAIL long line", f"{header}\n" + "w" * 300, "w" * 200)):
+            with self.subTest(name):
+                self.script(run_lint=(out, 1))
+                kind, data = self.result("check", "--name", "lint")
+                self.assertEqual((kind, data["failed"]), ("checks-failed", ["lint"]))
+                if sig is None:
+                    self.assertNotIn("sig", data)
+                elif sig == "ANSI":
+                    self.assertNotIn("\x1b", data["sig"])
+                    self.assertTrue(data["sig"].endswith("boom N"), data["sig"])
+                else:
+                    self.assertEqual(data["sig"], sig)
+        with self.subTest("gate never sends sig"):
+            self.script(gate=("GATE-BLOCKED lint\nlint: no result 5", 1))
+            kind, data = self.result("gate")
+            self.assertEqual(kind, "checks-failed")
+            self.assertNotIn("sig", data)
         with self.subTest("generate"):
             self.script(run_gen=("PASS: gen (1s, 0 files dirty after generate)", 0))
             self.assertEqual(self.result("generate")[0], "generated")
