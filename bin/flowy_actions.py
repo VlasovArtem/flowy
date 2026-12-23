@@ -478,6 +478,70 @@ def read_task_session(task_dir):
     return None, f"{TASK_SESSION} unusable: no session id"
 
 
+def view_command(task_dir):
+    """The argv of the task page that runs in the parent session."""
+    return [str(pathlib.Path(__file__).resolve().parent / "flowy-task-view"), str(task_dir.parents[1]), task_dir.name]
+
+
+def tree_sessions(window):
+    """The raw session dicts of `tree` in the window; OSError when it cannot be read."""
+    r = agtermctl(["tree", "--json"], window)
+    if r.returncode and "no such window" in failure(r):
+        return []
+    if r.returncode:
+        raise OSError(failure(r))
+    try:
+        return [s for ws in json.loads(r.stdout)["result"]["tree"]["workspaces"] for s in ws["sessions"]]
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        raise OSError("unexpected answer of tree") from None
+
+
+VIEW_RESTARTS = "view-restarts"
+MAX_VIEW_RESTARTS = 3
+
+
+def restart_view(task_dir, window, log, tree):
+    """Restart the task page of a live parent whose view process died, at most 3 times per task.
+    `tree`: the raw session dicts of the parent's window."""
+    try:
+        with task_lock(task_dir):
+            record, reason = read_task_session(task_dir)
+            if reason:
+                log(reason)
+            if not record or record.get("closed") or not isinstance(record.get("pane"), str):
+                return
+            entry = next((s for s in tree if isinstance(s, dict) and s.get("id") == record["id"]), None)
+            if entry is None:
+                return
+            foreground = entry.get("foreground")
+            tokens = foreground if isinstance(foreground, list) else [foreground] if isinstance(foreground, str) else []
+            if any(isinstance(t, str) and t.rstrip("/").rsplit("/", 1)[-1] == "flowy-task-view" for t in tokens):
+                return
+            path = task_dir / ".run" / VIEW_RESTARTS
+            try:
+                count = int(path.read_text().strip())
+            except (OSError, ValueError):
+                count = 0
+            if count > MAX_VIEW_RESTARTS:
+                return
+            if count == MAX_VIEW_RESTARTS:
+                log("view restarts exhausted")
+                write_atomic(path, str(MAX_VIEW_RESTARTS + 1))
+                return
+            own = record.get("window") if isinstance(record.get("window"), str) else window
+            try:
+                r = agtermctl(["session", "restart", "--target", record["id"], "--pane-id", record["pane"],
+                               "--command", shlex.join(view_command(task_dir))], own)
+                error = failure(r) if r.returncode else None
+            except OSError as exc:
+                error = str(exc)
+            write_atomic(path, str(count + 1))
+            log(f"view restart failed ({count + 1}/{MAX_VIEW_RESTARTS}): {error}" if error
+                else f"view restarted ({count + 1}/{MAX_VIEW_RESTARTS})")
+    except (OSError, ActionError) as exc:
+        log(f"view not restarted: {exc}")
+
+
 def task_session(task_dir, window, log, layout="standard"):
     """The id of the live parent session of the task, made when there is none; None when it cannot be.
     Layout `tui` runs the task page in it (ADR 0045); `standard` tails tick.log."""
@@ -498,8 +562,7 @@ def task_session(task_dir, window, log, layout="standard"):
             name = re.sub(r"[^A-Za-z0-9._# -]", "-", f"{task_dir.parents[1].name}#{task_dir.name}")
             tui = layout == "tui"
             if tui:
-                command = shlex.join([str(pathlib.Path(__file__).resolve().parent / "flowy-task-view"),
-                                      str(task_dir.parents[1]), task_dir.name])
+                command = shlex.join(view_command(task_dir))
             else:
                 command = shlex.join(["tail", "-n", "+1", "-F", str(task_dir / ".run" / "tick.log")])
             sid = session_new(name, str(task_dir), command, window, wait=tui)
