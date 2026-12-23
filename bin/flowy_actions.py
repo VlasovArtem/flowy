@@ -302,8 +302,8 @@ class SessionRefused(OSError):
     """agtermctl answered with a clean non-zero exit: no session was made."""
 
 
-def session_new(name, cwd, command, window, parent=None):
-    """The id of a new, not selected session running `command`."""
+def session_new(name, cwd, command, window, parent=None, wait=False):
+    """The id of a new, not selected session running `command`; with `wait` it stays open after the command ends."""
     r = agtermctl(["session", "new", "--no-select", *(["--parent", parent] if parent else []), "--name", name,
                    "--cwd", cwd, "--json", "--command", command], window, timeout=20)
     if r.returncode:
@@ -461,8 +461,9 @@ def read_task_session(task_dir):
     return None, f"{TASK_SESSION} unusable: no session id"
 
 
-def task_session(task_dir, window, log):
-    """The id of the live parent session of the task, made when there is none; None when it cannot be."""
+def task_session(task_dir, window, log, layout="standard"):
+    """The id of the live parent session of the task, made when there is none; None when it cannot be.
+    Layout `tui` runs the task page in it (ADR 0045); `standard` tails tick.log."""
     try:
         with task_lock(task_dir):
             record, reason = read_task_session(task_dir)
