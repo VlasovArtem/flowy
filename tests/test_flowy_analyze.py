@@ -102,6 +102,27 @@ RAISED: two paths
                          "AC-3: covered by no task plan (Goal)"):
             self.assertIn(f"FAIL {expected}", out)
 
+    def test_plan_base_differs_from_state_warns(self):
+        for state_base, feature_branch, warns in (("epic/x", None, True), ("epic/x", "epic/x", False),
+                                                  ("main", None, False)):
+            with self.subTest(state_base=state_base, feature_branch=feature_branch):
+                state = {"tasks": {"1": {"stage": "todo", "base": state_base}}}
+                if feature_branch:
+                    state["branch"] = feature_branch
+                write(self.feat, "state.json", json.dumps(state))
+                rc, out = self.analyze()
+                self.assertEqual(rc, 0, out)
+                found = [x for x in out if x.startswith("WARN task 1:") and "base" in x]
+                if warns:
+                    self.assertEqual(len(found), 1, out)
+                    self.assertIn("epic/x", found[0])
+                    self.assertIn("main", found[0])
+                else:
+                    self.assertEqual(found, [], out)
+        write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": "merged", "base": "epic/x"}}}))
+        rc, out = self.analyze()
+        self.assertEqual([x for x in out if "base" in x], [], out)
+
     def test_dependency_cycle_fails(self):
         plan = PLAN.replace("| 1 | one | - |", "| 1 | one | 2 |").replace(
             "| 1 | one | 2 | main | fast | b1 |", "| 1 | one | 2 | main | fast | b1 |\n| 2 | two | 1 | main | fast | b2 |")
