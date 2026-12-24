@@ -398,6 +398,7 @@ class LogTest(Case):
         self.assertEqual(self.view.active_stage(self.loaded()), "review")
         self.assertIn("review line", self.text("review"))
 
+        shutil.rmtree(self.task / ".run" / "actions")
         phases = self.view.PROGRESS_PHASES
         total = len(phases)
         order = ("review", "fix", "ship", "ci", "pr-review", "pr-fixes", "merged")

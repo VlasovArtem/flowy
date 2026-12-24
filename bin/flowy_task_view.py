@@ -199,34 +199,44 @@ def _flow_step(flow):
     return step
 
 
-def _fix_reached(view, flow):
-    """True when the attempt already ran a review fix (the flow returned to review afterwards)."""
+def _reached(view, flow):
+    """The highest progress phase index the attempt reached: its actions, and the PR review / PR round floors."""
     attempt = flow.get("attempt")
-    return any(a.attempt == attempt and a.stage == "fix" for a in actions(view))
+    at = -1
+    for a in actions(view):
+        phase = STEP_PHASE.get(a.kind)
+        if a.attempt == attempt and phase:
+            at = max(at, PROGRESS_PHASES.index(phase))
+    if view.task.get("stage") == "pr-review":
+        at = max(at, PROGRESS_PHASES.index("pr-review"))
+    if flow.get("pr_round"):
+        at = max(at, PROGRESS_PHASES.index("pr-fixes"))
+    return at
 
 
 def progress(view):
-    """(completed phases, total) of the flow, None when the step is unknown; the bar does not go back to review after a
-    review fix."""
+    """(completed phases, total) of the flow, None when the step is unknown; the bar never goes backwards: it is the
+    highest phase reached (a fix returns the flow to check or review). Done is complete only once merged."""
     flow = active_flow(view)
     if flow is None:
         return None
     total = len(PROGRESS_PHASES)
     step = flow.get("step")
-    if step == "done" or view.task.get("stage") == "merged":
+    if view.task.get("stage") == "merged":
         return (total, total)
     if step == "start":
         return (0, total)
+    if step == "done":
+        if view.task.get("stage") == "pr-review":
+            return (max(_reached(view, flow), PROGRESS_PHASES.index("pr-review")), total)
+        return (total, total)
     step = _flow_step(flow)
     phase = STEP_PHASE.get(step) if isinstance(step, str) else None
     if phase == "merged":
         return (total, total)
     if not phase:
         return None
-    at = PROGRESS_PHASES.index(phase)
-    if phase == "review" and _fix_reached(view, flow):
-        at = PROGRESS_PHASES.index("fix")  # a review fix returns the flow to review: the bar stays
-    return (at, total)
+    return (max(PROGRESS_PHASES.index(phase), _reached(view, flow)), total)
 
 
 def lifecycle(view):
@@ -254,6 +264,8 @@ def _current_stage(view, found):
         if view.task.get("stage") == "pr-review":
             return "pr-review"
         return found[-1].stage if found else None
+    if step in AFTER_PR_FIX and flow.get("pr_round") and step != "fix":
+        return "pr-fixes"
     if step == "fix":
         fixes = [a for a in found if a.kind == "fix"]
         return fixes[-1].stage if fixes else "fix"
@@ -637,9 +649,9 @@ def _validation_rounds(view, found):
     attempt = (active_flow(view) or {}).get("attempt", view.task.get("attempt"))
     rounds, prev_check = 0, False
     for a in found:
-        if a.stage != "validate" or a.attempt != attempt:
+        if a.attempt != attempt:
             continue
-        is_check = a.kind in ("check", "gate", "ci")
+        is_check = a.stage == "validate" and a.kind in ("check", "gate", "ci")
         if is_check and not prev_check:
             rounds += 1
         prev_check = is_check
