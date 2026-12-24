@@ -192,6 +192,90 @@ class HeaderTest(Case):
                 self.assertIsInstance(h["error"], str)
                 self.assertTrue(h["error"])
 
+    def test_lifecycle_states(self):
+        cases = (("implement running", {"flow": {"attempt": 1, "step": "implement", "open": []}}, None, "active"),
+                 ("blocked step", {"flow": {"attempt": 1, "step": "blocked", "open": [], "before": {"step": "check"}}},
+                  None, "blocked"),
+                 ("failed step", {"flow": {"attempt": 1, "step": "failed", "open": [], "before": {"step": "check"}}},
+                  None, "blocked"),
+                 ("open need", {"flow": {"attempt": 1, "step": "implement", "open": []}},
+                  [{"id": "q-1-1", "task": 1, "text": "which db?"}], "blocked"),
+                 ("pr review, step done", {"stage": "pr-review", "flow": {"attempt": 1, "step": "done", "open": []}},
+                  None, "waiting"),
+                 ("merged", {"stage": "merged", "flow": {"attempt": 1, "step": "done", "open": []}}, None, "done"))
+        for name, task, needs, want in cases:
+            with self.subTest(name):
+                self.state({"attempt": 1, **task}, needs=needs)
+                self.assertEqual(self.view.lifecycle(self.loaded()), want)
+        with self.subTest("an answered need does not block"):
+            self.state({"attempt": 1, "flow": {"attempt": 1, "step": "check", "open": []}},
+                       needs=[{"id": "q-1-1", "task": 1, "text": "x", "answer": "y"}])
+            self.assertEqual(self.view.lifecycle(self.loaded()), "active")
+        with self.subTest("unreadable state is active"):
+            (self.fdir / "state.json").write_text("{not json")
+            self.assertEqual(self.view.lifecycle(self.loaded()), "active")
+
+    def test_progress_includes_fix_and_pr_stages(self):
+        order = ("review", "fix", "ship", "pr-fix", "merged")
+        done = []
+        for step in order:
+            self.flow(step)
+            p = self.view.progress(self.loaded())
+            self.assertIsNotNone(p, step)
+            self.assertLessEqual(p[0], p[1], step)
+            done.append(p[0])
+        self.assertEqual(done, sorted(set(done)), "strictly increasing along the flow")
+        self.assertEqual((done[-1], self.view.progress(self.loaded())[1]), (self.view.progress(self.loaded())[1],) * 2)
+        with self.subTest("task stage merged is complete"):
+            self.state({"stage": "merged", "attempt": 1, "flow": {"attempt": 1, "step": "done", "open": []}})
+            total = len(self.view.PROGRESS_PHASES)
+            self.assertEqual(self.view.progress(self.loaded()), (total, total))
+        with self.subTest("a review fix returning to review never goes backwards"):
+            self.flow("fix")
+            at_fix = self.view.progress(self.loaded())[0]
+            fx = real_id(1, "a" * 16)
+            self.action(fx, "fix", started=200, log="f\n", source="review")
+            self.flow("review")
+            self.assertGreaterEqual(self.view.progress(self.loaded())[0], at_fix)
+
+    def test_strip_and_elapsed(self):
+        import datetime
+        start = datetime.datetime.fromtimestamp(self.T0).isoformat(timespec="seconds")
+        (self.task / "0_plan.md").write_text("# plan\n")
+        impl, chk, rev = (real_id(1, d * 16) for d in "abc")
+        self.action(impl, "implement", started=100, log="i\n")
+        self.action(chk, "check", started=200, log="c\n")
+        self.action(rev, "review", started=300, log="r\n", name="reviewer")
+        self.finish(rev, {"type": "review-done", "data": {"findings": []}})
+        task = {"attempt": 1, "run": {"attempt": 1, "started": start}}
+
+        def marks():
+            return self.view.strip(self.loaded())
+
+        with self.subTest("review done without findings: fix skipped, PR review active"):
+            self.state({**task, "flow": {"attempt": 1, "step": "ship", "open": []}})
+            self.assertEqual(marks(), list(zip(STAGE_NAMES, ("✓", "✓", "✓", "✓", "–", "●", "·", "·"))))
+        with self.subTest("review active"):
+            self.state({**task, "flow": {"attempt": 1, "step": "review", "open": [rev]}})
+            (self.task / ".run" / "actions" / rev / "exit").unlink()
+            self.assertEqual(marks()[:5], list(zip(STAGE_NAMES[:5], ("✓", "✓", "✓", "●", "·"))))
+        with self.subTest("merged"):
+            self.state({**task, "stage": "merged", "flow": {"attempt": 1, "step": "done", "open": []}})
+            self.assertEqual(marks()[-1], ("merged", "●"))
+        with self.subTest("elapsed"):
+            self.state({**task, "flow": {"attempt": 1, "step": "ship", "open": []}})
+            with patch.object(time, "time", return_value=self.T0 + 14 * 60 + 20):
+                self.assertEqual(self.view.elapsed(self.loaded()), "14m")
+            with patch.object(time, "time", return_value=self.T0 + 3600 * 2 + 5 * 60):
+                self.assertEqual(self.view.elapsed(self.loaded()), "2h05m")
+        with self.subTest("no start gives a dash"):
+            self.state({"attempt": 1, "flow": {"attempt": 1, "step": "ship", "open": []}})
+            self.assertEqual(self.view.elapsed(self.loaded()), "-")
+        with self.subTest("no state gives placeholders, never raises"):
+            (self.fdir / "state.json").write_text("{not json")
+            self.assertEqual(self.view.elapsed(self.loaded()), "-")
+            self.assertIsInstance(self.view.strip(self.loaded()), list)
+
 
 class StageTest(Case):
     def test_stage_mapping_table(self):
@@ -314,19 +398,24 @@ class LogTest(Case):
         self.assertEqual(self.view.active_stage(self.loaded()), "review")
         self.assertIn("review line", self.text("review"))
 
-        steps = {"branch": 0, "tests": 1, "red": 2, "commit-tests": 3, "implement": 4, "commit": 4, "generate": 5,
-                 "check": 6, "gate": 6, "fix": 6, "review": 7, "verify": 7, "decider": 7, "ship": 8, "ci": 9,
-                 "pr-fix": 9, "final": 10}
-        for step, done in steps.items():
+        phases = self.view.PROGRESS_PHASES
+        total = len(phases)
+        order = ("review", "fix", "ship", "ci", "pr-review", "pr-fixes", "merged")
+        self.assertEqual([p for p in phases if p in order], list(order), "flow order")
+        steps = {"branch": "branch", "tests": "tests", "red": "red", "commit-tests": "commit-tests",
+                 "implement": "implement", "commit": "implement", "generate": "generate", "check": "check",
+                 "gate": "check", "fix": "fix", "review": "review", "verify": "review", "decider": "review",
+                 "ship": "ship", "ci": "ci", "pr-fix": "pr-fixes", "final": "final"}
+        for step, phase in steps.items():
             with self.subTest(step):
                 self.flow(step)
-                self.assertEqual(self.view.progress(self.loaded()), (done, 11))
+                self.assertEqual(self.view.progress(self.loaded()), (phases.index(phase), total))
         extra = {
-            "start": ({}, (0, 11)),
-            "done": ({}, (11, 11)),
-            "blocked": ({"before": {"step": "check"}}, (6, 11)),
-            "failed": ({"before": {"step": "ship"}}, (8, 11)),
-            "waiting": ({"continuation": {"kind": "review"}}, (7, 11)),
+            "start": ({}, (0, total)),
+            "done": ({}, (total, total)),
+            "blocked": ({"before": {"step": "check"}}, (phases.index("check"), total)),
+            "failed": ({"before": {"step": "ship"}}, (phases.index("ship"), total)),
+            "waiting": ({"continuation": {"kind": "review"}}, (phases.index("review"), total)),
             "mystery": ({}, None),
         }
         for step, (fields, want) in extra.items():
@@ -549,6 +638,65 @@ class LogTest(Case):
         (self.task / ".run" / "actions" / f / "exit").write_text("0\n")
         self.finish(f, {"type": "fixed", "data": {"unresolved": ["r-2"]}})
         self.assertIn(("issues fixed", "1"), self.view.stage_facts(self.loaded(), "fix"))
+
+    def test_fix_fact_counts_fixed_issues(self):
+        rev, fx = real_id(1, "a" * 16), real_id(1, "b" * 16)
+        self.action(rev, "review", started=100, log="r\n", name="reviewer")
+        self.finish(rev, {"type": "review-done", "data": {"findings": [
+            {"id": f"reviewer-{i}", "severity": "major", "text": str(i)} for i in (1, 2, 3)]}})
+        self.action(fx, "fix", started=200, log="f\n", source="review", ended=False)
+        self.state({"stage": "implementation", "attempt": 1, "flow": {"attempt": 1, "step": "fix", "open": [{"id": fx}]}})
+        with self.subTest("still running: nothing fixed yet"):
+            self.assertIn(("issues fixed", "0"), self.view.stage_facts(self.loaded(), "fix"))
+        (self.task / ".run" / "actions" / fx / "exit").write_text("0\n")
+        self.finish(fx, {"type": "fixed", "data": {"unresolved": ["reviewer-3"]}})
+        with self.subTest("3 findings, 1 unresolved: 2 fixed"):
+            self.assertIn(("issues fixed", "2"), self.view.stage_facts(self.loaded(), "fix"))
+        with self.subTest("all fixed"):
+            self.finish(fx, {"type": "fixed", "data": {"unresolved": []}})
+            self.assertIn(("issues fixed", "3"), self.view.stage_facts(self.loaded(), "fix"))
+
+    def test_journal_names_parallel_checks(self):
+        lint, unit = real_id(1, "a" * 16), real_id(1, "b" * 16)
+        self.action(lint, "check", started=100, log="l\n", ended=False, name="check",
+                    argv=["flowy-run", "--name", "lint", "--", "make", "lint"])
+        self.action(unit, "check", started=101, log="u\n", ended=False, name="check",
+                    argv=["flowy-run", "--name", "unit", "--", "make", "unit"])
+        self.flow("check", open_ids=[lint, unit])
+        rows = self.rows("validate")
+        self.assertEqual([r["step"] for r in rows], ["check lint", "check unit"])
+        self.assertEqual([r["status"] for r in rows], ["running", "running"])
+
+    def test_validate_rounds_after_fix(self):
+        c1, fx, c2 = (real_id(1, d * 16) for d in "abc")
+        self.action(c1, "check", started=100, log="c\n", name="unit")
+        self.finish(c1, {"type": "checks-failed", "data": {"failed": ["unit"], "sig": "test_beta"}})
+        self.action(fx, "fix", started=200, log="f\n", source="check")
+        self.action(c2, "check", started=300, log="c2\n", name="unit")  # the targeted rerun
+        self.finish(c2, {"type": "checks-passed", "data": {"result": "ok"}})
+        self.state({"stage": "implementation", "attempt": 1,
+                    "flow": {"attempt": 1, "step": "review", "open": [], "round": 5, "fixes": 1}})
+        facts = dict(self.view.stage_facts(self.loaded(), "validate"))
+        self.assertEqual(facts["rounds"], "2")  # two validation runs, not the review round (5)
+        self.assertEqual(facts["fixes"], "1")
+        with self.subTest("a run of an older attempt does not count"):
+            old = real_id(2, "d" * 16)
+            self.action(old, "check", attempt=2, started=400, log="o\n", name="unit")
+            self.assertEqual(dict(self.view.stage_facts(self.loaded(), "validate"))["rounds"], "2")
+
+    def test_pr_review_facts_use_board_conventions(self):
+        self.state({"stage": "pr-review", "attempt": 1, "pr": 12,
+                    "flow": {"attempt": 1, "step": "done", "open": []}})
+        facts = dict(self.view.stage_facts(self.loaded(), "pr-review"))
+        self.assertEqual(facts["PR"], "#12")  # as the board's detail line without a repo link
+        self.assertEqual(facts["state"], "open")
+        self.assertEqual(facts["unresolved threads"], "-")  # nothing writes `threads`: unknown, not "not recorded"
+        with self.subTest("merged"):
+            self.state({"stage": "merged", "attempt": 1, "pr": 12, "flow": {"attempt": 1, "step": "done", "open": []}})
+            self.assertEqual(dict(self.view.stage_facts(self.loaded(), "pr-review"))["state"], "merged")
+        with self.subTest("no PR"):
+            self.state({"stage": "implementation", "attempt": 1, "flow": {"attempt": 1, "step": "check", "open": []}})
+            self.assertEqual(dict(self.view.stage_facts(self.loaded(), "pr-review"))["PR"], "-")
 
 
 class FindingsTest(Case):

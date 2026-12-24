@@ -78,11 +78,11 @@ class TaskPageTest(BoardCase):
         needs = [{"id": "q-1-1", "task": 1, "text": need}] if need else []
         (self.fdir / "state.json").write_text(json.dumps({"feature": "f", "tasks": {"1": task}, "needs": needs}))
 
-    def action(self, i, kind, started, text):
-        aid = f"t1-a1-{i:016x}.0"
+    def action(self, i, kind, started, text, attempt=1):
+        aid = f"t{attempt}-a{attempt}-{i:016x}.0" if attempt != 1 else f"t1-a1-{i:016x}.0"
         folder = self.task / ".run" / "actions" / aid
         folder.mkdir(parents=True)
-        (self.task / ".run" / "specs" / f"{aid}.json").write_text(json.dumps({"kind": kind, "attempt": 1}))
+        (self.task / ".run" / "specs" / f"{aid}.json").write_text(json.dumps({"kind": kind, "attempt": attempt}))
         claim = folder / "claim.json"
         claim.write_text("{}")
         os.utime(claim, (started, started))
@@ -130,8 +130,8 @@ class TaskPageTest(BoardCase):
             self.assertEqual(active_stages(app), ["validate"])
             self.assertIsNone(app.pinned)
 
-    def finish(self, i, result):
-        (self.task / ".run" / "actions" / f"t1-a1-{i:016x}.0" / "result.json").write_text(json.dumps(result))
+    def finish(self, i, result, attempt=1):
+        (self.task / ".run" / "actions" / f"t{attempt}-a{attempt}-{i:016x}.0" / "result.json").write_text(json.dumps(result))
 
     async def test_number_keys_switch_stage(self):
         self.two_stages()
@@ -225,6 +225,48 @@ class TaskPageTest(BoardCase):
                 self.assertIn("impl line 2", screen_text(app))
                 self.assertNotIn("RAW-CHECK-OUTPUT", screen_text(app))
 
+    async def test_raw_log_of_selected_step(self):
+        self.action(1, "implement", 100, "impl line 1\n")
+        self.action(2, "check", 200, "RAW-CHECK-OUTPUT\n")
+        self.finish(2, {"type": "checks-failed", "data": {"failed": ["unit"]}})
+        self.action(3, "check", 300, "THIRD-RAW\n")
+        self.finish(3, {"type": "checks-passed", "data": {"result": "ok"}})
+        self.flow("check")
+        async with self.page().run_test(size=(120, 40)) as pilot:
+            app = pilot.app
+            await self.settle(pilot)
+            await pilot.press("3")
+            await self.settle(pilot)
+            for row, want, other in ((0, "RAW-CHECK-OUTPUT", "THIRD-RAW"), (1, "THIRD-RAW", "RAW-CHECK-OUTPUT")):
+                app.query_one("#journal").move_cursor(row=row)
+                await self.settle(pilot)
+                await pilot.press("l")
+                await self.settle(pilot)
+                self.assertIn(want, screen_text(app))
+                self.assertNotIn(other, screen_text(app))
+                await pilot.press("l")
+                await self.settle(pilot)
+
+    async def test_journal_attempt_group_line(self):
+        import re
+        self.action(1, "check", 100, "a1\n")
+        self.finish(1, {"type": "checks-failed", "data": {"failed": ["unit"]}})
+        self.action(2, "check", 200, "a2\n", attempt=2)
+        self.finish(2, {"type": "checks-passed", "data": {"result": "ok"}}, attempt=2)
+        state = json.loads((self.fdir / "state.json").read_text())
+        state["tasks"]["1"]["attempt"] = 2
+        state["tasks"]["1"]["flow"] = {"attempt": 2, "step": "check", "open": []}
+        (self.fdir / "state.json").write_text(json.dumps(state))
+        async with self.page().run_test(size=(120, 40)) as pilot:
+            app = pilot.app
+            await self.settle(pilot)
+            text = screen_text(app)
+            first = re.search(r"(?m)^\s*attempt 1\s*$", text)
+            second = re.search(r"(?m)^\s*attempt 2\s*$", text)
+            self.assertTrue(first and second, text)
+            self.assertLess(first.start(), text.index("unit failed"))
+            self.assertLess(text.index("unit failed"), second.start())
+
     async def test_pin_holds_stage(self):
         self.two_stages()
         async with self.page().run_test(size=(120, 40)) as pilot:
@@ -313,6 +355,24 @@ class TaskPageTest(BoardCase):
             regions = [button(app, s).region for s in STAGE_IDS]
             self.assertEqual({r.x for r in regions}, {regions[0].x})
             self.assertEqual([r.y for r in regions], sorted({r.y for r in regions}))
+
+    async def test_strip_rendered_narrow(self):
+        import datetime
+        self.two_stages()
+        started = (datetime.datetime.now() - datetime.timedelta(minutes=14, seconds=30)).isoformat(timespec="seconds")
+        (self.fdir / "state.json").write_text(json.dumps({"feature": "f", "tasks": {"1": {
+            "stage": "implementation", "attempt": 1, "run": {"attempt": 1, "started": started},
+            "flow": {"attempt": 1, "step": "check", "open": []}}}, "needs": []}))
+        for width in (70, 120):
+            with self.subTest(width=width):
+                async with self.page().run_test(size=(width, 40)) as pilot:
+                    app = pilot.app
+                    await self.settle(pilot)
+                    lines = [ln for ln in screen_text(app).splitlines() if "●" in ln]
+                    self.assertEqual(len(lines), 1, lines)
+                    self.assertIn("✓", lines[0])
+                    self.assertIn("·", lines[0])
+                    self.assertIn("14m", header_text(app))
 
     async def test_resize_switches(self):
         self.two_stages()

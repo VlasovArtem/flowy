@@ -205,6 +205,21 @@ def progress(view):
     return (PROGRESS_PHASES.index(phase), total) if phase else None
 
 
+def lifecycle(view):
+    """The agterm status of the task: active, blocked, waiting (PR opened) or done (merged). Stub (task 10)."""
+    return ""
+
+
+def strip(view):
+    """[(stage, mark)] over STAGES: `✓` done, `●` active, `–` skipped, `·` pending. Stub (task 10)."""
+    return []
+
+
+def elapsed(view):
+    """The task's elapsed time since task.run.started (`14m`). Stub (task 10)."""
+    return ""
+
+
 def _process_alive(folder):
     """True while the pid of proc.json lives and is no zombie (a pid probe: this module stays a plain reader)."""
     record = _read_json(folder / "proc.json")
