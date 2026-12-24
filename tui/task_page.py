@@ -24,11 +24,13 @@ from task_header import TaskDetails, TaskHeader, detail_fields, header_fields  #
 from theme import FLOWY_THEME, NARROW_COLS, SHARED_CSS  # noqa: E402
 
 PLAN_LINES = 100000
+GROUP = "attempt:"  # key prefix of the attempt group rows of the journal
 
 PAGE_CSS = """
 #stages { height: auto; padding: 0 1; }
 #stages Button { height: 1; min-width: 0; border: none; padding: 0 1; margin-right: 1; }
 #stages Button.-shown { background: $block-cursor-background; text-style: bold; }
+#strip-line { height: 1; padding: 0 1; }
 #facts-line { height: auto; padding: 0 1; }
 #log, #journal { height: 1fr; padding: 0 1; }
 .-narrow #stages { layout: vertical; }
@@ -66,15 +68,16 @@ class TaskPage(App):
     def compose(self) -> ComposeResult:
         yield TaskHeader({}, id="task-header")
         yield TaskDetails({}, id="task-details")
+        yield Static("", id="strip-line")
         with Horizontal(id="stages"):
             for i, stage in enumerate(tv.STAGES):
                 b = Button(tv.LABELS[stage], id=f"stage-{stage}", compact=True)
                 b.can_focus = False
                 b.active_effect_duration = 0
                 yield b
-        yield Static("", id="facts-line")
         yield DataTable(id="journal", cursor_type="row")
         yield RichLog(id="log", max_lines=tv.TAIL, wrap=True, markup=False, highlight=False)
+        yield Static("", id="facts-line")  # below the journal: the rows come first
 
     def on_mount(self) -> None:
         self.register_theme(FLOWY_THEME)
@@ -155,9 +158,10 @@ class TaskPage(App):
             else:
                 text = tv.stage_log(view, shown) if shown else "no log yet"
             facts = tv.stage_facts(view, shown) if shown else []
+            marks = tv.strip(view)
         self._submit_status(view)  # agtermctl may hang: it never delays the page below
         try:
-            self.call_from_thread(self._apply, fields, shown, text, rows, facts, details)
+            self.call_from_thread(self._apply, fields, shown, text, rows, facts, details, marks)
         except Exception:  # noqa: BLE001 - the app is closing
             pass
 
@@ -186,13 +190,13 @@ class TaskPage(App):
 
     def on_data_table_row_highlighted(self, event) -> None:
         key = event.row_key.value if event.row_key is not None else None
-        if key is not None and key != self.selected:
+        if key is not None and key != self.selected and not str(key).startswith(GROUP):
             self.selected = key
             if self.raw:
                 self._shown = None
                 self.refresh_now()
 
-    def _apply(self, fields: dict, shown, text: str, rows=(), facts=(), details=None) -> None:
+    def _apply(self, fields: dict, shown, text: str, rows=(), facts=(), details=None, marks=()) -> None:
         if shown != self.stage_now:
             self.selected = None
         self.stage_now = shown
@@ -200,6 +204,8 @@ class TaskPage(App):
         self.query_one(TaskDetails).update_fields(details or {})
         for stage in tv.STAGES:
             self.query_one(f"#stage-{stage}", Button).set_class(stage == shown, "-shown")
+        self.query_one("#strip-line", Static).update(Text(" ".join(m for _, m in marks), no_wrap=True,
+                                                          overflow="ellipsis"))
         line = "  ·  ".join(f"{k} {v}" for k, v in facts)
         self.query_one("#facts-line", Static).update(Text(line, no_wrap=True, overflow="ellipsis"))
         self.query_one("#facts-line").display = bool(line) and not self.raw
@@ -211,14 +217,21 @@ class TaskPage(App):
             self._rows_key = rows_key
             table.clear(columns=True)
             table.add_columns("step", "status", "start", "duration", "cost", "outcome", "attempt")
+            keys, last = [], None
             for r in rows:
+                if len({x["attempt"] for x in rows}) > 1 and r["attempt"] != last:  # the group line of an attempt
+                    last = r["attempt"]
+                    table.add_row(f"attempt {last}", *[""] * 6, key=f"{GROUP}{last}")
+                    keys.append(f"{GROUP}{last}")
                 table.add_row(*(str(r[k]) for k in ("step", "status", "start", "duration", "cost", "outcome",
                                                     "attempt")), key=r["id"])
+                keys.append(r["id"])
             ids = [r["id"] for r in rows]
             if self.selected in ids:
-                table.move_cursor(row=ids.index(self.selected), animate=False)
+                table.move_cursor(row=keys.index(self.selected), animate=False)
             elif ids:
                 self.selected = ids[0]
+                table.move_cursor(row=keys.index(ids[0]), animate=False)
         key = (shown, text, self.raw)
         if key == self._shown:
             return

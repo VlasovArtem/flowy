@@ -13,6 +13,7 @@ import flowy_task_view as tv
 NEED_CHARS = 80
 RESEND = 5.0  # the terminal expires the bar after 15 s
 BEL = "\x07"
+ACCEPTED = ("idle", "active", "completed", "blocked")  # `agtermctl session status <state>`
 
 
 def _version(text):
@@ -45,9 +46,7 @@ class Status:
         if self.blocked(view) and need:
             return f"{need.get('id')}: {str(need.get('text', ''))[:NEED_CHARS]}"
         h = tv.header(view)
-        text = f"{h['stage']} · {h['step']}"
-        p = self.progress_text(view)
-        return f"{text} · {p}" if p != tv.PLACEHOLDER else text
+        return f"{h['stage']} · attempt {h['attempt']} · {tv.elapsed(view)}"
 
     # -- agterm
     def log(self, text):
@@ -58,22 +57,23 @@ class Status:
         except OSError:
             pass
 
-    def call(self, *args):
-        """True when agtermctl accepted the call; a failure or timeout gives one tick.log line."""
+    def call(self, *args, quiet=False):
+        """True when agtermctl accepted the call; a failure or timeout gives one tick.log line (unless quiet)."""
+        log = (lambda text: None) if quiet else self.log
         cmd = ["agtermctl", "session", *args, "--target", self.sid]
         what = "session " + " ".join(args[:1])
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=self.timeout, env=dict(self.env),
                                stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
-            self.log(f"agtermctl {what} timed out after {self.timeout}s")
+            log(f"agtermctl {what} timed out after {self.timeout}s")
             return False
         except OSError as e:
-            self.log(f"agtermctl {what} failed: {e}")
+            log(f"agtermctl {what} failed: {e}")
             return False
         if r.returncode != 0:
             err = (r.stderr or r.stdout or "").strip().splitlines()
-            self.log(f"agtermctl {what} failed ({r.returncode}){': ' + err[0] if err else ''}")
+            log(f"agtermctl {what} failed ({r.returncode}){': ' + err[0] if err else ''}")
             return False
         return True
 
@@ -108,9 +108,14 @@ class Status:
     # -- API
     def update(self, view):
         if self.sid:
-            state = "blocked" if self.blocked(view) else "active"
-            if self.sent.get("status") != state and self.call("status", state):
-                self.sent["status"] = state
+            state = tv.lifecycle(view)
+            if self.sent.get("status") != state:
+                if state in ACCEPTED:
+                    ok = self.call("status", state)
+                else:  # agtermctl may not know `waiting`/`done`: send `active` when it refuses them
+                    ok = self.call("status", state, quiet=True) or self.call("status", "active")
+                if ok:
+                    self.sent["status"] = state
             info = self.info_text(view)
             if self.sent.get("info") != info and self.call("info", info):
                 self.sent["info"] = info
