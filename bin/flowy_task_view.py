@@ -321,7 +321,14 @@ def elapsed(view):
             start = datetime.datetime.fromisoformat(str(started)).timestamp()
     except (TypeError, ValueError, OverflowError, OSError):
         return PLACEHOLDER
-    minutes = max(0, int(time.time() - start)) // 60
+    now = time.time()
+    if view.task.get("stage") in ("merged", "released", "closed"):  # the clock stops at the end of the task
+        try:
+            end = datetime.datetime.fromisoformat(str(view.task.get("updated"))).timestamp()
+            now = end if end >= start else now
+        except (TypeError, ValueError, OverflowError, OSError):
+            pass
+    minutes = max(0, int(now - start)) // 60
     if minutes < 60:
         return f"{minutes}m"
     hours, mins = divmod(minutes, 60)
@@ -625,21 +632,24 @@ def issues_fixed(view):
     """How many issues the completed review fixes closed: the verified ones, else the review's findings. 0 while no fix
     has completed and a review has findings; None when there is no evidence."""
     found = actions(view)
-    confirmed, findings = set(), set()
+    confirmed, findings, refuted = set(), set(), set()
     for a in found:
         if not a.ended:
             continue
         if a.kind == "verify":
             for v in _result(a)[1].get("verdicts") or []:
-                if isinstance(v, dict) and v.get("verdict") == "CONFIRMED" and isinstance(v.get("id"), str):
-                    confirmed.add(v["id"])
+                if isinstance(v, dict) and isinstance(v.get("id"), str):
+                    if v.get("verdict") == "CONFIRMED":
+                        confirmed.add(v["id"])
+                    elif v.get("verdict") == "REFUTED":
+                        refuted.add(v["id"])
         elif a.kind == "review":
             for f in _result(a)[1].get("findings") or []:
                 if isinstance(f, dict) and isinstance(f.get("id"), str):
                     findings.add(f["id"])
     done = [d for a in found if a.stage == "fix" and a.ended for t, d in [_result(a)]
             if t == "fixed" and isinstance(d.get("unresolved"), list)]
-    base = confirmed or findings
+    base = (confirmed or findings) - refuted
     if not base:
         return None
     if not done:

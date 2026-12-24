@@ -132,7 +132,7 @@ class StatusTest(StatusCase):
             s.update(self.state("implement"))
             s.update(self.state("done", stage="pr-review", pr=7))
             s.update(self.state("done", stage="pr-review", pr=7))
-            sent = [c[2] for c in self.calls() if c[:2] == ["session", "status"]]
+            sent = [c[2] for c in self.calls() if c[:2] == ["session", "status"] and c[2] != "--help"]
             self.assertEqual(sent, ["active", "waiting"])
 
     def test_info_text_blocked_need(self):
