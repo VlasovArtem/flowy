@@ -474,6 +474,78 @@ class SessionTest(events.EventCase):
         self.assertIn("kept-out", (self.adir("1", aid) / "output.log").read_text(errors="replace"))
         self.assertIn("earlier line", (run / "tick.log").read_text())
 
+    def test_manual_close_recorded(self):
+        self.tui_home("tui")
+        aid = self.new_task("1")
+        self.assert_recorded(self.finish(self.launch("1", aid, self.session_fields(*self.done_steps()))),
+                             "1", aid, "branch-ready", {})
+        self.assertIs(self.task_record()["closed"], False)
+        # the developer closes the parent: it is gone from the tree
+        (self.stub / "tree.json").write_text(json.dumps([s for s in self.tree() if s["id"] != "S-1"]))
+        task_dir = self.dir / "tasks" / "1"
+        logged = []
+        with mock.patch.dict(os.environ, {"STUB_DIR": str(self.stub), "PATH": self.env["PATH"]}):
+            for _ in range(2):  # the restart pass runs on every tick
+                flowy_actions.restart_view(task_dir, "", logged.append, self.tree())
+        self.assertIs(self.task_record()["closed"], True, logged)
+        self.assertEqual(self.calls("session", "restart"), [], logged)
+        self.assertEqual(len(self.parent_calls()), 1)
+        self.decide("1")
+        [other] = self.open_actions("1")
+        fields = self.session_fields(["result", run_tests.result("tests-written")])
+        self.finish(self.launch("1", other["id"], fields))
+        self.assertEqual(len(self.parent_calls()), 2, self.calls("session", "new"))  # the next action makes a new parent
+        self.assertNotEqual(self.task_record()["id"], "S-1")
+        self.assertIs(self.task_record()["closed"], False)
+
+    def test_open_restores_parent(self):
+        flowy_bin = self.tui_home("tui")
+        self.new_task("1")
+        self.rewrite(lambda tasks: tasks["1"]["flow"].update(step="done"))  # the flow ended, no parent exists
+        self.assertEqual(self.calls("session", "new"), [])
+        env = self.env | {"AGTERM_ENABLED": "1", "AGTERM_WINDOW_ID": "WIN-1"}
+
+        def open_page():
+            r = subprocess.run([str(flowy_bin / "flowy-task-view"), str(self.dir), "1", "--open"], env=env,
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+        open_page()
+        [parent] = self.parent_calls()
+        self.assertEqual(self.option(parent, "--name"), self.parent_name())
+        self.assertEqual(self.option(parent, "--command"), self.view_command(flowy_bin))
+        self.assertIs(self.task_record()["closed"], False)
+        open_page()
+        self.assertEqual(len(self.parent_calls()), 1, self.calls("session", "new"))
+        self.assertEqual(self.new_calls(), [])  # no action ran
+
+    def test_stale_tree_does_not_close_live_parent(self):
+        self.tui_home("tui")
+        aid = self.new_task("1")
+        self.finish(self.launch("1", aid, self.session_fields(*self.done_steps())))
+        task_dir = self.dir / "tasks" / "1"
+        logged = []
+        with mock.patch.dict(os.environ, {"STUB_DIR": str(self.stub), "PATH": self.env["PATH"]}):
+            # the tree was read before the parent was made: it lacks it, the live tree has it
+            flowy_actions.restart_view(task_dir, "", logged.append, [])
+        self.assertIs(self.task_record()["closed"], False, logged)
+
+    def test_open_restores_in_other_window_and_shows_page(self):
+        self.tui_home("standard")
+        self.new_task("1")
+        task_dir = self.dir / "tasks" / "1"
+        logged = []
+        with mock.patch.dict(os.environ, {"STUB_DIR": str(self.stub), "PATH": self.env["PATH"]}):
+            sid = flowy_actions.task_session(task_dir, "WIN-1", logged.append, layout="standard")
+            self.assertEqual(self.calls("session", "restart"), [])
+            self.assertEqual(flowy_actions.task_session(task_dir, "WIN-2", logged.append, layout="standard"), None)
+            self.assertEqual(flowy_actions.task_session(task_dir, "WIN-2", logged.append, layout="tui", restore=True), sid)
+        [restart] = self.calls("session", "restart")
+        self.assertEqual(self.option(restart, "--target"), sid)
+        self.assertEqual(self.option(restart, "--command"), shlex.join(flowy_actions.view_command(task_dir)))
+        self.assertEqual(len(self.parent_calls()), 1)
+        self.assertEqual(self.task_record()["pane"], "P-" + sid, logged)
+
     def test_parent_reused_across_actions(self):
         aid = self.new_task("1")
         self.assert_recorded(self.finish(self.launch("1", aid, self.session_fields(*self.done_steps()))),

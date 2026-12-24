@@ -621,6 +621,23 @@ class CliTest(Case):
         at = lines.index("== implementation ==")
         self.assertEqual(lines[at + 1:at + 4], ["i2", "i3", "i4"])
 
+    def test_open_from_snapshot(self):
+        self.state({"stage": "pr-review", "attempt": 1, "pr": 7})  # no action, no log: live data gives none
+        run = self.task / ".run"
+        run.mkdir(parents=True, exist_ok=True)
+        (run / "page.txt").write_text("stage: pr-review\n== stored page ==\nSNAPSHOT-LINE\n")
+        before = self.snapshot()
+        code, out, _ = self.run_cli(self.fdir, 1, "--once")
+        self.assertEqual(code, 0)
+        self.assertIn("SNAPSHOT-LINE", out)
+        self.assertEqual(self.snapshot(), before)  # the view writes no file
+        with self.subTest("live logs win over the snapshot"):
+            self.action(real_id(1, "a" * 16), "implement", log="live-line\n")
+            code, out, _ = self.run_cli(self.fdir, 1, "--once")
+            self.assertEqual(code, 0)
+            self.assertIn("live-line", out)
+            self.assertNotIn("SNAPSHOT-LINE", out)
+
     def test_once_unknown_task_exit1(self):
         self.state()
         with self.subTest("unknown task"):
