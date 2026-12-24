@@ -25,6 +25,12 @@ exit 0
 BEL = "\x07"
 
 
+PHASES = len(tv.PROGRESS_PHASES)
+IMPL_AT = tv.PROGRESS_PHASES.index("implement")
+IMPL_PCT = IMPL_AT * 100 // PHASES
+IMPL_TEXT = f"{IMPL_AT}/{PHASES}"
+
+
 def osc(*parts):
     return "\x1b]9;4;" + ";".join(str(p) for p in parts) + BEL
 
@@ -48,10 +54,10 @@ class StatusCase(unittest.TestCase):
         self.env = {"PATH": f"{bindir}:{os.environ['PATH']}", "TERM_PROGRAM": "agterm", "AGTERM_SESSION_ID": SID,
                     "FAKE_LOG": str(self.log)}
 
-    def state(self, step="implement", needs=None):
+    def state(self, step="implement", needs=None, stage="implementation", **task):
         flow = {"attempt": 1, "step": step, "open": []}
         (self.fdir / "state.json").write_text(json.dumps(
-            {"feature": "f", "tasks": {"1": {"stage": "implementation", "attempt": 1, "flow": flow}},
+            {"feature": "f", "tasks": {"1": {"stage": stage, "attempt": 1, "flow": flow, **task}},
              "needs": needs or []}))
         return tv.load(self.fdir, 1)
 
@@ -75,15 +81,15 @@ class StatusCase(unittest.TestCase):
 
 class StatusTest(StatusCase):
     def test_status_info_progress(self):
-        with self.subTest("progress 4/11"):
+        with self.subTest("progress n/m"):
             s = self.status()
             s.update(self.state("implement"))
             self.assertEqual(self.calls(), [["session", "status", "active", "--target", SID],
-                                            ["session", "info", "implementation · implement · 4/11", "--target", SID]])
-            self.assertEqual(self.tty_text(), osc(1, 36))
+                                            ["session", "info", "implementation · attempt 1 · -", "--target", SID]])
+            self.assertEqual(self.tty_text(), osc(1, IMPL_PCT))
             with self.subTest("clear"):
                 s.clear()
-                self.assertEqual(self.tty_text(), osc(1, 36) + osc(0))
+                self.assertEqual(self.tty_text(), osc(1, IMPL_PCT) + osc(0))
                 last = self.calls()[2:]
                 self.assertIn(["session", "status", "idle", "--target", SID], last)
                 clear_info = [c for c in last if c[:3] == ["session", "info", "--clear"]]
@@ -98,6 +104,34 @@ class StatusTest(StatusCase):
             env = {k: v for k, v in self.env.items() if k != "AGTERM_SESSION_ID"}
             self.status(env=env).update(self.state("implement"))
             self.assertEqual(self.calls(), [])
+
+    def test_state_per_lifecycle(self):
+        cases = (("working", dict(step="implement"), "active"),
+                 ("blocked step", dict(step="blocked"), "blocked"),
+                 ("open need", dict(step="implement", needs=[{"id": "q-1-1", "task": 1, "text": "which db?"}]),
+                  "blocked"),
+                 ("waiting for PR review", dict(step="done", stage="pr-review", pr=7), "waiting"),
+                 ("merged", dict(step="done", stage="merged", pr=7), "done"))
+        for name, kw, want in cases:
+            with self.subTest(name):
+                self.log.unlink(missing_ok=True)
+                view = self.state(**kw)
+                self.assertEqual(tv.lifecycle(view), want)
+                self.status().update(view)
+                calls = self.calls()
+                self.assertIn(["session", "status", want, "--target", SID], calls)
+                info = [c for c in calls if c[:2] == ["session", "info"]]
+                self.assertEqual(len(info), 1)
+                if name != "open need":
+                    self.assertTrue(info[0][2].startswith(f"{kw.get('stage', 'implementation')} · attempt 1"), info[0][2])
+        with self.subTest("a change of lifecycle sends the new status once"):
+            self.log.unlink(missing_ok=True)
+            s = self.status()
+            s.update(self.state("implement"))
+            s.update(self.state("done", stage="pr-review", pr=7))
+            s.update(self.state("done", stage="pr-review", pr=7))
+            sent = [c[2] for c in self.calls() if c[:2] == ["session", "status"]]
+            self.assertEqual(sent, ["active", "waiting"])
 
     def test_info_text_blocked_need(self):
         text = "abcdefghij" * 12
@@ -123,8 +157,8 @@ class StatusTest(StatusCase):
                     env["TERM_PROGRAM_VERSION"] = version
                 s = ts.Status(self.fdir, 1, tty_path=path, env=env)
                 s.update(view)
-                self.assertEqual(s.progress_text(view), "4/11")
-                self.assertEqual(tty.read_text(), osc(1, 36) if escape else "")
+                self.assertEqual(s.progress_text(view), IMPL_TEXT)
+                self.assertEqual(tty.read_text(), osc(1, IMPL_PCT) if escape else "")
 
     def test_progress_refused_fallback(self):
         self.env["FAKE_FAIL"] = "info"
@@ -133,7 +167,7 @@ class StatusTest(StatusCase):
         s.update(view)
         self.assertEqual(len(self.tick_lines()), 1)
         self.assertIn("info", self.tick_lines()[0])
-        self.assertEqual(s.progress_text(view), "4/11")
+        self.assertEqual(s.progress_text(view), IMPL_TEXT)
         s.update(view)  # keeps running and tries again; the unchanged status is not sent twice
         self.assertEqual(len([c for c in self.calls() if c[:2] == ["session", "info"]]), 2)
         self.assertEqual(len([c for c in self.calls() if c[:2] == ["session", "status"]]), 1)

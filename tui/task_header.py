@@ -17,10 +17,11 @@ PARTS = (("stage", "stage"), ("step", "step"), ("attempt", "attempt"), ("pr", "P
 
 
 def header_fields(view) -> dict:
-    """tv.header plus the progress text `n/m` (or `-`)."""
+    """tv.header plus the progress text `n/m` and the elapsed time (or `-`)."""
     fields = tv.header(view)
     p = tv.progress(view)
     fields["progress"] = f"{p[0]}/{p[1]}" if p else tv.PLACEHOLDER
+    fields["elapsed"] = tv.elapsed(view)
     return fields
 
 
@@ -137,7 +138,8 @@ class TaskHeader(Widget):
     def render(self) -> Text:
         width = self._width()
         progress = self.fields.get("progress", "-")
-        progress = "" if progress == "-" else str(progress)
+        extra = [str(v) for v in (progress, self.fields.get("elapsed", "-")) if v not in ("-", "", None)]
+        progress = " · ".join(extra)
         if self.narrow():
             out = [self._line(("stage", "step", "need"), width),
                    self._line(("pr", "attempt", "cost"), width, progress)]
