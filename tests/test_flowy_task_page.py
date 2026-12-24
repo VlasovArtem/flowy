@@ -374,6 +374,22 @@ class TaskPageTest(BoardCase):
                     self.assertIn("·", lines[0])
                     self.assertIn("14m", header_text(app))
 
+    async def test_header_keeps_elapsed_at_80_columns(self):
+        import datetime
+        self.action(1, "implement", 100, "impl line 1\n")
+        (self.task / "cost").mkdir(parents=True, exist_ok=True)
+        (self.task / "cost" / "s0.json").write_text(json.dumps(
+            {"step": "implement", "session_id": "s0", "models": {"m": {"input": 10, "output": 5, "usd": 1.0}}}))
+        started = (datetime.datetime.now() - datetime.timedelta(minutes=14, seconds=30)).isoformat(timespec="seconds")
+        (self.fdir / "state.json").write_text(json.dumps({"feature": "f", "tasks": {"1": {
+            "stage": "implementation", "attempt": 1, "run": {"attempt": 1, "started": started},
+            "flow": {"attempt": 1, "step": "implement", "open": []}}}, "needs": []}))
+        for width in (79, 80):
+            with self.subTest(width=width):
+                async with self.page().run_test(size=(width, 40)) as pilot:
+                    await self.settle(pilot)
+                    self.assertIn("14m", header_text(pilot.app))
+
     async def test_resize_switches(self):
         self.two_stages()
         async with self.page().run_test(size=(120, 40)) as pilot:

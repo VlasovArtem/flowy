@@ -81,6 +81,20 @@ class DocsTest(unittest.TestCase):
         self.assertTrue(lines)
         self.assertTrue(any("Closes #<n>" in l for l in lines), lines)
 
+    def test_docs_describe_companion(self):
+        runtime = (ROOT / "docs" / "runtime.md").read_text()
+        paragraphs = [p for p in runtime.split("\n\n") if p.startswith("**Action sessions.**")]
+        self.assertEqual(len(paragraphs), 1, "docs/runtime.md: one Action sessions paragraph")
+        for needle in ("flowy-task-view", "tick.companion_layout", ".run/actions/<id>/output.log", ".run/page.txt",
+                       "adr/0046-", "adr/0048-"):
+            self.assertIn(needle, paragraphs[0])
+        config = CONFIG_DOC.read_text()
+        layout = [p for p in config.split("\n\n") if "tick.companion_layout" in p]
+        self.assertTrue(layout, "docs/config.md does not describe tick.companion_layout")
+        doc = "\n\n".join(layout)
+        for needle in ("`standard`", "`tui`"):
+            self.assertIn(needle, doc)
+
     def test_tick_runner_documented(self):
         text = SKILL.read_text()
         step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]

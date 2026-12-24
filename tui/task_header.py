@@ -117,6 +117,8 @@ class TaskHeader(Widget):
         """One line that fits `width`: a long need is cut (with an ellipsis), the fields after it stay."""
         need = " ".join(str(self.fields.get("need", "-")).split()) or "-"
 
+        tail = f" · {extra}" if extra else ""
+
         def build(need_text):
             text = Text(no_wrap=True, overflow="ellipsis")
             for key in keys:
@@ -124,14 +126,17 @@ class TaskHeader(Widget):
                     text.append(" · ", style=DIM)
                 text.append(f"{dict(PARTS)[key]} ", style=DIM)
                 text.append(need_text if key == "need" else str(self.fields.get(key, "-")))
-            if extra:
-                text.append(f" · {extra}", style=DIM)
             return text
 
         text = build(need)
-        if "need" in keys and text.cell_len > width:
-            keep = max(len(need) - (text.cell_len - width) - 1, 8)
+        over = text.cell_len + len(tail) - width
+        if "need" in keys and over > 0:
+            keep = max(len(need) - over - 1, 8)
             text = build(need[:keep] + "…" if keep < len(need) else need)
+        if text.cell_len + len(tail) > width:  # the progress and elapsed time stay, the fields before them are cut
+            text.truncate(max(width - len(tail), 1), overflow="ellipsis")
+        if tail:
+            text.append(tail, style=DIM)
         text.truncate(width, overflow="ellipsis")
         return text
 

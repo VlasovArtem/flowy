@@ -6,7 +6,7 @@
 
 flowy takes a change from a ticket (or a short idea) to reviewed, validated draft PRs. After the PRs are open, it handles review comments and tests the change on local or dev.
 
-It is made of Claude Code skills, agents, small scripts and hooks. One strong model (default Opus) plans and checks the work; cheaper sessions (default Sonnet, optionally Codex or the OpenAI API) write and review the code. Plain scripts run generation, lint and tests at no model cost. With agterm, each session runs in its own agterm pane ("companion"), and the sessions talk to each other with `agtermctl msg`. Without agterm, flowy runs the same steps with the subagents of the Claude Code harness (see [Optional tools](#optional-tools-agterm-and-revmux) and [docs/runtime.md](docs/runtime.md)).
+It is made of Claude Code skills, agents, small scripts and hooks. One strong model (default Opus) plans and checks the work; cheaper sessions (default Sonnet, optionally Codex or the OpenAI API) write and review the code. Plain scripts run generation, lint and tests at no model cost. With agterm, each session runs in its own agterm pane ("companion"), and the sessions talk to each other with `agtermctl msg`. Without agterm, flowy runs the same steps with the subagents of the Claude Code harness (see [Optional tools](#optional-tools-agterm-and-revmux) and [docs/runtime.md](docs/runtime.md)). Tick tasks also get a status companion in agterm: a task page with journal, logs and progress ([docs/runtime.md](docs/runtime.md#tick)).
 
 ## Install
 
