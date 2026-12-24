@@ -126,6 +126,18 @@ def open_need(view):
     return None
 
 
+def need_panel(view):
+    """{id, kind, text, options, since} of the open need of the task, else None. The text is data, never cut."""
+    need = open_need(view)
+    if not need:
+        return None
+    options = need.get("options")
+    return {"id": _text(need.get("id")), "kind": _text(need.get("kind") or "question"),
+            "text": str(need.get("text", "")),
+            "options": [str(o) for o in options] if isinstance(options, list) else [],
+            "since": _text(need.get("since"))}
+
+
 @functools.lru_cache(maxsize=1)
 def _cost_module():
     spec = importlib.util.spec_from_file_location("flowy_cost_for_view", str(pathlib.Path(__file__).resolve().parent / "flowy-cost.py"))
@@ -703,8 +715,16 @@ def _stage_facts(view, stage):
     return []
 
 
-def once_text(fdir, n, lines=20, raw=True):
+def once_text(fdir, n, lines=20, raw=True, stored=True):
+    """The `--once` text. `stored`: with no live stage log, the page the tick pass stored at PR review (AC-39)."""
     view = load(fdir, n)
+    if stored:
+        page = view.fdir / "tasks" / str(n) / ".run" / "page.txt"
+        if page.is_file() and not any(a.log.is_file() for a in actions(view)):
+            try:
+                return page.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                pass
     h = header(view)
     shown = dict(h)
     if h["attempt"] != PLACEHOLDER:

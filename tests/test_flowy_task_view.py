@@ -275,6 +275,24 @@ class HeaderTest(Case):
             (self.fdir / "state.json").write_text("{not json")
             self.assertEqual(self.view.elapsed(self.loaded()), "-")
             self.assertIsInstance(self.view.strip(self.loaded()), list)
+    def test_need_panel(self):
+        self.state(needs=[
+            {"id": "q-1-1", "task": 1, "kind": "question", "text": "which db? " * 20, "options": ["pg", "sqlite"],
+             "since": "2026-01-02T03:04:05Z"},
+            {"id": "q-1-2", "task": 1, "kind": "question", "text": "answered", "answer": "x"}])
+        panel = self.view.need_panel(self.loaded())
+        self.assertEqual(panel["id"], "q-1-1")
+        self.assertEqual(panel["kind"], "question")
+        self.assertEqual(panel["text"], "which db? " * 20)  # whole, not cut
+        self.assertEqual(list(panel["options"]), ["pg", "sqlite"])
+        self.assertEqual(panel["since"], "2026-01-02T03:04:05Z")
+        with self.subTest("answered only"):
+            self.state(needs=[{"id": "q-1-2", "task": 1, "text": "answered", "answer": "x"},
+                              {"id": "q-2-1", "task": 2, "text": "other task"}])
+            self.assertIsNone(self.view.need_panel(self.loaded()))
+        with self.subTest("no state"):
+            (self.fdir / "state.json").unlink()
+            self.assertIsNone(self.view.need_panel(self.loaded()))
 
 
 class StageTest(Case):
@@ -751,6 +769,23 @@ class CliTest(Case):
         at = lines.index("== implementation ==")
         self.assertEqual(lines[at + 1:at + 4], ["i2", "i3", "i4"])
 
+    def test_open_from_snapshot(self):
+        self.state({"stage": "pr-review", "attempt": 1, "pr": 7})  # no action, no log: live data gives none
+        run = self.task / ".run"
+        run.mkdir(parents=True, exist_ok=True)
+        (run / "page.txt").write_text("stage: pr-review\n== stored page ==\nSNAPSHOT-LINE\n")
+        before = self.snapshot()
+        code, out, _ = self.run_cli(self.fdir, 1, "--once")
+        self.assertEqual(code, 0)
+        self.assertIn("SNAPSHOT-LINE", out)
+        self.assertEqual(self.snapshot(), before)  # the view writes no file
+        with self.subTest("live logs win over the snapshot"):
+            self.action(real_id(1, "a" * 16), "implement", log="live-line\n")
+            code, out, _ = self.run_cli(self.fdir, 1, "--once")
+            self.assertEqual(code, 0)
+            self.assertIn("live-line", out)
+            self.assertNotIn("SNAPSHOT-LINE", out)
+
     def test_once_unknown_task_exit1(self):
         self.state()
         with self.subTest("unknown task"):
@@ -817,3 +852,56 @@ class CliTest(Case):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OpenNeedTest(Case):
+    def setUp(self):
+        super().setUp()
+        self.script = load_script()
+
+    def need(self, **kw):
+        self.state(needs=[{"id": "n-1", "task": 1, "text": "t", **kw}])
+
+    def test_plan_review_runs_webrev_as_an_argument_list(self):
+        self.need(kind="plan-review")
+        webrev = self.root / "scripts" / "webrev.py"
+        with patch.object(self.script, "_review_script", return_value=webrev):
+            cmd = self.script.open_need_command(self.fdir, 1, "n-1")
+        import shlex
+        argv = shlex.split(cmd.removeprefix("run: "))
+        self.assertTrue(cmd.startswith("run: "))
+        self.assertEqual(argv[:3], [str(webrev), "review", str(self.fdir / "tasks" / "1" / "0_plan.md")])
+        self.assertNotIn("annotate-document", cmd)
+
+    def test_question_gives_board_hint_with_answer_command(self):
+        self.need()
+        cmd = self.script.open_need_command(self.fdir, 1, "n-1")
+        self.assertFalse(cmd.startswith("run: "))
+        self.assertIn("answer n-1 -- <text>", cmd)
+
+    def test_plan_review_without_recipe_gives_hint(self):
+        self.need(kind="plan-review")
+        with patch.object(self.script, "_review_script", return_value=None):
+            self.assertIn("flowy board", self.script.open_need_command(self.fdir, 1, "n-1"))
+
+    def test_feature_approve_plan_goes_to_the_board(self):
+        self.state(needs=[{"id": "approve-plan", "task": None, "kind": "plan-review", "text": "t"}])
+        with patch.object(self.script, "_review_script", return_value=self.root / "w.py"):
+            self.assertIn("flowy board", self.script.open_need_command(self.fdir, 1, "approve-plan"))
+
+    def test_unknown_need_exits_1(self):
+        self.need()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = self.script.main([str(self.fdir), "1", "--open-need=nope"])
+        self.assertEqual(rc, 1)
+        self.assertIn("unknown need", err.getvalue())
+
+    def test_option_like_id_is_accepted_as_one_argument(self):
+        self.need(id="-question")
+        self.state(needs=[{"id": "-question", "task": 1, "text": "t"}])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = self.script.main([str(self.fdir), "1", "--open-need=-question"])
+        self.assertEqual(rc, 0)
+        self.assertIn("-question", out.getvalue())

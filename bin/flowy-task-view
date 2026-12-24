@@ -8,6 +8,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import flowy_task_view as tv  # noqa: E402
@@ -29,7 +30,42 @@ def parse_args(argv):
                    help="with --once, print the last lines of each stage log (default; --no-raw prints facts and journal only)")
     p.add_argument("--lines", type=_positive, default=20, help="lines per stage log with --once (default 20)")
     p.add_argument("--pin", choices=tv.STAGES, help="start with this stage's log pinned")
+    p.add_argument("--open", action="store_true", help="make (or find) the parent session of the task, exit")
+    p.add_argument("--snapshot", action="store_true", help="with --once, print the text the tick pass stores")
+    p.add_argument("--open-need", metavar="ID", help="print the command that opens this need, exit")
     return p.parse_args(argv)
+
+
+def _review_script():
+    """The annotate-document entry point (<dir>/scripts/webrev.py) when `flowy doc-review` names its directory."""
+    flowy = pathlib.Path(os.path.realpath(__file__)).parent / "flowy"
+    r = subprocess.run([str(flowy), "doc-review"], capture_output=True, text=True, timeout=5)
+    head, _, directory = r.stdout.strip().partition(" ")
+    if r.returncode != 0 or head != "annotate-document" or not directory:
+        return None
+    script = pathlib.Path(directory) / "scripts" / "webrev.py"
+    return script if os.access(script, os.X_OK) else None
+
+
+def open_need_command(fdir, n, need_id):
+    """`run: <argv, shell-quoted>` for a plan review of this task under agterm (annotate-document's webrev.py, as the
+    board runs it); else the board hint and the answer command (no board command takes a need id: known limit). The
+    feature's approve-plan need has no task, so it is reviewed in the board. Never answers."""
+    import shlex
+    view = tv.load(fdir, n)
+    needs = view.state.get("needs")
+    need = next((x for x in needs if isinstance(x, dict) and x.get("id") == need_id), None) \
+        if isinstance(needs, list) else None
+    if need is None:
+        return None
+    if need.get("kind") == "plan-review" and str(need.get("task")) == str(n):
+        script = _review_script()
+        if script is not None:
+            out = os.path.join(tempfile.mkdtemp(prefix="flowy-task-view-"), "result")
+            return "run: " + shlex.join([str(script), "review", str(pathlib.Path(fdir) / "tasks" / str(n) / "0_plan.md"),
+                                         "--output", out, "--title", f"need {need_id}"])
+    return (f"answer need {need_id} in the board (flowy board), or: "
+            f"flowy-state {shlex.quote(str(fdir))} answer {need_id} -- <text>")
 
 
 def _root():
@@ -73,13 +109,39 @@ def run_page(args):
     TaskPage(args.feature_dir, args.n, pin=args.pin).run()
 
 
+def open_parent(args):
+    """Make (or find) the parent session of the task, whatever its flow state (ADR 0044 get-or-create)."""
+    import flowy_actions
+    task_dir = pathlib.Path(args.feature_dir).resolve() / "tasks" / str(args.n)
+    problems = []
+    sid = flowy_actions.task_session(task_dir, os.environ.get("AGTERM_WINDOW_ID", ""), problems.append,
+                                    layout="tui", restore=True)
+    if sid is None:
+        print("flowy-task-view: no task session: " + ("; ".join(problems) or "it cannot be made here"),
+              file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
     if not tv.known(tv.load(args.feature_dir, args.n)):
         print(f"flowy-task-view: unknown task {args.n} in {args.feature_dir}", file=sys.stderr)
         return 1
+    if args.open:
+        return open_parent(args)
+    if args.open_need:
+        try:
+            cmd = open_need_command(args.feature_dir, args.n, args.open_need)
+        except (OSError, subprocess.SubprocessError) as e:
+            cmd = f"open failed: {e}"
+        if cmd is None:
+            print(f"flowy-task-view: unknown need {args.open_need}", file=sys.stderr)
+            return 1
+        print(cmd)
+        return 0
     if args.once:
-        sys.stdout.write(tv.once_text(args.feature_dir, args.n, args.lines, args.raw))
+        sys.stdout.write(tv.once_text(args.feature_dir, args.n, args.lines, args.raw, stored=not args.snapshot))
         return 0
     run_page(args)
     return 0
