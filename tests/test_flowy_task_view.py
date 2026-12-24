@@ -275,6 +275,15 @@ class HeaderTest(Case):
             (self.fdir / "state.json").write_text("{not json")
             self.assertEqual(self.view.elapsed(self.loaded()), "-")
             self.assertIsInstance(self.view.strip(self.loaded()), list)
+    def test_elapsed_stops_when_merged(self):
+        import datetime
+        end = self.T0 + 3 * 3600
+        iso = lambda ts: datetime.datetime.fromtimestamp(ts).isoformat(timespec="seconds")
+        self.state({"stage": "merged", "run": {"attempt": 1, "started": iso(self.T0)}, "updated": iso(end),
+                    "flow": {"attempt": 1, "step": "done", "open": []}})
+        with patch.object(time, "time", return_value=end + 2 * 86400):
+            self.assertEqual(self.view.elapsed(self.loaded()), "3h00m")
+
     def test_need_panel(self):
         self.state(needs=[
             {"id": "q-1-1", "task": 1, "kind": "question", "text": "which db? " * 20, "options": ["pg", "sqlite"],
@@ -674,6 +683,19 @@ class LogTest(Case):
         with self.subTest("all fixed"):
             self.finish(fx, {"type": "fixed", "data": {"unresolved": []}})
             self.assertIn(("issues fixed", "3"), self.view.stage_facts(self.loaded(), "fix"))
+
+    def test_fix_fact_partial_verify(self):
+        rev, ver, fx = (real_id(1, d * 16) for d in "abc")
+        self.action(rev, "review", started=100, log="r\n", name="reviewer")
+        self.finish(rev, {"type": "review-done", "data": {"findings": [
+            {"id": "reviewer-A", "severity": "major", "text": "a"}, {"id": "reviewer-B", "severity": "major", "text": "b"}]}})
+        self.action(ver, "verify", started=150, log="v\n")
+        self.finish(ver, {"type": "verified", "data": {"verdicts": [
+            {"id": "reviewer-A", "verdict": "REFUTED"}, {"id": "reviewer-B", "verdict": "UNSETTLED"}]}})
+        self.action(fx, "fix", started=200, log="f\n", source="review")
+        self.finish(fx, {"type": "fixed", "data": {"unresolved": []}})  # B's reproducing test failed, then passed
+        self.state({"stage": "implementation", "attempt": 1, "flow": {"attempt": 1, "step": "review", "open": []}})
+        self.assertIn(("issues fixed", "1"), self.view.stage_facts(self.loaded(), "fix"))
 
     def test_journal_names_parallel_checks(self):
         lint, unit = real_id(1, "a" * 16), real_id(1, "b" * 16)

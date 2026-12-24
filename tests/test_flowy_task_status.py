@@ -18,6 +18,8 @@ SID = "S-1"
 FAKE = """#!/bin/sh
 printf '%s\\t' "$@" >> "$FAKE_LOG"
 echo >> "$FAKE_LOG"
+if [ "$3" = "--help" ]; then echo "$FAKE_HELP"; exit 0; fi
+if [ -n "$FAKE_HANG3" ] && [ "$FAKE_HANG3" = "$3" ]; then exec sleep 30; fi
 if [ "$FAKE_FAIL" = "$2" ]; then echo "boom" >&2; exit 1; fi
 if [ "$FAKE_HANG" = "$2" ]; then exec sleep 30; fi
 exit 0
@@ -180,6 +182,45 @@ class StatusTest(StatusCase):
         self.assertLess(time.monotonic() - started, 10)
         self.assertEqual(len(self.tick_lines()), 1)
         self.assertIn("status", self.tick_lines()[0])
+
+    def sent_states(self):
+        return [c[2] for c in self.calls() if c[:2] == ["session", "status"] and c[2] != "--help"]
+
+    def test_status_values_from_help(self):
+        view = self.state("done", stage="pr-review", pr=7)
+        with self.subTest("help lists active, blocked only"):
+            self.env["FAKE_HELP"] = "states: active, blocked"
+            self.status().update(view)
+            self.assertEqual(self.sent_states(), ["active"])
+            self.assertEqual(self.tick_lines(), [])
+        with self.subTest("help lists waiting"):
+            self.log.unlink(missing_ok=True)
+            self.env["FAKE_HELP"] = "states: idle, active, waiting, blocked, done"
+            self.status().update(view)
+            self.assertEqual(self.sent_states(), ["waiting"])
+
+    def test_status_timeout_logged_and_retried(self):
+        self.env["FAKE_HELP"] = "states: idle, active, waiting, blocked, done"
+        self.env["FAKE_HANG3"] = "waiting"
+        s = self.status(timeout=0.5)
+        view = self.state("done", stage="pr-review", pr=7)
+        s.update(view)
+        self.assertEqual(len(self.tick_lines()), 1)
+        self.assertIn("status", self.tick_lines()[0])
+        self.assertIn("active", self.sent_states())
+        s.update(view)
+        self.assertEqual(self.sent_states().count("waiting"), 2)
+
+    def test_info_keeps_progress_when_bar_fails(self):
+        import datetime
+        started = (datetime.datetime.now() - datetime.timedelta(minutes=14, seconds=30)).isoformat(timespec="seconds")
+        view = self.state("implement", run={"attempt": 1, "started": started})
+        s = self.status(tty_path=str(self.root / "missing-dir" / "tty"))
+        s.update(view)
+        info = [c for c in self.calls() if c[:2] == ["session", "info"]]
+        self.assertEqual(len(info), 1)
+        for part in ("implementation", "attempt 1", "14m", IMPL_TEXT):
+            self.assertIn(part, info[0][2])
 
 
 if __name__ == "__main__":
