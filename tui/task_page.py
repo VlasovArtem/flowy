@@ -5,7 +5,9 @@ calls no flowy-msg. The pin lives in memory only."""
 from __future__ import annotations
 
 import pathlib
+import shlex
 import signal
+import subprocess
 import sys
 import threading
 
@@ -29,11 +31,41 @@ PAGE_CSS = """
 #stages { height: auto; padding: 0 1; }
 #stages Button { height: 1; min-width: 0; border: none; padding: 0 1; margin-right: 1; }
 #stages Button.-shown { background: $block-cursor-background; text-style: bold; }
+#need-panel { height: auto; padding: 0 1; border: round $warning; }
 #facts-line { height: auto; padding: 0 1; }
 #log, #journal { height: 1fr; padding: 0 1; }
 .-narrow #stages { layout: vertical; }
 .-narrow #stages Button { width: 100%; margin-right: 0; }
 """
+
+
+LAUNCH_WAIT = 1.5  # an opened tool that exits nonzero within this time is a failure; one still running is the review
+
+
+def default_opener(fdir, n, need_id):
+    """Ask flowy-task-view which command opens the need and start it; the opened tool answers, not the page.
+
+    Returns None when a tool was started, else the text to show (the board hint). Raises RuntimeError with one line."""
+    script = pathlib.Path(__file__).resolve().parent.parent / "bin" / "flowy-task-view"
+    r = subprocess.run([sys.executable, str(script), str(fdir), str(n), f"--open-need={need_id}"],
+                       capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
+    if r.returncode != 0:
+        lines = (r.stderr or r.stdout).strip().splitlines()
+        raise RuntimeError(lines[-1] if lines else "open-need failed")
+    cmd = r.stdout.strip()
+    if not cmd.startswith("run: "):
+        return cmd or None
+    proc = subprocess.Popen(shlex.split(cmd[5:]), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        err = proc.communicate(timeout=LAUNCH_WAIT)[1]
+    except subprocess.TimeoutExpired:  # the interactive review is running: reap it in the background
+        threading.Thread(target=proc.communicate, daemon=True).start()
+        return None
+    if proc.returncode != 0:
+        lines = (err or "").strip().splitlines()
+        raise RuntimeError(f"exit {proc.returncode}: {lines[-1]}" if lines else f"exit {proc.returncode}")
+    return None
 
 
 class TaskPage(App):
@@ -46,10 +78,12 @@ class TaskPage(App):
         Binding("f", "unpin", "Follow", show=False, priority=True),
         Binding("left", "move(-1)", "Previous stage", show=False, priority=True),
         Binding("right", "move(1)", "Next stage", show=False, priority=True),
+        Binding("a", "open_need", "Open need", show=False, priority=True),
         Binding("l", "toggle_raw", "Raw log", show=False, priority=True)]
 
-    def __init__(self, fdir, n, pin=None, interval=2.0):
+    def __init__(self, fdir, n, pin=None, interval=2.0, opener=None):
         super().__init__()
+        self.opener = opener  # callable(fdir, n, need_id) that opens the need where it is answered
         self.fdir, self.n, self.pinned, self.interval = pathlib.Path(fdir), int(n), pin, interval
         self.status = flowy_task_status.Status(self.fdir, self.n)
         self._lock = threading.Lock()  # one load at a time; held only for file reads, never for agtermctl
@@ -72,6 +106,7 @@ class TaskPage(App):
                 b.can_focus = False
                 b.active_effect_duration = 0
                 yield b
+        yield Static("", id="need-panel")
         yield Static("", id="facts-line")
         yield DataTable(id="journal", cursor_type="row")
         yield RichLog(id="log", max_lines=tv.TAIL, wrap=True, markup=False, highlight=False)
@@ -129,6 +164,25 @@ class TaskPage(App):
         self._shown = None
         self.refresh_now()
 
+    def action_open_need(self) -> None:
+        panel = tv.need_panel(tv.load(self.fdir, self.n))
+        if panel:
+            self._open_need(panel["id"])
+
+    @work(thread=True, exclusive=False)
+    def _open_need(self, need_id: str) -> None:
+        """Run the opener (never answers): a failure is one line in tick.log."""
+        try:
+            hint = (self.opener or default_opener)(str(self.fdir), self.n, need_id)
+        except Exception as e:  # noqa: BLE001
+            self.status.log(f"open need {need_id} failed: {e}")
+            return
+        if hint:  # no tool to open: show how to answer it
+            try:
+                self.call_from_thread(self.notify, str(hint), timeout=20)
+            except Exception:  # noqa: BLE001 - the app is closing
+                pass
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         stage = (event.button.id or "").removeprefix("stage-")
         if stage in tv.STAGES:
@@ -155,9 +209,10 @@ class TaskPage(App):
             else:
                 text = tv.stage_log(view, shown) if shown else "no log yet"
             facts = tv.stage_facts(view, shown) if shown else []
+            need = tv.need_panel(view)
         self._submit_status(view)  # agtermctl may hang: it never delays the page below
         try:
-            self.call_from_thread(self._apply, fields, shown, text, rows, facts, details)
+            self.call_from_thread(self._apply, fields, shown, text, rows, facts, details, need)
         except Exception:  # noqa: BLE001 - the app is closing
             pass
 
@@ -192,7 +247,7 @@ class TaskPage(App):
                 self._shown = None
                 self.refresh_now()
 
-    def _apply(self, fields: dict, shown, text: str, rows=(), facts=(), details=None) -> None:
+    def _apply(self, fields: dict, shown, text: str, rows=(), facts=(), details=None, need=None) -> None:
         if shown != self.stage_now:
             self.selected = None
         self.stage_now = shown
@@ -200,6 +255,15 @@ class TaskPage(App):
         self.query_one(TaskDetails).update_fields(details or {})
         for stage in tv.STAGES:
             self.query_one(f"#stage-{stage}", Button).set_class(stage == shown, "-shown")
+        panel = self.query_one("#need-panel", Static)
+        if need:
+            body = Text(f"need {need['id']} ({need['kind']}) since {need['since']}\n", style="bold")
+            body.append(need["text"])
+            for i, o in enumerate(need["options"], 1):
+                body.append(f"\n  {i}. {o}")
+            body.append("\n[a] open where it is answered", style="dim")
+            panel.update(body)
+        panel.display = bool(need)
         line = "  ·  ".join(f"{k} {v}" for k, v in facts)
         self.query_one("#facts-line", Static).update(Text(line, no_wrap=True, overflow="ellipsis"))
         self.query_one("#facts-line").display = bool(line) and not self.raw
