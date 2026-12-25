@@ -34,6 +34,11 @@ import flowy_events  # noqa: E402
 
 WAIT = 60
 IN_PROCESS = itertools.count()
+
+
+def ours(name):
+    """Modules an in-process tick loads from the fixture: `flowy_*` and the board modules `--task` imports."""
+    return name.startswith("flowy_") or name in ("board_model", "board_links")
 CONFIG = {"timeout": 30, "max_actions": 60, "checks": ["unit"], "reviewers": ["reviewer"]}
 FINDING = {"id": "f1", "severity": "major", "text": "bug"}
 
@@ -156,7 +161,7 @@ class TickTest(Fixture, unittest.TestCase):
 
         The `flowy_*` modules are loaded fresh from the fixture's bin (never the developer's workspaces); their `BIN`
         values are left in `self.last_bins`. The runners it launches are real processes."""
-        saved_modules = {k: v for k, v in sys.modules.items() if k.startswith("flowy_")}
+        saved_modules = {k: v for k, v in sys.modules.items() if ours(k)}
         saved_path, saved_cwd, saved_bytecode = list(sys.path), os.getcwd(), sys.dont_write_bytecode
         for name in saved_modules:
             del sys.modules[name]
@@ -175,9 +180,9 @@ class TickTest(Fixture, unittest.TestCase):
                 except SystemExit as exc:
                     code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
             self.last_bins = {"flowy-tick": module.BIN,
-                              **{k: v.BIN for k, v in sys.modules.items() if k.startswith("flowy_") and hasattr(v, "BIN")}}
+                              **{k: v.BIN for k, v in sys.modules.items() if ours(k) and hasattr(v, "BIN")}}
         finally:
-            for name in [k for k in sys.modules if k.startswith("flowy_")]:
+            for name in [k for k in sys.modules if ours(k)]:
                 del sys.modules[name]
             sys.modules.update(saved_modules)
             sys.path[:] = saved_path
@@ -979,19 +984,27 @@ class TickTest(Fixture, unittest.TestCase):
         self.assertIn(event_id, self.handled())
 
     def test_in_process_tick_is_isolated(self):
+        self.behave(branch=["wait"])  # the agent stays open: no second launch races the count below
         before = (dict(os.environ), os.getcwd(), list(sys.path),
-                  {k: v for k, v in sys.modules.items() if k.startswith("flowy_")})
+                  {k: v for k, v in sys.modules.items() if ours(k)})
         r = self.run_tick()
+        self.assertEqual(len(self.launched()), 1)
+        self.until(lambda: self.agents() == ["branch"], "the branch agent")
+        self.todo()
+        self.state("task", "2", "stage=pr-review")
+        self.state("task", "3", "depends=2")
+        r2 = self.run_tick("--task", "3")  # a dependency check imports the board modules
+        self.assertEqual(r2.returncode, 1, r2.stdout + r2.stderr)
+        self.assertIn("depend", r2.stderr)
         self.assertEqual((r.returncode, type(r.stdout), type(r.stderr)), (0, str, str), r.stdout + r.stderr)
         self.assertTrue(self.last_bins)
         for name, bin_dir in self.last_bins.items():
             self.assertEqual(pathlib.Path(bin_dir).resolve(), (self.fh / "bin").resolve(), name)
         self.assertEqual(
             (dict(os.environ), os.getcwd(), list(sys.path),
-             {k: v for k, v in sys.modules.items() if k.startswith("flowy_")}), before)
+             {k: v for k, v in sys.modules.items() if ours(k)}), before)
         self.assertIs(sys.modules["flowy_events"], flowy_events)
         self.assertEqual(pathlib.Path(flowy_events.__file__).resolve().parent, pathlib.Path(BIN).resolve())
-        self.assertEqual(len(self.launched()), 1)
 
     def test_pass_is_idempotent(self):
         self.behave(branch=["wait"])

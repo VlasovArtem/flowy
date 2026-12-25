@@ -134,6 +134,9 @@ def clone_fixture(template, root):
         data = pathlib.Path(src).read_bytes()
         if old not in data or b"\0" in data:
             return _copy_file(src, dst)
+        if os.access(src, os.X_OK):
+            _link_script(data.replace(old, new), dst)  # rewritten scripts stay shared hard links too
+            return dst
         pathlib.Path(dst).write_bytes(data.replace(old, new))
         os.chmod(dst, os.stat(src).st_mode | 0o200)
         return dst
