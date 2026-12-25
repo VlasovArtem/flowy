@@ -143,6 +143,36 @@ board:
 
 **Task runner.** `planning.runner` chooses who runs a task: `model`, the default (a coordinator session), or `tick` (`flowy tick <feature> --task <n>` drives the stored flow, and the orchestrator handles only the final row; see [runtime.md](runtime.md)). `flowy ws planning.runner` exits non-zero when it is unset (exit 2), which means `model`. `flowy tick` reads `planning.max_parallel_tasks` as the cap of running tick tasks (2 when not set, 1 outside agterm; an invalid value stops `claim-next` with exit 1). The budget stop of a tick feature: above 1.5 x the feature's `budget_usd` (a fixed factor, not `default_usd` or `stop_factor`; no stop when it is not set), or when the cost cannot be read, only tasks the developer requested start, and a `budget` need is raised ([runtime.md](runtime.md#tick)). `tick.companion_layout` (default `standard`; `tui` shows the task page, see [runtime.md](runtime.md#tick)) chooses what the task's parent session in agterm runs; any other value fails `flowy ws` validation.
 
+## Global settings and `flowy config`
+
+Whitelisted settings can also be set once for every workspace in the global file `$XDG_CONFIG_HOME/flowy/config.yaml` (default `~/.config/flowy/config.yaml`; [ADR 0049](adr/0049-global-settings-and-engine-key.md)). Per key the workspace `flowy.yaml` wins over the global file, which wins over the default. A missing global file means no global values; an unreadable or malformed one makes every command that reads it exit non-zero naming the file. Keys outside the table are ignored by readers.
+
+| Key | Type | Allowed | Default |
+|---|---|---|---|
+| `cleanup.delete_worktree` | bool | true, false | false |
+| `cleanup.delete_local_branch` | bool | true, false | false |
+| `cleanup.delete_remote_branch` | bool | true, false | false |
+| `cleanup.auto` | bool | true, false | false |
+| `cleanup.interval_minutes` | int | >= 1 | 10 |
+| `engine` | enum | model, tick | model |
+| `planning.max_parallel_tasks` | int | >= 1 | 2 |
+| `runtime` | enum | auto, agterm, harness | auto |
+| `board.stale_after` | duration | `^[0-9]+[smhd]$` | 30m |
+| `tick.max_fixes` | int | 1 to 10 | 3 |
+| `tick.companion_layout` | enum | standard, tui | standard |
+
+`engine` (who runs a task, see Task runner below) replaces `planning.runner`; the old key is still read (workspace `engine` > workspace `planning.runner` > global `engine` > `model`) with a deprecation warning on stderr.
+
+```
+flowy config list                         every key with its effective value and source (global | workspace | default)
+flowy config get <key>                    one effective value
+flowy config set <key> <value>            change one level: --global or --workspace <name> (default: the workspace of the current repo)
+flowy config unset <key>                  remove the key from that level; prints "not set" when it was not set
+```
+
+`set` validates the key and the value and leaves the file unchanged on an error; it changes only the named key (comments and other keys stay), takes a lock (waits up to 5 s) and replaces the file atomically. `flowy ws <key>` prints the effective value for the keys of the table. A global `cleanup.auto: true` is the recorded approval of automatic cleanup for every workspace that does not set `cleanup.auto: false`; `flowy config set --global cleanup.auto true` prints a notice saying so.
+
+
 **Feature branch.** With `github.repo` set and 3 or more tasks that are not `closed`, the first task creates `epic/<feature>` from `git.base` (an existing one is used when it shares history with `git.base`), and all tasks (also those with dependencies) base on it; an explicit stacked base (a dependency branch) stays. With fewer tasks there is no feature branch and task PRs go into `git.base`; a recorded feature branch is kept whatever the count becomes. When the first task merges, `flowy-state <feature> sync` runs `bin/flowy-feature-pr <feature-dir>`, which opens one draft feature PR from it into `git.base`. Once every task is merged it rewrites the body and marks the PR ready, and you merge it; a task added or reopened after that turns it back into a draft. A failure prints `FEATURE-PR-FAILED` and never fails the sync. `flowy-state <feature> release` waits for that merge, refuses while the feature PR is not opened yet, and refuses when the branch holds commits the merged PR does not; `close` closes the open feature PR (and deletes the branch with `--delete-branch`). Without `github.repo` nothing changes.
 
 In `commands`, `lint`, `build`, `unit`, `integration` and each matching `generate` step are required before ship: `flowy-task-step ship` pushes only when each has a full pass on HEAD, and `flowy-task-step gate` reports the missing ones. An empty command (missing, `""` or `{}`) is not required. A check with only `pkgs` is reported as `no run command`: add `run`.

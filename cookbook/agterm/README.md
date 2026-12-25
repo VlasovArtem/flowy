@@ -51,6 +51,7 @@ These scripts in `bin/` handle agterm sessions and setup.
 - `flowy-stop-guard.py`: Claude Code Stop hook; blocks the end of a turn while the session's bound feature has an open polled need and no `flowy-state ... wait` runs. It compares the need's `to` with `AGTERM_SESSION_ID`, always exits 0 and makes no model calls.
 - `flowy-tick`: sets `agterm: true` in action specs when `flowy runtime` prints `agterm`; raises a task's question as a board need without the caller's agterm session, so the need has no asker session to message.
 - `flowy_tick_spec.py`: writes that `agterm` key into the action spec.
+- `flowy_config.py`: the settings key table and the `flowy config` command; its `runtime` key accepts `agterm`.
 - `flowy_schedule.py`: the pure scheduling rules (which tasks may start, which requests end); the agterm runtime sets the cap.
 - `flowy_schedule_inputs.py`: gathers the inputs of the scheduling rules that need a process: the workspace config (through `flowy`) and the task graph; `claim-next` lists live agterm sessions only for model tasks.
 - `flowy-tick-step`: runs one script action of a task and writes its result file; its children run without the agterm session.
