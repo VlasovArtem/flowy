@@ -26,16 +26,12 @@ _PASSING_HINT = "use a test that fails on the old behaviour, or set red: none wi
 
 
 def _same_passing_reason(passing):
-    """One line: up to 10 names, then `and N more`, then the hint; cut to MAX_TEXT."""
-    head = "red reports the same passing tests again: "
-    shown = ", ".join(passing[:10])
-    if len(passing) > 10:
-        shown += f" and {len(passing) - 10} more"
-    text = f"{head}{shown}; {_PASSING_HINT}"
-    if len(text) > MAX_TEXT:
-        shown = shown[:max(0, len(shown) - (len(text) - MAX_TEXT))]
-        text = f"{head}{shown}; {_PASSING_HINT}"
-    return text
+    """One line: up to 10 distinct names (encounter order), then `and N more`, then the hint."""
+    names = list(dict.fromkeys(passing))
+    shown = ", ".join(names[:10])
+    if len(names) > 10:
+        shown += f" and {len(names) - 10} more"
+    return f"red reports the same passing tests again: {shown}; {_PASSING_HINT}"
 
 
 def _same_missing_reason(missing, red_reason):

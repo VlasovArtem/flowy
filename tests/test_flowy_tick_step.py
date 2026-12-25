@@ -816,13 +816,35 @@ class StepTest(Fixture, unittest.TestCase):
             self.assertEqual(kind, "red-invalid")
             self.assertNotIn("passing", data)
         with self.subTest("capped at 50 names of 150 characters"):
-            names = [f"{TEST_TWO}_{i:03d}_" + "x" * 200 for i in range(60)]
+            names = [f"{TEST_TWO}_{i:03d}_" + "x" * 200 for i in range(55)]
             out = "RED-INVALID passes " + names[0] + "\n" + "\n".join(f"passes {n}" for n in names)
             self.script(red=(out, 1))
             kind, data = self.result("red")
             self.assertEqual(kind, "red-invalid")
             self.assertEqual(len(data.get("passing", [])), 50)
             self.assertTrue(all(1 <= len(n) <= 150 for n in data.get("passing", [])))
+
+    def test_red_passing_names_fit_the_result_non_ascii(self):
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        names = [f"{TEST_TWO}_{i:03d}_" + "é" * 130 for i in range(50)]
+        out = "RED-INVALID passes " + names[0] + "\n" + "\n".join(f"passes {n}" for n in names)
+        self.script(red=(out, 1))
+        kind, data = self.result("red")
+        self.assertEqual(kind, "red-invalid")
+        self.assertLess(self.result_file.stat().st_size, flowy_actions.MAX_RESULT)
+        self.assertGreater(len(data["passing"]), 0)
+
+    def test_red_truncated_report_has_no_passing(self):
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        out = f"RED-INVALID passes {TEST_ONE}\n" + "\n".join(f"passes {TEST_ONE}_{i}" for i in range(60))
+        self.script(red=(out, 1))
+        kind, data = self.result("red")
+        self.assertEqual(kind, "red-invalid")
+        self.assertNotIn("passing", data)
 
     def test_long_missing_names_fit_the_result(self):
         self.make_worktree()

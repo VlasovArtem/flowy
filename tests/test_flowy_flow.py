@@ -586,12 +586,17 @@ class RedTest(unittest.TestCase):
             self.assertTrue(task["reason"].endswith(hint), task["reason"])
             self.assertIn("and 2 more", task["reason"])
             self.assertEqual(sum(n in task["reason"] for n in names), 10)
-        with self.subTest("too long: cut to the event limit"):
+        with self.subTest("50 long names: 10 named, within the event limit"):
             names = [f"{i:02d}" + "n" * 148 for i in range(50)]
             _, task, actions = self.red_twice(self.passing(*names), self.passing(*names))
             self.assertEqual((task["step"], actions), ("blocked", []))
             self.assertLessEqual(len(task["reason"]), MAX_TEXT)
             self.assertTrue(task["reason"].startswith(prefix), task["reason"])
+        with self.subTest("duplicates are counted once"):
+            _, task, actions = self.red_twice(self.passing(*["t.a"] * 10, "t.b"), self.passing("t.b", "t.a"))
+            self.assertEqual(task["step"], "blocked")
+            self.assertIn("t.b", task["reason"])
+            self.assertNotIn("more", task["reason"])
         with self.subTest("a different set starts the writer"):
             _, task, actions = self.red_twice(self.passing("t.one"), self.passing("t.one", "t.two"))
             self.assertEqual(task["step"], "tests", task.get("reason"))
