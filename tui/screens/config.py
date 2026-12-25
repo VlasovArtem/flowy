@@ -44,7 +44,7 @@ class ConfigEditDialog(ConfirmDialog):
 
     def __init__(self, key: str, info: dict, ws: str) -> None:
         allowed = info.get("allowed")
-        allowed = " | ".join(map(str, allowed)) if isinstance(allowed, list) else str(allowed)
+        allowed = " | ".join(show(a) for a in allowed) if isinstance(allowed, list) else str(allowed)
         super().__init__(f"Edit {key}", [f"allowed: {allowed}", f"default: {show(info.get('default'))}",
                                          "An empty value removes the key from the chosen level."], "Save")
         self.key_name, self.info, self.ws = key, info, ws
@@ -78,6 +78,7 @@ class ConfigEditDialog(ConfirmDialog):
 class ConfigScreen(FlowyScreen):
     BINDINGS = [
         Binding("escape", "app.pop_screen", "Back"),
+        Binding("enter", "edit", "Edit"),
         Binding("g", "reread", "Refresh"),
         Binding("q", "app.quit", "Quit", show=False),
     ]
@@ -159,12 +160,13 @@ class ConfigScreen(FlowyScreen):
             return
 
         dialog = ConfigEditDialog(key, self.keys[key], self.ws)
-        self.app.push_screen(dialog, lambda ok: self._confirmed(dialog, key, ok))
+        hashes = dict(self.hashes)  # the snapshot the dialog's row was shown from
+        self.app.push_screen(dialog, lambda ok: self._confirmed(dialog, key, hashes, ok))
 
-    def _confirmed(self, dialog: ConfigEditDialog, key: str, ok: bool | None) -> None:
+    def _confirmed(self, dialog: ConfigEditDialog, key: str, hashes: dict, ok: bool | None) -> None:
         if not ok:
             return
-        args = self.save_args(key, dialog.value, dialog.level, self.ws, self.hashes)
+        args = self.save_args(key, dialog.value, dialog.level, self.ws, hashes)
         self._saving = True
         self._save(args)
 
