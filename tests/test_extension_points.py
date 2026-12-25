@@ -24,7 +24,8 @@ def make_env(stub_dir, home, extra=None):
         w = shutil.which(n)
         if w and not (stub_dir / n).exists():
             (stub_dir / n).symlink_to(w)
-    env = {"PATH": ":".join([str(stub_dir)] + SYSTEM_PATH.split(":")), "HOME": str(home)}
+    env = {"PATH": ":".join([str(stub_dir)] + SYSTEM_PATH.split(":")), "HOME": str(home),
+           "XDG_CONFIG_HOME": str(pathlib.Path(home) / ".config")}  # a developer's real global settings must not leak in
     env.update(extra or {})
     return env
 

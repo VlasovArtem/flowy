@@ -1,0 +1,328 @@
+"""Tests of bin/flowy_config.py: key table, merge, validated atomic writes, migration, `flowy config` CLI."""
+import contextlib
+import io
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from unittest import mock
+
+from tests.helpers import BIN, copy_tree, write
+from tests.test_extension_points import make_env
+
+sys.path.insert(0, str(BIN))
+import flowy_config  # noqa: E402
+
+HAS_YQ = shutil.which("yq") is not None
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = pathlib.Path(self.tmp.name)
+        self.xdg = self.base / "xdg"
+        patcher = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.xdg)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.ws = self.base / "ws"
+        self.ws.mkdir()
+
+    def ws_yaml(self, text):
+        return write(self.ws, "flowy.yaml", text)
+
+    def global_yaml(self, text):
+        return write(self.xdg, "flowy/config.yaml", text)
+
+    def py(self, code):
+        """Run `code` in a fresh process (for once-per-process behaviour); returns the CompletedProcess."""
+        env = dict(os.environ, XDG_CONFIG_HOME=str(self.xdg))
+        head = f"import sys; sys.path.insert(0, {str(BIN)!r}); import flowy_config as c\nfrom pathlib import Path\n"
+        return subprocess.run([sys.executable, "-I", "-c", head + code], env=env, capture_output=True,
+                              text=True, timeout=60)
+
+
+@unittest.skipUnless(HAS_YQ, "yq is required")
+class MergeTest(Base):
+    def test_workspace_over_global_over_default(self):
+        self.global_yaml("cleanup:\n  interval_minutes: 30\n")
+        self.ws_yaml("repo: /x\n")
+        key = "cleanup.interval_minutes"
+        self.assertEqual(flowy_config.effective(self.ws, keys=[key])[key], (30, "global"))
+        self.ws_yaml("repo: /x\ncleanup:\n  interval_minutes: 5\n")
+        self.assertEqual(flowy_config.effective(self.ws, keys=[key])[key], (5, "workspace"))
+        (self.xdg / "flowy" / "config.yaml").unlink()
+        self.ws_yaml("repo: /x\n")
+        self.assertEqual(flowy_config.effective(self.ws, keys=[key])[key], (10, "default"))
+        with self.subTest("all keys by default, no global file"):
+            eff = flowy_config.effective(self.ws)
+            self.assertEqual(set(eff), set(flowy_config.KEYS))
+            self.assertTrue(all(src == "default" for _, src in eff.values()))
+            self.assertEqual(eff["engine"], ("model", "default"))
+            self.assertEqual(eff["board.stale_after"], ("30m", "default"))
+
+    def test_engine_precedence_and_legacy_source(self):
+        cases = (
+            ("engine: tick\nplanning:\n  runner: model\n", None, ("tick", "workspace")),
+            ("planning:\n  runner: tick\n", "engine: model\n", ("tick", "workspace (planning.runner)")),
+            ("repo: /x\n", "engine: tick\n", ("tick", "global")),
+            ("repo: /x\n", None, ("model", "default")),
+        )
+        for ws_text, global_text, want in cases:
+            with self.subTest(ws=ws_text, glob=global_text):
+                self.ws_yaml(ws_text)
+                gp = self.xdg / "flowy" / "config.yaml"
+                if gp.exists():
+                    gp.unlink()
+                if global_text:
+                    self.global_yaml(global_text)
+                with contextlib.redirect_stderr(io.StringIO()):
+                    got = flowy_config.effective(self.ws, keys=["engine"])["engine"]
+                self.assertEqual(got, want)
+
+    def test_legacy_warning_once_per_process(self):
+        self.ws_yaml("planning:\n  runner: tick\n")
+        r = self.py(f"ws = Path({str(self.ws)!r})\nprint(c.get('engine', ws)); print(c.get('engine', ws))\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.split(), ["tick", "tick"])
+        lines = [ln for ln in r.stderr.splitlines() if ln.strip()]
+        self.assertEqual(lines, ["planning.runner is deprecated, use engine"])
+
+    def test_malformed_global_and_invalid_engine_raise(self):
+        gp = self.global_yaml("cleanup: [\n")
+        self.ws_yaml("repo: /x\n")
+        with self.assertRaises(flowy_config.ConfigError) as cm:
+            flowy_config.effective(self.ws, keys=["cleanup.interval_minutes"])
+        self.assertIn(str(gp), str(cm.exception))
+        with self.subTest("invalid legacy engine"):
+            gp.unlink()
+            self.ws_yaml("planning:\n  runner: fast\n")
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(flowy_config.ConfigError) as cm:
+                flowy_config.effective(self.ws, keys=["engine"])
+            self.assertIn("model, tick", str(cm.exception))
+        with self.subTest("non-table keys are ignored"):
+            self.global_yaml("foo: 1\ncleanup:\n  other: 2\n")
+            self.ws_yaml("repo: /x\nbar: 2\n")
+            eff = flowy_config.effective(self.ws)
+            self.assertEqual(set(eff), set(flowy_config.KEYS))
+            self.assertTrue(all(src == "default" for _, src in eff.values()))
+
+    def test_get_is_per_key_and_values_are_type_strict(self):
+        self.ws_yaml("planning:\n  runner: tick\ntick:\n  companion_layout: fancy\n")
+        self.global_yaml('cleanup:\n  auto: "true"\n')
+        r = self.py(f"ws = Path({str(self.ws)!r})\nprint(c.get('engine', ws))\n")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "tick"), r.stderr)
+        self.assertEqual(r.stderr.strip(), "planning.runner is deprecated, use engine")
+        r = self.py(f"ws = Path({str(self.ws)!r})\nprint(c.get('cleanup.interval_minutes', ws))\n")
+        self.assertEqual((r.returncode, r.stdout.strip(), r.stderr.strip()), (0, "10", ""))
+        for key in ("cleanup.auto", "tick.companion_layout"):
+            with self.subTest(key=key), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(flowy_config.ConfigError):
+                    flowy_config.get(key, self.ws)
+        with self.subTest("null is unset"):
+            self.ws_yaml("tick:\n  max_fixes: null\n")
+            self.assertEqual(flowy_config.get("tick.max_fixes", self.ws), 3)
+        with self.subTest("CLI string is written as a bool"):
+            path = self.ws_yaml("repo: /x\n")
+            flowy_config.set_value(path, "cleanup.auto", "true")
+            tag = subprocess.run(["yq", "-r", ".cleanup.auto | tag", str(path)], capture_output=True, text=True)
+            self.assertEqual(tag.stdout.strip(), "!!bool")
+            self.assertIs(flowy_config.get("cleanup.auto", self.ws), True)
+
+
+@unittest.skipUnless(HAS_YQ, "yq is required")
+class WriteTest(Base):
+    def test_set_validates_and_keeps_other_keys_and_comments(self):
+        path = self.ws_yaml("# my workspace\nrepo: /x\n")
+        before = path.read_bytes()
+        with self.assertRaises(flowy_config.ConfigError) as cm:
+            flowy_config.set_value(path, "cleanup.auto", "maybe")
+        self.assertIn("true", str(cm.exception))
+        self.assertIn("false", str(cm.exception))
+        self.assertEqual(path.read_bytes(), before)
+        with self.assertRaises(flowy_config.ConfigError) as cm:
+            flowy_config.set_value(path, "nope", "1")
+        self.assertIn("cleanup.interval_minutes", str(cm.exception))
+        self.assertEqual(path.read_bytes(), before)
+        flowy_config.set_value(path, "cleanup.auto", "true")
+        text = path.read_text()
+        self.assertIn("auto: true", text)
+        self.assertIn("# my workspace", text)
+        self.assertIn("repo: /x", text)
+        with self.subTest("no stray temp or lock content left behind"):
+            self.assertEqual({p.name for p in self.ws.iterdir()} - {"flowy.yaml.lock"}, {"flowy.yaml"})
+
+    def test_unset_and_global_file_creation(self):
+        gp = flowy_config.global_path()
+        self.assertFalse(gp.exists())
+        flowy_config.set_value(gp, "cleanup.interval_minutes", "15")
+        self.assertTrue(gp.is_file())
+        self.assertEqual(flowy_config.get("cleanup.interval_minutes", None), 15)
+        before = gp.read_bytes()
+        self.assertEqual(flowy_config.unset_value(gp, "tick.max_fixes"), "not set")
+        self.assertEqual(gp.read_bytes(), before)
+        flowy_config.unset_value(gp, "cleanup.interval_minutes")
+        self.assertEqual(flowy_config.get("cleanup.interval_minutes", None), 10)
+
+    def test_lock_timeout_and_hash_mismatch(self):
+        path = self.ws_yaml("repo: /x\n")
+        before = path.read_bytes()
+        lock = pathlib.Path(str(path) + ".lock")
+        child = subprocess.Popen(
+            [sys.executable, "-c",
+             "import fcntl,sys,time\nf=open(sys.argv[1],'a+')\nfcntl.flock(f,fcntl.LOCK_EX)\n"
+             "print('ready',flush=True)\ntime.sleep(60)\n", str(lock)],
+            stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(child.stdout.readline().strip(), "ready")
+            with self.assertRaises(flowy_config.ConfigError) as cm:
+                flowy_config.set_value(path, "cleanup.auto", "true", lock_timeout=0.3)
+            self.assertIn(str(path), str(cm.exception))
+            self.assertEqual(path.read_bytes(), before)
+        finally:
+            child.kill()
+            child.wait()
+        with self.assertRaises(flowy_config.ConfigError) as cm:
+            flowy_config.set_value(path, "cleanup.auto", "true", expect_hash="0" * 64)
+        self.assertIn("changed since read", str(cm.exception))
+        self.assertEqual(path.read_bytes(), before)
+        with self.subTest("lock free after the holder died; right hash accepted"):
+            flowy_config.set_value(path, "cleanup.auto", "true", expect_hash=flowy_config.file_hash(path))
+            self.assertIn("auto: true", path.read_text())
+        with self.subTest("hash of an absent file"):
+            self.assertEqual(flowy_config.file_hash(self.base / "absent.yaml"), "")
+
+
+@unittest.skipUnless(HAS_YQ, "yq is required")
+class MigrateTest(Base):
+    def test_migrate_engine_cases(self):
+        path = self.ws / "flowy.yaml"
+        legacy = "# keep me\nrepo: /x\nplanning:\n  runner: tick\n  max_parallel_tasks: 3\n"
+        write(self.ws, "flowy.yaml", legacy)
+        before = path.read_bytes()
+        self.assertTrue(flowy_config.migrate_engine(path, dry_run=True))
+        self.assertEqual(path.read_bytes(), before)
+        self.assertTrue(flowy_config.migrate_engine(path))
+        text = path.read_text()
+        self.assertIn("engine: tick", text)
+        self.assertNotIn("runner", text)
+        self.assertIn("max_parallel_tasks: 3", text)
+        self.assertIn("# keep me", text)
+        after = path.read_bytes()
+        self.assertEqual(flowy_config.migrate_engine(path), "")
+        self.assertEqual(path.read_bytes(), after)
+        with self.subTest("both keys: engine kept"):
+            write(self.ws, "flowy.yaml", "# c\nengine: model\nplanning:\n  runner: tick\n  max_parallel_tasks: 3\n")
+            self.assertTrue(flowy_config.migrate_engine(path))
+            text = path.read_text()
+            self.assertIn("engine: model", text)
+            self.assertNotIn("runner", text)
+            self.assertIn("max_parallel_tasks: 3", text)
+        with self.subTest("an agents role runner stays"):
+            write(self.ws, "flowy.yaml", "agents:\n  runner: x\nplanning:\n  runner: tick\n")
+            flowy_config.migrate_engine(path)
+            text = path.read_text()
+            self.assertIn("runner: x", text)
+            self.assertIn("engine: tick", text)
+        with self.subTest("invalid legacy value"):
+            write(self.ws, "flowy.yaml", "# c\nrepo: /x\nplanning:\n  runner: fast\n")
+            before = path.read_bytes()
+            with self.assertRaises(flowy_config.ConfigError) as cm:
+                flowy_config.migrate_engine(path)
+            self.assertIn("model, tick", str(cm.exception))
+            self.assertEqual(path.read_bytes(), before)
+
+
+@unittest.skipUnless(HAS_YQ, "yq is required")
+class CliTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.fh = self.base / "flowy"
+        self.fbin = copy_tree(BIN, self.fh / "bin")
+        self.repo = self.base / "repo"
+        self.repo.mkdir()
+        write(self.fh, "workspaces/ws/flowy.yaml", f"# ws\nrepo: {self.repo}\n")
+        write(self.fh, "workspaces/other/flowy.yaml", f"repo: {self.repo}/other\n")
+        self.stubs = self.base / "stubs"
+        self.stubs.mkdir()
+        self.home = self.base / "home"
+        self.home.mkdir()
+
+    def flowy(self, *args, cwd=None, ws="ws"):
+        extra = {"XDG_CONFIG_HOME": str(self.xdg)}
+        if ws:
+            extra["FLOWY_WS"] = ws
+        env = make_env(self.stubs, self.home, extra)
+        r = subprocess.run([str(self.fbin / "flowy"), *args], cwd=cwd or self.repo, env=env,
+                           capture_output=True, text=True, timeout=60)
+        return r.returncode, r.stdout, r.stderr
+
+    def test_config_cli_list_get_set_errors(self):
+        code, out, err = self.flowy("config", "list")
+        self.assertEqual(code, 0, err)
+        for key, spec in flowy_config.KEYS.items():
+            line = next((ln for ln in out.splitlines() if ln.split() and ln.split()[0] == key), None)
+            self.assertIsNotNone(line, f"{key} missing in:\n{out}")
+            self.assertIn("default", line)
+        code, out, err = self.flowy("config", "get", "cleanup.interval_minutes")
+        self.assertEqual((code, out.strip()), (0, "10"), err)
+        code, out, err = self.flowy("config", "set", "--global", "cleanup.auto", "true")
+        self.assertEqual(code, 0, err)
+        self.assertIn("approves automatic cleanup for every workspace", out + err)
+        self.assertIn("auto: true", (self.xdg / "flowy" / "config.yaml").read_text())
+        code, out, err = self.flowy("config", "list")
+        line = next(ln for ln in out.splitlines() if ln.split() and ln.split()[0] == "cleanup.auto")
+        self.assertIn("global", line)
+        with self.subTest("unknown key"):
+            before = (self.fh / "workspaces/ws/flowy.yaml").read_bytes()
+            code, out, err = self.flowy("config", "set", "nope", "1")
+            self.assertNotEqual(code, 0)
+            self.assertIn("cleanup.interval_minutes", err)
+            self.assertEqual((self.fh / "workspaces/ws/flowy.yaml").read_bytes(), before)
+        with self.subTest("invalid value"):
+            code, out, err = self.flowy("config", "set", "cleanup.auto", "maybe")
+            self.assertNotEqual(code, 0)
+            self.assertIn("true", err)
+            self.assertEqual((self.fh / "workspaces/ws/flowy.yaml").read_bytes(), before)
+        with self.subTest("both --global and --workspace"):
+            code, out, err = self.flowy("config", "set", "--global", "--workspace", "ws", "engine", "tick")
+            self.assertNotEqual(code, 0)
+        with self.subTest("unknown workspace lists the names"):
+            code, out, err = self.flowy("config", "set", "--workspace", "missing", "engine", "tick")
+            self.assertNotEqual(code, 0)
+            self.assertIn("ws", err)
+            self.assertIn("other", err)
+        with self.subTest("unset of a key that is not set"):
+            code, out, err = self.flowy("config", "unset", "engine")
+            self.assertEqual((code, out.strip()), (0, "not set"), err)
+        with self.subTest("workspace set and list source"):
+            code, out, err = self.flowy("config", "set", "--workspace", "other", "runtime", "harness")
+            self.assertEqual(code, 0, err)
+            self.assertIn("runtime: harness", (self.fh / "workspaces/other/flowy.yaml").read_text())
+        with self.subTest("outside any flowy repo"):
+            outside = self.base / "outside"
+            outside.mkdir()
+            code, out, err = self.flowy("config", "list", cwd=outside, ws=None)
+            self.assertNotEqual(code, 0)
+            self.assertIn("--global", err)
+            self.assertIn("--workspace", err)
+
+    def test_flowy_ws_table_keys_use_effective_value(self):
+        write(self.xdg, "flowy/config.yaml", "tick:\n  max_fixes: 5\n")
+        code, out, err = self.flowy("ws", "tick.max_fixes")
+        self.assertEqual((code, out.strip()), (0, "5"), err)
+        code, out, err = self.flowy("ws", "engine")
+        self.assertEqual((code, out.strip()), (0, "model"), err)
+        code, out, err = self.flowy("ws", "planning.rounds")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(out.strip(), "")
+        self.assertIn("not set", err)
+
+
+if __name__ == "__main__":
+    unittest.main()
