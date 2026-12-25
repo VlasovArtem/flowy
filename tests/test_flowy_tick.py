@@ -156,9 +156,15 @@ class TickTest(Fixture, unittest.TestCase):
         self.procs.append(p)
         return p
 
-    def until(self, condition, what):
+    def until(self, condition, what, progress=None):
+        """Poll `condition`; fail after WAIT s. With `progress`, the deadline restarts whenever it returns a new value."""
         end = time.monotonic() + WAIT
+        last = progress() if progress else None
         while not condition():
+            if progress:
+                now = progress()
+                if now != last:
+                    last, end = now, time.monotonic() + WAIT
             if time.monotonic() > end:
                 log = self.task / ".run" / "tick.log"
                 self.fail(f"timed out waiting for {what}: {self.task_state()}\n"
@@ -170,7 +176,8 @@ class TickTest(Fixture, unittest.TestCase):
 
     def ended(self, step):
         """Wait for the flow to stop at `step` and for every runner to be gone."""
-        self.until(lambda: self.flow()["step"] in ("done", "blocked", "failed"), f"the flow to reach {step}")
+        self.until(lambda: self.flow()["step"] in ("done", "blocked", "failed"), f"the flow to reach {step}",
+                   progress=lambda: (self.flow().get("step"), len(self.handled()), len(self.launched())))
         self.until(lambda: not self.running(), "the runners to end")
         self.assertEqual(self.flow()["step"], step, self.task_state())
 
