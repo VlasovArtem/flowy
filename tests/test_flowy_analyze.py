@@ -450,6 +450,66 @@ RAISED: two paths
                 self.assertEqual(self.fail_lines(out),
                                  [self.kind_line(1, "tests.test_a.T.test_one", kind)], out)
 
+    def red_task(self, front="", actions=("new: x",)):
+        rows = "".join(f"| {i} | AC-{i} | tests.test_a.T.test_{n} | unit | s | e | {a} |\n"
+                       for i, (n, a) in enumerate(zip(("one", "two"), actions), 1))
+        text = TASK.replace("review: fast\n", "review: fast\n" + front)
+        head = text.split("## Tests first")[0]
+        return (head + "## Tests first\n| # | AC | Test | Kind | Scenario | Expected | Action |\n"
+                "|---|---|---|---|---|---|---|\n" + rows)
+
+    def test_red_exemption_values(self):
+        ok = "red: none\nred_reason: perf\n"
+        cases = [("absent", "", True), ("none with reason", ok, True),
+                 ("None", "red: None\nred_reason: r\n", False),
+                 ("none # x", "red: none # x\nred_reason: r\n", False),
+                 ("maybe", "red: maybe\nred_reason: r\n", False),
+                 ("empty", "red:\nred_reason: r\n", False),
+                 ("none without reason", "red: none\n", False),
+                 ("none with empty reason", "red: none\nred_reason:\n", False)]
+        for label, front, valid in cases:
+            with self.subTest(label):
+                (self.feat / "state.json").unlink(missing_ok=True)
+                write(self.feat, "tasks/1/0_plan.md", self.red_task(front, ("new: a", "new: b")))
+                rc, out = self.analyze()
+                fails = [x for x in out if x.startswith("FAIL task 1:") and "red" in x]
+                if valid:
+                    self.assertEqual((rc, fails), (0, []), out)
+                else:
+                    self.assertEqual(rc, 1, out)
+                    self.assertEqual(len(fails), 1, out)
+
+    def test_all_extend_warns(self):
+        warn = "WARN task 1:"
+        cases = [("all extend", "", ("extend: a", "extend: b"), True),
+                 ("all extend backticks", "", ("`extend`", "`Extend`"), True),
+                 ("mixed new", "", ("extend: a", "new: b"), False),
+                 ("mixed replace", "", ("replace: a", "extend: b"), False),
+                 ("exempt", "red: none\nred_reason: perf\n", ("extend: a", "extend: b"), False)]
+        for label, front, actions, expect in cases:
+            with self.subTest(label):
+                (self.feat / "state.json").unlink(missing_ok=True)
+                write(self.feat, "tasks/1/0_plan.md", self.red_task(front, actions))
+                rc, out = self.analyze()
+                warns = [x for x in out if x.startswith(warn)]
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(len(warns), 1 if expect else 0, out)
+                if expect:
+                    self.assertIn("red: none", warns[0])
+
+    def test_red_text_in_forms(self):
+        root = pathlib.Path(__file__).resolve().parent.parent / "skills"
+        form = (root / "flowy-feature/forms/task_plan.md").read_text()
+        front = form.split("---")[1]
+        self.assertIn("red: none", front)
+        self.assertIn("red_reason", front)
+        self.assertTrue([l for l in form.split("## Tests first")[1].splitlines() if "red: none" in l])
+        tests = (root / "flowy-task/tick/tests.md").read_text()
+        self.assertTrue([l for l in tests.splitlines() if "red: none" in l and "fail" in l], tests)
+        skill = (root / "flowy-feature/SKILL.md").read_text()
+        step4 = skill.split("## 4. Task files")[1].split("## 4b")[0]
+        self.assertIn("red: none", step4)
+
     def test_accepts_unit_and_integration_kinds(self):
         pairs = [("Integration", "`unit`"), (" UNIT ", "integration"), ("`integration`", "Unit")]
         for k1, k2 in pairs:
