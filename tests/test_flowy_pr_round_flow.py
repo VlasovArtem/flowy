@@ -4,26 +4,27 @@ import json
 import unittest
 
 from tests.test_flowy_events import EventCase, REPO_NAME
-from tests.test_flowy_flow_state import CONFIG, FlowStateTest
+from tests import test_flowy_flow_state as flow_state
 
 import flowy_events  # noqa: E402  (tests.test_flowy_flow_state puts bin/ on the path)
 
-CFG = dict(CONFIG, checks=["lint"], reviewers=["a"])
+CFG = dict(flow_state.CONFIG, checks=["lint"], reviewers=["a"])
 OLD_EVENT = "old-final"
 KEPT = {"feature", "task", "attempt", "step", "open", "count", "pr", "reviewed", "pr_round", "config", "last"}
 
 
+# FlowStateTest's helpers are borrowed; importing the module (not the class) keeps its tests out of this file.
 class PrRoundFlowTest(EventCase):
-    task = FlowStateTest.task
-    flow = FlowStateTest.flow
-    open_actions = FlowStateTest.open_actions
-    action = FlowStateTest.action
-    make = FlowStateTest.make
-    decide = FlowStateTest.decide
-    step = FlowStateTest.step
-    logged = FlowStateTest.logged
-    action_events = FlowStateTest.action_events
-    refuse_both = FlowStateTest.refuse_both
+    task = flow_state.FlowStateTest.task
+    flow = flow_state.FlowStateTest.flow
+    open_actions = flow_state.FlowStateTest.open_actions
+    action = flow_state.FlowStateTest.action
+    make = flow_state.FlowStateTest.make
+    decide = flow_state.FlowStateTest.decide
+    step = flow_state.FlowStateTest.step
+    logged = flow_state.FlowStateTest.logged
+    action_events = flow_state.FlowStateTest.action_events
+    refuse_both = flow_state.FlowStateTest.refuse_both
 
     def setUp(self):
         super().setUp()
