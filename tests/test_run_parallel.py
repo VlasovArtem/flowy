@@ -240,8 +240,15 @@ class RunParallelTest(unittest.TestCase):
         self.assertEqual(started, expected, r.stdout)
         self.assertEqual(len(started), len(set(started)))
         self.assertNotIn(ranked[1], started)
-        files = [Path(s + ".py") for s in ("test_a", ranked[0], mod.EXCLUDED_SLOW[0])]
-        self.assertEqual([f.stem for f in mod.order_files(files)], [mod.EXCLUDED_SLOW[0], ranked[0], "test_a"])
+        files = [Path(s + ".py") for s in ("test_a", ranked[1], ranked[0])]
+        self.assertEqual([f.stem for f in mod.order_files(files)], [ranked[0], ranked[1], "test_a"])
+        # with EXCLUDED_SLOW empty, the formerly excluded files that are not sharded still start first
+        moved = ("test_flowy_ship_link", "test_flowy_cleanup", "test_flowy_task_step", "test_board_actions",
+                 "test_board_shortcuts", "test_flowy_action", "test_flowy_action_recover", "test_flowy_pr_round")
+        moved = [n for n in moved if n not in mod.SHARDS]
+        with mock.patch.object(mod, "EXCLUDED_SLOW", ()):
+            order = [f.stem for f in mod.order_files([Path("test_a.py")] + [Path(n + ".py") for n in moved])]
+        self.assertEqual(order[-1], "test_a", order)
 
     def test_slow_first_names_existing_files(self):
         import importlib.machinery, importlib.util
@@ -252,6 +259,13 @@ class RunParallelTest(unittest.TestCase):
         names = list(mod.SLOW_FIRST + mod.EXCLUDED_SLOW)
         self.assertEqual(len(names), len(set(names)), names)
         self.assertEqual([n for n in (*names, *mod.SHARDS) if not (ROOT / "tests" / (n + ".py")).is_file()], [])
+        formerly_excluded = (
+            "test_flowy_ship_link", "test_flowy_cleanup", "test_flowy_task_step", "test_board_screens",
+            "test_board_start", "test_board_actions", "test_board_shortcuts", "test_flowy_action",
+            "test_flowy_action_recover", "test_flowy_tick", "test_flowy_pr_round", "test_flowy_tick_needs",
+            "test_flowy_tick_requests", "test_flowy_tick_schedule",
+        )
+        self.assertEqual([n for n in formerly_excluded if n not in mod.SLOW_FIRST and n not in mod.SHARDS], [])
 
     def test_board_files_split_in_four(self):
         import importlib.machinery, importlib.util
@@ -325,21 +339,24 @@ class RunParallelTest(unittest.TestCase):
             with self.subTest(cpus=cpus), mock.patch.object(mod.os, "cpu_count", return_value=cpus):
                 self.assertEqual(mod.default_jobs(), jobs)
 
-    def test_slow_files_run_only_with_all(self):
+    def test_default_run_excludes_nothing(self):
+        import importlib.machinery, importlib.util
+        loader = importlib.machinery.SourceFileLoader("run_parallel_default", str(RUNNER))
+        spec = importlib.util.spec_from_loader("run_parallel_default", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        self.assertEqual(mod.EXCLUDED_SLOW, ())
         self.module("test_a.py", PASSING)
         self.module("test_flowy_cleanup.py", PASSING)
         r = self.run_runner()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("NOT RUN (slow, use --all): test_flowy_cleanup", r.stdout)
-        self.assertNotIn("pkg.test_flowy_cleanup", r.stdout)
-        r = self.run_runner("--all")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("pkg.test_flowy_cleanup OK", r.stdout)
+        self.assertNotIn("NOT RUN", r.stdout)
 
     def test_named_files_only(self):
         for name in ("test_a.py", "test_b.py", "test_flowy_cleanup.py"):
             self.module(name, PASSING)
-        r = self.run_runner("pkg.test_a", "tests/test_flowy_cleanup.py")  # the second is excluded by default
+        r = self.run_runner("pkg.test_a", "tests/test_flowy_cleanup.py")  # a path form
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("summary: OK=2", r.stdout)
         self.assertNotIn("test_b", r.stdout)
