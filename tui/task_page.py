@@ -44,10 +44,13 @@ PAGE_CSS = """
 
 def plan_markdown(text: str) -> str:
     """The plan without its YAML front matter; `no plan yet` when nothing is left."""
-    if text.startswith("---\n"):
-        parts = text.split("---", 2)
-        text = parts[2] if len(parts) > 2 else ""
-    return text.strip() or "no plan yet"
+    lines = text.split("\n")
+    if lines and lines[0].rstrip() == "---":
+        for i in range(1, len(lines)):
+            if lines[i].rstrip() == "---":
+                text = "\n".join(lines[i + 1:])
+                break
+    return text.strip("\n").rstrip() or "no plan yet"
 
 
 class HintLink(Static):
@@ -327,6 +330,7 @@ class TaskPage(App):
         table.display, log.display = use_journal and not is_plan, not use_journal and not is_plan
         plan.display = is_plan
         if is_plan:
+            self._rows_key = None  # the journal is rebuilt on return, the cursor restarts on its first step
             if text != self._plan_text:
                 self._plan_text = text
                 self.query_one("#plan-md", Markdown).update(text)

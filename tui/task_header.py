@@ -107,13 +107,13 @@ class TaskHeader(Widget):
             return False
 
     def _width(self) -> int:
-        width = self.size.width
+        width = self.size.width  # the content width: Textual excludes the padding
         if not width:
             try:
-                width = self.app.size.width
+                width = self.app.size.width - 2  # the padding
             except Exception:  # noqa: BLE001 - no running app
-                width = 80
-        return max(20, width - 2)  # the padding
+                width = 78
+        return max(20, width)
 
     def _base(self) -> str:
         return {"red": RED, "green": GREEN}.get(str(self.fields.get("colour", "default")), "")
@@ -177,14 +177,13 @@ class TaskHeader(Widget):
                 cost_line = True
             out = [self._line(keys, width, progress)]
         if cost_line:
-            line = Text(no_wrap=True, overflow="ellipsis")
+            line = Text(overflow="fold")  # wraps, never loses tokens
             line.append("cost ", style=DIM)
             line.append(str(self.fields.get("cost", "-")), style=self._base())
-            line.truncate(width, overflow="ellipsis")
             out.append(line)
         if self.fields.get("error"):
             err = Text(" ".join(str(self.fields["error"]).split()), style=RED + " dim", no_wrap=True,
                        overflow="ellipsis")
             err.truncate(width, overflow="ellipsis")
             out.append(err)
-        return Text("\n", no_wrap=True, overflow="ellipsis").join(out)
+        return Text("\n", overflow="ellipsis").join(out)
