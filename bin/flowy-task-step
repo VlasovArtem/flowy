@@ -811,6 +811,7 @@ def cmd_red(ctx, kind, pkgs):
 
     def unjudged(reason):
         print(f"{flowy_red.UNJUDGED} {reason}")
+        print("duration unavailable")
         sys.exit(3)
 
     features = ctx["feature_dir"].parent
@@ -854,11 +855,14 @@ def cmd_red(ctx, kind, pkgs):
     except flowy_red.Unreadable:
         reason = f"cannot run: {short_err(text)}" if rc in (126, 127) else "unreadable output"
         print(f"{flowy_red.UNJUDGED} {reason}")
+        print("duration unavailable")
         print(f"log {log}")
         sys.exit(3)
     result, details = flowy_red.verdict(planned, events, rc)
     print(result)
     for line in details[:60]:
+        print(line)
+    for line in flowy_red.duration_lines(planned, events):
         print(line)
     print(f"log {log}")
     sys.exit({flowy_red.OK: 0, flowy_red.INVALID: 1}.get(result.split(" ")[0], 3))

@@ -324,6 +324,35 @@ def verdict(planned, events, exit_code, packages_given=True):
     return f"{INVALID} {kind} {name}".rstrip(), details
 
 
+def _elapsed(events):
+    """(package, test) -> the largest numeric Elapsed on a final pass/fail/skip event."""
+    times = {}
+    for e in events.events:
+        value = e.get("Elapsed")
+        if e.get("Action") not in ("pass", "fail", "skip") or not e.get("Test"):
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        key = (e.get("Package") or e.get("ImportPath") or "", e["Test"])
+        times[key] = max(times.get(key, 0.0), float(value))
+    return times
+
+
 def duration_lines(planned, events):
-    """Duration report lines of the planned tests (stub: not implemented)."""
-    return []
+    """Report lines for the planned tests: the total, a WARN per slow test and for a slow total, or
+    `duration unavailable` when no planned test has a time. Report only: the verdict never reads them."""
+    times = _elapsed(events)
+    per_test = []
+    for p in planned:
+        exact = [t for k, t in times.items() if matches(p, *k)]
+        found = exact or [t for k, t in times.items() if _belongs(p, *k)]
+        if found:
+            per_test.append((p, max(found)))
+    if not per_test:
+        return ["duration unavailable"]
+    total = sum(t for _, t in per_test)
+    lines = [f"duration {total:.1f}s total, {len(per_test)} tests"]
+    lines += [f"WARN slow test {p} {t:.1f}s (over {SLOW_TEST:g}s)" for p, t in per_test if t > SLOW_TEST]
+    if total > SLOW_TOTAL:
+        lines.append(f"WARN slow total {total:.1f}s (over {SLOW_TOTAL:g}s)")
+    return lines

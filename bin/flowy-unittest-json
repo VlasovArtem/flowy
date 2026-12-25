@@ -7,10 +7,12 @@ Events: {"Action": "run|pass|fail|skip", "Package": <test module>, "Test": "<Cla
 test adds "FailureKind": "assert" (AssertionError, NotImplementedError) or "error" (anything else, and any
 failure inside setUp, setUpClass or setUpModule). A module that cannot be imported prints
 {"Action": "build-fail", "ImportPath": <name>, "Output": <traceback>} and nothing runs.
+The final event of a test method adds "Elapsed", seconds as a float (like `go test -json`).
 Exit 0 when every test passes or is skipped, 1 otherwise, 2 on a usage error."""
 import json
 import re
 import sys
+import time
 import traceback
 import unittest
 
@@ -59,12 +61,14 @@ class Result(unittest.TestResult):
         emit(self.out, Action="run", Package=package, Test=name)
         self.outcome = {"action": "pass", "kind": None, "output": ""}
         super().startTest(test)
+        self.started = time.perf_counter()
 
     def stopTest(self, test):
         super().stopTest(test)
+        elapsed = round(time.perf_counter() - self.started, 3)
         package, name = ident(test)
         o = self.outcome
-        event = {"Action": o["action"], "Package": package, "Test": name}
+        event = {"Action": o["action"], "Package": package, "Test": name, "Elapsed": elapsed}
         if o["action"] == "fail":
             event["FailureKind"] = o["kind"]
             event["Output"] = o["output"]

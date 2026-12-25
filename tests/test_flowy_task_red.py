@@ -107,7 +107,7 @@ class RedStepTest(unittest.TestCase):
         code, out, _ = self.red()
         self.assertEqual(code, 3, out)
         self.assertEqual(self.first(out), "RED-UNJUDGED no json command")
-        self.assertEqual(len(out.strip().splitlines()), 1)
+        self.assertIn("duration unavailable", out.splitlines())
 
     def test_no_json_command_without_workspace_config(self):
         (self.ws / "flowy.yaml").unlink()
@@ -220,7 +220,7 @@ class RedStepTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertTrue(self.first(out).startswith("RED-INVALID"), out)
         lines = out.strip().splitlines()
-        self.assertLessEqual(len(lines), 62, out)
+        self.assertLessEqual(len(lines), 63, out)
         log = [l for l in lines if l.startswith("log ")]
         self.assertEqual(len(log), 1, out)
         path = pathlib.Path(log[0][4:])

@@ -278,7 +278,7 @@ class RedVerdictTest(unittest.TestCase):
             self.assertEqual(lines(["TestA"], timed("TestA", None)), ["duration unavailable"])
         with self.subTest("f: Go parent counts once"):
             got = lines(["TestA"], timed("TestA", 3.0), timed("TestA/x", 1.5), timed("TestA/y", 1.5))
-            self.assertEqual(got, ["duration 3.0s total, 1 tests"])
+            self.assertEqual(got, ["duration 3.0s total, 1 tests", "WARN slow test TestA 3.0s (over 2s)"])
         with self.subTest("g: unplanned test is not counted"):
             got = lines(["TestA"], timed("TestA", 0.5), timed("TestOther", 30.0))
             self.assertEqual(got, ["duration 0.5s total, 1 tests"])
