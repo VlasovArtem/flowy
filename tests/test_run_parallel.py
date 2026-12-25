@@ -82,6 +82,12 @@ class RunParallelTest(unittest.TestCase):
         self.assertRegex(r.stdout, r"pkg\.test_a FAIL ")
         self.assertIn(str(self.logs / "test_a.log"), r.stdout)
         self.assertIn("AssertionError", r.stdout)
+        lines = r.stdout.splitlines()
+        idx = next(i for i, ln in enumerate(lines) if ln.startswith("summary:"))
+        self.assertEqual(len(lines), idx + 2, r.stdout)
+        failed = lines[idx + 1]
+        self.assertRegex(failed, r"^failed: pkg\.test_a \(FAIL\) log: ")
+        self.assertIn(str(self.logs / "test_a.log"), failed)
 
     def test_import_error_is_error(self):
         self.module("test_a.py", "import no_such_module_xyz\n" + PASSING)
