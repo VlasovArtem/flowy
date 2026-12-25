@@ -90,7 +90,7 @@ def git_base_of(path):
 
 LIMIT_KEYS = ("limits.new_tests_per_task", "limits.slow_tests_per_task")
 PLACEHOLDER_REASONS = {"", "-", "n/a", "na", "none", "<why>"}
-BUDGET_REASON = re.compile(r"(?mi)^\s*Test budget reason:\s*(.*?)\s*$")
+BUDGET_REASON = re.compile(r"(?mi)^[ \t]*Test budget reason:[ \t]*(.*?)[ \t]*$")
 
 
 def read_limits(feat):

@@ -3,6 +3,7 @@ import os
 import pathlib
 import subprocess
 import unittest
+import unittest.mock
 
 from tests.helpers import git_repo, run, run_env, write
 
@@ -52,6 +53,9 @@ class FlowyAnalyzeTest(unittest.TestCase):
         write(self.feat, "0_specs.md", SPECS)
         write(self.feat, "1_plan.md", PLAN)
         write(self.feat, "tasks/1/0_plan.md", TASK)
+        env = unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.repo / "xdg-default")})
+        env.start()
+        self.addCleanup(env.stop)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -93,6 +97,9 @@ class FlowyAnalyzeTest(unittest.TestCase):
                 self.assertEqual(rc, 0, out),
                 self.assertIn("WARN task 1: 3 tests in 'Tests first' (limits.new_tests_per_task 2); reason: shared fixture cannot be split", out))),
         ]
+        cases.append(("f2", 3, "Test budget reason:\n\n## Steps\n1. x\n", None,
+                      lambda rc, out: (self.assertEqual(rc, 1, out),
+                                       self.assertIn(base + "; the reason '' is a placeholder", out))))
         for tag, r in (("d", "-"), ("e", "n/a"), ("f", "")):
             cases.append((tag, 3, f"Test budget reason: {r}\n".replace(": \n", ":\n"), None,
                           lambda rc, out, r=r: (self.assertEqual(rc, 1, out),

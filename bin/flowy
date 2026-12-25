@@ -63,7 +63,7 @@ case ${1:-} in
       effective_agent_accounts) exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" workspace-accounts "$d/flowy.yaml" ;;
       effective_agents) exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" workspace-agents "$d/flowy.yaml" ;;
       linked_workspaces) exec python3 -I "$FLOWY_HOME/bin/flowy_links.py" resolve "$d" ;;
-      engine|runtime|cleanup.delete_worktree|cleanup.delete_local_branch|cleanup.delete_remote_branch|cleanup.auto|cleanup.interval_minutes|planning.max_parallel_tasks|board.stale_after|tick.max_fixes|tick.companion_layout)
+      engine|runtime|cleanup.delete_worktree|cleanup.delete_local_branch|cleanup.delete_remote_branch|cleanup.auto|cleanup.interval_minutes|planning.max_parallel_tasks|limits.new_tests_per_task|limits.slow_tests_per_task|board.stale_after|tick.max_fixes|tick.companion_layout)
         FLOWY_CONFIG_WS=$w exec python3 -I "$FLOWY_HOME/bin/flowy_config.py" get "$2" ;;
       agents.*) exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" workspace-role "$d/flowy.yaml" "$2" ;;
       *) v=$(yq -r ".$2" "$d/flowy.yaml"); [ "$v" != null ] || die "$2 not set in $d/flowy.yaml"; echo "$v" ;;

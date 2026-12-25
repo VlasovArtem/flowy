@@ -343,6 +343,11 @@ class CliTest(Base):
         self.assertEqual((code, out.strip()), (0, "5"), err)
         code, out, err = self.flowy("ws", "engine")
         self.assertEqual((code, out.strip()), (0, "model"), err)
+        write(self.xdg, "flowy/config.yaml", "tick:\n  max_fixes: 5\nlimits:\n  new_tests_per_task: 2\n")
+        for key, want in (("limits.new_tests_per_task", "2"), ("limits.slow_tests_per_task", "2")):
+            with self.subTest(key):
+                code, out, err = self.flowy("ws", key)
+                self.assertEqual((code, out.strip()), (0, want), err)
         code, out, err = self.flowy("ws", "planning.rounds")
         self.assertNotEqual(code, 0)
         self.assertEqual(out.strip(), "")
