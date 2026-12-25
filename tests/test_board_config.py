@@ -84,7 +84,7 @@ class ConfigScreenTest(BoardCase):
     async def test_screen_shows_levels_and_sources(self):
         async with self.config_screen() as (app, pilot, root, gfile, calls):
             self.assertEqual(screen_name(app), "ConfigScreen")
-            self.assertEqual(len(keys(app)), 11)
+            self.assertEqual(len(keys(app)), len(flowy_config.KEYS))
             self.assertEqual(cell(app, "cleanup.interval_minutes", GLOBAL), "30")
             self.assertEqual(cell(app, "cleanup.interval_minutes", EFFECTIVE), "30")
             self.assertEqual(cell(app, "cleanup.interval_minutes", SOURCE), "global")

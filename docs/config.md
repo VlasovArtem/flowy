@@ -156,6 +156,8 @@ Whitelisted settings can also be set once for every workspace in the global file
 | `cleanup.interval_minutes` | int | >= 1 | 10 |
 | `engine` | enum | model, tick | model |
 | `planning.max_parallel_tasks` | int | >= 1 | 2 |
+| `limits.new_tests_per_task` | int | >= 1 | 12 |
+| `limits.slow_tests_per_task` | int | >= 1 | 2 |
 | `runtime` | enum | auto, agterm, harness | auto |
 | `board.stale_after` | duration | `^[0-9]+[smhd]$` | 30m |
 | `tick.max_fixes` | int | 1 to 10 | 3 |
@@ -424,6 +426,8 @@ When the model answered but every finding was invalid, the line is `PASS no vali
 ## Analyze rules (`bin/flowy-analyze`)
 
 `flowy-analyze` checks the Files table of each open task plan (stage not `merged`, `released` or `closed`) for missing rows, before any task runs. The built-in rule: a `new` numbered ADR (`<adr dir>/<NNNN>-<slug>.md`) needs the row `<adr dir>/README.md` when that index exists; a miss is a FAIL.
+
+Test count budget: an open task plan with more rows in "Tests first" than `limits.new_tests_per_task` (default 12) is a FAIL: `FAIL task <n>: <count> tests in 'Tests first' (limits.new_tests_per_task <limit>); write fewer tests or add a 'Test budget reason:' line`. A `Test budget reason: <text>` line in the plan turns it into `WARN ...; reason: <text>`; the text must be non-empty, and a placeholder (`-`, `n/a`) keeps the FAIL. An invalid `limits.*` value prints `FAIL flowy config: ...` naming the key. `limits.slow_tests_per_task` (default 2) is read by the slow-test check.
 
 A workspace adds its own rules in `<ws>/flowy.yaml` (the feature folder is `<ws>/features/<feature>`):
 

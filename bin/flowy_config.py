@@ -58,6 +58,8 @@ KEYS: dict[str, Key] = {
     "cleanup.interval_minutes": Key("int", ">= 1", 10),
     "engine": Key("enum", ("model", "tick"), "model"),
     "planning.max_parallel_tasks": Key("int", ">= 1", 2),
+    "limits.new_tests_per_task": Key("int", ">= 1", 12),
+    "limits.slow_tests_per_task": Key("int", ">= 1", 2),
     "runtime": Key("enum", ("auto", "agterm", "harness"), "auto"),
     "board.stale_after": Key("duration", r"^[0-9]+[smhd]$", "30m"),
     "tick.max_fixes": Key("int", "1..10", 3),
