@@ -15,17 +15,21 @@ from rich.text import Text
 from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal
-from textual.widgets import Button, DataTable, RichLog, Static
+from textual.containers import Horizontal, VerticalScroll
+from textual.screen import ModalScreen
+from textual.widgets import Button, DataTable, Markdown, RichLog, Static
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "bin"))
+import agterm  # noqa: E402
+import board_links  # noqa: E402
 import flowy_task_status  # noqa: E402
 import flowy_task_view as tv  # noqa: E402
 from task_header import TaskDetails, TaskHeader, detail_fields, header_fields  # noqa: E402
+from screens.answer import AnswerForm, record_answer  # noqa: E402,F401
 from theme import FLOWY_THEME, NARROW_COLS, SHARED_CSS  # noqa: E402
 
-PLAN_LINES = 100000
+TICK_NEED = ("tq-", "dep-")  # needs of the tick scheduler: the page answers these
 GROUP = "attempt:"  # key prefix of the attempt group rows of the journal
 
 PAGE_CSS = """
@@ -36,9 +40,35 @@ PAGE_CSS = """
 #need-panel { height: auto; padding: 0 1; border: round $warning; }
 #facts-line { height: auto; padding: 0 1; }
 #log, #journal { height: 1fr; padding: 0 1; }
-.-narrow #stages { layout: vertical; }
-.-narrow #stages Button { width: 100%; margin-right: 0; }
+#plan { height: 1fr; padding: 0 1; }
+#hints { height: 1; padding: 0 1; }
+#hints Static { width: auto; margin-right: 2; }
+.-narrow #stages Button { padding: 0; margin-right: 1; }
 """
+
+
+def plan_markdown(text: str) -> str:
+    """The plan without its YAML front matter; `no plan yet` when nothing is left."""
+    lines = text.split("\n")
+    if lines and lines[0].rstrip() == "---":
+        for i in range(1, len(lines)):
+            if lines[i].rstrip() == "---":
+                text = "\n".join(lines[i + 1:])
+                break
+    return text.strip("\n").rstrip() or "no plan yet"
+
+
+class HintLink(Static):
+    """A clickable hint entry that runs an app action."""
+
+    def __init__(self, label: str, action: str, **kw) -> None:
+        super().__init__(label, **kw)
+        self.target = action
+
+    async def on_click(self, event) -> None:
+        if getattr(event, "button", 1) == 1 and getattr(event, "chain", 1) == 1:
+            event.stop()
+            await self.app.run_action(self.target)
 
 
 LAUNCH_WAIT = 1.5  # an opened tool that exits nonzero within this time is a failure; one still running is the review
@@ -70,6 +100,54 @@ def default_opener(fdir, n, need_id):
     return None
 
 
+class AnswerDialog(ModalScreen):
+    """The answer form of a tick-scheduler question, over the page."""
+
+    DEFAULT_CSS = """
+    AnswerDialog { align: center middle; }
+    AnswerDialog > AnswerForm { width: 90%; max-width: 100; height: 90%; border: round $accent; background: $surface; }
+    """
+
+    def __init__(self, st: dict, need: dict) -> None:
+        super().__init__()
+        self.st, self.need = st, need
+
+    def compose(self) -> ComposeResult:
+        yield AnswerForm(self.st, self.need, Text(f"{self.need['id']} · task {self.need.get('task', '')}"))
+
+    def on_mount(self) -> None:
+        for b in self.query("#jump"):
+            b.display = False
+        self.query_one(AnswerForm).focus_input()
+
+    def leave_form(self) -> None:
+        self.dismiss(None)
+
+    def action_jump(self) -> None:
+        pass
+
+    def on_answer_form_answered(self, event) -> None:
+        event.stop()
+        options = [str(o) for o in self.need.get("options") or []]
+        if str(self.need.get("id", "")).startswith("dep-") and event.text not in options:
+            # the scheduler accepts exactly one option: a note or free text would reopen the question
+            self.notify("a dependency question takes exactly one of its options: choose one and leave the note empty",
+                        severity="warning", markup=False)
+            return
+        self.dismiss(event.text)
+
+
+def _workspace_repo(fdir) -> str:
+    """`github.repo` of the workspace flowy.yaml, "" when unknown."""
+    cfg = pathlib.Path(fdir).resolve().parent.parent / "flowy.yaml"
+    try:
+        out = subprocess.run(["yq", "-r", '.github.repo // ""', str(cfg)], capture_output=True, text=True,
+                             timeout=5, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
 class TaskPage(App):
     TITLE = "flowy task"
     CSS = SHARED_CSS + PAGE_CSS
@@ -81,7 +159,9 @@ class TaskPage(App):
         Binding("left", "move(-1)", "Previous stage", show=False, priority=True),
         Binding("right", "move(1)", "Next stage", show=False, priority=True),
         Binding("a", "open_need", "Open need", show=False, priority=True),
-        Binding("l", "toggle_raw", "Raw log", show=False, priority=True)]
+        Binding("p", "open_pr", "PR", show=False, priority=True),
+        Binding("l", "toggle_raw", "Raw log", show=False, priority=True),
+        Binding("q", "quit", "Quit", show=False, priority=True)]
 
     def __init__(self, fdir, n, pin=None, interval=2.0, opener=None):
         super().__init__()
@@ -98,6 +178,14 @@ class TaskPage(App):
         self.selected = None  # id of the journal row (action) under the cursor
         self._rows_key = None
         self.stage_now = None  # the stage the page shows now
+        self._plan_text = None
+
+    def check_action(self, action: str, parameters) -> bool | None:
+        """The page keys are priority bindings and reach through a modal: keep them out while one is open."""
+        if action in ("pin", "unpin", "move", "open_need", "open_pr", "toggle_raw", "quit") \
+                and isinstance(self.screen, ModalScreen):
+            return False
+        return True
 
     def compose(self) -> ComposeResult:
         yield TaskHeader({}, id="task-header")
@@ -110,9 +198,15 @@ class TaskPage(App):
                 b.active_effect_duration = 0
                 yield b
         yield Static("", id="need-panel")
+        yield VerticalScroll(Markdown("", id="plan-md"), id="plan")
         yield DataTable(id="journal", cursor_type="row")
         yield RichLog(id="log", max_lines=tv.TAIL, wrap=True, markup=False, highlight=False)
         yield Static("", id="facts-line")  # below the journal: the rows come first
+        with Horizontal(id="hints"):
+            yield HintLink("a answer", "open_need")
+            yield HintLink("p PR", "open_pr")
+            yield HintLink("l raw log", "toggle_raw")
+            yield HintLink("q quit", "quit")
 
     def on_mount(self) -> None:
         self.register_theme(FLOWY_THEME)
@@ -142,7 +236,16 @@ class TaskPage(App):
         self.fit_layout(event.size.width)
 
     def fit_layout(self, width: int) -> None:
-        self.set_class(width < NARROW_COLS, "-narrow")
+        narrow = width < NARROW_COLS
+        flipped = narrow != self.has_class("-narrow")
+        self.set_class(narrow, "-narrow")
+        if flipped:
+            self._rows_key = None
+            try:
+                self.query_one(TaskHeader)
+                self.refresh_now()
+            except Exception:  # noqa: BLE001 - not composed yet
+                pass
         try:
             self.query_one(TaskHeader).refresh(layout=True)
         except Exception:  # noqa: BLE001 - not composed yet
@@ -167,10 +270,91 @@ class TaskPage(App):
         self._shown = None
         self.refresh_now()
 
+    def _state_for_answer(self, view) -> dict:
+        fdir = self.fdir.resolve()
+        return {**view.state, "_dir": fdir, "_ws": fdir.parent.parent.name, "feature": fdir.name}
+
     def action_open_need(self) -> None:
-        panel = tv.need_panel(tv.load(self.fdir, self.n))
-        if panel:
+        view = tv.load(self.fdir, self.n)
+        panel = tv.need_panel(view)
+        if not panel:
+            self.notify("no open need", markup=False)
+            return
+        need = tv.open_need(view)
+        if panel["id"].startswith(TICK_NEED) and need.get("poll"):
+            st = self._state_for_answer(view)
+            self.push_screen(AnswerDialog(st, need), callback=lambda text: text and self._answer(st, need, text))
+        else:
             self._open_need(panel["id"])
+
+    def _say(self, message: str, severity: str = "information") -> None:
+        try:
+            self.call_from_thread(self.notify, message, severity=severity, markup=False)
+        except Exception:  # noqa: BLE001 - the app is closing
+            pass
+
+    def _question_changed(self, st: dict, need: dict) -> str:
+        """"" while the need of the dialog is still the open, unanswered need with the same text and options."""
+        view = tv.load(self.fdir, self.n)
+        now = next((x for x in view.state.get("needs") or []
+                    if isinstance(x, dict) and x.get("id") == need["id"]), None)
+        if now is None:
+            return f"{need['id']} is gone"
+        if "answer" in now:
+            return f"{need['id']} is already answered"
+        if now.get("text") != need.get("text") or now.get("options") != need.get("options"):
+            return f"{need['id']} changed: open it again"
+        return ""
+
+    @work(thread=True, exclusive=False)
+    def _answer(self, st: dict, need: dict, text: str) -> None:
+        """Record the answer, then start the tick: only after the record was accepted."""
+        nid = need["id"]
+        try:
+            changed = self._question_changed(st, need)
+            if changed:
+                self._say(f"answer not recorded: {changed}", "error")
+                self.call_from_thread(self.refresh_now)
+                return
+            stored, error = record_answer(st, nid, text)
+        except Exception as e:  # noqa: BLE001
+            self._say(f"answer not recorded: {e}", "error")
+            return
+        if stored is None:
+            self._say(f"answer not recorded: {error}", "error")
+            return
+        try:
+            error = agterm.trigger_tick(st)
+        except Exception as e:  # noqa: BLE001
+            error = str(e)
+        if error:
+            self._say(f"{nid} recorded, tick not started: {error}", "warning")
+        else:
+            self._say(f"{nid} recorded")
+        try:
+            self.call_from_thread(self.refresh_now)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def action_open_pr(self) -> None:
+        self._open_pr()
+
+    @work(thread=True, exclusive=False)
+    def _open_pr(self) -> None:
+        try:
+            view = tv.load(self.fdir, self.n)
+            pr = view.task.get("pr")
+            if pr in (None, ""):
+                self._say("no PR yet", "warning")
+                return
+            repo = view.state.get("github_repo") or _workspace_repo(self.fdir)
+            url = board_links.pr_url(repo, pr)
+            if not url:
+                self._say(f"cannot open PR {pr}: no valid github_repo or PR number", "warning")
+            elif not board_links.open_url(url):
+                self._say(f"Could not open URL: {url}", "error")
+        except Exception as e:  # noqa: BLE001
+            self._say(f"PR not opened: {e}", "error")
 
     @work(thread=True, exclusive=False)
     def _open_need(self, need_id: str) -> None:
@@ -206,7 +390,11 @@ class TaskPage(App):
             rows = tv.journal(view, shown) if shown and shown != "plan" else []
             selected = self.selected if any(r["id"] == self.selected for r in rows) else None
             if shown == "plan":
-                text = tv.stage_log(view, "plan", lines=PLAN_LINES)
+                try:
+                    raw_plan = (view.task_dir / "0_plan.md").read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    raw_plan = ""
+                text = plan_markdown(raw_plan)
             elif self.raw and selected:  # the log of the selected step, with its own missing-log state
                 text = tv.action_log(view, selected)
             else:
@@ -214,6 +402,8 @@ class TaskPage(App):
             facts = tv.stage_facts(view, shown) if shown else []
             marks = tv.strip(view)
             need = tv.need_panel(view)
+            if need:  # the hint and `a` use one predicate: a polled tq-/dep- need
+                need = {**need, "poll": bool((tv.open_need(view) or {}).get("poll"))}
         self._submit_status(view)  # agtermctl may hang: it never delays the page below
         try:
             self.call_from_thread(self._apply, fields, shown, text, rows, facts, details, marks, need)
@@ -257,8 +447,13 @@ class TaskPage(App):
         self.stage_now = shown
         self.query_one(TaskHeader).update_fields(fields)
         self.query_one(TaskDetails).update_fields(details or {})
-        for stage in tv.STAGES:
-            self.query_one(f"#stage-{stage}", Button).set_class(stage == shown, "-shown")
+        narrow = self.has_class("-narrow")
+        mark_of = dict(marks)
+        for i, stage in enumerate(tv.STAGES):
+            b = self.query_one(f"#stage-{stage}", Button)
+            b.set_class(stage == shown, "-shown")
+            b.label = f"{i + 1}{mark_of.get(stage, '')}" if narrow else tv.LABELS[stage]
+        self.query_one("#strip-line").display = not narrow
         self.query_one("#strip-line", Static).update(Text(" ".join(m for _, m in marks), no_wrap=True,
                                                           overflow="ellipsis"))
         panel = self.query_one("#need-panel", Static)
@@ -267,7 +462,8 @@ class TaskPage(App):
             body.append(need["text"])
             for i, o in enumerate(need["options"], 1):
                 body.append(f"\n  {i}. {o}")
-            body.append("\n[a] open where it is answered", style="dim")
+            here = need["id"].startswith(TICK_NEED) and bool(need.get("poll"))
+            body.append("\n[a] answer here" if here else "\n[a] open where it is answered", style="dim")
             panel.update(body)
         panel.display = bool(need)
         line = "  ·  ".join(f"{k} {v}" for k, v in facts)
@@ -275,20 +471,30 @@ class TaskPage(App):
         self.query_one("#facts-line").display = bool(line) and not self.raw
         use_journal = bool(rows) and not self.raw
         table, log = self.query_one("#journal", DataTable), self.query_one("#log", RichLog)
-        table.display, log.display = use_journal, not use_journal
-        rows_key = (shown, tuple(tuple(r.items()) for r in rows))
+        plan = self.query_one("#plan")
+        is_plan = shown == "plan"
+        table.display, log.display = use_journal and not is_plan, not use_journal and not is_plan
+        plan.display = is_plan
+        if is_plan:
+            self._rows_key = None  # the journal is rebuilt on return, the cursor restarts on its first step
+            if text != self._plan_text:
+                self._plan_text = text
+                self.query_one("#plan-md", Markdown).update(text)
+            return
+        columns = ("step", "status", "duration", "cost") if narrow else (
+            "step", "status", "start", "duration", "cost", "outcome", "attempt")
+        rows_key = (shown, narrow, tuple(tuple(r.items()) for r in rows))
         if rows_key != self._rows_key:  # rebuild only when the rows changed; the cursor stays on its action id
             self._rows_key = rows_key
             table.clear(columns=True)
-            table.add_columns("step", "status", "start", "duration", "cost", "outcome", "attempt")
+            table.add_columns(*columns)
             keys, last = [], None
             for r in rows:
                 if len({x["attempt"] for x in rows}) > 1 and r["attempt"] != last:  # the group line of an attempt
                     last = r["attempt"]
-                    table.add_row(f"attempt {last}", *[""] * 6, key=f"{GROUP}{last}")
+                    table.add_row(f"attempt {last}", *[""] * (len(columns) - 1), key=f"{GROUP}{last}")
                     keys.append(f"{GROUP}{last}")
-                table.add_row(*(str(r[k]) for k in ("step", "status", "start", "duration", "cost", "outcome",
-                                                    "attempt")), key=r["id"])
+                table.add_row(*(str(r[k]) for k in columns), key=r["id"])
                 keys.append(r["id"])
             ids = [r["id"] for r in rows]
             if self.selected in ids:
@@ -300,9 +506,6 @@ class TaskPage(App):
         if key == self._shown:
             return
         self._shown = key
-        log.max_lines = None if shown == "plan" else tv.TAIL  # the plan is shown whole and scrolls
         log.clear()
         for ln in text.splitlines():
-            log.write(Text.from_ansi(ln.replace("\r", "")), scroll_end=shown != "plan")
-        if shown == "plan":
-            log.scroll_home(animate=False)
+            log.write(Text.from_ansi(ln.replace("\r", "")), scroll_end=True)

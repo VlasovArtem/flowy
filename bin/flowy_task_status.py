@@ -15,6 +15,7 @@ NEED_CHARS = 80
 RESEND = 5.0  # the terminal expires the bar after 15 s
 BEL = "\x07"
 ACCEPTED = ("idle", "active", "completed", "blocked")  # `agtermctl session status <state>` before its help is read
+GREEN = ("waiting", "done")
 KNOWN = ("idle", "active", "completed", "waiting", "blocked", "done")
 
 
@@ -133,19 +134,22 @@ class Status:
         return self.accepted
 
     def send_status(self, state):
-        """Send the lifecycle state, `active` when agtermctl does not know it. A transient failure (timeout) keeps the
-        wanted state for the next refresh; a refusal drops it for good."""
+        """Send the lifecycle state. A green state (waiting, done) falls back to `completed`, any other to `active`, when
+        agtermctl does not know it. A transient failure (timeout) keeps the wanted state for the next refresh; a refusal
+        drops it for good."""
+        green = state in GREEN
+        fallback = "completed" if green else "active"
         if state not in ACCEPTED and state not in self.states():  # the help is read for waiting/done only
-            state = "active"
+            state = fallback
         if self.sent.get("status") == state:
             return
-        if self.call("status", state, quiet=state != "active"):
+        if self.call("status", state, quiet=state != fallback):
             self.sent["status"] = state
-        elif state != "active":
+        elif state != fallback:
             if not self.timed_out:  # refused: this agtermctl does not know the state
                 self.accepted = tuple(s for s in self.states() if s != state)
-            if self.call("status", "active"):
-                self.sent["status"] = "active"
+            if self.sent.get("status") != fallback and self.call("status", fallback):
+                self.sent["status"] = fallback
 
     def update(self, view):
         self.bar_update(view)

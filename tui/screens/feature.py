@@ -178,6 +178,7 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         Binding("L", "view_log", "Cleanup log", show=False),
         Binding("q", "app.quit", "Quit", show=False),
         Binding("m", "actions", "Actions", show=False),
+        Binding("v", "open_page", "Task page"),
     ]
 
     BUSY_RETRY = 5.0  # seconds before `--status` is tried again while another cleanup holds the feature
@@ -354,6 +355,13 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         color = {"blocked": RED, "pending": YELLOW, "done": GREEN}.get(status, DIM)
         why = " ".join(str(record.get("reason") or "").split()) if reason else ""
         return f"[{color}]{esc(status)}[/]" + (f" [{DIM}]· {esc(why)}[/]" if why else "")
+
+    def action_open_page(self) -> None:
+        cur = self.current()
+        if cur is None:
+            self.warn("no task selected")
+        else:
+            self._open_page(self.st, cur[0])
 
     def current(self) -> tuple[str, dict] | None:
         key = self.current_key()
