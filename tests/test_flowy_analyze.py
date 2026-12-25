@@ -596,8 +596,8 @@ RAISED: two paths
                 self.assertEqual((rc, out), (0, ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"]))
 
     def test_reports_one_line_per_refused_kind(self):
-        task = TASK.replace(self.ROW1, self.ROW1.replace("| unit |", "| manual |")) \
-                   .replace(self.ROW2, self.ROW2.replace("| unit |", "| doc |"))
+        task = TASK.replace(self.ROW1, self.ROW1.replace("| unit |", "| manual |", 1)) \
+                   .replace(self.ROW2, self.ROW2.replace("| unit |", "| doc |", 1))
         write(self.feat, "tasks/1/0_plan.md", task)
         rc, out = self.analyze()
         self.assertEqual(rc, 1, out)
@@ -616,7 +616,7 @@ RAISED: two paths
             self.kind_line(2, "tests.test_a.T.test_two", "")], out)
 
     def test_kind_of_finished_task_is_not_reported(self):
-        write(self.feat, "tasks/1/0_plan.md", TASK.replace(self.ROW1, self.ROW1.replace("| unit |", "| manual |")))
+        write(self.feat, "tasks/1/0_plan.md", TASK.replace(self.ROW1, self.ROW1.replace("| unit |", "| manual |", 1)))
         states = {s: {"tasks": {"1": {"stage": s}}} for s in ("merged", "released", "closed", "todo")}
         states["missing"] = {"tasks": {}}
         for name, state in states.items():

@@ -20,6 +20,7 @@ Checks:
   - for the same tasks: the Kind of each "Tests first" row is unit or integration (red runs any other Kind as a unit test)
   - for the same tasks: the file of each "Tests first" test is in "Files"
   - for open tasks: at most limits.new_tests_per_task rows in "Tests first" (FAIL; WARN with a "Test budget reason:" line)
+  - for open tasks: the Cost column of "Tests first" (found by header) is unit, integration or ui; at most limits.slow_tests_per_task ui/integration rows (FAIL; WARN with a "Test budget reason:" line); no Cost column: WARN
   - for open tasks: the analyze.rules of the workspace flowy.yaml (<ws>/features/<feature> -> <ws>/flowy.yaml): a matching row needs its companion row; WARN, or FAIL with level: fail
 """
 import fnmatch
@@ -115,6 +116,25 @@ def budget_reason(text):
 
 def valid_reason(reason):
     return reason.replace("`", "").strip().lower() not in PLACEHOLDER_REASONS
+
+
+COSTS = ("unit", "integration", "ui")
+
+
+def tests_first_header(text):
+    """The header cells of the 'Tests first' table, or []."""
+    for line in section(text, "Tests first").splitlines():
+        if line.strip().startswith("|"):
+            return [c.strip() for c in line.strip().strip("|").split("|")]
+    return []
+
+
+def budget_line(base, text, advice):
+    """(is_fail, message) of an exceeded budget: WARN with a valid 'Test budget reason:' line, else FAIL."""
+    found, reason = budget_reason(text)
+    if found and valid_reason(reason):
+        return False, base + f"; reason: {reason}"
+    return True, base + advice + (f"; the reason '{reason}' is a placeholder" if found else "")
 
 
 def load_rules(path):
@@ -467,16 +487,36 @@ def main():
                     test = cells[2].replace("`", "").strip() if len(cells) > 2 else ""
                     fail(f"task {n}: 'Tests first' row {cells[0]} ({test}) has Kind '{kind}'; "
                          "only unit or integration is allowed")
-            count = len(table(section(text, "Tests first")))
+            header = [h.replace("`", "").strip().lower() for h in tests_first_header(text)]
+            ci = header.index("cost") if "cost" in header else None
+            trows = table(section(text, "Tests first"))
+            if ci is None:
+                if trows:
+                    warn(f"task {n}: 'Tests first' has no Cost column (unit, integration or ui); "
+                         "the slow-test budget is not checked")
+            else:
+                slow = 0
+                for cells in trows:
+                    raw = cells[ci].replace("`", "").strip() if len(cells) > ci else ""
+                    if raw.lower() not in COSTS:
+                        test = cells[2].replace("`", "").strip() if len(cells) > 2 else ""
+                        fail(f"task {n}: 'Tests first' row {cells[0]} ({test}) has Cost '{raw}'; "
+                             "only unit, integration or ui is allowed")
+                    elif raw.lower() != "unit":
+                        slow += 1
+                slim = limits["limits.slow_tests_per_task"]
+                if slow > slim:
+                    is_fail, msg = budget_line(
+                        f"task {n}: {slow} ui/integration tests in 'Tests first' (limits.slow_tests_per_task {slim})",
+                        text, "; write cheaper tests or add a 'Test budget reason:' line")
+                    (fail if is_fail else warn)(msg)
+            count = len(trows)
             lim = limits["limits.new_tests_per_task"]
             if count > lim:
-                base_msg = f"task {n}: {count} tests in 'Tests first' (limits.new_tests_per_task {lim})"
-                found, reason = budget_reason(text)
-                if found and valid_reason(reason):
-                    warn(base_msg + f"; reason: {reason}")
-                else:
-                    fail(base_msg + "; write fewer tests or add a 'Test budget reason:' line"
-                         + (f"; the reason '{reason}' is a placeholder" if found else ""))
+                is_fail, msg = budget_line(
+                    f"task {n}: {count} tests in 'Tests first' (limits.new_tests_per_task {lim})",
+                    text, "; write fewer tests or add a 'Test budget reason:' line")
+                (fail if is_fail else warn)(msg)
             for name in dict.fromkeys(planned_tests(text, "unit") + planned_tests(text, "integration")):
                 if names_no_test(name, rows, root):
                     fail(f"task {n}: 'Tests first' row names no single test: {name}; name one test: "
