@@ -1,9 +1,10 @@
 import json
+import os
 import pathlib
 import subprocess
 import unittest
 
-from tests.helpers import git_repo, run, write
+from tests.helpers import git_repo, run, run_env, write
 
 SPECS = "# Specs\n## Acceptance criteria\n- **AC-1** a\n- **AC-2** b\n## Scope\n"
 PLAN = """## Tasks
@@ -70,6 +71,68 @@ class FlowyAnalyzeTest(unittest.TestCase):
         for rel in ("0_specs.md", "1_plan.md", "tasks/1/0_plan.md"):
             write(feat, rel, (self.feat / rel).read_text())
         return feat
+
+    def task_with_rows(self, n, extra=""):
+        head = TASK.split("## Tests first")[0]
+        rows = "".join(f"| {k} | AC-{1 + k % 2} | tests.test_a.T.test_{k} | unit | s | e |\n" for k in range(1, n + 1))
+        return (head + "## Tests first\n| # | AC | Test | Kind | Scenario | Expected |\n|---|---|---|---|---|---|\n"
+                + rows + extra)
+
+    def analyze_isolated(self, feat, xdg):
+        env = dict(os.environ, XDG_CONFIG_HOME=str(xdg))
+        return run_env("flowy-analyze", str(feat), cwd=self.repo, env=env)
+
+    def test_new_test_count_budget(self):
+        xdg = self.repo / "xdg"
+        base = "FAIL task 1: 3 tests in 'Tests first' (limits.new_tests_per_task 2); write fewer tests or add a 'Test budget reason:' line"
+        yaml_text = f"repo: {self.repo}\nlimits:\n  new_tests_per_task: 2\n"
+        cases = [
+            ("a", 2, "", None, lambda rc, out: self.assertEqual((rc, out), (0, ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"]))),
+            ("b", 3, "", None, lambda rc, out: self.assertEqual(([x for x in out if "tests in 'Tests first'" in x], rc), ([base], 1))),
+            ("c", 3, "Test budget reason: shared fixture cannot be split\n", None, lambda rc, out: (
+                self.assertEqual(rc, 0, out),
+                self.assertIn("WARN task 1: 3 tests in 'Tests first' (limits.new_tests_per_task 2); reason: shared fixture cannot be split", out))),
+        ]
+        for tag, r in (("d", "-"), ("e", "n/a"), ("f", "")):
+            cases.append((tag, 3, f"Test budget reason: {r}\n".replace(": \n", ":\n"), None,
+                          lambda rc, out, r=r: (self.assertEqual(rc, 1, out),
+                                                self.assertIn(base + f"; the reason '{r}' is a placeholder", out))))
+        for tag, n, extra, state, check in cases:
+            with self.subTest(tag):
+                feat = self.make_ws_commands(yaml_text)
+                write(feat, "tasks/1/0_plan.md", self.task_with_rows(n, extra))
+                rc, out, err = self.analyze_isolated(feat, xdg)
+                check(rc, out)
+        with self.subTest("g"):
+            write(self.feat, "tasks/1/0_plan.md", self.task_with_rows(13))
+            rc, out, err = self.analyze_isolated(self.feat, xdg)
+            self.assertEqual(rc, 1, out)
+            budget = [x for x in out if "tests in 'Tests first'" in x]
+            self.assertEqual(len(budget), 1, out)
+            self.assertTrue(budget[0].startswith("FAIL task 1: 13 tests"), budget)
+            self.assertIn("limits.new_tests_per_task 12", budget[0])
+        with self.subTest("h"):
+            feat = self.make_ws_commands(yaml_text)
+            write(feat, "tasks/1/0_plan.md", self.task_with_rows(3))
+            write(feat, "state.json", json.dumps({"tasks": {"1": {"stage": "merged"}}}))
+            rc, out, err = self.analyze_isolated(feat, xdg)
+            self.assertFalse([x for x in out if "tests in 'Tests first'" in x], out)
+
+    def test_invalid_limit_fails_naming_the_key(self):
+        xdg = self.repo / "xdg"
+        with self.subTest("workspace"):
+            feat = self.make_ws_commands(f"repo: {self.repo}\nlimits:\n  new_tests_per_task: 0\n")
+            rc, out, err = self.analyze_isolated(feat, xdg)
+            self.assertEqual(rc, 1, out)
+            self.assertEqual(len([x for x in out if x.startswith("FAIL flowy config: invalid limits.new_tests_per_task '0'")]), 1, out)
+            self.assertNotIn("Traceback", err)
+        with self.subTest("global"):
+            write(xdg, "flowy/config.yaml", "limits:\n  new_tests_per_task: abc\n")
+            feat = self.make_ws_commands(f"repo: {self.repo}\n")
+            rc, out, err = self.analyze_isolated(feat, xdg)
+            self.assertEqual(rc, 1, out)
+            self.assertEqual(len([x for x in out if x.startswith("FAIL flowy config: invalid limits.new_tests_per_task 'abc'")]), 1, out)
+            self.assertNotIn("Traceback", err)
 
     # AC-7, AC-8, AC-10
     def test_workspace_commands(self):
