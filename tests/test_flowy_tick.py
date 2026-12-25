@@ -7,8 +7,13 @@ With FLOWY_TEST=1:
   before the claim): when <dir>/<point>.hold exists it is consumed, <dir>/<point>.at gets the pid and the
   process waits for <dir>/<point>.go.
 The tests synchronise on files with a bounded poll."""
+import contextlib
 import fcntl
 import hashlib
+import importlib.machinery
+import importlib.util
+import io
+import itertools
 import json
 import os
 import pathlib
@@ -19,6 +24,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from tests.helpers import BIN, clone_fixture, write_exec
 from tests.test_flowy_task_worktree import HAS_YQ, Fixture
@@ -27,6 +33,7 @@ sys.path.insert(0, str(BIN))
 import flowy_events  # noqa: E402
 
 WAIT = 60
+IN_PROCESS = itertools.count()
 CONFIG = {"timeout": 30, "max_actions": 60, "checks": ["unit"], "reviewers": ["reviewer"]}
 FINDING = {"id": "f1", "severity": "major", "text": "bug"}
 
@@ -145,12 +152,45 @@ class TickTest(Fixture, unittest.TestCase):
         return [str(self.fh / "bin" / "flowy-tick"), "demo", *args]
 
     def run_tick(self, *args):
-        """`flowy-tick demo *args` run in this process on the fixture's bin; sets `self.last_bins` (not implemented)."""
-        raise NotImplementedError("run_tick")
+        """`flowy-tick demo *args` run in this process on the fixture's bin, with the process state restored after.
 
-    def tick(self, *args):
-        r = subprocess.run(self.command(*args), cwd=self.repo, env=self.env, capture_output=True, text=True,
-                           timeout=WAIT)
+        The `flowy_*` modules are loaded fresh from the fixture's bin (never the developer's workspaces); their `BIN`
+        values are left in `self.last_bins`. The runners it launches are real processes."""
+        saved_modules = {k: v for k, v in sys.modules.items() if k.startswith("flowy_")}
+        saved_path, saved_cwd, saved_bytecode = list(sys.path), os.getcwd(), sys.dont_write_bytecode
+        for name in saved_modules:
+            del sys.modules[name]
+        out, err, code = io.StringIO(), io.StringIO(), 0
+        try:
+            with mock.patch.dict(os.environ, self.env, clear=True), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(err):
+                os.chdir(self.repo)
+                path = self.fh / "bin" / "flowy-tick"
+                name = f"flowy_tick_inproc_{next(IN_PROCESS)}"
+                loader = importlib.machinery.SourceFileLoader(name, str(path))
+                module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+                loader.exec_module(module)
+                try:
+                    code = module.main(["demo", *args])
+                except SystemExit as exc:
+                    code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+            self.last_bins = {"flowy-tick": module.BIN,
+                              **{k: v.BIN for k, v in sys.modules.items() if k.startswith("flowy_") and hasattr(v, "BIN")}}
+        finally:
+            for name in [k for k in sys.modules if k.startswith("flowy_")]:
+                del sys.modules[name]
+            sys.modules.update(saved_modules)
+            sys.path[:] = saved_path
+            sys.dont_write_bytecode = saved_bytecode
+            os.chdir(saved_cwd)
+        return subprocess.CompletedProcess(self.command(*args), code or 0, out.getvalue(), err.getvalue())
+
+    def tick(self, *args, process=False):
+        if process:
+            r = subprocess.run(self.command(*args), cwd=self.repo, env=self.env, capture_output=True, text=True,
+                               timeout=WAIT)
+        else:
+            r = self.run_tick(*args)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return r
 
@@ -273,9 +313,12 @@ class TickTest(Fixture, unittest.TestCase):
         state["tasks"]["3"].update(fields)
         path.write_text(json.dumps(state))
 
-    def refused(self, *args):
-        r = subprocess.run(self.command(*args), cwd=self.repo, env=self.env, capture_output=True, text=True,
-                           timeout=WAIT)
+    def refused(self, *args, process=False):
+        if process:
+            r = subprocess.run(self.command(*args), cwd=self.repo, env=self.env, capture_output=True, text=True,
+                               timeout=WAIT)
+        else:
+            r = self.run_tick(*args)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         return r
 
@@ -311,9 +354,9 @@ class TickTest(Fixture, unittest.TestCase):
         return subprocess.run([str(self.fh / "bin" / "flowy-state"), str(self.feature), *args], cwd=self.repo,
                               env={**self.env, **env}, capture_output=True, text=True, timeout=WAIT)
 
-    def refused_unchanged(self, *args, says=()):
+    def refused_unchanged(self, *args, says=(), process=False):
         before = self.snapshot()
-        r = self.refused(*args)
+        r = self.refused(*args, process=process)
         self.assertNotIn("not implemented", r.stderr)
         for text in says:
             self.assertIn(text, r.stderr)
@@ -347,9 +390,9 @@ class TickTest(Fixture, unittest.TestCase):
         for runner, named in ((None, "model"), ("model", "model"), ("bogus", "bogus")):
             with self.subTest(runner):
                 self.todo(runner)
-                self.refused_unchanged("--task", "3", says=("engine", named))
+                self.refused_unchanged("--task", "3", says=("engine", named), process=True)
                 if runner == "bogus":
-                    self.assertIn("allowed values: model, tick", self.refused("--task", "3").stderr)
+                    self.assertIn("allowed values: model, tick", self.refused("--task", "3", process=True).stderr)
 
     def test_invalid_engine_fails_the_plain_tick_and_the_any_wait(self):
         self.todo("bogus")
@@ -365,13 +408,13 @@ class TickTest(Fixture, unittest.TestCase):
     def test_legacy_plain_tick_forwards_the_warning_once(self):
         self.todo("tick", legacy=True)
         self.behave(branch=["wait"])
-        r = self.tick()
+        r = self.tick(process=True)
         self.assertEqual(r.stderr.count("planning.runner is deprecated, use engine"), 1, r.stderr)
 
     def test_legacy_planning_runner_starts_with_one_warning(self):
         self.todo("tick", legacy=True)  # `planning:\n  runner: tick`, no top-level engine
         self.behave(branch=["wait"])
-        r = self.tick("--task", "3")
+        r = self.tick("--task", "3", process=True)
         self.until(lambda: len(self.claims()) == 1 and self.agents() == ["branch"], "the branch claim")
         self.assertEqual(self.task_state()["runner"], "tick")
         warning = "planning.runner is deprecated, use engine"
@@ -714,7 +757,7 @@ class TickTest(Fixture, unittest.TestCase):
             self.fresh()
             self.set_task(runner="tick")
             self.hold("run")
-            self.tick()
+            self.tick(process=True)
             pid = self.reached("run")
             os.kill(pid, signal.SIGKILL)
             self.until(lambda: pid not in self.running(), "the runner to die")
@@ -735,7 +778,7 @@ class TickTest(Fixture, unittest.TestCase):
         self.set_task(runner="tick")
         self.behave(branch=["wait"])
         self.hold("run")
-        self.tick()
+        self.tick(process=True)
         pid = self.reached("run")
         p = self.start_wait(5)
         time.sleep(1.5)  # past its first pass, which found the runner alive
@@ -752,7 +795,7 @@ class TickTest(Fixture, unittest.TestCase):
             data = json.loads(path.read_text())
             data["needs"][0]["answer"] = "AKIA" + "0" * 16
             path.write_text(json.dumps(data))
-            r = self.refused("--wait", "3")
+            r = self.refused("--wait", "3", process=True)
             self.assertIn("credential", r.stderr)
         with self.subTest("recover fails"):
             self.fresh()
@@ -764,7 +807,7 @@ class TickTest(Fixture, unittest.TestCase):
             write_exec(script, f'{head}{guard}\n    if sys.argv[1:2] == ["recover"]:\n'
                               f'        sys.exit("UNPROVEN")\n{tail}')
             self.env["FLOWY_WAIT"] = "1"
-            self.assertIn("UNPROVEN", self.refused("--wait", "3").stderr)
+            self.assertIn("UNPROVEN", self.refused("--wait", "3", process=True).stderr)
 
     def test_wait_returns_waiting_only_with_its_need(self):
         self.ask(None)
@@ -800,7 +843,7 @@ class TickTest(Fixture, unittest.TestCase):
     def test_runner_that_fails_before_claim_is_relaunched(self):
         self.env["FLOWY_STATE_LOCK_TIMEOUT"] = "0.2"
         self.hold("run")
-        self.tick()
+        self.tick(process=True)
         self.reached("run")
         log = self.task / ".run" / "tick.log"
         with open(self.feature / ".state.lock", "a") as lock:
@@ -901,11 +944,11 @@ class TickTest(Fixture, unittest.TestCase):
         (self.feature / ".run").mkdir(exist_ok=True)
         with open(self.feature / ".run" / "tick.lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            self.tick()
+            self.tick(process=True)
             self.assertTrue(self.again().exists())
             self.assertNotIn(event_id, self.handled())
             self.assertEqual(self.lines("specs.log"), [])
-        self.tick()
+        self.tick(process=True)
         self.assertIn(event_id, self.handled())
         self.assertFalse(self.again().exists())
 
@@ -932,7 +975,7 @@ class TickTest(Fixture, unittest.TestCase):
         holder.kill()
         holder.wait(timeout=WAIT)
         self.assertNotIn(event_id, self.handled())
-        self.tick()
+        self.tick(process=True)
         self.assertIn(event_id, self.handled())
 
     def test_in_process_tick_is_isolated(self):
@@ -947,7 +990,7 @@ class TickTest(Fixture, unittest.TestCase):
             (dict(os.environ), os.getcwd(), list(sys.path),
              {k: v for k, v in sys.modules.items() if k.startswith("flowy_")}), before)
         self.assertIs(sys.modules["flowy_events"], flowy_events)
-        self.assertEqual(pathlib.Path(flowy_events.BIN).resolve(), pathlib.Path(BIN).resolve())
+        self.assertEqual(pathlib.Path(flowy_events.__file__).resolve().parent, pathlib.Path(BIN).resolve())
         self.assertEqual(len(self.launched()), 1)
 
     def test_pass_is_idempotent(self):
@@ -1006,7 +1049,7 @@ class TickTest(Fixture, unittest.TestCase):
             specs = self.task / ".run" / "specs"
             specs.mkdir(parents=True)
             (specs / f"{action['id']}.json").write_text('{"argv": []}')
-            self.tick("--run", "3", action["id"])
+            self.tick("--run", "3", action["id"], process=True)
             self.ended("blocked")
             (event,) = self.events("blocked")
             self.assertEqual(event["data"]["cause"], "metadata")
@@ -1027,7 +1070,7 @@ class TickTest(Fixture, unittest.TestCase):
 
     def test_runner_killed_before_claim(self):
         self.hold("run")
-        self.tick()
+        self.tick(process=True)
         pid = self.reached("run")
         os.kill(pid, signal.SIGKILL)
         self.until(lambda: pid not in self.running(), "the runner to die")
