@@ -192,7 +192,7 @@ class StatusTest(StatusCase):
         with self.subTest("help lists active, blocked only"):
             self.env["FAKE_HELP"] = "states: active, blocked"
             self.status().update(view)
-            self.assertEqual(self.sent_states(), ["active"])
+            self.assertEqual(self.sent_states(), ["completed"])
             self.assertEqual(self.tick_lines(), [])
         with self.subTest("help lists waiting"):
             self.log.unlink(missing_ok=True)
@@ -208,7 +208,7 @@ class StatusTest(StatusCase):
         s.update(view)
         self.assertEqual(len(self.tick_lines()), 1)
         self.assertIn("status", self.tick_lines()[0])
-        self.assertIn("active", self.sent_states())
+        self.assertIn("completed", self.sent_states())
         s.update(view)
         self.assertEqual(self.sent_states().count("waiting"), 2)
 

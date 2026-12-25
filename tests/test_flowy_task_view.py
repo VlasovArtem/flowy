@@ -305,7 +305,7 @@ class HeaderTest(Case):
             self.assertEqual(marks()[:5], list(zip(STAGE_NAMES[:5], ("✓", "✓", "✓", "●", "·"))))
         with self.subTest("merged"):
             self.state({**task, "stage": "merged", "flow": {"attempt": 1, "step": "done", "open": []}})
-            self.assertEqual(marks()[-1], ("merged", "●"))
+            self.assertEqual(marks()[-1], ("merged", "✓"))
         with self.subTest("elapsed"):
             self.state({**task, "flow": {"attempt": 1, "step": "ship", "open": []}})
             with patch.object(time, "time", return_value=self.T0 + 14 * 60 + 20):
@@ -700,7 +700,7 @@ class LogTest(Case):
             self.assertIn("test_alpha_breaks", rows[0]["outcome"])
             self.assertEqual(rows[0]["duration"], "0m20s")
             self.assertEqual(rows[1]["duration"], "1m05s")
-            self.assertEqual(rows[0]["cost"], "-")  # no cost file for the action
+            self.assertEqual(rows[0]["cost"], "$0.00")  # check runs no model
             self.assertTrue(all(r["attempt"] == 1 for r in rows))
 
     def test_journal_missing_files(self):
@@ -714,8 +714,9 @@ class LogTest(Case):
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["status"], "running")
-        for key in ("duration", "cost", "outcome"):
+        for key in ("duration", "outcome"):
             self.assertEqual(rows[0][key], "-", key)
+        self.assertEqual(rows[0]["cost"], "$0.00")  # check runs no model
         with self.subTest("garbage result.json"):
             (self.task / ".run" / "actions" / half / "result.json").write_text("{not json")
             (self.task / ".run" / "actions" / half / "exit").write_text("junk\n")

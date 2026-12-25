@@ -118,12 +118,16 @@ def active_flow(view):
 
 def open_need(view):
     needs = view.state.get("needs")
+    mine = []
     for need in needs if isinstance(needs, list) else []:
         if not isinstance(need, dict) or "answer" in need or need.get("task") is None:
             continue
         if str(need["task"]) == str(view.n):
+            mine.append(need)
+    for need in mine:  # a question of the tick scheduler is the one the page can answer
+        if str(need.get("id", "")).startswith(("tq-", "dep-")):
             return need
-    return None
+    return mine[0] if mine else None
 
 
 def need_panel(view):
@@ -156,7 +160,18 @@ def cost(view):
         total = float(_cost_module().summarize(view.task_dir)["total"])
     except Exception:  # a cost that cannot be read is shown as a dash, never raised
         return PLACEHOLDER
-    return f"{'~' if approx else ''}${total:.2f}"
+    tin = tout = 0
+    unpriced = False
+    for path in files:
+        rec = _read_json(path)
+        if not rec:
+            continue
+        try:
+            _, i, o, u = _rec_cost(rec)
+        except (TypeError, ValueError, AttributeError, KeyError):
+            continue
+        tin, tout, unpriced = tin + i, tout + o, unpriced or u
+    return f"{'~' if approx else ''}{_cost_text(total, tin, tout, unpriced)}"
 
 
 def _open_entries(flow):
@@ -234,7 +249,7 @@ def progress(view):
         return None
     total = len(PROGRESS_PHASES)
     step = flow.get("step")
-    if view.task.get("stage") == "merged":
+    if finished(view):
         return (total, total)
     if step == "start":
         return (0, total)
@@ -254,7 +269,7 @@ def progress(view):
 def lifecycle(view):
     """The session status of the task: active, blocked, waiting (PR opened) or done (merged)."""
     task = view.task
-    if task.get("stage") == "merged":
+    if finished(view):
         return "done"
     flow = active_flow(view) or {}
     if flow.get("step") in ("blocked", "failed") or open_need(view) is not None:
@@ -264,9 +279,15 @@ def lifecycle(view):
     return "active"
 
 
+def colour(view):
+    """`green` for a merged or released task or one waiting for PR review, `red` when blocked, else `default`."""
+    state = lifecycle(view)
+    return {"done": "green", "blocked": "red", "waiting": "green"}.get(state, "default")
+
+
 def _current_stage(view, found):
     """The stage the task is in, from the flow step; None when unknown."""
-    if view.task.get("stage") == "merged":
+    if finished(view):
         return "merged"
     flow = active_flow(view)
     if flow is None:
@@ -300,7 +321,7 @@ def strip(view):
         if at is None or i > at:
             mark = "·"
         elif i == at:
-            mark = "●"
+            mark = "✓" if finished(view) else "●"
         elif (stage == "fix" and not any(a.stage == "fix" for a in found)) \
                 or (stage == "pr-fixes" and not any(a.kind == "pr-fix" for a in found)):
             mark = "–"
@@ -314,15 +335,19 @@ def elapsed(view):
     """The task's elapsed time since task.run.started: `14m`, `2h05m`, `1d03h`; `-` when unknown."""
     run = view.task.get("run")
     started = run.get("started") if isinstance(run, dict) else None
+    ends = finished(view) or view.task.get("stage") == "closed"
+    first = [a.started for a in actions(view) if a.started > 0] if finished(view) else []
     try:
-        if isinstance(started, (int, float)):
+        if first:  # a finished task counts from the first start of any attempt
+            start = min(first)
+        elif isinstance(started, (int, float)):
             start = float(started)
         else:
             start = datetime.datetime.fromisoformat(str(started)).timestamp()
     except (TypeError, ValueError, OverflowError, OSError):
         return PLACEHOLDER
     now = time.time()
-    if view.task.get("stage") in ("merged", "released", "closed"):  # the clock stops at the end of the task
+    if ends:  # the clock stops at the end of the task
         try:
             end = datetime.datetime.fromisoformat(str(view.task.get("updated"))).timestamp()
             now = end if end >= start else now
@@ -421,7 +446,7 @@ def active_action(view, found=None):
 
 
 def active_stage(view):
-    if view.task.get("stage") == "merged":
+    if finished(view):
         return "merged"
     a = active_action(view)
     return a.stage if a else None
@@ -508,22 +533,67 @@ def _spawn(a):
     return spawn if isinstance(spawn, str) and spawn else None
 
 
-def _rec_usd(rec):
+COST_TOKENS = ("input", "cache_read", "cache_write_5m", "cache_write_1h")
+FALLBACK_SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "generate", "check", "gate", "ship", "ci", "final")
+
+
+@functools.lru_cache(maxsize=1)
+def _script_kinds():
+    """The kinds that run no model (flowy_tick_spec.SCRIPT_KINDS); the literal tuple when it cannot be imported."""
+    try:
+        kinds = importlib.import_module("flowy_tick_spec").SCRIPT_KINDS
+        return tuple(kinds)
+    except Exception:  # noqa: BLE001 - the view stays a plain reader
+        return FALLBACK_SCRIPT_KINDS
+
+
+def _count(m, key):
+    v = m.get(key, 0)
+    if type(v) is not int:
+        raise ValueError(f"{key} is not an int")
+    return v
+
+
+def _rec_cost(rec):
+    """(usd, input tokens, output tokens, unpriced) of one cost file; tokens count only the models without a price."""
     models = rec.get("models")
-    if isinstance(models, dict):
-        return sum(float(m.get("usd", 0)) for m in models.values())
-    return float(rec["usd"])
+    if not isinstance(models, dict):
+        return float(rec["usd"]), 0, 0, False
+    usd, tin, tout, unpriced = 0.0, 0, 0, False
+    for m in models.values():
+        if "usd" in m and m["usd"] is None:
+            unpriced = True
+            tin += sum(_count(m, k) for k in COST_TOKENS)
+            tout += _count(m, "output")
+        else:
+            usd += float(m.get("usd", 0))
+    return usd, tin, tout, unpriced
+
+
+def _tokens(n):
+    """A token count: as is under 1000, else `<n>k` rounded half up."""
+    return str(n) if n < 1000 else f"{int(n / 1000 + 0.5)}k"
+
+
+def _cost_text(usd, tin, tout, unpriced):
+    if not unpriced or tin + tout == 0:
+        return f"${usd:.2f}"
+    sub = f"sub {_tokens(tin)} in / {_tokens(tout)} out"
+    return sub if usd == 0 else f"${usd:.2f} + {sub}"
 
 
 def _action_cost(view, a):
     """`$0.12` of the cost files of the action: claim.json `spawn` is the cost file's `spawn` (claude) or its name
-    (codex, agy); the session.json `session_id` is the older link. `-` when unknown."""
+    (codex, agy); the session.json `session_id` is the older link. `$0.00` for a step that runs no model, `-` when
+    unknown."""
+    if a.kind in _script_kinds():
+        return "$0.00"
     spawn = _spawn(a)
     session = (_read_json(a.folder / "session.json") or {}).get("session_id")
     session = session if isinstance(session, str) and session else None
     if not spawn and not session:
         return PLACEHOLDER
-    total, found = 0.0, False
+    total, tin, tout, unpriced, found = 0.0, 0, 0, False, False
     for path in sorted((view.task_dir / "cost").glob("*.json")):
         rec = _read_json(path)
         if not rec:
@@ -532,11 +602,11 @@ def _action_cost(view, a):
                 or (session and rec.get("session_id") == session)):
             continue
         try:
-            total += _rec_usd(rec)
+            usd, i, o, u = _rec_cost(rec)
         except (TypeError, ValueError, AttributeError, KeyError):
             return PLACEHOLDER
-        found = True
-    return f"${total:.2f}" if found else PLACEHOLDER
+        total, tin, tout, unpriced, found = total + usd, tin + i, tout + o, unpriced or u, True
+    return _cost_text(total, tin, tout, unpriced) if found else PLACEHOLDER
 
 
 def _severities(findings):
@@ -624,23 +694,13 @@ def stage_facts(view, stage):
         return []
 
 
-def task_merged(view):
-    return view.task.get("stage") == "merged"
-
-
 def finished(view):
-    """True when the task is merged or released. Not implemented yet."""
-    return False
+    """True when the task is merged or released."""
+    return view.task.get("stage") in ("merged", "released")
 
 
-def colour(view):
-    """`red`, `green` or `default`. Not implemented yet."""
-    return "default"
-
-
-def _tokens(n):
-    """A token count as `999` or `1k`. Not implemented yet."""
-    return ""
+def task_merged(view):
+    return finished(view)
 
 
 def issues_fixed(view):
@@ -736,7 +796,11 @@ def _stage_facts(view, stage):
     if stage == "pr-fixes":
         return [("rounds", str(sum(1 for a in found if a.kind == "pr-fix")))]
     if stage == "merged":
-        return [("merged", _text(str(task.get("updated") or "")[:10]))]
+        pr = task.get("pr")
+        link = str(pr) if isinstance(pr, str) and pr.startswith("http") else f"#{pr}"
+        when = str(task.get("updated") or "")[:16].replace("T", " ")
+        return [("released" if task.get("stage") == "released" else "merged", _text(when)),
+                ("PR", link if pr not in (None, "") else PLACEHOLDER), ("branch", _text(task.get("branch")))]
     return []
 
 
