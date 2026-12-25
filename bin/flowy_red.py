@@ -1,5 +1,6 @@
 """The RED verdict (ADR 0006): planned tests, test events, and the verdict over them. Pure functions, no process, no state."""
 import json
+import math
 import re
 
 import flowy_scope
@@ -14,6 +15,9 @@ INVALID = "RED-INVALID"
 UNJUDGED = "RED-UNJUDGED"
 FAIL = "fail"
 PRECEDENCE = (BUILD, ERROR, REGRESS, PASSES, MISSING)
+SLOW_TEST = 2.0
+SLOW_TOTAL = 10.0
+DURATION_PREFIXES = ("duration ", "WARN slow ")
 
 ABORTED = "package aborted by panic; stubs should return errors"
 _BUILD_MARKERS = ("[build failed]", "[setup failed]")
@@ -319,3 +323,49 @@ def verdict(planned, events, exit_code, packages_given=True):
         return OK, details
     kind, name = order[0]
     return f"{INVALID} {kind} {name}".rstrip(), details
+
+
+def _elapsed(events):
+    """(package, test) -> the largest numeric Elapsed on a final pass/fail/skip event."""
+    times = {}
+    for e in events.events:
+        value = e.get("Elapsed")
+        if e.get("Action") not in ("pass", "fail", "skip") or not e.get("Test"):
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        try:
+            seconds = float(value)
+        except OverflowError:
+            continue
+        if not math.isfinite(seconds) or seconds < 0:
+            continue
+        key = (e.get("Package") or e.get("ImportPath") or "", e["Test"])
+        times[key] = max(times.get(key, 0.0), seconds)
+    return times
+
+
+def duration_lines(planned, events):
+    """Report lines for the planned tests: the total, a WARN per slow test and for a slow total, or
+    `duration unavailable` when no planned test has a time. Report only: the verdict never reads them."""
+    times = _elapsed(events)
+    per_test = []
+    for p in planned:
+        exact = [(k, t) for k, t in times.items() if matches(p, *k)]
+        found = exact or [(k, t) for k, t in times.items() if _belongs(p, *k)]
+        if found:
+            per_test.append((p, max(t for _, t in found), {k for k, _ in found}))
+    if not per_test:
+        return ["duration unavailable"]
+
+    def covered(keys, own):
+        # an inclusive parent already holds the time of its descendants: count them once
+        return all(any(o is not own and a[0] == k[0] and k[1].startswith(a[1] + "/")
+                       for o in per_test for a in o[2]) for k in keys)
+
+    total = sum(t for _, t, keys in per_test if not covered(keys, next(o for o in per_test if o[2] is keys)))
+    lines = [f"duration {total:.1f}s total, {len(per_test)} tests"]
+    lines += [f"WARN slow test {p} {t:.1f}s (over {SLOW_TEST:g}s)" for p, t, _ in per_test if t > SLOW_TEST]
+    if total > SLOW_TOTAL:
+        lines.append(f"WARN slow total {total:.1f}s (over {SLOW_TOTAL:g}s)")
+    return lines

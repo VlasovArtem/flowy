@@ -834,6 +834,12 @@ class StepTest(Fixture, unittest.TestCase):
             self.assertEqual(kind, "red-invalid")
             self.assertEqual(data.get("passing"), [TEST_ONE, TEST_TWO])
             self.assertNotIn("missing", data)
+        with self.subTest("duration and WARN lines are not details"):
+            self.script(red=(f"RED-INVALID passes {TEST_ONE}\npasses {TEST_ONE}\npasses {TEST_TWO}\n"
+                             "duration 0.2s total, 2 tests\nWARN slow total 11.0s (over 10s)\nlog /p/red.log", 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertEqual(data.get("passing"), [TEST_ONE, TEST_TWO])
         with self.subTest("another verdict: no passing"):
             self.script(red=(f"RED-INVALID build\nbuild: app.py:3 undefined\npasses {TEST_ONE}\nlog /p/red.log", 1))
             kind, data = self.result("red")

@@ -335,6 +335,7 @@ class Step:
                 args += sorted(rust)
             r = self.in_worktree("red", "--kind", kind, *args)
             lines = r.stdout.strip().splitlines()
+            lines = lines[:1] + [l for l in lines[1:] if not l.startswith(flowy_red.DURATION_PREFIXES) and l != "duration unavailable"]
             verdict, _, detail = (lines[0] if lines else "").partition(" ")
             log = next((l for l in lines[1:] if l.startswith("log ")), "")
             if verdict == flowy_red.INVALID:

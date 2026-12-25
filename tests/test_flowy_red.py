@@ -248,6 +248,41 @@ class RedVerdictTest(unittest.TestCase):
         result, _ = judge(["foo.TestX"], *lines)
         self.assertEqual(result, "RED-OK")
 
+    # AC-8
+    def test_duration_lines(self):
+        def timed(test, elapsed, package=PKG):
+            extra = {} if elapsed is None else {"Elapsed": elapsed}
+            return [ev("run", test, package), ev("fail", test, package, **extra)]
+
+        def lines(planned, *evs):
+            parsed = flowy_red.parse_events(stream(*[l for group in evs for l in group]))
+            return flowy_red.duration_lines(planned, parsed)
+
+        with self.subTest("a: two fast tests"):
+            self.assertEqual(lines(["TestA", "TestB"], timed("TestA", 0.4), timed("TestB", 0.6)),
+                             ["duration 1.0s total, 2 tests"])
+        with self.subTest("b: one slow test"):
+            self.assertEqual(lines(["TestA"], timed("TestA", 2.5)),
+                             ["duration 2.5s total, 1 tests", "WARN slow test TestA 2.5s (over 2s)"])
+        with self.subTest("c: exactly 2.0 s is not slow"):
+            names = ["TestA", "TestB", "TestC", "TestD"]
+            evs = [timed("TestA", 2.0)] + [timed(n, 2.0) for n in names[1:]]
+            self.assertEqual(lines(names, *evs), ["duration 8.0s total, 4 tests"])
+        with self.subTest("d: five slow tests, slow total"):
+            names = [f"Test{i}" for i in range(5)]
+            got = lines(names, *[timed(n, 2.1) for n in names])
+            self.assertEqual(got[:1], ["duration 10.5s total, 5 tests"])
+            self.assertEqual(got[1:6], [f"WARN slow test {n} 2.1s (over 2s)" for n in names])
+            self.assertEqual(got[6:], ["WARN slow total 10.5s (over 10s)"])
+        with self.subTest("e: no Elapsed"):
+            self.assertEqual(lines(["TestA"], timed("TestA", None)), ["duration unavailable"])
+        with self.subTest("f: Go parent counts once"):
+            got = lines(["TestA"], timed("TestA", 3.0), timed("TestA/x", 1.5), timed("TestA/y", 1.5))
+            self.assertEqual(got, ["duration 3.0s total, 1 tests", "WARN slow test TestA 3.0s (over 2s)"])
+        with self.subTest("g: unplanned test is not counted"):
+            got = lines(["TestA"], timed("TestA", 0.5), timed("TestOther", 30.0))
+            self.assertEqual(got, ["duration 0.5s total, 1 tests"])
+
 
 PLAN = """# Task 1
 
