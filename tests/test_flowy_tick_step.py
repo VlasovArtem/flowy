@@ -768,6 +768,30 @@ class StepTest(Fixture, unittest.TestCase):
         for expected in ("build", "undefined", "log /p/red.log"):
             self.assertIn(expected, reason)
 
+    def test_red_exempt(self):
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        self.script(red=("RED-INVALID build\nbuild: app.py:3 undefined", 1))
+        exempt = PLAN.replace("type: feat\n", 'type: feat\nred: none\nred_reason: "refactor: tests already pass"\n')
+        with self.subTest("none with a reason is exempt"):
+            self.plan_file.write_text(exempt)
+            self.assertEqual(self.result("red"), ("red-ok", {}))
+            self.assertEqual(self.calls("red"), [])
+        for label, plan in (("empty reason", exempt.replace('red_reason: "refactor: tests already pass"', "red_reason:")),
+                            ("absent reason", exempt.replace('red_reason: "refactor: tests already pass"\n', "")),
+                            ("None", exempt.replace("red: none", "red: None"))):
+            with self.subTest(label):
+                self.plan_file.write_text(plan)
+                self.assertEqual(self.result("red")[0], "red-invalid")
+                self.assertTrue(self.calls("red"))
+
+    def test_frontmatter_reason_with_punctuation(self):
+        plan = PLAN.replace("type: feat\n", "type: feat\nred: none\nred_reason: \"perf: keep 'a' # and x\"\n")
+        front = flowy_tick_report.frontmatter(plan)
+        self.assertEqual(front["red_reason"], "perf: keep 'a' # and x")
+        self.assertEqual(front["red"], "none")
+
     def test_red_reports_missing_names(self):
         self.make_worktree()
         with self.subTest("a planned test is not in the source"):
