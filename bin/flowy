@@ -26,6 +26,7 @@
 #   report [--since 30d]   findings per stage and lens across the workspace's features (bin/flowy-findings)
 #   version      print the installed flowy version (VERSION, plus +<sha> when HEAD is not the v<version> tag)
 #   upgrade-notes [--from V] [--to V]   the CHANGELOG.md `### Upgrade` steps in the range, oldest first
+#   config <list|get|set|unset> [key [value]] [--global | --workspace <name>]   settings of the global file and the workspace (bin/flowy_config.py)
 #   automation <cmd>             automation mode: poll | log [-n N] | bug (bin/flowy-automation; --workspace or FLOWY_WS)
 #   doc-review   how the developer reviews a plan or ADR: `annotate-document <skill dir>` when the runtime
 #                is agterm and the agterm cookbook recipe annotate-document is installed (FLOWY_ANNOTATE=<dir>,
@@ -62,14 +63,8 @@ case ${1:-} in
       effective_agent_accounts) exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" workspace-accounts "$d/flowy.yaml" ;;
       effective_agents) exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" workspace-agents "$d/flowy.yaml" ;;
       linked_workspaces) exec python3 -I "$FLOWY_HOME/bin/flowy_links.py" resolve "$d" ;;
-      tick.max_fixes)
-        { read -r t; read -r v; } < <(yq -r '.tick.max_fixes | (tag, .)' "$d/flowy.yaml")
-        if [ "$t" = '!!null' ]; then echo 3
-        elif [ "$t" = '!!int' ] && [[ $v =~ ^([1-9]|10)$ ]]; then echo "$v"
-        else die "invalid tick.max_fixes '$v' (integer 1 to 10)"; fi ;;
-      tick.companion_layout)
-        v=$(yq -r 'if (.tick // {}) | has("companion_layout") then .tick.companion_layout else "standard" end' "$d/flowy.yaml")
-        case $v in standard|tui) echo "$v" ;; *) die "invalid tick.companion_layout '$v' (standard | tui)" ;; esac ;;
+      engine|runtime|cleanup.delete_worktree|cleanup.delete_local_branch|cleanup.delete_remote_branch|cleanup.auto|cleanup.interval_minutes|planning.max_parallel_tasks|board.stale_after|tick.max_fixes|tick.companion_layout)
+        FLOWY_CONFIG_WS=$w exec python3 -I "$FLOWY_HOME/bin/flowy_config.py" get "$2" ;;
       agents.*) exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" workspace-role "$d/flowy.yaml" "$2" ;;
       *) v=$(yq -r ".$2" "$d/flowy.yaml"); [ "$v" != null ] || die "$2 not set in $d/flowy.yaml"; echo "$v" ;;
     esac ;;
@@ -114,6 +109,7 @@ case ${1:-} in
     if [ -n "$ad" ] && [ "$("$0" runtime 2>/dev/null)" = agterm ]; then echo "annotate-document $ad"; else echo claude; fi ;;
   version) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_version.py" version "$@" ;;
   upgrade-notes) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_version.py" upgrade-notes "$@" ;;
+  config) shift; ws=$( (find_ws) 2>/dev/null) || ws=""; FLOWY_CONFIG_WS=$ws exec python3 -I "$FLOWY_HOME/bin/flowy_config.py" "$@" ;;
   automation) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-automation" "$@" ;;
-  *) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

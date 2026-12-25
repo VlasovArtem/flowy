@@ -52,6 +52,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0046](0046-task-companion-status-view.md) | Show a tick task's status in its companion from the task files | Accepted | structure |
 | [0047](0047-count-fixes-not-check-rounds.md) | Count fixes, not check rounds, in the tick flow limit | Accepted | structure |
 | [0048](0048-task-page-journal-and-manual-close.md) | Show a step journal in the task page and close the companion only by hand | Accepted | structure |
+| [0049](0049-global-settings-and-engine-key.md) | Read settings from a global file and a workspace file, and name the runner setting engine | Accepted | config |
 
 ## Cost levers, by expected effect
 
