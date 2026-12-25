@@ -448,22 +448,27 @@ class FeaturePageTest(BoardCase):
                         pilot.app.screen.refresh_data()
                         self.assertGreater(load.call_count, before)
 
+    async def test_feature_page_reports_a_failed_status_refresh(self):
+        # its own app: the busy failure leaves a retry timer and a StatusRefresh that must not outlive it
+        self.real_cleanup_status()
+        with workspaces({}) as root:
+            async with board.Board().run_test(size=(200, 50)) as pilot:
+                await settle(pilot)
+                busy = f"flowy-state: feature is busy {EVIL}"
+                await fresh(pilot, root, recorded_done())
+                with flowy_state(runs=[finished(code=2, stderr=busy + "\n")]) as flowy:
+                    write(root, "alpha/flowy.yaml", TARGETS_ON)
+                    await open_feature(pilot)
+                    await settle(pilot)
+                    self.assertEqual([STATUS], flowy.calls)
+                    self.assert_note(pilot.app, re.escape(busy), "warning")
+                    self.assertEqual("unknown", static(pilot.app, "#card-cleanup").strip())
+
     async def test_group_status(self):
         self.real_cleanup_status()
         with workspaces({}) as root:
             async with board.Board().run_test(size=(200, 50)) as pilot:
                 await settle(pilot)
-                with self.case("test_feature_page_reports_a_failed_status_refresh"):
-                    busy = f"flowy-state: feature is busy {EVIL}"
-                    await fresh(pilot, root, recorded_done())
-                    with flowy_state(runs=[finished(code=2, stderr=busy + "\n")]) as flowy:
-                        write(root, "alpha/flowy.yaml", TARGETS_ON)
-                        await open_feature(pilot)
-                        await settle(pilot)
-                        self.assertEqual([STATUS], flowy.calls)
-                        self.assert_note(pilot.app, re.escape(busy), "warning")
-                        self.assertEqual("unknown", static(pilot.app, "#card-cleanup").strip())
-
                 with self.case("test_reopened_page_joins_the_running_status_refresh"):
                     release = threading.Event()
                     state = status_writer(("done", finished()), gate=release)
