@@ -125,6 +125,37 @@ class FlowyAnalyzeTest(unittest.TestCase):
             rc, out, err = self.analyze_isolated(feat, xdg)
             self.assertFalse([x for x in out if "tests in 'Tests first'" in x], out)
 
+    # AC-7
+    def test_ac_to_test_map_warns(self):
+        def row(n, acs):
+            return f"| {n} | {acs} | tests.test_a.T.test_{n} | unit | s | e | new: x | unit |\n"
+        def row3(acs):
+            return row(3, acs).replace("test_3", "test_three")
+        none_warn = "WARN task 1: 'Tests first' row 3 (tests.test_a.T.test_three) names no AC"
+        ac1_warn = "WARN task 1: AC-1 has 3 tests in 'Tests first' (more than 2)"
+        cases = [
+            ("a", "", False, []),
+            ("b", row3("-"), False, [none_warn]),
+            ("c", row3("AC-1") + row(4, "AC-1").replace("test_4", "test_four"), False, [ac1_warn]),
+            ("d", row3("AC-1"), False, []),
+            ("e", row3("AC-1, AC-2") + row(4, "AC-1").replace("test_4", "test_four"), False, [ac1_warn]),
+            ("f", row3("-"), True, []),
+        ]
+        for tag, extra, merged, expected in cases:
+            with self.subTest(tag):
+                write(self.feat, "tasks/1/0_plan.md", TASK + extra)
+                state = self.feat / "state.json"
+                if merged:
+                    write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": "merged"}}}))
+                elif state.exists():
+                    state.unlink()
+                rc, out, err = self.analyze_isolated(self.feat, self.repo / "xdg")
+                self.assertEqual(rc, 0, out)
+                self.assertEqual([x for x in out if x.startswith("WARN task 1:")], expected, out)
+                self.assertFalse([x for x in out if x.startswith("FAIL")], out)
+                if not expected:
+                    self.assertEqual(out, ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"])
+
     def test_invalid_limit_fails_naming_the_key(self):
         xdg = self.repo / "xdg"
         with self.subTest("workspace"):
