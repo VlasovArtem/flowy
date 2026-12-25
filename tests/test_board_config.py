@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -29,19 +30,30 @@ except ImportError:
 
 HAS_YQ = shutil.which("yq") is not None
 KEY, GLOBAL, WORKSPACE, EFFECTIVE, SOURCE = range(5)
-_LOCK = threading.Lock()
 
 
 def fake_run_flowy_config(root, calls):
     """`agterm.run_flowy_config` that runs `flowy_config.main` in-process on the fixture workspaces."""
+    lock = threading.Lock()  # per fake, so no state outlives its test
+
     def run(*args, timeout=15):
         calls.append(args)
         out, err = io.StringIO(), io.StringIO()
-        with _LOCK, mock.patch.object(flowy_config, "WSROOT", root), \
+        with lock, mock.patch.object(flowy_config, "WSROOT", root), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = flowy_config.main(list(args))
         return subprocess.CompletedProcess(["flowy", "config", *args], code, out.getvalue(), err.getvalue())
     return run
+
+
+async def until_cell(pilot, app, key, column, expected, timeout=5.0):
+    """Wait (bounded, no fixed sleep) until the cell shows `expected`; returns the last value seen."""
+    deadline = time.monotonic() + timeout
+    value = cell(app, key, column)
+    while value != expected and time.monotonic() < deadline:
+        await settle(pilot)
+        value = cell(app, key, column)
+    return value
 
 
 def notes(app):
@@ -110,8 +122,8 @@ class ConfigScreenTest(BoardCase):
             await self.edit(pilot, "true")
             self.assertIn("auto: true", gfile.read_text())
             self.assertTrue(any("approves" in n for n in notes(app)), notes(app))
-            self.assertEqual(cell(app, "cleanup.auto", GLOBAL), "true")
-            self.assertEqual(cell(app, "cleanup.auto", SOURCE), "global")
+            self.assertEqual(await until_cell(pilot, app, "cleanup.auto", GLOBAL, "true"), "true")
+            self.assertEqual(await until_cell(pilot, app, "cleanup.auto", SOURCE, "global"), "global")
             # the file changed between opening the dialog and confirming: nothing is written
             await highlight(pilot, "cleanup.delete_worktree")
             changed = lambda: gfile.write_text(gfile.read_text() + "tick:\n  max_fixes: 4\n")
