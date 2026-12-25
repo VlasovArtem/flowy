@@ -14,6 +14,7 @@ import flowy_version  # noqa: E402
 import flowy_accounts  # noqa: E402
 import flowy_agterm  # noqa: E402
 import flowy_agents  # noqa: E402
+import flowy_config  # noqa: E402
 import flowy_links  # noqa: E402
 import flowy_models  # noqa: E402
 import flowy_picker  # noqa: E402
@@ -1534,12 +1535,29 @@ def cmd_workspace_update(o):
         cfg = json.loads(raw)
         if not isinstance(cfg, dict):
             raise ValueError("expected a workspace configuration object")
+        try:
+            note = flowy_config.migrate_engine(path, dry_run=True)
+        except flowy_config.ConfigError as err:
+            print(f"flowy: {err}", file=sys.stderr)
+            return 1
+        if note:
+            print(f"Planned: {note}")
         changes = workspace_updates(o, cfg)
         if not changes:
-            if pretty and not o.print_only:
-                flowy_picker.print_footer("Nothing to update.")
-            else:
-                print(original if o.print_only else "Nothing to update.")
+            if o.print_only:
+                print(original)
+                return 0
+            if not note:
+                if pretty:
+                    flowy_picker.print_footer("Nothing to update.")
+                else:
+                    print("Nothing to update.")
+                return 0
+            if not confirm("Update this workspace?", o.yes):
+                if pretty:
+                    flowy_picker.print_footer("Cancelled. No changes were written.")
+                return 1
+            flowy_config.migrate_engine(path)
             return 0
         patch = json.dumps(changes)
         expression = " | ".join(
@@ -1560,6 +1578,11 @@ def cmd_workspace_update(o):
             return 1
         if path.read_text() != original:
             raise ValueError("configuration changed during setup; rerun the update")
+        if note:
+            flowy_config.migrate_engine(path)
+            original = path.read_text()
+            plan = subprocess.run(["yq", expression, str(path)], text=True, capture_output=True, check=True,
+                                  env={**os.environ, "FLOWY_WORKSPACE_PATCH": patch}).stdout
         original_mode = path.stat().st_mode & 0o777
         out = tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False)
         temporary = pathlib.Path(out.name)
@@ -1574,6 +1597,9 @@ def cmd_workspace_update(o):
         if pretty:
             print()
             flowy_picker.print_footer("Cancelled. No changes were written.")
+        return 1
+    except flowy_config.ConfigError as err:
+        print(f"flowy: {err}", file=sys.stderr)
         return 1
     except (OSError, ValueError, subprocess.CalledProcessError) as err:
         print(f"flowy: {path}: {err}", file=sys.stderr)

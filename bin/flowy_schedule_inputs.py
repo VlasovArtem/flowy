@@ -32,11 +32,28 @@ def _flowy(fdir, *args):
     return subprocess.run([str(BIN / "flowy"), *args], capture_output=True, text=True, env=env)
 
 
+_WARNING = "is deprecated, use engine"
+_warned = False
+
+
+def _forward_warning(stderr):
+    """Write the deprecation line of `flowy ws` to our stderr, once per process."""
+    global _warned
+    if _warned:
+        return
+    for line in (stderr or "").splitlines():
+        if _WARNING in line:
+            _warned = True
+            print(line.strip(), file=sys.stderr)
+            return
+
+
 def _setting(fdir, key):
     """`flowy ws <key>` stripped; None when the key is not set; InputError when flowy cannot answer.
 
     `tick.max_fixes` maps a missing key to 3 itself, so any nonzero exit for it is an error."""
     result = _flowy(fdir, "ws", key)
+    _forward_warning(result.stderr)
     if not result.returncode:
         return result.stdout.strip()
     if key != "tick.max_fixes" and f"{key} not set" in result.stderr:
@@ -45,8 +62,8 @@ def _setting(fdir, key):
 
 
 def runner(fdir):
-    """planning.runner of the feature's workspace (`model` when not set)."""
-    return _setting(fdir, "planning.runner") or "model"
+    """engine of the feature's workspace (`model` when not set)."""
+    return _setting(fdir, "engine") or "model"
 
 
 def max_fixes(fdir):

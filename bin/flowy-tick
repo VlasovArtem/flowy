@@ -14,7 +14,7 @@
       `dep-<m>` (a task depends on a closed one: answer `drop dependency` or `close task <m>`; the exact text
       `close task <m>` closes the task with its PR and issue) and `budget`; any other answer asks again.
   flowy-tick <feature> --task <n>
-      Start task n on the tick (`planning.runner: tick`), or continue its stopped flow; then a pass. Refused while
+      Start task n on the tick (`engine: tick`), or continue its stopped flow; then a pass. Refused while
       the cap is reached. With an open start or retry request of the task, runs the feature pass and reports that
       request's outcome.
   flowy-tick <feature> --wait <n>
@@ -784,7 +784,7 @@ def check_start(fdir, n, inputs):
     runner, cap, live = inputs
     if task.get("runner") != "tick":
         if runner != "tick":
-            raise TickError(f"planning.runner is {runner}, not tick")
+            raise TickError(f"engine is {runner}, not tick")
         if stage != "todo" or task.get("attempt", 0):
             raise TickError(f"task {n} was started on the model runner")
     flow = task.get("flow")

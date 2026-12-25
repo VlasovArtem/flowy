@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.18.0 - 2026-12-25
+
+- Settings can be set globally in `~/.config/flowy/config.yaml` and changed with `flowy config list|get|set|unset` or the board's config screen (`c`) (ADR 0049).
+- `planning.runner` is renamed to the top-level `engine`; the old key is still read with a warning on stderr.
+
+### Upgrade
+- Run `flowy workspace update <name>` for each workspace that sets `planning.runner`: it rewrites the key to `engine`.
+
 ## 0.17.0 - 2026-12-23
 
 - The event-driven task coordinator is complete (ADR 0032, ADR 0040, ADR 0043). With `planning.runner: tick`, `flowy tick <feature>` runs the whole queue: a plain pass syncs merges, starts every task whose dependencies are merged up to `planning.max_parallel_tasks` (default 2) and starts a dependent task at once after a merge. Tasks run in separate worktrees at the same time; a repository lock keeps their `worktree` and `branch` steps apart. The default runner stays `model` and both engines are supported.
