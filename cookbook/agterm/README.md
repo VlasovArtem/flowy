@@ -31,7 +31,7 @@ The default selection covers saved global accounts, including backups, or instal
 `flowy runtime` is the extension point. When it prints `agterm`, the skills spawn companions with `flowy-spawn`, wait for results with `flowy-msg read` (a 270 s wait that keeps the model's prompt cache warm) and receive messages such as `EVENT <id>` and `REVMUX-DONE`. The step-by-step mapping is in [docs/runtime.md](../../docs/runtime.md).
 
 ## Action sessions and board answers
-With `planning.runner: tick`, up to `planning.max_parallel_tasks` tasks run at once, so several action sessions can be open at the same time (one per running action). Each agent or script action under agterm runs in its own action session, which is closed when the action ends. Actions of the `openai` provider run headless instead, and an action whose session cannot be created runs as a child process; see [docs/runtime.md](../../docs/runtime.md#tick).
+With `engine: tick`, up to `planning.max_parallel_tasks` tasks run at once, so several action sessions can be open at the same time (one per running action). Each agent or script action under agterm runs in its own action session, which is closed when the action ends. Actions of the `openai` provider run headless instead, and an action whose session cannot be created runs as a child process; see [docs/runtime.md](../../docs/runtime.md#tick).
 
 Answers from the board reach the asker in one of two ways. A need raised with `--reply board` is sent to the asking session as a message. A need raised with `--poll` (planning questions and approvals, and the `tq-` questions of a tick task) is only recorded; the asker reads it with `flowy-state <feature folder> wait <id>`.
 

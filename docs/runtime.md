@@ -90,7 +90,7 @@ Exit 1 also when the state lock stayed busy or an event could not be checked or 
 
 ## Tick
 
-With `planning.runner: tick` ([config.md](config.md)) no coordinator session runs a task: `flowy tick` (`bin/flowy-tick`) advances the stored flow. The default, `model`, is unchanged. A tick task has `tasks.<n>.runner: tick`, and `flowy-state attempt` is refused for it.
+With `engine: tick` ([config.md](config.md)) no coordinator session runs a task: `flowy tick` (`bin/flowy-tick`) advances the stored flow. The default, `model`, is unchanged. A tick task has `tasks.<n>.runner: tick`, and `flowy-state attempt` is refused for it.
 
 | Command | Does |
 |---|---|

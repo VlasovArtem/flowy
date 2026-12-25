@@ -369,7 +369,7 @@ class RequestTest(tick_case.TickCase):
     def test_no_check_command_refused(self):
         self.write_config()  # no lint, build or unit command
         with open(self.ws_dir / "flowy.yaml", "a") as f:
-            f.write("planning:\n  runner: tick\n")
+            f.write("engine: tick\n")
         self.add_task(2)
         plan = self.plan(2)
         rid = self.request("start-task", task=2, text=TEXT)

@@ -151,12 +151,13 @@ class TickCase(Fixture, unittest.TestCase):
     # --- setup
 
     def configure(self, runner="tick", cap=None, checks=("lint", "build", "unit")):
-        """A workspace with check commands, `planning.runner` (None: unset) and `planning.max_parallel_tasks`."""
+        """A workspace with check commands, `engine` (None: unset) and `planning.max_parallel_tasks`."""
         self.write_config(extra_steps=[f"  {name}: 'true'" for name in checks])
-        planning = ([f"  runner: {runner}"] if runner else []) + ([f"  max_parallel_tasks: {cap}"] if cap else [])
-        if planning:
-            with open(self.ws_dir / "flowy.yaml", "a") as f:
-                f.write("planning:\n" + "\n".join(planning) + "\n")
+        with open(self.ws_dir / "flowy.yaml", "a") as f:
+            if runner:
+                f.write(f"engine: {runner}\n")
+            if cap:
+                f.write(f"planning:\n  max_parallel_tasks: {cap}\n")
 
     def agterm(self, cap=2):
         """The runtime is agterm (the stub) and `planning.max_parallel_tasks` is `cap`."""

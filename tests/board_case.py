@@ -46,7 +46,7 @@ class BoardCase(unittest.IsolatedAsyncioTestCase):
 
     Tests that need the real `agterm.live_snapshot` call `real_live_snapshot()`; the start gate passes
     unless a test calls `real_start_gate()`. No task is a tick task unless a test patches `headless.tick_task`
-    (the real one runs `flowy ws planning.runner`). The feature page runs no cleanup status refresh unless a test calls
+    (the real one runs `flowy ws engine`). The feature page runs no cleanup status refresh unless a test calls
     `real_cleanup_status()`.
     """
 

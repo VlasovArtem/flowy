@@ -32,21 +32,50 @@ def _flowy(fdir, *args):
     return subprocess.run([str(BIN / "flowy"), *args], capture_output=True, text=True, env=env)
 
 
+_WARNING = "is deprecated, use engine"
+_warned = False
+_FAKE_MISSING = re.compile(r"(flowy: )?engine not set( in \S+)?")
+
+
+def forward_warning(stderr):
+    """Write the deprecation line of `flowy ws` to our stderr, once per process (shared by every reader);
+    returns the rest of stderr without that line."""
+    global _warned
+    rest = []
+    for line in (stderr or "").splitlines():
+        if _WARNING in line:
+            if not _warned:
+                _warned = True
+                print(line.strip(), file=sys.stderr)
+        else:
+            rest.append(line)
+    return "\n".join(rest)
+
+
+def _missing(key, rest):
+    if key == "tick.max_fixes":
+        return False
+    if key == "engine":  # only the fakes of the tests answer so; a real validation error quotes the value
+        return bool(_FAKE_MISSING.fullmatch(rest.strip()))
+    return f"{key} not set" in rest
+
+
 def _setting(fdir, key):
     """`flowy ws <key>` stripped; None when the key is not set; InputError when flowy cannot answer.
 
     `tick.max_fixes` maps a missing key to 3 itself, so any nonzero exit for it is an error."""
     result = _flowy(fdir, "ws", key)
+    rest = forward_warning(result.stderr)
     if not result.returncode:
         return result.stdout.strip()
-    if key != "tick.max_fixes" and f"{key} not set" in result.stderr:
+    if _missing(key, rest):
         return None
-    raise InputError(f"{key}: {flowy_events.one_line(result.stderr) or f'exit {result.returncode}'}")
+    raise InputError(f"{key}: {flowy_events.one_line(rest) or f'exit {result.returncode}'}")
 
 
 def runner(fdir):
-    """planning.runner of the feature's workspace (`model` when not set)."""
-    return _setting(fdir, "planning.runner") or "model"
+    """engine of the feature's workspace (`model` when not set)."""
+    return _setting(fdir, "engine") or "model"
 
 
 def max_fixes(fdir):
