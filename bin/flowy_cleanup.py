@@ -141,11 +141,16 @@ def load_settings(fdir):
         config = _workspace_config(fdir)
     except ValueError as e:
         settings.warnings.append(f"cleanup: {e}")
+        # the safe fallback still reads the global file, so a malformed one is reported
+        flowy_config.effective(None, keys=["cleanup.auto"])
         return settings
     section = (config or {}).get("cleanup")
     ws_cfg = {}
+    safe = {f"{k}": False for k in FLAGS}
+    safe["interval_minutes"] = 10
     if section is not None and not isinstance(section, dict):
         settings.warnings.append("cleanup: not a mapping, using the defaults")
+        ws_cfg = {"cleanup": dict(safe)}
     elif section is not None:
         clean = {}
         for key in FLAGS:
@@ -153,12 +158,14 @@ def load_settings(fdir):
                 if isinstance(section[key], bool):
                     clean[key] = section[key]
                 else:
+                    clean[key] = False  # the invalid value blocks a global true
                     settings.warnings.append(f"cleanup.{key}: not a boolean, read as false")
         if "interval_minutes" in section:
             value = section["interval_minutes"]
             if type(value) is int and value > 0:
                 clean["interval_minutes"] = value
             else:
+                clean["interval_minutes"] = 10
                 settings.warnings.append("cleanup.interval_minutes: not a positive integer, using 10")
         ws_cfg = {"cleanup": clean}
     keys = [f"cleanup.{k}" for k in FLAGS] + ["cleanup.interval_minutes"]

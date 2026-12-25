@@ -1721,7 +1721,13 @@ def settings_problems(data, where, sections=None):
     for top, value in data.items():
         if sections is not None and top not in sections:
             continue
+        if top in table and "." not in top:
+            continue
         if top in table:
+            out.append((top, f"a literal dotted key is ignored in {where}; nest it as sections"))
+            continue
+        if top in {k.split(".")[0] for k in table if "." in k} and not isinstance(value, dict):
+            out.append((top, f"{top} must be a mapping, ignored in {where}"))
             continue
         if isinstance(value, dict) and any(k.startswith(top + ".") for k in table):
             for sub in value:

@@ -73,6 +73,26 @@ class SettingsTest(CleanupCase):
             flowy_cleanup.load_settings(self.fdir)
         self.assertIn("auto", str(ctx.exception))
 
+    def test_invalid_workspace_values_do_not_inherit_global(self):
+        self.write_global("cleanup:\n  auto: true\n  delete_worktree: true\n  interval_minutes: 30\n")
+        self.configure(cleanup={"auto": "false", "delete_worktree": "false", "interval_minutes": 0})
+        settings = flowy_cleanup.load_settings(self.fdir)
+        self.assertIs(False, settings.auto)
+        self.assertIs(False, settings.delete_worktree)
+        self.assertEqual(10, settings.interval_minutes)
+        self.assertEqual(3, len(settings.warnings), settings.warnings)
+        self.configure(cleanup=["x"])
+        settings = flowy_cleanup.load_settings(self.fdir)
+        self.assertIs(False, settings.auto)
+        self.assertEqual(10, settings.interval_minutes)
+
+    def test_unreadable_workspace_still_checks_global_file(self):
+        path = self.write_global("cleanup: [\n")
+        (self.fdir.parent.parent / "flowy.yaml").write_text("cleanup: [\n")
+        with self.assertRaises(flowy_config.ConfigError) as ctx:
+            flowy_cleanup.load_settings(self.fdir)
+        self.assertIn(str(path), str(ctx.exception))
+
     def test_non_boolean_setting_reads_false(self):
         settings = self.settings(delete_worktree="yes", delete_local_branch=True)
         self.assertIs(False, settings.delete_worktree)
