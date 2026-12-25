@@ -1,5 +1,6 @@
 """The RED verdict (ADR 0006): planned tests, test events, and the verdict over them. Pure functions, no process, no state."""
 import json
+import math
 import re
 
 import flowy_scope
@@ -333,8 +334,14 @@ def _elapsed(events):
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             continue
+        try:
+            seconds = float(value)
+        except OverflowError:
+            continue
+        if not math.isfinite(seconds) or seconds < 0:
+            continue
         key = (e.get("Package") or e.get("ImportPath") or "", e["Test"])
-        times[key] = max(times.get(key, 0.0), float(value))
+        times[key] = max(times.get(key, 0.0), seconds)
     return times
 
 
@@ -344,15 +351,21 @@ def duration_lines(planned, events):
     times = _elapsed(events)
     per_test = []
     for p in planned:
-        exact = [t for k, t in times.items() if matches(p, *k)]
-        found = exact or [t for k, t in times.items() if _belongs(p, *k)]
+        exact = [(k, t) for k, t in times.items() if matches(p, *k)]
+        found = exact or [(k, t) for k, t in times.items() if _belongs(p, *k)]
         if found:
-            per_test.append((p, max(found)))
+            per_test.append((p, max(t for _, t in found), {k for k, _ in found}))
     if not per_test:
         return ["duration unavailable"]
-    total = sum(t for _, t in per_test)
+
+    def covered(keys, own):
+        # an inclusive parent already holds the time of its descendants: count them once
+        return all(any(o is not own and a[0] == k[0] and k[1].startswith(a[1] + "/")
+                       for o in per_test for a in o[2]) for k in keys)
+
+    total = sum(t for _, t, keys in per_test if not covered(keys, next(o for o in per_test if o[2] is keys)))
     lines = [f"duration {total:.1f}s total, {len(per_test)} tests"]
-    lines += [f"WARN slow test {p} {t:.1f}s (over {SLOW_TEST:g}s)" for p, t in per_test if t > SLOW_TEST]
+    lines += [f"WARN slow test {p} {t:.1f}s (over {SLOW_TEST:g}s)" for p, t, _ in per_test if t > SLOW_TEST]
     if total > SLOW_TOTAL:
         lines.append(f"WARN slow total {total:.1f}s (over {SLOW_TOTAL:g}s)")
     return lines
