@@ -50,6 +50,15 @@ class RuntimeTest(unittest.TestCase):
     def test_runtime_harness_forced(self):
         code, out, _ = flowy("runtime", env=self.env(FLOWY_RUNTIME="harness"), cwd=self.tmp.name)
         self.assertEqual((code, out), (0, "harness"))
+        # no FLOWY_RUNTIME, no workspace: the global file decides (auto would pick agterm here)
+        stub_bin(self.stubs, ["agtermctl"])
+        (self.home / ".config" / "flowy").mkdir(parents=True)
+        (self.home / ".config" / "flowy" / "config.yaml").write_text("runtime: harness\n")
+        code, out, err = flowy("runtime", env=self.env(AGTERM_ENABLED="1"), cwd=self.tmp.name)
+        self.assertEqual((code, out), (0, "harness"), err)
+        # FLOWY_RUNTIME still wins over the global file
+        code, out, err = flowy("runtime", env=self.env(AGTERM_ENABLED="1", FLOWY_RUNTIME="agterm"), cwd=self.tmp.name)
+        self.assertEqual((code, out), (0, "agterm"), err)
 
     def test_runtime_agterm_forced_missing(self):
         code, out, err = flowy("runtime", env=self.env(FLOWY_RUNTIME="agterm"), cwd=self.tmp.name)
