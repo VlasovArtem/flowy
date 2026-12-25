@@ -168,6 +168,11 @@ def run_flowy_state(fdir: pathlib.Path, cmd: str, *args: str, timeout: int = 60,
                                    capture_output=True, text=True, timeout=timeout, **kwargs)
 
 
+def run_flowy_config(*args: str, timeout: int = 15) -> subprocess.CompletedProcess:
+    """Stub: not implemented yet."""
+    return subprocess.CompletedProcess(["flowy", "config", *args], 1, "", "not implemented")
+
+
 def trigger_tick(st: dict) -> str:
     """Start a detached `flowy tick <feature>` that logs to `.run/tick.log`: "" or why it did not start."""
     fdir = pathlib.Path(st["_dir"])
