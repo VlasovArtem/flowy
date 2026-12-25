@@ -121,12 +121,32 @@ def valid_reason(reason):
 COSTS = ("unit", "integration", "ui")
 
 
+def split_cells(line):
+    """Cells of one table line; an escaped pipe (\\|) is cell content."""
+    return [c.replace("\\|", "|").strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+
+
 def tests_first_header(text):
     """The header cells of the 'Tests first' table, or []."""
     for line in section(text, "Tests first").splitlines():
         if line.strip().startswith("|"):
-            return [c.strip() for c in line.strip().strip("|").split("|")]
+            return split_cells(line)
     return []
+
+
+def tests_first_rows(text):
+    """Rows of the 'Tests first' table like flowy_scope.table, but escaped pipes stay in the cell."""
+    rows = []
+    for line in section(text, "Tests first").splitlines():
+        if not line.strip().startswith("|"):
+            if rows:
+                break
+            continue
+        cells = split_cells(line)
+        if all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c):
+            continue
+        rows.append(cells)
+    return rows[1:]
 
 
 def budget_line(base, text, advice):
@@ -481,7 +501,7 @@ def main():
                 (fail if level == "fail" else warn)(f"task {n}: {msg}")
             for e in errors:
                 fail(f"task {n}: {e}")
-            for cells in table(section(text, "Tests first")):
+            for cells in tests_first_rows(text):
                 kind = cells[3].replace("`", "").strip() if len(cells) > 3 else ""
                 if kind.lower() not in ("unit", "integration"):
                     test = cells[2].replace("`", "").strip() if len(cells) > 2 else ""
@@ -489,7 +509,7 @@ def main():
                          "only unit or integration is allowed")
             header = [h.replace("`", "").strip().lower() for h in tests_first_header(text)]
             ci = header.index("cost") if "cost" in header else None
-            trows = table(section(text, "Tests first"))
+            trows = tests_first_rows(text)
             if ci is None:
                 if trows:
                     warn(f"task {n}: 'Tests first' has no Cost column (unit, integration or ui); "
@@ -532,7 +552,7 @@ def main():
             else:
                 exempt = True
         if not exempt:
-            actions = [c[6].replace("`", "").strip().lower() for c in table(section(text, "Tests first")) if len(c) > 6]
+            actions = [c[6].replace("`", "").strip().lower() for c in tests_first_rows(text) if len(c) > 6]
             if actions and all(a.startswith("extend") for a in actions):
                 warn(f"task {n}: every 'Tests first' row extends an existing test; red will reject tests that "
                      "already pass: add a test that fails on the old behaviour or set red: none with red_reason")

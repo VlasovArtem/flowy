@@ -689,6 +689,9 @@ RAISED: two paths
             "g": (self.cost_task("unit", ""), 1, lambda out: self.assertIn(
                 "FAIL task 1: 'Tests first' row 2 (tests.test_a.T.test_two) has Cost ''; "
                 "only unit, integration or ui is allowed", out)),
+            "j": (self.cost_task(rows=("| 1 | AC-1 | tests.test_a.T.test_one | unit | a\\|b | e\\|f | new: x | unit |",
+                                       "| 2 | AC-2 | tests.test_a.T.test_two | unit | s | e | new: x | unit |")), 0,
+                  lambda out: self.assertEqual(out, ok)),
             "h": (self.cost_task(head="| # | AC | Test | Kind | Cost | Scenario | Expected | Action |\n|---|---|---|---|---|---|---|---|",
                                  rows=("| 1 | AC-1 | tests.test_a.T.test_one | unit | ui | s | e | new: x |",
                                        "| 2 | AC-2 | tests.test_a.T.test_two | unit | unit | s | e | new: x |")), 0,
