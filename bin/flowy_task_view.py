@@ -628,6 +628,21 @@ def task_merged(view):
     return view.task.get("stage") == "merged"
 
 
+def finished(view):
+    """True when the task is merged or released. Not implemented yet."""
+    return False
+
+
+def colour(view):
+    """`red`, `green` or `default`. Not implemented yet."""
+    return "default"
+
+
+def _tokens(n):
+    """A token count as `999` or `1k`. Not implemented yet."""
+    return ""
+
+
 def issues_fixed(view):
     """How many issues the completed review fixes closed: the verified ones, else the review's findings. 0 while no fix
     has completed and a review has findings; None when there is no evidence."""

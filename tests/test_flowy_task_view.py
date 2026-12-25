@@ -143,6 +143,15 @@ class Case(unittest.TestCase):
     def rows(self, stage):
         return self.view.journal(self.loaded(), stage)
 
+    def codex_cost(self, name, spawn=None, **models):
+        """A cost file in the shape codex writes: `usd: null` on a subscription."""
+        d = self.task / "cost"
+        d.mkdir(parents=True, exist_ok=True)
+        rec = {"step": "review", "session_id": f"sess-{name}", "models": models}
+        if spawn:
+            rec["spawn"] = spawn
+        (d / f"{name}.json").write_text(json.dumps(rec))
+
 
 class HeaderTest(Case):
     def test_header_fields_from_state(self):
@@ -168,6 +177,38 @@ class HeaderTest(Case):
             shutil.rmtree(self.task / "cost")
             self.cost(0, 0)
             self.assertEqual(self.view.header(self.loaded())["cost"], "$0.00")
+
+    def test_header_cost_unpriced_model(self):
+        self.state()
+        self.cost(2.14)
+        self.codex_cost("c1", **{"gpt-6.3-astra": {"input": 33698, "cache_read": 265063, "cache_write_5m": 0,
+                                                    "cache_write_1h": 0, "output": 1912, "usd": None}})
+        self.assertEqual(self.view.cost(self.loaded()), "$2.14 + sub 299k in / 2k out")
+        self.assertEqual(self.view.header(self.loaded())["cost"], "$2.14 + sub 299k in / 2k out")
+        with self.subTest("only the codex file"):
+            (self.task / "cost" / "s0.json").unlink()
+            self.assertEqual(self.view.cost(self.loaded()), "sub 299k in / 2k out")
+        with self.subTest("only the priced file"):
+            shutil.rmtree(self.task / "cost")
+            self.cost(2.14)
+            self.assertEqual(self.view.cost(self.loaded()), "$2.14")
+
+    def test_colour_per_state(self):
+        step = lambda s: {"attempt": 1, "step": s, "open": []}
+        need = [{"id": "q-1-1", "task": 1, "text": "which db?"}]
+        cases = (("implement running", {"flow": step("implement")}, None, "default"),
+                 ("blocked step", {"flow": step("blocked")}, None, "red"),
+                 ("failed step", {"flow": step("failed")}, None, "red"),
+                 ("open need", {"flow": step("implement")}, need, "red"),
+                 ("pr review, step done", {"stage": "pr-review", "flow": step("done")}, None, "green"),
+                 ("pr review, step done, open need", {"stage": "pr-review", "flow": step("done")}, need, "red"),
+                 ("merged", {"stage": "merged", "flow": step("done")}, None, "green"),
+                 ("released", {"stage": "released", "flow": step("done")}, None, "green"),
+                 ("merged with an open need", {"stage": "merged", "flow": step("done")}, need, "green"))
+        for name, task, needs, want in cases:
+            with self.subTest(name):
+                self.state({"attempt": 1, **task}, needs=needs)
+                self.assertEqual(self.view.colour(self.loaded()), want)
 
     def test_cost_malformed_marks_tilde(self):
         self.state()
@@ -202,7 +243,10 @@ class HeaderTest(Case):
                   [{"id": "q-1-1", "task": 1, "text": "which db?"}], "blocked"),
                  ("pr review, step done", {"stage": "pr-review", "flow": {"attempt": 1, "step": "done", "open": []}},
                   None, "waiting"),
-                 ("merged", {"stage": "merged", "flow": {"attempt": 1, "step": "done", "open": []}}, None, "done"))
+                 ("merged", {"stage": "merged", "flow": {"attempt": 1, "step": "done", "open": []}}, None, "done"),
+                 ("released", {"stage": "released", "flow": {"attempt": 1, "step": "done", "open": []}}, None, "done"),
+                 ("released with open need", {"stage": "released", "flow": {"attempt": 1, "step": "done", "open": []}},
+                  [{"id": "q-1-1", "task": 1, "text": "which db?"}], "done"))
         for name, task, needs, want in cases:
             with self.subTest(name):
                 self.state({"attempt": 1, **task}, needs=needs)
@@ -302,6 +346,14 @@ class HeaderTest(Case):
         with self.subTest("no state"):
             (self.fdir / "state.json").unlink()
             self.assertIsNone(self.view.need_panel(self.loaded()))
+        with self.subTest("a scheduler question is preferred"):
+            self.state(needs=[{"id": "q-1-1", "task": 1, "text": "coordinator"},
+                              {"id": "tq-1-2", "task": 1, "text": "scheduler"}])
+            self.assertEqual(self.view.open_need(self.loaded())["id"], "tq-1-2")
+            self.assertEqual(self.view.need_panel(self.loaded())["id"], "tq-1-2")
+            self.state(needs=[{"id": "q-1-1", "task": 1, "text": "coordinator"}])
+            self.assertEqual(self.view.open_need(self.loaded())["id"], "q-1-1")
+            self.assertEqual(self.view.need_panel(self.loaded())["id"], "q-1-1")
 
 
 class StageTest(Case):
@@ -407,6 +459,97 @@ class StageTest(Case):
         self.assertEqual(self.view.active_stage(self.loaded()), "merged")
         self.state({"stage": "pr-review", "attempt": 1, "pr": 7, "flow": {"attempt": 1, "step": "done", "open": []}})
         self.assertEqual(self.view.active_stage(self.loaded()), "validate")  # not merged: the last action decides
+
+    def test_journal_cost_unpriced_model(self):
+        a = real_id(1, "a" * 16)
+        spawn = f"review-feat-{a}"
+        self.action(a, "review", started=100, log="x\n", name="reviewer")
+        (self.task / ".run" / "actions" / a / "claim.json").write_text(json.dumps({"spawn": spawn}))
+        self.state({"stage": "implementation", "attempt": 1, "flow": {"attempt": 1, "step": "ship", "open": []}})
+        codex = {"input": 33698, "cache_read": 265063, "cache_write_5m": 1000, "cache_write_1h": 500,
+                 "output": 1912, "usd": None}
+
+        def cost_of():
+            return {r["id"]: r for r in self.rows("review")}[a]["cost"]
+
+        def reset(**models):
+            shutil.rmtree(self.task / "cost", ignore_errors=True)
+            self.codex_cost("c1", spawn=spawn, **models)
+
+        with self.subTest("(a) unpriced only"):
+            reset(**{"gpt-6.3-astra": codex})
+            self.assertEqual(cost_of(), "sub 300k in / 2k out")
+        with self.subTest("(b) priced and unpriced"):
+            reset(**{"gpt-6.3-astra": codex,
+                     "claude-x": {"input": 10, "output": 5, "usd": 0.40}})
+            self.assertEqual(cost_of(), "$0.40 + sub 300k in / 2k out")
+        with self.subTest("(c) unpriced, no tokens"):
+            reset(**{"gpt-6.3-astra": {"input": 0, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0,
+                                       "output": 0, "usd": None}})
+            self.assertEqual(cost_of(), "$0.00")
+        with self.subTest("(d) unreadable file"):
+            shutil.rmtree(self.task / "cost", ignore_errors=True)
+            (self.task / "cost").mkdir()
+            (self.task / "cost" / "c1.json").write_text("{not json")
+            self.assertEqual(cost_of(), "-")
+        for bad in ("lots", "33698"):
+            with self.subTest(f"(e) input is the string {bad!r}"):
+                reset(**{"gpt-6.3-astra": {**codex, "input": bad}})
+                self.assertEqual(cost_of(), "-")
+        with self.subTest("(f) rounding of _tokens"):
+            got = [self.view._tokens(n) for n in (0, 999, 1000, 1499, 1500, 999999)]
+            self.assertEqual(got, ["0", "999", "1k", "1k", "2k", "1000k"])
+
+    def test_journal_cost_step_without_model(self):
+        sys.path.insert(0, str(BIN))
+        try:
+            import flowy_tick_spec
+        finally:
+            sys.path.pop(0)
+        kinds = tuple(flowy_tick_spec.SCRIPT_KINDS)
+        self.assertTrue(kinds)
+        ids = {}
+        for i, kind in enumerate(kinds):
+            ids[kind] = real_id(1, f"{i:x}" * 16)
+            self.action(ids[kind], kind, started=100 + i, log="x\n")
+        impl = real_id(1, "f" * 16)
+        self.action(impl, "implement", started=500, log="i\n")
+        self.state({"stage": "implementation", "attempt": 1, "flow": {"attempt": 1, "step": "ship", "open": []}})
+        rows = {r["id"]: r for stage in STAGE_NAMES for r in self.rows(stage)}
+        for kind in kinds:
+            with self.subTest(kind):
+                self.assertEqual(rows[ids[kind]]["cost"], "$0.00")
+        with self.subTest("implement without a cost file"):
+            self.assertEqual(rows[impl]["cost"], "-")
+
+    def test_finished_second_attempt(self):
+        import datetime
+        end = datetime.datetime.fromisoformat("2026-12-20T15:42:00").timestamp()
+        base = end - (5 * 3600 + 7 * 60)
+        iso = lambda ts: datetime.datetime.fromtimestamp(ts).isoformat(timespec="seconds")
+        (self.task / "0_plan.md").write_text("# plan\n")
+        impl, chk, rev, ship = (real_id(a, d * 16) for a, d in ((1, "a"), (2, "b"), (2, "c"), (2, "d")))
+        self.action(impl, "implement", attempt=1, started=base, log="i\n")
+        self.action(chk, "check", attempt=2, started=base + 3600, log="c\n", name="unit")
+        self.action(rev, "review", attempt=2, started=base + 3700, log="r\n", name="reviewer")
+        self.finish(rev, {"type": "review-done", "data": {"findings": []}})
+        self.action(ship, "ship", attempt=2, started=base + 3800, log="s\n")
+        for stage in ("merged", "released"):
+            with self.subTest(stage):
+                self.state({"stage": stage, "attempt": 2, "pr": 7, "branch": "feature/x",
+                            "updated": "2026-12-20T15:42:00", "run": {"attempt": 2, "started": iso(base + 3600)},
+                            "flow": {"attempt": 2, "step": "done", "open": []}})
+                view = self.loaded()
+                self.assertEqual(self.view.elapsed(view), "5h07m")
+                self.assertEqual(self.view.active_stage(view), "merged")
+                self.assertEqual(self.view._current_stage(view, self.view.actions(view)), "merged")
+                total = len(self.view.PROGRESS_PHASES)
+                self.assertEqual(self.view.progress(view), (total, total))
+                self.assertEqual(self.view.strip(view), list(zip(
+                    STAGE_NAMES, ("✓", "✓", "✓", "✓", "–", "✓", "–", "✓"))))
+                self.assertEqual(self.view.stage_facts(view, "merged"),
+                                 [(stage, "2026-12-20 15:42"), ("PR", "#7"), ("branch", "feature/x")])
+                self.assertIn("== merged ==", self.view.once_text(self.fdir, 1, 20))
 
 
 class LogTest(Case):

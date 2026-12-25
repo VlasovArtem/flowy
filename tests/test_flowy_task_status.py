@@ -20,6 +20,7 @@ printf '%s\\t' "$@" >> "$FAKE_LOG"
 echo >> "$FAKE_LOG"
 if [ "$3" = "--help" ]; then echo "$FAKE_HELP"; exit 0; fi
 if [ -n "$FAKE_HANG3" ] && [ "$FAKE_HANG3" = "$3" ]; then exec sleep 30; fi
+if [ -n "$FAKE_FAIL3" ] && [ "$FAKE_FAIL3" = "$3" ]; then echo "boom" >&2; exit 1; fi
 if [ "$FAKE_FAIL" = "$2" ]; then echo "boom" >&2; exit 1; fi
 if [ "$FAKE_HANG" = "$2" ]; then exec sleep 30; fi
 exit 0
@@ -210,6 +211,33 @@ class StatusTest(StatusCase):
         self.assertIn("active", self.sent_states())
         s.update(view)
         self.assertEqual(self.sent_states().count("waiting"), 2)
+
+    def test_green_state_never_active(self):
+        pr = dict(step="done", stage="pr-review", pr=7)
+        merged = dict(step="done", stage="merged", pr=7)
+        with self.subTest("(a) help lists active, blocked only"):
+            self.log.unlink(missing_ok=True)
+            self.env["FAKE_HELP"] = "states: active, blocked"
+            self.status().update(self.state(**pr))
+            self.assertEqual(self.sent_states(), ["completed"])
+        with self.subTest("(b) waiting listed but refused"):
+            self.log.unlink(missing_ok=True)
+            self.env["FAKE_HELP"] = "states: idle, active, waiting, blocked, done"
+            self.env["FAKE_FAIL3"] = "waiting"
+            self.status().update(self.state(**pr))
+            self.assertEqual(self.sent_states(), ["waiting", "completed"])
+            self.assertNotIn("active", self.sent_states())
+            self.env.pop("FAKE_FAIL3")
+        with self.subTest("(c) merged, help lists done"):
+            self.log.unlink(missing_ok=True)
+            self.env["FAKE_HELP"] = "states: idle, active, waiting, blocked, done"
+            self.status().update(self.state(**merged))
+            self.assertEqual(self.sent_states(), ["done"])
+        with self.subTest("(d) merged, help lists neither"):
+            self.log.unlink(missing_ok=True)
+            self.env["FAKE_HELP"] = "states: active, blocked"
+            self.status().update(self.state(**merged))
+            self.assertEqual(self.sent_states(), ["completed"])
 
     def test_info_keeps_progress_when_bar_fails(self):
         import datetime
