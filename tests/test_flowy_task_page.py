@@ -14,10 +14,10 @@ from tests.helpers import BIN, ROOT
 sys.path.insert(0, str(ROOT / "tui"))
 sys.path.insert(0, str(BIN))
 try:
-    from textual.widgets import Button, DataTable, Input, Markdown, Static, TextArea
+    from textual.widgets import Button, DataTable, Input, Markdown, RadioButton, RadioSet, Static, TextArea
     from textual.widgets._markdown import MarkdownBulletList, MarkdownFence, MarkdownTable
     from task_header import TaskDetails, TaskHeader, header_fields
-    from task_page import TaskPage
+    from task_page import AnswerDialog, TaskPage
     from theme import GREEN, RED
 except ImportError:
     TaskPage = None
@@ -802,9 +802,15 @@ class TaskPageTest(BoardCase):
 
     async def test_hint_row_clickable(self):
         self.two_stages()
-        self.flow("check", need="which db?")
+        self.flow("check", pr=7, need="which db?")
+        self.set_state(repo="o/r")
         opened = []
         page = self.page(opener=lambda fdir, n, need_id: opened.append(need_id))
+        import task_page
+        with mock.patch.object(task_page.board_links, "open_url", return_value=True) as open_url:
+            await self.hint_row(page, opened, open_url)
+
+    async def hint_row(self, page, opened, open_url):
         async with page.run_test(size=(40, 30)) as pilot:
             app = pilot.app
             await self.settle(pilot)
@@ -812,7 +818,7 @@ class TaskPageTest(BoardCase):
             self.assertEqual(hints.region.height, 1)
             entries = list(hints.query(Static))
             text = " ".join(widget_text(w) for w in entries)
-            for word in ("answer", "raw log", "quit"):
+            for word in ("answer", "PR", "raw log", "quit"):
                 self.assertIn(word, text)
             self.assertTrue(all(w.region.right <= 40 and w.region.height == 1 for w in entries))
             entry = lambda word: next(w for w in hints.query(Static) if word in widget_text(w))
@@ -827,9 +833,312 @@ class TaskPageTest(BoardCase):
                     break
                 await pilot.pause(0.05)
             self.assertEqual(opened, ["q-1-1"])
+            await pilot.click(entry("PR"))
+            await self.settle(pilot)
+            open_url.assert_called_once_with("https://github.com/o/r/pull/7")
             await pilot.click(entry("quit"))
             await pilot.pause()
             self.assertTrue(app._exit)
+
+    # -- actions: answer a scheduler question, open the PR (AC-4, AC-5, AC-6, AC-13)
+    def set_state(self, stage=None, pr=None, repo=None, needs=None):
+        """Change state.json by hand (the page itself never writes it)."""
+        state = json.loads((self.fdir / "state.json").read_text())
+        task = state["tasks"]["1"]
+        if stage:
+            task["stage"] = stage
+        if pr:
+            task["pr"] = pr
+        if repo:
+            state["github_repo"] = repo
+        if needs is not None:
+            state["needs"] = needs
+        (self.fdir / "state.json").write_text(json.dumps(state))
+
+    def tick_need(self, nid="tq-1-2", **extra):
+        return {"id": nid, "task": 1, "kind": "question", "text": "use the cache?", "options": ["yes", "no"],
+                "poll": True, "reply": "board", "since": "2026-01-02T03:04:05Z", **extra}
+
+    def foreign_need(self, nid, **extra):
+        return {"id": nid, "task": 1, "kind": "question", "text": f"text of {nid}", "since": "2026-01-02T03:04:05Z",
+                **extra}
+
+    def notes(self, app, severity=None):
+        return [n.message for n in app._notifications if severity is None or n.severity == severity]
+
+    def dialogs(self, app):
+        return [s for s in app.screen_stack if isinstance(s, AnswerDialog)]
+
+    async def open_dialog(self, pilot):
+        await self.settle(pilot)
+        await pilot.press("a")
+        await self.settle(pilot)
+        self.assertIsInstance(pilot.app.screen, AnswerDialog)
+        return pilot.app.screen
+
+    def choose_first(self, dialog):
+        dialog.query_one(RadioSet).query(RadioButton).first().value = True
+
+    async def send(self, pilot, note="fine"):
+        """Open the dialog, pick option 1, type the note and press ctrl+s."""
+        dialog = await self.open_dialog(pilot)
+        self.choose_first(dialog)
+        dialog.query_one("#note", Input).value = note
+        await self.settle(pilot)
+        await pilot.press("ctrl+s")
+        await self.settle(pilot)
+        return dialog
+
+    async def test_answer_dialog_records_and_ticks(self):
+        import task_page
+        for nid, note, sent in (("tq-1-2", "fine", "yes — fine"), ("dep-3", "", "yes")):
+            with self.subTest(need=nid):
+                self.flow("implement")
+                self.set_state(needs=[self.tick_need(nid)])
+                with mock.patch.object(task_page, "record_answer", return_value=(sent, "")) as rec, \
+                        mock.patch.object(task_page.agterm, "trigger_tick", return_value="") as tick:
+                    async with self.page().run_test(size=(120, 40)) as pilot:
+                        app = pilot.app
+                        await self.settle(pilot)
+                        self.assertTrue(app.query_one("#need-panel").display)
+                        dialog = await self.open_dialog(pilot)
+                        shown = " ".join(widget_text(w) for w in dialog.query(Static))
+                        self.assertIn("use the cache?", shown)
+                        self.assertIn(nid, shown)
+                        self.assertEqual([str(b.label) for b in dialog.query(RadioButton)], ["yes", "no", "Other"])
+                        self.choose_first(dialog)
+                        dialog.query_one("#note", Input).value = note
+                        await self.settle(pilot)
+                        await pilot.press("ctrl+s")
+                        await self.settle(pilot)
+                        rec.assert_called_once()
+                        st, need_id, text = rec.call_args[0]
+                        self.assertEqual((need_id, text), (nid, sent))
+                        self.assertEqual(pathlib.Path(st["_dir"]).resolve(), self.fdir.resolve())
+                        self.assertEqual(st["_ws"], self.fdir.resolve().parent.parent.name)
+                        self.assertEqual(st["feature"], self.fdir.resolve().name)
+                        tick.assert_called_once()
+                        self.assertEqual(tick.call_args[0][0], st)
+                        self.assertFalse(self.dialogs(app))
+                        self.assertEqual(self.notes(app).count(f"{nid} recorded"), 1, self.notes(app))
+                        answered = dict(self.tick_need(nid), answer=sent)
+                        self.set_state(needs=[answered])
+                        await self.refresh(pilot)
+                        self.assertFalse(app.query_one("#need-panel").display)
+
+    async def test_answer_dialog_takes_page_keys(self):
+        import task_page
+        self.set_state(pr=7, repo="o/r", needs=[self.tick_need()])
+        with mock.patch.object(task_page, "record_answer", return_value=("x", "")) as rec, \
+                mock.patch.object(task_page.agterm, "trigger_tick", return_value=""), \
+                mock.patch.object(task_page.board_links, "open_url", return_value=True) as open_url:
+            async with self.page().run_test(size=(120, 40)) as pilot:
+                app = pilot.app
+                dialog = await self.open_dialog(pilot)
+                self.assertIsInstance(dialog.focused, RadioSet)
+                await pilot.press("q", "1", "a", "p", "l")
+                await self.settle(pilot)
+                self.assertFalse(app._exit)
+                self.assertIsNone(app.pinned)
+                self.assertEqual(len(self.dialogs(app)), 1)
+                self.assertIs(app.screen, dialog)
+                open_url.assert_not_called()
+                self.assertFalse(app.raw)
+                dialog.query_one(RadioSet).query(RadioButton).last().value = True
+                other = dialog.query_one("#other", Input)
+                other.focus()
+                await pilot.pause()
+                await pilot.press("q", "1")
+                await pilot.press("left")
+                await self.settle(pilot)
+                self.assertEqual(other.value, "q1")
+                self.assertEqual(other.cursor_position, 1)
+                self.assertFalse(app._exit)
+                self.assertIsNone(app.pinned)
+                self.assertEqual(len(self.dialogs(app)), 1)
+            rec.assert_not_called()
+            async with self.page().run_test(size=(120, 40)) as pilot:
+                app = pilot.app
+                await self.open_dialog(pilot)
+                await pilot.press("escape")
+                await self.settle(pilot)
+                self.assertFalse(self.dialogs(app))
+                self.assertFalse(app._exit)
+            rec.assert_not_called()
+
+    async def test_answer_failures_are_notices(self):
+        import task_page
+        cases = (
+            ("nothing chosen", ("yes", ""), "", False),
+            ("refused", (None, "need tq-1-2 already answered"), "", True),
+            ("tick not started", ("yes — fine", ""), "no flowy", True),
+            ("record raises", OSError("disk gone"), "", True),
+        )
+        for name, record, tick_error, choose in cases:
+            with self.subTest(name):
+                self.set_state(needs=[self.tick_need()])
+                rec = mock.Mock(side_effect=record) if isinstance(record, Exception) else mock.Mock(return_value=record)
+                with mock.patch.object(task_page, "record_answer", rec), \
+                        mock.patch.object(task_page.agterm, "trigger_tick", return_value=tick_error) as tick:
+                    async with self.page().run_test(size=(120, 40)) as pilot:
+                        app = pilot.app
+                        if choose:
+                            await self.send(pilot)
+                        else:
+                            await self.open_dialog(pilot)
+                            await pilot.press("ctrl+s")
+                            await self.settle(pilot)
+                        notes = self.notes(app)
+                        self.assertFalse(app._exit)
+                        if name == "nothing chosen":
+                            rec.assert_not_called()
+                            tick.assert_not_called()
+                            self.assertTrue(any("choose an option" in m for m in notes), notes)
+                            self.assertEqual(len(self.dialogs(app)), 1)
+                        elif name == "refused":
+                            rec.assert_called_once()
+                            tick.assert_not_called()
+                            errors = self.notes(app, "error")
+                            self.assertEqual(len(errors), 1, notes)
+                            self.assertIn("need tq-1-2 already answered", errors[0])
+                            await self.refresh(pilot)
+                            self.assertTrue(app.query_one("#need-panel").display)
+                            self.assertIn("tq-1-2", widget_text(app.query_one("#need-panel")))
+                        elif name == "tick not started":
+                            rec.assert_called_once()
+                            tick.assert_called_once()
+                            self.assertEqual(notes.count("tq-1-2 recorded, tick not started: no flowy"), 1, notes)
+                            self.assertEqual(self.notes(app, "error"), [])
+                        else:
+                            rec.assert_called_once()
+                            tick.assert_not_called()
+                            errors = self.notes(app, "error")
+                            self.assertEqual(len(errors), 1, notes)
+                            self.assertIn("disk gone", errors[0])
+
+    async def test_key_a_other_needs(self):
+        calls = []
+        with self.subTest("plan-review keeps the opener"):
+            self.set_state(needs=[self.foreign_need("plan-review-1", kind="plan-review")])
+            async with self.page(opener=lambda *a: calls.append(a)).run_test(size=(120, 40)) as pilot:
+                await self.settle(pilot)
+                await pilot.press("a")
+                await self.settle(pilot)
+                for _ in range(50):
+                    if calls:
+                        break
+                    await pilot.pause(0.05)
+                self.assertEqual([c[2] for c in calls], ["plan-review-1"])
+                self.assertFalse(self.dialogs(pilot.app))
+        with self.subTest("the first tq- need wins"):
+            calls.clear()
+            self.set_state(needs=[self.foreign_need("q-1-1"), self.tick_need("tq-1-2")])
+            async with self.page(opener=lambda *a: calls.append(a)).run_test(size=(120, 40)) as pilot:
+                dialog = await self.open_dialog(pilot)
+                self.assertIn("tq-1-2", " ".join(widget_text(w) for w in dialog.query(Static)))
+                self.assertEqual(calls, [])
+        with self.subTest("no open need"):
+            self.set_state(needs=[])
+            async with self.page(opener=lambda *a: calls.append(a)).run_test(size=(120, 40)) as pilot:
+                await self.settle(pilot)
+                await pilot.press("a")
+                await self.settle(pilot)
+                self.assertIn("no open need", self.notes(pilot.app))
+                self.assertFalse(self.dialogs(pilot.app))
+                self.assertEqual(calls, [])
+
+    async def press_p(self, url_result=True):
+        import task_page
+        with mock.patch.object(task_page.board_links, "open_url", return_value=url_result) as open_url:
+            async with self.page().run_test(size=(120, 40)) as pilot:
+                await self.settle(pilot)
+                await pilot.press("p")
+                await self.settle(pilot)
+                return open_url, self.notes(pilot.app)
+
+    async def test_key_p_opens_pr(self):
+        url = "https://github.com/o/r/pull/7"
+        for stage in ("pr-review", "merged"):
+            with self.subTest(stage=stage):
+                self.flow("done", pr=7)
+                self.set_state(stage=stage, repo="o/r")
+                open_url, notes = await self.press_p()
+                open_url.assert_called_once_with(url)
+        with self.subTest("no PR"):
+            self.flow("done")
+            self.set_state(repo="o/r")
+            open_url, notes = await self.press_p()
+            open_url.assert_not_called()
+            self.assertIn("no PR yet", notes)
+        with self.subTest("bad repo"):
+            self.flow("done", pr=7)
+            self.set_state(repo="bad repo")
+            open_url, notes = await self.press_p()
+            open_url.assert_not_called()
+            self.assertTrue(any("7" in m for m in notes), notes)
+        with self.subTest("the browser does not start"):
+            self.flow("done", pr=7)
+            self.set_state(repo="o/r")
+            open_url, notes = await self.press_p(url_result=False)
+            open_url.assert_called_once_with(url)
+            self.assertTrue(any(url in m for m in notes), notes)
+
+    async def test_key_p_workspace_repo(self):
+        import shutil
+        import task_page
+        ws = self.fdir.parent / "ws"
+        fdir = ws / "features" / "feat"
+        (fdir / "tasks" / "1" / ".run" / "actions").mkdir(parents=True)
+        (fdir / "tasks" / "1" / ".run" / "specs").mkdir()
+        task = {"stage": "pr-review", "attempt": 1, "pr": 9, "flow": {"attempt": 1, "step": "done", "open": []}}
+        (fdir / "state.json").write_text(json.dumps({"feature": "f", "tasks": {"1": task}, "needs": []}))
+        (ws / "flowy.yaml").write_text("github:\n  repo: w/r\n")
+        threads = []
+
+        def spy(folder):
+            threads.append(threading.current_thread() is threading.main_thread())
+            return "w/r"
+
+        with mock.patch.object(task_page, "_workspace_repo", spy), \
+                mock.patch.object(task_page.board_links, "open_url", return_value=True) as open_url:
+            async with TaskPage(fdir, 1, interval=3600).run_test(size=(120, 40)) as pilot:
+                await self.settle(pilot)
+                await pilot.press("p")
+                await self.settle(pilot)
+        open_url.assert_called_once_with("https://github.com/w/r/pull/9")
+        self.assertEqual(threads, [False])
+        if shutil.which("yq"):
+            self.assertEqual(task_page._workspace_repo(fdir), "w/r")
+
+    async def test_page_writes_nothing_without_answer(self):
+        import task_page
+        self.two_stages()
+        self.set_state(pr=7, repo="o/r", needs=[self.foreign_need("q-1-1")])
+        before = self.snapshot()
+        with mock.patch.object(task_page, "record_answer", return_value=("x", "")) as rec, \
+                mock.patch.object(task_page.agterm, "trigger_tick", return_value="") as tick, \
+                mock.patch.object(task_page.board_links, "open_url", return_value=True):
+            async with self.page(opener=lambda *a: None).run_test(size=(120, 40)) as pilot:
+                app = pilot.app
+                await self.settle(pilot)
+                await pilot.press("p")
+                await self.settle(pilot)
+                await pilot.press("a")
+                await self.settle(pilot)
+                self.assertEqual(self.snapshot(), before)
+                self.set_state(needs=[self.tick_need()])
+                await self.refresh(pilot)
+                before = self.snapshot()
+                await self.open_dialog(pilot)
+                await pilot.press("escape")
+                await self.settle(pilot)
+                self.assertFalse(self.dialogs(app))
+                await pilot.press("l")
+                await pilot.press("1")
+                await self.settle(pilot)
+        rec.assert_not_called()
+        tick.assert_not_called()
+        self.assertEqual(self.snapshot(), before)
 
     async def test_narrow_journal_columns(self):
         self.two_stages()

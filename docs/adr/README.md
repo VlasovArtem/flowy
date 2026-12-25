@@ -54,6 +54,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0048](0048-task-page-journal-and-manual-close.md) | Show a step journal in the task page and close the companion only by hand | Accepted | structure |
 | [0049](0049-global-settings-and-engine-key.md) | Read settings from a global file and a workspace file, and name the runner setting engine | Accepted | config |
 | [0050](0050-stop-on-repeated-passing-red.md) | Stop a scripted task when red reports the same passing tests twice | Accepted | structure |
+| [0051](0051-answer-needs-from-the-task-page.md) | Let the task page record the developer's answer through the board's answer path | Accepted | tui |
 
 ## Cost levers, by expected effect
 

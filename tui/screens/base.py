@@ -19,6 +19,7 @@ from textual.widgets import DataTable, Static
 
 import agterm
 import board_links
+import headless
 from board_model import task_order
 from theme import BLUE, DIM, GREEN, RED, YELLOW
 
@@ -143,6 +144,21 @@ class FlowyScreen(Screen):
     def warn(self, message: str, severity: str = "warning") -> None:
         """Notify with plain text: dynamic values are never parsed as markup."""
         self.notify(message, severity=severity, markup=False)
+
+    @work(thread=True)
+    def _open_page(self, st: dict, n: str) -> None:
+        """Open (or restore) the page of task n: `flowy-task-view <feature-dir> <n> --open`."""
+        argv = [str(headless.ROOT / "bin" / "flowy-task-view"), str(pathlib.Path(st["_dir"]).resolve()),
+                str(n), "--open"]
+        try:
+            done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+                                  env={**os.environ, "FLOWY_WS": st["_ws"]})
+        except (OSError, subprocess.SubprocessError) as e:
+            self.app.call_from_thread(self.warn, f"page not opened: {e}", "error")
+            return
+        if done.returncode:
+            reason = (done.stderr or done.stdout or "").strip() or f"exit {done.returncode}"
+            self.app.call_from_thread(self.warn, f"page not opened: {reason}", "error")
 
 
 class FeatureScreenBase(FlowyScreen):
