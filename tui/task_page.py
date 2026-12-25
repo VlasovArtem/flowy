@@ -16,15 +16,20 @@ from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, VerticalScroll
+from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Markdown, RichLog, Static
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "bin"))
+import agterm  # noqa: E402
+import board_links  # noqa: E402
 import flowy_task_status  # noqa: E402
 import flowy_task_view as tv  # noqa: E402
 from task_header import TaskDetails, TaskHeader, detail_fields, header_fields  # noqa: E402
+from screens.answer import AnswerForm, record_answer  # noqa: E402,F401
 from theme import FLOWY_THEME, NARROW_COLS, SHARED_CSS  # noqa: E402
 
+TICK_NEED = ("tq-", "dep-")  # needs of the tick scheduler: the page answers these
 GROUP = "attempt:"  # key prefix of the attempt group rows of the journal
 
 PAGE_CSS = """
@@ -93,6 +98,19 @@ def default_opener(fdir, n, need_id):
         lines = (err or "").strip().splitlines()
         raise RuntimeError(f"exit {proc.returncode}: {lines[-1]}" if lines else f"exit {proc.returncode}")
     return None
+
+
+class AnswerDialog(ModalScreen):
+    """The answer form of a tick-scheduler question, over the page (stub: the code is not written yet)."""
+
+    def __init__(self, st: dict, need: dict) -> None:
+        super().__init__()
+        self.st, self.need = st, need
+
+
+def _workspace_repo(fdir) -> str:
+    """`github.repo` of the workspace flowy.yaml, "" when unknown (stub)."""
+    return ""
 
 
 class TaskPage(App):

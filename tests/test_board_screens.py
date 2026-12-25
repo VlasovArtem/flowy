@@ -1552,6 +1552,60 @@ class ScreensTest(BoardCase):
         self.assertEqual(pathlib.Path(args[0]).name, "flowy-task-view")
         self.assertEqual([str(pathlib.Path(args[1]).resolve()), *args[2:]], [str(fdir.resolve()), "1", "--open"])
 
+    async def test_feature_screen_opens_page(self):
+        spec = {"alpha": {"feat": {"tasks": {"1": {"stage": "pr-review", "pr": 7}}}, "empty": {"tasks": {}}}}
+        calls, real_run = [], subprocess.run
+
+        def record(args, *rest, **kwargs):
+            if isinstance(args, (list, tuple)) and args and pathlib.Path(str(args[0])).name == "flowy-task-view":
+                calls.append(([str(a) for a in args], dict(kwargs.get("env") or {})))
+                return subprocess.CompletedProcess(args, 0, "", "")
+            return real_run(args, *rest, **kwargs)
+
+        class FakePopen:
+            def __init__(self, args, *rest, **kwargs):
+                calls.append(([str(a) for a in args], dict(kwargs.get("env") or {})))
+
+            def wait(self, *a, **k):
+                return 0
+
+            def communicate(self, *a, **k):
+                return "", ""
+
+            def poll(self):
+                return 0
+
+        real_popen = subprocess.Popen
+
+        def popen(args, *rest, **kwargs):
+            if isinstance(args, (list, tuple)) and args and pathlib.Path(str(args[0])).name == "flowy-task-view":
+                return FakePopen(args, *rest, **kwargs)
+            return real_popen(args, *rest, **kwargs)
+
+        with workspaces(spec) as root, mock.patch.object(subprocess, "run", record), \
+                mock.patch.object(subprocess, "Popen", popen):
+            fdir = root / "alpha/features/feat"
+            async with board.Board().run_test() as pilot:
+                await open_feature(pilot)
+                await highlight(pilot, "t:1")
+                await pilot.press("v")
+                await settle(pilot)
+                self.assertEqual(len(calls), 1, calls)
+                args, env = calls[0]
+                self.assertEqual(pathlib.Path(args[0]).name, "flowy-task-view")
+                self.assertEqual([str(pathlib.Path(args[1]).resolve()), *args[2:]],
+                                 [str(fdir.resolve()), "1", "--open"])
+                self.assertEqual(env.get("FLOWY_WS"), "alpha")
+                calls.clear()
+                await pilot.press("escape")
+                await pilot.pause()
+                await open_feature(pilot, "empty")
+                pilot.app.clear_notifications()
+                await pilot.press("v")
+                await settle(pilot)
+                self.assertEqual(calls, [])
+                self.assertIn("no task selected", notes(pilot.app))
+
     async def test_task_screen_diff_failure(self):
         task = {"stage": "pr-review", "branch": "feature/x"}
         spec = {"alpha": {"feat": {"repo": "/src/repo", "tasks": {"1": task}}}}

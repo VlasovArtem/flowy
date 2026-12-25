@@ -95,6 +95,13 @@ class DocsTest(unittest.TestCase):
         for needle in ("`standard`", "`tui`"):
             self.assertIn(needle, doc)
 
+    def test_docs_describe_task_page_keys(self):
+        runtime = (ROOT / "docs" / "runtime.md").read_text()
+        paragraphs = [p for p in runtime.split("\n\n") if p.startswith("**Action sessions.**")]
+        self.assertEqual(len(paragraphs), 1, "docs/runtime.md: one Action sessions paragraph")
+        for needle in ("`a`", "`p`", "`l`", "`q`", "`v`", "sub ", "adr/0050-"):
+            self.assertIn(needle, paragraphs[0])
+
     def test_tick_runner_documented(self):
         text = SKILL.read_text()
         step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]
