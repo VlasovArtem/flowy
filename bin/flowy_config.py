@@ -8,6 +8,7 @@ file is <flowy home>/workspaces/<name>/flowy.yaml. Per key: workspace > global >
 from __future__ import annotations
 
 import contextlib
+import copy
 import fcntl
 import hashlib
 import json
@@ -155,13 +156,41 @@ def _dig(data: dict, key: str) -> object:
     return cur
 
 
-def _read(path: Path) -> dict:
-    if not path.exists():
+def _snapshot(path) -> tuple[dict, str]:
+    """(data, sha256) of one read of the file's bytes, so the values and the hash always match."""
+    path = Path(path)
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return {}, ""
+    except OSError as err:
+        raise ConfigError(f"cannot read {path}: {err}") from err
+    return _parse_bytes(raw, path), hashlib.sha256(raw).hexdigest()
+
+
+def _parse_bytes(raw: bytes, path) -> dict:
+    if not raw.strip():
         return {}
     try:
-        return flowy_links.load_yaml_json(path)
-    except flowy_links.YamlLoadError as err:
+        proc = subprocess.run(["yq", "-o=json", "."], input=raw, capture_output=True)
+    except OSError as err:
         raise ConfigError(f"cannot read {path}: {err}") from err
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", "replace").strip()
+        raise ConfigError(f"cannot read {path}: failed to parse {path}: {detail}")
+    try:
+        data = json.loads(proc.stdout or b"{}")
+    except ValueError as err:
+        raise ConfigError(f"cannot read {path}: invalid JSON from yq: {err}") from err
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise ConfigError(f"cannot read {path}: expected mapping, got {type(data).__name__}")
+    return data
+
+
+def _read(path: Path) -> dict:
+    return _snapshot(path)[0]
 
 
 def _warn_legacy() -> None:
@@ -181,13 +210,14 @@ def _stored(key: str, data: dict, where: str) -> object:
     return validate(key, v, where)
 
 
-def effective(ws_dir: Path | None, *, keys=None, ws_config: dict | None = None) -> dict[str, tuple[object, str]]:
+def effective(ws_dir: Path | None, *, keys=None, ws_config: dict | None = None,
+              global_config: dict | None = None) -> dict[str, tuple[object, str]]:
     keys = list(KEYS) if keys is None else list(keys)
     for k in keys:
         if k not in KEYS:
             raise _unknown_key(k)
     gpath = global_path()
-    gdata = _read(gpath)
+    gdata = global_config if global_config is not None else _read(gpath)
     wpath = Path(ws_dir) / "flowy.yaml" if ws_dir is not None else None
     if ws_config is not None:
         wdata = ws_config
@@ -261,9 +291,12 @@ def _write(path, build, *, expect_hash, lock_timeout, create_dir) -> str:
     with _locked(path, lock_timeout, create_dir):
         if expect_hash is not None and file_hash(path) != expect_hash:
             raise ConfigError(f"{path} changed since read; reload and retry")
-        expr, msg = build(_read(path))
+        before = _read(path)
+        expr, msg, mutate = build(before)
         if expr is None:
             return msg
+        expected = copy.deepcopy(before)
+        mutate(expected)
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
         try:
             with os.fdopen(fd, "wb") as f:
@@ -274,11 +307,48 @@ def _write(path, build, *, expect_hash, lock_timeout, create_dir) -> str:
             proc = subprocess.run(["yq", "-i", expr, tmp], capture_output=True, text=True)
             if proc.returncode != 0:
                 raise ConfigError(f"cannot write {path}: {(proc.stderr or '').strip()}")
+            try:
+                got = _parse_bytes(Path(tmp).read_bytes(), path)
+            except ConfigError as err:
+                raise ConfigError(f"refusing to write {path}: the edit would make it unreadable "
+                                  f"(YAML anchors or aliases?): {err}") from err
+            if _canon(got) != _canon(expected):
+                raise ConfigError(f"refusing to write {path}: the edit would change more than the named key "
+                                  "(YAML anchors or aliases, or a non-mapping parent?)")
             os.replace(tmp, path)
         finally:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(tmp)
     return msg
+
+
+def _canon(data) -> str:
+    return json.dumps(data, sort_keys=True)
+
+
+def _py_set(data: dict, key: str, value) -> None:
+    parts = key.split(".")
+    cur = data
+    for part in parts[:-1]:
+        if not isinstance(cur.get(part), dict):
+            cur[part] = {}
+        cur = cur[part]
+    cur[parts[-1]] = value
+
+
+def _py_del(data: dict, key: str) -> None:
+    parts = key.split(".")
+    parent = data
+    for part in parts[:-1]:
+        parent = parent.get(part)
+        if not isinstance(parent, dict):
+            return
+    parent.pop(parts[-1], None)
+    if len(parts) > 1 and not parent:
+        outer = data
+        for part in parts[:-2]:
+            outer = outer[part]
+        outer.pop(parts[-2], None)
 
 
 def _del_expr(key: str) -> str:
@@ -297,8 +367,12 @@ def set_value(path, key, raw, *, expect_hash=None, lock_timeout=5.0) -> str:
     path = Path(path)
     notice = (key == "cleanup.auto" and value is True and path.resolve() == global_path().resolve())
 
-    def build(_data):
-        return expr, (APPROVAL_NOTICE if notice else f"set {key} = {show(value)} in {path}")
+    def build(data):
+        parent = _dig(data, key.rsplit(".", 1)[0]) if "." in key else None
+        if parent is not _MISSING and parent is not None and not isinstance(parent, dict):
+            raise ConfigError(f"cannot set {key} in {path}: {key.rsplit('.', 1)[0]} is not a mapping there")
+        return (expr, (APPROVAL_NOTICE if notice else f"set {key} = {show(value)} in {path}"),
+                lambda d: _py_set(d, key, value))
 
     return _write(path, build, expect_hash=expect_hash, lock_timeout=lock_timeout, create_dir=True)
 
@@ -307,27 +381,37 @@ def unset_value(path, key, *, expect_hash=None, lock_timeout=5.0) -> str:
     if key not in KEYS:
         raise _unknown_key(key)
     path = Path(path)
-    if not path.parent.exists():
-        return "not set"
 
     def build(data):
         if _dig(data, key) is _MISSING:
-            return None, "not set"
-        return _del_expr(key), f"unset {key} in {path}"
+            hint = "not set"
+            if key == "engine" and _dig(data, LEGACY_ENGINE) not in (_MISSING, None):
+                hint = "not set (the engine value comes from planning.runner; flowy workspace update migrates it)"
+            if not path.exists():
+                return ".", hint, lambda d: None  # create the empty file (global settings)
+            return None, hint, None
+        return _del_expr(key), f"unset {key} in {path}", lambda d: _py_del(d, key)
 
-    return _write(path, build, expect_hash=expect_hash, lock_timeout=lock_timeout, create_dir=False)
+    return _write(path, build, expect_hash=expect_hash, lock_timeout=lock_timeout, create_dir=True)
 
 
-def _migration(data: dict, path) -> tuple[str | None, str]:
+def _migration(data: dict, path):
     legacy = _dig(data, LEGACY_ENGINE)
     if legacy is _MISSING or legacy is None:
-        return None, ""
+        return None, "", None
     if not (isinstance(legacy, str) and legacy in KEYS["engine"].allowed):
         raise _invalid("engine", legacy, f"{path} (planning.runner; left unchanged)")
-    drop = f"del(.planning.runner) | del(.planning | select(length == 0))"
-    if _dig(data, "engine") not in (_MISSING, None):
-        return drop, "removed planning.runner (engine is set)"
-    return f".engine = .planning.runner | {drop}", "migrated planning.runner to engine"
+    drop = "del(.planning.runner) | del(.planning | select(length == 0))"
+    has_engine = _dig(data, "engine") not in (_MISSING, None)
+
+    def mutate(d):
+        if not has_engine:
+            d["engine"] = legacy
+        _py_del(d, LEGACY_ENGINE)
+
+    if has_engine:
+        return drop, "removed planning.runner (engine is set)", mutate
+    return f".engine = .planning.runner | {drop}", "migrated planning.runner to engine", mutate
 
 
 def migrate_engine(path, *, dry_run=False) -> str:
@@ -375,7 +459,7 @@ def _parse(argv):
 
 
 def _workspace_dir(name: str) -> Path:
-    if not workspace_path(name).is_file():
+    if not flowy_links.is_safe_workspace_name(name) or not workspace_path(name).is_file():
         names = workspace_names()
         raise ConfigError(f"unknown workspace '{name}'; workspaces: {', '.join(names) if names else '(none)'}")
     return WSROOT / name
@@ -392,13 +476,18 @@ def main(argv) -> int:
     want = {"list": 0, "get": 1, "set": 2, "unset": 1}[cmd]
     if len(args) != want:
         return _usage_error(USAGE)
-    if opts["global"] and opts["workspace"]:
+    if opts["global"] and opts["workspace"] is not None:
         return _usage_error("use either --global or --workspace <name>, not both")
     try:
         if opts["global"]:
             level, ws_name = "global", None
         else:
-            ws_name = opts["workspace"] or os.environ.get("FLOWY_CONFIG_WS") or os.environ.get("FLOWY_WS") or None
+            if opts["workspace"] is not None:
+                ws_name = opts["workspace"]
+                if not ws_name:
+                    return _usage_error("--workspace needs a workspace name")
+            else:
+                ws_name = os.environ.get("FLOWY_CONFIG_WS") or os.environ.get("FLOWY_WS") or None
             if not ws_name:
                 return _usage_error("run inside a flowy repo or pass --global/--workspace <name>")
             level = "workspace"
@@ -420,17 +509,18 @@ def main(argv) -> int:
 
 
 def _list(ws_dir, ws_name, as_json: bool) -> int:
-    eff = effective(ws_dir)
+    gpath = global_path()
+    gdata, ghash = _snapshot(gpath)
+    wdata, whash = _snapshot(ws_dir / "flowy.yaml") if ws_dir is not None else ({}, "")
+    eff = effective(ws_dir, ws_config=wdata, global_config=gdata)
     if not as_json:
         for key, (value, source) in eff.items():
             print(f"{key:<32} {show(value):<12} {source}")
         return 0
-    gdata = _read(global_path())
-    wdata = _read(ws_dir / "flowy.yaml") if ws_dir is not None else {}
 
-    def level(data, key):
+    def level(data, key, workspace):
         v = _dig(data, key)
-        if v is _MISSING and key == "engine":
+        if workspace and key == "engine" and v in (_MISSING, None):
             v = _dig(data, LEGACY_ENGINE)
         return None if v is _MISSING else v
 
@@ -438,11 +528,9 @@ def _list(ws_dir, ws_name, as_json: bool) -> int:
     for key, (value, source) in eff.items():
         spec = KEYS[key]
         allowed = list(spec.allowed) if isinstance(spec.allowed, tuple) else spec.allowed
-        keys[key] = {"value": value, "source": source, "global": level(gdata, key),
-                     "workspace": level(wdata, key), "allowed": allowed, "default": spec.default}
-    hashes = {"global": file_hash(global_path()),
-              "workspace": file_hash(ws_dir / "flowy.yaml") if ws_dir is not None else ""}
-    print(json.dumps({"keys": keys, "hash": hashes, "workspace": ws_name}, indent=2))
+        keys[key] = {"value": value, "source": source, "global": level(gdata, key, False),
+                     "workspace": level(wdata, key, True), "allowed": allowed, "default": spec.default}
+    print(json.dumps({"keys": keys, "hash": {"global": ghash, "workspace": whash}, "workspace": ws_name}, indent=2))
     return 0
 
 
