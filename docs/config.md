@@ -88,6 +88,8 @@ agents:                             # role -> provider, model, effort (optional)
   spec_lint:       {provider: claude, model: claude-haiku-5-5}   # flowy-spec-lint (claude | codex | agy | none)
   stats:           {provider: claude, model: claude-haiku-5-5}   # flowy-stats suggest (claude | none)
 
+tick:                               # optional
+  companion_layout: standard        # standard | tui: the task companion shows tail of tick.log, or the task page (docs/runtime.md#tick)
 runtime: auto                       # auto (agterm companions when inside agterm, else harness subagents) | agterm | harness
                                     # FLOWY_RUNTIME overrides it per shell; see docs/runtime.md
 review:
@@ -116,12 +118,12 @@ cleanup:                            # optional; removal of merged tasks' leftove
   interval_minutes: 10              # minutes between automatic passes
   disposable: [__pycache__, "*.pyc", .pytest_cache, .ruff_cache, .mypy_cache, node_modules, .venv, build, dist, target]
                                     # glob patterns of ignored files that may go with a worktree
+engine: model                       # optional; model | tick: who runs a task (see Task runner below)
 planning:                           # optional; flowy-feature steps 3.4, 4b and 5 (defaults shown)
   rounds:    {low: 0, medium: 2, high: 3}   # plan review -> revise rounds; delta review from round 2
   reviewers: {low: 0, medium: 1, high: 2}   # parallel plan reviewers, one lens each
   analysts:  {low: 0, medium: 1, high: 2}   # task-plan analysts after flowy-analyze (script, always runs)
   max_parallel_tasks: 2   # agterm: tasks running at once (flowy-feature step 5; `flowy tick` reads it too); the core path always runs one
-  runner: model           # model | tick: who runs a task (see Task runner below)
 tick:
   max_fixes: 3         # optional; integer 1 to 10, default 3: fixes a failed check gets in a tick flow (see below)
 adr:
@@ -139,7 +141,37 @@ board:
 
 **Fix limit.** `tick.max_fixes` (integer 1 to 10, default 3; anything else makes `flowy tick` refuse to start the flow) is read when a flow starts and stored in the flow config as `max_fixes`; `max_actions` is 40 plus 6 for every unit above 3. N fixes for failed checks allow up to N+1 check rounds: a targeted recheck is part of its fix and does not use up the count, review fixes are not counted, CI fixes are. The flow ends `failed` with `validation limit` when a check still fails after the Nth fix. A check that fails the same after a fix stops earlier ([ADR 0045](adr/0045-stop-when-a-check-fails-the-same-after-a-fix.md)). A changed setting applies to the next flow; a continued flow keeps its stored value.
 
-**Task runner.** `planning.runner` chooses who runs a task: `model`, the default (a coordinator session), or `tick` (`flowy tick <feature> --task <n>` drives the stored flow, and the orchestrator handles only the final row; see [runtime.md](runtime.md)). `flowy ws planning.runner` exits non-zero when it is unset (exit 2), which means `model`. `flowy tick` reads `planning.max_parallel_tasks` as the cap of running tick tasks (2 when not set, 1 outside agterm; an invalid value stops `claim-next` with exit 1). The budget stop of a tick feature: above 1.5 x the feature's `budget_usd` (a fixed factor, not `default_usd` or `stop_factor`; no stop when it is not set), or when the cost cannot be read, only tasks the developer requested start, and a `budget` need is raised ([runtime.md](runtime.md#tick)).
+**Task runner.** `engine` chooses who runs a task: `model`, the default (a coordinator session), or `tick` (`flowy tick <feature> --task <n>` drives the stored flow, and the orchestrator handles only the final row; see [runtime.md](runtime.md)). `flowy ws engine` prints the effective value, `model` when no level sets it. `planning.runner` is the old name of `engine`: it is still read with a warning, and `flowy workspace update <name>` rewrites it. `flowy tick` reads `planning.max_parallel_tasks` as the cap of running tick tasks (2 when not set, 1 outside agterm; an invalid value stops `claim-next` with exit 1). The budget stop of a tick feature: above 1.5 x the feature's `budget_usd` (a fixed factor, not `default_usd` or `stop_factor`; no stop when it is not set), or when the cost cannot be read, only tasks the developer requested start, and a `budget` need is raised ([runtime.md](runtime.md#tick)). `tick.companion_layout` (default `standard`; `tui` shows the task page, see [runtime.md](runtime.md#tick)) chooses what the task's parent session in agterm runs; any other value fails `flowy ws` validation.
+
+## Global settings and `flowy config`
+
+Whitelisted settings can also be set once for every workspace in the global file `$XDG_CONFIG_HOME/flowy/config.yaml` (default `~/.config/flowy/config.yaml`; [ADR 0049](adr/0049-global-settings-and-engine-key.md)). Per key the workspace `flowy.yaml` wins over the global file, which wins over the default. A missing global file means no global values; an unreadable or malformed one makes every command that reads it exit non-zero naming the file. Keys outside the table are ignored by readers.
+
+| Key | Type | Allowed | Default |
+|---|---|---|---|
+| `cleanup.delete_worktree` | bool | true, false | false |
+| `cleanup.delete_local_branch` | bool | true, false | false |
+| `cleanup.delete_remote_branch` | bool | true, false | false |
+| `cleanup.auto` | bool | true, false | false |
+| `cleanup.interval_minutes` | int | >= 1 | 10 |
+| `engine` | enum | model, tick | model |
+| `planning.max_parallel_tasks` | int | >= 1 | 2 |
+| `runtime` | enum | auto, agterm, harness | auto |
+| `board.stale_after` | duration | `^[0-9]+[smhd]$` | 30m |
+| `tick.max_fixes` | int | 1 to 10 | 3 |
+| `tick.companion_layout` | enum | standard, tui | standard |
+
+`engine` (who runs a task, see Task runner below) replaces `planning.runner`; the old key is still read (workspace `engine` > workspace `planning.runner` > global `engine` > `model`) with a deprecation warning on stderr.
+
+```
+flowy config list                         every key with its effective value and source (global | workspace | default)
+flowy config get <key>                    one effective value
+flowy config set <key> <value>            change one level: --global or --workspace <name> (default: the workspace of the current repo)
+flowy config unset <key>                  remove the key from that level; prints "not set" when it was not set
+```
+
+`set` validates the key and the value and leaves the file unchanged on an error; it changes only the named key (comments and other keys stay), takes a lock (waits up to 5 s) and replaces the file atomically. `flowy ws <key>` prints the effective value for the keys of the table. A global `cleanup.auto: true` is the recorded approval of automatic cleanup for every workspace that does not set `cleanup.auto: false`; `flowy config set --global cleanup.auto true` prints a notice saying so.
+
 
 **Feature branch.** With `github.repo` set and 3 or more tasks that are not `closed`, the first task creates `epic/<feature>` from `git.base` (an existing one is used when it shares history with `git.base`), and all tasks (also those with dependencies) base on it; an explicit stacked base (a dependency branch) stays. With fewer tasks there is no feature branch and task PRs go into `git.base`; a recorded feature branch is kept whatever the count becomes. When the first task merges, `flowy-state <feature> sync` runs `bin/flowy-feature-pr <feature-dir>`, which opens one draft feature PR from it into `git.base`. Once every task is merged it rewrites the body and marks the PR ready, and you merge it; a task added or reopened after that turns it back into a draft. A failure prints `FEATURE-PR-FAILED` and never fails the sync. `flowy-state <feature> release` waits for that merge, refuses while the feature PR is not opened yet, and refuses when the branch holds commits the merged PR does not; `close` closes the open feature PR (and deletes the branch with `--delete-branch`). Without `github.repo` nothing changes.
 
@@ -157,6 +189,8 @@ In `commands`, `lint`, `build`, `unit`, `integration` and each matching `generat
 `flowy-state <feature> cleanup --dry-run [--json]` shows what would be deleted for `merged` and `released` tasks. It deletes nothing. `cleanup --expect <hash>` removes the task worktrees, then the local and remote task branches (see [Task worktrees](runtime.md#task-worktrees)), and `epic/<feature>` once the feature PR is merged into `git.base`, and writes `<feature>/cleanup.log` (see [stages](stages.md#facts-that-move-state)). `cleanup --status` records the cleanup status. With `auto: true` the running board cleans every `interval_minutes` (default 10) without a confirmation (see [stages](stages.md#facts-that-move-state)). Settings come only from this `cleanup:` section, with no per-feature override.
 
 A branch is listed as `delete` only when its PR is merged in `github.repo` from that branch into `epic/<feature>`, `git.base` or a chain of merged task PRs, its tip is in the PR head, and it is not protected (`git.base`, `git.integration`, `main`, the recorded feature branch, the default branch, GitHub protection; the recorded feature branch is protected from task cleanup only and is cleaned itself once its PR is merged into `git.base`), checked out in a worktree that stays, used by an open PR or by an unfinished task, and no agent of its task is running (unknown liveness counts as running). Anything that cannot be checked is `blocked`.
+
+The keys `cleanup.delete_worktree`, `delete_local_branch`, `delete_remote_branch`, `auto` and `interval_minutes` may also be set globally (`flowy config set --global ...`); per key the workspace value wins over the global one over the default. A global `cleanup.auto: true` approves automatic cleanup for every workspace that does not set `cleanup.auto: false`. `cleanup.disposable` stays workspace only. An unreadable global file makes `flowy-state cleanup` exit 1 naming the file; the board shows it as a cleanup warning.
 
 ## GitHub credentials
 

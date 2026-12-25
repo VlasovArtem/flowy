@@ -35,6 +35,7 @@ else:
     import board
     from screens.answer import AnswerForm
     from screens.inbox import ITEM_WIDTH
+    from task_header import TaskHeader
 
 EVIL = "[red]x[/] [link=file:///etc] :smile:"
 # tags rich's escape leaves alone but Textual's own markup parser would read
@@ -1426,9 +1427,10 @@ class ScreensTest(BoardCase):
     async def test_task_screen_facts(self):
         task = {"stage": "ai-review", "title": "screens", "pr": 7, "issue": 8, "branch": "feature/x",
                 "base": "main-base", "session": "dead-session", "note": "waiting on reviewer",
-                "updated": "2026-01-02T03:04:05"}
+                "updated": "2026-01-02T03:04:05", "attempt": 2}
         with workspaces({"alpha": {"feat": {"github_repo": "owner/repo", "tasks": {"1": task}}}}) as root:
             write(root, "alpha/features/feat/tasks/1/cost/s.json", json.dumps({"usd": 1.25}))
+            write(root, "alpha/features/feat/tasks/1/0_plan.md", "---\ntask: 1\nreview: heavy\n---\n# Task 1\n")
             async with board.Board().run_test(size=(160, 40)) as pilot:
                 await open_task(pilot)
                 text = static_text(pilot.app)
@@ -1436,6 +1438,16 @@ class ScreensTest(BoardCase):
                              "feature/x", "main-base", "dead-ses", "closed", "2026-01-02", "$1.25",
                              "waiting on reviewer"):
                     self.assertIn(part, text)
+                header = pilot.app.screen.query_one("#task-header", TaskHeader)
+                self.assertEqual((header.fields["stage"], header.fields["pr"], header.fields["cost"]),
+                                 ("ai-review", "#7", "$1.25"))
+                for part in ("ai-review", "#7", "$1.25"):
+                    self.assertIn(part, header.render().plain)
+                # the shared details block (task 8, AC-35): issue, PR, branch, base, review level, attempts
+                details = pilot.app.screen.query_one("#facts").render().plain
+                for part in ("#7", "#8", "feature/x", "main-base", "heavy", "$1.25"):
+                    self.assertIn(part, details)
+                self.assertRegex(details.lower(), r"attempts?\s+2")
 
     async def test_task_screen_missing_targets(self):
         spec = {"alpha": {"feat": {"tasks": {"1": {"stage": "todo"}}}}}
@@ -1497,6 +1509,48 @@ class ScreensTest(BoardCase):
                 await pilot.press("u")
                 await pilot.pause()
                 open_url.assert_called_once_with("https://github.com/owner/repo/pull/7")
+
+    async def test_open_page_key(self):
+        spec = {"alpha": {"feat": {"tasks": {"1": {"stage": "pr-review", "pr": 7}}}}}
+        calls = []
+
+        def record(args, *rest, **kwargs):
+            if isinstance(args, (list, tuple)) and args and pathlib.Path(str(args[0])).name == "flowy-task-view":
+                calls.append([str(a) for a in args])
+                return subprocess.CompletedProcess(args, 0, "", "")
+            return real_run(args, *rest, **kwargs)
+
+        class FakePopen:
+            def __init__(self, args, *rest, **kwargs):
+                calls.append([str(a) for a in args])
+
+            def wait(self, *a, **k):
+                return 0
+
+            def communicate(self, *a, **k):
+                return "", ""
+
+            def poll(self):
+                return 0
+
+        real_run, real_popen = subprocess.run, subprocess.Popen
+
+        def popen(args, *rest, **kwargs):
+            if isinstance(args, (list, tuple)) and args and pathlib.Path(str(args[0])).name == "flowy-task-view":
+                return FakePopen(args, *rest, **kwargs)
+            return real_popen(args, *rest, **kwargs)
+
+        with workspaces(spec) as root, mock.patch.object(subprocess, "run", record), \
+                mock.patch.object(subprocess, "Popen", popen):
+            fdir = root / "alpha/features/feat"
+            async with board.Board().run_test() as pilot:
+                await open_task(pilot)
+                await pilot.press("v")
+                await settle(pilot)
+        self.assertEqual(len(calls), 1, calls)
+        args = calls[0]
+        self.assertEqual(pathlib.Path(args[0]).name, "flowy-task-view")
+        self.assertEqual([str(pathlib.Path(args[1]).resolve()), *args[2:]], [str(fdir.resolve()), "1", "--open"])
 
     async def test_task_screen_diff_failure(self):
         task = {"stage": "pr-review", "branch": "feature/x"}

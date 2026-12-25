@@ -29,14 +29,14 @@ def auto_open(state):
 
 
 def tick_owned(task, runner):
-    """The task belongs to the tick: `tasks.<n>.runner` is tick, or it has none, no attempt and planning.runner
+    """The task belongs to the tick: `tasks.<n>.runner` is tick, or it has none, no attempt and engine
     is tick (flow-start records runner=tick, so a started tick task has it; a started one without is a model's)."""
     own = task.get("runner")
     return own == "tick" if own else runner == "tick" and not task.get("attempt")
 
 
 def is_tick_task(task, runner):
-    """`tasks.<n>.runner` is tick; or no runner, no attempt, stage todo and planning.runner is tick."""
+    """`tasks.<n>.runner` is tick; or no runner, no attempt, stage todo and engine is tick."""
     if task.get("runner"):
         return tick_owned(task, runner)
     return tick_owned(task, runner) and not task.get("attempt") and task.get("stage") == "todo"

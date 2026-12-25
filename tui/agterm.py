@@ -168,6 +168,17 @@ def run_flowy_state(fdir: pathlib.Path, cmd: str, *args: str, timeout: int = 60,
                                    capture_output=True, text=True, timeout=timeout, **kwargs)
 
 
+def run_flowy_config(*args: str, timeout: int = 15) -> subprocess.CompletedProcess:
+    """`flowy config *args`: the board writes settings only through the CLI."""
+    cmd = [str(ROOT / "bin" / "flowy"), "config", *args]
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(cmd, 124, "", f"flowy config timed out after {timeout}s")
+    except OSError as e:
+        return subprocess.CompletedProcess(cmd, 127, "", f"flowy config failed to start: {e}")
+
+
 def trigger_tick(st: dict) -> str:
     """Start a detached `flowy tick <feature>` that logs to `.run/tick.log`: "" or why it did not start."""
     fdir = pathlib.Path(st["_dir"])

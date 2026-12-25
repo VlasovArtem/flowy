@@ -18,6 +18,7 @@ from board_model import HIDDEN_STAGES
 sys.path.insert(0, str(agterm.ROOT / "bin"))
 
 import flowy_cleanup  # noqa: E402
+import flowy_config  # noqa: E402
 import flowy_schedule  # noqa: E402
 from flowy_github import TokenError, token_env  # noqa: E402
 
@@ -234,7 +235,16 @@ def run_cleanup_pass(features: list[dict], run, now: float, last: dict | None = 
     for ws, group in groups.items():
         if stop is not None and stop.is_set():
             break
-        settings = flowy_cleanup.load_settings(group[0]["_dir"])
+        try:
+            settings = flowy_cleanup.load_settings(group[0]["_dir"])
+        except flowy_config.ConfigError as e:  # shown again after the default interval
+            if last is not None:
+                if ws in last and now - last[ws] < 600:
+                    continue
+                last[ws] = now
+            ran = True
+            failures[ws], warnings[ws] = [], [str(e)]
+            continue
         if last is not None:
             if ws in last and now - last[ws] < settings.interval_minutes * 60:
                 continue

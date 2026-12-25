@@ -6,8 +6,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from tests.helpers import BIN, copy_tree, ROOT, stub_bin, write
+
+sys.path.insert(0, str(BIN))
+import flowy_schedule_inputs  # noqa: E402
 
 HAS_YQ = shutil.which("yq") is not None
 SYSTEM_PATH = "/usr/bin:/bin"
@@ -20,7 +24,8 @@ def make_env(stub_dir, home, extra=None):
         w = shutil.which(n)
         if w and not (stub_dir / n).exists():
             (stub_dir / n).symlink_to(w)
-    env = {"PATH": ":".join([str(stub_dir)] + SYSTEM_PATH.split(":")), "HOME": str(home)}
+    env = {"PATH": ":".join([str(stub_dir)] + SYSTEM_PATH.split(":")), "HOME": str(home),
+           "XDG_CONFIG_HOME": str(pathlib.Path(home) / ".config")}  # a developer's real global settings must not leak in
     env.update(extra or {})
     return env
 
@@ -45,6 +50,15 @@ class RuntimeTest(unittest.TestCase):
     def test_runtime_harness_forced(self):
         code, out, _ = flowy("runtime", env=self.env(FLOWY_RUNTIME="harness"), cwd=self.tmp.name)
         self.assertEqual((code, out), (0, "harness"))
+        # no FLOWY_RUNTIME, no workspace: the global file decides (auto would pick agterm here)
+        stub_bin(self.stubs, ["agtermctl"])
+        (self.home / ".config" / "flowy").mkdir(parents=True)
+        (self.home / ".config" / "flowy" / "config.yaml").write_text("runtime: harness\n")
+        code, out, err = flowy("runtime", env=self.env(AGTERM_ENABLED="1"), cwd=self.tmp.name)
+        self.assertEqual((code, out), (0, "harness"), err)
+        # FLOWY_RUNTIME still wins over the global file
+        code, out, err = flowy("runtime", env=self.env(AGTERM_ENABLED="1", FLOWY_RUNTIME="agterm"), cwd=self.tmp.name)
+        self.assertEqual((code, out), (0, "agterm"), err)
 
     def test_runtime_agterm_forced_missing(self):
         code, out, err = flowy("runtime", env=self.env(FLOWY_RUNTIME="agterm"), cwd=self.tmp.name)
@@ -67,6 +81,58 @@ class RuntimeTest(unittest.TestCase):
         # stub present but AGTERM_ENABLED not 1 -> harness
         code, out, _ = flowy("runtime", env=self.env(FLOWY_RUNTIME="auto", AGTERM_ENABLED="0"), cwd=self.tmp.name)
         self.assertEqual((code, out), (0, "harness"))
+
+    def layout_home(self, layout):
+        """An own flowy home whose workspace `ws` has tick.companion_layout `layout` (None: not set); returns the
+        feature dir `<home>/workspaces/ws/features/feat` and the engine bin."""
+        home = pathlib.Path(self.tmp.name) / "fh"
+        shutil.rmtree(home, ignore_errors=True)
+        fbin = copy_tree(BIN, home / "bin")
+        repo = pathlib.Path(self.tmp.name) / "repo"
+        repo.mkdir(exist_ok=True)
+        write(home, "workspaces/ws/flowy.yaml",
+              f"repo: {repo}\n" + (f"tick:\n  companion_layout: {layout}\n" if layout is not None else ""))
+        fdir = home / "workspaces" / "ws" / "features" / "feat"
+        fdir.mkdir(parents=True)
+        return fdir, fbin
+
+    @unittest.skipUnless(HAS_YQ, "yq is required")
+    def test_layout_option_default_standard(self):
+        for layout, want in ((None, "standard"), ("tui", "tui"), ("standard", "standard")):
+            with self.subTest(layout=layout):
+                fdir, fbin = self.layout_home(layout)
+                with mock.patch.object(flowy_schedule_inputs, "BIN", fbin):
+                    self.assertEqual(flowy_schedule_inputs.companion_layout(fdir), want)
+
+    @unittest.skipUnless(HAS_YQ, "yq is required")
+    def test_layout_invalid_rejected(self):
+        fdir, fbin = self.layout_home("fancy")
+        env = self.env(FLOWY_WS="ws")
+        r = subprocess.run([str(fbin / "flowy"), "ws", "tick.companion_layout"], cwd=self.tmp.name, env=env,
+                           capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(r.stdout.strip(), "")
+        self.assertIn("invalid tick.companion_layout 'fancy' (standard | tui)", r.stderr)
+        with self.subTest("valid values and the default"):
+            for layout, want in (("tui", "tui"), (None, "standard")):
+                fdir, fbin = self.layout_home(layout)
+                r = subprocess.run([str(fbin / "flowy"), "ws", "tick.companion_layout"], cwd=self.tmp.name, env=env,
+                                   capture_output=True, text=True, timeout=60)
+                self.assertEqual((r.returncode, r.stdout.strip()), (0, want), r.stderr)
+
+    @unittest.skipUnless(HAS_YQ, "yq is required")
+    def test_layout_false_and_null_rejected(self):
+        env = self.env(FLOWY_WS="ws")
+        for value in ("false", "null"):
+            with self.subTest(value=value):
+                fdir, fbin = self.layout_home(value)
+                r = subprocess.run([str(fbin / "flowy"), "ws", "tick.companion_layout"], cwd=self.tmp.name, env=env,
+                                   capture_output=True, text=True, timeout=60)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(f"invalid tick.companion_layout '{value}'", r.stderr)
+                with mock.patch.object(flowy_schedule_inputs, "BIN", fbin):
+                    with self.assertRaises(flowy_schedule_inputs.InputError):
+                        flowy_schedule_inputs.companion_layout(fdir)
 
     def test_doc_review(self):
         stub_bin(self.stubs, ["agtermctl"])

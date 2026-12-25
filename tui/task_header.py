@@ -1,0 +1,158 @@
+"""The task header shared by the board's Task screen and the task page: one line wide, two lines narrow."""
+from __future__ import annotations
+
+import pathlib
+import sys
+
+from rich.text import Text
+from textual.widget import Widget
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "bin"))
+import flowy_task_view as tv  # noqa: E402
+
+from theme import DIM, NARROW_COLS, RED  # noqa: E402
+
+PARTS = (("stage", "stage"), ("step", "step"), ("attempt", "attempt"), ("pr", "PR"), ("need", "need"),
+         ("cost", "cost"))
+
+
+def header_fields(view) -> dict:
+    """tv.header plus the progress text `n/m` and the elapsed time (or `-`)."""
+    fields = tv.header(view)
+    p = tv.progress(view)
+    fields["progress"] = f"{p[0]}/{p[1]}" if p else tv.PLACEHOLDER
+    fields["elapsed"] = tv.elapsed(view)
+    return fields
+
+
+DETAILS = (("attempts", "attempt"), ("issue", "issue"), ("branch", "branch"), ("base", "base"),
+           ("review", "review"))
+
+
+def review_level(task_dir) -> str:
+    """`review:` of tasks/<n>/0_plan.md front matter, `-` when absent."""
+    try:
+        text = (pathlib.Path(task_dir) / "0_plan.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return "-"
+    if text.startswith("---"):
+        for line in text.split("---", 2)[1].splitlines():
+            if line.startswith("review:"):
+                return line.split(":", 1)[1].strip() or "-"
+    return "-"
+
+
+def details(task_dir, task: dict) -> dict:
+    """The detail values shared by the board's task screen and the page: review level and attempts."""
+    attempt = task.get("attempt")
+    return {"review": review_level(task_dir), "attempts": "-" if attempt in (None, "") else str(attempt)}
+
+
+def detail_fields(view) -> dict:
+    """The details block of the page (AC-35, AC-36): attempt `n of m`, issue, branch, base, review level."""
+    task = view.task
+    if not task:
+        return {}
+    return {"attempts": tv.attempts_text(view),
+            "issue": f"#{task['issue']}" if task.get("issue") not in (None, "") else tv.PLACEHOLDER,
+            "branch": tv._text(task.get("branch")), "base": tv._text(task.get("base")),
+            "review": review_level(view.task_dir)}
+
+
+class TaskDetails(Widget):
+    """The detail values shared with the board's task screen, wrapped over as many lines as the width needs."""
+    DEFAULT_CSS = "TaskDetails { height: auto; padding: 0 1; }"
+
+    def __init__(self, fields: dict | None = None, **kw) -> None:
+        super().__init__(**kw)
+        self.fields = dict(fields or {})
+
+    def update_fields(self, fields: dict) -> None:
+        self.fields = dict(fields)
+        self.refresh(layout=True)
+
+    def render(self) -> Text:
+        text = Text(overflow="fold")
+        for key, label in DETAILS:
+            if text.plain:
+                text.append(" · ", style=DIM)
+            text.append(f"{label} ", style=DIM)
+            text.append(str(self.fields.get(key, "-")))
+        return text
+
+    def get_content_height(self, container, viewport, width) -> int:
+        return max(1, len(self.render().wrap(self.app.console, max(width, 1))))
+
+
+class TaskHeader(Widget):
+    DEFAULT_CSS = "TaskHeader { height: auto; padding: 0 1; }"
+
+    def __init__(self, fields: dict | None = None, **kw) -> None:
+        super().__init__(**kw)
+        self.fields = dict(fields or {})
+
+    def update_fields(self, fields: dict) -> None:
+        self.fields = dict(fields)
+        self.refresh(layout=True)
+
+    def on_resize(self) -> None:
+        self.refresh(layout=True)
+
+    def narrow(self) -> bool:
+        try:
+            return self.app.size.width < NARROW_COLS
+        except Exception:  # noqa: BLE001 - no running app
+            return False
+
+    def _width(self) -> int:
+        width = self.size.width
+        if not width:
+            try:
+                width = self.app.size.width
+            except Exception:  # noqa: BLE001 - no running app
+                width = 80
+        return max(20, width - 2)  # the padding
+
+    def _line(self, keys, width, extra="") -> Text:
+        """One line that fits `width`: a long need is cut (with an ellipsis), the fields after it stay."""
+        need = " ".join(str(self.fields.get("need", "-")).split()) or "-"
+
+        tail = f" · {extra}" if extra else ""
+
+        def build(need_text):
+            text = Text(no_wrap=True, overflow="ellipsis")
+            for key in keys:
+                if text.plain:
+                    text.append(" · ", style=DIM)
+                text.append(f"{dict(PARTS)[key]} ", style=DIM)
+                text.append(need_text if key == "need" else str(self.fields.get(key, "-")))
+            return text
+
+        text = build(need)
+        over = text.cell_len + len(tail) - width
+        if "need" in keys and over > 0:
+            keep = max(len(need) - over - 1, 8)
+            text = build(need[:keep] + "…" if keep < len(need) else need)
+        if text.cell_len + len(tail) > width:  # the progress and elapsed time stay, the fields before them are cut
+            text.truncate(max(width - len(tail), 1), overflow="ellipsis")
+        if tail:
+            text.append(tail, style=DIM)
+        text.truncate(width, overflow="ellipsis")
+        return text
+
+    def render(self) -> Text:
+        width = self._width()
+        progress = self.fields.get("progress", "-")
+        extra = [str(v) for v in (progress, self.fields.get("elapsed", "-")) if v not in ("-", "", None)]
+        progress = " · ".join(extra)
+        if self.narrow():
+            out = [self._line(("stage", "step", "need"), width),
+                   self._line(("pr", "attempt", "cost"), width, progress)]
+        else:
+            out = [self._line([k for k, _ in PARTS], width, progress)]
+        if self.fields.get("error"):
+            err = Text(" ".join(str(self.fields["error"]).split()), style=RED + " dim", no_wrap=True,
+                       overflow="ellipsis")
+            err.truncate(width, overflow="ellipsis")
+            out.append(err)
+        return Text("\n", no_wrap=True, overflow="ellipsis").join(out)

@@ -81,17 +81,36 @@ class DocsTest(unittest.TestCase):
         self.assertTrue(lines)
         self.assertTrue(any("Closes #<n>" in l for l in lines), lines)
 
+    def test_docs_describe_companion(self):
+        runtime = (ROOT / "docs" / "runtime.md").read_text()
+        paragraphs = [p for p in runtime.split("\n\n") if p.startswith("**Action sessions.**")]
+        self.assertEqual(len(paragraphs), 1, "docs/runtime.md: one Action sessions paragraph")
+        for needle in ("flowy-task-view", "tick.companion_layout", ".run/actions/<id>/output.log", ".run/page.txt",
+                       "adr/0046-", "adr/0048-"):
+            self.assertIn(needle, paragraphs[0])
+        config = CONFIG_DOC.read_text()
+        layout = [p for p in config.split("\n\n") if "tick.companion_layout" in p]
+        self.assertTrue(layout, "docs/config.md does not describe tick.companion_layout")
+        doc = "\n\n".join(layout)
+        for needle in ("`standard`", "`tui`"):
+            self.assertIn(needle, doc)
+
     def test_tick_runner_documented(self):
         text = SKILL.read_text()
         step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]
-        for needle in ("planning.runner", "runner: tick", "flowy tick <feature> --task <n>",
+        for needle in ("engine", "flowy ws engine", "runner: tick", "flowy tick <feature> --task <n>",
                        "flowy tick <feature> --wait <n>", "runner=model"):
             self.assertIn(needle, step5)
         self.assertIn("flowy tick", RESUME.read_text())
 
-        paragraphs = [p for p in CONFIG_DOC.read_text().split("\n\n") if "planning.runner" in p]
-        self.assertTrue(paragraphs, "docs/config.md does not describe planning.runner")
+        paragraphs = [p for p in CONFIG_DOC.read_text().split("\n\n") if "`engine`" in p]
+        self.assertTrue(paragraphs, "docs/config.md does not describe engine")
         doc = "\n\n".join(paragraphs)
+        self.assertIn("planning.runner", doc)  # the note that maps the old name
+        self.assertIn("flowy ws engine", doc)
+        left = subprocess.run(["git", "grep", "-n", "planning.runner", "--", "bin", "tui", "skills"],
+                              cwd=ROOT, capture_output=True, text=True).stdout.splitlines()
+        self.assertEqual([l for l in left if not l.startswith("bin/flowy_config.py:")], [])
         self.assertIn("`tick`", doc)
         self.assertRegex(doc, r"[Dd]efault[^\n]{0,40}`model`|`model`[^\n]{0,40}default")
 

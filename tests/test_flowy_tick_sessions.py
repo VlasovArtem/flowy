@@ -5,6 +5,7 @@ and `agtermctl` is the fake of test_flowy_action_session."""
 import json
 import os
 import re
+import shlex
 import signal
 import shutil
 import subprocess
@@ -144,6 +145,57 @@ class TickSessionTest(Fixture, unittest.TestCase):
         path = self.task / ".run" / "tick.log"
         return path.read_text() if path.exists() else ""
 
+    def set_step(self, step):
+        """Write the flow step of task 3 into state.json (no tick runs meanwhile)."""
+        path = self.feature / "state.json"
+        data = json.loads(path.read_text())
+        data["tasks"]["3"]["flow"]["step"] = step
+        path.write_text(json.dumps(data))
+
+    def close_task(self):
+        plan = self.state("close", "--task", "3", "--dry-run").stdout
+        self.state("close", "--task", "3", "--expect", re.search(r"(?m)^expect (\w+)", plan).group(1))
+
+    def layout(self, value):
+        config = self.ws_dir / "flowy.yaml"
+        text = re.sub(r"(?m)^tick:\n  companion_layout: \w+\n", "", config.read_text())
+        config.write_text(text + f"tick:\n  companion_layout: {value}\n")
+
+    def parents(self):
+        """The `session new` calls of the parent sessions."""
+        return [c for c in self.calls("session", "new") if "--parent" not in c["argv"]]
+
+    def set_tree(self, **fields):
+        """Set (None: remove) fields of the parent entry of the stub tree."""
+        sid = self.parent_record()["id"]
+        rows = self.tree()
+        for row in rows:
+            if row["id"] == sid:
+                for key, value in fields.items():
+                    if value is None:
+                        row.pop(key, None)
+                    else:
+                        row[key] = value
+        (self.stub / "tree.json").write_text(json.dumps(rows))
+
+    def kill_view(self):
+        """The view process of the parent died: listed, waiting for its command, no foreground."""
+        self.set_tree(foreground=None, commandWait=True)
+
+    def view_argv(self):
+        return [str(self.fh / "bin" / "flowy-task-view"), str(self.feature), "3"]
+
+    def closes_of_parent(self):
+        sid = self.parent_record()["id"]
+        return [c for c in self.calls("session", "close") if self.target(c) == sid]
+
+    def restarts(self):
+        return self.calls("session", "restart")
+
+    def restarts_file(self):
+        path = self.task / ".run" / "view-restarts"
+        return path.read_text().strip() if path.exists() else None
+
     # --- tests
 
     def test_harness_unchanged(self):
@@ -163,31 +215,230 @@ class TickSessionTest(Fixture, unittest.TestCase):
         self.assertEqual(sorted(specs), ["agent", "script"], self.tick_log())
         for kind, spec in specs.items():
             self.assertIs(spec.get("agterm"), True, kind)
-        self.tick()  # the pass that closes the parent once the actions are gone
+        self.set_step("done")
+        self.tick()  # closes the actions; the parent stays until the developer closes it (AC-37)
         self.assertEqual(len(self.calls("session", "new")), 3, self.tick_log())  # the parent and two actions
-        self.assertEqual(len(self.calls("session", "close")), 3, self.tick_log())
-        self.assertEqual(self.tree(), [])
+        self.assertEqual(len(self.calls("session", "close")), 2, self.tick_log())
+        self.assertEqual([r["id"] for r in self.tree()], [self.parent_record()["id"]])
         self.assertEqual([s["closed"] for s in self.sessions()], [True, True])
         self.assertNotIn("running as a child", self.tick_log())
 
-    def test_parent_closed_after_flow_ends(self):
-        with self.subTest("a failing close is retried by the next pass"):
-            (self.stub / "close-fails").write_text("1000")
-            self.start("agterm", ["branch-ready", {}])
-            self.tick()
-            record = self.parent_record()
-            self.assertFalse(record["closed"], self.tick_log())
-            self.assertIn(f"task session {record['id']} not closed", self.tick_log())
-            (self.stub / "close-fails").write_text("0")
-            self.tick()
+    def set_task(self, **fields):
+        """Set fields of task 3 in state.json (no tick runs meanwhile)."""
+        path = self.feature / "state.json"
+        data = json.loads(path.read_text())
+        data["tasks"]["3"].update(fields)
+        path.write_text(json.dumps(data))
+
+    def test_parent_stays_after_pr_review(self):
+        self.layout("tui")
+        self.start("agterm", ["branch-ready", {}])
         record = self.parent_record()
-        self.assertIs(record["closed"], True, self.tick_log())
-        self.assertEqual(self.tree(), [])
-        self.assertEqual(self.target(self.calls("session", "close")[-1]), record["id"])
-        self.assertFalse(self.task_state().get("session"))  # AC-8: never recorded in state.json
-        count = len(self.calls("session", "close"))
+        listed = lambda: [r["id"] for r in self.tree()]  # noqa: E731
+        with self.subTest("flow done, PR review"):
+            self.set_step("done")
+            self.set_task(stage="pr-review", pr=7)
+            self.tick()
+            self.assertEqual(self.closes_of_parent(), [], self.tick_log())
+            self.assertIn(record["id"], listed())
+            self.assertFalse(self.parent_record()["closed"])
+        with self.subTest("merged"):
+            self.set_task(stage="merged")
+            self.tick()
+            self.tick()
+            self.assertEqual(self.closes_of_parent(), [], self.tick_log())
+            self.assertIn(record["id"], listed())
+            self.assertFalse(self.parent_record()["closed"])
+
+    def test_snapshot_on_pr_review(self):
+        self.layout("tui")
+        self.start("agterm", ["branch-ready", {}])
+        page = self.task / ".run" / "page.txt"
+        with self.subTest("no PR yet: no snapshot"):
+            self.tick()
+            self.assertFalse(page.exists(), self.tick_log())
+        with self.subTest("the flow passed ship with a PR"):
+            self.set_step("done")
+            self.set_task(stage="pr-review", pr=7)
+            self.tick()
+            self.assertTrue(page.is_file(), self.tick_log())
+            text = page.read_text()
+            self.assertIn("stage: pr-review", text)
+            self.assertIn("pr: #7", text)
+        with self.subTest("written once"):
+            page.write_text("KEPT\n")
+            self.tick()
+            self.assertEqual(page.read_text(), "KEPT\n", self.tick_log())
+
+    def test_snapshot_has_no_raw_log(self):
+        self.layout("tui")
+        self.start("agterm", ["branch-ready", {}])
+        for folder in (self.task / ".run" / "actions").glob("*"):
+            (folder / "output.log").write_text("RAW-DISTINCT-LINE\n")
+        self.set_step("done")
+        self.set_task(stage="pr-review", pr=7)
         self.tick()
-        self.assertEqual(len(self.calls("session", "close")), count, self.calls("session", "close"))
+        text = (self.task / ".run" / "page.txt").read_text()
+        self.assertIn("stage: pr-review", text)
+        self.assertNotIn("RAW-DISTINCT-LINE", text)
+
+    def test_standard_parent_closed_by_hand_is_recorded(self):
+        self.layout("standard")
+        self.start("agterm", ["branch-ready", {}])
+        record = self.parent_record()
+        (self.stub / "tree.json").write_text(json.dumps([r for r in self.tree() if r["id"] != record["id"]]))
+        self.tick()
+        self.assertIs(self.parent_record()["closed"], True, self.tick_log())
+        self.assertEqual(self.restarts(), [], self.tick_log())
+
+    def test_close_logs_stay(self):
+        self.layout("tui")
+        self.start("agterm", ["branch-ready", {}])
+        record = self.parent_record()
+        logs = []
+        for folder in (self.task / ".run" / "actions").glob("*"):
+            (folder / "output.log").write_text("kept-out\n")
+            logs.append(folder / "output.log")
+        self.assertTrue(logs)
+        self.set_step("done")
+        self.set_task(stage="pr-review", pr=7)
+        self.tick()
+        page = self.task / ".run" / "page.txt"
+        self.assertTrue(page.is_file(), self.tick_log())
+        text = page.read_text()
+        r = subprocess.run(["agtermctl", "session", "close", "--target", record["id"]], env=self.env,
+                           capture_output=True, text=True)  # the developer closes the parent
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.tick()
+        self.assertEqual(page.read_text(), text)
+        for path in logs:
+            self.assertEqual(path.read_text(), "kept-out\n")
+        self.assertIs(self.parent_record()["closed"], True, self.tick_log())  # recorded, not recreated
+        self.assertEqual(len(self.parents()), 1, self.calls("session", "new"))
+        self.assertEqual(self.restarts(), [], self.tick_log())
+
+    def test_dead_view_restarted_max_3(self):
+        self.layout("tui")
+        self.start("agterm")
+        record = self.parent_record()
+        self.assertEqual(record["pane"], "P-" + record["id"], self.tick_log())
+        for k in (1, 2, 3):
+            self.kill_view()
+            self.tick()
+            calls = self.restarts()
+            self.assertEqual(len(calls), k, self.tick_log())
+            argv = calls[-1]["argv"]
+            self.assertEqual(argv[:6], ["session", "restart", "--target", record["id"], "--pane-id", record["pane"]])
+            self.assertEqual(argv[6], "--command")
+            command = shlex.split(argv[7])
+            self.assertEqual(os.path.basename(command[0]), "flowy-task-view")
+            self.assertEqual(command[1:], [str(self.feature), "3"])
+            self.assertEqual(self.restarts_file(), str(k))
+            self.assertNotIn("exhausted", self.tick_log())
+        for _ in (4, 5):
+            self.kill_view()
+            self.tick()
+            self.assertEqual(len(self.restarts()), 3, self.tick_log())
+            self.assertEqual(self.tick_log().count("view restarts exhausted"), 1, self.tick_log())
+        self.assertEqual(self.parent_record()["id"], record["id"])
+        self.assertEqual(len(self.parents()), 1)
+
+    def test_restart_reuses_parent(self):
+        self.layout("tui")
+        self.start("agterm")
+        record = self.parent_record()
+        with self.subTest("a live view is left alone"):
+            self.set_tree(foreground=self.view_argv(), commandWait=True)
+            self.tick()
+            self.assertEqual(self.restarts(), [], self.tick_log())
+            self.assertEqual([r["id"] for r in self.tree()].count(record["id"]), 1)
+        with self.subTest("layout standard makes no tree-based restart"):
+            self.kill_view()
+            self.layout("standard")
+            self.tick()
+            self.assertEqual(self.restarts(), [], self.tick_log())
+        with self.subTest("a parent that is not listed is not restarted nor made by the pass"):
+            self.layout("tui")
+            (self.stub / "tree.json").write_text(json.dumps([r for r in self.tree() if r["id"] != record["id"]]))
+            before = len(self.calls("session", "new"))
+            self.tick()
+            self.assertEqual(self.restarts(), [], self.tick_log())
+            self.assertEqual(len(self.calls("session", "new")), before)
+        self.assertEqual(len(self.parents()), 1)
+
+    def test_swapped_panes_follow_recorded_pane(self):
+        self.layout("tui")
+        self.start("agterm")
+        record = self.parent_record()
+        other = {"kind": "left", "paneID": "P-other"}
+        # the page now lives in the right pane: its command is in splitForeground
+        self.set_tree(foreground=["zsh"], commandWait=True, splitForeground=self.view_argv(),
+                      surfaces=[other, {"kind": "right", "paneID": record["pane"]}])
+        self.tick()
+        self.assertEqual(self.restarts(), [], self.tick_log())
+        self.set_tree(splitForeground=None)  # now that page died
+        self.tick()
+        self.assertEqual(len(self.restarts()), 1, self.tick_log())
+
+    def test_exhausted_counter_does_not_call_when_unwritable(self):
+        self.layout("tui")
+        self.start("agterm")
+        (self.task / ".run" / "view-restarts").mkdir()
+        self.kill_view()
+        for _ in range(3):
+            self.tick()
+        self.assertEqual(self.restarts(), [], self.tick_log())
+
+    def test_new_parent_resets_restart_counter(self):
+        sys.path.insert(0, str(self.fh / "bin"))
+        import flowy_actions
+        (self.task / ".run").mkdir(parents=True, exist_ok=True)
+        counter = self.task / ".run" / "view-restarts"
+        counter.write_text("4")
+        sid = "S-new"
+        orig = (flowy_actions.session_new, flowy_actions.pane_id)
+        flowy_actions.session_new = lambda *a, **k: sid
+        flowy_actions.pane_id = lambda *a, **k: "P-" + sid
+        try:
+            self.assertEqual(flowy_actions.task_session(self.task, "", lambda m: None, "tui"), sid)
+        finally:
+            flowy_actions.session_new, flowy_actions.pane_id = orig
+        self.assertFalse(counter.exists())
+
+    def test_blocked_flow_keeps_parent(self):
+        self.layout("tui")
+        self.start("agterm")
+        record = self.parent_record()
+        original = (self.feature / "state.json").read_text()
+        listed = lambda: [r["id"] for r in self.tree()]  # noqa: E731
+        with self.subTest("blocked with an open need"):
+            self.state("need", "q1", "what now?")
+            self.tick()
+            self.assertEqual(self.closes_of_parent(), [], self.tick_log())
+            self.assertIn(record["id"], listed())
+            self.assertFalse(self.parent_record()["closed"])
+        with self.subTest("failed"):
+            self.set_step("failed")
+            self.tick()
+            self.assertEqual(self.closes_of_parent(), [], self.tick_log())
+            self.assertIn(record["id"], listed())
+        with self.subTest("a retry reuses the parent"):
+            (self.feature / "state.json").write_text(original)
+            self.state("flow-continue", "3")
+            self.tick()
+            self.ended("blocked")
+            self.assertEqual(len(self.parents()), 1, self.calls("session", "new"))
+            self.assertEqual(self.parent_record()["id"], record["id"])
+            actions = [c for c in self.calls("session", "new") if "--parent" in c["argv"]]
+            self.assertGreater(len(actions), 1)
+            self.assertEqual({c["argv"][c["argv"].index("--parent") + 1] for c in actions}, {record["id"]})
+            self.assertEqual(self.closes_of_parent(), [])
+        with self.subTest("a closed task keeps it (AC-37)"):
+            self.close_task()
+            self.tick()
+            self.assertEqual(self.closes_of_parent(), [], self.tick_log())
+            self.assertIn(record["id"], listed())
+            self.assertFalse(self.parent_record()["closed"])
 
     def test_pass_closes_leftover(self):
         fails = self.stub / "close-fails"
@@ -199,9 +450,12 @@ class TickSessionTest(Fixture, unittest.TestCase):
         self.assertIn("session not closed", self.tick_log())
         task, events = self.task_state(), flowy_events.read_events(self.feature)
 
+        self.close_task()  # the parent stays open (AC-37)
+        task = self.task_state()
+        parent = self.parent_record()["id"]
         fails.write_text("0")
         self.tick()
-        self.assertEqual(self.tree(), [], self.tick_log())
+        self.assertEqual([r["id"] for r in self.tree()], [parent], self.tick_log())
         (session,) = self.sessions()
         self.assertTrue(session["closed"])
         self.assertEqual(self.task_state(), task)
@@ -231,9 +485,10 @@ class TickSessionTest(Fixture, unittest.TestCase):
         self.assertEqual(self.task_state()["stage"], "closed")
         task, events = self.task_state(), flowy_events.read_events(self.feature)
 
+        parent = self.parent_record()["id"]
         fails.write_text("0")
         self.tick()
-        self.assertEqual(self.tree(), [], self.tick_log())
+        self.assertEqual([r["id"] for r in self.tree()], [parent], self.tick_log())  # the parent stays (AC-37)
         (session,) = self.sessions()
         self.assertTrue(session["closed"])
         self.assertEqual(self.task_state(), task)
@@ -257,9 +512,10 @@ class TickSessionTest(Fixture, unittest.TestCase):
         self.start("agterm", branch)
         self.assertEqual(len(self.tree()), count + 1, self.tick_log())  # and the parent
         (self.stub / "calls.jsonl").unlink()
+        self.set_step("done")
         self.tick()
-        self.assertEqual(len(self.calls("session", "close")), 2 * (count + 1), self.calls())
-        self.assertLessEqual(len(self.calls("tree")), 2,  # one read each: the closes of the actions, the close of the parent
+        self.assertEqual(len(self.calls("session", "close")), 2 * count, self.calls())  # the parent is not closed (AC-37)
+        self.assertLessEqual(len(self.calls("tree")), 2,  # the close of the actions reads the tree once
                               self.calls())
         self.assertEqual([s["closed"] for s in self.sessions()], [False] * count)
 
@@ -271,14 +527,27 @@ class TickSessionTest(Fixture, unittest.TestCase):
 
     def test_agtermctl_call_counts(self):
         self.start("agterm")
-        self.tick()  # the pass that closes the parent once the action is gone
-        self.assertEqual(len(self.calls("session", "new")), 2, self.tick_log())  # the parent and the action
-        self.assertEqual(len(self.calls("session", "close")), 2, self.tick_log())
-        self.assertLessEqual(len(self.calls("tree")), 1, self.calls("tree"))
-        before = len(self.calls())
-        for _ in range(2):  # a closed session is not asked about again
+        with self.subTest("tui: one extra tree read per pass"):
+            record = self.parent_record()
+            (self.task / ".run" / "task-session.json").write_text(json.dumps(dict(record, pane="P-" + record["id"])))
+            self.layout("tui")
+            self.set_tree(foreground=self.view_argv(), commandWait=True)
+            reads = len(self.calls("tree"))
             self.tick()
-        self.assertEqual(len(self.calls()), before, self.calls()[before:])
+            self.assertEqual(len(self.calls("tree")) - reads, 1, self.calls())
+            self.assertEqual(self.restarts(), [], self.calls())
+            self.layout("standard")
+        self.set_step("done")
+        self.tick()  # closes the action; the parent stays (AC-37)
+        self.assertEqual(len(self.calls("session", "new")), 2, self.tick_log())  # the parent and the action
+        self.assertEqual(len(self.calls("session", "close")), 1, self.tick_log())
+        before = len(self.calls())
+        for _ in range(2):  # a live parent is read once per pass (AC-37); nothing is made, closed or restarted
+            self.tick()
+        after = self.calls()[before:]
+        self.assertEqual([c for c in after if c["argv"][0] != "tree"], [], after)
+        self.assertLessEqual(len(after), 2, after)
+
 
 
 if __name__ == "__main__":

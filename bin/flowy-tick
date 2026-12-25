@@ -14,7 +14,7 @@
       `dep-<m>` (a task depends on a closed one: answer `drop dependency` or `close task <m>`; the exact text
       `close task <m>` closes the task with its PR and issue) and `budget`; any other answer asks again.
   flowy-tick <feature> --task <n>
-      Start task n on the tick (`planning.runner: tick`), or continue its stopped flow; then a pass. Refused while
+      Start task n on the tick (`engine: tick`), or continue its stopped flow; then a pass. Refused while
       the cap is reached. With an open start or retry request of the task, runs the feature pass and reports that
       request's outcome.
   flowy-tick <feature> --wait <n>
@@ -47,7 +47,7 @@ sys.dont_write_bytecode = True
 BIN = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))  # python3 -I does not add it
 import flowy_events, flowy_evidence, flowy_schedule, flowy_schedule_inputs, flowy_tick_report, flowy_tick_spec  # noqa: E402
-from flowy_actions import ActionError, close_task_session, action_dir, alive, action_folders, launcher_alive, start_time, state_lock, write_atomic  # noqa: E402
+from flowy_actions import ActionError, read_task_session, restart_view, tree_sessions, action_dir, alive, action_folders, launcher_alive, start_time, state_lock, write_atomic  # noqa: E402
 from flowy_events import one_line  # noqa: E402
 
 CHILDREN = []  # the runners this process started
@@ -119,6 +119,7 @@ def state(fdir, *args, env=None):
     """`flowy-state`, again while the state lock is busy: no other trigger may follow this one."""
     for delay in (*BUSY_DELAYS, None):
         r = subprocess.run([str(BIN / "flowy-state"), str(fdir), *args], capture_output=True, text=True, env=env)
+        r.stderr = flowy_schedule_inputs.forward_warning(r.stderr)  # the deprecation line once, not in the errors
         if delay is None or r.returncode != 2 or "lock busy" not in r.stderr:
             return r
         time.sleep(delay)
@@ -380,11 +381,68 @@ def task_log(fdir, n, text):
         pass
 
 
-def close_parents(fdir):
+def restart_views(fdir):
+    """Record parents the developer closed (AC-37) and restart the task page of a live parent whose view died
+    (tui layout only); one `tree` read per window."""
+    try:
+        tui = flowy_schedule_inputs.companion_layout(fdir) == "tui"
+    except (flowy_schedule_inputs.InputError, ValueError):
+        tui = False
+    trees = {}
     for n, task in read_state(fdir).get("tasks", {}).items():
-        ended = (task.get("flow") or {}).get("step") in flowy_events.ENDED_STEPS or task.get("stage") in DONE_STAGES
-        if ended and (fdir / "tasks" / n / ".run" / "task-session.json").exists():
-            close_task_session(fdir / "tasks" / n, lambda text, n=n: task_log(fdir, n, text))
+        task_dir = fdir / "tasks" / n
+        if not (task_dir / ".run" / "task-session.json").exists():
+            continue
+        log = lambda text, n=n: task_log(fdir, n, text)
+        record, _ = read_task_session(task_dir)
+        if not record or record.get("closed"):
+            continue
+        window = record.get("window") if isinstance(record.get("window"), str) else ""
+        if window not in trees:
+            try:
+                trees[window] = tree_sessions(window)
+            except OSError as exc:
+                trees[window] = None
+                log(f"view not checked: {exc}")
+        if trees[window] is not None:
+            restart_view(task_dir, window, log, trees[window], restart=tui)
+
+
+PR_STAGES = ("pr-review", "testing", "release-ready", "merged", "released")
+
+
+SNAPSHOTS_PER_PASS = 5
+
+
+def snapshot_pages(fdir):
+    """Write `.run/page.txt` once when a task's flow reached PR review (AC-39): the tick pass is the writer.
+    The text has no raw log tails (`--no-raw`). A failure leaves `.run/page.failed`, so it is tried once; a pass
+    stores at most SNAPSHOTS_PER_PASS pages, so old tasks are backfilled over several passes."""
+    made = 0
+    for n, task in read_state(fdir).get("tasks", {}).items():
+        run = fdir / "tasks" / n / ".run"
+        if not task.get("pr") or (run / "page.txt").exists() or (run / "page.failed").exists() or not run.is_dir():
+            continue
+        if (task.get("flow") or {}).get("step") != "done" and task.get("stage") not in PR_STAGES:
+            continue
+        if made >= SNAPSHOTS_PER_PASS:
+            break
+        made += 1
+        try:
+            r = subprocess.run([sys.executable, str(BIN / "flowy-task-view"), str(fdir), n, "--once", "--snapshot",
+                                "--no-raw"], capture_output=True, text=True, timeout=30)
+            if r.returncode or not r.stdout.strip():
+                error = one_line(r.stderr) or f"exit {r.returncode}"
+            else:
+                write_atomic(run / "page.txt", r.stdout)
+                continue
+        except (OSError, subprocess.SubprocessError) as exc:
+            error = str(exc)
+        task_log(fdir, n, f"page not stored: {error}")
+        try:
+            write_atomic(run / "page.failed", error + "\n")
+        except OSError:
+            pass
 
 
 def sync_feature(fdir, timeout=SYNC_TIMEOUT):
@@ -409,6 +467,7 @@ def sync_feature(fdir, timeout=SYNC_TIMEOUT):
 
 
 CLAIM_ERRORS = []  # the failures of `claim-next` in this process, for `--task`
+CONFIG_FAILURES = []  # refusals (exit 1) of `claim-next` and `needs-plan`, e.g. an invalid engine: the pass fails
 
 
 def claim_next(fdir):
@@ -418,6 +477,8 @@ def claim_next(fdir):
     if r.returncode:
         feature_log(fdir, f"claim-next: {one_line(r.stderr) or f'exit {r.returncode}'}")
         CLAIM_ERRORS.append(one_line(r.stderr) or f"claim-next: exit {r.returncode}")
+        if r.returncode == 1:
+            CONFIG_FAILURES.append(CLAIM_ERRORS[-1])
         return []
     try:
         picks = json.loads(r.stdout)
@@ -531,6 +592,8 @@ def apply_needs(fdir):
             raise ValueError("not a list")
     except ValueError as exc:
         feature_log(fdir, f"needs-plan: {exc}")
+        if r.returncode == 1:
+            CONFIG_FAILURES.append(f"needs-plan: {exc}")
         return False
     applied = False
     for item in items:
@@ -606,6 +669,7 @@ def tick(fdir, failed=None, sync=False, sync_timeout=SYNC_TIMEOUT):
     The tasks that could not be advanced or recovered are added to `failed`. `sync`: `flowy-state sync` first, once
     (a plain pass only: the passes of the action runners do not call gh), for at most `sync_timeout` seconds."""
     failed = set() if failed is None else failed
+    refused = len(CONFIG_FAILURES)
     folder = fdir / ".run"
     folder.mkdir(exist_ok=True)
     if sync:
@@ -627,9 +691,10 @@ def tick(fdir, failed=None, sync=False, sync_timeout=SYNC_TIMEOUT):
                     again.touch()  # an applied answer changes what is ready: plan again
                 if start_picks(fdir, again, failed):
                     apply_needs(fdir)  # a started task no longer needs `dep-<m>`
-                close_parents(fdir)
+                snapshot_pages(fdir)
+                restart_views(fdir)
             hook("unlock")
-    return 1 if failed else 0
+    return 1 if failed or len(CONFIG_FAILURES) > refused else 0
 
 
 def run_action(fdir, n, action_id):
@@ -726,7 +791,7 @@ def check_start(fdir, n, inputs):
     runner, cap, live = inputs
     if task.get("runner") != "tick":
         if runner != "tick":
-            raise TickError(f"planning.runner is {runner}, not tick")
+            raise TickError(f"engine is {runner}, not tick")
         if stage != "todo" or task.get("attempt", 0):
             raise TickError(f"task {n} was started on the model runner")
     flow = task.get("flow")
@@ -1211,7 +1276,12 @@ def main(argv):
             return wait_feature(fdir)
         if len(argv) == 3:
             return modes[argv[1]](fdir, argv[2])
-        return tick(fdir, sync=True) if len(argv) == 1 else run_action(fdir, argv[2], argv[3])
+        if len(argv) != 1:
+            return run_action(fdir, argv[2], argv[3])
+        status = tick(fdir, sync=True)
+        if status and CONFIG_FAILURES:
+            print(f"flowy-tick: {CONFIG_FAILURES[-1]}", file=sys.stderr)
+        return status
     except TickError as exc:
         print(f"flowy-tick: {exc}", file=sys.stderr)
         return exc.code

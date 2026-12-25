@@ -302,10 +302,10 @@ class SessionRefused(OSError):
     """agtermctl answered with a clean non-zero exit: no session was made."""
 
 
-def session_new(name, cwd, command, window, parent=None):
-    """The id of a new, not selected session running `command`."""
+def session_new(name, cwd, command, window, parent=None, wait=False):
+    """The id of a new, not selected session running `command`; with `wait` it stays open after the command ends."""
     r = agtermctl(["session", "new", "--no-select", *(["--parent", parent] if parent else []), "--name", name,
-                   "--cwd", cwd, "--json", "--command", command], window, timeout=20)
+                   "--cwd", cwd, "--json", *(["--wait"] if wait else []), "--command", command], window, timeout=20)
     if r.returncode:
         raise SessionRefused(failure(r))
     try:
@@ -329,6 +329,23 @@ def sessions(window):
                 for s in ws["sessions"]}
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         raise OSError("unexpected answer of tree") from None
+
+
+def pane_id(sid, window):
+    """The pane id of the left surface of session `sid` from `tree`; None when it is not listed."""
+    r = agtermctl(["tree", "--json"], window)
+    if r.returncode:
+        raise OSError(failure(r))
+    try:
+        for ws in json.loads(r.stdout)["result"]["tree"]["workspaces"]:
+            for s in ws["sessions"]:
+                if s.get("id") == sid:
+                    for surface in s.get("surfaces") or []:
+                        if surface.get("kind") == "left" and isinstance(surface.get("paneID"), str):
+                            return surface["paneID"]
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        raise OSError("unexpected answer of tree") from None
+    return None
 
 
 def write_session(folder, session):
@@ -461,8 +478,107 @@ def read_task_session(task_dir):
     return None, f"{TASK_SESSION} unusable: no session id"
 
 
-def task_session(task_dir, window, log):
-    """The id of the live parent session of the task, made when there is none; None when it cannot be."""
+def view_command(task_dir):
+    """The argv of the task page that runs in the parent session."""
+    return [str(pathlib.Path(__file__).resolve().parent / "flowy-task-view"), str(task_dir.parents[1]), task_dir.name]
+
+
+def tree_sessions(window):
+    """The raw session dicts of `tree` in the window; OSError when it cannot be read."""
+    r = agtermctl(["tree", "--json"], window)
+    if r.returncode and "no such window" in failure(r):
+        return []
+    if r.returncode:
+        raise OSError(failure(r))
+    try:
+        return [s for ws in json.loads(r.stdout)["result"]["tree"]["workspaces"] for s in ws["sessions"]]
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        raise OSError("unexpected answer of tree") from None
+
+
+VIEW_RESTARTS = "view-restarts"
+MAX_VIEW_RESTARTS = 3
+
+
+def runs_view(entry, pane):
+    """True when the surface of `pane` in the `tree` entry has the task page in the foreground."""
+    surface = next((x for x in entry.get("surfaces") or [] if isinstance(x, dict) and x.get("paneID") == pane), None)
+    field = "foreground" if surface is None or surface.get("kind") == "left" else "splitForeground"
+    foreground = entry.get(field)
+    tokens = foreground if isinstance(foreground, list) else [foreground] if isinstance(foreground, str) else []
+    return any(isinstance(t, str) and t.rstrip("/").rsplit("/", 1)[-1] == "flowy-task-view" for t in tokens)
+
+
+def restart_view(task_dir, window, log, tree, restart=True):
+    """Record a parent the developer closed (AC-37) and, with `restart`, restart the task page of a live parent
+    whose view process died, at most 3 times per task. `tree`: the raw session dicts of the parent's window.
+    A parent missing from `tree` is looked up again under the lock before it is recorded as closed: the list may
+    be older than a parent that an action or `--open` made since."""
+    try:
+        with task_lock(task_dir):
+            record, reason = read_task_session(task_dir)
+            if reason:
+                log(reason)
+            if not record or record.get("closed"):
+                return
+            own = record.get("window") if isinstance(record.get("window"), str) else window
+            entry = next((s for s in tree if isinstance(s, dict) and s.get("id") == record["id"]), None)
+            if entry is None:
+                entry = next((s for s in tree_sessions(own) if isinstance(s, dict) and s.get("id") == record["id"]), None)
+            if entry is None:  # the developer closed the parent: record it, never recreate it (AC-37)
+                write_atomic(task_dir / ".run" / TASK_SESSION, json.dumps(dict(record, closed=True)))
+                return
+            if not restart or not isinstance(record.get("pane"), str):
+                return
+            # the recorded pane id is stable while panes swap: read the foreground of the surface that holds it
+            if runs_view(entry, record["pane"]):
+                return
+            path = task_dir / ".run" / VIEW_RESTARTS
+            try:
+                count = int(path.read_text().strip())
+            except (OSError, ValueError):
+                count = 0
+            if count > MAX_VIEW_RESTARTS:
+                return
+            if count == MAX_VIEW_RESTARTS:
+                write_atomic(path, str(MAX_VIEW_RESTARTS + 1))  # the marker first: a failed write must not repeat the line
+                log("view restarts exhausted")
+                return
+            write_atomic(path, str(count + 1))  # reserve the attempt before the call; no call when it cannot be kept
+            try:
+                r = agtermctl(["session", "restart", "--target", record["id"], "--pane-id", record["pane"],
+                               "--command", shlex.join(view_command(task_dir))], own)
+                error = failure(r) if r.returncode else None
+            except OSError as exc:
+                error = str(exc)
+            log(f"view restart failed ({count + 1}/{MAX_VIEW_RESTARTS}): {error}" if error
+                else f"view restarted ({count + 1}/{MAX_VIEW_RESTARTS})")
+    except (OSError, ActionError) as exc:
+        log(f"view not restarted: {exc}")
+
+
+def show_page(task_dir, record, window, log):
+    """Run the task page in the live parent when it does not run it (a `standard` parent tails tick.log); its
+    companions stay. Called under the task lock."""
+    try:
+        entry = next((s for s in tree_sessions(window) if isinstance(s, dict) and s.get("id") == record["id"]), None)
+        pane = record.get("pane") if isinstance(record.get("pane"), str) else pane_id(record["id"], window)
+        if entry is None or pane is None or runs_view(entry, pane):
+            return
+        r = agtermctl(["session", "restart", "--target", record["id"], "--pane-id", pane,
+                       "--command", shlex.join(view_command(task_dir))], window)
+        if r.returncode:
+            log(f"task page not shown: {failure(r)}")
+            return
+        write_atomic(task_dir / ".run" / TASK_SESSION, json.dumps(dict(record, pane=pane)))
+    except OSError as exc:
+        log(f"task page not shown: {exc}")
+
+
+def task_session(task_dir, window, log, layout="standard", restore=False):
+    """The id of the live parent session of the task, made when there is none; None when it cannot be.
+    Layout `tui` runs the task page in it (ADR 0045); `standard` tails tick.log. `restore`: the developer opens
+    the page of any task (`flowy-task-view --open`), also one whose flow ended; a closed record gets a new parent."""
     try:
         with task_lock(task_dir):
             record, reason = read_task_session(task_dir)
@@ -472,16 +588,38 @@ def task_session(task_dir, window, log):
             if record and not record.get("closed"):
                 own = record.get("window") if isinstance(record.get("window"), str) else ""
                 if record["id"] in sessions(own):  # alive where it was made, whatever window asks
+                    if restore:  # the developer asked for it: found in any window, with the page in it
+                        if layout == "tui":
+                            show_page(task_dir, record, own, log)
+                        return record["id"]
                     return record["id"] if own == window else None
                 replaced = [{"id": record["id"], "window": own}]
             if record:
                 replaced += [r for r in record.get("replaced", []) if isinstance(r, dict)
                              and isinstance(r.get("id"), str) and isinstance(r.get("window"), str)]
             name = re.sub(r"[^A-Za-z0-9._# -]", "-", f"{task_dir.parents[1].name}#{task_dir.name}")
-            command = shlex.join(["tail", "-n", "+1", "-F", str(task_dir / ".run" / "tick.log")])
-            sid = session_new(name, str(task_dir), command, window)
+            tui = layout == "tui"
+            if tui:
+                command = shlex.join(view_command(task_dir))
+            else:
+                command = shlex.join(["tail", "-n", "+1", "-F", str(task_dir / ".run" / "tick.log")])
+            sid = session_new(name, str(task_dir), command, window, wait=tui)
+            pane = None
+            if tui:
+                try:
+                    pane = pane_id(sid, window)
+                except OSError as exc:
+                    log(f"no pane id of the task session: {exc}")
+                else:
+                    if pane is None:
+                        log("no pane id of the task session")
+            try:  # a new parent starts a fresh view: its restarts are counted anew
+                (task_dir / ".run" / VIEW_RESTARTS).unlink(missing_ok=True)
+            except OSError as exc:
+                log(f"view restart counter not reset: {exc}")
             write_atomic(task_dir / ".run" / TASK_SESSION,
                          json.dumps({"id": sid, "name": name, "window": window, "closed": False,
+                                     **({"pane": pane} if pane else {}),
                                      **({"replaced": replaced} if replaced else {})}))
             return sid
     except (OSError, ValueError, ActionError) as exc:

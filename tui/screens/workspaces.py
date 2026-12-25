@@ -16,6 +16,7 @@ from theme import DIM, GREEN, RED, YELLOW
 
 from .base import BoardScreen, BoardTable, HeaderBar, rich_text
 from .footer import BoardFooter
+from .config import ConfigScreen
 from .inbox import InboxScreen
 from .workspace import WorkspaceScreen
 
@@ -57,6 +58,7 @@ class WorkspacesScreen(BoardScreen):
     BINDINGS = [
         Binding("enter", "open", "Open", show=False),
         Binding("i", "inbox", "Inbox"),
+        Binding("c", "config", "Config", show=False),
         Binding("exclamation_mark", "toggle_needs", "Needs you only"),
         Binding("h", "toggle_released", "Released"),
         Binding("slash", "filter", "Filter"),
@@ -153,6 +155,13 @@ class WorkspacesScreen(BoardScreen):
         ws = self.current()
         if ws:
             self.app.push_screen(InboxScreen(ws["name"]))
+
+    def action_config(self) -> None:
+        ws = self.current()
+        if ws:
+            self.app.push_screen(ConfigScreen(ws["name"]))
+        else:
+            self.notify("no workspace selected", markup=False)
 
     def action_filter(self) -> None:
         box = self.query_one("#filter", Input)

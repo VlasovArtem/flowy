@@ -6,7 +6,7 @@
 
 flowy takes a change from a ticket (or a short idea) to reviewed, validated draft PRs. After the PRs are open, it handles review comments and tests the change on local or dev.
 
-It is made of Claude Code skills, agents, small scripts and hooks. One strong model (default Opus) plans and checks the work; cheaper sessions (default Sonnet, optionally Codex or the OpenAI API) write and review the code. Plain scripts run generation, lint and tests at no model cost. With agterm, each session runs in its own agterm pane ("companion"), and the sessions talk to each other with `agtermctl msg`. Without agterm, flowy runs the same steps with the subagents of the Claude Code harness (see [Optional tools](#optional-tools-agterm-and-revmux) and [docs/runtime.md](docs/runtime.md)).
+It is made of Claude Code skills, agents, small scripts and hooks. One strong model (default Opus) plans and checks the work; cheaper sessions (default Sonnet, optionally Codex or the OpenAI API) write and review the code. Plain scripts run generation, lint and tests at no model cost. With agterm, each session runs in its own agterm pane ("companion"), and the sessions talk to each other with `agtermctl msg`. Without agterm, flowy runs the same steps with the subagents of the Claude Code harness (see [Optional tools](#optional-tools-agterm-and-revmux) and [docs/runtime.md](docs/runtime.md)). Tick tasks also get a status companion in agterm: a task page with journal, logs and progress ([docs/runtime.md](docs/runtime.md#tick)).
 
 ## Install
 
@@ -258,7 +258,7 @@ Each task gets one independently reviewable PR, usually under 400 changed lines.
 
 **Orchestrator handoff.** The orchestrator records the next step, acceptance criteria and verification checklist in `state.md`. With 3 or more tasks it also hands off once after plan approval, so the task plans are written in a short context. It waits for all running coordinators before handing off to a fresh session. In agterm it starts that session itself. In harness mode it prompts you to run `/flowy-feature <feature>` again or continue after `/compact`. See [task worktrees](docs/runtime.md#task-worktrees) and [ADR 0011](docs/adr/0011-short-orchestrator-context.md) and [ADR 0042](docs/adr/0042-hand-over-after-plan-approval.md).
 
-**Task runner: two engines.** `planning.runner` in `flowy.yaml` chooses who runs a task. Both are supported; `model` is the default and is what you get when the key is not set (`flowy ws planning.runner` exits 2).
+**Task runner: two engines.** `engine` in `flowy.yaml` chooses who runs a task. Both are supported; `model` is the default and is what you get when the key is not set (`flowy ws engine` prints `model`).
 
 | | `model` (default) | `tick` (opt-in) |
 |---|---|---|
@@ -268,7 +268,7 @@ Each task gets one independently reviewable PR, usually under 400 changed lines.
 | After a merge | the orchestrator starts the next task | the next plain pass (the board, the orchestrator or a timer) starts it; see the timer example in [docs/runtime.md](docs/runtime.md#tick) |
 | PR feedback | `flowy-pr-fixer` runs a fixer | `flowy-pr-fixer` calls `flowy tick <feature> --pr-round <n>` |
 
-Set `planning.runner: tick` to switch a workspace; a task already started on one engine stays on it (`tasks.<n>.runner`). Pilots on real work, with what held and what did not, are in [docs/runtime.md](docs/runtime.md#tick). The phases below are the `model` path; the `tick` flow runs the same steps as scripted actions.
+Set `engine: tick` to switch a workspace; a task already started on one engine stays on it (`tasks.<n>.runner`). Pilots on real work, with what held and what did not, are in [docs/runtime.md](docs/runtime.md#tick). The phases below are the `model` path; the `tick` flow runs the same steps as scripted actions.
 
 The coordinator works through these phases:
 
@@ -418,6 +418,7 @@ The first run creates `.venv/` with Textual. It refreshes every 5 s from `worksp
 | Workspace | its features by stage, newest first inside each |
 | Feature | its tasks grouped Failed / Active / Merged |
 | Task | one task: its files and the next step |
+| Config | every whitelisted setting with its global, workspace and effective value and source; `enter` edits one at either level |
 | Inbox | the workspace's plan reviews, questions and failed tasks; answer a question or review a plan here |
 
 | Stage list | Stages |
@@ -433,7 +434,7 @@ A merged PR makes its task `merged`; `released` is set only by `flowy-state <fea
 - **`stale?`:** appended to the Stage of a task in Implementation or AI review when its registered session is known dead (absent from a complete agterm snapshot, or exited at a prompt) and its `updated` is older than `board.stale_after` (default 30m, set per workspace in `flowy.yaml`; read again on every refresh). Display only: the stored stage and state files are never changed.
 - **Panels:** the Workspaces panel lists the linked workspaces and the budget line of the open features. On the Task screen an open PR that is still a draft reads `open · draft` (known after an auto-sync tick).
 - **Session column:** the agterm status of the orchestrator or coordinator: ◆ waiting, ▶ running, ✓ done, ✕ closed.
-- **Navigation:** `enter` opens the selected row, `esc` goes back, `i` opens the Inbox, `g` refreshes, `q` quits. `h` shows released or closed items. `/` on the Workspaces screen filters by workspace name (`esc` clears it).
+- **Navigation:** `enter` opens the selected row, `esc` goes back, `i` opens the Inbox, `c` opens the Config screen (Workspaces screen), `g` refreshes, `q` quits. `h` shows released or closed items. `/` on the Workspaces screen filters by workspace name (`esc` clears it).
 - **Sections:** the Workspace screen groups features by stage, in stage order, newest first inside each; `h` adds Released and Closed.
 - **More:** when the footer does not fit, `. More` at its right opens a menu of every footer action with its key. Tap an entry or press its listed key to run it on the current screen (`enter` runs the selected one); `PgUp`/`PgDn` or their buttons page, `Cancel` or `esc` closes. `.` or `f2` opens it on every screen (while you type in a field, `.` is just text).
 - **Files:** `p` plan · `s` specs · `c` cost on the Workspace screen; `p` plan · `s` specs on the Feature screen; `p` plan · `r` review · `o` result · `l` log (following) on the Task screen. `d` diffs vs base (Feature and Task), `u` opens the PR or issue. Files open as agterm overlays (⌘W closes them).
@@ -448,7 +449,7 @@ Open a task and press **`s`**. The board offers **Start** for a new task or **Co
 
 - Leave **new worktree** enabled to isolate the task. Turn it off to use the current checkout, which requires exclusive use while the coordinator runs. Continue keeps the recorded folder.
 - With agterm, the board sends the request to the orchestrator. In harness mode, the board starts a headless coordinator.
-- A tick task (`planning.runner: tick`) is different: in both cases the board itself starts and retries it with `flowy tick`, always in a worktree (turning **new worktree** off is refused). It waits for unmet dependencies unless you choose **Start anyway**, which skips the dependency check but still waits for a free slot. Starts are queued: with `planning.runner: tick`, `flowy tick <feature>` (the board, the orchestrator or a timer) starts tasks whose dependencies are merged, up to `planning.max_parallel_tasks`, while the feature stage is `in-progress`; a start you ask for waits for a free slot and is closed with a reason when it is refused. The timer example is in [docs/runtime.md](docs/runtime.md#tick). Your note is added to the task plan; while its flow is still active, a start with a note is refused.
+- A tick task (`engine: tick`) is different: in both cases the board itself starts and retries it with `flowy tick`, always in a worktree (turning **new worktree** off is refused). It waits for unmet dependencies unless you choose **Start anyway**, which skips the dependency check but still waits for a free slot. Starts are queued: with `engine: tick`, `flowy tick <feature>` (the board, the orchestrator or a timer) starts tasks whose dependencies are merged, up to `planning.max_parallel_tasks`, while the feature stage is `in-progress`; a start you ask for waits for a free slot and is closed with a reason when it is refused. The timer example is in [docs/runtime.md](docs/runtime.md#tick). Your note is added to the task plan; while its flow is still active, a start with a note is refused.
 - Press **`w`** on a merged, released or closed task to review and confirm worktree removal. The task branch is kept.
 
 ### Cleanup and statistics

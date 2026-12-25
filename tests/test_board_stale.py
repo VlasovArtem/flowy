@@ -2,6 +2,7 @@
 import copy
 import importlib.util
 import json
+import os
 import pathlib
 import shutil
 import sys
@@ -104,7 +105,7 @@ class BoardStaleTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("yq"), "yq is required")
     def test_reads_workspace_threshold(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(pathlib.Path(tmp) / "none")}):
             def ws(name, body):
                 d = pathlib.Path(tmp) / name
                 d.mkdir()
@@ -117,6 +118,16 @@ class BoardStaleTest(unittest.TestCase):
                                       "board:\n  stale_after: -5m\n", "board:\n  stale_after: [1\n"]):
                 with self.subTest(body=body):
                     self.assertEqual(board.stale_after(ws(f"c{i}", body)), timedelta(minutes=30))
+            # the global file sets the threshold of a workspace that does not; the workspace wins per key
+            xdg = pathlib.Path(tmp) / "xdg"
+            (xdg / "flowy").mkdir(parents=True)
+            (xdg / "flowy" / "config.yaml").write_text("board:\n  stale_after: 2h\n")
+            with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(xdg)}):
+                self.assertEqual(board.stale_after(ws("g1", None)), timedelta(hours=2))
+                self.assertEqual(board.stale_after(ws("g2", "repo: x\n")), timedelta(hours=2))
+                self.assertEqual(board.stale_after(ws("g3", "board:\n  stale_after: 45m\n")), timedelta(minutes=45))
+                (xdg / "flowy" / "config.yaml").write_text("board: [\n")  # unreadable: the default, the pass reports it
+                self.assertEqual(board.stale_after(ws("g4", "repo: x\n")), timedelta(minutes=30))
         self.assertEqual(board.parse_duration("45m"), timedelta(minutes=45))
         self.assertIsNone(board.parse_duration("abc"))
         self.assertIsNone(board.parse_duration(None))

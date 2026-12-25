@@ -15,6 +15,7 @@ from importlib.machinery import SourceFileLoader
 from unittest import mock
 
 from tests.cleanup_case import AGENT_VARS, ALL_ON, SCRIPT, CleanupCase, flowy_cleanup
+import flowy_config  # noqa: E402  (bin/ is on sys.path after the import above)
 
 DISPOSABLE = ["__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache", ".mypy_cache", "node_modules", ".venv",
               "build", "dist", "target"]
@@ -43,6 +44,54 @@ class SettingsTest(CleanupCase):
         plan = self.plan(settings)
         self.assertEqual([], [i for i in plan.items if i.action == "delete"])
         self.assertRegex(plan.hash, r"^[0-9a-f]{64}$")
+
+    def test_global_settings_merge_with_workspace(self):
+        self.write_global("cleanup:\n  auto: true\n  interval_minutes: 30\n")
+        self.configure(cleanup={"auto": False, "disposable": ["x"]})
+        settings = flowy_cleanup.load_settings(self.fdir)
+        self.assertIs(False, settings.auto, "the workspace wins per key")
+        self.assertEqual(30, settings.interval_minutes)
+        self.assertEqual(["x"], settings.disposable, "disposable is read from the workspace only")
+        self.assertEqual([], settings.warnings)
+        self.configure()
+        settings = flowy_cleanup.load_settings(self.fdir)
+        self.assertIs(True, settings.auto)
+        self.assertEqual(30, settings.interval_minutes)
+        self.assertEqual(DISPOSABLE, settings.disposable)
+        self.assertIs(False, settings.delete_worktree, "unset everywhere: the default")
+        self.write_global("cleanup:\n  disposable: [y]\n")
+        self.assertEqual(DISPOSABLE, flowy_cleanup.load_settings(self.fdir).disposable, "never from the global file")
+
+    def test_malformed_global_file_raises(self):
+        path = self.write_global("cleanup: [\n")
+        self.configure(cleanup=ALL_ON)
+        with self.assertRaises(flowy_config.ConfigError) as ctx:
+            flowy_cleanup.load_settings(self.fdir)
+        self.assertIn(str(path), str(ctx.exception))
+        self.write_global("cleanup:\n  auto: maybe\n")
+        with self.assertRaises(flowy_config.ConfigError) as ctx:
+            flowy_cleanup.load_settings(self.fdir)
+        self.assertIn("auto", str(ctx.exception))
+
+    def test_invalid_workspace_values_do_not_inherit_global(self):
+        self.write_global("cleanup:\n  auto: true\n  delete_worktree: true\n  interval_minutes: 30\n")
+        self.configure(cleanup={"auto": "false", "delete_worktree": "false", "interval_minutes": 0})
+        settings = flowy_cleanup.load_settings(self.fdir)
+        self.assertIs(False, settings.auto)
+        self.assertIs(False, settings.delete_worktree)
+        self.assertEqual(10, settings.interval_minutes)
+        self.assertEqual(3, len(settings.warnings), settings.warnings)
+        self.configure(cleanup=["x"])
+        settings = flowy_cleanup.load_settings(self.fdir)
+        self.assertIs(False, settings.auto)
+        self.assertEqual(10, settings.interval_minutes)
+
+    def test_unreadable_workspace_still_checks_global_file(self):
+        path = self.write_global("cleanup: [\n")
+        (self.fdir.parent.parent / "flowy.yaml").write_text("cleanup: [\n")
+        with self.assertRaises(flowy_config.ConfigError) as ctx:
+            flowy_cleanup.load_settings(self.fdir)
+        self.assertIn(str(path), str(ctx.exception))
 
     def test_non_boolean_setting_reads_false(self):
         settings = self.settings(delete_worktree="yes", delete_local_branch=True)
@@ -1430,6 +1479,23 @@ class AutoTest(StatusCase):
             entries = [json.loads(line) for line in (fdir / "cleanup.log").read_text().splitlines()]
             self.assertEqual([("deleted", True)] * 2, [(e["result"], e["auto"]) for e in entries])
             self.assertEqual(({"1": "done"}, "done"), self.status(fdir))
+
+        # `auto` from the global file only; a malformed global file stops the pass before it touches anything
+        self.save()
+        third = self.feature("H", 71)
+        self.configure(cleanup=ALL_ON)
+        path = self.write_global("cleanup: [\n")
+        before = self.refs()
+        r = self.auto_cli("--budget", "30", fdir=third)
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertIn(str(path), r.stderr)
+        self.assertEqual(before, self.refs(), "nothing deleted")
+        self.assertFalse((third / "cleanup.log").exists())
+        self.write_global("cleanup:\n  auto: true\n")
+        r = self.auto_cli("--budget", "30", fdir=third)
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertNotIn("feature/H/1", self.heads())
+        self.assertEqual(({"1": "done"}, "done"), self.status(third))
 
     def test_auto_blocks_on_non_disposable_ignored_file(self):
         self.ignore(".env", "__pycache__/")

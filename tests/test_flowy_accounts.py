@@ -135,7 +135,8 @@ class FlowyAccountsTest(unittest.TestCase):
             config = workspace / "flowy.yaml"
             original = ('# keep this comment\nrepo: ~/service\ngit: {base: main, branch: "feature/{slug}"}\n'
                         "commands:\n  lint: make lint   # keep this too\n"
-                        "agents:\n  implementer: {provider: claude, model: sonnet, effort: high}\n")
+                        "agents:\n  implementer: {provider: claude, model: sonnet, effort: high}\n"
+                        "planning:\n  runner: tick\n")
             config.write_text(original)
             with (patch.object(setup, "HOME", home), patch.object(setup, "WSROOT", home),
                   patch.dict(os.environ, {"XDG_CONFIG_HOME": directory}),
@@ -152,6 +153,9 @@ class FlowyAccountsTest(unittest.TestCase):
                 self.assertIn("# keep this too", updated)
                 self.assertIn("effort: high", updated)
                 self.assertIn("agent_accounts:", updated)
+                self.assertRegex(updated, r"(?m)^engine: tick$")
+                self.assertNotIn("runner: tick", updated)
+                self.assertNotIn("planning:", updated)
                 request = types.SimpleNamespace(path=str(config))
                 with contextlib.redirect_stdout(io.StringIO()) as effective:
                     self.assertEqual(setup.cmd_workspace_accounts(request), 0)
@@ -163,6 +167,77 @@ class FlowyAccountsTest(unittest.TestCase):
                 with contextlib.redirect_stdout(io.StringIO()) as effective:
                     self.assertEqual(setup.cmd_workspace_accounts(request), 0)
                     self.assertEqual(json.loads(effective.getvalue()), {"claude": ["default"], "codex": ["default"]})
+
+    @unittest.skipUnless(shutil.which("yq"), "workspace updates require yq")
+    def test_workspace_update_migrates_engine_without_other_changes(self):
+        setup = test_flowy_setup.FlowySetupTest()._load()
+
+        def args(**over):
+            base = dict(name="work", yes=True, print_only=False, claude_account=None, github=None,
+                        gh_account=None, tracker=None, base=None, integration=None, branch=None,
+                        second_reviewer=None, second_model=None, implementer=None, judge=None, budget=None)
+            return types.SimpleNamespace(**{**base, **over})
+
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            (home / "work").mkdir()
+            config = home / "work" / "flowy.yaml"
+            original = "# keep\nrepo: ~/service\nplanning:\n  runner: tick\n  max_parallel_tasks: 3\n"
+            with (patch.object(setup, "HOME", home), patch.object(setup, "WSROOT", home),
+                  patch.dict(os.environ, {"XDG_CONFIG_HOME": directory})):
+                with self.subTest("print-only shows the note and writes nothing"):
+                    config.write_text(original)
+                    with contextlib.redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(setup.cmd_workspace_update(args(print_only=True)), 0)
+                    self.assertIn("Planned: migrated planning.runner to engine", out.getvalue())
+                    self.assertEqual(config.read_text(), original)
+                with self.subTest("the migration alone is applied once"):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(setup.cmd_workspace_update(args()), 0)
+                    migrated = config.read_text()
+                    self.assertRegex(migrated, r"(?m)^engine: tick$")
+                    self.assertNotIn("runner:", migrated)
+                    self.assertIn("# keep", migrated)
+                    self.assertIn("max_parallel_tasks: 3", migrated)
+                    self.assertEqual(list(home.glob("work/.flowy.yaml.*")), [])
+                with self.subTest("a second run has nothing to update"):
+                    with contextlib.redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(setup.cmd_workspace_update(args()), 0)
+                    self.assertIn("Nothing to update.", out.getvalue())
+                    self.assertEqual(config.read_text(), migrated)
+                with self.subTest("a legacy invalid value exits non-zero and changes nothing"):
+                    bad = "repo: ~/service\nplanning:\n  runner: bogus\n"
+                    config.write_text(bad)
+                    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                        self.assertEqual(setup.cmd_workspace_update(args()), 1)
+                    self.assertIn("bogus", err.getvalue())
+                    self.assertEqual(config.read_text(), bad)
+
+    @unittest.skipUnless(shutil.which("yq"), "workspace updates require yq")
+    def test_workspace_update_refuses_a_file_changed_after_review(self):
+        setup = test_flowy_setup.FlowySetupTest()._load()
+        args = types.SimpleNamespace(
+            name="work", yes=True, print_only=False, claude_account=None, github=None, gh_account=None,
+            tracker=None, base="release", integration=None, branch=None, second_reviewer=None,
+            second_model=None, implementer=None, judge=None, budget=None)
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            (home / "work").mkdir()
+            config = home / "work" / "flowy.yaml"
+            config.write_text("repo: ~/service\ngit: {base: main}\nplanning:\n  runner: tick\n")
+            concurrent = "repo: ~/service\ngit: {base: main}\nengine: model\n"
+            real = setup.confirm
+
+            def confirm_then_write(*a, **k):  # a config write completes between review and commit
+                config.write_text(concurrent)
+                return real(*a, **k)
+
+            with (patch.object(setup, "HOME", home), patch.object(setup, "WSROOT", home),
+                  patch.object(setup, "confirm", confirm_then_write),
+                  patch.dict(os.environ, {"XDG_CONFIG_HOME": directory}),
+                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+                self.assertNotEqual(setup.cmd_workspace_update(args), 0)
+            self.assertEqual(config.read_text(), concurrent)
 
     def test_workspace_add_preview_writes_only_explicit_account_order(self):
         setup = test_flowy_setup.FlowySetupTest()._load()

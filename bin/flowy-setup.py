@@ -14,6 +14,7 @@ import flowy_version  # noqa: E402
 import flowy_accounts  # noqa: E402
 import flowy_agterm  # noqa: E402
 import flowy_agents  # noqa: E402
+import flowy_config  # noqa: E402
 import flowy_links  # noqa: E402
 import flowy_models  # noqa: E402
 import flowy_picker  # noqa: E402
@@ -1511,6 +1512,31 @@ def workspace_updates(o, cfg):
     return changes
 
 
+def commit_workspace(path, original, expression, patch, migrate):
+    """One commit under the config lock: verify the reviewed snapshot, stage the migration and the
+    edits on a copy, rename the copy over the file."""
+    with flowy_config._locked(path, 5.0, False):
+        if path.read_text() != original:
+            raise ValueError("configuration changed during setup; rerun the update")
+        mode = path.stat().st_mode & 0o777
+        out = tempfile.NamedTemporaryFile(mode="w", dir=path.parent, prefix=f".{path.name}.", suffix=".stage",
+                                          delete=False)
+        staged = pathlib.Path(out.name)
+        try:
+            with out:
+                out.write(original)
+            staged.chmod(mode)
+            if migrate:
+                flowy_config.migrate_engine(staged)
+            if expression:
+                subprocess.run(["yq", "-i", expression, str(staged)], text=True, capture_output=True, check=True,
+                               env={**os.environ, "FLOWY_WORKSPACE_PATCH": patch})
+            staged.replace(path)
+        finally:
+            staged.unlink(missing_ok=True)
+            pathlib.Path(str(staged) + ".lock").unlink(missing_ok=True)
+
+
 def cmd_workspace_update(o):
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", o.name):
         print("flowy: invalid workspace name", file=sys.stderr)
@@ -1534,12 +1560,33 @@ def cmd_workspace_update(o):
         cfg = json.loads(raw)
         if not isinstance(cfg, dict):
             raise ValueError("expected a workspace configuration object")
+        try:
+            note = flowy_config.migrate_engine(path, dry_run=True)
+        except flowy_config.ConfigError as err:
+            print(f"flowy: {err}", file=sys.stderr)
+            return 1
+        if note:
+            print(f"Planned: {note}")
         changes = workspace_updates(o, cfg)
         if not changes:
-            if pretty and not o.print_only:
-                flowy_picker.print_footer("Nothing to update.")
+            if o.print_only:
+                print(original)
+                return 0
+            if not note:
+                if pretty:
+                    flowy_picker.print_footer("Nothing to update.")
+                else:
+                    print("Nothing to update.")
+                return 0
+            if not confirm("Update this workspace?", o.yes):
+                if pretty:
+                    flowy_picker.print_footer("Cancelled. No changes were written.")
+                return 1
+            commit_workspace(path, original, None, None, True)
+            if pretty:
+                flowy_picker.print_footer(f"Updated {tilde(path)}.")
             else:
-                print(original if o.print_only else "Nothing to update.")
+                print(f"Updated {tilde(path)}.")
             return 0
         patch = json.dumps(changes)
         expression = " | ".join(
@@ -1558,22 +1605,14 @@ def cmd_workspace_update(o):
             if pretty:
                 flowy_picker.print_footer("Cancelled. No changes were written.")
             return 1
-        if path.read_text() != original:
-            raise ValueError("configuration changed during setup; rerun the update")
-        original_mode = path.stat().st_mode & 0o777
-        out = tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False)
-        temporary = pathlib.Path(out.name)
-        try:
-            with out:
-                out.write(plan)
-            temporary.chmod(original_mode)
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        commit_workspace(path, original, expression, patch, bool(note))
     except (EOFError, KeyboardInterrupt):
         if pretty:
             print()
             flowy_picker.print_footer("Cancelled. No changes were written.")
+        return 1
+    except flowy_config.ConfigError as err:
+        print(f"flowy: {err}", file=sys.stderr)
         return 1
     except (OSError, ValueError, subprocess.CalledProcessError) as err:
         print(f"flowy: {path}: {err}", file=sys.stderr)
@@ -1706,6 +1745,43 @@ def cookbook_lines():
     return [f"cookbook {n}: active" if why is None else f"cookbook {n}: inactive: {why}" for n, why in out]
 
 
+WS_SETTING_SECTIONS = {"cleanup": {"cleanup.disposable"}, "board": set(), "tick": set(),
+                       "planning": {"planning.rounds", "planning.reviewers", "planning.analysts",
+                                    flowy_config.LEGACY_ENGINE}}
+
+
+def settings_problems(data, where, sections=None):
+    """[(label, hint)] for non-table keys and invalid table values of one settings file's data.
+
+    With `sections` ({section: extra allowed paths}) only those top-level sections are looked at."""
+    out = []
+    table = flowy_config.KEYS
+    for top, value in data.items():
+        if sections is not None and top not in sections:
+            continue
+        if top in table and "." not in top:
+            continue
+        if top in table:
+            out.append((top, f"a literal dotted key is ignored in {where}; nest it as sections"))
+            continue
+        if top in {k.split(".")[0] for k in table if "." in k} and not isinstance(value, dict):
+            out.append((top, f"{top} must be a mapping, ignored in {where}"))
+            continue
+        if isinstance(value, dict) and any(k.startswith(top + ".") for k in table):
+            for sub in value:
+                path = f"{top}.{sub}"
+                if path not in table and path not in (sections or {}).get(top, ()):
+                    out.append((path, f"not a flowy setting, ignored in {where} (flowy config list shows the keys)"))
+        else:
+            out.append((top, f"not a flowy setting, ignored in {where} (flowy config list shows the keys)"))
+    for key in table:
+        try:
+            flowy_config._stored(key, data, where)
+        except flowy_config.ConfigError as err:
+            out.append((key, str(err)))
+    return out
+
+
 def cmd_doctor(o):
     pretty = sys.stdout.isatty()
     ok = True
@@ -1793,6 +1869,17 @@ def cmd_doctor(o):
                 check(f"[global] {field}", False, hint)
             if not global_problems:
                 check(f"global workflow roles {tilde(agents_file)}", True)
+    gpath = flowy_config.global_path()
+    try:
+        gdata = flowy_config._read(gpath)
+    except flowy_config.ConfigError as err:
+        check(f"global settings ({tilde(gpath)})", False, str(err))
+    else:
+        gproblems = settings_problems(gdata, tilde(gpath))
+        for label, hint in gproblems:
+            check(f"global settings: {label}", False, hint)
+        if not gproblems:
+            check(f"global settings ({tilde(gpath)})", True)
     if claude_enabled:
         st = json.loads(SETTINGS.read_text()) if SETTINGS.exists() else {}
         cmds = json.dumps(st.get("hooks", {}))
@@ -1822,6 +1909,8 @@ def cmd_doctor(o):
         except (OSError, ValueError) as err:
             check(f"[{n}] agent_accounts in flowy.yaml", False, str(err))
         check(f"[{n}] repo {cfg.get('repo')}", cfg.get("repo") and expand(cfg["repo"]).is_dir(), "fix repo: in flowy.yaml")
+        for label, hint in settings_problems(cfg, "flowy.yaml", WS_SETTING_SECTIONS):
+            check(f"[{n}] {label}", False, hint)
         if "linked_workspaces" in cfg and cfg.get("linked_workspaces") not in (None, []):
             res = flowy_links.resolve_linked_workspaces(y.parent, WSROOT, HOME, cfg=cfg)
             for d in res["diagnostics"]:
@@ -1883,7 +1972,10 @@ def cmd_doctor(o):
             check(f"[{n}] TYPESAFE_API_KEY", os.environ.get("TYPESAFE_API_KEY"), "export TYPESAFE_API_KEY (console.typesafe.ai/keys), or use judge provider claude")
         if "openai" in provs:
             check(f"[{n}] OPENAI_API_KEY", os.environ.get("OPENAI_API_KEY"), "export OPENAI_API_KEY, or change the provider")
-        rt = str(cfg.get("runtime") or "auto").lower()
+        try:
+            rt = str(flowy_config.get("runtime", y.parent, ws_config=cfg)).lower()
+        except flowy_config.ConfigError:
+            rt = str(cfg.get("runtime") or "auto").lower()
         if rt == "agterm" and not forced:
             check(f"[{n}] runtime agterm: agtermctl + inside agterm", has_agterm, "run in agterm, or set runtime: auto|harness")
         runtime = forced or rt

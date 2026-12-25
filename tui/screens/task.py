@@ -18,9 +18,11 @@ from textual.widgets.option_list import Option
 
 import agterm
 import board_links
+import flowy_task_view as tv
 import headless
 from board_links import esc
 from board_model import DEFAULT_STALE_AFTER, LABEL, TIMELINE, format_time, task_cost, task_graph, task_is_stale, timeline
+from task_header import TaskHeader, details, header_fields
 from theme import BLUE, DIM, GREEN, YELLOW
 
 from .base import ClickAction, FeatureScreenBase, HeaderBar, repo_name, rich_text, session_cell
@@ -144,6 +146,7 @@ class TaskScreen(FeatureScreenBase):
         Binding("w", "clear_worktree", "Clear worktree"),
         *(Binding(key, f"view('{name}')", title.capitalize(), show=False) for key, (name, title) in FILES.items()),
         Binding("d", "diff", "Diff", show=False),
+        Binding("v", "open_page", "Companion page", show=False),
         Binding("q", "app.quit", "Quit", show=False),
     ]
 
@@ -163,6 +166,7 @@ class TaskScreen(FeatureScreenBase):
                     if i:
                         yield Static("→", classes="arrow")
                     yield Static("", classes="step")
+            yield TaskHeader({}, id="task-header")
             with Horizontal(id="boxes"):
                 yield Static("", id="facts")
                 with Vertical(id="files"):
@@ -196,6 +200,11 @@ class TaskScreen(FeatureScreenBase):
                 text.append(" stale?", style=YELLOW)
             widget.update(text)
             widget.set_class(state == "current", "-now")
+        fields = header_fields(tv.load(self.st["_dir"], int(self.n)))
+        board_cost = task_cost(self._task_dir())  # the same figure as the facts box below
+        if board_cost is not None:
+            fields["cost"] = f"${board_cost:.2f}"
+        self.query_one("#task-header", TaskHeader).update_fields(fields)
         self.box("#facts", self.facts(task))
         self.box("#diff-line", [f"[b]d[/]  diff [{DIM}]· origin/{esc(task.get('base') or 'master')}…branch[/]"])
         self.show_deps()
@@ -263,6 +272,7 @@ class TaskScreen(FeatureScreenBase):
                   "base": esc(task.get("base") or "-"), "worktree": self.worktree_cell(task), "session": session,
                   "Created at": format_time(task.get("created")),
                   "Updated at": format_time(task.get("updated")), "cost": "-" if cost is None else f"${cost:.2f}"}
+        values.update(details(self._task_dir(), task))
         if self._open_start:
             values["request"] = "start requested"
         if (status := headless.headless_status(self._task_dir())) is not None:
@@ -517,6 +527,24 @@ class TaskScreen(FeatureScreenBase):
 
     def action_view(self, name: str) -> None:
         self.view_file(self.st["_dir"] / "tasks" / self.n / name, "text" if name == "log.md" else "markdown")
+
+    def action_open_page(self) -> None:
+        """Open (or restore) the companion page of the task: `flowy-task-view <feature-dir> <n> --open`."""
+        self._open_page(self.st)
+
+    @work(thread=True)
+    def _open_page(self, st: dict) -> None:
+        argv = [str(headless.ROOT / "bin" / "flowy-task-view"), str(pathlib.Path(st["_dir"]).resolve()),
+                self.n, "--open"]
+        try:
+            done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+                                  env={**os.environ, "FLOWY_WS": st["_ws"]})
+        except (OSError, subprocess.SubprocessError) as e:
+            self.app.call_from_thread(self.warn, f"page not opened: {e}", "error")
+            return
+        if done.returncode:
+            reason = (done.stderr or done.stdout or "").strip() or f"exit {done.returncode}"
+            self.app.call_from_thread(self.warn, f"page not opened: {reason}", "error")
 
     def action_diff(self) -> None:
         self.diff_task(self.n, self.task())

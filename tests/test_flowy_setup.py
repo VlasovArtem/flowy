@@ -322,7 +322,7 @@ class FlowySetupTest(unittest.TestCase):
         _, out = self._doctor_cookbooks({})
         self.assertFalse([l for l in out.splitlines() if l.startswith(("ok   cookbook", "FAIL cookbook"))])
 
-    def _doctor_workspace(self, commands_yaml):
+    def _doctor_workspace(self, commands_yaml, ws_extra="", global_yaml=None):
         """Run doctor against one workspace whose repo is a git repo with a committed scripts/build.sh."""
         import contextlib, io, os, pathlib, subprocess, tempfile, types
         from unittest.mock import patch
@@ -339,14 +339,18 @@ class FlowySetupTest(unittest.TestCase):
                             "commit", "-q", "-m", "i"], check=True)
             ws = home / "workspaces" / "w"
             ws.mkdir(parents=True)
-            (ws / "flowy.yaml").write_text(f"repo: {repo}\ncommands:\n{commands_yaml}")
+            (ws / "flowy.yaml").write_text(f"repo: {repo}\ncommands:\n{commands_yaml}{ws_extra}")
+            xdg = home / "xdg"  # the developer's real global file never reaches the doctor
+            if global_yaml is not None:
+                (xdg / "flowy").mkdir(parents=True)
+                (xdg / "flowy" / "config.yaml").write_text(global_yaml)
             real_yq = m.shutil.which("yq")
             bindir = home / "stubbin"
             bindir.mkdir()
             (bindir / "yq").symlink_to(real_yq)
             buf = io.StringIO()
             with (
-                patch.dict(os.environ, {"HOME": str(home), "PATH": f"{bindir}:/usr/bin:/bin"}, clear=True),
+                patch.dict(os.environ, {"HOME": str(home), "PATH": f"{bindir}:/usr/bin:/bin", "XDG_CONFIG_HOME": str(xdg)}, clear=True),
                 patch.object(m, "HOME", home),
                 patch.object(m, "WSROOT", home / "workspaces"),
                 patch.object(m, "SETTINGS", home / ".claude" / "settings.json"),
@@ -373,6 +377,39 @@ class FlowySetupTest(unittest.TestCase):
         rc, out = self._doctor_workspace("  build: ''\n")
         self.assertTrue([l for l in out if l.startswith("note ") and "build" in l and "no command" in l], out)
         self.assertFalse([l for l in out if l.startswith("FAIL [w] commands.")], out)
+
+    def test_doctor_reports_unknown_and_invalid_settings(self):
+        commands = "  build: scripts/build.sh\n"
+        rc, out = self._doctor_workspace(
+            commands, "cleanup: {atuo: true, disposable: [x]}\nplanning: {rounds: {low: 0}}\n",
+            "foo: 1\ncleanup: {auto: maybe}\nruntime: harness\n")
+        fails = [l for l in out if l.startswith("FAIL")]
+        self.assertTrue([l for l in fails if "foo" in l], out)
+        bad = [l for l in fails if "cleanup.auto" in l]
+        self.assertEqual(1, len(bad), out)
+        self.assertIn("true | false", bad[0])
+        self.assertTrue([l for l in fails if "[w]" in l and "cleanup.atuo" in l], out)
+        self.assertFalse([l for l in out if "disposable" in l or "rounds" in l], out)
+        self.assertFalse([l for l in fails if "runtime agterm" in l], "the global runtime is harness")
+        self.assertNotEqual(0, rc)
+
+        # a clean global file and workspace: the settings checks pass
+        rc, out = self._doctor_workspace(commands, "cleanup: {disposable: [x]}\n", "cleanup: {interval_minutes: 5}\n")
+        self.assertFalse([l for l in out if l.startswith("FAIL") and ("cleanup" in l or "global settings" in l)], out)
+        self.assertTrue([l for l in out if l.startswith("ok") and "global settings" in l], out)
+        # a missing global file passes
+        _, out = self._doctor_workspace(commands)
+        self.assertTrue([l for l in out if l.startswith("ok") and "global settings" in l], out)
+        self.assertFalse([l for l in out if l.startswith("FAIL") and "global settings" in l], out)
+
+        # an unreadable global file fails, naming it
+        rc, out = self._doctor_workspace(commands, "", "cleanup: [\n")
+        self.assertTrue([l for l in out if l.startswith("FAIL") and "config.yaml" in l], out)
+        self.assertNotEqual(0, rc)
+
+        # the runtime check reads the effective value: a global `agterm` needs agterm in this shell
+        _, out = self._doctor_workspace(commands, "", "runtime: agterm\n")
+        self.assertTrue([l for l in out if l.startswith("FAIL") and "runtime agterm" in l], out)
 
 
 if __name__ == "__main__":

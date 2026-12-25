@@ -217,14 +217,15 @@ def _state(st: dict) -> dict:
 
 
 def configured_runner(st: dict) -> str:
-    """The workspace's `planning.runner`, "model" when not set. Blocks: call from a thread worker."""
-    done = subprocess.run([str(ROOT / "bin" / "flowy"), "ws", "planning.runner"], capture_output=True, text=True,
+    """The workspace's `engine`, "model" when not set. Blocks: call from a thread worker."""
+    done = subprocess.run([str(ROOT / "bin" / "flowy"), "ws", "engine"], capture_output=True, text=True,
                           timeout=60, env={**os.environ, "FLOWY_WS": st["_ws"]})
+    rest = flowy_schedule_inputs.forward_warning(done.stderr)
     if done.returncode == 0:
         return done.stdout.strip()
-    if "planning.runner not set" in done.stderr:
+    if flowy_schedule_inputs._FAKE_MISSING.fullmatch(rest.strip()):  # the fakes of the tests only
         return "model"
-    raise RuntimeError(f"planning.runner: {done.stderr.strip()}")
+    raise RuntimeError(f"engine: {rest.strip()}")
 
 
 def tick_task(st: dict, n: int) -> bool:

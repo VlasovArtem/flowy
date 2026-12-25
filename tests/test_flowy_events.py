@@ -228,7 +228,7 @@ class EventsTest(EventCase):
         def run(started, **extra):
             return {"attempt": 1, "started": started, **extra}
 
-        # the normal case: planning.runner is tick and `claim-refuse` writes no `runner`
+        # the normal case: engine is tick and `claim-refuse` writes no `runner`
         state = {"tasks": {"1": {"stage": "todo", "run": run("2026-12-22T10:00:00", refused="no plan")}}}
         self.assertEqual(flowy_events.final_rows(state, []), [row("1", "20261222100000", "no plan")])
         with self.subTest("a second refusal has its own id"):
