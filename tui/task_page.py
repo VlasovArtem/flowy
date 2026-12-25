@@ -128,6 +128,12 @@ class AnswerDialog(ModalScreen):
 
     def on_answer_form_answered(self, event) -> None:
         event.stop()
+        options = [str(o) for o in self.need.get("options") or []]
+        if str(self.need.get("id", "")).startswith("dep-") and event.text not in options:
+            # the scheduler accepts exactly one option: a note or free text would reopen the question
+            self.notify("a dependency question takes exactly one of its options: choose one and leave the note empty",
+                        severity="warning", markup=False)
+            return
         self.dismiss(event.text)
 
 
@@ -287,11 +293,29 @@ class TaskPage(App):
         except Exception:  # noqa: BLE001 - the app is closing
             pass
 
+    def _question_changed(self, st: dict, need: dict) -> str:
+        """"" while the need of the dialog is still the open, unanswered need with the same text and options."""
+        view = tv.load(self.fdir, self.n)
+        now = next((x for x in view.state.get("needs") or []
+                    if isinstance(x, dict) and x.get("id") == need["id"]), None)
+        if now is None:
+            return f"{need['id']} is gone"
+        if "answer" in now:
+            return f"{need['id']} is already answered"
+        if now.get("text") != need.get("text") or now.get("options") != need.get("options"):
+            return f"{need['id']} changed: open it again"
+        return ""
+
     @work(thread=True, exclusive=False)
     def _answer(self, st: dict, need: dict, text: str) -> None:
         """Record the answer, then start the tick: only after the record was accepted."""
         nid = need["id"]
         try:
+            changed = self._question_changed(st, need)
+            if changed:
+                self._say(f"answer not recorded: {changed}", "error")
+                self.call_from_thread(self.refresh_now)
+                return
             stored, error = record_answer(st, nid, text)
         except Exception as e:  # noqa: BLE001
             self._say(f"answer not recorded: {e}", "error")
@@ -378,6 +402,8 @@ class TaskPage(App):
             facts = tv.stage_facts(view, shown) if shown else []
             marks = tv.strip(view)
             need = tv.need_panel(view)
+            if need:  # the hint and `a` use one predicate: a polled tq-/dep- need
+                need = {**need, "poll": bool((tv.open_need(view) or {}).get("poll"))}
         self._submit_status(view)  # agtermctl may hang: it never delays the page below
         try:
             self.call_from_thread(self._apply, fields, shown, text, rows, facts, details, marks, need)
@@ -436,7 +462,7 @@ class TaskPage(App):
             body.append(need["text"])
             for i, o in enumerate(need["options"], 1):
                 body.append(f"\n  {i}. {o}")
-            here = need["id"].startswith(TICK_NEED)
+            here = need["id"].startswith(TICK_NEED) and bool(need.get("poll"))
             body.append("\n[a] answer here" if here else "\n[a] open where it is answered", style="dim")
             panel.update(body)
         panel.display = bool(need)

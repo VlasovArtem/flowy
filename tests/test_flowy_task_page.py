@@ -891,11 +891,11 @@ class TaskPageTest(BoardCase):
 
     async def test_answer_dialog_records_and_ticks(self):
         import task_page
-        for nid in ("tq-1-2", "dep-3"):
+        for nid, note, sent in (("tq-1-2", "fine", "yes — fine"), ("dep-3", "", "yes")):
             with self.subTest(need=nid):
                 self.flow("implement")
                 self.set_state(needs=[self.tick_need(nid)])
-                with mock.patch.object(task_page, "record_answer", return_value=("yes — fine", "")) as rec, \
+                with mock.patch.object(task_page, "record_answer", return_value=(sent, "")) as rec, \
                         mock.patch.object(task_page.agterm, "trigger_tick", return_value="") as tick:
                     async with self.page().run_test(size=(120, 40)) as pilot:
                         app = pilot.app
@@ -907,13 +907,13 @@ class TaskPageTest(BoardCase):
                         self.assertIn(nid, shown)
                         self.assertEqual([str(b.label) for b in dialog.query(RadioButton)], ["yes", "no", "Other"])
                         self.choose_first(dialog)
-                        dialog.query_one("#note", Input).value = "fine"
+                        dialog.query_one("#note", Input).value = note
                         await self.settle(pilot)
                         await pilot.press("ctrl+s")
                         await self.settle(pilot)
                         rec.assert_called_once()
                         st, need_id, text = rec.call_args[0]
-                        self.assertEqual((need_id, text), (nid, "yes — fine"))
+                        self.assertEqual((need_id, text), (nid, sent))
                         self.assertEqual(pathlib.Path(st["_dir"]).resolve(), self.fdir.resolve())
                         self.assertEqual(st["_ws"], self.fdir.resolve().parent.parent.name)
                         self.assertEqual(st["feature"], self.fdir.resolve().name)
@@ -921,7 +921,7 @@ class TaskPageTest(BoardCase):
                         self.assertEqual(tick.call_args[0][0], st)
                         self.assertFalse(self.dialogs(app))
                         self.assertEqual(self.notes(app).count(f"{nid} recorded"), 1, self.notes(app))
-                        answered = dict(self.tick_need(nid), answer="yes — fine")
+                        answered = dict(self.tick_need(nid), answer=sent)
                         self.set_state(needs=[answered])
                         await self.refresh(pilot)
                         self.assertFalse(app.query_one("#need-panel").display)
