@@ -18,6 +18,7 @@ import agterm
 import board_links
 import board_sync
 import flowy_cleanup
+import flowy_config
 import headless
 from board_links import esc
 from board_model import (DEFAULT_STALE_AFTER, FEATURE_TIMELINE, LABEL, feature_group, feature_header,
@@ -50,25 +51,28 @@ STAGES_COLS = 107  # the six bordered steps and their arrows; narrower, or short
 
 SHORT_FLAGS = {"delete_worktree": "worktree", "delete_local_branch": "local", "delete_remote_branch": "remote",
                "auto": "auto"}
-_settings: dict = {}  # {feature dir: (flowy.yaml mtime, settings)}, only of settings read without a warning
+_settings: dict = {}  # {feature dir: ((flowy.yaml, global file mtime), settings)}, only of settings read without a warning
+
+
+def _mtime(path: pathlib.Path):
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return 0
 
 
 def cleanup_settings(fdir: pathlib.Path):
-    """The workspace's cleanup settings, read again only after flowy.yaml changed or when they had a warning."""
-    path = fdir.parent.parent / "flowy.yaml"
-    try:
-        stamp = path.stat().st_mtime_ns
-    except OSError:
-        stamp = None
+    """The effective cleanup settings, read again only after flowy.yaml or the global file changed or when they had
+    a warning. An unreadable global file gives the defaults with the error as a warning."""
+    stamp = _mtime(fdir.parent.parent / "flowy.yaml"), _mtime(flowy_config.global_path())
     cached = _settings.get(fdir)
     if cached and cached[0] == stamp:
         return cached[1]
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, ValueError):
-        text = ""
-    # without the section these are the defaults: no yq process on the UI thread
-    settings = flowy_cleanup.load_settings(fdir) if "cleanup" in text else flowy_cleanup.Settings()
+        settings = flowy_cleanup.load_settings(fdir)
+    except flowy_config.ConfigError as e:
+        settings = flowy_cleanup.Settings()
+        settings.warnings.append(str(e))
     if settings.warnings:
         _settings.pop(fdir, None)
     else:

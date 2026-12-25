@@ -131,31 +131,43 @@ def _workspace_config(fdir):
 
 
 def load_settings(fdir):
+    """Settings from the table keys (workspace > global > default) and the workspace's `disposable`.
+
+    A broken workspace value warns and falls back; an unreadable global file raises flowy_config.ConfigError."""
+    import flowy_config
     settings = Settings()
+    fdir = pathlib.Path(fdir)
     try:
-        config = _workspace_config(pathlib.Path(fdir))
+        config = _workspace_config(fdir)
     except ValueError as e:
         settings.warnings.append(f"cleanup: {e}")
         return settings
     section = (config or {}).get("cleanup")
-    if section is None:
-        return settings
-    if not isinstance(section, dict):
+    ws_cfg = {}
+    if section is not None and not isinstance(section, dict):
         settings.warnings.append("cleanup: not a mapping, using the defaults")
-        return settings
-    for key in FLAGS:
-        if key in section:
-            if isinstance(section[key], bool):
-                setattr(settings, key, section[key])
+    elif section is not None:
+        clean = {}
+        for key in FLAGS:
+            if key in section:
+                if isinstance(section[key], bool):
+                    clean[key] = section[key]
+                else:
+                    settings.warnings.append(f"cleanup.{key}: not a boolean, read as false")
+        if "interval_minutes" in section:
+            value = section["interval_minutes"]
+            if type(value) is int and value > 0:
+                clean["interval_minutes"] = value
             else:
-                settings.warnings.append(f"cleanup.{key}: not a boolean, read as false")
-    if "interval_minutes" in section:
-        value = section["interval_minutes"]
-        if type(value) is int and value > 0:
-            settings.interval_minutes = value
-        else:
-            settings.warnings.append("cleanup.interval_minutes: not a positive integer, using 10")
-    if "disposable" in section:
+                settings.warnings.append("cleanup.interval_minutes: not a positive integer, using 10")
+        ws_cfg = {"cleanup": clean}
+    keys = [f"cleanup.{k}" for k in FLAGS] + ["cleanup.interval_minutes"]
+    ws_dir = fdir.parent.parent if config is not None else None
+    values = flowy_config.effective(ws_dir, keys=keys, ws_config=ws_cfg)
+    for key in FLAGS:
+        setattr(settings, key, values[f"cleanup.{key}"][0])
+    settings.interval_minutes = values["cleanup.interval_minutes"][0]
+    if isinstance(section, dict) and "disposable" in section:
         value = section["disposable"]
         if isinstance(value, list) and all(isinstance(v, str) for v in value):
             settings.disposable = value

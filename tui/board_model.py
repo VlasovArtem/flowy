@@ -5,12 +5,17 @@ import json
 import pathlib
 import re
 import subprocess
+import sys
 from datetime import datetime, timedelta
 
 from board_links import esc
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKSPACES = ROOT / "workspaces"
+if str(ROOT / "bin") not in sys.path:
+    sys.path.insert(0, str(ROOT / "bin"))
+
+import flowy_config  # noqa: E402
 POLLED_ID_RE = re.compile(r"tq-[0-9]+-[0-9]+")  # as in bin/flowy-state
 
 FEATURE_STAGES = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released", "closed"]
@@ -52,8 +57,13 @@ def parse_duration(text) -> timedelta | None:
 
 
 def stale_after(ws_dir: pathlib.Path) -> timedelta:
-    """board.stale_after of a workspace's flowy.yaml; DEFAULT_STALE_AFTER when missing, invalid or unreadable."""
-    return parse_duration(_yq(ws_dir / "flowy.yaml", '.board.stale_after // ""')) or DEFAULT_STALE_AFTER
+    """board.stale_after, workspace over global; DEFAULT_STALE_AFTER when invalid or unreadable."""
+    own = _yq(ws_dir / "flowy.yaml", '.board.stale_after // ""')  # one yq call, as before; the global file is read by flowy_config
+    try:
+        return parse_duration(str(flowy_config.get("board.stale_after", ws_dir,
+                                                   ws_config={"board": {"stale_after": own}} if own else {}))) or DEFAULT_STALE_AFTER
+    except flowy_config.ConfigError:
+        return DEFAULT_STALE_AFTER
 
 
 def feature_cost(d: pathlib.Path) -> float:
