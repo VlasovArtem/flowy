@@ -1,4 +1,5 @@
 """Tests for tests/run-parallel (ADR 0025): runner behaviour against stub test packages."""
+import ast
 import os
 import signal
 import subprocess
@@ -11,6 +12,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNNER = ROOT / "tests" / "run-parallel"
+
+BOARD_FILES = ("test_board_screens", "test_board_start", "test_board_phone", "test_board_cleanup")
 
 PASSING = "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n"
 
@@ -250,6 +253,22 @@ class RunParallelTest(unittest.TestCase):
         self.assertEqual(len(names), len(set(names)), names)
         self.assertEqual([n for n in (*names, *mod.SHARDS) if not (ROOT / "tests" / (n + ".py")).is_file()], [])
 
+    def test_board_files_split_in_four(self):
+        import importlib.machinery, importlib.util
+        loader = importlib.machinery.SourceFileLoader("run_parallel_board", str(RUNNER))
+        spec = importlib.util.spec_from_loader("run_parallel_board", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        for stem in BOARD_FILES:
+            with self.subTest(stem=stem):
+                self.assertEqual(mod.SHARDS.get(stem), 4)
+                tests = list(mod.flatten(unittest.defaultTestLoader.loadTestsFromName("tests." + stem)))
+                ids = [t.id() for t in tests]
+                slices = [[t.id() for t in tests[k - 1::4]] for k in range(1, 5)]
+                every = [i for sl in slices for i in sl]
+                self.assertEqual(len(every), len(set(every)))
+                self.assertEqual(sorted(every), sorted(ids))
+
     def test_sigterm_kills_children(self):
         pidfile = self.tmp / "child.pid"
         self.sleeper_module(pidfile)
@@ -355,6 +374,41 @@ class RunParallelTest(unittest.TestCase):
             "| [0025](0025-test-writing-rules.md) | Write tests that run fast, alone and in parallel | Accepted | quality |",
             readme,
         )
+
+
+class BoardTestIdsTest(unittest.TestCase):
+    """Regrouping board tests into shared app sessions must keep every test ID (AC-11); ast only, no Textual."""
+
+    def found_ids(self):
+        ids, repeated = set(), []
+        for stem in BOARD_FILES:
+            tree = ast.parse((ROOT / "tests" / (stem + ".py")).read_text(encoding="utf-8"))
+            for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)):
+                labels = []
+                for fn in ast.walk(cls):
+                    if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name.startswith("test"):
+                        ids.add("tests.%s.%s.%s" % (stem, cls.name, fn.name))
+                    if (isinstance(fn, ast.Call) and isinstance(fn.func, ast.Attribute) and fn.func.attr == "case"
+                            and isinstance(fn.func.value, ast.Name) and fn.func.value.id == "self"
+                            and fn.args and isinstance(fn.args[0], ast.Constant) and isinstance(fn.args[0].value, str)):
+                        labels.append(fn.args[0].value)
+                        ids.add("tests.%s.%s.%s" % (stem, cls.name, fn.args[0].value))
+                repeated += ["%s.%s.%s" % (stem, cls.name, x) for x in set(labels) if labels.count(x) > 1]
+        return ids, repeated
+
+    def test_original_ids_still_present(self):
+        frozen = (ROOT / "tests" / "fixtures" / "board_test_ids.txt").read_text(encoding="utf-8").split()
+        self.assertGreaterEqual(len(frozen), 179)
+        self.assertEqual(len(frozen), len(set(frozen)))
+        helpers = ast.parse((ROOT / "tests" / "board_case.py").read_text(encoding="utf-8"))
+        module_fns = {n.name for n in helpers.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        board_case = [n for n in helpers.body if isinstance(n, ast.ClassDef) and n.name == "BoardCase"]
+        methods = {n.name for c in board_case for n in c.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        self.assertIn("case", methods, "BoardCase.case() missing")
+        self.assertLessEqual({"reset_to_root", "write_workspaces"}, module_fns)
+        ids, repeated = self.found_ids()
+        self.assertEqual(repeated, [], "case labels used twice in one class")
+        self.assertEqual(sorted(set(frozen) - ids), [], "board test IDs lost")
 
 
 if __name__ == "__main__":
