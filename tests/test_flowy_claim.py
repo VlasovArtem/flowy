@@ -100,8 +100,6 @@ class ClaimTest(unittest.TestCase):
         """The fake flowy's answers for a workspace: runner, cap, runtime, gate."""
         keys = {"runner": "engine", "cap": "planning.max_parallel_tasks"}
         answers = {keys.get(k, k): v for k, v in cfg.items() if v is not None}
-        if "engine" in answers:  # the old key too: readers still on it keep their other tests green
-            answers["planning.runner"] = answers["engine"]
         (self.root / "cfg" / f"{ws}.json").write_text(json.dumps(answers))
 
     def feature(self, ws="ws", tasks=None, requests=(), stage="in-progress", needs=()):
@@ -562,7 +560,7 @@ class ClaimTest(unittest.TestCase):
         calls = self.calls()
         self.assertTrue(calls and all(c.split()[0] in ("alpha", "beta") for c in calls), calls)
         self.assertTrue(any(c.startswith("alpha ws planning.max_parallel_tasks") for c in calls), calls)
-        self.assertTrue(any(c.startswith(("beta ws engine", "beta ws planning.runner")) for c in calls), calls)  # key name: test_claim_refuse_uses_the_workspace_runner
+        self.assertTrue(any(c.startswith("beta ws engine") for c in calls), calls)  # key name: test_claim_refuse_uses_the_workspace_runner
 
 
 if __name__ == "__main__":

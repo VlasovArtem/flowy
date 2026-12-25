@@ -15,6 +15,7 @@ from tests.test_board_screens import (agterm, board, notes, open_feature, open_t
 from tests.test_board_screens import highlight
 
 import headless  # noqa: E402  (test_board_headless puts tui on sys.path)
+import flowy_schedule_inputs  # noqa: E402
 
 UNSET = "model"  # the real `flowy ws engine` prints `model` when no level sets it
 
@@ -70,12 +71,12 @@ class Tick(Launch):
         if argv[1:2] == ["runtime"]:
             self.runs.append((argv, kwargs))
             return subprocess.CompletedProcess(argv, 0, f"{self.runtime}\n", "")
-        if argv[1:2] == ["ws"] and argv[2] not in ("engine", "planning.runner"):
+        if argv[1:2] == ["ws"] and argv[2] != "engine":
             self.runs.append((argv, kwargs))
             if argv[2] in self.settings:
                 return subprocess.CompletedProcess(argv, 0, f"{self.settings[argv[2]]}\n", "")
             return subprocess.CompletedProcess(argv, 2, "", f"flowy: {argv[2]} not set\n")
-        if argv[1:2] == ["ws"]:  # `engine`, or the old name before the readers are renamed
+        if argv[1:2] == ["ws"]:  # `engine`
             self.runs.append((argv, kwargs))
             if isinstance(self.config, tuple):
                 return subprocess.CompletedProcess(argv, self.config[0], "", self.config[1])
@@ -151,6 +152,7 @@ class StartTest(unittest.TestCase):
 
     def test_runner_is_read_from_the_workspace_config(self):
         warning = "planning.runner is deprecated, use engine"
+        flowy_schedule_inputs._warned = False  # once per process: start from a process that has not warned
         t = Tick(self)
         t.config_warning = warning + "\n"
         with contextlib.redirect_stderr(io.StringIO()) as err:
@@ -161,6 +163,21 @@ class StartTest(unittest.TestCase):
             self.assertEqual(kwargs["env"]["FLOWY_WS"], "alpha")
             t.is_tick()  # a second read
         self.assertEqual(err.getvalue().count(warning), 1, err.getvalue())  # forwarded once
+
+    def test_a_validation_error_naming_the_missing_text_is_not_unset(self):
+        t = Tick(self, config=(1, "flowy: invalid engine 'engine not set' (model|tick)\n"))
+        with t.patched(), self.assertRaises(RuntimeError) as caught:
+            headless.configured_runner(t.st)
+        self.assertIn("model|tick", str(caught.exception))
+        self.assertEqual(len(t.runs), 1)
+
+    def test_the_warning_is_forwarded_once_across_both_readers(self):
+        warning = "planning.runner is deprecated, use engine"
+        flowy_schedule_inputs._warned = False
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(flowy_schedule_inputs.forward_warning(f"{warning}\nboom\n"), "boom")
+            self.assertEqual(flowy_schedule_inputs.forward_warning(f"{warning}\n"), "")
+        self.assertEqual(err.getvalue().count(warning), 1)
 
     def test_start_tick_failure_is_the_tick_stderr(self):
         reason = "lock busy: another tick is at work, try again"

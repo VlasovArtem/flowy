@@ -216,31 +216,16 @@ def _state(st: dict) -> dict:
         return st
 
 
-_engine_warned = False
-
-
-def _forward_warning(stderr: str) -> None:
-    """Write the deprecation line of `flowy ws` to our stderr, once per process."""
-    global _engine_warned
-    if _engine_warned:
-        return
-    for line in (stderr or "").splitlines():
-        if "is deprecated, use engine" in line:
-            _engine_warned = True
-            print(line.strip(), file=sys.stderr)
-            return
-
-
 def configured_runner(st: dict) -> str:
     """The workspace's `engine`, "model" when not set. Blocks: call from a thread worker."""
     done = subprocess.run([str(ROOT / "bin" / "flowy"), "ws", "engine"], capture_output=True, text=True,
                           timeout=60, env={**os.environ, "FLOWY_WS": st["_ws"]})
-    _forward_warning(done.stderr)
+    rest = flowy_schedule_inputs.forward_warning(done.stderr)
     if done.returncode == 0:
         return done.stdout.strip()
-    if "engine not set" in done.stderr:
+    if flowy_schedule_inputs._FAKE_MISSING.fullmatch(rest.strip()):  # the fakes of the tests only
         return "model"
-    raise RuntimeError(f"engine: {done.stderr.strip()}")
+    raise RuntimeError(f"engine: {rest.strip()}")
 
 
 def tick_task(st: dict, n: int) -> bool:

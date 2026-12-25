@@ -336,7 +336,26 @@ class TickTest(Fixture, unittest.TestCase):
         for runner, named in ((None, "model"), ("model", "model"), ("bogus", "bogus")):
             with self.subTest(runner):
                 self.todo(runner)
-                self.refused_unchanged("--task", "3", says=("engine",))
+                self.refused_unchanged("--task", "3", says=("engine", named))
+                if runner == "bogus":
+                    self.assertIn("allowed values: model, tick", self.refused("--task", "3").stderr)
+
+    def test_invalid_engine_fails_the_plain_tick_and_the_any_wait(self):
+        self.todo("bogus")
+        before = self.snapshot()
+        r = subprocess.run(self.command(), cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=WAIT)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("bogus", r.stderr)
+        self.assertEqual((self.snapshot(), self.claims()), (before, []))
+        w = self.raw_state("wait", "--any", "--timeout", "1")
+        self.assertEqual(w.returncode, 1, w.stdout + w.stderr)
+        self.assertIn("bogus", w.stderr)
+
+    def test_legacy_plain_tick_forwards_the_warning_once(self):
+        self.todo("tick", legacy=True)
+        self.behave(branch=["wait"])
+        r = self.tick()
+        self.assertEqual(r.stderr.count("planning.runner is deprecated, use engine"), 1, r.stderr)
 
     def test_legacy_planning_runner_starts_with_one_warning(self):
         self.todo("tick", legacy=True)  # `planning:\n  runner: tick`, no top-level engine

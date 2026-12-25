@@ -1512,6 +1512,31 @@ def workspace_updates(o, cfg):
     return changes
 
 
+def commit_workspace(path, original, expression, patch, migrate):
+    """One commit under the config lock: verify the reviewed snapshot, stage the migration and the
+    edits on a copy, rename the copy over the file."""
+    with flowy_config._locked(path, 5.0, False):
+        if path.read_text() != original:
+            raise ValueError("configuration changed during setup; rerun the update")
+        mode = path.stat().st_mode & 0o777
+        out = tempfile.NamedTemporaryFile(mode="w", dir=path.parent, prefix=f".{path.name}.", suffix=".stage",
+                                          delete=False)
+        staged = pathlib.Path(out.name)
+        try:
+            with out:
+                out.write(original)
+            staged.chmod(mode)
+            if migrate:
+                flowy_config.migrate_engine(staged)
+            if expression:
+                subprocess.run(["yq", "-i", expression, str(staged)], text=True, capture_output=True, check=True,
+                               env={**os.environ, "FLOWY_WORKSPACE_PATCH": patch})
+            staged.replace(path)
+        finally:
+            staged.unlink(missing_ok=True)
+            pathlib.Path(str(staged) + ".lock").unlink(missing_ok=True)
+
+
 def cmd_workspace_update(o):
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", o.name):
         print("flowy: invalid workspace name", file=sys.stderr)
@@ -1557,7 +1582,11 @@ def cmd_workspace_update(o):
                 if pretty:
                     flowy_picker.print_footer("Cancelled. No changes were written.")
                 return 1
-            flowy_config.migrate_engine(path)
+            commit_workspace(path, original, None, None, True)
+            if pretty:
+                flowy_picker.print_footer(f"Updated {tilde(path)}.")
+            else:
+                print(f"Updated {tilde(path)}.")
             return 0
         patch = json.dumps(changes)
         expression = " | ".join(
@@ -1576,23 +1605,7 @@ def cmd_workspace_update(o):
             if pretty:
                 flowy_picker.print_footer("Cancelled. No changes were written.")
             return 1
-        if path.read_text() != original:
-            raise ValueError("configuration changed during setup; rerun the update")
-        if note:
-            flowy_config.migrate_engine(path)
-            original = path.read_text()
-            plan = subprocess.run(["yq", expression, str(path)], text=True, capture_output=True, check=True,
-                                  env={**os.environ, "FLOWY_WORKSPACE_PATCH": patch}).stdout
-        original_mode = path.stat().st_mode & 0o777
-        out = tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False)
-        temporary = pathlib.Path(out.name)
-        try:
-            with out:
-                out.write(plan)
-            temporary.chmod(original_mode)
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        commit_workspace(path, original, expression, patch, bool(note))
     except (EOFError, KeyboardInterrupt):
         if pretty:
             print()
