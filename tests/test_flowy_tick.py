@@ -144,6 +144,10 @@ class TickTest(Fixture, unittest.TestCase):
     def command(self, *args):
         return [str(self.fh / "bin" / "flowy-tick"), "demo", *args]
 
+    def run_tick(self, *args):
+        """`flowy-tick demo *args` run in this process on the fixture's bin; sets `self.last_bins` (not implemented)."""
+        raise NotImplementedError("run_tick")
+
     def tick(self, *args):
         r = subprocess.run(self.command(*args), cwd=self.repo, env=self.env, capture_output=True, text=True,
                            timeout=WAIT)
@@ -930,6 +934,21 @@ class TickTest(Fixture, unittest.TestCase):
         self.assertNotIn(event_id, self.handled())
         self.tick()
         self.assertIn(event_id, self.handled())
+
+    def test_in_process_tick_is_isolated(self):
+        before = (dict(os.environ), os.getcwd(), list(sys.path),
+                  {k: v for k, v in sys.modules.items() if k.startswith("flowy_")})
+        r = self.run_tick()
+        self.assertEqual((r.returncode, type(r.stdout), type(r.stderr)), (0, str, str), r.stdout + r.stderr)
+        self.assertTrue(self.last_bins)
+        for name, bin_dir in self.last_bins.items():
+            self.assertEqual(pathlib.Path(bin_dir).resolve(), (self.fh / "bin").resolve(), name)
+        self.assertEqual(
+            (dict(os.environ), os.getcwd(), list(sys.path),
+             {k: v for k, v in sys.modules.items() if k.startswith("flowy_")}), before)
+        self.assertIs(sys.modules["flowy_events"], flowy_events)
+        self.assertEqual(pathlib.Path(flowy_events.BIN).resolve(), pathlib.Path(BIN).resolve())
+        self.assertEqual(len(self.launched()), 1)
 
     def test_pass_is_idempotent(self):
         self.behave(branch=["wait"])
