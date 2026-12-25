@@ -21,6 +21,7 @@ Checks:
   - for the same tasks: the file of each "Tests first" test is in "Files"
   - for open tasks: at most limits.new_tests_per_task rows in "Tests first" (FAIL; WARN with a "Test budget reason:" line)
   - for open tasks: the Cost column of "Tests first" (found by header) is unit, integration or ui; at most limits.slow_tests_per_task ui/integration rows (FAIL; WARN with a "Test budget reason:" line); no Cost column: WARN
+  - for open tasks: WARN a "Tests first" row naming no AC, and an AC with more than 2 rows
   - for open tasks: the analyze.rules of the workspace flowy.yaml (<ws>/features/<feature> -> <ws>/flowy.yaml): a matching row needs its companion row; WARN, or FAIL with level: fail
 """
 import fnmatch
@@ -39,6 +40,7 @@ import flowy_config  # noqa: E402
 import flowy_wscmds  # noqa: E402
 
 AC = re.compile(r"\bAC-\d+\b")
+MAX_TESTS_PER_AC = 2
 GO_TEST = re.compile(r"^(?:.*\.)?(?:Test|Benchmark|Fuzz|Example)\w*(?:/.*)?$")
 GO_NAME = re.compile(r"^(?P<pkg>.+?)\.(?P<test>(?:Test|Benchmark|Fuzz|Example)\w*)(?:/.*)?$")
 
@@ -537,6 +539,17 @@ def main():
                     f"task {n}: {count} tests in 'Tests first' (limits.new_tests_per_task {lim})",
                     text, "; write fewer tests or add a 'Test budget reason:' line")
                 (fail if is_fail else warn)(msg)
+            per_ac = {}
+            for cells in trows:
+                acs = set(AC.findall(cells[1])) if len(cells) > 1 else set()
+                if not acs:
+                    test = cells[2].replace("`", "").strip() if len(cells) > 2 else ""
+                    warn(f"task {n}: 'Tests first' row {cells[0]} ({test}) names no AC")
+                for a in acs:
+                    per_ac[a] = per_ac.get(a, 0) + 1
+            for a in sorted(per_ac, key=lambda a: int(a[3:])):
+                if per_ac[a] > MAX_TESTS_PER_AC:
+                    warn(f"task {n}: {a} has {per_ac[a]} tests in 'Tests first' (more than {MAX_TESTS_PER_AC})")
             for name in dict.fromkeys(planned_tests(text, "unit") + planned_tests(text, "integration")):
                 if names_no_test(name, rows, root):
                     fail(f"task {n}: 'Tests first' row names no single test: {name}; name one test: "

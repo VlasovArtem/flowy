@@ -114,7 +114,7 @@ class FlowyAnalyzeTest(unittest.TestCase):
             write(self.feat, "tasks/1/0_plan.md", self.task_with_rows(13))
             rc, out, err = self.analyze_isolated(self.feat, xdg)
             self.assertEqual(rc, 1, out)
-            budget = [x for x in out if "tests in 'Tests first'" in x]
+            budget = [x for x in out if "limits.new_tests_per_task" in x]
             self.assertEqual(len(budget), 1, out)
             self.assertTrue(budget[0].startswith("FAIL task 1: 13 tests"), budget)
             self.assertIn("limits.new_tests_per_task 12", budget[0])
@@ -123,7 +123,7 @@ class FlowyAnalyzeTest(unittest.TestCase):
             write(feat, "tasks/1/0_plan.md", self.task_with_rows(3))
             write(feat, "state.json", json.dumps({"tasks": {"1": {"stage": "merged"}}}))
             rc, out, err = self.analyze_isolated(feat, xdg)
-            self.assertFalse([x for x in out if "tests in 'Tests first'" in x], out)
+            self.assertFalse([x for x in out if "limits.new_tests_per_task" in x], out)
 
     # AC-7
     def test_ac_to_test_map_warns(self):
