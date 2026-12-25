@@ -1,7 +1,10 @@
 """Shared base class for the Textual board tests: a faster, hermetic event loop and startup."""
 import asyncio
+import os
+import pathlib
 import sys
 import re
+import tempfile
 import unittest
 from unittest import mock
 
@@ -51,6 +54,12 @@ class BoardCase(unittest.IsolatedAsyncioTestCase):
         asyncio.get_running_loop().set_debug(False)
         if board is None:
             return
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.xdg = pathlib.Path(tmp.name).resolve()  # a developer's real global settings never reach the tests
+        env = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.xdg)})
+        env.start()
+        self.addCleanup(env.stop)
         self._live_snapshot = mock.patch.object(agterm, "live_snapshot", return_value=({}, True))
         self._start_gate = mock.patch.object(headless, "start_gate", return_value="")
         self._tick_task = mock.patch.object(headless, "tick_task", return_value=False)
@@ -65,6 +74,13 @@ class BoardCase(unittest.IsolatedAsyncioTestCase):
         for patcher in patchers:
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def write_global(self, text):
+        """The global settings file under this test's XDG_CONFIG_HOME."""
+        path = self.xdg / "flowy" / "config.yaml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
 
     def real_live_snapshot(self) -> None:
         """Use the real `agterm.live_snapshot` (for tests that fake `agterm.agterm`)."""

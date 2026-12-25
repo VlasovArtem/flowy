@@ -90,7 +90,11 @@ case ${1:-} in
     want=${FLOWY_RUNTIME:-}
     if [ -z "$want" ]; then
       w=$( (find_ws) 2>/dev/null) || w=""
-      [ -n "$w" ] && want=$(yq -r '.runtime // "auto"' "$WSROOT/$w/flowy.yaml")
+      if [ -n "$w" ]; then
+        want=$(FLOWY_CONFIG_WS=$w python3 -I "$FLOWY_HOME/bin/flowy_config.py" get runtime) || exit 1
+      else
+        want=$(python3 -I "$FLOWY_HOME/bin/flowy_config.py" get --global runtime) || exit 1
+      fi
     fi
     has_agterm=no
     command -v agtermctl >/dev/null 2>&1 && [ "${AGTERM_ENABLED:-}" = 1 ] && has_agterm=yes

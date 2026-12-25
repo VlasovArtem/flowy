@@ -170,6 +170,7 @@ import urllib.parse
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from flowy_github import TokenError, _clean_git_env, token_env  # noqa: E402
 import flowy_cleanup  # noqa: E402
+import flowy_config  # noqa: E402
 import flowy_notify  # noqa: E402
 import flowy_actions  # noqa: E402
 import flowy_events  # noqa: E402
@@ -1930,7 +1931,11 @@ def run_cleanup(fdir, args):
     path = fdir / "state.json"
     if not path.exists():
         die("no state.json: run init first")
-    settings = flowy_cleanup.load_settings(fdir)
+    try:
+        settings = flowy_cleanup.load_settings(fdir)
+    except flowy_config.ConfigError as e:
+        print(f"flowy-state: {e}", file=sys.stderr)
+        sys.exit(1)
     secrets = {os.environ.get(name) for name in ("GH_TOKEN", "GITHUB_TOKEN")}
 
     def plan(auto_pass=False):

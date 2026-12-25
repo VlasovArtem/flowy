@@ -164,6 +164,29 @@ class PassTest(PassCase):
         self.assertEqual([settings.warnings[0], "F: flowy-state: cannot write cleanup.log: denied",
                           "G: flowy-state: cannot write cleanup.log: denied"], result.warnings)
 
+        # `auto` only in the global file: the pass takes it from there and calls flowy-state for both features
+        self.configure(cleanup=ALL_ON)
+        path = self.write_global("cleanup:\n  auto: true\n")
+        run = Recorder()
+        result = board_sync.run_cleanup_pass(self.loaded("F", "G"), run, 0)
+        self.assertEqual(["F", "G"], run.features())
+        self.assertEqual(([], []), (result.failures, result.warnings))
+
+        # a malformed global file: a warning naming it, no call for that workspace
+        path.write_text("cleanup: [\n")
+        run = Recorder()
+        last = {}
+        result = board_sync.run_cleanup_pass(self.loaded("F", "G"), run, 0, last)
+        self.assertEqual([], run.calls)
+        self.assertEqual([], result.failures)
+        self.assertEqual(1, len(result.warnings), result.warnings)
+        self.assertIn(str(path), result.warnings[0])
+        # the error is shown again only after the interval (10 min by default)
+        self.assertIsNone(board_sync.run_cleanup_pass(self.loaded("F", "G"), run, 60, last))
+        again = board_sync.run_cleanup_pass(self.loaded("F", "G"), run, 11 * 60, last)
+        self.assertIn(str(path), again.warnings[0])
+        self.assertEqual([], run.calls)
+
     def test_overlapping_pass_is_skipped(self):
         self.merged_task(1)
         self.configure(cleanup=AUTO)
@@ -715,6 +738,21 @@ class FeaturePageTest(BoardCase):
                                 static(pilot.app, "#card-cleanup"))
                 self.assertRegex(static(pilot.app, "#cleanup-settings"), r"\bauto: true\b")
                 self.assertEqual([STATUS] * 2, state.calls)
+
+        # only the global file changes: the workspace yaml carries no `cleanup` text
+        state = status_writer(("done", finished()), ("pending", finished()))
+        with workspaces(one_merged()) as root, state.patch:
+            write(root, "alpha/flowy.yaml", YAML)
+            async with board.Board().run_test(size=(200, 50)) as pilot:
+                await open_feature(pilot)
+                await settle(pilot)
+                self.assertNotRegex(static(pilot.app, "#cleanup-settings"), r"\bauto: true\b")
+                self.write_global("cleanup:\n  auto: true\n")
+                pilot.app.action_refresh()
+                self.assertTrue(await until(pilot, lambda: re.search(r"\bauto: true\b", static(pilot.app, "#cleanup-settings"))),
+                                static(pilot.app, "#cleanup-settings"))
+                self.assertTrue(await until(pilot, lambda: "pending" in static(pilot.app, "#card-cleanup")),
+                                static(pilot.app, "#card-cleanup"))
 
     async def test_settings_warnings_are_shown(self):
         with workspaces(one_merged()) as root, flowy_state([dry([])]) as flowy:

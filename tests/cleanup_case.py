@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from tests.helpers import BIN, clone_fixture, write_exec
 
@@ -134,6 +135,11 @@ class CleanupCase(unittest.TestCase):
         clone_fixture(self._template, root)
         self._paths(root)
         self.configure()
+        self.xdg = root / "xdg"  # a developer's real global settings never reach the tests
+        patcher = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.xdg)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.env["XDG_CONFIG_HOME"] = str(self.xdg)
         self.tasks = {}
         self.feature_pr = None  # the number of the feature PR, as `pr` in state.json
         self.gh_cfg = {"default_branch": self.base, "origin": str(self.origin), "prs": {}, "open": [],
@@ -217,6 +223,16 @@ class CleanupCase(unittest.TestCase):
         if cleanup is not None:
             cfg["cleanup"] = cleanup
         (self.ws / "flowy.yaml").write_text(json.dumps(cfg))  # JSON is YAML
+
+    def global_file(self):
+        return self.xdg / "flowy" / "config.yaml"
+
+    def write_global(self, text):
+        """The global settings file; `text` is YAML (JSON works)."""
+        path = self.global_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
 
     def pr(self, n, head, sha, base="epic/F", **extra):
         self.gh_cfg["prs"][str(n)] = {
