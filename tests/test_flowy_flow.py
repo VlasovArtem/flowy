@@ -553,3 +553,92 @@ class FlowTest(unittest.TestCase):
                 if folder != "bin" or path in callers:
                     self.assertNotIn(b"flow-start", text, str(path))
                     self.assertNotIn(b"flow-continue", text, str(path))
+
+
+class RedTest(unittest.TestCase):
+    """red-invalid with passing tests (ADR 0050); shares the flow helpers of FlowTest."""
+    CONFIG = FlowTest.CONFIG
+    feed = FlowTest.feed
+    red_twice = FlowTest.red_twice
+    invalid = staticmethod(FlowTest.invalid)
+
+    @staticmethod
+    def passing(*names, missing=(), reason="passes"):
+        return {"reason": reason, "passing": list(names), **({"missing": list(missing)} if missing else {})}
+
+    def test_red_repeat_passing(self):
+        hint = "use a test that fails on the old behaviour, or set red: none with red_reason in the task plan"
+        prefix = "red reports the same passing tests again:"
+        with self.subTest("the same set in another order with duplicates"):
+            _, task, actions = self.red_twice(self.passing("t.one", "t.two"),
+                                              self.passing("t.two", "t.one", "t.two"))
+            self.assertEqual((task["step"], task["open"], actions), ("blocked", [], []), task)
+            self.assertTrue(task["reason"].startswith(prefix), task["reason"])
+            self.assertTrue(task["reason"].endswith(hint), task["reason"])
+            self.assertIn("t.one", task["reason"])
+            self.assertIn("t.two", task["reason"])
+            self.assertNotIn("\n", task["reason"])
+        with self.subTest("12 names: 10 are named"):
+            names = [f"t.test_{i:02d}" for i in range(12)]
+            _, task, actions = self.red_twice(self.passing(*names), self.passing(*reversed(names)))
+            self.assertEqual((task["step"], actions), ("blocked", []))
+            self.assertTrue(task["reason"].startswith(prefix), task["reason"])
+            self.assertTrue(task["reason"].endswith(hint), task["reason"])
+            self.assertIn("and 2 more", task["reason"])
+            self.assertEqual(sum(n in task["reason"] for n in names), 10)
+        with self.subTest("too long: cut to the event limit"):
+            names = [f"{i:02d}" + "n" * 148 for i in range(50)]
+            _, task, actions = self.red_twice(self.passing(*names), self.passing(*names))
+            self.assertEqual((task["step"], actions), ("blocked", []))
+            self.assertLessEqual(len(task["reason"]), MAX_TEXT)
+            self.assertTrue(task["reason"].startswith(prefix), task["reason"])
+        with self.subTest("a different set starts the writer"):
+            _, task, actions = self.red_twice(self.passing("t.one"), self.passing("t.one", "t.two"))
+            self.assertEqual(task["step"], "tests", task.get("reason"))
+            self.assertEqual([a["kind"] for a in actions], ["tests"])
+        with self.subTest("names are compared as given"):
+            _, task, actions = self.red_twice(self.passing("t.one"), self.passing("T.one"))
+            self.assertEqual(task["step"], "tests", task.get("reason"))
+
+    def test_red_passing_reset(self):
+        with self.subTest("stored, then replaced by a different set"):
+            before, task, actions = self.red_twice(self.passing("t.one"), self.passing("t.two"))
+            self.assertEqual(before.get("passing_tests"), ["t.one"])
+            self.assertEqual(task["step"], "tests")
+            self.assertEqual(set(task.get("passing_tests", [])), {"t.two"})
+        with self.subTest("missing in between drops it"):
+            between = [("red-invalid", self.invalid("t.m")), ("tests-written", {})]
+            _, task, actions = self.red_twice(self.passing("t.one"), self.passing("t.one"), between)
+            self.assertEqual(task["step"], "tests", task.get("reason"))
+            self.assertEqual([a["kind"] for a in actions], ["tests"])
+        with self.subTest("an invalid verdict without a list drops it"):
+            between = [("red-invalid", self.invalid(reason="panic")), ("tests-written", {})]
+            _, task, actions = self.red_twice(self.passing("t.one"), self.passing("t.one"), between)
+            self.assertEqual(task["step"], "tests", task.get("reason"))
+        with self.subTest("an unjudged run decided invalid between drops it"):
+            between = [("red-unjudged", {"text": "no json"}),
+                       ("decided", {"decision": "invalid", "reason": "still wrong"}), ("tests-written", {})]
+            _, task, actions = self.red_twice(self.passing("t.one"), self.passing("t.one"), between)
+            self.assertEqual(task["step"], "tests", task.get("reason"))
+        with self.subTest("both lists: missing wins"):
+            _, task, actions = self.red_twice(self.passing("t.one"), self.passing("t.one", missing=["t.m"]))
+            self.assertEqual(task["step"], "tests", task.get("reason"))
+            self.assertNotIn("passing_tests", task)
+            self.assertEqual(set(task["missing_tests"]), {"t.m"})
+        with self.subTest("both lists twice: the missing rule stops"):
+            both = self.passing("t.one", missing=["t.m"])
+            _, task, actions = self.red_twice(both, both)
+            self.assertEqual(task["step"], "blocked")
+            self.assertIn("red reports the same missing tests again", task["reason"])
+        with self.subTest("an empty passing list is absent"):
+            _, task, actions = self.red_twice(self.passing(), self.passing())
+            self.assertEqual(task["step"], "tests", task.get("reason"))
+            self.assertNotIn("passing_tests", task)
+        with self.subTest("a continued flow starts with no list"):
+            same = self.passing("t.one")
+            before, flow, actions = self.red_twice(same, same)
+            self.assertEqual(flow["step"], "blocked")
+            task, _ = resume(flow, before, 2, "ev", self.CONFIG)
+            self.assertNotIn("passing_tests", task)
+            task, actions = self.feed(task, "red-invalid", same, "e9")
+            self.assertEqual(task["step"], "tests", task.get("reason"))

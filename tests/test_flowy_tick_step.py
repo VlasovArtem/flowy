@@ -800,6 +800,30 @@ class StepTest(Fixture, unittest.TestCase):
             self.assertNotIn("missing", data)
             self.assertEqual(len(self.calls("red")), 2)
 
+    def test_red_reports_passing_names(self):
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        with self.subTest("every invalid line is a passes line"):
+            self.script(red=(f"RED-INVALID passes {TEST_ONE}\npasses {TEST_ONE}\npasses {TEST_TWO}\nlog /p/red.log", 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertEqual(data.get("passing"), [TEST_ONE, TEST_TWO])
+            self.assertNotIn("missing", data)
+        with self.subTest("another verdict: no passing"):
+            self.script(red=(f"RED-INVALID build\nbuild: app.py:3 undefined\npasses {TEST_ONE}\nlog /p/red.log", 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertNotIn("passing", data)
+        with self.subTest("capped at 50 names of 150 characters"):
+            names = [f"{TEST_TWO}_{i:03d}_" + "x" * 200 for i in range(60)]
+            out = "RED-INVALID passes " + names[0] + "\n" + "\n".join(f"passes {n}" for n in names)
+            self.script(red=(out, 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertEqual(len(data.get("passing", [])), 50)
+            self.assertTrue(all(1 <= len(n) <= 150 for n in data.get("passing", [])))
+
     def test_long_missing_names_fit_the_result(self):
         self.make_worktree()
         self.write_sources()
