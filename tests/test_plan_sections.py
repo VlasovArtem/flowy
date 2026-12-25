@@ -42,6 +42,12 @@ class PlanSectionsDocsTest(unittest.TestCase):
         self.assert_all(heading_section(doc(TASK_FORM), "Invariants"), (
             "Owns:", "Must keep:", "Adds:", "stored copy, repair pass or send path", "none: <reason>"))
 
+    def test_task_form_test_rules(self):
+        self.assert_all(heading_section(doc(TASK_FORM), "Tests first"), (
+            "Reuse fixtures and helpers", "Extend an existing test file", "cheapest class",
+            "| # | AC | Test (package.Name/sub) | Kind | Scenario | Expected | Action | Cost |",
+            "Test budget reason:"))
+
     def test_approval_shows_flag(self):
         lines = [x for x in doc(SKILL).splitlines() if x.startswith("   - `claude`: show a summary")]
         self.assertEqual(len(lines), 1)
