@@ -6,6 +6,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 from importlib.machinery import SourceFileLoader
 
@@ -96,14 +97,46 @@ def copy_tree(src, dst):
     return shutil.copytree(src, dst, copy_function=_copy_file, ignore=shutil.ignore_patterns("__pycache__"))
 
 
+def _repoint_clone(root, old, new):
+    """After `cp -c`: scripts become shared links again (see `_link_script`), files naming `old` name `new`."""
+    for base, dirs, files in os.walk(root, followlinks=False):
+        for name in files:
+            path = os.path.join(base, name)
+            if os.path.islink(path):
+                continue
+            data = pathlib.Path(path).read_bytes()
+            executable = os.access(path, os.X_OK)
+            if old in data and b"\0" not in data:
+                data = data.replace(old, new)
+                mode = os.stat(path).st_mode | 0o200
+                if executable:
+                    _link_script(data, path)
+                else:
+                    os.chmod(path, mode)
+                    pathlib.Path(path).write_bytes(data)
+            elif executable:
+                _link_script(data, path)
+
+
 def clone_fixture(template, root):
-    """A copy of the fixture folder `template` at the new path `root`, with its own absolute path repointed (ADR 0025)."""
+    """A copy of the fixture folder `template` at the new path `root`, with its own absolute path repointed (ADR 0025).
+
+    Cloned with `cp -c` on APFS (copy on write, no data copied); elsewhere, or when `cp -c` fails, copied file by file."""
     old, new = str(template).encode(), str(root).encode()
+    if sys.platform == "darwin":
+        r = subprocess.run(["cp", "-c", "-R", str(template), str(root)], capture_output=True)
+        if r.returncode == 0:
+            _repoint_clone(root, old, new)
+            return root
+        shutil.rmtree(root, ignore_errors=True)
 
     def copy(src, dst):
         data = pathlib.Path(src).read_bytes()
         if old not in data or b"\0" in data:
             return _copy_file(src, dst)
+        if os.access(src, os.X_OK):
+            _link_script(data.replace(old, new), dst)  # rewritten scripts stay shared hard links too
+            return dst
         pathlib.Path(dst).write_bytes(data.replace(old, new))
         os.chmod(dst, os.stat(src).st_mode | 0o200)
         return dst
