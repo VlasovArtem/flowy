@@ -4,13 +4,14 @@ from __future__ import annotations
 import pathlib
 import sys
 
+from rich.cells import cell_len
 from rich.text import Text
 from textual.widget import Widget
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "bin"))
 import flowy_task_view as tv  # noqa: E402
 
-from theme import DIM, NARROW_COLS, RED  # noqa: E402
+from theme import DIM, GREEN, NARROW_COLS, RED  # noqa: E402
 
 PARTS = (("stage", "stage"), ("step", "step"), ("attempt", "attempt"), ("pr", "PR"), ("need", "need"),
          ("cost", "cost"))
@@ -22,6 +23,7 @@ def header_fields(view) -> dict:
     p = tv.progress(view)
     fields["progress"] = f"{p[0]}/{p[1]}" if p else tv.PLACEHOLDER
     fields["elapsed"] = tv.elapsed(view)
+    fields["colour"] = tv.colour(view)
     return fields
 
 
@@ -105,19 +107,35 @@ class TaskHeader(Widget):
             return False
 
     def _width(self) -> int:
-        width = self.size.width
+        width = self.size.width  # the content width: Textual excludes the padding
         if not width:
             try:
-                width = self.app.size.width
+                width = self.app.size.width - 2  # the padding
             except Exception:  # noqa: BLE001 - no running app
-                width = 80
-        return max(20, width - 2)  # the padding
+                width = 78
+        return max(20, width)
+
+    def _base(self) -> str:
+        return {"red": RED, "green": GREEN}.get(str(self.fields.get("colour", "default")), "")
+
+    def _fits(self, keys, width, extra="") -> bool:
+        """True when the line keeps every field whole once the need is cut to its shortest form."""
+        need = " ".join(str(self.fields.get("need", "-")).split()) or "-"
+        if "need" in keys and len(need) > 9:
+            need = need[:8] + "…"
+        total = 0
+        for key in keys:
+            value = need if key == "need" else str(self.fields.get(key, "-"))
+            total += cell_len(f"{dict(PARTS)[key]} {value}")
+        total += 3 * (len(keys) - 1) + (3 + cell_len(extra) if extra else 0)
+        return total <= width
 
     def _line(self, keys, width, extra="") -> Text:
         """One line that fits `width`: a long need is cut (with an ellipsis), the fields after it stay."""
         need = " ".join(str(self.fields.get("need", "-")).split()) or "-"
 
         tail = f" · {extra}" if extra else ""
+        base = self._base()
 
         def build(need_text):
             text = Text(no_wrap=True, overflow="ellipsis")
@@ -125,7 +143,7 @@ class TaskHeader(Widget):
                 if text.plain:
                     text.append(" · ", style=DIM)
                 text.append(f"{dict(PARTS)[key]} ", style=DIM)
-                text.append(need_text if key == "need" else str(self.fields.get(key, "-")))
+                text.append(need_text if key == "need" else str(self.fields.get(key, "-")), style=base)
             return text
 
         text = build(need)
@@ -145,14 +163,27 @@ class TaskHeader(Widget):
         progress = self.fields.get("progress", "-")
         extra = [str(v) for v in (progress, self.fields.get("elapsed", "-")) if v not in ("-", "", None)]
         progress = " · ".join(extra)
+        cost_line = None
         if self.narrow():
-            out = [self._line(("stage", "step", "need"), width),
-                   self._line(("pr", "attempt", "cost"), width, progress)]
+            second = ["pr", "attempt", "cost"]
+            if not self._fits(second, width, progress):
+                second.remove("cost")
+                cost_line = True
+            out = [self._line(("stage", "step", "need"), width), self._line(second, width, progress)]
         else:
-            out = [self._line([k for k, _ in PARTS], width, progress)]
+            keys = [k for k, _ in PARTS]
+            if not self._fits(keys, width, progress):
+                keys.remove("cost")
+                cost_line = True
+            out = [self._line(keys, width, progress)]
+        if cost_line:
+            line = Text(overflow="fold")  # wraps, never loses tokens
+            line.append("cost ", style=DIM)
+            line.append(str(self.fields.get("cost", "-")), style=self._base())
+            out.append(line)
         if self.fields.get("error"):
             err = Text(" ".join(str(self.fields["error"]).split()), style=RED + " dim", no_wrap=True,
                        overflow="ellipsis")
             err.truncate(width, overflow="ellipsis")
             out.append(err)
-        return Text("\n", no_wrap=True, overflow="ellipsis").join(out)
+        return Text("\n", overflow="ellipsis").join(out)
