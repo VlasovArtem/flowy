@@ -14,6 +14,9 @@ INVALID = "RED-INVALID"
 UNJUDGED = "RED-UNJUDGED"
 FAIL = "fail"
 PRECEDENCE = (BUILD, ERROR, REGRESS, PASSES, MISSING)
+SLOW_TEST = 2.0
+SLOW_TOTAL = 10.0
+DURATION_PREFIXES = ("duration ", "WARN slow ")
 
 ABORTED = "package aborted by panic; stubs should return errors"
 _BUILD_MARKERS = ("[build failed]", "[setup failed]")
@@ -319,3 +322,8 @@ def verdict(planned, events, exit_code, packages_given=True):
         return OK, details
     kind, name = order[0]
     return f"{INVALID} {kind} {name}".rstrip(), details
+
+
+def duration_lines(planned, events):
+    """Duration report lines of the planned tests (stub: not implemented)."""
+    return []

@@ -176,6 +176,17 @@ class RunnerTest(RedHarness):
         self.assertEqual(sorted(runs), sorted(t for _, t in got))
         ends = [e["Test"] for e in events if e["Action"] in ("pass", "fail", "skip") and e.get("Test")]
         self.assertEqual(len(ends), len(set(ends)), "one final event per test method")
+        finals = [e for e in events if e["Action"] in ("pass", "fail", "skip") and e.get("Test")]
+        self.assertTrue(finals)
+        for e in finals:
+            with self.subTest(test=e["Test"]):
+                self.assertIn("Elapsed", e)
+                self.assertIsInstance(e["Elapsed"], (int, float))
+                self.assertNotIsInstance(e["Elapsed"], bool)
+                self.assertGreaterEqual(e["Elapsed"], 0)
+        for e in events:
+            if e["Action"] == "run":
+                self.assertNotIn("Elapsed", e)
 
     def test_runner_all_pass_exit_zero(self):
         self.module("ok", """
