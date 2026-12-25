@@ -418,6 +418,7 @@ The first run creates `.venv/` with Textual. It refreshes every 5 s from `worksp
 | Workspace | its features by stage, newest first inside each |
 | Feature | its tasks grouped Failed / Active / Merged |
 | Task | one task: its files and the next step |
+| Config | every whitelisted setting with its global, workspace and effective value and source; `enter` edits one at either level |
 | Inbox | the workspace's plan reviews, questions and failed tasks; answer a question or review a plan here |
 
 | Stage list | Stages |
@@ -433,7 +434,7 @@ A merged PR makes its task `merged`; `released` is set only by `flowy-state <fea
 - **`stale?`:** appended to the Stage of a task in Implementation or AI review when its registered session is known dead (absent from a complete agterm snapshot, or exited at a prompt) and its `updated` is older than `board.stale_after` (default 30m, set per workspace in `flowy.yaml`; read again on every refresh). Display only: the stored stage and state files are never changed.
 - **Panels:** the Workspaces panel lists the linked workspaces and the budget line of the open features. On the Task screen an open PR that is still a draft reads `open · draft` (known after an auto-sync tick).
 - **Session column:** the agterm status of the orchestrator or coordinator: ◆ waiting, ▶ running, ✓ done, ✕ closed.
-- **Navigation:** `enter` opens the selected row, `esc` goes back, `i` opens the Inbox, `g` refreshes, `q` quits. `h` shows released or closed items. `/` on the Workspaces screen filters by workspace name (`esc` clears it).
+- **Navigation:** `enter` opens the selected row, `esc` goes back, `i` opens the Inbox, `c` opens the Config screen (Workspaces screen), `g` refreshes, `q` quits. `h` shows released or closed items. `/` on the Workspaces screen filters by workspace name (`esc` clears it).
 - **Sections:** the Workspace screen groups features by stage, in stage order, newest first inside each; `h` adds Released and Closed.
 - **More:** when the footer does not fit, `. More` at its right opens a menu of every footer action with its key. Tap an entry or press its listed key to run it on the current screen (`enter` runs the selected one); `PgUp`/`PgDn` or their buttons page, `Cancel` or `esc` closes. `.` or `f2` opens it on every screen (while you type in a field, `.` is just text).
 - **Files:** `p` plan · `s` specs · `c` cost on the Workspace screen; `p` plan · `s` specs on the Feature screen; `p` plan · `r` review · `o` result · `l` log (following) on the Task screen. `d` diffs vs base (Feature and Task), `u` opens the PR or issue. Files open as agterm overlays (⌘W closes them).

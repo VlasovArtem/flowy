@@ -169,8 +169,9 @@ def run_flowy_state(fdir: pathlib.Path, cmd: str, *args: str, timeout: int = 60,
 
 
 def run_flowy_config(*args: str, timeout: int = 15) -> subprocess.CompletedProcess:
-    """Stub: not implemented yet."""
-    return subprocess.CompletedProcess(["flowy", "config", *args], 1, "", "not implemented")
+    """`flowy config *args`: the board writes settings only through the CLI."""
+    return subprocess.run([str(ROOT / "bin" / "flowy"), "config", *args],
+                          capture_output=True, text=True, timeout=timeout)
 
 
 def trigger_tick(st: dict) -> str:
