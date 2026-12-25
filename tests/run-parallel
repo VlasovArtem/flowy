@@ -283,6 +283,7 @@ def main():
 
     in_ci = bool(os.environ.get("GITHUB_ACTIONS"))
     counts = {}
+    failures = []
     with ThreadPoolExecutor(max_workers=args.j) as pool:
         futures = [
             pool.submit(run_one, "%s.%s" % (tests_dir.name, stem), str(tests_dir.parent),
@@ -295,6 +296,7 @@ def main():
             counts[result] = counts.get(result, 0) + 1
             print("%s %s %.1fs" % (module, result, seconds), flush=True)
             if result != OK:
+                failures.append((module, result, log_path))
                 print("  log: %s" % log_path)
                 try:
                     lines = Path(log_path).read_text(errors="replace").splitlines()
@@ -308,6 +310,8 @@ def main():
                     print("WARN %s over budget: %.1fs > %gs" % (module, seconds, args.budget), flush=True)
 
     print("summary: " + ", ".join("%s=%d" % (k, counts[k]) for k in sorted(counts)))
+    for module, result, log_path in failures:
+        print("failed: %s (%s) log: %s" % (module, result, log_path))
     return 0 if counts.get(OK, 0) == len(futures) else 1
 
 

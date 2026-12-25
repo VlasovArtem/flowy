@@ -344,6 +344,16 @@ class FlowStateTest(EventCase):
                     flowy_events.check_schema(dict(sample, data={"reason": "r", "missing": missing}),
                                               schema, schema, "")
                 self.assertEqual(caught.exception.field, "data.missing")
+        for name, data in (("no passing", {}), ("a list of names", {"passing": ["a"]}),
+                           ("both lists", {"passing": ["a"], "missing": ["b"]})):
+            with self.subTest(name):
+                flowy_events.check_schema(dict(sample, data={"reason": "r", **data}), schema, schema, "")
+        for name, passing in (("a text", "a"), ("a number in the list", [1])):
+            with self.subTest("passing " + name):
+                with self.assertRaises(flowy_events.EventError) as caught:
+                    flowy_events.check_schema(dict(sample, data={"reason": "r", "passing": passing}),
+                                              schema, schema, "")
+                self.assertEqual(caught.exception.field, "data.passing")
 
     def test_question_and_answer(self):
         self.start()

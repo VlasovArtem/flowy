@@ -439,6 +439,19 @@ def main():
                          "module.Class.test_name, in Go pkg.TestName or pkg.TestName/sub, in Rust crate::mod::test")
                 elif finding := test_file_finding(name, rows, root):
                     fail(f"task {n}: {finding}")
+        exempt = False
+        if "red" in fm:
+            if fm["red"] != "none":
+                fail(f"task {n}: red must be 'none' (got '{fm['red']}')")
+            elif not fm.get("red_reason", "").strip("\"'").strip():
+                fail(f"task {n}: red: none needs a red_reason")
+            else:
+                exempt = True
+        if not exempt:
+            actions = [c[6].replace("`", "").strip().lower() for c in table(section(text, "Tests first")) if len(c) > 6]
+            if actions and all(a.startswith("extend") for a in actions):
+                warn(f"task {n}: every 'Tests first' row extends an existing test; red will reject tests that "
+                     "already pass: add a test that fails on the old behaviour or set red: none with red_reason")
         ignored = ignored_paths(root, rows) if is_open and root else set()
         for f, kind in rows.items():
             if root is None:

@@ -22,6 +22,18 @@ _MISSING_HINT = ('check "Tests first" rows: names are pkg.Class.test (Python), p
                  'crate::mod::test (Rust); an #[ignore] test is not run')
 
 
+_PASSING_HINT = "use a test that fails on the old behaviour, or set red: none with red_reason in the task plan"
+
+
+def _same_passing_reason(passing):
+    """One line: up to 10 distinct names (encounter order), then `and N more`, then the hint."""
+    names = list(dict.fromkeys(passing))
+    shown = ", ".join(names[:10])
+    if len(names) > 10:
+        shown += f" and {len(names) - 10} more"
+    return f"red reports the same passing tests again: {shown}; {_PASSING_HINT}"
+
+
 def _same_missing_reason(missing, red_reason):
     """One line: names; log <path> (when red ran); naming hint. Fits MAX_TEXT, the log path stays whole."""
     found = re.search(r"(?:^|\s)log (\S+)", red_reason if isinstance(red_reason, str) else "")
@@ -127,7 +139,7 @@ def check(task, config):
     _named(isinstance(task, dict), "task", "not an object")
     _named(isinstance(task.get("retries", {}), dict), "task.retries", "not an object")
     _named(isinstance(task.get("continuation"), (dict, type(None))), "task.continuation", "not an object")
-    for key in ("failures", "findings", "prior", "unresolved", "queued", "resolutions", "missing_tests"):
+    for key in ("failures", "findings", "prior", "unresolved", "queued", "resolutions", "missing_tests", "passing_tests"):
         _named(isinstance(task.get(key, []), list), f"task.{key}", "not a list")
     _named(isinstance(task.get("fail_sigs", {}), dict) and all(map(_text, task.get("fail_sigs", {}).values())),
            "task.fail_sigs", "not an object of non-empty strings")
@@ -169,6 +181,7 @@ def resume(flow, before, attempt, event_id, config):
             raise ValueError("more open actions than the action limit")
         actions = [dict(a, id=f"{event_id}.{i}", status="pending") for i, a in enumerate(task["open"])]
         task.pop("missing_tests", None)
+        task.pop("passing_tests", None)
         task.pop("fail_sigs", None)
         task.pop("repeats", None)
         task.pop("validation", None)
@@ -264,6 +277,8 @@ def _advance(t, event, cfg):
             result["step"] = step
         return result, actions
 
+    if (kind, typ) in (("red", "red-ok"), ("red", "red-unjudged")):
+        t.pop("passing_tests", None)
     if typ in ("question", "blocked", "step-failed") or (kind, typ) == ("red", "red-unjudged"):
         question = "test-change" if typ == "question" and data.get("kind") == "test-change" else typ
         if sibling:
@@ -287,6 +302,7 @@ def _advance(t, event, cfg):
                 return one("commit-tests")
             if "missing_tests" in t:
                 t["missing_tests"] = []
+            t.pop("passing_tests", None)
             return one("tests", reason=data["reason"])
         if question == "test-change" and decision in ("allow", "refuse"):
             return resume(decision)
@@ -313,8 +329,16 @@ def _advance(t, event, cfg):
         _require(isinstance(missing, list) and all(map(_text, missing)))
         if missing and set(missing) == set(t.get("missing_tests", [])):
             return stop(_same_missing_reason(missing, data.get("reason", "")))
+        passing = data.get("passing", [])
+        _require(isinstance(passing, list) and all(map(_text, passing)))
+        if not missing and passing and set(passing) == set(t.get("passing_tests", [])):
+            return stop(_same_passing_reason(passing))
         if missing or "missing_tests" in t:
             t["missing_tests"] = missing
+        if passing and not missing:
+            t["passing_tests"] = passing
+        else:
+            t.pop("passing_tests", None)
         return one("tests", reason=data["reason"])
     if pair == ("generate", "generated"):
         return validate()
