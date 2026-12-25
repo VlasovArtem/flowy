@@ -443,11 +443,11 @@ def main():
         if "red" in fm:
             if fm["red"] != "none":
                 fail(f"task {n}: red must be 'none' (got '{fm['red']}')")
-            elif not fm.get("red_reason"):
+            elif not fm.get("red_reason", "").strip("\"'").strip():
                 fail(f"task {n}: red: none needs a red_reason")
             else:
                 exempt = True
-        if not exempt and "red" not in fm:
+        if not exempt:
             actions = [c[6].replace("`", "").strip().lower() for c in table(section(text, "Tests first")) if len(c) > 6]
             if actions and all(a.startswith("extend") for a in actions):
                 warn(f"task {n}: every 'Tests first' row extends an existing test; red will reject tests that "
