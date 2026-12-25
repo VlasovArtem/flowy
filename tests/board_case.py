@@ -1,14 +1,16 @@
 """Shared base class for the Textual board tests: a faster, hermetic event loop and startup."""
 import asyncio
+import json
 import os
 import pathlib
 import sys
 import re
+import shutil
 import tempfile
 import unittest
 from unittest import mock
 
-from tests.helpers import ROOT
+from tests.helpers import ROOT, write
 
 sys.path.insert(0, str(ROOT / "tui"))
 try:
@@ -38,6 +40,32 @@ def fake_workspace_config(fdir):
         key, value = (x.strip() for x in line.split(":", 1))
         values[key] = {"true": True, "false": False}.get(value, value.strip('"'))
     return {"cleanup": values}
+
+
+async def reset_to_root(pilot):
+    """Pop screens back to the base screen and let the app settle.
+
+    The case still owns any toggle it set (filters, hidden rows) and must undo it."""
+    while len(pilot.app.screen_stack) > 1:
+        await pilot.app.pop_screen()
+    await pilot.pause()
+    await pilot.app.workers.wait_for_complete()
+    await pilot.pause()
+
+
+def write_workspaces(root, spec, replace=False):
+    """Write {workspace: {feature: state fields}} under root; replace=True first deletes every child of root."""
+    if replace:
+        for child in root.iterdir():
+            if child.is_dir():
+                shutil.rmtree(child)
+            else:
+                child.unlink()
+    for ws, features in spec.items():
+        write(root, f"{ws}/flowy.yaml", "repo: /src/repo\n")
+        for name, fields in features.items():
+            state = {"feature": name, "stage": "todo", "tasks": {}, "needs": [], **fields}
+            write(root, f"{ws}/features/{name}/state.json", json.dumps(state))
 
 
 class BoardCase(unittest.IsolatedAsyncioTestCase):
@@ -74,6 +102,11 @@ class BoardCase(unittest.IsolatedAsyncioTestCase):
         for patcher in patchers:
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def case(self, name):
+        """One former test method grouped into a shared app session; `name` is its original method name,
+        pinned by tests/test_run_parallel.py BoardTestIdsTest."""
+        return self.subTest(case=name)
 
     def write_global(self, text):
         """The global settings file under this test's XDG_CONFIG_HOME."""

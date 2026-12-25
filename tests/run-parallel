@@ -94,6 +94,10 @@ SHARDS = {
     "test_flowy_tick_needs": 2,
     "test_flowy_tick_schedule": 2,
     "test_flowy_tick_requests": 2,
+    "test_board_screens": 4,
+    "test_board_start": 4,
+    "test_board_phone": 4,
+    "test_board_cleanup": 4,
 }
 
 lock = threading.Lock()
