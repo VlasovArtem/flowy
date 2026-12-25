@@ -14,9 +14,11 @@ from tests.helpers import BIN, ROOT
 sys.path.insert(0, str(ROOT / "tui"))
 sys.path.insert(0, str(BIN))
 try:
-    from textual.widgets import Button, Input, TextArea
-    from task_header import TaskDetails, TaskHeader
+    from textual.widgets import Button, DataTable, Input, Markdown, Static, TextArea
+    from textual.widgets._markdown import MarkdownBulletList, MarkdownFence, MarkdownTable
+    from task_header import TaskDetails, TaskHeader, header_fields
     from task_page import TaskPage
+    from theme import GREEN, RED
 except ImportError:
     TaskPage = None
 import flowy_task_status  # noqa: E402
@@ -46,6 +48,22 @@ def screen_text(app):
 
 def header_text(app):
     return app.query_one("#task-header", TaskHeader).render().plain
+
+
+def plan_source(app):
+    return app.query_one("#plan-md", Markdown).source
+
+
+def header_colours(app):
+    """The RED / GREEN colours of the non-dim parts of the rendered header."""
+    text = app.query_one("#task-header", TaskHeader).render()
+    styles = [str(text.style)] + [str(sp.style) for sp in text.spans if "dim" not in str(sp.style)]
+    return {c for c in (RED, GREEN) if any(c.lower() in st.lower() for st in styles)}
+
+
+def widget_text(w):
+    r = w.render()
+    return r.plain if hasattr(r, "plain") else str(r)
 
 
 def button(app, stage):
@@ -321,40 +339,61 @@ class TaskPageTest(BoardCase):
             await self.settle(pilot)
             await pilot.press("1")
             await self.settle(pilot)
+            await self.settle(pilot)
             self.assertEqual(app.pinned, "plan")
-            self.assertIn("the plan text", log_text(app))
+            self.assertIn("the plan text", plan_source(app))
             self.assertEqual(len(app.query(Input)) + len(app.query(TextArea)), 0)
             await pilot.press("a", "b", "enter")
             await self.settle(pilot)
-            self.assertNotIn("ab", log_text(app))
+            self.assertNotIn("ab", plan_source(app))
         self.assertEqual(plan.stat().st_mtime_ns, before)
         self.assertEqual(plan.read_text(), "# Task 1\nthe plan text\n")
 
-    async def test_narrow_layout_stacks(self):
+    async def test_narrow_stages_one_line(self):
         self.two_stages()
         self.flow("check", pr=7, need="which db?")
         expected = tv.header(tv.load(self.fdir, 1))
-        async with self.page().run_test(size=(120, 40)) as pilot:
-            await self.settle(pilot)
-            wide = pilot.app.query_one("#task-header", TaskHeader).fields
-            self.assertEqual({k: wide[k] for k in expected if k != "error"},
-                             {k: expected[k] for k in expected if k != "error"})
-            self.assertFalse(pilot.app.has_class("-narrow"))
-            self.assertEqual(header_text(pilot.app).count("\n"), 0)
+        marks = [f"{i + 1}{m}" for i, (_, m) in enumerate(tv.strip(tv.load(self.fdir, 1)))]
+        self.assertEqual(marks, ["1✓", "2✓", "3●", "4·", "5·", "6·", "7·", "8·"])
         async with self.page().run_test(size=(60, 30)) as pilot:
             app = pilot.app
             await self.settle(pilot)
             self.assertTrue(app.has_class("-narrow"))
             lines = header_text(app).splitlines()
             self.assertEqual(len(lines), 2)
-            for part in ("implementation", "check", "q-1-1"):
-                self.assertIn(part, lines[0])
             for part in ("#7", expected["cost"]):
                 self.assertIn(part, lines[1])
-            self.assertEqual(app.query_one("#task-header", TaskHeader).fields["pr"], "#7")
-            regions = [button(app, s).region for s in STAGE_IDS]
-            self.assertEqual({r.x for r in regions}, {regions[0].x})
-            self.assertEqual([r.y for r in regions], sorted({r.y for r in regions}))
+            self.assertEqual({button(app, s).region.y for s in STAGE_IDS}, {button(app, "plan").region.y})
+            self.assertEqual([str(button(app, s).label) for s in STAGE_IDS], marks)
+            self.assertFalse(app.query_one("#strip-line").display)
+            await pilot.click(button(app, "implementation"))
+            await self.settle(pilot)
+            self.assertEqual(app.pinned, "implementation")
+            await pilot.press("0")
+            await pilot.resize_terminal(120, 40)
+            await self.settle(pilot)
+            self.assertFalse(app.has_class("-narrow"))
+            self.assertEqual([str(button(app, s).label) for s in STAGE_IDS], [tv.LABELS[s] for s in STAGE_IDS])
+            self.assertEqual({button(app, s).region.y for s in STAGE_IDS}, {button(app, "plan").region.y})
+            self.assertTrue(app.query_one("#strip-line").display)
+            await pilot.resize_terminal(60, 30)
+            await self.settle(pilot)
+            self.assertEqual([str(button(app, s).label) for s in STAGE_IDS], marks)
+            self.assertFalse(app.query_one("#strip-line").display)
+        with self.subTest("cost uncut at 40 columns"):
+            cost = self.task / "cost"
+            cost.mkdir(parents=True, exist_ok=True)
+            (cost / "s0.json").write_text(json.dumps({"step": "implement", "session_id": "s0", "models": {
+                "m": {"input": 10, "output": 5, "usd": 2.14}}}))
+            (cost / "c1.json").write_text(json.dumps({"step": "review", "session_id": "sess-c1", "models": {
+                "gpt-6.3-astra": {"input": 33698, "cache_read": 265063, "cache_write_5m": 0, "cache_write_1h": 0,
+                                  "output": 1912, "usd": None}}}))
+            text = "$2.14 + sub 299k in / 2k out"
+            self.assertEqual(tv.header(tv.load(self.fdir, 1))["cost"], text)
+            async with self.page().run_test(size=(40, 30)) as pilot:
+                await self.settle(pilot)
+                self.assertTrue(any(text in ln for ln in header_text(pilot.app).splitlines()),
+                                header_text(pilot.app))
 
     async def test_strip_rendered_narrow(self):
         import datetime
@@ -368,7 +407,11 @@ class TaskPageTest(BoardCase):
                 async with self.page().run_test(size=(width, 40)) as pilot:
                     app = pilot.app
                     await self.settle(pilot)
-                    lines = [ln for ln in screen_text(app).splitlines() if "●" in ln]
+                    if width < 80:  # narrow: the strip is the stage buttons
+                        text = " ".join(str(button(app, s).label) for s in STAGE_IDS)
+                    else:
+                        text = screen_text(app)
+                    lines = [ln for ln in text.splitlines() if "●" in ln]
                     self.assertEqual(len(lines), 1, lines)
                     self.assertIn("✓", lines[0])
                     self.assertIn("·", lines[0])
@@ -629,8 +672,186 @@ class TaskPageTest(BoardCase):
             await self.settle(pilot)
             await pilot.press("1")
             await self.settle(pilot)
-            self.assertIn("plan line 0", log_text(pilot.app))
-            self.assertGreater(len(pilot.app.query_one("#log").lines), 250)
+            await self.settle(pilot)
+            source = plan_source(pilot.app)
+            for i in range(300):
+                self.assertIn(f"plan line {i}", source)
+
+    def state_of(self, task, needs=()):
+        (self.fdir / "state.json").write_text(json.dumps({"feature": "f", "tasks": {"1": task}, "needs": list(needs)}))
+
+    async def test_plan_rendered_as_markdown(self):
+        plan = self.task / "0_plan.md"
+        plan.write_text("---\ntask: 1\n---\n# Task 1\n- item\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```py\nx = 1\n```\n")
+        self.two_stages()
+        async with self.page().run_test(size=(120, 40)) as pilot:
+            app = pilot.app
+            await self.settle(pilot)
+            await pilot.press("1")
+            await self.settle(pilot)
+            await pilot.pause()
+            holder = app.query_one("#plan")
+            self.assertTrue(holder.display)
+            self.assertIn(app.query_one("#plan-md", Markdown), holder.query(Markdown))
+            self.assertFalse(app.query_one("#log").display)
+            self.assertFalse(app.query_one("#journal").display)
+            source = plan_source(app)
+            self.assertNotIn("task: 1", source)
+            self.assertIn("# Task 1", source)
+            self.assertTrue(len(app.query(MarkdownTable)))
+            self.assertTrue(len(app.query(MarkdownBulletList)))
+            self.assertTrue(len(app.query(MarkdownFence)))
+            for name, content in (("empty", ""), ("missing", None)):
+                with self.subTest(name):
+                    if content is None:
+                        plan.unlink()
+                    else:
+                        plan.write_text(content)
+                    await self.refresh(pilot)
+                    await pilot.pause()
+                    self.assertEqual(plan_source(app).strip(), "no plan yet")
+
+    async def test_plan_refresh_keeps_scroll(self):
+        plan = self.task / "0_plan.md"
+        plan.write_text("\n\n".join(f"plan line {i}" for i in range(200)) + "\n")
+        self.two_stages()
+        calls = []
+        orig = Markdown.update
+
+        def counting(widget, markdown):
+            calls.append(markdown)
+            return orig(widget, markdown)
+
+        with mock.patch.object(Markdown, "update", counting):
+            async with self.page().run_test(size=(100, 30)) as pilot:
+                app = pilot.app
+                await self.settle(pilot)
+                await pilot.press("1")
+                await self.settle(pilot)
+                await pilot.pause()
+                holder = app.query_one("#plan")
+                self.assertGreater(holder.max_scroll_y, 50)
+                holder.scroll_to(y=50, animate=False)
+                await pilot.pause()
+                self.assertEqual(holder.scroll_y, 50)
+                seen = len(calls)
+                for _ in range(2):
+                    await self.refresh(pilot)
+                    await pilot.pause()
+                self.assertEqual(holder.scroll_y, 50)
+                self.assertEqual(len(calls), seen)
+                plan.write_text("# changed plan\n")
+                await self.refresh(pilot)
+                await pilot.pause()
+                self.assertGreater(len(calls), seen)
+                self.assertIn("changed plan", plan_source(app))
+
+    async def test_finished_header_green(self):
+        self.action(1, "implement", 100, "impl\n", attempt=1)
+        self.action(2, "check", 200, "check\n", attempt=2)
+        for stage in ("merged", "released"):
+            with self.subTest(stage):
+                self.state_of({"stage": stage, "attempt": 2, "pr": 7, "branch": "feature/x",
+                               "updated": "2026-12-20T15:42:00", "flow": {"attempt": 2, "step": "done", "open": []}})
+                async with self.page().run_test(size=(120, 40)) as pilot:
+                    app = pilot.app
+                    await self.settle(pilot)
+                    self.assertEqual(app.stage_now, "merged")
+                    head = header_text(app)
+                    self.assertIn(stage, head)
+                    self.assertIn("#7", head)
+                    facts = widget_text(app.query_one("#facts-line"))
+                    for part in (f"{stage} 2026-12-20 15:42", "#7", "feature/x"):
+                        self.assertIn(part, facts)
+                    strip = widget_text(app.query_one("#strip-line"))
+                    self.assertEqual(strip.split()[-1], "✓")
+                    self.assertNotIn("·", strip)
+                    self.assertEqual(header_colours(app), {GREEN})
+
+    async def test_header_colour_per_state(self):
+        step = lambda s: {"attempt": 1, "step": s, "open": []}
+        need = [{"id": "q-1-1", "task": 1, "text": "which db?"}]
+        cases = (("implement running", {"flow": step("implement")}, (), set(), "default"),
+                 ("blocked step", {"flow": step("blocked")}, (), {RED}, "red"),
+                 ("open need", {"flow": step("implement")}, need, {RED}, "red"),
+                 ("review, step done", {"stage": "pr-review", "flow": step("done")}, (), {GREEN}, "green"),
+                 ("review, open need", {"stage": "pr-review", "flow": step("done")}, need, {RED}, "red"),
+                 ("merged", {"stage": "merged", "flow": step("done")}, (), {GREEN}, "green"))
+        self.two_stages()
+        async with self.page().run_test(size=(120, 40)) as pilot:
+            app = pilot.app
+            await self.settle(pilot)
+            for name, task, needs, want, colour in cases:
+                with self.subTest(name):
+                    self.state_of({"stage": "implementation", "attempt": 1, **task}, needs)
+                    await self.refresh(pilot)
+                    self.assertEqual(header_colours(app), want)
+                    view = tv.load(self.fdir, 1)
+                    self.assertEqual(header_fields(view)["colour"], tv.colour(view))
+                    self.assertEqual(header_fields(view)["colour"], colour)
+
+    async def test_q_quits(self):
+        self.two_stages()
+        for size in ((120, 40), (40, 30)):
+            with self.subTest(size=size):
+                async with self.page().run_test(size=size) as pilot:
+                    await self.settle(pilot)
+                    await pilot.press("q")
+                    await pilot.pause()
+                    self.assertTrue(pilot.app._exit)
+
+    async def test_hint_row_clickable(self):
+        self.two_stages()
+        self.flow("check", need="which db?")
+        opened = []
+        page = self.page(opener=lambda fdir, n, need_id: opened.append(need_id))
+        async with page.run_test(size=(40, 30)) as pilot:
+            app = pilot.app
+            await self.settle(pilot)
+            hints = app.query_one("#hints")
+            self.assertEqual(hints.region.height, 1)
+            entries = list(hints.query(Static))
+            text = " ".join(widget_text(w) for w in entries)
+            for word in ("answer", "raw log", "quit"):
+                self.assertIn(word, text)
+            self.assertTrue(all(w.region.right <= 40 and w.region.height == 1 for w in entries))
+            entry = lambda word: next(w for w in hints.query(Static) if word in widget_text(w))
+            self.assertFalse(app.raw)
+            await pilot.click(entry("raw log"))
+            await self.settle(pilot)
+            self.assertTrue(app.raw)
+            await pilot.click(entry("answer"))
+            await self.settle(pilot)
+            for _ in range(50):
+                if opened:
+                    break
+                await pilot.pause(0.05)
+            self.assertEqual(opened, ["q-1-1"])
+            await pilot.click(entry("quit"))
+            await pilot.pause()
+            self.assertTrue(app._exit)
+
+    async def test_narrow_journal_columns(self):
+        self.two_stages()
+        narrow, wide = ["step", "status", "duration", "cost"], ["step", "status", "start", "duration", "cost",
+                                                                "outcome", "attempt"]
+
+        def columns(app):
+            return [str(c.label) for c in app.query_one("#journal", DataTable).columns.values()]
+
+        async with self.page().run_test(size=(60, 30)) as pilot:
+            app = pilot.app
+            await self.settle(pilot)
+            await pilot.press("2")
+            await self.settle(pilot)
+            self.assertGreater(app.query_one("#journal", DataTable).row_count, 0)
+            self.assertEqual(columns(app), narrow)
+            await pilot.resize_terminal(120, 40)
+            await self.settle(pilot)
+            self.assertEqual(columns(app), wide)
+            await pilot.resize_terminal(60, 30)
+            await self.settle(pilot)
+            self.assertEqual(columns(app), narrow)
 
 
 if __name__ == "__main__":
