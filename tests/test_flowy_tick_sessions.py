@@ -57,6 +57,7 @@ class SessionBase(Fixture):
     running = tick_tests.TickTest.running
     stop_all = tick_tests.TickTest.stop_all
     events = tick_tests.TickTest.events
+    handled = tick_tests.TickTest.handled
 
     @classmethod
     def setUpClass(cls):

@@ -470,8 +470,8 @@ def wait_any(fdir, path, args):
     agterm = flowy_schedule_inputs.runtime(fdir) == "agterm"
     try:
         runner = flowy_schedule_inputs.runner(fdir)
-    except flowy_schedule_inputs.InputError:
-        runner = "model"  # a dep- need is then listed, never hidden
+    except flowy_schedule_inputs.InputError as e:
+        fail(str(e))
     seen = [None, None]  # when the listing was fetched, the listing
 
     def listing():  # agtermctl at most every 10 s, and only when an item depends on a session
