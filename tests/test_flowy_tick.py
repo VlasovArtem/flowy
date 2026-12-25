@@ -64,7 +64,7 @@ if step == "none":
 if step == "wait":
     end = time.monotonic() + 40
     while not (T / "release").exists() and time.monotonic() < end:
-        time.sleep(0.02)
+        time.sleep(0.005)
     if (T / "stop").exists():
         sys.exit(0)
     step = None
@@ -163,7 +163,7 @@ class TickTest(Fixture, unittest.TestCase):
                 log = self.task / ".run" / "tick.log"
                 self.fail(f"timed out waiting for {what}: {self.task_state()}\n"
                           f"{log.read_text()[-4000:] if log.exists() else ''}")
-            time.sleep(0.02)
+            time.sleep(0.005)
 
     def flow(self):
         return self.task_state()["flow"]
