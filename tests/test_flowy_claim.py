@@ -98,9 +98,11 @@ class ClaimTest(unittest.TestCase):
 
     def config(self, ws="ws", **cfg):
         """The fake flowy's answers for a workspace: runner, cap, runtime, gate."""
-        keys = {"runner": "planning.runner", "cap": "planning.max_parallel_tasks"}
-        (self.root / "cfg" / f"{ws}.json").write_text(
-            json.dumps({keys.get(k, k): v for k, v in cfg.items() if v is not None}))
+        keys = {"runner": "engine", "cap": "planning.max_parallel_tasks"}
+        answers = {keys.get(k, k): v for k, v in cfg.items() if v is not None}
+        if "engine" in answers:  # the old key too: readers still on it keep their other tests green
+            answers["planning.runner"] = answers["engine"]
+        (self.root / "cfg" / f"{ws}.json").write_text(json.dumps(answers))
 
     def feature(self, ws="ws", tasks=None, requests=(), stage="in-progress", needs=()):
         fdir = self.root / ws / "features" / "feat"
@@ -409,6 +411,9 @@ class ClaimTest(unittest.TestCase):
         r = self.cs("claim-refuse", "1", "why")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertEqual(self.raw(), before)
+        asked = [c for c in self.calls() if " ws " in c]
+        self.assertTrue(any(c.endswith("ws engine") for c in asked), asked)
+        self.assertFalse(any("ws planning.runner" in c for c in asked), asked)
 
     def test_non_canonical_task_key(self):
         self.put(tasks={"01": todo(runner="tick"), "2": todo()})
@@ -467,7 +472,7 @@ class ClaimTest(unittest.TestCase):
         out, err = proc.communicate(timeout=60)
         self.assertEqual(proc.returncode, 0, err)
         self.assertEqual(free, [True, True, True], "the state lock was held while flowy ran")
-        self.assertEqual(len(self.calls()), 3, self.calls())  # planning.runner, runtime, planning.max_parallel_tasks
+        self.assertEqual(len(self.calls()), 3, self.calls())  # engine, runtime, planning.max_parallel_tasks
         self.assertEqual([p["task"] for p in json.loads(out)], [1])
 
     def test_no_agtermctl_without_model_session(self):
@@ -557,7 +562,7 @@ class ClaimTest(unittest.TestCase):
         calls = self.calls()
         self.assertTrue(calls and all(c.split()[0] in ("alpha", "beta") for c in calls), calls)
         self.assertTrue(any(c.startswith("alpha ws planning.max_parallel_tasks") for c in calls), calls)
-        self.assertTrue(any(c.startswith("beta ws planning.runner") for c in calls), calls)
+        self.assertTrue(any(c.startswith(("beta ws engine", "beta ws planning.runner")) for c in calls), calls)  # key name: test_claim_refuse_uses_the_workspace_runner
 
 
 if __name__ == "__main__":

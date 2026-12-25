@@ -135,7 +135,8 @@ class FlowyAccountsTest(unittest.TestCase):
             config = workspace / "flowy.yaml"
             original = ('# keep this comment\nrepo: ~/service\ngit: {base: main, branch: "feature/{slug}"}\n'
                         "commands:\n  lint: make lint   # keep this too\n"
-                        "agents:\n  implementer: {provider: claude, model: sonnet, effort: high}\n")
+                        "agents:\n  implementer: {provider: claude, model: sonnet, effort: high}\n"
+                        "planning:\n  runner: tick\n")
             config.write_text(original)
             with (patch.object(setup, "HOME", home), patch.object(setup, "WSROOT", home),
                   patch.dict(os.environ, {"XDG_CONFIG_HOME": directory}),
@@ -152,6 +153,9 @@ class FlowyAccountsTest(unittest.TestCase):
                 self.assertIn("# keep this too", updated)
                 self.assertIn("effort: high", updated)
                 self.assertIn("agent_accounts:", updated)
+                self.assertRegex(updated, r"(?m)^engine: tick$")
+                self.assertNotIn("runner: tick", updated)
+                self.assertNotIn("planning:", updated)
                 request = types.SimpleNamespace(path=str(config))
                 with contextlib.redirect_stdout(io.StringIO()) as effective:
                     self.assertEqual(setup.cmd_workspace_accounts(request), 0)

@@ -268,19 +268,19 @@ class TickTest(Fixture, unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         return r
 
-    def configure(self, runner="tick", max_fixes=None, steps=("lint", "build", "unit")):
-        """A workspace with check commands, `planning.runner` (None: unset) and `tick.max_fixes` as yaml text."""
+    def configure(self, runner="tick", max_fixes=None, steps=("lint", "build", "unit"), legacy=False):
+        """A workspace with check commands, `engine` (None: unset; legacy: `planning.runner`) and `tick.max_fixes`."""
         self.write_config(extra_steps=[f"  {name}: 'true'" for name in steps])
         with open(self.ws_dir / "flowy.yaml", "a") as f:
             if runner is not None:
-                f.write(f"planning:\n  runner: {runner}\n")
+                f.write(f"planning:\n  runner: {runner}\n" if legacy else f"engine: {runner}\n")
             if max_fixes is not None:
                 f.write(f"tick:\n  max_fixes: {max_fixes}\n")
 
-    def todo(self, runner="tick", max_fixes=None, steps=("lint", "build", "unit")):
+    def todo(self, runner="tick", max_fixes=None, steps=("lint", "build", "unit"), legacy=False):
         """A fresh fixture whose task 3 was never started."""
         self.fresh()
-        self.configure(runner, max_fixes, steps)
+        self.configure(runner, max_fixes, steps, legacy=legacy)
         path = self.feature / "state.json"
         state = json.loads(path.read_text())
         for key in ("flow", "attempt", "handled", "runner", "plan_hash"):
@@ -336,7 +336,16 @@ class TickTest(Fixture, unittest.TestCase):
         for runner, named in ((None, "model"), ("model", "model"), ("bogus", "bogus")):
             with self.subTest(runner):
                 self.todo(runner)
-                self.refused_unchanged("--task", "3", says=("runner", named))
+                self.refused_unchanged("--task", "3", says=("engine",))
+
+    def test_legacy_planning_runner_starts_with_one_warning(self):
+        self.todo("tick", legacy=True)  # `planning:\n  runner: tick`, no top-level engine
+        self.behave(branch=["wait"])
+        r = self.tick("--task", "3")
+        self.until(lambda: len(self.claims()) == 1 and self.agents() == ["branch"], "the branch claim")
+        self.assertEqual(self.task_state()["runner"], "tick")
+        warning = "planning.runner is deprecated, use engine"
+        self.assertEqual(r.stderr.count(warning), 1, r.stderr)
 
     def test_start_records_runner_and_launches(self):
         self.todo()

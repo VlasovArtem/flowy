@@ -98,14 +98,19 @@ class DocsTest(unittest.TestCase):
     def test_tick_runner_documented(self):
         text = SKILL.read_text()
         step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]
-        for needle in ("planning.runner", "runner: tick", "flowy tick <feature> --task <n>",
+        for needle in ("engine", "flowy ws engine", "runner: tick", "flowy tick <feature> --task <n>",
                        "flowy tick <feature> --wait <n>", "runner=model"):
             self.assertIn(needle, step5)
         self.assertIn("flowy tick", RESUME.read_text())
 
-        paragraphs = [p for p in CONFIG_DOC.read_text().split("\n\n") if "planning.runner" in p]
-        self.assertTrue(paragraphs, "docs/config.md does not describe planning.runner")
+        paragraphs = [p for p in CONFIG_DOC.read_text().split("\n\n") if "`engine`" in p]
+        self.assertTrue(paragraphs, "docs/config.md does not describe engine")
         doc = "\n\n".join(paragraphs)
+        self.assertIn("planning.runner", doc)  # the note that maps the old name
+        self.assertIn("flowy ws engine", doc)
+        left = subprocess.run(["git", "grep", "-n", "planning.runner", "--", "bin", "tui", "skills"],
+                              cwd=ROOT, capture_output=True, text=True).stdout.splitlines()
+        self.assertEqual([l for l in left if not l.startswith("bin/flowy_config.py:")], [])
         self.assertIn("`tick`", doc)
         self.assertRegex(doc, r"[Dd]efault[^\n]{0,40}`model`|`model`[^\n]{0,40}default")
 
