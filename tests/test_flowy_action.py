@@ -246,7 +246,7 @@ class ActionTest(EventCase):
             if proc is not None and proc.poll() is not None and not check():
                 out, err = proc.communicate()
                 self.fail(f"launcher ended ({proc.returncode}) before {what}: {out} {err}")
-            time.sleep(0.005)
+            time.sleep(0.01)
         self.fail(f"timed out waiting for {what}")
 
     def record(self, name, proc=None):

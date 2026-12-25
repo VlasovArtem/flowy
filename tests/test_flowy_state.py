@@ -8,6 +8,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from importlib.machinery import SourceFileLoader
@@ -454,19 +455,24 @@ class StateTest(StateBase):
             procs = {v: subprocess.Popen([SCRIPT, str(self.dir), "task", "1", "stage=todo"], stdout=subprocess.PIPE,
                                          stderr=subprocess.PIPE, text=True, env={**e, "FLOWY_STATE_LOCK_TIMEOUT": v})
                      for v in ("nan", "-3")}  # both wait on the same held lock at once
-            outs = {}
+            outs, took = {}, {}
             try:
-                for v, p in procs.items():
+                def wait(v, p):
                     outs[v] = p.communicate(timeout=20) + (p.returncode,)
+                    took[v] = time.monotonic() - t0
+                ths = [threading.Thread(target=wait, args=(v, p)) for v, p in procs.items()]
+                for t in ths:
+                    t.start()
+                for t in ths:
+                    t.join()
             finally:
                 for p in procs.values():
                     if p.poll() is None:
                         p.kill()
-            elapsed = time.monotonic() - t0
         for v, (_out, err, code) in outs.items():
             self.assertEqual(code, 2, v)
             self.assertIn("flowy-state: lock busy", err)
-            self.assertGreater(elapsed, 3, v)
+            self.assertGreater(took[v], 3, v)
 
     def test_crlf_preserved(self):
         crlf = MD.replace("\n", "\r\n")
