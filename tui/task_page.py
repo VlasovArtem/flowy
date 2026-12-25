@@ -101,16 +101,45 @@ def default_opener(fdir, n, need_id):
 
 
 class AnswerDialog(ModalScreen):
-    """The answer form of a tick-scheduler question, over the page (stub: the code is not written yet)."""
+    """The answer form of a tick-scheduler question, over the page."""
+
+    DEFAULT_CSS = """
+    AnswerDialog { align: center middle; }
+    AnswerDialog > AnswerForm { width: 90%; max-width: 100; height: 90%; border: round $accent; background: $surface; }
+    """
 
     def __init__(self, st: dict, need: dict) -> None:
         super().__init__()
         self.st, self.need = st, need
 
+    def compose(self) -> ComposeResult:
+        yield AnswerForm(self.st, self.need, Text(f"{self.need['id']} · task {self.need.get('task', '')}"))
+
+    def on_mount(self) -> None:
+        for b in self.query("#jump"):
+            b.display = False
+        self.query_one(AnswerForm).focus_input()
+
+    def leave_form(self) -> None:
+        self.dismiss(None)
+
+    def action_jump(self) -> None:
+        pass
+
+    def on_answer_form_answered(self, event) -> None:
+        event.stop()
+        self.dismiss(event.text)
+
 
 def _workspace_repo(fdir) -> str:
-    """`github.repo` of the workspace flowy.yaml, "" when unknown (stub)."""
-    return ""
+    """`github.repo` of the workspace flowy.yaml, "" when unknown."""
+    cfg = pathlib.Path(fdir).resolve().parent.parent / "flowy.yaml"
+    try:
+        out = subprocess.run(["yq", "-r", '.github.repo // ""', str(cfg)], capture_output=True, text=True,
+                             timeout=5, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return out.stdout.strip() if out.returncode == 0 else ""
 
 
 class TaskPage(App):
@@ -124,6 +153,7 @@ class TaskPage(App):
         Binding("left", "move(-1)", "Previous stage", show=False, priority=True),
         Binding("right", "move(1)", "Next stage", show=False, priority=True),
         Binding("a", "open_need", "Open need", show=False, priority=True),
+        Binding("p", "open_pr", "PR", show=False, priority=True),
         Binding("l", "toggle_raw", "Raw log", show=False, priority=True),
         Binding("q", "quit", "Quit", show=False, priority=True)]
 
@@ -144,6 +174,13 @@ class TaskPage(App):
         self.stage_now = None  # the stage the page shows now
         self._plan_text = None
 
+    def check_action(self, action: str, parameters) -> bool | None:
+        """The page keys are priority bindings and reach through a modal: keep them out while one is open."""
+        if action in ("pin", "unpin", "move", "open_need", "open_pr", "toggle_raw", "quit") \
+                and isinstance(self.screen, ModalScreen):
+            return False
+        return True
+
     def compose(self) -> ComposeResult:
         yield TaskHeader({}, id="task-header")
         yield TaskDetails({}, id="task-details")
@@ -161,6 +198,7 @@ class TaskPage(App):
         yield Static("", id="facts-line")  # below the journal: the rows come first
         with Horizontal(id="hints"):
             yield HintLink("a answer", "open_need")
+            yield HintLink("p PR", "open_pr")
             yield HintLink("l raw log", "toggle_raw")
             yield HintLink("q quit", "quit")
 
@@ -226,10 +264,73 @@ class TaskPage(App):
         self._shown = None
         self.refresh_now()
 
+    def _state_for_answer(self, view) -> dict:
+        fdir = self.fdir.resolve()
+        return {**view.state, "_dir": fdir, "_ws": fdir.parent.parent.name, "feature": fdir.name}
+
     def action_open_need(self) -> None:
-        panel = tv.need_panel(tv.load(self.fdir, self.n))
-        if panel:
+        view = tv.load(self.fdir, self.n)
+        panel = tv.need_panel(view)
+        if not panel:
+            self.notify("no open need", markup=False)
+            return
+        need = tv.open_need(view)
+        if panel["id"].startswith(TICK_NEED) and need.get("poll"):
+            st = self._state_for_answer(view)
+            self.push_screen(AnswerDialog(st, need), callback=lambda text: text and self._answer(st, need, text))
+        else:
             self._open_need(panel["id"])
+
+    def _say(self, message: str, severity: str = "information") -> None:
+        try:
+            self.call_from_thread(self.notify, message, severity=severity, markup=False)
+        except Exception:  # noqa: BLE001 - the app is closing
+            pass
+
+    @work(thread=True, exclusive=False)
+    def _answer(self, st: dict, need: dict, text: str) -> None:
+        """Record the answer, then start the tick: only after the record was accepted."""
+        nid = need["id"]
+        try:
+            stored, error = record_answer(st, nid, text)
+        except Exception as e:  # noqa: BLE001
+            self._say(f"answer not recorded: {e}", "error")
+            return
+        if stored is None:
+            self._say(f"answer not recorded: {error}", "error")
+            return
+        try:
+            error = agterm.trigger_tick(st)
+        except Exception as e:  # noqa: BLE001
+            error = str(e)
+        if error:
+            self._say(f"{nid} recorded, tick not started: {error}", "warning")
+        else:
+            self._say(f"{nid} recorded")
+        try:
+            self.call_from_thread(self.refresh_now)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def action_open_pr(self) -> None:
+        self._open_pr()
+
+    @work(thread=True, exclusive=False)
+    def _open_pr(self) -> None:
+        try:
+            view = tv.load(self.fdir, self.n)
+            pr = view.task.get("pr")
+            if pr in (None, ""):
+                self._say("no PR yet", "warning")
+                return
+            repo = view.state.get("github_repo") or _workspace_repo(self.fdir)
+            url = board_links.pr_url(repo, pr)
+            if not url:
+                self._say(f"cannot open PR {pr}: no valid github_repo or PR number", "warning")
+            elif not board_links.open_url(url):
+                self._say(f"Could not open URL: {url}", "error")
+        except Exception as e:  # noqa: BLE001
+            self._say(f"PR not opened: {e}", "error")
 
     @work(thread=True, exclusive=False)
     def _open_need(self, need_id: str) -> None:
@@ -335,7 +436,8 @@ class TaskPage(App):
             body.append(need["text"])
             for i, o in enumerate(need["options"], 1):
                 body.append(f"\n  {i}. {o}")
-            body.append("\n[a] open where it is answered", style="dim")
+            here = need["id"].startswith(TICK_NEED)
+            body.append("\n[a] answer here" if here else "\n[a] open where it is answered", style="dim")
             panel.update(body)
         panel.display = bool(need)
         line = "  ·  ".join(f"{k} {v}" for k, v in facts)

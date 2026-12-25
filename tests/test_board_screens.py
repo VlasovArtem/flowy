@@ -1599,6 +1599,8 @@ class ScreensTest(BoardCase):
                 calls.clear()
                 await pilot.press("escape")
                 await pilot.pause()
+                await pilot.press("escape")
+                await pilot.pause()
                 await open_feature(pilot, "empty")
                 pilot.app.clear_notifications()
                 await pilot.press("v")
@@ -2120,9 +2122,9 @@ class DesignTest(BoardCase):
                                 ("p", "plan"), ("s", "specs"), ("c", "cost"), ("i", "inbox"), ("t", "statistics"), ("R", "release"),
                                 ("x", "close"), ("u", "open link"), ("h", "released")],
             "FeatureScreen": [("⏎", "open task"), ("esc", "back"), ("j", "task session"), ("d", "diff"),
-                              ("u", "open link"), ("g", "refresh")],
+                              ("u", "open link"), ("v", "task page"), ("g", "refresh")],
             "TaskScreen": [("esc", "back"), ("j", "jump to session"), ("u", "open pr"), ("s", "start"), ("F", "fix pr comments"),
-                           ("x", "close task"), ("w", "clear worktree"), ("g", "refresh")],
+                           ("x", "close task"), ("w", "clear worktree"), ("v", "task page"), ("g", "refresh")],
             "InboxScreen": [("⏎", "answer / open review"), ("j", "jump to session"), ("esc", "back")],
         }
         spec = {"alpha": {"feat": {"tasks": {"1": {"stage": "todo"}}, "needs": [board_need()]}}}
