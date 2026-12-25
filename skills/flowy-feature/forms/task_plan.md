@@ -5,6 +5,8 @@ title: <summary>
 branch: <type>/<KEY or short-name>/<desc>
 base: <git.base> | <branch of task k>
 review: fast | standard | heavy
+red: none
+red_reason: <why>
 ---
 
 # Task <n>: <title>
@@ -21,6 +23,7 @@ One literal repo-relative file path per row, in backticks when it has a space; n
 
 ## Tests first
 Every AC of this task maps to at least one row (`flowy-analyze` checks it). Write these before the code; they must fail on assertions first.
+Refactor or perf task whose tests already pass: add a test that fails on the old behaviour, or put `red: none` and `red_reason: <why no test can fail first>` in the front matter (no red check; validate and CI still run). The two `red` lines in the front matter above are optional: delete them unless the task needs the exemption.
 Each row names one test: `module.Class.test_name` for Python, `pkg.TestName` or `pkg.TestName/sub` for Go, never a module, file or class (`flowy-analyze` refuses it).
 Kind: `unit` or `integration`, nothing else (`flowy-analyze` refuses any other Kind).
 Add as few tests as prove the ACs:

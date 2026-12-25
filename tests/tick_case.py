@@ -56,7 +56,7 @@ if step == "none":
 if step == "wait":
     end = time.monotonic() + 40
     while not ((T / ("release-" + n)).exists() or (T / "release").exists()) and time.monotonic() < end:
-        time.sleep(0.02)
+        time.sleep(0.005)
     if (T / "stop").exists():
         sys.exit(0)
     step = None

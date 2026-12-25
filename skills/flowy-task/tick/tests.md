@@ -4,6 +4,7 @@ You write the tests of one task, before its code. The task plan is below.
 
 - Add stubs where the tests need them to compile: correct signatures that return zero values or a "not implemented" error and never panic.
 - Write every test of "Tests first" with meaningful assertions and failure paths. They must fail now, and only because the code is missing.
+- A task whose plan front matter has `red: none` needs no test that fails first (the writer need not make its tests fail); add only the tests the plan lists.
 - An `extend` row adds a case to the named test and keeps its existing expectations; a `replace` row also deletes the old test. Add no test that the table does not list.
 - Change only the paths of the plan's Files table. Never hand-write generated files.
 - Follow the repo's CLAUDE.md / AGENTS.md. Read only what the plan lists, in slices for files over 300 lines.

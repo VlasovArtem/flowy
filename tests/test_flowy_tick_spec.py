@@ -98,13 +98,28 @@ class SpecTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.load_spec = staticmethod(load("flowy_action_spec_test", BIN / "flowy-action").load_spec)
+        # the engine copy is made once; each test takes a cheap copy (scripts are shared links, see helpers._link_script)
+        cls._engine = pathlib.Path(tempfile.mkdtemp(prefix="flowy-tickspec-engine-")).resolve()
+        cls.addClassCleanup(shutil.rmtree, cls._engine, ignore_errors=True)
+        for folder in ("bin", "adapters", "skills"):
+            copy_tree(ROOT / folder, cls._engine / folder)
+
+    @staticmethod
+    def _cheap_copy(src, dst):
+        if os.access(src, os.X_OK):
+            try:
+                os.link(src, dst)
+                return dst
+            except OSError:
+                pass
+        return shutil.copy2(src, dst)
 
     def setUp(self):
         base = pathlib.Path(tempfile.mkdtemp(prefix="flowy-tickspec-")).resolve()
         self.addCleanup(shutil.rmtree, base, ignore_errors=True)
         self.fh = base / "engine"
         for folder in ("bin", "adapters", "skills"):
-            copy_tree(ROOT / folder, self.fh / folder)
+            shutil.copytree(self._engine / folder, self.fh / folder, symlinks=True, copy_function=self._cheap_copy)
         self.repo = base / "repo"
         self.worktree = base / "worktree"
         self.repo.mkdir()

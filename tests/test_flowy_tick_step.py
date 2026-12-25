@@ -768,6 +768,30 @@ class StepTest(Fixture, unittest.TestCase):
         for expected in ("build", "undefined", "log /p/red.log"):
             self.assertIn(expected, reason)
 
+    def test_red_exempt(self):
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        self.script(red=("RED-INVALID build\nbuild: app.py:3 undefined", 1))
+        exempt = PLAN.replace("type: feat\n", 'type: feat\nred: none\nred_reason: "refactor: tests already pass"\n')
+        with self.subTest("none with a reason is exempt"):
+            self.plan_file.write_text(exempt)
+            self.assertEqual(self.result("red"), ("red-ok", {}))
+            self.assertEqual(self.calls("red"), [])
+        for label, plan in (("empty reason", exempt.replace('red_reason: "refactor: tests already pass"', "red_reason:")),
+                            ("absent reason", exempt.replace('red_reason: "refactor: tests already pass"\n', "")),
+                            ("None", exempt.replace("red: none", "red: None"))):
+            with self.subTest(label):
+                self.plan_file.write_text(plan)
+                self.assertEqual(self.result("red")[0], "red-invalid")
+                self.assertTrue(self.calls("red"))
+
+    def test_frontmatter_reason_with_punctuation(self):
+        plan = PLAN.replace("type: feat\n", "type: feat\nred: none\nred_reason: \"perf: keep 'a' # and x\"\n")
+        front = flowy_tick_report.frontmatter(plan)
+        self.assertEqual(front["red_reason"], "perf: keep 'a' # and x")
+        self.assertEqual(front["red"], "none")
+
     def test_red_reports_missing_names(self):
         self.make_worktree()
         with self.subTest("a planned test is not in the source"):
@@ -799,6 +823,52 @@ class StepTest(Fixture, unittest.TestCase):
             self.assertEqual(kind, "red-invalid")
             self.assertNotIn("missing", data)
             self.assertEqual(len(self.calls("red")), 2)
+
+    def test_red_reports_passing_names(self):
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        with self.subTest("every invalid line is a passes line"):
+            self.script(red=(f"RED-INVALID passes {TEST_ONE}\npasses {TEST_ONE}\npasses {TEST_TWO}\nlog /p/red.log", 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertEqual(data.get("passing"), [TEST_ONE, TEST_TWO])
+            self.assertNotIn("missing", data)
+        with self.subTest("another verdict: no passing"):
+            self.script(red=(f"RED-INVALID build\nbuild: app.py:3 undefined\npasses {TEST_ONE}\nlog /p/red.log", 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertNotIn("passing", data)
+        with self.subTest("capped at 50 names of 150 characters"):
+            names = [f"{TEST_TWO}_{i:03d}_" + "x" * 200 for i in range(55)]
+            out = "RED-INVALID passes " + names[0] + "\n" + "\n".join(f"passes {n}" for n in names)
+            self.script(red=(out, 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertEqual(len(data.get("passing", [])), 50)
+            self.assertTrue(all(1 <= len(n) <= 150 for n in data.get("passing", [])))
+
+    def test_red_passing_names_fit_the_result_non_ascii(self):
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        names = [f"{TEST_TWO}_{i:03d}_" + "é" * 130 for i in range(50)]
+        out = "RED-INVALID passes " + names[0] + "\n" + "\n".join(f"passes {n}" for n in names)
+        self.script(red=(out, 1))
+        kind, data = self.result("red")
+        self.assertEqual(kind, "red-invalid")
+        self.assertLess(self.result_file.stat().st_size, flowy_actions.MAX_RESULT)
+        self.assertGreater(len(data["passing"]), 0)
+
+    def test_red_truncated_report_has_no_passing(self):
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        out = f"RED-INVALID passes {TEST_ONE}\n" + "\n".join(f"passes {TEST_ONE}_{i}" for i in range(60))
+        self.script(red=(out, 1))
+        kind, data = self.result("red")
+        self.assertEqual(kind, "red-invalid")
+        self.assertNotIn("passing", data)
 
     def test_long_missing_names_fit_the_result(self):
         self.make_worktree()

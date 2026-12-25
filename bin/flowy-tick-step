@@ -22,6 +22,7 @@ LEFT_COUNT = 50
 LEFT_BYTES = 8000  # as JSON; a result over 16 KB is refused
 MISSING_COUNT = 50
 MISSING_LENGTH = 150
+PRINTED_DETAILS = 60  # flowy-task-step red prints at most this many detail lines
 MISSING_BYTES = 15000  # reason and data.missing as JSON, leaving room for the envelope
 _CONTROL = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|[\x00-\x1f\x7f-\x9f]")
 _PYTHON_TEST = re.compile(r"^((?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*)\.[A-Z]\w*\.(test\w*)$")
@@ -67,16 +68,26 @@ def clean(value):
     return value
 
 
-def red_invalid(reason, names):
+def red_invalid(reason, names, passing=()):
     """The red-invalid result; `names` are the planned tests not found in the source or not reported by the run."""
-    kept, size = [], len(json.dumps(one_line(reason)[:flowy_events.MAX_TEXT]))
-    for name in list(dict.fromkeys(names))[:MISSING_COUNT]:
-        name = one_line(name)[:MISSING_LENGTH]
-        size += len(json.dumps(name)) + 2
-        if size > MISSING_BYTES:
-            break
-        kept.append(name)
-    return "red-invalid", {"reason": reason, **({"missing": kept} if kept else {})}
+    size = len(json.dumps(one_line(reason)[:flowy_events.MAX_TEXT]))
+
+    def fit(candidates):  # one budget for missing and passing: the bytes as write_result escapes them
+        nonlocal size
+        kept = []
+        for name in list(dict.fromkeys(one_line(n)[:MISSING_LENGTH] for n in candidates))[:MISSING_COUNT]:
+            if not name:
+                continue
+            size += len(json.dumps(name)) + 2
+            if size > MISSING_BYTES:
+                break
+            kept.append(name)
+        return kept
+
+    kept = fit(names)
+    clipped = fit(passing)
+    return "red-invalid", {"reason": reason, **({"missing": kept} if kept else {}),
+                           **({"passing": clipped} if clipped else {})}
 
 
 def left_over(lines):
@@ -293,12 +304,15 @@ class Step:
         return "branch-ready", {}
 
     def red(self):
+        if self.front.get("red") == "none" and (self.front.get("red_reason") or "").strip():
+            return "red-ok", {}
         planned = {kind: flowy_red.planned_tests(self.plan, kind) for kind in ("unit", "integration")}
         missing = [name for names in planned.values() for name in names if not self.present(name)]
         if missing:
             return red_invalid("missing tests: " + ", ".join(missing), missing)
         invalid, unjudged = [], []
         absent, only_missing = [], True
+        passing, only_passing = [], True
         for kind in [k for k, names in planned.items() if names] or ["unit"]:
             rust, other, unresolved = set(), set(), False
             for name in planned[kind]:
@@ -328,12 +342,15 @@ class Step:
                 invalid.append(" ".join(filter(None, (detail, log, more))))
                 only_missing = only_missing and detail.startswith("missing ")
                 absent += [l[len("missing "):] for l in lines[1:] if l.startswith("missing ")]
+                rest = [l for l in lines[1:] if not l.startswith("log ")]
+                only_passing = only_passing and len(rest) < PRINTED_DETAILS and detail.startswith("passes ") and all(l.startswith("passes ") for l in rest)
+                passing += [l[len("passes "):] for l in [detail, *rest] if l.startswith("passes ")]
             elif verdict == flowy_red.UNJUDGED:
                 unjudged.append(f"{detail} {log}")
             elif verdict != flowy_red.OK:
                 raise failure("flowy-task-step red", r)
         if invalid:
-            return red_invalid("; ".join(invalid), absent if only_missing else [])
+            return red_invalid("; ".join(invalid), absent if only_missing else [], passing if only_passing else [])
         if unjudged:
             return "red-unjudged", {"text": "; ".join(unjudged)}
         return "red-ok", {}
