@@ -19,6 +19,7 @@ Checks:
     class, file or folder
   - for the same tasks: the Kind of each "Tests first" row is unit or integration (red runs any other Kind as a unit test)
   - for the same tasks: the file of each "Tests first" test is in "Files"
+  - for open tasks: at most limits.new_tests_per_task rows in "Tests first" (FAIL; WARN with a "Test budget reason:" line)
   - for open tasks: the analyze.rules of the workspace flowy.yaml (<ws>/features/<feature> -> <ws>/flowy.yaml): a matching row needs its companion row; WARN, or FAIL with level: fail
 """
 import fnmatch
@@ -33,6 +34,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from flowy_links import YamlLoadError, load_yaml_json, resolve_linked_workspaces  # noqa: E402
 from flowy_red import planned_tests  # noqa: E402
 from flowy_scope import parse_scope, section, table  # noqa: E402
+import flowy_config  # noqa: E402
 import flowy_wscmds  # noqa: E402
 
 AC = re.compile(r"\bAC-\d+\b")
@@ -84,6 +86,35 @@ def git_base_of(path):
         return "main"
     base = git.get("base") if isinstance(git, dict) else None
     return base if isinstance(base, str) and base else "main"
+
+
+LIMIT_KEYS = ("limits.new_tests_per_task", "limits.slow_tests_per_task")
+PLACEHOLDER_REASONS = {"", "-", "n/a", "na", "none", "<why>"}
+BUDGET_REASON = re.compile(r"(?mi)^[ \t]*Test budget reason:[ \t]*(.*?)[ \t]*$")
+
+
+def read_limits(feat):
+    """(limits, errors): the limits.* values for the feature's workspace; a config error uses the default."""
+    ws_yaml = workspace_yaml(feat)
+    ws_dir = ws_yaml.parent if ws_yaml else None
+    limits, errors = {}, []
+    for key in LIMIT_KEYS:
+        try:
+            limits[key] = flowy_config.get(key, ws_dir)
+        except flowy_config.ConfigError as err:
+            errors.append(str(err))
+            limits[key] = flowy_config.KEYS[key].default
+    return limits, list(dict.fromkeys(errors))
+
+
+def budget_reason(text):
+    """(found, reason) of the 'Test budget reason:' line of a task plan."""
+    m = BUDGET_REASON.search(text)
+    return (True, m.group(1)) if m else (False, "")
+
+
+def valid_reason(reason):
+    return reason.replace("`", "").strip().lower() not in PLACEHOLDER_REASONS
 
 
 def load_rules(path):
@@ -380,6 +411,9 @@ def main():
 
     rules, rule_errors = load_rules(workspace_yaml(feat))
     git_base = git_base_of(workspace_yaml(feat))
+    limits, limit_errors = read_limits(feat)
+    for e in limit_errors:
+        fail(f"flowy config: {e}")
     for e in rule_errors:
         fail(f"flowy.yaml {e}" if e.startswith("analyze") else e)
     ws_yaml = workspace_yaml(feat)
@@ -433,6 +467,16 @@ def main():
                     test = cells[2].replace("`", "").strip() if len(cells) > 2 else ""
                     fail(f"task {n}: 'Tests first' row {cells[0]} ({test}) has Kind '{kind}'; "
                          "only unit or integration is allowed")
+            count = len(table(section(text, "Tests first")))
+            lim = limits["limits.new_tests_per_task"]
+            if count > lim:
+                base_msg = f"task {n}: {count} tests in 'Tests first' (limits.new_tests_per_task {lim})"
+                found, reason = budget_reason(text)
+                if found and valid_reason(reason):
+                    warn(base_msg + f"; reason: {reason}")
+                else:
+                    fail(base_msg + "; write fewer tests or add a 'Test budget reason:' line"
+                         + (f"; the reason '{reason}' is a placeholder" if found else ""))
             for name in dict.fromkeys(planned_tests(text, "unit") + planned_tests(text, "integration")):
                 if names_no_test(name, rows, root):
                     fail(f"task {n}: 'Tests first' row names no single test: {name}; name one test: "

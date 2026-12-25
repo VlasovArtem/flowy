@@ -124,6 +124,20 @@ class MergeTest(Base):
             with self.subTest(key=key), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(flowy_config.ConfigError):
                     flowy_config.get(key, self.ws)
+        for key in ("new_tests_per_task", "slow_tests_per_task"):
+            for raw in (("0", "-1", '"3"', "1.5", "true") if key == "new_tests_per_task" else ("0",)):
+                with self.subTest(key=key, value=raw):
+                    self.assertIn(f"limits.{key}", flowy_config.KEYS)
+                    self.ws_yaml(f"limits:\n  {key}: {raw}\n")
+                    with self.assertRaises(flowy_config.ConfigError) as cm:
+                        flowy_config.get(f"limits.{key}", self.ws)
+                    self.assertIn(f"limits.{key}", str(cm.exception))
+        with self.subTest("limits defaults"):
+            self.ws_yaml("repo: /x\n")
+            self.assertIn("limits.new_tests_per_task", flowy_config.KEYS)
+            self.assertIn("limits.slow_tests_per_task", flowy_config.KEYS)
+            self.assertEqual(flowy_config.get("limits.new_tests_per_task", self.ws), 12)
+            self.assertEqual(flowy_config.get("limits.slow_tests_per_task", self.ws), 2)
         with self.subTest("null is unset"):
             self.ws_yaml("tick:\n  max_fixes: null\n")
             self.assertEqual(flowy_config.get("tick.max_fixes", self.ws), 3)
@@ -133,6 +147,17 @@ class MergeTest(Base):
             tag = subprocess.run(["yq", "-r", ".cleanup.auto | tag", str(path)], capture_output=True, text=True)
             self.assertEqual(tag.stdout.strip(), "!!bool")
             self.assertIs(flowy_config.get("cleanup.auto", self.ws), True)
+
+    def test_every_key_is_in_the_docs_table(self):
+        text = (pathlib.Path(__file__).resolve().parent.parent / "docs" / "config.md").read_text()
+        section = text.split("## Global settings and `flowy config`", 1)[1].split("\n## ", 1)[0]
+        keys = set()
+        for line in section.splitlines():
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if line.startswith("|") and cells and cells[0].startswith("`") and cells[0].endswith("`"):
+                keys.add(cells[0].strip("`"))
+        self.assertLessEqual({"limits.new_tests_per_task", "limits.slow_tests_per_task"}, keys)
+        self.assertEqual(keys, set(flowy_config.KEYS))
 
 
 @unittest.skipUnless(HAS_YQ, "yq is required")
@@ -318,6 +343,11 @@ class CliTest(Base):
         self.assertEqual((code, out.strip()), (0, "5"), err)
         code, out, err = self.flowy("ws", "engine")
         self.assertEqual((code, out.strip()), (0, "model"), err)
+        write(self.xdg, "flowy/config.yaml", "tick:\n  max_fixes: 5\nlimits:\n  new_tests_per_task: 2\n")
+        for key, want in (("limits.new_tests_per_task", "2"), ("limits.slow_tests_per_task", "2")):
+            with self.subTest(key):
+                code, out, err = self.flowy("ws", key)
+                self.assertEqual((code, out.strip()), (0, want), err)
         code, out, err = self.flowy("ws", "planning.rounds")
         self.assertNotEqual(code, 0)
         self.assertEqual(out.strip(), "")
