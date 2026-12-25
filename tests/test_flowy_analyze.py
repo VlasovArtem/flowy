@@ -32,10 +32,10 @@ x; ACs covered: AC-1, AC-2
 |---|---|---|
 | `src/a.py` | changed | x |
 ## Tests first
-| # | AC | Test | Kind | Scenario | Expected |
-|---|---|---|---|---|---|
-| 1 | AC-1 | tests.test_a.T.test_one | unit | s | e |
-| 2 | AC-2 | tests.test_a.T.test_two | unit | s | e |
+| # | AC | Test | Kind | Scenario | Expected | Action | Cost |
+|---|---|---|---|---|---|---|---|
+| 1 | AC-1 | tests.test_a.T.test_one | unit | s | e | new: x | unit |
+| 2 | AC-2 | tests.test_a.T.test_two | unit | s | e | new: x | unit |
 """
 FILES = """## Files
 | File | New / changed | What |
@@ -78,8 +78,8 @@ class FlowyAnalyzeTest(unittest.TestCase):
 
     def task_with_rows(self, n, extra=""):
         head = TASK.split("## Tests first")[0]
-        rows = "".join(f"| {k} | AC-{1 + k % 2} | tests.test_a.T.test_{k} | unit | s | e |\n" for k in range(1, n + 1))
-        return (head + "## Tests first\n| # | AC | Test | Kind | Scenario | Expected |\n|---|---|---|---|---|---|\n"
+        rows = "".join(f"| {k} | AC-{1 + k % 2} | tests.test_a.T.test_{k} | unit | s | e | new: x | unit |\n" for k in range(1, n + 1))
+        return (head + "## Tests first\n| # | AC | Test | Kind | Scenario | Expected | Action | Cost |\n|---|---|---|---|---|---|---|---|\n"
                 + rows + extra)
 
     def analyze_isolated(self, feat, xdg):
@@ -198,7 +198,7 @@ RAISED: two paths
         write(self.feat, "1_plan.md", PLAN.replace("| 1 | one | - |", "| 1 | one | 9 |"))
         write(self.feat, "tasks/1/0_plan.md",
               TASK.replace("`src/a.py` | changed", "`src/missing.py` | changed")
-                  .replace("| 2 | AC-2 | tests.test_a.T.test_two | unit | s | e |\n", ""))
+                  .replace(FlowyAnalyzeTest.ROW2 + "\n", ""))
         rc, out = self.analyze()
         self.assertEqual(rc, 1)
         for expected in ("1_plan.md: AC-3 missing from the AC coverage table",
@@ -496,8 +496,9 @@ RAISED: two paths
                 else:
                     self.assertEqual((rc, failed), (0, []), out)
 
-    ROW1 = "| 1 | AC-1 | tests.test_a.T.test_one | unit | s | e |"
-    ROW2 = "| 2 | AC-2 | tests.test_a.T.test_two | unit | s | e |"
+    ROW1 = "| 1 | AC-1 | tests.test_a.T.test_one | unit | s | e | new: x | unit |"
+    ROW2 = "| 2 | AC-2 | tests.test_a.T.test_two | unit | s | e | new: x | unit |"
+    OLD_HEAD = "| # | AC | Test | Kind | Scenario | Expected | Action | Cost |\n|---|---|---|---|---|---|---|---|"
 
     @staticmethod
     def kind_line(row, test, kind):
@@ -508,25 +509,29 @@ RAISED: two paths
         return [x for x in out if x.startswith("FAIL task ")]
 
     def test_refuses_tests_first_kinds_other_than_unit_or_integration(self):
-        cases = [(k, f"| 1 | AC-1 | tests.test_a.T.test_one | {k} | s | e |")
+        cases = [(k, f"| 1 | AC-1 | tests.test_a.T.test_one | {k} | s | e | new: x | unit |")
                  for k in ("manual", "", "unit test", "integration-only", "unit, integration", "**unit**")]
         cases.append(("", "| 1 | AC-1 | tests.test_a.T.test_one |"))
         for kind, row in cases:
             with self.subTest(kind=kind, row=row):
                 (self.feat / "state.json").unlink(missing_ok=True)
-                write(self.feat, "tasks/1/0_plan.md", TASK.replace(self.ROW1, row))
+                task = TASK.replace(self.ROW1, row)
+                if row.count("|") < 8:
+                    task = task.replace(self.OLD_HEAD, "| # | AC | Test | Kind | Scenario | Expected |\n|---|---|---|---|---|---|")
+                    task = task.replace(self.ROW2, "| 2 | AC-2 | tests.test_a.T.test_two | unit | s | e |")
+                write(self.feat, "tasks/1/0_plan.md", task)
                 rc, out = self.analyze()
                 self.assertEqual(rc, 1, out)
                 self.assertEqual(self.fail_lines(out),
                                  [self.kind_line(1, "tests.test_a.T.test_one", kind)], out)
 
     def red_task(self, front="", actions=("new: x",)):
-        rows = "".join(f"| {i} | AC-{i} | tests.test_a.T.test_{n} | unit | s | e | {a} |\n"
+        rows = "".join(f"| {i} | AC-{i} | tests.test_a.T.test_{n} | unit | s | e | {a} | unit |\n"
                        for i, (n, a) in enumerate(zip(("one", "two"), actions), 1))
         text = TASK.replace("review: fast\n", "review: fast\n" + front)
         head = text.split("## Tests first")[0]
-        return (head + "## Tests first\n| # | AC | Test | Kind | Scenario | Expected | Action |\n"
-                "|---|---|---|---|---|---|---|\n" + rows)
+        return (head + "## Tests first\n| # | AC | Test | Kind | Scenario | Expected | Action | Cost |\n"
+                "|---|---|---|---|---|---|---|---|\n" + rows)
 
     def test_red_exemption_values(self):
         ok = "red: none\nred_reason: perf\n"
@@ -591,15 +596,15 @@ RAISED: two paths
                 self.assertEqual((rc, out), (0, ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"]))
 
     def test_reports_one_line_per_refused_kind(self):
-        task = TASK.replace(self.ROW1, self.ROW1.replace("| unit |", "| manual |")) \
-                   .replace(self.ROW2, self.ROW2.replace("| unit |", "| doc |"))
+        task = TASK.replace(self.ROW1, self.ROW1.replace("| unit |", "| manual |", 1)) \
+                   .replace(self.ROW2, self.ROW2.replace("| unit |", "| doc |", 1))
         write(self.feat, "tasks/1/0_plan.md", task)
         rc, out = self.analyze()
         self.assertEqual(rc, 1, out)
         self.assertEqual(self.fail_lines(out), [
             self.kind_line(1, "tests.test_a.T.test_one", "manual"),
             self.kind_line(2, "tests.test_a.T.test_two", "doc")], out)
-        task = TASK.replace("| # | AC | Test | Kind | Scenario | Expected |\n|---|---|---|---|---|---|",
+        task = TASK.replace(self.OLD_HEAD,
                             "| # | AC | Test |\n|---|---|---|") \
                    .replace(self.ROW1, "| 1 | AC-1 | tests.test_a.T.test_one |") \
                    .replace(self.ROW2, "| 2 | AC-2 | tests.test_a.T.test_two |")
@@ -611,7 +616,7 @@ RAISED: two paths
             self.kind_line(2, "tests.test_a.T.test_two", "")], out)
 
     def test_kind_of_finished_task_is_not_reported(self):
-        write(self.feat, "tasks/1/0_plan.md", TASK.replace(self.ROW1, self.ROW1.replace("| unit |", "| manual |")))
+        write(self.feat, "tasks/1/0_plan.md", TASK.replace(self.ROW1, self.ROW1.replace("| unit |", "| manual |", 1)))
         states = {s: {"tasks": {"1": {"stage": s}}} for s in ("merged", "released", "closed", "todo")}
         states["missing"] = {"tasks": {}}
         for name, state in states.items():
@@ -653,6 +658,77 @@ RAISED: two paths
         subprocess.run(["git", "add", "-f", "src/a.py"], cwd=self.repo, check=True)
         rc, out = self.analyze()
         self.assertEqual(rc, 0, out)
+
+    COST_HEAD = "| # | AC | Test | Kind | Scenario | Expected | Action | Cost |\n|---|---|---|---|---|---|---|---|"
+
+    def cost_task(self, c1="unit", c2="unit", extra="", third=None, head=None, rows=None):
+        r1 = f"| 1 | AC-1 | tests.test_a.T.test_one | unit | s | e | new: x | {c1} |"
+        r2 = f"| 2 | AC-2 | tests.test_a.T.test_two | unit | s | e | new: x | {c2} |"
+        text = TASK.replace(self.OLD_HEAD, head or self.COST_HEAD).replace(self.ROW1, rows[0] if rows else r1) \
+                   .replace(self.ROW2, (rows[1] if rows else r2) + ("\n" + third if third else ""))
+        return text + extra
+
+    def test_cost_column(self):
+        three = "| 3 | AC-1 | tests.test_a.T.test_three | unit | s | e | new: x | ui |"
+        slow = ("FAIL task 1: 3 ui/integration tests in 'Tests first' (limits.slow_tests_per_task 2); "
+                "write cheaper tests or add a 'Test budget reason:' line")
+        ok = ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"]
+        xdg = self.repo / "xdg"
+        cases = {
+            "a": (self.cost_task(), 0, lambda out: self.assertEqual(out, ok)),
+            "b": (self.cost_task("`UI`", "integration"), 0, lambda out: self.assertEqual(out, ok)),
+            "c": (self.cost_task("ui", "integration", third=three), 1, lambda out: self.assertIn(slow, out)),
+            "d": (self.cost_task("ui", "integration", third=three, extra="Test budget reason: one UI flow per screen\n"), 0,
+                  lambda out: self.assertIn("WARN task 1: 3 ui/integration tests in 'Tests first' (limits.slow_tests_per_task 2); "
+                                            "reason: one UI flow per screen", out)),
+            "e": (self.cost_task("ui", "integration", third=three, extra="Test budget reason: n/a\n"), 1,
+                  lambda out: self.assertIn(slow + "; the reason 'n/a' is a placeholder", out)),
+            "f": (self.cost_task("slow"), 1, lambda out: self.assertIn(
+                "FAIL task 1: 'Tests first' row 1 (tests.test_a.T.test_one) has Cost 'slow'; "
+                "only unit, integration or ui is allowed", out)),
+            "g": (self.cost_task("unit", ""), 1, lambda out: self.assertIn(
+                "FAIL task 1: 'Tests first' row 2 (tests.test_a.T.test_two) has Cost ''; "
+                "only unit, integration or ui is allowed", out)),
+            "j": (self.cost_task(rows=("| 1 | AC-1 | tests.test_a.T.test_one | unit | a\\|b | e\\|f | new: x | unit |",
+                                       "| 2 | AC-2 | tests.test_a.T.test_two | unit | s | e | new: x | unit |")), 0,
+                  lambda out: self.assertEqual(out, ok)),
+            "h": (self.cost_task(head="| # | AC | Test | Kind | Cost | Scenario | Expected | Action |\n|---|---|---|---|---|---|---|---|",
+                                 rows=("| 1 | AC-1 | tests.test_a.T.test_one | unit | ui | s | e | new: x |",
+                                       "| 2 | AC-2 | tests.test_a.T.test_two | unit | unit | s | e | new: x |")), 0,
+                  lambda out: self.assertEqual(out, ok)),
+        }
+        for tag, (task, rc_want, check) in cases.items():
+            with self.subTest(tag):
+                (self.feat / "state.json").unlink(missing_ok=True)
+                write(self.feat, "tasks/1/0_plan.md", task)
+                rc, out, err = self.analyze_isolated(self.feat, xdg)
+                self.assertEqual(rc, rc_want, out)
+                check(out)
+        with self.subTest("i"):
+            write(self.feat, "tasks/1/0_plan.md", self.cost_task("slow"))
+            write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": "merged"}}}))
+            rc, out, err = self.analyze_isolated(self.feat, xdg)
+            self.assertFalse([x for x in out if "Cost" in x], out)
+
+    def test_plan_without_cost_column_only_warns(self):
+        warn = ("WARN task 1: 'Tests first' has no Cost column (unit, integration or ui); "
+                "the slow-test budget is not checked")
+        old = TASK.replace(self.OLD_HEAD, "| # | AC | Test | Kind | Scenario | Expected |\n|---|---|---|---|---|---|") \
+                  .replace(self.ROW1, "| 1 | AC-1 | tests.test_a.T.test_one | unit | s | e |") \
+                  .replace(self.ROW2, "| 2 | AC-2 | tests.test_a.T.test_two | unit | s | e |")
+        red = self.red_task("", ("new: a", "new: b")).replace(" | Cost |", " |").replace("|---|---|---|---|---|---|---|---|", "|---|---|---|---|---|---|---|") \
+                  .replace("| unit |\n", "\n").replace("e | new: a | unit", "e | new: a |").replace("e | new: b | unit", "e | new: b |")
+        for label, task in (("default", old), ("action", red)):
+            with self.subTest(label):
+                write(self.feat, "tasks/1/0_plan.md", task)
+                rc, out = self.analyze()
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(out, [warn, "PASS analyze: 2 ACs, 1 tasks, 0 fail, 1 warn"])
+        with self.subTest("manual kind"):
+            write(self.feat, "tasks/1/0_plan.md", old.replace("test_one | unit |", "test_one | manual |"))
+            rc, out = self.analyze()
+            self.assertEqual(rc, 1, out)
+            self.assertEqual(self.fail_lines(out), [self.kind_line(1, "tests.test_a.T.test_one", "manual")], out)
 
 
 if __name__ == "__main__":

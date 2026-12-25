@@ -30,8 +30,12 @@ Add as few tests as prove the ACs:
 - Action: `extend` (a new case in the existing test the row names), `new: <why no existing test fits>` or `replace: <old test>` (deleted in this task; list its file under Files). Look for an existing test first.
 - Level: call the function directly by default, with table cases or subtests for variants of one rule. At most two rows per task run the whole program (a CLI process, a container, a full UI); for more, say why in Scenario.
 - No row that only checks the wording of a document. Text that a program or an agent depends on (a command, a message name) may be checked.
-| # | AC | Test (package.Name/sub) | Kind | Scenario | Expected | Action |
-|---|---|---|---|---|---|---|
+- Cost: `unit` (a function call, no process or UI), `integration` (a subprocess, git repo, tick spawn or several modules) or `ui` (the board app or another full UI). Pick the cheapest class that proves the AC: no board app or tick spawn where a pure function test does. `flowy-analyze` FAILs more than `limits.slow_tests_per_task` (default 2) ui and integration rows together, and more than `limits.new_tests_per_task` (default 12) rows.
+- Reuse fixtures and helpers (`tests/helpers.py`, `tests/board_case.py`, the class's `setUp`/`setUpClass`) instead of building new ones.
+- Extend an existing test file before adding a new one.
+- Over a limit on purpose: add a line `Test budget reason: <why>` under the table (non-empty; `-` or `n/a` does not count).
+| # | AC | Test (package.Name/sub) | Kind | Scenario | Expected | Action | Cost |
+|---|---|---|---|---|---|---|---|
 
 Stubs needed so the tests compile: <signatures>
 
