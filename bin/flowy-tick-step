@@ -293,6 +293,8 @@ class Step:
         return "branch-ready", {}
 
     def red(self):
+        if self.front.get("red") == "none" and self.front.get("red_reason"):
+            return "red-ok", {}
         planned = {kind: flowy_red.planned_tests(self.plan, kind) for kind in ("unit", "integration")}
         missing = [name for names in planned.values() for name in names if not self.present(name)]
         if missing:
