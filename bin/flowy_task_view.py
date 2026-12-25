@@ -160,7 +160,7 @@ def cost(view):
         total = float(_cost_module().summarize(view.task_dir)["total"])
     except Exception:  # a cost that cannot be read is shown as a dash, never raised
         return PLACEHOLDER
-    tin = tout = 0
+    tin = tout = usable = 0
     unpriced = False
     for path in files:
         rec = _read_json(path)
@@ -168,9 +168,13 @@ def cost(view):
             continue
         try:
             _, i, o, u = _rec_cost(rec)
-        except (TypeError, ValueError, AttributeError, KeyError):
+        except (TypeError, ValueError, AttributeError, KeyError, OverflowError):
+            approx = True  # a file with no usable numbers is skipped, the total is partial
             continue
+        usable += 1
         tin, tout, unpriced = tin + i, tout + o, unpriced or u
+    if not usable:
+        return PLACEHOLDER
     return f"{'~' if approx else ''}{_cost_text(total, tin, tout, unpriced)}"
 
 
@@ -338,13 +342,12 @@ def elapsed(view):
     ends = finished(view) or view.task.get("stage") == "closed"
     first = [a.started for a in actions(view) if a.started > 0] if finished(view) else []
     try:
-        if first:  # a finished task counts from the first start of any attempt
-            start = min(first)
-        elif isinstance(started, (int, float)):
-            start = float(started)
-        else:
-            start = datetime.datetime.fromisoformat(str(started)).timestamp()
+        start = float(started) if isinstance(started, (int, float)) else datetime.datetime.fromisoformat(str(started)).timestamp()
     except (TypeError, ValueError, OverflowError, OSError):
+        start = None
+    if first:  # a finished task counts from the first start of any attempt, or the run start when earlier
+        start = min(first) if start is None else min(start, min(first))
+    if start is None:
         return PLACEHOLDER
     now = time.time()
     if ends:  # the clock stops at the end of the task
@@ -554,25 +557,35 @@ def _count(m, key):
     return v
 
 
+def _has_number(m, keys):
+    return any(type(m.get(k)) is int for k in keys)
+
+
 def _rec_cost(rec):
     """(usd, input tokens, output tokens, unpriced) of one cost file; tokens count only the models without a price."""
     models = rec.get("models")
     if not isinstance(models, dict):
         return float(rec["usd"]), 0, 0, False
-    usd, tin, tout, unpriced = 0.0, 0, 0, False
+    usd, tin, tout, unpriced, usable = 0.0, 0, 0, False, False
     for m in models.values():
-        if "usd" in m and m["usd"] is None:
+        if not isinstance(m, dict):
+            raise ValueError("model is not an object")
+        if m.get("usd") is None:
             unpriced = True
             tin += sum(_count(m, k) for k in COST_TOKENS)
             tout += _count(m, "output")
+            usable = usable or _has_number(m, COST_TOKENS + ("output",))
         else:
-            usd += float(m.get("usd", 0))
+            usd += float(m["usd"])
+            usable = True
+    if not usable:
+        raise ValueError("no usable numbers")
     return usd, tin, tout, unpriced
 
 
 def _tokens(n):
     """A token count: as is under 1000, else `<n>k` rounded half up."""
-    return str(n) if n < 1000 else f"{int(n / 1000 + 0.5)}k"
+    return str(n) if n < 1000 else f"{(n + 500) // 1000}k"
 
 
 def _cost_text(usd, tin, tout, unpriced):
@@ -603,7 +616,7 @@ def _action_cost(view, a):
             continue
         try:
             usd, i, o, u = _rec_cost(rec)
-        except (TypeError, ValueError, AttributeError, KeyError):
+        except (TypeError, ValueError, AttributeError, KeyError, OverflowError):
             return PLACEHOLDER
         total, tin, tout, unpriced, found = total + usd, tin + i, tout + o, unpriced or u, True
     return _cost_text(total, tin, tout, unpriced) if found else PLACEHOLDER
@@ -804,6 +817,33 @@ def _stage_facts(view, stage):
     return []
 
 
+def _sections(text):
+    """(head lines, [(title line, lines)]) of a --once text split at its `== stage ==` lines."""
+    head, parts = [], []
+    for line in text.splitlines():
+        if line.startswith("== ") and line.endswith(" =="):
+            parts.append((line, []))
+        elif parts:
+            parts[-1][1].append(line)
+        else:
+            head.append(line)
+    return head, parts
+
+
+def _finished_page(view, fdir, n, lines, raw, snap):
+    """A finished task over its stored page: the stored journal, the current header and the finished facts."""
+    live = once_text(fdir, n, lines, raw, stored=False)
+    head, _ = _sections(live)
+    _, old = _sections(snap)
+    _, now = _sections(live)
+    merged = [p for p in now if p[0] in ("== merged ==", "== released ==")]
+    out = list(head)
+    for title, body in [p for p in old if p[0] not in ("== merged ==", "== released ==")] + merged:
+        out.append(title)
+        out.extend(body)
+    return "\n".join(out) + "\n"
+
+
 def once_text(fdir, n, lines=20, raw=True, stored=True):
     """The `--once` text. `stored`: with no live stage log, the page the tick pass stored at PR review (AC-39)."""
     view = load(fdir, n)
@@ -811,9 +851,11 @@ def once_text(fdir, n, lines=20, raw=True, stored=True):
         page = view.fdir / "tasks" / str(n) / ".run" / "page.txt"
         if page.is_file() and not any(a.log.is_file() for a in actions(view)):
             try:
-                return page.read_text(encoding="utf-8", errors="replace")
+                snap = page.read_text(encoding="utf-8", errors="replace")
             except OSError:
-                pass
+                snap = None
+            if snap is not None:
+                return _finished_page(view, fdir, n, lines, raw, snap) if finished(view) else snap
     h = header(view)
     shown = dict(h)
     if h["attempt"] != PLACEHOLDER:
