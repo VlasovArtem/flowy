@@ -67,7 +67,7 @@ def clean(value):
     return value
 
 
-def red_invalid(reason, names):
+def red_invalid(reason, names, passing=()):
     """The red-invalid result; `names` are the planned tests not found in the source or not reported by the run."""
     kept, size = [], len(json.dumps(one_line(reason)[:flowy_events.MAX_TEXT]))
     for name in list(dict.fromkeys(names))[:MISSING_COUNT]:
@@ -76,7 +76,12 @@ def red_invalid(reason, names):
         if size > MISSING_BYTES:
             break
         kept.append(name)
-    return "red-invalid", {"reason": reason, **({"missing": kept} if kept else {})}
+    clipped = []
+    for name in dict.fromkeys(one_line(n)[:MISSING_LENGTH] for n in passing):
+        if name and len(clipped) < MISSING_COUNT:
+            clipped.append(name)
+    return "red-invalid", {"reason": reason, **({"missing": kept} if kept else {}),
+                           **({"passing": clipped} if clipped else {})}
 
 
 def left_over(lines):
@@ -299,6 +304,7 @@ class Step:
             return red_invalid("missing tests: " + ", ".join(missing), missing)
         invalid, unjudged = [], []
         absent, only_missing = [], True
+        passing, only_passing = [], True
         for kind in [k for k, names in planned.items() if names] or ["unit"]:
             rust, other, unresolved = set(), set(), False
             for name in planned[kind]:
@@ -328,12 +334,15 @@ class Step:
                 invalid.append(" ".join(filter(None, (detail, log, more))))
                 only_missing = only_missing and detail.startswith("missing ")
                 absent += [l[len("missing "):] for l in lines[1:] if l.startswith("missing ")]
+                rest = [l for l in lines[1:] if not l.startswith("log ")]
+                only_passing = only_passing and detail.startswith("passes ") and all(l.startswith("passes ") for l in rest)
+                passing += [l[len("passes "):] for l in [detail, *rest] if l.startswith("passes ")]
             elif verdict == flowy_red.UNJUDGED:
                 unjudged.append(f"{detail} {log}")
             elif verdict != flowy_red.OK:
                 raise failure("flowy-task-step red", r)
         if invalid:
-            return red_invalid("; ".join(invalid), absent if only_missing else [])
+            return red_invalid("; ".join(invalid), absent if only_missing else [], passing if only_passing else [])
         if unjudged:
             return "red-unjudged", {"text": "; ".join(unjudged)}
         return "red-ok", {}
