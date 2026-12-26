@@ -200,6 +200,25 @@ class FlowyAnalyzeTest(unittest.TestCase):
         self.assertTrue([x for x in out if x.startswith("FAIL flowy.yaml:")], out)
         self.assertTrue([x for x in out if x.startswith("WARN workspace commands not checked: ")], out)
 
+    def test_warns_rows_no_red_run_can_judge(self):
+        prefix = "WARN task 1: red cannot judge rows"
+        cases = {
+            "no kind has json": ("unit: make test\n", True),
+            "unit has json": ("unit:\n    cmd: make test\n    json: make test-json\n", False),
+            "only integration has json": ("unit: make test\nintegration:\n    cmd: make it\n    json: make it-json\n", False),
+        }
+        for name, (cmds, warns) in cases.items():
+            with self.subTest(name):
+                feat = self.make_ws_commands(f"repo: {self.repo}\ncommands:\n  " + cmds.replace("\n", "\n  ").rstrip() + "\n")
+                rc, out = run("flowy-analyze", str(feat), cwd=self.repo)
+                self.assertEqual(rc, 0, out)
+                found = [x for x in out if x.startswith(prefix)]
+                if warns:
+                    self.assertEqual(len(found), 1, out)
+                    self.assertTrue(found[0].endswith("tests.test_a.T.test_one, tests.test_a.T.test_two"), found)
+                else:
+                    self.assertEqual(found, [], out)
+
     def test_new_plan_sections_pass(self):
         sections = """## Consumers
 | Changed item | Writers | Named readers (count) | Expected behaviour |
