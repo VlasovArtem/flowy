@@ -45,7 +45,7 @@ class SelectionTest(unittest.TestCase):
         unit = tuple("SendIfLiveTest.test_%d" % i for i in range(5))
         self.assertEqual(runner.suite_shard_count("test_board_actions", "unit", unit), 5)
         self.assertEqual(runner.suite_shard_count("test_board_actions", "integration", unit), 5)
-        self.assertEqual(runner.suite_shard_count("test_flowy_tick", "unit", unit), 20)
+        self.assertEqual(runner.suite_shard_count("test_flowy_tick", "unit", unit), 4)
 
     def test_named_target_accepts_module_package_and_path_forms(self):
         for name in ("test_flowy_schedule", "tests.test_flowy_schedule", "tests/test_flowy_schedule.py"):
