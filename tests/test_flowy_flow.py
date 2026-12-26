@@ -490,6 +490,15 @@ class FlowTest(unittest.TestCase):
         self.assertEqual((task["step"], task["reason"], task["open"], actions),
                          ("failed", "validation limit", [], []))
         self.assertEqual(task["fixes"], 3)
+        with self.subTest("gate failure of a check the config lacks is fixed and rechecked"):
+            gate = dict(gate, fixes=0)
+            task, actions = self.send(gate, "g0", "checks-failed", {"failed": ["integration"]}, "g10")
+            self.assertEqual((kinds(actions), task.get("extra_checks")), (["fix"], ["integration"]), task.get("reason"))
+            task, actions = self.fix_round(task, "g11")
+            self.assertIn("integration", [a.get("name") for a in actions])
+        with self.subTest("a gate failure of an unknown check still stops"):
+            task, actions = self.send(dict(gate, fixes=0), "g0", "checks-failed", {"failed": ["bogus"]}, "g12")
+            self.assertEqual((task["step"], actions), ("blocked", []))
         task, _ = self.fail_check(self.check_task(), "lint", "a: N", "g7")
         task, _ = self.fix_round(task, "g8")
         task, actions = self.fail_check(task, "lint", "b: N", "g9")

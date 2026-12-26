@@ -191,6 +191,9 @@ def resume(flow, before, attempt, event_id, config):
         raise ValueError("invalid task, event or config structure") from exc
 
 
+GATE_CHECKS = frozenset({"lint", "build", "unit", "integration"})
+
+
 def _advance(t, event, cfg):
     typ, data, aid = event["type"], event["data"], event["action"]
     step, pending = t["step"], t["open"]
@@ -222,7 +225,7 @@ def _advance(t, event, cfg):
         return emit(dict(kind=kind, **params))
 
     def validate():
-        return emit(*(dict(kind="check", name=n) for n in cfg["checks"]))
+        return emit(*(dict(kind="check", name=n) for n in [*cfg["checks"], *t.get("extra_checks", [])]))
 
     if event["v"] != "1.1" or any(t[k] != event[k] for k in ("feature", "task", "attempt")):
         return stop()
@@ -360,7 +363,12 @@ def _advance(t, event, cfg):
             _require(isinstance(generators, list) and all(map(_text, generators)))
             if generators and (kind != "gate" or not set(generators) <= set(failed)):
                 return stop()
-            if set(failed) - set(cfg["checks"]) - set(generators):
+            extra = set(failed) - set(cfg["checks"]) - set(generators)
+            if extra and kind == "gate" and extra <= GATE_CHECKS:
+                # the gate also requires a check the frozen config lacks (the workspace gained it after the flow
+                # started): run it from now on, so the fix is rechecked on it
+                t["extra_checks"] = sorted({*t.get("extra_checks", []), *extra})
+            elif extra:
                 return stop()
             if kind == "check" and failed != [action["name"]]:
                 return stop()
