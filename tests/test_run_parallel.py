@@ -240,8 +240,17 @@ class RunParallelTest(unittest.TestCase):
         self.assertEqual(started, expected, r.stdout)
         self.assertEqual(len(started), len(set(started)))
         self.assertNotIn(ranked[1], started)
-        files = [Path(s + ".py") for s in ("test_a", ranked[0], mod.EXCLUDED_SLOW[0])]
-        self.assertEqual([f.stem for f in mod.order_files(files)], [mod.EXCLUDED_SLOW[0], ranked[0], "test_a"])
+        files = [Path(s + ".py") for s in ("test_a", ranked[1], ranked[0])]
+        self.assertEqual([f.stem for f in mod.order_files(files)], [ranked[0], ranked[1], "test_a"])
+        # with EXCLUDED_SLOW empty, the formerly excluded files (sharded ones too) start first, in rank order
+        moved = [n for n in ("test_flowy_tick", "test_flowy_tick_needs", "test_flowy_tick_requests",
+                             "test_flowy_tick_schedule", "test_board_screens", "test_board_start",
+                             "test_flowy_pr_round", "test_board_actions", "test_flowy_cleanup")]
+        self.assertTrue(moved)
+        shuffled = [Path("test_a.py")] + [Path(n + ".py") for n in reversed(moved)]
+        order = [f.stem for f in mod.order_files(shuffled)]
+        self.assertEqual(order[-1], "test_a", order)
+        self.assertEqual(order[:-1], sorted(moved, key=mod.SLOW_FIRST.index), order)
 
     def test_slow_first_names_existing_files(self):
         import importlib.machinery, importlib.util
@@ -252,6 +261,13 @@ class RunParallelTest(unittest.TestCase):
         names = list(mod.SLOW_FIRST + mod.EXCLUDED_SLOW)
         self.assertEqual(len(names), len(set(names)), names)
         self.assertEqual([n for n in (*names, *mod.SHARDS) if not (ROOT / "tests" / (n + ".py")).is_file()], [])
+        formerly_excluded = (
+            "test_flowy_ship_link", "test_flowy_cleanup", "test_flowy_task_step", "test_board_screens",
+            "test_board_start", "test_board_actions", "test_board_shortcuts", "test_flowy_action",
+            "test_flowy_action_recover", "test_flowy_tick", "test_flowy_pr_round", "test_flowy_tick_needs",
+            "test_flowy_tick_requests", "test_flowy_tick_schedule",
+        )
+        self.assertEqual([n for n in formerly_excluded if n not in mod.SLOW_FIRST], [])
 
     def test_board_files_split_in_four(self):
         import importlib.machinery, importlib.util
@@ -325,21 +341,24 @@ class RunParallelTest(unittest.TestCase):
             with self.subTest(cpus=cpus), mock.patch.object(mod.os, "cpu_count", return_value=cpus):
                 self.assertEqual(mod.default_jobs(), jobs)
 
-    def test_slow_files_run_only_with_all(self):
+    def test_default_run_excludes_nothing(self):
+        import importlib.machinery, importlib.util
+        loader = importlib.machinery.SourceFileLoader("run_parallel_default", str(RUNNER))
+        spec = importlib.util.spec_from_loader("run_parallel_default", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        self.assertEqual(mod.EXCLUDED_SLOW, ())
         self.module("test_a.py", PASSING)
-        self.module("test_flowy_cleanup.py", PASSING)
+        self.module("test_stub_b.py", PASSING)
         r = self.run_runner()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("NOT RUN (slow, use --all): test_flowy_cleanup", r.stdout)
-        self.assertNotIn("pkg.test_flowy_cleanup", r.stdout)
-        r = self.run_runner("--all")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("pkg.test_flowy_cleanup OK", r.stdout)
+        self.assertIn("pkg.test_stub_b OK", r.stdout)
+        self.assertNotIn("NOT RUN", r.stdout)
 
     def test_named_files_only(self):
-        for name in ("test_a.py", "test_b.py", "test_flowy_cleanup.py"):
+        for name in ("test_a.py", "test_b.py", "test_stub_b.py"):
             self.module(name, PASSING)
-        r = self.run_runner("pkg.test_a", "tests/test_flowy_cleanup.py")  # the second is excluded by default
+        r = self.run_runner("pkg.test_a", "tests/test_stub_b.py")  # a path form
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("summary: OK=2", r.stdout)
         self.assertNotIn("test_b", r.stdout)
@@ -351,15 +370,15 @@ class RunParallelTest(unittest.TestCase):
         ran = self.tmp / "ran"
         body = "import unittest\nclass T(unittest.TestCase):\n" + "".join(
             "    def test_%d(self):\n        open(%r, 'a').write('%d\\n')\n        self.assertNotEqual(%d, FAILING)\n" % (i, str(ran), i, i)
-            for i in range(9))
+            for i in range(24))
         for failing, code in ((-1, 0), (6, 1)):
             with self.subTest(failing=failing):
                 ran.unlink(missing_ok=True)
                 self.module("test_flowy_tick.py", body + "FAILING = %d\n" % failing)
                 r = self.run_runner("test_flowy_tick")
                 self.assertEqual(r.returncode, code, r.stdout + r.stderr)
-                self.assertEqual(sorted(ran.read_text().split()), [str(i) for i in range(9)])
-                self.assertIn("pkg.test_flowy_tick[1/4] ", r.stdout)
+                self.assertEqual(sorted(ran.read_text().split()), sorted(str(i) for i in range(24)))
+                self.assertIn("pkg.test_flowy_tick[1/20] ", r.stdout)
 
     def test_runner_is_executable(self):
         self.assertTrue(os.access(RUNNER, os.X_OK))

@@ -273,8 +273,10 @@ class CleanupCase(unittest.TestCase):
         return path
 
     def ignore(self, *patterns):
-        (self.repo / ".git" / "info").mkdir(exist_ok=True)
-        (self.repo / ".git" / "info" / "exclude").write_text("".join(p + "\n" for p in patterns))
+        info = self.repo / ".git" / "info"
+        info.mkdir(exist_ok=True)
+        (info / "exclude").unlink(missing_ok=True)  # a cloned fixture may share or protect the file (CI: EACCES)
+        (info / "exclude").write_text("".join(p + "\n" for p in patterns))
 
     # running
 
