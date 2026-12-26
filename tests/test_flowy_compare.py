@@ -225,6 +225,39 @@ class CompareTest(CompareCase):
         self.assertEqual(side(second), side(first))
         self.assertIn("n/a", run("--compare", "fa", "fb"))
 
+    def test_missing_sources_orchestrator_scope_and_findings(self):
+        findings = [{"task": "1", "stage": "review", "severity": "major", "status": "accepted"},
+                    {"task": "1", "stage": "analyze", "severity": "major", "status": "accepted"},
+                    {"stage": "plan-r1", "severity": "critical", "status": "accepted"}]
+        fdir = self.feature("feat", {"1": {}, "2": {}}, [ev("decision", 1, ts="2026-12-20T10:00:00")], findings)
+        self.snap(fdir, 1, "a1", "implement", 10.0, "2026-12-20T10:10:00")
+        self.snap(fdir, None, "lint", "spec-lint", 2.0, "2026-12-19T09:00:00")
+        self.snap(fdir, None, "orch", "orchestrator", 4.0, "2026-12-21T09:00:00")
+        whole = self.collect("feat")
+        self.assertEqual(whole["metrics"]["cost_usd"]["mean"], 10)  # the untracked task 2 is n/a, not 0
+        self.assertEqual(whole["metrics"]["accepted_critical_major"], 2)  # review + taskless, not analyze
+        self.assertAlmostEqual(whole["metrics"]["orchestrator_share"]["run"], 4 / 16)
+        self.assertEqual(whole["metrics"]["orchestrator_share"]["planning"], 0)
+        subset = self.collect("feat#1")
+        self.assertEqual(subset["metrics"]["orchestrator_share"], whole["metrics"]["orchestrator_share"])
+        self.assertEqual(subset["metrics"]["accepted_critical_major"], 1)
+
+    def test_no_ledgers_are_na_and_repo_bound_pr_url(self):
+        self.feature("feat", {"1": {"pr": 41}})
+        m = self.collect("feat")["metrics"]
+        for name in ("red_invalid", "accepted_critical_major", "questions_per_task", "cost_usd"):
+            self.assertIsNone(m[name] if name != "cost_usd" else m[name]["mean"], name)
+        issues = [{"title": "x", "body": "see https://github.com/other/project/pull/41"}]
+        self.assertEqual(self.rows(self.collect("feat", bug_issues=lambda: issues))["feat#1"]["bugs"], 0)
+        issues = [{"title": "x", "body": "see https://github.com/o/r/pull/41"}]
+        self.assertEqual(self.rows(self.collect("feat", bug_issues=lambda: issues))["feat#1"]["bugs"], 1)
+
+    def test_bug_issues_called_once(self):
+        self.feature("feat", {"1": {"pr": 1}, "2": {"pr": 2}})
+        calls = []
+        self.collect("feat", bug_issues=lambda: calls.append(1) or [])
+        self.assertEqual(len(calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

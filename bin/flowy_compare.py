@@ -175,9 +175,12 @@ def _gh_bug_issues(repo, fdir):
     return data if isinstance(data, list) else None
 
 
-def _names_pr(issue, pr):
+def _names_pr(issue, pr, repo=""):
     text = f"{issue.get('title') or ''}\n{issue.get('body') or ''}"
-    return bool(re.search(rf"(?<![\w#])#{pr}(?!\d)|/pull/{pr}(?!\d)", text))
+    pattern = rf"(?<![\w#])#{pr}(?!\d)"
+    if repo:
+        pattern += rf"|github\.com/{re.escape(repo)}/pull/{pr}(?!\d)"
+    return bool(re.search(pattern, text, re.IGNORECASE))
 
 
 def _transcript_startup(home, session_id):
@@ -198,6 +201,9 @@ def collect(ws_dir, tasks, pr_size=None, bug_issues=None, home=None, cached_size
     sizes = dict(cached_sizes or {})
     unpriced, rows = set(), []
     orch = {"planning": 0.0, "run": 0.0, "total": 0.0}
+    any_orch = False
+    feature_findings = 0
+    any_feature_findings = False
     startups, sessions = [], 0
     bugs_cache = {}
     by_feature = {}
@@ -208,10 +214,13 @@ def collect(ws_dir, tasks, pr_size=None, bug_issues=None, home=None, cached_size
         fdir = ws_dir / "features" / feature
         state = _state(ws_dir, feature) or {}
         repo = state.get("github_repo") or ""
-        events = flowy_events.read_events(fdir)
-        findings = []
+        has_events = (fdir / "events.jsonl").is_file()
+        events = flowy_events.read_events(fdir) if has_events else []
+        findings, has_findings = [], False
         try:
-            for line in (fdir / "findings.jsonl").read_text().splitlines():
+            lines = (fdir / "findings.jsonl").read_text().splitlines()
+            has_findings = True
+            for line in lines:
                 try:
                     row = json.loads(line)
                 except ValueError:
@@ -220,19 +229,35 @@ def collect(ws_dir, tasks, pr_size=None, bug_issues=None, home=None, cached_size
                     findings.append(row)
         except OSError:
             pass
+        # AC-35 review findings: every stage but the task-scoped analysis; accepted critical and major only
+        counted = [f for f in findings if f.get("stage") != "analyze" and f.get("status") == "accepted"
+                   and f.get("severity") in ("critical", "major")]
         first_ts = min((str(e.get("ts"))[:19] for e in events if e.get("ts")), default=None)
+        # the feature total is the same whichever tasks are selected: feature-level and every task's snapshots
         for snap in _read_snapshots(fdir, tasks=False):
             usd, bad = _usd(snap)
             unpriced.update(bad)
-            kind = "planning" if first_ts and str(snap.get("updated") or "")[:19] < first_ts else "run"
-            orch[kind] += usd
             orch["total"] += usd
+            if snap.get("step") == "orchestrator":
+                any_orch = True
+                kind = "planning" if first_ts and str(snap.get("updated") or "")[:19] < first_ts else "run"
+                orch[kind] += usd
+        for other in (state.get("tasks") or {}):
+            for snap in _read_snapshots(fdir / "tasks" / str(other)):
+                usd, bad = _usd(snap)
+                unpriced.update(bad)
+                orch["total"] += usd
+        whole = {str(n) for n, t in (state.get("tasks") or {}).items()
+                 if not (isinstance(t, dict) and t.get("stage") == "closed")} <= {r.task for r in refs}
+        if whole and has_findings:
+            any_feature_findings = True
+            feature_findings += sum(1 for f in counted if f.get("task") in (None, ""))
         for ref in refs:
             n = ref.task
             task = (state.get("tasks") or {}).get(n)
             task = task if isinstance(task, dict) else {}
             snaps = _read_snapshots(fdir / "tasks" / n)
-            cost = tokens = 0
+            cost = tokens = 0 if snaps else None
             for s in snaps:
                 usd, bad = _usd(s)
                 unpriced.update(bad)
@@ -244,10 +269,9 @@ def collect(ws_dir, tasks, pr_size=None, bug_issues=None, home=None, cached_size
                 sessions += 1
                 if _num(start) is not None:
                     startups.append(start)
-            orch["total"] += cost
             tests = sorted((s for s in snaps if s.get("step") == "tests"), key=lambda s: str(s.get("updated") or ""))
             mine = [e for e in events if str(e.get("task")) == n]
-            count = lambda type_: sum(1 for e in mine if e.get("type") == type_)  # noqa: E731
+            count = lambda type_: sum(1 for e in mine if e.get("type") == type_) if has_events else None  # noqa: E731
             pr = task.get("pr")
             key = f"{repo}#{pr}"
             size = None
@@ -258,35 +282,37 @@ def collect(ws_dir, tasks, pr_size=None, bug_issues=None, home=None, cached_size
                     size = pr_size(pr) if pr_size else _gh_pr_size(repo, pr, fdir)
                     if size is not None:
                         sizes[key] = size
-            if bug_issues is not None:
-                issues = bugs_cache.setdefault("", bug_issues())
-            else:
-                issues = bugs_cache.setdefault(repo, _gh_bug_issues(repo, fdir))
+            cache_key = "" if bug_issues is not None else repo
+            if cache_key not in bugs_cache:
+                bugs_cache[cache_key] = bug_issues() if bug_issues is not None else _gh_bug_issues(repo, fdir)
+            issues = bugs_cache[cache_key]
             if issues is None:
                 bugs = None
             else:
                 any_bugs = True
-                bugs = sum(1 for i in issues if isinstance(i, dict) and pr is not None and _names_pr(i, pr))
+                bugs = sum(1 for i in issues if isinstance(i, dict) and pr is not None and _names_pr(i, pr, repo))
             rows.append({
                 "key": ref.key, "feature": feature, "task": n,
                 "review": _front_matter(fdir / "tasks" / n / "0_plan.md", "review") or "unknown",
                 "band": _band(size), "flowy_version": task.get("flowy_version") or "unknown", "pr_size": size,
                 "cost_usd": cost, "tokens": tokens,
-                "retry_usd": sum(_usd(s)[0] for s in tests[1:]),
-                "decider_usd": sum(_usd(s)[0] for s in snaps if s.get("step") == "decider"),
+                "retry_usd": sum(_usd(s)[0] for s in tests[1:]) if snaps else None,
+                "decider_usd": sum(_usd(s)[0] for s in snaps if s.get("step") == "decider") if snaps else None,
                 "bugs": bugs,
                 "red_invalid": count("red-invalid"),
-                "red_runs": count("red-invalid") + count("red-ok") + count("red-unjudged"),
+                "red_runs": sum(count(t) for t in ("red-invalid", "red-ok", "red-unjudged")) if has_events else None,
                 "ci_failures": count("ci-failed"),
                 "failed_unit_checks": sum(1 for e in mine if e.get("type") == "checks-failed"
-                                          and "unit" in ((e.get("data") or {}).get("failed") or [])),
-                "accepted_critical_major": sum(1 for f in findings if str(f.get("task")) == n
-                                               and f.get("status") == "accepted"
-                                               and f.get("severity") in ("critical", "major")),
+                                          and "unit" in ((e.get("data") or {}).get("failed") or []))
+                if has_events else None,
+                "accepted_critical_major": sum(1 for f in counted if str(f.get("task")) == n)
+                if has_findings else None,
                 "questions": count("question"),
             })
     metrics = aggregate(rows)
-    metrics["orchestrator_share"] = {k: (orch[k] / orch["total"] if orch["total"] else None)
+    if any_feature_findings:
+        metrics["accepted_critical_major"] = (metrics["accepted_critical_major"] or 0) + feature_findings
+    metrics["orchestrator_share"] = {k: (orch[k] / orch["total"] if orch["total"] and any_orch else None)
                                      for k in ("planning", "run")}
     metrics["startup_tokens"] = _stat(startups, "median", "mean") if startups else None
     metrics["startup_sessions"] = f"{len(startups)} of {sessions}"
@@ -298,21 +324,26 @@ def collect(ws_dir, tasks, pr_size=None, bug_issues=None, home=None, cached_size
 def aggregate(rows):
     """The metrics that follow from the per-task rows alone."""
     col = lambda name: [r.get(name) for r in rows]  # noqa: E731
-    total = lambda name: sum(r.get(name) or 0 for r in rows)  # noqa: E731
+    def total(name):
+        vals = [v for v in col(name) if v is not None]
+        return sum(vals) if vals else None
     bugs = col("bugs")
+    questions = [v for v in col("questions") if v is not None]
+    invalid, runs = total("red_invalid"), total("red_runs")
     return {
         "tasks": len(rows),
         "cost_usd": _stat(col("cost_usd"), "median", "mean"),
         "tokens": _stat(col("tokens"), "median", "mean"),
-        "red_invalid": {"invalid": total("red_invalid"), "runs": total("red_runs")},
-        "retry_usd": {**_stat(col("retry_usd"), "mean"), "total": total("retry_usd")},
+        "red_invalid": None if invalid is None or runs is None else {"invalid": invalid, "runs": runs},
+        "retry_usd": {**_stat(col("retry_usd"), "mean"), "total": total("retry_usd")} if total("retry_usd") is not None
+        else None,
         "decider_usd": _stat(col("decider_usd"), "median", "mean"),
         "ci_failures": total("ci_failures"),
         "failed_unit_checks": total("failed_unit_checks"),
         "accepted_critical_major": total("accepted_critical_major"),
         "bugs_after_merge": None if not rows or any(b is None for b in bugs) else sum(bugs),
         "overruled_answers": None,
-        "questions_per_task": total("questions") / len(rows) if rows else None,
+        "questions_per_task": sum(questions) / len(questions) if questions else None,
     }
 
 
@@ -333,7 +364,7 @@ def compare(a, b, group_by=("review", "band")):
     names = list(dict.fromkeys([*a["metrics"], *b["metrics"]]))
     metrics = {k: {"a": a["metrics"].get(k), "b": b["metrics"].get(k)} for k in names}
     keys = {tuple(r.get(g) or "unknown" for g in group_by) for rows in (a["tasks"], b["tasks"]) for r in rows}
-    present = [bool(a["tasks"]), bool(b["tasks"])]
+    present = [not a.get("omitted"), not b.get("omitted")]
     groups = []
     for key in sorted(keys):
         def pick(rows):
@@ -389,9 +420,10 @@ def render(report):
     return "\n".join(lines)
 
 
-def save_file(report, a, specs, version):
+def save_file(report, a, specs, version, b=None):
     """The JSON of a saved report: set A's rows and the compare result."""
     return {"version": version, "created": datetime.datetime.now().replace(microsecond=0).isoformat(),
             "sets": specs, "tasks": a["tasks"], "unpriced": a.get("unpriced") or [],
+            "report_unpriced": report.get("unpriced") or [],
             "metrics": report["metrics"], "groups": report["groups"],
-            "pr_sizes": {**a.get("pr_sizes", {})}}
+            "pr_sizes": {**((b or {}).get("pr_sizes") or {}), **a.get("pr_sizes", {})}}
