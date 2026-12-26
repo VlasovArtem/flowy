@@ -333,6 +333,14 @@ class FlowTest(unittest.TestCase):
         task, _ = resume(dict(flow, **extra), dict(before, **extra), 3, "ev", config)
         self.assertNotIn("extra_checks", task)
 
+    def test_resume_replaces_unconfigured_open_check(self):
+        flow, before, config = self.stopped()
+        before = dict(before, step="check", open=[{"id": "c0", "kind": "check", "name": "integration",
+                                                  "status": "pending", "timeout": 9}])
+        task, actions = resume(dict(flow, step="failed"), before, 3, "ev", config)
+        self.assertEqual([a["name"] for a in actions], config["checks"])
+        self.assertEqual((task["step"], len(task["open"])), ("check", len(config["checks"])))
+
     SIG = "x.py:N:N: bad"
 
     def check_task(self, names=("lint",), fixes=0, **extra):
