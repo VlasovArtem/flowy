@@ -287,6 +287,33 @@ class CliTest(Base):
                            capture_output=True, text=True, timeout=60)
         return r.returncode, r.stdout, r.stderr
 
+    def test_sessions_budget_usd_float(self):
+        ws_file = self.fh / "workspaces/ws/flowy.yaml"
+        code, out, err = self.flowy("config", "set", "sessions.budget_usd.coordinator", "2.5")
+        self.assertEqual(code, 0, err)
+        text = ws_file.read_text()
+        self.assertIn("budget_usd:", text)
+        self.assertRegex(text, r"(?m)^\s+coordinator: 2\.5$")  # a float, not the string "2.5"
+        code, out, err = self.flowy("config", "get", "sessions.budget_usd.coordinator")
+        self.assertEqual((code, out.strip()), (0, "2.5"), err)
+        for bad in ("abc", "0", "-1"):
+            with self.subTest(bad):
+                before = ws_file.read_bytes()
+                code, out, err = self.flowy("config", "set", "sessions.budget_usd.coordinator", bad)
+                self.assertNotEqual(code, 0)
+                self.assertIn("invalid sessions.budget_usd", err)
+                self.assertEqual(ws_file.read_bytes(), before)
+        with self.subTest("an unknown role"):
+            before = ws_file.read_bytes()
+            code, out, err = self.flowy("config", "set", "sessions.budget_usd.nope", "1")
+            self.assertNotEqual(code, 0)
+            self.assertIn("invalid sessions.budget_usd", err)
+            self.assertEqual(ws_file.read_bytes(), before)
+        with self.subTest("unset"):
+            code, out, err = self.flowy("config", "unset", "sessions.budget_usd.coordinator")
+            self.assertEqual(code, 0, err)
+            self.assertNotRegex(ws_file.read_text(), r"(?m)^\s+coordinator: 2\.5$")
+
     def test_config_cli_list_get_set_errors(self):
         code, out, err = self.flowy("config", "list")
         self.assertEqual(code, 0, err)

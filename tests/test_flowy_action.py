@@ -10,6 +10,7 @@ import io
 import json
 import os
 import pathlib
+import shlex
 import shutil
 import signal
 import subprocess
@@ -27,10 +28,13 @@ from tests.test_flowy_events import BRANCH, REPO_NAME, EventCase
 
 sys.path.insert(0, str(BIN))
 import flowy_actions  # noqa: E402
+import flowy_claude_tools  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_flow  # noqa: E402
 
 ACTION = str(BIN / "flowy-action")
+CAP = json.loads((ROOT / "tests" / "fixtures" / "claude-tools.json").read_text())["budget_cap"]
+LEAN_FLAGS = ("--strict-mcp-config", "--mcp-config", "--disable-slash-commands", "--tools")
 STATE = flow_state.FlowStateTest  # its helpers are borrowed; importing the module only keeps its tests out
 WAIT = 20
 
@@ -402,6 +406,100 @@ class ActionTest(EventCase):
                 self.assertEqual(sent.rstrip("\n"), brief.rstrip("\n"))
                 if name == "claude":
                     self.assertIn(f"Write(/{folder / 'result.json'})", call["argv"])
+
+        with self.subTest("lean flags by action kind"):
+            action = load_action()
+            for provider in ("claude", "codex", "agy"):
+                for kind in ("tests", "decider"):
+                    folder = self.tmp / f"held-{provider}-{kind}"
+                    folder.mkdir()
+                    held = {"folder": folder, "action": {"id": "x", "kind": kind}, "attempt": 1, "spawn": "s"}
+                    spec = {"provider": provider, "model": "m", "effort": "low", "cwd": str(self.repo), "brief_text": "",
+                            "allow": ["Bash(git status*)"] if provider == "claude" else []}
+                    action.launch_line(held, spec, dict(os.environ), True)
+                    text = (folder / "launch.sh").read_text()
+                    with self.subTest(provider=provider, kind=kind):
+                        if provider != "claude":
+                            for flag in LEAN_FLAGS:
+                                self.assertNotIn(flag, text)
+                            continue
+                        argv = [l for l in text.splitlines() if l.startswith("exec ")]
+                        argv = shlex.split(argv[0])
+                        self.assertIn("--strict-mcp-config", argv)
+                        self.assertEqual(argv[argv.index("--mcp-config") + 1], '{"mcpServers":{}}')
+                        self.assertIn("--disable-slash-commands", argv)
+                        self.assertEqual(argv[argv.index("--tools") + 1],
+                                         ",".join(flowy_claude_tools.TABLE[f"action:{kind}"]))
+                        self.assertIn("Write", argv[argv.index("--tools") + 1].split(","))
+                        self.assertIn(f"Write(/{folder / 'result.json'})", argv)
+                        self.assertNotIn("--bare", argv)
+        with self.subTest("a kind without a table entry keeps today's flags"):
+            folder = self.tmp / "held-branch"
+            folder.mkdir()
+            held = {"folder": folder, "action": {"id": "x", "kind": "branch"}, "attempt": 1, "spawn": "s"}
+            spec = {"provider": "claude", "model": "m", "effort": "low", "cwd": str(self.repo), "brief_text": "", "allow": []}
+            action.launch_line(held, spec, dict(os.environ), True)
+            for flag in LEAN_FLAGS + ("--max-budget-usd",):
+                self.assertNotIn(flag, (folder / "launch.sh").read_text())
+
+    def test_cache_5m_by_kind(self):
+        action = load_action()
+        cached = ("decider", "tests", "review", "verify")
+        with mock.patch.dict(os.environ):
+            os.environ.pop("FORCE_PROMPT_CACHING_5M", None)
+            envs = {}
+            for kind in cached + ("implement", "fix"):
+                folder = self.tmp / f"held-{kind}"
+                folder.mkdir()
+                held = {"folder": folder, "action": {"id": "x", "kind": kind}, "attempt": 1, "spawn": "s"}
+                spec = {"provider": "claude", "model": "m", "effort": "low", "cwd": str(self.repo), "brief_text": "job",
+                        "allow": []}
+                envs[kind] = action.prepare(self.dir, "1", held, spec)
+        for kind, env in envs.items():
+            with self.subTest(kind):
+                if kind in cached:
+                    self.assertEqual(env.get("FORCE_PROMPT_CACHING_5M"), "1")
+                else:
+                    self.assertNotIn("FORCE_PROMPT_CACHING_5M", env)
+        with self.subTest("agterm forwards it"):
+            for kind in ("tests", "implement"):
+                held = {"folder": self.tmp / f"held-{kind}", "action": {"id": "x", "kind": kind}, "attempt": 1, "spawn": "s"}
+                seen = {}
+
+                def command(variables, wrapper):
+                    seen.update(variables)
+                    return "true"
+
+                spec = {"provider": "claude", "model": "m", "effort": "low", "cwd": str(self.repo), "brief_text": "",
+                        "allow": [], "agterm": True}
+                with mock.patch.object(action, "task_session", return_value=""), \
+                        mock.patch.object(action, "sessions", return_value={}), \
+                        mock.patch.object(action, "write_session"), \
+                        mock.patch.object(action, "session_command", side_effect=command), \
+                        mock.patch.object(action, "session_new", return_value="S-1"), \
+                        mock.patch.object(action.flowy_schedule_inputs, "companion_layout", return_value="standard"):
+                    action.start_session(self.dir, "1", held, spec, ["true"], envs[kind])
+                self.assertEqual("FORCE_PROMPT_CACHING_5M" in seen, kind == "tests", (kind, sorted(seen)))
+                if kind == "tests":
+                    self.assertEqual(seen["FORCE_PROMPT_CACHING_5M"], "1")
+
+    def test_budget_cap_ending(self):
+        aid = self.new_task("1")
+        fake = write_exec(self.tmp / "fake-cap", f'#!/bin/sh\necho "Error: {CAP["marker"]} (0.0001)"\nexit {CAP["exit"]}\n')
+        p = self.launch("1", aid, self.brief_fields("Do the BRANCH job.\n", provider="claude"),
+                        env={"FLOWY_CLAUDE_BIN": str(fake)})
+        e = self.assert_recorded(self.finish(p), "1", aid, "agent-exited")
+        self.assertEqual(e["data"]["code"], CAP["exit"])
+        self.assertIs(e["data"].get("budget_cap"), True)
+        log = (self.dir / "tasks" / "1" / ".run" / "tick.log").read_text()
+        self.assertIn("budget cap reached", log)
+        with self.subTest("an ordinary failure is not a cap ending"):
+            aid = self.new_task("2")
+            plain = write_exec(self.tmp / "fake-fail", '#!/bin/sh\necho "boom"\nexit 3\n')
+            p = self.launch("2", aid, self.brief_fields("Do the BRANCH job.\n", provider="claude"),
+                            env={"FLOWY_CLAUDE_BIN": str(plain)})
+            e = self.assert_recorded(self.finish(p), "2", aid, "agent-exited")
+            self.assertNotIn("budget_cap", e["data"])
 
     def test_headless_lines(self):
         brief = write(self.tmp, "work/brief.md", "do it\n")

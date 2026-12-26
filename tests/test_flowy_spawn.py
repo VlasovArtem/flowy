@@ -2,6 +2,7 @@
 import json
 import os
 import pathlib
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -12,6 +13,13 @@ from tests.helpers import BIN, copy_tree, ROOT, write, write_exec
 
 HAS_YQ = shutil.which("yq") is not None
 SYSTEM_PATH = "/usr/bin:/bin"
+LEAN_FLAGS = ("--strict-mcp-config", "--mcp-config", "--disable-slash-commands", "--tools")
+
+
+def exec_argv(script):
+    """The argv of the `exec claude ...` line of a launch script."""
+    [line] = [l for l in script.splitlines() if l.startswith("exec ")]
+    return shlex.split(line)
 
 
 def make_env(stub_dir, home, extra=None):
@@ -228,6 +236,43 @@ exit 7
         self.assertIn(f"SESSION={sid2}", r_fail.stdout.splitlines())
         self.assertIn("failing-run-output", (task2 / ".run" / "coordinator.log").read_text())
 
+        with self.subTest("a workspace with no sessions and no permissions keys launches as before"):
+            write(self.ws_dir, "flowy.yaml", f"repo: {self.repo}\nagents:\n  coordinator:\n    provider: claude\n"
+                  "    model: claude-sonnet-5-5\n    effort: high\n")
+            task3 = self.feature / "tasks" / "3"
+            task3.mkdir(parents=True)
+            capture3 = self.base / "capture3.json"
+            fake3 = self.make_fake_claude(
+                "claude-plain",
+                f"""#!/usr/bin/env python3
+import json, os, pathlib, sys
+pathlib.Path({str(capture3)!r}).write_text(json.dumps({{"argv": sys.argv[1:], "lean": os.environ.get("FLOWY_CLAUDE_LEAN")}}))
+""")
+            r3 = self.spawn("--headless", "--name", "feat#3", "--step", "task-coordinator", "--role", "coordinator",
+                            "--profile", "custom", "--brief", str(self.brief), task=task3,
+                            extra_env={"FLOWY_CLAUDE_BIN": str(fake3)})
+            self.assertEqual(r3.returncode, 0, r3.stderr)
+            got = json.loads(capture3.read_text())
+            for flag in LEAN_FLAGS + ("--max-budget-usd", "--bare"):
+                self.assertNotIn(flag, got["argv"])
+            self.assertIn("--allowedTools", got["argv"])
+            self.assertIsNone(got["lean"])
+            capture4 = self.base / "capture4.json"
+            fake4 = self.make_fake_claude(
+                "claude-plain2",
+                f"""#!/usr/bin/env python3
+import json, os, pathlib, sys
+pathlib.Path({str(capture4)!r}).write_text(json.dumps({{"argv": sys.argv[1:], "lean": os.environ.get("FLOWY_CLAUDE_LEAN")}}))
+""")
+            r4 = self.spawn("--headless", "--name", "feat#3", "--step", "task-coordinator", "--role", "coordinator",
+                            "--profile", "implementer", "--brief", str(self.brief), task=task3,
+                            extra_env={"FLOWY_CLAUDE_BIN": str(fake4)})
+            self.assertEqual(r4.returncode, 0, r4.stderr)
+            got4 = json.loads(capture4.read_text())
+            self.assertEqual(got4["lean"], "1", "a profile with a table entry is lean without any config key")
+            self.assertIn("--strict-mcp-config", got4["argv"])
+            self.assertNotIn("--max-budget-usd", got4["argv"])
+
     def test_fixer_profile_mkdir_under_features(self):
         real = self.fh / "bin" / "flowy"
         shutil.move(str(real), str(self.fh / "bin" / "flowy-real"))
@@ -292,6 +337,67 @@ touch {str(marker)!r}
         self.assertFalse((run_dir / "coordinator.session").exists(), "dry-run must not write coordinator.session")
         self.assertFalse((run_dir / "coordinator.spawn").exists(), "dry-run must not write coordinator.spawn")
         self.assertEqual(existing_status.read_text(), "EXISTING_STATUS\n", "dry-run must not remove existing .run/status")
+
+        def dry(*args, headless=True):
+            r = self.spawn(*(["--headless"] if headless else []), "--dry-run", "--name", "feat#1", "--step", "task-coordinator",
+                           "--model", "claude-sonnet-5-5", "--brief", str(self.brief),
+                           *args, extra_env={"FLOWY_CLAUDE_BIN": str(fake_claude)})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return exec_argv(r.stdout)
+
+        with self.subTest("--profile implementer starts lean"):
+            argv = dry("--profile", "implementer")
+            self.assertIn("--strict-mcp-config", argv)
+            self.assertEqual(argv[argv.index("--mcp-config") + 1], '{"mcpServers":{}}')
+            self.assertIn("--disable-slash-commands", argv)
+            names = argv[argv.index("--tools") + 1].split(",")
+            for name in ("Read", "Grep", "Glob", "Edit", "Write", "Bash"):
+                self.assertIn(name, names)
+            self.assertIn("--allowedTools", argv)
+            self.assertNotIn("--bare", argv)
+        with self.subTest("--profile custom keeps today's flags"):
+            argv = dry("--profile", "custom")
+            for flag in LEAN_FLAGS + ("--bare",):
+                self.assertNotIn(flag, argv)
+            self.assertIn("--allowedTools", argv)
+        with self.subTest("--top keeps today's flags"):
+            argv = dry("--profile", "coordinator", "--top", headless=False)
+            for flag in LEAN_FLAGS + ("--bare",):
+                self.assertNotIn(flag, argv)
+            self.assertIn("--allowedTools", argv)
+        with self.subTest("the coordinator keeps slash commands"):
+            argv = dry("--profile", "coordinator")
+            self.assertNotIn("--disable-slash-commands", argv)
+            self.assertIn("--strict-mcp-config", argv)
+            self.assertIn("--tools", argv)
+        with self.subTest("an mcp__ permission keeps the user's MCP config"):
+            write(self.ws_dir, "flowy.yaml", (self.ws_dir / "flowy.yaml").read_text()
+                  + '  implementer:\n    - "mcp__jira__get_issue"\n')
+            argv = dry("--profile", "implementer")
+            self.assertNotIn("--strict-mcp-config", argv)
+            self.assertNotIn("--mcp-config", argv)
+            self.assertIn("--disable-slash-commands", argv)
+            self.assertIn("--tools", argv)
+
+    def test_budget_cap_flag(self):
+        yaml = (self.ws_dir / "flowy.yaml").read_text()
+        write(self.ws_dir, "flowy.yaml", yaml.replace("permissions:", "  implementer:\n    provider: claude\n"
+                                                      "    model: claude-sonnet-5-5\n    effort: low\n"
+                                                      "sessions:\n  budget_usd:\n    coordinator: 2.5\npermissions:"))
+
+        def dry(role, *args, headless=True):
+            r = self.spawn(*(["--headless"] if headless else []), "--dry-run", "--name", "feat#1", "--step", "task-coordinator",
+                           "--role", role, "--profile", role, "--brief", str(self.brief), *args)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return exec_argv(r.stdout)
+
+        argv = dry("coordinator")
+        self.assertIn("--max-budget-usd", argv)
+        self.assertEqual(argv[argv.index("--max-budget-usd") + 1], "2.5")
+        with self.subTest("a role without a value has no cap"):
+            self.assertNotIn("--max-budget-usd", dry("implementer"))
+        with self.subTest("--top has no cap"):
+            self.assertNotIn("--max-budget-usd", dry("coordinator", "--top", headless=False))
 
     def test_headless_resume_clears_questions_and_appends_log(self):
         calls_file = self.base / "resume_calls.jsonl"
