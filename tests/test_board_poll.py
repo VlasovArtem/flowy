@@ -90,7 +90,7 @@ class PollTest(BoardCase):
         cls = type("TickFixture", (tick_tests.TickTest,), {})
         cls.setUpClass()
         self.addCleanup(cls.doClassCleanups)
-        fixture = cls("test_pass_is_idempotent")
+        fixture = cls("test_one_call_reaches_done")
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
         return fixture
