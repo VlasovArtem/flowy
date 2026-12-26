@@ -234,114 +234,99 @@ class ScheduleTickTest(tick_case.TickCase):
         self.until(lambda: self.agents(2) == ["branch"], "the first action of task 2")
 
     def test_feature_wait_ends(self):
-        with self.subTest("a: every tick task is merged"):
-            for n in (1, 2, 3):
-                self.add_task(n, stage="merged")
-                self.state("task", str(n), "runner=tick")
-            path = self.feature / "state.json"  # `flowy-state task` does not set released or closed
-            data = json.loads(path.read_text())
-            data["tasks"]["2"]["stage"], data["tasks"]["3"]["stage"] = "released", "closed"
-            path.write_text(json.dumps(data))
-            r = self.wait_run(60)
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertEqual(r.stdout.strip(), "nothing to wait for")
-        with self.subTest("b: a task waits on an open dependency until the limit"):
-            self.reset()
-            self.behave(branch=["wait"])
-            self.add_task(1, stage="pr-review", pr=101)
-            self.add_task(2, depends=[1])
-            self.gh_states(**{"101": "OPEN"})
-            r = self.wait_run(2)
-            self.assertEqual(r.returncode, 124, r.stdout + r.stderr)
-            self.assertEqual(r.stdout, "")
-            self.assertTrue(self.untouched(2), self.tstate(2))
-            # a pass is a `gh pr view` of the open PR, or a sync skipped for lack of time
-            passes = self.gh_calls(101) + self.feature_log().count("sync: no time left")
-            self.assertTrue(1 <= passes <= 1 + 2 // 1, passes)  # no pass after the limit
-        with self.subTest("c: a task that cannot be recovered fails the wait; the others still start"):
-            self.reset()
-            self.agterm(cap=2)
-            self.behave(branch=["wait"])
-            self.add_task(1)
-            self.tick()
-            self.assertTrue(self.started(1))
-            script = self.fh / "bin" / "flowy-action"
-            guard = 'if __name__ == "__main__":'
-            head, _, tail = script.read_text().rpartition(guard)
-            write_exec(script, f'{head}{guard}\n    if sys.argv[1:2] == ["recover"] and sys.argv[-1] == "1":\n'
-                              f'        sys.exit("UNPROVEN")\n{tail}')
-            self.add_task(2)
-            r = self.wait_run(30)
-            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-            self.assertIn("task 1", r.stderr)
-            self.assertIn("task 2: started", r.stdout.splitlines())  # printed before the failure
-        with self.subTest("d: a state that is not JSON"):
-            self.reset()
-            self.add_task(1)
-            (self.feature / "state.json").write_text("{not json")
-            r = self.wait_run(5)
-            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-            self.assertIn("feature state cannot be read", r.stderr)
-            self.assertNotIn("Traceback", r.stderr)
-        with self.subTest("e: FLOWY_WAIT is not a number"):
-            self.reset()
-            self.add_task(1)
-            r = self.wait_run("x")
-            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-            self.assertIn("FLOWY_WAIT", r.stderr)
-        with self.subTest("f: a flow that waits for the developer gives no line"):
-            self.reset()
-            self.add_task(1)
-            self.behave(tests=[["question", {"k": 1, "text": "which one?"}]],
-                        decider=[["decided", {"decision": "ask"}]])
-            self.tick()
-            self.until(lambda: [n["id"] for n in json.loads((self.feature / "state.json").read_text())["needs"]]
-                       == ["tq-1-1"], "the need tq-1-1")
-            self.until(lambda: not self.running(), "the runners to end")
-            self.assertEqual(self.step(1), "waiting")
-            r = self.wait_run(2)
-            self.assertEqual(r.returncode, 124, r.stdout + r.stderr)
-            self.assertEqual(r.stdout, "")
-        with self.subTest("g: rows older than the call are listed until event-done"):
-            self.reset()
-            self.agterm(cap=2)
-            self.waits_then_stops()
-            self.add_task(1)
-            self.add_task(2)
-            (self.feature / "tasks" / "2" / "0_plan.md").unlink()
-            self.tick()
-            self.release(1)
-            self.until(lambda: self.step(1) == "blocked" and self.tstate(2).get("run", {}).get("refused"),
-                       "task 1 blocked and the start of task 2 refused")
-            self.until(lambda: not self.running(), "the runners to end")
-            r = self.wait_run(60)
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            (flow_line,) = [l for l in r.stdout.splitlines() if l.startswith("flow-1-1 ")]
-            self.assertTrue(flow_line.startswith("flow-1-1 task 1: step: blocked, reason: "), flow_line)
-            self.assertTrue(flow_line.endswith("stop here, pr: -"), flow_line)
-            refused = re.findall(r"^(start-2-1-[0-9]+) task 2: start refused: .+$", r.stdout, re.M)
-            self.assertEqual(len(refused), 1, r.stdout)
-            ids = sorted(json.loads(line)["id"] for line in self.state("events").stdout.splitlines())
-            self.assertEqual(ids, sorted(["flow-1-1", refused[0]]))
-            for row_id in ids:
-                self.state("event-done", row_id)
-            r = self.wait_run(2)
-            self.assertEqual(r.returncode, 124, r.stdout + r.stderr)
-            self.assertNotIn("flow-1-1", r.stdout)
-            self.assertNotIn("start-2-1-", r.stdout)
-        with self.subTest("h: a sync gets at most the time that is left"):
-            self.reset()
-            self.add_task(1, stage="pr-review", pr=101)
-            self.add_task(2, depends=[1])  # a tick task that waits: the wait has something to wait for
-            write_exec(self.path_bin / "gh", f"#!{sys.executable}\nimport time\ntime.sleep(3)\n")  # a slow gh
-            r = self.wait_run(2)
-            self.assertEqual(r.returncode, 124, r.stdout + r.stderr)
-            limits = [float(m) for m in re.findall(r"sync: timed out after ([0-9.]+) s", self.feature_log())]
-            self.assertTrue(limits, self.feature_log())
-            self.assertTrue(all(limit <= 2 for limit in limits), limits)
-            self.assertLess(limits[-1], 2, limits)  # what was left of the wait, not the 120 s of a plain pass
-            passes = self.gh_calls(101) + self.feature_log().count("sync: no time left")
-            self.assertTrue(1 <= passes + len(limits) <= 2, (passes, limits))
+        for n in (1, 2, 3):
+            self.add_task(n, stage="merged")
+            self.state("task", str(n), "runner=tick")
+        path = self.feature / "state.json"  # `flowy-state task` does not set released or closed
+        data = json.loads(path.read_text())
+        data["tasks"]["2"]["stage"], data["tasks"]["3"]["stage"] = "released", "closed"
+        path.write_text(json.dumps(data))
+        r = self.wait_run(60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip(), "nothing to wait for")
+
+    def test_feature_wait_reports_state_errors(self):
+        self.add_task(1)
+        (self.feature / "state.json").write_text("{not json")
+        r = self.wait_run(5)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("feature state cannot be read", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_feature_wait_rejects_invalid_limit(self):
+        self.add_task(1)
+        r = self.wait_run("x")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("FLOWY_WAIT", r.stderr)
+
+    def test_feature_wait_leaves_dependent_task_untouched_until_deadline(self):
+        self.add_task(1, stage="pr-review", pr=101)
+        self.add_task(2, depends=[1])
+        self.gh_states(**{"101": "OPEN"})
+        r = self.wait_run(2)
+        self.assertEqual(r.returncode, 124, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, "")
+        self.assertTrue(self.untouched(2), self.tstate(2))
+        passes = self.gh_calls(101) + self.feature_log().count("sync: no time left")
+        self.assertTrue(1 <= passes <= 3, passes)  # no pass past FLOWY_WAIT
+
+    def test_feature_wait_reports_started_task_before_advance_failure(self):
+        self.agterm(cap=2)
+        self.behave(branch=["wait"])
+        self.add_task(1)
+        self.tick()
+        self.assertTrue(self.started(1))
+        script = self.fh / "bin" / "flowy-action"
+        guard = 'if __name__ == "__main__":'
+        head, _, tail = script.read_text().rpartition(guard)
+        write_exec(script, f'{head}{guard}\n    if sys.argv[1:2] == ["recover"] and sys.argv[-1] == "1":\n'
+                           f'        sys.exit("UNPROVEN")\n{tail}')
+        self.add_task(2)
+        r = self.wait_run(30)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        lines = r.stdout.splitlines()
+        self.assertIn("task 2: started", lines)
+        self.assertIn("task 1", r.stderr)
+
+    def test_feature_wait_shows_old_events_until_acknowledged(self):
+        self.agterm(cap=2)
+        self.waits_then_stops()
+        self.add_task(1)
+        self.add_task(2)
+        (self.feature / "tasks" / "2" / "0_plan.md").unlink()
+        self.tick()
+        self.release(1)
+        self.until(lambda: self.step(1) == "blocked" and self.tstate(2).get("run", {}).get("refused"),
+                   "task 1 blocked and the start of task 2 refused")
+        self.until(lambda: not self.running(), "the runners to end")
+        r = self.wait_run(60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        (flow_line,) = [line for line in r.stdout.splitlines() if line.startswith("flow-1-1 ")]
+        self.assertTrue(flow_line.startswith("flow-1-1 task 1: step: blocked, reason: "), flow_line)
+        self.assertTrue(flow_line.endswith("stop here, pr: -"), flow_line)
+        refused = re.findall(r"^(start-2-1-[0-9]+) task 2: start refused: .+$", r.stdout, re.M)
+        self.assertEqual(len(refused), 1, r.stdout)
+        ids = sorted(json.loads(line)["id"] for line in self.state("events").stdout.splitlines())
+        self.assertEqual(ids, sorted(["flow-1-1", refused[0]]))
+        for row_id in ids:
+            self.state("event-done", row_id)
+        r = self.wait_run(2)
+        self.assertEqual(r.returncode, 124, r.stdout + r.stderr)
+        self.assertNotIn("flow-1-1", r.stdout)
+        self.assertNotIn("start-2-1-", r.stdout)
+
+    def test_feature_wait_caps_sync_timeout_to_remaining_time(self):
+        self.add_task(1, stage="pr-review", pr=101)
+        self.add_task(2, depends=[1])
+        write_exec(self.path_bin / "gh", f"#!{sys.executable}\nimport time\ntime.sleep(3)\n")
+        r = self.wait_run(2)
+        self.assertEqual(r.returncode, 124, r.stdout + r.stderr)
+        limits = [float(match) for match in re.findall(r"sync: timed out after ([0-9.]+) s", self.feature_log())]
+        self.assertTrue(limits, self.feature_log())
+        self.assertTrue(all(limit <= 2 for limit in limits), limits)
+        self.assertLess(limits[-1], 2, limits)
+        passes = self.gh_calls(101) + self.feature_log().count("sync: no time left")
+        self.assertTrue(1 <= passes + len(limits) <= 2, (passes, limits))
 
 
 if __name__ == "__main__":

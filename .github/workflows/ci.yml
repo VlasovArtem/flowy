@@ -40,9 +40,13 @@ jobs:
           shellcheck --version
           python3 -c 'import textual; print("textual", textual.__version__)'
 
-      - name: Tests
+      - name: Unit tests
         shell: bash
-        run: tests/run-parallel
+        run: tests/run-parallel --suite unit
+
+      - name: Integration tests
+        shell: bash
+        run: tests/run-parallel --suite integration
 
       - name: Lint
         shell: bash

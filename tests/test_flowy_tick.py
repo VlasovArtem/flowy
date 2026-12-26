@@ -1024,26 +1024,6 @@ class TickTest(Fixture, unittest.TestCase):
         self.assertEqual(self.agents(), ["branch", "tests", "red", "commit-tests", "implement", "generate",
                                          "check", "gate", "commit", "review", "ship", "ci", "final"])
 
-    def test_failures_reach_end(self):
-        major = ["review-done", {"findings": [FINDING]}]
-        cases = {
-            "checks": ({"gate": [["checks-failed", {"failed": ["unit"]}]]}, "failed", "validation limit"),
-            "verify": ({"review": [major], "fix": [["fixed", {"unresolved": ["f1"]}]]}, "blocked", "review limit"),
-            "ship": ({"ship": [["blocked", {"text": "no PR URL", "cause": "metadata"}]]}, "blocked", "no PR URL"),
-            "ci": ({"ci": [["ci-failed", {"text": "boom"}]]}, "failed", "validation limit"),
-        }
-        for i, (name, (table, stage, note)) in enumerate(cases.items()):
-            with self.subTest(name):
-                if i:
-                    self.fresh()
-                self.behave(**table)
-                self.tick()
-                self.ended(stage)
-                task = self.task_state()
-                self.assertEqual(task["stage"], stage)
-                self.assertIn(self.flow()["reason"], task["note"])
-                self.assertIn(note, task["note"])
-
     def test_bad_spec_blocks(self):
         with self.subTest("the builder raises"):
             del self.env["FLOWY_TICK_FAKE"]

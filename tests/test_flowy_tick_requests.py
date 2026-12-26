@@ -11,15 +11,11 @@ import json
 import os
 import signal
 import subprocess
-import sys
 import time
 import unittest
 
 from tests import tick_case
-from tests.helpers import BIN, ROOT
-
-sys.path.insert(0, str(ROOT / "tui"))
-import headless  # noqa: E402
+from tests.helpers import BIN
 
 TEXT = "do X first"
 
@@ -112,12 +108,6 @@ class RequestTest(tick_case.TickCase):
         self.assertEqual([line for line in outside if line.startswith("#")],
                          [line for line in before.splitlines() if line.startswith("#")])
         self.assertEqual(self.tstate(2).get("plan_hash"), self.plan_hash(2))
-
-    def test_note_equals_board_note(self):
-        tick = load_tick()
-        for text in ("do X", "use ```` here\nand {{KEY}}", "```\nOUTPUT: x\n```", "# H\n\n  indented  ", "", "   "):
-            with self.subTest(text=text):
-                self.assertEqual(tick.dev_note(text.strip()), headless._dev_note(text.strip()))
 
     # --- the need
 
@@ -328,26 +318,6 @@ class RequestTest(tick_case.TickCase):
         self.assertEqual(self.request_status(rid), "done")
         self.assertEqual(task.get("attempt"), 1, task)  # the flow was not continued
         self.assertEqual(self.agents(), before)
-
-    def test_worktree_false_refused(self):
-        self.waits_then_stops()
-        self.add_task(2)
-        plan = self.plan(2)
-        rid = self.request("start-task", task=2, text=TEXT, worktree=False)
-        self.tick()
-        self.refused_note(2, rid, "start refused: a tick task always uses a worktree")
-        self.assertEqual(self.plan(2), plan)  # no text of a refused start
-        self.assertNotIn("flow", self.tstate(2))
-        self.assertEqual(self.agents(), [])
-        # a text that cannot be written (a lone surrogate) ends in a refusal too
-        self.add_task(3)
-        plan3 = self.plan(3)
-        rid = self.request("start-task", task=3, text="bad \ud800 text")
-        self.tick()
-        self.refused_note(3, rid, self.tstate(3).get("note"))
-        self.assertTrue(self.tstate(3)["note"].startswith("start refused: task 3: request text not written to the plan"),
-                        self.tstate(3))
-        self.assertEqual(self.plan(3), plan3)
 
     def test_live_launcher_waits_or_refuses(self):
         self.stopped_task(2)

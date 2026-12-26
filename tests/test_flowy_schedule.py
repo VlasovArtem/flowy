@@ -4,41 +4,13 @@ import unittest
 from copy import deepcopy
 from pathlib import Path
 
+from tests.fakes import request as req, schedule_state as state, task
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
 import flowy_schedule
 
 EMPTY = {"picks": [], "close": [], "refuse": [], "waiting": {}}
-
-
-def flow(step="red", attempt=1):
-    return {"attempt": attempt, "step": step}
-
-
-def task(stage="todo", attempt=0, runner=None, step=None, run=None, note=None, flow_attempt=None):
-    out = {"stage": stage}
-    if attempt:
-        out["attempt"] = attempt
-    if runner:
-        out["runner"] = runner
-    if step:
-        out["flow"] = flow(step, attempt if flow_attempt is None else flow_attempt)
-    if run:
-        out["run"] = run
-    if note:
-        out["note"] = note
-    return out
-
-
-def req(rid, kind, n, seen=None, status="open", **payload):
-    if seen is not None:
-        payload["seen"] = seen
-    return {"id": rid, "kind": kind, "payload": {"task": n, **payload}, "status": status}
-
-
-def state(tasks, stage="in-progress", needs=(), requests=()):
-    return {"stage": stage, "needs": [{"id": i} for i in needs], "requests": list(requests),
-            "tasks": {str(n): t for n, t in tasks.items()}}
 
 
 def go(st, order=(), deps=None, runner="tick", cap=4, live=(), auto=True):
@@ -50,6 +22,14 @@ def picks(result):
 
 
 class ScheduleTest(unittest.TestCase):
+    def test_dependency_gate_keeps_tick_task_unpicked_until_parent_merges(self):
+        tasks = {1: task("implementation"), 2: task("todo")}
+        blocked = go(state(tasks), order=[2], deps={2: [1]})
+        ready = go(state({1: task("merged"), 2: task("todo")}), order=[2], deps={2: [1]})
+
+        self.assertEqual(picks(blocked), [])
+        self.assertEqual(picks(ready), [(2, "start", None)])
+
     def test_requests_first_then_plan_order(self):
         st = state({1: task(), 2: task(), 3: task(), 4: task("blocked", 1, "tick", "blocked")},
                    requests=[req("r1", "start-task", 2), req("r2", "retry", 4, {"attempt": 1, "stopped": True})])
@@ -216,6 +196,20 @@ class ScheduleTest(unittest.TestCase):
             self.assertEqual(flowy_schedule.running(tasks_dict(tasks), "tick", {2}), [1, 2, 7, 8])
             self.assertEqual(flowy_schedule.running(tasks_dict(tasks), "tick", set()), [1, 7, 8])
 
+    def test_live_model_coordinator_blocks_then_admits_requested_task(self):
+        st = state({1: task("implementation", 1, "model"), 2: task()},
+                   requests=[req("r2", "start-task", 2)])
+        before = deepcopy(st)
+
+        blocked = go(st, order=[2], cap=1, live=[1], auto=False)
+        self.assertEqual(blocked["waiting"], {"r2": "queued: 1 of 1 running"})
+        self.assertEqual((blocked["picks"], blocked["close"], blocked["refuse"]), ([], [], []))
+        self.assertEqual(st, before)
+
+        admitted = go(st, order=[2], cap=1, live=[], auto=False)
+        self.assertEqual(picks(admitted), [(2, "start", "r2")])
+        self.assertEqual(st, before)
+
     def test_merged_waiting_frees_slot(self):
         ended = {1: task("merged", 1, "tick", "waiting"), 2: task("released", 1, "tick", "waiting"),
                  3: task("closed", 1, "tick", "waiting")}
@@ -321,6 +315,32 @@ class ScheduleTest(unittest.TestCase):
 
 class NeedsRulesTest(unittest.TestCase):
     """flowy_schedule.needs, budget_stop and need_key: the rules of the needs `dep-<m>` and `budget`."""
+
+    def test_dependency_need_answers_and_closure(self):
+        st = state({1: task("closed"), 2: task()})
+        deps = {2: [1]}
+        first = flowy_schedule.needs(st, deps, "tick", None)
+        self.assertEqual([(item["id"], item["do"]) for item in first], [("dep-2", "raise")])
+        text = first[0]["text"]
+        options = first[0]["options"]
+        st["needs"] = [{"id": "dep-2", "text": text, "options": options, "poll": True}]
+        self.assertEqual(flowy_schedule.needs(st, deps, "tick", None), [])  # an open need is raised once
+
+        for answer, action in ((flowy_schedule.DROP_OPTION, "drop"), ("close task 2", "close")):
+            with self.subTest(answer=answer):
+                st["needs"][0]["answer"] = answer
+                expected = {"id": "dep-2", "do": "apply", "act": action, "task": 2}
+                if action == "drop":
+                    expected["depends"] = []
+                self.assertEqual(flowy_schedule.needs(st, deps, "tick", None), [expected])
+
+        st["needs"][0]["answer"] = "close task 2 and 3"
+        retried = flowy_schedule.needs(st, deps, "tick", None)
+        self.assertEqual([(item["id"], item["do"]) for item in retried], [("dep-2", "again")])
+        self.assertIn("asked again", retried[0]["note"])
+
+        st["tasks"]["2"]["stage"] = "closed"
+        self.assertEqual(flowy_schedule.needs(st, deps, "tick", None), [{"id": "dep-2", "do": "close"}])
 
     def test_budget_stop_boundary(self):
         for cost, stops in ((70, False), (90, False), (90.01, True), (95, True)):

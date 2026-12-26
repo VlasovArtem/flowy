@@ -100,21 +100,21 @@ ORPHAN = ("import subprocess, sys\n"
 
 class RecoverTest(events.EventCase):
     # only modules are imported, so that their tests stay out of this one; the helpers are borrowed
-    task = run_tests.STATE.task
-    flow = run_tests.STATE.flow
-    open_actions = run_tests.STATE.open_actions
-    action = run_tests.STATE.action
-    start = run_tests.STATE.start
-    make = run_tests.STATE.make
-    decide = run_tests.STATE.decide
-    step = run_tests.STATE.step
-    to_checks = run_tests.STATE.to_checks
-    to_gate = run_tests.STATE.to_gate
-    to_reviews = run_tests.STATE.to_reviews
-    logged = run_tests.STATE.logged
-    decisions = run_tests.STATE.decisions
-    action_events = run_tests.STATE.action_events
-    in_process = run_tests.STATE.in_process
+    task = run_tests.flow_state.FlowStateTest.task
+    flow = run_tests.flow_state.FlowStateTest.flow
+    open_actions = run_tests.flow_state.FlowStateTest.open_actions
+    action = run_tests.flow_state.FlowStateTest.action
+    start = run_tests.flow_state.FlowStateTest.start
+    make = run_tests.flow_state.FlowStateTest.make
+    decide = run_tests.flow_state.FlowStateTest.decide
+    step = run_tests.flow_state.FlowStateTest.step
+    to_checks = run_tests.flow_state.FlowStateTest.to_checks
+    to_gate = run_tests.flow_state.FlowStateTest.to_gate
+    to_reviews = run_tests.flow_state.FlowStateTest.to_reviews
+    logged = run_tests.flow_state.FlowStateTest.logged
+    decisions = run_tests.flow_state.FlowStateTest.decisions
+    action_events = run_tests.flow_state.FlowStateTest.action_events
+    in_process = run_tests.flow_state.FlowStateTest.in_process
 
     kill_leftovers = run_tests.ActionTest.kill_leftovers
     new_task = run_tests.ActionTest.new_task

@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 import unittest
 from importlib.machinery import SourceFileLoader
@@ -45,80 +46,109 @@ class SettingsTest(CleanupCase):
         self.assertEqual([], [i for i in plan.items if i.action == "delete"])
         self.assertRegex(plan.hash, r"^[0-9a-f]{64}$")
 
-    def test_global_settings_merge_with_workspace(self):
-        self.write_global("cleanup:\n  auto: true\n  interval_minutes: 30\n")
-        self.configure(cleanup={"auto": False, "disposable": ["x"]})
-        settings = flowy_cleanup.load_settings(self.fdir)
-        self.assertIs(False, settings.auto, "the workspace wins per key")
-        self.assertEqual(30, settings.interval_minutes)
-        self.assertEqual(["x"], settings.disposable, "disposable is read from the workspace only")
-        self.assertEqual([], settings.warnings)
-        self.configure()
-        settings = flowy_cleanup.load_settings(self.fdir)
-        self.assertIs(True, settings.auto)
-        self.assertEqual(30, settings.interval_minutes)
-        self.assertEqual(DISPOSABLE, settings.disposable)
-        self.assertIs(False, settings.delete_worktree, "unset everywhere: the default")
-        self.write_global("cleanup:\n  disposable: [y]\n")
-        self.assertEqual(DISPOSABLE, flowy_cleanup.load_settings(self.fdir).disposable, "never from the global file")
-
-    def test_malformed_global_file_raises(self):
-        path = self.write_global("cleanup: [\n")
-        self.configure(cleanup=ALL_ON)
-        with self.assertRaises(flowy_config.ConfigError) as ctx:
-            flowy_cleanup.load_settings(self.fdir)
-        self.assertIn(str(path), str(ctx.exception))
-        self.write_global("cleanup:\n  auto: maybe\n")
-        with self.assertRaises(flowy_config.ConfigError) as ctx:
-            flowy_cleanup.load_settings(self.fdir)
-        self.assertIn("auto", str(ctx.exception))
-
-    def test_invalid_workspace_values_do_not_inherit_global(self):
-        self.write_global("cleanup:\n  auto: true\n  delete_worktree: true\n  interval_minutes: 30\n")
-        self.configure(cleanup={"auto": "false", "delete_worktree": "false", "interval_minutes": 0})
-        settings = flowy_cleanup.load_settings(self.fdir)
-        self.assertIs(False, settings.auto)
-        self.assertIs(False, settings.delete_worktree)
-        self.assertEqual(10, settings.interval_minutes)
-        self.assertEqual(3, len(settings.warnings), settings.warnings)
-        self.configure(cleanup=["x"])
-        settings = flowy_cleanup.load_settings(self.fdir)
-        self.assertIs(False, settings.auto)
-        self.assertEqual(10, settings.interval_minutes)
-
-    def test_unreadable_workspace_still_checks_global_file(self):
-        path = self.write_global("cleanup: [\n")
-        (self.fdir.parent.parent / "flowy.yaml").write_text("cleanup: [\n")
-        with self.assertRaises(flowy_config.ConfigError) as ctx:
-            flowy_cleanup.load_settings(self.fdir)
-        self.assertIn(str(path), str(ctx.exception))
-
-    def test_non_boolean_setting_reads_false(self):
-        settings = self.settings(delete_worktree="yes", delete_local_branch=True)
-        self.assertIs(False, settings.delete_worktree)
-        self.assertIs(True, settings.delete_local_branch)
-        self.assertEqual(1, len(settings.warnings), settings.warnings)
-        self.assertIn("delete_worktree", settings.warnings[0])
-        self.merged_task(1)
-        plan = self.plan(settings)
-        self.assertEqual(settings.warnings, plan.warnings)
-
-    def test_bad_disposable_uses_default(self):
-        settings = self.settings(disposable="build")
-        self.assertEqual(DISPOSABLE, settings.disposable)
-        self.assertEqual(1, len(settings.warnings), settings.warnings)
-        self.assertIn("disposable", settings.warnings[0])
-        self.assertEqual(["x"], self.settings(disposable=["x"]).disposable)
-        for bad in ("x", ["x", 1]):
-            with self.subTest(bad):
-                settings = self.settings(disposable=bad)
-                self.assertEqual(DISPOSABLE, settings.disposable)
-                self.assertIn("disposable", settings.warnings[0])
-
     def test_only_enabled_targets_planned(self):
         self.merged_task(1)
         plan = self.plan(self.settings(delete_local_branch=True))
         self.assertEqual(["local_branch"], [i.kind for i in plan.items])
+
+
+class PureSettingsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = os.path.join(self.tmp.name, "config")
+        self.global_file = os.path.join(self.home, "flowy", "config.yaml")
+        os.makedirs(os.path.dirname(self.global_file))
+        self.fdir = os.path.join(self.tmp.name, "features", "demo")
+        self.env_patch = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": self.home})
+        self.env_patch.start()
+        self.addCleanup(self.env_patch.stop)
+        self.workspace = {}
+
+    def yq(self, args, input=None, **kwargs):
+        value = {}
+        section = None
+        try:
+            for line in (input or b"").decode().splitlines():
+                if not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                if line.startswith(" "):
+                    if section is None or ":" not in line:
+                        raise ValueError("bad mapping")
+                    key, raw = line.strip().split(":", 1)
+                    raw = raw.strip()
+                    if raw in ("true", "false"):
+                        parsed = raw == "true"
+                    elif raw.isdigit():
+                        parsed = int(raw)
+                    elif raw.startswith("[") and raw.endswith("]"):
+                        parsed = [x.strip().strip("\\\"'") for x in raw[1:-1].split(",") if x.strip()]
+                    else:
+                        parsed = raw.strip("\\\"'")
+                    section[key] = parsed
+                else:
+                    key, raw = line.split(":", 1)
+                    if key != "cleanup" or raw.strip():
+                        raise ValueError("bad root mapping")
+                    section = {}
+                    value[key] = section
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(value).encode(), stderr=b"")
+        except (UnicodeDecodeError, ValueError) as error:
+            return subprocess.CompletedProcess(args, 1, stdout=b"", stderr=str(error).encode())
+
+    def load(self):
+        with (mock.patch.object(flowy_cleanup, "_workspace_config", return_value=self.workspace),
+              mock.patch.object(flowy_config.subprocess, "run", side_effect=self.yq)):
+            return flowy_cleanup.load_settings(self.fdir)
+
+    def global_yaml(self, text):
+        with open(self.global_file, "w") as f:
+            f.write(text)
+
+    def test_global_merge_workspace_precedence_and_workspace_only_disposable(self):
+        self.global_yaml("cleanup:\n  auto: true\n  interval_minutes: 30\n  delete_worktree: true\n")
+        self.workspace = {"cleanup": {"auto": False, "disposable": ["x"]}}
+        settings = self.load()
+        self.assertFalse(settings.auto)
+        self.assertTrue(settings.delete_worktree)
+        self.assertEqual(30, settings.interval_minutes)
+        self.assertEqual(["x"], settings.disposable)
+        self.workspace = {}
+        self.assertEqual(DISPOSABLE, self.load().disposable)
+
+    def test_malformed_global_file_raises_config_error(self):
+        self.global_yaml("cleanup: [\n")
+        with self.assertRaises(flowy_config.ConfigError):
+            self.load()
+
+    def test_invalid_workspace_values_block_global_inheritance(self):
+        self.global_yaml("cleanup:\n  auto: true\n  delete_worktree: true\n  interval_minutes: 30\n")
+        self.workspace = {"cleanup": {"auto": "false", "delete_worktree": "false", "interval_minutes": 0}}
+        settings = self.load()
+        self.assertFalse(settings.auto)
+        self.assertFalse(settings.delete_worktree)
+        self.assertEqual(10, settings.interval_minutes)
+        self.assertEqual(3, len(settings.warnings))
+        self.workspace = {"cleanup": ["x"]}
+        settings = self.load()
+        self.assertFalse(settings.auto)
+        self.assertEqual(10, settings.interval_minutes)
+
+    def test_invalid_boolean_and_disposable_warn_and_fall_back(self):
+        self.workspace = {"cleanup": {"delete_worktree": "yes", "delete_local_branch": True,
+                                       "disposable": ["x", 1]}}
+        settings = self.load()
+        self.assertFalse(settings.delete_worktree)
+        self.assertTrue(settings.delete_local_branch)
+        self.assertEqual(DISPOSABLE, settings.disposable)
+        self.assertEqual(2, len(settings.warnings))
+
+    def test_unreadable_workspace_still_validates_global_file(self):
+        self.global_yaml("cleanup: [\n")
+        with mock.patch.object(flowy_cleanup, "_workspace_config", side_effect=ValueError("workspace unreadable")):
+            with mock.patch.object(flowy_config.subprocess, "run", side_effect=self.yq):
+                with self.assertRaises(flowy_config.ConfigError):
+                    flowy_cleanup.load_settings(self.fdir)
 
 
 class RulesTest(CleanupCase):

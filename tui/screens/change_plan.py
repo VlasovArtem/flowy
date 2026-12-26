@@ -18,6 +18,7 @@ from board_model import task_order
 from .base import orchestrator_session, rich_text, session_cell
 from .close import failure, run_state
 from .confirm import HINT, ButtonRow
+from .plan_actions import request_payload
 
 VERBS = {"add-task": "ADD-TASK", "revise-plan": "REVISE-PLAN", "retry": "RETRY", "start-task": "START"}
 KINDS = {"add": "add-task", "revise": "revise-plan"}
@@ -178,14 +179,10 @@ class ChangePlanDialog(ModalScreen):
     def payload(self) -> tuple[dict, str]:
         """(request payload, "") or ({}, what is missing)."""
         if self.mode == "revise":
-            text = self.query_one("#text", TextArea).text.strip()
-            return ({"text": text}, "") if text else ({}, "text is required")
-        title = self.query_one("#title", Input).value.strip()
-        what = self.query_one("#what", TextArea).text.strip()
-        if not (title and what):
-            return {}, f"{'what' if title else 'title'} is required"
-        depends = sorted(n for box in self.query(SelectionList) for n in box.selected)
-        return {"title": title, "what": what, "depends_on": depends}, ""
+            return request_payload("revise", text=self.query_one("#text", TextArea).text)
+        depends = (n for box in self.query(SelectionList) for n in box.selected)
+        return request_payload("add", title=self.query_one("#title", Input).value,
+                               what=self.query_one("#what", TextArea).text, depends=depends)
 
     def action_send(self) -> None:
         if self.sending:

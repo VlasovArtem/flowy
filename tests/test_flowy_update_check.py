@@ -115,7 +115,7 @@ class Base(unittest.TestCase):
         return self.log.read_text().splitlines() if self.log.exists() else []
 
 
-class UpdateTest(Base):
+class UpdateNoticeTest(Base):
     def test_refresh_writes_highest_tag(self):
         before = time.time()
         self.refresh(FAKE_GIT="tags")
@@ -181,6 +181,24 @@ class UpdateTest(Base):
             self.notice()
             self.assertEqual(popen.call_count, 1)
 
+    def test_notice_records_retry_before_spawn(self):
+        now = 2_000_000.0
+        self.put_state(latest="0.2.0", checked_at=now - 2 * DAY)
+        seen = []
+        def spawn(*args, **kwargs):
+            seen.append(self.get_update().get("retry_at"))
+        with (
+            mock.patch.object(mod, "_now", return_value=now),
+            mock.patch.object(mod.subprocess, "Popen", side_effect=spawn) as popen,
+        ):
+            self.notice()
+            self.notice()
+        self.assertEqual(seen, [now + HOUR])
+        self.assertEqual(popen.call_count, 1)
+        self.assertEqual(self.get_update()["latest"], "0.2.0")
+
+
+class StalenessTest(unittest.TestCase):
     def test_refresh_due_boundaries(self):
         now = 2_000_000.0
         cases = [
@@ -201,22 +219,7 @@ class UpdateTest(Base):
             with self.subTest(name=name):
                 self.assertEqual(mod._stale(update, now), expected)
 
-    def test_notice_records_retry_before_spawn(self):
-        now = 2_000_000.0
-        self.put_state(latest="0.2.0", checked_at=now - 2 * DAY)
-        seen = []
-        def spawn(*args, **kwargs):
-            seen.append(self.get_update().get("retry_at"))
-        with (
-            mock.patch.object(mod, "_now", return_value=now),
-            mock.patch.object(mod.subprocess, "Popen", side_effect=spawn) as popen,
-        ):
-            self.notice()
-            self.notice()
-        self.assertEqual(seen, [now + HOUR])
-        self.assertEqual(popen.call_count, 1)
-        self.assertEqual(self.get_update()["latest"], "0.2.0")
-
+class UpdateTest(Base):
     def test_notice_retries_after_clock_rollback(self):
         now = 2_000_000.0
         self.put_state(latest="0.2.0", checked_at=now + 2 * HOUR)

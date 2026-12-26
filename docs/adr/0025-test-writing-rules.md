@@ -28,6 +28,9 @@ Every test file follows these rules:
    bindings and screen flow. Pure model and formatting functions get plain unit tests.
 6. New or changed test files stay within the per-file time budget, 60 s wall-clock by default, that
    `tests/run-parallel` warns about.
+7. Test new decision branches directly as unit tests with small state fixtures and mocks at stable external
+   boundaries (process, session, command, Git or GitHub adapters). An integration test must name the real
+   interaction it covers; keep representative boundary checks and mock decision-only combinations.
 
 ## Alternatives considered
 - pytest with xdist - a third-party dependency for a stdlib-only suite.

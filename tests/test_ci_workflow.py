@@ -65,10 +65,14 @@ class CiWorkflowTest(unittest.TestCase):
         self.assertIn("workflow_dispatch", on)
         self.assertNotIn("pull_request_target", on)
 
-    def test_runner_and_test_command(self):
+    def test_runner_and_both_blocking_test_commands(self):
         self.assertEqual(self.job().get("runs-on"), "ubuntu-24.04")
-        run = self.step("Tests").get("run", "")
-        self.assertEqual(run.strip(), "tests/run-parallel")
+        for name, command in (("Unit tests", "tests/run-parallel --suite unit"),
+                              ("Integration tests", "tests/run-parallel --suite integration")):
+            with self.subTest(step=name):
+                step = self.step(name)
+                self.assertEqual(step.get("run", "").strip(), command)
+                self.assertEqual(step.get("shell"), "bash")
 
     def test_all_tests_job_is_scheduled_and_non_blocking(self):
         self.assertEqual(self.job().get("timeout-minutes"), 20)
@@ -96,8 +100,9 @@ class CiWorkflowTest(unittest.TestCase):
         with self.subTest("other yq"):
             self.assertNotEqual(self.run_step("Tools", {**stubs, "yq": "echo 'yq 3.4.0'"}).returncode, 0)
 
-    def test_tests_step_runs_in_bash_and_can_fail(self):
-        self.assertEqual(self.step("Tests").get("shell"), "bash")
+    def test_both_suite_steps_run_in_bash_and_can_fail(self):
+        self.assertEqual(self.step("Unit tests").get("shell"), "bash")
+        self.assertEqual(self.step("Integration tests").get("shell"), "bash")
         for name, job in self.wf["jobs"].items():
             if name != "all-tests":  # the scheduled --all job is non-blocking by design (AC-3)
                 self.assertNotIn("continue-on-error", job, name)
