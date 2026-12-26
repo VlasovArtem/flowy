@@ -70,11 +70,11 @@ def clean(value):
     return value
 
 
-def red_invalid(reason, names, passing=()):
+def red_invalid(reason, names, passing=(), signature="", rows=()):
     """The red-invalid result; `names` are the planned tests not found in the source or not reported by the run."""
-    size = len(json.dumps(one_line(reason)[:flowy_events.MAX_TEXT]))
+    size = len(json.dumps(one_line(reason)[:flowy_events.MAX_TEXT])) + len(json.dumps(signature))
 
-    def fit(candidates):  # one budget for missing and passing: the bytes as write_result escapes them
+    def fit(candidates):  # one budget for missing, passing and rows: the bytes as write_result escapes them
         nonlocal size
         kept = []
         for name in list(dict.fromkeys(one_line(n)[:MISSING_LENGTH] for n in candidates))[:MISSING_COUNT]:
@@ -88,8 +88,31 @@ def red_invalid(reason, names, passing=()):
 
     kept = fit(names)
     clipped = fit(passing)
+    kept_rows = []
+    for row in list(rows)[:MISSING_COUNT]:
+        row = {k: one_line(v)[:MISSING_LENGTH] for k, v in row.items()}
+        size += len(json.dumps(row)) + 2
+        if size > MISSING_BYTES:
+            break
+        kept_rows.append(row)
     return "red-invalid", {"reason": reason, **({"missing": kept} if kept else {}),
-                           **({"passing": clipped} if clipped else {})}
+                           **({"passing": clipped} if clipped else {}),
+                           **({"signature": signature} if signature else {}),
+                           **({"rows": kept_rows} if kept_rows else {})}
+
+
+def red_rows(lines):
+    """(rows, signature, rest): the `row <kind> <name> <reason>` and `signature <hex>` lines split off `lines`."""
+    rows, signature, rest = [], "", []
+    for line in lines:
+        if line.startswith("row ") and len(line.split(" ", 3)) == 4:
+            kind, name, reason = line.split(" ", 3)[1:]
+            rows.append({"kind": kind, "name": name, "reason": reason})
+        elif line.startswith("signature "):
+            signature = line[len("signature "):].strip()
+        else:
+            rest.append(line)
+    return rows, signature, rest
 
 
 def left_over(lines):
@@ -312,52 +335,69 @@ class Step:
         missing = [name for names in planned.values() for name in names if not self.present(name)]
         if missing:
             return red_invalid("missing tests: " + ", ".join(missing), missing)
-        invalid, unjudged = [], []
-        absent, only_missing = [], True
-        passing, only_passing = [], True
-        for kind in [k for k, names in planned.items() if names] or ["unit"]:
-            rust, other, unresolved = set(), set(), False
-            for name in planned[kind]:
-                package = self.locate(name)[0]
-                if not self.is_rust(name):
-                    other.add(package)
-                elif package:
-                    rust.add(package)
-                else:
-                    unresolved = True
-            if unresolved and (rust or other):  # a Rust test without a crate cannot be judged
-                unjudged.append("no packages for every planned Rust test")
-                continue
-            args = sorted(other)
-            if len(rust) > 1:  # cargo needs `-p a -p b`; the template gives `-p {pkgs}`
-                ordered = sorted(rust)
-                args = [*args, ordered[0], *[x for p in ordered[1:] for x in ("-p", p)]]
-                args.insert(0, "--")
+        rust, other, unresolved = set(), set(), False
+        for name in [n for names in planned.values() for n in names]:
+            package = self.locate(name)[0]
+            if not self.is_rust(name):
+                other.add(package)
+            elif package:
+                rust.add(package)
             else:
-                args += sorted(rust)
-            r = self.in_worktree("red", "--kind", kind, *args)
-            lines = r.stdout.strip().splitlines()
-            lines = lines[:1] + [l for l in lines[1:] if not l.startswith(flowy_red.DURATION_PREFIXES) and l != "duration unavailable"]
-            verdict, _, detail = (lines[0] if lines else "").partition(" ")
-            log = next((l for l in lines[1:] if l.startswith("log ")), "")
-            if verdict == flowy_red.INVALID:
-                more = " / ".join(l for l in lines[1:] if not l.startswith("log "))
-                invalid.append(" ".join(filter(None, (detail, log, more))))
-                only_missing = only_missing and detail.startswith("missing ")
-                absent += [l[len("missing "):] for l in lines[1:] if l.startswith("missing ")]
-                rest = [l for l in lines[1:] if not l.startswith("log ")]
-                only_passing = only_passing and len(rest) < PRINTED_DETAILS and detail.startswith("passes ") and all(l.startswith("passes ") for l in rest)
-                passing += [l[len("passes "):] for l in [detail, *rest] if l.startswith("passes ")]
-            elif verdict == flowy_red.UNJUDGED:
-                unjudged.append(f"{detail} {log}")
-            elif verdict != flowy_red.OK:
-                raise failure("flowy-task-step red", r)
-        if invalid:
-            return red_invalid("; ".join(invalid), absent if only_missing else [], passing if only_passing else [])
-        if unjudged and any(planned.values()) and all(u.startswith("no json command") for u in unjudged):
+                unresolved = True
+        if unresolved and (rust or other):  # a Rust test without a crate cannot be judged
+            return "red-unjudged", {"text": "no packages for every planned Rust test"}
+        args = sorted(other)
+        if len(rust) > 1:  # cargo needs `-p a -p b`; the template gives `-p {pkgs}`
+            ordered = sorted(rust)
+            args = [*args, ordered[0], *[x for p in ordered[1:] for x in ("-p", p)]]
+            args.insert(0, "--")
+        else:
+            args += sorted(rust)
+        r = self.in_worktree("red", *args)
+        lines = r.stdout.strip().splitlines()
+        lines = lines[:1] + [l for l in lines[1:] if not l.startswith(flowy_red.DURATION_PREFIXES) and l != "duration unavailable"]
+        rows, signature, lines = red_rows(lines)
+        verdict, _, detail = (lines[0] if lines else "").partition(" ")
+        log = next((l for l in lines[1:] if l.startswith("log ")), "")
+        if verdict == flowy_red.INVALID:
+            more = " / ".join(l for l in lines[1:] if not l.startswith("log "))
+            reason = " ".join(filter(None, (detail, log, more)))
+            absent = [l[len("missing "):] for l in lines[1:] if l.startswith("missing ")]
+            rest = [l for l in lines[1:] if not l.startswith("log ")]
+            only_passing = len(rest) < PRINTED_DETAILS and detail.startswith("passes ") and all(l.startswith("passes ") for l in rest)
+            passing = [l[len("passes "):] for l in [detail, *rest] if l.startswith("passes ")]
+            return red_invalid(reason, absent if detail.startswith("missing ") else [], passing if only_passing else [],
+                               signature, rows)
+        if verdict == flowy_red.UNJUDGED and detail.startswith("no json command") and any(planned.values()):
             return "red-ok", {"text": "red not run: no json command for the workspace"}
-        if unjudged:
-            return "red-unjudged", {"text": "; ".join(unjudged)}
+        if verdict == flowy_red.UNJUDGED:
+            log = one_line(log)
+            text = one_line(detail)[:max(0, flowy_events.MAX_TEXT - len(log) - 1)]
+            data = {"text": f"{text} {log}".strip()}
+            if signature:
+                data["signature"] = signature
+            size = len(json.dumps(data["text"])) + len(json.dumps(signature))
+            m = re.match(r"adopted rows not reported \([^)]*\): (.*)$", detail)
+            names, kept_rows = [], []
+            for n in (m.group(1).split() if m else [])[:MISSING_COUNT]:
+                n = one_line(n)[:MISSING_LENGTH]
+                size += len(json.dumps(n)) + 2
+                if size > MISSING_BYTES:
+                    break
+                names.append(n)
+            for row in rows[:MISSING_COUNT]:
+                row = {k: one_line(v)[:MISSING_LENGTH] for k, v in row.items()}
+                size += len(json.dumps(row)) + 2
+                if size > MISSING_BYTES:
+                    break
+                kept_rows.append(row)
+            if names:
+                data["unjudged"] = names
+            if kept_rows:
+                data["rows"] = kept_rows
+            return "red-unjudged", data
+        if verdict != flowy_red.OK:
+            raise failure("flowy-task-step red", r)
         return "red-ok", {}
 
     def commit_step(self, ctype, scope, summary):

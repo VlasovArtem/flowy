@@ -1,4 +1,4 @@
-# 0053. Rerun the failed CI jobs once when a fix left the head unchanged
+# 0055. Rerun the failed CI jobs once when a fix left the head unchanged
 
 Status: Accepted
 Date: 2026-12-26

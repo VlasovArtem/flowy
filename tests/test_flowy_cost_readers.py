@@ -315,6 +315,50 @@ def put_rollout(home, text, start=T0 + 5, name="a"):
     return write(home, f"sessions/{day}/rollout-{day.replace('/', '-')}T00-00-00-{name}.jsonl", text)
 
 
+class SplitCostTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+
+    def transcript(self, name, rows):
+        lines = [json.dumps({"timestamp": ts, "requestId": rid,
+                             "message": {"id": mid, "model": "claude-sonnet-5-5", "usage": {"output_tokens": out}}})
+                 for ts, rid, mid, out in rows]
+        path = self.dir / name
+        path.write_text("\n".join(lines) + "\n")
+        return path
+
+    def epoch(self, ts):
+        return datetime.fromisoformat(ts).replace(tzinfo=timezone.utc).timestamp()
+
+    def test_split_and_streamed_chunks_count_once(self):
+        t = self.transcript("a.jsonl", [("2026-12-20T09:00:00.000Z", "r1", "m1", 1000),
+                                        ("2026-12-20T09:00:01.000Z", "r1", "m1", 1000),
+                                        ("2026-12-20T11:00:00.000Z", "r2", "m2", 3000)])
+        before, after = fcr.split_cost([t], self.epoch("2026-12-20T10:00:00"))
+        self.assertAlmostEqual(after, 3 * before)
+
+    def test_none_without_priced_request_or_timestamp(self):
+        empty = self.dir / "e.jsonl"
+        empty.write_text("{}\n")
+        self.assertIsNone(fcr.split_cost([empty], 0))
+        self.assertIsNone(fcr.split_cost([self.dir / "missing.jsonl"], 0))
+        unpriced = self.dir / "u.jsonl"
+        unpriced.write_text(json.dumps({"timestamp": "2026-12-20T09:00:00.000Z", "requestId": "r", "message": {
+            "id": "m", "model": "no-such-model", "usage": {"output_tokens": 10}}}) + "\n")
+        self.assertIsNone(fcr.split_cost([unpriced], self.epoch("2026-12-20T10:00:00")))
+
+    def test_skip_and_until_restrict_the_interval(self):
+        t = self.transcript("a.jsonl", [("2026-12-20T08:00:00.000Z", "r0", "m0", 5000),
+                                        ("2026-12-20T09:00:00.000Z", "r1", "m1", 1000),
+                                        ("2026-12-20T11:00:00.000Z", "r2", "m2", 1000),
+                                        ("2026-12-20T13:00:00.000Z", "r3", "m3", 9000)])
+        before, after = fcr.split_cost([t], self.epoch("2026-12-20T10:00:00"), skip=1,
+                                       until=self.epoch("2026-12-20T12:00:00"))
+        self.assertAlmostEqual(before, after)
+
+
 class CodexCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -903,6 +947,55 @@ class RepriceTest(CodexCase):
         self.render()
         s = self.snapshot()
         self.assertEqual((s["usd"], s["models"]["claude-opus-5-6"]["usd"], s["models"]["no-price"]["usd"]), (5.5, 4.0, None))
+
+
+class StartupTokensTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.d = Path(self.tmp.name)
+
+    @staticmethod
+    def line(mid, rid, usage, ts=None):
+        rec = {"requestId": rid, "message": {"id": mid, "usage": usage}}
+        if ts:
+            rec["timestamp"] = ts
+        return json.dumps(rec) + "\n"
+
+    def test_first_request_input_plus_cache_writes(self):
+        first = self.line("m0", "r0", {"input_tokens": 10, "cache_creation": {
+            "ephemeral_1h_input_tokens": 300, "ephemeral_5m_input_tokens": 20}})
+        second = self.line("m1", "r1", {"input_tokens": 5, "cache_creation_input_tokens": 50})
+        p = write(self.d, "t.jsonl", json.dumps({"type": "user"}) + "\n" + first + first + second)
+        self.assertEqual(fcr.startup_tokens(p), {"tokens": 330, "input": 10, "cache_write": 320})
+
+    def test_since_missing_and_old_usage_shape(self):
+        p = write(self.d, "t.jsonl",
+                  self.line("m0", "r0", {"input_tokens": 1, "cache_creation_input_tokens": 1}, "2026-01-01T00:00:00Z")
+                  + self.line("m1", "r1", {"input_tokens": 4, "cache_creation_input_tokens": 6}, "2026-01-02T00:00:00Z"))
+        with self.subTest("since"):
+            self.assertEqual(fcr.startup_tokens(p, "2026-01-01T12:00:00Z"),
+                             {"tokens": 10, "input": 4, "cache_write": 6})
+        with self.subTest("missing file"):
+            self.assertIsNone(fcr.startup_tokens(self.d / "nope.jsonl"))
+        with self.subTest("no usage line"):
+            q = write(self.d, "u.jsonl", json.dumps({"type": "user"}) + "\n")
+            self.assertIsNone(fcr.startup_tokens(q))
+        with self.subTest("old shape"):
+            q = write(self.d, "o.jsonl", self.line("m", "r", {"input_tokens": 2, "cache_creation_input_tokens": 40}))
+            self.assertEqual((fcr.startup_tokens(q) or {}).get("tokens"), 42)
+
+
+    def test_synthetic_first_message_skipped(self):
+        syn = json.dumps({"requestId": "rs", "message": {"id": "ms", "model": "<synthetic>",
+                                                         "usage": {"input_tokens": 0}}}) + "\n"
+        p = write(self.d, "s.jsonl", syn + self.line("m", "r", {"input_tokens": 3, "cache_creation_input_tokens": 7}))
+        self.assertEqual(fcr.startup_tokens(p), {"tokens": 10, "input": 3, "cache_write": 7})
+
+    def test_read_error_returns_none(self):
+        p = write(self.d, "bad.jsonl", b"\xff\n".decode("latin1"))
+        with mock.patch("builtins.open", side_effect=OSError):
+            self.assertIsNone(fcr.startup_tokens(p))
 
 
 if __name__ == "__main__":

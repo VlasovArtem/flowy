@@ -87,7 +87,7 @@ class AnalyzeRulesTest(unittest.TestCase):
         rc, out = run("flowy-analyze", str(feat), cwd=repo)
         self.assertEqual(0, rc, out)
         self.assertIn("WARN task 1: cookbook/g/x.md needs cookbook/g/README.md in Files (listed)", out)
-        self.assertEqual("PASS analyze: 2 ACs, 1 tasks, 0 fail, 1 warn", out[-1])
+        self.assertEqual("PASS analyze: 2 ACs, 1 tasks, 0 fail, 2 warn", out[-1])
         repo, feat = self.make_ws(both, stage="merged")
         rc, out = run("flowy-analyze", str(feat), cwd=repo)
         self.assertEqual(0, rc, out)

@@ -199,7 +199,7 @@ class FlowyCostTest(unittest.TestCase):
         by = {s["role"]: s for s in js["sessions"]}
         self.assertEqual(by["reviewer"]["duration"], 90)
         self.assertIsNone(by["orchestrator"]["duration"])
-        self.assertEqual({"step", "role", "provider", "model", "duration", "tokens", "usd", "billing"}, set(by["reviewer"]))
+        self.assertEqual({"step", "role", "provider", "model", "duration", "tokens", "usd", "billing", "startup"}, set(by["reviewer"]))
 
     def test_reasoning_not_billed(self):
         pricing = fc.load_pricing()
@@ -439,6 +439,44 @@ class FlowyCostTest(unittest.TestCase):
         entry = json.loads((task / "cost" / "s1.json").read_text())["models"]["claude-haiku-5-5"]
         self.assertIn("long_context", entry)
         self.assertAlmostEqual(entry["usd"], 0.1, delta=0.0001)
+
+    def test_record_snapshot_startup_tokens(self):
+        lines = [{"requestId": "r1", "message": {"id": "m1", "model": "claude-haiku-5-5",
+                                                  "usage": {"input_tokens": 100, "cache_creation_input_tokens": 900}}},
+                 {"requestId": "r2", "message": {"id": "m2", "model": "claude-haiku-5-5",
+                                                  "usage": {"input_tokens": 7}}}]
+        transcript = write(self.d, "transcript.jsonl", "".join(json.dumps(x) + "\n" for x in lines))
+        task = self.d / "tasks" / "1"
+        task.mkdir(parents=True)
+        payload = json.dumps({"session_id": "s1", "transcript_path": str(transcript), "cwd": str(self.d),
+                              "hook_event_name": "SessionEnd"})
+        r = subprocess.run([sys.executable, str(BIN / "flowy-cost.py"), "record"], input=payload, text=True,
+                           capture_output=True, env={**os.environ, "HOME": self.tmp.name, "FLOWY_TASK_DIR": str(task)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        snap_ = json.loads((task / "cost" / "s1.json").read_text())
+        self.assertEqual(snap_.get("startup"), {"tokens": 1000, "input": 100, "cache_write": 900})
+
+    def test_render_sessions_startup_column(self):
+        write(self.d, "tasks/1/cost/a.json", mk("a", 1.0, role="reviewer", startup={"tokens": 34154, "input": 154, "cache_write": 34000}))
+        write(self.d, "tasks/1/cost/b.json", mk("b", 2.0, role="implementer"))
+        md = render(self.d, "--sessions")
+        rows = section(md, "Sessions")
+        self.assertIn("Startup", rows[0])
+        cols = [c.strip() for c in rows[0].strip("|").split("|")]
+        i = cols.index("Startup")
+        ra = next(r for r in rows if "| reviewer |" in r)
+        rb = next(r for r in rows if "| implementer |" in r)
+        self.assertEqual(ra.strip("|").split("|")[i].strip(), fc.fmt(34154))
+        self.assertEqual(rb.strip("|").split("|")[i].strip(), "n/a")
+        by = {s["role"]: s for s in self.cost_json(None, "--sessions")["sessions"]}
+        self.assertEqual(by["reviewer"].get("startup"), 34154)
+        self.assertIn("startup", by["implementer"])
+        self.assertIsNone(by["implementer"]["startup"])
+
+    def test_render_sessions_startup_invalid_is_na(self):
+        write(self.d, "tasks/1/cost/a.json", mk("a", 1.0, role="reviewer", startup={"tokens": "34154"}))
+        by = {s["role"]: s for s in self.cost_json(None, "--sessions")["sessions"]}
+        self.assertIsNone(by["reviewer"]["startup"])
 
     def test_render_left_out_line(self):
         write(self.d, "tasks/1/cost/plain.json", mk("plain", 1.0))
