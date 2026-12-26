@@ -184,7 +184,8 @@ def resume(flow, before, attempt, event_id, config):
             # a check the workspace no longer configures cannot run: recheck with the configured ones
             opened = [dict(kind="check", name=n, timeout=config["timeout"]) for n in config["checks"]]
             task["step"] = "check"
-        actions = [dict(a, id=f"{event_id}.{i}", status="pending") for i, a in enumerate(opened)]
+        actions = [dict(a, timeout=a.get("timeout", config["timeout"]), id=f"{event_id}.{i}", status="pending")
+                   for i, a in enumerate(opened)]
         task.pop("missing_tests", None)
         task.pop("passing_tests", None)
         task.pop("fail_sigs", None)
