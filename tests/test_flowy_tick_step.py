@@ -310,10 +310,10 @@ class StepTest(Fixture, unittest.TestCase):
             self.assertEqual(kind, "red-invalid")
             self.assertIn("regress", data["reason"])
         with self.subTest("RED-UNJUDGED"):
-            self.script(red=("RED-UNJUDGED no json command\nlog /p/red.log", 3))
+            self.script(red=("RED-UNJUDGED no packages\nlog /p/red.log", 3))
             kind, data = self.result("red")
             self.assertEqual(kind, "red-unjudged")
-            self.assertIn("no json command", data["text"])
+            self.assertIn("no packages", data["text"])
             self.assertIn("/p/red.log", data["text"])
         with self.subTest("GATE-OK"):
             self.script(gate=("GATE-OK tree=abc123", 0))
@@ -904,6 +904,31 @@ class StepTest(Fixture, unittest.TestCase):
                 self.script(**{"red:unit": unit, "red:integration": integration})
                 self.assertEqual(self.result("red")[0], expected)
                 self.assertEqual(len(self.calls("red")), 2)
+        nojson = ("RED-UNJUDGED no json command", 3)
+        with self.subTest("no json command for the planned kind is red-ok with a logged reason"):
+            self.script(**{"red:unit": nojson, "red:integration": nojson})
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-ok")
+            self.assertIn("no json command", data.get("text", ""))
+        with self.subTest("no json command for one kind, ok for the other"):
+            self.script(**{"red:unit": ok, "red:integration": nojson})
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-ok")
+            self.assertIn("no json command", data.get("text", ""))
+        with self.subTest("another unjudged reason stays red-unjudged"):
+            self.script(**{"red:unit": ("RED-UNJUDGED no packages", 3), "red:integration": ok})
+            self.assertEqual(self.result("red")[0], "red-unjudged")
+        with self.subTest("mixed reasons stay red-unjudged"):
+            self.script(**{"red:unit": nojson, "red:integration": ("RED-UNJUDGED no packages", 3)})
+            self.assertEqual(self.result("red")[0], "red-unjudged")
+
+    def test_red_no_json_without_planned_names_stays_unjudged(self):
+        self.plan_file.write_text(PLAN.replace(TEST_ONE, " ").replace(TEST_TWO, " "))
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        self.script(**{"red:unit": ("RED-UNJUDGED no json command", 3)})
+        self.assertEqual(self.result("red")[0], "red-unjudged")
 
     def test_go_names(self):
         rows = PLAN.replace(TEST_ONE, "internal/foo.TestParse/ok").replace(TEST_TWO, "foo.TestA")

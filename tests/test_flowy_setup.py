@@ -412,5 +412,18 @@ class FlowySetupTest(unittest.TestCase):
         self.assertTrue([l for l in out if l.startswith("FAIL") and "runtime agterm" in l], out)
 
 
+class SetupTest(unittest.TestCase):
+    """AC-5: the doctor note for a workspace without a json unit command."""
+
+    _load = FlowySetupTest._load
+    _doctor_workspace = FlowySetupTest._doctor_workspace
+
+    def test_doctor_commands_without_json(self):
+        _, out = self._doctor_workspace("  build: scripts/build.sh\n  unit: {pkgs: 'ls {pkgs}'}\n")
+        self.assertTrue(any("red is not run" in l and not l.startswith(("FAIL", "WARN")) for l in out), out)
+        _, out = self._doctor_workspace("  build: scripts/build.sh\n  unit: {pkgs: 'ls {pkgs}', json: 'ls {pkgs}'}\n")
+        self.assertFalse(any("red is not run" in l for l in out), out)
+
+
 if __name__ == "__main__":
     unittest.main()

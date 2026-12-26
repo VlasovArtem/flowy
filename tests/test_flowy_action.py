@@ -822,7 +822,7 @@ class ActionTest(EventCase):
                 text = footer(kind, "/r")
                 [line] = [x for x in text.splitlines() if x.startswith("- question:")]
                 self.assertIn('"k": <whole number, 1 or more>', line)
-                self.assertIn('optional "kind" (one of question, test-change)', line)
+                self.assertIn('optional "kind" (one of question, test-change, scope)', line)
                 self.assertIn('"text": <one line of text>', line)
 
     def test_siblings_stopped(self):
