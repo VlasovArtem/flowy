@@ -579,6 +579,10 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(task["fixes"], 3)
         task, actions = self.send(dict(ci, fixes=1), "ci0", "ci-failed", {"text": "boom"}, "ci4", max_fixes=1)
         self.assertEqual((task["step"], task["reason"], actions), ("failed", "validation limit", []))
+        # a CI fix that leaves the head unchanged: the rerun passes and the fix count stays
+        passed = {"head": "a" * 40, "rerun_runs": ["123"]}
+        task, actions = self.send(dict(ci, fixes=1), "ci0", "ci-passed", passed, "ci5")
+        self.assertEqual((task["step"], task["fixes"], kinds(actions)), ("final", 1, ["final"]), task.get("reason"))
 
     def test_resume_refusals(self):
         flow, before, config = self.stopped()

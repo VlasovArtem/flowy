@@ -1,5 +1,7 @@
 """flowy gh and flowy_github.run_gh: workspace credential resolution (temp repos and worktrees, fake gh and token commands)."""
+import contextlib
 import fnmatch
+import io
 import json
 import os
 import pathlib
@@ -11,8 +13,12 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from tests.helpers import BIN, copy_tree, ROOT, write_exec
+
+sys.path.insert(0, str(BIN))
+import flowy_github  # noqa: E402
 
 HAS_YQ = shutil.which("yq") is not None
 
@@ -392,6 +398,14 @@ class HostAndCommandTest(GhBase):
         ra = self.repo("a", remote=remote)
         self.ws("a", ra)
         return ra
+
+    def test_wrapper_refuses_run_rerun(self):
+        err = io.StringIO()
+        with mock.patch.object(flowy_github, "_run") as run, contextlib.redirect_stderr(err):
+            rc = flowy_github.main(["run", "rerun", "1", "--failed"])
+        self.assertEqual(rc, 2)
+        self.assertIn("usage: flowy gh", err.getvalue())
+        run.assert_not_called()
 
     def test_wrapper_rejects_credential_display_and_unsupported_hosts(self):
         ra = self.configured()
