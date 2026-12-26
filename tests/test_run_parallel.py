@@ -1,5 +1,7 @@
 """Tests for tests/run-parallel (ADR 0025): runner behaviour against stub test packages."""
 import ast
+import contextlib
+import io
 import os
 import signal
 import subprocess
@@ -242,7 +244,7 @@ class RunParallelTest(unittest.TestCase):
         self.assertNotIn(ranked[1], started)
         files = [Path(s + ".py") for s in ("test_a", ranked[1], ranked[0])]
         self.assertEqual([f.stem for f in mod.order_files(files)], [ranked[0], ranked[1], "test_a"])
-        # with EXCLUDED_SLOW empty, the formerly excluded files (sharded ones too) start first, in rank order
+        # the formerly excluded files (sharded ones too) start first, in rank order
         moved = [n for n in ("test_flowy_tick", "test_flowy_tick_needs", "test_flowy_tick_requests",
                              "test_flowy_tick_schedule", "test_board_screens", "test_board_start",
                              "test_flowy_pr_round", "test_board_actions", "test_flowy_cleanup")]
@@ -258,7 +260,8 @@ class RunParallelTest(unittest.TestCase):
         spec = importlib.util.spec_from_loader("run_parallel_names", loader)
         mod = importlib.util.module_from_spec(spec)
         loader.exec_module(mod)
-        names = list(mod.SLOW_FIRST + mod.EXCLUDED_SLOW)
+        names = list(mod.SLOW_FIRST)
+        self.assertEqual([n for n in mod.EXCLUDED_SLOW if n not in names], [])
         self.assertEqual(len(names), len(set(names)), names)
         self.assertEqual([n for n in (*names, *mod.SHARDS) if not (ROOT / "tests" / (n + ".py")).is_file()], [])
         formerly_excluded = (
@@ -385,17 +388,27 @@ class RunParallelTest(unittest.TestCase):
         self.assertTrue(mod.EXCLUDED_SLOW)
         self.assertEqual([s for s in mod.EXCLUDED_SLOW if not (ROOT / "tests" / (s + ".py")).is_file()], [])
         stem = mod.EXCLUDED_SLOW[0]
+        mod.SHARDS = {}  # the stub runs as one plain file, whatever the real sharding of the stem
         self.module("test_a.py", PASSING)
         self.module(stem + ".py", PASSING)
-        r = self.run_runner()
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("pkg.test_a OK", r.stdout)
-        self.assertNotIn("pkg.%s OK" % stem, r.stdout)
-        self.assertRegex(r.stdout, r"NOT RUN \(slow, use --all\): .*\b%s\b" % stem)
-        r = self.run_runner("--all")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("pkg.%s OK" % stem, r.stdout)
-        self.assertNotIn("NOT RUN", r.stdout)
+
+        def run(*extra):
+            out = io.StringIO()
+            argv = ["run-parallel", "--tests-dir", str(self.pkg), "--log-dir", str(self.logs), *extra]
+            with mock.patch.object(sys, "argv", argv), mock.patch.dict(os.environ), contextlib.redirect_stdout(out):
+                os.environ.pop("GITHUB_ACTIONS", None)
+                code = mod.main()
+            return code, out.getvalue()
+
+        code, out = run()
+        self.assertEqual(code, 0, out)
+        self.assertIn("pkg.test_a OK", out)
+        self.assertNotIn("pkg.%s OK" % stem, out)
+        self.assertRegex(out, r"NOT RUN \(slow, use --all\): .*\b%s\b" % stem)
+        code, out = run("--all")
+        self.assertEqual(code, 0, out)
+        self.assertIn("pkg.%s OK" % stem, out)
+        self.assertNotIn("NOT RUN", out)
 
     def test_named_files_only(self):
         for name in ("test_a.py", "test_b.py", "test_stub_b.py"):

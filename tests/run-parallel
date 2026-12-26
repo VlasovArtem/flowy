@@ -2,7 +2,7 @@
 """Run each test file as its own unittest process, N at a time (ADR 0025).
 
 With names (`tests/run-parallel tests.test_a tests.test_b`) only those files run.
-Else every `test*.py` file in the tests dir runs (ADR 0051: nothing is excluded),
+Else every `test*.py` file in the tests dir, except EXCLUDED_SLOW unless --all (ADR 0051: the default run is budgeted by total CPU), runs
 as `python -m unittest <pkg>.<stem>` from the dir's parent, with its output in `<log-dir>/<stem>.log`. Results per file:
 OK, FAIL, ERROR (import error, no tests, crash, no summary), SKIP (a skipped test
 fails the run, ADR 0016) and TIMEOUT. Exit 0 only when every file that ran is OK.
@@ -28,8 +28,17 @@ from pathlib import Path
 
 OK, FAIL, ERROR, SKIP, TIMEOUT = "OK", "FAIL", "ERROR", "SKIP", "TIMEOUT"
 
-# Empty since ADR 0051 (supersedes 0036): every file runs by default; shard a slow file instead.
-EXCLUDED_SLOW = ()
+# Over the CPU budget of the default run (ADR 0051): run by the all-tests job, or locally with --all.
+# Seconds are summed over all shards in CI run 51885028426.
+EXCLUDED_SLOW = (
+    "test_flowy_tick",  # 1208 s
+    "test_flowy_pr_round",  # 460 s
+    "test_flowy_tick_schedule",  # 306 s
+    "test_flowy_tick_requests",  # 304 s
+    "test_board_screens",  # 238 s
+    "test_board_actions",  # 223 s
+    "test_flowy_tick_needs",  # 214 s
+)
 
 # Test-file stems that take over 10 s, slowest first, in submission priority (submitted first, in
 # this order, so they overlap the rest; actual start order depends on -j).
@@ -115,6 +124,7 @@ BUDGET_OVERRIDES = {  # stem -> seconds, for a file that cannot be sharded under
     "test_board_shortcuts": 150.0,  # slowest shard 100 s; sharding follow-up
     "test_board_screens": 146.0,  # slowest shard 97 s; sharding follow-up
     "test_board_start": 143.0,  # slowest shard 95 s; sharding follow-up
+    "test_board_activation": 153.0,  # 102 s unsharded in the task 12 validate run; sharding follow-up
 }
 
 lock = threading.Lock()
@@ -257,7 +267,7 @@ def budget_for(label, budget, in_ci):
 def order_files(files):
     """Submission order only: ranked slow stems first (rank order), the rest sorted."""
     by_stem = {f.stem: f for f in files}
-    ranked = [by_stem[s] for s in EXCLUDED_SLOW + SLOW_FIRST if s in by_stem]
+    ranked = [by_stem[s] for s in SLOW_FIRST if s in by_stem]
     ranked_set = set(ranked)
     return ranked + [f for f in files if f not in ranked_set]
 
@@ -269,7 +279,7 @@ def main():
                         help="parallel files (default: 2 per core, at most 16 to keep timing tests stable)")
     parser.add_argument("names", nargs="*", help="test files to run, as tests.test_x, test_x or tests/test_x.py")
     parser.add_argument("--shard", help=argparse.SUPPRESS)
-    parser.add_argument("--all", action="store_true", help="kept for compatibility: nothing is excluded")
+    parser.add_argument("--all", action="store_true", help="also run the excluded slow files (EXCLUDED_SLOW)")
     parser.add_argument("--tests-dir", default=str(Path(__file__).resolve().parent))
     parser.add_argument("--log-dir", default=None)
     parser.add_argument("--timeout", type=finite_float(0, True), default=600.0, help="seconds per file")

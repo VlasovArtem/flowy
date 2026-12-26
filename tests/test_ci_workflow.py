@@ -61,6 +61,8 @@ class CiWorkflowTest(unittest.TestCase):
         for key in ("branches", "branches-ignore", "paths", "paths-ignore"):
             self.assertNotIn(key, filters)
         self.assertEqual((on.get("push") or {}).get("branches"), ["main"])
+        self.assertIn("schedule", on)
+        self.assertIn("workflow_dispatch", on)
         self.assertNotIn("pull_request_target", on)
 
     def test_runner_and_test_command(self):
@@ -97,7 +99,8 @@ class CiWorkflowTest(unittest.TestCase):
     def test_tests_step_runs_in_bash_and_can_fail(self):
         self.assertEqual(self.step("Tests").get("shell"), "bash")
         for name, job in self.wf["jobs"].items():
-            self.assertNotIn("continue-on-error", job, name)
+            if name != "all-tests":  # the scheduled --all job is non-blocking by design (AC-3)
+                self.assertNotIn("continue-on-error", job, name)
             for step in job.get("steps", []):
                 self.assertNotIn("continue-on-error", step, step.get("name"))
 
