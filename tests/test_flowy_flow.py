@@ -223,6 +223,26 @@ class FlowTest(unittest.TestCase):
         for expected in (*named, "Tests first"):
             self.assertIn(expected, task["reason"])
 
+    def flow(self, step="implement", kind="implement", **extra):
+        return {"feature": "f", "task": "1", "attempt": 1, "step": step, "count": 1,
+                "open": [{"id": "a", "kind": kind, "status": "pending", "timeout": 9}], **extra}
+
+    def test_scope_question_waits(self):
+        start = self.flow()
+        task, actions = self.feed(start, "question", {"k": 1, "kind": "scope", "text": "is x in scope?"}, "e1")
+        self.assertEqual((task["step"], actions), ("waiting", []), task)
+        self.assertEqual(task["continuation"]["id"], "a")
+        for kind in ("test-change", None):
+            with self.subTest(kind):
+                data = {"k": 1, "text": "help", **({"kind": kind} if kind else {})}
+                task, actions = self.feed(self.flow(), "question", data, "e2")
+                self.assertEqual([a["kind"] for a in actions], ["decider"])
+        with self.subTest("a second scope question while a continuation exists"):
+            busy = self.flow(continuation={"id": "old", "kind": "review", "status": "pending", "timeout": 9})
+            task, actions = self.feed(busy, "question", {"k": 1, "kind": "scope", "text": "again"}, "e3")
+            self.assertEqual((task["step"], actions), ("blocked", []), task)
+            self.assertIn("developer required", task["reason"])
+
     def test_red_repeat_missing(self):
         with self.subTest("the same set in another order"):
             _, task, actions = self.red_twice(self.invalid("t.one", "t.two"), self.invalid("t.two", "t.one"))

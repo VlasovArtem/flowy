@@ -904,6 +904,23 @@ class StepTest(Fixture, unittest.TestCase):
                 self.script(**{"red:unit": unit, "red:integration": integration})
                 self.assertEqual(self.result("red")[0], expected)
                 self.assertEqual(len(self.calls("red")), 2)
+        nojson = ("RED-UNJUDGED no json command", 3)
+        with self.subTest("no json command for the planned kind is red-ok with a logged reason"):
+            self.script(**{"red:unit": nojson, "red:integration": nojson})
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-ok")
+            self.assertIn("no json command", data.get("text", ""))
+        with self.subTest("no json command for one kind, ok for the other"):
+            self.script(**{"red:unit": ok, "red:integration": nojson})
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-ok")
+            self.assertIn("no json command", data.get("text", ""))
+        with self.subTest("another unjudged reason stays red-unjudged"):
+            self.script(**{"red:unit": ("RED-UNJUDGED no packages", 3), "red:integration": ok})
+            self.assertEqual(self.result("red")[0], "red-unjudged")
+        with self.subTest("mixed reasons stay red-unjudged"):
+            self.script(**{"red:unit": nojson, "red:integration": ("RED-UNJUDGED no packages", 3)})
+            self.assertEqual(self.result("red")[0], "red-unjudged")
 
     def test_go_names(self):
         rows = PLAN.replace(TEST_ONE, "internal/foo.TestParse/ok").replace(TEST_TWO, "foo.TestA")
