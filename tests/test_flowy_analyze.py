@@ -640,8 +640,8 @@ RAISED: two paths
         pairs = [("Integration", "`unit`"), (" UNIT ", "integration"), ("`integration`", "Unit")]
         for k1, k2 in pairs:
             with self.subTest(k1=k1, k2=k2):
-                task = TASK.replace(self.ROW1, self.ROW1.replace("| unit |", f"| {k1} |")) \
-                           .replace(self.ROW2, self.ROW2.replace("| unit |", f"| {k2} |"))
+                task = TASK.replace(self.ROW1, self.ROW1.replace("| unit |", f"| {k1} |", 1)) \
+                           .replace(self.ROW2, self.ROW2.replace("| unit |", f"| {k2} |", 1))
                 write(self.feat, "tasks/1/0_plan.md", task)
                 rc, out = self.analyze()
                 self.assertEqual((rc, out), (0, ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"]))
@@ -713,14 +713,46 @@ RAISED: two paths
     COST_HEAD = "| # | AC | Test | Kind | Scenario | Expected | Action | Cost |\n|---|---|---|---|---|---|---|---|"
 
     def cost_task(self, c1="unit", c2="unit", extra="", third=None, head=None, rows=None):
-        r1 = f"| 1 | AC-1 | tests.test_a.T.test_one | unit | s | e | new: x | {c1} |"
-        r2 = f"| 2 | AC-2 | tests.test_a.T.test_two | unit | s | e | new: x | {c2} |"
+        scenario = lambda c: "Boundary: a real CLI process" if c.strip("`").lower() in ("ui", "integration") else "s"
+        r1 = f"| 1 | AC-1 | tests.test_a.T.test_one | unit | {scenario(c1)} | e | new: x | {c1} |"
+        r2 = f"| 2 | AC-2 | tests.test_a.T.test_two | unit | {scenario(c2)} | e | new: x | {c2} |"
         text = TASK.replace(self.OLD_HEAD, head or self.COST_HEAD).replace(self.ROW1, rows[0] if rows else r1) \
                    .replace(self.ROW2, (rows[1] if rows else r2) + ("\n" + third if third else ""))
         return text + extra
 
+    def test_integration_and_ui_rows_name_the_real_interaction(self):
+        rows = lambda a, b: (f"| 1 | AC-1 | tests.test_a.T.test_one | integration | {a[0]} | e | new: x | {a[1]} |",
+                             f"| 2 | AC-2 | tests.test_a.T.test_two | integration | {b[0]} | e | new: x | {b[1]} |")
+        cases = (
+            ("valid unit plan", ("s", "unit"), ("s", "unit"), []),
+            ("justified integration and ui rows", ("Boundary: a Git fast-forward in a real repo", "integration"),
+             ("`Boundary:` the board app key dispatch", "`ui`"), []),
+            ("an integration row without a boundary", ("tick spawn", "integration"), ("s", "unit"), ["row 1"]),
+            ("a ui row without a boundary", ("s", "unit"), ("click", "ui"), ["row 2"]),
+            ("an empty boundary", ("Boundary:", "integration"), ("s", "unit"), ["row 1"]),
+            ("a placeholder boundary", ("Boundary: n/a", "integration"), ("Boundary: -", "ui"), ["row 1", "row 2"]),
+        )
+        for name, a, b, flagged in cases:
+            with self.subTest(name):
+                write(self.feat, "tasks/1/0_plan.md", self.cost_task(rows=rows(a, b)))
+                rc, out = self.analyze()
+                warns = [x for x in out if x.startswith("WARN") and "names no real interaction" in x]
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(len(warns), len(flagged), out)
+                for word in flagged:
+                    self.assertTrue(any(word in w for w in warns), out)
+        with self.subTest("a plan without a Cost column keeps its format"):
+            write(self.feat, "tasks/1/0_plan.md", TASK)
+            rc, out = self.analyze()
+            self.assertFalse([x for x in out if "real interaction" in x], out)
+        with self.subTest("a budget reason does not replace the boundary"):
+            write(self.feat, "tasks/1/0_plan.md", self.cost_task(rows=rows(("s", "integration"), ("s", "unit")),
+                                                                 extra="Test budget reason: one real CLI run\n"))
+            rc, out = self.analyze()
+            self.assertEqual(len([x for x in out if "real interaction" in x]), 1, out)
+
     def test_cost_column(self):
-        three = "| 3 | AC-1 | tests.test_a.T.test_three | unit | s | e | new: x | ui |"
+        three = "| 3 | AC-1 | tests.test_a.T.test_three | unit | Boundary: the board app | e | new: x | ui |"
         slow = ("FAIL task 1: 3 ui/integration tests in 'Tests first' (limits.slow_tests_per_task 2); "
                 "write cheaper tests or add a 'Test budget reason:' line")
         ok = ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"]
@@ -744,7 +776,7 @@ RAISED: two paths
                                        "| 2 | AC-2 | tests.test_a.T.test_two | unit | s | e | new: x | unit |")), 0,
                   lambda out: self.assertEqual(out, ok)),
             "h": (self.cost_task(head="| # | AC | Test | Kind | Cost | Scenario | Expected | Action |\n|---|---|---|---|---|---|---|---|",
-                                 rows=("| 1 | AC-1 | tests.test_a.T.test_one | unit | ui | s | e | new: x |",
+                                 rows=("| 1 | AC-1 | tests.test_a.T.test_one | unit | ui | Boundary: the board app | e | new: x |",
                                        "| 2 | AC-2 | tests.test_a.T.test_two | unit | unit | s | e | new: x |")), 0,
                   lambda out: self.assertEqual(out, ok)),
         }
