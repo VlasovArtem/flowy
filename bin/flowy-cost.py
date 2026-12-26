@@ -390,7 +390,9 @@ def summarize(d):
             "step": step, "role": info["role"], "provider": info["provider"],
             "model": ", ".join(m for m, *_ in part), "duration": _duration(s),
             "tokens": sum(_tokens(t) for _, t, _, _ in part),
-            "startup": (s.get("startup") or {}).get("tokens") if isinstance(s.get("startup"), dict) else None,
+            "startup": (s["startup"].get("tokens") if isinstance(s.get("startup"), dict)
+                        and isinstance(s["startup"].get("tokens"), (int, float))
+                        and not isinstance(s["startup"].get("tokens"), bool) else None),
             "usd": round(sum(usd or 0 for _, _, usd, _ in part), 4) if priced else None, "billing": info["billing"],
         })
     by_step = _group(items, lambda i, m: (i["step"], m), ("step", "model"))

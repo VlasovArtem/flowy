@@ -473,6 +473,11 @@ class FlowyCostTest(unittest.TestCase):
         self.assertIn("startup", by["implementer"])
         self.assertIsNone(by["implementer"]["startup"])
 
+    def test_render_sessions_startup_invalid_is_na(self):
+        write(self.d, "tasks/1/cost/a.json", mk("a", 1.0, role="reviewer", startup={"tokens": "34154"}))
+        by = {s["role"]: s for s in self.cost_json(None, "--sessions")["sessions"]}
+        self.assertIsNone(by["reviewer"]["startup"])
+
     def test_render_left_out_line(self):
         write(self.d, "tasks/1/cost/plain.json", mk("plain", 1.0))
         sm = self.cost_json()

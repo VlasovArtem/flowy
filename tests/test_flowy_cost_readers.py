@@ -942,5 +942,17 @@ class StartupTokensTest(unittest.TestCase):
             self.assertEqual((fcr.startup_tokens(q) or {}).get("tokens"), 42)
 
 
+    def test_synthetic_first_message_skipped(self):
+        syn = json.dumps({"requestId": "rs", "message": {"id": "ms", "model": "<synthetic>",
+                                                         "usage": {"input_tokens": 0}}}) + "\n"
+        p = write(self.d, "s.jsonl", syn + self.line("m", "r", {"input_tokens": 3, "cache_creation_input_tokens": 7}))
+        self.assertEqual(fcr.startup_tokens(p), {"tokens": 10, "input": 3, "cache_write": 7})
+
+    def test_read_error_returns_none(self):
+        p = write(self.d, "bad.jsonl", b"\xff\n".decode("latin1"))
+        with mock.patch("builtins.open", side_effect=OSError):
+            self.assertIsNone(fcr.startup_tokens(p))
+
+
 if __name__ == "__main__":
     unittest.main()
