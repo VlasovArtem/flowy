@@ -65,7 +65,7 @@ class CiWorkflowTest(unittest.TestCase):
 
     def test_runner_and_test_command(self):
         self.assertEqual(self.job().get("runs-on"), "ubuntu-24.04")
-        self.assertEqual(self.job().get("timeout-minutes"), 15)
+        self.assertEqual(self.job().get("timeout-minutes"), 30)
         run = self.step("Tests").get("run", "")
         self.assertEqual(run.strip(), "tests/run-parallel")
 
