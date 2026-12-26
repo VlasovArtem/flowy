@@ -279,6 +279,11 @@ def _advance(t, event, cfg):
 
     if (kind, typ) in (("red", "red-ok"), ("red", "red-unjudged")):
         t.pop("passing_tests", None)
+    if typ == "question" and data.get("kind") == "scope":
+        if sibling or continuation:
+            return stop("developer required")
+        t.update(continuation=action, question="question", step="waiting")
+        return t, []
     if typ in ("question", "blocked", "step-failed") or (kind, typ) == ("red", "red-unjudged"):
         question = "test-change" if typ == "question" and data.get("kind") == "test-change" else typ
         if sibling:

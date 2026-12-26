@@ -352,6 +352,8 @@ class Step:
                 raise failure("flowy-task-step red", r)
         if invalid:
             return red_invalid("; ".join(invalid), absent if only_missing else [], passing if only_passing else [])
+        if unjudged and all(u.startswith("no json command") for u in unjudged):
+            return "red-ok", {"text": "red not run: no json command for the workspace; planned tests exist"}
         if unjudged:
             return "red-unjudged", {"text": "; ".join(unjudged)}
         return "red-ok", {}

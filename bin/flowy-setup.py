@@ -1934,6 +1934,9 @@ def cmd_doctor(o):
                     check(f"[{n}] commands.{key}", False, f"{problem} - {fix}")
                 else:
                     note(f"[{n}] commands.{key}: {problem}")
+            unit = cfg["commands"].get("unit") if isinstance(cfg["commands"], dict) else None
+            if not (isinstance(unit, dict) and unit.get("json")):
+                note(f"[{n}] commands.unit.json missing: red is not run, every task skips the red check")
             total = len(flowy_wscmds.entries_of(cfg["commands"]))
             if total and not any(f[0] == "FAIL" for f in findings):
                 check(f"[{n}] workspace commands: {total} checked", True)

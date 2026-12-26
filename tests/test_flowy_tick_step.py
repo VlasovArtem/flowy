@@ -310,10 +310,10 @@ class StepTest(Fixture, unittest.TestCase):
             self.assertEqual(kind, "red-invalid")
             self.assertIn("regress", data["reason"])
         with self.subTest("RED-UNJUDGED"):
-            self.script(red=("RED-UNJUDGED no json command\nlog /p/red.log", 3))
+            self.script(red=("RED-UNJUDGED no packages\nlog /p/red.log", 3))
             kind, data = self.result("red")
             self.assertEqual(kind, "red-unjudged")
-            self.assertIn("no json command", data["text"])
+            self.assertIn("no packages", data["text"])
             self.assertIn("/p/red.log", data["text"])
         with self.subTest("GATE-OK"):
             self.script(gate=("GATE-OK tree=abc123", 0))
