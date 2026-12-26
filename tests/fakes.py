@@ -71,3 +71,47 @@ class FakeSessionAdapter(ScriptedAdapter):
 
 class FakeCommandAdapter(ScriptedAdapter):
     """Scripted command boundary with an ordered call log."""
+
+
+# --- Shared state builders (ADR 0025): every call returns fresh, independent mutable data. ---
+
+DEFAULT_FEATURE = "100_feature"
+DEFAULT_TIME = "2026-01-01T00:00:00Z"
+
+
+def feature_state(tasks=None, stage="in-progress", feature=DEFAULT_FEATURE, **extra):
+    """A feature state.json as a dict; `tasks` is {n: task dict} (see `task`), default no tasks."""
+    out = {"feature": feature, "stage": stage, "needs": [], "requests": [],
+           "tasks": {str(n): dict(t) for n, t in (tasks or {}).items()}}
+    out.update(extra)
+    return out
+
+
+def task_state(n=1, stage="todo", depends=(), pr=None, **kw):
+    """One task entry (see `task`) with its number, dependencies and optional PR; independent lists."""
+    out = task(stage=stage, **kw)
+    out["n"] = n
+    out["depends"] = list(depends)
+    if pr is not None:
+        out["pr"] = pr
+    return out
+
+
+def event(kind="note", n=None, at=DEFAULT_TIME, **data):
+    """One event-log record with a fixed timestamp."""
+    out = {"at": at, "kind": kind}
+    if n is not None:
+        out["task"] = n
+    out.update(data)
+    return out
+
+
+def agent_state(kind="implement", n=1, status="running", pid=None, session=None, **extra):
+    """An agent record: the kind it runs for task `n`, its status, optional process id and session name."""
+    out = {"kind": kind, "task": n, "status": status}
+    if pid is not None:
+        out["pid"] = pid
+    if session is not None:
+        out["session"] = session
+    out.update(extra)
+    return out
