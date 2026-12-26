@@ -366,6 +366,8 @@ class Step:
             passing = [l[len("passes "):] for l in [detail, *rest] if l.startswith("passes ")]
             return red_invalid(reason, absent if detail.startswith("missing ") else [], passing if only_passing else [],
                                signature, rows)
+        if verdict == flowy_red.UNJUDGED and detail.startswith("no json command") and any(planned.values()):
+            return "red-ok", {"text": "red not run: no json command for the workspace"}
         if verdict == flowy_red.UNJUDGED:
             data = {"text": f"{detail} {log}"}
             m = re.match(r"adopted rows not reported \([^)]*\): (.*)$", detail)

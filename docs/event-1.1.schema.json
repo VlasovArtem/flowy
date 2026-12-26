@@ -141,7 +141,7 @@
     }
   },
   "allOf": [
-    {"if": {"properties": {"type": {"const": "question"}}}, "then": {"properties": {"data": {"type": "object", "required": ["k", "text"], "properties": {"k": {"type": "integer", "minimum": 1}, "text": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}, "kind": {"type": "string", "enum": ["question", "test-change"]}}}}}},
+    {"if": {"properties": {"type": {"const": "question"}}}, "then": {"properties": {"data": {"type": "object", "required": ["k", "text"], "properties": {"k": {"type": "integer", "minimum": 1}, "text": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}, "kind": {"type": "string", "enum": ["question", "test-change", "scope"]}}}}}},
     {"if": {"properties": {"type": {"const": "blocked"}}}, "then": {"properties": {"data": {"type": "object", "required": ["text"], "properties": {"text": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}}}}}},
     {"if": {"properties": {"type": {"const": "step-failed"}}}, "then": {"properties": {"data": {"type": "object", "required": ["text"], "properties": {"text": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}}}}}},
     {"if": {"properties": {"type": {"const": "ci-failed"}}}, "then": {"properties": {"data": {"type": "object", "required": ["text"], "properties": {"text": {"type": "string", "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$", "minLength": 1}}}}}},

@@ -310,10 +310,10 @@ class StepTest(Fixture, unittest.TestCase):
             self.assertEqual(kind, "red-invalid")
             self.assertIn("regress", data["reason"])
         with self.subTest("RED-UNJUDGED"):
-            self.script(red=("RED-UNJUDGED no json command\nlog /p/red.log", 3))
+            self.script(red=("RED-UNJUDGED no packages\nlog /p/red.log", 3))
             kind, data = self.result("red")
             self.assertEqual(kind, "red-unjudged")
-            self.assertIn("no json command", data["text"])
+            self.assertIn("no packages", data["text"])
             self.assertIn("/p/red.log", data["text"])
         with self.subTest("GATE-OK"):
             self.script(gate=("GATE-OK tree=abc123", 0))
@@ -930,6 +930,23 @@ class StepTest(Fixture, unittest.TestCase):
         self.assertNotIn("--kind", calls[0]["argv"])
         self.assertIn("test_app", argv)
         self.assertIn("test_other", argv)
+        nojson = ("RED-UNJUDGED no json command", 3)
+        with self.subTest("no json command is red-ok with a logged reason"):
+            self.script(red=nojson)
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-ok")
+            self.assertIn("no json command", data.get("text", ""))
+        with self.subTest("another unjudged reason stays red-unjudged"):
+            self.script(red=("RED-UNJUDGED no packages", 3))
+            self.assertEqual(self.result("red")[0], "red-unjudged")
+
+    def test_red_no_json_without_planned_names_stays_unjudged(self):
+        self.plan_file.write_text(PLAN.replace(TEST_ONE, " ").replace(TEST_TWO, " "))
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        self.script(red=("RED-UNJUDGED no json command", 3))
+        self.assertEqual(self.result("red")[0], "red-unjudged")
 
     def test_go_names(self):
         rows = PLAN.replace(TEST_ONE, "internal/foo.TestParse/ok").replace(TEST_TWO, "foo.TestA")
