@@ -65,9 +65,23 @@ class CiWorkflowTest(unittest.TestCase):
 
     def test_runner_and_test_command(self):
         self.assertEqual(self.job().get("runs-on"), "ubuntu-24.04")
-        self.assertEqual(self.job().get("timeout-minutes"), 30)
         run = self.step("Tests").get("run", "")
         self.assertEqual(run.strip(), "tests/run-parallel")
+
+    def test_all_tests_job_is_scheduled_and_non_blocking(self):
+        self.assertEqual(self.job().get("timeout-minutes"), 20)
+        on = self.wf.get("on", {})
+        self.assertIn("schedule", on)
+        self.assertIn("workflow_dispatch", on)
+        job = self.wf.get("jobs", {}).get("all-tests")
+        self.assertIsNotNone(job, "the workflow has no job `all-tests`")
+        self.assertIs(job.get("continue-on-error"), True)
+        cond = job.get("if", "")
+        self.assertIn("schedule", cond)
+        self.assertIn("workflow_dispatch", cond)
+        self.assertNotIn("pull_request", cond)
+        runs = [str(st.get("run", "")).strip() for st in job.get("steps", [])]
+        self.assertIn("tests/run-parallel --all", runs)
 
     def test_tools_step_fails_on_missing_tool(self):
         stubs = {t: "exit 0" for t in TOOLS}

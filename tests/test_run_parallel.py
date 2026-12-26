@@ -376,18 +376,25 @@ class RunParallelTest(unittest.TestCase):
             with self.subTest(cpus=cpus), mock.patch.object(mod.os, "cpu_count", return_value=cpus):
                 self.assertEqual(mod.default_jobs(), jobs)
 
-    def test_default_run_excludes_nothing(self):
+    def test_default_run_excludes_only_the_slow_list(self):
         import importlib.machinery, importlib.util
         loader = importlib.machinery.SourceFileLoader("run_parallel_default", str(RUNNER))
         spec = importlib.util.spec_from_loader("run_parallel_default", loader)
         mod = importlib.util.module_from_spec(spec)
         loader.exec_module(mod)
-        self.assertEqual(mod.EXCLUDED_SLOW, ())
+        self.assertTrue(mod.EXCLUDED_SLOW)
+        self.assertEqual([s for s in mod.EXCLUDED_SLOW if not (ROOT / "tests" / (s + ".py")).is_file()], [])
+        stem = mod.EXCLUDED_SLOW[0]
         self.module("test_a.py", PASSING)
-        self.module("test_stub_b.py", PASSING)
+        self.module(stem + ".py", PASSING)
         r = self.run_runner()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("pkg.test_stub_b OK", r.stdout)
+        self.assertIn("pkg.test_a OK", r.stdout)
+        self.assertNotIn("pkg.%s OK" % stem, r.stdout)
+        self.assertRegex(r.stdout, r"NOT RUN \(slow, use --all\): .*\b%s\b" % stem)
+        r = self.run_runner("--all")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("pkg.%s OK" % stem, r.stdout)
         self.assertNotIn("NOT RUN", r.stdout)
 
     def test_named_files_only(self):
