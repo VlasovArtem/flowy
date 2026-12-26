@@ -302,6 +302,45 @@ def _role_config(ws_dir):
     return cfg or {}
 
 
+def _compare(args) -> int:
+    """`--compare A B [--save FILE] [--baseline FILE]`: the Part 7 metrics of two task sets (flowy_compare)."""
+    import datetime
+    import flowy_compare
+    import flowy_version
+    spec_a, spec_b = args.compare
+    ws = args.ws_dir.resolve()
+    try:
+        saved = json.loads(args.baseline.read_text(encoding="utf-8")) if args.baseline else None
+        if spec_a == "-" and saved is None:
+            raise ValueError("A is - but there is no --baseline file")
+        cached = (saved or {}).get("pr_sizes") or {}
+        if spec_a == "-":
+            a = flowy_compare.from_rows(saved)
+            sets = {"a": (saved.get("sets") or {}).get("a", "baseline"), "b": spec_b}
+        else:
+            a = flowy_compare.collect(ws, flowy_compare.select(ws, spec_a), cached_sizes=cached)
+            sets = {"a": spec_a, "b": spec_b}
+        b = {"tasks": [], "metrics": {}, "unpriced": [], "pr_sizes": {}, "omitted": True} if spec_b == "-" else \
+            flowy_compare.collect(ws, flowy_compare.select(ws, spec_b), cached_sizes=cached)
+    except (OSError, ValueError) as e:
+        print(f"flowy-stats: {e}", file=sys.stderr)
+        return 1
+    group_by = tuple(g for g in (args.group_by or "review,band").split(",") if g)
+    if not group_by or any(g not in ("review", "band", "flowy_version") for g in group_by):
+        print("flowy-stats: --group-by takes review, band, flowy_version (comma-separated)", file=sys.stderr)
+        return 1
+    report = flowy_compare.compare(a, b, group_by)
+    if args.save:
+        try:
+            version = flowy_version.read_version(flowy_version.ROOT())
+        except ValueError:
+            version = None
+        data = flowy_compare.save_file(report, a, sets, version, b)
+        args.save.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+    print(json.dumps(report, indent=2) if args.json else flowy_compare.render(report))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="flowy-stats", description="Statistics of one workspace (read-only).")
     parser.add_argument("mode", nargs="?", choices=("suggest",),
@@ -309,10 +348,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ws-dir", required=True, type=pathlib.Path)
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--board-pid", type=int)
+    parser.add_argument("--compare", nargs=2, metavar=("A", "B"),
+                        help="compare two task sets (feature names, feature#n lists or DATE..DATE); no model call")
+    parser.add_argument("--save", type=pathlib.Path, metavar="FILE", help="with --compare: write the report as JSON")
+    parser.add_argument("--group-by", metavar="KEYS", help="with --compare: review,band,flowy_version (default review,band)")
+    parser.add_argument("--baseline", type=pathlib.Path, metavar="FILE",
+                        help="with --compare: a saved report is set A (A given as -)")
     args = parser.parse_args(argv)
     if not args.ws_dir.is_dir():
         print(f"flowy-stats: no workspace at {args.ws_dir}", file=sys.stderr)
         return 1
+    if args.compare:
+        return _compare(args)
     data = collect(args.ws_dir, args.board_pid)
     if args.mode == "suggest":
         ok, text = suggest(data, _role_config(args.ws_dir.resolve()), subprocess.run)
