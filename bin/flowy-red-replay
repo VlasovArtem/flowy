@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""flowy-red-replay: replay saved RED logs through the old and the new check (AC-37).
+
+Old check: one kind's rows per run. New check: the adopting run (unit judges the rows of both kinds).
+A log's exit code is taken as non-zero when it holds a failure, zero otherwise. Planned rows named in
+no log of the task are counted `absent` on both sides.
+"""
+import argparse
+import glob
+import json
+import os
+import pathlib
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import flowy_red  # noqa: E402
+
+
+def reason(result):
+    first = result.split(" ")
+    if first[0] == flowy_red.OK:
+        return "ok"
+    if first[0] == flowy_red.UNJUDGED:
+        return "unjudged"
+    return first[1] if len(first) > 1 else "invalid"
+
+
+def _bump(counts, key, n=1):
+    counts[key] = counts.get(key, 0) + n
+
+
+def _exit_code(events):
+    tests, _pkg, _other, build, _text = flowy_red._aggregate(events)
+    return 1 if build or any(t["action"] == "fail" for t in tests.values()) else 0
+
+
+def replay_task(task_dir):
+    task_dir = pathlib.Path(task_dir)
+    out = {"old": {}, "new": {}, "absent": 0, "logs": 0, "unreadable": 0}
+    try:
+        text = (task_dir / "0_plan.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return out
+    own = {k: flowy_red.planned_tests(text, k) for k in ("unit", "integration")}
+    kind_of = {}
+    for k in ("integration", "unit"):
+        kind_of.update({n: k for n in own[k]})
+    seen = set()  # (package, test) keys named in any log of the task
+    for kind in ("unit", "integration"):
+        for log in sorted(glob.glob(str(task_dir / "validate" / "logs" / f"red-{kind}-*.log"))):
+            try:
+                events = flowy_red.parse_events(pathlib.Path(log).read_text(encoding="utf-8", errors="replace"))
+            except (flowy_red.Unreadable, OSError):
+                out["unreadable"] += 1
+                continue
+            out["logs"] += 1
+            seen |= set(flowy_red._aggregate(events)[0])
+            rc = _exit_code(events)
+            if not own[kind]:
+                continue
+            _bump(out["old"], reason(flowy_red.verdict(own[kind], events, rc, kinds=kind_of)[0]))
+            if kind == "unit":
+                planned = own["unit"] + [n for n in own["integration"] if n not in own["unit"]]
+                result = flowy_red.verdict(planned, events, rc, adopted=set(own["integration"]), kinds=kind_of)[0]
+                _bump(out["new"], reason(result))
+            else:
+                _bump(out["new"], "adopted")
+    absent = [n for n in own["unit"] + own["integration"] if not any(flowy_red._belongs(n, *key) for key in seen)]
+    out["absent"] = len(absent)
+    if absent:
+        _bump(out["old"], "absent", len(absent))
+        _bump(out["new"], "absent", len(absent))
+    return out
+
+
+def replay(features_dir):
+    total = {"old": {}, "new": {}, "absent": 0, "logs": 0, "unreadable": 0}
+    for task_dir in sorted(glob.glob(str(pathlib.Path(features_dir) / "*" / "tasks" / "*"))):
+        res = replay_task(task_dir)
+        for side in ("old", "new"):
+            for key, n in res[side].items():
+                _bump(total[side], key, n)
+        for key in ("absent", "logs", "unreadable"):
+            total[key] += res[key]
+    return total
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="flowy-red-replay")
+    ap.add_argument("--features", required=True, help="the features directory of a workspace")
+    ap.add_argument("--json", action="store_true")
+    args = ap.parse_args(argv)
+    res = replay(args.features)
+    if args.json:
+        print(json.dumps(res, sort_keys=True))
+        return 0
+    reasons = sorted(set(res["old"]) | set(res["new"]))
+    print(f"{'reason':<12} {'old':>6} {'new':>6}")
+    for r in reasons:
+        print(f"{r:<12} {res['old'].get(r, 0):>6} {res['new'].get(r, 0):>6}")
+    print(f"logs {res['logs']}  unreadable {res['unreadable']}  absent {res['absent']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

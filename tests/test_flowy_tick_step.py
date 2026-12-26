@@ -23,6 +23,7 @@ sys.path.insert(0, str(BIN))
 import flowy_actions  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_flow  # noqa: E402
+import flowy_github  # noqa: E402
 import flowy_tick_report  # noqa: E402
 
 
@@ -139,14 +140,44 @@ elif args[:2] == ["pr", "checks"]:
     sys.exit(8 if "pending" in buckets else 1 if "fail" in buckets else 0)
 elif args[:2] == ["run", "view"]:
     print((T / "run.log").read_text())
+elif args[:2] == ["run", "rerun"]:
+    # the failed jobs start again under new job ids and pass
+    checks = json.loads((T / "checks.json").read_text())
+    for c in checks:
+        if c["bucket"] == "fail":
+            c.update(bucket="pass", state="SUCCESS", link=c["link"].replace("/job/456", "/job/789"))
+    (T / "checks.json").write_text(json.dumps(checks))
 else:
     sys.exit("unsupported")
 """
 
 
-def check_entry(name, bucket):
+def check_entry(name, bucket, link=None):
     return {"name": name, "bucket": bucket, "state": {"pass": "SUCCESS", "fail": "FAILURE"}.get(bucket, "PENDING"),
-            "link": "https://github.com/o/r/actions/runs/123/job/456"}
+            "link": link or "https://github.com/o/r/actions/runs/123/job/456"}
+
+
+HEAD = "a1b2c3d4e5f6" + "0" * 28
+OTHER_HEAD = "f" * 40
+OLD_LINK = "https://github.com/o/r/actions/runs/123/job/456"
+NEW_LINK = "https://github.com/o/r/actions/runs/123/job/789"
+EXTERNAL_LINK = "https://ci.example.com/build/1"
+
+
+def ci_key(link):
+    return hashlib.sha256(link.encode()).hexdigest()[:12]
+
+
+def reported(head, *links, attempt=1, task="3"):
+    """A recorded ci-failed event."""
+    return {"v": "1.1", "id": f"e-{head[:6]}-{attempt}-{len(links)}", "feature": "demo", "task": task,
+            "attempt": attempt, "type": "ci-failed", "producer": {}, "ts": "2026-01-01T00:00:00", "action": "a1",
+            "data": {"text": "failed checks: x", "head": head, "links": sorted(ci_key(l) for l in links)}}
+
+
+def rerun_record(attempt=1, head=HEAD, runs=("123",), links=(OLD_LINK,), error=None):
+    return {"attempt": attempt, "head": head, "runs": list(runs), "links": sorted(ci_key(l) for l in links),
+            "error": error}
 
 
 @unittest.skipUnless(HAS_YQ, "yq is required")
@@ -767,6 +798,39 @@ class StepTest(Fixture, unittest.TestCase):
         reason = self.result("red")[1]["reason"]
         for expected in ("build", "undefined", "log /p/red.log"):
             self.assertIn(expected, reason)
+        with self.subTest("row and signature lines"):
+            self.script(red=(f"RED-INVALID regress {TEST_ONE}\nrow unit {TEST_ONE} regress\nsignature abc123\nlog /p/red.log", 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertEqual(data.get("signature"), "abc123")
+            self.assertEqual(data.get("rows"), [{"kind": "unit", "name": TEST_ONE, "reason": "regress"}])
+            self.assertNotIn("signature", data.get("reason", ""))
+            self.assertNotIn("row unit", data.get("reason", ""))
+        with self.subTest("row lines do not break the passes-only check"):
+            self.script(red=(f"RED-INVALID passes {TEST_ONE}\nrow unit {TEST_ONE} passes\nsignature x\nlog /p/red.log", 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertEqual(data.get("passing"), [TEST_ONE])
+            self.assertEqual(data.get("signature"), "x")
+        with self.subTest("many row lines fit the result"):
+            rows = "\n".join(f"row unit {TEST_TWO}_{i:03d}_" + "x" * 100 + " build" for i in range(200))
+            self.script(red=(f"RED-INVALID build\nbuild: app.py:3 undefined\n{rows}\nsignature deadbeefdeadbeef\nlog /p/red.log", 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertLess(len(json.dumps(data).encode()), flowy_actions.MAX_RESULT)
+            self.assertEqual(data.get("signature"), "deadbeefdeadbeef")
+
+    def test_red_unjudged_fits_the_result(self):
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        names = [f"p.{i}_" + "\u4e2d" * 130 for i in range(8)]
+        rows = "\n".join(f"row integration {n} unjudged" for n in names)
+        self.script(red=(f"RED-UNJUDGED adopted rows not reported (integration): {' '.join(names)}\n{rows}\nsignature deadbeefdeadbeef\nlog /p/red.log", 3))
+        kind, data = self.result("red")
+        self.assertEqual(kind, "red-unjudged")
+        self.assertEqual(data.get("signature"), "deadbeefdeadbeef")
+        self.assertLess(len(json.dumps(data).encode()), flowy_actions.MAX_RESULT)
 
     def test_red_exempt(self):
         self.make_worktree()
@@ -815,14 +879,14 @@ class StepTest(Fixture, unittest.TestCase):
             kind, data = self.result("red")
             self.assertEqual(kind, "red-invalid")
             self.assertNotIn("missing", data)
-        with self.subTest("missing in unit, broken build in integration"):
+        with self.subTest("one call: missing names and a build row"):
             self.plan_file.write_text(PLAN.replace(f"{TEST_TWO} | unit", f"{TEST_TWO} | integration"))
-            self.script(**{"red:unit": (f"RED-INVALID missing {TEST_ONE}\nmissing {TEST_ONE}", 1),
-                           "red:integration": ("RED-INVALID build", 1)})
+            self.script(red=(f"RED-INVALID missing {TEST_ONE}\nmissing {TEST_ONE}\nrow unit {TEST_ONE} missing\n"
+                             "row integration x build\nsignature abc\nlog /p/red.log", 1))
             kind, data = self.result("red")
             self.assertEqual(kind, "red-invalid")
-            self.assertNotIn("missing", data)
-            self.assertEqual(len(self.calls("red")), 2)
+            self.assertEqual(data.get("missing"), [TEST_ONE])
+            self.assertEqual(len(self.calls("red")), 1)
 
     def test_red_reports_passing_names(self):
         self.make_worktree()
@@ -893,33 +957,30 @@ class StepTest(Fixture, unittest.TestCase):
                 else:
                     self.assertGreater(len(data["missing"]), 0)
 
-    def test_red_both_kinds(self):
-        self.plan_file.write_text(PLAN.replace(f"{TEST_TWO} | unit", f"{TEST_TWO} | integration"))
+    def test_red_one_call_for_all_kinds(self):
+        other = "tests.test_other.OtherTest.test_two"
+        self.plan_file.write_text(PLAN.replace(f"{TEST_TWO} | unit", f"{other} | integration"))
         self.make_worktree()
         self.write_sources()
+        (self.wt / "tests" / "test_other.py").write_text(
+            "import unittest\n\n\nclass OtherTest(unittest.TestCase):\n    def test_two(self):\n        pass\n")
         self.fake_scripts()
-        ok, unjudged, invalid = ("RED-OK", 0), ("RED-UNJUDGED no json", 3), ("RED-INVALID build", 1)
-        for unit, integration, expected in ((unjudged, invalid, "red-invalid"), (ok, unjudged, "red-unjudged")):
-            with self.subTest(expected):
-                self.script(**{"red:unit": unit, "red:integration": integration})
-                self.assertEqual(self.result("red")[0], expected)
-                self.assertEqual(len(self.calls("red")), 2)
+        self.script(red=("RED-OK", 0))
+        self.assertEqual(self.result("red")[0], "red-ok")
+        calls = self.calls("red")
+        self.assertEqual(len(calls), 1)
+        argv = " ".join(calls[0]["argv"])
+        self.assertNotIn("--kind", calls[0]["argv"])
+        self.assertIn("test_app", argv)
+        self.assertIn("test_other", argv)
         nojson = ("RED-UNJUDGED no json command", 3)
-        with self.subTest("no json command for the planned kind is red-ok with a logged reason"):
-            self.script(**{"red:unit": nojson, "red:integration": nojson})
-            kind, data = self.result("red")
-            self.assertEqual(kind, "red-ok")
-            self.assertIn("no json command", data.get("text", ""))
-        with self.subTest("no json command for one kind, ok for the other"):
-            self.script(**{"red:unit": ok, "red:integration": nojson})
+        with self.subTest("no json command is red-ok with a logged reason"):
+            self.script(red=nojson)
             kind, data = self.result("red")
             self.assertEqual(kind, "red-ok")
             self.assertIn("no json command", data.get("text", ""))
         with self.subTest("another unjudged reason stays red-unjudged"):
-            self.script(**{"red:unit": ("RED-UNJUDGED no packages", 3), "red:integration": ok})
-            self.assertEqual(self.result("red")[0], "red-unjudged")
-        with self.subTest("mixed reasons stay red-unjudged"):
-            self.script(**{"red:unit": nojson, "red:integration": ("RED-UNJUDGED no packages", 3)})
+            self.script(red=("RED-UNJUDGED no packages", 3))
             self.assertEqual(self.result("red")[0], "red-unjudged")
 
     def test_red_no_json_without_planned_names_stays_unjudged(self):
@@ -927,7 +988,7 @@ class StepTest(Fixture, unittest.TestCase):
         self.make_worktree()
         self.write_sources()
         self.fake_scripts()
-        self.script(**{"red:unit": ("RED-UNJUDGED no json command", 3)})
+        self.script(red=("RED-UNJUDGED no json command", 3))
         self.assertEqual(self.result("red")[0], "red-unjudged")
 
     def test_go_names(self):
@@ -1123,18 +1184,60 @@ class StepTest(Fixture, unittest.TestCase):
         self.assertEqual(kind, "step-failed")
         self.assertIn("boom", data["text"])
 
-    def ci_step(self, module, *polls):
-        """ci() of a Step whose gh gives each poll's checks in turn, the last one for ever."""
+    def ci_case(self, module, *polls, head=HEAD, events=(), record=None, attempt=1, rerun=None):
+        """ci() of a Step with a task folder, a feature folder with `events`, an optional rerun `record`, a fake
+        git giving `head` and a fake gh giving each poll's checks in turn, the last one for ever. `rerun` fakes
+        flowy_github.run_gh."""
+        base = pathlib.Path(tempfile.mkdtemp(prefix="flowy-ci-")).resolve()
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        feature_dir = base / "feature"
+        task_dir = feature_dir / "tasks" / "3"
+        (task_dir / ".run").mkdir(parents=True)
+        (base / "wt").mkdir()
+        if events:
+            (feature_dir / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+        if record is not None:
+            (task_dir / ".run" / "ci.json").write_text(json.dumps(record))
         step = object.__new__(module.Step)
-        step.flow, step.task, seen = {"pr": 7}, {}, []
+        step.flow, step.task, step.n, seen = {"pr": 7}, {"attempt": attempt, "worktree": str(base / "wt")}, "3", []
+        step.task_dir, step.feature_dir = task_dir, feature_dir
+        step.git = lambda *args: head + "\n"
 
         def gh(*args):
+            if args[:2] == ("run", "view"):
+                return types.SimpleNamespace(stdout="NEWLOG boom\n", stderr="", returncode=0)
             checks = polls[min(len(seen), len(polls) - 1)]
             seen.append(args)
             return types.SimpleNamespace(stdout=json.dumps(checks), stderr="", returncode=0)
 
         step.gh = gh
-        return step.ci(), len(seen)
+        calls = []
+
+        def run_gh(args, **kw):
+            calls.append(list(args))
+            return (rerun or (lambda: types.SimpleNamespace(returncode=0, stdout="", stderr="")))()
+
+        with mock.patch.object(flowy_github, "run_gh", run_gh):
+            result = step.ci()
+        record_path = task_dir / ".run" / "ci.json"
+        stored = json.loads(record_path.read_text()) if record_path.exists() else None
+        return types.SimpleNamespace(result=result, polls=len(seen), reruns=calls, record=stored)
+
+    def ci_run(self, *polls, clock=False, **kw):
+        """ci_case with no sleeping: a zero interval, or a fake clock with a 60 s interval."""
+        module = load_step()
+        if not clock:
+            with mock.patch.dict(os.environ, {"FLOWY_CI_INTERVAL": "0"}):
+                return self.ci_case(module, *polls, **kw)
+        now = [1000.0]
+        fake = types.SimpleNamespace(monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+        with mock.patch.object(module, "time", fake), mock.patch.dict(os.environ, {"FLOWY_CI_INTERVAL": "60"}):
+            return self.ci_case(module, *polls, **kw)
+
+    def ci_step(self, module, *polls):
+        """ci() of a Step whose gh gives each poll's checks in turn, the last one for ever."""
+        case = self.ci_case(module, *polls)
+        return case.result, case.polls
 
     def test_ci_waits_for_a_stable_set(self):
         module = load_step()
@@ -1151,6 +1254,166 @@ class StepTest(Fixture, unittest.TestCase):
             (kind, data), polls = self.ci_step(module, [])
         self.assertEqual((kind, data["cause"]), ("blocked", "metadata"))
         self.assertEqual(polls, module.NO_CHECKS_LIMIT // 60 + 1)
+
+    def test_ci_old_failure_is_rerun_not_reported(self):
+        lint = lambda bucket, link: [check_entry("lint-job", bucket, link)]
+        case = self.ci_run(lint("fail", OLD_LINK), lint("pending", NEW_LINK), lint("pass", NEW_LINK),
+                           events=[reported(HEAD, OLD_LINK)])
+        kind, data = case.result
+        self.assertEqual(kind, "ci-passed", data)
+        self.assertEqual(case.reruns, [["run", "rerun", "123", "--failed"]])
+        self.assertEqual((data.get("head"), data.get("rerun_runs")), (HEAD, ["123"]))
+        self.assertEqual((case.record or {}).get("runs"), ["123"])
+        self.assertEqual((case.record or {}).get("attempt"), 1)
+
+    def test_ci_used_rerun_blocks(self):
+        fail = [check_entry("lint-job", "fail", NEW_LINK)]
+        events = [reported(HEAD, OLD_LINK), reported(HEAD, NEW_LINK)]
+        case = self.ci_run(fail, events=events, record=rerun_record())
+        kind, data = case.result
+        self.assertEqual((kind, data.get("cause")), ("blocked", "metadata"), data)
+        self.assertIn(HEAD[:7], data.get("text") or "")
+        self.assertEqual(case.reruns, [])
+        with self.subTest("a record of an older attempt is ignored"):
+            case = self.ci_run([check_entry("lint-job", "fail", OLD_LINK)], [check_entry("lint-job", "pass", NEW_LINK)],
+                               events=[reported(HEAD, OLD_LINK)], record=rerun_record(attempt=0), attempt=1)
+            self.assertEqual(case.result[0], "ci-passed", case.result)
+            self.assertEqual(case.reruns, [["run", "rerun", "123", "--failed"]])
+
+    def test_ci_failed_rerun_reports_new_log(self):
+        case = self.ci_run([check_entry("lint-job", "fail", OLD_LINK)], [check_entry("lint-job", "fail", NEW_LINK)],
+                           events=[reported(HEAD, OLD_LINK)])
+        kind, data = case.result
+        self.assertEqual(kind, "ci-failed", data)
+        self.assertIn("NEWLOG", data.get("text") or "")
+        self.assertEqual(data.get("links"), [ci_key(NEW_LINK)])
+        self.assertEqual((data.get("head"), data.get("rerun_runs")), (HEAD, ["123"]))
+        self.assertEqual(len(case.reruns), 1)
+
+    def test_ci_new_head(self):
+        old = [check_entry("lint-job", "fail", OLD_LINK)]
+        with self.subTest("stale Actions checks are waited out"):
+            case = self.ci_run(old, [check_entry("lint-job", "pass", NEW_LINK)],
+                               events=[reported(OTHER_HEAD, OLD_LINK)])
+            self.assertEqual(case.result[0], "ci-passed", case.result)
+            self.assertEqual(case.reruns, [])
+        with self.subTest("an external check with the same URL is reported"):
+            case = self.ci_run([check_entry("ext", "fail", EXTERNAL_LINK)], events=[reported(OTHER_HEAD, EXTERNAL_LINK)])
+            kind, data = case.result
+            self.assertEqual(kind, "ci-failed", data)
+            self.assertEqual((data.get("head"), data.get("links")), (HEAD, [ci_key(EXTERNAL_LINK)]))
+            self.assertEqual(case.reruns, [])
+        with self.subTest("no recorded ci-failed"):
+            case = self.ci_run(old)
+            self.assertEqual(case.result[0], "ci-failed", case.result)
+            self.assertEqual(case.reruns, [])
+        with self.subTest("a failure of another attempt does not count"):
+            case = self.ci_run(old, events=[reported(HEAD, OLD_LINK, attempt=0)], attempt=1)
+            self.assertEqual(case.result[0], "ci-failed", case.result)
+            self.assertEqual(case.reruns, [])
+
+    def test_ci_pending_rerun_waits_then_blocks(self):
+        old = [check_entry("lint-job", "fail", OLD_LINK)]
+        case = self.ci_run(old, events=[reported(HEAD, OLD_LINK)], record=rerun_record(), clock=True)
+        kind, data = case.result
+        self.assertEqual((kind, data.get("cause")), ("blocked", "metadata"), data)
+        self.assertEqual(case.reruns, [])
+        self.assertGreaterEqual(case.polls, load_step().NO_CHECKS_LIMIT // 60)
+        self.assertEqual(data.get("rerun_runs"), ["123"])
+
+    def test_ci_rerun_impossible_blocks(self):
+        ext = [check_entry("ext", "fail", EXTERNAL_LINK)]
+        old = [check_entry("lint-job", "fail", OLD_LINK)]
+        events = [reported(HEAD, OLD_LINK)]
+        with self.subTest("an external check on the same head"):
+            case = self.ci_run(ext, events=[reported(HEAD, EXTERNAL_LINK)])
+            kind, data = case.result
+            self.assertEqual((kind, data.get("cause")), ("blocked", "metadata"), data)
+            self.assertTrue(data.get("text"))
+            self.assertEqual(case.reruns, [])
+        with self.subTest("gh run rerun exits non-zero"):
+            failing = lambda: types.SimpleNamespace(returncode=1, stdout="", stderr="HTTP 403 needs actions write")
+            case = self.ci_run(old, events=events, rerun=failing)
+            kind, data = case.result
+            self.assertEqual((kind, data.get("cause")), ("blocked", "metadata"), data)
+            self.assertIn("403", data.get("text") or "")
+            self.assertIn("403", (case.record or {}).get("error") or "")
+        with self.subTest("gh run rerun raises"):
+            def broken():
+                raise flowy_github.GitHubError("no token for the workspace")
+            case = self.ci_run(old, events=events, rerun=broken)
+            kind, data = case.result
+            self.assertEqual((kind, data.get("cause")), ("blocked", "metadata"), data)
+            self.assertIn("no token", data.get("text") or "")
+            self.assertIn("no token", (case.record or {}).get("error") or "")
+
+    def test_ci_failed_keys_are_bounded(self):
+        checks = [check_entry(f"job-{i}", "fail", f"https://ci.example.com/{i}/" + "x" * 2500) for i in range(300)]
+        case = self.ci_run(checks)
+        kind, data = case.result
+        self.assertEqual(kind, "ci-failed", data)
+        expected = sorted({ci_key(c["link"]) for c in checks})[:200]
+        self.assertEqual(data.get("links"), expected)
+        self.assertTrue(all(re.fullmatch(r"[0-9a-f]{12}", k) for k in data.get("links") or []))
+        self.assertLess(len(json.dumps(data)), 16000)
+        event = reported(HEAD)
+        event["data"]["links"] = data.get("links")
+        again = self.ci_run(checks, events=[event])
+        self.assertEqual(again.result[0], "blocked", again.result)
+        self.assertEqual(again.reruns, [])
+
+    def test_ci_flaky_failure_passes_after_rerun(self):
+        self.ci_setup([check_entry("unit-job", "pass"), check_entry("lint-job", "fail")])
+        (self.t / "run.log").write_text("flaky boom\n")
+        kind, data = self.result("ci")
+        self.assertEqual(kind, "ci-failed", data)
+        attempt = self.task_state().get("attempt", 0)
+        event = {"v": "1.1", "id": "e-flaky", "feature": "demo", "task": "3", "attempt": attempt, "type": kind,
+                 "producer": {}, "ts": "2026-01-01T00:00:00", "action": "a1", "data": data}
+        with open(self.feature / "events.jsonl", "a") as f:
+            f.write(json.dumps(event) + "\n")
+        kind, data = self.result("ci")
+        self.assertEqual(kind, "ci-passed", data)
+        reruns = [l for l in self.lines("gh.log") if json.loads(l)[:2] == ["run", "rerun"]]
+        self.assertEqual([json.loads(l) for l in reruns], [["run", "rerun", "123", "--failed"]])
+
+    def test_ci_rerun_review_findings(self):
+        other = lambda bucket="pass": check_entry("dco", bucket, "https://github.com/o/r/actions/runs/999/job/1")
+        lint = lambda bucket, link: check_entry("lint-job", bucket, link)
+        rec = rerun_record()
+        with self.subTest("a passing set without a new attempt is not accepted"):
+            case = self.ci_run([other()], clock=True, events=[reported(HEAD, OLD_LINK)], record=rec)
+            self.assertEqual(case.result[0], "blocked", case.result)
+            self.assertEqual(case.result[1].get("rerun_runs"), ["123"])
+        with self.subTest("an unrelated pending check does not move the deadline"):
+            case = self.ci_run([other("pending"), lint("fail", OLD_LINK)], clock=True,
+                               events=[reported(HEAD, OLD_LINK)], record=rec)
+            self.assertEqual(case.result[0], "blocked", case.result)
+            self.assertLessEqual(case.polls, 12)
+        with self.subTest("no checks after a rerun keep the rerun data"):
+            case = self.ci_run([], clock=True, events=[reported(HEAD, OLD_LINK)], record=rec)
+            self.assertEqual((case.result[0], case.result[1].get("head"), case.result[1].get("rerun_runs")),
+                             ("blocked", HEAD, ["123"]))
+        with self.subTest("a details URL that is not a GitHub Actions run is not rerun"):
+            url = "https://ci.example.org/actions/runs/123/job/456"
+            case = self.ci_run([lint("fail", url)], events=[reported(HEAD, url)])
+            self.assertEqual(case.result[0], "blocked", case.result)
+            self.assertEqual(case.reruns, [])
+        with self.subTest("a stale job of an earlier commit is not reported with a fresh one"):
+            fresh = check_entry("unit-job", "fail", "https://github.com/o/r/actions/runs/124/job/5")
+            case = self.ci_run([lint("fail", OLD_LINK), fresh], events=[reported(OTHER_HEAD, OLD_LINK)])
+            kind, data = case.result
+            self.assertEqual(kind, "ci-failed", data)
+            self.assertEqual(data["links"], [ci_key(fresh["link"])])
+            self.assertEqual(case.reruns, [])
+        with self.subTest("a partial failure lists only the runs requested"):
+            links = [f"https://github.com/o/r/actions/runs/{n}/job/1" for n in (1, 2, 3)]
+            fail = [check_entry(f"j{n}", "fail", l) for n, l in enumerate(links)]
+            bad = lambda: types.SimpleNamespace(returncode=1, stdout="", stderr="nope")
+            case = self.ci_run(fail, events=[reported(HEAD, *links)], rerun=bad)
+            self.assertEqual(case.result[0], "blocked", case.result)
+            self.assertNotIn("rerun_runs", case.result[1])
+            self.assertEqual(len(case.reruns), 1)
 
     # -- the launcher's environment
 

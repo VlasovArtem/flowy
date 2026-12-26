@@ -177,6 +177,7 @@ import flowy_events  # noqa: E402
 import flowy_trust  # noqa: E402
 import flowy_feature_pr_state  # noqa: E402
 import flowy_flow  # noqa: E402
+import flowy_version  # noqa: E402
 import flowy_schedule  # noqa: E402
 import flowy_schedule_inputs  # noqa: E402
 
@@ -188,7 +189,7 @@ PHASES = ["specs", "plan", "approved", "running", "waiting-review", "fixing", "m
 MD_COLUMNS = ["Task", "Phase", "Branch", "PR", "Validation", "Review", "Cost"]
 FEATURE_PR_TIMEOUT = 40  # seconds for the flowy-feature-pr run of a sync
 TASK_FIELDS = {"stage", "title", "issue", "pr", "branch", "base", "session", "note", "worktree", "depends", "run_in",
-               "runner", "plan_hash"}
+               "runner", "plan_hash", "flowy_version"}
 FEATURE_FIELDS = {"branch", "pr", "pr_issues"}
 KNOWN_COMMANDS = {
     "init", "orchestrator", "coordinator", "session", "stage", "link", "feature",
@@ -783,6 +784,14 @@ def parse_done_arg(rest, n, usage):
     return rest[1]
 
 
+def stamp_version(task):
+    """Record the flowy version of the attempt just started; an unreadable VERSION leaves the field as it was."""
+    try:
+        task["flowy_version"] = flowy_version.read_version(flowy_version.ROOT())
+    except ValueError:
+        pass
+
+
 def flow_start(fdir, st, n, raw_config, done=None):
     """`flow-start`: store a new flow and its first action; returns (actions, decision line)."""
     try:
@@ -816,6 +825,7 @@ def flow_start(fdir, st, n, raw_config, done=None):
     flow["config"] = config
     flow["last"] = {"event": event["id"], "step": flow["step"], "actions": [a["id"] for a in actions]}
     task.update(attempt=old + 1, flow=flow, updated=now())
+    stamp_version(task)
     close_task_requests(st, n)
     close_need(st, done)
     return actions, decision_line(n, flow)
@@ -915,6 +925,7 @@ def flow_continue(fdir, st, n, done=None):
     new["config"] = config
     new["last"] = {"event": event_id, "step": new["step"], "actions": [a["id"] for a in actions]}
     task.update(attempt=attempt + 1, flow=new, updated=now())
+    stamp_version(task)
     close_task_requests(st, n)
     close_need(st, done)
     return actions, decision_line(n, new)
@@ -991,6 +1002,7 @@ def flow_pr_round(fdir, st, args):
     flow["config"] = config
     flow["last"] = {"event": event["id"], "step": flow["step"], "actions": [a["id"] for a in actions]}
     task.update(attempt=old + 1, flow=flow, updated=now())
+    stamp_version(task)
     close_task_requests(st, n)
     return actions, decision_line(n, flow)
 
@@ -2393,6 +2405,7 @@ def main():
                 refuse_flow("attempt", f"task {args[0]} runs on the tick: `flowy tick --task` continues it, "
                                        "or set runner=model first")
             task["attempt"] = task.get("attempt", 0) + 1
+            stamp_version(task)
             task["updated"] = now()
             out = str(task["attempt"])
         elif cmd == "release":

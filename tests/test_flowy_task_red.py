@@ -140,27 +140,84 @@ class RedStepTest(unittest.TestCase):
             self.assertEqual(self.first(out), "RED-UNJUDGED no new tests")
             self.assertIn("duration unavailable", out.splitlines())
 
-    # AC-8
+    # AC-1
     def test_plain_string_unit(self):
-        self.fixture("out.json", failing("TestA"))
-        self.fixture("int.json", failing("TestI"))
-        self.plan(UNIT_ROW + INT_ROW)
+        self.fixture("int.json", failing("TestA"))
+        self.plan(UNIT_ROW)
         self.config({"unit": "make test", "integration": {"run": "true", "json": self.cat("int.json")}})
+        code, out, _ = self.red("--kind", "unit")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.strip(), "RED-ADOPTED integration")
         code, out, _ = self.red()
-        self.assertEqual(code, 3, out)
-        self.assertEqual(self.first(out), "RED-UNJUDGED no json command")
-        code, out, _ = self.red("--kind", "integration")
         self.assertEqual(code, 0, out)
         self.assertEqual(self.first(out), "RED-OK")
 
-    def test_integration_missing_while_unit_has_json(self):
-        self.fixture("out.json", failing("TestA"))
-        code, out, _ = self.red("--kind", "integration")
-        self.assertEqual(code, 3, out)
-        self.assertEqual(self.first(out), "RED-UNJUDGED no json command")
-        code, out, _ = self.red()
+    # AC-1
+    def test_unit_run_adopts_integration_rows(self):
+        self.fixture("out.json", failing("TestA") + failing("TestB"))
+        self.plan(UNIT_ROW + "| 2 | AC-2 | p.TestB | integration | s | e |\n")
+        code, out, _ = self.red("p")
         self.assertEqual(code, 0, out)
         self.assertEqual(self.first(out), "RED-OK")
+        with self.subTest("the adopted row passes"):
+            self.fixture("out.json", failing("TestA") + passing("TestB"))
+            code, out, _ = self.red("p")
+            self.assertEqual(code, 1, out)
+            self.assertEqual(self.first(out), "RED-INVALID passes p.TestB")
+            self.assertIn("passes p.TestB", out.splitlines()[1:])
+
+    # AC-2
+    def test_adopted_row_not_reported(self):
+        counter = self.ctl / "runs"
+        self.config({"unit": {"json": self.cat("out.json", f"; echo x >> {shlex.quote(str(counter))}")}})
+        self.fixture("out.json", failing("TestA"))
+        self.plan(UNIT_ROW + "| 2 | AC-2 | p.TestB | integration | s | e |\n")
+        expected = "RED-UNJUDGED adopted rows not reported (integration): p.TestB"
+        with self.subTest("a: red without --kind"):
+            code, out, _ = self.red("p")
+            self.assertEqual(code, 3, out)
+            self.assertEqual(self.first(out), expected)
+            self.assertNotIn("missing p.TestB", out)
+        runs = counter.read_text()
+        with self.subTest("b: --kind of the adopted kind"):
+            code, out, _ = self.red("--kind", "integration", "p")
+            self.assertEqual(out.strip(), "RED-ADOPTED unit")
+            self.assertEqual(code, 0)
+            self.assertEqual(counter.read_text(), runs)
+        with self.subTest("c: only adopted rows in the plan"):
+            self.fixture("out.json", passing("TestA"))  # TestA is not planned: it must not fail the run
+            self.plan("| 2 | AC-2 | p.TestB | integration | s | e |\n")
+            code, out, _ = self.red("p")
+            self.assertEqual(code, 3, out)
+            self.assertEqual(self.first(out), expected)
+
+    # AC-1
+    def test_two_json_kinds_keep_own_rows(self):
+        self.fixture("both.json", failing("TestA") + failing("TestI"))
+        cmd = self.cat("both.json", "; echo {pkgs} > /dev/null")
+        self.config({"unit": {"json": cmd}, "integration": {"json": cmd}})
+        self.plan(UNIT_ROW + INT_ROW)
+        code, out, _ = self.red("p", "q")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.first(out), "RED-OK")
+        self.assertEqual(len([l for l in out.splitlines() if l.startswith("log ")]), 2, out)
+        with self.subTest("unit rows only"):
+            self.plan(UNIT_ROW)
+            self.fixture("both.json", failing("TestA"))  # TestI is not planned: no unplanned failure
+            code, out, _ = self.red("p", "q")
+            self.assertEqual(code, 0, out)
+            self.assertEqual(self.first(out), "RED-OK")
+            self.assertEqual(len([l for l in out.splitlines() if l.startswith("log ")]), 1, out)
+
+    # AC-1: an unplanned failing test of a multi-json run is still a regression
+    def test_two_json_kinds_unplanned_failure_is_regress(self):
+        self.fixture("both.json", failing("TestA") + failing("TestI") + failing("TestOld"))
+        cmd = self.cat("both.json")
+        self.config({"unit": {"json": cmd}, "integration": {"json": cmd}})
+        self.plan(UNIT_ROW + INT_ROW)
+        code, out, _ = self.red("p")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.first(out), f"RED-INVALID regress {PKG}.TestOld")
 
     # AC-9
     def test_command_exit_without_failure(self):
@@ -237,8 +294,13 @@ class RedStepTest(unittest.TestCase):
 
     # AC-17
     def test_no_planned_tests(self):
-        self.fixture("out.json", failing("TestA"))
+        self.fixture("out.json", passing("TestA"))  # not planned, and not a failure of the run
         self.plan(INT_ROW)
+        code, out, _ = self.red()
+        self.assertEqual(code, 3, out)
+        self.assertEqual(self.first(out), "RED-UNJUDGED adopted rows not reported (integration): p.TestI")
+        self.assertNotIn("no new tests", out)
+        self.plan("")
         code, out, _ = self.red()
         self.assertEqual(code, 3, out)
         self.assertEqual(self.first(out), "RED-UNJUDGED no new tests")

@@ -58,6 +58,17 @@ def _same_missing_reason(missing, red_reason):
     return text
 
 
+def _same_signature_reason(data):
+    """One line: the first reason (cut to fit MAX_TEXT, no newline) and the hint."""
+    hint = "; the tests or the plan must change, a rewrite gives the same result"
+    reason = " ".join(str(data.get("reason", "")).split())
+    head = "red reports the same failure again: "
+    room = MAX_TEXT - len(head) - len(hint)
+    if len(reason) > room:
+        reason = reason[:max(0, room - 3)] + "..."
+    return head + reason + hint
+
+
 def _text(value):
     return isinstance(value, str) and bool(value)
 
@@ -179,16 +190,30 @@ def resume(flow, before, attempt, event_id, config):
             raise ValueError("the flow is done")
         if len(task["open"]) > config["max_actions"]:
             raise ValueError("more open actions than the action limit")
-        actions = [dict(a, id=f"{event_id}.{i}", status="pending") for i, a in enumerate(task["open"])]
+        opened = task["open"]
+        if any(a["kind"] == "check" and a["name"] not in config["checks"] for a in opened):
+            # a check the workspace no longer configures cannot run: recheck with the configured ones
+            opened = [dict(kind="check", name=n, timeout=config["timeout"]) for n in config["checks"]]
+            task["step"] = "check"
+        actions = [dict(a, timeout=a.get("timeout", config["timeout"]), id=f"{event_id}.{i}", status="pending")
+                   for i, a in enumerate(opened)]
         task.pop("missing_tests", None)
         task.pop("passing_tests", None)
+        task.pop("red_signature", None)
+        if not (task.get("question") == "red-unjudged" and any(x["kind"] == "decider" for x in task["open"])):
+            task.pop("last_unjudged", None)  # a pending red-unjudged decider keeps the rows it asks about
+        task.pop("unjudged_invalid", None)
         task.pop("fail_sigs", None)
+        task.pop("extra_checks", None)
         task.pop("repeats", None)
         task.pop("validation", None)
         task.update(attempt=attempt, open=actions, count=len(actions), fixes=0, round=0, retries={})
         return task, deepcopy(actions)
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError("invalid task, event or config structure") from exc
+
+
+GATE_CHECKS = frozenset({"lint", "build", "unit", "integration"})
 
 
 def _advance(t, event, cfg):
@@ -222,7 +247,7 @@ def _advance(t, event, cfg):
         return emit(dict(kind=kind, **params))
 
     def validate():
-        return emit(*(dict(kind="check", name=n) for n in cfg["checks"]))
+        return emit(*(dict(kind="check", name=n) for n in [*cfg["checks"], *t.get("extra_checks", [])]))
 
     if event["v"] != "1.1" or any(t[k] != event[k] for k in ("feature", "task", "attempt")):
         return stop()
@@ -268,6 +293,8 @@ def _advance(t, event, cfg):
         return stop()
     pending.remove(action)
     if typ == "agent-exited":
+        if data.get("budget_cap"):
+            return stop("budget cap reached", "failed")
         retries = t.setdefault("retries", {})
         if retries.get(kind):
             return stop("retry limit", "failed")
@@ -279,6 +306,10 @@ def _advance(t, event, cfg):
 
     if (kind, typ) in (("red", "red-ok"), ("red", "red-unjudged")):
         t.pop("passing_tests", None)
+        t.pop("red_signature", None)
+    if (kind, typ) == ("red", "red-unjudged"):
+        unjudged = data.get("unjudged")
+        t["last_unjudged"] = sorted(unjudged if isinstance(unjudged, list) and unjudged else [data["text"]])
     if typ == "question" and data.get("kind") == "scope":
         if sibling or continuation:
             return stop("developer required")
@@ -305,6 +336,15 @@ def _advance(t, event, cfg):
             t.update(continuation=None, question=None)
             if decision == "valid":
                 return one("commit-tests")
+            rows = t.get("last_unjudged")
+            seen = t.get("unjudged_invalid") or []
+            if rows and seen and isinstance(seen[0], str):  # an older flat list
+                seen = [seen]
+            if rows and rows in seen:
+                return stop("the decider marked the same unjudged red rows invalid again: "
+                            + ", ".join(map(str, rows))[:1500])
+            if rows:
+                t["unjudged_invalid"] = seen + [rows]
             if "missing_tests" in t:
                 t["missing_tests"] = []
             t.pop("passing_tests", None)
@@ -338,6 +378,13 @@ def _advance(t, event, cfg):
         _require(isinstance(passing, list) and all(map(_text, passing)))
         if not missing and passing and set(passing) == set(t.get("passing_tests", [])):
             return stop(_same_passing_reason(passing))
+        sig = data.get("signature")
+        if isinstance(sig, str) and sig:
+            if sig == t.get("red_signature"):
+                return stop(_same_signature_reason(data))
+            t["red_signature"] = sig
+        else:
+            t.pop("red_signature", None)
         if missing or "missing_tests" in t:
             t["missing_tests"] = missing
         if passing and not missing:
@@ -360,7 +407,12 @@ def _advance(t, event, cfg):
             _require(isinstance(generators, list) and all(map(_text, generators)))
             if generators and (kind != "gate" or not set(generators) <= set(failed)):
                 return stop()
-            if set(failed) - set(cfg["checks"]) - set(generators):
+            extra = set(failed) - set(cfg["checks"]) - set(generators)
+            if extra and (kind == "gate" or set(failed) <= set(t.get("extra_checks", []))) and extra <= GATE_CHECKS:
+                # the gate also requires a check the frozen config lacks (the workspace gained it after the flow
+                # started): run it from now on, so the fix is rechecked on it
+                t["extra_checks"] = sorted({*t.get("extra_checks", []), *extra})
+            elif extra:
                 return stop()
             if kind == "check" and failed != [action["name"]]:
                 return stop()

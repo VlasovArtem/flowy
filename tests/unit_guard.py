@@ -27,7 +27,16 @@ def _audit(event, _args):
 sys.addaudithook(_audit)
 
 
-for _name in ("Popen", "run", "call", "check_call", "check_output"):
+_Popen = subprocess.Popen
+
+
+class _GuardedPopen(_Popen):
+    def __init__(self, *args, **kwargs):
+        _deny("subprocess.Popen")
+
+
+subprocess.Popen = _GuardedPopen
+for _name in ("run", "call", "check_call", "check_output"):
     setattr(subprocess, _name, (lambda name: lambda *a, **kw: _deny("subprocess." + name))(_name))
 
 

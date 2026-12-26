@@ -459,9 +459,12 @@ def main():
     for e in rule_errors:
         fail(f"flowy.yaml {e}" if e.startswith("analyze") else e)
     ws_yaml = workspace_yaml(feat)
+    ws_commands = None  # None: the workspace yaml was not read
     if ws_yaml is not None:
         try:
             ws_cfg = load_yaml_json(ws_yaml)
+            ws_commands = ws_cfg.get("commands")
+            ws_commands = ws_commands if isinstance(ws_commands, dict) else {}
             ws_repo = ws_cfg.get("repo")
             if ws_cfg.get("commands") is not None and isinstance(ws_repo, str) and ws_repo:
                 links = resolve_linked_workspaces(ws_yaml.parent, cfg=ws_cfg) if ws_cfg.get("linked_workspaces") else {"links": []}
@@ -564,6 +567,13 @@ def main():
                 fail(f"task {n}: red: none needs a red_reason")
             else:
                 exempt = True
+        if not exempt and is_open and ws_commands is not None and not any(
+                isinstance(ws_commands.get(k), dict) and isinstance(ws_commands[k].get("json"), str)
+                and ws_commands[k]["json"].strip() for k in ("unit", "integration")):
+            names = list(dict.fromkeys(planned_tests(text, "unit") + planned_tests(text, "integration")))
+            if names:
+                warn(f"task {n}: red cannot judge rows (no commands.<kind>.json for unit or integration): "
+                     + ", ".join(names))
         if not exempt:
             actions = [c[6].replace("`", "").strip().lower() for c in tests_first_rows(text) if len(c) > 6]
             if actions and all(a.startswith("extend") for a in actions):

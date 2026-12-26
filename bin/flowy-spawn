@@ -107,6 +107,16 @@ if [[ $profile != custom ]]; then
   allow=(${allow:#})
 fi
 dir=$task/.run; mkdir -p "$dir"
+# lean Claude session flags (ADR 0052): not for --top, not for a profile without a table entry
+lean_env=()
+if (( ! top )) && [[ $provider == claude && -z $cmd ]]; then
+  lean_env=(${(z)$(python3 -I "$FL/bin/flowy_claude_tools.py" spawn "$profile" "${allow[@]}" 2>/dev/null || true)})
+  if (( headless )) && [[ -n $role ]]; then
+    # the effective setting (workspace over global); unset prints nothing, a failed lookup is an error, never "no cap"
+    budget=$("$FL/bin/flowy" config get "sessions.budget_usd.$role") || { echo "flowy-spawn: cannot read sessions.budget_usd.$role" >&2; exit 2; }
+    [[ -z $budget ]] || lean_env+=("FLOWY_CLAUDE_BUDGET=$budget")
+  fi
+fi
 session_id=
 append_session=1
 if (( headless )); then
@@ -159,12 +169,12 @@ launch=$dir/launch-${name//[^A-Za-z0-9._-]/_}.sh
     [[ -x $FL/adapters/agents/$provider ]] || { echo "flowy-spawn: no adapter $provider" >&2; exit 2; }
     if (( headless )); then
       if [[ -n $resume ]]; then
-        FLOWY_CLAUDE_HEADLESS=1 FLOWY_CLAUDE_RESUME=$resume FLOWY_CLAUDE_SESSION_ID= "$FL/adapters/agents/$provider" "${brief:A}" "$model" "$effort" "${base[@]}" "${allow[@]}"
+        env -u FLOWY_CLAUDE_LEAN -u FLOWY_CLAUDE_TOOLS -u FLOWY_CLAUDE_SLASH -u FLOWY_CLAUDE_MCP -u FLOWY_CLAUDE_BUDGET "${lean_env[@]}" FLOWY_CLAUDE_HEADLESS=1 FLOWY_CLAUDE_RESUME=$resume FLOWY_CLAUDE_SESSION_ID= "$FL/adapters/agents/$provider" "${brief:A}" "$model" "$effort" "${base[@]}" "${allow[@]}"
       else
-        FLOWY_CLAUDE_HEADLESS=1 FLOWY_CLAUDE_RESUME= FLOWY_CLAUDE_SESSION_ID=$session_id "$FL/adapters/agents/$provider" "${brief:A}" "$model" "$effort" "${base[@]}" "${allow[@]}"
+        env -u FLOWY_CLAUDE_LEAN -u FLOWY_CLAUDE_TOOLS -u FLOWY_CLAUDE_SLASH -u FLOWY_CLAUDE_MCP -u FLOWY_CLAUDE_BUDGET "${lean_env[@]}" FLOWY_CLAUDE_HEADLESS=1 FLOWY_CLAUDE_RESUME= FLOWY_CLAUDE_SESSION_ID=$session_id "$FL/adapters/agents/$provider" "${brief:A}" "$model" "$effort" "${base[@]}" "${allow[@]}"
       fi
     else
-      FLOWY_CLAUDE_HEADLESS=0 FLOWY_CLAUDE_RESUME= FLOWY_CLAUDE_SESSION_ID= "$FL/adapters/agents/$provider" "${brief:A}" "$model" "$effort" "${base[@]}" "${allow[@]}"
+      env -u FLOWY_CLAUDE_LEAN -u FLOWY_CLAUDE_TOOLS -u FLOWY_CLAUDE_SLASH -u FLOWY_CLAUDE_MCP -u FLOWY_CLAUDE_BUDGET "${lean_env[@]}" FLOWY_CLAUDE_HEADLESS=0 FLOWY_CLAUDE_RESUME= FLOWY_CLAUDE_SESSION_ID= "$FL/adapters/agents/$provider" "${brief:A}" "$model" "$effort" "${base[@]}" "${allow[@]}"
     fi
   fi
   if (( ! headless )); then
@@ -199,7 +209,12 @@ print(json.dumps(row))' \
 fi
 if (( headless )); then
   rc=0
+  log_size=0
+  if [[ -f $dir/coordinator.log ]]; then log_size=$(wc -c < "$dir/coordinator.log" 2>/dev/null || echo 0); log_size=${log_size// /}; fi
   "$launch" >> "$dir/coordinator.log" 2>&1 || rc=$?
+  if (( rc != 0 && ${lean_env[(I)FLOWY_CLAUDE_BUDGET=*]} )) && tail -c +$((log_size + 1)) "$dir/coordinator.log" | python3 -I "$FL/bin/flowy_claude_tools.py" capped; then
+    print -r -- "budget cap reached" >> "$dir/coordinator.log"
+  fi
   print -r -- "SESSION=$session_id"
   if [[ -f $dir/status ]] && grep -q '[^[:space:]]' "$dir/status"; then
     head -n 1 "$dir/status"

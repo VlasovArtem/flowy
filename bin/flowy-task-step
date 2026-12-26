@@ -820,51 +820,91 @@ def cmd_red(ctx, kind, pkgs):
         commands = flowy_evidence.load_commands(workspace / "flowy.yaml") if workspace else {}
     except (flowy_evidence.EvidenceError, OSError, ValueError) as e:
         unjudged(short_err(e))
-    entry = commands.get(kind)
-    template = entry.get("json") if isinstance(entry, dict) else None
-    if not isinstance(template, str) or not template.strip():
+    def json_template(k):
+        entry = commands.get(k)
+        template = entry.get("json") if isinstance(entry, dict) else None
+        return template if isinstance(template, str) and template.strip() else None
+
+    json_kinds = [k for k in ("unit", "integration") if json_template(k)]
+    adopter = "unit" if "unit" in json_kinds else (json_kinds[0] if json_kinds else None)
+    if adopter is None:
         unjudged("no json command")
+    if kind is not None and kind not in json_kinds:
+        print(f"{flowy_red.ADOPTED} {adopter}")
+        sys.exit(0)
     try:
         plan_text = (ctx["task_dir"] / "0_plan.md").read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as e:
         unjudged(f"cannot read the plan: {short_err(e)}")
-    planned = flowy_red.planned_tests(plan_text, kind)
-    if not planned:
+    own = {k: flowy_red.planned_tests(plan_text, k) for k in ("unit", "integration")}
+    runs = []  # (kind, planned, adopted, ignore)
+    for k in ([kind] if kind else json_kinds):
+        planned, adopted = list(own[k]), []
+        if k == adopter:
+            for other in ("unit", "integration"):
+                if other not in json_kinds:
+                    adopted += [n for n in own[other] if n not in planned]
+            planned += adopted
+        ignore = [n for other in json_kinds if other != k for n in own[other]]
+        if planned:
+            runs.append((k, planned, adopted, ignore))
+    if not runs:
         unjudged("no new tests")
-    if "{pkgs}" in template:
-        if not pkgs:
-            unjudged("no packages")
-        template = template.replace("{pkgs}", " ".join(shlex.quote(p) for p in pkgs))
+    kind_of = {}
+    for k in ("integration", "unit"):
+        kind_of.update({n: k for n in own[k]})
     top = ctx["repo_dir"]
     if not top.is_dir():
         unjudged(f"cannot run: repo not found: {top}")
     code, out, _ = run(["git", "rev-parse", "--show-toplevel"], top)
     if code == 0 and out.strip():
         top = pathlib.Path(out.strip())
+    for k, *_ in runs:
+        if "{pkgs}" in json_template(k) and not pkgs:
+            unjudged("no packages")
     logs = ctx["task_dir"] / "validate" / "logs"
-    log = logs / f"red-{kind}-{time.strftime('%H%M%S')}-{os.getpid()}.log"
-    try:
-        logs.mkdir(parents=True, exist_ok=True)
-        with open(log, "wb") as f:
-            rc = subprocess.run(["zsh", "-c", template], cwd=top, stdout=f, stderr=subprocess.STDOUT).returncode
-        text = log.read_text(encoding="utf-8", errors="replace")
-    except OSError as e:
-        unjudged(f"cannot run: {short_err(e)}")
-    try:
-        events = flowy_red.parse_events(text)
-    except flowy_red.Unreadable:
-        reason = f"cannot run: {short_err(text)}" if rc in (126, 127) else "unreadable output"
-        print(f"{flowy_red.UNJUDGED} {reason}")
-        print("duration unavailable")
-        print(f"log {log}")
-        sys.exit(3)
-    result, details = flowy_red.verdict(planned, events, rc)
+    results, log_lines, row_lines, build_out, detail_lines, durations = [], [], [], [], [], []
+    for k, planned, adopted, ignore in runs:
+        template = json_template(k).replace("{pkgs}", " ".join(shlex.quote(p) for p in pkgs))
+        log = logs / f"red-{k}-{time.strftime('%H%M%S')}-{os.getpid()}.log"
+        try:
+            logs.mkdir(parents=True, exist_ok=True)
+            with open(log, "wb") as f:
+                rc = subprocess.run(["zsh", "-c", template], cwd=top, stdout=f, stderr=subprocess.STDOUT).returncode
+            text = log.read_text(encoding="utf-8", errors="replace")
+        except OSError as e:
+            unjudged(f"cannot run: {short_err(e)}")
+        log_lines.append(f"log {log}")
+        try:
+            events = flowy_red.parse_events(text)
+        except flowy_red.Unreadable:
+            reason = f"cannot run: {short_err(text)}" if rc in (126, 127) else "unreadable output"
+            results.append(f"{flowy_red.UNJUDGED} {reason}")
+            continue
+        result, details = flowy_red.verdict(planned, events, rc, adopted=adopted, ignore=ignore, kinds=kind_of)
+        results.append(result)
+        row_lines += [l for l in details if l.startswith("row ")]
+        detail_lines += [l for l in details if not l.startswith("row ")]
+        build_out += [l for l in details if l.startswith("build: ")]
+        durations += flowy_red.duration_lines(planned, events)
+    order = {flowy_red.INVALID: 0, flowy_red.UNJUDGED: 1, flowy_red.OK: 2}
+    chosen = min(range(len(results)), key=lambda i: order.get(results[i].split(" ")[0], 1))
+    result = results[chosen]
+    log_lines.insert(0, log_lines.pop(chosen))  # the log of the run that gave the result comes first
     print(result)
-    for line in details[:60]:
+    if len(detail_lines) > 40:  # say so: the caller must not take the printed names for all of them
+        detail_lines = detail_lines[:39] + [f"... {len(detail_lines) - 39} more detail lines"]
+    for line in detail_lines:
         print(line)
-    for line in flowy_red.duration_lines(planned, events):
+    for line in durations or ["duration unavailable"]:
         print(line)
-    print(f"log {log}")
+    rows = [tuple(l.split(" ", 3)[1:]) for l in row_lines]
+    for line in row_lines[:19]:
+        print(line)
+    if rows:
+        print(f"signature {flowy_red.signature(rows, chr(10).join(build_out))}")
+    for line in log_lines:
+        print(line)
     sys.exit({flowy_red.OK: 0, flowy_red.INVALID: 1}.get(result.split(" ")[0], 3))
 
 
@@ -1347,7 +1387,7 @@ def main():
             p.add_argument("--assignee")
             p.add_argument("--no-cost", action="store_true")
         if name == "red":
-            p.add_argument("--kind", choices=("unit", "integration"), default="unit")
+            p.add_argument("--kind", choices=("unit", "integration"), default=None)
             p.add_argument("pkgs", nargs="*")
         if name == "clear-worktree":
             p.add_argument("--force", action="store_true")
