@@ -94,7 +94,7 @@ EXCLUDED_SLOW = (
     "test_board_tick_queue",
     "test_flowy_action_session_close",
     "test_board_poll",
-    "test_run_parallel" #flaky,
+    "test_run_parallel", #flaky
     "test_flowy_tick_step",
     "test_flowy_tick_spec",
     "test_flowy_tick_sessions",
