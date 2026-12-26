@@ -692,35 +692,55 @@ def _reprice(fr):
 READERS["reprice"] = _reprice
 
 
-def split_cost(path, boundary):
-    """(usd before, usd after) of the requests of a Claude transcript split at `boundary` (epoch seconds, UTC);
-    None when unreadable, without a priced request, or without a timestamp. Requests repeat per streamed chunk:
-    the last record of a message id counts."""
-    last = {}
-    for rec in _jsonl(path):
-        msg = rec.get("message")
-        u = msg.get("usage") if isinstance(msg, dict) else None
-        if not isinstance(u, dict) or not u or msg.get("model") == "<synthetic>":
+def _recorder():
+    """The snapshot recorder (bin/flowy-cost.py), whose scan and price define the recorded dollars."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("flowy_cost_recorder", pathlib.Path(__file__).with_name("flowy-cost.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _stamp(epoch):
+    """A transcript-style UTC stamp (millisecond precision) of epoch seconds, comparable as a string."""
+    t = datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc)
+    return t.strftime("%Y-%m-%dT%H:%M:%S.") + f"{t.microsecond // 1000:03d}Z"
+
+
+def split_cost(paths, boundary, skip=0, until=None):
+    """(usd before, usd after) `boundary` (epoch seconds, UTC) of the requests the recorder counts for a session
+    snapshot: `paths` are the parent and subagent transcripts, `skip` the requests the snapshot left out before its
+    bind line (its `before_bind.requests`), `until` an epoch upper bound (the snapshot's own time). Priced with the
+    recorder's scan and price. None without a priced request."""
+    rec = _recorder()
+    pricing = rec.load_pricing()
+    paths = [str(p) for p in ([paths] if isinstance(paths, (str, os.PathLike)) else paths)]
+    stamps, seen = [], set()
+    for path in paths:
+        try:
+            records = list(_jsonl(path))
+        except OSError:
             continue
-        t = _epoch(rec.get("timestamp"))
-        if t is None:
-            continue
-        cc = u.get("cache_creation") or {}
-        w1h = cc.get("ephemeral_1h_input_tokens", 0) or 0
-        w5m = cc.get("ephemeral_5m_input_tokens")
-        if w5m is None:
-            w5m = max((u.get("cache_creation_input_tokens", 0) or 0) - w1h, 0)
-        tokens = {"input": u.get("input_tokens", 0) or 0, "output": u.get("output_tokens", 0) or 0,
-                  "cache_read": u.get("cache_read_input_tokens", 0) or 0, "cache_write_5m": w5m,
-                  "cache_write_1h": w1h}
-        last[msg.get("id") or rec.get("requestId") or len(last)] = (t, msg.get("model"), tokens)
-    before = after = 0.0
-    for t, model, tokens in last.values():
-        usd = _usd(model, tokens)
-        if usd is None:
-            continue
-        if t < boundary:
-            before += usd
-        else:
-            after += usd
+        for r in records:
+            msg = r.get("message")
+            u = msg.get("usage") if isinstance(msg, dict) else None
+            if not u or not msg.get("model") or msg.get("model") == "<synthetic>":
+                continue
+            key = (msg.get("id"), r.get("requestId"))
+            if msg.get("id") and key in seen:
+                continue
+            seen.add(key)
+            stamps.append(r.get("timestamp") or "")
+    stamps.sort()
+    since = None
+    if skip:
+        if skip >= len(stamps):
+            return None
+        since = stamps[skip]
+    cut = _stamp(boundary)
+    end = _stamp(until) if until is not None else None
+    first = rec.scan(paths, since, pricing, until=cut)
+    second_since = max(since or "", cut)
+    second = rec.scan(paths, second_since, pricing, until=end)
+    before, after = rec.price(first, pricing), rec.price(second, pricing)
     return (before, after) if before + after > 0 else None

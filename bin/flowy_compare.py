@@ -192,18 +192,20 @@ def _utc(ts):
     return t.timestamp()
 
 
-def _planning_fraction(home, session_id, first_event):
-    """Share of an orchestrator session's cost requested before the first event, from its transcript; None
-    when there is no event, no transcript or no priced request."""
+def _planning_fraction(home, snap, first_event):
+    """Share of an orchestrator snapshot's cost requested before the first event (epoch seconds), from its
+    transcript and subagent transcripts, over the requests the snapshot recorded; None when there is no event,
+    no transcript or no priced request."""
+    session_id = snap.get("session_id")
     base = pathlib.Path(home) / ".claude" / "projects"
-    boundary = _utc(first_event) if first_event else None
-    if boundary is None or not session_id or "/" in session_id or not base.is_dir():
+    if first_event is None or not session_id or "/" in session_id or not base.is_dir():
         return None
+    skip = (snap.get("before_bind") or {}).get("requests") or 0
+    updated = _utc(snap.get("updated")) if snap.get("updated") else None
     for path in sorted(base.glob(f"*/{session_id}.jsonl")):
-        try:
-            got = flowy_cost_readers.split_cost(path, boundary)
-        except OSError:
-            continue
+        paths = [path] + sorted(path.with_suffix("").glob("subagents/*.jsonl"))
+        got = flowy_cost_readers.split_cost(paths, first_event, skip=skip if isinstance(skip, int) else 0,
+                                            until=None if updated is None else updated + 2)
         if got:
             return got[0] / (got[0] + got[1])
     return None
@@ -258,7 +260,7 @@ def collect(ws_dir, tasks, pr_size=None, bug_issues=None, home=None, cached_size
         # AC-35 review findings: every stage but the task-scoped analysis; accepted critical and major only
         counted = [f for f in findings if f.get("stage") != "analyze" and f.get("status") == "accepted"
                    and f.get("severity") in ("critical", "major")]
-        first_ts = min((str(e.get("ts"))[:19] for e in events if e.get("ts")), default=None)
+        first_ts = min((t for t in (_utc(e.get("ts")) for e in events if e.get("ts")) if t is not None), default=None)
         # the feature total is the same whichever tasks are selected: feature-level and every task's snapshots
         for snap in _read_snapshots(fdir, tasks=False):
             usd, bad = _usd(snap)
@@ -266,12 +268,13 @@ def collect(ws_dir, tasks, pr_size=None, bug_issues=None, home=None, cached_size
             orch["total"] += usd
             if snap.get("step") == "orchestrator":
                 any_orch = True
-                frac = _planning_fraction(home, snap.get("session_id"), first_ts)
+                frac = _planning_fraction(home, snap, first_ts)
                 if frac is not None:
                     orch["planning"] += usd * frac
                     orch["run"] += usd * (1 - frac)
                 else:
-                    kind = "planning" if first_ts and str(snap.get("updated") or "")[:19] < first_ts else "run"
+                    upd = _utc(snap.get("updated")) if snap.get("updated") else None
+                    kind = "planning" if first_ts is not None and upd is not None and upd < first_ts else "run"
                     orch[kind] += usd
         for other in (state.get("tasks") or {}):
             for snap in _read_snapshots(fdir / "tasks" / str(other)):

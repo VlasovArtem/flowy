@@ -333,6 +333,42 @@ class CompareTest(CompareCase):
         self.assertGreater(share["planning"], 0)
         self.assertAlmostEqual(share["run"], 3 * share["planning"])
 
+    def subagent_transcript(self, sid, stamps):
+        lines = [json.dumps({"timestamp": ts, "requestId": f"s{i}",
+                             "message": {"id": f"sm{i}", "model": MODEL, "usage": {"output_tokens": 1000}}})
+                 for i, ts in enumerate(stamps)]
+        write(self.home / ".claude" / "projects" / "p" / sid / "subagents", "agent-1.jsonl", "\n".join(lines) + "\n")
+
+    def test_planning_split_counts_subagent_requests(self):
+        self.use_timezone("Etc/GMT-3")
+        fdir = self.feature("feat", {"1": {}}, [ev("decision", 1, ts="2026-12-20T13:00:00")])
+        self.orchestrator_transcript("orch", ["2026-12-20T09:50:00.000Z"])  # parent only plans
+        self.subagent_transcript("orch", ["2026-12-20T10:10:00.000Z", "2026-12-20T10:11:00.000Z",
+                                          "2026-12-20T10:12:00.000Z"])
+        self.snap(fdir, None, "orch", "orchestrator", 4.0, "2026-12-20T10:30:00Z")
+        share = self.collect("feat")["metrics"]["orchestrator_share"]
+        self.assertAlmostEqual(share["run"], 3 * share["planning"])
+
+    def test_planning_split_limited_to_recorded_interval(self):
+        self.use_timezone("Etc/GMT-3")
+        fdir = self.feature("feat", {"1": {}}, [ev("decision", 1, ts="2026-12-20T13:00:00")])
+        # nine requests before the bind (left out of the snapshot), one before and one after the first event
+        self.orchestrator_transcript("orch", [f"2026-12-20T08:0{i}:00.000Z" for i in range(9)]
+                                     + ["2026-12-20T09:50:00.000Z", "2026-12-20T10:01:00.000Z"])
+        self.snap(fdir, None, "orch", "orchestrator", 2.0, "2026-12-20T10:30:00Z",
+                  before_bind={"requests": 9, "usd": 9.0})
+        share = self.collect("feat")["metrics"]["orchestrator_share"]
+        self.assertAlmostEqual(share["run"], share["planning"])
+
+    def test_planning_split_event_with_offset(self):
+        self.use_timezone("UTC")
+        # 13:00+03:00 is 10:00Z: the 10:30Z request is run, the 09:50Z one planning
+        fdir = self.feature("feat", {"1": {}}, [ev("decision", 1, ts="2026-12-20T13:00:00+03:00")])
+        self.orchestrator_transcript("orch", ["2026-12-20T09:50:00.000Z", "2026-12-20T10:30:00.000Z"])
+        self.snap(fdir, None, "orch", "orchestrator", 2.0, "2026-12-20T11:00:00Z")
+        share = self.collect("feat")["metrics"]["orchestrator_share"]
+        self.assertAlmostEqual(share["run"], share["planning"])
+
     def test_planning_no_events(self):
         self.use_timezone("Etc/GMT-3")
         fdir = self.feature("feat", {"1": {}})
