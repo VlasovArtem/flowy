@@ -1,6 +1,8 @@
 import os
 
 # the suite sends no notifications and acts on no agterm session; tests of them set what they need
+# it also must not write into the task folder of the run that validates it
 os.environ["FLOWY_NOTIFY"] = "off"
-for _var in ("AGTERM_SESSION_ID", "AGTERM_PANE_ID", "AGTERM_WINDOW_ID", "FLOWY_RESULT"):
+for _var in ("AGTERM_SESSION_ID", "AGTERM_PANE_ID", "AGTERM_WINDOW_ID", "FLOWY_RESULT",
+             "FLOWY_TASK_DIR", "FLOWY_STEP", "FLOWY_SPAWN"):
     os.environ.pop(_var, None)
