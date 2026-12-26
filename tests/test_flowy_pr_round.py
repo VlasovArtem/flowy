@@ -13,7 +13,8 @@ import unittest
 
 from tests import tick_case
 from tests.test_flowy_task_worktree import BRANCH, git
-from tests.test_flowy_tick_requests import load_tick
+from tests.tick_world import load
+
 
 ITEMS = [{"id": "thread-1", "kind": "thread"}, {"id": "review-2", "kind": "review"}]
 
@@ -77,7 +78,7 @@ class PrRoundTest(tick_case.TickCase):
         git(clone, "push", "-q", "origin", branch)
 
     def test_worktree_behind_and_diverged(self):
-        tick = load_tick()
+        tick = load("flowy-tick")
         with self.subTest("origin has one commit more"):
             origin, worktree, other = self.clones()
             self.push_commit(other, "b.txt")

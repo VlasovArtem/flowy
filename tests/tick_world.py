@@ -50,6 +50,10 @@ def done(argv, code=0, out="", err=""):
     return subprocess.CompletedProcess(argv, code, out, err)
 
 
+class Killed(BaseException):
+    """The tick process died at a hook point: nothing after it runs, its locks are released."""
+
+
 class Runner:
     """What `Popen` of `flowy-tick --run` returns."""
 
@@ -75,13 +79,15 @@ class World:
         self.worktree = self.t / "wt"
         self.worktree.mkdir()
         (self.feature / "state.json").write_text(json.dumps(
-            {"feature": "demo", "stage": "in-progress", "needs": [], "requests": [],
+            {"feature": "demo", "stage": "in-progress", "repo": str(self.worktree), "needs": [], "requests": [],
              "tasks": {"3": {"stage": "implementation", "worktree": str(self.worktree)}}}))
         self.case = case
         self.env = {"PATH": os.environ["PATH"], "HOME": str(self.t), "FLOWY_TEST": "1", "FLOWY_WS": "ws",
-                    "FLOWY_TICK_FAKE": "fake-agent", "FLOWY_RUNTIME": "harness", "FLOWY_NOTIFY": "off"}
+                    "FLOWY_TICK_FAKE": "fake-agent", "FLOWY_RUNTIME": "harness", "FLOWY_NOTIFY": "off",
+                    "FLOWY_SYNC_NO_FEATURE_PR": "1"}
         self.queue, self.live, self.table = [], set(), {}
-        self.specs, self.agents, self.stages = [], [], []
+        self.specs, self.log, self.released, self.hooks, self.gh = [], [], set(), {}, {}
+        self.coordinators = set()
         self.pids = itertools.count(1000)
         self.configure()
         if flow:
@@ -89,17 +95,19 @@ class World:
 
     # -- setup
 
-    def configure(self, runner="tick", max_fixes=None, steps=("lint", "build", "unit"), legacy=False):
+    def configure(self, runner="tick", max_fixes=None, steps=("lint", "build", "unit"), legacy=False, cap=None):
         """A workspace with check commands, `engine` (None: unset; legacy: `planning.runner`) and `tick.max_fixes`."""
         config = {"commands": {name: "true" for name in steps}}
         if runner is not None:
             config.update({"planning": {"runner": runner}} if legacy else {"engine": runner})
         if max_fixes is not None:
             config["tick"] = {"max_fixes": max_fixes}
+        if cap is not None:
+            config.setdefault("planning", {})["max_parallel_tasks"] = cap
         (self.ws_dir / "flowy.yaml").write_text(json.dumps(config))
 
     def behave(self, **table):
-        """Per kind a list of steps, one per call (the last repeats): None (success), "none" (no result),
+        """Per kind (or `<n>:<kind>` through **{...}) a list of steps, one per call (the last repeats): None (success), "none" (no result),
         "wait" (success after `release`), or (type, data). `broken` lists kinds whose spec fails."""
         self.table = {k.replace("_", "-"): v for k, v in table.items()}
 
@@ -113,8 +121,30 @@ class World:
         (self.feature / "state.json").write_text(json.dumps(state))
         (self.feature / "events.jsonl").unlink(missing_ok=True)
 
-    def release(self):
-        self.table = {k: [None if s == "wait" else s for s in v] for k, v in self.table.items()}
+    def release(self, n=None):
+        """Waiting agents of task n (None: of every task) may answer."""
+        self.released.add(n if n is None else str(n))
+
+    def agterm(self, cap=2):
+        """The runtime is agterm and `planning.max_parallel_tasks` is `cap`."""
+        self.env.update(FLOWY_RUNTIME="agterm", AGTERM_ENABLED="1")
+        self.configure(cap=cap)
+
+    def add_task(self, n, depends=(), pr=None, stage="todo"):
+        """Register task n with a plan file; `pr` sets the PR number."""
+        folder = self.feature / "tasks" / str(n)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "0_plan.md").write_text(PLAN.replace("task: 3", f"task: {n}"))
+        fields = [f"stage={stage}", f"title=Task {n}"]
+        if depends:
+            fields.append("depends=" + ",".join(str(d) for d in depends))
+        if pr:
+            fields.append(f"pr={pr}")
+        self.state("task", str(n), *fields)
+
+    def alone(self):
+        """Task 3 of the fixture is out of the way, as tests.tick_case does: tests add their own tasks."""
+        self.state("task", "3", "stage=merged")
 
     # -- the fakes
 
@@ -122,16 +152,20 @@ class World:
         argv = [str(a) for a in argv]
         name = pathlib.Path(argv[0]).name
         if name == "flowy-state":
-            if argv[2] == "sync" and not (kwargs.get("env") or {}).get("FLOWY_RESULT"):
-                return done(argv)
             env = kwargs.get("env")
             with mock.patch.object(flowy_schedule_inputs, "_warned", False):  # a process of its own warns again
-                r = run_state(argv[1], *argv[2:], env=dict(os.environ) if env is None else env, tools=self.tools())
+                try:
+                    r = run_state(argv[1], *argv[2:], env=dict(os.environ) if env is None else env,
+                                  tools=self.tools())
+                except Exception as exc:  # as a process: a traceback and exit 1
+                    return done(argv, 1, "", f"{type(exc).__name__}: {exc}\n")
             return done(argv, r.returncode, r.stdout, r.stderr)
         if name == "flowy":
             return self.flowy(argv)
         if name == "yq":
             return self.yq(argv)
+        if name == "gh":
+            return self.gh_answer(argv)
         if name == "git":
             return done(argv, 128, "", "fatal: not a git repository\n")
         if len(argv) > 1 and argv[1].endswith("flowy-task-view"):
@@ -151,16 +185,25 @@ class World:
 
     def tools(self):
         flowy = lambda argv, kw: self.flowy(argv)
-        return {"flowy": flowy, str(BIN / "flowy"): flowy, "yq": lambda argv, kw: self.yq(argv)}
+        return {"flowy": flowy, str(BIN / "flowy"): flowy, "yq": lambda argv, kw: self.yq(argv),
+                "gh": lambda argv, kw: self.gh_answer(argv)}
+
+    def gh_answer(self, argv):
+        """`gh pr view <n> --json ...` from `self.gh` ({"<n>": "MERGED"}, OPEN when missing)."""
+        if argv[1:3] != ["pr", "view"]:
+            return done(argv, 1, "", "gh: unexpected call\n")
+        return done(argv, 0, json.dumps({"state": self.gh.get(argv[3], "OPEN"), "mergedAt": None}))
 
     def flowy(self, argv):
         """`flowy runtime` and `flowy ws <key>` answered from the workspace's flowy.yaml."""
         if argv[1:2] == ["runtime"]:
-            return done(argv, 0, "harness\n")
+            return done(argv, 0, self.env["FLOWY_RUNTIME"] + "\n")
         answers = {"features": self.ws_dir / "features", "dir": self.ws_dir, "repo": self.worktree}
         key = argv[2]
         if key == "effective_agent_accounts":
             return done(argv, 0, json.dumps({"claude": ["default"]}))
+        if key.startswith("github."):  # no token command, no override: gh uses its own login
+            return done(argv, 0, "\n")
         if key in answers:
             return done(argv, 0, f"{answers[key]}\n")
         config = json.loads((self.ws_dir / "flowy.yaml").read_text())
@@ -210,22 +253,35 @@ class World:
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "claim.json").write_text(json.dumps({"spawn": f"test-{action_id}"}))
         kind = action["kind"]
-        step = self.step_of(kind)
-        self.agents.append(kind)
-        self.stages.append((kind, task.get("stage")))
+        step = self.step_of(n, kind)
+        self.log.append((n, kind, task.get("stage")))
+        pr = 7 if n == "3" else 100 + int(n)
         if kind == "branch":
             self.state("task", n, "stage=implementation")
         if kind == "ship":
-            self.state("task", n, "stage=pr-review", "pr=7")
+            self.state("task", n, "stage=pr-review", f"pr={pr}")
         held = {"folder": folder, "action": action, "attempt": task.get("attempt", 0), "spawn": f"test-{action_id}"}
-        type_, data = ("agent-exited", {"code": 0}) if step == "none" else step or OK[kind]
+        type_, data = ("agent-exited", {"code": 0}) if step == "none" else (step if step not in (None, "wait") else OK[kind])
+        if kind == "ship" and step in (None, "wait"):
+            data = {"pr": pr}
         with contextlib.redirect_stdout(io.StringIO()):
             code = load("flowy-action").record(fdir, n, held, type_, data)
         return done(argv, code)
 
-    def step_of(self, kind):
-        steps = self.table.get(kind) or [None]
-        return steps[min(self.agents.count(kind), len(steps) - 1)]
+    def step_of(self, n, kind):
+        steps = self.table.get(f"{n}:{kind}") or self.table.get(kind) or [None]
+        return steps[min(self.agents_of(n).count(kind), len(steps) - 1)]
+
+    @property
+    def agents(self):
+        return [kind for _, kind, _ in self.log]
+
+    @property
+    def stages(self):
+        return [(kind, stage) for _, kind, stage in self.log]
+
+    def agents_of(self, n):
+        return [kind for number, kind, _ in self.log if number == str(n)]
 
     # -- running
 
@@ -242,8 +298,24 @@ class World:
                 mock.patch.object(flowy_schedule_inputs, "_warned", False):
             module = load("flowy-tick")
             module.start_time = lambda pid: "started" if pid in self.live else ""
+            module.hook = self.hook
             code = module.main(["demo", *args])
         return done(["flowy-tick", "demo", *args], code, out.getvalue(), err.getvalue())
+
+    def hook(self, point):
+        """A hook of the tick (`claimed`, `hashed`, `started`, `unlock`): run what the test put there, once."""
+        action = self.hooks.pop(point, None)
+        if action:
+            action()
+
+    def kill_at(self, point, *args):
+        """`flowy-tick demo *args` that dies at the hook point."""
+        def die():
+            raise Killed(point)
+
+        self.hooks[point] = die
+        with self.case.assertRaises(Killed):
+            self.call(*args)
 
     def run_runners(self):
         """Run every queued runner whose agent does not wait, and the runners their passes start."""
@@ -259,8 +331,11 @@ class World:
         self.case.fail("the flow did not settle")
 
     def ready(self, runner):
-        action = flowy_events.open_action(self.read()["tasks"][runner.args[-2]], runner.args[-1])
-        return action is None or self.step_of(action["kind"]) != "wait"
+        n = runner.args[-2]
+        action = flowy_events.open_action(self.read()["tasks"][n], runner.args[-1])
+        if action is None or self.released & {None, n}:
+            return True
+        return self.step_of(n, action["kind"]) != "wait"
 
     def tick(self, *args, drain=True):
         r = self.call(*args)
@@ -289,8 +364,31 @@ class World:
     def read(self):
         return json.loads((self.feature / "state.json").read_text())
 
-    def task_state(self):
-        return self.read()["tasks"]["3"]
+    def task_state(self, n=3):
+        return self.read()["tasks"][str(n)]
+
+    def step(self, n):
+        return (self.task_state(n).get("flow") or {}).get("step")
+
+    def active(self, n):
+        """The flow of task n has started and not ended."""
+        return self.step(n) is not None and self.step(n) not in flowy_events.ENDED_STEPS
+
+    def started(self, n):
+        task = self.task_state(n)
+        return task.get("runner") == "tick" and task.get("attempt") == 1 and bool(task.get("flow"))
+
+    def untouched(self, n):
+        task = self.task_state(n)
+        return not (task.get("flow") or task.get("attempt") or task.get("run") or task.get("runner"))
+
+    def needs(self, prefix=""):
+        return [n for n in self.read()["needs"] if n["id"].startswith(prefix)]
+
+    def need(self, need_id):
+        found = [n for n in self.needs() if n["id"] == need_id]
+        self.case.assertLessEqual(len(found), 1, found)
+        return found[0] if found else None
 
     def flow(self):
         return self.task_state()["flow"]

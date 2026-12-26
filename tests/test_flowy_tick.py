@@ -350,6 +350,19 @@ class TickTest(Fixture, unittest.TestCase):
     def needs(self):
         return json.loads((self.feature / "state.json").read_text())["needs"]
 
+    def asked(self, need_id):
+        """Wait until the flow waits for the developer under `need_id` and every runner ended."""
+        self.until(lambda: [n["id"] for n in self.needs()] == [need_id], f"the need {need_id}")
+        self.until(lambda: not self.running(), "the runners to end")
+        self.assertEqual(self.flow()["step"], "waiting")
+
+    def ask(self, *answers_after):
+        """A tick task whose `tests` agent asks a question that the decider passes to the developer."""
+        self.set_task(runner="tick")
+        question = ["question", {"k": 1, "text": "which one?"}]
+        self.behave(tests=[question, *answers_after], decider=[["decided", {"decision": "ask"}]])
+        self.tick()
+
     # --- tests
 
     def test_task_waits_for_lock(self):
