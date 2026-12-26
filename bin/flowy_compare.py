@@ -156,7 +156,7 @@ def _gh(argv, fdir):
         return None
     try:
         import flowy_github
-        r = flowy_github.run_gh(argv, cwd=str(fdir), task_dir=str(fdir), timeout=120)
+        r = flowy_github.run_gh(argv, cwd=str(fdir), feature_dir=str(fdir), timeout=120)
         return json.loads(r.stdout) if r.returncode == 0 else None
     except Exception:  # GitHubError, timeout, bad JSON: all mean "no source"
         return None
@@ -181,6 +181,32 @@ def _names_pr(issue, pr, repo=""):
     if repo:
         pattern += rf"|github\.com/{re.escape(repo)}/pull/{pr}(?!\d)"
     return bool(re.search(pattern, text, re.IGNORECASE))
+
+
+def _utc(ts):
+    """Epoch seconds of an event or transcript stamp; a stamp without an offset is local time (events)."""
+    try:
+        t = datetime.datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t.timestamp()
+
+
+def _planning_fraction(home, session_id, first_event):
+    """Share of an orchestrator session's cost requested before the first event, from its transcript; None
+    when there is no event, no transcript or no priced request."""
+    base = pathlib.Path(home) / ".claude" / "projects"
+    boundary = _utc(first_event) if first_event else None
+    if boundary is None or not session_id or "/" in session_id or not base.is_dir():
+        return None
+    for path in sorted(base.glob(f"*/{session_id}.jsonl")):
+        try:
+            got = flowy_cost_readers.split_cost(path, boundary)
+        except OSError:
+            continue
+        if got:
+            return got[0] / (got[0] + got[1])
+    return None
 
 
 def _transcript_startup(home, session_id):
@@ -240,8 +266,13 @@ def collect(ws_dir, tasks, pr_size=None, bug_issues=None, home=None, cached_size
             orch["total"] += usd
             if snap.get("step") == "orchestrator":
                 any_orch = True
-                kind = "planning" if first_ts and str(snap.get("updated") or "")[:19] < first_ts else "run"
-                orch[kind] += usd
+                frac = _planning_fraction(home, snap.get("session_id"), first_ts)
+                if frac is not None:
+                    orch["planning"] += usd * frac
+                    orch["run"] += usd * (1 - frac)
+                else:
+                    kind = "planning" if first_ts and str(snap.get("updated") or "")[:19] < first_ts else "run"
+                    orch[kind] += usd
         for other in (state.get("tasks") or {}):
             for snap in _read_snapshots(fdir / "tasks" / str(other)):
                 usd, bad = _usd(snap)

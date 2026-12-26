@@ -690,3 +690,37 @@ def _reprice(fr):
 
 
 READERS["reprice"] = _reprice
+
+
+def split_cost(path, boundary):
+    """(usd before, usd after) of the requests of a Claude transcript split at `boundary` (epoch seconds, UTC);
+    None when unreadable, without a priced request, or without a timestamp. Requests repeat per streamed chunk:
+    the last record of a message id counts."""
+    last = {}
+    for rec in _jsonl(path):
+        msg = rec.get("message")
+        u = msg.get("usage") if isinstance(msg, dict) else None
+        if not isinstance(u, dict) or not u or msg.get("model") == "<synthetic>":
+            continue
+        t = _epoch(rec.get("timestamp"))
+        if t is None:
+            continue
+        cc = u.get("cache_creation") or {}
+        w1h = cc.get("ephemeral_1h_input_tokens", 0) or 0
+        w5m = cc.get("ephemeral_5m_input_tokens")
+        if w5m is None:
+            w5m = max((u.get("cache_creation_input_tokens", 0) or 0) - w1h, 0)
+        tokens = {"input": u.get("input_tokens", 0) or 0, "output": u.get("output_tokens", 0) or 0,
+                  "cache_read": u.get("cache_read_input_tokens", 0) or 0, "cache_write_5m": w5m,
+                  "cache_write_1h": w1h}
+        last[msg.get("id") or rec.get("requestId") or len(last)] = (t, msg.get("model"), tokens)
+    before = after = 0.0
+    for t, model, tokens in last.values():
+        usd = _usd(model, tokens)
+        if usd is None:
+            continue
+        if t < boundary:
+            before += usd
+        else:
+            after += usd
+    return (before, after) if before + after > 0 else None
