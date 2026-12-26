@@ -1,0 +1,53 @@
+# Measurements
+
+Model-free before/after comparison of task sets (#657 Part 7). No model call is made anywhere on this path.
+
+## Run
+
+```
+bin/flowy-stats --ws-dir <workspace> --compare <A> <B> [--save FILE] [--json]
+bin/flowy-stats --ws-dir <workspace> --compare - <B> --baseline FILE   # set A from a saved file
+```
+
+`-` as B means no set. The saved baseline `baseline-2026-12-26.json` was made with:
+
+```
+bin/flowy-stats --ws-dir <workspace> --compare 606_task-page-enhancements,614_flaky-board-config-test,621_red-refactor-tasks,631_test-suite-speed-guardrails - --save docs/measurements/baseline-2026-12-26.json
+```
+
+It holds `version` (flowy VERSION), `created`, `sets`, `tasks` (one row per task of set A), `metrics`, `groups`, `unpriced`
+and `pr_sizes` (the diff sizes read from GitHub, reused on a rerun so gh is not asked twice).
+
+## Set selectors
+
+Comma-separated items: a feature name (all its tasks, closed ones skipped), `feature#n` (one task) or
+`YYYY-MM-DD..YYYY-MM-DD` (tasks whose `created` date is in the range, inclusive). An unknown feature is an error.
+
+## Metric sources
+
+| Metric | Source |
+|---|---|
+| cost per task (median, mean), tokens | `tasks/<n>/cost/*.json`: `usd`, and the sum of `input, output, cache_read, cache_write_5m, cache_write_1h` over `models` |
+| orchestrator share (planning, run) | feature-level `cost/*.json`; planning = `updated` before the first event of `events.jsonl`, run = the rest; share of the feature total |
+| invalid RED runs | `red-invalid` events out of `red-invalid` + `red-ok` + `red-unjudged` |
+| cost of RED retries | `usd` of the `tests` sessions of a task after its first |
+| companion startup size | `startup.tokens` of a snapshot, else the first request (input plus cache writes) of the transcript `~/.claude/projects/*/<session_id>.jsonl`; `startup_sessions` says how many sessions had a value |
+| decider cost per task | snapshots of step `decider` |
+| CI failures, failed unit checks | `ci-failed` events; `checks-failed` events with `unit` in `data.failed` |
+| accepted critical and major findings | `findings.jsonl` rows with `status` accepted and `severity` critical or major, by `task` |
+| bugs after merge | GitHub issues labelled `bug` whose title or body names the task PR as `#<pr>` or by its PR URL |
+| developer questions per task | `question` events / tasks |
+| overruled small-model answers | no source yet: always `n/a` |
+
+A metric with no source or an unreadable source prints `n/a` (JSON `null`), never 0. A model without a price in a cost
+snapshot is listed as `unpriced: <model>` and left out of the dollar totals.
+
+## Groups
+
+Tasks are grouped by review level (`review:` of `tasks/<n>/0_plan.md`, else `unknown`) and diff-size band: changed lines
+(additions plus deletions of the task PR, `gh pr view --json additions,deletions`) under 100, 100-400, over 400, or
+`unknown` when the size cannot be read (no PR, gh failure, `FLOWY_COMPARE_OFFLINE=1`). Tasks can also be grouped by
+`flowy_version` (`tasks.<n>.flowy_version`, `unknown` for tasks before it was recorded). Each group shows its task count
+per side; a group with fewer than 5 tasks on a side that has tasks is flagged `(too small)`.
+
+`FLOWY_COMPARE_OFFLINE=1` makes no gh call: sizes are `unknown` and bugs `n/a`.
