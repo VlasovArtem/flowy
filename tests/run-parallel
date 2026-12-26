@@ -2,8 +2,11 @@
 """Run each test file as its own unittest process, N at a time (ADR 0025).
 
 With names (`tests/run-parallel tests.test_a tests.test_b`) only those files run.
-Else every `test*.py` file in the tests dir, except EXCLUDED_SLOW unless --all (ADR 0052: the default run is budgeted by total CPU), runs
-as `python -m unittest <pkg>.<stem>` from the dir's parent, with its output in `<log-dir>/<stem>.log`. Results per file:
+`--suite unit` and `--suite integration` select the explicit inventories below;
+three mixed modules use test-method selections to keep their isolated cases in
+unit. With no names or suite, every discovered file runs. Each selected file
+runs as `python -m unittest <pkg>.<stem>` (or the same runner's filtered shard)
+from the dir's parent, with output in `<log-dir>/<stem>.log`. Results per file:
 OK, FAIL, ERROR (import error, no tests, crash, no summary), SKIP (a skipped test
 fails the run, ADR 0016) and TIMEOUT. Exit 0 only when every file that ran is OK.
 
@@ -12,6 +15,7 @@ grandchildren that start their own session: only the child's process group is ki
 """
 import argparse
 import atexit
+import fnmatch
 import math
 import os
 import re
@@ -28,78 +32,86 @@ from pathlib import Path
 
 OK, FAIL, ERROR, SKIP, TIMEOUT = "OK", "FAIL", "ERROR", "SKIP", "TIMEOUT"
 
-# Over the CPU budget of the default run (ADR 0052): run by the all-tests job, or locally with --all.
-# Seconds are summed over all shards in CI run 51885028426.
-EXCLUDED_SLOW = (
-    "test_flowy_tick",  # 1208 s
-    "test_flowy_pr_round",  # 460 s
-    "test_flowy_tick_schedule",  # 306 s
-    "test_flowy_tick_requests",  # 304 s
-    "test_board_screens",  # 238 s
-    "test_board_actions",  # 223 s
-    "test_flowy_tick_needs",  # 214 s,
-    "test_flowy_tick",
-    "test_board_actions",
-    "test_flowy_pr_round",
-    "test_flowy_tick_requests",
-    "test_flowy_tick_schedule",
-    "test_board_shortcuts",
-    "test_flowy_tick_needs",
-    "test_flowy_cleanup",
-    "test_flowy_action",
-    "test_flowy_task_step",
-    "test_board_screens",
-    "test_board_start",
-    "test_flowy_action_recover",
-    "test_flowy_ship_link",
-    "test_flowy_pr_trust",
-    "test_flowy_task_commit",
-    "test_flowy_ship_gate",
-    "test_flowy_pr_read",
-    "test_flowy_state_close",
-    "test_flowy_issues",
-    "test_flowy_update_check",
+# Explicit suite inventory. Mixed modules stay at their existing paths; their
+# unit cases are listed in MIXED_UNIT_TESTS and integration runs the remainder.
+UNIT_FILES = frozenset((
+    "test_board_model",
+    "test_board_stale",
+    "test_cookbook_doctor",
+    "test_cookbooks",
+    "test_docs",
+    "test_docs_cost",
+    "test_flowy_docs_start_options",
+    "test_flowy_cost",
+    "test_flowy_cost_readers",
+    "test_flowy_flow",
+    "test_flowy_red",
+    "test_flowy_schedule",
+    "test_flowy_scope",
+    "test_plan_sections",
+    "test_runner_selection",
+))
+INTEGRATION_FILES = frozenset((
+    "test_adr_index", "test_board_actions", "test_board_activation", "test_board_case",
+    "test_board_cleanup", "test_board_config", "test_board_deliver", "test_board_deps",
+    "test_board_footer", "test_board_headless", "test_board_links", "test_board_order",
+    "test_board_phone", "test_board_poll", "test_board_screens", "test_board_shortcuts",
+    "test_board_signal", "test_board_start", "test_board_stats", "test_board_sync",
+    "test_board_task_deps", "test_board_task_worktree", "test_board_tick_queue", "test_board_tick_start",
+    "test_ci_workflow", "test_docs", "test_docs_events", "test_extension_points",
+    "test_flowy_accounts", "test_flowy_ack", "test_flowy_action", "test_flowy_action_fifo",
+    "test_flowy_action_recover", "test_flowy_action_session", "test_flowy_action_session_close",
+    "test_flowy_adr", "test_flowy_agent_override", "test_flowy_agterm", "test_flowy_analyze",
+    "test_flowy_analyze_backtest", "test_flowy_analyze_rules", "test_flowy_automation_bugs",
+    "test_flowy_automation_core", "test_flowy_automation_poll", "test_flowy_claim", "test_flowy_cleanup",
+    "test_flowy_commit_msg", "test_flowy_config", "test_flowy_cost", "test_flowy_cost_readers",
+    "test_flowy_docs", "test_flowy_events", "test_flowy_evidence", "test_flowy_feature_branch",
+    "test_flowy_feature_pr", "test_flowy_flow_state", "test_flowy_fresh_guard",
+    "test_flowy_github", "test_flowy_github_workflows", "test_flowy_hooks", "test_flowy_init",
+    "test_flowy_issues", "test_flowy_judge_lint_agents", "test_flowy_linked_inspect",
+    "test_flowy_linked_workflow", "test_flowy_links", "test_flowy_notify", "test_flowy_pr_feedback",
+    "test_flowy_pr_read", "test_flowy_pr_round", "test_flowy_pr_round_flow", "test_flowy_pr_trust",
+    "test_flowy_release", "test_flowy_repo_lock", "test_flowy_report", "test_flowy_resume",
+    "test_flowy_review", "test_flowy_review_notes", "test_flowy_setup",
+    "test_flowy_ship_gate", "test_flowy_ship_link", "test_flowy_spawn", "test_flowy_spec_lint",
+    "test_flowy_state", "test_flowy_state_close", "test_flowy_state_completion", "test_flowy_state_links",
+    "test_flowy_state_more", "test_flowy_state_msg", "test_flowy_state_start_payload", "test_flowy_state_sync",
+    "test_flowy_state_wait", "test_flowy_stats", "test_flowy_stop_guard", "test_flowy_task_clear_worktree",
+    "test_flowy_task_commit", "test_flowy_task_dates", "test_flowy_task_devnote", "test_flowy_task_gate",
+    "test_flowy_task_page", "test_flowy_task_red", "test_flowy_task_status", "test_flowy_task_step",
+    "test_flowy_task_view", "test_flowy_task_worktree", "test_flowy_templates", "test_flowy_tick",
+    "test_flowy_tick_needs", "test_flowy_tick_requests", "test_flowy_tick_schedule", "test_flowy_tick_sessions",
+    "test_flowy_tick_sessions_close", "test_flowy_tick_spec", "test_flowy_tick_step", "test_flowy_trust",
+    "test_flowy_unittest_json", "test_flowy_update_check", "test_flowy_version", "test_flowy_wscmds",
+    "test_helpers", "test_openai_run", "test_review_protocol", "test_run_parallel", "test_tick_usage",
     "test_untrusted_fixtures",
-    "test_flowy_state_sync",
-    "test_flowy_evidence",
-    "test_flowy_task_worktree",
-    "test_flowy_automation_poll",
-    "test_flowy_github",
-    "test_flowy_feature_pr",
-    "test_flowy_feature_branch",
-    "test_flowy_resume",
-    "test_flowy_task_gate",
-    "test_flowy_spawn",
-    "test_flowy_review",
-    "test_flowy_task_clear_worktree",
-    "test_flowy_judge_lint_agents",
-    "test_ci_workflow",
-    "test_flowy_report",
-    "test_flowy_pr_feedback",
-    "test_flowy_spec_lint",
-    "test_flowy_hooks",
-    "test_flowy_automation_core",
-    "test_flowy_automation_bugs",
-    "test_flowy_agent_override",
-    "test_flowy_notify",
-    "test_flowy_state_links",
-    "test_flowy_linked_workflow",
-    "test_flowy_github_workflows",
-    "test_flowy_release",
-    "test_flowy_task_red",
-    "test_extension_points",
-    "test_board_footer",
-    "test_board_phone",
-    "test_flowy_action_session",
-    "test_board_tick_queue",
-    "test_flowy_action_session_close",
-    "test_board_poll",
-    "test_run_parallel", #flaky
-    "test_flowy_tick_step",
-    "test_flowy_tick_spec",
-    "test_flowy_tick_sessions",
-    "test_flowy_tick_sessions_close",
-)
+))
+SUITES = {"unit": UNIT_FILES, "integration": INTEGRATION_FILES}
+MIXED_UNIT_TESTS = {
+    "test_docs": ("AutomationDocsTests.*", "BoardSkillTest.*", "DocsTest.*",
+                  "TrustBoundariesDocsTest.*", "VersionDocsTest.*"),
+    "test_flowy_cost_readers": ("MatcherTest.*", "SnapshotTest.*", "SyncProviderTest.*"),
+    "test_flowy_cost": ("BindTest.*", "FlowyCostTest.test_spawned_session_without_snapshot_is_untracked",
+                        "FlowyCostTest.test_snapshot_missing_keys_does_not_crash_render",
+                        "FlowyCostTest.test_by_stage_table_from_findings_ledger",
+                        "FlowyCostTest.test_unpriced_model_is_not_zero", "FlowyCostTest.test_complete_run_has_no_warning",
+                        "FlowyCostTest.test_render_by_provider_and_role", "FlowyCostTest.test_coverage_counts",
+                        "FlowyCostTest.test_unpriced_never_zero", "FlowyCostTest.test_total_includes_partial_priced",
+                        "FlowyCostTest.test_sessions_flag", "FlowyCostTest.test_reasoning_not_billed",
+                        "FlowyCostTest.test_pricing_prefix", "FlowyCostTest.test_billing_label",
+                        "FlowyCostTest.test_hook_path_no_readers", "FlowyCostTest.test_sync_never_raises",
+                        "FlowyCostTest.test_mixed_priced_unpriced_group_keeps_priced_part",
+                        "FlowyCostTest.test_coverage_needs_tokens", "FlowyCostTest.test_counted_over_spawned",
+                        "FlowyCostTest.test_billing_column_on_by_step", "FlowyCostTest.test_top_level_reasoning_fallback",
+                        "FlowyCostTest.test_unreadable_ledger_skipped", "FlowyCostTest.test_snapshot_missing_keys_tolerated",
+                        "FlowyCostTest.test_claude_prices_confirmed_with_source", "FlowyCostTest.test_haiku_long_context_rates",
+                        "FlowyCostTest.test_long_prompt_request_uses_long_rates", "FlowyCostTest.test_threshold_is_per_request",
+                        "FlowyCostTest.test_mixed_requests_sum_per_rate", "FlowyCostTest.test_only_tiered_model_pays_long_rates",
+                        "FlowyCostTest.test_docs_state_long_context_rule", "FlowyCostTest.test_render_old_and_long_context_snapshots",
+                        "FlowyCostTest.test_long_prompt_missing_cache_fields", "FlowyCostTest.test_render_left_out_line",
+                        "FlowyCostTest.test_output_tokens_do_not_count_toward_prompt_length"),
+}
+MIXED_INTEGRATION_TESTS = {"test_docs": ("DocsTest.test_tick_runner_documented",)}
 
 # Test-file stems that take over 10 s, slowest first, in submission priority (submitted first, in
 # this order, so they overlap the rest; actual start order depends on -j).
@@ -161,7 +173,8 @@ SHARDS = {
     "test_flowy_tick": 20,
     "test_flowy_pr_round": 5,
     "test_flowy_tick_needs": 6,
-    "test_flowy_tick_schedule": 8,
+    # One test per shard after one two-test shard exceeded the unchanged 90 s limit under full-suite load.
+    "test_flowy_tick_schedule": 15,
     "test_flowy_tick_requests": 8,
     "test_flowy_cleanup": 4,
     "test_flowy_action": 3,
@@ -252,20 +265,65 @@ def flatten(suite):
             yield item
 
 
-def run_shard(module, shard):
+def case_key(test):
+    return "%s.%s" % (type(test).__qualname__, test._testMethodName)
+
+
+def cases_for_suite(stem, suite, cases):
+    """Partition cases from a mixed module using explicit unit selectors."""
+    patterns = MIXED_UNIT_TESTS.get(stem)
+    if patterns is None:
+        return list(cases) if stem in SUITES[suite] else []
+    overrides = MIXED_INTEGRATION_TESTS.get(stem, ())
+    selected = []
+    for test in cases:
+        unit = any(fnmatch.fnmatchcase(case_key(test), p) for p in patterns)
+        integration = any(fnmatch.fnmatchcase(case_key(test), p) for p in overrides)
+        if (suite == "unit" and unit and not integration) or (suite == "integration" and (not unit or integration)):
+            selected.append(test)
+    return selected
+
+
+def suite_case_ids(stem, suite, cases):
+    return [test.id() for test in cases_for_suite(stem, suite, cases)]
+
+
+def suite_case_keys(module, suite, tests_dir):
+    stem = module.rsplit(".", 1)[-1]
+    if stem not in MIXED_UNIT_TESTS:
+        return ()
+    sys.path.insert(0, str(tests_dir.parent))
+    cases = list(flatten(unittest.defaultTestLoader.loadTestsFromName(module)))
+    selected = cases_for_suite(stem, suite, cases)
+    if not selected:
+        raise ValueError("no %s tests selected for %s" % (suite, module))
+    return tuple(case_key(test) for test in selected)
+
+
+def run_shard(module, shard, only=()):
     """The child of a split file: runs every n-th test of the module, from the k-th on (`shard` is `k/n`)."""
     k, n = map(int, shard.split("/"))
     sys.path[0] = os.getcwd()  # as `python -m unittest` does
     tests = list(flatten(unittest.defaultTestLoader.loadTestsFromName(module)))
+    if only:
+        selected = set(only)
+        tests = [test for test in tests if case_key(test) in selected]
+        if not tests:
+            print("no tests matched --only for %s" % module)
+            return 2
     result = unittest.TextTestRunner().run(unittest.TestSuite(tests[k - 1::n]))
     return 0 if result.wasSuccessful() else 1
 
 
-def run_one(module, cwd, log_path, timeout, shard=None):
+def run_one(module, cwd, log_path, timeout, shard=None, only=()):
     """Run one module, or one shard of it; return (label, result, seconds, log_path)."""
     command = [sys.executable, "-m", "unittest", module]
+    if shard or only:
+        command = [sys.executable, str(Path(__file__).resolve()), "--shard", shard or "1/1"]
+        for key in only:
+            command.extend(("--only", key))
+        command.append(module)
     if shard:
-        command = [sys.executable, str(Path(__file__).resolve()), "--shard", shard, module]
         module = "%s[%s]" % (module, shard)
     start = time.monotonic()
     try:
@@ -333,6 +391,27 @@ def order_files(files):
     return ranked + [f for f in files if f not in ranked_set]
 
 
+def select_files(files, suite=None, names=()):
+    """Resolve a suite and explicit module targets without losing discovery entries."""
+    discovered = {f.stem for f in files}
+    suite_files = SUITES.get(suite) if suite else None
+    if suite and suite_files is None:
+        raise ValueError("unknown suite: %s" % suite)
+    selected = [f for f in files if suite_files is None or f.stem in suite_files]
+    if names:
+        wanted = {re.split(r"[./]", re.sub(r"\.py$", "", name))[-1] for name in names}
+        unknown = wanted - discovered
+        if unknown:
+            raise ValueError("no such test file: %s" % ", ".join(sorted(unknown)))
+        outside = wanted - suite_files if suite_files is not None else set()
+        if outside:
+            raise ValueError("test file(s) outside %s suite: %s" % (suite, ", ".join(sorted(outside))))
+        selected = [f for f in selected if f.stem in wanted]
+    if not selected:
+        raise ValueError("no test files selected")
+    return selected
+
+
 def main():
     global script_store
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -340,7 +419,9 @@ def main():
                         help="parallel files (default: 2 per core, at most 16 to keep timing tests stable)")
     parser.add_argument("names", nargs="*", help="test files to run, as tests.test_x, test_x or tests/test_x.py")
     parser.add_argument("--shard", help=argparse.SUPPRESS)
-    parser.add_argument("--all", action="store_true", help="also run the excluded slow files (EXCLUDED_SLOW)")
+    parser.add_argument("--only", action="append", default=[], help=argparse.SUPPRESS)
+    parser.add_argument("--suite", choices=sorted(SUITES), help="run one explicit unit or integration suite")
+    parser.add_argument("--all", action="store_true", help="run all discovered test files (the default)")
     parser.add_argument("--tests-dir", default=str(Path(__file__).resolve().parent))
     parser.add_argument("--log-dir", default=None)
     parser.add_argument("--timeout", type=finite_float(0, True), default=600.0, help="seconds per file")
@@ -348,7 +429,7 @@ def main():
                         help="fail a file or shard over this many seconds (times CI_BUDGET_FACTOR in CI; BUDGET_OVERRIDES win)")
     args = parser.parse_args()
     if args.shard:
-        return run_shard(args.names[0], args.shard)
+        return run_shard(args.names[0], args.shard, args.only)
 
     if args.log_dir is None:
         log_dir = Path(tempfile.mkdtemp(prefix="flowy-tests-"))
@@ -362,20 +443,10 @@ def main():
 
     tests_dir = Path(args.tests_dir).resolve()
     files = order_files(sorted(tests_dir.glob("test*.py")))
-    if not files:
-        print("no test files found in %s" % tests_dir)
-        return 1
-    if args.names:
-        wanted = {re.split(r"[./]", re.sub(r"\.py$", "", name))[-1] for name in args.names}
-        unknown = wanted - {f.stem for f in files}
-        if unknown:
-            parser.error("no such test file: %s" % ", ".join(sorted(unknown)))
-        files = [f for f in files if f.stem in wanted]
-    elif not args.all:
-        excluded = [f.stem for f in files if f.stem in EXCLUDED_SLOW]
-        files = [f for f in files if f.stem not in EXCLUDED_SLOW]
-        if excluded:
-            print("NOT RUN (slow, use --all): %s" % ", ".join(excluded), flush=True)
+    try:
+        files = select_files(files, args.suite, args.names)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     script_store = tempfile.mkdtemp(prefix="flowy-scripts-")
     atexit.register(shutil.rmtree, script_store, ignore_errors=True)
@@ -386,11 +457,19 @@ def main():
     counts = {}
     failures = []
     over = []
+    selected = {}
+    if args.suite:
+        try:
+            for f in files:
+                module = "%s.%s" % (tests_dir.name, f.stem)
+                selected[f.stem] = suite_case_keys(module, args.suite, tests_dir)
+        except ValueError as exc:
+            parser.error(str(exc))
     with ThreadPoolExecutor(max_workers=args.j) as pool:
         futures = [
             pool.submit(run_one, "%s.%s" % (tests_dir.name, stem), str(tests_dir.parent),
                         log_dir / (stem + (".%d" % k if n > 1 else "") + ".log"), args.timeout,
-                        "%d/%d" % (k, n) if n > 1 else None)
+                        "%d/%d" % (k, n) if n > 1 else None, selected.get(stem, ()))
             for stem, n in ((f.stem, SHARDS.get(f.stem, 1)) for f in files) for k in range(1, n + 1)
         ]
         for future in as_completed(futures):

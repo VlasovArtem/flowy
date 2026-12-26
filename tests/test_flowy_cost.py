@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -6,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from importlib.machinery import SourceFileLoader
+from types import SimpleNamespace
 from unittest import mock
 from pathlib import Path
 
@@ -17,6 +19,9 @@ import flowy_cost_readers as fcr  # noqa: E402
 _loader = SourceFileLoader("flowy_cost", str(BIN / "flowy-cost.py"))
 fc = importlib.util.module_from_spec(importlib.util.spec_from_loader("flowy_cost", _loader))
 _loader.exec_module(fc)
+_findings_loader = SourceFileLoader("flowy_findings", str(BIN / "flowy-findings"))
+findings = importlib.util.module_from_spec(importlib.util.spec_from_loader("flowy_findings", _findings_loader))
+_findings_loader.exec_module(findings)
 
 
 def snap(sid, spawn, usd, model="claude-sonnet-5-5"):
@@ -25,8 +30,15 @@ def snap(sid, spawn, usd, model="claude-sonnet-5-5"):
 
 
 def render(d, *flags):
-    subprocess.run([str(BIN / "flowy-cost.py"), "render", str(d), *flags], check=True, capture_output=True)
+    summary = fc.summarize(d)
+    fc.render(d, "--sessions" in flags, summary)
     return (Path(d) / "cost.md").read_text()
+
+
+def add_finding(feature, *, stage, reviewer, severity, status, lens=None, risk=None):
+    findings.add(SimpleNamespace(feature=str(feature), stage=stage, reviewer=reviewer, severity=severity,
+                                 status=status, lens=lens, model=None, proven=False, task=None, risk=risk,
+                                 note=None, verdict=None))
 
 
 def mk(sid, usd, step="review", model="claude-sonnet-5-5", **extra):
@@ -102,8 +114,7 @@ class FlowyCostTest(unittest.TestCase):
     def test_by_stage_table_from_findings_ledger(self):
         write(self.d, "tasks/1/cost/s1.json", snap("s1", None, 4.0))
         for sev, st in (("critical", "accepted"), ("major", "accepted"), ("minor", "rejected")):
-            subprocess.run([str(BIN / "flowy-findings"), "add", str(self.d), "--stage", "review-r1", "--reviewer", "r",
-                            "--severity", sev, "--status", st], check=True)
+            add_finding(self.d, stage="review-r1", reviewer="r", severity=sev, status=st)
         md = render(self.d / "tasks" / "1")
         self.assertIn("| review | 3 | 1 | 1 | 0 | 1 | 4.00 | 2.00 |", md)
 
@@ -113,17 +124,15 @@ class FlowyCostTest(unittest.TestCase):
             d = feats / f"f{i}"
             d.mkdir(parents=True)
             for lens, sev in (("security", "minor"), ("technical", "major")):
-                subprocess.run([str(BIN / "flowy-findings"), "add", str(d), "--stage", "plan-r1", "--reviewer", "x",
-                                "--lens", lens, "--severity", sev, "--status", "accepted", "--risk", "medium"], check=True)
+                add_finding(d, stage="plan-r1", reviewer="x", lens=lens, severity=sev, status="accepted", risk="medium")
         out = subprocess.run([str(BIN / "flowy-findings"), "report", str(feats)], capture_output=True, text=True, check=True).stdout
         self.assertRegex(out, r"\| medium \| plan \| security \| 20 \| 20 \| 20 \| 0 \| drop candidate \|")
         self.assertRegex(out, r"\| medium \| plan \| technical \| 20 \| 20 \| 20 \| 20 \| keep \|")
 
     def cost_json(self, d=None, *flags):
-        r = subprocess.run([str(BIN / "flowy-cost.py"), "render", str(d or self.d), "--json", *flags],
-                           capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        return json.loads(r.stdout)
+        summary = fc.summarize(d or self.d)
+        fc.render(d or self.d, "--sessions" in flags, summary)
+        return fc.public(summary)
 
     def test_render_by_provider_and_role(self):
         self.ledger({"spawn": "c-1", "name": "c", "step": "review", "role": "reviewer", "provider": "codex", "model": "gpt-5"},
@@ -523,10 +532,9 @@ class BindTest(unittest.TestCase):
         payload = json.dumps({"session_id": "s1", "transcript_path": str(path), "cwd": str(self.root),
                               "hook_event_name": "Stop"})
         clean = {k: v for k, v in os.environ.items() if k not in ("FLOWY_TASK_DIR", "FLOWY_STEP", "FLOWY_SPAWN")}
-        r = subprocess.run([sys.executable, str(BIN / "flowy-cost.py"), "record"], input=payload, text=True,
-                           capture_output=True, env={**clean, "HOME": self.tmp.name, **(env or {})})
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stderr, "")
+        with mock.patch.dict(os.environ, {**clean, "HOME": self.tmp.name, **(env or {})}, clear=True), \
+                mock.patch.object(sys, "stdin", io.StringIO(payload)):
+            fc.record()
 
     def fresh(self):
         """A new transcript and no snapshots, for the next subtest."""

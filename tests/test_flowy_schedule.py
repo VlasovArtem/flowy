@@ -50,6 +50,14 @@ def picks(result):
 
 
 class ScheduleTest(unittest.TestCase):
+    def test_dependency_gate_keeps_tick_task_unpicked_until_parent_merges(self):
+        tasks = {1: task("implementation"), 2: task("todo")}
+        blocked = go(state(tasks), order=[2], deps={2: [1]})
+        ready = go(state({1: task("merged"), 2: task("todo")}), order=[2], deps={2: [1]})
+
+        self.assertEqual(picks(blocked), [])
+        self.assertEqual(picks(ready), [(2, "start", None)])
+
     def test_requests_first_then_plan_order(self):
         st = state({1: task(), 2: task(), 3: task(), 4: task("blocked", 1, "tick", "blocked")},
                    requests=[req("r1", "start-task", 2), req("r2", "retry", 4, {"attempt": 1, "stopped": True})])

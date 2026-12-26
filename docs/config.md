@@ -66,6 +66,17 @@ commands:                           # everything the flow runs; nothing else is 
   test_one: go test {pkgs} -run {name}    # one test while implementing
   packages: Go packages, e.g. ./internal/foo/...   # how to name a package (text for the agents)
 
+For Flowy's own Python tests, `tests/run-parallel --suite unit` and
+`tests/run-parallel --suite integration` are separate blocking checks in CI.
+Each discovered `test*.py` module appears in the explicit `UNIT_FILES` and/or
+`INTEGRATION_FILES` sets in `tests/run-parallel`. Most modules have one home.
+For a mixed module, list its isolated methods in `MIXED_UNIT_TESTS`; integration
+runs the remaining methods. Preserve their module and test names. Keep pure,
+isolated decisions in unit tests. Put tests that launch a CLI or subprocess,
+use Git or sockets, or drive a Textual app in integration. Update the inventory
+when adding a test file, and keep `tests/test_runner_selection.py`'s coverage
+check passing. The runner's unqualified command and `--all` run every test.
+
 permissions:                        # added to the allowlists of Claude companions (flowy-spawn --profile)
   implementer: ["Bash(go build *)", "Bash(go test *)"]
   fixer: ["Bash(go build *)"]

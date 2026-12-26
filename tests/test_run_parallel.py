@@ -205,7 +205,8 @@ class RunParallelTest(unittest.TestCase):
 
     def test_no_test_files(self):
         r = self.run_runner()
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("no test files selected", r.stderr)
 
     def test_discovers_discover_pattern(self):
         self.module("test_a.py", PASSING)
@@ -217,7 +218,7 @@ class RunParallelTest(unittest.TestCase):
         self.assertIn("pkg.testb OK", r.stdout)
         self.assertNotIn("helper", r.stdout)
 
-    def test_slow_modules_start_first(self):
+    def test_scheduling_orders_every_supplied_fixture(self):
         import importlib.machinery, importlib.util
         loader = importlib.machinery.SourceFileLoader("run_parallel_rank", str(RUNNER))
         spec = importlib.util.spec_from_loader("run_parallel_rank", loader)
@@ -227,24 +228,15 @@ class RunParallelTest(unittest.TestCase):
         self.assertGreaterEqual(len(ranked), 3)
         present = [ranked[2], ranked[0]]  # ranked[1] stays absent; creation order != rank order
         unknown = ["test_b_unknown", "test_a_unknown", "testalpha"]  # incl. a non-underscore name
-        marker = self.tmp / "started.txt"
-        for stem in present + unknown:
-            self.module(
-                stem + ".py",
-                "import os, unittest\n"
-                "with open(os.environ['MARKER'], 'a') as f:\n"
-                "    f.write(%r + '\\n')\n" % stem + PASSING,
-            )
-        r = self.run_runner("-j", "1", env=self.env(MARKER=str(marker)))
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        started = marker.read_text().split()
+        # Membership is decided before this function. Scheduling itself must
+        # retain every supplied fixture, including files outside SLOW_FIRST.
+        started = [p.stem for p in mod.order_files([Path(s + ".py") for s in present + sorted(unknown)])]
         expected = [ranked[0], ranked[2], "test_a_unknown", "test_b_unknown", "testalpha"]
-        self.assertEqual(started, expected, r.stdout)
+        self.assertEqual(started, expected)
         self.assertEqual(len(started), len(set(started)))
-        self.assertNotIn(ranked[1], started)
         files = [Path(s + ".py") for s in ("test_a", ranked[1], ranked[0])]
         self.assertEqual([f.stem for f in mod.order_files(files)], [ranked[0], ranked[1], "test_a"])
-        # the formerly excluded files (sharded ones too) start first, in rank order
+        # Formerly budget excluded files (sharded ones too) still rank first.
         moved = [n for n in ("test_flowy_tick", "test_flowy_tick_needs", "test_flowy_tick_requests",
                              "test_flowy_tick_schedule", "test_board_screens", "test_board_start",
                              "test_flowy_pr_round", "test_board_actions", "test_flowy_cleanup")]
@@ -254,23 +246,42 @@ class RunParallelTest(unittest.TestCase):
         self.assertEqual(order[-1], "test_a", order)
         self.assertEqual(order[:-1], sorted(moved, key=mod.SLOW_FIRST.index), order)
 
-    def test_slow_first_names_existing_files(self):
+    def test_suite_inventories_are_disjoint_and_cover_discovery(self):
         import importlib.machinery, importlib.util
         loader = importlib.machinery.SourceFileLoader("run_parallel_names", str(RUNNER))
         spec = importlib.util.spec_from_loader("run_parallel_names", loader)
         mod = importlib.util.module_from_spec(spec)
         loader.exec_module(mod)
-        names = list(mod.SLOW_FIRST)
-        self.assertEqual([n for n in mod.EXCLUDED_SLOW if n not in names], [])
-        self.assertEqual(len(names), len(set(names)), names)
-        self.assertEqual([n for n in (*names, *mod.SHARDS) if not (ROOT / "tests" / (n + ".py")).is_file()], [])
-        formerly_excluded = (
-            "test_flowy_ship_link", "test_flowy_cleanup", "test_flowy_task_step", "test_board_screens",
-            "test_board_start", "test_board_actions", "test_board_shortcuts", "test_flowy_action",
-            "test_flowy_action_recover", "test_flowy_tick", "test_flowy_pr_round", "test_flowy_tick_needs",
-            "test_flowy_tick_requests", "test_flowy_tick_schedule",
-        )
-        self.assertEqual([n for n in formerly_excluded if n not in mod.SLOW_FIRST], [])
+        discovered = {p.stem for p in (ROOT / "tests").glob("test*.py")}
+        self.assertEqual(set(mod.SUITES), {"unit", "integration"})
+        self.assertEqual(mod.UNIT_FILES | mod.INTEGRATION_FILES, discovered)
+        self.assertEqual(mod.UNIT_FILES & mod.INTEGRATION_FILES, set(mod.MIXED_UNIT_TESTS))
+        self.assertEqual(len(mod.SLOW_FIRST), len(set(mod.SLOW_FIRST)))
+        self.assertEqual(set(mod.SLOW_FIRST) - discovered, set())
+        self.assertEqual(set(mod.SHARDS) - discovered, set())
+
+    def test_suites_named_targeting_and_all_equivalence(self):
+        self.module("test_flowy_schedule.py", PASSING)
+        self.module("test_flowy_state_completion.py", PASSING)
+        unit = self.run_runner("--suite", "unit")
+        self.assertEqual(unit.returncode, 0, unit.stdout + unit.stderr)
+        self.assertIn("pkg.test_flowy_schedule OK", unit.stdout)
+        self.assertNotIn("test_flowy_state_completion", unit.stdout)
+        integration = self.run_runner("--suite", "integration", "test_flowy_state_completion")
+        self.assertEqual(integration.returncode, 0, integration.stdout + integration.stderr)
+        self.assertIn("summary: OK=1", integration.stdout)
+        rejected = self.run_runner("--suite", "unit", "test_flowy_state_completion")
+        self.assertEqual(rejected.returncode, 2, rejected.stdout)
+        self.assertIn("outside unit suite", rejected.stderr)
+
+        implicit = self.run_runner("-j", "2")
+        all_files = self.run_runner("--all", "-j", "2")
+        self.assertEqual(implicit.returncode, 0, implicit.stdout + implicit.stderr)
+        self.assertEqual(all_files.returncode, 0, all_files.stdout + all_files.stderr)
+        def ran(text):
+            return sorted(line.split()[0] for line in text.splitlines() if line.startswith("pkg."))
+        self.assertEqual(ran(implicit.stdout), ran(all_files.stdout))
+        self.assertEqual(ran(implicit.stdout), ["pkg.test_flowy_schedule", "pkg.test_flowy_state_completion"])
 
     def test_board_files_split_in_four(self):
         import importlib.machinery, importlib.util
@@ -379,15 +390,13 @@ class RunParallelTest(unittest.TestCase):
             with self.subTest(cpus=cpus), mock.patch.object(mod.os, "cpu_count", return_value=cpus):
                 self.assertEqual(mod.default_jobs(), jobs)
 
-    def test_default_run_excludes_only_the_slow_list(self):
+    def test_default_run_includes_the_full_discovery(self):
         import importlib.machinery, importlib.util
         loader = importlib.machinery.SourceFileLoader("run_parallel_default", str(RUNNER))
         spec = importlib.util.spec_from_loader("run_parallel_default", loader)
         mod = importlib.util.module_from_spec(spec)
         loader.exec_module(mod)
-        self.assertTrue(mod.EXCLUDED_SLOW)
-        self.assertEqual([s for s in mod.EXCLUDED_SLOW if not (ROOT / "tests" / (s + ".py")).is_file()], [])
-        stem = mod.EXCLUDED_SLOW[0]
+        stem = "test_flowy_tick"
         mod.SHARDS = {}  # the stub runs as one plain file, whatever the real sharding of the stem
         self.module("test_a.py", PASSING)
         self.module(stem + ".py", PASSING)
@@ -403,8 +412,8 @@ class RunParallelTest(unittest.TestCase):
         code, out = run()
         self.assertEqual(code, 0, out)
         self.assertIn("pkg.test_a OK", out)
-        self.assertNotIn("pkg.%s OK" % stem, out)
-        self.assertRegex(out, r"NOT RUN \(slow, use --all\): .*\b%s\b" % stem)
+        self.assertIn("pkg.%s OK" % stem, out)
+        self.assertNotIn("NOT RUN", out)
         code, out = run("--all")
         self.assertEqual(code, 0, out)
         self.assertIn("pkg.%s OK" % stem, out)
