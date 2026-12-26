@@ -1347,6 +1347,44 @@ class StepTest(Fixture, unittest.TestCase):
         reruns = [l for l in self.lines("gh.log") if json.loads(l)[:2] == ["run", "rerun"]]
         self.assertEqual([json.loads(l) for l in reruns], [["run", "rerun", "123", "--failed"]])
 
+    def test_ci_rerun_review_findings(self):
+        other = lambda bucket="pass": check_entry("dco", bucket, "https://github.com/o/r/actions/runs/999/job/1")
+        lint = lambda bucket, link: check_entry("lint-job", bucket, link)
+        rec = rerun_record()
+        with self.subTest("a passing set without a new attempt is not accepted"):
+            case = self.ci_run([other()], clock=True, events=[reported(HEAD, OLD_LINK)], record=rec)
+            self.assertEqual(case.result[0], "blocked", case.result)
+            self.assertEqual(case.result[1].get("rerun_runs"), ["123"])
+        with self.subTest("an unrelated pending check does not move the deadline"):
+            case = self.ci_run([other("pending"), lint("fail", OLD_LINK)], clock=True,
+                               events=[reported(HEAD, OLD_LINK)], record=rec)
+            self.assertEqual(case.result[0], "blocked", case.result)
+            self.assertLessEqual(case.polls, 12)
+        with self.subTest("no checks after a rerun keep the rerun data"):
+            case = self.ci_run([], clock=True, events=[reported(HEAD, OLD_LINK)], record=rec)
+            self.assertEqual((case.result[0], case.result[1].get("head"), case.result[1].get("rerun_runs")),
+                             ("blocked", HEAD, ["123"]))
+        with self.subTest("a details URL that is not a GitHub Actions run is not rerun"):
+            url = "https://ci.example.org/actions/runs/123/job/456"
+            case = self.ci_run([lint("fail", url)], events=[reported(HEAD, url)])
+            self.assertEqual(case.result[0], "blocked", case.result)
+            self.assertEqual(case.reruns, [])
+        with self.subTest("a stale job of an earlier commit is not reported with a fresh one"):
+            fresh = check_entry("unit-job", "fail", "https://github.com/o/r/actions/runs/124/job/5")
+            case = self.ci_run([lint("fail", OLD_LINK), fresh], events=[reported(OTHER_HEAD, OLD_LINK)])
+            kind, data = case.result
+            self.assertEqual(kind, "ci-failed", data)
+            self.assertEqual(data["links"], [ci_key(fresh["link"])])
+            self.assertEqual(case.reruns, [])
+        with self.subTest("a partial failure lists only the runs requested"):
+            links = [f"https://github.com/o/r/actions/runs/{n}/job/1" for n in (1, 2, 3)]
+            fail = [check_entry(f"j{n}", "fail", l) for n, l in enumerate(links)]
+            bad = lambda: types.SimpleNamespace(returncode=1, stdout="", stderr="nope")
+            case = self.ci_run(fail, events=[reported(HEAD, *links)], rerun=bad)
+            self.assertEqual(case.result[0], "blocked", case.result)
+            self.assertNotIn("rerun_runs", case.result[1])
+            self.assertEqual(len(case.reruns), 1)
+
     # -- the launcher's environment
 
     def test_children_env(self):
