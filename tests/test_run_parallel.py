@@ -462,9 +462,9 @@ class RunParallelTest(unittest.TestCase):
 class BoardTestIdsTest(unittest.TestCase):
     """Regrouping board tests into shared app sessions must keep every test ID (AC-11); ast only, no Textual."""
 
-    def found_ids(self):
+    def found_ids(self, stems=BOARD_FILES):
         ids, repeated = set(), []
-        for stem in BOARD_FILES:
+        for stem in stems:
             tree = ast.parse((ROOT / "tests" / (stem + ".py")).read_text(encoding="utf-8"))
             for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)):
                 labels = []
@@ -491,7 +491,13 @@ class BoardTestIdsTest(unittest.TestCase):
         self.assertLessEqual({"reset_to_root", "write_workspaces"}, module_fns)
         ids, repeated = self.found_ids()
         self.assertEqual(repeated, [], "case labels used twice in one class")
-        self.assertEqual(sorted(set(frozen) - ids), [], "board test IDs lost")
+        # an integration case replaced by a unit case is recorded as `old new` and the new one must exist
+        moved = dict(line.split() for line in
+                     (ROOT / "tests" / "fixtures" / "board_test_ids_moved.txt").read_text(encoding="utf-8").splitlines())
+        unit_ids, _ = self.found_ids(("test_board_start_unit",))
+        self.assertEqual(sorted(i for i, new in moved.items() if new not in unit_ids), [], "moved to a missing test")
+        self.assertEqual(sorted(set(frozen) - ids - set(moved)), [], "board test IDs lost")
+        self.assertEqual(sorted(set(moved) & ids), [], "moved IDs still in the integration files")
 
 
 if __name__ == "__main__":
