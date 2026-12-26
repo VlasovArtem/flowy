@@ -756,6 +756,50 @@ class FlowStateTest(EventCase):
                 self.assertIn("lock busy", err)
         self.assertEqual(self.snapshot(), before)
 
+    # AC-36
+
+    def test_flowy_version_at_every_attempt(self):
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / "VERSION").write_text("9.9.9\n")
+        self.env["FLOWY_VERSION_ROOT"] = str(root)
+        config = json.dumps(CONFIG)
+
+        def stale(n="1"):
+            self.patch_task(n, flowy_version="0.0.0")
+
+        with self.subTest("flow-start"):
+            stale()
+            self.ok("flow-start", "1", "--config", config)
+            self.assertEqual(self.task()["flowy_version"], "9.9.9")
+        with self.subTest("flow-continue"):
+            self.accept(self.make("branch-ready", self.action("branch")))
+            self.decide()
+            stale()
+            self.ok("flow-continue", "1")
+            self.assertEqual(self.task()["flowy_version"], "9.9.9")
+        with self.subTest("flow-pr-round"):
+            old = "old-final"
+            cfg = dict(CONFIG, checks=["lint"], reviewers=["a"])
+            flow = {"feature": "feat", "task": "1", "attempt": 3, "step": "done", "open": [], "count": 9, "pr": 7,
+                    "reviewed": True, "config": cfg, "last": {"event": old, "step": "done", "actions": []}}
+            self.patch_task("1", runner="tick", stage="pr-review", attempt=3, flow=flow, flowy_version="0.0.0")
+            line = {"v": "1.1", "type": "decision", "id": f"decision-{old}", "feature": "feat", "task": "1",
+                    "attempt": 3, "event": old, "step": "done", "actions": [], "ts": "2026-12-19T10:00:00"}
+            with open(self.dir / "events.jsonl", "a") as log:
+                log.write(json.dumps(line) + "\n")
+            self.ok("flow-pr-round", "1", "--round", "1")
+            self.assertEqual(self.task()["flowy_version"], "9.9.9")
+        with self.subTest("attempt"):
+            self.patch_task("2", runner="model", attempt=0, flowy_version="0.0.0")
+            self.ok("attempt", "2")
+            self.assertEqual(self.task("2")["flowy_version"], "9.9.9")
+        with self.subTest("unreadable VERSION leaves the field"):
+            (root / "VERSION").unlink()
+            self.ok("attempt", "2")
+            self.assertEqual(self.task("2")["attempt"], 2)
+            self.assertEqual(self.task("2")["flowy_version"], "9.9.9")
+
 
 if __name__ == "__main__":
     unittest.main()
