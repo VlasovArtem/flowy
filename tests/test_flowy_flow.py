@@ -339,6 +339,7 @@ class FlowTest(unittest.TestCase):
                                                   "status": "pending", "timeout": 9}])
         task, actions = resume(dict(flow, step="failed"), before, 3, "ev", config)
         self.assertEqual([a["name"] for a in actions], config["checks"])
+        self.assertTrue(all(a["timeout"] == config["timeout"] for a in actions))
         self.assertEqual((task["step"], len(task["open"])), ("check", len(config["checks"])))
 
     SIG = "x.py:N:N: bad"

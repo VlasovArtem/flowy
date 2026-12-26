@@ -182,7 +182,7 @@ def resume(flow, before, attempt, event_id, config):
         opened = task["open"]
         if any(a["kind"] == "check" and a["name"] not in config["checks"] for a in opened):
             # a check the workspace no longer configures cannot run: recheck with the configured ones
-            opened = [dict(kind="check", name=n) for n in config["checks"]]
+            opened = [dict(kind="check", name=n, timeout=config["timeout"]) for n in config["checks"]]
             task["step"] = "check"
         actions = [dict(a, id=f"{event_id}.{i}", status="pending") for i, a in enumerate(opened)]
         task.pop("missing_tests", None)
