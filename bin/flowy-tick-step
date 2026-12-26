@@ -12,10 +12,11 @@ import argparse, ast, hashlib, json, os, pathlib, re, subprocess, sys, tempfile,
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import flowy_events, flowy_evidence, flowy_red, flowy_scope, flowy_tick_report  # noqa: E401,E402
+import flowy_events, flowy_evidence, flowy_github, flowy_red, flowy_scope, flowy_tick_report  # noqa: E401,E402
 
 KINDS = ("branch", "red", "commit-tests", "commit", "generate", "check", "gate", "ship", "ci", "final")
 NO_CHECKS_LIMIT = 600
+_ACTIONS_JOB = re.compile(r"/actions/runs/(\d+)/job/(\d+)")
 GH_ERROR_LIMIT = 10
 LOG_LINES = 20
 LEFT_COUNT = 50
@@ -473,7 +474,12 @@ class Step:
         if not pr:
             raise Failure("no pull request recorded for the task")
         interval = float(os.environ.get("FLOWY_CI_INTERVAL") or 30)
-        none_since, errors, passing = None, 0, None
+        head = self.git("rev-parse", "HEAD").strip()
+        record = self.rerun_record()
+        if isinstance(record, tuple):
+            return record
+        reported = self.reported_failures()
+        none_since, wait_since, errors, passing = None, None, 0, None
         while True:
             r = self.gh("pr", "checks", pr, "--json", "name,bucket,link")
             try:
@@ -489,19 +495,124 @@ class Step:
             previous, passing = passing, None
             if checks:
                 none_since = None
-                if not any(c.get("bucket") == "pending" for c in checks):
+                if any(c.get("bucket") == "pending" for c in checks):
+                    wait_since = None
+                else:
                     failed = [c for c in checks if c.get("bucket") not in ("pass", "skipping")]
-                    if failed:
-                        return "ci-failed", {"text": self.ci_text(failed)}
-                    # checks register one by one after a push: the same set must pass twice
-                    passing = sorted((str(c.get("name")), str(c.get("link"))) for c in checks)
-                    if passing == previous:
-                        return "ci-passed", {}
+                    if not failed:
+                        wait_since = None
+                        # checks register one by one after a push: the same set must pass twice
+                        passing = sorted((str(c.get("name")), str(c.get("link"))) for c in checks)
+                        if passing == previous:
+                            return self.ci_result("ci-passed", {}, record, head)
+                    else:
+                        keys = self.ci_keys(failed)
+                        action, record, out = self.ci_old(failed, keys, head, record, reported)
+                        if action == "done":
+                            return out
+                        if action == "wait":
+                            wait_since = wait_since if wait_since is not None else time.monotonic()
+                            if time.monotonic() - wait_since >= NO_CHECKS_LIMIT:
+                                return self.ci_result("blocked", {"text": (
+                                    f"no new CI run attempt for PR {pr} in {NO_CHECKS_LIMIT // 60} minutes "
+                                    f"(commit {head[:7]})"), "cause": "metadata"}, record, head)
+                        elif action == "report":
+                            return self.ci_result("ci-failed", {"text": self.ci_text(failed), "links": keys,
+                                                                "head": head}, record, head)
             elif not errors:
                 none_since = none_since or time.monotonic()
                 if time.monotonic() - none_since >= NO_CHECKS_LIMIT:
                     return blocked(f"no CI checks reported for PR {pr} in {NO_CHECKS_LIMIT // 60} minutes")
             time.sleep(interval)
+
+    @staticmethod
+    def ci_keys(failed):
+        """Fixed-size keys of the failed checks' links: sorted, unique, at most 200."""
+        return sorted({hashlib.sha256(str(c.get("link") or "").encode()).hexdigest()[:12] for c in failed})[:200]
+
+    def ci_result(self, kind, data, record, head):
+        if record and record.get("runs"):
+            data = {"head": record.get("head") or head, **data, "rerun_runs": list(record["runs"])}
+        return kind, data
+
+    def attempt(self):
+        return self.task.get("attempt") or 0
+
+    def rerun_record(self):
+        """This attempt's rerun request, None when there is none; `blocked` when the file is unreadable."""
+        path = self.task_dir / ".run" / "ci.json"
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as e:
+            return blocked(f".run/ci.json is not readable: {one_line(e)[:200]}")
+        if not isinstance(record, dict):
+            return blocked(".run/ci.json is not a rerun record")
+        if record.get("attempt") != self.attempt():
+            return None
+        return record
+
+    def write_rerun_record(self, record):
+        path = self.task_dir / ".run" / "ci.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+
+    def reported_failures(self):
+        """[(head, link keys)] of the ci-failed events recorded for this task attempt."""
+        rows = []
+        for e in flowy_events.read_events(self.feature_dir):
+            data = e.get("data")
+            if (e.get("type") != "ci-failed" or str(e.get("task")) != str(self.n)
+                    or (e.get("attempt") or 0) != self.attempt() or not isinstance(data, dict)
+                    or not isinstance(data.get("links"), list)):
+                continue
+            rows.append((data.get("head"), {str(k) for k in data["links"]}))
+        return rows
+
+    def ci_old(self, failed, keys, head, record, reported):
+        """(action, record, result): wait, rerun done (wait), report, or done with a result."""
+        links = [str(c.get("link") or "") for c in failed]
+        if record and set(keys) & set(record.get("links") or []):
+            if record.get("error"):
+                return "done", record, self.ci_result("blocked", {
+                    "text": f"rerun of the failed CI jobs failed: {record['error']}", "cause": "metadata"}, record, head)
+            return "wait", record, None
+        everywhere = set().union(*(k for _, k in reported)) if reported else set()
+        here = set().union(*(k for h, k in reported if h == head)) if reported else set()
+        if not keys or not set(keys) <= everywhere:
+            return "report", record, None
+        actions = all(_ACTIONS_JOB.search(l) for l in links)
+        if not set(keys) <= here:
+            return ("wait", record, None) if actions else ("report", record, None)
+        if record:
+            return "done", record, self.ci_result("blocked", {
+                "text": f"unchanged commit {head[:7]}: the failed CI jobs were already rerun once", "cause": "metadata"},
+                record, head)
+        if not actions:
+            return "done", record, blocked(
+                f"unchanged commit {head[:7]} and a failed check is not a GitHub Actions run: it cannot be rerun")
+        runs = []
+        for l in links:
+            m = _ACTIONS_JOB.search(l)
+            if m[1] not in runs:
+                runs.append(m[1])
+        record = {"attempt": self.attempt(), "head": head, "runs": runs, "links": keys, "error": None}
+        self.write_rerun_record(record)
+        for run_id in runs:
+            try:
+                r = flowy_github.run_gh(["run", "rerun", run_id, "--failed"], cwd=self.worktree, task_dir=self.task_dir)
+                error = None if not r.returncode else one_line(r.stderr or r.stdout)[:500] or f"exit {r.returncode}"
+            except flowy_github.GitHubError as e:
+                error = one_line(e)[:500]
+            if error:
+                record = {**record, "error": error}
+                self.write_rerun_record(record)
+                return "done", record, self.ci_result("blocked", {
+                    "text": f"gh run rerun {run_id} failed: {error}", "cause": "metadata"}, record, head)
+        return "wait", record, None
 
     def ci_text(self, failed):
         """One line: the failed checks, then the end of each log; a long log loses its start."""

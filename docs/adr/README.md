@@ -56,6 +56,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0050](0050-stop-on-repeated-passing-red.md) | Stop a scripted task when red reports the same passing tests twice | Accepted | structure |
 | [0051](0051-answer-needs-from-the-task-page.md) | Let the task page record the developer's answer through the board's answer path | Accepted | tui |
 | [0052](0052-test-suite-limits.md) | Keep every test file under a failing time budget and cap tests created by planning | Accepted | quality |
+| [0053](0053-rerun-failed-ci-jobs-once-on-an-unchanged-head.md) | Rerun the failed CI jobs once when a fix left the head unchanged | Accepted | structure |
 
 ## Cost levers, by expected effect
 
