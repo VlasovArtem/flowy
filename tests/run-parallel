@@ -45,6 +45,7 @@ UNIT_FILES = frozenset((
     "test_docs",
     "test_docs_cost",
     "test_fakes",
+    "test_flowy_analyze",
     "test_flowy_docs_start_options",
     "test_flowy_cost",
     "test_flowy_cost_readers",
@@ -57,8 +58,15 @@ UNIT_FILES = frozenset((
     "test_flowy_schedule",
     "test_flowy_tick_wait",
     "test_flowy_tick_transition_unit",
+    "test_flowy_tick_views_unit",
+    "test_flowy_action_close_unit",
+    "test_flowy_tick_spec_unit",
+    "test_flowy_tick_step_unit",
+    "test_flowy_tick_step_unit",
     "test_flowy_tick_request_unit",
+    "test_flowy_tick_flow_unit",
     "test_flowy_tick_needs_unit",
+    "test_flowy_tick_pass_unit",
     "test_flowy_task_view",
     "test_flowy_update_check",
     "test_flowy_scope",
@@ -161,6 +169,7 @@ INTEGRATION_FILES = frozenset((
 ))
 SUITES = {"unit": UNIT_FILES, "integration": INTEGRATION_FILES}
 MIXED_UNIT_TESTS = {
+    "test_flowy_analyze": ("FlowyAnalyzeTest.*",),
     "test_flowy_flow_state": ("FlowStateTest.*",),
     "test_flowy_state": ("StateTest.*", "InitOriginTests.*"),
     "test_flowy_state_more": ("StateTest.*",),
@@ -205,6 +214,7 @@ _MOVED_UNIT_TESTS = {  # cases that make no external call under the unit guard a
     ),
     "test_board_activation": (
         "ActivationTest.test_double_click_opens_one_level",
+        "ActivationDecisionTest.*",
     ),
     "test_board_case": (
         "BoardCaseTest.test_agterm_startup_mocked",
@@ -619,12 +629,9 @@ SLOW_FIRST = (
 
 # Files whose tests are spread over this many processes: one process would take minutes.
 SHARDS = {
-    "test_flowy_tick": 20,
+    "test_flowy_tick": 4,
     "test_flowy_pr_round": 2,
-    "test_flowy_tick_needs": 6,
     # One test per shard after one two-test shard exceeded the unchanged 90 s limit under full-suite load.
-    "test_flowy_tick_schedule": 8,
-    "test_flowy_tick_requests": 8,
     "test_flowy_cleanup": 4,
     "test_flowy_action": 3,
     "test_flowy_task_step": 3,
@@ -644,8 +651,6 @@ DEFAULT_BUDGET = 90.0  # seconds per file or shard (ADR 0052)
 CI_BUDGET_FACTOR = 1.5  # GitHub runners are slower than the dev machine (ADR 0052)
 BUDGET_OVERRIDES = {  # stem -> seconds, for a file that cannot be sharded under the budget
     # Each limit is about 1.5x the slowest shard measured in the task 11 run; reason for all: sharding follow-up.
-    "test_flowy_tick": 303.0,  # slowest shard 202 s; sharding follow-up
-    "test_flowy_tick_requests": 156.0,  # slowest shard 104 s; sharding follow-up
     "test_flowy_pr_round": 225.0,  # slowest shard 150 s; sharding follow-up
     "test_board_shortcuts": 150.0,  # slowest shard 100 s; sharding follow-up
     "test_board_screens": 146.0,  # slowest shard 97 s; sharding follow-up

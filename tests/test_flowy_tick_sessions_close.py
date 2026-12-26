@@ -1,10 +1,8 @@
-"""`flowy-tick` with agterm sessions, part two: the restart counter, the kept parent and the close of leftovers.
+"""`flowy-tick` with agterm sessions, part two: the kept parent and the close of leftovers.
 
 Split from test_flowy_tick_sessions so that run-parallel balances the two halves; the fixture is shared."""
 import json
-import os
 import re
-import shlex
 import subprocess
 import sys
 import unittest
@@ -19,56 +17,7 @@ import flowy_events  # noqa: E402
 
 @unittest.skipUnless(HAS_YQ, "yq is required")
 class TickSessionCloseTest(SessionBase, unittest.TestCase):
-    def test_dead_view_restarted_max_3(self):
-        self.layout("tui")
-        self.start("agterm")
-        record = self.parent_record()
-        self.assertEqual(record["pane"], "P-" + record["id"], self.tick_log())
-        for k in (1, 2, 3):
-            self.kill_view()
-            self.tick()
-            calls = self.restarts()
-            self.assertEqual(len(calls), k, self.tick_log())
-            argv = calls[-1]["argv"]
-            self.assertEqual(argv[:6], ["session", "restart", "--target", record["id"], "--pane-id", record["pane"]])
-            self.assertEqual(argv[6], "--command")
-            command = shlex.split(argv[7])
-            self.assertEqual(os.path.basename(command[0]), "flowy-task-view")
-            self.assertEqual(command[1:], [str(self.feature), "3"])
-            self.assertEqual(self.restarts_file(), str(k))
-            self.assertNotIn("exhausted", self.tick_log())
-        for _ in (4, 5):
-            self.kill_view()
-            self.tick()
-            self.assertEqual(len(self.restarts()), 3, self.tick_log())
-            self.assertEqual(self.tick_log().count("view restarts exhausted"), 1, self.tick_log())
-        self.assertEqual(self.parent_record()["id"], record["id"])
-        self.assertEqual(len(self.parents()), 1)
-
-    def test_exhausted_counter_does_not_call_when_unwritable(self):
-        self.layout("tui")
-        self.start("agterm")
-        (self.task / ".run" / "view-restarts").mkdir()
-        self.kill_view()
-        for _ in range(3):
-            self.tick()
-        self.assertEqual(self.restarts(), [], self.tick_log())
-
-    def test_new_parent_resets_restart_counter(self):
-        sys.path.insert(0, str(self.fh / "bin"))
-        import flowy_actions
-        (self.task / ".run").mkdir(parents=True, exist_ok=True)
-        counter = self.task / ".run" / "view-restarts"
-        counter.write_text("4")
-        sid = "S-new"
-        orig = (flowy_actions.session_new, flowy_actions.pane_id)
-        flowy_actions.session_new = lambda *a, **k: sid
-        flowy_actions.pane_id = lambda *a, **k: "P-" + sid
-        try:
-            self.assertEqual(flowy_actions.task_session(self.task, "", lambda m: None, "tui"), sid)
-        finally:
-            flowy_actions.session_new, flowy_actions.pane_id = orig
-        self.assertFalse(counter.exists())
+    """Boundary: the CLI tick, action processes and the agtermctl process."""
 
     def test_blocked_flow_keeps_parent(self):
         self.layout("tui")

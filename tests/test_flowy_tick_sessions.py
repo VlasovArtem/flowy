@@ -202,6 +202,8 @@ class SessionBase(Fixture):
 
 @unittest.skipUnless(HAS_YQ, "yq is required")
 class TickSessionTest(SessionBase, unittest.TestCase):
+    """Boundary: the CLI tick, action processes and the agtermctl process."""
+
     def test_harness_unchanged(self):
         self.start("harness", ["branch-ready", {}])
         specs = self.specs()
@@ -254,54 +256,14 @@ class TickSessionTest(SessionBase, unittest.TestCase):
             self.assertIn(record["id"], listed())
             self.assertFalse(self.parent_record()["closed"])
 
-    def test_snapshot_on_pr_review(self):
-        self.layout("tui")
-        self.start("agterm", ["branch-ready", {}])
-        page = self.task / ".run" / "page.txt"
-        with self.subTest("no PR yet: no snapshot"):
-            self.tick()
-            self.assertFalse(page.exists(), self.tick_log())
-        with self.subTest("the flow passed ship with a PR"):
-            self.set_step("done")
-            self.set_task(stage="pr-review", pr=7)
-            self.tick()
-            self.assertTrue(page.is_file(), self.tick_log())
-            text = page.read_text()
-            self.assertIn("stage: pr-review", text)
-            self.assertIn("pr: #7", text)
-        with self.subTest("written once"):
-            page.write_text("KEPT\n")
-            self.tick()
-            self.assertEqual(page.read_text(), "KEPT\n", self.tick_log())
-
-    def test_snapshot_has_no_raw_log(self):
-        self.layout("tui")
-        self.start("agterm", ["branch-ready", {}])
-        for folder in (self.task / ".run" / "actions").glob("*"):
-            (folder / "output.log").write_text("RAW-DISTINCT-LINE\n")
-        self.set_step("done")
-        self.set_task(stage="pr-review", pr=7)
-        self.tick()
-        text = (self.task / ".run" / "page.txt").read_text()
-        self.assertIn("stage: pr-review", text)
-        self.assertNotIn("RAW-DISTINCT-LINE", text)
-
-    def test_standard_parent_closed_by_hand_is_recorded(self):
-        self.layout("standard")
-        self.start("agterm", ["branch-ready", {}])
-        record = self.parent_record()
-        (self.stub / "tree.json").write_text(json.dumps([r for r in self.tree() if r["id"] != record["id"]]))
-        self.tick()
-        self.assertIs(self.parent_record()["closed"], True, self.tick_log())
-        self.assertEqual(self.restarts(), [], self.tick_log())
-
     def test_close_logs_stay(self):
+        """Boundary: the real flowy-task-view snapshot and a session closed through the agtermctl process."""
         self.layout("tui")
         self.start("agterm", ["branch-ready", {}])
         record = self.parent_record()
         logs = []
         for folder in (self.task / ".run" / "actions").glob("*"):
-            (folder / "output.log").write_text("kept-out\n")
+            (folder / "output.log").write_text("RAW-DISTINCT-LINE\n")
             logs.append(folder / "output.log")
         self.assertTrue(logs)
         self.set_step("done")
@@ -310,41 +272,22 @@ class TickSessionTest(SessionBase, unittest.TestCase):
         page = self.task / ".run" / "page.txt"
         self.assertTrue(page.is_file(), self.tick_log())
         text = page.read_text()
+        self.assertIn("stage: pr-review", text)
+        self.assertIn("pr: #7", text)
+        self.assertNotIn("RAW-DISTINCT-LINE", text)
         r = subprocess.run(["agtermctl", "session", "close", "--target", record["id"]], env=self.env,
                            capture_output=True, text=True)  # the developer closes the parent
         self.assertEqual(r.returncode, 0, r.stderr)
         self.tick()
         self.assertEqual(page.read_text(), text)
         for path in logs:
-            self.assertEqual(path.read_text(), "kept-out\n")
+            self.assertEqual(path.read_text(), "RAW-DISTINCT-LINE\n")
         self.assertIs(self.parent_record()["closed"], True, self.tick_log())  # recorded, not recreated
         self.assertEqual(len(self.parents()), 1, self.calls("session", "new"))
         self.assertEqual(self.restarts(), [], self.tick_log())
 
-    def test_restart_reuses_parent(self):
-        self.layout("tui")
-        self.start("agterm")
-        record = self.parent_record()
-        with self.subTest("a live view is left alone"):
-            self.set_tree(foreground=self.view_argv(), commandWait=True)
-            self.tick()
-            self.assertEqual(self.restarts(), [], self.tick_log())
-            self.assertEqual([r["id"] for r in self.tree()].count(record["id"]), 1)
-        with self.subTest("layout standard makes no tree-based restart"):
-            self.kill_view()
-            self.layout("standard")
-            self.tick()
-            self.assertEqual(self.restarts(), [], self.tick_log())
-        with self.subTest("a parent that is not listed is not restarted nor made by the pass"):
-            self.layout("tui")
-            (self.stub / "tree.json").write_text(json.dumps([r for r in self.tree() if r["id"] != record["id"]]))
-            before = len(self.calls("session", "new"))
-            self.tick()
-            self.assertEqual(self.restarts(), [], self.tick_log())
-            self.assertEqual(len(self.calls("session", "new")), before)
-        self.assertEqual(len(self.parents()), 1)
-
     def test_swapped_panes_follow_recorded_pane(self):
+        """Boundary: the CLI tick reads `tree` and restarts the view through the agtermctl process."""
         self.layout("tui")
         self.start("agterm")
         record = self.parent_record()

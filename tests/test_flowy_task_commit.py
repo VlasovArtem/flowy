@@ -1,4 +1,5 @@
 """`flowy-task-step commit`: only the paths in the plan's Files table are committed (ADR 0019)."""
+import json
 import os
 import subprocess
 import unittest
@@ -11,6 +12,7 @@ ARGS = ("--type", "test", "--scope", "x", "--ticket", "3", "--summary", "s")
 
 
 class TaskCommitTest(ts.GitFixtureMixin, unittest.TestCase):
+    """Boundary: the commit CLI against a real Git index, working tree and hooks."""
 
     # --- helpers
 
@@ -29,8 +31,11 @@ class TaskCommitTest(ts.GitFixtureMixin, unittest.TestCase):
         (self.task / "0_plan.md").write_text(
             ts.plan_text(branch=branch) + "\n## Files\n| File | New / changed | What |\n|---|---|---|\n" + table)
 
-    def start(self, rows, base=None):
-        """Commit the `base` files on main, write the plan and run the branch step."""
+    def start(self, rows, base=None, cli=False):
+        """Commit the `base` files on main, write the plan and get onto the task branch.
+
+        `cli` runs the real branch step; else the same result is made with git and a state write, without the
+        CLI launch (test_flowy_task_step covers that step)."""
         if base:
             for rel, text in base.items():
                 self.write(rel, text)
@@ -38,8 +43,16 @@ class TaskCommitTest(ts.GitFixtureMixin, unittest.TestCase):
             self.git("commit", "-q", "-m", "base")
             self.git("push", "-q", "origin", "main")
         self.plan(rows)
-        code, out, err = self.step("branch", "--task-dir", str(self.task), "--repo", str(self.repo))
-        self.assertEqual(code, 0, out + err)
+        if cli:
+            code, out, err = self.step("branch", "--task-dir", str(self.task), "--repo", str(self.repo))
+            self.assertEqual(code, 0, out + err)
+            return
+        self.git("switch", "-q", "-c", ts.BRANCH, "--track", "origin/main")
+        self.git("remote", "set-head", "origin", "main")
+        path = self.feature / "state.json"
+        state = json.loads(path.read_text())
+        state["tasks"]["3"].update(stage="implementation", branch=ts.BRANCH, base="main", note="")
+        path.write_text(json.dumps(state, indent=2))
 
     def run_commit(self, repo=None):
         return self.step("commit", "--task-dir", str(self.task), "--repo", str(repo or self.repo), *ARGS)
@@ -135,7 +148,7 @@ class TaskCommitTest(ts.GitFixtureMixin, unittest.TestCase):
 
     def test_untracked_before_and_after_branch_stays_out(self):
         self.write("unrelated.txt", "mine\n")
-        self.start({"new.py": "new", "other.py": "new"})
+        self.start({"new.py": "new", "other.py": "new"}, cli=True)  # the real branch step
         self.write("later.txt", "later\n")
         for name, left in (("new.py", ("later.txt", "unrelated.txt")), ("other.py", ("later.txt", "unrelated.txt"))):
             self.write(name)

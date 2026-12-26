@@ -442,7 +442,7 @@ class RunParallelTest(unittest.TestCase):
                 r = self.run_runner("test_flowy_tick")
                 self.assertEqual(r.returncode, code, r.stdout + r.stderr)
                 self.assertEqual(sorted(ran.read_text().split()), sorted(str(i) for i in range(24)))
-                self.assertIn("pkg.test_flowy_tick[1/20] ", r.stdout)
+                self.assertIn("pkg.test_flowy_tick[1/4] ", r.stdout)
 
     def test_runner_is_executable(self):
         self.assertTrue(os.access(RUNNER, os.X_OK))
