@@ -126,6 +126,51 @@ def start_refusal(st: dict, n: int, worktree: bool, gate: bool = True) -> str:
     return shared_folder_conflict(st, str(n), worktree) or (gate_refusal(st, n) if gate else "")
 
 
+def stage_refusal(stage: str) -> str:
+    """Why a task in this stage cannot be started from the board, or ""."""
+    return f"cannot start: task is {stage}" if stage in REFUSED else ""
+
+
+def open_start_request(st: dict, n: str) -> str | None:
+    """The id of the start request for task n that the orchestrator has not handled yet."""
+    if not has_number(n):
+        return None
+    return next((r.get("id") for r in st.get("requests") or []
+                 if r.get("kind") == "start-task" and r.get("status") == "open"
+                 and (r.get("payload") or {}).get("task") == int(n)), None)
+
+
+def start_block(st: dict, n: str, running: tuple[str, str | None, dict[str, dict]] | None,
+                open_request: str | None) -> tuple[str, str]:
+    """(why, severity) task n must not start from the board now, or ("", "warning"): it runs, has no number,
+    waits for an answer, has a start request open, or the gate refuses. Blocks: call from a thread worker."""
+    if running:
+        return running_refusal(running, n), "warning"
+    if not has_number(n):
+        return "start: task has no number", "warning"
+    if any(re.fullmatch(rf"t?q-{n}-\d+", str(need.get("id")))
+           and not (str(need.get("id")).startswith("tq-") and need.get("answer"))
+           for need in st.get("needs") or []):
+        return "answer its question in the Inbox first", "warning"
+    if open_request:
+        return f"start already requested ({open_request})", "warning"
+    try:
+        tick = headless.tick_task(st, int(n))
+    except Exception as e:  # noqa: BLE001 - an unhandled worker error would exit the app
+        return f"task {n} not started: {e}", "error"
+    return ("" if tick else gate_refusal(st, int(n))), "warning"  # the tick checks its own tasks
+
+
+def start_payload(dialog: "StartDialog", n: int) -> dict:
+    """The start-task request a confirmed dialog records."""
+    payload = {"task": n, "force": bool(dialog.unmet)}
+    if text := dialog.text.strip():
+        payload["text"] = text
+    if not dialog.worktree:
+        payload["worktree"] = False
+    return payload
+
+
 class TaskScreen(FeatureScreenBase):
     CSS = f"""
     TaskScreen VerticalScroll {{ padding: 0 1; }}
@@ -375,11 +420,7 @@ class TaskScreen(FeatureScreenBase):
 
     def open_start(self) -> str | None:
         """The id of the start request for this task that the orchestrator has not handled yet."""
-        if not has_number(self.n):
-            return None
-        return next((r.get("id") for r in self.st.get("requests") or []
-                     if r.get("kind") == "start-task" and r.get("status") == "open"
-                     and (r.get("payload") or {}).get("task") == int(self.n)), None)
+        return open_start_request(self.st, self.n)
 
     def running_state(self, st: dict) -> tuple[str, str | None, dict[str, dict]] | None:
         """`running_state` of this screen's task. Blocks: call from a thread worker."""
@@ -390,9 +431,8 @@ class TaskScreen(FeatureScreenBase):
 
     def action_start(self) -> None:
         self.reload()
-        stage = self.task().get("stage") or "todo"
-        if stage in REFUSED:
-            self.warn(f"cannot start: task is {stage}")
+        if why := stage_refusal(self.task().get("stage") or "todo"):
+            self.warn(why)
         elif self._starting:
             self.warn("start already running")
         else:
@@ -402,33 +442,16 @@ class TaskScreen(FeatureScreenBase):
     @work(thread=True)
     def _gate_start(self, st: dict) -> None:
         """The running check and the start gate (it may write state), then the dialog; a refusal is only shown."""
-        running, why = None, ""
+        running = None
         try:
             running = self.running_state(st)
-            if running:
-                why = self.running_refusal(running)
-            elif not has_number(self.n):
-                why = "start: task has no number"
-            elif any(re.fullmatch(rf"t?q-{self.n}-\d+", str(need.get("id")))
-                     and not (str(need.get("id")).startswith("tq-") and need.get("answer"))
-                     for need in st.get("needs") or []):
-                why = "answer its question in the Inbox first"
-            elif rid := self.open_start():
-                why = f"start already requested ({rid})"
-            else:
-                try:
-                    tick = headless.tick_task(st, int(self.n))
-                except Exception as e:  # noqa: BLE001 - an unhandled worker error would exit the app
-                    why = f"task {self.n} not started: {e}"
-                    self.app.call_from_thread(self.warn, why, "error")
-                    return
-                why = "" if tick else gate_refusal(st, int(self.n))  # the tick checks its own tasks
+            why, severity = start_block(st, self.n, running, self.open_start())
         finally:
             self._starting = False
         if running and running[0] == "live" and running[1]:
             self.app.call_from_thread(self._jump_running, running[1], running[2])
         elif why:
-            self.app.call_from_thread(self.warn, why)
+            self.app.call_from_thread(self.warn, why, severity)
         else:
             self.app.call_from_thread(self.confirm_start)
 
@@ -447,11 +470,7 @@ class TaskScreen(FeatureScreenBase):
 
         def chosen(confirmed: bool | None) -> None:
             if confirmed:
-                payload = {"task": int(self.n), "force": bool(dialog.unmet)}
-                if text := dialog.text.strip():
-                    payload["text"] = text
-                if not dialog.worktree:
-                    payload["worktree"] = False
+                payload = start_payload(dialog, int(self.n))
                 self._starting = True
                 self.warn("starting task…", "information")
                 self._dispatch_start(self.st, int(self.n), payload)

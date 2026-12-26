@@ -87,6 +87,7 @@ UNIT_FILES = frozenset((
     "test_board_phone",
     "test_board_poll",
     "test_board_start",
+    "test_board_start_unit",
     "test_board_stats",
     "test_board_sync",
     "test_board_tick_queue",
