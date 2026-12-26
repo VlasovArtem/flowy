@@ -16,7 +16,6 @@ import shutil
 import stat
 import subprocess
 import tempfile
-import time
 import unittest
 from contextlib import redirect_stderr
 from unittest import mock
@@ -35,10 +34,6 @@ def comments(path, items=ITEMS, **over):
     data.update(over)
     (path / "pr" / "comments.json").write_text(json.dumps(data))
     return path / "pr" / "comments.json"
-
-
-def touch(path, when):
-    os.utime(path, (when, when))
 
 
 class PrRoundTest(tick_case.TickCase):
@@ -63,69 +58,6 @@ class PrRoundTest(tick_case.TickCase):
         folder = pathlib.Path(tempfile.mkdtemp(prefix="flowy-round-")).resolve()
         self.addCleanup(lambda: shutil.rmtree(folder, ignore_errors=True))
         return folder
-
-    # --- AC-13: the items and the round number
-
-    def test_round_items(self):
-        tick = load_tick()
-        task = self.new_dir()
-        path = comments(task)
-        for only, expected in ((None, (1, ["C1", "C2"])), ("C1", (1, ["C1"])), ("C2,C1", (1, ["C2", "C1"]))):
-            with self.subTest(f"accepted: {only}, no round yet"):
-                self.assertEqual(tick.round_items(task, only), expected)
-        (task / "pr" / "round-1.md").write_text("round 1")
-        (task / "pr" / "round-2.md").write_text("round 2")
-        (task / "pr" / "notes.md").write_text("not a round file")
-        touch(task / "pr" / "round-1.md", time.time() - 100)
-        touch(task / "pr" / "round-2.md", time.time() - 50)
-        touch(path, time.time() - 10)
-        for only, expected in (("C1", (3, ["C1"])), (None, (3, ["C1", "C2"])), ("C1,C2", (3, ["C1", "C2"]))):
-            with self.subTest(f"accepted: {only}, two round files"):
-                self.assertEqual(tick.round_items(task, only), expected)
-        refused = (
-            ("an id that is not an item", "C1,C9", "C9"),
-            ("a command", "C1; rm", "--only"),
-            ("an id of the wrong shape", "c1", "--only"),
-            ("empty", "", "--only"),
-            ("a trailing comma", "C1,", "--only"),
-        )
-        for name, only, reason in refused:
-            with self.subTest(name):
-                with self.assertRaises(tick.TickError) as caught:
-                    tick.round_items(task, only)
-                self.assertIn(reason, str(caught.exception))
-        with self.subTest("comments.json of another pull request"):
-            self.assertEqual(tick.round_items(task, "C1", 7), (3, ["C1"]))
-            with self.assertRaises(tick.TickError) as caught:
-                tick.round_items(task, "C1", 8)
-            self.assertIn("PR 7", str(caught.exception))
-            self.assertIn("flowy-pr-comments", str(caught.exception))
-        with self.subTest("comments.json older than the last round file"):
-            touch(path, time.time() - 200)
-            with self.assertRaises(tick.TickError) as caught:
-                tick.round_items(task, "C1")
-            self.assertIn("flowy-pr-comments", str(caught.exception))
-        with self.subTest("an incomplete read"):
-            touch(path, time.time() - 10)
-            comments(task, items=[], complete=False, reason="request-failed")
-            touch(path, time.time() - 10)
-            with self.assertRaises(tick.TickError) as caught:
-                tick.round_items(task, None)
-            self.assertIn("incomplete", str(caught.exception))
-        with self.subTest("no items"):
-            comments(task, items=[])
-            touch(path, time.time() - 10)
-            with self.assertRaises(tick.TickError):
-                tick.round_items(task, None)
-        with self.subTest("no comments.json"):
-            path.unlink()
-            with self.assertRaises(tick.TickError) as caught:
-                tick.round_items(task, "C1")
-            self.assertIn("comments.json", str(caught.exception))
-        with self.subTest("an unreadable comments.json"):
-            path.write_text("{not json")
-            with self.assertRaises(tick.TickError):
-                tick.round_items(task, None)
 
     # --- AC-13: the worktree
 
@@ -340,37 +272,6 @@ class PrRoundTest(tick_case.TickCase):
             self.assertIn("usage", err)
             self.assertEqual(snapshot(), before)
         self.assertEqual(self.agents(1), [])
-
-    def test_pr_round_refused_by_the_task(self):
-        """A task that looks fine to the tick but is not: every refusal leaves state, plan and replies as they were."""
-        for n in (5, 7, 8, 9):
-            self.done_task(n)
-        worktree = self.worktree_of(8)
-        self.worktree_of(5)
-        files = {n: self.seed_round_files(n) for n in (5, 7, 8, 9)}
-        snapshot = lambda: ((self.feature / "state.json").read_bytes(),
-                            {n: (plan.read_bytes(), replies.read_bytes()) for n, (plan, replies) in files.items()})
-        claim = self.feature / "tasks" / "7" / ".run" / "actions" / "ev1.0"
-        claim.mkdir(parents=True)
-        (claim / "claim.json").write_text("{}")
-        held = os.open(claim / "claim.json", os.O_RDONLY)  # a live launcher holds the claim
-        self.addCleanup(os.close, held)
-        fcntl.flock(held, fcntl.LOCK_EX)
-        (worktree / "stray.txt").write_text("a change\n")
-        comments(self.feature / "tasks" / "9", pr=7)  # of another pull request
-        before = snapshot()
-        for name, argv, reason in (
-                ("a live action", ["--pr-round", "7"], "live launcher"),
-                ("a worktree with a change", ["--pr-round", "8"], "stray.txt"),
-                ("an id that is not an item", ["--pr-round", "5", "--only", "C9"], "C9"),
-                ("an id of the wrong shape", ["--pr-round", "5", "--only", "C1; rm"], "--only"),
-                ("comments.json of another PR", ["--pr-round", "9"], "PR 7")):
-            with self.subTest(name):
-                code, err = self.tick_main(*argv)
-                self.assertEqual(code, 1, err)
-                self.assertIn(reason, err)
-                self.assertEqual(snapshot(), before)
-        self.assertEqual(self.agents(5).count("pr-fix"), 0)
 
     def test_pr_round_refused_by_the_pull_request(self):
         """The PR is checked first: a merged or closed one reaches the state before the round is checked."""

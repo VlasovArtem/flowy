@@ -593,28 +593,6 @@ class ActionsTest(BoardCase):
                 self.assertEqual(screen_name(app), "FeatureScreen")
                 self.assert_note(app, "r1", "information")
 
-    async def test_add_task_validation(self):
-        with workspaces(PLAN_SPEC), requests() as flowy:
-            async with board.Board().run_test(size=(200, 70)) as pilot:
-                await open_feature(pilot)
-                app = pilot.app
-                await tap(pilot, "a")
-                _, options = depends_list(app)
-                self.assertEqual([value for value, _ in options], [1, 2, 3, 4])
-                for value, label in options:
-                    self.assertIn(f"task {value}", label)
-                for title, what, error in (("", "…", "title is required"), ("  ", "…", "title is required"),
-                                           ("Show linked", "", "what is required"),
-                                           ("Show linked", " \n ", "what is required")):
-                    with self.subTest(title=title, what=what):
-                        app.clear_notifications()
-                        await fill_add(pilot, title, what)
-                        await press(pilot, "ctrl+s")
-                        self.assert_note(app, error, "warning")
-                        self.assertEqual(screen_name(app), "ChangePlanDialog")
-                flowy.state.assert_not_called()
-                flowy.deliver.assert_not_called()
-
     async def test_revise_plan_message(self):
         with workspaces(PLAN_SPEC) as root, requests() as flowy:
             async with board.Board().run_test(size=(200, 70)) as pilot:

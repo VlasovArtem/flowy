@@ -1021,6 +1021,13 @@ def wait_task(fdir, n):
 DONE_STAGES = ("merged", "released", "closed")
 
 
+def wait_feature_decision(tasks, runner):
+    """Whether every tick-owned task has reached a terminal stage."""
+    tick_tasks = [task for task in tasks.values()
+                  if isinstance(task, dict) and flowy_schedule.is_tick_task(task, runner)]
+    return all(task.get("stage") in DONE_STAGES for task in tick_tasks)
+
+
 def wait_feature(fdir):
     """`--wait` without a task: plain passes (with a sync) every POLL seconds until something started, merged or
     ended, or FLOWY_WAIT ran out; prints it. Returns the exit status: 0, 1 (a task could not be advanced), 124."""
@@ -1070,9 +1077,7 @@ def wait_feature(fdir):
             return 1
         if lines:
             return 0
-        tick_tasks = [t for t in current.get("tasks", {}).values()
-                      if isinstance(t, dict) and flowy_schedule.is_tick_task(t, runner)]
-        if all(t.get("stage") in DONE_STAGES for t in tick_tasks):
+        if wait_feature_decision(current.get("tasks", {}), runner):
             print("nothing to wait for")
             return 0
         time.sleep(max(0, min(poll, end - time.monotonic())))

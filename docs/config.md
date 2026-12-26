@@ -75,7 +75,10 @@ runs the remaining methods. Preserve their module and test names. Keep pure,
 isolated decisions in unit tests. Put tests that launch a CLI or subprocess,
 use Git or sockets, or drive a Textual app in integration. Update the inventory
 when adding a test file, and keep `tests/test_runner_selection.py`'s coverage
-check passing. The runner's unqualified command and `--all` run every test.
+check passing. For new decision branches, exercise real decision code with small
+state fixtures and mock only external adapters. An integration test should name
+the real boundary interaction it verifies. The runner's unqualified command and
+`--all` run every test.
 
 permissions:                        # added to the allowlists of Claude companions (flowy-spawn --profile)
   implementer: ["Bash(go build *)", "Bash(go test *)"]

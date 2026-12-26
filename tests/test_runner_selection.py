@@ -26,6 +26,8 @@ class SelectionTest(unittest.TestCase):
             discovered.extend(test.id() for test in cases)
             unit.extend(runner.suite_case_ids(stem, "unit", cases))
             integration.extend(runner.suite_case_ids(stem, "integration", cases))
+        duplicate_ids = sorted(test_id for test_id, count in Counter(discovered).items() if count > 1)
+        self.assertFalse(duplicate_ids, "duplicate test IDs across discovered modules: " + ", ".join(duplicate_ids))
         self.assertFalse(Counter(unit) & Counter(integration))
         self.assertEqual(Counter(unit) + Counter(integration), Counter(discovered))
 
@@ -38,6 +40,12 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual([p.stem for p in runner.select_files(self.files, "unit")], ["test_flowy_schedule"])
         self.assertEqual([p.stem for p in runner.select_files(self.files, "integration")],
                          ["test_flowy_tick_schedule"])
+
+    def test_mixed_suite_shards_never_outnumber_selected_cases(self):
+        unit = tuple("SendIfLiveTest.test_%d" % i for i in range(5))
+        self.assertEqual(runner.suite_shard_count("test_board_actions", "unit", unit), 5)
+        self.assertEqual(runner.suite_shard_count("test_board_actions", "integration", unit), 5)
+        self.assertEqual(runner.suite_shard_count("test_flowy_tick", "unit", unit), 20)
 
     def test_named_target_accepts_module_package_and_path_forms(self):
         for name in ("test_flowy_schedule", "tests.test_flowy_schedule", "tests/test_flowy_schedule.py"):

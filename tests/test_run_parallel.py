@@ -283,7 +283,7 @@ class RunParallelTest(unittest.TestCase):
         self.assertEqual(ran(implicit.stdout), ran(all_files.stdout))
         self.assertEqual(ran(implicit.stdout), ["pkg.test_flowy_schedule", "pkg.test_flowy_state_completion"])
 
-    def test_board_files_split_in_four(self):
+    def test_board_files_have_disjoint_shards_covering_every_case(self):
         import importlib.machinery, importlib.util
         loader = importlib.machinery.SourceFileLoader("run_parallel_board", str(RUNNER))
         spec = importlib.util.spec_from_loader("run_parallel_board", loader)
@@ -291,10 +291,10 @@ class RunParallelTest(unittest.TestCase):
         loader.exec_module(mod)
         for stem in BOARD_FILES:
             with self.subTest(stem=stem):
-                self.assertEqual(mod.SHARDS.get(stem), 4)
+                shard_count = mod.SHARDS.get(stem, 1)
                 tests = list(mod.flatten(unittest.defaultTestLoader.loadTestsFromName("tests." + stem)))
                 ids = [t.id() for t in tests]
-                slices = [[t.id() for t in tests[k - 1::4]] for k in range(1, 5)]
+                slices = [[t.id() for t in tests[k - 1::shard_count]] for k in range(1, shard_count + 1)]
                 every = [i for sl in slices for i in sl]
                 self.assertEqual(len(every), len(set(every)))
                 self.assertEqual(sorted(every), sorted(ids))
