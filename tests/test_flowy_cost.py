@@ -199,7 +199,7 @@ class FlowyCostTest(unittest.TestCase):
         by = {s["role"]: s for s in js["sessions"]}
         self.assertEqual(by["reviewer"]["duration"], 90)
         self.assertIsNone(by["orchestrator"]["duration"])
-        self.assertEqual({"step", "role", "provider", "model", "duration", "tokens", "usd", "billing"}, set(by["reviewer"]))
+        self.assertEqual({"step", "role", "provider", "model", "duration", "tokens", "usd", "billing", "startup"}, set(by["reviewer"]))
 
     def test_reasoning_not_billed(self):
         pricing = fc.load_pricing()

@@ -221,6 +221,11 @@ def record():
         "models": per_model,
         "usd": price(per_model, pricing),
     }
+    sys.path.insert(0, str(BASE / "bin"))
+    import flowy_cost_readers
+    st = flowy_cost_readers.startup_tokens(tp, since)
+    if st is not None:
+        snap["startup"] = st
     if since:
         before = scan([tp] + sub, None, pricing, until=since)
         requests = sum(t["messages"] for t in before.values())
@@ -385,6 +390,7 @@ def summarize(d):
             "step": step, "role": info["role"], "provider": info["provider"],
             "model": ", ".join(m for m, *_ in part), "duration": _duration(s),
             "tokens": sum(_tokens(t) for _, t, _, _ in part),
+            "startup": (s.get("startup") or {}).get("tokens") if isinstance(s.get("startup"), dict) else None,
             "usd": round(sum(usd or 0 for _, _, usd, _ in part), 4) if priced else None, "billing": info["billing"],
         })
     by_step = _group(items, lambda i, m: (i["step"], m), ("step", "model"))
@@ -511,9 +517,9 @@ def render(d, sessions=False, sm=None):
                   for p, c in sorted(sm["coverage"].items())]
     if sessions:
         lines += ["", "Sessions:", "",
-                  f"| Step | Role | Provider | Model | Duration | Tokens | {USD} | Billing |", "|---|---|---|---|---|---|---|---|"]
+                  f"| Step | Role | Provider | Model | Duration | Tokens | Startup | {USD} | Billing |", "|---|---|---|---|---|---|---|---|---|"]
         lines += [f"| {x['step']} | {x['role']} | {x['provider']} | {short(x['model'])} | {_dur(x['duration'])} | "
-                  f"{fmt(x['tokens'])} | {_usd(x['usd'])} | {x['billing']} |" for x in sm["sessions"]]
+                  f"{fmt(x['tokens'])} | {'n/a' if x['startup'] is None else fmt(x['startup'])} | {_usd(x['usd'])} | {x['billing']} |" for x in sm["sessions"]]
     lines += by_stage(d, rows)
     if untracked:
         lines += ["", "Untracked (started, no cost snapshot; a Claude session gets one when it ends):", "",
