@@ -85,6 +85,33 @@ class RedVerdictTest(unittest.TestCase):
         self.assertRegex(sig, r"^[0-9a-f]{16}$")
         self.assertEqual(sig, flowy_red.signature(list(reversed(rows)), build_text))
 
+    # review: an unplanned failing test stays a regress in a shared run
+    def test_unplanned_failure_is_regress_in_shared_run(self):
+        events = flowy_red.parse_events(stream(*failing("TestA"), *failing("TestB"), *failing("TestOld")))
+        planned = ["foo.TestA", "foo.TestB"]
+        kinds = {"foo.TestA": "unit", "foo.TestB": "integration"}
+        result, _ = flowy_red.verdict(planned, events, 1, adopted={"foo.TestB"}, kinds=kinds)
+        self.assertEqual(result, f"RED-INVALID regress {PKG}.TestOld")
+
+    # review: a failure of another kind's row explains the exit and does not hide this run's violations
+    def test_ignored_failure_counts_for_exit(self):
+        events = flowy_red.parse_events(stream(*passing("TestA"), *failing("TestI")))
+        result, details = flowy_red.verdict(["foo.TestA"], events, 1, ignore=["foo.TestI"])
+        self.assertEqual(result, "RED-INVALID passes foo.TestA")
+        events = flowy_red.parse_events(stream(*failing("TestI")))
+        result, _ = flowy_red.verdict(["foo.TestA"], events, 1, ignore=["foo.TestI"])
+        self.assertEqual(result, "RED-INVALID missing foo.TestA")
+
+    # review: a package panic before any test errors every row of the shared plan
+    def test_pre_test_panic_errors_adopted_rows(self):
+        events = flowy_red.parse_events(stream(ev("output", package=PKG, Output="panic: setup died\n"), ev("fail", package=PKG)))
+        planned = ["foo.TestA", "foo.TestB"]
+        kinds = {"foo.TestA": "unit", "foo.TestB": "integration"}
+        result, details = flowy_red.verdict(planned, events, 1, adopted={"foo.TestB"}, kinds=kinds)
+        self.assertTrue(result.startswith("RED-INVALID error"), result)
+        self.assertIn("row unit foo.TestA error", details)
+        self.assertIn("row integration foo.TestB error", details)
+
     # AC-1a
     def test_signature_ignores_volatile_text(self):
         build = [(("unit", "A", "build"),)]

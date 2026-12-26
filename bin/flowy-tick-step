@@ -369,14 +369,30 @@ class Step:
         if verdict == flowy_red.UNJUDGED and detail.startswith("no json command") and any(planned.values()):
             return "red-ok", {"text": "red not run: no json command for the workspace"}
         if verdict == flowy_red.UNJUDGED:
-            data = {"text": f"{detail} {log}"}
-            m = re.match(r"adopted rows not reported \([^)]*\): (.*)$", detail)
-            if m:
-                data["unjudged"] = [one_line(n)[:MISSING_LENGTH] for n in m.group(1).split()][:MISSING_COUNT]
+            log = one_line(log)
+            text = one_line(detail)[:max(0, flowy_events.MAX_TEXT - len(log) - 1)]
+            data = {"text": f"{text} {log}".strip()}
             if signature:
                 data["signature"] = signature
-            if rows:
-                data["rows"] = [{k: one_line(v)[:MISSING_LENGTH] for k, v in row.items()} for row in rows[:MISSING_COUNT]]
+            size = len(json.dumps(data["text"])) + len(json.dumps(signature))
+            m = re.match(r"adopted rows not reported \([^)]*\): (.*)$", detail)
+            names, kept_rows = [], []
+            for n in (m.group(1).split() if m else [])[:MISSING_COUNT]:
+                n = one_line(n)[:MISSING_LENGTH]
+                size += len(json.dumps(n)) + 2
+                if size > MISSING_BYTES:
+                    break
+                names.append(n)
+            for row in rows[:MISSING_COUNT]:
+                row = {k: one_line(v)[:MISSING_LENGTH] for k, v in row.items()}
+                size += len(json.dumps(row)) + 2
+                if size > MISSING_BYTES:
+                    break
+                kept_rows.append(row)
+            if names:
+                data["unjudged"] = names
+            if kept_rows:
+                data["rows"] = kept_rows
             return "red-unjudged", data
         if verdict != flowy_red.OK:
             raise failure("flowy-task-step red", r)

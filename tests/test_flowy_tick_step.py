@@ -789,6 +789,18 @@ class StepTest(Fixture, unittest.TestCase):
             self.assertLess(len(json.dumps(data).encode()), flowy_actions.MAX_RESULT)
             self.assertEqual(data.get("signature"), "deadbeefdeadbeef")
 
+    def test_red_unjudged_fits_the_result(self):
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        names = [f"p.{i}_" + "\u4e2d" * 130 for i in range(8)]
+        rows = "\n".join(f"row integration {n} unjudged" for n in names)
+        self.script(red=(f"RED-UNJUDGED adopted rows not reported (integration): {' '.join(names)}\n{rows}\nsignature deadbeefdeadbeef\nlog /p/red.log", 3))
+        kind, data = self.result("red")
+        self.assertEqual(kind, "red-unjudged")
+        self.assertEqual(data.get("signature"), "deadbeefdeadbeef")
+        self.assertLess(len(json.dumps(data).encode()), flowy_actions.MAX_RESULT)
+
     def test_red_exempt(self):
         self.make_worktree()
         self.write_sources()

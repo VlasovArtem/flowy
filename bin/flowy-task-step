@@ -881,17 +881,20 @@ def cmd_red(ctx, kind, pkgs):
             reason = f"cannot run: {short_err(text)}" if rc in (126, 127) else "unreadable output"
             results.append(f"{flowy_red.UNJUDGED} {reason}")
             continue
-        result, details = flowy_red.verdict(planned, events, rc, adopted=adopted, ignore=ignore, kinds=kind_of,
-                                          lenient=len(json_kinds) > 1 or len(adopted) == len(planned))
+        result, details = flowy_red.verdict(planned, events, rc, adopted=adopted, ignore=ignore, kinds=kind_of)
         results.append(result)
         row_lines += [l for l in details if l.startswith("row ")]
         detail_lines += [l for l in details if not l.startswith("row ")]
         build_out += [l for l in details if l.startswith("build: ")]
         durations += flowy_red.duration_lines(planned, events)
     order = {flowy_red.INVALID: 0, flowy_red.UNJUDGED: 1, flowy_red.OK: 2}
-    result = min(results, key=lambda r: order.get(r.split(" ")[0], 1))
+    chosen = min(range(len(results)), key=lambda i: order.get(results[i].split(" ")[0], 1))
+    result = results[chosen]
+    log_lines.insert(0, log_lines.pop(chosen))  # the log of the run that gave the result comes first
     print(result)
-    for line in detail_lines[:40]:
+    if len(detail_lines) > 40:  # say so: the caller must not take the printed names for all of them
+        detail_lines = detail_lines[:39] + [f"... {len(detail_lines) - 39} more detail lines"]
+    for line in detail_lines:
         print(line)
     for line in durations or ["duration unavailable"]:
         print(line)

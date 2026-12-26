@@ -230,13 +230,13 @@ def _aggregate(events):
     return tests, pkg_text, other, build, build_text
 
 
-def verdict(planned, events, exit_code, packages_given=True, adopted=(), ignore=(), kinds=None, lenient=False):
+def verdict(planned, events, exit_code, packages_given=True, adopted=(), ignore=(), kinds=None):
     """(result_line, details). details: the build lines prefixed 'build: ', then one violation per line,
     then the abort note when it applies, then one `row <kind> <name> <reason>` line per row that is not a
     correct failure; [] for the exit UNJUDGED. packages_given is not used here.
     adopted: planned names of kinds without a json command, never `missing` but `unjudged` when not reported.
-    ignore: planned names of another json kind: their test events are neither judged nor `regress`.
-    lenient: a failing test that is not planned is not `regress` (the run is shared with rows of other kinds)."""
+    ignore: planned names of another json kind: their test events are neither judged nor `regress`,
+    but their failures still count as a failing test of the run (the nonzero exit is explained)."""
     tests, pkg_text, other, build, build_text = _aggregate(events)
     adopted = set(adopted)
     kinds = kinds or {}
@@ -276,10 +276,11 @@ def verdict(planned, events, exit_code, packages_given=True, adopted=(), ignore=
                 else:
                     mark(f"{key[0]}.{key[1]}", REGRESS)
             if not started and real:
-                first = next((p for p in planned if _in_package(p, scope)), None)
-                first = first or next((p for p in planned if _rust_shaped(p) or events.rust), None)
-                if first:
-                    mark(first, ERROR)
+                here = [p for p in planned if _in_package(p, scope)]
+                if not here:
+                    here = [p for p in planned if _rust_shaped(p) or events.rust][:1]
+                for p in (here if adopted else here[:1]):  # a shared run errors every row in the package
+                    mark(p, ERROR)
 
     # a test of its own that started, never ended and panicked
     for key, t in tests.items():
@@ -313,18 +314,21 @@ def verdict(planned, events, exit_code, packages_given=True, adopted=(), ignore=
 
     failed_planned = {k for p in planned for k in per_planned[p] if tests[k]["action"] == "fail"}
     for key, t in tests.items():
-        if key in matched or t["action"] != "fail":
+        if t["action"] != "fail":
             continue
         failing = True
-        if lenient or any(k[0] == key[0] and k[1].startswith(key[1] + "/") for k in failed_planned):
+        if key in matched:
+            continue
+        if any(k[0] == key[0] and k[1].startswith(key[1] + "/") for k in failed_planned):
             continue
         violations.append((REGRESS, f"{key[0]}.{key[1]}"))
     for name, kind in unattributed.items():
         if kind == REGRESS:
-            if not lenient:
-                violations.append((REGRESS, name))
+            violations.append((REGRESS, name))
             failing = True
 
+    if any(unattributed.get(n) in (ERROR, FAIL) for n in ignore):
+        failing = True
     if exit_code != 0 and not failing and not build:
         return f"{UNJUDGED} exit {exit_code} without a failing test", []
 

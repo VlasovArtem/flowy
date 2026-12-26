@@ -185,6 +185,7 @@ class RedStepTest(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(counter.read_text(), runs)
         with self.subTest("c: only adopted rows in the plan"):
+            self.fixture("out.json", passing("TestA"))  # TestA is not planned: it must not fail the run
             self.plan("| 2 | AC-2 | p.TestB | integration | s | e |\n")
             code, out, _ = self.red("p")
             self.assertEqual(code, 3, out)
@@ -202,10 +203,21 @@ class RedStepTest(unittest.TestCase):
         self.assertEqual(len([l for l in out.splitlines() if l.startswith("log ")]), 2, out)
         with self.subTest("unit rows only"):
             self.plan(UNIT_ROW)
+            self.fixture("both.json", failing("TestA"))  # TestI is not planned: no unplanned failure
             code, out, _ = self.red("p", "q")
             self.assertEqual(code, 0, out)
             self.assertEqual(self.first(out), "RED-OK")
             self.assertEqual(len([l for l in out.splitlines() if l.startswith("log ")]), 1, out)
+
+    # AC-1: an unplanned failing test of a multi-json run is still a regression
+    def test_two_json_kinds_unplanned_failure_is_regress(self):
+        self.fixture("both.json", failing("TestA") + failing("TestI") + failing("TestOld"))
+        cmd = self.cat("both.json")
+        self.config({"unit": {"json": cmd}, "integration": {"json": cmd}})
+        self.plan(UNIT_ROW + INT_ROW)
+        code, out, _ = self.red("p")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.first(out), f"RED-INVALID regress {PKG}.TestOld")
 
     # AC-9
     def test_command_exit_without_failure(self):
@@ -282,7 +294,7 @@ class RedStepTest(unittest.TestCase):
 
     # AC-17
     def test_no_planned_tests(self):
-        self.fixture("out.json", failing("TestA"))
+        self.fixture("out.json", passing("TestA"))  # not planned, and not a failure of the run
         self.plan(INT_ROW)
         code, out, _ = self.red()
         self.assertEqual(code, 3, out)
