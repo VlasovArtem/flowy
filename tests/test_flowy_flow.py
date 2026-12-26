@@ -496,6 +496,15 @@ class FlowTest(unittest.TestCase):
             self.assertEqual((kinds(actions), task.get("extra_checks")), (["fix"], ["integration"]), task.get("reason"))
             task, actions = self.fix_round(task, "g11")
             self.assertIn("integration", [a.get("name") for a in actions])
+        with self.subTest("an extra check that fails as a check action goes to fix"):
+            chk = {"feature": "f", "task": "1", "attempt": 1, "step": "check", "count": 3, "fixes": 0,
+                   "extra_checks": ["integration"],
+                   "open": [{"id": "c0", "kind": "check", "name": "integration", "status": "pending", "timeout": 9}]}
+            task, actions = self.send(chk, "c0", "checks-failed", {"failed": ["integration"]}, "g13")
+            self.assertEqual(kinds(actions), ["fix"], task.get("reason"))
+        with self.subTest("a check action failing a name that is not an extra check still stops"):
+            task, actions = self.send(dict(chk, extra_checks=[]), "c0", "checks-failed", {"failed": ["integration"]}, "g14")
+            self.assertEqual((task["step"], actions), ("blocked", []))
         with self.subTest("a gate failure of an unknown check still stops"):
             task, actions = self.send(dict(gate, fixes=0), "g0", "checks-failed", {"failed": ["bogus"]}, "g12")
             self.assertEqual((task["step"], actions), ("blocked", []))
