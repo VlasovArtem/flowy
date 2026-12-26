@@ -4,7 +4,7 @@
 
 - Settings can be set globally in `~/.config/flowy/config.yaml` and changed with `flowy config list|get|set|unset` or the board's config screen (`c`) (ADR 0049).
 - `planning.runner` is renamed to the top-level `engine`; the old key is still read with a warning on stderr.
-- The default test run and CI run every test file again; slow files are sharded (ADR 0051).
+- The default test run and CI run every test file except the heaviest (`EXCLUDED_SLOW`, by total CPU); a scheduled `all-tests` CI job runs them all; slow files are sharded (ADR 0051).
 - A test file or shard over 90 s now fails tests/run-parallel and CI (BUDGET_OVERRIDES for exceptions); ADR 0051 supersedes 0036.
 
 ### Upgrade
