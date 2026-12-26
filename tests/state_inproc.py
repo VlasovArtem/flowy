@@ -8,6 +8,7 @@ import contextlib
 import importlib.machinery
 import importlib.util
 import io
+import shutil
 import os
 import subprocess
 import sys
@@ -83,7 +84,12 @@ def run_state(fdir, *args, env=None, branches=None, flowy=None, clock=None, tool
     out, err, code = io.StringIO(), io.StringIO(), 0
     environ = dict(os.environ if env is None else env)
     environ.pop("FLOWY_RESULT", None) if env is None else None
-    with mock.patch.object(module.subprocess, "run", fake_run), mock.patch.dict(os.environ, environ, clear=True), \
+    real_which = shutil.which
+
+    def fake_which(name, *a, **kw):  # a scripted tool exists whatever this machine has installed
+        return f"/fake/bin/{name}" if tools and name in tools else real_which(name, *a, **kw)
+
+    with mock.patch.object(shutil, "which", fake_which), mock.patch.object(module.subprocess, "run", fake_run), mock.patch.dict(os.environ, environ, clear=True), \
             mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:
             module.main()
