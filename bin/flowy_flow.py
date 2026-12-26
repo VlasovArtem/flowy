@@ -58,6 +58,17 @@ def _same_missing_reason(missing, red_reason):
     return text
 
 
+def _same_signature_reason(data):
+    """One line: the first reason (cut to fit MAX_TEXT, no newline) and the hint."""
+    hint = "; the tests or the plan must change, a rewrite gives the same result"
+    reason = " ".join(str(data.get("reason", "")).split())
+    head = "red reports the same failure again: "
+    room = MAX_TEXT - len(head) - len(hint)
+    if len(reason) > room:
+        reason = reason[:max(0, room - 3)] + "..."
+    return head + reason + hint
+
+
 def _text(value):
     return isinstance(value, str) and bool(value)
 
@@ -182,6 +193,9 @@ def resume(flow, before, attempt, event_id, config):
         actions = [dict(a, id=f"{event_id}.{i}", status="pending") for i, a in enumerate(task["open"])]
         task.pop("missing_tests", None)
         task.pop("passing_tests", None)
+        task.pop("red_signature", None)
+        task.pop("last_unjudged", None)
+        task.pop("unjudged_invalid", None)
         task.pop("fail_sigs", None)
         task.pop("repeats", None)
         task.pop("validation", None)
@@ -279,6 +293,10 @@ def _advance(t, event, cfg):
 
     if (kind, typ) in (("red", "red-ok"), ("red", "red-unjudged")):
         t.pop("passing_tests", None)
+        t.pop("red_signature", None)
+    if (kind, typ) == ("red", "red-unjudged"):
+        unjudged = data.get("unjudged")
+        t["last_unjudged"] = sorted(unjudged if isinstance(unjudged, list) and unjudged else [data["text"]])
     if typ == "question" and data.get("kind") == "scope":
         if sibling or continuation:
             return stop("developer required")
@@ -305,6 +323,12 @@ def _advance(t, event, cfg):
             t.update(continuation=None, question=None)
             if decision == "valid":
                 return one("commit-tests")
+            rows = t.get("last_unjudged")
+            if rows and rows == t.get("unjudged_invalid"):
+                return stop("the decider marked the same unjudged red rows invalid again: "
+                            + ", ".join(map(str, rows))[:1500])
+            if rows:
+                t["unjudged_invalid"] = rows
             if "missing_tests" in t:
                 t["missing_tests"] = []
             t.pop("passing_tests", None)
@@ -338,6 +362,13 @@ def _advance(t, event, cfg):
         _require(isinstance(passing, list) and all(map(_text, passing)))
         if not missing and passing and set(passing) == set(t.get("passing_tests", [])):
             return stop(_same_passing_reason(passing))
+        sig = data.get("signature")
+        if isinstance(sig, str) and sig:
+            if sig == t.get("red_signature"):
+                return stop(_same_signature_reason(data))
+            t["red_signature"] = sig
+        else:
+            t.pop("red_signature", None)
         if missing or "missing_tests" in t:
             t["missing_tests"] = missing
         if passing and not missing:

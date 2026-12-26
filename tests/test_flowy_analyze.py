@@ -91,7 +91,7 @@ class FlowyAnalyzeTest(unittest.TestCase):
         base = "FAIL task 1: 3 tests in 'Tests first' (limits.new_tests_per_task 2); write fewer tests or add a 'Test budget reason:' line"
         yaml_text = f"repo: {self.repo}\nlimits:\n  new_tests_per_task: 2\n"
         cases = [
-            ("a", 2, "", None, lambda rc, out: self.assertEqual((rc, out), (0, ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"]))),
+            ("a", 2, "", None, lambda rc, out: self.assertEqual((rc, out[-1]), (0, "PASS analyze: 2 ACs, 1 tasks, 0 fail, 1 warn"))),
             ("b", 3, "", None, lambda rc, out: self.assertEqual(([x for x in out if "tests in 'Tests first'" in x], rc), ([base], 1))),
             ("c", 3, "Test budget reason: shared fixture cannot be split\n", None, lambda rc, out: (
                 self.assertEqual(rc, 0, out),
@@ -192,7 +192,8 @@ class FlowyAnalyzeTest(unittest.TestCase):
         self.assertIn("WARN lint: no command", out)
         feat = self.make_ws_commands(f"repo: {self.repo}\ncommands:\n  build: make -C {{pkgs}}\n")
         rc, out = run("flowy-analyze", str(feat), cwd=self.repo)
-        self.assertEqual((rc, out), (0, ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"]))
+        self.assertEqual((rc, out[-1]), (0, "PASS analyze: 2 ACs, 1 tasks, 0 fail, 1 warn"))
+        self.assertTrue(out[0].startswith("WARN task 1: red cannot judge rows"), out)
         feat = self.make_ws_commands("repo: [unclosed\ncommands: {\n")
         rc, out = run("flowy-analyze", str(feat), cwd=self.repo)
         # the existing analyze.rules load already FAILs on the unreadable yaml; the new WARN adds no exit change
