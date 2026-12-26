@@ -34,12 +34,18 @@ EXCLUDED_SLOW = ()
 # Test-file stems that take over 10 s, slowest first, in submission priority (submitted first, in
 # this order, so they overlap the rest; actual start order depends on -j).
 SLOW_FIRST = (
+    "test_flowy_tick",
     "test_board_actions",
     "test_flowy_pr_round",
+    "test_flowy_tick_requests",
+    "test_flowy_tick_schedule",
     "test_board_shortcuts",
+    "test_flowy_tick_needs",
     "test_flowy_cleanup",
     "test_flowy_action",
     "test_flowy_task_step",
+    "test_board_screens",
+    "test_board_start",
     "test_flowy_action_recover",
     "test_flowy_ship_link",
     "test_flowy_pr_trust",

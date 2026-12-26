@@ -242,13 +242,15 @@ class RunParallelTest(unittest.TestCase):
         self.assertNotIn(ranked[1], started)
         files = [Path(s + ".py") for s in ("test_a", ranked[1], ranked[0])]
         self.assertEqual([f.stem for f in mod.order_files(files)], [ranked[0], ranked[1], "test_a"])
-        # with EXCLUDED_SLOW empty, the formerly excluded files that are not sharded still start first
-        moved = ("test_flowy_ship_link", "test_flowy_cleanup", "test_flowy_task_step", "test_board_actions",
-                 "test_board_shortcuts", "test_flowy_action", "test_flowy_action_recover", "test_flowy_pr_round")
-        moved = [n for n in moved if n not in mod.SHARDS]
-        with mock.patch.object(mod, "EXCLUDED_SLOW", ()):
-            order = [f.stem for f in mod.order_files([Path("test_a.py")] + [Path(n + ".py") for n in moved])]
+        # with EXCLUDED_SLOW empty, the formerly excluded files (sharded ones too) start first, in rank order
+        moved = [n for n in ("test_flowy_tick", "test_flowy_tick_needs", "test_flowy_tick_requests",
+                             "test_flowy_tick_schedule", "test_board_screens", "test_board_start",
+                             "test_flowy_pr_round", "test_board_actions", "test_flowy_cleanup")]
+        self.assertTrue(moved)
+        shuffled = [Path("test_a.py")] + [Path(n + ".py") for n in reversed(moved)]
+        order = [f.stem for f in mod.order_files(shuffled)]
         self.assertEqual(order[-1], "test_a", order)
+        self.assertEqual(order[:-1], sorted(moved, key=mod.SLOW_FIRST.index), order)
 
     def test_slow_first_names_existing_files(self):
         import importlib.machinery, importlib.util
@@ -265,7 +267,7 @@ class RunParallelTest(unittest.TestCase):
             "test_flowy_action_recover", "test_flowy_tick", "test_flowy_pr_round", "test_flowy_tick_needs",
             "test_flowy_tick_requests", "test_flowy_tick_schedule",
         )
-        self.assertEqual([n for n in formerly_excluded if n not in mod.SLOW_FIRST and n not in mod.SHARDS], [])
+        self.assertEqual([n for n in formerly_excluded if n not in mod.SLOW_FIRST], [])
 
     def test_board_files_split_in_four(self):
         import importlib.machinery, importlib.util
