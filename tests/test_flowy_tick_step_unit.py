@@ -1,0 +1,810 @@
+"""The decisions of `flowy-tick-step` run in this process: what a script's output, a red report, the planned
+test names or a CI poll become. flowy-task-step, flowy-run, Git and yq are scripted; the real processes stay in
+test_flowy_tick_step."""
+import contextlib
+import hashlib
+import io
+import json
+import os
+import pathlib
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import types
+import unittest
+from unittest import mock
+
+from tests.helpers import BIN
+from tests.test_flowy_task_worktree import BRANCH
+from tests.tick_step_case import (load_step,
+                                  AGENT_KINDS,
+                                  STRIPPED,
+                                  TEST_ONE,
+                                  TEST_TWO,
+                                  TEST_FILE,
+                                  PLAN,
+                                  FAKE_SCRIPT,
+                                  FAKE_GH,
+                                  check_entry,
+                                  HEAD,
+                                  OTHER_HEAD,
+                                  OLD_LINK,
+                                  NEW_LINK,
+                                  EXTERNAL_LINK,
+                                  ci_key,
+                                  reported,
+                                  rerun_record, StepHelpers)
+
+sys.path.insert(0, str(BIN))
+import flowy_actions  # noqa: E402
+import flowy_events  # noqa: E402
+import flowy_github  # noqa: E402
+import flowy_tick_report  # noqa: E402
+
+
+class StepDecisionTest(StepHelpers, unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="flowy-tickstep-unit-")
+        self.addCleanup(tmp.cleanup)
+        self.t = pathlib.Path(tmp.name).resolve()
+        self.fh = self.t / "engine"
+        self.ws_dir = self.t / "workspaces" / "ws"
+        self.feature = self.ws_dir / "features" / "demo"
+        self.task = self.feature / "tasks" / "3"
+        self.task.mkdir(parents=True)
+        self.wt = self.t / "wt"
+        self.result_file = self.t / "result.json"
+        self.plan_file = self.task / "0_plan.md"
+        self.plan_file.write_text(PLAN)
+        (self.feature / "state.json").write_text(json.dumps(
+            {"feature": "demo", "tasks": {"3": {"stage": "implementation", "attempt": 0, "worktree": str(self.wt)}}}))
+        clock = mock.patch.object(time, "sleep", lambda seconds: None)  # polls with a zero interval
+        clock.start()
+        self.addCleanup(clock.stop)
+        fake = mock.patch.object(subprocess, "run", self.fake_run)
+        fake.start()
+        self.addCleanup(fake.stop)
+
+    # -- the scripted boundaries
+
+    def make_worktree(self):
+        self.wt.mkdir(exist_ok=True)
+
+    def commit_sources(self, *extra):
+        for path in extra:
+            (self.wt / path).write_text("extra\n")
+
+    def fake_scripts(self):
+        pass  # flowy-task-step and flowy-run are always scripted here
+
+    def write_config(self, generate=None, extra_steps=()):
+        steps = [self.flow_map(step) for step in extra_steps]
+        self.ws_dir.mkdir(parents=True, exist_ok=True)
+        if generate:
+            steps.insert(0, {"name": "gen", "run": generate})
+        (self.ws_dir / "flowy.yaml").write_text(json.dumps({"commands": {"generate": steps} if steps else {}}))
+
+    @staticmethod
+    def flow_map(step):
+        """`- {name: x, when: 'y'}` of a commands list as a dict."""
+        return {k: v.strip("'") for k, v in re.findall(r"(\w+): ('[^']*'|[^,}]+)", step)}
+
+    def fake_run(self, cmd, *args, **kwargs):
+        argv = [str(c) for c in cmd]
+        name = pathlib.Path(argv[0]).name
+
+        def done(code, out="", err=""):
+            return subprocess.CompletedProcess(argv, code, out, err)
+
+        if name in ("flowy-task-step", "flowy-run"):
+            key = ("run:" if name == "flowy-run" else "") + argv[1]
+            with open(self.t / "calls.log", "a") as f:
+                f.write(json.dumps({"key": key, "argv": argv[1:], "cwd": str(kwargs.get("cwd"))}) + "\n")
+            table = json.loads((self.t / "fake.json").read_text())
+            out, code, err = table.get(key, ["", 2, "unscripted call " + key])
+            return done(code, out + "\n" if out else "", err)
+        if name == "yq":
+            config = json.loads(pathlib.Path(argv[-1]).read_text())
+            return done(0, json.dumps(config.get("commands")))
+        if name == "git":
+            if argv[1] in ("rev-parse", "remote"):  # no origin ref and no remote
+                return done(1)
+            if argv[1] == "merge-base":
+                return done(0, "base\n")
+            if argv[1] == "diff":
+                return done(0)
+            if argv[1] == "ls-files":
+                files = [p.relative_to(self.wt).as_posix() for p in sorted(self.wt.rglob("*")) if p.is_file()]
+                return done(0, "".join(f + "\0" for f in files))
+        if argv[0] == sys.executable and any(a.endswith("flowy-cost.py") for a in argv):
+            return done(0)
+        raise AssertionError(f"unexpected subprocess call: {argv}")
+
+    def tick(self, kind, *args, env=None):
+        self.result_file.unlink(missing_ok=True)
+        module = load_step()
+        out, err = io.StringIO(), io.StringIO()
+        environ = {"FLOWY_RESULT": str(self.result_file), "FLOWY_CI_INTERVAL": "0", **(env or {})}
+        with mock.patch.dict(os.environ, environ), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = module.main([kind, "--task-dir", str(self.task), *args])
+        return subprocess.CompletedProcess([kind, *args], code, out.getvalue(), err.getvalue())
+
+    def result(self, kind, *args, env=None):
+        """(type, data) of a successful step, checked against the event schema and the one-line limit."""
+        r = self.tick(kind, *args, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.result_file.exists(), r.stdout + r.stderr)
+        out = json.loads(self.result_file.read_text())
+        self.assertEqual(set(out), {"type", "data"})
+        self.assert_valid(out)
+        return out["type"], out["data"]
+
+    # -- tests
+
+    def test_result_mapping(self):
+        self.write_config("true")
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+
+        with self.subTest("RED-OK"):
+            self.script(red=("RED-OK\nlog /p/red.log", 0))
+            self.assertEqual(self.result("red")[0], "red-ok")
+            self.assert_worktree_repo("red")
+            self.assertIn("tests.test_app", self.calls("red")[0]["argv"])
+        with self.subTest("RED-INVALID"):
+            self.script(red=("RED-INVALID regress tests.test_old.T.test_x\nregress tests.test_old.T.test_x\n"
+                             "log /p/red.log", 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertIn("regress", data["reason"])
+        with self.subTest("RED-UNJUDGED"):
+            self.script(red=("RED-UNJUDGED no packages\nlog /p/red.log", 3))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-unjudged")
+            self.assertIn("no packages", data["text"])
+            self.assertIn("/p/red.log", data["text"])
+        with self.subTest("GATE-OK"):
+            self.script(gate=("GATE-OK tree=abc123", 0))
+            kind, data = self.result("gate")
+            self.assertEqual((kind, data["result"]), ("checks-passed", "GATE-OK"))
+            self.assertFalse(data.get("left"))
+            self.assert_worktree_repo("gate")
+        with self.subTest("GATE-BLOCKED"):
+            self.script(gate=("GATE-BLOCKED lint\nlint: no result\nleft p", 1))
+            kind, data = self.result("gate")
+            self.assertEqual((kind, data["failed"]), ("checks-failed", ["lint"]))
+            self.assertFalse(data.get("generators"))
+            self.assertEqual(data["left"], ["p"])
+        with self.subTest("GATE-BLOCKED generator"):
+            self.script(gate=("GATE-BLOCKED gen, lint\ngen: no result\nlint: no result", 1))
+            kind, data = self.result("gate")
+            self.assertEqual(sorted(data["failed"]), ["gen", "lint"])
+            self.assertEqual(data["generators"], ["gen"])
+        with self.subTest("check PASS"):
+            self.script(run_lint=("PASS: lint (1s)", 0))
+            kind, data = self.result("check", "--name", "lint")
+            self.assertEqual(kind, "checks-passed")
+            self.assertTrue(data["result"])
+            self.assertEqual(self.calls("run:lint")[0]["cwd"], str(self.wt))
+        with self.subTest("check FAIL"):
+            self.script(run_lint=("FAIL: lint (exit 1, 2s) full log: /p/lint.log\nx.py:1:1: bad", 1))
+            kind, data = self.result("check", "--name", "lint")
+            self.assertEqual((kind, data["failed"]), ("checks-failed", ["lint"]))
+            self.assertEqual(data["sig"], "x.py:N:N: bad")
+        header = "FAIL: lint (exit 1, 2s) full log: /p/lint.log"
+        for name, out, sig in (
+                ("check FAIL blank lines before the text", f"{header}\n\n  \nx.py:12 bad   7", "x.py:N bad N"),
+                ("check FAIL header only", header, None),
+                ("check FAIL a second FAIL header only", f"{header}\nFAIL: unit (exit 1, 2s)", None),
+                ("check FAIL header, FAIL:, text", f"{header}\nFAIL:\ntext", None),
+                ("check FAIL ANSI", f"{header}\n\x1b[31mboom 12", "ANSI"),
+                ("check FAIL credential look-alike", f"{header}\nghp_" + "a" * 22, None),
+                ("check FAIL long line", f"{header}\n" + "w" * 300, "w" * 200)):
+            with self.subTest(name):
+                self.script(run_lint=(out, 1))
+                kind, data = self.result("check", "--name", "lint")
+                self.assertEqual((kind, data["failed"]), ("checks-failed", ["lint"]))
+                if sig is None:
+                    self.assertNotIn("sig", data)
+                elif sig == "ANSI":
+                    self.assertNotIn("\x1b", data["sig"])
+                    self.assertTrue(data["sig"].endswith("boom N"), data["sig"])
+                else:
+                    self.assertEqual(data["sig"], sig)
+        with self.subTest("check FAIL with empty output"):
+            self.script(run_lint=("", 1))
+            kind, data = self.result("check", "--name", "lint")
+            self.assertEqual((kind, data), ("checks-failed", {"failed": ["lint"]}))
+        with self.subTest("check infrastructure error stays an error"):
+            self.script(run_lint=("FAIL: unknown check lint (not in commands of y)", 2))
+            self.assertNotEqual(self.tick("check", "--name", "lint").returncode, 0)
+        with self.subTest("gate never sends sig"):
+            self.script(gate=("GATE-BLOCKED lint\nlint: no result 5", 1))
+            kind, data = self.result("gate")
+            self.assertEqual(kind, "checks-failed")
+            self.assertNotIn("sig", data)
+        with self.subTest("generate"):
+            self.script(run_gen=("PASS: gen (1s, 0 files dirty after generate)", 0))
+            self.assertEqual(self.result("generate")[0], "generated")
+            self.assertEqual(len(self.calls("run:gen")), 1)
+        with self.subTest("COMMIT-OK left"):
+            self.script(commit=("COMMIT-OK sha=abc files=1\nleft p", 0))
+            kind, data = self.result("commit")
+            self.assertEqual((kind, data["left"]), ("committed", ["p"]))
+            self.assert_worktree_repo("commit")
+        with self.subTest("SHIP-OK"):
+            self.script(ship=("SHIP-OK pr=7 url=https://github.com/o/r/pull/7", 0))
+            kind, data = self.result("ship")
+            self.assertEqual((kind, int(data["pr"])), ("shipped", 7))
+            self.assert_worktree_repo("ship")
+            argv = self.calls("ship")[0]["argv"]
+            self.assertIn("--title", argv)
+            self.assertIn("--body-file", argv)
+        with self.subTest("BRANCH-BLOCKED"):
+            self.script(worktree=(str(self.wt), 0), branch=("BRANCH-BLOCKED dirty working tree y", 1))
+            kind, data = self.result("branch")
+            self.assertEqual((kind, data["cause"]), ("blocked", "metadata"))
+            self.assertIn("dirty working tree y", data["text"])
+            self.assert_worktree_repo("branch")
+        with self.subTest("unknown failure"):
+            self.script(gate=("", 2, "flowy-task-step: boom"))
+            r = self.tick("gate")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertFalse(self.result_file.exists())
+            self.assertTrue(self.calls("gate"), "the step did not run the gate")
+
+    def test_title_keywords(self):
+        for keyword in ("Closes #1", "fix: GH-2", "resolve o/r#3", "Fixes https://x/y"):
+            with self.subTest(keyword):
+                self.assertNotIn(keyword.split()[0].rstrip(":"), flowy_tick_report.inert(keyword, title=True))
+        self.assertEqual(flowy_tick_report.inert("Close idle sessions", title=True), "Close idle sessions")
+
+    def test_long_left_fits_the_result(self):
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        left = "".join(f"\nleft build/dépendance-{i:04d}-" + "é" * 80 for i in range(600))
+        for step, out in (("commit", "COMMIT-OK sha=abc files=1"), ("gate", "GATE-OK tree=abc")):
+            with self.subTest(step):
+                self.script(**{step: (out + left, 0)})
+                _, data = self.result(step)
+                self.assertLess(self.result_file.stat().st_size, 12000)
+                self.assertIn("left-0000", data["left"][0].replace("build/dépendance", "left"))
+                self.assertRegex(data["left"][-1], r"and \d+ more")
+
+    def test_red_invalid_details(self):
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        self.script(red=("RED-INVALID build\nbuild: app.py:3 undefined\nlog /p/red.log", 1))
+        reason = self.result("red")[1]["reason"]
+        for expected in ("build", "undefined", "log /p/red.log"):
+            self.assertIn(expected, reason)
+        with self.subTest("row and signature lines"):
+            self.script(red=(f"RED-INVALID regress {TEST_ONE}\nrow unit {TEST_ONE} regress\nsignature abc123\nlog /p/red.log", 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertEqual(data.get("signature"), "abc123")
+            self.assertEqual(data.get("rows"), [{"kind": "unit", "name": TEST_ONE, "reason": "regress"}])
+            self.assertNotIn("signature", data.get("reason", ""))
+            self.assertNotIn("row unit", data.get("reason", ""))
+        with self.subTest("row lines do not break the passes-only check"):
+            self.script(red=(f"RED-INVALID passes {TEST_ONE}\nrow unit {TEST_ONE} passes\nsignature x\nlog /p/red.log", 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertEqual(data.get("passing"), [TEST_ONE])
+            self.assertEqual(data.get("signature"), "x")
+        with self.subTest("many row lines fit the result"):
+            rows = "\n".join(f"row unit {TEST_TWO}_{i:03d}_" + "x" * 100 + " build" for i in range(200))
+            self.script(red=(f"RED-INVALID build\nbuild: app.py:3 undefined\n{rows}\nsignature deadbeefdeadbeef\nlog /p/red.log", 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertLess(len(json.dumps(data).encode()), flowy_actions.MAX_RESULT)
+            self.assertEqual(data.get("signature"), "deadbeefdeadbeef")
+
+    def test_red_unjudged_fits_the_result(self):
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        names = [f"p.{i}_" + "\u4e2d" * 130 for i in range(8)]
+        rows = "\n".join(f"row integration {n} unjudged" for n in names)
+        self.script(red=(f"RED-UNJUDGED adopted rows not reported (integration): {' '.join(names)}\n{rows}\nsignature deadbeefdeadbeef\nlog /p/red.log", 3))
+        kind, data = self.result("red")
+        self.assertEqual(kind, "red-unjudged")
+        self.assertEqual(data.get("signature"), "deadbeefdeadbeef")
+        self.assertLess(len(json.dumps(data).encode()), flowy_actions.MAX_RESULT)
+
+    def test_red_exempt(self):
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        self.script(red=("RED-INVALID build\nbuild: app.py:3 undefined", 1))
+        exempt = PLAN.replace("type: feat\n", 'type: feat\nred: none\nred_reason: "refactor: tests already pass"\n')
+        with self.subTest("none with a reason is exempt"):
+            self.plan_file.write_text(exempt)
+            self.assertEqual(self.result("red"), ("red-ok", {}))
+            self.assertEqual(self.calls("red"), [])
+        for label, plan in (("empty reason", exempt.replace('red_reason: "refactor: tests already pass"', "red_reason:")),
+                            ("absent reason", exempt.replace('red_reason: "refactor: tests already pass"\n', "")),
+                            ("None", exempt.replace("red: none", "red: None"))):
+            with self.subTest(label):
+                self.plan_file.write_text(plan)
+                self.assertEqual(self.result("red")[0], "red-invalid")
+                self.assertTrue(self.calls("red"))
+
+    def test_frontmatter_reason_with_punctuation(self):
+        plan = PLAN.replace("type: feat\n", "type: feat\nred: none\nred_reason: \"perf: keep 'a' # and x\"\n")
+        front = flowy_tick_report.frontmatter(plan)
+        self.assertEqual(front["red_reason"], "perf: keep 'a' # and x")
+        self.assertEqual(front["red"], "none")
+
+    def test_red_reports_missing_names(self):
+        self.make_worktree()
+        with self.subTest("a planned test is not in the source"):
+            self.write_sources(TEST_FILE.replace("def test_two", "def other"))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertEqual(data.get("missing"), [TEST_TWO])
+            self.assertEqual(data["reason"], f"missing tests: {TEST_TWO}")
+        self.write_sources()
+        self.fake_scripts()
+        with self.subTest("the script verdict is missing"):
+            out = f"RED-INVALID missing {TEST_ONE}\nmissing {TEST_ONE}\nmissing {TEST_TWO}\nlog /p/red.log"
+            self.script(red=(out, 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertEqual(data.get("missing"), [TEST_ONE, TEST_TWO])
+            self.assertEqual(data["reason"],
+                             f"missing {TEST_ONE} log /p/red.log missing {TEST_ONE} / missing {TEST_TWO}")
+        with self.subTest("another verdict that lists a missing test"):
+            self.script(red=(f"RED-INVALID build\nbuild: app.py:3 undefined\nmissing {TEST_ONE}\nlog /p/red.log", 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertNotIn("missing", data)
+        with self.subTest("one call: missing names and a build row"):
+            self.plan_file.write_text(PLAN.replace(f"{TEST_TWO} | unit", f"{TEST_TWO} | integration"))
+            self.script(red=(f"RED-INVALID missing {TEST_ONE}\nmissing {TEST_ONE}\nrow unit {TEST_ONE} missing\n"
+                             "row integration x build\nsignature abc\nlog /p/red.log", 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertEqual(data.get("missing"), [TEST_ONE])
+            self.assertEqual(len(self.calls("red")), 1)
+
+    def test_red_reports_passing_names(self):
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        with self.subTest("every invalid line is a passes line"):
+            self.script(red=(f"RED-INVALID passes {TEST_ONE}\npasses {TEST_ONE}\npasses {TEST_TWO}\nlog /p/red.log", 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertEqual(data.get("passing"), [TEST_ONE, TEST_TWO])
+            self.assertNotIn("missing", data)
+        with self.subTest("duration and WARN lines are not details"):
+            self.script(red=(f"RED-INVALID passes {TEST_ONE}\npasses {TEST_ONE}\npasses {TEST_TWO}\n"
+                             "duration 0.2s total, 2 tests\nWARN slow total 11.0s (over 10s)\nlog /p/red.log", 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertEqual(data.get("passing"), [TEST_ONE, TEST_TWO])
+        with self.subTest("another verdict: no passing"):
+            self.script(red=(f"RED-INVALID build\nbuild: app.py:3 undefined\npasses {TEST_ONE}\nlog /p/red.log", 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertNotIn("passing", data)
+        with self.subTest("capped at 50 names of 150 characters"):
+            names = [f"{TEST_TWO}_{i:03d}_" + "x" * 200 for i in range(55)]
+            out = "RED-INVALID passes " + names[0] + "\n" + "\n".join(f"passes {n}" for n in names)
+            self.script(red=(out, 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertEqual(len(data.get("passing", [])), 50)
+            self.assertTrue(all(1 <= len(n) <= 150 for n in data.get("passing", [])))
+
+    def test_red_passing_names_fit_the_result_non_ascii(self):
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        names = [f"{TEST_TWO}_{i:03d}_" + "é" * 130 for i in range(50)]
+        out = "RED-INVALID passes " + names[0] + "\n" + "\n".join(f"passes {n}" for n in names)
+        self.script(red=(out, 1))
+        kind, data = self.result("red")
+        self.assertEqual(kind, "red-invalid")
+        self.assertLess(self.result_file.stat().st_size, flowy_actions.MAX_RESULT)
+        self.assertGreater(len(data["passing"]), 0)
+
+    def test_red_truncated_report_has_no_passing(self):
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        out = f"RED-INVALID passes {TEST_ONE}\n" + "\n".join(f"passes {TEST_ONE}_{i}" for i in range(60))
+        self.script(red=(out, 1))
+        kind, data = self.result("red")
+        self.assertEqual(kind, "red-invalid")
+        self.assertNotIn("passing", data)
+
+    def test_long_missing_names_fit_the_result(self):
+        self.make_worktree()
+        self.write_sources()
+        row = next(line for line in PLAN.splitlines() if TEST_TWO in line)
+        for case, fill in (("ascii", "x"), ("non-ascii", "é")):
+            with self.subTest(case):
+                names = [f"{TEST_TWO}_{i:03d}_" + fill * 200 for i in range(200)]
+                self.plan_file.write_text(PLAN.replace(row, "\n".join(row.replace(TEST_TWO, n) for n in names)))
+                kind, data = self.result("red")
+                self.assertEqual(kind, "red-invalid")
+                self.assertLess(self.result_file.stat().st_size, flowy_actions.MAX_RESULT)
+                self.assertEqual(data["missing"], [n[:150] for n in names[:len(data["missing"])]])
+                if case == "ascii":
+                    self.assertEqual(len(data["missing"]), 50)
+                else:
+                    self.assertGreater(len(data["missing"]), 0)
+
+    def test_red_one_call_for_all_kinds(self):
+        other = "tests.test_other.OtherTest.test_two"
+        self.plan_file.write_text(PLAN.replace(f"{TEST_TWO} | unit", f"{other} | integration"))
+        self.make_worktree()
+        self.write_sources()
+        (self.wt / "tests" / "test_other.py").write_text(
+            "import unittest\n\n\nclass OtherTest(unittest.TestCase):\n    def test_two(self):\n        pass\n")
+        self.fake_scripts()
+        self.script(red=("RED-OK", 0))
+        self.assertEqual(self.result("red")[0], "red-ok")
+        calls = self.calls("red")
+        self.assertEqual(len(calls), 1)
+        argv = " ".join(calls[0]["argv"])
+        self.assertNotIn("--kind", calls[0]["argv"])
+        self.assertIn("test_app", argv)
+        self.assertIn("test_other", argv)
+        nojson = ("RED-UNJUDGED no json command", 3)
+        with self.subTest("no json command is red-ok with a logged reason"):
+            self.script(red=nojson)
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-ok")
+            self.assertIn("no json command", data.get("text", ""))
+        with self.subTest("another unjudged reason stays red-unjudged"):
+            self.script(red=("RED-UNJUDGED no packages", 3))
+            self.assertEqual(self.result("red")[0], "red-unjudged")
+
+    def test_red_no_json_without_planned_names_stays_unjudged(self):
+        self.plan_file.write_text(PLAN.replace(TEST_ONE, " ").replace(TEST_TWO, " "))
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        self.script(red=("RED-UNJUDGED no json command", 3))
+        self.assertEqual(self.result("red")[0], "red-unjudged")
+
+    def test_go_names(self):
+        rows = PLAN.replace(TEST_ONE, "internal/foo.TestParse/ok").replace(TEST_TWO, "foo.TestA")
+        self.plan_file.write_text(rows.replace("`tests/test_app.py`", "`internal/foo/foo_test.go`"))
+        self.make_worktree()
+        source = self.wt / "internal" / "foo" / "foo_test.go"
+        source.parent.mkdir(parents=True)
+        source.write_text('func TestParse(t *T) { t.Run("ok", f) }\nfunc TestA(t *T) {}\n')
+        self.fake_scripts()
+        self.script(red=("RED-OK", 0))
+        self.assertEqual(self.result("red")[0], "red-ok")
+        self.assertEqual(self.calls("red")[0]["argv"][-1], "./internal/foo")
+        self.assertNotIn("foo", self.calls("red")[0]["argv"])
+        with self.subTest("the subtest word without its top-level test"):
+            source.write_text("func TestA(t *T) { v, ok := m[k] }\n")
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertIn("TestParse", data["reason"])
+            self.assertNotIn("TestA", data["reason"])
+        with self.subTest("locate keeps Go and Python results"):
+            source.write_text('func TestParse(t *T) { t.Run("ok", f) }\n')
+            step = object.__new__(load_step().Step)
+            step.task, step.plan = {"worktree": str(self.wt)}, self.plan_file.read_text()
+            self.assertEqual(step.locate("internal/foo.TestParse/ok")[0], "./internal/foo")
+            self.assertEqual(step.locate(TEST_ONE)[0], "tests.test_app")
+
+    def test_rust_names_present(self):
+        with self.subTest("module path and integration-style names"):
+            self.rust_setup(
+                ["app/Cargo.toml", "app/src/sessions_page.rs", "app/tests/sessions_page_ui.rs"],
+                ["sessions_page::tests::header_texts", "sessions_page_ui::fresh_start_shows_stored_cost"],
+                {"app/Cargo.toml": self.cargo("app"),
+                 "app/src/sessions_page.rs": "#[cfg(test)]\nmod tests {\n    #[test]\n    fn header_texts() {}\n}\n",
+                 "app/tests/sessions_page_ui.rs": "#[test]\nasync fn fresh_start_shows_stored_cost() {}\n"})
+            self.assertEqual(self.result("red")[0], "red-ok")
+            argv = self.calls("red")[0]["argv"]
+            self.assertEqual(argv[-1], "app")
+            self.assertEqual(argv.count("app"), 1)
+        with self.subTest("the module path need not match the file"):
+            self.rust_setup(["app/Cargo.toml", "app/src/a.rs", "app/src/b.rs"], ["a::tests::t"],
+                            {"app/Cargo.toml": self.cargo("app"), "app/src/a.rs": "fn other() {}\n",
+                             "app/src/b.rs": "#[test]\nfn t() {}\n"})
+            self.assertEqual(self.result("red")[0], "red-ok")
+            self.assertEqual(len(self.calls("red")), 1)
+        with self.subTest("quotes and urls before the fn"):
+            self.rust_setup(["app/Cargo.toml", "app/src/a.rs"], ["a::tests::t"],
+                            {"app/Cargo.toml": self.cargo("app"),
+                             "app/src/a.rs": "let q = '\"';\nlet u = \"http://x\";\n#[test]\nfn t() {}\n"})
+            self.assertEqual(self.result("red")[0], "red-ok")
+        with self.subTest("the crate that defines the test"):
+            self.rust_setup(["crates/core/Cargo.toml", "crates/core/src/lib.rs", "crates/ui/Cargo.toml",
+                             "crates/ui/src/lib.rs"], ["ui::tests::t"],
+                            {"crates/core/Cargo.toml": self.cargo("core"), "crates/core/src/lib.rs": "fn x() {}\n",
+                             "crates/ui/Cargo.toml": self.cargo("ui"), "crates/ui/src/lib.rs": "#[test]\nfn t() {}\n"})
+            self.assertEqual(self.result("red")[0], "red-ok")
+            self.assertEqual(self.calls("red")[0]["argv"][-1], "ui")
+
+    def test_rust_names_missing(self):
+        name = "sessions_page::tests::header_texts"
+        cases = {
+            "only outside Files": {"app/src/other.rs": "fn header_texts() {}\n"},
+            "line comment": {"app/src/sessions_page.rs": "// fn header_texts() {}\n"},
+            "block comment": {"app/src/sessions_page.rs": "/* fn header_texts */\nfn x() {}\n"},
+            "string": {"app/src/sessions_page.rs": 'let s = "fn header_texts";\n'},
+            "not a fn": {"app/src/sessions_page.rs": "let header_texts = 1;\n"},
+            "longer identifier": {"app/src/sessions_page.rs": "fn header_texts_more() {}\n"},
+        }
+        for label, sources in cases.items():
+            with self.subTest(label):
+                self.rust_setup(["app/Cargo.toml", "app/src/sessions_page.rs"], [name],
+                                {"app/Cargo.toml": self.cargo("app"), **sources})
+                kind, data = self.result("red")
+                self.assertEqual(kind, "red-invalid")
+                self.assertEqual(data["missing"], [name])
+                self.assertEqual(self.calls("red"), [])
+        with self.subTest("bare name in an .rs row"):
+            self.rust_setup(["app/Cargo.toml", "app/src/a.rs"], ["header_texts"],
+                            {"app/Cargo.toml": self.cargo("app"), "app/src/a.rs": "fn header_texts() {}\n"})
+            self.assertEqual(self.result("red")[0], "red-ok")
+        with self.subTest("bare name only in a .py row while an .rs row exists"):
+            self.rust_setup(["app/Cargo.toml", "app/src/a.rs", "src/app.py"], ["header_texts"],
+                            {"app/Cargo.toml": self.cargo("app"), "app/src/a.rs": "fn x() {}\n",
+                             "src/app.py": "def header_texts():\n    pass\n"})
+            kind, data = self.result("red")
+            self.assertEqual((kind, data.get("missing")), ("red-invalid", ["header_texts"]))
+        with self.subTest("bare name in a Python plan"):
+            self.plan_file.write_text(PLAN.replace(TEST_ONE, "test_one"))
+            self.write_sources()
+            self.fake_scripts()
+            self.script(red=("RED-OK", 0))
+            self.assertEqual(self.result("red")[0], "red-ok")
+
+    def test_rust_crate_package(self):
+        with self.subTest("the final gate finds the fn"):
+            files = ["src/app.py", "tests/test_app.py", "app/Cargo.toml", "app/src/a.rs"]
+            plan = self.rust_plan(files, [TEST_ONE, TEST_TWO, "a::tests::t"]).replace(
+                "| AC-1 | a::tests::t |", "| AC-2 | a::tests::t |")
+            self.final_setup(plan=plan)
+            (self.wt / "app/src").mkdir(parents=True)
+            (self.wt / "app/Cargo.toml").write_text(self.cargo("app"))
+            (self.wt / "app/src/a.rs").write_text("#[test]\nfn t() {}\n")
+            self.commit_sources()
+            (self.task / "result.md").write_text(
+                f"## ACs\n| AC-1 | {TEST_ONE} |\n| AC-1 | {TEST_TWO} |\n| AC-2 | a::tests::t |\n")
+            self.assertEqual(self.result("final"), ("final-checked", {"ok": True}))
+            (self.wt / "app/src/a.rs").write_text("// fn t() {}\n")
+            self.commit_sources()
+            kind, data = self.result("final")
+            self.assertEqual((kind, data.get("cause")), ("blocked", "metadata"))
+            self.assertIn("AC-2", data["text"])
+        with self.subTest("the name of the nearest Cargo.toml"):
+            self.rust_setup(["app/Cargo.toml", "app/src/a.rs"], ["a::tests::t"],
+                            {"app/Cargo.toml": self.cargo("my-app"), "app/src/a.rs": "fn t() {}\n"})
+            self.assertEqual(self.result("red")[0], "red-ok")
+            self.assertEqual(self.calls("red")[0]["argv"][-1], "my-app")
+        with self.subTest("no Cargo.toml: no empty package"):
+            self.rust_setup(["app/src/a.rs"], ["a::tests::t"], {"app/src/a.rs": "fn t() {}\n"})
+            self.script(red=("RED-UNJUDGED no packages", 3))
+            self.assertEqual(self.result("red")[0], "red-unjudged")
+            self.assertNotIn("", self.calls("red")[0]["argv"])
+        with self.subTest("two crates expand to -p a -p b"):
+            self.rust_setup(["alpha/Cargo.toml", "alpha/src/a.rs", "beta/Cargo.toml", "beta/src/b.rs"],
+                            ["a::tests::t", "b::tests::u"],
+                            {"alpha/Cargo.toml": self.cargo("alpha"), "alpha/src/a.rs": "fn t() {}\n",
+                             "beta/Cargo.toml": self.cargo("beta"), "beta/src/b.rs": "fn u() {}\n"})
+            self.assertEqual(self.result("red")[0], "red-ok")
+            self.assertEqual(self.calls("red")[0]["argv"][-3:], ["alpha", "-p", "beta"])
+        with self.subTest("a test without a crate leaves the kind unjudged"):
+            self.rust_setup(["alpha/Cargo.toml", "alpha/src/a.rs", "loose/b.rs"],
+                            ["a::tests::t", "b::tests::u"],
+                            {"alpha/Cargo.toml": self.cargo("alpha"), "alpha/src/a.rs": "fn t() {}\n",
+                             "loose/b.rs": "fn u() {}\n"})
+            self.assertEqual(self.result("red")[0], "red-unjudged")
+        with self.subTest("a manifest with a non-table package is skipped"):
+            self.rust_setup(["app/src/a.rs"], ["a::tests::t"],
+                            {"app/Cargo.toml": 'package = "alpha"\n', "app/src/a.rs": "fn t() {}\n"})
+            self.script(red=("RED-UNJUDGED no packages", 3))
+            self.assertEqual(self.result("red")[0], "red-unjudged")
+
+    def test_python_presence_needs_the_class(self):
+        self.make_worktree()
+        self.write_sources(TEST_FILE.replace("    def test_two", "    def other(self):\n        pass  # test_two\n\n\n"
+                                             "class Other(unittest.TestCase):\n    def test_two"))
+        kind, data = self.result("red")
+        self.assertEqual(kind, "red-invalid")
+        self.assertIn("test_two", data["reason"])
+        self.assertNotIn("test_one", data["reason"])
+
+    def test_generate_when_and_failure(self):
+        self.write_config(extra_steps=[
+            "    - {name: match, run: 'true', when: 'src/*.py'}",
+            "    - {name: other, run: 'true', when: 'docs/*'}",
+            "    - {name: pkgsonly, pkgs: 'x {pkgs}', when: 'src/*'}",
+            "    - {name: pkgsother, pkgs: 'x {pkgs}', when: 'docs/*'}"])
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        passed = ("PASS: x (1s)", 0)
+        self.script(run_match=passed, run_pkgsonly=passed)
+        self.assertEqual(self.result("generate")[0], "generated")
+        calls = [json.loads(l) for l in self.lines("calls.log")]
+        self.assertEqual([c["argv"] for c in calls], [["match"], ["pkgsonly", "./src"]])
+        self.script(run_match=("FAIL: match (exit 1, 1s) full log: /p/x.log\nboom", 1))
+        kind, data = self.result("generate")
+        self.assertEqual(kind, "step-failed")
+        self.assertIn("boom", data["text"])
+
+    def test_ci_waits_for_a_stable_set(self):
+        module = load_step()
+        fast, slow = check_entry("dco", "pass"), check_entry("unit-job", "pass")
+        with mock.patch.dict(os.environ, {"FLOWY_CI_INTERVAL": "0"}):
+            (kind, _), polls = self.ci_step(module, [fast], [fast, slow], [fast, slow])
+        self.assertEqual((kind, polls), ("ci-passed", 3))
+
+    def test_ci_without_checks_blocks_after_the_limit(self):
+        module = load_step()
+        now = [1000.0]
+        clock = types.SimpleNamespace(monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+        with mock.patch.object(module, "time", clock), mock.patch.dict(os.environ, {"FLOWY_CI_INTERVAL": "60"}):
+            (kind, data), polls = self.ci_step(module, [])
+        self.assertEqual((kind, data["cause"]), ("blocked", "metadata"))
+        self.assertEqual(polls, module.NO_CHECKS_LIMIT // 60 + 1)
+
+    def test_ci_old_failure_is_rerun_not_reported(self):
+        lint = lambda bucket, link: [check_entry("lint-job", bucket, link)]
+        case = self.ci_run(lint("fail", OLD_LINK), lint("pending", NEW_LINK), lint("pass", NEW_LINK),
+                           events=[reported(HEAD, OLD_LINK)])
+        kind, data = case.result
+        self.assertEqual(kind, "ci-passed", data)
+        self.assertEqual(case.reruns, [["run", "rerun", "123", "--failed"]])
+        self.assertEqual((data.get("head"), data.get("rerun_runs")), (HEAD, ["123"]))
+        self.assertEqual((case.record or {}).get("runs"), ["123"])
+        self.assertEqual((case.record or {}).get("attempt"), 1)
+
+    def test_ci_used_rerun_blocks(self):
+        fail = [check_entry("lint-job", "fail", NEW_LINK)]
+        events = [reported(HEAD, OLD_LINK), reported(HEAD, NEW_LINK)]
+        case = self.ci_run(fail, events=events, record=rerun_record())
+        kind, data = case.result
+        self.assertEqual((kind, data.get("cause")), ("blocked", "metadata"), data)
+        self.assertIn(HEAD[:7], data.get("text") or "")
+        self.assertEqual(case.reruns, [])
+        with self.subTest("a record of an older attempt is ignored"):
+            case = self.ci_run([check_entry("lint-job", "fail", OLD_LINK)], [check_entry("lint-job", "pass", NEW_LINK)],
+                               events=[reported(HEAD, OLD_LINK)], record=rerun_record(attempt=0), attempt=1)
+            self.assertEqual(case.result[0], "ci-passed", case.result)
+            self.assertEqual(case.reruns, [["run", "rerun", "123", "--failed"]])
+
+    def test_ci_failed_rerun_reports_new_log(self):
+        case = self.ci_run([check_entry("lint-job", "fail", OLD_LINK)], [check_entry("lint-job", "fail", NEW_LINK)],
+                           events=[reported(HEAD, OLD_LINK)])
+        kind, data = case.result
+        self.assertEqual(kind, "ci-failed", data)
+        self.assertIn("NEWLOG", data.get("text") or "")
+        self.assertEqual(data.get("links"), [ci_key(NEW_LINK)])
+        self.assertEqual((data.get("head"), data.get("rerun_runs")), (HEAD, ["123"]))
+        self.assertEqual(len(case.reruns), 1)
+
+    def test_ci_new_head(self):
+        old = [check_entry("lint-job", "fail", OLD_LINK)]
+        with self.subTest("stale Actions checks are waited out"):
+            case = self.ci_run(old, [check_entry("lint-job", "pass", NEW_LINK)],
+                               events=[reported(OTHER_HEAD, OLD_LINK)])
+            self.assertEqual(case.result[0], "ci-passed", case.result)
+            self.assertEqual(case.reruns, [])
+        with self.subTest("an external check with the same URL is reported"):
+            case = self.ci_run([check_entry("ext", "fail", EXTERNAL_LINK)], events=[reported(OTHER_HEAD, EXTERNAL_LINK)])
+            kind, data = case.result
+            self.assertEqual(kind, "ci-failed", data)
+            self.assertEqual((data.get("head"), data.get("links")), (HEAD, [ci_key(EXTERNAL_LINK)]))
+            self.assertEqual(case.reruns, [])
+        with self.subTest("no recorded ci-failed"):
+            case = self.ci_run(old)
+            self.assertEqual(case.result[0], "ci-failed", case.result)
+            self.assertEqual(case.reruns, [])
+        with self.subTest("a failure of another attempt does not count"):
+            case = self.ci_run(old, events=[reported(HEAD, OLD_LINK, attempt=0)], attempt=1)
+            self.assertEqual(case.result[0], "ci-failed", case.result)
+            self.assertEqual(case.reruns, [])
+
+    def test_ci_pending_rerun_waits_then_blocks(self):
+        old = [check_entry("lint-job", "fail", OLD_LINK)]
+        case = self.ci_run(old, events=[reported(HEAD, OLD_LINK)], record=rerun_record(), clock=True)
+        kind, data = case.result
+        self.assertEqual((kind, data.get("cause")), ("blocked", "metadata"), data)
+        self.assertEqual(case.reruns, [])
+        self.assertGreaterEqual(case.polls, load_step().NO_CHECKS_LIMIT // 60)
+        self.assertEqual(data.get("rerun_runs"), ["123"])
+
+    def test_ci_rerun_impossible_blocks(self):
+        ext = [check_entry("ext", "fail", EXTERNAL_LINK)]
+        old = [check_entry("lint-job", "fail", OLD_LINK)]
+        events = [reported(HEAD, OLD_LINK)]
+        with self.subTest("an external check on the same head"):
+            case = self.ci_run(ext, events=[reported(HEAD, EXTERNAL_LINK)])
+            kind, data = case.result
+            self.assertEqual((kind, data.get("cause")), ("blocked", "metadata"), data)
+            self.assertTrue(data.get("text"))
+            self.assertEqual(case.reruns, [])
+        with self.subTest("gh run rerun exits non-zero"):
+            failing = lambda: types.SimpleNamespace(returncode=1, stdout="", stderr="HTTP 403 needs actions write")
+            case = self.ci_run(old, events=events, rerun=failing)
+            kind, data = case.result
+            self.assertEqual((kind, data.get("cause")), ("blocked", "metadata"), data)
+            self.assertIn("403", data.get("text") or "")
+            self.assertIn("403", (case.record or {}).get("error") or "")
+        with self.subTest("gh run rerun raises"):
+            def broken():
+                raise flowy_github.GitHubError("no token for the workspace")
+            case = self.ci_run(old, events=events, rerun=broken)
+            kind, data = case.result
+            self.assertEqual((kind, data.get("cause")), ("blocked", "metadata"), data)
+            self.assertIn("no token", data.get("text") or "")
+            self.assertIn("no token", (case.record or {}).get("error") or "")
+
+    def test_ci_failed_keys_are_bounded(self):
+        checks = [check_entry(f"job-{i}", "fail", f"https://ci.example.com/{i}/" + "x" * 2500) for i in range(300)]
+        case = self.ci_run(checks)
+        kind, data = case.result
+        self.assertEqual(kind, "ci-failed", data)
+        expected = sorted({ci_key(c["link"]) for c in checks})[:200]
+        self.assertEqual(data.get("links"), expected)
+        self.assertTrue(all(re.fullmatch(r"[0-9a-f]{12}", k) for k in data.get("links") or []))
+        self.assertLess(len(json.dumps(data)), 16000)
+        event = reported(HEAD)
+        event["data"]["links"] = data.get("links")
+        again = self.ci_run(checks, events=[event])
+        self.assertEqual(again.result[0], "blocked", again.result)
+        self.assertEqual(again.reruns, [])
+
+    def test_ci_rerun_review_findings(self):
+        other = lambda bucket="pass": check_entry("dco", bucket, "https://github.com/o/r/actions/runs/999/job/1")
+        lint = lambda bucket, link: check_entry("lint-job", bucket, link)
+        rec = rerun_record()
+        with self.subTest("a passing set without a new attempt is not accepted"):
+            case = self.ci_run([other()], clock=True, events=[reported(HEAD, OLD_LINK)], record=rec)
+            self.assertEqual(case.result[0], "blocked", case.result)
+            self.assertEqual(case.result[1].get("rerun_runs"), ["123"])
+        with self.subTest("an unrelated pending check does not move the deadline"):
+            case = self.ci_run([other("pending"), lint("fail", OLD_LINK)], clock=True,
+                               events=[reported(HEAD, OLD_LINK)], record=rec)
+            self.assertEqual(case.result[0], "blocked", case.result)
+            self.assertLessEqual(case.polls, 12)
+        with self.subTest("no checks after a rerun keep the rerun data"):
+            case = self.ci_run([], clock=True, events=[reported(HEAD, OLD_LINK)], record=rec)
+            self.assertEqual((case.result[0], case.result[1].get("head"), case.result[1].get("rerun_runs")),
+                             ("blocked", HEAD, ["123"]))
+        with self.subTest("a details URL that is not a GitHub Actions run is not rerun"):
+            url = "https://ci.example.org/actions/runs/123/job/456"
+            case = self.ci_run([lint("fail", url)], events=[reported(HEAD, url)])
+            self.assertEqual(case.result[0], "blocked", case.result)
+            self.assertEqual(case.reruns, [])
+        with self.subTest("a stale job of an earlier commit is not reported with a fresh one"):
+            fresh = check_entry("unit-job", "fail", "https://github.com/o/r/actions/runs/124/job/5")
+            case = self.ci_run([lint("fail", OLD_LINK), fresh], events=[reported(OTHER_HEAD, OLD_LINK)])
+            kind, data = case.result
+            self.assertEqual(kind, "ci-failed", data)
+            self.assertEqual(data["links"], [ci_key(fresh["link"])])
+            self.assertEqual(case.reruns, [])
+        with self.subTest("a partial failure lists only the runs requested"):
+            links = [f"https://github.com/o/r/actions/runs/{n}/job/1" for n in (1, 2, 3)]
+            fail = [check_entry(f"j{n}", "fail", l) for n, l in enumerate(links)]
+            bad = lambda: types.SimpleNamespace(returncode=1, stdout="", stderr="nope")
+            case = self.ci_run(fail, events=[reported(HEAD, *links)], rerun=bad)
+            self.assertEqual(case.result[0], "blocked", case.result)
+            self.assertNotIn("rerun_runs", case.result[1])
+            self.assertEqual(len(case.reruns), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
