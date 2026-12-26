@@ -431,6 +431,8 @@ Test count budget: an open task plan with more rows in "Tests first" than `limit
 
 Cost column: the "Tests first" table may end with a `Cost` column (`unit`, `integration` or `ui`; found by its header name, case and backticks ignored; the Kind column is read as before). An unknown or empty cost is `FAIL task <n>: 'Tests first' row <#> (<test>) has Cost '<x>'; only unit, integration or ui is allowed`. More than `limits.slow_tests_per_task` (int, default 2) rows of cost `ui` or `integration` together is `FAIL task <n>: <count> ui/integration tests in 'Tests first' (limits.slow_tests_per_task <limit>); write cheaper tests or add a 'Test budget reason:' line`; a valid `Test budget reason:` line turns it into a WARN, as for the count budget. A plan without a Cost column only gets `WARN task <n>: 'Tests first' has no Cost column ...`; the slow-test budget is not checked.
 
+AC map: `WARN task <n>: 'Tests first' row <#> (<test>) names no AC` for a row without an AC id, and `WARN task <n>: <AC> has <count> tests in 'Tests first' (more than 2)` for an AC with more than 2 rows; both only warn and never change the exit code.
+
 A workspace adds its own rules in `<ws>/flowy.yaml` (the feature folder is `<ws>/features/<feature>`):
 
 | Key | Meaning |
