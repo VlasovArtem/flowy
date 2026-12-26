@@ -39,7 +39,8 @@ git log --oneline $(git describe --tags --abbrev=0)..HEAD
 Run the test suite (including `tests/test_docs.py`, which checks that `VERSION` matches the newest `CHANGELOG.md` entry and that `### Upgrade` is present):
 
 ```sh
-tests/run-parallel
+tests/run-parallel --suite unit
+tests/run-parallel --suite integration
 ```
 
 Plain `python3 -m unittest discover -s tests -t .` still works, but it is slower and can exit 0 with skipped tests, so release verification needs `tests/run-parallel` (skip-free).
@@ -49,23 +50,29 @@ Plain `python3 -m unittest discover -s tests -t .` still works, but it is slower
 One-time setup of the shared virtualenv, used by every checkout and worktree through its absolute interpreter (Python 3.11+):
 
 ```sh
-python3 -m venv /Users/avlasov/git/flowy/.venv
-/Users/avlasov/git/flowy/.venv/bin/python -m pip install textual
+python3 -m venv /Users/avlasov/.local/share/flowy/flowy-ws/venv
+/Users/avlasov/.local/share/flowy/flowy-ws/venv/bin/python -m pip install textual
 ```
 
 Install Textual (and any other package the tests import): without it the board tests skip, and a skip fails the suite.
 
-These mirror `commands.unit` (full), `commands.pkgs` (focused) and `commands.test_one` (single) in the separately tracked workspace `flowy.yaml`:
+These mirror `commands.unit` and `commands.integration` (full), their `pkgs` entries (focused) and `commands.test_one` (single) in the separately tracked workspace `flowy.yaml`:
 
 ```sh
-# Full unit suite, one process per file, slow files first
-/Users/avlasov/git/flowy/.venv/bin/python tests/run-parallel
+# Full unit suite
+/Users/avlasov/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --suite unit
+
+# Full integration suite
+/Users/avlasov/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --suite integration
+
+# Complete inventory, equivalent to both suites together
+/Users/avlasov/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --all
 
 # Focused: a package or module
-/Users/avlasov/git/flowy/.venv/bin/python -m unittest tests.test_run_parallel
+/Users/avlasov/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --suite integration tests.test_run_parallel
 
 # Single test
-/Users/avlasov/git/flowy/.venv/bin/python -m unittest tests.test_run_parallel.RunParallelTest.test_all_ok
+/Users/avlasov/.local/share/flowy/flowy-ws/venv/bin/python -m unittest tests.test_run_parallel.RunParallelTest.test_all_ok
 ```
 
 ## 5. Commit, push, and tag
