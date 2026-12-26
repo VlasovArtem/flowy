@@ -4,6 +4,7 @@ Status: Accepted
 Date: 2026-12-10
 Feature: 166_ci-test-suite
 Supersedes: - | Superseded by: -
+Amended by: 0056 (the integration suite runs as four partitions on separate runners; one `ci` job is the check)
 
 ## Context
 The test suite ran only when someone ran it locally (#166). The suite needs `zsh` and mikefarah `yq`;

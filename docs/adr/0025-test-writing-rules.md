@@ -4,6 +4,7 @@ Status: Accepted
 Date: 2026-12-16
 Feature: 220
 Supersedes: - | Superseded by: -
+Amended by: 0056 (separate CI jobs for integration partitions)
 
 ## Context
 The suite (about 1000 stdlib unittest tests) took about 590 s serially and 340-415 s in CI under a 15-minute

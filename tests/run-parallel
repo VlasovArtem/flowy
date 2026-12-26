@@ -658,6 +658,60 @@ BUDGET_OVERRIDES = {  # stem -> seconds, for a file that cannot be sharded under
     "test_board_activation": 153.0,  # 102 s unsharded in the task 12 validate run; sharding follow-up
 }
 
+# CI splits a suite over runners with --partition I/N (ADR 0025). Seconds a file takes in total (summed over its
+# shards), measured on a dev machine in one integration run; the unit cost is the file's cost over its shard count.
+# Only the heavy files are listed: every other file, new ones included, costs DEFAULT_COST. A stale or missing
+# entry only makes the split less even; each unit always lands in exactly one partition.
+COSTS = {
+    "test_board_screens": 324, "test_board_actions": 238, "test_flowy_cleanup": 161, "test_board_shortcuts": 158,
+    "test_flowy_tick": 115, "test_board_phone": 99, "test_flowy_task_step": 98, "test_board_cleanup": 95,
+    "test_flowy_action": 69, "test_board_tick_queue": 69, "test_flowy_action_recover": 67,
+    "test_flowy_feature_branch": 64, "test_board_footer": 62, "test_board_activation": 62,
+    "test_flowy_pr_round": 61, "test_board_poll": 60, "test_board_start": 58, "test_flowy_task_commit": 50,
+    "test_flowy_tick_schedule": 47, "test_flowy_ship_gate": 44, "test_flowy_pr_read": 42, "test_flowy_task_gate": 40,
+    "test_flowy_tick_sessions_close": 39, "test_flowy_action_session": 37, "test_flowy_action_session_close": 37,
+    "test_flowy_ship_link": 35, "test_flowy_tick_requests": 35, "test_flowy_feature_pr": 31,
+    "test_flowy_tick_sessions": 31, "test_board_tick_start": 31, "test_flowy_evidence": 30, "test_flowy_pr_trust": 30,
+    "test_flowy_task_worktree": 30, "test_flowy_tick_step": 28, "test_flowy_resume": 27, "test_flowy_github": 27,
+    "test_flowy_report": 24, "test_flowy_setup": 24, "test_flowy_action_fifo": 23, "test_flowy_spawn": 23,
+    "test_flowy_events": 21, "test_flowy_task_clear_worktree": 20, "test_flowy_claim": 19, "test_flowy_state": 19,
+}
+DEFAULT_COST = 5.0
+
+
+def unit_cost(unit):
+    stem, _, shards = unit
+    return COSTS.get(stem, DEFAULT_COST) / shards
+
+
+def suite_units(files, suite, selected):
+    """Every process the run starts, as (stem, shard k, shard count n), in submission order."""
+    return [(f.stem, k, n) for f in files
+            for n in (suite_shard_count(f.stem, suite, selected.get(f.stem, ())),) for k in range(1, n + 1)]
+
+
+def partition_units(units, index, parts):
+    """Partition `index` (1-based) of `parts`: greedy, heaviest unit first onto the lightest partition.
+    Depends only on the set of units, so every runner computes the same split; each unit lands in exactly one."""
+    loads = [0.0] * parts
+    mine = []
+    for unit in sorted(units, key=lambda u: (-unit_cost(u), u)):
+        lightest = loads.index(min(loads))
+        loads[lightest] += unit_cost(unit)
+        if lightest == index - 1:
+            mine.append(unit)
+    return mine
+
+
+def parse_partition(text):
+    try:
+        index, parts = map(int, text.split("/"))
+    except ValueError:
+        raise argparse.ArgumentTypeError("must look like I/N, for example 2/4")
+    if not 1 <= index <= parts:
+        raise argparse.ArgumentTypeError("must look like I/N with 1 <= I <= N")
+    return index, parts
+
 lock = threading.Lock()
 live = {}  # pid -> Popen
 stopping = False
@@ -896,6 +950,8 @@ def main():
     parser.add_argument("--shard", help=argparse.SUPPRESS)
     parser.add_argument("--only", action="append", default=[], help=argparse.SUPPRESS)
     parser.add_argument("--suite", choices=sorted(SUITES), help="run one explicit unit or integration suite")
+    parser.add_argument("--partition", type=parse_partition, metavar="I/N",
+                        help="run only partition I of N of the selected processes, balanced by COSTS (ADR 0025)")
     parser.add_argument("--all", action="store_true", help="run all discovered test files (the default)")
     parser.add_argument("--tests-dir", default=str(Path(__file__).resolve().parent))
     parser.add_argument("--log-dir", default=None)
@@ -945,13 +1001,19 @@ def main():
                 selected[f.stem] = suite_case_keys(module, args.suite, tests_dir)
         except ValueError as exc:
             parser.error(str(exc))
+    units = suite_units(files, args.suite, selected)
+    if args.partition:
+        units = partition_units(units, *args.partition)
+        if not units:
+            parser.error("partition %d/%d has no test files" % args.partition)
+        print("partition %d/%d: %d processes, about %.0f s of tests" % (
+            *args.partition, len(units), sum(unit_cost(u) for u in units)), flush=True)
     with ThreadPoolExecutor(max_workers=args.j) as pool:
         futures = [
             pool.submit(run_one, "%s.%s" % (tests_dir.name, stem), str(tests_dir.parent),
                         log_dir / (stem + (".%d" % k if n > 1 else "") + ".log"), args.timeout,
                         "%d/%d" % (k, n) if n > 1 else None, selected.get(stem, ()), unit_guard_dir)
-            for stem, n in ((f.stem, suite_shard_count(f.stem, args.suite, selected.get(f.stem, ())))
-                            for f in files) for k in range(1, n + 1)
+            for stem, k, n in units
         ]
         for future in as_completed(futures):
             module, result, seconds, log_path = future.result()

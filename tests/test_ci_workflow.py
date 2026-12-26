@@ -26,13 +26,13 @@ class CiWorkflowTest(unittest.TestCase):
             r = subprocess.run(["yq", "-o=json", ".", str(WORKFLOW)], capture_output=True, text=True, check=True)
             cls.wf = json.loads(r.stdout)
 
-    def job(self):
-        job = self.wf.get("jobs", {}).get("test")
-        self.assertIsNotNone(job, "the workflow has no job `test`")
+    def job(self, name="test"):
+        job = self.wf.get("jobs", {}).get(name)
+        self.assertIsNotNone(job, "the workflow has no job `%s`" % name)
         return job
 
-    def step(self, name):
-        for step in self.job().get("steps", []):
+    def step(self, name, job="test"):
+        for step in self.job(job).get("steps", []):
             if step.get("name") == name:
                 return step
         self.fail(f"the job `test` has no step named {name!r}")
@@ -67,12 +67,45 @@ class CiWorkflowTest(unittest.TestCase):
 
     def test_runner_and_both_blocking_test_commands(self):
         self.assertEqual(self.job().get("runs-on"), "ubuntu-24.04")
-        for name, command in (("Unit tests", "tests/run-parallel --suite unit"),
-                              ("Integration tests", "tests/run-parallel --suite integration")):
+        self.assertEqual(self.job("integration").get("runs-on"), "ubuntu-24.04")
+        for name, job, command in (("Unit tests", "test", "tests/run-parallel --suite unit"),
+                                   ("Integration tests", "integration",
+                                    "tests/run-parallel --suite integration --partition ${{ matrix.partition }}/4")):
             with self.subTest(step=name):
-                step = self.step(name)
+                step = self.step(name, job)
                 self.assertEqual(step.get("run", "").strip(), command)
                 self.assertEqual(step.get("shell"), "bash")
+        names = [st.get("name") for st in self.job().get("steps", [])]
+        self.assertNotIn("Integration tests", names)
+
+    def test_integration_runs_as_four_partitions_that_cover_the_suite(self):
+        job = self.job("integration")
+        self.assertEqual(job["strategy"]["matrix"]["partition"], [1, 2, 3, 4])
+        self.assertIs(job["strategy"]["fail-fast"], False)
+        run = self.step("Integration tests", "integration")["run"]
+        self.assertIn("--partition ${{ matrix.partition }}/4", run)
+        self.assertEqual(run.count("--suite"), 1)
+        for name in ("Install", "Tools"):
+            self.assertEqual(self.step(name, "integration").get("run"), self.step(name).get("run"))
+        for name in ("Lint", "Syntax check", "Unit tests"):
+            self.assertNotIn(name, [st.get("name") for st in job["steps"]])
+        for name in ("Lint", "Syntax check", "Unit tests"):
+            self.step(name)
+
+    def test_one_check_fails_when_any_job_fails(self):
+        job = self.job("ci")
+        self.assertEqual(sorted(job["needs"]), ["integration", "test"])
+        self.assertIn("always()", job["if"])
+        script = job["steps"][0]["run"]
+        for results, code in (("success success success success success", 0),
+                              ("success failure success success success", 1),
+                              ("success cancelled success success success", 1),
+                              ("skipped success success success success", 1)):
+            with self.subTest(results=results):
+                env = {"PATH": os.environ["PATH"], "RESULTS": results}
+                r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+                                   env=env, capture_output=True, text=True)
+                self.assertEqual(r.returncode, code, r.stdout + r.stderr)
 
     def test_all_tests_job_is_scheduled_and_non_blocking(self):
         self.assertEqual(self.job().get("timeout-minutes"), 20)
@@ -102,7 +135,7 @@ class CiWorkflowTest(unittest.TestCase):
 
     def test_both_suite_steps_run_in_bash_and_can_fail(self):
         self.assertEqual(self.step("Unit tests").get("shell"), "bash")
-        self.assertEqual(self.step("Integration tests").get("shell"), "bash")
+        self.assertEqual(self.step("Integration tests", "integration").get("shell"), "bash")
         for name, job in self.wf["jobs"].items():
             if name != "all-tests":  # the scheduled --all job is non-blocking by design (AC-3)
                 self.assertNotIn("continue-on-error", job, name)
@@ -115,9 +148,10 @@ class CiWorkflowTest(unittest.TestCase):
         for name, job in self.wf["jobs"].items():
             self.assertNotIn("permissions", job, name)
         self.assertNotIn("secrets.", self.raw)
-        checkouts = [s for s in self.job().get("steps", []) if s.get("uses", "").startswith("actions/checkout@")]
-        self.assertEqual(len(checkouts), 1)
-        self.assertIs(checkouts[0].get("with", {}).get("persist-credentials"), False)
+        for job in ("test", "integration"):
+            checkouts = [s for s in self.job(job).get("steps", []) if s.get("uses", "").startswith("actions/checkout@")]
+            self.assertEqual(len(checkouts), 1, job)
+            self.assertIs(checkouts[0].get("with", {}).get("persist-credentials"), False)
 
     def test_lint_and_syntax_steps(self):
         lint = self.step("Lint").get("run", "")
