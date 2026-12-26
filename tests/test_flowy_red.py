@@ -63,6 +63,82 @@ class RedVerdictTest(unittest.TestCase):
         self.assertEqual(result, "RED-INVALID build")
         self.assertIn("undefined: Foo", details)
 
+    # AC-1a
+    def test_build_failure_marks_adopted_rows(self):
+        importpath = f"{PKG} [{PKG}.test]"
+        lines = [
+            json.dumps({"ImportPath": importpath, "Action": "build-output", "Output": "foo_test.go:5:2: undefined: Foo\n"}),
+            json.dumps({"ImportPath": importpath, "Action": "build-fail"}),
+            ev("fail", FailedBuild=importpath),
+        ]
+        events = flowy_red.parse_events(stream(*lines))
+        planned = ["foo.TestA", "foo.TestB"]
+        kinds = {"foo.TestA": "unit", "foo.TestB": "integration"}
+        result, details = flowy_red.verdict(planned, events, 2, adopted={"foo.TestB"}, kinds=kinds)
+        self.assertEqual(result, "RED-INVALID build")
+        self.assertIn("row unit foo.TestA build", details)
+        self.assertIn("row integration foo.TestB build", details)
+        self.assertEqual(len([l for l in details if l.startswith("row ")]), 2)
+        rows = [tuple(l.split(" ", 3)[1:]) for l in details if l.startswith("row ")]
+        build_text = "\n".join(l for l in details if l.startswith("build: "))
+        sig = flowy_red.signature(rows, build_text)
+        self.assertRegex(sig, r"^[0-9a-f]{16}$")
+        self.assertEqual(sig, flowy_red.signature(list(reversed(rows)), build_text))
+
+    # review: an unplanned failing test stays a regress in a shared run
+    def test_unplanned_failure_is_regress_in_shared_run(self):
+        events = flowy_red.parse_events(stream(*failing("TestA"), *failing("TestB"), *failing("TestOld")))
+        planned = ["foo.TestA", "foo.TestB"]
+        kinds = {"foo.TestA": "unit", "foo.TestB": "integration"}
+        result, _ = flowy_red.verdict(planned, events, 1, adopted={"foo.TestB"}, kinds=kinds)
+        self.assertEqual(result, f"RED-INVALID regress {PKG}.TestOld")
+
+    # review: a failure of another kind's row explains the exit and does not hide this run's violations
+    def test_ignored_failure_counts_for_exit(self):
+        events = flowy_red.parse_events(stream(*passing("TestA"), *failing("TestI")))
+        result, details = flowy_red.verdict(["foo.TestA"], events, 1, ignore=["foo.TestI"])
+        self.assertEqual(result, "RED-INVALID passes foo.TestA")
+        events = flowy_red.parse_events(stream(*failing("TestI")))
+        result, _ = flowy_red.verdict(["foo.TestA"], events, 1, ignore=["foo.TestI"])
+        self.assertEqual(result, "RED-INVALID missing foo.TestA")
+
+    # review: a package panic before any test errors every row of the shared plan
+    def test_pre_test_panic_errors_adopted_rows(self):
+        events = flowy_red.parse_events(stream(ev("output", package=PKG, Output="panic: setup died\n"), ev("fail", package=PKG)))
+        planned = ["foo.TestA", "foo.TestB"]
+        kinds = {"foo.TestA": "unit", "foo.TestB": "integration"}
+        result, details = flowy_red.verdict(planned, events, 1, adopted={"foo.TestB"}, kinds=kinds)
+        self.assertTrue(result.startswith("RED-INVALID error"), result)
+        self.assertIn("row unit foo.TestA error", details)
+        self.assertIn("row integration foo.TestB error", details)
+
+    # AC-1a
+    def test_signature_ignores_volatile_text(self):
+        build = [(("unit", "A", "build"),)]
+        with self.subTest("paths"):
+            self.assertEqual(flowy_red.signature(build[0], "cannot find /tmp/x1/a.py"),
+                             flowy_red.signature(build[0], "cannot find /tmp/y2/a.py"))
+        with self.subTest("times"):
+            self.assertEqual(flowy_red.signature(build[0], "failed after 0.53s"),
+                             flowy_red.signature(build[0], "failed after 1.2s"))
+        with self.subTest("numbers"):
+            self.assertEqual(flowy_red.signature(build[0], "a.py line 12: undefined Foo"),
+                             flowy_red.signature(build[0], "a.py line 40: undefined Foo"))
+        with self.subTest("different build text"):
+            self.assertNotEqual(flowy_red.signature(build[0], "undefined Foo"),
+                                flowy_red.signature(build[0], "undefined Bar"))
+        with self.subTest("different reasons"):
+            self.assertNotEqual(flowy_red.signature([("unit", "A", "regress")]),
+                                flowy_red.signature([("unit", "A", "passes")]))
+        with self.subTest("order does not matter"):
+            rows = [("unit", "A", "regress"), ("integration", "B", "passes")]
+            self.assertEqual(flowy_red.signature(rows), flowy_red.signature(list(reversed(rows))))
+        with self.subTest("error rows ignore the text"):
+            rows = [("unit", "A", "error")]
+            self.assertEqual(flowy_red.signature(rows, "panic: boom 1"), flowy_red.signature(rows, "panic: other 2"))
+        with self.subTest("a hex digest"):
+            self.assertRegex(flowy_red.signature([("unit", "A", "regress")]), r"^[0-9a-f]{16}$")
+
     def test_build_error_old_go(self):
         for marker in ("build failed", "setup failed"):
             with self.subTest(marker=marker):
