@@ -105,6 +105,10 @@ SHARDS = {
     "test_board_cleanup": 4,
 }
 
+DEFAULT_BUDGET = 90.0  # seconds per file or shard (ADR 0051)
+CI_BUDGET_FACTOR = 1.5  # GitHub runners are slower than the dev machine (ADR 0051)
+BUDGET_OVERRIDES = {}  # stem -> seconds, for a file that cannot be sharded under the budget
+
 lock = threading.Lock()
 live = {}  # pid -> Popen
 stopping = False
@@ -232,6 +236,11 @@ def on_signal(signum, _frame):
     shutil.rmtree(script_store, ignore_errors=True)
     sys.stdout.flush()
     os._exit(128 + signum)
+
+
+def budget_for(label, budget, in_ci):
+    """Stub: not implemented yet."""
+    return 0.0
 
 
 def order_files(files):

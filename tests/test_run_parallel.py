@@ -319,17 +319,52 @@ class RunParallelTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertRegex(r.stdout, r"pkg\.test_a FAIL ")
 
-    def test_over_budget_warns(self):
+    def test_over_budget_fails(self):
         self.module("test_a.py", PASSING)
         with self.subTest(ci=False):
             r = self.run_runner("--budget", "0")
-            self.assertEqual(r.returncode, 0, r.stdout)
-            self.assertRegex(r.stdout, r"WARN pkg\.test_a over budget: ")
-            self.assertNotIn("::warning::", r.stdout)
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertRegex(r.stdout, r"FAIL pkg\.test_a over budget: ")
+            self.assertNotIn("::error::", r.stdout)
+            self.assertIn("failed: pkg.test_a (over budget)", r.stdout)
+            self.assertRegex(r.stdout, r"summary:.*over_budget=1")
         with self.subTest(ci=True):
             r = self.run_runner("--budget", "0", env=self.env(GITHUB_ACTIONS="true"))
-            self.assertEqual(r.returncode, 0, r.stdout)
-            self.assertRegex(r.stdout, r"::warning::pkg\.test_a took ")
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertRegex(r.stdout, r"::error::pkg\.test_a took ")
+            self.assertIn("failed: pkg.test_a (over budget)", r.stdout)
+            self.assertRegex(r.stdout, r"summary:.*over_budget=1")
+
+    def test_budget_for(self):
+        import importlib.machinery, importlib.util
+        loader = importlib.machinery.SourceFileLoader("run_parallel_budget", str(RUNNER))
+        spec = importlib.util.spec_from_loader("run_parallel_budget", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        self.assertEqual(mod.DEFAULT_BUDGET, 90.0)
+        for stem in mod.BUDGET_OVERRIDES:
+            self.assertTrue((ROOT / "tests" / (stem + ".py")).is_file(), stem)
+        cases = (
+            ("pkg.test_a", False, 90.0),
+            ("pkg.test_a", True, 135.0),
+            ("pkg.test_a[2/4]", False, 90.0),
+            ("pkg.test_slow", False, 200.0),
+            ("pkg.test_slow[1/2]", True, 200.0),
+        )
+        with mock.patch.object(mod, "BUDGET_OVERRIDES", {"test_slow": 200.0}), \
+                mock.patch.object(mod, "CI_BUDGET_FACTOR", 1.5):
+            for label, in_ci, want in cases:
+                with self.subTest(label=label, ci=in_ci):
+                    self.assertEqual(mod.budget_for(label, 90, in_ci), want)
+
+    def test_within_budget_passes(self):
+        self.module("test_a.py", PASSING)
+        r = self.run_runner()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("over budget", r.stdout)
+        self.assertNotIn("over_budget=", r.stdout)
+        h = self.run_runner("--help")
+        self.assertIn("fail a file or shard over this many seconds", " ".join(h.stdout.split()))
 
     def test_default_jobs(self):
         import importlib.machinery, importlib.util
