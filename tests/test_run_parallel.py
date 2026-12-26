@@ -77,6 +77,25 @@ class RunParallelTest(unittest.TestCase):
         self.assertTrue((self.logs / "test_a.log").is_file())
         self.assertTrue((self.logs / "test_b.log").is_file())
 
+    def test_partitions_together_run_every_file_once_and_each_fails_alone(self):
+        for name in "abcde":
+            self.module("test_%s.py" % name, PASSING)
+        seen = []
+        for i in (1, 2, 3):
+            r = self.run_runner("--partition", "%d/3" % i)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            seen += [ln.split()[0] for ln in r.stdout.splitlines() if ln.startswith("pkg.") and " OK " in ln]
+        self.assertEqual(sorted(seen), ["pkg.test_%s" % c for c in "abcde"])
+        self.module("test_c.py", "import unittest\nclass T(unittest.TestCase):\n    def test_x(self):\n        self.fail('boom')\n")
+        codes = [self.run_runner("--partition", "%d/3" % i).returncode for i in (1, 2, 3)]
+        self.assertEqual(sorted(codes), [0, 0, 1])
+
+    def test_bad_partition_is_rejected(self):
+        self.module("test_a.py", PASSING)
+        for bad in ("0/2", "3/2", "a", "1/0"):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.run_runner("--partition", bad).returncode, 2)
+
     def test_fail(self):
         self.module(
             "test_a.py",

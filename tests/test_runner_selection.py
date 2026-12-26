@@ -64,6 +64,48 @@ class SelectionTest(unittest.TestCase):
             runner.select_files([Path("test_demo.py")], "unit")
 
 
+class PartitionTest(unittest.TestCase):
+    def units(self, suite):
+        files = [Path(f + ".py") for f in sorted(runner.SUITES[suite])] + [Path("test_brand_new_unweighted.py")]
+        return runner.suite_units(files, suite, {})
+
+    def test_every_unit_lands_in_exactly_one_partition_including_new_files(self):
+        for suite in ("unit", "integration"):
+            units = self.units(suite)
+            self.assertIn(("test_brand_new_unweighted", 1, 1), units)
+            for parts in (1, 2, 4, 7):
+                with self.subTest(suite=suite, parts=parts):
+                    got = [runner.partition_units(units, i, parts) for i in range(1, parts + 1)]
+                    self.assertEqual(sorted(u for part in got for u in part), sorted(units))
+                    self.assertTrue(all(got))
+
+    def test_partitions_do_not_depend_on_input_order(self):
+        units = self.units("integration")
+        self.assertEqual(runner.partition_units(units, 2, 4), runner.partition_units(units[::-1], 2, 4))
+
+    def test_partitions_are_balanced_by_cost_not_count(self):
+        for suite in ("unit", "integration"):
+            units = self.units(suite)
+            with self.subTest(suite=suite):
+                loads = [sum(runner.unit_cost(u) for u in runner.partition_units(units, i, 4)) for i in range(1, 5)]
+                heaviest = max(runner.unit_cost(u) for u in units)
+                self.assertLessEqual(max(loads) - min(loads), heaviest)
+
+    def test_costs_split_over_shards_and_unknown_files_have_a_default(self):
+        self.assertEqual(runner.unit_cost(("test_board_screens", 1, 4)), runner.COSTS["test_board_screens"] / 4)
+        self.assertEqual(runner.unit_cost(("test_brand_new_unweighted", 1, 1)), runner.DEFAULT_COST)
+
+    def test_costs_name_only_real_test_files(self):
+        modules = {p.stem for p in RUNNER.parent.glob("test*.py")}
+        self.assertLessEqual(set(runner.COSTS), modules)
+
+    def test_parse_partition(self):
+        self.assertEqual(runner.parse_partition("2/4"), (2, 4))
+        for bad in ("0/4", "5/4", "x", "1/0", "1-4"):
+            with self.subTest(bad=bad), self.assertRaises(Exception):
+                runner.parse_partition(bad)
+
+
 def flatten(suite):
     for item in suite:
         if isinstance(item, unittest.TestSuite):

@@ -44,10 +44,6 @@ jobs:
         shell: bash
         run: tests/run-parallel --suite unit
 
-      - name: Integration tests
-        shell: bash
-        run: tests/run-parallel --suite integration
-
       - name: Lint
         shell: bash
         run: shellcheck -S warning $(grep -lE "^#!.*(bash|/sh)" bin/* adapters/agents/* install tui/board 2>/dev/null)
@@ -57,6 +53,57 @@ jobs:
         run: |
           python3 -c "import sys; [compile(open(f).read(), f, \"exec\") for f in sys.argv[1:]]" $(grep -lE "^#!.*python" bin/* adapters/agents/* 2>/dev/null)
           for f in $(grep -l "^#!/bin/zsh" bin/* 2>/dev/null); do zsh -n "$f" || exit 1; done
+
+  integration:
+    runs-on: ubuntu-24.04
+    if: github.event_name != 'schedule'
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2, 3, 4]
+    name: integration (${{ matrix.partition }}/4)
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zsh
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check textual
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Tools
+        shell: bash
+        run: |
+          zsh --version
+          yq --version
+          yq --version | grep 'mikefarah.*version v4'
+          git --version
+          gh --version
+          shellcheck --version
+          python3 -c 'import textual; print("textual", textual.__version__)'
+
+      - name: Integration tests
+        shell: bash
+        run: tests/run-parallel --suite integration --partition ${{ matrix.partition }}/4
+
+  ci:
+    runs-on: ubuntu-24.04
+    if: always() && github.event_name != 'schedule'
+    needs: [test, integration]
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed
+        shell: bash
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for r in $RESULTS; do [ "$r" = success ] || exit 1; done
 
   all-tests:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
