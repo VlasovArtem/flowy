@@ -362,7 +362,7 @@ and prints the shell line that starts the agent. With `FLOWY_HEADLESS=1` (set by
 
 ## Cost (`cost.md`)
 
-`flowy-cost.py render <task-or-feature-dir> [--sessions] [--json]` writes `cost.md` from the snapshots in `cost/*.json`. `--sessions` adds a table with one row per session. `--json` prints `total`, `by_step`, `by_provider`, `by_role`, `by_model`, `sessions`, `coverage`, `before_bind` and `uncounted` instead of the path of `cost.md`.
+`flowy-cost.py render <task-or-feature-dir> [--sessions] [--json]` writes `cost.md` from the snapshots in `cost/*.json`. `--sessions` adds a table with one row per session. `startup` in a snapshot is the first request's input plus cache-write tokens (the session's startup size); the `--sessions` table shows it as `Startup`, `n/a` when the snapshot has none. `--json` prints `total`, `by_step`, `by_provider`, `by_role`, `by_model`, `sessions`, `coverage`, `before_bind` and `uncounted` instead of the path of `cost.md`.
 
 All dollars are **API-equivalent**: tokens times the prices in `pricing.json`. The `Billing` column is `subscription` for a Codex session whose log names a plan other than `api`, `API-equivalent` otherwise, and `mixed` for a row that combines both.
 

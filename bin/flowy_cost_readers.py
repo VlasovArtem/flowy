@@ -121,6 +121,41 @@ def write_snapshot(task_dir, spawn, snap):
     return None
 
 
+def startup_tokens(path, since=None):
+    """startup tokens of a session: first request's input plus cache writes (#657 AC-9)"""
+    try:
+        fh = open(path, encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    try:
+        with fh:
+            for line in fh:
+                if '"usage"' not in line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                msg = rec.get("message") if isinstance(rec, dict) else None
+                u = msg.get("usage") if isinstance(msg, dict) else None
+                if not isinstance(u, dict) or not u:
+                    continue
+                if msg.get("model") == "<synthetic>":
+                    continue
+                if since and (rec.get("timestamp") or "") < since:
+                    continue
+                cc = u.get("cache_creation") or {}
+                w1h = cc.get("ephemeral_1h_input_tokens", 0) or 0
+                w5m = cc.get("ephemeral_5m_input_tokens")
+                if w5m is None:
+                    w5m = max((u.get("cache_creation_input_tokens", 0) or 0) - w1h, 0)
+                inp = u.get("input_tokens", 0) or 0
+                return {"tokens": inp + w1h + w5m, "input": inp, "cache_write": w1h + w5m}
+    except OSError:
+        return None
+    return None
+
+
 def load_snapshots(d):
     """Every **/cost/*.json under d as a dict; unreadable or corrupt files are skipped."""
     out = []

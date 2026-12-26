@@ -905,5 +905,54 @@ class RepriceTest(CodexCase):
         self.assertEqual((s["usd"], s["models"]["claude-opus-5-6"]["usd"], s["models"]["no-price"]["usd"]), (5.5, 4.0, None))
 
 
+class StartupTokensTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.d = Path(self.tmp.name)
+
+    @staticmethod
+    def line(mid, rid, usage, ts=None):
+        rec = {"requestId": rid, "message": {"id": mid, "usage": usage}}
+        if ts:
+            rec["timestamp"] = ts
+        return json.dumps(rec) + "\n"
+
+    def test_first_request_input_plus_cache_writes(self):
+        first = self.line("m0", "r0", {"input_tokens": 10, "cache_creation": {
+            "ephemeral_1h_input_tokens": 300, "ephemeral_5m_input_tokens": 20}})
+        second = self.line("m1", "r1", {"input_tokens": 5, "cache_creation_input_tokens": 50})
+        p = write(self.d, "t.jsonl", json.dumps({"type": "user"}) + "\n" + first + first + second)
+        self.assertEqual(fcr.startup_tokens(p), {"tokens": 330, "input": 10, "cache_write": 320})
+
+    def test_since_missing_and_old_usage_shape(self):
+        p = write(self.d, "t.jsonl",
+                  self.line("m0", "r0", {"input_tokens": 1, "cache_creation_input_tokens": 1}, "2026-01-01T00:00:00Z")
+                  + self.line("m1", "r1", {"input_tokens": 4, "cache_creation_input_tokens": 6}, "2026-01-02T00:00:00Z"))
+        with self.subTest("since"):
+            self.assertEqual(fcr.startup_tokens(p, "2026-01-01T12:00:00Z"),
+                             {"tokens": 10, "input": 4, "cache_write": 6})
+        with self.subTest("missing file"):
+            self.assertIsNone(fcr.startup_tokens(self.d / "nope.jsonl"))
+        with self.subTest("no usage line"):
+            q = write(self.d, "u.jsonl", json.dumps({"type": "user"}) + "\n")
+            self.assertIsNone(fcr.startup_tokens(q))
+        with self.subTest("old shape"):
+            q = write(self.d, "o.jsonl", self.line("m", "r", {"input_tokens": 2, "cache_creation_input_tokens": 40}))
+            self.assertEqual((fcr.startup_tokens(q) or {}).get("tokens"), 42)
+
+
+    def test_synthetic_first_message_skipped(self):
+        syn = json.dumps({"requestId": "rs", "message": {"id": "ms", "model": "<synthetic>",
+                                                         "usage": {"input_tokens": 0}}}) + "\n"
+        p = write(self.d, "s.jsonl", syn + self.line("m", "r", {"input_tokens": 3, "cache_creation_input_tokens": 7}))
+        self.assertEqual(fcr.startup_tokens(p), {"tokens": 10, "input": 3, "cache_write": 7})
+
+    def test_read_error_returns_none(self):
+        p = write(self.d, "bad.jsonl", b"\xff\n".decode("latin1"))
+        with mock.patch("builtins.open", side_effect=OSError):
+            self.assertIsNone(fcr.startup_tokens(p))
+
+
 if __name__ == "__main__":
     unittest.main()
