@@ -1,4 +1,4 @@
-# 0051. Keep every test file under a failing time budget and cap tests created by planning
+# 0052. Keep every test file under a failing time budget and cap tests created by planning
 
 Status: Accepted
 Date: 2026-12-25

@@ -148,6 +148,18 @@ class FooterTest(BoardCase):
             pages.append(menu_text(pilot.app))
         self.fail("PgDn never reaches a last page")
 
+    async def test_page_key_in_footer(self):
+        with self.board():
+            async with self.app().run_test(size=(120, 40)) as pilot:
+                await open_feature(pilot)
+                await settle(pilot)
+                self.assertEqual(screen_name(pilot.app), "FeatureScreen")
+                self.assertIn(("v", "Task page"), [e[:2] for e in footer_entries(pilot.app)])
+                await highlight(pilot, "t:1")
+                await press_on(pilot, "enter")
+                self.assertEqual(screen_name(pilot.app), "TaskScreen")
+                self.assertIn(("v", "Task page"), [e[:2] for e in footer_entries(pilot.app)])
+
     async def test_footer_more_keys(self):
         seen = set()
         for size in SIZES:

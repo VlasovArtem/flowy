@@ -146,7 +146,7 @@ class TaskScreen(FeatureScreenBase):
         Binding("w", "clear_worktree", "Clear worktree"),
         *(Binding(key, f"view('{name}')", title.capitalize(), show=False) for key, (name, title) in FILES.items()),
         Binding("d", "diff", "Diff", show=False),
-        Binding("v", "open_page", "Companion page", show=False),
+        Binding("v", "open_page", "Task page"),
         Binding("q", "app.quit", "Quit", show=False),
     ]
 
@@ -530,21 +530,7 @@ class TaskScreen(FeatureScreenBase):
 
     def action_open_page(self) -> None:
         """Open (or restore) the companion page of the task: `flowy-task-view <feature-dir> <n> --open`."""
-        self._open_page(self.st)
-
-    @work(thread=True)
-    def _open_page(self, st: dict) -> None:
-        argv = [str(headless.ROOT / "bin" / "flowy-task-view"), str(pathlib.Path(st["_dir"]).resolve()),
-                self.n, "--open"]
-        try:
-            done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
-                                  env={**os.environ, "FLOWY_WS": st["_ws"]})
-        except (OSError, subprocess.SubprocessError) as e:
-            self.app.call_from_thread(self.warn, f"page not opened: {e}", "error")
-            return
-        if done.returncode:
-            reason = (done.stderr or done.stdout or "").strip() or f"exit {done.returncode}"
-            self.app.call_from_thread(self.warn, f"page not opened: {reason}", "error")
+        self._open_page(self.st, self.n)
 
     def action_diff(self) -> None:
         self.diff_task(self.n, self.task())

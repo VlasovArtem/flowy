@@ -3,7 +3,7 @@
 Status: Superseded
 Date: 2026-12-20
 Feature: faster-tests
-Supersedes: - (narrows ADR 0016) | Superseded by: 0051
+Supersedes: - (narrows ADR 0016) | Superseded by: 0052
 
 ## Context
 The suite must be faster (CI target 150 s). `-j` tuning alone is unlikely to reach it. ADR 0016 fails CI on skipped tests.
