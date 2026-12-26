@@ -732,3 +732,31 @@ class RedTest(unittest.TestCase):
             self.assertEqual(task["step"], "tests", task.get("reason"))
             self.assertEqual([a["kind"] for a in actions], ["tests"])
 
+    def test_decider_invalid_alternating_unjudged_sets(self):
+        task = {"feature": "f", "task": "1", "attempt": 1, "step": "red", "count": 1,
+                "open": [{"id": "a", "kind": "red", "status": "pending", "timeout": 9}]}
+        n = 0
+        for rows in (["p.A"], ["p.B"], ["p.A"]):
+            task, actions = self.feed(task, "red-unjudged", {"text": "t", "unjudged": rows}, f"e{n}")
+            task, actions = self.feed(task, "decided", {"decision": "invalid", "reason": "no"}, f"e{n + 1}")
+            if task["step"] == "blocked":
+                break
+            task, actions = self.feed(task, "tests-written", {}, f"e{n + 2}")
+            n += 3
+        self.assertEqual(task["step"], "blocked", task)
+        self.assertIn("p.A", task["reason"])
+
+    def test_resume_keeps_pending_unjudged_rows(self):
+        task = {"feature": "f", "task": "1", "attempt": 1, "step": "red", "count": 1,
+                "open": [{"id": "a", "kind": "red", "status": "pending", "timeout": 9}]}
+        task, _ = self.feed(task, "red-unjudged", {"text": "t", "unjudged": ["p.B"]}, "e0")
+        task, _ = resume(task, None, 2, "ev", self.CONFIG)
+        self.assertEqual(task["last_unjudged"], ["p.B"])
+        self.assertNotIn("unjudged_invalid", task)
+        task, actions = self.feed(task, "decided", {"decision": "invalid", "reason": "no"}, "e1")
+        self.assertEqual([a["kind"] for a in actions], ["tests"])
+        task, _ = self.feed(task, "tests-written", {}, "e2")
+        task, _ = self.feed(task, "red-unjudged", {"text": "t", "unjudged": ["p.B"]}, "e3")
+        task, actions = self.feed(task, "decided", {"decision": "invalid", "reason": "no"}, "e4")
+        self.assertEqual((task["step"], actions), ("blocked", []), task)
+

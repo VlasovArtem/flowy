@@ -194,7 +194,8 @@ def resume(flow, before, attempt, event_id, config):
         task.pop("missing_tests", None)
         task.pop("passing_tests", None)
         task.pop("red_signature", None)
-        task.pop("last_unjudged", None)
+        if not (task.get("question") == "red-unjudged" and any(x["kind"] == "decider" for x in task["open"])):
+            task.pop("last_unjudged", None)  # a pending red-unjudged decider keeps the rows it asks about
         task.pop("unjudged_invalid", None)
         task.pop("fail_sigs", None)
         task.pop("repeats", None)
@@ -324,11 +325,14 @@ def _advance(t, event, cfg):
             if decision == "valid":
                 return one("commit-tests")
             rows = t.get("last_unjudged")
-            if rows and rows == t.get("unjudged_invalid"):
+            seen = t.get("unjudged_invalid") or []
+            if rows and seen and isinstance(seen[0], str):  # an older flat list
+                seen = [seen]
+            if rows and rows in seen:
                 return stop("the decider marked the same unjudged red rows invalid again: "
                             + ", ".join(map(str, rows))[:1500])
             if rows:
-                t["unjudged_invalid"] = rows
+                t["unjudged_invalid"] = seen + [rows]
             if "missing_tests" in t:
                 t["missing_tests"] = []
             t.pop("passing_tests", None)
