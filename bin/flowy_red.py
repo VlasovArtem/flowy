@@ -227,7 +227,7 @@ def _aggregate(events):
     return tests, pkg_text, other, build, build_text
 
 
-def verdict(planned, events, exit_code, packages_given=True):
+def verdict(planned, events, exit_code, packages_given=True, adopted=(), ignore=(), kinds=None):
     """(result_line, details). details: the build lines prefixed 'build: ', then one violation per line,
     then the abort note when it applies; [] for UNJUDGED. packages_given is not used here."""
     tests, pkg_text, other, build, build_text = _aggregate(events)
@@ -323,6 +323,11 @@ def verdict(planned, events, exit_code, packages_given=True):
         return OK, details
     kind, name = order[0]
     return f"{INVALID} {kind} {name}".rstrip(), details
+
+
+def signature(rows, build_text=""):
+    """Stub: the failure signature of a red result (not implemented yet)."""
+    return ""
 
 
 def _elapsed(events):
