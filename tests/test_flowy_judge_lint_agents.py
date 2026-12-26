@@ -3,6 +3,7 @@ import json
 import os
 import pathlib
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -61,6 +62,31 @@ class FlowyJudgeAgentsTest(JudgeLintAgentsBase):
         self.configure(provider="claude", model="m-claude")
         self.set_answer(self.claude, "0.9\n")
         self.assertEqual(self.judge()[:2], (0, ["yes 0.9"]))
+
+    def test_suite_ignores_inherited_task_dir(self):
+        root = pathlib.Path(__file__).resolve().parent.parent
+        inherited = self.tmp / "inherited"
+        inherited.mkdir()
+        env = {**os.environ, "FLOWY_TASK_DIR": str(inherited), "FLOWY_STEP": "check", "FLOWY_SPAWN": "s1"}
+        a = subprocess.run(
+            [sys.executable, "-m", "unittest", "tests.test_flowy_judge_lint_agents.FlowyJudgeAgentsTest.test_judge_codex_runner"],
+            cwd=root, env=env, capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(a.returncode, 0, a.stderr)
+        self.assertEqual(list(inherited.iterdir()), [])
+        code = "import os, tests; print([v for v in ('FLOWY_TASK_DIR', 'FLOWY_STEP', 'FLOWY_SPAWN') if v in os.environ])"
+        b = subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(b.returncode, 0, b.stderr)
+        self.assertEqual(b.stdout.strip(), "[]")
+        # a test can still set the variable on purpose
+        task = self.tmp / "task"
+        task.mkdir()
+        self.configure(provider="codex", model="m-codex")
+        self.set_answer(self.codex, "0.9\n")
+        self.assertEqual(self.judge(FLOWY_TASK_DIR=str(task))[:2], (0, ["yes 0.9"]))
+        lines = (task / "judge.log").read_text().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(json.loads(lines[0])["verdict"], "yes")
 
     def test_judge_codex_choice_and_no(self):
         self.configure(provider="codex", model="m-codex")
