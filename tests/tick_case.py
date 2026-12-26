@@ -11,6 +11,7 @@ does; `TickTest` itself is never imported by name, which would run the whole slo
 - The PR number of task n is 100 + n."""
 import json
 import shutil
+import subprocess
 import sys
 import unittest
 
@@ -122,6 +123,11 @@ class TickCase(Fixture, unittest.TestCase):
         shutil.copy2(flowy_events.SCHEMA_PATH, cls._template.fh / "docs" / flowy_events.SCHEMA_PATH.name)
         shutil.copytree(BIN.parent / "tui", cls._template.fh / "tui",  # `--task` and `claim-next` read the plan's deps
                         ignore=shutil.ignore_patterns("__pycache__"))
+
+    def run_tick(self, *args):
+        """`flowy-tick demo *args` as a real process (these cases lock, hold hooks and run `--pr-round`)."""
+        return subprocess.run(self.command(*args), cwd=self.repo, env=self.env, capture_output=True, text=True,
+                              timeout=WAIT)
 
     def setUp(self):
         self.copy_template()

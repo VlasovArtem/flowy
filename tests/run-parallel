@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Run each test file as its own unittest process, N at a time (ADR 0025).
 
-With names (`tests/run-parallel tests.test_a tests.test_b`) only those files run, excluded ones included.
-Else every `test*.py` file in the tests dir, except EXCLUDED_SLOW unless --all (ADR 0036),
-runs as `python -m unittest <pkg>.<stem>` from the dir's parent, with its output in `<log-dir>/<stem>.log`. Results per file:
+With names (`tests/run-parallel tests.test_a tests.test_b`) only those files run.
+Else every `test*.py` file in the tests dir, except EXCLUDED_SLOW unless --all (ADR 0052: the default run is budgeted by total CPU), runs
+as `python -m unittest <pkg>.<stem>` from the dir's parent, with its output in `<log-dir>/<stem>.log`. Results per file:
 OK, FAIL, ERROR (import error, no tests, crash, no summary), SKIP (a skipped test
 fails the run, ADR 0016) and TIMEOUT. Exit 0 only when every file that ran is OK.
 
-A file over the time budget only warns. The timeout kill is best-effort for
+A file or shard over its time budget (90 s; times CI_BUDGET_FACTOR in CI; BUDGET_OVERRIDES per stem) fails the run (ADR 0052). The timeout kill is best-effort for
 grandchildren that start their own session: only the child's process group is killed.
 """
 import argparse
@@ -28,28 +28,35 @@ from pathlib import Path
 
 OK, FAIL, ERROR, SKIP, TIMEOUT = "OK", "FAIL", "ERROR", "SKIP", "TIMEOUT"
 
-# Too slow for the default run (over the 60 s budget in CI): left out unless --all is given.
-# Their coverage is NOT checked by the default run, including CI.
+# Over the CPU budget of the default run (ADR 0052): run by the all-tests job, or locally with --all.
+# Seconds are summed over all shards in CI run 51885028426.
 EXCLUDED_SLOW = (
-    "test_flowy_ship_link",
-    "test_flowy_cleanup",
-    "test_flowy_task_step",
-    "test_board_screens",
-    "test_board_start",
-    "test_board_actions",
-    "test_board_shortcuts",
-    "test_flowy_action",
-    "test_flowy_action_recover",
-    "test_flowy_tick",  # temporary: to be re-enabled
-    "test_flowy_pr_round",  # ADR 0036, 2026-12-22: the longest file of the epic's tick tests
-    "test_flowy_tick_needs",  # ADR 0036, 2026-12-22: real tick passes, about 0.5 s per flow action
-    "test_flowy_tick_requests",  # (same)
-    "test_flowy_tick_schedule",  # (same)
+    "test_flowy_tick",  # 1208 s
+    "test_flowy_pr_round",  # 460 s
+    "test_flowy_tick_schedule",  # 306 s
+    "test_flowy_tick_requests",  # 304 s
+    "test_board_screens",  # 238 s
+    "test_board_actions",  # 223 s
+    "test_flowy_tick_needs",  # 214 s
 )
 
 # Test-file stems that take over 10 s, slowest first, in submission priority (submitted first, in
 # this order, so they overlap the rest; actual start order depends on -j).
 SLOW_FIRST = (
+    "test_flowy_tick",
+    "test_board_actions",
+    "test_flowy_pr_round",
+    "test_flowy_tick_requests",
+    "test_flowy_tick_schedule",
+    "test_board_shortcuts",
+    "test_flowy_tick_needs",
+    "test_flowy_cleanup",
+    "test_flowy_action",
+    "test_flowy_task_step",
+    "test_board_screens",
+    "test_board_start",
+    "test_flowy_action_recover",
+    "test_flowy_ship_link",
     "test_flowy_pr_trust",
     "test_flowy_task_commit",
     "test_flowy_ship_gate",
@@ -90,10 +97,34 @@ SLOW_FIRST = (
 
 # Files whose tests are spread over this many processes: one process would take minutes.
 SHARDS = {
-    "test_flowy_tick": 4,
-    "test_flowy_tick_needs": 2,
-    "test_flowy_tick_schedule": 2,
-    "test_flowy_tick_requests": 2,
+    "test_flowy_tick": 20,
+    "test_flowy_pr_round": 5,
+    "test_flowy_tick_needs": 6,
+    "test_flowy_tick_schedule": 8,
+    "test_flowy_tick_requests": 8,
+    "test_flowy_cleanup": 4,
+    "test_flowy_action": 3,
+    "test_flowy_task_step": 3,
+    "test_flowy_action_recover": 2,
+    "test_board_actions": 8,
+    "test_board_shortcuts": 5,
+    "test_board_screens": 4,
+    "test_board_start": 4,
+    "test_board_phone": 4,
+    "test_board_cleanup": 4,
+}
+
+DEFAULT_BUDGET = 90.0  # seconds per file or shard (ADR 0052)
+CI_BUDGET_FACTOR = 1.5  # GitHub runners are slower than the dev machine (ADR 0052)
+BUDGET_OVERRIDES = {  # stem -> seconds, for a file that cannot be sharded under the budget
+    # Each limit is about 1.5x the slowest shard measured in the task 11 run; reason for all: sharding follow-up.
+    "test_flowy_tick": 303.0,  # slowest shard 202 s; sharding follow-up
+    "test_flowy_tick_requests": 156.0,  # slowest shard 104 s; sharding follow-up
+    "test_flowy_pr_round": 225.0,  # slowest shard 150 s; sharding follow-up
+    "test_board_shortcuts": 150.0,  # slowest shard 100 s; sharding follow-up
+    "test_board_screens": 146.0,  # slowest shard 97 s; sharding follow-up
+    "test_board_start": 143.0,  # slowest shard 95 s; sharding follow-up
+    "test_board_activation": 153.0,  # 102 s unsharded in the task 12 validate run; sharding follow-up
 }
 
 lock = threading.Lock()
@@ -225,10 +256,18 @@ def on_signal(signum, _frame):
     os._exit(128 + signum)
 
 
+def budget_for(label, budget, in_ci):
+    """Seconds a file or shard may take: its BUDGET_OVERRIDES limit as is, else the budget (times the CI factor in CI)."""
+    stem = label.rsplit(".", 1)[-1].split("[", 1)[0]
+    if stem in BUDGET_OVERRIDES:
+        return float(BUDGET_OVERRIDES[stem])
+    return budget * CI_BUDGET_FACTOR if in_ci else float(budget)
+
+
 def order_files(files):
     """Submission order only: ranked slow stems first (rank order), the rest sorted."""
     by_stem = {f.stem: f for f in files}
-    ranked = [by_stem[s] for s in EXCLUDED_SLOW + SLOW_FIRST if s in by_stem]
+    ranked = [by_stem[s] for s in SLOW_FIRST if s in by_stem]
     ranked_set = set(ranked)
     return ranked + [f for f in files if f not in ranked_set]
 
@@ -240,11 +279,12 @@ def main():
                         help="parallel files (default: 2 per core, at most 16 to keep timing tests stable)")
     parser.add_argument("names", nargs="*", help="test files to run, as tests.test_x, test_x or tests/test_x.py")
     parser.add_argument("--shard", help=argparse.SUPPRESS)
-    parser.add_argument("--all", action="store_true", help="also run the excluded slow files")
+    parser.add_argument("--all", action="store_true", help="also run the excluded slow files (EXCLUDED_SLOW)")
     parser.add_argument("--tests-dir", default=str(Path(__file__).resolve().parent))
     parser.add_argument("--log-dir", default=None)
     parser.add_argument("--timeout", type=finite_float(0, True), default=600.0, help="seconds per file")
-    parser.add_argument("--budget", type=finite_float(0, False), default=60.0, help="warn over this many seconds")
+    parser.add_argument("--budget", type=finite_float(0, False), default=DEFAULT_BUDGET,
+                        help="fail a file or shard over this many seconds (times CI_BUDGET_FACTOR in CI; BUDGET_OVERRIDES win)")
     args = parser.parse_args()
     if args.shard:
         return run_shard(args.names[0], args.shard)
@@ -284,6 +324,7 @@ def main():
     in_ci = bool(os.environ.get("GITHUB_ACTIONS"))
     counts = {}
     failures = []
+    over = []
     with ThreadPoolExecutor(max_workers=args.j) as pool:
         futures = [
             pool.submit(run_one, "%s.%s" % (tests_dir.name, stem), str(tests_dir.parent),
@@ -303,16 +344,21 @@ def main():
                 except OSError:
                     lines = []
                 print("\n".join(lines[-200:]), flush=True)
-            if seconds > args.budget:
+            limit = budget_for(module, args.budget, in_ci)
+            if seconds > limit:
+                over.append((module, seconds, limit, log_path))
                 if in_ci:
-                    print("::warning::%s took %.1fs, over the %gs budget" % (module, seconds, args.budget), flush=True)
+                    print("::error::%s took %.1fs, over the %gs budget" % (module, seconds, limit), flush=True)
                 else:
-                    print("WARN %s over budget: %.1fs > %gs" % (module, seconds, args.budget), flush=True)
+                    print("FAIL %s over budget: %.1fs > %gs" % (module, seconds, limit), flush=True)
 
-    print("summary: " + ", ".join("%s=%d" % (k, counts[k]) for k in sorted(counts)))
+    print("summary: " + ", ".join("%s=%d" % (k, counts[k]) for k in sorted(counts))
+          + (", over_budget=%d" % len(over) if over else ""))
     for module, result, log_path in failures:
         print("failed: %s (%s) log: %s" % (module, result, log_path))
-    return 0 if counts.get(OK, 0) == len(futures) else 1
+    for module, seconds, limit, log_path in over:
+        print("failed: %s (over budget) log: %s" % (module, log_path))
+    return 0 if counts.get(OK, 0) == len(futures) and not over else 1
 
 
 if __name__ == "__main__":

@@ -1,4 +1,7 @@
 """Tests for tests/run-parallel (ADR 0025): runner behaviour against stub test packages."""
+import ast
+import contextlib
+import io
 import os
 import signal
 import subprocess
@@ -11,6 +14,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNNER = ROOT / "tests" / "run-parallel"
+
+BOARD_FILES = ("test_board_screens", "test_board_start", "test_board_phone", "test_board_cleanup")
 
 PASSING = "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n"
 
@@ -237,8 +242,17 @@ class RunParallelTest(unittest.TestCase):
         self.assertEqual(started, expected, r.stdout)
         self.assertEqual(len(started), len(set(started)))
         self.assertNotIn(ranked[1], started)
-        files = [Path(s + ".py") for s in ("test_a", ranked[0], mod.EXCLUDED_SLOW[0])]
-        self.assertEqual([f.stem for f in mod.order_files(files)], [mod.EXCLUDED_SLOW[0], ranked[0], "test_a"])
+        files = [Path(s + ".py") for s in ("test_a", ranked[1], ranked[0])]
+        self.assertEqual([f.stem for f in mod.order_files(files)], [ranked[0], ranked[1], "test_a"])
+        # the formerly excluded files (sharded ones too) start first, in rank order
+        moved = [n for n in ("test_flowy_tick", "test_flowy_tick_needs", "test_flowy_tick_requests",
+                             "test_flowy_tick_schedule", "test_board_screens", "test_board_start",
+                             "test_flowy_pr_round", "test_board_actions", "test_flowy_cleanup")]
+        self.assertTrue(moved)
+        shuffled = [Path("test_a.py")] + [Path(n + ".py") for n in reversed(moved)]
+        order = [f.stem for f in mod.order_files(shuffled)]
+        self.assertEqual(order[-1], "test_a", order)
+        self.assertEqual(order[:-1], sorted(moved, key=mod.SLOW_FIRST.index), order)
 
     def test_slow_first_names_existing_files(self):
         import importlib.machinery, importlib.util
@@ -246,9 +260,33 @@ class RunParallelTest(unittest.TestCase):
         spec = importlib.util.spec_from_loader("run_parallel_names", loader)
         mod = importlib.util.module_from_spec(spec)
         loader.exec_module(mod)
-        names = list(mod.SLOW_FIRST + mod.EXCLUDED_SLOW)
+        names = list(mod.SLOW_FIRST)
+        self.assertEqual([n for n in mod.EXCLUDED_SLOW if n not in names], [])
         self.assertEqual(len(names), len(set(names)), names)
         self.assertEqual([n for n in (*names, *mod.SHARDS) if not (ROOT / "tests" / (n + ".py")).is_file()], [])
+        formerly_excluded = (
+            "test_flowy_ship_link", "test_flowy_cleanup", "test_flowy_task_step", "test_board_screens",
+            "test_board_start", "test_board_actions", "test_board_shortcuts", "test_flowy_action",
+            "test_flowy_action_recover", "test_flowy_tick", "test_flowy_pr_round", "test_flowy_tick_needs",
+            "test_flowy_tick_requests", "test_flowy_tick_schedule",
+        )
+        self.assertEqual([n for n in formerly_excluded if n not in mod.SLOW_FIRST], [])
+
+    def test_board_files_split_in_four(self):
+        import importlib.machinery, importlib.util
+        loader = importlib.machinery.SourceFileLoader("run_parallel_board", str(RUNNER))
+        spec = importlib.util.spec_from_loader("run_parallel_board", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        for stem in BOARD_FILES:
+            with self.subTest(stem=stem):
+                self.assertEqual(mod.SHARDS.get(stem), 4)
+                tests = list(mod.flatten(unittest.defaultTestLoader.loadTestsFromName("tests." + stem)))
+                ids = [t.id() for t in tests]
+                slices = [[t.id() for t in tests[k - 1::4]] for k in range(1, 5)]
+                every = [i for sl in slices for i in sl]
+                self.assertEqual(len(every), len(set(every)))
+                self.assertEqual(sorted(every), sorted(ids))
 
     def test_sigterm_kills_children(self):
         pidfile = self.tmp / "child.pid"
@@ -284,17 +322,52 @@ class RunParallelTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertRegex(r.stdout, r"pkg\.test_a FAIL ")
 
-    def test_over_budget_warns(self):
+    def test_over_budget_fails(self):
         self.module("test_a.py", PASSING)
         with self.subTest(ci=False):
             r = self.run_runner("--budget", "0")
-            self.assertEqual(r.returncode, 0, r.stdout)
-            self.assertRegex(r.stdout, r"WARN pkg\.test_a over budget: ")
-            self.assertNotIn("::warning::", r.stdout)
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertRegex(r.stdout, r"FAIL pkg\.test_a over budget: ")
+            self.assertNotIn("::error::", r.stdout)
+            self.assertIn("failed: pkg.test_a (over budget)", r.stdout)
+            self.assertRegex(r.stdout, r"summary:.*over_budget=1")
         with self.subTest(ci=True):
             r = self.run_runner("--budget", "0", env=self.env(GITHUB_ACTIONS="true"))
-            self.assertEqual(r.returncode, 0, r.stdout)
-            self.assertRegex(r.stdout, r"::warning::pkg\.test_a took ")
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertRegex(r.stdout, r"::error::pkg\.test_a took ")
+            self.assertIn("failed: pkg.test_a (over budget)", r.stdout)
+            self.assertRegex(r.stdout, r"summary:.*over_budget=1")
+
+    def test_budget_for(self):
+        import importlib.machinery, importlib.util
+        loader = importlib.machinery.SourceFileLoader("run_parallel_budget", str(RUNNER))
+        spec = importlib.util.spec_from_loader("run_parallel_budget", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        self.assertEqual(mod.DEFAULT_BUDGET, 90.0)
+        for stem in mod.BUDGET_OVERRIDES:
+            self.assertTrue((ROOT / "tests" / (stem + ".py")).is_file(), stem)
+        cases = (
+            ("pkg.test_a", False, 90.0),
+            ("pkg.test_a", True, 135.0),
+            ("pkg.test_a[2/4]", False, 90.0),
+            ("pkg.test_slow", False, 200.0),
+            ("pkg.test_slow[1/2]", True, 200.0),
+        )
+        with mock.patch.object(mod, "BUDGET_OVERRIDES", {"test_slow": 200.0}), \
+                mock.patch.object(mod, "CI_BUDGET_FACTOR", 1.5):
+            for label, in_ci, want in cases:
+                with self.subTest(label=label, ci=in_ci):
+                    self.assertEqual(mod.budget_for(label, 90, in_ci), want)
+
+    def test_within_budget_passes(self):
+        self.module("test_a.py", PASSING)
+        r = self.run_runner()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("over budget", r.stdout)
+        self.assertNotIn("over_budget=", r.stdout)
+        h = self.run_runner("--help")
+        self.assertIn("fail a file or shard over this many seconds", " ".join(h.stdout.split()))
 
     def test_default_jobs(self):
         import importlib.machinery, importlib.util
@@ -306,21 +379,41 @@ class RunParallelTest(unittest.TestCase):
             with self.subTest(cpus=cpus), mock.patch.object(mod.os, "cpu_count", return_value=cpus):
                 self.assertEqual(mod.default_jobs(), jobs)
 
-    def test_slow_files_run_only_with_all(self):
+    def test_default_run_excludes_only_the_slow_list(self):
+        import importlib.machinery, importlib.util
+        loader = importlib.machinery.SourceFileLoader("run_parallel_default", str(RUNNER))
+        spec = importlib.util.spec_from_loader("run_parallel_default", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        self.assertTrue(mod.EXCLUDED_SLOW)
+        self.assertEqual([s for s in mod.EXCLUDED_SLOW if not (ROOT / "tests" / (s + ".py")).is_file()], [])
+        stem = mod.EXCLUDED_SLOW[0]
+        mod.SHARDS = {}  # the stub runs as one plain file, whatever the real sharding of the stem
         self.module("test_a.py", PASSING)
-        self.module("test_flowy_cleanup.py", PASSING)
-        r = self.run_runner()
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("NOT RUN (slow, use --all): test_flowy_cleanup", r.stdout)
-        self.assertNotIn("pkg.test_flowy_cleanup", r.stdout)
-        r = self.run_runner("--all")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("pkg.test_flowy_cleanup OK", r.stdout)
+        self.module(stem + ".py", PASSING)
+
+        def run(*extra):
+            out = io.StringIO()
+            argv = ["run-parallel", "--tests-dir", str(self.pkg), "--log-dir", str(self.logs), *extra]
+            with mock.patch.object(sys, "argv", argv), mock.patch.dict(os.environ), contextlib.redirect_stdout(out):
+                os.environ.pop("GITHUB_ACTIONS", None)
+                code = mod.main()
+            return code, out.getvalue()
+
+        code, out = run()
+        self.assertEqual(code, 0, out)
+        self.assertIn("pkg.test_a OK", out)
+        self.assertNotIn("pkg.%s OK" % stem, out)
+        self.assertRegex(out, r"NOT RUN \(slow, use --all\): .*\b%s\b" % stem)
+        code, out = run("--all")
+        self.assertEqual(code, 0, out)
+        self.assertIn("pkg.%s OK" % stem, out)
+        self.assertNotIn("NOT RUN", out)
 
     def test_named_files_only(self):
-        for name in ("test_a.py", "test_b.py", "test_flowy_cleanup.py"):
+        for name in ("test_a.py", "test_b.py", "test_stub_b.py"):
             self.module(name, PASSING)
-        r = self.run_runner("pkg.test_a", "tests/test_flowy_cleanup.py")  # the second is excluded by default
+        r = self.run_runner("pkg.test_a", "tests/test_stub_b.py")  # a path form
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("summary: OK=2", r.stdout)
         self.assertNotIn("test_b", r.stdout)
@@ -332,15 +425,15 @@ class RunParallelTest(unittest.TestCase):
         ran = self.tmp / "ran"
         body = "import unittest\nclass T(unittest.TestCase):\n" + "".join(
             "    def test_%d(self):\n        open(%r, 'a').write('%d\\n')\n        self.assertNotEqual(%d, FAILING)\n" % (i, str(ran), i, i)
-            for i in range(9))
+            for i in range(24))
         for failing, code in ((-1, 0), (6, 1)):
             with self.subTest(failing=failing):
                 ran.unlink(missing_ok=True)
                 self.module("test_flowy_tick.py", body + "FAILING = %d\n" % failing)
                 r = self.run_runner("test_flowy_tick")
                 self.assertEqual(r.returncode, code, r.stdout + r.stderr)
-                self.assertEqual(sorted(ran.read_text().split()), [str(i) for i in range(9)])
-                self.assertIn("pkg.test_flowy_tick[1/4] ", r.stdout)
+                self.assertEqual(sorted(ran.read_text().split()), sorted(str(i) for i in range(24)))
+                self.assertIn("pkg.test_flowy_tick[1/20] ", r.stdout)
 
     def test_runner_is_executable(self):
         self.assertTrue(os.access(RUNNER, os.X_OK))
@@ -355,6 +448,41 @@ class RunParallelTest(unittest.TestCase):
             "| [0025](0025-test-writing-rules.md) | Write tests that run fast, alone and in parallel | Accepted | quality |",
             readme,
         )
+
+
+class BoardTestIdsTest(unittest.TestCase):
+    """Regrouping board tests into shared app sessions must keep every test ID (AC-11); ast only, no Textual."""
+
+    def found_ids(self):
+        ids, repeated = set(), []
+        for stem in BOARD_FILES:
+            tree = ast.parse((ROOT / "tests" / (stem + ".py")).read_text(encoding="utf-8"))
+            for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)):
+                labels = []
+                for fn in ast.walk(cls):
+                    if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name.startswith("test"):
+                        ids.add("tests.%s.%s.%s" % (stem, cls.name, fn.name))
+                    if (isinstance(fn, ast.Call) and isinstance(fn.func, ast.Attribute) and fn.func.attr == "case"
+                            and isinstance(fn.func.value, ast.Name) and fn.func.value.id == "self"
+                            and fn.args and isinstance(fn.args[0], ast.Constant) and isinstance(fn.args[0].value, str)):
+                        labels.append(fn.args[0].value)
+                        ids.add("tests.%s.%s.%s" % (stem, cls.name, fn.args[0].value))
+                repeated += ["%s.%s.%s" % (stem, cls.name, x) for x in set(labels) if labels.count(x) > 1]
+        return ids, repeated
+
+    def test_original_ids_still_present(self):
+        frozen = (ROOT / "tests" / "fixtures" / "board_test_ids.txt").read_text(encoding="utf-8").split()
+        self.assertGreaterEqual(len(frozen), 179)
+        self.assertEqual(len(frozen), len(set(frozen)))
+        helpers = ast.parse((ROOT / "tests" / "board_case.py").read_text(encoding="utf-8"))
+        module_fns = {n.name for n in helpers.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        board_case = [n for n in helpers.body if isinstance(n, ast.ClassDef) and n.name == "BoardCase"]
+        methods = {n.name for c in board_case for n in c.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        self.assertIn("case", methods, "BoardCase.case() missing")
+        self.assertLessEqual({"reset_to_root", "write_workspaces"}, module_fns)
+        ids, repeated = self.found_ids()
+        self.assertEqual(repeated, [], "case labels used twice in one class")
+        self.assertEqual(sorted(set(frozen) - ids), [], "board test IDs lost")
 
 
 if __name__ == "__main__":

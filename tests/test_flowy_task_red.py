@@ -107,13 +107,38 @@ class RedStepTest(unittest.TestCase):
         code, out, _ = self.red()
         self.assertEqual(code, 3, out)
         self.assertEqual(self.first(out), "RED-UNJUDGED no json command")
-        self.assertEqual(len(out.strip().splitlines()), 1)
+        self.assertIn("duration unavailable", out.splitlines())
 
     def test_no_json_command_without_workspace_config(self):
         (self.ws / "flowy.yaml").unlink()
         code, out, _ = self.red()
         self.assertEqual(code, 3, out)
         self.assertEqual(self.first(out), "RED-UNJUDGED no json command")
+
+    # AC-8
+    def test_red_reports_durations(self):
+        with self.subTest("slow test"):
+            self.fixture("out.json", events(ev("run", "TestA"), ev("fail", "TestA", Elapsed=3.0), ev("fail")))
+            code, out, _ = self.red()
+            lines = out.splitlines()
+            self.assertEqual(code, 0, out)
+            self.assertEqual(lines[0], "RED-OK")
+            warns = [i for i, l in enumerate(lines) if re.fullmatch(r"WARN slow test .* 3\.0s \(over 2s\)", l)]
+            self.assertEqual(len(warns), 1, out)
+            self.assertGreater(warns[0], 0)
+            self.assertTrue(any(l.startswith("log ") for l in lines), out)
+        with self.subTest("no Elapsed"):
+            self.fixture("out.json", failing("TestA"))
+            code, out, _ = self.red()
+            self.assertEqual(code, 0, out)
+            self.assertEqual(self.first(out), "RED-OK")
+            self.assertIn("duration unavailable", out.splitlines())
+        with self.subTest("no planned tests"):
+            self.plan("")
+            code, out, _ = self.red()
+            self.assertEqual(code, 3, out)
+            self.assertEqual(self.first(out), "RED-UNJUDGED no new tests")
+            self.assertIn("duration unavailable", out.splitlines())
 
     # AC-8
     def test_plain_string_unit(self):
@@ -195,7 +220,7 @@ class RedStepTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertTrue(self.first(out).startswith("RED-INVALID"), out)
         lines = out.strip().splitlines()
-        self.assertLessEqual(len(lines), 62, out)
+        self.assertLessEqual(len(lines), 63, out)
         log = [l for l in lines if l.startswith("log ")]
         self.assertEqual(len(log), 1, out)
         path = pathlib.Path(log[0][4:])

@@ -49,7 +49,6 @@ class SessionBase(Fixture):
     # only the module is imported, so that its tests stay out of this one; the helpers are borrowed
     copy_template = tick_tests.TickTest.copy_template
     command = tick_tests.TickTest.command
-    tick = tick_tests.TickTest.tick
     until = tick_tests.TickTest.until
     flow = tick_tests.TickTest.flow
     ended = tick_tests.TickTest.ended
@@ -57,6 +56,7 @@ class SessionBase(Fixture):
     running = tick_tests.TickTest.running
     stop_all = tick_tests.TickTest.stop_all
     events = tick_tests.TickTest.events
+    handled = tick_tests.TickTest.handled
 
     @classmethod
     def setUpClass(cls):
@@ -95,6 +95,10 @@ class SessionBase(Fixture):
         self.state("flow-start", "3", "--config", json.dumps(tick_tests.CONFIG))
 
     # --- helpers
+
+    def tick(self, *args):
+        """The session tests keep the real subprocess (stub agterm on PATH, per-process state)."""
+        return tick_tests.TickTest.tick(self, *args, process=True)
 
     def kill_stub_sessions(self):
         """The `tail -F` of the parent sessions is a real process of the stub."""

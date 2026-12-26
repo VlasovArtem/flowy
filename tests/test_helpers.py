@@ -1,10 +1,15 @@
 """The shared fixtures of tests/helpers.py: scripts by hard link and copies of a fixture folder."""
+import hashlib
 import os
 import pathlib
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
+from tests import helpers
 from tests.helpers import clone_fixture, copy_tree, write, write_exec
 
 
@@ -53,6 +58,50 @@ class HelpersTest(unittest.TestCase):
         self.assertEqual((root / "blob").read_bytes(), binary.read_bytes())
         self.assertEqual(os.readlink(root / "link"), "config")
         self.assertEqual(self.output(template / "tool"), f"{template}\n")
+
+    def test_clone_fixture_clones_with_cp(self):
+        template = self.tmp / "template"
+        write(template, "config", f"path = {template}/repo\n")
+        write_exec(template / "tool", f"#!/bin/sh\necho {template}\n")
+        binary = template / "blob"
+        binary.write_bytes(b"\0" + str(template).encode())
+        (template / "link").symlink_to("config")
+        real_run = subprocess.run
+
+        def check_tree(root):
+            self.assertEqual((root / "config").read_text(), f"path = {root}/repo\n")
+            self.assertEqual(self.output(root / "tool"), f"{root}\n")
+            self.assertEqual((root / "blob").read_bytes(), binary.read_bytes())
+            self.assertEqual(os.readlink(root / "link"), "config")
+
+        with self.subTest("clone"):
+            root = self.tmp / "clone"
+            with mock.patch("tests.helpers.subprocess.run", wraps=real_run) as run:
+                clone_fixture(template, root)
+            if sys.platform == "darwin":
+                run.assert_called_once()
+                self.assertEqual(run.call_args.args[0], ["cp", "-c", "-R", str(template), str(root)])
+            else:
+                run.assert_not_called()
+            check_tree(root)
+            entry = helpers.script_store() / hashlib.sha256((root / "tool").read_bytes()).hexdigest()
+            self.assertEqual(os.stat(root / "tool").st_ino, os.stat(entry).st_ino)  # still a shared hard link
+        with self.subTest("fallback"):
+            root = self.tmp / "fallback"
+
+            def failing(cmd, *a, **kw):
+                root.mkdir(exist_ok=True)  # a partial copy that the fallback must remove
+                (root / "partial").write_text("x")
+                return subprocess.CompletedProcess(cmd, 1, b"", b"")
+
+            with mock.patch("tests.helpers.subprocess.run", side_effect=failing) as run:
+                clone_fixture(template, root)
+            if sys.platform == "darwin":
+                run.assert_called_once()
+            else:
+                run.assert_not_called()
+            check_tree(root)
+            self.assertFalse((root / "partial").exists())
 
 
 if __name__ == "__main__":

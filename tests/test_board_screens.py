@@ -13,7 +13,7 @@ from unittest import mock
 
 from rich.cells import cell_len
 
-from tests.board_case import BoardCase
+from tests.board_case import BoardCase, write_workspaces
 from tests.helpers import ROOT, write
 
 sys.path.insert(0, str(ROOT / "tui"))
@@ -68,11 +68,7 @@ def workspaces(spec, agterm_fn=empty_agterm):
     """spec: {workspace: {feature: state fields}}, written to a temp dir the model reads."""
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
-        for ws, features in spec.items():
-            write(root, f"{ws}/flowy.yaml", "repo: /src/repo\n")
-            for name, fields in features.items():
-                state = {"feature": name, "stage": "todo", "tasks": {}, "needs": [], **fields}
-                write(root, f"{ws}/features/{name}/state.json", json.dumps(state))
+        write_workspaces(root, spec)
         with mock.patch.object(board_model, "WORKSPACES", root), \
                 mock.patch.object(board_model, "_yq", fake_yq), \
                 mock.patch.object(agterm, "agterm", agterm_fn):

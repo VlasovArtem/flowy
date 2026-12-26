@@ -61,13 +61,29 @@ class CiWorkflowTest(unittest.TestCase):
         for key in ("branches", "branches-ignore", "paths", "paths-ignore"):
             self.assertNotIn(key, filters)
         self.assertEqual((on.get("push") or {}).get("branches"), ["main"])
+        self.assertIn("schedule", on)
+        self.assertIn("workflow_dispatch", on)
         self.assertNotIn("pull_request_target", on)
 
     def test_runner_and_test_command(self):
         self.assertEqual(self.job().get("runs-on"), "ubuntu-24.04")
-        self.assertEqual(self.job().get("timeout-minutes"), 15)
         run = self.step("Tests").get("run", "")
         self.assertEqual(run.strip(), "tests/run-parallel")
+
+    def test_all_tests_job_is_scheduled_and_non_blocking(self):
+        self.assertEqual(self.job().get("timeout-minutes"), 20)
+        on = self.wf.get("on", {})
+        self.assertIn("schedule", on)
+        self.assertIn("workflow_dispatch", on)
+        job = self.wf.get("jobs", {}).get("all-tests")
+        self.assertIsNotNone(job, "the workflow has no job `all-tests`")
+        self.assertIs(job.get("continue-on-error"), True)
+        cond = job.get("if", "")
+        self.assertIn("schedule", cond)
+        self.assertIn("workflow_dispatch", cond)
+        self.assertNotIn("pull_request", cond)
+        runs = [str(st.get("run", "")).strip() for st in job.get("steps", [])]
+        self.assertIn("tests/run-parallel --all", runs)
 
     def test_tools_step_fails_on_missing_tool(self):
         stubs = {t: "exit 0" for t in TOOLS}
@@ -83,7 +99,8 @@ class CiWorkflowTest(unittest.TestCase):
     def test_tests_step_runs_in_bash_and_can_fail(self):
         self.assertEqual(self.step("Tests").get("shell"), "bash")
         for name, job in self.wf["jobs"].items():
-            self.assertNotIn("continue-on-error", job, name)
+            if name != "all-tests":  # the scheduled --all job is non-blocking by design (AC-3)
+                self.assertNotIn("continue-on-error", job, name)
             for step in job.get("steps", []):
                 self.assertNotIn("continue-on-error", step, step.get("name"))
 

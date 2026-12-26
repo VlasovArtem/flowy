@@ -291,17 +291,21 @@ class WaitAnyTest(Base):
             os.utime(path, (time.time() - age, time.time() - age))
 
     def run_any(self, *args, runtime="agterm", runner="model", live=None):
-        """(exit code, stdout, fetch mock) of wait_any in process; code 0 when it returns."""
+        """(exit code, stdout, fetch mock) of wait_any in process; code 0 when it returns.
+
+        runner may be an exception instance (raised by the runner lookup); stderr is kept in self.last_stderr."""
         inputs = self.module.flowy_schedule_inputs
-        out, code = io.StringIO(), 0
+        out, err, code = io.StringIO(), io.StringIO(), 0
+        runner_patch = ({"side_effect": runner} if isinstance(runner, BaseException) else {"return_value": runner})
         with mock.patch.object(inputs, "fetch_live_sessions", return_value=live) as fetch, \
                 mock.patch.object(inputs, "runtime", return_value=runtime), \
-                mock.patch.object(inputs, "runner", return_value=runner), \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                mock.patch.object(inputs, "runner", **runner_patch), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
                 self.module.wait_any(self.dir, self.dir / "state.json", list(args))
             except SystemExit as e:
                 code = e.code
+        self.last_stderr = err.getvalue()
         return code, out.getvalue(), fetch
 
     def items(self, out):
@@ -339,6 +343,21 @@ class WaitAnyTest(Base):
                 r = self.st("wait", *args)
                 self.assertEqual((r.returncode, r.stdout), (2, ""), r.stderr)
                 self.assertIn("wait --any [--timeout <seconds 1-3600>]", r.stderr)
+
+    def test_wait_any_fails_on_an_invalid_engine(self):
+        inputs = self.module.flowy_schedule_inputs
+        seeds = {"answered polled need": lambda: self.seed([self.polled("q1", "blue", task="2", to="S1")], [],
+                                                           {"2": {"stage": "implementation", "runner": "tick"}}),
+                 "empty state": lambda: self.seed()}
+        for name, seed in seeds.items():
+            with self.subTest(state=name):
+                seed()
+                start = time.monotonic()
+                code, out, _ = self.run_any("--any", "--timeout", "5", runtime="harness",
+                                            runner=inputs.InputError("engine: invalid value 'bogus'"))
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("bogus", self.last_stderr)
+                self.assertLess(time.monotonic() - start, 4, "fails at once, no wait")
 
     def test_wait_any_shows_a_new_answer_during_the_wait(self):
         self.seed([self.polled("h1", "x", to="S9:left")], [])
