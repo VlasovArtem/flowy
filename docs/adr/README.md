@@ -58,6 +58,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0052](0052-test-suite-limits.md) | Keep every test file under a failing time budget and cap tests created by planning | Accepted | quality |
 | [0053](0053-red-judges-shared-runs-and-stops-on-any-repeat.md) | Judge red rows in the run that executes them, and stop on any repeated red reason | Accepted | structure |
 | [0054](0054-lean-claude-sessions.md) | Start Claude companions without the user's MCP servers and skills | Accepted | structure |
+| [0055](0055-rerun-failed-ci-jobs-once-on-an-unchanged-head.md) | Rerun the failed CI jobs once when a fix left the head unchanged | Accepted | structure |
 
 ## Cost levers, by expected effect
 

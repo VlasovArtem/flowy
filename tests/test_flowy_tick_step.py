@@ -23,6 +23,7 @@ sys.path.insert(0, str(BIN))
 import flowy_actions  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_flow  # noqa: E402
+import flowy_github  # noqa: E402
 import flowy_tick_report  # noqa: E402
 
 
@@ -139,14 +140,44 @@ elif args[:2] == ["pr", "checks"]:
     sys.exit(8 if "pending" in buckets else 1 if "fail" in buckets else 0)
 elif args[:2] == ["run", "view"]:
     print((T / "run.log").read_text())
+elif args[:2] == ["run", "rerun"]:
+    # the failed jobs start again under new job ids and pass
+    checks = json.loads((T / "checks.json").read_text())
+    for c in checks:
+        if c["bucket"] == "fail":
+            c.update(bucket="pass", state="SUCCESS", link=c["link"].replace("/job/456", "/job/789"))
+    (T / "checks.json").write_text(json.dumps(checks))
 else:
     sys.exit("unsupported")
 """
 
 
-def check_entry(name, bucket):
+def check_entry(name, bucket, link=None):
     return {"name": name, "bucket": bucket, "state": {"pass": "SUCCESS", "fail": "FAILURE"}.get(bucket, "PENDING"),
-            "link": "https://github.com/o/r/actions/runs/123/job/456"}
+            "link": link or "https://github.com/o/r/actions/runs/123/job/456"}
+
+
+HEAD = "a1b2c3d4e5f6" + "0" * 28
+OTHER_HEAD = "f" * 40
+OLD_LINK = "https://github.com/o/r/actions/runs/123/job/456"
+NEW_LINK = "https://github.com/o/r/actions/runs/123/job/789"
+EXTERNAL_LINK = "https://ci.example.com/build/1"
+
+
+def ci_key(link):
+    return hashlib.sha256(link.encode()).hexdigest()[:12]
+
+
+def reported(head, *links, attempt=1, task="3"):
+    """A recorded ci-failed event."""
+    return {"v": "1.1", "id": f"e-{head[:6]}-{attempt}-{len(links)}", "feature": "demo", "task": task,
+            "attempt": attempt, "type": "ci-failed", "producer": {}, "ts": "2026-01-01T00:00:00", "action": "a1",
+            "data": {"text": "failed checks: x", "head": head, "links": sorted(ci_key(l) for l in links)}}
+
+
+def rerun_record(attempt=1, head=HEAD, runs=("123",), links=(OLD_LINK,), error=None):
+    return {"attempt": attempt, "head": head, "runs": list(runs), "links": sorted(ci_key(l) for l in links),
+            "error": error}
 
 
 @unittest.skipUnless(HAS_YQ, "yq is required")
@@ -1153,18 +1184,60 @@ class StepTest(Fixture, unittest.TestCase):
         self.assertEqual(kind, "step-failed")
         self.assertIn("boom", data["text"])
 
-    def ci_step(self, module, *polls):
-        """ci() of a Step whose gh gives each poll's checks in turn, the last one for ever."""
+    def ci_case(self, module, *polls, head=HEAD, events=(), record=None, attempt=1, rerun=None):
+        """ci() of a Step with a task folder, a feature folder with `events`, an optional rerun `record`, a fake
+        git giving `head` and a fake gh giving each poll's checks in turn, the last one for ever. `rerun` fakes
+        flowy_github.run_gh."""
+        base = pathlib.Path(tempfile.mkdtemp(prefix="flowy-ci-")).resolve()
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        feature_dir = base / "feature"
+        task_dir = feature_dir / "tasks" / "3"
+        (task_dir / ".run").mkdir(parents=True)
+        (base / "wt").mkdir()
+        if events:
+            (feature_dir / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+        if record is not None:
+            (task_dir / ".run" / "ci.json").write_text(json.dumps(record))
         step = object.__new__(module.Step)
-        step.flow, step.task, seen = {"pr": 7}, {}, []
+        step.flow, step.task, step.n, seen = {"pr": 7}, {"attempt": attempt, "worktree": str(base / "wt")}, "3", []
+        step.task_dir, step.feature_dir = task_dir, feature_dir
+        step.git = lambda *args: head + "\n"
 
         def gh(*args):
+            if args[:2] == ("run", "view"):
+                return types.SimpleNamespace(stdout="NEWLOG boom\n", stderr="", returncode=0)
             checks = polls[min(len(seen), len(polls) - 1)]
             seen.append(args)
             return types.SimpleNamespace(stdout=json.dumps(checks), stderr="", returncode=0)
 
         step.gh = gh
-        return step.ci(), len(seen)
+        calls = []
+
+        def run_gh(args, **kw):
+            calls.append(list(args))
+            return (rerun or (lambda: types.SimpleNamespace(returncode=0, stdout="", stderr="")))()
+
+        with mock.patch.object(flowy_github, "run_gh", run_gh):
+            result = step.ci()
+        record_path = task_dir / ".run" / "ci.json"
+        stored = json.loads(record_path.read_text()) if record_path.exists() else None
+        return types.SimpleNamespace(result=result, polls=len(seen), reruns=calls, record=stored)
+
+    def ci_run(self, *polls, clock=False, **kw):
+        """ci_case with no sleeping: a zero interval, or a fake clock with a 60 s interval."""
+        module = load_step()
+        if not clock:
+            with mock.patch.dict(os.environ, {"FLOWY_CI_INTERVAL": "0"}):
+                return self.ci_case(module, *polls, **kw)
+        now = [1000.0]
+        fake = types.SimpleNamespace(monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+        with mock.patch.object(module, "time", fake), mock.patch.dict(os.environ, {"FLOWY_CI_INTERVAL": "60"}):
+            return self.ci_case(module, *polls, **kw)
+
+    def ci_step(self, module, *polls):
+        """ci() of a Step whose gh gives each poll's checks in turn, the last one for ever."""
+        case = self.ci_case(module, *polls)
+        return case.result, case.polls
 
     def test_ci_waits_for_a_stable_set(self):
         module = load_step()
@@ -1181,6 +1254,166 @@ class StepTest(Fixture, unittest.TestCase):
             (kind, data), polls = self.ci_step(module, [])
         self.assertEqual((kind, data["cause"]), ("blocked", "metadata"))
         self.assertEqual(polls, module.NO_CHECKS_LIMIT // 60 + 1)
+
+    def test_ci_old_failure_is_rerun_not_reported(self):
+        lint = lambda bucket, link: [check_entry("lint-job", bucket, link)]
+        case = self.ci_run(lint("fail", OLD_LINK), lint("pending", NEW_LINK), lint("pass", NEW_LINK),
+                           events=[reported(HEAD, OLD_LINK)])
+        kind, data = case.result
+        self.assertEqual(kind, "ci-passed", data)
+        self.assertEqual(case.reruns, [["run", "rerun", "123", "--failed"]])
+        self.assertEqual((data.get("head"), data.get("rerun_runs")), (HEAD, ["123"]))
+        self.assertEqual((case.record or {}).get("runs"), ["123"])
+        self.assertEqual((case.record or {}).get("attempt"), 1)
+
+    def test_ci_used_rerun_blocks(self):
+        fail = [check_entry("lint-job", "fail", NEW_LINK)]
+        events = [reported(HEAD, OLD_LINK), reported(HEAD, NEW_LINK)]
+        case = self.ci_run(fail, events=events, record=rerun_record())
+        kind, data = case.result
+        self.assertEqual((kind, data.get("cause")), ("blocked", "metadata"), data)
+        self.assertIn(HEAD[:7], data.get("text") or "")
+        self.assertEqual(case.reruns, [])
+        with self.subTest("a record of an older attempt is ignored"):
+            case = self.ci_run([check_entry("lint-job", "fail", OLD_LINK)], [check_entry("lint-job", "pass", NEW_LINK)],
+                               events=[reported(HEAD, OLD_LINK)], record=rerun_record(attempt=0), attempt=1)
+            self.assertEqual(case.result[0], "ci-passed", case.result)
+            self.assertEqual(case.reruns, [["run", "rerun", "123", "--failed"]])
+
+    def test_ci_failed_rerun_reports_new_log(self):
+        case = self.ci_run([check_entry("lint-job", "fail", OLD_LINK)], [check_entry("lint-job", "fail", NEW_LINK)],
+                           events=[reported(HEAD, OLD_LINK)])
+        kind, data = case.result
+        self.assertEqual(kind, "ci-failed", data)
+        self.assertIn("NEWLOG", data.get("text") or "")
+        self.assertEqual(data.get("links"), [ci_key(NEW_LINK)])
+        self.assertEqual((data.get("head"), data.get("rerun_runs")), (HEAD, ["123"]))
+        self.assertEqual(len(case.reruns), 1)
+
+    def test_ci_new_head(self):
+        old = [check_entry("lint-job", "fail", OLD_LINK)]
+        with self.subTest("stale Actions checks are waited out"):
+            case = self.ci_run(old, [check_entry("lint-job", "pass", NEW_LINK)],
+                               events=[reported(OTHER_HEAD, OLD_LINK)])
+            self.assertEqual(case.result[0], "ci-passed", case.result)
+            self.assertEqual(case.reruns, [])
+        with self.subTest("an external check with the same URL is reported"):
+            case = self.ci_run([check_entry("ext", "fail", EXTERNAL_LINK)], events=[reported(OTHER_HEAD, EXTERNAL_LINK)])
+            kind, data = case.result
+            self.assertEqual(kind, "ci-failed", data)
+            self.assertEqual((data.get("head"), data.get("links")), (HEAD, [ci_key(EXTERNAL_LINK)]))
+            self.assertEqual(case.reruns, [])
+        with self.subTest("no recorded ci-failed"):
+            case = self.ci_run(old)
+            self.assertEqual(case.result[0], "ci-failed", case.result)
+            self.assertEqual(case.reruns, [])
+        with self.subTest("a failure of another attempt does not count"):
+            case = self.ci_run(old, events=[reported(HEAD, OLD_LINK, attempt=0)], attempt=1)
+            self.assertEqual(case.result[0], "ci-failed", case.result)
+            self.assertEqual(case.reruns, [])
+
+    def test_ci_pending_rerun_waits_then_blocks(self):
+        old = [check_entry("lint-job", "fail", OLD_LINK)]
+        case = self.ci_run(old, events=[reported(HEAD, OLD_LINK)], record=rerun_record(), clock=True)
+        kind, data = case.result
+        self.assertEqual((kind, data.get("cause")), ("blocked", "metadata"), data)
+        self.assertEqual(case.reruns, [])
+        self.assertGreaterEqual(case.polls, load_step().NO_CHECKS_LIMIT // 60)
+        self.assertEqual(data.get("rerun_runs"), ["123"])
+
+    def test_ci_rerun_impossible_blocks(self):
+        ext = [check_entry("ext", "fail", EXTERNAL_LINK)]
+        old = [check_entry("lint-job", "fail", OLD_LINK)]
+        events = [reported(HEAD, OLD_LINK)]
+        with self.subTest("an external check on the same head"):
+            case = self.ci_run(ext, events=[reported(HEAD, EXTERNAL_LINK)])
+            kind, data = case.result
+            self.assertEqual((kind, data.get("cause")), ("blocked", "metadata"), data)
+            self.assertTrue(data.get("text"))
+            self.assertEqual(case.reruns, [])
+        with self.subTest("gh run rerun exits non-zero"):
+            failing = lambda: types.SimpleNamespace(returncode=1, stdout="", stderr="HTTP 403 needs actions write")
+            case = self.ci_run(old, events=events, rerun=failing)
+            kind, data = case.result
+            self.assertEqual((kind, data.get("cause")), ("blocked", "metadata"), data)
+            self.assertIn("403", data.get("text") or "")
+            self.assertIn("403", (case.record or {}).get("error") or "")
+        with self.subTest("gh run rerun raises"):
+            def broken():
+                raise flowy_github.GitHubError("no token for the workspace")
+            case = self.ci_run(old, events=events, rerun=broken)
+            kind, data = case.result
+            self.assertEqual((kind, data.get("cause")), ("blocked", "metadata"), data)
+            self.assertIn("no token", data.get("text") or "")
+            self.assertIn("no token", (case.record or {}).get("error") or "")
+
+    def test_ci_failed_keys_are_bounded(self):
+        checks = [check_entry(f"job-{i}", "fail", f"https://ci.example.com/{i}/" + "x" * 2500) for i in range(300)]
+        case = self.ci_run(checks)
+        kind, data = case.result
+        self.assertEqual(kind, "ci-failed", data)
+        expected = sorted({ci_key(c["link"]) for c in checks})[:200]
+        self.assertEqual(data.get("links"), expected)
+        self.assertTrue(all(re.fullmatch(r"[0-9a-f]{12}", k) for k in data.get("links") or []))
+        self.assertLess(len(json.dumps(data)), 16000)
+        event = reported(HEAD)
+        event["data"]["links"] = data.get("links")
+        again = self.ci_run(checks, events=[event])
+        self.assertEqual(again.result[0], "blocked", again.result)
+        self.assertEqual(again.reruns, [])
+
+    def test_ci_flaky_failure_passes_after_rerun(self):
+        self.ci_setup([check_entry("unit-job", "pass"), check_entry("lint-job", "fail")])
+        (self.t / "run.log").write_text("flaky boom\n")
+        kind, data = self.result("ci")
+        self.assertEqual(kind, "ci-failed", data)
+        attempt = self.task_state().get("attempt", 0)
+        event = {"v": "1.1", "id": "e-flaky", "feature": "demo", "task": "3", "attempt": attempt, "type": kind,
+                 "producer": {}, "ts": "2026-01-01T00:00:00", "action": "a1", "data": data}
+        with open(self.feature / "events.jsonl", "a") as f:
+            f.write(json.dumps(event) + "\n")
+        kind, data = self.result("ci")
+        self.assertEqual(kind, "ci-passed", data)
+        reruns = [l for l in self.lines("gh.log") if json.loads(l)[:2] == ["run", "rerun"]]
+        self.assertEqual([json.loads(l) for l in reruns], [["run", "rerun", "123", "--failed"]])
+
+    def test_ci_rerun_review_findings(self):
+        other = lambda bucket="pass": check_entry("dco", bucket, "https://github.com/o/r/actions/runs/999/job/1")
+        lint = lambda bucket, link: check_entry("lint-job", bucket, link)
+        rec = rerun_record()
+        with self.subTest("a passing set without a new attempt is not accepted"):
+            case = self.ci_run([other()], clock=True, events=[reported(HEAD, OLD_LINK)], record=rec)
+            self.assertEqual(case.result[0], "blocked", case.result)
+            self.assertEqual(case.result[1].get("rerun_runs"), ["123"])
+        with self.subTest("an unrelated pending check does not move the deadline"):
+            case = self.ci_run([other("pending"), lint("fail", OLD_LINK)], clock=True,
+                               events=[reported(HEAD, OLD_LINK)], record=rec)
+            self.assertEqual(case.result[0], "blocked", case.result)
+            self.assertLessEqual(case.polls, 12)
+        with self.subTest("no checks after a rerun keep the rerun data"):
+            case = self.ci_run([], clock=True, events=[reported(HEAD, OLD_LINK)], record=rec)
+            self.assertEqual((case.result[0], case.result[1].get("head"), case.result[1].get("rerun_runs")),
+                             ("blocked", HEAD, ["123"]))
+        with self.subTest("a details URL that is not a GitHub Actions run is not rerun"):
+            url = "https://ci.example.org/actions/runs/123/job/456"
+            case = self.ci_run([lint("fail", url)], events=[reported(HEAD, url)])
+            self.assertEqual(case.result[0], "blocked", case.result)
+            self.assertEqual(case.reruns, [])
+        with self.subTest("a stale job of an earlier commit is not reported with a fresh one"):
+            fresh = check_entry("unit-job", "fail", "https://github.com/o/r/actions/runs/124/job/5")
+            case = self.ci_run([lint("fail", OLD_LINK), fresh], events=[reported(OTHER_HEAD, OLD_LINK)])
+            kind, data = case.result
+            self.assertEqual(kind, "ci-failed", data)
+            self.assertEqual(data["links"], [ci_key(fresh["link"])])
+            self.assertEqual(case.reruns, [])
+        with self.subTest("a partial failure lists only the runs requested"):
+            links = [f"https://github.com/o/r/actions/runs/{n}/job/1" for n in (1, 2, 3)]
+            fail = [check_entry(f"j{n}", "fail", l) for n, l in enumerate(links)]
+            bad = lambda: types.SimpleNamespace(returncode=1, stdout="", stderr="nope")
+            case = self.ci_run(fail, events=[reported(HEAD, *links)], rerun=bad)
+            self.assertEqual(case.result[0], "blocked", case.result)
+            self.assertNotIn("rerun_runs", case.result[1])
+            self.assertEqual(len(case.reruns), 1)
 
     # -- the launcher's environment
 
