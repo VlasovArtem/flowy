@@ -243,6 +243,13 @@ class FlowTest(unittest.TestCase):
             self.assertEqual((task["step"], actions), ("blocked", []), task)
             self.assertIn("developer required", task["reason"])
 
+    def test_red_ok_text_commits_tests(self):
+        red = self.flow(step="red", kind="red")
+        task, actions = self.feed(red, "red-ok", {"text": "red not run: no json command for the workspace"}, "e1")
+        self.assertEqual([a["kind"] for a in actions], ["commit-tests"], task)
+        task, actions = self.feed(red, "red-unjudged", {"text": "no json command"}, "e2")
+        self.assertEqual([a["kind"] for a in actions], ["decider"], task)
+
     def test_red_repeat_missing(self):
         with self.subTest("the same set in another order"):
             _, task, actions = self.red_twice(self.invalid("t.one", "t.two"), self.invalid("t.two", "t.one"))

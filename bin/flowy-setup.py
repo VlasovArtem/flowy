@@ -1934,12 +1934,15 @@ def cmd_doctor(o):
                     check(f"[{n}] commands.{key}", False, f"{problem} - {fix}")
                 else:
                     note(f"[{n}] commands.{key}: {problem}")
-            unit = cfg["commands"].get("unit") if isinstance(cfg["commands"], dict) else None
-            if not (isinstance(unit, dict) and unit.get("json")):
-                note(f"[{n}] commands.unit.json missing: red is not run, every task skips the red check")
             total = len(flowy_wscmds.entries_of(cfg["commands"]))
             if total and not any(f[0] == "FAIL" for f in findings):
                 check(f"[{n}] workspace commands: {total} checked", True)
+        if cfg.get("repo"):
+            cmds = cfg.get("commands")
+            unit = cmds.get("unit") if isinstance(cmds, dict) else None
+            js = unit.get("json") if isinstance(unit, dict) else None
+            if not (isinstance(js, str) and js.strip()):
+                note(f"[{n}] commands.unit.json missing: red is not run, every task skips the red check")
         trust_problems = flowy_trust.problems(cfg)
         for setting, message in trust_problems:
             check(f"[{n}] {setting}", False, message)

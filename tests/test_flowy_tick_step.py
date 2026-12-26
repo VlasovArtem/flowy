@@ -922,6 +922,14 @@ class StepTest(Fixture, unittest.TestCase):
             self.script(**{"red:unit": nojson, "red:integration": ("RED-UNJUDGED no packages", 3)})
             self.assertEqual(self.result("red")[0], "red-unjudged")
 
+    def test_red_no_json_without_planned_names_stays_unjudged(self):
+        self.plan_file.write_text(PLAN.replace(TEST_ONE, " ").replace(TEST_TWO, " "))
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        self.script(**{"red:unit": ("RED-UNJUDGED no json command", 3)})
+        self.assertEqual(self.result("red")[0], "red-unjudged")
+
     def test_go_names(self):
         rows = PLAN.replace(TEST_ONE, "internal/foo.TestParse/ok").replace(TEST_TWO, "foo.TestA")
         self.plan_file.write_text(rows.replace("`tests/test_app.py`", "`internal/foo/foo_test.go`"))
