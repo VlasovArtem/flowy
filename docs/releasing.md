@@ -62,10 +62,10 @@ These mirror `commands.unit` and `commands.integration` (full), their `pkgs` ent
 # Full unit suite
 /Users/avlasov/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --suite unit
 
-# Full integration suite
+# Integration suite as on a PR (without the ALL_ONLY board files)
 /Users/avlasov/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --suite integration
 
-# Complete inventory, equivalent to both suites together
+# Complete inventory, including the ALL_ONLY board files: run it before a release and after board changes
 /Users/avlasov/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --all
 
 # Focused: a package or module

@@ -59,6 +59,17 @@ class SelectionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside unit suite"):
             runner.select_files(self.files, "unit", ["test_flowy_tick_schedule"])
 
+    def test_integration_suite_leaves_all_only_files_to_all(self):
+        name = sorted(runner.ALL_ONLY)[0]
+        files = [Path(name + ".py"), Path("test_flowy_tick_schedule.py")]
+        self.assertEqual([p.stem for p in runner.select_files(files, "integration")], ["test_flowy_tick_schedule"])
+        self.assertEqual([p.stem for p in runner.select_files(files)], [name, "test_flowy_tick_schedule"])
+        self.assertEqual([p.stem for p in runner.select_files(files, "integration", [name])], [name])
+
+    def test_all_only_files_are_board_integration_files(self):
+        self.assertLessEqual(runner.ALL_ONLY, runner.INTEGRATION_FILES)
+        self.assertTrue(all(name.startswith("test_board_") for name in runner.ALL_ONLY))
+
     def test_empty_selection_fails(self):
         with self.assertRaisesRegex(ValueError, "no test files selected"):
             runner.select_files([Path("test_demo.py")], "unit")
