@@ -258,6 +258,91 @@ class CompareTest(CompareCase):
         self.collect("feat", bug_issues=lambda: calls.append(1) or [])
         self.assertEqual(len(calls), 1)
 
+    def gh_result(self, payload):
+        return subprocess.CompletedProcess([], 0, stdout=json.dumps(payload), stderr="")
+
+    def test_gh_loads_pr_size_via_feature_dir(self):
+        import flowy_github
+        from unittest import mock
+        fdir = self.feature("feat", {"1": {"pr": 5}})  # no tasks/1 folder
+        calls = []
+
+        def run_gh(args, **kw):
+            calls.append(kw)
+            return self.gh_result({"additions": 30, "deletions": 12})
+        env = {k: v for k, v in os.environ.items() if k != "FLOWY_COMPARE_OFFLINE"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(flowy_github, "run_gh", run_gh):
+            row = self.rows(self.collect("feat", pr_size=None))["feat#1"]
+        self.assertTrue(calls)
+        for kw in calls:
+            self.assertEqual(kw.get("feature_dir"), str(fdir))
+            self.assertNotIn("task_dir", kw)
+        self.assertEqual(row["pr_size"], 42)
+        self.assertEqual(row["band"], "<100")
+
+    def test_gh_error_still_unknown(self):
+        import flowy_github
+        from unittest import mock
+        fdir = self.feature("feat", {"1": {"pr": 5}})
+        calls = []
+
+        def run_gh(args, **kw):
+            calls.append(kw)
+            raise flowy_github.GitHubError("no workspace")
+        env = {k: v for k, v in os.environ.items() if k != "FLOWY_COMPARE_OFFLINE"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(flowy_github, "run_gh", run_gh):
+            row = self.rows(self.collect("feat", pr_size=None, bug_issues=None))["feat#1"]
+        self.assertTrue(calls)
+        for kw in calls:
+            self.assertEqual(kw.get("feature_dir"), str(fdir))
+            self.assertNotIn("task_dir", kw)
+        self.assertIsNone(row["pr_size"])
+        self.assertEqual(row["band"], "unknown")
+        self.assertIsNone(row["bugs"])
+
+    def orchestrator_transcript(self, sid, stamps):
+        """A transcript of `sid` with one equal output-only request per UTC stamp."""
+        lines = [json.dumps({"timestamp": ts, "requestId": f"r{i}",
+                             "message": {"id": f"m{i}", "model": MODEL, "usage": {"output_tokens": 1000}}})
+                 for i, ts in enumerate(stamps)]
+        write(self.home / ".claude" / "projects" / "p", f"{sid}.jsonl", "\n".join(lines) + "\n")
+
+    def use_timezone(self, tz):
+        import time
+        old = os.environ.get("TZ")
+
+        def restore():
+            if old is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old
+            time.tzset()
+        self.addCleanup(restore)
+        os.environ["TZ"] = tz
+        time.tzset()
+
+    def test_planning_split_at_first_event(self):
+        self.use_timezone("Etc/GMT-3")  # local = UTC+3: the event at 13:00 local is 10:00Z
+        fdir = self.feature("feat", {"1": {}}, [ev("decision", 1, ts="2026-12-20T13:00:00")])
+        self.snap(fdir, 1, "a1", "implement", 1.0, "2026-12-20T13:10:00")
+        self.orchestrator_transcript("orch", ["2026-12-20T09:50:00.000Z", "2026-12-20T10:01:00.000Z",
+                                              "2026-12-20T10:02:00.000Z", "2026-12-20T10:03:00.000Z"])
+        # one session that plans and then runs: its snapshot is updated after the first event
+        self.snap(fdir, None, "orch", "orchestrator", 4.0, "2026-12-20T10:30:00Z")
+        share = self.collect("feat")["metrics"]["orchestrator_share"]
+        self.assertGreater(share["planning"], 0)
+        self.assertAlmostEqual(share["run"], 3 * share["planning"])
+
+    def test_planning_no_events(self):
+        self.use_timezone("Etc/GMT-3")
+        fdir = self.feature("feat", {"1": {}})
+        self.snap(fdir, 1, "a1", "implement", 1.0, "2026-12-20T13:10:00")
+        self.orchestrator_transcript("orch", ["2026-12-20T09:50:00.000Z", "2026-12-20T10:01:00.000Z"])
+        self.snap(fdir, None, "orch", "orchestrator", 4.0, "2026-12-20T10:30:00Z")
+        share = self.collect("feat")["metrics"]["orchestrator_share"]
+        self.assertEqual(share["planning"], 0)
+        self.assertAlmostEqual(share["run"], 4 / 5)
+
 
 if __name__ == "__main__":
     unittest.main()
