@@ -269,7 +269,7 @@ pathlib.Path({str(capture4)!r}).write_text(json.dumps({{"argv": sys.argv[1:], "l
                             extra_env={"FLOWY_CLAUDE_BIN": str(fake4)})
             self.assertEqual(r4.returncode, 0, r4.stderr)
             got4 = json.loads(capture4.read_text())
-            self.assertEqual(got4["lean"], "1", "a profile with a table entry is lean without any config key")
+            self.assertIsNone(got4["lean"], "the variable is for the adapter only, never in the session env")
             self.assertIn("--strict-mcp-config", got4["argv"])
             self.assertNotIn("--max-budget-usd", got4["argv"])
 

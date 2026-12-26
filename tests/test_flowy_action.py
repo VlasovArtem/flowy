@@ -416,7 +416,7 @@ class ActionTest(EventCase):
                     held = {"folder": folder, "action": {"id": "x", "kind": kind}, "attempt": 1, "spawn": "s"}
                     spec = {"provider": provider, "model": "m", "effort": "low", "cwd": str(self.repo), "brief_text": "",
                             "allow": ["Bash(git status*)"] if provider == "claude" else []}
-                    action.launch_line(held, spec, dict(os.environ), True)
+                    action.launch_line(held, spec, dict(os.environ, FLOWY_TASK_DIR=str(folder)), True)
                     text = (folder / "launch.sh").read_text()
                     with self.subTest(provider=provider, kind=kind):
                         if provider != "claude":
@@ -483,8 +483,20 @@ class ActionTest(EventCase):
                 if kind == "tests":
                     self.assertEqual(seen["FORCE_PROMPT_CACHING_5M"], "1")
 
+    def test_budget_capped_output_never_blocks_on_a_fifo(self):
+        action = load_action()
+        folder = self.tmp / "fifo-action"
+        folder.mkdir()
+        os.mkfifo(folder / "output.log")
+        self.assertFalse(action.budget_capped_output(folder))  # no writer: a blocking open would hang here
+        (folder / "output.log").unlink()
+        (folder / "output.log").write_text(f"x\nError: {CAP['marker']}\n")
+        self.assertTrue(action.budget_capped_output(folder))
+
     def test_budget_cap_ending(self):
         aid = self.new_task("1")
+        self.adir("1", aid).mkdir(parents=True, exist_ok=True)
+        (self.adir("1", aid) / "budget-cap").write_text("0.0001\n")  # as launch_line leaves it when it applied a cap
         fake = write_exec(self.tmp / "fake-cap", f'#!/bin/sh\necho "Error: {CAP["marker"]} (0.0001)"\nexit {CAP["exit"]}\n')
         p = self.launch("1", aid, self.brief_fields("Do the BRANCH job.\n", provider="claude"),
                         env={"FLOWY_CLAUDE_BIN": str(fake)})
@@ -499,6 +511,12 @@ class ActionTest(EventCase):
             p = self.launch("2", aid, self.brief_fields("Do the BRANCH job.\n", provider="claude"),
                             env={"FLOWY_CLAUDE_BIN": str(plain)})
             e = self.assert_recorded(self.finish(p), "2", aid, "agent-exited")
+            self.assertNotIn("budget_cap", e["data"])
+        with self.subTest("the cap text without an applied cap is a plain agent-exited"):
+            aid = self.new_task("3")
+            p = self.launch("3", aid, self.brief_fields("Do the BRANCH job.\n", provider="claude"),
+                            env={"FLOWY_CLAUDE_BIN": str(fake)})
+            e = self.assert_recorded(self.finish(p), "3", aid, "agent-exited")
             self.assertNotIn("budget_cap", e["data"])
 
     def test_headless_lines(self):

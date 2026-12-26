@@ -161,13 +161,17 @@ def fdir_of(folder):
     return pathlib.Path(folder).parents[4]
 
 
+LEAN_ENV = ("FLOWY_CLAUDE_LEAN", "FLOWY_CLAUDE_TOOLS", "FLOWY_CLAUDE_SLASH", "FLOWY_CLAUDE_MCP", "FLOWY_CLAUDE_BUDGET")
+CAP_APPLIED = "budget-cap"  # in the action folder: launch_line gave this headless claude a --max-budget-usd
+
+
 def budget_usd(fdir, role):
-    """sessions.budget_usd.<role> of the feature's workspace as text; "" when not set or unreadable."""
-    try:
-        value = flowy_schedule_inputs._setting(fdir, f"sessions.budget_usd.{role}")
-    except flowy_schedule_inputs.InputError:
-        return ""
-    return value or ""
+    """sessions.budget_usd.<role> of the feature's workspace (workspace over global, ADR 0049) as text; "" when it
+    is not set; OSError when the lookup fails (not the same as "no cap")."""
+    r = flowy_schedule_inputs._flowy(fdir, "config", "get", f"sessions.budget_usd.{role}")
+    if r.returncode:
+        raise OSError(f"cannot read sessions.budget_usd.{role}: {flowy_events.one_line(r.stderr) or f'exit {r.returncode}'}")
+    return r.stdout.strip()
 
 
 def launch_line(held, spec, env, headless):
@@ -178,15 +182,23 @@ def launch_line(held, spec, env, headless):
     session = str(uuid.uuid4())
     allow = spec["allow"] + ([f"Write(/{folder / 'result.json'})"] if provider == "claude" else [])
     flag = "1" if headless else "0"
+    for name in LEAN_ENV:  # never inherit another session's flags
+        env.pop(name, None)
     lean = {}
     found = flowy_claude_tools.lean("action", held["action"]["kind"], spec["allow"]) if provider == "claude" else None
     if found:
         lean = {"FLOWY_CLAUDE_LEAN": "1", "FLOWY_CLAUDE_TOOLS": found["tools"],
                 "FLOWY_CLAUDE_SLASH": str(int(found["slash"])), "FLOWY_CLAUDE_MCP": str(int(found["mcp"]))}
     if provider == "claude" and headless and spec.get("role"):
-        budget = budget_usd(fdir_of(folder), spec["role"])
+        try:
+            budget = budget_usd(fdir_of(folder), spec["role"])
+        except OSError as exc:  # shown, so that a broken setting is not mistaken for "no cap"
+            print(f"flowy-action: {exc}; the session runs without a cap", file=sys.stderr)
+            tick_log(fdir_of(folder), folder.parents[2].name, f"no budget cap: {exc}")
+            budget = ""
         if budget:
             lean["FLOWY_CLAUDE_BUDGET"] = budget
+            (folder / CAP_APPLIED).write_text(budget + "\n")  # supervise and repair read a cap ending only then
     r = subprocess.run([str(ADAPTERS / provider), str(folder / "brief.md"), spec["model"], spec["effort"], *allow],
                        env=dict(env, FLOWY_HEADLESS=flag, FLOWY_CLAUDE_HEADLESS=flag, FLOWY_CLAUDE_RESUME="",
                                 FLOWY_CLAUDE_SESSION_ID=session, **lean),
@@ -798,14 +810,31 @@ def run(fdir, n, action_id, spec_path):
 
 
 def budget_capped_output(folder):
-    """True when the last 8 KiB of output.log say the session ended at its --max-budget-usd."""
+    """True when the last 8 KiB of output.log say the session ended at its --max-budget-usd. The file is opened as
+    open_log does (no blocking, no link, a regular file only), so a FIFO without a writer cannot hang the reader."""
     try:
-        with open(folder / "output.log", "rb") as f:
-            f.seek(0, os.SEEK_END)
-            f.seek(max(0, f.tell() - 8192))
-            return flowy_claude_tools.budget_capped(f.read().decode("utf-8", "replace"))
+        fd = os.open(folder / "output.log", os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     except OSError:
         return False
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return False
+        start = max(0, st.st_size - 8192)
+        return flowy_claude_tools.budget_capped(os.pread(fd, st.st_size - start, start).decode("utf-8", "replace"))
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def capped_exit(fdir, n, folder, code):
+    """True, and logged, when the session ended at the cap it was given: a nonzero exit, a cap that launch_line
+    applied and the marker in the tail of the output. Shared by supervise and repair."""
+    if code == 0 or not (folder / CAP_APPLIED).is_file() or not budget_capped_output(folder):
+        return False
+    tick_log(fdir, n, "budget cap reached")
+    return True
 
 
 def supervise(fdir, n, held, wrapper, grace):
@@ -821,19 +850,20 @@ def supervise(fdir, n, held, wrapper, grace):
     if end == "closed":
         print("STOPPED")
         return 0
-    if result.accepted:
+    code = exit_code(held["folder"])
+    capped = capped_exit(fdir, n, held["folder"], code)  # a cap ending wins over a result written before it
+    if result.accepted and not capped:
         return record(fdir, n, held, result.accepted["type"], result.accepted["data"])
-    if result.pending:  # valid or not is unknown: leave it for a later repair
+    if result.pending and not capped:  # valid or not is unknown: leave it for a later repair
         print(f"flowy-action: the result was not checked: {result.error}", file=sys.stderr)
         return 1
-    data = {"code": exit_code(held["folder"])}
+    data = {"code": code}
     if result.refused:  # "rejected", or "done" with a file that was never valid
         data["rejected"] = result.refused
     if end == "timeout":
         data["timeout"] = True
-    if data["code"] != 0 and budget_capped_output(held["folder"]):
+    if capped:
         data["budget_cap"] = True
-        tick_log(fdir, n, "budget cap reached")
     return record(fdir, n, held, "agent-exited", data)
 
 
@@ -894,7 +924,9 @@ def repair(fdir, n, folder):
             spawn = f"recover-{fdir.name}-{action['id']}"
         held = {"folder": folder, "action": action, "attempt": attempt, "spawn": spawn}
         result = Result(fdir, n, held)
-        for name in ("accepted.json", "result.json"):
+        code = exit_code(folder)
+        capped = capped_exit(fdir, n, folder, code)  # a cap ending is not restarted, nor replaced by a result
+        for name in () if capped else ("accepted.json", "result.json"):
             result.path = folder / name
             result.poll()
             if result.accepted:
@@ -905,7 +937,9 @@ def repair(fdir, n, folder):
         extra = {"recovered": True}
         if result.refused:
             extra["rejected"] = result.refused
-        return record(fdir, n, held, "agent-exited", {"code": exit_code(folder)}, extra)
+        if capped:
+            extra["budget_cap"] = True
+        return record(fdir, n, held, "agent-exited", {"code": code}, extra)
     finally:
         try:
             close_session(folder, read_session(folder), lambda text: tick_log(fdir, n, text))

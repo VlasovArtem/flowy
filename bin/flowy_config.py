@@ -244,10 +244,7 @@ def effective(ws_dir: Path | None, *, keys=None, ws_config: dict | None = None,
               global_config: dict | None = None) -> dict[str, tuple[object, str]]:
     keys = list(KEYS) if keys is None else list(keys)
     for k in keys:
-        try:
-            spec_for(k)
-        except KeyError:
-            raise _unknown_key(k) from None
+        _known(k)
     gpath = global_path()
     gdata = global_config if global_config is not None else _read(gpath)
     wpath = Path(ws_dir) / "flowy.yaml" if ws_dir is not None else None
@@ -396,6 +393,8 @@ def _known(key: str) -> None:
         spec_for(key)
     except KeyError:
         raise _unknown_key(key) from None
+    if key.startswith(BUDGET_PREFIX) and key[len(BUDGET_PREFIX):] not in flowy_agents.DEFAULT_AGENTS:
+        raise _invalid(key, None)
 
 
 def set_value(path, key, raw, *, expect_hash=None, lock_timeout=5.0) -> str:
@@ -532,7 +531,8 @@ def main(argv) -> int:
         if cmd == "list":
             return _list(ws_dir, ws_name, opts["json"])
         if cmd == "get":
-            print(show(get(args[0], ws_dir)))
+            value = get(args[0], ws_dir)
+            print("" if value is None else show(value))  # an unset key without a default prints nothing
             return 0
         path = global_path() if level == "global" else workspace_path(ws_name)
         if cmd == "set":
@@ -549,7 +549,15 @@ def _list(ws_dir, ws_name, as_json: bool) -> int:
     gpath = global_path()
     gdata, ghash = _snapshot(gpath)
     wdata, whash = _snapshot(ws_dir / "flowy.yaml") if ws_dir is not None else ({}, "")
-    eff = effective(ws_dir, ws_config=wdata, global_config=gdata)
+    # the budget keys that are set in either file are listed too
+    keys = list(KEYS)
+    for data in (wdata, gdata):
+        budgets = _dig(data, BUDGET_PREFIX.rstrip("."))
+        for role in (budgets if isinstance(budgets, dict) else {}):
+            key = BUDGET_PREFIX + str(role)
+            if key not in keys and role in flowy_agents.DEFAULT_AGENTS:
+                keys.append(key)
+    eff = effective(ws_dir, keys=keys, ws_config=wdata, global_config=gdata)
     if not as_json:
         for key, (value, source) in eff.items():
             print(f"{key:<32} {show(value):<12} {source}")
@@ -563,7 +571,7 @@ def _list(ws_dir, ws_name, as_json: bool) -> int:
 
     keys = {}
     for key, (value, source) in eff.items():
-        spec = KEYS[key]
+        spec = spec_for(key)
         allowed = list(spec.allowed) if isinstance(spec.allowed, tuple) else spec.allowed
         keys[key] = {"value": value, "source": source, "global": level(gdata, key, False),
                      "workspace": level(wdata, key, True), "allowed": allowed, "default": spec.default}

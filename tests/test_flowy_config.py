@@ -314,6 +314,22 @@ class CliTest(Base):
             self.assertEqual(code, 0, err)
             self.assertNotRegex(ws_file.read_text(), r"(?m)^\s+coordinator: 2\.5$")
 
+    def test_budget_keys_listed_and_roles_checked(self):
+        self.flowy("config", "set", "sessions.budget_usd.coordinator", "2.5")
+        code, out, err = self.flowy("config", "list")
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out, r"(?m)^sessions\.budget_usd\.coordinator\s+2\.5\s+workspace")
+        code, out, err = self.flowy("config", "list", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["keys"]["sessions.budget_usd.coordinator"]["value"], 2.5)
+        for cmd in (("get",), ("unset",)):
+            with self.subTest(cmd):
+                code, out, err = self.flowy("config", *cmd, "sessions.budget_usd.nope")
+                self.assertNotEqual(code, 0)
+                self.assertIn("invalid sessions.budget_usd.nope", err)
+        code, out, err = self.flowy("config", "get", "sessions.budget_usd.implementer")
+        self.assertEqual((code, out.strip()), (0, ""), err)  # unset prints nothing
+
     def test_config_cli_list_get_set_errors(self):
         code, out, err = self.flowy("config", "list")
         self.assertEqual(code, 0, err)
