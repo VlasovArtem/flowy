@@ -364,7 +364,7 @@ def _advance(t, event, cfg):
             if generators and (kind != "gate" or not set(generators) <= set(failed)):
                 return stop()
             extra = set(failed) - set(cfg["checks"]) - set(generators)
-            if extra and kind == "gate" and extra <= GATE_CHECKS:
+            if extra and (kind == "gate" or set(failed) <= set(t.get("extra_checks", []))) and extra <= GATE_CHECKS:
                 # the gate also requires a check the frozen config lacks (the workspace gained it after the flow
                 # started): run it from now on, so the fix is rechecked on it
                 t["extra_checks"] = sorted({*t.get("extra_checks", []), *extra})
