@@ -121,6 +121,11 @@ def write_snapshot(task_dir, spawn, snap):
     return None
 
 
+def startup_tokens(path, since=None):
+    """startup tokens of a session: first request's input plus cache writes (#657 AC-9)"""
+    return None
+
+
 def load_snapshots(d):
     """Every **/cost/*.json under d as a dict; unreadable or corrupt files are skipped."""
     out = []
