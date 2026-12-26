@@ -183,6 +183,7 @@ def resume(flow, before, attempt, event_id, config):
         task.pop("missing_tests", None)
         task.pop("passing_tests", None)
         task.pop("fail_sigs", None)
+        task.pop("extra_checks", None)
         task.pop("repeats", None)
         task.pop("validation", None)
         task.update(attempt=attempt, open=actions, count=len(actions), fixes=0, round=0, retries={})

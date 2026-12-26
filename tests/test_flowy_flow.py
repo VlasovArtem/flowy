@@ -327,6 +327,12 @@ class FlowTest(unittest.TestCase):
         task, _ = resume(dict(before, step="waiting", open=[], **extra), None, 3, "ev", config)
         self.assertNotIn("fail_sigs", task)
 
+    def test_resume_drops_extra_checks(self):
+        flow, before, config = self.stopped()
+        extra = {"extra_checks": ["integration"]}
+        task, _ = resume(dict(flow, **extra), dict(before, **extra), 3, "ev", config)
+        self.assertNotIn("extra_checks", task)
+
     SIG = "x.py:N:N: bad"
 
     def check_task(self, names=("lint",), fixes=0, **extra):
