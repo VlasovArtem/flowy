@@ -1,13 +1,10 @@
-"""bin/flowy-state check-msg: the ADR 0017 trust rule for board messages (run as a subprocess)."""
+"""bin/flowy-state check-msg: the ADR 0017 trust rule for board messages (run in this process, tests.state_inproc)."""
 import json
 import pathlib
-import subprocess
 import tempfile
 import unittest
 
-from tests.helpers import BIN
-
-SCRIPT = str(BIN / "flowy-state")
+from tests.state_inproc import run_state
 
 
 class CheckMsgTest(unittest.TestCase):
@@ -18,7 +15,7 @@ class CheckMsgTest(unittest.TestCase):
         self.ok("init", "--title", "Demo")
 
     def st(self, *args):
-        return subprocess.run([SCRIPT, str(self.dir), *args], capture_output=True, text=True, timeout=20)
+        return run_state(self.dir, *args)
 
     def ok(self, *args):
         r = self.st(*args)

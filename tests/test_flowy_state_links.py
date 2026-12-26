@@ -1,14 +1,10 @@
-"""bin/flowy-state: link subcommand, task issue/pr validation, github_repo resolution (subprocess tests)."""
+"""bin/flowy-state: link subcommand, task issue/pr validation, github_repo resolution (in process, tests.state_inproc)."""
 import json
-import os
 import pathlib
-import subprocess
 import tempfile
 import unittest
 
-from tests.helpers import BIN, write_exec
-
-SCRIPT = str(BIN / "flowy-state")
+from tests.state_inproc import run_state
 
 MD = """# State: demo
 
@@ -17,12 +13,6 @@ Phase: running
 | Task | Phase | Branch | PR | Validation | Review | Cost |
 |---|---|---|---|---|---|---|
 | 1 | planned | - | - | - | - | - |
-"""
-
-FAKE_FLOWY = """#!/bin/sh
-echo "$FLOWY_WS $*" >> "$FAKE_LOG"
-[ -n "$FAKE_OUT" ] && echo "$FAKE_OUT"
-exit "${FAKE_RC:-0}"
 """
 
 
@@ -35,20 +25,14 @@ class StateLinksTest(unittest.TestCase):
         self.dir = self.ws / "features" / "feat"
         self.dir.mkdir(parents=True)
         (self.ws / "flowy.yaml").write_text("name: myws\n")
-        self.bindir = self.root / "fakebin"
-        self.bindir.mkdir()
-        fake = self.bindir / "flowy"
-        write_exec(fake, FAKE_FLOWY)
         self.log = self.root / "fake.log"
 
     def st(self, *args, fdir=None, out="", rc=0):
-        e = dict(os.environ)
-        e["PATH"] = f"{self.bindir}{os.pathsep}{e['PATH']}"
-        e["FAKE_LOG"] = str(self.log)
-        e["FAKE_OUT"] = out
-        e["FAKE_RC"] = str(rc)
-        e.pop("FLOWY_WS", None)
-        return subprocess.run([SCRIPT, str(fdir or self.dir), *args], capture_output=True, text=True, env=e, timeout=20)
+        def flowy(argv, env):  # `flowy ws <key>`, as the fake script answered it
+            with open(self.log, "a") as f:
+                f.write(f"{env.get('FLOWY_WS', '')} {' '.join(argv[1:])}\n")
+            return rc, (out + "\n" if out else "") if rc == 0 else ""
+        return run_state(fdir or self.dir, *args, flowy=flowy)
 
     def state(self, fdir=None):
         return json.loads(((fdir or self.dir) / "state.json").read_text())

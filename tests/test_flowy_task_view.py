@@ -62,6 +62,18 @@ class Case(unittest.TestCase):
         self.task.mkdir(parents=True)
         self.procs = []
         self.addCleanup(self.reap)
+        self.live_pids = set()
+        if self.fake_live:
+            patcher = patch.object(self.view, "_process_alive", side_effect=self.fake_process_alive)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    # A live action is a fake pid the view is told is alive, so no process starts; RealProcessTest uses real ones.
+    fake_live = True
+
+    def fake_process_alive(self, folder):
+        record = json.loads((folder / "proc.json").read_text())
+        return record.get("pid") in self.live_pids
 
     def reap(self):
         for p in self.procs:
@@ -93,6 +105,10 @@ class Case(unittest.TestCase):
             (folder / "output.log").write_text(log)
         if ended:
             (folder / "exit").write_text("0\n")
+        elif self.fake_live:
+            pid = 4_000_000 + len(self.live_pids)
+            self.live_pids.add(pid)
+            (folder / "proc.json").write_text(json.dumps({"pid": pid, "boot": "boot", "started": "t", "nonce": "n"}))
         else:
             actions = load_module(BIN / "flowy_actions.py", "flowy_actions_for_view_test")
             proc = subprocess.Popen(["sleep", "60"])
@@ -917,8 +933,19 @@ class FindingsTest(Case):
 
 class CliTest(Case):
     def run_cli(self, *args):
+        """The real script in a child process: the CLI wiring."""
         r = subprocess.run([sys.executable, str(SCRIPT), *map(str, args)], capture_output=True, text=True, timeout=60)
         return r.returncode, r.stdout, r.stderr
+
+    def call_cli(self, *args):
+        """The script's main() in this process; its exit code and streams."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = load_script().main([str(a) for a in args])
+            except SystemExit as e:  # argparse errors
+                code = e.code
+        return code, out.getvalue(), err.getvalue()
 
     def test_once_output_shape(self):
         self.action(real_id(1, "a" * 16), "implement", started=100, log="i1\ni2\ni3\ni4\n")
@@ -941,13 +968,13 @@ class CliTest(Case):
         run.mkdir(parents=True, exist_ok=True)
         (run / "page.txt").write_text("stage: pr-review\n== stored page ==\nSNAPSHOT-LINE\n")
         before = self.snapshot()
-        code, out, _ = self.run_cli(self.fdir, 1, "--once")
+        code, out, _ = self.call_cli(self.fdir, 1, "--once")
         self.assertEqual(code, 0)
         self.assertIn("SNAPSHOT-LINE", out)
         self.assertEqual(self.snapshot(), before)  # the view writes no file
         with self.subTest("live logs win over the snapshot"):
             self.action(real_id(1, "a" * 16), "implement", log="live-line\n")
-            code, out, _ = self.run_cli(self.fdir, 1, "--once")
+            code, out, _ = self.call_cli(self.fdir, 1, "--once")
             self.assertEqual(code, 0)
             self.assertIn("live-line", out)
             self.assertNotIn("SNAPSHOT-LINE", out)
@@ -955,16 +982,16 @@ class CliTest(Case):
     def test_once_unknown_task_exit1(self):
         self.state()
         with self.subTest("unknown task"):
-            code, _, err = self.run_cli(self.fdir, 9, "--once")
+            code, _, err = self.call_cli(self.fdir, 9, "--once")
             self.assertEqual(code, 1)
             self.assertTrue(err.strip())
         with self.subTest("partial state"):
             (self.fdir / "state.json").write_text('{"feature": "f", "tasks": ')
-            code, out, _ = self.run_cli(self.fdir, 1, "--once")
+            code, out, _ = self.call_cli(self.fdir, 1, "--once")
             self.assertEqual(code, 0)
             self.assertIn("stage: -", out)
         with self.subTest("unknown pin"):
-            code, _, err = self.run_cli(self.fdir, 1, "--once", "--pin", "nosuch")
+            code, _, err = self.call_cli(self.fdir, 1, "--once", "--pin", "nosuch")
             self.assertEqual(code, 2)
             self.assertIn("nosuch", err)
 
@@ -1014,6 +1041,22 @@ class CliTest(Case):
             execv.assert_not_called()
         self.assertEqual(code, 3)
         self.assertIn("task page not available", out.getvalue() + err.getvalue())
+
+
+class RealProcessTest(Case):
+    """A live action is a real process: `_process_alive` follows the pid of proc.json."""
+    fake_live = False
+
+    def test_live_action_is_a_running_process_until_it_dies(self):
+        self.state()
+        aid = real_id(1, "a" * 16)
+        folder = self.action(aid, "check", started=100, log="check line\n", ended=False)
+        self.assertTrue(self.view._process_alive(folder))
+        self.assertFalse(self.view._ended(folder))
+        self.procs[0].kill()
+        self.procs[0].wait()
+        self.assertFalse(self.view._process_alive(folder))
+        self.assertTrue(self.view._ended(folder))
 
 
 if __name__ == "__main__":

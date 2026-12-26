@@ -322,7 +322,7 @@ class StateTest(StateBase):
             return sub
 
         def ask(*extra, payload=payload, kind="add-task"):
-            return self.st("request", kind, payload, *extra, env=env)
+            return self.st_real("request", kind, payload, *extra, env=env)
 
         def marker(sub, rid):
             return sub / ".run" / f"plan-{rid}.session"
@@ -401,7 +401,7 @@ class StateTest(StateBase):
         with self.subTest("outside agterm"):
             sub = fresh()
             before = self.raw_state()
-            r = self.st("request", "add-task", payload, "--planner", "S1:P1", env={**env, "FLOWY_RUNTIME": "harness"})
+            r = self.st_real("request", "add-task", payload, "--planner", "S1:P1", env={**env, "FLOWY_RUNTIME": "harness"})
             self.assertEqual(r.returncode, 2, r.stderr)
             self.assertIn("--planner needs agterm", r.stderr)
             self.assertEqual(self.raw_state(), before)

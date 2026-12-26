@@ -1,13 +1,10 @@
-"""bin/flowy-state request start-task: the optional text and worktree fields (run as a subprocess)."""
+"""bin/flowy-state request start-task: the optional text and worktree fields (run in this process, tests.state_inproc)."""
 import json
 import pathlib
-import subprocess
 import tempfile
 import unittest
 
-from tests.helpers import BIN
-
-SCRIPT = str(BIN / "flowy-state")
+from tests.state_inproc import run_state
 
 
 class StartPayloadTest(unittest.TestCase):
@@ -19,7 +16,7 @@ class StartPayloadTest(unittest.TestCase):
         self.st("task", "1", "stage=todo")
 
     def st(self, *args):
-        return subprocess.run([SCRIPT, str(self.dir), *args], capture_output=True, text=True, timeout=20)
+        return run_state(self.dir, *args)
 
     def request(self, payload):
         return self.st("request", "start-task", json.dumps(payload) if not isinstance(payload, str) else payload)
