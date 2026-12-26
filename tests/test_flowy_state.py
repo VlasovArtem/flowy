@@ -14,7 +14,9 @@ import unittest
 from importlib.machinery import SourceFileLoader
 
 from tests import test_flowy_feature_pr as feature_pr
+from tests.fakes import FakeClock
 from tests.helpers import BIN
+from tests.state_inproc import run_state
 from tests.test_flowy_state_close import FAKE_GH
 
 SCRIPT = str(BIN / "flowy-state")
@@ -63,6 +65,14 @@ class StateBase(unittest.TestCase):
         self.dir = pathlib.Path(self._tmp.name)
 
     def st(self, *args, env=None, fdir=None):
+        """flowy-state in this process (tests.state_inproc); `st_real` is the child process."""
+        e = dict(os.environ)
+        e.pop("FLOWY_RESULT", None)
+        e.update(env or {})
+        e = {k: v for k, v in e.items() if v is not None}  # a None value unsets the variable
+        return run_state(fdir or self.dir, *args, env=e, clock=FakeClock())
+
+    def st_real(self, *args, env=None, fdir=None):
         e = dict(os.environ)
         e.pop("FLOWY_RESULT", None)
         e.update(env or {})
@@ -155,7 +165,7 @@ class StateBase(unittest.TestCase):
         gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
         (fake / "gh.json").write_text(json.dumps({"pr": {str(pr): state} if state else {}}))
         self.before = (self.dir / "state.json").read_bytes()
-        r = self.st("release", env={"PATH": f"{fake}{os.pathsep}{os.environ['PATH']}", "FAKE_DIR": str(fake)})
+        r = self.st_real("release", env={"PATH": f"{fake}{os.pathsep}{os.environ['PATH']}", "FAKE_DIR": str(fake)})
         log = fake / "gh.log"
         return r, [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
 
@@ -520,8 +530,9 @@ class StateTest(StateBase):
     def test_show_writes_nothing(self):
         self.init(MD)
         self.st("task", "1", "stage=todo")
+        for f in ("state.json", "state.md"):  # old mtimes: a write would show
+            os.utime(self.dir / f, ns=(1_000_000_000, 1_000_000_000))
         before = [(self.dir / f).stat().st_mtime_ns for f in ("state.json", "state.md")]
-        time.sleep(0.05)
         r = self.st("show")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout)["tasks"]["1"]["stage"], "todo")

@@ -9,7 +9,9 @@ import sys
 import tempfile
 import unittest
 
+from tests.fakes import FakeClock
 from tests.helpers import BIN, write_exec
+from tests.state_inproc import run_state
 from tests.test_flowy_docs import load_state_module
 
 sys.path.insert(0, str(BIN))
@@ -95,7 +97,48 @@ class SyncTest(unittest.TestCase):
     def state(self):
         return json.loads((self.dir / "state.json").read_text())
 
+    def tools(self):
+        """The fake gh and agtermctl of this test, answering in process as FAKE_GH and FAKE_AGTERMCTL do (no run/sleep)."""
+        def done(argv, rc=0, out="", err=""):
+            return subprocess.CompletedProcess(argv, rc, out, err)
+
+        def gh(argv, kw):
+            (self.fake / "gh_called").touch()
+            pr = argv[3] if argv[1:3] == ["pr", "view"] else "?"
+            with open(self.fake / "gh_calls.jsonl", "a") as log:
+                log.write(json.dumps({"pr": pr, "gh_token": (kw.get("env") or {}).get("GH_TOKEN")}) + "\n")
+            c = json.loads((self.fake / "gh.json").read_text()).get(pr, {})
+            assert not c.get("run") and not c.get("sleep"), "run/sleep need the real fake gh (sync_real)"
+            if c.get("rc"):
+                return done(argv, c["rc"], "", c.get("stderr", "boom") + "\n")
+            return done(argv, 0, json.dumps(c.get("out", {})) + "\n")
+
+        def agtermctl(argv, kw):
+            with open(self.fake / "agterm_calls.jsonl", "a") as log:
+                log.write(json.dumps(argv[1:]) + "\n")
+            if (self.fake / "agterm_fail").exists():
+                return done(argv, 1)
+            if argv[1:3] == ["window", "list"]:
+                return done(argv, 0, json.dumps({"result": {"windows": []}}) + "\n")
+            if argv[1] == "tree":
+                ids = json.loads((self.fake / "sessions.json").read_text())
+                return done(argv, 0, json.dumps({"result": {"tree": {"workspaces": [
+                    {"sessions": [{"id": i} if isinstance(i, str) else i for i in ids]}]}}}) + "\n")
+            return done(argv, 1)
+        return {"gh": gh, "agtermctl": agtermctl}
+
     def sync(self, env=None, agterm=False, args=()):
+        """flowy-state sync in this process; `sync_real` runs the script with the fake gh and agtermctl on PATH."""
+        e = dict(os.environ)
+        for k in ("AGTERM_ENABLED", "AGTERM_SOCKET", "FLOWY_GH_TIMEOUT"):
+            e.pop(k, None)
+        e["FLOWY_STATE_LOCK_TIMEOUT"] = "2"
+        if agterm:
+            e["AGTERM_ENABLED"] = "1"
+        e.update(env or {})
+        return run_state(self.dir, "sync", *args, env=e, tools=self.tools(), clock=FakeClock())
+
+    def sync_real(self, env=None, agterm=False, args=()):
         e = dict(os.environ)
         for k in ("AGTERM_ENABLED", "AGTERM_SOCKET", "FLOWY_GH_TIMEOUT"):
             e.pop(k, None)
@@ -192,7 +235,7 @@ class SyncTest(unittest.TestCase):
         # the fake gh itself writes through flowy-state while sync waits for it: only possible if sync holds no lock
         writer = [SCRIPT, str(self.dir), "task", "1", "stage=testing"]
         self.gh({"31": {"out": {"state": "OPEN"}, "sleep": 0.3, "run": writer}})
-        r = self.sync(env={"FLOWY_STATE_LOCK_TIMEOUT": "1"})
+        r = self.sync_real(env={"FLOWY_STATE_LOCK_TIMEOUT": "1"})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("lock busy", r.stderr)
         t = self.state()["tasks"]["1"]
@@ -202,7 +245,7 @@ class SyncTest(unittest.TestCase):
     def test_gh_timeout_or_error_is_non_fatal(self):
         self.write_state({1: {"stage": "implementation", "pr": 41}, 2: {"stage": "implementation", "pr": 42}})
         self.gh({"41": {"rc": 1}, "42": {"sleep": 5, "out": {"state": "MERGED"}}})
-        r = self.sync(env={"FLOWY_GH_TIMEOUT": "0.2"})
+        r = self.sync_real(env={"FLOWY_GH_TIMEOUT": "0.2"})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(r.stderr.strip(), "expected a warning on stderr")
         tasks = self.state()["tasks"]
@@ -216,7 +259,7 @@ class SyncTest(unittest.TestCase):
             "import json,sys;p=sys.argv[1];s=json.load(open(p));"
             "s['tasks']['1']['stage']='testing';json.dump(s,open(p,'w'))"), str(self.dir / "state.json")]
         self.gh({"61": {"out": {"state": "OPEN"}, "run": writer}})
-        r = self.sync()
+        r = self.sync_real()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.state()["tasks"]["1"]["stage"], "testing")
 

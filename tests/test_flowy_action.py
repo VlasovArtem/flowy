@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,6 +36,11 @@ import flowy_flow  # noqa: E402
 ACTION = str(BIN / "flowy-action")
 CAP = json.loads((ROOT / "tests" / "fixtures" / "claude-tools.json").read_text())["budget_cap"]
 LEAN_FLAGS = ("--strict-mcp-config", "--mcp-config", "--disable-slash-commands", "--tools")
+# Helpers borrowed from FlowStateTest. A namespace, not the TestCase class: a module-level TestCase
+# alias is discovered a second time under this module, duplicating its tests.
+STATE = types.SimpleNamespace(**{name: getattr(flow_state.FlowStateTest, name) for name in (
+    "task", "flow", "open_actions", "action", "start", "make", "decide", "step", "to_checks", "to_gate",
+    "to_reviews", "logged", "decisions", "action_events", "in_process")})
 WAIT = 20
 
 # argv agent: runs the steps given as JSON in argv[1]

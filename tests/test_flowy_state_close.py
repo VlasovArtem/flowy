@@ -11,7 +11,9 @@ import tempfile
 import unittest
 from unittest import mock
 
+from tests.fakes import FakeClock
 from tests.helpers import BIN, write_exec
+from tests.state_inproc import run_state as run_inproc
 
 sys.path.insert(0, str(BIN))
 from flowy_github import TokenError, token_env  # noqa: E402
@@ -123,6 +125,8 @@ class CloseTest(unittest.TestCase):
         self.gh()
         self.sessions(["S0", "S2"])
 
+    real = False  # a test that needs the child process and the fake scripts sets this
+
     # helpers
     def gh(self, pr=None, issue=None, fail=None, run=None):
         cfg = {"pr": {"5": "MERGED", "6": "OPEN", **(pr or {})},
@@ -174,7 +178,89 @@ class CloseTest(unittest.TestCase):
         e.update(extra)
         return e
 
+    def tools(self, env):
+        """gh, agtermctl, flowy and the token command as the fake scripts above answer them, in process."""
+        fake = self.fake
+
+        def done(argv, rc=0, out="", err=""):
+            return subprocess.CompletedProcess(argv, rc, out, err)
+
+        def load(name, default):
+            p = fake / name
+            return json.loads(p.read_text()) if p.exists() else default
+
+        def gh(argv, kw):
+            args = argv[1:]
+            with open(fake / "gh.log", "a") as f:
+                f.write(json.dumps(args) + "\n")
+            with open(fake / "tokens.log", "a") as f:
+                f.write((kw.get("env") or {}).get("GH_TOKEN", "") + "\n")
+            path = fake / "gh.json"
+            cfg = json.loads(path.read_text())
+            key = " ".join(args[:3])
+            if args[:2] == ["issue", "comment"]:
+                with open(fake / ("comment-" + args[2]), "a") as f:
+                    f.write(kw.get("input") or "")
+            if key in cfg.get("fail", {}):
+                return done(argv, 1, "", cfg["fail"][key] + "\n")
+            if args[:2] in (["pr", "view"], ["issue", "view"]):
+                state = cfg.get(args[0], {}).get(args[2])
+                if state is None:
+                    return done(argv, 1, "", "not found\n")
+                return done(argv, 0, json.dumps({"state": state, "mergedAt": "2026-02-01T00:00:00Z" if state == "MERGED" else None,
+                                                 "headRefOid": cfg.get("head", "")}) + "\n")
+            if args[:2] in (["pr", "close"], ["issue", "close"]):
+                assert key not in cfg.get("run", {}), "gh run hooks need the real fake gh (run_state_real)"
+                cfg.setdefault(args[0], {})[args[2]] = "CLOSED"
+                path.write_text(json.dumps(cfg))
+                return done(argv)
+            if args[:2] != ["issue", "comment"] and args[:3] != ["api", "-X", "DELETE"]:
+                return done(argv, 1)
+            return done(argv)
+
+        def agtermctl(argv, kw):
+            def arg(name):
+                return argv[argv.index(name) + 1] if name in argv else None
+            windows = load("windows.json", {})
+            if argv[1:3] == ["window", "list"]:
+                return done(argv, 0, json.dumps({"result": {"windows": [{"id": w, "open": True} for w in windows]}}) + "\n")
+            if argv[1] == "tree":
+                items = windows[arg("--window")] if windows else load("sessions.json", [])
+                items = [i if isinstance(i, dict) else {"id": i} for i in items]
+                return done(argv, 0, json.dumps({"result": {"tree": {"workspaces": [{"sessions": items}]}}}) + "\n")
+            if argv[1:3] == ["session", "close"]:
+                target = arg("--target")
+                if target in load("fail-close.json", []):
+                    return done(argv, 1, "", "no such session\n")
+                entry = {"target": target, "stage": json.loads((self.dir / "state.json").read_text())["stage"]}
+                if arg("--window"):
+                    entry["window"] = arg("--window")
+                with open(fake / "ctl.log", "a") as f:
+                    f.write(json.dumps(entry) + "\n")
+                return done(argv)
+            return done(argv, 1)
+
+        def flowy(argv, kw):
+            assert not (fake / "flowy-hang").exists(), "the hang needs the real fake flowy (run_state_real)"
+            name = (kw.get("env") or {}).get("FLOWY_WS", "")
+            val = load("ws.json", {}).get(name, {}).get(argv[-1])
+            if not val:
+                return done(argv, 2, "", f"flowy: {argv[-1]} not set in {name}/flowy.yaml\n")
+            return done(argv, 0, val + "\n")
+
+        def shell(command, kw):
+            assert command.startswith("echo "), f"unscripted token command: {command}"
+            return done(command, 0, command[5:] + "\n")
+        return {"gh": gh, "agtermctl": agtermctl, "flowy": flowy, "shell": shell}
+
     def run_state(self, *args, **env):
+        """flowy-state in this process; `run_state_real` runs the script with the fake tools on PATH."""
+        if self.real:
+            return self.run_state_real(*args, **env)
+        e = self.env(**env)
+        return run_inproc(self.dir, *args, env=e, tools=self.tools(e), clock=FakeClock())
+
+    def run_state_real(self, *args, **env):
         return subprocess.run([SCRIPT, str(self.dir), *args], capture_output=True, text=True,
                               env=self.env(**env), timeout=30)
 
@@ -396,6 +482,7 @@ class CloseTest(unittest.TestCase):
             self.assertEqual(self.comment(12), "why")
 
     def test_close_concurrent_sync(self):
+        self.real = True
         self.write_state()
         _, h = self.dry_run()
         # the fake gh runs sync itself while close is inside `pr close`, i.e. without the lock
@@ -456,6 +543,7 @@ class CloseTest(unittest.TestCase):
         self.assertNotIn("sekret-token", r.stdout + r.stderr)
 
     def test_release_uses_workspace_token(self):
+        self.real = True
         self.workspace(github_token_cmd="echo sekret-token")
         self.write_state({1: {"stage": "merged"}}, stage="release-ready", branch="epic/demo", pr=7)
         self.gh(pr={"7": "MERGED"})
@@ -483,6 +571,7 @@ class CloseTest(unittest.TestCase):
         (self.fake / "gh.json").write_text(json.dumps(cfg))
 
     def test_close_token_cmd_failure(self):
+        self.real = True
         self.workspace(github_token_cmd="exit 3")
         self.write_state()
         r = self.run_state("close", "--dry-run")
@@ -551,6 +640,7 @@ class CloseTest(unittest.TestCase):
                 self.assertEqual(self.gh_log(), [])
 
     def test_close_workspace_lookup_failure(self):
+        self.real = True
         self.workspace()
         self.write_state()
         # what bin/flowy does on an unreadable or invalid flowy.yaml: yq's error, exit 1
@@ -561,6 +651,7 @@ class CloseTest(unittest.TestCase):
         self.assertEqual(self.gh_log(), [])
 
     def test_close_token_cmd_timeout(self):
+        self.real = True
         self.workspace(github_token_cmd="sleep 20; echo late")
         self.write_state()
         r = self.run_state("close", "--dry-run", FLOWY_GH_TIMEOUT="1")
@@ -569,6 +660,7 @@ class CloseTest(unittest.TestCase):
         self.assertEqual(self.gh_log(), [])
 
     def test_close_workspace_lookup_timeout(self):
+        self.real = True
         self.workspace()
         self.write_state()
         (self.fake / "flowy-hang").write_text("")
@@ -578,6 +670,7 @@ class CloseTest(unittest.TestCase):
         self.assertEqual(self.gh_log(), [])
 
     def test_close_keeps_session_shared_while_running(self):
+        self.real = True
         cases = (("orchestrator", ["--task", "2"], ["orchestrator", "S2"], []),
                  ("open task", ["--task", "2"], ["task", "3", "session=s2"], []),
                  ("task added during a feature close", [], ["task", "4", "session=S2"], ["S0"]))
