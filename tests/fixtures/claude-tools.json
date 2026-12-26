@@ -1,0 +1,45 @@
+{
+  "cli_version": "2.1.358",
+  "tools": [
+    "Task",
+    "Bash",
+    "CronCreate",
+    "CronDelete",
+    "CronList",
+    "Edit",
+    "EnterWorktree",
+    "ExitWorktree",
+    "ListAgents",
+    "ListMcpResourcesTool",
+    "LSP",
+    "McpTaskCheck",
+    "Monitor",
+    "NotebookEdit",
+    "PushNotification",
+    "Read",
+    "ReadMcpResourceDirTool",
+    "ReadMcpResourceTool",
+    "RemoteTrigger",
+    "ReportFindings",
+    "SavePlugin",
+    "ScheduleWakeup",
+    "SendMessage",
+    "Skill",
+    "TaskStop",
+    "ToolSearch",
+    "WebSearch",
+    "Workflow",
+    "Write",
+    "Grep",
+    "Glob",
+    "Agent"
+  ],
+  "aliases": {
+    "Agent": "Task"
+  },
+  "note": "tools: init list of a default session (non-MCP) plus Grep, Glob and the alias Agent, which `--tools` accepts (verified). TodoWrite, TaskOutput, KillShell are not accepted by this version.",
+  "budget_cap": {
+    "exit": 1,
+    "marker": "Exceeded USD budget"
+  }
+}

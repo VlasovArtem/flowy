@@ -26,6 +26,7 @@ _BIN_DIR = str(Path(__file__).resolve().parent)
 if _BIN_DIR not in sys.path:
     sys.path.insert(0, _BIN_DIR)
 
+import flowy_agents  # noqa: E402
 import flowy_links  # noqa: E402
 
 FLOWY_HOME = Path(_BIN_DIR).parent
@@ -84,10 +85,26 @@ def workspace_names() -> list[str]:
         return []
 
 
+BUDGET_PREFIX = "sessions.budget_usd."
+_BUDGET_KEY = Key("float", "> 0", None)
+
+
+def spec_for(key: str) -> Key:
+    """The KEYS entry of `key`, or the key of the `sessions.budget_usd.<role>` family; KeyError otherwise."""
+    if key in KEYS:
+        return KEYS[key]
+    role = key[len(BUDGET_PREFIX):] if key.startswith(BUDGET_PREFIX) else ""
+    if role and "." not in role:
+        return _BUDGET_KEY
+    raise KeyError(key)
+
+
 # ---- values -------------------------------------------------------------------------------------
 
 def _allowed_text(key: str) -> str:
-    spec = KEYS[key]
+    spec = spec_for(key)
+    if spec.type == "float":
+        return "a number > 0 for a role of flowy_agents"
     if spec.type == "bool":
         return "true | false"
     if spec.type == "enum":
@@ -103,16 +120,18 @@ def _unknown_key(key: str) -> ConfigError:
 
 def _invalid(key: str, value: object, where: str = "") -> ConfigError:
     text = f"invalid {key} '{'null' if value is None else show(value)}' ({_allowed_text(key)})"
-    if KEYS[key].type == "enum":
-        text += f"; allowed values: {', '.join(KEYS[key].allowed)}"
+    if spec_for(key).type == "enum":
+        text += f"; allowed values: {', '.join(spec_for(key).allowed)}"
     return ConfigError(text + (f" in {where}" if where else ""))
 
 
 def validate(key: str, value: object, where: str = "") -> object:
     """A stored (typed) value, strictly: a quoted "true" or "3" is invalid."""
-    spec = KEYS[key]
+    spec = spec_for(key)
     ok = False
-    if spec.type == "bool":
+    if spec.type == "float":
+        ok = (type(value) in (int, float) and value > 0 and key[len(BUDGET_PREFIX):] in flowy_agents.DEFAULT_AGENTS)
+    elif spec.type == "bool":
         ok = type(value) is bool
     elif spec.type == "enum":
         ok = isinstance(value, str) and value in spec.allowed
@@ -127,9 +146,18 @@ def validate(key: str, value: object, where: str = "") -> object:
 
 def parse_cli(key: str, text: str) -> object:
     """A CLI string as the typed value (before validate)."""
-    if key not in KEYS:
-        raise _unknown_key(key)
-    spec = KEYS[key]
+    try:
+        spec = spec_for(key)
+    except KeyError:
+        raise _unknown_key(key) from None
+    if spec.type == "float":
+        try:
+            number = float(text) if re.fullmatch(r"[0-9]+(\.[0-9]+)?", text) else None
+        except ValueError:
+            number = None
+        if number is None:
+            raise _invalid(key, text)
+        return number
     if spec.type == "bool":
         if text not in ("true", "false"):
             raise _invalid(key, text)
@@ -216,8 +244,7 @@ def effective(ws_dir: Path | None, *, keys=None, ws_config: dict | None = None,
               global_config: dict | None = None) -> dict[str, tuple[object, str]]:
     keys = list(KEYS) if keys is None else list(keys)
     for k in keys:
-        if k not in KEYS:
-            raise _unknown_key(k)
+        _known(k)
     gpath = global_path()
     gdata = global_config if global_config is not None else _read(gpath)
     wpath = Path(ws_dir) / "flowy.yaml" if ws_dir is not None else None
@@ -244,7 +271,7 @@ def effective(ws_dir: Path | None, *, keys=None, ws_config: dict | None = None,
         if v is not _MISSING:
             out[key] = (v, "global")
             continue
-        out[key] = (KEYS[key].default, "default")
+        out[key] = (spec_for(key).default, "default")
     return out
 
 
@@ -361,9 +388,17 @@ def _del_expr(key: str) -> str:
     return expr
 
 
+def _known(key: str) -> None:
+    try:
+        spec_for(key)
+    except KeyError:
+        raise _unknown_key(key) from None
+    if key.startswith(BUDGET_PREFIX) and key[len(BUDGET_PREFIX):] not in flowy_agents.DEFAULT_AGENTS:
+        raise _invalid(key, None)
+
+
 def set_value(path, key, raw, *, expect_hash=None, lock_timeout=5.0) -> str:
-    if key not in KEYS:
-        raise _unknown_key(key)
+    _known(key)
     value = validate(key, parse_cli(key, raw))
     expr = f".{key} = {json.dumps(value)}"
     path = Path(path)
@@ -380,8 +415,7 @@ def set_value(path, key, raw, *, expect_hash=None, lock_timeout=5.0) -> str:
 
 
 def unset_value(path, key, *, expect_hash=None, lock_timeout=5.0) -> str:
-    if key not in KEYS:
-        raise _unknown_key(key)
+    _known(key)
     path = Path(path)
 
     def build(data):
@@ -497,7 +531,8 @@ def main(argv) -> int:
         if cmd == "list":
             return _list(ws_dir, ws_name, opts["json"])
         if cmd == "get":
-            print(show(get(args[0], ws_dir)))
+            value = get(args[0], ws_dir)
+            print("" if value is None else show(value))  # an unset key without a default prints nothing
             return 0
         path = global_path() if level == "global" else workspace_path(ws_name)
         if cmd == "set":
@@ -514,7 +549,15 @@ def _list(ws_dir, ws_name, as_json: bool) -> int:
     gpath = global_path()
     gdata, ghash = _snapshot(gpath)
     wdata, whash = _snapshot(ws_dir / "flowy.yaml") if ws_dir is not None else ({}, "")
-    eff = effective(ws_dir, ws_config=wdata, global_config=gdata)
+    # the budget keys that are set in either file are listed too
+    keys = list(KEYS)
+    for data in (wdata, gdata):
+        budgets = _dig(data, BUDGET_PREFIX.rstrip("."))
+        for role in (budgets if isinstance(budgets, dict) else {}):
+            key = BUDGET_PREFIX + str(role)
+            if key not in keys and role in flowy_agents.DEFAULT_AGENTS:
+                keys.append(key)
+    eff = effective(ws_dir, keys=keys, ws_config=wdata, global_config=gdata)
     if not as_json:
         for key, (value, source) in eff.items():
             print(f"{key:<32} {show(value):<12} {source}")
@@ -528,7 +571,7 @@ def _list(ws_dir, ws_name, as_json: bool) -> int:
 
     keys = {}
     for key, (value, source) in eff.items():
-        spec = KEYS[key]
+        spec = spec_for(key)
         allowed = list(spec.allowed) if isinstance(spec.allowed, tuple) else spec.allowed
         keys[key] = {"value": value, "source": source, "global": level(gdata, key, False),
                      "workspace": level(wdata, key, True), "allowed": allowed, "default": spec.default}

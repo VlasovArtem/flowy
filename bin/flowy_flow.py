@@ -283,6 +283,8 @@ def _advance(t, event, cfg):
         return stop()
     pending.remove(action)
     if typ == "agent-exited":
+        if data.get("budget_cap"):
+            return stop("budget cap reached", "failed")
         retries = t.setdefault("retries", {})
         if retries.get(kind):
             return stop("retry limit", "failed")

@@ -214,6 +214,24 @@ class FlowTest(unittest.TestCase):
             task, actions = self.feed(task, typ, data, f"e{i}")
         return before, task, actions
 
+    def test_budget_cap_stops_without_retry(self):
+        def tests_task():
+            return {"feature": "f", "task": "1", "attempt": 1, "step": "tests", "count": 1,
+                    "open": [{"id": "a", "kind": "tests", "status": "pending", "timeout": 9}]}
+
+        task, actions = self.feed(tests_task(), "agent-exited", {"code": 1, "budget_cap": True}, "e0")
+        self.assertEqual(task["step"], "failed", task)
+        self.assertEqual(task["reason"], "budget cap reached")
+        self.assertEqual((task["open"], actions), ([], []))
+        self.assertNotIn("retries", task)
+        with self.subTest("without budget_cap the action is retried once"):
+            task, actions = self.feed(tests_task(), "agent-exited", {"code": 1}, "e1")
+            self.assertEqual(task["step"], "tests", task)
+            self.assertEqual([a["kind"] for a in actions], ["tests"])
+        with self.subTest("budget_cap false is an ordinary exit"):
+            task, actions = self.feed(tests_task(), "agent-exited", {"code": 1, "budget_cap": False}, "e2")
+            self.assertEqual([a["kind"] for a in actions], ["tests"])
+
     @staticmethod
     def invalid(*names, reason="missing tests"):
         return dict({"reason": reason}, **({"missing": list(names)} if names else {}))
