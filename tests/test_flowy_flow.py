@@ -342,6 +342,12 @@ class FlowTest(unittest.TestCase):
         self.assertTrue(all(a["timeout"] == config["timeout"] for a in actions))
         self.assertEqual((task["step"], len(task["open"])), ("check", len(config["checks"])))
 
+    def test_resume_fills_missing_timeout(self):
+        flow, before, config = self.stopped()
+        before = dict(before, step="check", open=[{"id": "c0", "kind": "check", "name": "lint", "status": "pending"}])
+        task, actions = resume(dict(flow, step="failed"), before, 3, "ev", config)
+        self.assertEqual([a["timeout"] for a in actions], [config["timeout"]])
+
     SIG = "x.py:N:N: bad"
 
     def check_task(self, names=("lint",), fixes=0, **extra):
