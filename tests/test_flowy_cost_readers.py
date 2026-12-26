@@ -315,6 +315,50 @@ def put_rollout(home, text, start=T0 + 5, name="a"):
     return write(home, f"sessions/{day}/rollout-{day.replace('/', '-')}T00-00-00-{name}.jsonl", text)
 
 
+class SplitCostTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+
+    def transcript(self, name, rows):
+        lines = [json.dumps({"timestamp": ts, "requestId": rid,
+                             "message": {"id": mid, "model": "claude-sonnet-5-5", "usage": {"output_tokens": out}}})
+                 for ts, rid, mid, out in rows]
+        path = self.dir / name
+        path.write_text("\n".join(lines) + "\n")
+        return path
+
+    def epoch(self, ts):
+        return datetime.fromisoformat(ts).replace(tzinfo=timezone.utc).timestamp()
+
+    def test_split_and_streamed_chunks_count_once(self):
+        t = self.transcript("a.jsonl", [("2026-12-20T09:00:00.000Z", "r1", "m1", 1000),
+                                        ("2026-12-20T09:00:01.000Z", "r1", "m1", 1000),
+                                        ("2026-12-20T11:00:00.000Z", "r2", "m2", 3000)])
+        before, after = fcr.split_cost([t], self.epoch("2026-12-20T10:00:00"))
+        self.assertAlmostEqual(after, 3 * before)
+
+    def test_none_without_priced_request_or_timestamp(self):
+        empty = self.dir / "e.jsonl"
+        empty.write_text("{}\n")
+        self.assertIsNone(fcr.split_cost([empty], 0))
+        self.assertIsNone(fcr.split_cost([self.dir / "missing.jsonl"], 0))
+        unpriced = self.dir / "u.jsonl"
+        unpriced.write_text(json.dumps({"timestamp": "2026-12-20T09:00:00.000Z", "requestId": "r", "message": {
+            "id": "m", "model": "no-such-model", "usage": {"output_tokens": 10}}}) + "\n")
+        self.assertIsNone(fcr.split_cost([unpriced], self.epoch("2026-12-20T10:00:00")))
+
+    def test_skip_and_until_restrict_the_interval(self):
+        t = self.transcript("a.jsonl", [("2026-12-20T08:00:00.000Z", "r0", "m0", 5000),
+                                        ("2026-12-20T09:00:00.000Z", "r1", "m1", 1000),
+                                        ("2026-12-20T11:00:00.000Z", "r2", "m2", 1000),
+                                        ("2026-12-20T13:00:00.000Z", "r3", "m3", 9000)])
+        before, after = fcr.split_cost([t], self.epoch("2026-12-20T10:00:00"), skip=1,
+                                       until=self.epoch("2026-12-20T12:00:00"))
+        self.assertAlmostEqual(before, after)
+
+
 class CodexCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

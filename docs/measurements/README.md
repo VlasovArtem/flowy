@@ -28,7 +28,7 @@ Comma-separated items: a feature name (all its tasks, closed ones skipped), `fea
 | Metric | Source |
 |---|---|
 | cost per task (median, mean), tokens | `tasks/<n>/cost/*.json`: `usd`, and the sum of `input, output, cache_read, cache_write_5m, cache_write_1h` over `models` |
-| orchestrator share (planning, run) | feature-level snapshots with `step` orchestrator only; planning = `updated` before the first event of `events.jsonl`, run = the rest; share of the whole feature's cost (feature-level plus all its tasks, whichever tasks are selected) |
+| orchestrator share (planning, run) | feature-level snapshots with `step` orchestrator only; planning = the requests of the session transcript and its subagent transcripts before the first event of `events.jsonl` (both stamps normalised to UTC; events are local time unless they carry an offset), run = the rest; only the requests the snapshot recorded count (after its bind line, up to its `updated` time), priced with the snapshot recorder's scan and price, and the share is applied as a fraction of the snapshot cost (without a transcript or events: planning = `updated` before the first event); share of the whole feature's cost (feature-level plus all its tasks, whichever tasks are selected) |
 | invalid RED runs | `red-invalid` events out of `red-invalid` + `red-ok` + `red-unjudged` |
 | cost of RED retries | `usd` of the `tests` sessions of a task after its first |
 | companion startup size | `startup.tokens` of a snapshot, else the first request (input plus cache writes) of the transcript `~/.claude/projects/*/<session_id>.jsonl`; `startup_sessions` says how many sessions had a value |

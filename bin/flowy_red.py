@@ -1,4 +1,5 @@
 """The RED verdict (ADR 0006): planned tests, test events, and the verdict over them. Pure functions, no process, no state."""
+import hashlib
 import json
 import math
 import re
@@ -13,6 +14,8 @@ MISSING = "missing"
 OK = "RED-OK"
 INVALID = "RED-INVALID"
 UNJUDGED = "RED-UNJUDGED"
+ADOPTED = "RED-ADOPTED"
+UNJUDGED_ROW = "unjudged"
 FAIL = "fail"
 PRECEDENCE = (BUILD, ERROR, REGRESS, PASSES, MISSING)
 SLOW_TEST = 2.0
@@ -227,10 +230,18 @@ def _aggregate(events):
     return tests, pkg_text, other, build, build_text
 
 
-def verdict(planned, events, exit_code, packages_given=True):
+def verdict(planned, events, exit_code, packages_given=True, adopted=(), ignore=(), kinds=None):
     """(result_line, details). details: the build lines prefixed 'build: ', then one violation per line,
-    then the abort note when it applies; [] for UNJUDGED. packages_given is not used here."""
+    then the abort note when it applies, then one `row <kind> <name> <reason>` line per row that is not a
+    correct failure; [] for the exit UNJUDGED. packages_given is not used here.
+    adopted: planned names of kinds without a json command, never `missing` but `unjudged` when not reported.
+    ignore: planned names of another json kind: their test events are neither judged nor `regress`,
+    but their failures still count as a failing test of the run (the nonzero exit is explained)."""
     tests, pkg_text, other, build, build_text = _aggregate(events)
+    adopted = set(adopted)
+    kinds = kinds or {}
+    ignore = [n for n in ignore if n not in planned]
+    unjudged_rows = []
     violations = []  # (kind, name)
     aborted = set()  # packages whose panic is a real error
 
@@ -241,6 +252,8 @@ def verdict(planned, events, exit_code, packages_given=True):
             if _belongs(p, *key):
                 matched.setdefault(key, p)
                 per_planned[p].append(key)
+        if key not in matched and any(_belongs(n, *key) for n in ignore):
+            matched[key] = next(n for n in ignore if _belongs(n, *key))
 
     # a panic with no test of its own: package-level text, or plain lines
     unattributed = {}  # planned name or full id -> kind
@@ -263,10 +276,11 @@ def verdict(planned, events, exit_code, packages_given=True):
                 else:
                     mark(f"{key[0]}.{key[1]}", REGRESS)
             if not started and real:
-                first = next((p for p in planned if _in_package(p, scope)), None)
-                first = first or next((p for p in planned if _rust_shaped(p) or events.rust), None)
-                if first:
-                    mark(first, ERROR)
+                here = [p for p in planned if _in_package(p, scope)]
+                if not here:
+                    here = [p for p in planned if _rust_shaped(p) or events.rust][:1]
+                for p in (here if adopted else here[:1]):  # a shared run errors every row in the package
+                    mark(p, ERROR)
 
     # a test of its own that started, never ended and panicked
     for key, t in tests.items():
@@ -293,14 +307,18 @@ def verdict(planned, events, exit_code, packages_given=True):
             failing = True
         elif any(t["action"] == "pass" for t in recs):
             violations.append((PASSES, p))
+        elif p in adopted and not build and not any(_in_package(p, pk) for pk in aborted):
+            unjudged_rows.append(p)
         else:
             violations.append((MISSING, p))
 
     failed_planned = {k for p in planned for k in per_planned[p] if tests[k]["action"] == "fail"}
     for key, t in tests.items():
-        if key in matched or t["action"] != "fail":
+        if t["action"] != "fail":
             continue
         failing = True
+        if key in matched:
+            continue
         if any(k[0] == key[0] and k[1].startswith(key[1] + "/") for k in failed_planned):
             continue
         violations.append((REGRESS, f"{key[0]}.{key[1]}"))
@@ -309,20 +327,50 @@ def verdict(planned, events, exit_code, packages_given=True):
             violations.append((REGRESS, name))
             failing = True
 
+    if any(unattributed.get(n) in (ERROR, FAIL) for n in ignore):
+        failing = True
     if exit_code != 0 and not failing and not build:
         return f"{UNJUDGED} exit {exit_code} without a failing test", []
 
     details = [f"{BUILD}: {line.strip()}" for line in build_text] if build else []
     if build:
         violations.insert(0, (BUILD, ""))
+        rows = [(kinds.get(p, "unit"), p, BUILD) for p in planned]
+    else:
+        rows = [(kinds.get(name, "unit"), name, kind) for kind, name in violations]
+        rows += [(kinds.get(name, "unit"), name, UNJUDGED_ROW) for name in unjudged_rows]
     order = sorted(violations, key=lambda v: PRECEDENCE.index(v[0]))
     details += [f"{kind} {name}" for kind, name in order if kind != BUILD]
     if any(kind == MISSING and any(_in_package(name, pk) or (events.rust and not _rust_shaped(name) and "." not in name) for pk in aborted) for kind, name in violations):
         details.append(ABORTED)
+    details += [f"row {k} {n} {r}" for k, n, r in rows]
     if not order:
+        if unjudged_rows:
+            names = ", ".join(sorted({kinds.get(n, "unit") for n in unjudged_rows}))
+            return f"{UNJUDGED} adopted rows not reported ({names}): {' '.join(unjudged_rows)}", details
         return OK, details
     kind, name = order[0]
     return f"{INVALID} {kind} {name}".rstrip(), details
+
+
+_VOLATILE = ((re.compile(r"/\S+"), "<path>"),
+             (re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d\S*"), "<time>"),
+             (re.compile(r"\d+(?:\.\d+)?(?:ms|s)\b"), "<time>"),
+             (re.compile(r"\d+"), "<n>"))
+
+
+def signature(rows, build_text=""):
+    """16 hex chars naming a red failure: for a build, the build output without paths, times and numbers;
+    otherwise the sorted (kind, name, reason) rows."""
+    rows = [tuple(r) for r in rows]
+    if any(r[2] == BUILD for r in rows):
+        text = build_text
+        for pattern, repl in _VOLATILE:
+            text = pattern.sub(repl, text)
+        basis = "build\n" + "\n".join(l.strip() for l in text.splitlines() if l.strip())
+    else:
+        basis = "\n".join(sorted("|".join(r) for r in rows))
+    return hashlib.sha256(basis.encode("utf-8")).hexdigest()[:16]
 
 
 def _elapsed(events):

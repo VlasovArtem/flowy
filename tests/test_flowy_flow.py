@@ -241,6 +241,33 @@ class FlowTest(unittest.TestCase):
         for expected in (*named, "Tests first"):
             self.assertIn(expected, task["reason"])
 
+    def flow(self, step="implement", kind="implement", **extra):
+        return {"feature": "f", "task": "1", "attempt": 1, "step": step, "count": 1,
+                "open": [{"id": "a", "kind": kind, "status": "pending", "timeout": 9}], **extra}
+
+    def test_scope_question_waits(self):
+        start = self.flow()
+        task, actions = self.feed(start, "question", {"k": 1, "kind": "scope", "text": "is x in scope?"}, "e1")
+        self.assertEqual((task["step"], actions), ("waiting", []), task)
+        self.assertEqual(task["continuation"]["id"], "a")
+        for kind in ("test-change", None):
+            with self.subTest(kind):
+                data = {"k": 1, "text": "help", **({"kind": kind} if kind else {})}
+                task, actions = self.feed(self.flow(), "question", data, "e2")
+                self.assertEqual([a["kind"] for a in actions], ["decider"])
+        with self.subTest("a second scope question while a continuation exists"):
+            busy = self.flow(continuation={"id": "old", "kind": "review", "status": "pending", "timeout": 9})
+            task, actions = self.feed(busy, "question", {"k": 1, "kind": "scope", "text": "again"}, "e3")
+            self.assertEqual((task["step"], actions), ("blocked", []), task)
+            self.assertIn("developer required", task["reason"])
+
+    def test_red_ok_text_commits_tests(self):
+        red = self.flow(step="red", kind="red")
+        task, actions = self.feed(red, "red-ok", {"text": "red not run: no json command for the workspace"}, "e1")
+        self.assertEqual([a["kind"] for a in actions], ["commit-tests"], task)
+        task, actions = self.feed(red, "red-unjudged", {"text": "no json command"}, "e2")
+        self.assertEqual([a["kind"] for a in actions], ["decider"], task)
+
     def test_red_repeat_missing(self):
         with self.subTest("the same set in another order"):
             _, task, actions = self.red_twice(self.invalid("t.one", "t.two"), self.invalid("t.two", "t.one"))
@@ -302,10 +329,13 @@ class FlowTest(unittest.TestCase):
         same = self.invalid("t.one")
         before, flow, actions = self.red_twice(same, same)
         self.assert_stopped(flow, actions, ("t.one",))
+        before = dict(before, red_signature="s1", last_unjudged=["p.B"], unjudged_invalid=["p.B"])
         task, actions = resume(flow, before, 2, "ev", self.CONFIG)
         self.assertNotIn("missing_tests", task)
+        for key in ("red_signature", "last_unjudged", "unjudged_invalid"):
+            self.assertNotIn(key, task)
         self.assertEqual([a["kind"] for a in task["open"]], ["red"])
-        task, actions = self.feed(task, "red-invalid", same, "e9")
+        task, actions = self.feed(task, "red-invalid", dict(same, signature="s1"), "e9")
         self.assertEqual(task["step"], "tests", task.get("reason"))
         self.assertEqual([a["kind"] for a in actions], ["tests"])
 
@@ -665,3 +695,86 @@ class RedTest(unittest.TestCase):
             self.assertNotIn("passing_tests", task)
             task, actions = self.feed(task, "red-invalid", same, "e9")
             self.assertEqual(task["step"], "tests", task.get("reason"))
+
+    @staticmethod
+    def sig(reason, signature="s1", **extra):
+        return {"reason": reason, "signature": signature, "rows": [{"test": "t.a", "reason": "x"}], **extra}
+
+    def test_red_repeat_signature(self):
+        reasons = {"regress": "regress t.a: failed for another reason",
+                   "build": "build failed in pkg",
+                   "error": "error before tests ran",
+                   "mixed": "regress t.a; passes t.b"}
+        for name, text in reasons.items():
+            with self.subTest(name):
+                _, task, actions = self.red_twice(self.sig(text), self.sig(text))
+                self.assertEqual((task["step"], task["open"], actions), ("blocked", [], []), task)
+                self.assertTrue(task["reason"].startswith("red reports the same failure again"), task["reason"])
+                self.assertIn(text, task["reason"])
+                self.assertLessEqual(len(task["reason"]), MAX_TEXT)
+                self.assertNotIn("\n", task["reason"])
+
+    def test_red_signature_not_repeated(self):
+        unjudged = [("red-unjudged", {"text": "no json"}),
+                    ("decided", {"decision": "invalid", "reason": "still wrong"}), ("tests-written", {})]
+        cases = {"different signatures": (self.sig("regress t.a", "s1"), self.sig("regress t.a", "s2"), ()),
+                 "an unjudged run between": (self.sig("regress t.a"), self.sig("regress t.a"), unjudged),
+                 "no signature in old events": ({"reason": "regress t.a"}, {"reason": "regress t.a"}, ())}
+        for name, (first, second, between) in cases.items():
+            with self.subTest(name):
+                _, task, actions = self.red_twice(first, second, between)
+                self.assertEqual(task["step"], "tests", task.get("reason"))
+                self.assertEqual([a["kind"] for a in actions], ["tests"])
+                # the latest red-invalid signature is what the next red result is compared with
+                self.assertEqual(task.get("red_signature"), second.get("signature"))
+
+    def test_decider_invalid_twice_for_same_unjudged(self):
+        def run(second_rows):
+            task = {"feature": "f", "task": "1", "attempt": 1, "step": "red", "count": 1,
+                    "open": [{"id": "a", "kind": "red", "status": "pending", "timeout": 9}]}
+            steps = [("red-unjudged", {"text": "t", "unjudged": ["p.B"]}),
+                     ("decided", {"decision": "invalid", "reason": "no"}), ("tests-written", {})]
+            for i, (typ, data) in enumerate(steps):
+                task, actions = self.feed(task, typ, data, f"e{i}")
+            self.assertEqual([a["kind"] for a in actions], ["red"])
+            task, actions = self.feed(task, "red-unjudged", {"text": "t", "unjudged": second_rows}, "e3")
+            return self.feed(task, "decided", {"decision": "invalid", "reason": "no"}, "e4")
+
+        with self.subTest("same rows"):
+            task, actions = run(["p.B"])
+            self.assertEqual((task["step"], task["open"], actions), ("blocked", [], []), task)
+            self.assertIn("p.B", task["reason"])
+            self.assertIn("decider", task["reason"])
+        with self.subTest("other rows"):
+            task, actions = run(["p.C"])
+            self.assertEqual(task["step"], "tests", task.get("reason"))
+            self.assertEqual([a["kind"] for a in actions], ["tests"])
+
+    def test_decider_invalid_alternating_unjudged_sets(self):
+        task = {"feature": "f", "task": "1", "attempt": 1, "step": "red", "count": 1,
+                "open": [{"id": "a", "kind": "red", "status": "pending", "timeout": 9}]}
+        n = 0
+        for rows in (["p.A"], ["p.B"], ["p.A"]):
+            task, actions = self.feed(task, "red-unjudged", {"text": "t", "unjudged": rows}, f"e{n}")
+            task, actions = self.feed(task, "decided", {"decision": "invalid", "reason": "no"}, f"e{n + 1}")
+            if task["step"] == "blocked":
+                break
+            task, actions = self.feed(task, "tests-written", {}, f"e{n + 2}")
+            n += 3
+        self.assertEqual(task["step"], "blocked", task)
+        self.assertIn("p.A", task["reason"])
+
+    def test_resume_keeps_pending_unjudged_rows(self):
+        task = {"feature": "f", "task": "1", "attempt": 1, "step": "red", "count": 1,
+                "open": [{"id": "a", "kind": "red", "status": "pending", "timeout": 9}]}
+        task, _ = self.feed(task, "red-unjudged", {"text": "t", "unjudged": ["p.B"]}, "e0")
+        task, _ = resume(task, None, 2, "ev", self.CONFIG)
+        self.assertEqual(task["last_unjudged"], ["p.B"])
+        self.assertNotIn("unjudged_invalid", task)
+        task, actions = self.feed(task, "decided", {"decision": "invalid", "reason": "no"}, "e1")
+        self.assertEqual([a["kind"] for a in actions], ["tests"])
+        task, _ = self.feed(task, "tests-written", {}, "e2")
+        task, _ = self.feed(task, "red-unjudged", {"text": "t", "unjudged": ["p.B"]}, "e3")
+        task, actions = self.feed(task, "decided", {"decision": "invalid", "reason": "no"}, "e4")
+        self.assertEqual((task["step"], actions), ("blocked", []), task)
+

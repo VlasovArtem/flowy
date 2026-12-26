@@ -310,10 +310,10 @@ class StepTest(Fixture, unittest.TestCase):
             self.assertEqual(kind, "red-invalid")
             self.assertIn("regress", data["reason"])
         with self.subTest("RED-UNJUDGED"):
-            self.script(red=("RED-UNJUDGED no json command\nlog /p/red.log", 3))
+            self.script(red=("RED-UNJUDGED no packages\nlog /p/red.log", 3))
             kind, data = self.result("red")
             self.assertEqual(kind, "red-unjudged")
-            self.assertIn("no json command", data["text"])
+            self.assertIn("no packages", data["text"])
             self.assertIn("/p/red.log", data["text"])
         with self.subTest("GATE-OK"):
             self.script(gate=("GATE-OK tree=abc123", 0))
@@ -767,6 +767,39 @@ class StepTest(Fixture, unittest.TestCase):
         reason = self.result("red")[1]["reason"]
         for expected in ("build", "undefined", "log /p/red.log"):
             self.assertIn(expected, reason)
+        with self.subTest("row and signature lines"):
+            self.script(red=(f"RED-INVALID regress {TEST_ONE}\nrow unit {TEST_ONE} regress\nsignature abc123\nlog /p/red.log", 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertEqual(data.get("signature"), "abc123")
+            self.assertEqual(data.get("rows"), [{"kind": "unit", "name": TEST_ONE, "reason": "regress"}])
+            self.assertNotIn("signature", data.get("reason", ""))
+            self.assertNotIn("row unit", data.get("reason", ""))
+        with self.subTest("row lines do not break the passes-only check"):
+            self.script(red=(f"RED-INVALID passes {TEST_ONE}\nrow unit {TEST_ONE} passes\nsignature x\nlog /p/red.log", 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertEqual(data.get("passing"), [TEST_ONE])
+            self.assertEqual(data.get("signature"), "x")
+        with self.subTest("many row lines fit the result"):
+            rows = "\n".join(f"row unit {TEST_TWO}_{i:03d}_" + "x" * 100 + " build" for i in range(200))
+            self.script(red=(f"RED-INVALID build\nbuild: app.py:3 undefined\n{rows}\nsignature deadbeefdeadbeef\nlog /p/red.log", 1))
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-invalid")
+            self.assertLess(len(json.dumps(data).encode()), flowy_actions.MAX_RESULT)
+            self.assertEqual(data.get("signature"), "deadbeefdeadbeef")
+
+    def test_red_unjudged_fits_the_result(self):
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        names = [f"p.{i}_" + "\u4e2d" * 130 for i in range(8)]
+        rows = "\n".join(f"row integration {n} unjudged" for n in names)
+        self.script(red=(f"RED-UNJUDGED adopted rows not reported (integration): {' '.join(names)}\n{rows}\nsignature deadbeefdeadbeef\nlog /p/red.log", 3))
+        kind, data = self.result("red")
+        self.assertEqual(kind, "red-unjudged")
+        self.assertEqual(data.get("signature"), "deadbeefdeadbeef")
+        self.assertLess(len(json.dumps(data).encode()), flowy_actions.MAX_RESULT)
 
     def test_red_exempt(self):
         self.make_worktree()
@@ -815,14 +848,14 @@ class StepTest(Fixture, unittest.TestCase):
             kind, data = self.result("red")
             self.assertEqual(kind, "red-invalid")
             self.assertNotIn("missing", data)
-        with self.subTest("missing in unit, broken build in integration"):
+        with self.subTest("one call: missing names and a build row"):
             self.plan_file.write_text(PLAN.replace(f"{TEST_TWO} | unit", f"{TEST_TWO} | integration"))
-            self.script(**{"red:unit": (f"RED-INVALID missing {TEST_ONE}\nmissing {TEST_ONE}", 1),
-                           "red:integration": ("RED-INVALID build", 1)})
+            self.script(red=(f"RED-INVALID missing {TEST_ONE}\nmissing {TEST_ONE}\nrow unit {TEST_ONE} missing\n"
+                             "row integration x build\nsignature abc\nlog /p/red.log", 1))
             kind, data = self.result("red")
             self.assertEqual(kind, "red-invalid")
-            self.assertNotIn("missing", data)
-            self.assertEqual(len(self.calls("red")), 2)
+            self.assertEqual(data.get("missing"), [TEST_ONE])
+            self.assertEqual(len(self.calls("red")), 1)
 
     def test_red_reports_passing_names(self):
         self.make_worktree()
@@ -893,17 +926,39 @@ class StepTest(Fixture, unittest.TestCase):
                 else:
                     self.assertGreater(len(data["missing"]), 0)
 
-    def test_red_both_kinds(self):
-        self.plan_file.write_text(PLAN.replace(f"{TEST_TWO} | unit", f"{TEST_TWO} | integration"))
+    def test_red_one_call_for_all_kinds(self):
+        other = "tests.test_other.OtherTest.test_two"
+        self.plan_file.write_text(PLAN.replace(f"{TEST_TWO} | unit", f"{other} | integration"))
+        self.make_worktree()
+        self.write_sources()
+        (self.wt / "tests" / "test_other.py").write_text(
+            "import unittest\n\n\nclass OtherTest(unittest.TestCase):\n    def test_two(self):\n        pass\n")
+        self.fake_scripts()
+        self.script(red=("RED-OK", 0))
+        self.assertEqual(self.result("red")[0], "red-ok")
+        calls = self.calls("red")
+        self.assertEqual(len(calls), 1)
+        argv = " ".join(calls[0]["argv"])
+        self.assertNotIn("--kind", calls[0]["argv"])
+        self.assertIn("test_app", argv)
+        self.assertIn("test_other", argv)
+        nojson = ("RED-UNJUDGED no json command", 3)
+        with self.subTest("no json command is red-ok with a logged reason"):
+            self.script(red=nojson)
+            kind, data = self.result("red")
+            self.assertEqual(kind, "red-ok")
+            self.assertIn("no json command", data.get("text", ""))
+        with self.subTest("another unjudged reason stays red-unjudged"):
+            self.script(red=("RED-UNJUDGED no packages", 3))
+            self.assertEqual(self.result("red")[0], "red-unjudged")
+
+    def test_red_no_json_without_planned_names_stays_unjudged(self):
+        self.plan_file.write_text(PLAN.replace(TEST_ONE, " ").replace(TEST_TWO, " "))
         self.make_worktree()
         self.write_sources()
         self.fake_scripts()
-        ok, unjudged, invalid = ("RED-OK", 0), ("RED-UNJUDGED no json", 3), ("RED-INVALID build", 1)
-        for unit, integration, expected in ((unjudged, invalid, "red-invalid"), (ok, unjudged, "red-unjudged")):
-            with self.subTest(expected):
-                self.script(**{"red:unit": unit, "red:integration": integration})
-                self.assertEqual(self.result("red")[0], expected)
-                self.assertEqual(len(self.calls("red")), 2)
+        self.script(red=("RED-UNJUDGED no json command", 3))
+        self.assertEqual(self.result("red")[0], "red-unjudged")
 
     def test_go_names(self):
         rows = PLAN.replace(TEST_ONE, "internal/foo.TestParse/ok").replace(TEST_TWO, "foo.TestA")

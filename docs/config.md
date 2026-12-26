@@ -435,6 +435,8 @@ Cost column: the "Tests first" table may end with a `Cost` column (`unit`, `inte
 
 AC map: `WARN task <n>: 'Tests first' row <#> (<test>) names no AC` for a row without an AC id, and `WARN task <n>: <AC> has <count> tests in 'Tests first' (more than 2)` for an AC with more than 2 rows; both only warn and never change the exit code.
 
+Red judgeability: without a `json` command for `unit` or `integration`, analyze warns once per task, naming the rows red cannot judge.
+
 A workspace adds its own rules in `<ws>/flowy.yaml` (the feature folder is `<ws>/features/<feature>`):
 
 | Key | Meaning |

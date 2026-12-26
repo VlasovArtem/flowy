@@ -195,7 +195,7 @@ Pilot 2 failures in pilot 3:
 Known limits found by pilots 1 to 3:
 
 1. `flowy-analyze` passed `Tests first` rows whose Kind was `manual`, which the red step runs as unit tests, so task 3 stopped at red twice (fixed by #523: analyze now refuses Kinds other than `unit` and `integration`).
-2. Every task pays a decider call at red when the workspace has no `commands.unit.json`.
+2. With no `commands.unit.json`, red is not run (`red-ok`, logged as "no json command") and `flowy doctor` notes it.
 3. A hand-over session can end without finishing its step, and nothing records why; the runner left `Next` stale.
 4. A feature based on another feature's epic branch has no feature PR, so its issues must be closed by hand or by `Closes` lines in that epic's PR.
 5. `.run/tick.log` does not say which process ran a claiming pass.
