@@ -45,6 +45,7 @@ UNIT_FILES = frozenset((
     "test_docs",
     "test_docs_cost",
     "test_fakes",
+    "test_flowy_analyze",
     "test_flowy_docs_start_options",
     "test_flowy_cost",
     "test_flowy_cost_readers",
@@ -57,6 +58,7 @@ UNIT_FILES = frozenset((
     "test_flowy_schedule",
     "test_flowy_tick_wait",
     "test_flowy_tick_transition_unit",
+    "test_flowy_tick_views_unit",
     "test_flowy_tick_request_unit",
     "test_flowy_tick_needs_unit",
     "test_flowy_task_view",
@@ -161,6 +163,7 @@ INTEGRATION_FILES = frozenset((
 ))
 SUITES = {"unit": UNIT_FILES, "integration": INTEGRATION_FILES}
 MIXED_UNIT_TESTS = {
+    "test_flowy_analyze": ("FlowyAnalyzeTest.*",),
     "test_flowy_flow_state": ("FlowStateTest.*",),
     "test_flowy_state": ("StateTest.*", "InitOriginTests.*"),
     "test_flowy_state_more": ("StateTest.*",),
@@ -205,6 +208,7 @@ _MOVED_UNIT_TESTS = {  # cases that make no external call under the unit guard a
     ),
     "test_board_activation": (
         "ActivationTest.test_double_click_opens_one_level",
+        "ActivationDecisionTest.*",
     ),
     "test_board_case": (
         "BoardCaseTest.test_agterm_startup_mocked",

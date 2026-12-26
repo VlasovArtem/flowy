@@ -1,5 +1,6 @@
 """One click activates rows, feature chips, the Actions menu and task file entries. Needs textual."""
 import contextlib
+import unittest
 from unittest import mock
 
 from tests.board_case import BoardCase
@@ -10,6 +11,7 @@ from tests.test_board_screens import (board, board_need, form_has_focus, fully_v
 
 if board is not None:
     import agterm
+    from textual.actions import parse
     from textual.widgets import OptionList
     from screens.actions import ActionsDialog
     from screens.answer import AnswerForm
@@ -117,6 +119,10 @@ class ActivationTest(BoardCase):
                         self.assertIn(text, words(region_text(app, options.region)))
 
     async def test_chip_activation_parity(self):
+        """Boundary: the board app's mouse hit testing and key dispatch.
+
+        Every chip and menu option is clicked; `a` (an action with an argument) also runs by key, menu Enter and
+        menu key. ActivationDecisionTest maps those three ways for every chip."""
         for size, ways in (((120, 40), ("key", "chip")), ((80, 24), ("menu click", "menu enter", "menu key"))):
             with workspaces(FEATURE_SPEC), mocked_actions() as mocks:
                 async with board.Board().run_test(size=size) as pilot:
@@ -126,6 +132,8 @@ class ActivationTest(BoardCase):
                         method, args = ACTIONS[key]
                         text = f"{key} {label}"
                         for way in ways:
+                            if way not in ("chip", "menu click") and key != "a":
+                                continue
                             with self.subTest(key=key, way=way):
                                 for m in mocks.values():
                                     m.reset_mock()
@@ -346,3 +354,33 @@ class ActivationTest(BoardCase):
                             await settle(pilot)
                             self.assertEqual((overlay.call_args_list, diff.call_args_list), by_key)
                             self.assertEqual(screen_name(app), "TaskScreen")
+
+
+class ActivationDecisionTest(unittest.TestCase):
+    """Which action each key of CHIPS runs, without an app."""
+
+    def test_every_chip_key_is_bound_to_its_action(self):
+        bound = {b.key: parse(b.action)[1:] for b in FeatureScreen.BINDINGS}
+        self.assertEqual([key for key, _label in CHIPS], list(ACTIONS))
+        for key, _label in CHIPS:
+            method, args = ACTIONS[key]
+            with self.subTest(key=key):
+                name, params = bound[key]
+                self.assertEqual((f"action_{name}", params), (method, args))
+
+    def test_every_menu_key_and_option_returns_its_action(self):
+        actions = {b.key: b.action for b in FeatureScreen.BINDINGS}
+        dialog = ActionsDialog([(key, label, actions[key]) for key, label in CHIPS])
+        with mock.patch.object(ActionsDialog, "app", new_callable=mock.PropertyMock,
+                               return_value=mock.Mock(screen=dialog)), \
+                mock.patch.object(dialog, "dismiss") as dismiss:
+            for key, _label in CHIPS:
+                with self.subTest(key=key):
+                    dismiss.reset_mock()
+                    dialog.on_key(mock.Mock(character=key))
+                    dismiss.assert_called_once_with(actions[key])
+                    dismiss.reset_mock()
+                    event = mock.Mock()
+                    event.option.id = actions[key]
+                    dialog.on_option_list_option_selected(event)
+                    dismiss.assert_called_once_with(actions[key])
