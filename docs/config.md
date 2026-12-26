@@ -75,7 +75,8 @@ runs the remaining methods. Preserve their module and test names. Keep pure,
 isolated decisions in unit tests. Put tests that launch a CLI or subprocess,
 use Git or sockets, or drive a Textual app in integration. Update the inventory
 when adding a test file, and keep `tests/test_runner_selection.py`'s coverage
-check passing. For new decision branches, exercise real decision code with small
+check passing. The expensive board UI files are listed in `ALL_ONLY`:
+`--suite integration` leaves them out, `--all` or naming a file runs them. For new decision branches, exercise real decision code with small
 state fixtures and mock only external adapters. An integration test should name
 the real boundary interaction it verifies. The runner's unqualified command and
 `--all` run every test.
