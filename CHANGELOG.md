@@ -4,6 +4,7 @@
 
 - Settings can be set globally in `~/.config/flowy/config.yaml` and changed with `flowy config list|get|set|unset` or the board's config screen (`c`) (ADR 0049).
 - `planning.runner` is renamed to the top-level `engine`; the old key is still read with a warning on stderr.
+- The default test run and CI run every test file again; slow files are sharded (ADR 0051).
 
 ### Upgrade
 - Run `flowy workspace update <name>` for each workspace that sets `planning.runner`: it rewrites the key to `engine`.

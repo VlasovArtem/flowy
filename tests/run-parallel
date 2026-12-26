@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Run each test file as its own unittest process, N at a time (ADR 0025).
 
-With names (`tests/run-parallel tests.test_a tests.test_b`) only those files run, excluded ones included.
-Else every `test*.py` file in the tests dir, except EXCLUDED_SLOW unless --all (ADR 0036),
-runs as `python -m unittest <pkg>.<stem>` from the dir's parent, with its output in `<log-dir>/<stem>.log`. Results per file:
+With names (`tests/run-parallel tests.test_a tests.test_b`) only those files run.
+Else every `test*.py` file in the tests dir runs (ADR 0051: nothing is excluded),
+as `python -m unittest <pkg>.<stem>` from the dir's parent, with its output in `<log-dir>/<stem>.log`. Results per file:
 OK, FAIL, ERROR (import error, no tests, crash, no summary), SKIP (a skipped test
 fails the run, ADR 0016) and TIMEOUT. Exit 0 only when every file that ran is OK.
 
@@ -28,28 +28,20 @@ from pathlib import Path
 
 OK, FAIL, ERROR, SKIP, TIMEOUT = "OK", "FAIL", "ERROR", "SKIP", "TIMEOUT"
 
-# Too slow for the default run (over the 60 s budget in CI): left out unless --all is given.
-# Their coverage is NOT checked by the default run, including CI.
-EXCLUDED_SLOW = (
-    "test_flowy_ship_link",
-    "test_flowy_cleanup",
-    "test_flowy_task_step",
-    "test_board_screens",
-    "test_board_start",
-    "test_board_actions",
-    "test_board_shortcuts",
-    "test_flowy_action",
-    "test_flowy_action_recover",
-    "test_flowy_tick",  # temporary: to be re-enabled
-    "test_flowy_pr_round",  # ADR 0036, 2026-12-22: the longest file of the epic's tick tests
-    "test_flowy_tick_needs",  # ADR 0036, 2026-12-22: real tick passes, about 0.5 s per flow action
-    "test_flowy_tick_requests",  # (same)
-    "test_flowy_tick_schedule",  # (same)
-)
+# Empty since ADR 0051 (supersedes 0036): every file runs by default; shard a slow file instead.
+EXCLUDED_SLOW = ()
 
 # Test-file stems that take over 10 s, slowest first, in submission priority (submitted first, in
 # this order, so they overlap the rest; actual start order depends on -j).
 SLOW_FIRST = (
+    "test_board_actions",
+    "test_flowy_pr_round",
+    "test_board_shortcuts",
+    "test_flowy_cleanup",
+    "test_flowy_action",
+    "test_flowy_task_step",
+    "test_flowy_action_recover",
+    "test_flowy_ship_link",
     "test_flowy_pr_trust",
     "test_flowy_task_commit",
     "test_flowy_ship_gate",
@@ -90,10 +82,17 @@ SLOW_FIRST = (
 
 # Files whose tests are spread over this many processes: one process would take minutes.
 SHARDS = {
-    "test_flowy_tick": 4,
-    "test_flowy_tick_needs": 2,
-    "test_flowy_tick_schedule": 2,
-    "test_flowy_tick_requests": 2,
+    "test_flowy_tick": 20,
+    "test_flowy_pr_round": 5,
+    "test_flowy_tick_needs": 6,
+    "test_flowy_tick_schedule": 8,
+    "test_flowy_tick_requests": 8,
+    "test_flowy_cleanup": 4,
+    "test_flowy_action": 3,
+    "test_flowy_task_step": 3,
+    "test_flowy_action_recover": 2,
+    "test_board_actions": 8,
+    "test_board_shortcuts": 5,
     "test_board_screens": 4,
     "test_board_start": 4,
     "test_board_phone": 4,
@@ -244,7 +243,7 @@ def main():
                         help="parallel files (default: 2 per core, at most 16 to keep timing tests stable)")
     parser.add_argument("names", nargs="*", help="test files to run, as tests.test_x, test_x or tests/test_x.py")
     parser.add_argument("--shard", help=argparse.SUPPRESS)
-    parser.add_argument("--all", action="store_true", help="also run the excluded slow files")
+    parser.add_argument("--all", action="store_true", help="kept for compatibility: nothing is excluded")
     parser.add_argument("--tests-dir", default=str(Path(__file__).resolve().parent))
     parser.add_argument("--log-dir", default=None)
     parser.add_argument("--timeout", type=finite_float(0, True), default=600.0, help="seconds per file")

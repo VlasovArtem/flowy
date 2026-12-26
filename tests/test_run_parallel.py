@@ -347,16 +347,16 @@ class RunParallelTest(unittest.TestCase):
         loader.exec_module(mod)
         self.assertEqual(mod.EXCLUDED_SLOW, ())
         self.module("test_a.py", PASSING)
-        self.module("test_flowy_cleanup.py", PASSING)
+        self.module("test_stub_b.py", PASSING)
         r = self.run_runner()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("pkg.test_flowy_cleanup OK", r.stdout)
+        self.assertIn("pkg.test_stub_b OK", r.stdout)
         self.assertNotIn("NOT RUN", r.stdout)
 
     def test_named_files_only(self):
-        for name in ("test_a.py", "test_b.py", "test_flowy_cleanup.py"):
+        for name in ("test_a.py", "test_b.py", "test_stub_b.py"):
             self.module(name, PASSING)
-        r = self.run_runner("pkg.test_a", "tests/test_flowy_cleanup.py")  # a path form
+        r = self.run_runner("pkg.test_a", "tests/test_stub_b.py")  # a path form
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("summary: OK=2", r.stdout)
         self.assertNotIn("test_b", r.stdout)
@@ -368,15 +368,15 @@ class RunParallelTest(unittest.TestCase):
         ran = self.tmp / "ran"
         body = "import unittest\nclass T(unittest.TestCase):\n" + "".join(
             "    def test_%d(self):\n        open(%r, 'a').write('%d\\n')\n        self.assertNotEqual(%d, FAILING)\n" % (i, str(ran), i, i)
-            for i in range(9))
+            for i in range(24))
         for failing, code in ((-1, 0), (6, 1)):
             with self.subTest(failing=failing):
                 ran.unlink(missing_ok=True)
                 self.module("test_flowy_tick.py", body + "FAILING = %d\n" % failing)
                 r = self.run_runner("test_flowy_tick")
                 self.assertEqual(r.returncode, code, r.stdout + r.stderr)
-                self.assertEqual(sorted(ran.read_text().split()), [str(i) for i in range(9)])
-                self.assertIn("pkg.test_flowy_tick[1/4] ", r.stdout)
+                self.assertEqual(sorted(ran.read_text().split()), sorted(str(i) for i in range(24)))
+                self.assertIn("pkg.test_flowy_tick[1/20] ", r.stdout)
 
     def test_runner_is_executable(self):
         self.assertTrue(os.access(RUNNER, os.X_OK))
