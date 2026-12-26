@@ -58,6 +58,7 @@ UNIT_FILES = frozenset((
     "test_flowy_tick_wait",
     "test_flowy_tick_transition_unit",
     "test_flowy_tick_request_unit",
+    "test_flowy_tick_needs_unit",
     "test_flowy_task_view",
     "test_flowy_update_check",
     "test_flowy_scope",
@@ -621,7 +622,7 @@ SHARDS = {
     "test_flowy_pr_round": 5,
     "test_flowy_tick_needs": 6,
     # One test per shard after one two-test shard exceeded the unchanged 90 s limit under full-suite load.
-    "test_flowy_tick_schedule": 15,
+    "test_flowy_tick_schedule": 8,
     "test_flowy_tick_requests": 8,
     "test_flowy_cleanup": 4,
     "test_flowy_action": 3,

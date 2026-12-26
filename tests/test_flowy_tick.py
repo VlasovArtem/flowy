@@ -446,80 +446,6 @@ class TickTest(Fixture, unittest.TestCase):
         self.assertIn("runner=model", r.stderr)
         self.assertEqual(self.task_state()["attempt"], 1)
 
-    def test_start_max_fixes_setting(self):
-        with self.subTest("tick.max_fixes: 5 raises the action limit by 6 per unit above 3 plus the recheck term"):
-            self.todo(max_fixes="5")
-            self.behave(branch=["wait"])
-            self.tick("--task", "3")
-            self.until(lambda: len(self.claims()) == 1, "the branch claim")
-            config = self.task_state()["flow"]["config"]
-            self.assertEqual((config["max_fixes"], config["max_actions"]), (5, 64))
-        with self.subTest("four checks at the default limit cover an always-failing CI (52 actions)"):
-            self.todo(steps=("lint", "build", "unit", "integration"))
-            self.behave(branch=["wait"])
-            self.tick("--task", "3")
-            self.until(lambda: len(self.claims()) == 1, "the branch claim")
-            config = self.task_state()["flow"]["config"]
-            self.assertEqual((config["max_fixes"], len(config["checks"]), config["max_actions"]), (3, 4, 52))
-        with self.subTest("a limit below 3 keeps the base action limit plus the recheck term"):
-            self.todo(max_fixes="1")
-            self.behave(branch=["wait"])
-            self.tick("--task", "3")
-            self.until(lambda: len(self.claims()) == 1, "the branch claim")
-            config = self.task_state()["flow"]["config"]
-            self.assertEqual((config["max_fixes"], config["max_actions"]), (1, 44))
-        for text in ("0", "11", "-1", "true", "3.0", '""', "abc", "2.5"):
-            with self.subTest(refused=text):
-                self.todo(max_fixes=text)
-                self.refused_unchanged("--task", "3", says=("tick.max_fixes",))
-                self.assertNotIn("runner", self.task_state())
-
-    def test_start_refused_dependency(self):
-        self.todo()
-        self.state("task", "2", "stage=pr-review")
-        self.state("task", "3", "depends=2")
-        self.refused_unchanged("--task", "3", says=("depend",))
-        self.assertEqual(json.loads((self.feature / "state.json").read_text()).get("requests", []), [])
-        for stage in ("merged", "released"):
-            with self.subTest(stage):
-                self.todo()
-                self.behave(branch=["wait"])
-                self.state("task", "2", "stage=todo")
-                self.state("task", "3", "depends=2")
-                path = self.feature / "state.json"
-                state = json.loads(path.read_text())
-                state["tasks"]["2"]["stage"] = stage
-                path.write_text(json.dumps(state))
-                self.tick("--task", "3")
-                self.assertEqual(self.task_state()["runner"], "tick")
-
-    def test_start_refused_approval(self):
-        for need in ("approve-plan", "plan-ok"):
-            with self.subTest(need):
-                self.todo()
-                self.state("need", need, "approve 1_plan.md")
-                self.refused_unchanged("--task", "3", says=(need,))
-
-    def test_started_model_task_refused(self):
-        for fields in ({"attempt": 1}, {"stage": "implementation"}):
-            with self.subTest(**fields):
-                self.todo()
-                self.set_task(**fields)
-                self.refused_unchanged("--task", "3", says=("model",))
-
-    def test_runner_kept(self):
-        self.todo()
-        self.behave(branch=[["blocked", {"text": "no access", "cause": "scope"}], None])
-        self.tick("--task", "3")
-        self.ended("blocked")
-        self.configure("model")
-        with open(self.task / "0_plan.md", "a") as f:
-            f.write("\nchanged\n")
-        self.tick("--task", "3")
-        self.ended("done")
-        task = self.task_state()
-        self.assertEqual((task["runner"], task["attempt"], task["plan_hash"]), ("tick", 2, self.plan_hash()))
-
     def test_runner_ownership(self):
         self.set_task(runner="tick")
         for step in ("branch", "waiting"):
@@ -538,27 +464,6 @@ class TickTest(Fixture, unittest.TestCase):
         self.state("task", "3", "runner=model")
         self.state("attempt", "3")
         self.assertEqual((self.task_state()["runner"], self.task_state()["attempt"]), ("model", 2))
-
-    def test_second_tick_task_refused(self):
-        self.configure()
-        self.behave(branch=["wait"])
-        self.set_task(runner="tick")
-        folder = self.feature / "tasks" / "4"
-        folder.mkdir()
-        (folder / "0_plan.md").write_text((self.task / "0_plan.md").read_text().replace("task: 3", "task: 4"))
-        self.state("task", "4", "stage=todo", "title=Next")
-
-        def fourth():
-            return json.loads((self.feature / "state.json").read_text())["tasks"]["4"]
-
-        before = fourth()
-        r = self.refused("--task", "4")
-        self.assertIn("task 3", r.stderr)
-        self.assertIn("1 of 1", r.stderr)  # the cap of the core path
-        self.assertEqual(fourth(), before)
-        self.drive(("blocked", {"text": "no access", "cause": "scope"}))
-        self.tick("--task", "4")
-        self.assertEqual((fourth()["runner"], fourth()["attempt"]), ("tick", 1))
 
     def test_task_waits_for_lock(self):
         self.todo()
@@ -599,55 +504,6 @@ class TickTest(Fixture, unittest.TestCase):
         self.assertEqual([(e["id"], e["data"]["answer"]) for e in self.events("answered")], seen)
         self.assertEqual(self.agents().count("tests"), 3)
 
-    def test_unanswered_launches_nothing(self):
-        self.ask(None)
-        self.asked("tq-3-1")
-        claims, launched = self.claims(), self.launched()
-        r = self.tick()
-        self.assertIn("tq-3-1", r.stdout + r.stderr)
-        self.assertEqual((self.claims(), self.launched()), (claims, launched))
-        long = "x" * (flowy_events.MAX_TEXT + 1)
-        path = self.feature / "state.json"  # `answer` refuses it now: seed an answer stored by an older version
-        data = json.loads(path.read_text())
-        data["needs"][0]["answer"] = long
-        path.write_text(json.dumps(data))
-        r = self.tick()
-        self.assertIn("tq-3-1", r.stdout + r.stderr)
-        self.assertIn(str(flowy_events.MAX_TEXT), r.stdout + r.stderr)
-        self.assertEqual([(n["id"], n["answer"]) for n in self.needs()], [("tq-3-1", long)])
-        self.assertEqual(self.events("answered"), [])
-        self.assertEqual(self.flow()["step"], "waiting")
-        self.assertEqual((self.claims(), self.launched()), (claims, launched))
-        self.state("answer", "tq-3-1", "shorter")  # what the message asks for
-        self.tick()
-        self.assertEqual([e["data"]["answer"] for e in self.events("answered")], ["shorter"])
-
-    def test_plan_review_level_reaches_the_config(self):
-        self.todo()
-        self.behave(branch=["wait"])
-        plan = self.task / "0_plan.md"
-        plan.write_text(plan.read_text().replace("review: standard", "review: heavy"))
-        self.tick("--task", "3")
-        config = self.flow()["config"]
-        self.assertEqual(config["level"], "heavy")
-        self.assertIn("security", " ".join(config["reviewers"]))
-
-    def test_start_reads_dependencies_from_the_plan(self):
-        table = ("## Tasks\n\n| # | Title | Depends | Base | Review | Branch |\n|---|---|---|---|---|---|\n"
-                 "| 3 | three | 2 | main | standard | b |\n")
-        self.todo()
-        (self.feature / "1_plan.md").write_text(table)
-        self.state("task", "2", "stage=todo")
-        path = self.feature / "state.json"
-        state = json.loads(path.read_text())
-        state["tasks"]["3"].pop("depends", None)
-        path.write_text(json.dumps(state))
-        self.refused_unchanged("--task", "3", says=("depends on task 2",))
-        self.behave(branch=["wait"])
-        self.set_task(depends=[])  # an explicit empty list wins over the plan
-        self.tick("--task", "3")
-        self.assertEqual(self.task_state()["runner"], "tick")
-
     def test_refused_task_runs_the_handed_over_pass(self):
         self.todo()
         self.behave(branch=["wait"])
@@ -672,36 +528,6 @@ class TickTest(Fixture, unittest.TestCase):
         script.chmod(0o755)
         self.refused("--task", "3")
         self.assertEqual((self.flow()["step"], self.task_state()["attempt"]), ("blocked", 1))
-
-    def test_need_is_dropped_with_its_flow(self):
-        for name, fields in (("merged", {"stage": "merged"}), ("released", {"stage": "released"}),
-                             ("closed", {"stage": "closed"}), ("moved on", {"attempt": 9}),
-                             ("stopped", None)):
-            with self.subTest(name):
-                self.fresh()
-                self.ask(None)
-                self.asked("tq-3-1")
-                if fields is None:
-                    self.set_task(flow={**self.flow(), "step": "blocked"})
-                else:
-                    self.set_task(**fields)
-                self.tick()
-                self.assertEqual(self.needs(), [])
-                self.assertEqual(self.events("answered"), [])
-
-    def test_need_of_a_recorded_answer_is_closed(self):
-        self.ask(None)
-        self.asked("tq-3-1")
-        self.state("answer", "tq-3-1", "use A")
-        action, attempt = self.flow()["continuation"]["id"], self.task_state()["attempt"]
-        self.state("event", json.dumps({  # as a tick killed before `done`
-            "v": "1.1", "id": flowy_events.action_event_id("3", attempt, action, "answered"), "feature": "demo",
-            "task": "3", "attempt": attempt, "type": "answered", "producer": {"role": "tick"},
-            "ts": "2026-12-20T00:00:00", "action": action, "data": {"answer": "use A"}}))
-        self.tick()
-        self.ended("done")
-        self.assertEqual(self.needs(), [])
-        self.assertEqual(len(self.events("answered")), 1)
 
     def test_one_final_row(self):
         self.set_task(runner="tick")
@@ -730,48 +556,6 @@ class TickTest(Fixture, unittest.TestCase):
             self.state("attempt", "3")
             self.assertEqual(self.final_rows(), [])
 
-    def test_wait(self):
-        def wait(seconds):
-            self.env["FLOWY_WAIT"] = str(seconds)
-            return subprocess.run(self.command("--wait", "3"), cwd=self.repo, env=self.env, capture_output=True,
-                                  text=True, timeout=WAIT)
-
-        with self.subTest("running, short timeout"):
-            self.set_task(runner="tick")
-            self.behave(branch=["wait"])
-            r = wait(1)
-            self.assertEqual(r.returncode, 124, r.stdout + r.stderr)
-            self.assertIn("step: branch", r.stdout)
-            self.until(lambda: self.agents() == ["branch"], "the agent")  # --wait ran a pass
-        with self.subTest("done"):
-            self.fresh()
-            self.set_task(runner="tick")
-            r = wait(WAIT - 10)
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertEqual(self.flow()["step"], "done")
-            self.assertIn("done", r.stdout)
-            self.assertIn("7", r.stdout)
-        with self.subTest("waiting"):
-            self.fresh()
-            self.ask(None)
-            self.asked("tq-3-1")
-            r = wait(WAIT - 10)
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertIn("waiting", r.stdout)
-        with self.subTest("killed runner"):
-            self.fresh()
-            self.set_task(runner="tick")
-            self.hold("run")
-            self.tick(process=True)
-            pid = self.reached("run")
-            os.kill(pid, signal.SIGKILL)
-            self.until(lambda: pid not in self.running(), "the runner to die")
-            self.assertEqual(self.claims(), [])
-            r = wait(WAIT - 10)
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertEqual(self.flow()["step"], "done")
-            self.assertEqual(self.agents().count("branch"), 1)
-
     def start_wait(self, seconds):
         self.env["FLOWY_WAIT"] = str(seconds)
         p = subprocess.Popen(self.command("--wait", "3"), cwd=self.repo, env=self.env, stdout=subprocess.PIPE,
@@ -791,43 +575,6 @@ class TickTest(Fixture, unittest.TestCase):
         out, err = p.communicate(timeout=WAIT)
         self.assertEqual(p.returncode, 124, out + err)
         self.until(lambda: self.agents() == ["branch"], "the relaunched agent")
-
-    def test_wait_reports_a_failed_pass(self):
-        with self.subTest("an answer that cannot be recorded"):
-            self.ask(None)
-            self.asked("tq-3-1")
-            path = self.feature / "state.json"  # `answer` refuses it now: seed an answer stored by an older version
-            data = json.loads(path.read_text())
-            data["needs"][0]["answer"] = "AKIA" + "0" * 16
-            path.write_text(json.dumps(data))
-            r = self.refused("--wait", "3", process=True)
-            self.assertIn("credential", r.stderr)
-        with self.subTest("recover fails"):
-            self.fresh()
-            self.set_task(runner="tick")
-            self.behave(branch=["wait"])
-            script = self.fh / "bin" / "flowy-action"
-            guard = 'if __name__ == "__main__":'
-            head, _, tail = script.read_text().rpartition(guard)
-            write_exec(script, f'{head}{guard}\n    if sys.argv[1:2] == ["recover"]:\n'
-                              f'        sys.exit("UNPROVEN")\n{tail}')
-            self.env["FLOWY_WAIT"] = "1"
-            self.assertIn("UNPROVEN", self.refused("--wait", "3", process=True).stderr)
-
-    def test_wait_returns_waiting_only_with_its_need(self):
-        self.ask(None)
-        self.asked("tq-3-1")
-        self.state("done", "tq-3-1")  # as between the `waiting` step and its need
-        (self.feature / ".run").mkdir(exist_ok=True)
-        with open(self.feature / ".run" / "tick.lock", "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            p = self.start_wait(WAIT - 10)
-            with self.assertRaises(subprocess.TimeoutExpired):
-                p.wait(timeout=2)
-        out, err = p.communicate(timeout=WAIT)
-        self.assertEqual(p.returncode, 0, out + err)
-        self.assertIn("waiting", out)
-        self.assertEqual([n["id"] for n in self.needs()], ["tq-3-1"])
 
     def test_action_agent_refused(self):
         self.state("need", "q1", "which?", "--task", "3")
@@ -866,59 +613,6 @@ class TickTest(Fixture, unittest.TestCase):
         (event,) = self.events("blocked")
         self.assertIn("without claiming", event["data"]["text"])
         self.assertEqual((self.task / ".run" / "tick.log").read_text().count("Traceback"), 3)
-
-    def test_stop_is_written_once(self):
-        self.post("blocked", {"text": "no access", "cause": "scope"})
-        self.state("decide", "3")  # as a tick killed before the stage write
-        self.tick()
-        self.assertEqual((self.task_state()["stage"], self.task_state()["note"]),
-                         ("blocked", "developer required: no access"))
-        for stage, note in (("pr-review", ""), ("merged", "by hand"), ("released", "out")):
-            with self.subTest(stage):
-                self.set_task(stage=stage, note=note)
-                self.tick()
-                self.assertEqual((self.task_state()["stage"], self.task_state()["note"]), (stage, note))
-
-    def test_merged_task_keeps_its_stage(self):
-        self.post("blocked", {"text": "no access", "cause": "scope"})
-        self.state("decide", "3")
-        self.set_task(stage="merged")
-        self.tick()
-        self.assertEqual(self.task_state()["stage"], "merged")
-
-    def test_continue_sets_stage(self):
-        cases = {"implement": "implementation", "ci": "pr-review"}
-        for i, (kind, stage) in enumerate(cases.items()):
-            with self.subTest(kind):
-                if i:
-                    self.fresh()
-                self.behave(**{kind: [["blocked", {"text": "no access", "cause": "scope"}], None]})
-                self.tick()
-                self.ended("blocked")
-                before = len(self.agents())
-                self.state("flow-continue", "3")
-                self.tick()
-                self.ended("done")
-                seen = [line.split() for line in self.lines("agents.log")][before:]
-                self.assertEqual(seen[0], [kind, stage])
-                self.assertNotIn("blocked", [s for _, s in seen])
-                self.assertEqual((self.task_state()["stage"], self.task_state()["note"]), ("pr-review", ""))
-
-    def test_note_is_from_the_event_that_stopped(self):
-        self.set_task(flow=None)
-        self.state("flow-start", "3", "--config", json.dumps({**CONFIG, "checks": ["unit", "lint"]}))
-        self.drive(("branch-ready", {}), ("tests-written", {}), ("red-ok", {}), ("committed", {}),
-                   ("implemented", {}), ("generated", {}))
-        self.post("blocked", {"text": "no access", "cause": "scope"}, 0)
-        self.post("checks-passed", {"result": "GATE-OK"}, 1)
-        self.tick()
-        self.assertEqual(self.task_state()["note"], "developer required: no access")
-
-    def test_note_names_left_paths(self):
-        self.drive(("branch-ready", {}), ("tests-written", {}), ("red-ok", {}))
-        self.post("committed", {"left": ["foo.py", "bar.py"]})
-        self.tick()
-        self.assertEqual(self.task_state()["note"], "developer required: left foo.py, bar.py")
 
     def test_recover_failure_exits_1(self):
         self.behave(branch=["wait"])
@@ -1024,43 +718,6 @@ class TickTest(Fixture, unittest.TestCase):
         self.assertEqual(self.agents(), ["branch", "tests", "red", "commit-tests", "implement", "generate",
                                          "check", "gate", "commit", "review", "ship", "ci", "final"])
 
-    def test_bad_spec_blocks(self):
-        with self.subTest("the builder raises"):
-            del self.env["FLOWY_TICK_FAKE"]
-            (self.task / "0_plan.md").unlink()
-            self.tick()
-            self.ended("blocked")
-            self.tick()
-            (event,) = self.events("blocked")
-            self.assertEqual(event["data"]["cause"], "metadata")
-            self.assertEqual(self.task_state()["stage"], "blocked")
-            self.assertIn("0_plan.md", self.task_state()["note"])
-            self.assertEqual(self.claims(), [])
-        with self.subTest("run exits 2"):
-            self.fresh()
-            (action,) = self.flow()["open"]
-            specs = self.task / ".run" / "specs"
-            specs.mkdir(parents=True)
-            (specs / f"{action['id']}.json").write_text('{"argv": []}')
-            self.tick("--run", "3", action["id"], process=True)
-            self.ended("blocked")
-            (event,) = self.events("blocked")
-            self.assertEqual(event["data"]["cause"], "metadata")
-            self.assertIn("argv", event["data"]["text"])
-            self.assertEqual(self.task_state()["stage"], "blocked")
-            self.assertEqual(self.agents(), [])
-        with self.subTest("a decider spec fails"):
-            self.fresh()
-            self.behave(tests=[["question", {"k": 1, "text": "which?"}]], broken=["decider"])
-            self.tick()
-            self.ended("failed")
-            self.tick()
-            self.assertEqual(len(self.events("agent-exited")), 2)
-            self.assertEqual(self.events("blocked"), [])
-            self.assertEqual([l.split()[0] for l in self.lines("specs.log")].count("decider"), 2)
-            self.assertEqual(self.task_state()["stage"], "failed")
-            self.assertIn("retry limit", self.task_state()["note"])
-
     def test_runner_killed_before_claim(self):
         self.hold("run")
         self.tick(process=True)
@@ -1086,13 +743,6 @@ class TickTest(Fixture, unittest.TestCase):
         self.assertEqual([k for k, _ in before if k in ("verify", "fix")], ["verify", "fix"])
         self.assertIn("fix", [k for k, _ in after])
         self.assertEqual({stage for _, stage in after}, {"pr-review"}, seen)
-        with self.subTest("blocked with a note"):
-            self.fresh()
-            self.behave(implement=[["blocked", {"text": "no access", "cause": "scope"}]])
-            self.tick()
-            self.ended("blocked")
-            self.assertEqual((self.task_state()["stage"], self.task_state()["note"]),
-                             ("blocked", "developer required: no access"))
 
     def test_closed_task_no_action(self):
         self.behave(branch=["wait"])

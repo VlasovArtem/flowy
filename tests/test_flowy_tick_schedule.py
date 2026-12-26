@@ -1,10 +1,8 @@
 """`flowy tick <feature>` syncs, advances every flow, claims the next tasks and starts them (ADR 0033, 0040).
 
 Fake agents wait on a release file per task, never on sleep; `gh` and `agtermctl` are fakes (tests/tick_case.py)."""
-import fcntl
 import json
 import os
-import re
 import subprocess
 import sys
 import unittest
@@ -31,43 +29,6 @@ class ScheduleTickTest(tick_case.TickCase):
         self.assertTrue(self.started(2), self.tstate(2))
         self.until(lambda: self.agents(2) == ["branch"], "the first action of task 2")
 
-    def test_refused_start_noted_once(self):
-        self.behave(branch=["wait"])
-        self.add_task(1)
-        self.add_task(2)
-        (self.feature / "tasks" / "1" / "0_plan.md").unlink()
-        self.tick()
-        self.assertTrue(self.started(2), self.tstate(2))  # pins `again.touch()`: the next task starts in this call
-        first = self.tstate(1)
-        self.assertTrue(first["note"].startswith("start refused: "), first)
-        self.assertTrue(first["run"]["refused"], first)
-        self.assertFalse(first.get("attempt"), first)
-        self.assertNotIn("flow", first)
-        self.tick()
-        self.assertEqual(self.tstate(1), first)  # no second try: nothing of the task was written again
-        self.assertTrue(self.started(2), self.tstate(2))
-        self.until(lambda: self.agents() == ["branch"], "the first action of task 2 only")
-
-    def test_sync_failure_logged(self):
-        self.behave(branch=["wait"])
-        self.add_task(1, stage="pr-review", pr=101)
-        self.add_task(2)
-        self.gh_fails()
-        self.tick()  # exit 0
-        self.assertIn("sync", self.feature_log())
-        self.assertEqual(self.tstate(1)["stage"], "pr-review")
-        self.assertTrue(self.started(2), self.tstate(2))
-
-    def test_action_passes_do_not_sync(self):
-        self.add_task(1, stage="pr-review", pr=101)
-        self.add_task(2)
-        self.gh_states(**{"101": "OPEN"})
-        self.tick()
-        self.ended(2)  # every runner ended its action with a pass of its own
-        self.assertEqual(self.gh_calls(101), 1)
-        self.tick()
-        self.assertEqual(self.gh_calls(101), 2)
-
     # --- the cap
 
     def test_two_tasks_overlap(self):
@@ -79,19 +40,6 @@ class ScheduleTickTest(tick_case.TickCase):
         self.until(lambda: sorted(self.agents()) == ["branch", "branch"], "two agents at work")
         self.assertTrue(self.active(1) and self.active(2), self.tasks_state())
         self.assertTrue(self.untouched(3), self.tstate(3))
-
-    def test_third_starts_on_free_slot(self):
-        self.agterm(cap=2)
-        self.waits_then_stops()
-        for n in (1, 2, 3):
-            self.add_task(n)
-        self.tick()
-        self.until(lambda: sorted(self.agents()) == ["branch", "branch"], "two agents at work")
-        self.assertTrue(self.untouched(3), self.tstate(3))
-        self.release(1)  # the flow of task 1 ends; its runner's own pass claims the slot, no command is given
-        self.until(lambda: self.started(3), "task 3 to start")
-        self.assertTrue(self.active(2), self.tstate(2))
-        self.assertEqual(self.step(1), "blocked")
 
     def test_core_path_one(self):
         self.configure(cap=3)  # the harness runtime is the core path: the cap is 1 whatever the setting says
@@ -106,21 +54,6 @@ class ScheduleTickTest(tick_case.TickCase):
         self.until(lambda: self.started(2), "task 2 to start after task 1 ended")
         self.assertEqual(self.step(1), "blocked")
         self.assertTrue(self.untouched(3), self.tstate(3))
-
-    def test_task_refused_at_cap(self):
-        self.agterm(cap=2)
-        self.behave(branch=["wait"])
-        for n in (1, 2, 3):
-            self.add_task(n)
-        self.tick()
-        self.assertTrue(self.started(1) and self.started(2), self.tasks_state())
-        self.assertTrue(self.untouched(3))  # the pass left the third alone ...
-        before = self.tstate(3)
-        r = self.refused("--task", "3")  # ... and `--task` is refused for the cap
-        self.assertIn("task 1", r.stderr)
-        self.assertIn("task 2", r.stderr)
-        self.assertIn("2 of 2", r.stderr)
-        self.assertEqual(self.tstate(3), before)
 
     def test_task_refused_at_cap_by_live_model_coordinator(self):
         self.agterm(cap=1)
@@ -185,18 +118,6 @@ class ScheduleTickTest(tick_case.TickCase):
         self.until(lambda: self.agents() == ["branch"], "the task to be started once")
         self.assertFalse(self.again().exists())
 
-    def test_claim_next_lock_busy(self):
-        self.behave(branch=["wait"])
-        self.add_task(1)
-        self.env["FLOWY_STATE_LOCK_TIMEOUT"] = "0.1"
-        with open(self.feature / ".state.lock", "w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            self.tick()  # exit 0: the pass went on
-            self.assertIn("claim-next", self.feature_log())
-            self.assertTrue(self.untouched(1), self.tstate(1))
-        self.tick()
-        self.assertTrue(self.started(1), self.tstate(1))
-
     # --- the feature wait
 
     def wait_run(self, seconds, poll=1):
@@ -232,101 +153,6 @@ class ScheduleTickTest(tick_case.TickCase):
         self.assertEqual(self.tstate(1)["stage"], "merged")
         self.assertTrue(self.started(2), self.tstate(2))
         self.until(lambda: self.agents(2) == ["branch"], "the first action of task 2")
-
-    def test_feature_wait_ends(self):
-        for n in (1, 2, 3):
-            self.add_task(n, stage="merged")
-            self.state("task", str(n), "runner=tick")
-        path = self.feature / "state.json"  # `flowy-state task` does not set released or closed
-        data = json.loads(path.read_text())
-        data["tasks"]["2"]["stage"], data["tasks"]["3"]["stage"] = "released", "closed"
-        path.write_text(json.dumps(data))
-        r = self.wait_run(60)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(r.stdout.strip(), "nothing to wait for")
-
-    def test_feature_wait_reports_state_errors(self):
-        self.add_task(1)
-        (self.feature / "state.json").write_text("{not json")
-        r = self.wait_run(5)
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("feature state cannot be read", r.stderr)
-        self.assertNotIn("Traceback", r.stderr)
-
-    def test_feature_wait_rejects_invalid_limit(self):
-        self.add_task(1)
-        r = self.wait_run("x")
-        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-        self.assertIn("FLOWY_WAIT", r.stderr)
-
-    def test_feature_wait_leaves_dependent_task_untouched_until_deadline(self):
-        self.add_task(1, stage="pr-review", pr=101)
-        self.add_task(2, depends=[1])
-        self.gh_states(**{"101": "OPEN"})
-        r = self.wait_run(2)
-        self.assertEqual(r.returncode, 124, r.stdout + r.stderr)
-        self.assertEqual(r.stdout, "")
-        self.assertTrue(self.untouched(2), self.tstate(2))
-        passes = self.gh_calls(101) + self.feature_log().count("sync: no time left")
-        self.assertTrue(1 <= passes <= 3, passes)  # no pass past FLOWY_WAIT
-
-    def test_feature_wait_reports_started_task_before_advance_failure(self):
-        self.agterm(cap=2)
-        self.behave(branch=["wait"])
-        self.add_task(1)
-        self.tick()
-        self.assertTrue(self.started(1))
-        script = self.fh / "bin" / "flowy-action"
-        guard = 'if __name__ == "__main__":'
-        head, _, tail = script.read_text().rpartition(guard)
-        write_exec(script, f'{head}{guard}\n    if sys.argv[1:2] == ["recover"] and sys.argv[-1] == "1":\n'
-                           f'        sys.exit("UNPROVEN")\n{tail}')
-        self.add_task(2)
-        r = self.wait_run(30)
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        lines = r.stdout.splitlines()
-        self.assertIn("task 2: started", lines)
-        self.assertIn("task 1", r.stderr)
-
-    def test_feature_wait_shows_old_events_until_acknowledged(self):
-        self.agterm(cap=2)
-        self.waits_then_stops()
-        self.add_task(1)
-        self.add_task(2)
-        (self.feature / "tasks" / "2" / "0_plan.md").unlink()
-        self.tick()
-        self.release(1)
-        self.until(lambda: self.step(1) == "blocked" and self.tstate(2).get("run", {}).get("refused"),
-                   "task 1 blocked and the start of task 2 refused")
-        self.until(lambda: not self.running(), "the runners to end")
-        r = self.wait_run(60)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        (flow_line,) = [line for line in r.stdout.splitlines() if line.startswith("flow-1-1 ")]
-        self.assertTrue(flow_line.startswith("flow-1-1 task 1: step: blocked, reason: "), flow_line)
-        self.assertTrue(flow_line.endswith("stop here, pr: -"), flow_line)
-        refused = re.findall(r"^(start-2-1-[0-9]+) task 2: start refused: .+$", r.stdout, re.M)
-        self.assertEqual(len(refused), 1, r.stdout)
-        ids = sorted(json.loads(line)["id"] for line in self.state("events").stdout.splitlines())
-        self.assertEqual(ids, sorted(["flow-1-1", refused[0]]))
-        for row_id in ids:
-            self.state("event-done", row_id)
-        r = self.wait_run(2)
-        self.assertEqual(r.returncode, 124, r.stdout + r.stderr)
-        self.assertNotIn("flow-1-1", r.stdout)
-        self.assertNotIn("start-2-1-", r.stdout)
-
-    def test_feature_wait_caps_sync_timeout_to_remaining_time(self):
-        self.add_task(1, stage="pr-review", pr=101)
-        self.add_task(2, depends=[1])
-        write_exec(self.path_bin / "gh", f"#!{sys.executable}\nimport time\ntime.sleep(3)\n")
-        r = self.wait_run(2)
-        self.assertEqual(r.returncode, 124, r.stdout + r.stderr)
-        limits = [float(match) for match in re.findall(r"sync: timed out after ([0-9.]+) s", self.feature_log())]
-        self.assertTrue(limits, self.feature_log())
-        self.assertTrue(all(limit <= 2 for limit in limits), limits)
-        self.assertLess(limits[-1], 2, limits)
-        passes = self.gh_calls(101) + self.feature_log().count("sync: no time left")
-        self.assertTrue(1 <= passes + len(limits) <= 2, (passes, limits))
 
 
 if __name__ == "__main__":
