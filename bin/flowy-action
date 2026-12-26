@@ -22,7 +22,7 @@ import errno, fcntl, hashlib, json, os, pathlib, pty, re, secrets, select, signa
 sys.dont_write_bytecode = True
 BIN = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))  # python3 -I does not add it
-import flowy_events, flowy_flow, flowy_schedule_inputs  # noqa: E402
+import flowy_claude_tools, flowy_events, flowy_flow, flowy_schedule_inputs  # noqa: E402
 from flowy_actions import (ActionError, action_dir, action_folders, boot_id, claim, close_session,  # noqa: E402
                            group_state, has_exited, is_open, leader_alive, lock_claim, parse_result,
                            process_record, read_session, read_small, read_task, refusal_reason, session_command,
@@ -149,8 +149,25 @@ def prepare(fdir, n, held, spec):
     prompt = (text + "\n\n" if text else "") + footer(kind, result)
     # claude takes the prompt as an argument and would read a leading "-" as an option
     brief.write_text("\n" + prompt if prompt.startswith("-") else prompt)
-    return dict(os.environ, FLOWY_TASK_DIR=str(task_dir), FLOWY_STEP=kind, FLOWY_SPAWN=held["spawn"],
-                FLOWY_AGENT_SESSION="1", FLOWY_STATE_HOOK="off", FLOWY_RESULT=str(result))
+    env = dict(os.environ, FLOWY_TASK_DIR=str(task_dir), FLOWY_STEP=kind, FLOWY_SPAWN=held["spawn"],
+               FLOWY_AGENT_SESSION="1", FLOWY_STATE_HOOK="off", FLOWY_RESULT=str(result))
+    if kind in flowy_claude_tools.CACHE_5M_KINDS:
+        env["FORCE_PROMPT_CACHING_5M"] = "1"
+    return env
+
+
+def fdir_of(folder):
+    """The feature folder of an action folder (<feature>/tasks/<n>/.run/actions/<id>)."""
+    return pathlib.Path(folder).parents[4]
+
+
+def budget_usd(fdir, role):
+    """sessions.budget_usd.<role> of the feature's workspace as text; "" when not set or unreadable."""
+    try:
+        value = flowy_schedule_inputs._setting(fdir, f"sessions.budget_usd.{role}")
+    except flowy_schedule_inputs.InputError:
+        return ""
+    return value or ""
 
 
 def launch_line(held, spec, env, headless):
@@ -161,9 +178,18 @@ def launch_line(held, spec, env, headless):
     session = str(uuid.uuid4())
     allow = spec["allow"] + ([f"Write(/{folder / 'result.json'})"] if provider == "claude" else [])
     flag = "1" if headless else "0"
+    lean = {}
+    found = flowy_claude_tools.lean("action", held["action"]["kind"], spec["allow"]) if provider == "claude" else None
+    if found:
+        lean = {"FLOWY_CLAUDE_LEAN": "1", "FLOWY_CLAUDE_TOOLS": found["tools"],
+                "FLOWY_CLAUDE_SLASH": str(int(found["slash"])), "FLOWY_CLAUDE_MCP": str(int(found["mcp"]))}
+    if provider == "claude" and headless and spec.get("role"):
+        budget = budget_usd(fdir_of(folder), spec["role"])
+        if budget:
+            lean["FLOWY_CLAUDE_BUDGET"] = budget
     r = subprocess.run([str(ADAPTERS / provider), str(folder / "brief.md"), spec["model"], spec["effort"], *allow],
                        env=dict(env, FLOWY_HEADLESS=flag, FLOWY_CLAUDE_HEADLESS=flag, FLOWY_CLAUDE_RESUME="",
-                                FLOWY_CLAUDE_SESSION_ID=session),
+                                FLOWY_CLAUDE_SESSION_ID=session, **lean),
                        cwd=spec["cwd"], capture_output=True, text=True, timeout=60)
     if r.returncode or not r.stdout.strip():
         raise OSError(f"adapter {provider} failed: {r.stderr.strip()}")
@@ -253,7 +279,7 @@ def start_session(fdir, n, held, spec, command, env):
     # only what the agent needs; the new session has its own session and pane ids
     variables = {key: value for key, value in env.items()
                  if key in ("PATH", "HOME", "FLOWY_WS", "FLOWY_TASK_DIR", "FLOWY_STEP", "FLOWY_SPAWN",
-                            "FLOWY_AGENT_SESSION", "FLOWY_STATE_HOOK", "FLOWY_RESULT")
+                            "FLOWY_AGENT_SESSION", "FLOWY_STATE_HOOK", "FLOWY_RESULT", "FORCE_PROMPT_CACHING_5M")
                  or key.startswith("AGTERM_")
                  and key not in ("AGTERM_SESSION_ID", "AGTERM_PANE_ID", "AGTERM_PANE", "AGTERM_WORKSPACE_ID")}
     window = os.environ.get("AGTERM_WINDOW_ID", "")
@@ -771,6 +797,17 @@ def run(fdir, n, action_id, spec_path):
         close_session(held["folder"], session, lambda text: tick_log(fdir, n, text))
 
 
+def budget_capped_output(folder):
+    """True when the last 8 KiB of output.log say the session ended at its --max-budget-usd."""
+    try:
+        with open(folder / "output.log", "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 8192))
+            return flowy_claude_tools.budget_capped(f.read().decode("utf-8", "replace"))
+    except OSError:
+        return False
+
+
 def supervise(fdir, n, held, wrapper, grace):
     """Watch the started wrapper, stop its group and record the event; returns the exit status."""
     result = Result(fdir, n, held)
@@ -794,6 +831,9 @@ def supervise(fdir, n, held, wrapper, grace):
         data["rejected"] = result.refused
     if end == "timeout":
         data["timeout"] = True
+    if data["code"] != 0 and budget_capped_output(held["folder"]):
+        data["budget_cap"] = True
+        tick_log(fdir, n, "budget cap reached")
     return record(fdir, n, held, "agent-exited", data)
 
 

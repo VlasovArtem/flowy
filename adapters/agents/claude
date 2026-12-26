@@ -19,4 +19,10 @@ else
 fi
 [ -n "$effort" ] && line+=" --effort $(q "$effort")"
 if [ $# -gt 0 ]; then line+=" --allowedTools"; for a in "$@"; do line+=" $(q "$a")"; done; fi
+if [ "${FLOWY_CLAUDE_LEAN:-0}" = "1" ]; then
+  [ -z "${FLOWY_CLAUDE_TOOLS:-}" ] || line+=" --tools $(q "$FLOWY_CLAUDE_TOOLS")"
+  [ "${FLOWY_CLAUDE_MCP:-0}" = "1" ] || line+=" --strict-mcp-config --mcp-config $(q '{"mcpServers":{}}')"
+  [ "${FLOWY_CLAUDE_SLASH:-0}" = "1" ] || line+=" --disable-slash-commands"
+fi
+[ "$headless" = "1" ] && [ -n "${FLOWY_CLAUDE_BUDGET:-}" ] && line+=" --max-budget-usd $(q "$FLOWY_CLAUDE_BUDGET")"
 echo "$line"
