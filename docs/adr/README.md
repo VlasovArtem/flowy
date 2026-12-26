@@ -39,7 +39,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0033](0033-own-action-processes-and-continue-scripted-tasks.md) | Own action processes through locks, and continue a scripted task from its interrupted actions | Accepted | structure |
 | [0034](0034-task-creation-time.md) | Record task creation time at first registration | Accepted | structure |
 | [0035](0035-board-tests-wait-on-messages.md) | Board tests wait for pending messages instead of CPU idle | Accepted | quality |
-| [0036](0036-exclude-slowest-test-files.md) | Leave the slowest test files out of the default run | Accepted | quality |
+| [0036](0036-exclude-slowest-test-files.md) | Leave the slowest test files out of the default run | Superseded by 0051 | quality |
 | [0037](0037-feature-branch-threshold-and-early-feature-pr.md) | Make a feature branch only for three or more tasks, and open its PR at the first task merge | Accepted | structure |
 | [0038](0038-tick-actions-in-agterm-sessions-and-polled-answers.md) | Run tick actions in agterm sessions and deliver board answers by state | Accepted | structure |
 | [0039](0039-stop-when-red-repeats-missing-tests.md) | Stop a tick flow when red repeats the same missing tests | Accepted | structure |
@@ -54,6 +54,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0048](0048-task-page-journal-and-manual-close.md) | Show a step journal in the task page and close the companion only by hand | Accepted | structure |
 | [0049](0049-global-settings-and-engine-key.md) | Read settings from a global file and a workspace file, and name the runner setting engine | Accepted | config |
 | [0050](0050-stop-on-repeated-passing-red.md) | Stop a scripted task when red reports the same passing tests twice | Accepted | structure |
+| [0051](0051-test-suite-limits.md) | Keep every test file under a failing time budget and cap tests created by planning | Accepted | quality |
 
 ## Cost levers, by expected effect
 
