@@ -206,7 +206,12 @@ def group_state(folder):
     record = process_record(folder)
     if record is None or record.get("boot") != boot_id() or not signal_group(record["pid"], 0):
         return "gone"
-    started = start_time(record["pid"])
+    return ownership(record, start_time(record["pid"]))
+
+
+def ownership(record, started):
+    """`ours`, `gone` or `unproven` for a group that answers a signal 0: `started` is the start time now read for
+    the record's pid (`""` when it cannot be read). A pid reused by another process has another start time. Pure."""
     if not started:
         return "unproven"
     return "ours" if started == record.get("started") else "gone"
