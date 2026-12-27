@@ -376,6 +376,25 @@ class NeedsRulesTest(unittest.TestCase):
         bad = flowy_schedule.needs(st, {}, "tick", {"error": "x"})[0]
         self.assertEqual(bad["options"], [flowy_schedule.FREE_OPTION, flowy_schedule.KEEP_OPTION])
 
+    def test_budget_answers(self):
+        """The answer of a raised budget need: an offered option acts, a kept stop waits, anything else asks again."""
+        st = state({2: task()})
+        st["budget_usd"] = 60
+        cost = {"total": 91}
+        asked = flowy_schedule.needs(st, {}, "tick", cost)[0]
+        raise_option = "raise the budget to $92"
+        for answer, expected in ((raise_option, [("apply", "92")]),
+                                 (flowy_schedule.KEEP_OPTION, []),
+                                 (None, []),
+                                 ("yes", [("again", None)]),  # not an offered option: asked again, nothing applied
+                                 ("raise the budget to $5", [("again", None)]),
+                                 (flowy_schedule.FREE_OPTION, [("again", None)])):  # not offered when the cost is known
+            with self.subTest(answer=answer):
+                st["needs"] = [{"id": "budget", "text": asked["text"], "options": asked["options"], "poll": True,
+                                **({} if answer is None else {"answer": answer})}]
+                work = flowy_schedule.needs(st, {}, "tick", cost)
+                self.assertEqual([(i["do"], i.get("budget")) for i in work], expected)
+
     def test_budget_not_raised_when_nothing_would_start(self):
         for stage, needs in (("planning", ()), ("in-progress", ("approve-plan",)), ("in-progress", ("plan-ok",))):
             with self.subTest(stage=stage, needs=needs):
