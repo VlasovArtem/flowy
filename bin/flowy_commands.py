@@ -14,13 +14,16 @@ reports through the inbox). Tests pass a fake runner.
             used, and does not stop.
   stop      start `flowy-exec stop <feature dir> <task> <action>`.
   outcome   write outcome/<input>.json by rename; the same content twice is fine.
-  notify    the need is already in state.json: one line in the log. The message to the developer is task 8.
+  notify    the need is already in state.json: one line in the log. No message is sent from here (not built).
   poll-pr   start `python -I flowy_commands.py poll-pr <feature dir> <task> <pr>` and forget it. The helper runs
             `gh` with a time limit and writes one `pr-state` input; on any failure it writes nothing, logs one line and
             exits 1, and the next poll retries (docs/coordinator.md section 4).
   feature-pr   the same for `flowy_commands.py feature-pr <feature dir>`, which runs bin/flowy-feature-pr.
-  cleanup   not implemented yet (tasks 8 and 10): one line in the log, then done. It never raises and never
-            blocks; the command is dropped from the outbox, so nothing happens until that task exists.
+  cleanup   `what: session`: inside agterm, start `python -I flowy_commands.py close-session <feature dir> <task>` and
+            forget it; the helper closes the companions of wrappers that are gone and the task session once none of
+            its actions is alive (a failed close is a line in the task's tick.log; a session that is gone is a no-op).
+            Outside agterm it does nothing. `what: worktree` is not implemented yet (task 10): one line in the log.
+            It never raises and never blocks.
 
 An unknown command type is logged and dropped as well. A command that raises is logged and counts as run. Standard library only."""
 import hashlib
@@ -503,8 +506,14 @@ def main(argv):
             what = poll(argv[1], argv[2], int(argv[3]), make_gh(argv[1]))
         elif len(argv) == 2 and argv[0] == "feature-pr":
             what = feature_pr(argv[1])
+        elif len(argv) == 3 and argv[0] == "close-session" and NAME_RE.fullmatch(argv[2]):
+            try:
+                close_session_helper(argv[1], argv[2])
+                what = "done"
+            except Exception as exc:  # noqa: BLE001  (a close never fails the helper)
+                what = f"not closed: {type(exc).__name__}: {flowy_events.one_line(exc)}"
         else:
-            print("usage: flowy_commands.py poll-pr <feature dir> <task> <pr> | feature-pr <feature dir>",
+            print("usage: flowy_commands.py poll-pr <feature dir> <task> <pr> | feature-pr <feature dir> | close-session <feature dir> <task>",
                   file=sys.stderr)
             return 2
     except PollError as exc:
@@ -545,6 +554,34 @@ def feature_pr_command(cmd, ctx, state):
         ctx.log(f"feature-pr {cmd.get('id')}: cannot start the helper: {exc}")
 
 
+def cleanup(cmd, ctx, state):
+    """`what: session`: close the task's agterm sessions in a background helper (Popen and forget; nothing waits for
+    agtermctl). Outside agterm there is nothing to close. `worktree` is task 10."""
+    n = str(cmd.get("task"))
+    if cmd.get("what") != "session":
+        ctx.log(f"cleanup {cmd.get('id')}: {cmd.get('what')} is not implemented yet, dropped")
+        return
+    if not NAME_RE.fullmatch(n):
+        ctx.log(f"cleanup {cmd.get('id')}: not a valid task, skipped")
+        return
+    import flowy_actions
+    if not flowy_actions.agterm_inside():
+        return
+    try:
+        start_helper(ctx, run_dir(ctx, n) / "cleanup.log", "close-session", str(ctx.fdir), n)
+    except OSError as exc:
+        ctx.log(f"cleanup {cmd.get('id')}: cannot start the helper: {exc}")
+
+
+def close_session_helper(fdir, n):
+    """The background helper of `cleanup`: close the sessions of the task. A failure is a line in tick.log; nothing
+    that is gone or cannot be closed stops anything."""
+    import flowy_actions
+    fdir = pathlib.Path(fdir)
+    if flowy_actions.agterm_inside():
+        flowy_actions.task_close_wait(fdir, n, fdir / "tasks" / n, flowy_actions.session_log(fdir, n, "flowy-coordinator"))
+
+
 def not_yet(what):
     def handler(cmd, ctx, state):
         ctx.log(f"{what} {cmd.get('id')}: not implemented yet, dropped")
@@ -552,7 +589,7 @@ def not_yet(what):
 
 
 HANDLERS = {"launch": launch, "stop": stop, "outcome": outcome, "notify": notify,
-            "poll-pr": poll_pr, "feature-pr": feature_pr_command, "cleanup": not_yet("cleanup")}
+            "poll-pr": poll_pr, "feature-pr": feature_pr_command, "cleanup": cleanup}
 
 
 def run(cmd, ctx, state):

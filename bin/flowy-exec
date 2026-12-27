@@ -34,16 +34,24 @@ The agent gets the environment of the wrapper plus FLOWY_RESULT and FLOWY_ACTION
 is started and `agent-exited` with `rejected` is reported. If the wrapper itself fails after the agent started,
 the group is stopped and `agent-exited` with `rejected` is reported. A result envelope that cannot be written
 falls back to `agent-exited` with `rejected`; only a failure to write that one is exit 1.
+Inside agterm (AGTERM_ENABLED=1, runtime not `harness`) a helper thread of the wrapper also makes (or reuses) the
+task's session and an action companion of it (`flowy_actions.open_companion`) that runs `flowy-exec view`, a follower of
+output.log; the wrapper owns the group, the exit code, result.json and the input exactly as without a session. The
+companion is closed after the input is written (a failed close is one line in tick.log). When no session can be made
+the action runs without one, with one line in tick.log. All calls of `agtermctl` are bounded.
+  flowy-exec view <action folder> <wrapper pid> <wrapper start time>
+      What the companion runs: print output.log as it grows until the wrapper is gone. Always exits 0.
 Tests only: $FLOWY_EXEC_LIMIT_AFTER=<path> starts the time limit when that file exists.
 Standard library only; it does not import flowy_step."""
-import json, math, os, pathlib, re, signal, subprocess, sys, time
+import json, math, os, pathlib, re, signal, stat, subprocess, sys, threading, time
 
 sys.dont_write_bytecode = True
 BIN = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))  # python3 -I does not add it
 import flowy_events, flowy_flow, flowy_inbox  # noqa: E402
-from flowy_actions import (ActionError, action_dir, boot_id, claim, group_state, has_exited,  # noqa: E402
-                           parse_result, process_record, read_small, signal_group, start_time, write_atomic)
+from flowy_actions import (ActionError, action_dir, agterm_inside, boot_id, claim, close_session,  # noqa: E402
+                           group_state, has_exited, open_companion, parse_result, process_record, read_session,
+                           read_small, session_log, signal_group, start_time, write_atomic)
 
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 DEFAULT_GRACE = 5.0
@@ -282,12 +290,104 @@ def supervise(folder, cmd, grace):
     return status
 
 
+def _read_from(path, pos):
+    """The bytes of the regular file `path` from `pos`; b"" when it is missing, a link or not a regular file."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return b""
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return b""
+        f.seek(pos)
+        return f.read()
+
+
+def view(folder, pid, started, poll=0.2):
+    """Print output.log as it grows until the wrapper (pid, start time) is gone, then what is left. The start time
+    is read only when nothing new came; an empty one (`ps` failed) counts as gone on the second pass in a row."""
+    path, pos, misses, final = pathlib.Path(folder) / "output.log", 0, 0, False
+    out = sys.stdout.buffer
+    while True:
+        data = _read_from(path, pos)
+        if data:
+            pos += len(data)
+            misses = 0
+            try:
+                out.write(data)
+                out.flush()
+            except (OSError, ValueError):
+                return 0
+            continue
+        if final:
+            return 0
+        now = start_time(pid) if pid and started else None
+        if now is None or (now and now != started):
+            final = True  # gone: one more read, then done
+        elif now == "":
+            misses += 1
+            final = misses >= 2
+        else:
+            misses = 0
+        if not final:
+            time.sleep(poll)
+
+
+class Companion:
+    """The agterm session of one action, made in a thread so that the agent starts at once. It never raises."""
+
+    JOIN = 90  # seconds to wait for the thread that makes the session
+
+    def __init__(self, fdir, n, held, cmd):
+        self.folder, self.log = held["folder"], session_log(fdir, n, "flowy-exec")
+        self.thread = None
+        try:
+            if not agterm_inside():
+                return
+            me = os.getpid()
+            command = [sys.executable, "-I", str(pathlib.Path(__file__).resolve()), "view", str(self.folder), str(me),
+                       start_time(me)]
+            thread = threading.Thread(target=self.make, args=(fdir, n, held, command, cmd.get("cwd") or str(fdir)),
+                                      daemon=True)
+            thread.start()
+            self.thread = thread
+        except Exception as exc:  # noqa: BLE001  (no session is worth an action that stays claimed and unstarted)
+            self.log(f"no agterm session, running without: {type(exc).__name__}: {exc}")
+
+    def make(self, fdir, n, held, command, cwd):
+        try:
+            open_companion(fdir, n, held, command, cwd, self.log)
+        except Exception as exc:  # noqa: BLE001  (a session is never worth a failed action)
+            self.log(f"no agterm session, running without: {type(exc).__name__}: {exc}")
+
+    def close(self):
+        """After the report: wait for the thread (its calls are bounded), then close the companion."""
+        if self.thread is None:
+            return
+        self.thread.join(self.JOIN)
+        if self.thread.is_alive():
+            self.log("companion thread still running: closing what is recorded so far")
+        try:
+            close_session(self.folder, read_session(self.folder), self.log)
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"session not closed: {type(exc).__name__}: {exc}")
+
+
 def run(fdir, cmd, grace):
     n, action_id = cmd["task"], cmd["action"]
     held = claim(fdir, n, action_id)
     if held in ("NOT-OPEN", "ALREADY-CLAIMED"):
         say(held)
         return 0
+    companion = Companion(fdir, n, held, cmd)
+    try:
+        return report_action(fdir, cmd, grace, held)
+    finally:
+        companion.close()
+
+
+def report_action(fdir, cmd, grace, held):
+    n = cmd["task"]
     folder, kind = held["folder"], held["action"]["kind"]
     if cmd["kind"] != kind:  # the state decides what the action is; nothing is started
         status = {"code": -1, "failed": f"kind: launch says {cmd['kind']}, state says {kind}"}
@@ -341,6 +441,8 @@ def main(argv):
             cmd = parse_launch(text)
             detach()
             return run(fdir, cmd, grace if grace is not None else cmd.get("grace", default_grace()))
+        if len(args) == 4 and args[0] == "view":
+            return view(args[1], int(args[2]) if args[2].isdigit() else 0, args[3])
         if args[:1] == ["stop"] and len(args) in (2, 4):
             folder = pathlib.Path(args[1]) if len(args) == 2 else action_dir(pathlib.Path(args[1]).resolve(), args[2], args[3])
             if len(args) == 4 and not (NAME_RE.fullmatch(args[2]) and NAME_RE.fullmatch(args[3])):

@@ -304,9 +304,10 @@ class NoWaitTest(CommandsCase):
                     {"id": "c", "type": "cleanup", "task": "1", "what": "session"}]
         boom = AssertionError("a command ran or waited for a process")
         with mock.patch("subprocess.run", side_effect=boom), mock.patch("subprocess.Popen", side_effect=boom), \
-                mock.patch("subprocess.check_output", side_effect=boom), mock.patch("time.sleep", side_effect=boom):
+                mock.patch("subprocess.check_output", side_effect=boom), mock.patch("time.sleep", side_effect=boom), \
+                mock.patch.dict(os.environ, {"AGTERM_ENABLED": "1", "FLOWY_RUNTIME": "agterm"}):
             self.assertEqual(flowy_commands.run_all(commands, self.ctx, state()), ["t1-a1-9a0c1d2e3f405162.0", "s", "o", "n", "p", "fp", "c"])
-        self.assertEqual(len(self.runner.started), 4)  # launch, stop, poll-pr, feature-pr: each started and forgotten
+        self.assertEqual(len(self.runner.started), 5)  # launch, stop, poll-pr, feature-pr, close-session (inside agterm): each started and forgotten
 
 
 HELPER = [sys.executable, "-I", str(BIN / "flowy_commands.py")]

@@ -199,6 +199,9 @@ class OwnershipTest(unittest.TestCase):
 
 class ExecCase(unittest.TestCase):
     def setUp(self):
+        runtime = mock.patch.dict(os.environ, {"FLOWY_RUNTIME": "harness"})  # never open a session in the developer's agterm
+        runtime.start()
+        self.addCleanup(runtime.stop)
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = pathlib.Path(self._tmp.name).resolve()
