@@ -619,7 +619,7 @@ class FlowTest(unittest.TestCase):
                 resume(current, earlier, 3, "ev", cfg)
 
     def test_not_wired(self):
-        launcher = {ROOT / "bin" / name for name in ("flowy-action", "flowy_actions.py")}
+        launcher = {ROOT / "bin" / name for name in ("flowy-action", "flowy_actions.py", "flowy-exec")}
         tick = {ROOT / "bin" / name for name in ("flowy-tick", "flowy_tick_spec.py", "flowy_tick_report.py",
                                                  "flowy-tick-step")}
         allowed = {ROOT / "bin" / name for name in ("flowy_flow.py", "flowy_events.py", "flowy_step.py", "flowy-state")} | launcher

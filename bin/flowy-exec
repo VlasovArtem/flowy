@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+"""Run ONE action of a coordinator feature and report it through the inbox (docs/coordinator.md sections 2 and 4).
+
+  flowy-exec run <feature dir> <launch.json | -> [--grace S]
+      Run the `launch` command (JSON, a file or stdin). Prints `REPORTED <input id> <type>`, `ALREADY-CLAIMED` or
+      `NOT-OPEN`, all exit 0 (the last two start nothing and write nothing). Exit 1: the input could not be
+      written. Exit 2: bad arguments or launch command.
+  flowy-exec stop <action folder> [--grace S]
+  flowy-exec stop <feature dir> <task> <action id> [--grace S]
+      What the `stop` command runs: TERM the process group of proc.json, KILL it after the grace, only when the
+      record proves the group is ours. Prints `stopped`, `gone` (nothing to stop; a no-op) or `unproven`.
+
+The launch command is the one of docs section 4 (`id`, `type: "launch"`, `task`, `attempt`, `action`, `kind`,
+`timeout`, the kind fields) plus what the wrapper needs to start the agent: `argv` (list of strings, run without a
+shell) and optionally `cwd` and `grace` (seconds). `--grace`, then `grace`, then $FLOWY_EXEC_GRACE, then 5 s is
+the time between TERM and KILL.
+
+What it does, in order:
+  1. It detaches (own session), so that the death of its parent does not touch it, and claims the action
+     (`flowy_actions.claim`: .run/actions/<id>/claim.json, exclusive; the lock is held while it runs).
+  2. It starts the agent in its OWN process group (leader = the agent), with FLOWY_RESULT=<folder>/result.json,
+     and records `pid`, `pgid`, `boot`, `started` (start time of the pid: the ownership token) in proc.json.
+  3. It waits for the agent. At the time limit it sends TERM to that group, and KILL after the grace. It signals
+     no other group and no single pid.
+  4. It reports once: the input of the type `result`, id `flowy_events.action_event_id(task, attempt, action,
+     "result")`. A valid result.json (a type of flowy_flow.RESULTS[kind], inside the input limits) is passed on as
+     it is; anything else (missing, invalid, over the limits, a timeout, a stop) is `agent-exited` with `code`
+     (-1 and `signal` when a signal ended it), `timeout` and `stopped` when they apply, and `rejected` (a fixed
+     reason, never the agent's text) when a file was there but not usable. It never decides what a result means.
+`stop` writes the `stop` marker in the folder only when the group is ours or the agent has not started yet (no
+proc.json): a stop that finds the process gone leaves a finished action's result alone.
+The agent gets the environment of the wrapper plus FLOWY_RESULT and FLOWY_ACTION, as flowy-action passes it
+(`dict(os.environ, ...)`). If the launch kind differs from the kind of the claimed action in state.json, nothing
+is started and `agent-exited` with `rejected` is reported. If the wrapper itself fails after the agent started,
+the group is stopped and `agent-exited` with `rejected` is reported. A result envelope that cannot be written
+falls back to `agent-exited` with `rejected`; only a failure to write that one is exit 1.
+Tests only: $FLOWY_EXEC_LIMIT_AFTER=<path> starts the time limit when that file exists.
+Standard library only; it does not import flowy_step."""
+import json, math, os, pathlib, re, signal, subprocess, sys, time
+
+sys.dont_write_bytecode = True
+BIN = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(BIN))  # python3 -I does not add it
+import flowy_events, flowy_flow, flowy_inbox  # noqa: E402
+from flowy_actions import (ActionError, action_dir, boot_id, claim, group_state, has_exited,  # noqa: E402
+                           parse_result, process_record, read_small, signal_group, start_time, write_atomic)
+
+NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+DEFAULT_GRACE = 5.0
+MAX_GRACE = 600.0
+POLL = 0.05
+
+
+def _number(value, field, low_open=False, high=None):
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0 or (low_open and value == 0) \
+            or (high is not None and value > high):
+        raise ActionError(f"launch: {field} is not a valid number of seconds")
+    return value
+
+
+def default_grace():
+    try:
+        return _number(float(os.environ.get("FLOWY_EXEC_GRACE", DEFAULT_GRACE)), "FLOWY_EXEC_GRACE", high=MAX_GRACE)
+    except (ValueError, ActionError):
+        return DEFAULT_GRACE
+
+
+def parse_launch(text):
+    """The checked `launch` command; ActionError (exit 2) before anything is claimed."""
+    try:
+        cmd = json.loads(text)
+    except (ValueError, RecursionError):
+        raise ActionError("launch: not JSON") from None
+    if not isinstance(cmd, dict) or cmd.get("type") != "launch":
+        raise ActionError("launch: not a launch command")
+    for field in ("task", "action"):
+        if not isinstance(cmd.get(field), str) or not NAME_RE.fullmatch(cmd[field]):
+            raise ActionError(f"launch: {field} is not a valid name")
+    if cmd.get("kind") not in flowy_flow.RESULTS:
+        raise ActionError("launch: kind is unknown")
+    _number(cmd.get("timeout"), "timeout", low_open=True)
+    argv = cmd.get("argv")
+    if not (isinstance(argv, list) and argv and all(isinstance(a, str) and a for a in argv)):
+        raise ActionError("launch: argv is not a non-empty list of strings")
+    if "grace" in cmd:
+        _number(cmd["grace"], "grace", high=MAX_GRACE)
+    if "cwd" in cmd and not (isinstance(cmd["cwd"], str) and cmd["cwd"]):
+        raise ActionError("launch: cwd is not a path")
+    return cmd
+
+
+IDENT = {"feature": "f", "task": "0", "attempt": 0, "action": "a", "now": "t"}
+
+
+def agent_report(kind, raw, status, ident=None):
+    """(type, data) to report for an ended agent. `raw` is the bytes of result.json, None when there is no file,
+    or False when something is there that cannot be read (a link, too big, not a regular file); `status` is
+    {code, signal, timeout, stopped, failed}. `ident` ({feature, task, attempt, action, now}) builds the REAL
+    envelope for the size and content check, so a result that cannot be delivered is never chosen. Pure."""
+    ident = ident or IDENT
+    exited = {"code": status["code"]}
+    for key in ("signal", "timeout", "stopped"):
+        if status.get(key):
+            exited[key] = status[key]
+    if status.get("failed"):
+        return "agent-exited", dict(exited, rejected=status["failed"])
+    if status.get("timeout") or status.get("stopped"):
+        return "agent-exited", exited
+    if raw is None:  # no file: nothing was refused
+        return "agent-exited", exited
+    value, problem = parse_result(raw or None)
+    if value is None:
+        return "agent-exited", dict(exited, rejected=problem)
+    if value["type"] not in flowy_flow.RESULTS[kind]:  # an agent cannot report agent-exited either
+        return "agent-exited", dict(exited, rejected=f"type: not allowed for {kind}")
+    real = envelope(ident["feature"], ident["task"], ident["attempt"], ident["action"], value["type"],
+                    value["data"], ident["now"])
+    try:
+        flowy_inbox.check(real, ident["feature"])
+    except flowy_inbox.InboxError:  # the message may name the agent's text or key: not repeated
+        return "agent-exited", dict(exited, rejected="result: over the input limits or not allowed")
+    return value["type"], value["data"]
+
+
+def read_result(folder):
+    """The bytes of result.json, None when there is none, False when it is there but unusable."""
+    path = folder / "result.json"
+    if not os.path.lexists(path):
+        return None
+    raw = read_small(path)
+    return False if raw is None else raw
+
+
+def envelope(feature, task, attempt, action, type_, data, now):
+    return {"v": flowy_inbox.VERSION, "id": flowy_events.action_event_id(task, attempt, action, "result"),
+            "type": "result", "feature": feature, "task": task, "attempt": attempt, "ts": now,
+            "data": {"action": action, "type": type_, "data": data}}
+
+
+def deliver(fdir, event):
+    """Hand the input over; the same input twice leaves one file. An input of the same id that differs only in
+    `ts` (a rerun) counts as delivered."""
+    inbox = pathlib.Path(fdir) / "inbox"
+    try:
+        return flowy_inbox.write(inbox, event)
+    except flowy_inbox.InboxError:
+        for name in sorted(os.listdir(inbox)) if inbox.is_dir() else ():
+            if flowy_inbox.id_of(name) != event["id"]:
+                continue
+            try:
+                existing = flowy_inbox.read(inbox / name)
+            except flowy_inbox.InboxError:
+                continue
+            if {k: v for k, v in existing.items() if k != "ts"} == {k: v for k, v in event.items() if k != "ts"}:
+                return inbox / name
+        raise
+
+
+def utc_now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def say(text, err=False):
+    try:
+        print(text, file=sys.stderr if err else sys.stdout, flush=True)
+    except (OSError, ValueError):  # the parent that read it is gone
+        pass
+
+
+def mark_stop(folder):
+    try:
+        write_atomic(folder / "stop", "")
+    except OSError:
+        pass
+
+
+def stop(folder, grace):
+    """Stop the group of proc.json if it is ours. Returns `stopped`, `gone` or `unproven`."""
+    folder = pathlib.Path(folder)
+    record = process_record(folder)
+    state = group_state(folder)
+    if state == "unproven":
+        return "unproven"
+    if record is None or state == "gone":
+        if record is None and folder.is_dir():  # not started yet: it will not be
+            mark_stop(folder)
+        return "gone"
+    mark_stop(folder)  # before the signal, so the wrapper reports `stopped`
+    pgid = record["pid"]
+    if not signal_group(pgid, signal.SIGTERM):
+        return "gone"
+    end = time.monotonic() + grace
+    while time.monotonic() < end and signal_group(pgid, 0):
+        time.sleep(0.02)
+    if group_state(folder) == "ours":  # proven again before the KILL
+        signal_group(pgid, signal.SIGKILL)
+    return "stopped"
+
+
+def detach():
+    """Own session: the death or the hang-up of the parent does not reach us."""
+    if os.getpgrp() != os.getpid():
+        try:
+            os.setsid()
+        except OSError:
+            pass
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    fd = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(fd, 0)
+    os.close(fd)
+
+
+def kill_group(pgid, grace):
+    """TERM, up to the grace for the leader to end, then KILL; only this group."""
+    signal_group(pgid, signal.SIGTERM)
+    end = time.monotonic() + grace
+    while time.monotonic() < end and not has_exited(pgid):
+        time.sleep(0.02)
+    signal_group(pgid, signal.SIGKILL)
+
+
+def wait_limit_start(pgid):
+    """Tests only: the limit counts from the moment $FLOWY_EXEC_LIMIT_AFTER exists (or the agent ended)."""
+    path = os.environ.get("FLOWY_EXEC_LIMIT_AFTER")
+    while path and not os.path.exists(path) and not has_exited(pgid):
+        time.sleep(0.01)
+
+
+def supervise(folder, cmd, grace):
+    """Start the agent in its own group, record it, wait with the time limit. Returns the status for agent_report.
+    Whatever fails after the start stops the group and is reported in `failed`; it never raises."""
+    status = {"code": -1, "signal": None, "timeout": False, "stopped": False}
+    if (folder / "stop").exists():
+        status["stopped"] = True
+        return status
+    env = dict(os.environ, FLOWY_RESULT=str(folder / "result.json"), FLOWY_ACTION=cmd["action"])
+    with open(folder / "output.log", "ab") as log:
+        try:
+            proc = subprocess.Popen(cmd["argv"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env,
+                                    cwd=cmd.get("cwd"), start_new_session=True)
+        except (OSError, ValueError) as exc:
+            say(f"flowy-exec: cannot start: {exc}", err=True)
+            status["code"] = 127
+            return status
+    pgid = proc.pid  # leader of its own group
+    try:
+        write_atomic(folder / "proc.json", json.dumps({
+            "pid": pgid, "pgid": pgid, "boot": boot_id(), "started": start_time(pgid),
+            "wrapper": os.getpid(), "wrapper_started": start_time(os.getpid())}))
+        if (folder / "stop").exists():  # a stop that came before proc.json was there
+            stop(folder, grace)
+        wait_limit_start(pgid)
+        deadline = time.monotonic() + cmd["timeout"]
+        kill_at = float("inf")
+        while not has_exited(pgid):
+            now = time.monotonic()
+            if now >= deadline and not status["timeout"]:
+                status["timeout"] = True
+                signal_group(pgid, signal.SIGTERM)
+                kill_at = now + grace
+            if now >= kill_at:
+                signal_group(pgid, signal.SIGKILL)
+                kill_at = float("inf")
+            time.sleep(POLL)
+    except BaseException as exc:  # not "the agent ended": stop what we started, keep a trace, report it
+        kill_group(pgid, grace)
+        status["failed"] = f"wrapper failed: {type(exc).__name__}"
+        try:
+            with open(folder / "output.log", "ab") as log:
+                log.write(f"\nflowy-exec: wrapper failed: {type(exc).__name__}: {exc}\n".encode())
+        except OSError:
+            pass
+        say(f"flowy-exec: wrapper failed: {type(exc).__name__}: {exc}", err=True)
+    signal_group(pgid, signal.SIGKILL)  # what the agent left in its group; the zombie leader still holds the id
+    code = proc.wait()
+    if code < 0:
+        status["code"], status["signal"] = -1, signal.Signals(-code).name
+    else:
+        status["code"] = code
+    if not status.get("failed"):
+        status["stopped"] = (folder / "stop").exists()
+    return status
+
+
+def run(fdir, cmd, grace):
+    n, action_id = cmd["task"], cmd["action"]
+    held = claim(fdir, n, action_id)
+    if held in ("NOT-OPEN", "ALREADY-CLAIMED"):
+        say(held)
+        return 0
+    folder, kind = held["folder"], held["action"]["kind"]
+    if cmd["kind"] != kind:  # the state decides what the action is; nothing is started
+        status = {"code": -1, "failed": f"kind: launch says {cmd['kind']}, state says {kind}"}
+    else:
+        status = supervise(folder, cmd, grace)  # held["fd"] stays open: the claim lock says a wrapper is alive
+    ident = {"feature": fdir.name, "task": n, "attempt": held["attempt"], "action": held["action"]["id"],
+             "now": utc_now()}
+    type_, data = agent_report(kind, read_result(folder), status, ident)
+    try:
+        try:
+            event = envelope(ident["feature"], n, ident["attempt"], ident["action"], type_, data, ident["now"])
+            deliver(fdir, event)
+        except (flowy_inbox.InboxError, OSError) as exc:
+            if type_ == "agent-exited":
+                raise
+            say(f"flowy-exec: result not delivered ({type(exc).__name__}); reporting agent-exited", err=True)
+            type_, data = "agent-exited", {"code": status["code"], "rejected": "result: could not be delivered"}
+            event = envelope(ident["feature"], n, ident["attempt"], ident["action"], type_, data, ident["now"])
+            deliver(fdir, event)
+    except (flowy_inbox.InboxError, OSError) as exc:
+        say(f"flowy-exec: not reported: {exc}", err=True)
+        return 1
+    say(f"REPORTED {event['id']} {type_}")
+    return 0
+
+
+def split_grace(args):
+    """(positional args, grace or None) from `--grace S` anywhere."""
+    out, grace = [], None
+    it = iter(args)
+    for a in it:
+        if a == "--grace":
+            try:
+                grace = _number(float(next(it)), "--grace", high=MAX_GRACE)
+            except (StopIteration, ValueError):
+                raise ActionError("--grace needs a number of seconds") from None
+        else:
+            out.append(a)
+    return out, grace
+
+
+def main(argv):
+    try:
+        args, grace = split_grace(argv)
+        if len(args) == 3 and args[0] == "run":
+            fdir = pathlib.Path(args[1]).resolve()
+            try:
+                text = sys.stdin.read() if args[2] == "-" else pathlib.Path(args[2]).read_text()
+            except OSError as exc:
+                raise ActionError(f"cannot read the launch command: {exc}") from None
+            cmd = parse_launch(text)
+            detach()
+            return run(fdir, cmd, grace if grace is not None else cmd.get("grace", default_grace()))
+        if args[:1] == ["stop"] and len(args) in (2, 4):
+            folder = pathlib.Path(args[1]) if len(args) == 2 else action_dir(pathlib.Path(args[1]).resolve(), args[2], args[3])
+            if len(args) == 4 and not (NAME_RE.fullmatch(args[2]) and NAME_RE.fullmatch(args[3])):
+                raise ActionError("stop: task or action is not a valid name")
+            print(stop(folder, grace if grace is not None else default_grace()))
+            return 0
+        raise ActionError("usage: flowy-exec run <feature dir> <launch.json|-> | stop <action folder> | "
+                          "stop <feature dir> <task> <action id>   [--grace S]")
+    except ActionError as exc:
+        print(f"flowy-exec: {exc}", file=sys.stderr)
+        return exc.code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
