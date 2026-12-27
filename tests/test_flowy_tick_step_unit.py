@@ -644,6 +644,27 @@ class StepDecisionTest(StepHelpers, unittest.TestCase):
         self.assertEqual(kind, "step-failed")
         self.assertIn("boom", data["text"])
 
+    def test_ci_green(self):
+        case = self.ci_run([check_entry("lint-job", "pass"), check_entry("unit-job", "pass")])
+        self.assertEqual(case.result[0], "ci-passed", case.result)
+        self.assertEqual((case.polls, case.reruns), (2, []))  # the set must be stable: two equal polls
+
+    def test_ci_red_reports_the_log_tail(self):
+        noise = "".join(f"noise line {i} " + "x" * 80 + "\n" for i in range(200))
+        case = self.ci_run([check_entry("unit-job", "pass"), check_entry("lint-job", "fail")],
+                           log=noise + "LAST-LINE-MARKER boom\n")
+        kind, data = case.result
+        self.assertEqual(kind, "ci-failed", data)
+        self.assertIn("lint-job", data["text"])
+        self.assertIn("LAST-LINE-MARKER", data["text"])
+        self.assertEqual(case.reruns, [])
+
+    def test_ci_pending_never_passes(self):
+        pending = [check_entry("unit-job", "pending")]
+        case = self.ci_run(pending, pending, pending, [check_entry("unit-job", "pass")])
+        self.assertEqual(case.result[0], "ci-passed")
+        self.assertGreater(case.polls, 3)  # no verdict from a pending poll: it passed on the stable passing set
+
     def test_ci_waits_for_a_stable_set(self):
         module = load_step()
         fast, slow = check_entry("dco", "pass"), check_entry("unit-job", "pass")
