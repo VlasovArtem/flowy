@@ -435,7 +435,8 @@ class PurityTest(unittest.TestCase):
                 names |= {a.name.split(".")[0] for a in node.names}
             elif isinstance(node, ast.ImportFrom):
                 names.add((node.module or "").split(".")[0])
-        self.assertEqual(names, {"re", "copy", "datetime", "hashlib", "flowy_flow", "flowy_schedule"})
+        self.assertEqual(names, {"re", "copy", "datetime", "hashlib", "flowy_flow", "flowy_schedule",
+                                 "flowy_feature_pr_state"})
 
     def test_decide_is_still_the_decider(self):
         self.assertTrue(callable(flowy_flow.decide))
@@ -748,6 +749,27 @@ class PrStateTest(unittest.TestCase):
         new, commands = step(state, pr_state("pr-1-44-aa", "merged", "passed"), NOW)
         self.assertEqual(launched(commands), [("2", "branch")])
 
+    def test_a_merge_updates_the_feature_pr_in_the_background_when_it_has_work(self):
+        state = done_state()
+        state.update(branch="feature/x", github_repo="o/r")
+        new, commands = step(state, pr_state("pr-1-44-aa", "merged", "passed"), NOW)
+        self.assertEqual([(c["type"], c["task"]) for c in commands], [("feature-pr", "1")])
+        self.assertEqual(new["coordinator"]["outbox"], commands)
+        for name, extra in (("no feature branch", {"github_repo": "o/r"}), ("no repo", {"branch": "b"}),
+                            ("feature released", {"branch": "b", "github_repo": "o/r", "stage": "released"})):
+            with self.subTest(name):
+                bare = done_state()
+                bare.update(extra)
+                self.assertEqual(kinds(step(bare, pr_state("pr-1-44-aa", "merged", "passed"), NOW)[1], "feature-pr"), [])
+        new, commands = step(state, pr_state("pr-1-44-bb", ci="failed"), NOW)  # an open PR changes nothing for it
+        self.assertEqual(kinds(commands, "feature-pr"), [])
+
+    def test_a_task_issue_that_is_not_a_number_does_not_break_the_merge(self):
+        state = done_state(issue="abc")  # every task shipped and a PR recorded: the rule reads the issues
+        state.update(branch="feature/x", github_repo="o/r", pr=5, pr_issues="")
+        new, commands = step(state, pr_state("pr-1-44-aa", "merged", "passed"), NOW)
+        self.assertEqual((stage_of(new, 1), kinds(commands, "feature-pr")), ("merged", []))
+
     def test_a_closed_pull_request_fails_the_task_by_the_existing_rule(self):
         new, _ = step(done_state(), pr_state("pr-1-44-aa", "closed"), NOW)
         self.assertEqual((stage_of(new, 1), new["tasks"]["1"]["note"]), ("failed", "PR #44 closed unmerged"))
@@ -875,6 +897,34 @@ class StateChangeTest(unittest.TestCase):
                                3: {"stage": "implementation"}, 4: {"pr": 9, "stage": "testing"}})
         _, commands = step(state, change("sc-1", op="sync"), NOW)
         self.assertEqual([(c["task"], c["pr"]) for c in kinds(commands, "poll-pr")], [("1", 7), ("4", 9)])
+
+    def test_a_restart_polls_the_pull_requests_that_are_not_merged(self):
+        state = feature_state({1: {"pr": 7, "stage": "pr-review"}, 2: {"pr": 8, "stage": "merged"},
+                               3: {"stage": "implementation"}, 4: {"pr": 9, "stage": "testing"},
+                               5: {"pr": 10, "stage": "closed"}})
+        new, commands = recover(state, {}, NOW)
+        polls = kinds(commands, "poll-pr")
+        self.assertEqual([(c["task"], c["pr"]) for c in polls], [("1", 7), ("4", 9)])
+        self.assertEqual(new["coordinator"]["outbox"], commands)
+        again, _ = recover(new, {}, NOW)  # the outbox still holds them: no duplicate ids
+        self.assertEqual(again["coordinator"]["outbox"], commands)
+        self.assertEqual(recover(feature_state({1: {"stage": "pr-review"}}), {}, NOW)[1], [])  # no PR yet
+
+    def test_a_failed_feature_pr_update_is_asked_again_by_a_restart_and_by_sync(self):
+        state = feature_state({1: {"stage": "merged", "pr": 7}, 2: {"stage": "todo"}}, branch="feature/x",
+                              github_repo="o/r")
+        new, commands = recover(state, {}, NOW)  # the helper failed before: nothing in the outbox, state unchanged
+        self.assertEqual([(c["type"], c["id"]) for c in kinds(commands, "feature-pr")],
+                         [("feature-pr", "recover-feature-pr")])
+        self.assertEqual(len(kinds(new["coordinator"]["outbox"], "feature-pr")), 1)
+        _, commands = step(state, change("sc-1", op="sync"), NOW)
+        self.assertEqual([c["task"] for c in kinds(commands, "feature-pr")], ["1"])
+        done = feature_state({1: {"stage": "merged"}, 2: {"stage": "merged"}}, branch="b", github_repo="o/r",
+                             pr=5, pr_issues="")
+        self.assertEqual(kinds(recover(done, {}, NOW)[1], "feature-pr"), [])  # nothing left to do
+        bad = feature_state({1: {"stage": "merged", "issue": "x"}}, branch="b", github_repo="o/r", pr=5,
+                            pr_issues="")
+        self.assertEqual(kinds(recover(bad, {}, NOW)[1], "feature-pr"), [])
 
     def test_feature_link_and_orchestrator(self):
         state = feature_state({})
