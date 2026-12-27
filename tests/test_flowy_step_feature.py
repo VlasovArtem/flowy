@@ -218,7 +218,8 @@ class FeatureRunTest(unittest.TestCase):
         sim, state = self.finish(lose=[lost])
         self.assertEqual([t["stage"] for t in state["tasks"].values()], ["merged"] * 3)
         stops = [c for c in sim.log if c.endswith(".c0") and "timer-to-" in c]
-        self.assertEqual(stops, ["timer-to-sc-start-s1.0.c0"])  # the timer stopped the action and the flow went on
+        self.assertEqual(len(stops), 1)
+        self.assertTrue(stops[0].startswith("timer-to-sc-start-s1.0-"), stops)  # the timer stopped the action and the flow went on
         self.assertEqual(state["coordinator"]["timers"], [])
         crashing, again = self.finish(crash=True, lose=[lost])
         self.assertEqual(again, state)
