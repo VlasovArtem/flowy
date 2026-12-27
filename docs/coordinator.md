@@ -1,0 +1,239 @@
+# Coordinator engine (`engine: coordinator`)
+
+Status: proposed with [ADR 0057](adr/0057-run-each-feature-in-one-coordinator.md). Nothing here is built yet; every
+later task of #720 follows these formats. The formats were checked against `bin/flowy_flow.py`, `bin/flowy_events.py`,
+`bin/flowy_schedule.py`, `bin/flowy_actions.py`, `bin/flowy-state`, `bin/flowy-action` and `tui/board_model.py` at
+`origin/main` 446c736.
+
+One coordinator process runs one feature. It is a script, not a model.
+
+```
+inbox/<id>.json -> step(state, input, now) -> (state', commands) -> save -> run commands -> delete input
+```
+
+## 1. Loop order and crash rules
+
+Per input, in this order. A crash between two lines continues from the line it stopped at.
+
+| # | Step | If the process dies right after |
+|---|---|---|
+| 1 | Take the oldest file in `inbox/` (by name, then mtime). Ignore `*.tmp`. | nothing happened |
+| 2 | `step(state, input, now)`. Pure: no file, clock or network. | nothing happened |
+| 3 | Write `state.json.tmp`, `fsync` it, rename over `state.json`, `fsync` the folder. | before the rename: the old state and the input are still there, step 2 repeats. After: go to 4 |
+| 4 | Run the commands in `state.outbox`, then save the state with them removed. | the outbox is run again on restart; commands are safe to repeat (section 4) |
+| 5 | Delete the input file. | the input is read again, its id is in `seen`, and `step` returns the same state and no commands |
+
+Rules:
+
+- `step` is the only code that decides. The loop only reads, saves and runs.
+- The commands of step 2 are stored in `state.outbox` by step 3. That is how "save, then act" survives a crash: after
+  a restart the coordinator runs the outbox first, then reads the inbox.
+- A restart also compares open actions with their claims (today's `flowy-action recover`). An open action without a
+  claim gets a `launch` command again.
+- An input that fails `step` (malformed, unknown task) is moved to `inbox/rejected/` with a `<id>.reason` file, and
+  blocks only its task (AC-4). It never stops the loop.
+- One coordinator per feature: an exclusive `flock` on `coordinator.lock` in the feature folder. After the last input
+  the coordinator releases the lock only after one more look at `inbox/`, so an input that arrives while it exits is
+  handled by it or by the next start (AC-5).
+- The coordinator exits when no action is open, no timer is set and the inbox is empty.
+- Only the coordinator writes `state.json`. Everything else writes a file into `inbox/`: write `<id>.json.tmp`, then
+  rename to `<id>.json`.
+
+## 2. Inputs
+
+Every input is one JSON object in `inbox/<id>.json`. Envelope:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `v` | string | `"coord-1"` |
+| `id` | string, `[A-Za-z0-9._-]{1,100}` | unique per feature; a repeat with the same payload is a no-op, with another payload it is rejected |
+| `type` | string | one of the six below |
+| `feature` | string | the feature folder name |
+| `ts` | string | ISO time of the producer (information only; the decision uses `now`) |
+| `task` | string | task number, where the type has one |
+| `attempt` | int >= 0 | must equal the task's attempt, else the input is stale and is ignored |
+| `data` | object | per type; text values are one line, at most 2000 characters (`MAX_TEXT`), whole file at most 16384 bytes (`MAX_BYTES`), no secrets |
+
+Text, size and secret rules are the ones of `flowy_events.validate`. `id` is checked by `ID_RE` of `flowy_events`.
+
+| `type` | Producer | Id rule | `data` |
+|---|---|---|---|
+| `result` | the action wrapper (task 5), from `result.json` or when the process exits | `flowy_events.action_event_id(task, attempt, action, "result")` = `t<n>-a<attempt>-<16 hex>` | `{"action": "<action id>", "type": "<result type>", "data": {...}}` |
+| `answer` | `flowy-state` (board, task page) | `action_event_id(task, attempt, action, "answered")` | `{"action": "<action id>", "k": int, "text": str}` |
+| `request` | `flowy-state request` (board) | `req-<uuid4 hex>`, chosen by the producer | `{"kind": "add-task" or "revise-plan" or "retry" or "start-task", "payload": {...}}` |
+| `pr-state` | the PR-state action (task 7) | `pr-<task>-<pr>-<head sha[:12]>-<state>-<ci>` | `{"pr": int, "state": "open" or "merged" or "closed", "head": str, "ci": "pending" or "passed" or "failed" or "none", "unresolved": int}` |
+| `state-change` | `flowy-state` (every write that is not one of the types above) | `sc-<uuid4 hex>` | `{"op": str, ...}`, see below |
+| `timer` | the coordinator, for a timer in `state.timers` that is due | `timer-<timer id>` | `{"timer": "<timer id>", "kind": "action-timeout" or "wake"}` |
+
+`result.type` is one of the values of `flowy_flow.RESULTS[kind]` for the open action (`branch-ready`, `tests-written`,
+`red-ok`, `red-invalid`, `red-unjudged`, `committed`, `implemented`, `generated`, `checks-passed`, `checks-failed`,
+`fixed`, `review-done`, `verified`, `shipped`, `ci-passed`, `ci-failed`, `final-checked`, `decided`, `pr-fixed`, plus
+`question`, `blocked` and `step-failed` for every kind except `decider`), or `agent-exited` (written by the wrapper
+when the process ends without a result). `result.data` is what `flowy_flow.decide` reads today (for example
+`checks-failed` needs `failed`, `shipped` needs `pr`, `decided` needs `decision`).
+
+Replay rules:
+
+- The id of an input already in `state.seen` changes nothing (AC-2). `seen` keeps the last 500 ids.
+- An older replay is stopped by the checks that do not need `seen`: the attempt is not the task's, or the action is
+  not open (`flowy_events.open_action`), or the answer is not expected (`flowy_events.waiting_for`).
+
+`state-change` `op` values (the writes of `flowy-state` that exist today):
+
+| `op` | Fields | Today's command |
+|---|---|---|
+| `task` | `task`, `set`: object of `stage`, `title`, `issue`, `pr`, `branch`, `base`, `session`, `note`, `worktree`, `depends`, `run_in`, `runner`, `plan_hash` | `flowy-state <F> task <n> k=v` |
+| `stage` | `stage` | `flowy-state <F> stage <stage>` |
+| `phase` | `phase` | `flowy-state <F> phase <name>` |
+| `feature` | `set`: object of `branch`, `pr`, `pr_issues` | `flowy-state <F> feature k=v` |
+| `link` | `issue`, `repo`, `force` | `flowy-state <F> link` |
+| `orchestrator` | `session`, `pane` | `flowy-state <F> orchestrator` |
+| `need` | `need`: `{id, text, task, options?, reply?, to?, poll?, kind?}` | `flowy-state <F> need ...` |
+| `answer` | `id`, and `text`, or `delivery` (`sent` or `failed`) with `reason` | `flowy-state <F> answer <id> ...` |
+| `done` | `id` | `flowy-state <F> done <id>` |
+| `request-done` | `rid` | `flowy-state <F> request-done <rid>` |
+| `release` | none | `flowy-state <F> release` |
+| `sync` | none; the coordinator reads merged PRs through `pr-state` inputs | `flowy-state <F> sync` |
+
+An `answer` to a need that belongs to an open question of a flow is sent as an `answer` input instead (id rule above),
+so the flow takes it. `flowy-state request` is the `request` input. Read-only commands (`wait`, `events`, `show`,
+`check-msg`) keep reading `state.json` and write no input.
+
+A caller of `flowy-state` waits for the outcome: the coordinator writes `outcome/<id>.json` (`{"ok": true}` or
+`{"ok": false, "reason": str}`) after the save, and the caller reads it with a time limit (task 9).
+
+Examples:
+
+```json
+{"v":"coord-1","id":"t1-a1-3f9c2b7a41d0e855","type":"result","feature":"720_feature-coordinator","task":"1","attempt":1,
+ "ts":"2026-12-27T14:02:11","data":{"action":"t1-a1-9a0c1d2e3f405162.0","type":"checks-failed","data":{"failed":["lint"]}}}
+```
+
+```json
+{"v":"coord-1","id":"t2-a1-77aa10cc92be4d01","type":"answer","feature":"720_feature-coordinator","task":"2","attempt":1,
+ "ts":"2026-12-27T14:05:40","data":{"action":"t2-a1-0b1c2d3e4f5a6978.1","k":1,"text":"use the shared fixture"}}
+```
+
+```json
+{"v":"coord-1","id":"req-5c1f0e9d7a3b4c2e8d6f1a0b9c8d7e6f","type":"request","feature":"720_feature-coordinator","ts":"2026-12-27T14:06:00",
+ "data":{"kind":"start-task","payload":{"task":4,"force":false}}}
+```
+
+```json
+{"v":"coord-1","id":"pr-3-731-4be1f09a77c2-open-pending","type":"pr-state","feature":"720_feature-coordinator","task":"3","attempt":1,
+ "ts":"2026-12-27T14:10:02","data":{"pr":731,"state":"open","head":"4be1f09a77c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6","ci":"pending","unresolved":0}}
+```
+
+```json
+{"v":"coord-1","id":"sc-0f8e7d6c5b4a39281706f5e4d3c2b1a0","type":"state-change","feature":"720_feature-coordinator","ts":"2026-12-27T14:11:30",
+ "data":{"op":"task","task":"1","set":{"stage":"pr-review","pr":721}}}
+```
+
+```json
+{"v":"coord-1","id":"timer-t3-a1-1a2b3c4d5e6f7081.0","type":"timer","feature":"720_feature-coordinator","task":"3","attempt":1,
+ "ts":"2026-12-27T15:02:00","data":{"timer":"t3-a1-1a2b3c4d5e6f7081.0","kind":"action-timeout"}}
+```
+
+## 3. State
+
+`state.json` keeps the shape that exists today. The coordinator adds one block and does not rename or move a field,
+so the readers (`flowy-state`, the board, the task page, hooks, stats, cost, cleanup) keep working (AC-7).
+
+Feature level (set by `flowy-state init`, `bin/flowy-state` around line 2166):
+
+| Field | Type | Read by the board |
+|---|---|---|
+| `feature` | string | fallback name, sort key |
+| `title` | string | header |
+| `ticket` | string or null | no |
+| `stage` | `todo`, `planning`, `decomposition`, `in-progress`, `release-ready`, `released`, `closed` | groups and sections |
+| `phase` | `specs`, `plan`, `approved`, `running`, `waiting-review`, `fixing`, `merged`, `synced`, `done` | header |
+| `repo` | string or null | no |
+| `budget_usd` | number or null | header and budget line |
+| `orchestrator` | `{session, pane}` or null | no |
+| `needs` | list of needs | inbox, counts |
+| `tasks` | object keyed by task number as a string | counts, inbox, timeline |
+| `created`, `updated` | ISO time | order, header |
+| `engine` | `"coordinator"`, new, set once at the start of the feature | no (AC-6) |
+| `coordinator` | object, new, see below | no |
+
+A need is `{id, text, task, since}` plus the optional `options` (list), `reply` (`"board"`), `to` (`"<session>[:<pane>]"`),
+`poll` (bool), `kind` (`"question"` or `"plan-review"`), `answer`, `answered`, `delivery` and `delivery_error`.
+A request is `{id: "r<k>", kind, payload, status: "open" or "done", since}`; the coordinator assigns `k`.
+
+Task level:
+
+| Field | Type | Read by the board |
+|---|---|---|
+| `stage` | `todo`, `implementation`, `ai-review`, `pr-review`, `testing`, `release-ready`, `merged`, `released`, `failed`, `blocked`, `stalled`, `closed` | groups, stale check, timeline |
+| `title`, `note`, `runner`, `branch`, `base`, `worktree`, `issue` | strings (`issue` int) | no |
+| `depends` | list of task numbers | task graph |
+| `updated` | ISO time | stale age |
+| `session` | string | stale check against live sessions |
+| `pr` | int | timeline (truthy means PR review was reached) |
+| `attempt` | int | no |
+| `flow` | the flow object of `flowy_flow.decide` (task, step, open, counters), as today | no |
+| `run` | `{attempt, started, request?}` claim of `claim-next`; the coordinator keeps it for readers and does not need it | no |
+
+The `flow` task fields that `decide` keeps are listed in `bin/flowy_flow.py` (`step`, `open`, `count`, `round`,
+`fixes`, `reviewed`, `retries`, `continuation`, `question`, `findings`, ...). `open` is a list of
+`{kind, id, status: "pending" or "started"}`; action ids are `<input id>.<i>`.
+
+New block (`state.coordinator`):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `seen` | list of strings | the last 500 input ids handled |
+| `outbox` | list of commands | commands saved but not yet confirmed as run |
+| `timers` | list of `{id, due, kind, task}` | `due` is an ISO time; `action-timeout` per open action, `wake` for a retry delay |
+| `seq` | int | number of inputs handled; used for the next request id `r<seq>` and for the `updated` order |
+
+`step` takes `now` as an argument and stamps `updated`, `since` and `due` from it.
+
+## 4. Commands
+
+`step` returns a list of commands. Each has an `id` (`<input id>.c<i>`, or the action id for `launch`), a `type` and a
+`task`. The loop runs them after the save. Every command must be safe to repeat, because the outbox is run again after
+a crash.
+
+| `type` | Fields | What it does | Why a repeat is safe |
+|---|---|---|---|
+| `launch` | `action` (id), `kind`, `task`, `attempt`, `timeout`, kind fields (`name`, `failures`, `findings`, ...) | starts the wrapper of the action | the wrapper creates `.run/actions/<id>/claim.json` exclusively (`flowy_actions.claim`); a second launch finds the claim and does nothing |
+| `stop` | `action` | stops the process group recorded in `proc.json` | stopping a group that is gone is a no-op |
+| `poll-pr` | `task`, `pr` | background action: reads the PR with `gh` and writes a `pr-state` input | read only; the input id contains the observed state, so the same observation is a duplicate |
+| `notify` | `need` (a need object) | tells the developer: board inbox, agterm message | keyed by the need id; the same id replaces the message |
+| `outcome` | `input`, `ok`, `reason?` | writes `outcome/<input>.json` for a waiting `flowy-state` caller | the file is written by rename and the content is the same |
+| `cleanup` | `task`, `what` (`worktree` or `session`) | removes what a finished task left | removing what is gone is a no-op |
+
+Examples:
+
+```json
+{"id":"t1-a1-9a0c1d2e3f405162.0","type":"launch","task":"1","attempt":1,"action":"t1-a1-9a0c1d2e3f405162.0","kind":"check","name":"lint","timeout":1800}
+```
+
+```json
+{"id":"t3-a1-5e6f7a8b9c0d1e2f.c0","type":"stop","task":"3","action":"t3-a1-1a2b3c4d5e6f7081.0"}
+```
+
+```json
+{"id":"pr-3-731-4be1f09a77c2-open-pending.c0","type":"poll-pr","task":"3","pr":731}
+```
+
+A command never decides. If a command fails, the wrapper or the poller reports through the inbox (`result` with
+`step-failed`, or `agent-exited`), and `step` decides what follows.
+
+## 5. What stays as it is
+
+- `decide()` and its fixtures (`tests/fixtures/flow/transitions.json`, 84 cases) stay the core of the task flow.
+  `step` calls it for a `result` or `answer` input and adds scheduling (`flowy_schedule.plan`: the cap, dependencies
+  that are `merged` or `released`, request order), recovery and timers around it.
+- Briefs, workflow steps, mechanical scripts and the review policy do not change.
+- The `model` and `tick` engines are not touched (AC-6). A feature keeps the engine it started with.
+- `events.jsonl` stays as the log of accepted 1.1 events; the coordinator appends to it after the save, skipping ids
+  already there. It is a record, not the source of truth.
+
+## 6. Open points for the review
+
+- `coord-1` as the envelope version, and the `pr-state` id built from the observed state.
+- `seen` is capped at 500 ids; older replays rely on the attempt and open-action checks.
+- `flowy-exec` of the plan's consumers table is the action wrapper of task 5; no command of that name exists on main.
