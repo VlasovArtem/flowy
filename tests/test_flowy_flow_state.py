@@ -16,7 +16,8 @@ from copy import deepcopy
 from unittest import mock
 
 from tests.helpers import BIN, ROOT
-from tests.test_flowy_events import REPO_NAME, SCRIPT, EventCase, event as old_event
+from tests.state_inproc import run_state
+from tests.test_flowy_events import BRANCH, REPO_NAME, SCRIPT, EventCase, event as old_event
 
 sys.path.insert(0, str(BIN))
 import flowy_events  # noqa: E402
@@ -36,6 +37,21 @@ def load_state_script():
 
 
 class FlowStateTest(EventCase):
+    """flowy-state flow-start / decide / event run in this process (tests.state_inproc): the decisions, not the CLI.
+
+    The helpers below are borrowed by the subprocess-based action and PR-round modules, which supply their own `cmd`."""
+
+    def _event_build(self):
+        pathlib.Path(self.repo).mkdir(parents=True, exist_ok=True)
+        self.dir.mkdir()
+        self.ok("init", "--title", "Feat")
+        self.ok("task", "1", "stage=implementation", f"branch={BRANCH}")
+        self.patch_state(repo=self.repo, github_repo=REPO_NAME)
+        self.patch_task("1", attempt=1)
+
+    def cmd(self, *args):
+        return run_state(self.dir, *args, env=self.env)
+
     def setUp(self):
         super().setUp()
         self.patch_state(github_repo=REPO_NAME)
@@ -799,6 +815,24 @@ class FlowStateTest(EventCase):
             self.ok("attempt", "2")
             self.assertEqual(self.task("2")["attempt"], 2)
             self.assertEqual(self.task("2")["flowy_version"], "9.9.9")
+
+
+class FlowStateCliTest(EventCase):
+    """The script itself, in a child process: the CLI wiring of flow-start, event and decide."""
+    task = FlowStateTest.task
+    make = FlowStateTest.make
+
+    def test_flow_start_event_and_decide_through_the_script(self):
+        r = self.cmd("flow-start", "1", "--config", json.dumps(CONFIG))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        actions = json.loads(r.stdout)
+        self.assertEqual([a["kind"] for a in actions], ["branch"])
+        e = self.make("branch-ready", actions[0]["id"])
+        r = self.cmd("event", json.dumps(e))
+        self.assertEqual((r.returncode, r.stdout.splitlines()), (0, [f"ok {e['id']}"]), r.stderr)
+        r = self.cmd("decide", "1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([a["kind"] for a in json.loads(r.stdout)], ["tests"])
 
 
 if __name__ == "__main__":

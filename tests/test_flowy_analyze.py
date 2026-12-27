@@ -3,8 +3,10 @@ import os
 import pathlib
 import subprocess
 import unittest
+import tempfile
 import unittest.mock
 
+from tests.analyze_inproc import run_analyze
 from tests.helpers import git_repo, run, run_env, write
 
 SPECS = "# Specs\n## Acceptance criteria\n- **AC-1** a\n- **AC-2** b\n## Scope\n"
@@ -44,9 +46,11 @@ FILES = """## Files
 """
 
 
-class FlowyAnalyzeTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = git_repo()
+class AnalyzeFixture:
+    """A feature folder with one consistent task in the checkout `self.repo`."""
+
+    def build(self, tmp):
+        self.tmp = tmp
         self.repo = pathlib.Path(self.tmp.name)
         write(self.repo, "src/a.py", "")
         self.feat = self.repo / "feat"
@@ -56,25 +60,7 @@ class FlowyAnalyzeTest(unittest.TestCase):
         env = unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.repo / "xdg-default")})
         env.start()
         self.addCleanup(env.stop)
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def analyze(self):
-        return run("flowy-analyze", str(self.feat), cwd=self.repo)
-
-    def test_consistent_feature_passes(self):
-        rc, out = self.analyze()
-        self.assertEqual(rc, 0, out)
-        self.assertEqual(out, ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"])
-
-    def make_ws_commands(self, yaml_text):
-        ws = self.repo / "ws"
-        write(ws, "flowy.yaml", yaml_text)
-        feat = ws / "features" / "feat"
-        for rel in ("0_specs.md", "1_plan.md", "tasks/1/0_plan.md"):
-            write(feat, rel, (self.feat / rel).read_text())
-        return feat
+        self.addCleanup(self.tmp.cleanup)
 
     def task_with_rows(self, n, extra=""):
         head = TASK.split("## Tests first")[0]
@@ -82,50 +68,82 @@ class FlowyAnalyzeTest(unittest.TestCase):
         return (head + "## Tests first\n| # | AC | Test | Kind | Scenario | Expected | Action | Cost |\n|---|---|---|---|---|---|---|---|\n"
                 + rows + extra)
 
+    def adr_task(self, row, extra=""):
+        return TASK.replace("| `src/a.py` | changed | x |\n", "| `src/a.py` | changed | x |\n" + row + "\n" + extra)
+
+
+class FlowyAnalyzeTest(AnalyzeFixture, unittest.TestCase):
+    """Decisions of flowy-analyze, run in process (tests/analyze_inproc.py)."""
+
+    def setUp(self):
+        self.build(tempfile.TemporaryDirectory())
+
+    def analyze(self):
+        return run_analyze(self.feat, self.repo)
+
     def analyze_isolated(self, feat, xdg):
-        env = dict(os.environ, XDG_CONFIG_HOME=str(xdg))
-        return run_env("flowy-analyze", str(feat), cwd=self.repo, env=env)
+        with unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(xdg)}):
+            rc, out = run_analyze(feat, self.repo)
+        return rc, out, ""
 
-    def test_new_test_count_budget(self):
-        xdg = self.repo / "xdg"
-        base = "FAIL task 1: 3 tests in 'Tests first' (limits.new_tests_per_task 2); write fewer tests or add a 'Test budget reason:' line"
-        yaml_text = f"repo: {self.repo}\nlimits:\n  new_tests_per_task: 2\n"
-        cases = [
-            ("a", 2, "", None, lambda rc, out: self.assertEqual((rc, out[-1]), (0, "PASS analyze: 2 ACs, 1 tasks, 0 fail, 1 warn"))),
-            ("b", 3, "", None, lambda rc, out: self.assertEqual(([x for x in out if "tests in 'Tests first'" in x], rc), ([base], 1))),
-            ("c", 3, "Test budget reason: shared fixture cannot be split\n", None, lambda rc, out: (
-                self.assertEqual(rc, 0, out),
-                self.assertIn("WARN task 1: 3 tests in 'Tests first' (limits.new_tests_per_task 2); reason: shared fixture cannot be split", out))),
-        ]
-        cases.append(("f2", 3, "Test budget reason:\n\n## Steps\n1. x\n", None,
-                      lambda rc, out: (self.assertEqual(rc, 1, out),
-                                       self.assertIn(base + "; the reason '' is a placeholder", out))))
-        for tag, r in (("d", "-"), ("e", "n/a"), ("f", "")):
-            cases.append((tag, 3, f"Test budget reason: {r}\n".replace(": \n", ":\n"), None,
-                          lambda rc, out, r=r: (self.assertEqual(rc, 1, out),
-                                                self.assertIn(base + f"; the reason '{r}' is a placeholder", out))))
-        for tag, n, extra, state, check in cases:
-            with self.subTest(tag):
-                feat = self.make_ws_commands(yaml_text)
-                write(feat, "tasks/1/0_plan.md", self.task_with_rows(n, extra))
-                rc, out, err = self.analyze_isolated(feat, xdg)
-                check(rc, out)
-        with self.subTest("g"):
-            write(self.feat, "tasks/1/0_plan.md", self.task_with_rows(13))
-            rc, out, err = self.analyze_isolated(self.feat, xdg)
-            self.assertEqual(rc, 1, out)
-            budget = [x for x in out if "limits.new_tests_per_task" in x]
-            self.assertEqual(len(budget), 1, out)
-            self.assertTrue(budget[0].startswith("FAIL task 1: 13 tests"), budget)
-            self.assertIn("limits.new_tests_per_task 12", budget[0])
-        with self.subTest("h"):
-            feat = self.make_ws_commands(yaml_text)
-            write(feat, "tasks/1/0_plan.md", self.task_with_rows(3))
-            write(feat, "state.json", json.dumps({"tasks": {"1": {"stage": "merged"}}}))
-            rc, out, err = self.analyze_isolated(feat, xdg)
-            self.assertFalse([x for x in out if "limits.new_tests_per_task" in x], out)
+    ROW1 = "| 1 | AC-1 | tests.test_a.T.test_one | unit | s | e | new: x | unit |"
+    ROW2 = "| 2 | AC-2 | tests.test_a.T.test_two | unit | s | e | new: x | unit |"
+    OLD_HEAD = "| # | AC | Test | Kind | Scenario | Expected | Action | Cost |\n|---|---|---|---|---|---|---|---|"
 
-    # AC-7
+    COST_HEAD = "| # | AC | Test | Kind | Scenario | Expected | Action | Cost |\n|---|---|---|---|---|---|---|---|"
+
+    def module_row_repo(self):
+        """A repo with a test module, and a task whose Files adds a Python and a Go test file."""
+        write(self.repo, "tests/test_a.py", "")
+        return TASK.replace("| `src/a.py` | changed | x |\n",
+                            "| `src/a.py` | changed | x |\n| `tests/test_a.py` | changed | x |\n"
+                            "| `tests/test_new.py` | new | x |\n"
+                            "| `internal/foo/foo_test.go` | new | x |\n")
+
+    def rows_about_tests(self, task, name, row=1):
+        old = {1: "tests.test_a.T.test_one", 2: "tests.test_a.T.test_two"}[row]
+        kind = " | unit | s | e |"
+        new = f"{name} | {'integration' if row == 2 else 'unit'} | s | e |"
+        write(self.feat, "tasks/1/0_plan.md", task.replace(old + kind, new))
+        rc, out = self.analyze()
+        return rc, out, [line for line in out if line.startswith("FAIL task ")]
+
+    def assert_one_row_refused(self, rc, out, failed, name):
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(len(failed), 1, out)
+        self.assertTrue(failed[0].startswith("FAIL task 1: "), out)
+        for expected in (name, "module.Class.test_name"):
+            self.assertIn(expected, failed[0])
+
+    @staticmethod
+    def kind_line(row, test, kind):
+        return (f"FAIL task 1: 'Tests first' row {row} ({test}) has Kind '{kind}'; "
+                "only unit or integration is allowed")
+
+    def fail_lines(self, out):
+        return [x for x in out if x.startswith("FAIL task ")]
+
+    def red_task(self, front="", actions=("new: x",)):
+        rows = "".join(f"| {i} | AC-{i} | tests.test_a.T.test_{n} | unit | s | e | {a} | unit |\n"
+                       for i, (n, a) in enumerate(zip(("one", "two"), actions), 1))
+        text = TASK.replace("review: fast\n", "review: fast\n" + front)
+        head = text.split("## Tests first")[0]
+        return (head + "## Tests first\n| # | AC | Test | Kind | Scenario | Expected | Action | Cost |\n"
+                "|---|---|---|---|---|---|---|---|\n" + rows)
+
+    def cost_task(self, c1="unit", c2="unit", extra="", third=None, head=None, rows=None):
+        scenario = lambda c: "Boundary: a real CLI process" if c.strip("`").lower() in ("ui", "integration") else "s"
+        r1 = f"| 1 | AC-1 | tests.test_a.T.test_one | unit | {scenario(c1)} | e | new: x | {c1} |"
+        r2 = f"| 2 | AC-2 | tests.test_a.T.test_two | unit | {scenario(c2)} | e | new: x | {c2} |"
+        text = TASK.replace(self.OLD_HEAD, head or self.COST_HEAD).replace(self.ROW1, rows[0] if rows else r1) \
+                   .replace(self.ROW2, (rows[1] if rows else r2) + ("\n" + third if third else ""))
+        return text + extra
+
+    def test_consistent_feature_passes(self):
+        rc, out = self.analyze()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out, ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"])
+
     def test_ac_to_test_map_warns(self):
         def row(n, acs):
             return f"| {n} | {acs} | tests.test_a.T.test_{n} | unit | s | e | new: x | unit |\n"
@@ -155,70 +173,6 @@ class FlowyAnalyzeTest(unittest.TestCase):
                 self.assertFalse([x for x in out if x.startswith("FAIL")], out)
                 if not expected:
                     self.assertEqual(out, ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"])
-
-    def test_invalid_limit_fails_naming_the_key(self):
-        xdg = self.repo / "xdg"
-        with self.subTest("workspace"):
-            feat = self.make_ws_commands(f"repo: {self.repo}\nlimits:\n  new_tests_per_task: 0\n")
-            rc, out, err = self.analyze_isolated(feat, xdg)
-            self.assertEqual(rc, 1, out)
-            self.assertEqual(len([x for x in out if x.startswith("FAIL flowy config: invalid limits.new_tests_per_task '0'")]), 1, out)
-            self.assertNotIn("Traceback", err)
-        with self.subTest("global"):
-            write(xdg, "flowy/config.yaml", "limits:\n  new_tests_per_task: abc\n")
-            feat = self.make_ws_commands(f"repo: {self.repo}\n")
-            rc, out, err = self.analyze_isolated(feat, xdg)
-            self.assertEqual(rc, 1, out)
-            self.assertEqual(len([x for x in out if x.startswith("FAIL flowy config: invalid limits.new_tests_per_task 'abc'")]), 1, out)
-            self.assertNotIn("Traceback", err)
-
-    # AC-7, AC-8, AC-10
-    def test_workspace_commands(self):
-        subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t",
-                        "commit", "-q", "--allow-empty", "-m", "i"], check=True)
-        marker = self.repo / "marker"
-        bad = f"repo: {self.repo}\ncommands:\n  build: \"sh -c 'a && b'\"\n  test_one: touch {marker}\n"
-        feat = self.make_ws_commands(bad)
-        rc, out = run("flowy-analyze", str(feat), cwd=self.repo)
-        self.assertEqual(rc, 1, out)
-        found = [x for x in out if x.startswith("FAIL build:")]
-        self.assertEqual(found, ["FAIL build: " + found[0][len("FAIL build: "):]], out)
-        self.assertIn("use a tracked script (e.g. scripts/build.sh) and put its path in flowy.yaml", found[0])
-        self.assertFalse(marker.exists())
-        feat = self.make_ws_commands(f"repo: {self.repo}\ncommands:\n  build: make -C {{pkgs}}\n  lint: ''\n")
-        rc, out = run("flowy-analyze", str(feat), cwd=self.repo)
-        self.assertEqual(rc, 0, out)
-        self.assertFalse([x for x in out if x.startswith("FAIL")], out)
-        self.assertIn("WARN lint: no command", out)
-        feat = self.make_ws_commands(f"repo: {self.repo}\ncommands:\n  build: make -C {{pkgs}}\n")
-        rc, out = run("flowy-analyze", str(feat), cwd=self.repo)
-        self.assertEqual((rc, out[-1]), (0, "PASS analyze: 2 ACs, 1 tasks, 0 fail, 1 warn"))
-        self.assertTrue(out[0].startswith("WARN task 1: red cannot judge rows"), out)
-        feat = self.make_ws_commands("repo: [unclosed\ncommands: {\n")
-        rc, out = run("flowy-analyze", str(feat), cwd=self.repo)
-        # the existing analyze.rules load already FAILs on the unreadable yaml; the new WARN adds no exit change
-        self.assertEqual(rc, 1, out)
-        self.assertTrue([x for x in out if x.startswith("FAIL flowy.yaml:")], out)
-        self.assertTrue([x for x in out if x.startswith("WARN workspace commands not checked: ")], out)
-
-    def test_warns_rows_no_red_run_can_judge(self):
-        prefix = "WARN task 1: red cannot judge rows"
-        cases = {
-            "no kind has json": ("unit: make test\n", True),
-            "unit has json": ("unit:\n    cmd: make test\n    json: make test-json\n", False),
-            "only integration has json": ("unit: make test\nintegration:\n    cmd: make it\n    json: make it-json\n", False),
-        }
-        for name, (cmds, warns) in cases.items():
-            with self.subTest(name):
-                feat = self.make_ws_commands(f"repo: {self.repo}\ncommands:\n  " + cmds.replace("\n", "\n  ").rstrip() + "\n")
-                rc, out = run("flowy-analyze", str(feat), cwd=self.repo)
-                self.assertEqual(rc, 0, out)
-                found = [x for x in out if x.startswith(prefix)]
-                if warns:
-                    self.assertEqual(len(found), 1, out)
-                    self.assertTrue(found[0].endswith("tests.test_a.T.test_one, tests.test_a.T.test_two"), found)
-                else:
-                    self.assertEqual(found, [], out)
 
     def test_new_plan_sections_pass(self):
         sections = """## Consumers
@@ -331,29 +285,6 @@ RAISED: two paths
                     else:
                         self.assertEqual(rc, 1, out)
                         self.assertTrue(any(x.startswith("FAIL task 1: ") and named in x for x in failed), out)
-
-    def module_row_repo(self):
-        """A repo with a test module, and a task whose Files adds a Python and a Go test file."""
-        write(self.repo, "tests/test_a.py", "")
-        return TASK.replace("| `src/a.py` | changed | x |\n",
-                            "| `src/a.py` | changed | x |\n| `tests/test_a.py` | changed | x |\n"
-                            "| `tests/test_new.py` | new | x |\n"
-                            "| `internal/foo/foo_test.go` | new | x |\n")
-
-    def rows_about_tests(self, task, name, row=1):
-        old = {1: "tests.test_a.T.test_one", 2: "tests.test_a.T.test_two"}[row]
-        kind = " | unit | s | e |"
-        new = f"{name} | {'integration' if row == 2 else 'unit'} | s | e |"
-        write(self.feat, "tasks/1/0_plan.md", task.replace(old + kind, new))
-        rc, out = self.analyze()
-        return rc, out, [line for line in out if line.startswith("FAIL task ")]
-
-    def assert_one_row_refused(self, rc, out, failed, name):
-        self.assertEqual(rc, 1, out)
-        self.assertEqual(len(failed), 1, out)
-        self.assertTrue(failed[0].startswith("FAIL task 1: "), out)
-        for expected in (name, "module.Class.test_name"):
-            self.assertIn(expected, failed[0])
 
     def test_refuses_rows_that_name_no_single_test(self):
         task = self.module_row_repo()
@@ -495,21 +426,6 @@ RAISED: two paths
             with self.subTest("l: finished task", stage=stage):
                 assert_clean(*check(with_files(), "tests.test_a.T.test_one", stage))
 
-    def adr_task(self, row, extra=""):
-        return TASK.replace("| `src/a.py` | changed | x |\n", "| `src/a.py` | changed | x |\n" + row + "\n" + extra)
-
-    def test_new_adr_needs_index(self):
-        write(self.repo, "docs/adr/README.md", "")
-        write(self.feat, "tasks/1/0_plan.md", self.adr_task("| `docs/adr/0007-x.md` | new | x |"))
-        rc, out = self.analyze()
-        self.assertEqual(rc, 1, out)
-        self.assertIn("FAIL task 1: docs/adr/0007-x.md is a new ADR but docs/adr/README.md "
-                      "(the ADR index) is not in Files", out)
-        write(self.feat, "tasks/1/0_plan.md",
-              self.adr_task("| `docs/adr/0007-x.md` | new | x |", "| `docs/adr/README.md` | changed | x |\n"))
-        rc, out = self.analyze()
-        self.assertEqual((rc, out), (0, ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"]))
-
     def test_adr_index_rule_silent_cases(self):
         adr = "| `docs/adr/0007-x.md` | new | x |"
         cases = {
@@ -547,18 +463,6 @@ RAISED: two paths
                 else:
                     self.assertEqual((rc, failed), (0, []), out)
 
-    ROW1 = "| 1 | AC-1 | tests.test_a.T.test_one | unit | s | e | new: x | unit |"
-    ROW2 = "| 2 | AC-2 | tests.test_a.T.test_two | unit | s | e | new: x | unit |"
-    OLD_HEAD = "| # | AC | Test | Kind | Scenario | Expected | Action | Cost |\n|---|---|---|---|---|---|---|---|"
-
-    @staticmethod
-    def kind_line(row, test, kind):
-        return (f"FAIL task 1: 'Tests first' row {row} ({test}) has Kind '{kind}'; "
-                "only unit or integration is allowed")
-
-    def fail_lines(self, out):
-        return [x for x in out if x.startswith("FAIL task ")]
-
     def test_refuses_tests_first_kinds_other_than_unit_or_integration(self):
         cases = [(k, f"| 1 | AC-1 | tests.test_a.T.test_one | {k} | s | e | new: x | unit |")
                  for k in ("manual", "", "unit test", "integration-only", "unit, integration", "**unit**")]
@@ -575,14 +479,6 @@ RAISED: two paths
                 self.assertEqual(rc, 1, out)
                 self.assertEqual(self.fail_lines(out),
                                  [self.kind_line(1, "tests.test_a.T.test_one", kind)], out)
-
-    def red_task(self, front="", actions=("new: x",)):
-        rows = "".join(f"| {i} | AC-{i} | tests.test_a.T.test_{n} | unit | s | e | {a} | unit |\n"
-                       for i, (n, a) in enumerate(zip(("one", "two"), actions), 1))
-        text = TASK.replace("review: fast\n", "review: fast\n" + front)
-        head = text.split("## Tests first")[0]
-        return (head + "## Tests first\n| # | AC | Test | Kind | Scenario | Expected | Action | Cost |\n"
-                "|---|---|---|---|---|---|---|---|\n" + rows)
 
     def test_red_exemption_values(self):
         ok = "red: none\nred_reason: perf\n"
@@ -640,8 +536,8 @@ RAISED: two paths
         pairs = [("Integration", "`unit`"), (" UNIT ", "integration"), ("`integration`", "Unit")]
         for k1, k2 in pairs:
             with self.subTest(k1=k1, k2=k2):
-                task = TASK.replace(self.ROW1, self.ROW1.replace("| unit |", f"| {k1} |")) \
-                           .replace(self.ROW2, self.ROW2.replace("| unit |", f"| {k2} |"))
+                task = TASK.replace(self.ROW1, self.ROW1.replace("| unit |", f"| {k1} |", 1)) \
+                           .replace(self.ROW2, self.ROW2.replace("| unit |", f"| {k2} |", 1))
                 write(self.feat, "tasks/1/0_plan.md", task)
                 rc, out = self.analyze()
                 self.assertEqual((rc, out), (0, ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"]))
@@ -697,30 +593,39 @@ RAISED: two paths
         rc, out = self.analyze()
         self.assertEqual(rc, 0, out)
 
-    def test_analyze_fails_ignored_untracked_path(self):
-        write(self.repo, ".gitignore", "src/a.py\n")
-        rc, out = self.analyze()
-        self.assertEqual(rc, 1, out)
-        self.assertTrue(any(x.startswith("FAIL task 1: src/a.py") and "ignored" in x for x in out), out)
-        write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": "merged"}}}))
-        rc, out = self.analyze()
-        self.assertEqual(rc, 0, out)
-        (self.feat / "state.json").unlink()
-        subprocess.run(["git", "add", "-f", "src/a.py"], cwd=self.repo, check=True)
-        rc, out = self.analyze()
-        self.assertEqual(rc, 0, out)
-
-    COST_HEAD = "| # | AC | Test | Kind | Scenario | Expected | Action | Cost |\n|---|---|---|---|---|---|---|---|"
-
-    def cost_task(self, c1="unit", c2="unit", extra="", third=None, head=None, rows=None):
-        r1 = f"| 1 | AC-1 | tests.test_a.T.test_one | unit | s | e | new: x | {c1} |"
-        r2 = f"| 2 | AC-2 | tests.test_a.T.test_two | unit | s | e | new: x | {c2} |"
-        text = TASK.replace(self.OLD_HEAD, head or self.COST_HEAD).replace(self.ROW1, rows[0] if rows else r1) \
-                   .replace(self.ROW2, (rows[1] if rows else r2) + ("\n" + third if third else ""))
-        return text + extra
+    def test_integration_and_ui_rows_name_the_real_interaction(self):
+        rows = lambda a, b: (f"| 1 | AC-1 | tests.test_a.T.test_one | integration | {a[0]} | e | new: x | {a[1]} |",
+                             f"| 2 | AC-2 | tests.test_a.T.test_two | integration | {b[0]} | e | new: x | {b[1]} |")
+        cases = (
+            ("valid unit plan", ("s", "unit"), ("s", "unit"), []),
+            ("justified integration and ui rows", ("Boundary: a Git fast-forward in a real repo", "integration"),
+             ("`Boundary:` the board app key dispatch", "`ui`"), []),
+            ("an integration row without a boundary", ("tick spawn", "integration"), ("s", "unit"), ["row 1"]),
+            ("a ui row without a boundary", ("s", "unit"), ("click", "ui"), ["row 2"]),
+            ("an empty boundary", ("Boundary:", "integration"), ("s", "unit"), ["row 1"]),
+            ("a placeholder boundary", ("Boundary: n/a", "integration"), ("Boundary: -", "ui"), ["row 1", "row 2"]),
+        )
+        for name, a, b, flagged in cases:
+            with self.subTest(name):
+                write(self.feat, "tasks/1/0_plan.md", self.cost_task(rows=rows(a, b)))
+                rc, out = self.analyze()
+                warns = [x for x in out if x.startswith("WARN") and "names no real interaction" in x]
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(len(warns), len(flagged), out)
+                for word in flagged:
+                    self.assertTrue(any(word in w for w in warns), out)
+        with self.subTest("a plan without a Cost column keeps its format"):
+            write(self.feat, "tasks/1/0_plan.md", TASK)
+            rc, out = self.analyze()
+            self.assertFalse([x for x in out if "real interaction" in x], out)
+        with self.subTest("a budget reason does not replace the boundary"):
+            write(self.feat, "tasks/1/0_plan.md", self.cost_task(rows=rows(("s", "integration"), ("s", "unit")),
+                                                                 extra="Test budget reason: one real CLI run\n"))
+            rc, out = self.analyze()
+            self.assertEqual(len([x for x in out if "real interaction" in x]), 1, out)
 
     def test_cost_column(self):
-        three = "| 3 | AC-1 | tests.test_a.T.test_three | unit | s | e | new: x | ui |"
+        three = "| 3 | AC-1 | tests.test_a.T.test_three | unit | Boundary: the board app | e | new: x | ui |"
         slow = ("FAIL task 1: 3 ui/integration tests in 'Tests first' (limits.slow_tests_per_task 2); "
                 "write cheaper tests or add a 'Test budget reason:' line")
         ok = ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"]
@@ -744,7 +649,7 @@ RAISED: two paths
                                        "| 2 | AC-2 | tests.test_a.T.test_two | unit | s | e | new: x | unit |")), 0,
                   lambda out: self.assertEqual(out, ok)),
             "h": (self.cost_task(head="| # | AC | Test | Kind | Cost | Scenario | Expected | Action |\n|---|---|---|---|---|---|---|---|",
-                                 rows=("| 1 | AC-1 | tests.test_a.T.test_one | unit | ui | s | e | new: x |",
+                                 rows=("| 1 | AC-1 | tests.test_a.T.test_one | unit | ui | Boundary: the board app | e | new: x |",
                                        "| 2 | AC-2 | tests.test_a.T.test_two | unit | unit | s | e | new: x |")), 0,
                   lambda out: self.assertEqual(out, ok)),
         }
@@ -781,6 +686,166 @@ RAISED: two paths
             self.assertEqual(rc, 1, out)
             self.assertEqual(self.fail_lines(out), [self.kind_line(1, "tests.test_a.T.test_one", "manual")], out)
 
+
+class FlowyAnalyzeBoundaryTest(AnalyzeFixture, unittest.TestCase):
+    """Boundary: the CLI process with real Git, yq and flowy-adr."""
+
+    def setUp(self):
+        self.build(git_repo())
+
+    def analyze(self):
+        return run("flowy-analyze", str(self.feat), cwd=self.repo)
+
+    def make_ws_commands(self, yaml_text):
+        ws = self.repo / "ws"
+        write(ws, "flowy.yaml", yaml_text)
+        feat = ws / "features" / "feat"
+        for rel in ("0_specs.md", "1_plan.md", "tasks/1/0_plan.md"):
+            write(feat, rel, (self.feat / rel).read_text())
+        return feat
+
+    def analyze_isolated(self, feat, xdg):
+        env = dict(os.environ, XDG_CONFIG_HOME=str(xdg))
+        return run_env("flowy-analyze", str(feat), cwd=self.repo, env=env)
+
+    def test_cli_consistent_feature_passes(self):
+        """Boundary: the real CLI process and a real Git repo."""
+        rc, out = self.analyze()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out, ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"])
+
+    def test_new_test_count_budget(self):
+        """Boundary: yq reads the limit from a real workspace flowy.yaml."""
+        xdg = self.repo / "xdg"
+        base = "FAIL task 1: 3 tests in 'Tests first' (limits.new_tests_per_task 2); write fewer tests or add a 'Test budget reason:' line"
+        yaml_text = f"repo: {self.repo}\nlimits:\n  new_tests_per_task: 2\n"
+        cases = [
+            ("a", 2, "", None, lambda rc, out: self.assertEqual((rc, out[-1]), (0, "PASS analyze: 2 ACs, 1 tasks, 0 fail, 1 warn"))),
+            ("b", 3, "", None, lambda rc, out: self.assertEqual(([x for x in out if "tests in 'Tests first'" in x], rc), ([base], 1))),
+            ("c", 3, "Test budget reason: shared fixture cannot be split\n", None, lambda rc, out: (
+                self.assertEqual(rc, 0, out),
+                self.assertIn("WARN task 1: 3 tests in 'Tests first' (limits.new_tests_per_task 2); reason: shared fixture cannot be split", out))),
+        ]
+        cases.append(("f2", 3, "Test budget reason:\n\n## Steps\n1. x\n", None,
+                      lambda rc, out: (self.assertEqual(rc, 1, out),
+                                       self.assertIn(base + "; the reason '' is a placeholder", out))))
+        for tag, r in (("d", "-"), ("e", "n/a"), ("f", "")):
+            cases.append((tag, 3, f"Test budget reason: {r}\n".replace(": \n", ":\n"), None,
+                          lambda rc, out, r=r: (self.assertEqual(rc, 1, out),
+                                                self.assertIn(base + f"; the reason '{r}' is a placeholder", out))))
+        for tag, n, extra, state, check in cases:
+            with self.subTest(tag):
+                feat = self.make_ws_commands(yaml_text)
+                write(feat, "tasks/1/0_plan.md", self.task_with_rows(n, extra))
+                rc, out, err = self.analyze_isolated(feat, xdg)
+                check(rc, out)
+        with self.subTest("g"):
+            write(self.feat, "tasks/1/0_plan.md", self.task_with_rows(13))
+            rc, out, err = self.analyze_isolated(self.feat, xdg)
+            self.assertEqual(rc, 1, out)
+            budget = [x for x in out if "limits.new_tests_per_task" in x]
+            self.assertEqual(len(budget), 1, out)
+            self.assertTrue(budget[0].startswith("FAIL task 1: 13 tests"), budget)
+            self.assertIn("limits.new_tests_per_task 12", budget[0])
+        with self.subTest("h"):
+            feat = self.make_ws_commands(yaml_text)
+            write(feat, "tasks/1/0_plan.md", self.task_with_rows(3))
+            write(feat, "state.json", json.dumps({"tasks": {"1": {"stage": "merged"}}}))
+            rc, out, err = self.analyze_isolated(feat, xdg)
+            self.assertFalse([x for x in out if "limits.new_tests_per_task" in x], out)
+
+    def test_invalid_limit_fails_naming_the_key(self):
+        """Boundary: yq reads the workspace and the global config files."""
+        xdg = self.repo / "xdg"
+        with self.subTest("workspace"):
+            feat = self.make_ws_commands(f"repo: {self.repo}\nlimits:\n  new_tests_per_task: 0\n")
+            rc, out, err = self.analyze_isolated(feat, xdg)
+            self.assertEqual(rc, 1, out)
+            self.assertEqual(len([x for x in out if x.startswith("FAIL flowy config: invalid limits.new_tests_per_task '0'")]), 1, out)
+            self.assertNotIn("Traceback", err)
+        with self.subTest("global"):
+            write(xdg, "flowy/config.yaml", "limits:\n  new_tests_per_task: abc\n")
+            feat = self.make_ws_commands(f"repo: {self.repo}\n")
+            rc, out, err = self.analyze_isolated(feat, xdg)
+            self.assertEqual(rc, 1, out)
+            self.assertEqual(len([x for x in out if x.startswith("FAIL flowy config: invalid limits.new_tests_per_task 'abc'")]), 1, out)
+            self.assertNotIn("Traceback", err)
+
+    def test_workspace_commands(self):
+        """Boundary: yq and the tracked-script lookup in a real Git repo."""
+        subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                        "commit", "-q", "--allow-empty", "-m", "i"], check=True)
+        marker = self.repo / "marker"
+        bad = f"repo: {self.repo}\ncommands:\n  build: \"sh -c 'a && b'\"\n  test_one: touch {marker}\n"
+        feat = self.make_ws_commands(bad)
+        rc, out = run("flowy-analyze", str(feat), cwd=self.repo)
+        self.assertEqual(rc, 1, out)
+        found = [x for x in out if x.startswith("FAIL build:")]
+        self.assertEqual(found, ["FAIL build: " + found[0][len("FAIL build: "):]], out)
+        self.assertIn("use a tracked script (e.g. scripts/build.sh) and put its path in flowy.yaml", found[0])
+        self.assertFalse(marker.exists())
+        feat = self.make_ws_commands(f"repo: {self.repo}\ncommands:\n  build: make -C {{pkgs}}\n  lint: ''\n")
+        rc, out = run("flowy-analyze", str(feat), cwd=self.repo)
+        self.assertEqual(rc, 0, out)
+        self.assertFalse([x for x in out if x.startswith("FAIL")], out)
+        self.assertIn("WARN lint: no command", out)
+        feat = self.make_ws_commands(f"repo: {self.repo}\ncommands:\n  build: make -C {{pkgs}}\n")
+        rc, out = run("flowy-analyze", str(feat), cwd=self.repo)
+        self.assertEqual((rc, out[-1]), (0, "PASS analyze: 2 ACs, 1 tasks, 0 fail, 1 warn"))
+        self.assertTrue(out[0].startswith("WARN task 1: red cannot judge rows"), out)
+        feat = self.make_ws_commands("repo: [unclosed\ncommands: {\n")
+        rc, out = run("flowy-analyze", str(feat), cwd=self.repo)
+        # the existing analyze.rules load already FAILs on the unreadable yaml; the new WARN adds no exit change
+        self.assertEqual(rc, 1, out)
+        self.assertTrue([x for x in out if x.startswith("FAIL flowy.yaml:")], out)
+        self.assertTrue([x for x in out if x.startswith("WARN workspace commands not checked: ")], out)
+
+    def test_warns_rows_no_red_run_can_judge(self):
+        """Boundary: yq parses the string and mapping forms of commands."""
+        prefix = "WARN task 1: red cannot judge rows"
+        cases = {
+            "no kind has json": ("unit: make test\n", True),
+            "unit has json": ("unit:\n    cmd: make test\n    json: make test-json\n", False),
+            "only integration has json": ("unit: make test\nintegration:\n    cmd: make it\n    json: make it-json\n", False),
+        }
+        for name, (cmds, warns) in cases.items():
+            with self.subTest(name):
+                feat = self.make_ws_commands(f"repo: {self.repo}\ncommands:\n  " + cmds.replace("\n", "\n  ").rstrip() + "\n")
+                rc, out = run("flowy-analyze", str(feat), cwd=self.repo)
+                self.assertEqual(rc, 0, out)
+                found = [x for x in out if x.startswith(prefix)]
+                if warns:
+                    self.assertEqual(len(found), 1, out)
+                    self.assertTrue(found[0].endswith("tests.test_a.T.test_one, tests.test_a.T.test_two"), found)
+                else:
+                    self.assertEqual(found, [], out)
+
+    def test_new_adr_needs_index(self):
+        """Boundary: the real flowy-adr process resolves the ADR folder."""
+        write(self.repo, "docs/adr/README.md", "")
+        write(self.feat, "tasks/1/0_plan.md", self.adr_task("| `docs/adr/0007-x.md` | new | x |"))
+        rc, out = self.analyze()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAIL task 1: docs/adr/0007-x.md is a new ADR but docs/adr/README.md "
+                      "(the ADR index) is not in Files", out)
+        write(self.feat, "tasks/1/0_plan.md",
+              self.adr_task("| `docs/adr/0007-x.md` | new | x |", "| `docs/adr/README.md` | changed | x |\n"))
+        rc, out = self.analyze()
+        self.assertEqual((rc, out), (0, ["PASS analyze: 2 ACs, 1 tasks, 0 fail, 0 warn"]))
+
+    def test_analyze_fails_ignored_untracked_path(self):
+        """Boundary: real Git ignore rules and the index."""
+        write(self.repo, ".gitignore", "src/a.py\n")
+        rc, out = self.analyze()
+        self.assertEqual(rc, 1, out)
+        self.assertTrue(any(x.startswith("FAIL task 1: src/a.py") and "ignored" in x for x in out), out)
+        write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": "merged"}}}))
+        rc, out = self.analyze()
+        self.assertEqual(rc, 0, out)
+        (self.feat / "state.json").unlink()
+        subprocess.run(["git", "add", "-f", "src/a.py"], cwd=self.repo, check=True)
+        rc, out = self.analyze()
+        self.assertEqual(rc, 0, out)
 
 if __name__ == "__main__":
     unittest.main()

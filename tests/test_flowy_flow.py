@@ -820,4 +820,3 @@ class RedTest(unittest.TestCase):
         task, _ = self.feed(task, "red-unjudged", {"text": "t", "unjudged": ["p.B"]}, "e3")
         task, actions = self.feed(task, "decided", {"decision": "invalid", "reason": "no"}, "e4")
         self.assertEqual((task["step"], actions), ("blocked", []), task)
-

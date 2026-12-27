@@ -20,7 +20,7 @@ Checks:
   - for the same tasks: the Kind of each "Tests first" row is unit or integration (red runs any other Kind as a unit test)
   - for the same tasks: the file of each "Tests first" test is in "Files"
   - for open tasks: at most limits.new_tests_per_task rows in "Tests first" (FAIL; WARN with a "Test budget reason:" line)
-  - for open tasks: the Cost column of "Tests first" (found by header) is unit, integration or ui; at most limits.slow_tests_per_task ui/integration rows (FAIL; WARN with a "Test budget reason:" line); no Cost column: WARN
+  - for open tasks: the Cost column of "Tests first" (found by header) is unit, integration or ui; at most limits.slow_tests_per_task ui/integration rows (FAIL; WARN with a "Test budget reason:" line); no Cost column: WARN; an integration or ui row whose Scenario has no `Boundary: <the real interaction>` (or a placeholder): WARN
   - for open tasks: WARN a "Tests first" row naming no AC, and an AC with more than 2 rows
   - for open tasks: the analyze.rules of the workspace flowy.yaml (<ws>/features/<feature> -> <ws>/flowy.yaml): a matching row needs its companion row; WARN, or FAIL with level: fail
 """
@@ -149,6 +149,15 @@ def tests_first_rows(text):
             continue
         rows.append(cells)
     return rows[1:]
+
+
+BOUNDARY_RE = re.compile(r"\bboundary\s*:\s*(.*)", re.I | re.S)
+
+
+def boundary_named(scenario):
+    """True when an integration or ui Scenario says `Boundary: <the real interaction>` (not a placeholder)."""
+    m = BOUNDARY_RE.search(scenario.replace("`", ""))
+    return bool(m) and valid_reason(m.group(1).strip())
 
 
 def budget_line(base, text, advice):
@@ -535,6 +544,15 @@ def main():
                         f"task {n}: {slow} ui/integration tests in 'Tests first' (limits.slow_tests_per_task {slim})",
                         text, "; write cheaper tests or add a 'Test budget reason:' line")
                     (fail if is_fail else warn)(msg)
+            si = header.index("scenario") if "scenario" in header else None
+            if ci is not None and si is not None:
+                for cells in trows:
+                    cost = cells[ci].replace("`", "").strip().lower() if len(cells) > ci else ""
+                    if cost in ("integration", "ui") and not boundary_named(cells[si] if len(cells) > si else ""):
+                        test = cells[2].replace("`", "").strip() if len(cells) > 2 else ""
+                        warn(f"task {n}: 'Tests first' row {cells[0]} ({test}) is {cost} but its Scenario names no "
+                             "real interaction; start it with 'Boundary: <what only a real process, Git, GitHub, "
+                             "lock, file system or UI proves>', or make the row a unit test")
             count = len(trows)
             lim = limits["limits.new_tests_per_task"]
             if count > lim:

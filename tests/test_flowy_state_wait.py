@@ -1,4 +1,4 @@
-"""bin/flowy-state wait and need --poll: polled answers, first answer wins, the wait loop (run as a subprocess)."""
+"""bin/flowy-state wait and need --poll: polled answers, first answer wins, the wait loop (in process, tests.state_inproc)."""
 import contextlib
 import datetime
 import importlib.machinery
@@ -7,14 +7,15 @@ import io
 import json
 import os
 import pathlib
-import subprocess
 import tempfile
 import time
 import types
 import unittest
 from unittest import mock
 
+from tests.fakes import FakeClock
 from tests.helpers import BIN
+from tests.state_inproc import run_state
 
 SCRIPT = str(BIN / "flowy-state")
 
@@ -38,10 +39,8 @@ class Base(unittest.TestCase):
             e.pop(k, None)
         e.update(env or {})
         e = {k: v for k, v in e.items() if v is not None}
-        try:
-            return subprocess.run([SCRIPT, str(self.dir), *args], capture_output=True, text=True, env=e, timeout=30)
-        except subprocess.TimeoutExpired:
-            self.fail("flowy-state blocked")
+        self.clock = getattr(self, "clock", None) or FakeClock()
+        return run_state(self.dir, *args, env=e, clock=self.clock)
 
     def ok(self, *args, env=None):
         r = self.st(*args, env=env)
@@ -68,9 +67,8 @@ class Base(unittest.TestCase):
             if not calls:
                 on_first_sleep()
             calls.append(seconds)
-            time.sleep(min(seconds, 0.05))
         out = io.StringIO()
-        fake = types.SimpleNamespace(monotonic=time.monotonic, sleep=sleep)
+        fake = types.SimpleNamespace(monotonic=time.monotonic, sleep=sleep, time=time.time)
         with mock.patch.object(module, "time", fake), contextlib.redirect_stdout(out):
             module.wait_need(self.dir / "state.json", [nid, "--timeout", "20"])
         self.assertTrue(calls, "wait never slept: the first read already had the answer")
@@ -104,10 +102,10 @@ class WaitTest(Base):
     def test_wait_timeout(self):
         self.init()
         self.ok("need", "q1", "which?", "--reply", "board", "--to", "s1", "--poll")
-        t0 = time.time()
         r = self.st("wait", "q1", "--timeout", "1")
         self.assertEqual(r.returncode, 124, r.stdout + r.stderr)
-        self.assertLess(time.time() - t0, 10)
+        self.assertGreaterEqual(self.clock.now, 1)  # it waited on the fake clock
+        self.assertLess(self.clock.now, 10)
 
     def test_wait_missing_need(self):
         self.init()
@@ -268,6 +266,9 @@ class WaitAnyTest(Base):
     def setUp(self):
         super().setUp()
         self.module = load_state()
+        clock = FakeClock()  # a wait that times out takes no real time
+        self.module.time = types.SimpleNamespace(**{n: getattr(time, n) for n in dir(time) if not n.startswith("__")})
+        self.module.time.sleep, self.module.time.monotonic = clock.sleep, clock.monotonic
         self.init()
 
     def seed(self, needs=(), requests=(), tasks=None):

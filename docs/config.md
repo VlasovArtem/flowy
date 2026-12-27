@@ -66,6 +66,21 @@ commands:                           # everything the flow runs; nothing else is 
   test_one: go test {pkgs} -run {name}    # one test while implementing
   packages: Go packages, e.g. ./internal/foo/...   # how to name a package (text for the agents)
 
+For Flowy's own Python tests, `tests/run-parallel --suite unit` and
+`tests/run-parallel --suite integration` are separate blocking checks in CI.
+Each discovered `test*.py` module appears in the explicit `UNIT_FILES` and/or
+`INTEGRATION_FILES` sets in `tests/run-parallel`. Most modules have one home.
+For a mixed module, list its isolated methods in `MIXED_UNIT_TESTS`; integration
+runs the remaining methods. Preserve their module and test names. Keep pure,
+isolated decisions in unit tests. Put tests that launch a CLI or subprocess,
+use Git or sockets, or drive a Textual app in integration. Update the inventory
+when adding a test file, and keep `tests/test_runner_selection.py`'s coverage
+check passing. The expensive board UI files are listed in `ALL_ONLY`:
+`--suite integration` leaves them out, `--all` or naming a file runs them. For new decision branches, exercise real decision code with small
+state fixtures and mock only external adapters. An integration test should name
+the real boundary interaction it verifies. The runner's unqualified command and
+`--all` run every test.
+
 permissions:                        # added to the allowlists of Claude companions (flowy-spawn --profile)
   implementer: ["Bash(go build *)", "Bash(go test *)"]
   fixer: ["Bash(go build *)"]
@@ -431,7 +446,7 @@ When the model answered but every finding was invalid, the line is `PASS no vali
 
 Test count budget: an open task plan with more rows in "Tests first" than `limits.new_tests_per_task` (default 12) is a FAIL: `FAIL task <n>: <count> tests in 'Tests first' (limits.new_tests_per_task <limit>); write fewer tests or add a 'Test budget reason:' line`. A `Test budget reason: <text>` line in the plan turns it into `WARN ...; reason: <text>`; the text must be non-empty, and a placeholder (`-`, `n/a`) keeps the FAIL. An invalid `limits.*` value prints `FAIL flowy config: ...` naming the key. 
 
-Cost column: the "Tests first" table may end with a `Cost` column (`unit`, `integration` or `ui`; found by its header name, case and backticks ignored; the Kind column is read as before). An unknown or empty cost is `FAIL task <n>: 'Tests first' row <#> (<test>) has Cost '<x>'; only unit, integration or ui is allowed`. More than `limits.slow_tests_per_task` (int, default 2) rows of cost `ui` or `integration` together is `FAIL task <n>: <count> ui/integration tests in 'Tests first' (limits.slow_tests_per_task <limit>); write cheaper tests or add a 'Test budget reason:' line`; a valid `Test budget reason:` line turns it into a WARN, as for the count budget. A plan without a Cost column only gets `WARN task <n>: 'Tests first' has no Cost column ...`; the slow-test budget is not checked.
+Cost column: the "Tests first" table may end with a `Cost` column (`unit`, `integration` or `ui`; found by its header name, case and backticks ignored; the Kind column is read as before). An unknown or empty cost is `FAIL task <n>: 'Tests first' row <#> (<test>) has Cost '<x>'; only unit, integration or ui is allowed`. More than `limits.slow_tests_per_task` (int, default 2) rows of cost `ui` or `integration` together is `FAIL task <n>: <count> ui/integration tests in 'Tests first' (limits.slow_tests_per_task <limit>); write cheaper tests or add a 'Test budget reason:' line`; a valid `Test budget reason:` line turns it into a WARN, as for the count budget. A plan without a Cost column only gets `WARN task <n>: 'Tests first' has no Cost column ...`; the slow-test budget is not checked. A row of cost `integration` or `ui` must say what only a real interaction proves: its Scenario starts with `Boundary: <the interaction>` (for example `Boundary: a Git fast-forward in a real repo`). Without it, or with `n/a`, `-`, `none` or another placeholder, it is `WARN task <n>: 'Tests first' row <#> (<test>) is <cost> but its Scenario names no real interaction ...`. A WARN, not a FAIL, so plans written before this check stay valid; a `Test budget reason:` line does not replace it, and plans without a Cost or Scenario column are not checked.
 
 AC map: `WARN task <n>: 'Tests first' row <#> (<test>) names no AC` for a row without an AC id, and `WARN task <n>: <AC> has <count> tests in 'Tests first' (more than 2)` for an AC with more than 2 rows; both only warn and never change the exit code.
 

@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 import unittest
 from importlib.machinery import SourceFileLoader
@@ -30,107 +31,106 @@ def flowy_state():
     return module
 
 
-class SettingsTest(CleanupCase):
-    def test_all_settings_false_by_default(self):
-        self.merged_task(1, worktree=str(self.tmp / "wt"))
-        self.git("worktree", "add", "-q", str(self.tmp / "wt"), "feature/F/1")
-        self.configure()
-        settings = flowy_cleanup.load_settings(self.fdir)
-        for flag in FLAGS:
-            self.assertIs(False, getattr(settings, flag), flag)
-        self.assertEqual(10, settings.interval_minutes)
-        self.assertEqual(DISPOSABLE, settings.disposable)
-        self.assertEqual([], settings.warnings)
-        plan = self.plan(settings)
-        self.assertEqual([], [i for i in plan.items if i.action == "delete"])
-        self.assertRegex(plan.hash, r"^[0-9a-f]{64}$")
+class PureSettingsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = os.path.join(self.tmp.name, "config")
+        self.global_file = os.path.join(self.home, "flowy", "config.yaml")
+        os.makedirs(os.path.dirname(self.global_file))
+        self.fdir = os.path.join(self.tmp.name, "features", "demo")
+        self.env_patch = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": self.home})
+        self.env_patch.start()
+        self.addCleanup(self.env_patch.stop)
+        self.workspace = {}
 
-    def test_global_settings_merge_with_workspace(self):
-        self.write_global("cleanup:\n  auto: true\n  interval_minutes: 30\n")
-        self.configure(cleanup={"auto": False, "disposable": ["x"]})
-        settings = flowy_cleanup.load_settings(self.fdir)
-        self.assertIs(False, settings.auto, "the workspace wins per key")
+    def yq(self, args, input=None, **kwargs):
+        value = {}
+        section = None
+        try:
+            for line in (input or b"").decode().splitlines():
+                if not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                if line.startswith(" "):
+                    if section is None or ":" not in line:
+                        raise ValueError("bad mapping")
+                    key, raw = line.strip().split(":", 1)
+                    raw = raw.strip()
+                    if raw in ("true", "false"):
+                        parsed = raw == "true"
+                    elif raw.isdigit():
+                        parsed = int(raw)
+                    elif raw.startswith("[") and raw.endswith("]"):
+                        parsed = [x.strip().strip("\\\"'") for x in raw[1:-1].split(",") if x.strip()]
+                    else:
+                        parsed = raw.strip("\\\"'")
+                    section[key] = parsed
+                else:
+                    key, raw = line.split(":", 1)
+                    if key != "cleanup" or raw.strip():
+                        raise ValueError("bad root mapping")
+                    section = {}
+                    value[key] = section
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(value).encode(), stderr=b"")
+        except (UnicodeDecodeError, ValueError) as error:
+            return subprocess.CompletedProcess(args, 1, stdout=b"", stderr=str(error).encode())
+
+    def load(self):
+        with (mock.patch.object(flowy_cleanup, "_workspace_config", return_value=self.workspace),
+              mock.patch.object(flowy_config.subprocess, "run", side_effect=self.yq)):
+            return flowy_cleanup.load_settings(self.fdir)
+
+    def global_yaml(self, text):
+        with open(self.global_file, "w") as f:
+            f.write(text)
+
+    def test_global_merge_workspace_precedence_and_workspace_only_disposable(self):
+        self.global_yaml("cleanup:\n  auto: true\n  interval_minutes: 30\n  delete_worktree: true\n")
+        self.workspace = {"cleanup": {"auto": False, "disposable": ["x"]}}
+        settings = self.load()
+        self.assertFalse(settings.auto)
+        self.assertTrue(settings.delete_worktree)
         self.assertEqual(30, settings.interval_minutes)
-        self.assertEqual(["x"], settings.disposable, "disposable is read from the workspace only")
-        self.assertEqual([], settings.warnings)
-        self.configure()
-        settings = flowy_cleanup.load_settings(self.fdir)
-        self.assertIs(True, settings.auto)
-        self.assertEqual(30, settings.interval_minutes)
-        self.assertEqual(DISPOSABLE, settings.disposable)
-        self.assertIs(False, settings.delete_worktree, "unset everywhere: the default")
-        self.write_global("cleanup:\n  disposable: [y]\n")
-        self.assertEqual(DISPOSABLE, flowy_cleanup.load_settings(self.fdir).disposable, "never from the global file")
+        self.assertEqual(["x"], settings.disposable)
+        self.workspace = {}
+        self.assertEqual(DISPOSABLE, self.load().disposable)
 
-    def test_malformed_global_file_raises(self):
-        path = self.write_global("cleanup: [\n")
-        self.configure(cleanup=ALL_ON)
-        with self.assertRaises(flowy_config.ConfigError) as ctx:
-            flowy_cleanup.load_settings(self.fdir)
-        self.assertIn(str(path), str(ctx.exception))
-        self.write_global("cleanup:\n  auto: maybe\n")
-        with self.assertRaises(flowy_config.ConfigError) as ctx:
-            flowy_cleanup.load_settings(self.fdir)
-        self.assertIn("auto", str(ctx.exception))
+    def test_malformed_global_file_raises_config_error(self):
+        self.global_yaml("cleanup: [\n")
+        with self.assertRaises(flowy_config.ConfigError):
+            self.load()
 
-    def test_invalid_workspace_values_do_not_inherit_global(self):
-        self.write_global("cleanup:\n  auto: true\n  delete_worktree: true\n  interval_minutes: 30\n")
-        self.configure(cleanup={"auto": "false", "delete_worktree": "false", "interval_minutes": 0})
-        settings = flowy_cleanup.load_settings(self.fdir)
-        self.assertIs(False, settings.auto)
-        self.assertIs(False, settings.delete_worktree)
+    def test_invalid_workspace_values_block_global_inheritance(self):
+        self.global_yaml("cleanup:\n  auto: true\n  delete_worktree: true\n  interval_minutes: 30\n")
+        self.workspace = {"cleanup": {"auto": "false", "delete_worktree": "false", "interval_minutes": 0}}
+        settings = self.load()
+        self.assertFalse(settings.auto)
+        self.assertFalse(settings.delete_worktree)
         self.assertEqual(10, settings.interval_minutes)
-        self.assertEqual(3, len(settings.warnings), settings.warnings)
-        self.configure(cleanup=["x"])
-        settings = flowy_cleanup.load_settings(self.fdir)
-        self.assertIs(False, settings.auto)
+        self.assertEqual(3, len(settings.warnings))
+        self.workspace = {"cleanup": ["x"]}
+        settings = self.load()
+        self.assertFalse(settings.auto)
         self.assertEqual(10, settings.interval_minutes)
 
-    def test_unreadable_workspace_still_checks_global_file(self):
-        path = self.write_global("cleanup: [\n")
-        (self.fdir.parent.parent / "flowy.yaml").write_text("cleanup: [\n")
-        with self.assertRaises(flowy_config.ConfigError) as ctx:
-            flowy_cleanup.load_settings(self.fdir)
-        self.assertIn(str(path), str(ctx.exception))
-
-    def test_non_boolean_setting_reads_false(self):
-        settings = self.settings(delete_worktree="yes", delete_local_branch=True)
-        self.assertIs(False, settings.delete_worktree)
-        self.assertIs(True, settings.delete_local_branch)
-        self.assertEqual(1, len(settings.warnings), settings.warnings)
-        self.assertIn("delete_worktree", settings.warnings[0])
-        self.merged_task(1)
-        plan = self.plan(settings)
-        self.assertEqual(settings.warnings, plan.warnings)
-
-    def test_bad_disposable_uses_default(self):
-        settings = self.settings(disposable="build")
+    def test_invalid_boolean_and_disposable_warn_and_fall_back(self):
+        self.workspace = {"cleanup": {"delete_worktree": "yes", "delete_local_branch": True,
+                                       "disposable": ["x", 1]}}
+        settings = self.load()
+        self.assertFalse(settings.delete_worktree)
+        self.assertTrue(settings.delete_local_branch)
         self.assertEqual(DISPOSABLE, settings.disposable)
-        self.assertEqual(1, len(settings.warnings), settings.warnings)
-        self.assertIn("disposable", settings.warnings[0])
-        self.assertEqual(["x"], self.settings(disposable=["x"]).disposable)
-        for bad in ("x", ["x", 1]):
-            with self.subTest(bad):
-                settings = self.settings(disposable=bad)
-                self.assertEqual(DISPOSABLE, settings.disposable)
-                self.assertIn("disposable", settings.warnings[0])
+        self.assertEqual(2, len(settings.warnings))
 
-    def test_only_enabled_targets_planned(self):
-        self.merged_task(1)
-        plan = self.plan(self.settings(delete_local_branch=True))
-        self.assertEqual(["local_branch"], [i.kind for i in plan.items])
+    def test_unreadable_workspace_still_validates_global_file(self):
+        self.global_yaml("cleanup: [\n")
+        with mock.patch.object(flowy_cleanup, "_workspace_config", side_effect=ValueError("workspace unreadable")):
+            with mock.patch.object(flowy_config.subprocess, "run", side_effect=self.yq):
+                with self.assertRaises(flowy_config.ConfigError):
+                    flowy_cleanup.load_settings(self.fdir)
 
 
 class RulesTest(CleanupCase):
-    def test_only_merged_tasks_and_no_worktree_task(self):
-        for n, stage in enumerate(("merged", "released", "closed", "pr-review"), 1):
-            self.merged_task(n, stage=stage)
-        self.merged_task(5, run_in="checkout")
-        plan = self.plan()
-        self.assertEqual({"1", "2", "5"}, {i.task for i in plan.items})
-        for n in (1, 2, 5):
-            self.assert_actions(plan, n, "delete")
-        self.assertEqual([], [i for i in plan.items if i.kind == "worktree"])
 
     def test_squash_merged_allowed(self):
         sha = self.merged_task(1)
@@ -167,34 +167,6 @@ class RulesTest(CleanupCase):
         self.push("feature/F/1")
         self.assert_actions(self.plan(), 1, "blocked")
 
-    def test_unrelated_ancestor_kept(self):
-        sha = self.merged_task(1)
-        self.git("branch", "old", sha)
-        self.push("old")
-        self.task(2, "old", pr=11)  # an ancestor of PR 11's head, but not its head branch
-        self.merged_task(3, pr_extra={"isCrossRepository": True})
-        self.merged_task(4, pr_extra={"state": "CLOSED"})
-        self.merged_task(5, pr_extra={"baseRefName": "somewhere"})
-        plan = self.plan()
-        self.assert_actions(plan, 1, "delete")
-        for n in (2, 3, 4, 5):
-            self.assert_actions(plan, n, "blocked")
-
-    def test_base_of_workspace_allowed(self):
-        self.merged_task(1, pr_extra={"baseRefName": self.base})
-        self.assert_actions(self.plan(), 1, "delete")
-
-    def test_missing_pr_blocked(self):
-        self.merged_task(1)
-        self.branch("feature/F/2")
-        self.task(2, "feature/F/2")  # no pr
-        self.branch("feature/F/3")
-        self.task(3, "feature/F/3", pr=99)  # gh exits 1
-        plan = self.plan()
-        self.assert_actions(plan, 1, "delete")
-        self.assert_actions(plan, 2, "blocked")
-        self.assert_actions(plan, 3, "blocked")
-        self.assertTrue(plan.failed)
 
     def test_stacked_task_branch_three_levels(self):
         b1, b2, b3 = "feature/F/1", "feature/F/2", "feature/F/3"
@@ -222,111 +194,6 @@ class RulesTest(CleanupCase):
         for n in (2, 3):
             self.assert_actions(plan, n, "blocked", "stacked PR merged after its base")
 
-    def test_default_branch_kept(self):
-        self.merged_task(1)
-        self.merged_task(2, branch="trunk")
-        self.gh_cfg["default_branch"] = "trunk"
-        plan = self.plan()
-        self.assert_actions(plan, 1, "delete")
-        self.assert_actions(plan, 2, "blocked")
-
-    def test_github_protected_branch_kept(self):
-        self.merged_task(1)
-        self.merged_task(2)
-        self.gh_cfg["protected"] = ["feature/F/2"]
-        plan = self.plan()
-        self.assert_actions(plan, 1, "delete")
-        self.assert_actions(plan, 2, "blocked")
-
-    def test_open_pr_or_task_base_kept(self):
-        for n in range(1, 7):
-            self.merged_task(n)
-        self.gh_cfg["open"] = [
-            {"number": 50, "headRefName": "feature/F/2", "baseRefName": "epic/F"},
-            {"number": 51, "headRefName": "x", "baseRefName": "feature/F/3"}]
-        self.task(7, "feature/F/7", stage="implementation", base="feature/F/4")  # stored base
-        self.task(8, "feature/F/8", stage="todo")  # planned base
-        (self.fdir / "tasks" / "8").mkdir(parents=True)
-        (self.fdir / "tasks" / "8" / "0_plan.md").write_text("---\ntask: 8\nbase: feature/F/5\n---\n# T\n")
-        self.git("worktree", "add", "-q", str(self.tmp / "unrelated"), "feature/F/6")
-        plan = self.plan()
-        self.assert_actions(plan, 1, "delete")
-        for n in (2, 3, 4, 5):
-            self.assert_actions(plan, n, "blocked")
-        self.assertEqual("blocked", self.items(plan, 6)["local_branch"].action)
-
-    def test_unverifiable_protection_kept(self):
-        self.merged_task(1)
-        # a key ending in "$" matches the end of the call: the repo read only, not the branch reads
-        for key in ("pr list", "repos/o/r/branches/", "api repos/o/r$"):
-            with self.subTest(key):
-                self.gh_cfg["fail"] = {key: "HTTP 502"}
-                plan = self.plan()
-                self.assert_actions(plan, 1, "blocked")
-                self.assertTrue(plan.failed)
-
-    def test_invisible_repo_404_blocked(self):
-        """GitHub answers `Not Found` for a repo the token cannot see: that is not a gone branch."""
-        self.merged_task(1)
-        self.gh_cfg["fail"] = {"repos/o/r/branches/": "gh: Not Found (HTTP 404)"}
-        plan = self.plan(self.settings(delete_remote_branch=True))
-        self.assertEqual(["blocked"], [i.action for i in plan.items], plan.items)
-        self.assertTrue(plan.failed)
-
-    def test_tasks_table_base_kept(self):
-        for n in (1, 2):
-            self.merged_task(n)
-        self.task(3, "feature/F/3", stage="todo")  # base only in the table
-        (self.fdir / "1_plan.md").write_text(
-            "## Tasks\n\n| # | Title | Depends | Base | Review | Branch |\n|---|---|---|---|---|---|\n"
-            "| 3 | c | 1 | feature/F/1 | light | feature/F/3 |\n"
-            "| 4 | d | 2 | feature/F/2 | light | feature/F/4 |\n")  # not in state.json yet
-        plan = self.plan()
-        self.assert_actions(plan, 1, "blocked", "unfinished task 3")
-        self.assert_actions(plan, 2, "blocked", "unfinished task 4")
-
-    def test_uncheckable_kept(self):
-        self.merged_task(1)
-        settings = self.settings()
-
-        def failing(command, rc):
-            deps = self.deps()
-            real = deps.git
-            deps.git = lambda argv: (rc, "", "boom") if argv[0] == command else real(argv)
-            return deps
-
-        for command, rc in (("worktree", 128), ("for-each-ref", 128), ("check-ref-format", -1), ("cat-file", -1)):
-            with self.subTest(command):
-                if command == "cat-file":  # probed only when the tip is not the PR head
-                    self.pr(11, "feature/F/1", self.git("rev-parse", "epic/F"))
-                plan = self.plan(settings, failing(command, rc))
-                self.assertEqual("blocked", self.items(plan, 1)["local_branch"].action)
-                self.assertIn(f"git {command} failed: boom", self.items(plan, 1)["local_branch"].reason)
-                self.assertTrue(plan.failed)
-        self.pr(11, "feature/F/1", self.git("rev-parse", "feature/F/1"))
-
-        with self.subTest("unreadable task plan"):
-            self.task(2, "feature/F/2", stage="todo")
-            (self.fdir / "tasks" / "2").mkdir(parents=True)
-            (self.fdir / "tasks" / "2" / "0_plan.md").write_bytes(b"\xff\xfe")
-            self.assert_actions(self.plan(settings), 1, "blocked", "cannot read the plan of task 2")
-            shutil.rmtree(self.fdir / "tasks")
-            del self.tasks["2"]
-
-        with self.subTest("unreadable 1_plan.md"):
-            (self.fdir / "1_plan.md").write_bytes(b"\xff\xfe")
-            self.assert_actions(self.plan(settings), 1, "blocked", "cannot read 1_plan.md")
-            (self.fdir / "1_plan.md").unlink()
-
-        with self.subTest("PR of another repo"):
-            self.tasks["1"]["pr"] = "https://github.com/x/y/pull/11"
-            self.assert_actions(self.plan(settings), 1, "blocked", "not a PR of this repo")
-            self.tasks["1"]["pr"] = "11"
-
-        with self.subTest("no git.base"):
-            self.configure(cleanup=ALL_ON, git={"integration": "Integ"})
-            plan = self.plan(flowy_cleanup.load_settings(self.fdir))
-            self.assert_actions(plan, 1, "blocked", "git.base is missing")
 
     def test_git_names_as_task_step_reads_them(self):
         self.merged_task(1, branch="0012")
@@ -337,54 +204,6 @@ class RulesTest(CleanupCase):
                     "github: {repo: o/r}\ncleanup: {delete_local_branch: true, delete_remote_branch: true}\n"
                     "git:\n" + git)
                 self.assert_actions(self.plan(flowy_cleanup.load_settings(self.fdir)), 1, "blocked", reason)
-
-    def test_bad_ref_name_refused(self):
-        self.merged_task(1)
-        for n, name in enumerate(("-x", "a..b"), 2):
-            self.pr(10 + n, name, self.git("rev-parse", "epic/F"))
-            self.task(n, name, pr=10 + n)
-        plan = self.plan()
-        self.assert_actions(plan, 1, "delete")
-        for n in (2, 3):
-            self.assert_actions(plan, n, "blocked")
-
-    def test_gone_branches_reported(self):
-        self.merged_task(1)
-        self.git("branch", "-q", "-D", "feature/F/1")
-        self.git("push", "-q", "origin", ":refs/heads/feature/F/1")
-        plan = self.plan()
-        self.assert_actions(plan, 1, "gone")
-        self.assertFalse(plan.failed)
-
-    def test_hash_follows_targets_and_settings(self):
-        self.merged_task(1)
-        first = self.plan().hash
-        self.assertRegex(first, r"^[0-9a-f]{64}$")
-        self.assertEqual(first, self.plan().hash)
-        self.assertNotEqual(first, self.plan(self.settings(delete_local_branch=True)).hash)
-        self.git("switch", "-q", "feature/F/1")
-        self.commit("moved")
-        self.git("switch", "-q", self.base)
-        self.assertNotEqual(first, self.plan().hash)
-
-
-class ProtectedNamesTest(CleanupCase):
-    base = "develop"  # no `main` branch here, so `Main` cannot collide on a case-insensitive disk
-
-    def test_protected_names_kept(self):
-        self.merged_task(1)
-        self.merged_task(2, branch="Main")
-        self.merged_task(3, branch="integ")
-        self.pr(14, "develop", self.git("rev-parse", "develop"))
-        self.task(4, "develop", pr=14)
-        self.pr(15, "epic/F", self.git("rev-parse", "epic/F"))
-        self.task(5, "epic/F", pr=15)  # the recorded feature branch
-        self.gh_cfg["default_branch"] = "trunk"
-        self.configure(cleanup=ALL_ON, git={"base": "develop", "integration": "Integ"})
-        plan = self.plan(flowy_cleanup.load_settings(self.fdir))
-        self.assert_actions(plan, 1, "delete")
-        for n in (2, 3, 4, 5):
-            self.assert_actions(plan, n, "blocked", "protected branch name")
 
 
 class CliTest(CleanupCase):

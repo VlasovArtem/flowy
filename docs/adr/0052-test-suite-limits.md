@@ -20,3 +20,6 @@ We will shard the slow files with `SHARDS`. The default run is budgeted by total
 - Good: CI covers all files again; planners see the cost of a test.
 - Bad / cost: an override list can grow; the 12/2 defaults may need tuning.
 - Follow-ups: `docs/config.md` documents both keys.
+
+## Amendment (2026-12-26, feature 681)
+The board is not the core of the application. The expensive board UI files (`ALL_ONLY` in `tests/run-parallel`) are left out of `--suite integration`, so PR runs skip them. `--all`, run by the scheduled and manual `all-tests` job, and naming a file still run them. A board change is checked by naming its files or running `--all`; a regression is otherwise found only after the merge.

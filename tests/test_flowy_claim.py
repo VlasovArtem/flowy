@@ -89,7 +89,7 @@ class ClaimTest(unittest.TestCase):
         self.cwd.mkdir()
         self.env = {k: v for k, v in os.environ.items()
                     if k not in ("FLOWY_WS", "FLOWY_RESULT", "AGTERM_ENABLED", "AGTERM_SOCKET")}
-        self.env.update(FLOWY_NOTIFY="off", FLOWY_STATE_LOCK_TIMEOUT="30")
+        self.env.update(FLOWY_NOTIFY="off", FLOWY_STATE_LOCK_TIMEOUT="30", FLOWY_CONFIG_PROCESS="1")  # its `flowy` is a fake
         self.script = str(self.root / "bin" / "flowy-state")
         self.config(runner="tick", cap=2)
         self.dir = self.feature(tasks={})
@@ -130,8 +130,9 @@ class ClaimTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, f"{args}: {r.stderr}")
         return r.stdout
 
-    def inproc(self, *args, runner="tick", cap=2):
-        """main() in this process with config faked: (exit code, stdout, stderr, number of state writes)."""
+    def inproc(self, *args, runner="tick", cap=2, now=None):
+        """main() in this process with config faked: (exit code, stdout, stderr, number of state writes).
+        `now` fixes the script's clock, so a test sees a rewritten timestamp without sleeping."""
         mod = load_state_script()
         writes = []
         real = mod.write_state
@@ -146,6 +147,7 @@ class ClaimTest(unittest.TestCase):
                 mock.patch.object(mod, "write_state", spy), \
                 mock.patch.object(mod.flowy_schedule_inputs, "runner", return_value=runner), \
                 mock.patch.object(mod.flowy_schedule_inputs, "cap", return_value=cap), \
+                mock.patch.object(mod, "now", **({"return_value": now} if now else {"wraps": mod.now})), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
                 mod.main()
@@ -164,8 +166,15 @@ class ClaimTest(unittest.TestCase):
         log = self.root / "calls.log"
         return log.read_text().splitlines() if log.exists() else []
 
+    def fast(self, *args, **kw):
+        """A command that only reads the state and a faked config, run in this process (no CLI start-up): stdout.
+        The CLI wiring, the lock, the environment and the exit codes stay with `ok` and `cs` (ADR 0025)."""
+        code, out, err, _ = self.inproc(*args, **kw)
+        self.assertEqual(code, 0, f"{args}: {err}")
+        return out
+
     def request(self, kind, payload, **kw):
-        return self.ok("request", kind, json.dumps(payload), **kw).strip()
+        return self.fast("request", kind, json.dumps(payload), **kw).strip()
 
     # tests
 
@@ -187,7 +196,7 @@ class ClaimTest(unittest.TestCase):
     def test_claim_moves_feature_to_in_progress_on_a_request(self):
         self.put(stage="planning", tasks={"1": todo()}, requests=[
             {"id": "r1", "kind": "start-task", "payload": {"task": 1}, "status": "open"}])
-        picks = json.loads(self.ok("claim-next"))
+        picks = json.loads(self.fast("claim-next"))
         self.assertEqual([(p["task"], p["request"]) for p in picks], [(1, "r1")])
         st = self.state()
         self.assertEqual(st["stage"], "in-progress")
@@ -219,7 +228,7 @@ class ClaimTest(unittest.TestCase):
                               "note": "PR #7 closed unmerged"}})
         self.assertEqual(self.request("retry", {"task": 1}), "r1")
         self.assertEqual(self.request("retry", {"task": 2}), "r2")
-        self.assertEqual(json.loads(self.ok("claim-next")), [])
+        self.assertEqual(json.loads(self.fast("claim-next")), [])
         st = self.state()
         reqs = {r["id"]: r for r in st["requests"]}
         self.assertEqual(reqs["r1"]["status"], "done")
@@ -270,10 +279,9 @@ class ClaimTest(unittest.TestCase):
     def test_open_claim_keeps_its_request(self):
         self.put(tasks={"1": todo()}, requests=[
             {"id": "r1", "kind": "start-task", "payload": {"task": 1}, "status": "open"}])
-        first = json.loads(self.ok("claim-next"))
+        first = json.loads(self.fast("claim-next"))
         started = self.state()["tasks"]["1"]["run"]["started"]
-        time.sleep(1.1)
-        second = json.loads(self.ok("claim-next"))
+        second = json.loads(self.fast("claim-next", now="2099-01-01T00:00:00"))
         self.assertEqual(first, second)
         self.assertEqual([(p["task"], p["request"], p["attempt"]) for p in second], [(1, "r1", 1)])
         st = self.state()
@@ -299,15 +307,15 @@ class ClaimTest(unittest.TestCase):
 
     def test_claim_refuse_cuts_the_reason_and_needs_a_claim(self):
         self.put(tasks={"1": todo(), "2": todo()})
-        json.loads(self.ok("claim-next"))
-        self.ok("claim-refuse", "1", "x" * 5000)
+        json.loads(self.fast("claim-next"))
+        self.fast("claim-refuse", "1", "x" * 5000)
         self.assertLessEqual(len(self.state()["tasks"]["1"]["run"]["refused"]), 2000)
         self.put(tasks={"1": todo(), "2": todo()})
         before = self.raw()
         for args in (("claim-refuse", "2", "why"), ("claim-refuse", "9", "why")):
             with self.subTest(args=args):
-                r = self.cs(*args)
-                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                code, out, err, writes = self.inproc(*args)
+                self.assertEqual((code, writes), (1, 0), out + err)
                 self.assertEqual(self.raw(), before)
 
     def test_dry_run_writes_nothing(self):
@@ -315,7 +323,7 @@ class ClaimTest(unittest.TestCase):
         self.put(tasks={"1": todo(), "2": {"stage": "implementation", "runner": "tick", "attempt": 1, "flow": flow}},
                  requests=[{"id": "r1", "kind": "start-task", "payload": {"task": 2}, "status": "open"}])
         before = self.raw()
-        out = json.loads(self.ok("claim-next", "--dry-run"))
+        out = json.loads(self.fast("claim-next", "--dry-run"))
         self.assertIsInstance(out, dict)
         self.assertEqual([p["task"] for p in out["picks"]], [1])
         self.assertEqual(out["requests"], [{"request": "r1", "do": "close"}])
@@ -377,15 +385,14 @@ class ClaimTest(unittest.TestCase):
 
     def test_graph_dependencies(self):
         self.put(tasks={"1": todo(), "2": todo(depends=[1]), "3": todo(), "4": todo()})
-        self.config(runner="tick", cap=4)
-        picks = json.loads(self.ok("claim-next"))
+        picks = json.loads(self.fast("claim-next", cap=4))
         self.assertEqual([p["task"] for p in picks], [1, 3, 4])  # 2 waits for 1
         (self.dir / "1_plan.md").write_text("# P\n\n## Tasks\n| # | Title | Depends | Base | Review | Branch |\n"
                                            "|---|---|---|---|---|---|\n| 1 | a | - | m | s | b1 |\n"
                                            "| 2 | b | - | m | s | b2 |\n| 3 | c | 4 | m | s | b3 |\n"
                                            "| 4 | d | - | m | s | b4 |\n")
         self.put(tasks={"3": todo(), "4": todo()})  # 3 depends on 4 from the plan; the plan order is 3, 4
-        dry = json.loads(self.ok("claim-next", "--dry-run"))
+        dry = json.loads(self.fast("claim-next", "--dry-run", cap=4))
         self.assertEqual([p["task"] for p in dry["picks"]], [4])
 
     def test_graph_read_under_the_lock(self):
@@ -415,13 +422,13 @@ class ClaimTest(unittest.TestCase):
 
     def test_non_canonical_task_key(self):
         self.put(tasks={"01": todo(runner="tick"), "2": todo()})
-        picks = json.loads(self.ok("claim-next"))
+        picks = json.loads(self.fast("claim-next"))
         self.assertEqual([p["task"] for p in picks], [2])
-        self.assertEqual(json.loads(self.ok("claim-next", "--dry-run"))["picks"], picks)
+        self.assertEqual(json.loads(self.fast("claim-next", "--dry-run"))["picks"], picks)
 
     def test_flow_continue_closes_requests_in_one_write(self):
         self.put(tasks={"1": todo()})
-        self.ok("flow-start", "1", "--config", json.dumps(CONFIG))
+        self.fast("flow-start", "1", "--config", json.dumps(CONFIG))
         st = self.state()
         flow = st["tasks"]["1"]["flow"]
         before = {k: v for k, v in flow.items() if k not in ("config", "last", "before")}
@@ -527,7 +534,7 @@ class ClaimTest(unittest.TestCase):
         self.assertEqual(reqs[0]["payload"], {"task": 1, "seen": {"attempt": 1, "stopped": False}})
         self.assertEqual(reqs[1]["payload"], {"task": 2, "seen": {"attempt": 2, "stopped": False}})
         self.assertEqual(reqs[2]["payload"], {"title": "t", "what": "w", "depends_on": [1]})
-        self.ok("request-done", "r1")
+        self.fast("request-done", "r1")
         self.assertEqual([r["status"] for r in self.state()["requests"]], ["done", "open", "open"])
         self.assertEqual(self.state()["tasks"]["1"].get("run"), None)
 
