@@ -15,27 +15,42 @@ reports through the inbox). Tests pass a fake runner.
   stop      start `flowy-exec stop <feature dir> <task> <action>`.
   outcome   write outcome/<input>.json by rename; the same content twice is fine.
   notify    the need is already in state.json: one line in the log. The message to the developer is task 8.
-  poll-pr, cleanup   not implemented yet (tasks 7, 8 and 10): one line in the log, then done. They never raise and
-            never block; the commands are dropped from the outbox, so nothing happens until those tasks exist.
+  poll-pr   start `python -I flowy_commands.py poll-pr <feature dir> <task> <pr>` and forget it. The helper runs
+            `gh` with a time limit and writes one `pr-state` input; on any failure it writes nothing, logs one line and
+            exits 1, and the next poll retries (docs/coordinator.md section 4).
+  feature-pr   the same for `flowy_commands.py feature-pr <feature dir>`, which runs bin/flowy-feature-pr.
+  cleanup   not implemented yet (tasks 8 and 10): one line in the log, then done. It never raises and never
+            blocks; the command is dropped from the outbox, so nothing happens until that task exists.
 
 An unknown command type is logged and dropped as well. A command that raises is logged and counts as run. Standard library only."""
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
 import os
 import pathlib
 import re
+import signal
 import subprocess
 import sys
 import time
 
-import flowy_events
-import flowy_inbox
-import flowy_store
-
 BIN = pathlib.Path(__file__).resolve().parent
+if str(BIN) not in sys.path:  # `python -I flowy_commands.py ...` (the background helpers) has no script folder on it
+    sys.path.insert(0, str(BIN))
+
+import flowy_events  # noqa: E402
+import flowy_inbox  # noqa: E402
+import flowy_store  # noqa: E402
+
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")  # the names flowy-exec accepts for a task and an action
 EXEC = BIN / "flowy-exec"
+
+
+def helper_of(argv):
+    """`poll-pr` or `feature-pr` when argv starts a helper of this file (`python -I flowy_commands.py <name> ...`)."""
+    argv = [str(a) for a in argv]
+    return argv[3] if len(argv) > 3 and argv[2].endswith("flowy_commands.py") else None
 
 
 class Runner:
@@ -43,6 +58,7 @@ class Runner:
 
     def __init__(self):
         self.children = []
+        self.helpers = []  # (Popen, helper name) of the processes of flowy_commands.py
 
     def start(self, argv, cwd=None, log=None):
         """Start `argv` in its own session, stdin closed, output appended to `log`. Returns the pid."""
@@ -54,10 +70,18 @@ class Runner:
             if log:
                 out.close()
         self.children.append(child)
+        if helper_of(argv):
+            self.helpers.append((child, helper_of(argv)))
         return child.pid
 
     def reap(self):
         self.children = [c for c in self.children if c.poll() is None]
+        self.helpers = [(c, name) for c, name in self.helpers if c.poll() is None]
+
+    def in_flight(self, name=None):
+        """How many background helpers (`poll-pr`, `feature-pr`; just `name` when given) have not exited yet. The
+        loop stays busy while one runs: its result arrives through the inbox (bounded by the gh time limits)."""
+        return sum(1 for c, helper in self.helpers if name in (None, helper) and c.poll() is None)
 
 
 def now_iso():
@@ -245,6 +269,282 @@ def notify(cmd, ctx, state):
     ctx.log(f"notify {need.get('id')}: {need.get('text')}")
 
 
+class PollError(Exception):
+    """A gh read or the feature PR run failed: nothing is written, the next poll retries."""
+
+
+# --- the PR state (pure): gh JSON -> observation -> input
+
+PR_STATES = {"OPEN": "open", "MERGED": "merged", "CLOSED": "closed"}
+OK_CONCLUSIONS = ("SUCCESS", "NEUTRAL", "SKIPPED")
+RUN_RE = re.compile(r"/actions/runs/([0-9]+)")
+PR_URL_RE = re.compile(r"https://([^/\s]+)/([^/\s]+)/([^/\s]+)/pull/([0-9]+)")
+VIEW_FIELDS = "state,mergedAt,headRefOid,updatedAt,url,statusCheckRollup"
+THREADS_QUERY = ("query($o:String!,$n:String!,$p:Int!,$c:String){repository(owner:$o,name:$n){pullRequest(number:$p){"
+                 "reviewThreads(first:100,after:$c){pageInfo{hasNextPage endCursor} nodes{isResolved}}}}}")
+
+
+def ci_of(rollup):
+    """(ci, run) of a `statusCheckRollup`: ci is pending, passed, failed or none (any pending check wins, then any
+    check that did not succeed); run names the latest check run (its Actions run id and start time), so a rerun on
+    the same head is a different observation."""
+    if not isinstance(rollup, list) or not all(isinstance(c, dict) for c in rollup):
+        raise PollError("statusCheckRollup is not a list of checks")
+    if not rollup:
+        return "none", ""
+    pending = failed = False
+    latest = None
+    for check in rollup:
+        if check.get("__typename") == "StatusContext" or "context" in check:
+            state = check.get("state")
+            pending |= state in ("PENDING", "EXPECTED")
+            failed |= state not in ("PENDING", "EXPECTED", "SUCCESS")
+            continue
+        if check.get("status") != "COMPLETED":
+            pending = True
+        elif check.get("conclusion") not in OK_CONCLUSIONS:
+            failed = True
+        if latest is None or str(check.get("startedAt") or "") >= str(latest.get("startedAt") or ""):
+            latest = check
+    run = ""
+    if latest is not None:
+        found = RUN_RE.search(str(latest.get("detailsUrl") or ""))
+        run = f"{found.group(1) if found else latest.get('name')}@{latest.get('startedAt')}"
+    return ("pending" if pending else "failed" if failed else "passed"), run
+
+
+def observe(view, unresolved):
+    """What one `gh pr view --json` answer says: {state, head, ci, unresolved} (the input's data, without `pr`) plus
+    `updated` and `run`, which only go into the id."""
+    if not isinstance(view, dict):
+        raise PollError("gh pr view did not answer with an object")
+    state = "merged" if view.get("mergedAt") or view.get("state") == "MERGED" else PR_STATES.get(view.get("state"))
+    head = view.get("headRefOid")
+    if state is None or not (isinstance(head, str) and head):
+        raise PollError("gh pr view: no usable state or head")
+    ci, run = ci_of(view.get("statusCheckRollup", []))
+    return {"state": state, "head": head, "ci": ci, "unresolved": unresolved,
+            "updated": str(view.get("updatedAt") or ""), "run": run}
+
+
+def obs_id(task, pr, obs):
+    """`pr-<task>-<pr>-<obs>` of docs/coordinator.md section 2."""
+    parts = [obs["head"], obs["state"], obs["ci"], obs["unresolved"], obs["updated"], obs["run"]]
+    digest = hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode()).hexdigest()[:16]
+    return f"pr-{task}-{pr}-{digest}"
+
+
+def pr_input(feature, task, attempt, pr, obs, ts):
+    data = {"pr": pr, **{k: obs[k] for k in ("state", "head", "ci", "unresolved")}}
+    return {"v": flowy_inbox.VERSION, "id": obs_id(task, pr, obs), "type": "pr-state", "feature": feature,
+            "task": str(task), "attempt": attempt, "ts": ts, "data": data}
+
+
+MAX_PAGES = 10
+
+
+def threads_page(answer):
+    """(unresolved count of this page, the cursor of the next page or None) of an answer to THREADS_QUERY."""
+    try:
+        if answer.get("errors"):
+            raise PollError("graphql: " + flowy_events.one_line(answer["errors"]))
+        box = answer["data"]["repository"]["pullRequest"]["reviewThreads"]
+        count = sum(1 for t in box["nodes"] if not t["isResolved"])
+        more, cursor = box["pageInfo"]["hasNextPage"], box["pageInfo"].get("endCursor")
+    except (KeyError, TypeError, AttributeError):
+        raise PollError("graphql: the review threads are not in the answer") from None
+    if more and not (isinstance(cursor, str) and cursor):
+        raise PollError("graphql: a next page without a cursor")
+    return count, (cursor if more else None)
+
+
+def count_unresolved(fetch, max_pages=MAX_PAGES):
+    """The unresolved review threads over the pages: `fetch(cursor)` returns the answer for the page after `cursor`
+    (None for the first). More than `max_pages` pages is a failure, not a guess."""
+    total, cursor = 0, None
+    for _ in range(max_pages):
+        count, cursor = threads_page(fetch(cursor))
+        total += count
+        if cursor is None:
+            return total
+    raise PollError(f"more than {max_pages} pages of review threads")
+
+
+# --- the background actions (they run in their own process, `python -I flowy_commands.py <name> ...`)
+
+def gh_timeout():
+    try:
+        value = float(os.environ.get("FLOWY_GH_TIMEOUT", "20"))
+    except ValueError:
+        return 20.0
+    return value if 0 < value < float("inf") else 20.0
+
+
+def make_gh(fdir):
+    """The real gh runner: (args, cwd, timeout) -> (code, stdout, stderr), through the shared runner of
+    flowy_github (the credential of the feature's workspace)."""
+    def gh(args, cwd, timeout):
+        import flowy_github  # only in the helper process
+        try:
+            r = flowy_github.run_gh(args, cwd=cwd, feature_dir=str(fdir), allow_standalone=True, timeout=timeout)
+        except flowy_github.GitHubTimeout:
+            raise subprocess.TimeoutExpired("gh", timeout) from None
+        except flowy_github.GitHubError as exc:
+            raise PollError(f"gh: {flowy_events.one_line(exc)}") from None
+        return r.returncode, r.stdout, r.stderr
+    return gh
+
+
+def ask(gh, args, cwd, timeout, what):
+    try:
+        code, out, err = gh(args, cwd, timeout)
+    except subprocess.TimeoutExpired:
+        raise PollError(f"{what}: timed out after {timeout:g}s") from None
+    except OSError as exc:
+        raise PollError(f"{what}: cannot run gh: {exc}") from None
+    if code != 0:
+        raise PollError(f"{what}: " + (flowy_events.one_line((err or "").strip().splitlines()[:1]) or f"exit {code}"))
+    try:
+        return json.loads(out)
+    except ValueError:
+        raise PollError(f"{what}: the answer is not JSON") from None
+
+
+def poll(fdir, n, pr, gh, now=None):
+    """Read the pull request with gh and write one `pr-state` input. Returns the input id. Raises PollError, and
+    writes nothing, when gh fails, times out or answers with something that is not understood; the state file is
+    only read."""
+    fdir = pathlib.Path(fdir)
+    try:
+        state = json.loads((fdir / "state.json").read_text(encoding="utf-8"))
+        task = state["tasks"][str(n)]
+        attempt = task.get("attempt", 0)
+        repo = state.get("repo")
+        if not (isinstance(task, dict) and type(attempt) is int and attempt >= 0):
+            raise ValueError("bad task")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise PollError(f"task {n} is not in state.json") from None
+    if not (isinstance(repo, str) and os.path.isdir(repo)):
+        raise PollError(f"repo {repo!r} is not an existing directory")
+    timeout = gh_timeout()
+    view = ask(gh, ["pr", "view", str(pr), "--json", VIEW_FIELDS], repo, timeout, f"gh pr view {pr}")
+    unresolved = 0
+    if isinstance(view, dict) and view.get("state") == "OPEN" and not view.get("mergedAt"):
+        found = PR_URL_RE.fullmatch(str(view.get("url") or ""))
+        if not found:
+            raise PollError(f"gh pr view {pr}: no url")
+        host, owner, name, number = found.groups()
+        def page(cursor):
+            args = ["api", "graphql", "--hostname", host, "-f", f"query={THREADS_QUERY}", "-f", f"o={owner}",
+                    "-f", f"n={name}", "-F", f"p={number}"] + (["-f", f"c={cursor}"] if cursor else [])
+            return ask(gh, args, repo, timeout, f"gh api graphql {pr}")
+        unresolved = count_unresolved(page)
+    event = pr_input(state.get("feature") or fdir.name, str(n), attempt, int(pr), observe(view, unresolved),
+                     now or now_iso())
+    inbox = fdir / "inbox"
+    try:
+        flowy_inbox.write(inbox, event)
+    except (flowy_inbox.InboxError, OSError) as exc:
+        # the same observation waits in the inbox already (the same id): nothing to add
+        if not (inbox.is_dir() and any(flowy_inbox.id_of(f) == event["id"] for f in os.listdir(inbox))):
+            raise PollError(f"cannot write the input: {exc}") from None
+    return event["id"]
+
+
+def run_group(argv, timeout):
+    """(code, stdout, stderr) of argv, in its own process group that is killed on a timeout (gh holds the pipes)."""
+    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          start_new_session=True) as p:
+        try:
+            out, err = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.communicate()
+            raise
+        return p.returncode, out, err
+
+
+def feature_pr(fdir, run=None):
+    """Run bin/flowy-feature-pr for the feature when the tasks call for it (flowy_feature_pr_state.needs_run).
+    Returns its last output line; raises PollError on a failure or a timeout. The script is the one that
+    `flowy-state sync` runs; this helper only adds the process, the time limit and the log line."""
+    import flowy_feature_pr_state
+    fdir = pathlib.Path(fdir)
+    try:
+        state = json.loads((fdir / "state.json").read_text(encoding="utf-8"))
+        wanted = flowy_feature_pr_state.needs_run(state)
+    except (OSError, ValueError, AttributeError, TypeError):
+        raise PollError("state.json cannot be read") from None
+    if not wanted:
+        return "skip: the feature PR has nothing to do"
+    try:
+        timeout = float(os.environ.get("FLOWY_FEATURE_PR_TIMEOUT", "120"))
+    except ValueError:
+        timeout = 120.0
+    try:
+        code, out, err = (run or run_group)([sys.executable, str(BIN / "flowy-feature-pr"), str(fdir)], timeout)
+    except subprocess.TimeoutExpired:
+        raise PollError(f"flowy-feature-pr timed out after {timeout:g}s") from None
+    except OSError as exc:
+        raise PollError(f"flowy-feature-pr cannot run: {exc}") from None
+    lines = [line for line in (out or "").splitlines() if line.strip()]
+    if code != 0:
+        failed = [line for line in lines if line.startswith("FEATURE-PR-FAILED")]
+        last = (err or "").strip().splitlines()[-1:] or [f"exit {code}"]
+        raise PollError(failed[0] if failed else last[0])
+    return lines[-1] if lines else "FEATURE-PR-OK"
+
+
+def main(argv):
+    """`poll-pr <feature dir> <task> <pr>` or `feature-pr <feature dir>`. Exit 0 done, 1 failed (one line on stderr;
+    the state is unchanged and the next poll retries), 2 bad arguments."""
+    try:
+        if len(argv) == 4 and argv[0] == "poll-pr" and NAME_RE.fullmatch(argv[2]) and argv[3].isdigit():
+            what = poll(argv[1], argv[2], int(argv[3]), make_gh(argv[1]))
+        elif len(argv) == 2 and argv[0] == "feature-pr":
+            what = feature_pr(argv[1])
+        else:
+            print("usage: flowy_commands.py poll-pr <feature dir> <task> <pr> | feature-pr <feature dir>",
+                  file=sys.stderr)
+            return 2
+    except PollError as exc:
+        print(f"{now_iso()} {argv[0]}: {flowy_events.one_line(exc)}", file=sys.stderr)
+        return 1
+    print(f"{now_iso()} {argv[0]}: {what}")
+    return 0
+
+
+def start_helper(ctx, log, *args):
+    log.parent.mkdir(parents=True, exist_ok=True)
+    ctx.runner.start([sys.executable, "-I", BIN / "flowy_commands.py", *args], cwd=str(ctx.fdir), log=str(log))
+
+
+def poll_pr(cmd, ctx, state):
+    n, pr = str(cmd.get("task")), cmd.get("pr")
+    if not (NAME_RE.fullmatch(n) and type(pr) is int and pr > 0):
+        ctx.log(f"poll-pr {cmd.get('id')}: needs a valid task and a pr number, skipped")
+        return
+    try:
+        start_helper(ctx, run_dir(ctx, n) / "poll.log", "poll-pr", str(ctx.fdir), n, str(pr))
+    except OSError as exc:
+        ctx.log(f"poll-pr {cmd.get('id')}: cannot start the helper: {exc}")
+
+
+def in_flight(ctx, name):
+    count = getattr(ctx.runner, "in_flight", None)
+    return count(name) if callable(count) else 0
+
+
+def feature_pr_command(cmd, ctx, state):
+    if in_flight(ctx, "feature-pr"):  # one at a time; a later sync or restart asks again
+        ctx.log(f"feature-pr {cmd.get('id')}: a previous helper still runs, skipped")
+        return
+    try:
+        start_helper(ctx, ctx.fdir / "feature-pr.log", "feature-pr", str(ctx.fdir))
+    except OSError as exc:
+        ctx.log(f"feature-pr {cmd.get('id')}: cannot start the helper: {exc}")
+
+
 def not_yet(what):
     def handler(cmd, ctx, state):
         ctx.log(f"{what} {cmd.get('id')}: not implemented yet, dropped")
@@ -252,7 +552,7 @@ def not_yet(what):
 
 
 HANDLERS = {"launch": launch, "stop": stop, "outcome": outcome, "notify": notify,
-            "poll-pr": not_yet("poll-pr"), "cleanup": not_yet("cleanup")}
+            "poll-pr": poll_pr, "feature-pr": feature_pr_command, "cleanup": not_yet("cleanup")}
 
 
 def run(cmd, ctx, state):
@@ -274,3 +574,7 @@ def run_all(commands, ctx, state):
     for cmd in commands:
         run(cmd, ctx, state)
     return [c["id"] for c in commands if isinstance(c, dict) and "id" in c]
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

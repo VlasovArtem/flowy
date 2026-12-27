@@ -152,7 +152,7 @@ class Loop:
             state = self.load()
             seen = set((state.get("coordinator") or {}).get("seen") or [])
             due = flowy_step.due_inputs(state, self.clock())
-            if not busy(state, {e["data"]["timer"] for e in due if e["id"] in self.refused}):
+            if not busy(state, {e["data"]["timer"] for e in due if e["id"] in self.refused}) and not self.helpers():
                 return
             wrote = False
             for event in due:
@@ -167,6 +167,13 @@ class Loop:
                 continue
             self.sleep(self.poll)
             self.ctx.runner.reap()
+
+    def helpers(self):
+        """Background helpers (`poll-pr`, `feature-pr`) that have not exited: their result comes through the inbox, so
+        the loop stays and reads it (bounded by their gh time limits). After the last one exits, the loop reads the
+        inbox once more before it can release the lock."""
+        count = getattr(self.ctx.runner, "in_flight", None)
+        return count() if callable(count) else 0
 
     def turn(self):
         """One input: step, save, delete, run the commands. False when the inbox is empty."""

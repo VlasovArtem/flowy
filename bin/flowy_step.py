@@ -54,6 +54,7 @@ import re
 from copy import deepcopy
 from datetime import datetime, timedelta
 
+import flowy_feature_pr_state
 import flowy_flow
 import flowy_schedule
 
@@ -505,12 +506,38 @@ def _op_release(run, data):
     run.state["stage"] = "released"
 
 
+def _feature_pr_wanted(state):
+    """The feature PR has work to do. A state the rule cannot read (a task issue that is not a number) is no work."""
+    try:
+        return bool(flowy_feature_pr_state.needs_run(state))
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+def _feature_pr(run, n=None):
+    """The feature PR opens or changes: a background command. The helper checks again, so a repeat is harmless."""
+    if _feature_pr_wanted(run.state):
+        run.command("feature-pr", n if n is not None else _feature_pr_task(run.state))
+
+
+def _feature_pr_task(state):
+    tasks = state.get("tasks") or {}
+    shipped = [n for n in _numbers(tasks) if isinstance(tasks[n], dict) and tasks[n].get("stage") in ("merged", "released")]
+    return (shipped or _numbers(tasks) or [""])[0]
+
+
+def _pollable(task):
+    """A task whose pull request can still change: it has one and has not ended."""
+    return bool(task.get("pr")) and task.get("stage") not in TERMINAL
+
+
 def _op_sync(run, data):
     """The merged pull requests come back as `pr-state` inputs: poll the ones that are still open."""
     for n in _numbers(run.state.get("tasks") or {}):
         task = run.task(n)
-        if task.get("pr") and task.get("stage") not in TERMINAL:
+        if _pollable(task):
             run.command("poll-pr", n, pr=task["pr"])
+    _feature_pr(run)  # a failed or timed out update is tried again
 
 
 def _op_feature(run, data):
@@ -634,6 +661,7 @@ def _on_pr_state(run):
     if obs["state"] == "merged":
         _end_flow(run, n, task)
         task["stage"] = "merged"
+        _feature_pr(run, n)
     elif obs["state"] == "closed":  # the note that `flowy-state sync` writes and the scheduler refuses
         _end_flow(run, n, task)
         task.update(stage="failed", note=f"PR #{data['pr']} closed unmerged")
@@ -973,6 +1001,12 @@ def recover(state, facts, now):
         elif row.get("cleanup") and _text(n):
             commands.append({"id": _short("recover-", action) + ".c0", "type": "cleanup", "task": n,
                              "what": "session"})
+    for n in _numbers(state.get("tasks") or {}):  # a restart reads the pull requests again (no state-change comes)
+        task = state["tasks"][n]
+        if isinstance(task, dict) and _pollable(task):
+            commands.append({"id": f"recover-poll-{n}-{task['pr']}", "type": "poll-pr", "task": n, "pr": task["pr"]})
+    if _feature_pr_wanted(state):
+        commands.append({"id": "recover-feature-pr", "type": "feature-pr", "task": _feature_pr_task(state)})
     seen = set()
     commands = [c for c in commands if c["id"] not in seen and not seen.add(c["id"])]
     _outbox_add(state, commands)

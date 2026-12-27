@@ -111,6 +111,39 @@ class World:
         flowy_inbox.write(self.fdir / "inbox", event)
 
 
+class PollWorld(World):
+    """A world whose background helpers answer late: a poll-pr helper writes its pr-state input after `delay` reaps
+    (the loop reaps once per sleep), and counts as in flight until then, like the real runner."""
+
+    def __init__(self, fdir, observations, delay=2, silent=()):
+        super().__init__(fdir, silent)
+        self.observations, self.delay, self.helpers, self.late = observations, delay, [], []
+
+    def start(self, argv, cwd=None, log=None):
+        name = flowy_commands.helper_of(argv)
+        if name is None:
+            return super().start(argv, cwd, log)
+        self.started.append([str(a) for a in argv])
+        if name == "poll-pr":
+            self.helpers.append([self.delay, str(argv[5])])
+
+    def in_flight(self, name=None):
+        return len([h for h in self.helpers if name in (None, "poll-pr")])
+
+    def reap(self):
+        for helper in list(self.helpers):
+            helper[0] -= 1
+            if helper[0] <= 0:
+                self.helpers.remove(helper)
+                n = helper[1]
+                task = flowy_store.load(self.fdir)["tasks"][n]
+                obs = self.observations.pop(n, None)
+                if obs is not None:
+                    flowy_inbox.write(self.fdir / "inbox", flowy_commands.pr_input(
+                        "f", n, task["attempt"], task["pr"], obs, "2026-12-27T14:00:00"))
+                    self.late.append(n)
+
+
 class Rig:
     def __init__(self, parent, name="r", tasks=(1,), silent=(), config=SMALL):
         self.fdir = pathlib.Path(parent) / name / "f"
@@ -333,6 +366,45 @@ class LoopLockTest(LoopCase):
         self.assertEqual(rig.loop(hook=hook).run(), 0)
         self.assertEqual([p.name.split("-", 1)[1] for p in rig.inbox()], ["sc-late.json"])  # left to the new holder
         self.assertNotIn("sc-late", rig.state()["coordinator"]["seen"])
+
+
+def waiting_feature():
+    """Task 1 waits in PR review (its flow is done, PR 7); task 2 depends on it."""
+    flow = {"feature": "f", "task": "1", "attempt": 1, "step": "done", "open": [], "count": 1, "pr": 7,
+            "config": SMALL}
+    return feature({1: {"stage": "pr-review", "pr": 7, "attempt": 1, "flow": flow}, 2: {"depends": [1]}})
+
+
+MERGED = {"state": "MERGED", "mergedAt": "2026-12-27T13:00:00Z", "headRefOid": "h", "updatedAt": "u",
+          "statusCheckRollup": []}
+
+
+class LoopPollTest(LoopCase):
+    def rig(self):
+        rig = Rig(self.tmp, "poll")
+        state = waiting_feature()
+        state["coordinator"]["config"] = dict(SMALL)
+        flowy_store.save(rig.fdir, state)
+        rig.world = PollWorld(rig.fdir, {"1": flowy_commands.observe(MERGED, 0)})
+        return rig
+
+    def test_a_poll_that_answers_late_is_handled_in_the_same_run(self):
+        rig = self.rig()
+        self.assertEqual(rig.loop().run(), 0)
+        state = rig.state()
+        self.assertEqual(rig.world.late, ["1"])
+        self.assertEqual(state["tasks"]["1"]["stage"], "merged")
+        self.assertGreater(len(rig.world.runs), 0)  # the dependent task 2 started in this run
+        self.assertEqual(state["tasks"]["2"]["flow"]["attempt"], 1)
+        self.assertEqual((rig.inbox(), rig.world.helpers), ([], []))
+
+    def test_a_poll_that_finds_nothing_ends_the_run_after_the_helper_exits(self):
+        rig = self.rig()
+        rig.world.observations.clear()  # gh failed: the helper wrote nothing
+        before = rig.state()
+        self.assertEqual(rig.loop().run(), 0)
+        self.assertEqual(rig.world.helpers, [])
+        self.assertEqual(rig.state()["tasks"], before["tasks"])
 
 
 class LoopExitTest(LoopCase):

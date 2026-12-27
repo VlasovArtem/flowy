@@ -212,6 +212,7 @@ a crash.
 | `launch` | `action` (id), `kind`, `task`, `attempt`, `timeout`, kind fields (`name`, `failures`, `findings`, ...) | starts the wrapper of the action | the wrapper creates `.run/actions/<id>/claim.json` exclusively (`flowy_actions.claim`); a second launch finds the claim and does nothing |
 | `stop` | `action` | stops the process group recorded in `proc.json` | stopping a group that is gone is a no-op |
 | `poll-pr` | `task`, `pr` | background action: reads the PR with `gh` and writes a `pr-state` input | read only; the input id is a hash of the observation, so the same observation is a duplicate and a real change is not |
+| `feature-pr` | none (`task` is the task that merged) | background action: runs `bin/flowy-feature-pr <feature dir>`, which opens the feature PR, rewrites its body and marks it ready, as `flowy-state sync` does today | the script reuses the PR it finds; `step` emits it only when `flowy_feature_pr_state.needs_run(state)` is true, after a task became `merged` |
 | `notify` | `need` (a need object) | tells the developer: board inbox, agterm message | keyed by the need id; the same id replaces the message |
 | `outcome` | `input`, `ok`, `reason?` | writes `outcome/<input>.json` for a waiting `flowy-state` caller | the file is written by rename and the content is the same |
 | `cleanup` | `task`, `what` (`worktree` or `session`) | removes what a finished task left | removing what is gone is a no-op |
@@ -229,6 +230,29 @@ Examples:
 ```json
 {"id":"pr-3-731-9c41e07b5a2d8f13.c0","type":"poll-pr","task":"3","pr":731}
 ```
+
+Both PR commands start `python -I bin/flowy_commands.py poll-pr <feature dir> <task> <pr>` or `... feature-pr <feature dir>`
+as a detached process (Popen and forget; output in `tasks/<n>/.run/poll.log` or `<feature dir>/feature-pr.log`). The loop
+never runs `gh`, git or waits.
+
+`poll-pr` runs `gh pr view <pr> --json state,mergedAt,headRefOid,updatedAt,url,statusCheckRollup` in the feature's
+`repo` folder, with the token of `github.token_cmd`, and for an open PR one `gh api graphql` call that counts the
+unresolved review threads (100 per page, at most 10 pages; more is a failure). `ci` is `pending` when any check is not completed, else `failed` when any check
+did not succeed (`SUCCESS`, `NEUTRAL`, `SKIPPED` do), else `passed`; `none` without checks. The input has the `attempt` of
+the task in `state.json` and the id of section 2. A `gh` failure, a timeout (`FLOWY_GH_TIMEOUT`, 20 s), an answer that is
+not JSON, or a PR that is not found: nothing is written, one line goes to the log, the exit code is 1 and the state is
+untouched. The next poll (a `sync`, a restart) is the retry. `feature-pr` has the same rule (limit
+`FLOWY_FEATURE_PR_TIMEOUT`, 120 s); the script records the feature `pr` and `pr_issues` through `flowy-state ... feature`.
+
+When polls start (`step` is the only place that decides):
+
+- `state-change` `sync`: one `poll-pr` per task that has a `pr` and is not `merged`, `released` or `closed`.
+- A restart of the coordinator: `recover` (run by the loop at every start) adds the same polls, with the ids
+  `recover-poll-<task>-<pr>`. So a coordinator that starts for any reason first looks at the open PRs.
+- `feature-pr` is also emitted by `sync` and by `recover` whenever `needs_run(state)` is true (a failed or timed out
+  update is tried again; the helper checks `needs_run` itself, so a repeat is harmless). It is not started while a
+  previous `feature-pr` helper of the feature still runs; the next `sync` or start asks again.
+- Nothing polls on a timer yet: while a coordinator runs, a merge that happens later is found at the next start or `sync`.
 
 A command never decides. If a command fails, the wrapper or the poller reports through the inbox (`result` with
 `step-failed`, or `agent-exited`), and `step` decides what follows.
@@ -263,6 +287,27 @@ Fields the pure `step` reads or writes that sections 2-4 did not list. The modul
 - An input that fails for one task blocks that task only (stage `blocked`, a need `stop-<n>-a<attempt>`); a malformed envelope raises `ValueError` and the loop moves it aside.
 - `seen` holds ids only. A repeat of a handled id is a no-op whatever its payload (decided: no payload hash). The `answer` field `k` is ignored.
 - `bin/flowy-exec` (task 5): `flowy-exec run <feature dir> <launch.json|-> [--grace S]` and `flowy-exec stop <action folder>` or `stop <feature dir> <task> <action id>`. The `launch` command also needs `argv` (run without a shell) and optional `cwd` and `grace`; the loop that builds the command adds them. The agent gets `FLOWY_RESULT` and `FLOWY_ACTION` and the wrapper's environment. `proc.json` holds `pid` (= `pgid`), `boot`, `started`, `wrapper`, `wrapper_started`. A result that cannot be delivered, or does not fit the kind, becomes `agent-exited` with `rejected`; a timeout or a stop always reports `agent-exited` with `timeout` or `stopped`. A `stop` marker is written only for a running or not yet started agent and is never removed, so recovery must not relaunch a stopped action.
-- `bin/flowy-coordinator` (task 6, `flowy coordinate <feature>`): the loop never builds an agent spec. The `launch` command it writes (`tasks/<n>/.run/specs/<action>.launch.json`) runs the shim `flowy-coordinator agent <feature dir> <task> <action>` inside `flowy-exec`; the shim builds the spec (`flowy ws`, `yq`, `git`) and execs the script or the agent. A spec that cannot be built exits with code 3 and is reported as `agent-exited`. The agent runs headless: no agterm session, and no `capped` or `coordinator.cost` yet. `poll-pr` and `cleanup` are logged and dropped, and `notify` is a log line, until tasks 7, 8 and 10.
+- `bin/flowy-coordinator` (task 6, `flowy coordinate <feature>`): the loop never builds an agent spec. The `launch` command it writes (`tasks/<n>/.run/specs/<action>.launch.json`) runs the shim `flowy-coordinator agent <feature dir> <task> <action>` inside `flowy-exec`; the shim builds the spec (`flowy ws`, `yq`, `git`) and execs the script or the agent. A spec that cannot be built exits with code 3 and is reported as `agent-exited`. The agent runs headless: no agterm session, and no `capped` or `coordinator.cost` yet. `cleanup` is logged and dropped, and `notify` is a log line, until tasks 8 and 10.
 - The loop exits when no flow has an open action and no timer is set. A task that waits for an answer has no open action, so the producer of the answer starts the coordinator again (task 9). A failing command is logged and counted as run; it never stops the loop. A refused `request`, `answer` or `state-change` input gets `outcome/<id>.json` with `ok: false` and a one-line reason. A refused timer input is written once per process; the timer stays in `state.json`.
 - Test hook: `FLOWY_TEST=1` with `FLOWY_COORDINATOR_AGENT=<script>` replaces the agent only when the script lies inside the feature folder.
+
+## 8. What starts the coordinator again
+
+The coordinator exits when no action is open, no timer is set, no background helper is running and the inbox is empty
+(section 1). A background helper (`poll-pr`, `feature-pr`) counts as running until its process exits, which is bounded
+by its gh time limit (`FLOWY_GH_TIMEOUT`, `FLOWY_FEATURE_PR_TIMEOUT`). The loop keeps reading the inbox meanwhile, and
+once the last helper has exited it reads the inbox once more before it releases the lock. So a start that polls the
+open PRs handles the answers in the same run: a merge starts the dependent task before the process exits.
+
+A feature whose tasks all wait in `pr-review` has no open action, so with nothing started there is no coordinator
+running. A `pr-state` input that arrives after a coordinator has exited stays in `inbox/` until the next start. A helper
+never starts the coordinator (a start polls again, which would loop). The rule:
+
+| What | Who is responsible |
+|---|---|
+| `flowy coordinate <feature>` | the developer or the automation (cron, `flowy-automation`) that wants merges noticed; the start polls every open PR (section 4) and handles the inputs it finds in `inbox/` |
+| a write of `flowy-state` (board, task page, hooks) (tasks 9/10, not yet) | `flowy-state` starts the coordinator after it writes its input, so every board action and hook also picks up a merge |
+| `flowy-state <feature> sync` (tasks 9/10, not yet) | it is a `state-change` that polls the open PRs, and it starts the coordinator |
+
+Until tasks 9 and 10 exist, only `flowy coordinate` starts it. A merge is therefore noticed at the latest at the next of
+these starts; no timer or daemon polls GitHub while nothing runs.

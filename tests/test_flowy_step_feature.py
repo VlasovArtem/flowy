@@ -13,6 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
+import flowy_commands
 from flowy_step import due_inputs, outbox_done, recover, step
 
 CONFIG = {"timeout": 30, "max_actions": 60, "checks": ["lint", "unit"], "reviewers": ["a", "b"]}
@@ -47,6 +48,7 @@ class Sim:
         self.handled, self.recovering = [], bool(drop)
         self.restarts, self.log, self.notified = 0, [], []
         self.max_running, self.dep_stage_at_launch = 0, {}
+        self.polls, self.feature_prs, self.inflight = {}, [], []
 
     # -- the disk
     def load(self):
@@ -86,6 +88,15 @@ class Sim:
             deps = state["tasks"][cmd["task"]].get("depends", [])
             self.dep_stage_at_launch.setdefault(cmd["task"], [state["tasks"][str(d)]["stage"] for d in deps])
             self.respond(cmd)
+        elif cmd["type"] == "poll-pr":  # the background action: one scripted observation per poll, or a gh failure
+            script = self.polls.get(cmd["task"])
+            if script:
+                obs = script.pop(0)
+                if obs is not None:  # the helper is still running: the loop is busy until its input has landed
+                    self.inflight.append(flowy_commands.pr_input(
+                        "f", cmd["task"], self.load()["tasks"][cmd["task"]]["attempt"], cmd["pr"], obs, iso(0)))
+        elif cmd["type"] == "feature-pr":
+            self.feature_prs.append(cmd["id"])
         elif cmd["type"] == "notify":
             need = cmd["need"]
             if need["id"] in self.notified:
@@ -145,12 +156,16 @@ class Sim:
                     self.assertSame(again, self.load(), none)
                 del self.disk["inbox"][name]
                 continue
+            if self.inflight:  # idle but a helper runs: the loop waits for its input
+                self.put(self.inflight.pop(0))
+                continue
             if self.recovering:  # idle after a restart: compare open actions with their claims
                 facts = {a["id"]: {"claim": a["id"] in self.disk["claims"], "alive": False, "result": None,
                                    "age": 0}
                          for t in state["tasks"].values() for a in (t.get("flow") or {}).get("open", [])}
                 self.disk["clock"] += 1
                 self.drop.clear()  # the restart: launches work again
+                self.recovering = False  # the restart happens once
                 new, commands = recover(state, facts, iso(self.disk["clock"]))
                 if commands:
                     self.save(new)
@@ -263,6 +278,108 @@ class FeatureRunTest(unittest.TestCase):
                 self.assertEqual((state["tasks"]["1"]["stage"], state["tasks"]["2"]["stage"]), ("merged", "blocked"))
                 self.assertEqual([n["id"] for n in state["needs"]], ["stop-2-a1"])
                 self.assertEqual(state["tasks"]["2"]["flow"]["step"], "blocked")
+
+
+def view(state="OPEN", head="h1", updated="2026-12-27T10:00:00Z", rollup=()):
+    return {"state": state, "mergedAt": None, "headRefOid": head, "updatedAt": updated,
+            "url": "https://github.com/o/r/pull/7", "statusCheckRollup": list(rollup)}
+
+
+def obs_of(unresolved=0, **kw):
+    return flowy_commands.observe(view(**kw), unresolved)
+
+
+FAILED = [{"__typename": "CheckRun", "name": "unit", "status": "COMPLETED", "conclusion": "FAILURE",
+           "detailsUrl": "https://github.com/o/r/actions/runs/9/job/1", "startedAt": "2026-12-27T09:00:00Z"}]
+
+
+def waiting(**extra):
+    """Task 1 waits in PR review (flow done, PR 7); task 2 depends on it."""
+    flow = {"feature": "f", "task": "1", "attempt": 1, "step": "done", "open": [], "count": 1, "pr": 7, "config": CONFIG}
+    return feature({1: {"stage": "pr-review", "pr": 7, "attempt": 1, "flow": flow}, 2: {"depends": [1]}}, **extra)
+
+
+def sync_input(sim):
+    sim.put({"v": "coord-1", "id": "sc-sync", "type": "state-change", "feature": "f", "ts": iso(0),
+             "data": {"op": "sync"}})
+
+
+class PollRunTest(unittest.TestCase):
+    """The PR state comes back as inputs: a merge starts the next task, a close fails the task, a repeat is a no-op."""
+
+    def sim(self, script, crash=False, **extra):
+        sim = Sim(waiting(**extra), crash)
+        sim.polls = {"1": list(script)}
+        sync_input(sim)
+        return sim
+
+    def test_a_merge_found_by_a_poll_starts_the_dependent_task(self):
+        for crash in (False, True):
+            with self.subTest(crash=crash):
+                sim = self.sim([obs_of(state="MERGED")], crash)
+                state = sim.run()
+                self.assertEqual(state["tasks"]["1"]["stage"], "merged")
+                self.assertEqual(sim.dep_stage_at_launch["2"], ["merged"])  # task 2 started after the merge
+                self.assertEqual(state["tasks"]["2"]["stage"], "merged")
+                self.assertEqual(state["coordinator"]["outbox"], [])
+                self.assertEqual(sim.disk["inbox"], {})
+
+    def test_the_feature_pr_is_updated_once_a_task_merges(self):
+        sim = self.sim([obs_of(state="MERGED")], branch="feature/x", github_repo="o/r")
+        sim.run()
+        self.assertEqual(len(sim.feature_prs), 2)  # one per merged task, and the PR step is a background command
+        self.assertTrue(all(c.startswith("pr-1-") or c.startswith("pr-2-") for c in sim.feature_prs))
+
+    def test_a_pull_request_closed_unmerged_is_handled_as_sync_does(self):
+        sim = self.sim([obs_of(state="CLOSED")])
+        state = sim.run()
+        one = state["tasks"]["1"]
+        self.assertEqual((one["stage"], one["note"]), ("failed", "PR #7 closed unmerged"))  # sync's note
+        self.assertEqual(one["flow"]["step"], "done")
+        self.assertEqual(state["tasks"]["2"]["stage"], "todo")  # the scheduler refuses a dependency that failed
+        self.assertNotIn("2", [c for c in sim.dep_stage_at_launch])
+
+    def test_closed_reopened_and_closed_again_are_three_observations(self):
+        ids = [flowy_commands.obs_id("1", 7, obs_of(state=s, updated=u))
+               for s, u in (("CLOSED", "t1"), ("OPEN", "t2"), ("CLOSED", "t3"))]
+        self.assertEqual(len(set(ids)), 3)
+
+    def test_an_identical_observation_is_a_no_op(self):
+        obs = obs_of(rollup=FAILED)
+        sim = self.sim([obs, obs])
+        first = sim.run()
+        sim.put(flowy_commands.pr_input("f", "1", 1, 7, obs, iso(sim.disk["clock"])))  # the same id again
+        again = sim.run()
+        self.assertEqual(again["coordinator"]["seen"], first["coordinator"]["seen"])
+        self.assertEqual(again, first)
+        other = flowy_commands.pr_input("f", "1", 1, 7, dict(obs, updated="2026-12-28T00:00:00Z"), iso(0))
+        self.assertNotEqual(other["id"], flowy_commands.pr_input("f", "1", 1, 7, obs, iso(0))["id"])
+        sim.put(other)  # a harmless GitHub updatedAt change: a new id, but step ignores the same observation
+        self.assertEqual(sim.run()["tasks"], first["tasks"])
+
+    def test_a_failed_ci_found_by_a_poll_starts_a_pr_round(self):
+        sim = self.sim([obs_of(rollup=FAILED)])
+        state = sim.run()
+        one = state["tasks"]["1"]
+        self.assertEqual((one["attempt"], one["flow"]["pr_round"]["round"]), (2, 1))
+        self.assertEqual(one["pr_state"]["ci"], "failed")
+
+    def test_a_gh_failure_changes_nothing_and_the_next_poll_goes_on(self):
+        sim = self.sim([None])  # the helper wrote nothing
+        before = sim.load()
+        after = sim.run()
+        self.assertEqual(after["tasks"], before["tasks"])
+        self.assertEqual(after["coordinator"]["outbox"], [])
+        sim.polls["1"] = [obs_of(state="MERGED")]
+        sim.put({"v": "coord-1", "id": "sc-sync-2", "type": "state-change", "feature": "f", "ts": iso(0),
+                 "data": {"op": "sync"}})
+        self.assertEqual(sim.run()["tasks"]["1"]["stage"], "merged")
+
+    def test_a_restart_polls_without_any_sync(self):
+        sim = Sim(waiting(), drop=["none"])  # recovering: the first idle pass is a restart
+        sim.polls = {"1": [obs_of(state="MERGED")]}
+        state = sim.run()
+        self.assertEqual((state["tasks"]["1"]["stage"], state["tasks"]["2"]["stage"]), ("merged", "merged"))
 
 
 if __name__ == "__main__":
