@@ -57,7 +57,7 @@ KEYS: dict[str, Key] = {
     "cleanup.delete_remote_branch": Key("bool", (True, False), False),
     "cleanup.auto": Key("bool", (True, False), False),
     "cleanup.interval_minutes": Key("int", ">= 1", 10),
-    "engine": Key("enum", ("model", "tick"), "model"),
+    "engine": Key("enum", ("model", "tick", "coordinator"), "model"),
     "planning.max_parallel_tasks": Key("int", ">= 1", 2),
     "limits.new_tests_per_task": Key("int", ">= 1", 12),
     "limits.slow_tests_per_task": Key("int", ">= 1", 2),

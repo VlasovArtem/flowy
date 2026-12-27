@@ -140,7 +140,8 @@ class StartTest(unittest.TestCase):
         self.assertEqual(task["flow"]["config"], CONFIG)
         self.assertEqual(commands[0], {"id": "req-1.0", "type": "launch", "task": "1", "attempt": 1,
                                        "action": "req-1.0", "kind": "branch", "timeout": 30})
-        self.assertEqual(commands[-1], {"id": "req-1.c1", "type": "outcome", "task": "1", "input": "req-1", "ok": True})
+        self.assertEqual(commands[-1], {"id": "req-1.c1", "type": "outcome", "task": "1", "input": "req-1", "ok": True,
+                                           "value": "r1"})
         self.assertEqual((state["coordinator"]["seen"], state["coordinator"]["seq"], state["updated"]),
                          (["req-1"], 1, NOW))
 
@@ -357,6 +358,31 @@ class BoardStageTest(unittest.TestCase):
         self.assertEqual((task["stage"], task["pr"], task["updated"]), ("pr-review", 721, NOW))
         self.assertEqual(commands, [{"id": "sc-1.c0", "type": "outcome", "task": "1", "input": "sc-1", "ok": True}])
 
+    def test_an_unregistered_task_is_created_with_todo_and_the_stamps(self):
+        new, commands = step(state_with(), change("sc-1", op="task", task="2", set={
+            "title": "two", "branch": "b2", "depends": ["1"], "flowy_version": "1.2"}), NOW)
+        self.assertEqual(new["tasks"]["2"], {"stage": "todo", "created": NOW, "updated": NOW, "title": "two",
+                                             "branch": "b2", "depends": [1], "flowy_version": "1.2"})
+        self.assertEqual(commands[-1]["ok"], True)
+        new, _ = step(state_with(), change("sc-2", op="task", task="3", set={"title": "t"}), NOW)
+        self.assertEqual((new["tasks"]["3"]["stage"], "attempt" in new["tasks"]["3"]), ("todo", False))
+
+    def test_pr_and_issue_are_cleared_by_an_empty_string(self):
+        state = state_with()
+        state["tasks"]["1"].update(pr=7, issue=3, title="t")
+        new, _ = step(state, change("sc-1", op="task", task="1", set={"pr": "", "issue": ""}), NOW)
+        self.assertEqual(sorted(new["tasks"]["1"]), ["attempt", "stage", "title", "updated"])
+        with self.assertRaises(ValueError):
+            step(state, change("sc-2", op="task", task="1", set={"pr": "x"}), NOW)
+
+    def test_an_accepted_request_names_its_id_in_the_outcome(self):
+        state = feature_state({1: {}}, stage="todo")
+        state["coordinator"]["seq"] = 6
+        _, commands = step(state, request("req-1", "revise-plan", text="more"), NOW)
+        self.assertEqual(commands[-1]["value"], "r7")
+        _, commands = step(state, change("sc-1", op="stage", stage="planning"), NOW)
+        self.assertNotIn("value", commands[-1])
+
     def test_feature_stage_and_phase(self):
         new, _ = step(state_with(), change("sc-1", op="stage", stage="in-progress"), NOW)
         new, _ = step(new, change("sc-2", op="phase", phase="running"), NOW)
@@ -367,7 +393,8 @@ class BoardStageTest(unittest.TestCase):
                 ("unknown stage", change("s", op="task", task="1", set={"stage": "weird"})),
                 ("unknown key", change("s", op="task", task="1", set={"flow": {}})),
                 ("empty set", change("s", op="task", task="1", set={})),
-                ("unknown task", change("s", op="task", task="8", set={"stage": "todo"})),
+                ("task number is not a number", change("s", op="task", task="x", set={"stage": "todo"})),
+                ("new task without a valid value", change("s", op="task", task="8", set={"stage": "weird"})),
                 ("bad feature stage", change("s", op="stage", stage="weird")),
                 ("bad phase", change("s", op="phase", phase="weird")),
                 ("op of the feature level", change("s", op="need", need={}))):

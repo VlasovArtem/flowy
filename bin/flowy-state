@@ -163,8 +163,15 @@ agterm workspace, else osascript or notify-send. FLOWY_NOTIFY=off turns it off; 
 stderr and never fails the write. Lock wait: FLOWY_STATE_LOCK_TIMEOUT seconds (5);
 gh and github.token_cmd timeout for sync, release and close: FLOWY_GH_TIMEOUT seconds (10); the
 feature PR run of sync has its own 40 s limit.
+
+A feature whose state.json says `engine: coordinator` is written only by its coordinator: each writing command
+(task stage phase feature link orchestrator need answer done request request-done release sync) runs as above up to
+its write, then adds an input to inbox/, starts flowy-coordinator when none runs, and waits FLOWY_STATE_WAIT seconds
+(30) for outcome/<id>.json (docs/coordinator.md, docs/config.md). Exit 124 when there is none in time (the input
+stays queued), 1 with the reason when the coordinator refuses it. The tick commands, close and cleanup (without
+--dry-run) are refused with exit 1 there.
 """
-import copy, datetime, fcntl, functools, hashlib, importlib.util, json, math, os, pathlib, re, shlex, shutil, signal, subprocess, sys, time
+import contextlib, copy, datetime, fcntl, functools, hashlib, importlib.machinery, importlib.util, io, json, math, os, pathlib, re, shlex, shutil, signal, subprocess, sys, time
 import urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -2060,6 +2067,331 @@ def write_state(fdir, st):
     return inbox_news(before, st)
 
 
+# -- engine: coordinator (docs/coordinator.md sections 2 and 3; ADR 0057)
+# A feature whose state.json says `engine: coordinator` is written only by its coordinator: each writing command
+# becomes an input in inbox/. The command runs as today up to the write (so a refusal prints the same message and
+# exit code), then `state_input` builds the input instead of `write_state` saving the state.
+COORDINATOR = "coordinator"
+READ_ONLY_COMMANDS = {"check-msg", "wait", "events", "show"}
+WRITING_COMMANDS = {"orchestrator", "coordinator", "session", "stage", "link", "feature", "task", "phase", "need",
+                    "answer", "done", "request", "request-done", "release"}  # sync is told apart in run_as_input
+OTHER_WRITERS = {"flow-start", "decide", "flow-continue", "flow-pr-round", "claim-next", "claim-refuse",
+                 "event-done", "attempt"}  # tick commands; they write state.json, so they never run here
+STATE_WAIT = 30.0  # seconds a caller waits for the outcome (FLOWY_STATE_WAIT)
+PREVIEW = False  # set while run_as_input runs the command up to its write
+
+
+class Previewed(Exception):
+    """The command reached its state write; `out` is what it would print."""
+    def __init__(self, out):
+        super().__init__(out)
+        self.out = out
+
+
+def state_input(feature, cmd, args, state, ts, uid, env=None):
+    """The input (docs/coordinator.md section 2) of one writing command. No I/O: `state` is a snapshot, `env` the
+    environment, `ts` an ISO time and `uid` 32 hex digits (the id suffix). The arguments are valid (the command ran
+    to its write); ValueError for a command that writes no input."""
+    env = os.environ if env is None else env
+    state = state or {}
+
+    def envelope(type_, id_, data, **extra):
+        return dict({"v": "coord-1", "id": id_, "type": type_, "feature": feature, "ts": ts, "data": data}, **extra)
+
+    def change(data):
+        return envelope("state-change", "sc-" + uid, data)
+
+    if cmd in ("orchestrator", "coordinator", "session"):
+        session = args[0] if args else env.get("AGTERM_SESSION_ID")
+        pane = args[1] if len(args) > 1 else (None if args else env.get("AGTERM_PANE_ID"))
+        return change({"op": "orchestrator", "session": session, "pane": pane})
+    if cmd in ("stage", "phase"):
+        return change({"op": cmd, cmd: args[0]})
+    if cmd == "task":
+        values = {}
+        for kv in args[1:]:
+            k, _, v = kv.partition("=")
+            if k == "pr":
+                v = parse_pr(v, state.get("github_repo"))
+            elif k == "issue":
+                v = parse_pos_int(v, "issue") if v != "" else ""
+            elif k == "depends":
+                v = [int(p) for p in v.split(",")] if v else []
+            values[k] = v
+        return change({"op": "task", "task": str(args[0]), "set": values})
+    if cmd == "feature":
+        values = {}
+        for kv in args:
+            k, _, v = kv.partition("=")
+            values[k] = parse_pr(v, state.get("github_repo")) if k == "pr" else v
+        return change({"op": "feature", "set": values})
+    if cmd == "link":
+        data = {"op": "link", "force": "--force" in args}
+        for a in args:
+            k, _, v = a.partition("=")
+            if k == "issue":
+                data["issue"] = parse_pos_int(v, "issue")
+            elif k == "repo":
+                data["repo"] = v
+        return change(data)
+    if cmd == "need":
+        need = parse_need(args)
+        if need.get("task") is None:
+            need.pop("task", None)
+        return change({"op": "need", "need": need})
+    if cmd == "answer":
+        nid, flag = args[0], (args[1] if len(args) > 1 else None)
+        if flag == "--sent":
+            return change({"op": "answer", "id": nid, "delivery": "sent"})
+        if flag == "--failed":
+            return change({"op": "answer", "id": nid, "delivery": "failed", "reason": one_line(args[2])})
+        text = one_line(args[2] if flag == "--" else flag)
+        need = next((n for n in state.get("needs") or [] if n.get("id") == nid), None)
+        n = str(need.get("task")) if need and need.get("task") is not None else None
+        task = (state.get("tasks") or {}).get(n) if n is not None else None
+        if isinstance(task, dict) and flowy_events.waiting_for(task, nid):  # the flow takes the answer itself
+            attempt = task.get("attempt", 0)
+            return envelope("answer", flowy_events.action_event_id(n, attempt, nid, "answered"),
+                            {"action": nid, "k": 1, "text": text}, task=n, attempt=attempt)
+        return change({"op": "answer", "id": nid, "text": text})
+    if cmd == "done":
+        return change({"op": "done", "id": args[0]})
+    if cmd == "request":
+        return envelope("request", "req-" + uid, {"kind": args[0], "payload": json.loads(args[1])})
+    if cmd == "request-done":
+        return change({"op": "request-done", "rid": args[0]})
+    if cmd in ("release", "sync"):
+        return change({"op": cmd})
+    raise ValueError(f"{cmd} writes no input")
+
+
+def stored_engine(fdir):
+    """The engine stored in state.json, or None (no state, unreadable, or a feature from before the setting)."""
+    try:
+        st = json.loads((fdir / "state.json").read_text())
+    except (OSError, ValueError):
+        return None
+    engine = st.get("engine") if isinstance(st, dict) else None
+    return engine if isinstance(engine, str) else None
+
+
+def new_feature_engine(fdir):
+    """The engine setting of the feature's workspace, read once when the feature starts; None when there is none
+    (a folder outside a workspace) or it cannot be read: init never fails for it."""
+    try:
+        ws = fdir.parent.parent
+        if fdir.parent.name != "features" or not (ws / "flowy.yaml").is_file():
+            return None
+        with contextlib.redirect_stderr(io.StringIO()):  # no deprecation line from a read init did not ask for
+            value = flowy_config.get("engine", ws)
+        return value if isinstance(value, str) else None
+    except Exception:
+        return None
+
+
+def coordinator_block(fdir):
+    """The `coordinator` block of a new coordinator feature: the default flow config the tick engine builds
+    (`flow_config` of flowy-tick, reused in-process, with the standard review level) and `cap` when the workspace
+    sets one. Failure to read the workspace is one warning line and no config; init never fails for it."""
+    block = {"seen": [], "outbox": [], "timers": [], "seq": 0}
+    try:
+        loader = importlib.machinery.SourceFileLoader("flowy_tick_config", str(pathlib.Path(__file__).resolve().parent / "flowy-tick"))
+        tick = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(tick)
+        saved = os.environ.get("FLOWY_WS")
+        os.environ["FLOWY_WS"] = fdir.parent.parent.name  # the reviewer settings are read for this workspace
+        try:
+            block["config"] = tick.flow_config(fdir, "")
+        finally:
+            if saved is None:
+                os.environ.pop("FLOWY_WS", None)
+            else:
+                os.environ["FLOWY_WS"] = saved
+        key = "planning.max_parallel_tasks"
+        with contextlib.redirect_stderr(io.StringIO()):
+            value, source = flowy_config.effective(fdir.parent.parent, keys=[key])[key]
+        if source != "default" and type(value) is int and value >= 1:
+            block["cap"] = value
+    except Exception as e:
+        block.pop("cap", None)
+        print(f"flowy-state: init: coordinator.config not stored: {one_line(str(e))}", file=sys.stderr)
+    return block
+
+
+def state_wait(env):
+    """Seconds to wait for an outcome: FLOWY_STATE_WAIT when it is a number above 0, else 30."""
+    try:
+        value = float(env.get("FLOWY_STATE_WAIT", ""))
+    except ValueError:
+        return STATE_WAIT
+    return value if math.isfinite(value) and value > 0 else STATE_WAIT
+
+
+def coordinator_lock_held(fdir):
+    """True when a coordinator holds the lock of the feature."""
+    fd = os.open(fdir / "coordinator.lock", os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)  # closing releases the lock again
+    return False
+
+
+def start_coordinator(fdir):
+    """Start `flowy-coordinator` for the feature, detached: never waited for, its output goes to coordinator.log."""
+    env = dict(os.environ)
+    if fdir.parent.name == "features":
+        env.setdefault("FLOWY_WS", fdir.parent.parent.name)
+    with open(fdir / "coordinator.log", "ab") as log:
+        subprocess.Popen([sys.executable, "-I", str(pathlib.Path(__file__).resolve().parent / "flowy-coordinator"),
+                          str(fdir)], stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env,
+                         start_new_session=True, close_fds=True)
+
+
+def wait_outcome(fdir, input_id, limit):
+    """outcome/<input id>.json once the coordinator wrote it, or None after `limit` seconds."""
+    path = fdir / "outcome" / f"{input_id}.json"
+    end = time.monotonic() + limit
+    while True:
+        try:
+            body = json.loads(path.read_text())
+            if isinstance(body, dict):
+                return body
+        except (OSError, ValueError):
+            pass
+        if time.monotonic() >= end:
+            return None
+        time.sleep(0.05)
+
+
+def refuse_for_coordinator(cmd):
+    print(f"flowy-state: {cmd}: not available for a feature with engine coordinator "
+          "(only its coordinator writes state.json)", file=sys.stderr)
+    sys.exit(1)
+
+
+def init_coordinator_feature(fdir, st, args):
+    """`init` of a feature that exists: it changes nothing, so it must not change a coordinator feature either."""
+    opts = dict(zip(args[::2], args[1::2]))
+    try:
+        budget = (None if opts["--budget"] == "none" else float(opts["--budget"])) if "--budget" in opts else st.get("budget_usd")
+    except ValueError:
+        die(f"init --budget: not a number: {opts['--budget']!r}")
+    if (opts.get("--title", st.get("title")) != st.get("title") or budget != st.get("budget_usd")
+            or opts.get("--origin", st.get("origin")) != st.get("origin")):
+        die("init: the state of a coordinator feature changes only through its coordinator")
+    print("ok")
+
+
+def run_as_input(fdir, cmd, args):
+    """The command of a coordinator feature. True when it was handled here, False to run it as usual (it writes
+    no state.json)."""
+    global PREVIEW
+    try:
+        st = json.loads((fdir / "state.json").read_text())
+    except (OSError, ValueError):
+        return False  # the usual path reports it
+    if (cmd == "needs-plan" or (cmd == "claim-next" and args == ["--dry-run"])
+            or (cmd in ("close", "cleanup") and "--dry-run" in args)):
+        return False  # they write nothing
+    if cmd == "cleanup" and args[:1] == ["--auto"]:  # the board's automatic pass
+        print("skipped: coordinator feature")
+        return True
+    if cmd in OTHER_WRITERS or (cmd == "event" and "--done" in args) or cmd in ("close", "cleanup"):
+        refuse_for_coordinator(cmd)
+    if cmd == "stall-branch":  # tasks of a coordinator feature run headless: there is no session to end
+        if not args:
+            die("stall-branch <branch> [--session id]")
+        print("ok")
+        return True
+    sync = cmd == "sync" or (cmd not in KNOWN_COMMANDS and args == ["sync"])
+    if cmd == "init":
+        init_coordinator_feature(fdir, st, args)
+        return True
+    if not sync and cmd not in WRITING_COMMANDS:
+        return False
+    if cmd == "request" and "--planner" in args:
+        die("request --planner is not available for a feature with engine coordinator")
+    out = "ok"
+    if sync:
+        if cmd == "sync":
+            load_pr_states(args)  # a bad file fails as today; the coordinator reads the PRs itself
+        elif cmd not in st.get("tasks", {}):
+            die(f"unknown task {cmd}")
+        if st.get("stage") in ("released", "closed"):
+            print("ok")
+            return True
+        if cmd != "sync":
+            print("flowy-state: sync <task>: not available for a feature with engine coordinator "
+                  "(its sync covers every task; run `flowy-state <feature> sync`)", file=sys.stderr)
+            sys.exit(1)
+    else:
+        PREVIEW = True
+        try:
+            main()  # the command as today, up to its write
+            return True  # it changed nothing
+        except Previewed as p:
+            out = p.out
+        finally:
+            PREVIEW = False
+        st = json.loads((fdir / "state.json").read_text())
+    import flowy_inbox, flowy_step, uuid
+    event = state_input(fdir.name, "sync" if sync else cmd, [] if sync else args, st, now(), uuid.uuid4().hex)
+    try:  # what the coordinator would decide, before anything is written
+        flowy_inbox.check(event)
+        _, commands = flowy_step.step(st, event, now())
+    except (flowy_inbox.InboxError, ValueError) as e:
+        die(f"{cmd}: {one_line(str(e))}")
+    refusal = next((c for c in commands if c.get("type") == "outcome" and c.get("ok") is False), None)
+    if refusal:
+        print(refusal.get("reason") or "refused", file=sys.stderr)
+        sys.exit(1)
+    inbox, name = fdir / "inbox", event["id"]
+    if event["type"] == "answer":  # the id is fixed by the question: the first answer wins
+        late = (fdir / "outcome" / f"{name}.json").is_file()
+        queued = any(flowy_inbox.id_of(p.name) == name for p in flowy_inbox.list_inputs(inbox))
+        if late or queued:
+            reason = ""
+            if late:
+                try:
+                    body = json.loads((fdir / "outcome" / f"{name}.json").read_text())
+                    reason = "" if body.get("ok") else str(body.get("reason") or "")
+                except (OSError, ValueError):
+                    pass
+            print(f"need {args[0]} is already answered" + (f" (the first answer was refused: {reason})" if reason else ""),
+                  file=sys.stderr)
+            sys.exit(1)
+    try:
+        flowy_inbox.write(inbox, event)
+    except flowy_inbox.InboxError as e:
+        die(f"{cmd}: cannot write the input: {e}")
+    log = fdir / "coordinator.log"
+    try:
+        if not coordinator_lock_held(fdir):
+            start_coordinator(fdir)
+    except OSError as e:
+        print(f"flowy-state: {cmd}: cannot start the coordinator ({one_line(str(e))}); input {name} is queued in "
+              f"{inbox}; see {log}", file=sys.stderr)
+        sys.exit(1)
+    limit = state_wait(os.environ)
+    body = wait_outcome(fdir, name, limit)
+    if body is None:
+        print(f"flowy-state: {cmd}: no outcome after {limit:g} s: input {name} is queued, do not retry "
+              f"(a retry would add it twice); check with `flowy-state {fdir} show` and see {log}", file=sys.stderr)
+        sys.exit(124)
+    if body.get("ok") is not True:
+        print(body.get("reason") or "refused", file=sys.stderr)  # bare, as today's refusals of release, answer and done
+        sys.exit(1)
+    if cmd == "request" and isinstance(body.get("value"), str):
+        out = body["value"]  # the id the coordinator gave
+    elif cmd == "request":
+        out = "ok"
+    print(out)
+    return True
+
+
 def main():
     fdir, rest = resolve_target(sys.argv[1:])
     if fdir is None or not rest:
@@ -2070,6 +2402,8 @@ def main():
         print(f"flowy-state: {cmd}: refused inside an action (FLOWY_RESULT is set): report the result instead",
               file=sys.stderr)
         sys.exit(1)
+    if not PREVIEW and cmd not in READ_ONLY_COMMANDS and stored_engine(fdir) == COORDINATOR and run_as_input(fdir, cmd, args):
+        return
     if cmd == "sync":
         sync_feature(fdir, pr_states=load_pr_states(args))
         return
@@ -2165,6 +2499,11 @@ def main():
                 st = {"feature": fdir.name, "title": opts.get("--title", fdir.name), "ticket": opts.get("--ticket"),
                       "stage": "planning", "repo": repo or None, "budget_usd": None,
                       "orchestrator": None, "needs": [], "tasks": {}, "created": now()}
+                engine = new_feature_engine(fdir)
+                if engine:
+                    st["engine"] = engine
+                if engine == COORDINATOR:
+                    st["coordinator"] = coordinator_block(fdir)
             if "--budget" in opts:
                 st["budget_usd"] = None if opts["--budget"] == "none" else float(opts["--budget"])
             if "--title" in opts:
@@ -2456,6 +2795,8 @@ def main():
             req["status"] = "done"
         else:
             die(f"unknown command {cmd}")
+        if PREVIEW:
+            raise Previewed(out)
         try:
             items = write_state(fdir, st)
         except BaseException:  # no marker for a request that was not saved

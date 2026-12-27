@@ -150,6 +150,7 @@ class Rig:
         self.fdir.mkdir(parents=True)
         state = feature({n: {} for n in tasks})
         state["coordinator"]["config"] = dict(config)
+        state["engine"] = "coordinator"
         flowy_store.save(self.fdir, state)
         self.world, self.clock, self.lines = World(self.fdir, silent), Clock(), []
 
@@ -569,6 +570,7 @@ class RealCase(unittest.TestCase):
     def make(self, tasks=(1,), **agents):
         state = feature({n: {} for n in tasks})
         state["coordinator"]["config"] = dict(SMALL)
+        state["engine"] = "coordinator"
         flowy_store.save(self.fdir, state)
         (self.fdir / "agents.json").write_text(json.dumps(agents))
         script = self.fdir / "agent.py"

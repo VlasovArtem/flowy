@@ -258,6 +258,8 @@ def outcome(cmd, ctx, state):
     body = {"ok": bool(cmd.get("ok"))}
     if not body["ok"]:
         body["reason"] = flowy_events.one_line(cmd.get("reason") or "refused")
+    elif isinstance(cmd.get("value"), str):
+        body["value"] = flowy_events.one_line(cmd["value"])  # what the caller prints (a new request id)
     folder = ctx.fdir / "outcome"
     folder.mkdir(exist_ok=True)
     flowy_store.write_durable(folder / f"{name}.json", (json.dumps(body, sort_keys=True) + "\n").encode())

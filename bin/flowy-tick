@@ -102,9 +102,12 @@ def find_feature(name):
     if fdir.parent != features or not (fdir / "state.json").is_file():
         raise TickError(f"no feature {name} in {features}", 2)
     try:
-        stage = read_state(fdir).get("stage")
+        current = read_state(fdir)
+        stage = current.get("stage")
     except (ValueError, OSError) as exc:
         raise TickError(f"feature state cannot be read: {exc}", 1) from None
+    if current.get("engine") == "coordinator":  # its coordinator drives it (ADR 0057)
+        raise TickError(f"feature {name} runs on the coordinator engine: use `flowy coordinate {name}`")
     if stage in ("closed", "released"):
         raise TickError(f"feature {name} is {stage}")
     os.environ["FLOWY_WS"] = features.parent.name  # for every command and runner below

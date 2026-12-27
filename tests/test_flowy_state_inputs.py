@@ -1,0 +1,731 @@
+"""flowy-state for a coordinator feature (docs/coordinator.md section 2, ADR 0057, task 9 of #720).
+
+For a feature whose state.json says `engine: coordinator`, every writing command becomes an input in inbox/, the
+coordinator is started when none runs, and the command waits for outcome/<id>.json. Model and tick features are
+untouched. The coordinator is played by a fake that answers on each sleep of the fake clock; nothing waits for real.
+Two cases start the real scripts (flowy-state and flowy-coordinator) once each."""
+import contextlib
+import fcntl
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import types
+import unittest
+from unittest import mock
+
+from tests.fakes import FakeClock
+from tests.helpers import BIN
+from tests.state_inproc import load_script
+
+sys.path.insert(0, str(BIN))
+import flowy_events  # noqa: E402
+import flowy_inbox  # noqa: E402
+
+TS = "2026-12-27T14:11:30"
+UID = "0f8e7d6c5b4a39281706f5e4d3c2b1a0"
+FEATURE = "720_feature-coordinator"
+ACTION = "t2-a1-0b1c2d3e4f5a6978.1"
+CONFIG = {"timeout": 30, "max_actions": 60, "checks": ["unit"], "reviewers": ["a"]}
+
+
+def make_state(engine="coordinator", **extra):
+    state = {"feature": FEATURE, "title": "T", "ticket": None, "stage": "in-progress", "repo": None, "budget_usd": None,
+             "github_repo": "o/r", "orchestrator": None, "created": "2026-12-27T10:00:00",
+             "needs": [{"id": "n1", "text": "ask", "task": "1", "since": "2026-12-27T10:00:00"},
+                       {"id": ACTION, "text": "which fixture?", "task": "2", "since": "2026-12-27T10:00:00",
+                        "kind": "question", "reply": "board"}],
+             "requests": [],
+             "tasks": {"1": {"stage": "implementation", "attempt": 1, "title": "one"},
+                       "2": {"stage": "implementation", "attempt": 1, "title": "two",
+                             "flow": {"feature": FEATURE, "task": "2", "attempt": 1, "step": "waiting", "open": [],
+                                      "count": 1, "config": CONFIG,
+                                      "continuation": {"id": ACTION, "kind": "red", "step": "red", "question": 1}}}},
+             "coordinator": {"seen": [], "outbox": [], "timers": [], "seq": 0, "config": CONFIG, "cap": 2}}
+    if engine is not None:
+        state["engine"] = engine
+    state.update(extra)
+    return state
+
+
+def envelope(type_, id_, data, **extra):
+    return dict({"v": "coord-1", "id": id_, "type": type_, "feature": FEATURE, "ts": TS, "data": data}, **extra)
+
+
+def change(data):
+    return envelope("state-change", "sc-" + UID, data)
+
+
+# argv of a writing command -> the input of docs section 2
+TABLE = [
+    (["task", "1", "stage=pr-review", "pr=721"], change({"op": "task", "task": "1", "set": {"stage": "pr-review", "pr": 721}})),
+    (["task", "1", "pr=https://github.com/o/r/pull/9", "issue=4", "title=New title"],
+     change({"op": "task", "task": "1", "set": {"pr": 9, "issue": 4, "title": "New title"}})),
+    (["task", "2", "depends=1", "run_in=worktree", "runner=tick", "plan_hash=abc"],
+     change({"op": "task", "task": "2", "set": {"depends": [1], "run_in": "worktree", "runner": "tick",
+                                                  "plan_hash": "abc"}})),
+    (["task", "2", "depends="], change({"op": "task", "task": "2", "set": {"depends": []}})),
+    (["stage", "decomposition"], change({"op": "stage", "stage": "decomposition"})),
+    (["phase", "running"], change({"op": "phase", "phase": "running"})),
+    (["feature", "branch=epic/x", "pr=5", "pr_issues=1,2"],
+     change({"op": "feature", "set": {"branch": "epic/x", "pr": 5, "pr_issues": "1,2"}})),
+    (["link", "issue=5", "repo=o/r", "--force"], change({"op": "link", "issue": 5, "repo": "o/r", "force": True})),
+    (["link", "issue=5"], change({"op": "link", "issue": 5, "force": False})),
+    (["orchestrator", "s1", "p1"], change({"op": "orchestrator", "session": "s1", "pane": "p1"})),
+    (["coordinator", "s1"], change({"op": "orchestrator", "session": "s1", "pane": None})),
+    (["need", "q1", "what now?", "--task", "1", "--option", "a", "--option", "b", "--reply", "board", "--to", "s1:p1",
+      "--kind", "question"],
+     change({"op": "need", "need": {"id": "q1", "text": "what now?", "task": "1", "options": ["a", "b"],
+                                    "reply": "board", "to": "s1:p1", "kind": "question"}})),
+    (["need", "q2", "poll me", "--reply", "board", "--poll"],
+     change({"op": "need", "need": {"id": "q2", "text": "poll me", "reply": "board", "poll": True}})),
+    (["answer", "n1", "yes"], change({"op": "answer", "id": "n1", "text": "yes"})),
+    (["answer", "n1", "--", "--sent"], change({"op": "answer", "id": "n1", "text": "--sent"})),
+    (["answer", "n1", "--sent"], change({"op": "answer", "id": "n1", "delivery": "sent"})),
+    (["answer", "n1", "--failed", "no  pane"], change({"op": "answer", "id": "n1", "delivery": "failed",
+                                                      "reason": "no  pane"})),
+    (["answer", ACTION, "use the"],
+     envelope("answer", flowy_events.action_event_id("2", 1, ACTION, "answered"),
+              {"action": ACTION, "k": 1, "text": "use the"}, task="2", attempt=1)),
+    (["answer", ACTION, "--sent"], change({"op": "answer", "id": ACTION, "delivery": "sent"})),
+    (["done", "n1"], change({"op": "done", "id": "n1"})),
+    (["request", "add-task", '{"title":"t","what":"w","depends_on":[1]}'],
+     envelope("request", "req-" + UID, {"kind": "add-task", "payload": {"title": "t", "what": "w", "depends_on": [1]}})),
+    (["request", "start-task", '{"task":2,"force":false}'],
+     envelope("request", "req-" + UID, {"kind": "start-task", "payload": {"task": 2, "force": False}})),
+    (["request-done", "r3"], change({"op": "request-done", "rid": "r3"})),
+    (["release"], change({"op": "release"})),
+    (["sync"], change({"op": "sync"})),
+    (["sync", "--pr-states", "/x/y.json"], change({"op": "sync"})),
+]
+
+
+def script():
+    return load_script()
+
+
+class StateInputTable(unittest.TestCase):
+    """The pure function: argv -> input envelope, no I/O."""
+
+    def build(self, argv, env=None, state=None):
+        module = script()
+        with mock.patch.dict(os.environ, {}, clear=True):  # parse_need reads the agterm session itself
+            return module.state_input(FEATURE, argv[0], argv[1:], state or make_state(), TS, UID, env or {})
+
+    def test_every_writing_command_becomes_its_input(self):
+        for argv, want in TABLE:
+            with self.subTest(argv=argv):
+                self.assertEqual(self.build(argv), want)
+
+    def test_every_envelope_is_valid_for_the_inbox(self):
+        for argv, _ in TABLE:
+            with self.subTest(argv=argv):
+                flowy_inbox.check(self.build(argv), FEATURE)
+
+    def test_orchestrator_without_arguments_takes_the_agterm_session(self):
+        got = self.build(["orchestrator"], {"AGTERM_SESSION_ID": "s2", "AGTERM_PANE_ID": "p2"})
+        self.assertEqual(got, change({"op": "orchestrator", "session": "s2", "pane": "p2"}))
+
+    def test_an_answer_is_an_answer_input_only_while_the_flow_waits_for_it(self):
+        waiting = self.build(["answer", ACTION, "use the"])
+        self.assertEqual((waiting["type"], waiting["task"], waiting["attempt"]), ("answer", "2", 1))
+        state = make_state()
+        state["tasks"]["2"]["flow"]["step"] = "red"  # the flow moved on: a plain need answer
+        self.assertEqual(self.build(["answer", ACTION, "late"], state=state)["data"],
+                         {"op": "answer", "id": ACTION, "text": "late"})
+        state = make_state()
+        state["tasks"]["2"]["attempt"] = 2  # a flow of another attempt does not wait
+        self.assertEqual(self.build(["answer", ACTION, "late"], state=state)["type"], "state-change")
+
+    def test_ids_follow_the_rule_of_their_type(self):
+        self.assertEqual(self.build(["stage", "planning"])["id"], "sc-" + UID)
+        self.assertEqual(self.build(["request", "retry", '{"task":1}'])["id"], "req-" + UID)
+
+    def test_a_command_that_writes_no_input_is_refused(self):
+        for argv in (["show"], ["events"], ["wait", "n1"], ["check-msg", "x"], ["bogus"], ["close"]):
+            with self.subTest(argv=argv), self.assertRaises(ValueError):
+                self.build(argv)
+
+
+class Rig(unittest.TestCase):
+    """A feature folder and the fake coordinator."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = pathlib.Path(self._tmp.name)
+        self.fdir = self.tmp / "ws" / "features" / FEATURE
+        self.fdir.mkdir(parents=True)
+        self.fdir = self.fdir.resolve()
+        self.started = []
+        self.seen = []  # the inputs the fake coordinator took
+
+    def save(self, state=None, fdir=None):
+        path = (fdir or self.fdir) / "state.json"
+        path.write_text(json.dumps(state if state is not None else make_state(), indent=1) + "\n")
+        return path
+
+    def bytes(self, fdir=None):
+        return ((fdir or self.fdir) / "state.json").read_bytes()
+
+    def inbox(self, fdir=None):
+        return flowy_inbox.list_inputs((fdir or self.fdir) / "inbox")
+
+    def answer(self, fdir, ok=True, reason=None, mutate=None, value=None):
+        """The fake coordinator: takes every input of the inbox, writes its outcome."""
+        def play():
+            for path in self.inbox(fdir):
+                event = flowy_inbox.read(path)
+                self.seen.append(event)
+                if mutate:
+                    mutate(event)
+                body = {"ok": ok} if ok else {"ok": False, "reason": reason or "refused"}
+                if value and ok:
+                    body["value"] = value
+                folder = fdir / "outcome"
+                folder.mkdir(exist_ok=True)
+                (folder / f"{event['id']}.json").write_text(json.dumps(body) + "\n")
+                flowy_inbox.delete(path)
+        return play
+
+    def call(self, fdir, *args, play=None, env=None, limit="30", write_state=None, starter=None):
+        """flowy-state <fdir> <args> in this process. `play` is run at every sleep of the wait (the fake coordinator).
+        Returns (code, stdout, stderr, clock)."""
+        module = script()
+        module.start_coordinator = starter or (lambda d: self.started.append(pathlib.Path(d)))
+        clock = FakeClock()
+
+        def sleep(seconds):
+            clock.sleep(seconds)
+            if play:
+                play()
+        module.time = types.SimpleNamespace(**{n: getattr(time, n) for n in dir(time) if not n.startswith("__")})
+        module.time.sleep, module.time.monotonic = sleep, clock.monotonic
+        environ = dict(env or {}, FLOWY_STATE_WAIT=limit, FLOWY_NOTIFY="off", PATH=os.environ.get("PATH", ""))
+        out, err, code = io.StringIO(), io.StringIO(), 0
+
+        def no_process(argv, *a, **kw):
+            if list(argv[:3]) == ["git", "check-ref-format", "--branch"]:
+                return subprocess.CompletedProcess(argv, 0, argv[3] + "\n", "")
+            raise AssertionError(f"unexpected subprocess call: {argv}")
+        patches = [mock.patch.object(module.subprocess, "run", no_process),
+                   mock.patch.dict(os.environ, environ, clear=True),
+                   mock.patch.object(sys, "argv", ["flowy-state", str(fdir), *args])]
+        if write_state is not None:
+            patches.append(mock.patch.object(module, "write_state", write_state))
+        with contextlib.ExitStack() as stack:
+            for p in patches:
+                stack.enter_context(p)
+            stack.enter_context(contextlib.redirect_stdout(out))
+            stack.enter_context(contextlib.redirect_stderr(err))
+            try:
+                module.main()
+            except SystemExit as e:
+                code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+        return code, out.getvalue(), err.getvalue(), clock
+
+
+def forbidden(fdir, st):
+    raise AssertionError("state.json written directly")
+
+
+class CoordinatorFeatureTest(Rig):
+    def setUp(self):
+        super().setUp()
+        self.save()
+
+    def test_a_command_writes_an_input_starts_the_coordinator_and_prints_what_it_printed(self):
+        before = self.bytes()
+        code, out, err, _ = self.call(self.fdir, "stage", "decomposition", play=self.answer(self.fdir),
+                                      write_state=forbidden)
+        self.assertEqual((code, out, err), (0, "ok\n", ""))
+        self.assertEqual(self.started, [self.fdir])
+        self.assertEqual(len(self.seen), 1)
+        got = self.seen[0]
+        self.assertEqual((got["type"], got["feature"], got["data"]), ("state-change", FEATURE,
+                                                                    {"op": "stage", "stage": "decomposition"}))
+        self.assertRegex(got["id"], r"^sc-[0-9a-f]{32}$")
+        self.assertEqual(self.bytes(), before)
+        self.assertEqual(self.inbox(), [])
+
+    def test_the_output_and_exit_code_equal_those_of_a_model_feature(self):
+        model = self.tmp / "m" / "features" / FEATURE
+        model.mkdir(parents=True)
+        cases = [("stage", "decomposition"), ("phase", "running"), ("task", "1", "stage=testing", "title=x"),
+                 ("feature", "branch=epic/x"), ("orchestrator", "s1", "p1"), ("need", "q1", "ask?"),
+                 ("answer", "n1", "yes", ), ("answer", "n1", "--sent"), ("done", "n1"),
+                 ("answer", ACTION, "use it"), ("link", "issue=5"), ("task", "7", "title=new"), ("task", "1", "pr=", "issue=")]
+        for args in cases:
+            with self.subTest(args=args):
+                self.save(make_state("model"), model)
+                self.save()
+                want = self.call(model, *args, write_state=None)[:3]
+                got = self.call(self.fdir, *args, play=self.answer(self.fdir), write_state=forbidden)[:3]
+                self.assertEqual(got, want)
+                self.assertEqual(self.bytes(), self.bytes_of_original())
+
+    def bytes_of_original(self):
+        return (json.dumps(make_state(), indent=1) + "\n").encode()
+
+    def test_a_refused_command_prints_the_same_error_and_exit_code_and_writes_no_input(self):
+        model = self.tmp / "m" / "features" / FEATURE
+        model.mkdir(parents=True)
+        cases = [("stage", "bogus"), ("stage", "closed"), ("phase", "nope"), ("task", "1", "stage=nope"),
+                 ("task", "1", "unknown=1"), ("task", "1", "depends=9"), ("task", "1", "pr=abc"), ("task",),
+                 ("feature", "pr=x"), ("feature",), ("link",), ("link", "issue=x"), ("need", "x"), ("need", "a b", "t"),
+                 ("answer", "nosuch", "x"), ("answer", "n1"), ("done",), ("done", "a b"), ("request", "bogus", "{}"),
+                 ("request", "add-task", "{"), ("request", "retry", '{"task":1}'), ("request-done", "r9"),
+                 ("request-done", "x"), ("release",), ("bogus",), ("99", "sync")]
+        for args in cases:
+            with self.subTest(args=args):
+                self.save(make_state("model"), model)
+                want = self.call(model, *args)[:3]
+                started = len(self.started)
+                got = self.call(self.fdir, *args, write_state=forbidden)[:3]
+                self.assertEqual(got, want)
+                self.assertNotEqual(got[0], 0)
+                self.assertEqual(self.inbox(), [])
+                self.assertEqual(len(self.started), started)
+                self.assertEqual(self.bytes(), self.bytes_of_original())
+
+    def test_a_command_that_changes_nothing_writes_no_input(self):
+        for args in (("link", "issue=5", "repo=o/r"), ("feature", "branch=")):
+            with self.subTest(args=args):
+                self.call(self.fdir, *args, play=self.answer(self.fdir))
+                started = len(self.started)
+                state = make_state(issue=5)
+                self.save(state)
+                code, out, err, _ = self.call(self.fdir, *args, write_state=forbidden)
+                self.assertEqual((code, out, err), (0, "", ""))
+                self.assertEqual((self.inbox(), len(self.started)), ([], started))
+
+    def test_an_answer_to_a_waiting_flow_is_an_answer_input(self):
+        code, out, err, _ = self.call(self.fdir, "answer", ACTION, "use  the fixture", play=self.answer(self.fdir))
+        self.assertEqual((code, out, err), (0, "use  the fixture\n", ""))
+        got = self.seen[0]
+        self.assertEqual((got["type"], got["task"], got["attempt"]), ("answer", "2", 1))
+        self.assertEqual(got["id"], flowy_events.action_event_id("2", 1, ACTION, "answered"))
+        self.assertEqual(got["data"], {"action": ACTION, "k": 1, "text": "use  the fixture"})
+
+    def test_a_refusal_of_the_coordinator_goes_to_stderr_with_exit_1(self):
+        before = self.bytes()
+        code, out, err, _ = self.call(self.fdir, "release", play=self.answer(self.fdir, False, "not release-ready: task 1 is implementation"))
+        self.assertEqual((code, out), (1, ""))
+        self.assertEqual(err, "not release-ready: task 1 is implementation\n")
+        self.assertEqual(self.bytes(), before)
+
+    def test_a_request_prints_the_id_the_coordinator_gave(self):
+        code, out, err, _ = self.call(self.fdir, "request", "add-task", '{"title":"t","what":"w","depends_on":[1]}',
+                                      play=self.answer(self.fdir, value="r4"))
+        self.assertEqual((code, out, err), (0, "r4\n", ""))
+        self.assertEqual(self.seen[0]["type"], "request")
+        self.assertRegex(self.seen[0]["id"], r"^req-[0-9a-f]{32}$")
+
+    def test_a_request_without_a_value_in_the_outcome_prints_ok(self):
+        code, out, _, _ = self.call(self.fdir, "request", "revise-plan", '{"text":"x"}', play=self.answer(self.fdir))
+        self.assertEqual((code, out), (0, "ok\n"))
+
+    def test_a_second_answer_is_refused_while_the_first_input_is_queued(self):
+        code, _, err, _ = self.call(self.fdir, "answer", ACTION, "first", limit="1")
+        self.assertEqual(code, 124)
+        queued = self.inbox()
+        before = queued[0].read_bytes()
+        code, out, err, _ = self.call(self.fdir, "answer", ACTION, "second", play=self.answer(self.fdir))
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("already answered", err)
+        self.assertEqual(([p.name for p in self.inbox()], queued[0].read_bytes()), ([p.name for p in queued], before))
+        self.assertEqual(self.seen, [])
+
+    def test_a_second_answer_is_refused_after_the_first_was_handled(self):
+        code, out, _, _ = self.call(self.fdir, "answer", ACTION, "first", play=self.answer(self.fdir))
+        self.assertEqual((code, out), (0, "first\n"))
+        code, out, err, _ = self.call(self.fdir, "answer", ACTION, "second", play=self.answer(self.fdir))
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("already answered", err)
+        self.assertEqual((len(self.seen), self.inbox()), (1, []))
+
+    def test_a_refused_first_answer_is_named_in_the_second_refusal(self):
+        self.call(self.fdir, "answer", ACTION, "first", play=self.answer(self.fdir, False, "no answer is expected"))
+        code, out, err, _ = self.call(self.fdir, "answer", ACTION, "second", play=self.answer(self.fdir))
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("no answer is expected", err)
+
+    def test_a_scoped_sync_is_checked_as_today_and_then_refused(self):
+        model = self.tmp / "m" / "features" / FEATURE
+        model.mkdir(parents=True)
+        self.save(make_state("model"), model)
+        want = self.call(model, "99", "sync")[:3]
+        got = self.call(self.fdir, "99", "sync", write_state=forbidden)[:3]
+        self.assertEqual((got, want[0]), (want, 2))
+        self.assertEqual(got[2], "flowy-state: unknown task 99\n")
+        code, out, err, _ = self.call(self.fdir, "1", "sync", write_state=forbidden)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("coordinator", err)
+        self.assertEqual((self.inbox(), self.started), ([], []))
+
+    def test_sync_with_a_bad_pr_states_file_fails_as_today_and_a_finished_feature_prints_ok(self):
+        code, out, err, _ = self.call(self.fdir, "sync", "--pr-states", str(self.tmp / "missing.json"))
+        self.assertEqual(code, 1)
+        self.assertIn("bad --pr-states file", err)
+        self.assertEqual((self.inbox(), self.started), ([], []))
+        self.save(make_state(stage="closed"))
+        code, out, _, _ = self.call(self.fdir, "sync", write_state=forbidden)
+        self.assertEqual((code, out, self.inbox(), self.started), (0, "ok\n", [], []))
+
+    def test_values_the_coordinator_would_reject_fail_before_any_input(self):
+        for args in (("orchestrator",), ("task", "1", "title=one\ntwo"), ("task", "1", "title=" + "x" * 2001),
+                     ("need", "q9", "text\u0000x")):
+            with self.subTest(args=args):
+                code, out, err, _ = self.call(self.fdir, *args, write_state=forbidden)
+                self.assertEqual((code, out), (2, ""))
+                self.assertTrue(err.startswith("flowy-state: "), err)
+                self.assertEqual((self.inbox(), self.started), ([], []))
+
+    def test_a_coordinator_that_cannot_start_names_its_log(self):
+        def broken(fdir):
+            raise OSError("no such file")
+        module = script()
+        self.assertTrue(callable(module.start_coordinator))
+        code, out, err, _ = self.call(self.fdir, "stage", "planning", starter=broken)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("coordinator.log", err)
+        self.assertEqual(len(self.inbox()), 1)
+
+    def test_read_only_forms_of_tick_commands_run_as_usual(self):
+        module = script()
+        for cmd, args in (("needs-plan", []), ("claim-next", ["--dry-run"]), ("cleanup", ["--dry-run"]),
+                          ("close", ["--dry-run"])):
+            with self.subTest(cmd=cmd):
+                self.assertFalse(module.run_as_input(self.fdir, cmd, args))
+
+    def test_the_automatic_cleanup_is_skipped_and_the_writing_ones_are_refused(self):
+        code, out, err, _ = self.call(self.fdir, "cleanup", "--auto", "--budget", "5", write_state=forbidden)
+        self.assertEqual((code, out.strip()), (0, "skipped: coordinator feature"))
+        for args in (("cleanup", "--status"), ("cleanup", "--expect", "abc"), ("close",)):
+            code, out, err, _ = self.call(self.fdir, *args, write_state=forbidden)
+            self.assertEqual(code, 1, args)
+            self.assertIn("coordinator", err)
+
+    def test_no_outcome_in_time_fails_and_keeps_the_input(self):
+        before = self.bytes()
+        code, out, err, clock = self.call(self.fdir, "stage", "planning", limit="5")
+        self.assertEqual((code, out), (124, ""))
+        files = self.inbox()
+        self.assertEqual(len(files), 1)
+        self.assertIn(flowy_inbox.id_of(files[0].name), err)
+        self.assertIn("no outcome after 5 s", err)
+        self.assertIn("is queued, do not retry", err)
+        self.assertIn("flowy-state", err)
+        self.assertIn(" show", err)
+        self.assertIn("coordinator.log", err)
+        self.assertGreaterEqual(clock.now, 5)
+        self.assertLess(clock.now, 6)
+        self.assertEqual(self.started, [self.fdir])
+        self.assertEqual(self.bytes(), before)
+
+    def test_the_time_limit_defaults_to_30_seconds(self):
+        module = script()
+        self.assertEqual(module.state_wait({}), 30.0)
+        self.assertEqual(module.state_wait({"FLOWY_STATE_WAIT": "2"}), 2.0)
+        for bad in ("0", "-1", "x", "", "nan"):
+            with self.subTest(bad=bad):
+                self.assertEqual(module.state_wait({"FLOWY_STATE_WAIT": bad}), 30.0)
+
+    def test_the_coordinator_is_not_started_while_one_holds_the_lock(self):
+        fd = os.open(self.fdir / "coordinator.lock", os.O_CREAT | os.O_RDWR)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        code, out, _, _ = self.call(self.fdir, "stage", "planning", play=self.answer(self.fdir))
+        self.assertEqual((code, out, self.started), (0, "ok\n", []))
+
+    def test_the_coordinator_is_started_when_the_lock_is_free(self):
+        (self.fdir / "coordinator.lock").write_text("")
+        self.call(self.fdir, "stage", "planning", play=self.answer(self.fdir))
+        self.assertEqual(self.started, [self.fdir])
+
+    def test_read_only_commands_read_state_and_write_no_input(self):
+        before = self.bytes()
+        for args in (("show",), ("events",), ("events", "--all"), ("check-msg", "ANSWER n1: yes")):
+            with self.subTest(args=args):
+                code, out, _, _ = self.call(self.fdir, *args, write_state=forbidden)
+                self.assertIn(code, (0, 1))
+                self.assertEqual(self.inbox(), [])
+                self.assertEqual(self.started, [])
+        code, out, _, _ = self.call(self.fdir, "show")
+        self.assertEqual(json.loads(out)["engine"], "coordinator")
+        code, out, _, _ = self.call(self.fdir, "wait", "n1", "--timeout", "1")
+        self.assertEqual((code, self.inbox(), self.started), (124, [], []))
+        self.assertEqual(self.bytes(), before)
+
+    def test_the_other_writers_are_refused_and_write_nothing(self):
+        before = self.bytes()
+        for args in (("flow-start", "1", "--config", "{}"), ("decide", "1"), ("flow-continue", "1"),
+                     ("flow-pr-round", "1", "--round", "1"), ("claim-next",), ("claim-refuse", "1", "x"),
+                     ("event-done", "x"), ("attempt", "1"), ("event", "--done", "n1", "{}"),
+                     ("close",), ("cleanup", "--status"), ("cleanup", "--expect", "x"), ("request", "add-task", "{}", "--planner", "s1")):
+            with self.subTest(args=args):
+                code, out, err, _ = self.call(self.fdir, *args, write_state=forbidden)
+                self.assertNotEqual(code, 0)
+                self.assertIn("coordinator", err)
+                self.assertEqual((self.inbox(), self.started, self.bytes()), ([], [], before))
+
+    def test_stall_branch_is_a_no_op_for_a_coordinator_feature(self):
+        before = self.bytes()
+        code, out, _, _ = self.call(self.fdir, "stall-branch", "b", write_state=forbidden)
+        self.assertEqual((code, out, self.inbox(), self.bytes()), (0, "ok\n", [], before))
+
+    def test_init_of_an_existing_coordinator_feature_changes_nothing(self):
+        before = self.bytes()
+        code, out, _, _ = self.call(self.fdir, "init", "--title", "T", write_state=forbidden)
+        self.assertEqual((code, out, self.bytes()), (0, "ok\n", before))
+        code, out, err, _ = self.call(self.fdir, "init", "--title", "Other", write_state=forbidden)
+        self.assertEqual(code, 2)
+        self.assertIn("coordinator", err)
+        self.assertEqual((self.inbox(), self.bytes()), ([], before))
+
+
+class ModelAndTickFeatureTest(Rig):
+    """Model and tick features write state.json directly, as before (one case per class of command)."""
+
+    def check(self, engine):
+        self.save(make_state(engine))
+        for args, key in ((("stage", "decomposition"), "stage"), (("phase", "running"), "phase"),
+                          (("task", "1", "title=changed"), "tasks"), (("orchestrator", "s1", "p1"), "orchestrator"),
+                          (("need", "q1", "ask?"), "needs"), (("answer", "n1", "yes"), "needs"), (("done", "n1"), "needs"),
+                          (("request", "retry", '{"task":1}'), None)):
+            with self.subTest(engine=engine, args=args):
+                before = json.loads(self.bytes())
+                code, out, err, _ = self.call(self.fdir, *args)
+                if key is None:  # a refused request: the task is not failed
+                    self.assertEqual(code, 2)
+                    continue
+                self.assertEqual((code, err), (0, ""), err)
+                self.assertNotEqual(json.loads(self.bytes()).get(key), before.get(key))
+                self.assertEqual((self.inbox(), self.started), ([], []))
+        with self.subTest(engine=engine, args="request"):
+            state = json.loads(self.bytes())
+            state["tasks"]["1"]["stage"] = "failed"
+            self.save(state)
+            code, out, _, _ = self.call(self.fdir, "request", "retry", '{"task":1}')
+            self.assertEqual((code, out, self.inbox(), self.started), (0, "r1\n", [], []))
+            self.assertEqual(json.loads(self.bytes())["requests"][0]["id"], "r1")
+
+    def test_a_model_feature_writes_state_json_directly(self):
+        self.check("model")
+
+    def test_a_tick_feature_writes_state_json_directly(self):
+        self.check("tick")
+
+    def test_a_feature_without_an_engine_writes_state_json_directly(self):
+        self.check(None)
+
+    def test_a_malformed_engine_value_is_not_the_coordinator(self):
+        self.save(make_state("Coordinator"))
+        code, out, _, _ = self.call(self.fdir, "stage", "planning")
+        self.assertEqual((code, out, self.inbox(), self.started), (0, "ok\n", [], []))
+
+
+class InitEngineTest(Rig):
+    """`init` stores the engine of the workspace when the feature starts, and nothing changes it later (AC-6)."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.tmp / "home" / "workspaces"
+        self.fdir = self.root / "w" / "features" / "f1"
+        self.fdir.mkdir(parents=True)
+        self.yaml("engine: coordinator\n")
+        env = {"XDG_CONFIG_HOME": str(self.tmp / "xdg")}
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def yaml(self, text, commands="commands:\n  unit: make unit\n  lint: make lint\n"):
+        (self.root / "w" / "flowy.yaml").write_text("repo: /x\n" + text + commands)
+
+    def init(self, *args):
+        module = script()
+        real = subprocess.run
+
+        def fake(argv, *a, **kw):
+            if argv[0] == "yq":
+                return real(argv, *a, **kw)
+            if list(argv[1:3]) == ["ws", "agents.second_reviewer"]:
+                return subprocess.CompletedProcess(argv, 0, '{"provider": "none"}', "")
+            if list(argv[1:3]) == ["ws", "tick.max_fixes"]:
+                return subprocess.CompletedProcess(argv, 0, "3\n", "")
+            return subprocess.CompletedProcess(argv, 128, "", "not a repository")
+        out, err, code = io.StringIO(), io.StringIO(), 0
+        with mock.patch.object(module.subprocess, "run", fake), mock.patch.object(module.flowy_schedule_inputs, "IN_PROCESS", False), \
+                mock.patch.object(sys, "argv", ["flowy-state", str(self.fdir), "init", *args]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                module.main()
+            except SystemExit as e:
+                code = e.code if isinstance(e.code, int) else 0
+        self.assertEqual(code, 0, err.getvalue())
+        self.err = err.getvalue()
+        return json.loads(self.bytes())
+
+    def test_each_engine_is_stored_when_the_feature_starts(self):
+        for engine in ("coordinator", "tick", "model"):
+            with self.subTest(engine=engine):
+                self.yaml(f"engine: {engine}\n")
+                (self.fdir / "state.json").unlink(missing_ok=True)
+                self.assertEqual(self.init("--title", "T")["engine"], engine)
+
+    def test_a_coordinator_feature_gets_the_flow_config_of_the_tick_and_the_cap_of_the_workspace(self):
+        state = self.init("--title", "T")
+        block = state["coordinator"]
+        self.assertEqual(block["config"], {"timeout": 3600, "max_actions": 44, "max_fixes": 3, "level": "standard",
+                                           "checks": ["lint", "unit"], "reviewers": ["reviewer"]})
+        self.assertEqual({k: block[k] for k in ("seen", "outbox", "timers", "seq")}, {"seen": [], "outbox": [], "timers": [], "seq": 0})
+        self.assertNotIn("cap", block)  # the workspace sets none: the default of the step stays
+        self.assertEqual(self.err, "")
+        (self.fdir / "state.json").unlink()
+        self.yaml("engine: coordinator\nplanning:\n  max_parallel_tasks: 3\n")
+        self.assertEqual(self.init("--title", "T")["coordinator"]["cap"], 3)
+
+    def test_a_start_request_of_a_new_coordinator_feature_finds_its_flow_config(self):
+        import flowy_step
+        state = self.init("--title", "T")
+        state["tasks"]["1"] = {"stage": "todo", "attempt": 0}
+        event = {"v": "coord-1", "id": "req-1", "type": "request", "feature": "f1", "ts": TS,
+                 "data": {"kind": "start-task", "payload": {"task": 1}}}
+        new, commands = flowy_step.step(state, event, TS)  # no ValueError "no flow config"
+        self.assertEqual(new["tasks"]["1"]["stage"], "implementation")
+
+    def test_a_workspace_that_cannot_give_a_config_warns_once_and_init_still_works(self):
+        self.yaml("engine: coordinator\n", commands="")
+        state = self.init("--title", "T")
+        self.assertEqual((state["engine"], "config" in state["coordinator"]), ("coordinator", False))
+        self.assertEqual(len(self.err.strip().splitlines()), 1)
+        self.assertIn("coordinator.config not stored", self.err)
+
+    def test_a_model_or_tick_feature_gets_no_coordinator_block(self):
+        for engine in ("model", "tick"):
+            self.yaml(f"engine: {engine}\n")
+            (self.fdir / "state.json").unlink(missing_ok=True)
+            self.assertNotIn("coordinator", self.init("--title", "T"))
+
+    def test_the_default_engine_is_stored_as_model(self):
+        self.yaml("")
+        self.assertEqual(self.init("--title", "T")["engine"], "model")
+
+    def test_a_later_change_of_the_setting_does_not_move_a_started_feature(self):
+        self.assertEqual(self.init("--title", "T")["engine"], "coordinator")
+        self.yaml("engine: tick\n")
+        self.assertEqual(self.init("--title", "T")["engine"], "coordinator")
+
+    def test_a_feature_outside_a_workspace_gets_no_engine(self):
+        shutil.rmtree(self.root)
+        self.fdir = self.tmp / "loose" / "f1"
+        self.fdir.mkdir(parents=True)
+        self.assertNotIn("engine", self.init("--title", "T"))
+
+
+class EngineRefusalTest(Rig):
+    """`flowy tick` refuses a coordinator feature, `flowy coordinate` refuses any other."""
+
+    def tick(self, *args):
+        loader = importlib.machinery.SourceFileLoader("flowy_tick_engine_test", str(BIN / "flowy-tick"))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(module)
+        features = self.fdir.parent
+
+        def fake(argv, *a, **kw):
+            if list(argv[1:]) == ["ws", "features"]:
+                return subprocess.CompletedProcess(argv, 0, str(features) + "\n", "")
+            raise AssertionError(f"unexpected subprocess call: {argv}")
+        err = io.StringIO()
+        with mock.patch.object(module.subprocess, "run", fake), contextlib.redirect_stderr(err), \
+                mock.patch.dict(os.environ, {}):
+            code = module.main([FEATURE, *args])
+        return code, err.getvalue()
+
+    def test_tick_refuses_a_coordinator_feature_in_every_mode(self):
+        self.save()
+        before = self.bytes()
+        for args in ((), ("--task", "1"), ("--wait",), ("--wait", "1"), ("--pr-round", "1", "--escalate"), ("--run", "1", "a")):
+            with self.subTest(args=args):
+                code, err = self.tick(*args)
+                self.assertEqual(code, 1)
+                self.assertIn("coordinator", err)
+                self.assertIn("flowy coordinate", err)
+                self.assertEqual(self.bytes(), before)
+                self.assertFalse((self.fdir / ".run").exists())
+
+    def coordinate(self, engine):
+        self.save(make_state(engine))
+        before = self.bytes()
+        r = subprocess.run([sys.executable, "-I", str(BIN / "flowy-coordinator"), str(self.fdir)],
+                           capture_output=True, text=True, timeout=30)
+        return r, before
+
+    def test_coordinate_refuses_any_other_engine(self):
+        for engine in ("model", "tick"):
+            with self.subTest(engine=engine):
+                r, before = self.coordinate(engine)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn(f"engine is {engine}", r.stderr)
+                self.assertFalse((self.fdir / "coordinator.lock").exists())
+                self.assertEqual(self.bytes(), before)
+
+    def test_coordinate_refuses_a_feature_without_a_stored_engine(self):
+        r, before = self.coordinate(None)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("no engine is stored", r.stderr)
+        self.assertFalse((self.fdir / "coordinator.lock").exists())
+        self.assertEqual(self.bytes(), before)
+
+    def test_coordinate_accepts_a_coordinator_feature(self):
+        r, _ = self.coordinate("coordinator")
+        self.assertNotIn("engine is", r.stderr)
+        self.assertTrue((self.fdir / "coordinator.lock").exists(), r.stderr)
+
+
+class RealScriptsTest(Rig):
+    """The real flowy-state starts the real flowy-coordinator, which saves the state and writes the outcome."""
+
+    def test_a_stage_change_goes_through_the_coordinator(self):
+        state = make_state(tasks={}, needs=[], budget_usd=1.0)  # no readable cost: nothing starts by itself
+        state["coordinator"] = {"seen": [], "outbox": [], "timers": [], "seq": 0, "config": CONFIG}
+        self.save(state)
+        env = dict(os.environ, FLOWY_STATE_WAIT="25", FLOWY_NOTIFY="off")
+        env.pop("FLOWY_RESULT", None)
+        r = subprocess.run([sys.executable, "-I", str(BIN / "flowy-state"), str(self.fdir), "stage", "decomposition"],
+                           capture_output=True, text=True, timeout=60, env=env)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "ok\n", ""))
+        saved = json.loads(self.bytes())
+        self.assertEqual((saved["stage"], saved["engine"]), ("decomposition", "coordinator"))
+        self.assertEqual(self.inbox(), [])
+        self.assertEqual(len(list((self.fdir / "outcome").glob("sc-*.json"))), 1)
+
+    def run_state(self, *args):
+        env = dict(os.environ, FLOWY_STATE_WAIT="25", FLOWY_NOTIFY="off")
+        env.pop("FLOWY_RESULT", None)
+        return subprocess.run([sys.executable, "-I", str(BIN / "flowy-state"), str(self.fdir), *args],
+                              capture_output=True, text=True, timeout=60, env=env)
+
+    def test_a_new_task_is_registered_and_a_request_prints_its_id(self):
+        state = make_state(tasks={}, needs=[], budget_usd=1.0)  # no readable cost: nothing starts by itself
+        state["coordinator"] = {"seen": [], "outbox": [], "timers": [], "seq": 0, "config": CONFIG}
+        self.save(state)
+        r = self.run_state("task", "3", "title=new one", "branch=b3")
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "ok\n", ""))
+        task = json.loads(self.bytes())["tasks"]["3"]
+        self.assertEqual((task["title"], task["branch"], "created" in task), ("new one", "b3", True))
+        self.assertEqual(task["stage"], "todo")
+        r = self.run_state("request", "revise-plan", '{"text":"more tests"}')
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "r2\n", ""))
+        self.assertEqual([x["id"] for x in json.loads(self.bytes())["requests"]], ["r2"])
+
+
+if __name__ == "__main__":
+    unittest.main()

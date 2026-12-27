@@ -268,6 +268,15 @@ def find_feature(name):
     return fdir
 
 
+def stored_engine(fdir):
+    """The engine stored in state.json when it is text, else None (an unreadable state is the loop's to report)."""
+    try:
+        engine = (flowy_store.load(fdir) or {}).get("engine")
+    except (flowy_store.StoreError, AttributeError):
+        return None
+    return engine if isinstance(engine, str) else None
+
+
 def main(argv):
     try:
         if argv[:1] == ["agent"] and len(argv) == 4:
@@ -288,6 +297,10 @@ def main(argv):
         if len(args) != 1 or args[0].startswith("-"):
             raise CoordinatorError("usage: flowy coordinate <feature> [--poll S]")
         fdir = find_feature(args[0])
+        engine = stored_engine(fdir)
+        if engine != "coordinator":  # else two writers: flowy-state writes state.json itself under its own lock
+            raise CoordinatorError(f"feature {args[0]}: " + (f"engine is {engine}, not coordinator" if engine
+                                                            else "no engine is stored (it is not a coordinator feature)"))
     except CoordinatorError as exc:
         print(f"flowy-coordinator: {exc}", file=sys.stderr)
         return 2
