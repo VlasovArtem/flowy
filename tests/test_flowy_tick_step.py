@@ -8,11 +8,9 @@ import os
 import pathlib
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
-import time
 import types
 import unittest
 from unittest import mock
@@ -35,7 +33,6 @@ from tests.tick_step_case import (load_step,
                                   NEW_LINK,
                                   EXTERNAL_LINK,
                                   ci_key,
-                                  reported,
                                   rerun_record, StepHelpers)
 
 sys.path.insert(0, str(BIN))
@@ -45,7 +42,7 @@ import flowy_tick_report  # noqa: E402
 
 
 class StepTest(StepHelpers, Fixture, unittest.TestCase):
-    """Boundary: the step CLI with real Git, flowy-task-step and a fake gh process."""
+    """Boundary: the step CLI with real Git, flowy-task-step and a fake gh process.\n\n    The CI verdicts (red log tail, pending polls, flaky rerun) are unit tests (test_flowy_tick_step_unit)."""
 
     @classmethod
     def setUpClass(cls):
@@ -189,39 +186,6 @@ class StepTest(StepHelpers, Fixture, unittest.TestCase):
     def test_ci_green(self):
         self.ci_setup([check_entry("lint-job", "pass"), check_entry("unit-job", "pass")])
         self.assertEqual(self.result("ci")[0], "ci-passed")
-
-    def test_ci_red(self):
-        self.ci_setup([check_entry("unit-job", "pass"), check_entry("lint-job", "fail")])
-        noise = "".join(f"noise line {i} " + "x" * 80 + "\n" for i in range(200))
-        (self.t / "run.log").write_text(noise + "LAST-LINE-MARKER boom\n")
-        kind, data = self.result("ci")
-        self.assertEqual(kind, "ci-failed")
-        self.assertIn("lint-job", data["text"])
-        self.assertIn("LAST-LINE-MARKER", data["text"])
-
-    def test_ci_pending_never_passes(self):
-        self.ci_setup([check_entry("unit-job", "pending")])
-        for name, checks in (("pending", [check_entry("unit-job", "pending")]), ("none reported", None)):
-            with self.subTest(name):
-                (self.t / "checks.json").write_text(json.dumps(checks))
-                (self.t / "gh.log").unlink(missing_ok=True)
-                self.result_file.unlink(missing_ok=True)
-                p = subprocess.Popen(self.command("ci"), cwd=self.elsewhere, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, start_new_session=True,
-                                     env={**self.env, "FLOWY_RESULT": str(self.result_file)})
-                try:
-                    deadline = time.monotonic() + 30
-                    while len(self.lines("gh.log")) < 3 and p.poll() is None and time.monotonic() < deadline:
-                        time.sleep(0.05)
-                    self.assertIsNone(p.poll(), "the step ended while CI had no verdict")
-                    self.assertGreaterEqual(len(self.lines("gh.log")), 3, "the step does not poll")
-                    self.assertFalse(self.result_file.exists())
-                finally:
-                    try:
-                        os.killpg(p.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    p.wait()
 
     def test_final_ok(self):
         self.final_setup()
@@ -406,21 +370,6 @@ class StepTest(StepHelpers, Fixture, unittest.TestCase):
         self.assertRegex((self.task / "review.md").read_text(), r"\| OPEN \| minor \|.*\| follow-up \|")
         self.assertEqual({r["note"].split()[0]: r["status"] for r in self.ledger()},
                          {"MAJOR": "accepted", "DONE": "accepted", "OPEN": "dropped"})
-
-    def test_ci_flaky_failure_passes_after_rerun(self):
-        self.ci_setup([check_entry("unit-job", "pass"), check_entry("lint-job", "fail")])
-        (self.t / "run.log").write_text("flaky boom\n")
-        kind, data = self.result("ci")
-        self.assertEqual(kind, "ci-failed", data)
-        attempt = self.task_state().get("attempt", 0)
-        event = {"v": "1.1", "id": "e-flaky", "feature": "demo", "task": "3", "attempt": attempt, "type": kind,
-                 "producer": {}, "ts": "2026-01-01T00:00:00", "action": "a1", "data": data}
-        with open(self.feature / "events.jsonl", "a") as f:
-            f.write(json.dumps(event) + "\n")
-        kind, data = self.result("ci")
-        self.assertEqual(kind, "ci-passed", data)
-        reruns = [l for l in self.lines("gh.log") if json.loads(l)[:2] == ["run", "rerun"]]
-        self.assertEqual([json.loads(l) for l in reruns], [["run", "rerun", "123", "--failed"]])
 
     # -- the launcher's environment
     def test_children_env(self):

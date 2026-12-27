@@ -13,7 +13,9 @@ from tests.test_flowy_action_session import CLAUDE, REFUSED, SessionBase  # noqa
 
 
 class SessionTest(SessionBase):
-    """Boundary: real launcher and agent processes, recover, and the agtermctl process."""
+    """Boundary: real launcher and agent processes, recover, and the agtermctl process.
+
+    Close retries, close by name and the sparing of sibling sessions are unit tests (test_flowy_action_close_unit)."""
 
     # tests
 
@@ -52,24 +54,6 @@ class SessionTest(SessionBase):
             self.assertEqual(self.finish(p, timeout=15), ["STOPPED"])
             self.assertEqual(self.events_of("2"), [])
             self.assert_one_close(self.adir("2", aid))
-
-    def test_close_retry_logged(self):
-        for n, fails in (("1", 1), ("2", 2)):
-            with self.subTest(fails=fails):
-                (self.stub / "calls.jsonl").unlink(missing_ok=True)
-                (self.stub / "tree.json").unlink(missing_ok=True)
-                (self.stub / "close-fails").write_text(str(fails))
-                aid = self.new_task(n)
-                lines = self.finish(self.launch(n, aid, self.session_fields(*self.done_steps(), grace=0)))
-                self.assert_recorded(lines, n, aid, "branch-ready", {})
-                self.assertEqual([self.target(c) for c in self.calls("session", "close")], ["S-2", "S-2"])
-                saved = self.session_file(self.adir(n, aid))
-                self.assertIs(saved["closed"], fails == 1)
-                if fails == 1:
-                    self.assertEqual(self.action_tree(), [])
-                else:
-                    self.assertIn("S-2", self.tick_log(n))
-                    self.assertIn("close-refused-by-stub", self.tick_log(n))
 
     def test_recover_closes_session(self):
         with self.subTest("launcher killed"):
@@ -147,18 +131,6 @@ class SessionTest(SessionBase):
         self.assertEqual((folder / "proc.json").read_bytes(), before)
         self.assertEqual(self.path("ran").read_text(), "run\n")
 
-    def test_earlier_session_of_the_same_name_is_kept(self):
-        def seed(name, *ids):
-            (self.stub / "tree.json").write_text(json.dumps([{"id": i, "name": name, "pid": 0} for i in ids]))
-
-        with self.subTest("ambiguous session new"):
-            aid = self.new_task("1")
-            seed(self.name_of("1"), "S-OLD")
-            p = self.launch("1", aid, self.session_fields(*self.done_steps()), env={"STUB_NEW": "badjson"})
-            self.assert_recorded(self.finish(p), "1", aid, "branch-ready", {})
-            self.assertEqual([self.target(c) for c in self.calls("session", "close")], ["S-2"])
-            self.assertEqual([s["id"] for s in self.action_tree()], ["S-OLD"])
-
     def claude_run(self, n, env=None):
         """One claude action with `agterm: true`; returns (action id, its ledger rows, the fake claude's calls)."""
         aid = self.new_task(n)
@@ -224,23 +196,6 @@ class SessionTest(SessionBase):
             code, err = seen["calls"][verb]
             self.assertEqual(code, 1, verb)
             self.assertIn("refused inside an action", err, verb)
-
-    def test_later_sibling_survives_fallback(self):
-        cases = {"its id is recorded": ("S-SIB", False), "still pending, launcher alive": (None, True)}
-        for n, (case, (sid, live)) in enumerate(cases.items(), 1):
-            n = str(n)
-            with self.subTest(case):
-                (self.stub / "calls.jsonl").unlink(missing_ok=True)
-                (self.stub / "tree.json").unlink(missing_ok=True)
-                aid = self.new_task(n)
-                self.sibling(n, {"name": self.name_of(n), "id": sid, "closed": False}, live)
-                p = self.launch(n, aid, self.session_fields(*self.done_steps()), env={"STUB_NEW": "sibling"})
-                self.assert_recorded(self.finish(p), n, aid, "branch-ready", {})
-                self.assertEqual(self.calls("session", "close"), [])
-                self.assertEqual([s["id"] for s in self.action_tree()], ["S-SIB"])
-                if live:
-                    self.assertIn("S-SIB", self.tick_log(n))
-                    self.assertIs(self.session_file(self.adir(n, aid))["closed"], False)
 
     def test_event_recorded_before_close(self):
         aid = self.new_task("1")

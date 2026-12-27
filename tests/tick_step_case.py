@@ -310,7 +310,7 @@ class StepHelpers:
     def cargo(self, name):
         return f'[package]\nname = "{name}"\nversion = "0.1.0"\n'
 
-    def ci_case(self, module, *polls, head=HEAD, events=(), record=None, attempt=1, rerun=None):
+    def ci_case(self, module, *polls, head=HEAD, events=(), record=None, attempt=1, rerun=None, log="NEWLOG boom\n"):
         """ci() of a Step with a task folder, a feature folder with `events`, an optional rerun `record`, a fake
         git giving `head` and a fake gh giving each poll's checks in turn, the last one for ever. `rerun` fakes
         flowy_github.run_gh."""
@@ -331,7 +331,7 @@ class StepHelpers:
 
         def gh(*args):
             if args[:2] == ("run", "view"):
-                return types.SimpleNamespace(stdout="NEWLOG boom\n", stderr="", returncode=0)
+                return types.SimpleNamespace(stdout=log, stderr="", returncode=0)
             checks = polls[min(len(seen), len(polls) - 1)]
             seen.append(args)
             return types.SimpleNamespace(stdout=json.dumps(checks), stderr="", returncode=0)

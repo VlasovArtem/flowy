@@ -2,14 +2,13 @@
 
 Split from test_flowy_tick_sessions so that run-parallel balances the two halves; the fixture is shared."""
 import json
-import re
 import subprocess
 import sys
 import unittest
 
 from tests.helpers import BIN
 from tests.test_flowy_task_worktree import HAS_YQ
-from tests.test_flowy_tick_sessions import STOP, SessionBase
+from tests.test_flowy_tick_sessions import SessionBase
 
 sys.path.insert(0, str(BIN))
 import flowy_events  # noqa: E402
@@ -17,7 +16,10 @@ import flowy_events  # noqa: E402
 
 @unittest.skipUnless(HAS_YQ, "yq is required")
 class TickSessionCloseTest(SessionBase, unittest.TestCase):
-    """Boundary: the CLI tick, action processes and the agtermctl process."""
+    """Boundary: the CLI tick, action processes and the agtermctl process.
+
+    The close counts of failed leftovers and the closed-task pass are unit tests (test_flowy_action_close_unit,
+    test_flowy_tick_leftover_unit)."""
 
     def test_blocked_flow_keeps_parent(self):
         self.layout("tui")
@@ -89,25 +91,6 @@ class TickSessionCloseTest(SessionBase, unittest.TestCase):
         self.assertEqual(spec["provider"], "openai")
         self.assertNotIn("agterm", spec)
 
-    def test_closed_task_leftover_is_closed(self):
-        fails = self.stub / "close-fails"
-        fails.write_text("1000")
-        self.start("agterm")
-        self.assertEqual(len(self.tree()), 2, self.tick_log())  # the action and the parent
-        plan = self.state("close", "--task", "3", "--dry-run").stdout
-        self.state("close", "--task", "3", "--expect", re.search(r"(?m)^expect (\w+)", plan).group(1))
-        self.assertEqual(self.task_state()["stage"], "closed")
-        task, events = self.task_state(), flowy_events.read_events(self.feature)
-
-        parent = self.parent_record()["id"]
-        fails.write_text("0")
-        self.tick()
-        self.assertEqual([r["id"] for r in self.tree()], [parent], self.tick_log())  # the parent stays (AC-37)
-        (session,) = self.sessions()
-        self.assertTrue(session["closed"])
-        self.assertEqual(self.task_state(), task)
-        self.assertEqual(flowy_events.read_events(self.feature), events)
-
     def test_runtime_error_is_logged(self):
         del self.env["AGTERM_ENABLED"]
         self.start("agterm", ["branch-ready", {}])
@@ -119,25 +102,6 @@ class TickSessionCloseTest(SessionBase, unittest.TestCase):
                            capture_output=True, text=True)
         self.assertTrue(r.stderr.strip())
         self.assertIn(f"flowy-tick: flowy runtime: {flowy_events.one_line(r.stderr)}", self.tick_log())
-
-    def leftover_tick(self, branch, count):
-        """Leave `count` sessions that cannot be closed, then count the calls of one pass."""
-        (self.stub / "close-fails").write_text("1000")
-        self.start("agterm", branch)
-        self.assertEqual(len(self.tree()), count + 1, self.tick_log())  # and the parent
-        (self.stub / "calls.jsonl").unlink()
-        self.set_step("done")
-        self.tick()
-        self.assertEqual(len(self.calls("session", "close")), 2 * count, self.calls())  # the parent is not closed (AC-37)
-        self.assertLessEqual(len(self.calls("tree")), 2,  # the close of the actions reads the tree once
-                              self.calls())
-        self.assertEqual([s["closed"] for s in self.sessions()], [False] * count)
-
-    def test_failed_close_reads_the_tree_once(self):
-        self.leftover_tick(STOP, 1)
-
-    def test_leftovers_share_one_tree(self):
-        self.leftover_tick(["branch-ready", {}], 2)
 
     def test_agtermctl_call_counts(self):
         self.start("agterm")

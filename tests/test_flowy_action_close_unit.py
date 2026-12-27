@@ -27,6 +27,8 @@ class CloseCase(unittest.TestCase):
         self.tmp = Path(tmp.name).resolve()
         self.tree = []  # what `tree` lists
         self.window_error = ""
+        self.close_fails = False  # every `session close` fails, the session stays listed
+        self.close_failures = 0  # the next n `session close` calls fail
         self.calls, self.logged = [], []
         for patcher in (mock.patch.object(flowy_actions, "agtermctl", autospec=True, side_effect=self.agtermctl),
                         mock.patch.dict(flowy_actions.TREES, clear=True)):
@@ -41,6 +43,11 @@ class CloseCase(unittest.TestCase):
             body = {"result": {"tree": {"workspaces": [{"sessions": self.tree}]}}}
             return subprocess.CompletedProcess(args, 0, json.dumps(body), "")
         sid = args[args.index("--target") + 1]
+        if self.close_failures:
+            self.close_failures -= 1
+            return subprocess.CompletedProcess(args, 1, "", "close failed")
+        if self.close_fails:
+            return subprocess.CompletedProcess(args, 1, "", "close failed")
         if not any(s["id"] == sid for s in self.tree):
             return subprocess.CompletedProcess(args, 1, "", "no such session")
         self.tree = [s for s in self.tree if s["id"] != sid]
@@ -75,6 +82,31 @@ class CloseSessionTest(CloseCase):
             self.close(folder)
             self.assertIs(self.saved(folder)["closed"], True)
             self.assertEqual(self.logged, [])
+
+    def test_close_retry_logged(self):
+        for fails in (1, 2):
+            with self.subTest(fails=fails):
+                self.calls, self.logged, self.close_failures = [], [], fails
+                self.tree = [{"id": "S-2", "name": "n"}]
+                mock.patch.dict(flowy_actions.TREES, clear=True).start()
+                folder = self.folder(str(fails), session={"name": "n", "id": "S-2", "closed": False})
+                self.close(folder)
+                self.assertEqual(self.closes(), ["S-2", "S-2"])
+                self.assertIs(self.saved(folder)["closed"], fails == 1)
+                if fails == 1:
+                    self.assertEqual(self.tree, [])
+                    self.assertEqual(self.logged, [])
+                else:
+                    self.assertEqual([s["id"] for s in self.tree], ["S-2"])
+                    self.assertTrue(any("S-2" in line and "close failed" in line for line in self.logged), self.logged)
+
+    def test_ambiguous_session_is_closed_by_name(self):
+        folder = self.folder(session={"name": "n", "id": None, "closed": False})
+        self.tree = [{"id": "S-2", "name": "n"}, {"id": "S-3", "name": "other"}]
+        self.close(folder)
+        self.assertEqual(self.closes(), ["S-2"])
+        self.assertEqual([s["id"] for s in self.tree], ["S-3"])
+        self.assertIs(self.saved(folder)["closed"], True)
 
     def test_window_gone_or_not_open(self):
         n = 0
@@ -116,6 +148,46 @@ class CloseSessionTest(CloseCase):
         self.assertEqual(self.closes(), ["S-9"])
         self.assertEqual([s["id"] for s in self.tree], ["S-OLD"])
         self.assertIs(self.saved(folder)["closed"], True)
+
+
+class LeftoverCloseTest(CloseCase):
+    """Sessions that cannot be closed (was test_flowy_tick_sessions_close, through real ticks and an agtermctl stub)."""
+
+    def tree_reads(self):
+        return [c for c in self.calls if c[0] == "tree"]
+
+    def leftovers(self, count):
+        self.close_fails = True
+        folders = []
+        for k in range(count):
+            sid = f"S-{k}"
+            self.tree.append({"id": sid, "name": f"n{k}"})
+            folders.append(self.folder("1", f"a{k}", {"name": f"n{k}", "id": sid, "closed": False}))
+        for folder in folders:
+            self.close(folder)
+        return folders
+
+    def test_failed_close_reads_the_tree_once(self):
+        (folder,) = self.leftovers(1)
+        self.assertEqual(self.closes(), ["S-0", "S-0"])  # retried once
+        self.assertEqual(len(self.tree_reads()), 1, self.calls)  # the check after the failure
+        self.assertIs(self.saved(folder)["closed"], False)
+        self.assertEqual(sum("session not closed" in line for line in self.logged), 1, self.logged)
+
+    def test_leftovers_share_one_tree(self):
+        folders = self.leftovers(2)
+        self.assertEqual(self.closes(), ["S-0", "S-0", "S-1", "S-1"])
+        self.assertEqual(len(self.tree_reads()), 1, self.calls)  # one read for both closes
+        self.assertEqual([self.saved(f)["closed"] for f in folders], [False, False])
+
+    def test_a_later_pass_closes_them(self):
+        folders = self.leftovers(2)
+        self.close_fails = False
+        mock.patch.dict(flowy_actions.TREES, clear=True).start()
+        for folder in folders:
+            self.close(folder)
+        self.assertEqual(self.tree, [])
+        self.assertEqual([self.saved(f)["closed"] for f in folders], [True, True])
 
 
 class LaunchFilesTest(CloseCase):

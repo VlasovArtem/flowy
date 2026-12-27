@@ -153,6 +153,51 @@ class ViewRestartTest(ViewCase):
         self.assertEqual(self.parent_record()["id"], PARENT)
 
 
+    def test_parent_stays_after_pr_review(self):
+        """The pass never closes the parent, whatever the flow and the task are doing (AC-37)."""
+        self.record()
+        for case, entry in {"flow done, PR review": {"stage": "pr-review", "pr": 7, "flow": {"step": "done"}},
+                            "merged": {"stage": "merged", "pr": 7, "flow": {"step": "done"}},
+                            "blocked": {"stage": "implementation", "flow": {"step": "blocked"}},
+                            "failed": {"stage": "implementation", "flow": {"step": "failed"}},
+                            "closed": {"stage": "closed", "flow": {"step": "done"}}}.items():
+            with self.subTest(case):
+                self.task_entry = entry
+                self.entry(foreground=self.view_argv(), commandWait=True)
+                self.restart_pass()
+                self.restart_pass()
+                self.assertEqual([c for c in self.calls if c[:2] == ["session", "close"]], [], self.tick_log())
+                self.assertFalse(self.parent_record()["closed"])
+                self.assertEqual(self.sessions[0]["id"], PARENT)
+
+    def test_swapped_panes_follow_recorded_pane(self):
+        """The page lives in the right pane after a swap: the recorded pane id finds it."""
+        self.record()
+        self.entry(foreground=["zsh"], commandWait=True, splitForeground=self.view_argv(),
+                   surfaces=[{"kind": "left", "paneID": "P-other"}, {"kind": "right", "paneID": PANE}])
+        self.restart_pass()
+        self.assertEqual(self.restarts(), [], self.tick_log())
+        self.entry(foreground=["zsh"], commandWait=True,  # now that page died
+                   surfaces=[{"kind": "left", "paneID": "P-other"}, {"kind": "right", "paneID": PANE}])
+        self.restart_pass()
+        self.assertEqual(len(self.restarts()), 1, self.tick_log())
+
+    def test_one_tree_read_per_window(self):
+        self.record()
+        self.entry(foreground=self.view_argv(), commandWait=True)
+        reads = []
+        with mock.patch.object(TICK, "read_state", autospec=True,
+                               return_value={"tasks": {"3": self.task_entry, "4": self.task_entry}}), \
+                mock.patch.object(TICK.flowy_schedule_inputs, "companion_layout", autospec=True, return_value="tui"), \
+                mock.patch.object(TICK, "tree_sessions", autospec=True,
+                                  side_effect=lambda w: reads.append(w) or self.sessions):
+            other = self.feature / "tasks" / "4" / ".run"
+            other.mkdir(parents=True)
+            (other / "task-session.json").write_text(json.dumps({"id": PARENT, "pane": PANE, "closed": False}))
+            TICK.restart_views(self.feature)
+        self.assertEqual(reads, [""])
+
+
 class PageSnapshotTest(ViewCase):
     PAGE = "stage: pr-review\npr: #7\n"
 

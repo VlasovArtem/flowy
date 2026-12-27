@@ -202,7 +202,9 @@ class SessionBase(Fixture):
 
 @unittest.skipUnless(HAS_YQ, "yq is required")
 class TickSessionTest(SessionBase, unittest.TestCase):
-    """Boundary: the CLI tick, action processes and the agtermctl process."""
+    """Boundary: the CLI tick, action processes and the agtermctl process.
+
+    The kept parent and the restart of its view are unit tests (test_flowy_tick_views_unit)."""
 
     def test_harness_unchanged(self):
         self.start("harness", ["branch-ready", {}])
@@ -236,26 +238,6 @@ class TickSessionTest(SessionBase, unittest.TestCase):
         data["tasks"]["3"].update(fields)
         path.write_text(json.dumps(data))
 
-    def test_parent_stays_after_pr_review(self):
-        self.layout("tui")
-        self.start("agterm", ["branch-ready", {}])
-        record = self.parent_record()
-        listed = lambda: [r["id"] for r in self.tree()]  # noqa: E731
-        with self.subTest("flow done, PR review"):
-            self.set_step("done")
-            self.set_task(stage="pr-review", pr=7)
-            self.tick()
-            self.assertEqual(self.closes_of_parent(), [], self.tick_log())
-            self.assertIn(record["id"], listed())
-            self.assertFalse(self.parent_record()["closed"])
-        with self.subTest("merged"):
-            self.set_task(stage="merged")
-            self.tick()
-            self.tick()
-            self.assertEqual(self.closes_of_parent(), [], self.tick_log())
-            self.assertIn(record["id"], listed())
-            self.assertFalse(self.parent_record()["closed"])
-
     def test_close_logs_stay(self):
         """Boundary: the real flowy-task-view snapshot and a session closed through the agtermctl process."""
         self.layout("tui")
@@ -285,21 +267,6 @@ class TickSessionTest(SessionBase, unittest.TestCase):
         self.assertIs(self.parent_record()["closed"], True, self.tick_log())  # recorded, not recreated
         self.assertEqual(len(self.parents()), 1, self.calls("session", "new"))
         self.assertEqual(self.restarts(), [], self.tick_log())
-
-    def test_swapped_panes_follow_recorded_pane(self):
-        """Boundary: the CLI tick reads `tree` and restarts the view through the agtermctl process."""
-        self.layout("tui")
-        self.start("agterm")
-        record = self.parent_record()
-        other = {"kind": "left", "paneID": "P-other"}
-        # the page now lives in the right pane: its command is in splitForeground
-        self.set_tree(foreground=["zsh"], commandWait=True, splitForeground=self.view_argv(),
-                      surfaces=[other, {"kind": "right", "paneID": record["pane"]}])
-        self.tick()
-        self.assertEqual(self.restarts(), [], self.tick_log())
-        self.set_tree(splitForeground=None)  # now that page died
-        self.tick()
-        self.assertEqual(len(self.restarts()), 1, self.tick_log())
 
 
 if __name__ == "__main__":
