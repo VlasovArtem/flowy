@@ -60,7 +60,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0054](0054-lean-claude-sessions.md) | Start Claude companions without the user's MCP servers and skills | Accepted | structure |
 | [0055](0055-rerun-failed-ci-jobs-once-on-an-unchanged-head.md) | Rerun the failed CI jobs once when a fix left the head unchanged | Accepted | structure |
 | [0056](0056-split-integration-tests-across-ci-runners.md) | Run the integration suite as four partitions on separate CI runners | Accepted | quality |
-| [0057](0057-run-each-feature-in-one-coordinator.md) | Run each feature in one coordinator process around a pure step function | Proposed | structure |
+| [0057](0057-run-each-feature-in-one-coordinator.md) | Run each feature in one coordinator process around a pure step function | Accepted | structure |
 
 ## Cost levers, by expected effect
 

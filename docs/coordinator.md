@@ -1,6 +1,6 @@
 # Coordinator engine (`engine: coordinator`)
 
-Status: proposed with [ADR 0057](adr/0057-run-each-feature-in-one-coordinator.md). Nothing here is built yet; every
+Status: accepted with [ADR 0057](adr/0057-run-each-feature-in-one-coordinator.md). The inbox and the store (`bin/flowy_inbox.py`, `bin/flowy_store.py`) are built; the rest is not. Every
 later task of #720 follows these formats. The formats were checked against `bin/flowy_flow.py`, `bin/flowy_events.py`,
 `bin/flowy_schedule.py`, `bin/flowy_actions.py`, `bin/flowy-state`, `bin/flowy-action` and `tui/board_model.py` at
 `origin/main` 446c736.
@@ -8,7 +8,7 @@ later task of #720 follows these formats. The formats were checked against `bin/
 One coordinator process runs one feature. It is a script, not a model.
 
 ```
-inbox/<id>.json -> step(state, input, now) -> (state', commands) -> save -> run commands -> delete input
+inbox/<ts>-<id>.json -> step(state, input, now) -> (state', commands) -> save -> run commands -> delete input
 ```
 
 ## 1. Loop order and crash rules
@@ -17,7 +17,7 @@ Per input, in this order. A crash between two lines continues from the line it s
 
 | # | Step | If the process dies right after |
 |---|---|---|
-| 1 | Take the oldest file in `inbox/` (by name, then mtime). Ignore `*.tmp`. | nothing happened |
+| 1 | Take the first file in `inbox/` by name. Names start with the arrival time (section 2), so name order is arrival order. Ignore `*.tmp`. | nothing happened |
 | 2 | `step(state, input, now)`. Pure: no file, clock or network. | nothing happened |
 | 3 | Write `state.json.tmp`, `fsync` it, rename over `state.json`, `fsync` the folder. | before the rename: the old state and the input are still there, step 2 repeats. After: go to 4 |
 | 4 | Run the commands in `state.outbox`, then save the state with them removed. | the outbox is run again on restart; commands are safe to repeat (section 4) |
@@ -30,23 +30,29 @@ Rules:
   a restart the coordinator runs the outbox first, then reads the inbox.
 - A restart also compares open actions with their claims (today's `flowy-action recover`). An open action without a
   claim gets a `launch` command again.
-- An input that fails `step` (malformed, unknown task) is moved to `inbox/rejected/` with a `<id>.reason` file, and
+- An input that fails `step` (malformed, unknown task) is moved to `inbox/rejected/` with a `<name>.reason` (`<name>` is the input's file name) file, and
   blocks only its task (AC-4). It never stops the loop.
 - One coordinator per feature: an exclusive `flock` on `coordinator.lock` in the feature folder. After the last input
-  the coordinator releases the lock only after one more look at `inbox/`, so an input that arrives while it exits is
-  handled by it or by the next start (AC-5).
+  the coordinator releases the lock and then looks at `inbox/` again. If a file is there, it takes the lock again
+  (non-blocking) and continues; if the lock is taken, the new holder handles it. A look before the release is not
+  enough: a producer that arrives between that look and the release finds the lock held and starts nothing, so the
+  input would wait for the next start (AC-5).
 - The coordinator exits when no action is open, no timer is set and the inbox is empty.
-- Only the coordinator writes `state.json`. Everything else writes a file into `inbox/`: write `<id>.json.tmp`, then
-  rename to `<id>.json`.
+- Only the coordinator writes `state.json`. Everything else writes a file into `inbox/`: write `<ts>-<id>.json.tmp`,
+  `fsync` it, rename to `<ts>-<id>.json`, `fsync` the folder.
 
 ## 2. Inputs
 
-Every input is one JSON object in `inbox/<id>.json`. Envelope:
+Every input is one JSON object in `inbox/<ts>-<id>.json`. `<ts>` is the producer's `time_ns()` at write time, zero-padded
+to 20 digits, so sorting the names gives arrival order (ids start with hashes and types, so the id alone does not). The order is by
+the producer's timestamp, not by the moment the file lands: a producer that stalls between taking `<ts>` and the rename,
+or a clock that steps back, can land a file behind one already handled. It is still handled once.
+The `id` inside the file is unchanged. Envelope:
 
 | Field | Type | Meaning |
 |---|---|---|
 | `v` | string | `"coord-1"` |
-| `id` | string, `[A-Za-z0-9._-]{1,100}` | unique per feature; a repeat with the same payload is a no-op, with another payload it is rejected |
+| `id` | string, `[A-Za-z0-9._-]{1,100}` | unique per feature; a repeat with the same payload is a no-op, with another payload it is rejected. The producer's check is best effort (two producers can race); `step` is the authority through `seen` |
 | `type` | string | one of the six below |
 | `feature` | string | the feature folder name |
 | `ts` | string | ISO time of the producer (information only; the decision uses `now`) |
@@ -61,7 +67,7 @@ Text, size and secret rules are the ones of `flowy_events.validate`. `id` is che
 | `result` | the action wrapper (task 5), from `result.json` or when the process exits | `flowy_events.action_event_id(task, attempt, action, "result")` = `t<n>-a<attempt>-<16 hex>` | `{"action": "<action id>", "type": "<result type>", "data": {...}}` |
 | `answer` | `flowy-state` (board, task page) | `action_event_id(task, attempt, action, "answered")` | `{"action": "<action id>", "k": int, "text": str}` |
 | `request` | `flowy-state request` (board) | `req-<uuid4 hex>`, chosen by the producer | `{"kind": "add-task" or "revise-plan" or "retry" or "start-task", "payload": {...}}` |
-| `pr-state` | the PR-state action (task 7) | `pr-<task>-<pr>-<head sha[:12]>-<state>-<ci>` | `{"pr": int, "state": "open" or "merged" or "closed", "head": str, "ci": "pending" or "passed" or "failed" or "none", "unresolved": int}` |
+| `pr-state` | the PR-state action (task 7) | `pr-<task>-<pr>-<obs>`, `<obs>` = first 16 hex of sha256 over `head`, `state`, `ci`, `unresolved`, the PR's GitHub `updatedAt`, and the id and attempt of the latest CI run | `{"pr": int, "state": "open" or "merged" or "closed", "head": str, "ci": "pending" or "passed" or "failed" or "none", "unresolved": int}` |
 | `state-change` | `flowy-state` (every write that is not one of the types above) | `sc-<uuid4 hex>` | `{"op": str, ...}`, see below |
 | `timer` | the coordinator, for a timer in `state.timers` that is due | `timer-<timer id>` | `{"timer": "<timer id>", "kind": "action-timeout" or "wake"}` |
 
@@ -71,6 +77,11 @@ Text, size and secret rules are the ones of `flowy_events.validate`. `id` is che
 `question`, `blocked` and `step-failed` for every kind except `decider`), or `agent-exited` (written by the wrapper
 when the process ends without a result). `result.data` is what `flowy_flow.decide` reads today (for example
 `checks-failed` needs `failed`, `shipped` needs `pr`, `decided` needs `decision`).
+
+Why `pr-state` carries `updatedAt` and the CI run: an id built from `state` and `ci` alone repeats when a PR is
+closed, reopened and closed again, or when CI is rerun on the same head, and `seen` would drop the real change.
+`unresolved` is part of the hash for the same reason. `step` also ignores an observation that equals the one stored
+in the task (`head`, `state`, `ci`, `unresolved`), so extra ids from a harmless `updatedAt` change cost nothing.
 
 Replay rules:
 
@@ -120,7 +131,7 @@ Examples:
 ```
 
 ```json
-{"v":"coord-1","id":"pr-3-731-4be1f09a77c2-open-pending","type":"pr-state","feature":"720_feature-coordinator","task":"3","attempt":1,
+{"v":"coord-1","id":"pr-3-731-9c41e07b5a2d8f13","type":"pr-state","feature":"720_feature-coordinator","task":"3","attempt":1,
  "ts":"2026-12-27T14:10:02","data":{"pr":731,"state":"open","head":"4be1f09a77c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6","ci":"pending","unresolved":0}}
 ```
 
@@ -200,7 +211,7 @@ a crash.
 |---|---|---|---|
 | `launch` | `action` (id), `kind`, `task`, `attempt`, `timeout`, kind fields (`name`, `failures`, `findings`, ...) | starts the wrapper of the action | the wrapper creates `.run/actions/<id>/claim.json` exclusively (`flowy_actions.claim`); a second launch finds the claim and does nothing |
 | `stop` | `action` | stops the process group recorded in `proc.json` | stopping a group that is gone is a no-op |
-| `poll-pr` | `task`, `pr` | background action: reads the PR with `gh` and writes a `pr-state` input | read only; the input id contains the observed state, so the same observation is a duplicate |
+| `poll-pr` | `task`, `pr` | background action: reads the PR with `gh` and writes a `pr-state` input | read only; the input id is a hash of the observation, so the same observation is a duplicate and a real change is not |
 | `notify` | `need` (a need object) | tells the developer: board inbox, agterm message | keyed by the need id; the same id replaces the message |
 | `outcome` | `input`, `ok`, `reason?` | writes `outcome/<input>.json` for a waiting `flowy-state` caller | the file is written by rename and the content is the same |
 | `cleanup` | `task`, `what` (`worktree` or `session`) | removes what a finished task left | removing what is gone is a no-op |
@@ -216,7 +227,7 @@ Examples:
 ```
 
 ```json
-{"id":"pr-3-731-4be1f09a77c2-open-pending.c0","type":"poll-pr","task":"3","pr":731}
+{"id":"pr-3-731-9c41e07b5a2d8f13.c0","type":"poll-pr","task":"3","pr":731}
 ```
 
 A command never decides. If a command fails, the wrapper or the poller reports through the inbox (`result` with
@@ -234,6 +245,6 @@ A command never decides. If a command fails, the wrapper or the poller reports t
 
 ## 6. Open points for the review
 
-- `coord-1` as the envelope version, and the `pr-state` id built from the observed state.
+- `coord-1` as the envelope version.
 - `seen` is capped at 500 ids; older replays rely on the attempt and open-action checks.
 - `flowy-exec` of the plan's consumers table is the action wrapper of task 5; no command of that name exists on main.
