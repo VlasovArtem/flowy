@@ -139,7 +139,8 @@ class RecoverTest(events.EventCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = pathlib.Path(tmp.name).resolve()
         self.env = {k: v for k, v in self.env.items() if not k.startswith(("FLOWY_", "AGTERM"))}
-        self.env.update(FLOWY_NOTIFY="off", FLOWY_STATE_LOCK_TIMEOUT="30")
+        # the 5 s TERM grace is proved once, in test_flowy_action and test_flowy_action_fifo; here it only delays the KILL
+        self.env.update(FLOWY_NOTIFY="off", FLOWY_STATE_LOCK_TIMEOUT="30", FLOWY_ACTION_STOP_WAIT="0.5")
         self.patch_state(github_repo=events.REPO_NAME)
         self.agent = write(self.tmp, "agent.py", run_tests.AGENT)
         self.count = 0

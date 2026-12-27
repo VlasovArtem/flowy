@@ -34,7 +34,14 @@ COMMON_KEYS = {"cwd", "grace", "role", "name", "agterm", "kind", "attempt", "sou
 PROVIDER_KEYS = {"provider", "model", "effort", "brief", "allow"}
 NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,60}")
 POLL = 0.02 if os.environ.get("FLOWY_TEST") == "1" else 0.2  # tests only: a finished command is seen sooner
-STOP_WAIT = 5
+def _stop_wait():  # tests only shorten it, to prove the KILL after an ignored TERM without waiting the full grace
+    try:
+        return max(0.0, float(os.environ.get("FLOWY_ACTION_STOP_WAIT", 5)))
+    except ValueError:
+        return 5.0
+
+
+STOP_WAIT = _stop_wait()
 READY_WAIT = 30
 
 
