@@ -248,3 +248,17 @@ A command never decides. If a command fails, the wrapper or the poller reports t
 - `coord-1` as the envelope version.
 - `seen` is capped at 500 ids; older replays rely on the attempt and open-action checks.
 - `flowy-exec` of the plan's consumers table is the action wrapper of task 5; no command of that name exists on main.
+
+## 7. Fields added by `step` (task 3)
+
+Fields the pure `step` reads or writes that sections 2-4 did not list. The module docstring of `bin/flowy_step.py` has the rules.
+
+- `state.coordinator.cap` (whole number from 1, default 2): the cap on running tasks. `state.coordinator.cost` (`{total}` or `{error}`): kept by the loop; with `budget_usd` set and no readable cost, automatic starts stop and a `budget` need is raised (as `flowy_schedule.budget_stop`). `state.coordinator.config`: the default flow config for `start-task`.
+- `state.coordinator.outbox`: `step` appends its commands itself, without duplicate ids, so state and commands are one value. The loop removes confirmed ones with `outbox_done`.
+- `timers`: `action-timeout` entries have id `to-<action>` and an extra `action` field. A due timer stops the action and records `agent-exited {timeout: true}`. `due_inputs(state, now)` builds the `timer` inputs. Nothing creates `wake` timers yet. Input ids over 100 characters are cut to a prefix plus a hash.
+- `now` must be a naive ISO time.
+- `request` records are `r<seq>` with the number of inputs handled including this one (the first is `r1`), and can carry `waiting` and `refused`. `start-task` may carry `config` and `pr_round: {round, only, escalate}`.
+- `pr-state`: an observation equal to `task.pr_state` is ignored. Merged -> `merged`; closed -> `failed`; CI failed or `unresolved` > 0 -> a PR round (`task.pr_open` is kept until the flow is done).
+- Recovery: `recovery(state, facts)` and `recover(state, facts, now)` take, per open action, `{claim, alive, result, age, code, unproven, pending, capped, recorded, refused}` and give `record`, `stop`, `relaunch` or `leave`.
+- An input that fails for one task blocks that task only (stage `blocked`, a need `stop-<n>-a<attempt>`); a malformed envelope raises `ValueError` and the loop moves it aside.
+- Known gap: `seen` holds ids only, so "same id with another payload is rejected" (section 2) cannot be enforced by `step`; a repeat is a no-op. The `answer` field `k` is ignored.
