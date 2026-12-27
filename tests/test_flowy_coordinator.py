@@ -577,7 +577,7 @@ class RealCase(unittest.TestCase):
         return script
 
     def env(self, script, **extra):
-        return dict(os.environ, FLOWY_TEST="1", FLOWY_COORDINATOR_AGENT=str(script), FLOWY_BIN=str(BIN),
+        return dict(os.environ, FLOWY_RUNTIME="harness", FLOWY_TEST="1", FLOWY_COORDINATOR_AGENT=str(script), FLOWY_BIN=str(BIN),
                     FLOWY_EXEC_GRACE="0.2", **extra)
 
     def start(self, script, **extra):

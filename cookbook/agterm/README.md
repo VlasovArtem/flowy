@@ -40,6 +40,9 @@ These scripts in `bin/` handle agterm sessions and setup.
 
 - `flowy`: detects the runtime (`flowy runtime`) and opens the board; jumps to sessions through agtermctl.
 - `flowy-action`: with spec `agterm: true`, runs an action's wrapper as the command of its own agterm session, closes it when the action ends or is recovered, and falls back to a headless child process when no session can be created.
+- `flowy-exec`: the wrapper of the coordinator engine; inside agterm it shows each action as a companion of the task session (a follower of the action's `output.log`), keeps the process group and the result itself, closes the companion when the action ends and runs without a session when none can be made.
+- `flowy_commands.py`: the `cleanup` command of the coordinator engine starts a background helper that closes the task's agterm sessions when the task ends; a failed close never blocks the loop.
+- `flowy_step.py`: the coordinator engine's pure step; a task that reaches a terminal stage emits a `cleanup` command that closes its agterm sessions.
 - `flowy_actions.py`: the `agtermctl` session helpers of `flowy-action` (create, list, close, `session.json`).
 - `flowy-status` updates the calling session and pane. Use `waiting` for a peer and `blocked` for human attention.
 - `flowy-msg`: sends and waits for messages between sessions (`agtermctl msg`).

@@ -306,8 +306,9 @@ class StopTest(unittest.TestCase):
                 new, commands = step(state, change("sc-1", op="task", task="1", set={"stage": stage}), NOW)
                 task = new["tasks"]["1"]
                 self.assertEqual((task["stage"], task["flow"]["step"], task["flow"]["open"]), (stage, "blocked", []))
+                ended = [("cleanup", None)] if stage in ("closed", "failed") else []  # a blocked task may go on
                 self.assertEqual([(c["type"], c.get("action")) for c in commands],
-                                 [("stop", "req-1.0"), ("outcome", None)])
+                                 [("stop", "req-1.0"), ("outcome", None)] + ended)
                 self.assertEqual(task["flow"]["before"]["step"], "branch")
 
     def test_retry_after_a_stop_continues_from_before(self):
@@ -373,6 +374,39 @@ class BoardStageTest(unittest.TestCase):
                 ("op of the feature level", change("s", op="need", need={}))):
             with self.subTest(name), self.assertRaises(ValueError):
                 step(state_with(), event, NOW)
+
+
+class CleanupEmissionTest(unittest.TestCase):
+    def cleanups(self, commands):
+        return [(c["type"], c["task"], c["what"]) for c in commands if c["type"] == "cleanup"]
+
+    def test_a_task_that_ends_emits_exactly_one_session_cleanup(self):
+        for name, ending in (("merged", lambda s: step(s, pr_state("pr-1-44-aa", "merged", "passed"), NOW)),
+                             ("pr closed", lambda s: step(s, pr_state("pr-1-44-aa", "closed", "passed"), NOW)),
+                             ("board closed", lambda s: step(s, change("sc-1", op="task", task="1",
+                                                                       set={"stage": "closed"}), NOW)),
+                             ("board released", lambda s: step(s, change("sc-1", op="task", task="1",
+                                                                         set={"stage": "released"}), NOW))):
+            with self.subTest(name):
+                state, _ = started()
+                state["tasks"]["1"]["pr"] = 44
+                new, commands = ending(state)
+                self.assertEqual(self.cleanups(commands), [("cleanup", "1", "session")])
+                self.assertEqual(len([c for c in new["coordinator"]["outbox"] if c["type"] == "cleanup"]), 1)
+
+    def test_a_task_that_is_terminal_already_emits_none(self):
+        state, _ = started()
+        state["tasks"]["1"]["stage"] = "merged"
+        new, commands = step(state, change("sc-1", op="task", task="1", set={"stage": "released"}), NOW)
+        self.assertEqual(self.cleanups(commands), [])
+
+    def test_a_live_task_between_actions_emits_none(self):
+        state, commands = started()
+        self.assertEqual(self.cleanups(commands), [])
+        new, commands = step(state, change("sc-1", op="task", task="1", set={"stage": "blocked"}), NOW)
+        self.assertEqual(self.cleanups(commands), [])
+        new, commands = step(state, change("sc-2", op="task", task="1", set={"note": "x"}), NOW)
+        self.assertEqual(self.cleanups(commands), [])
 
 
 class ReplayTest(unittest.TestCase):
@@ -729,7 +763,8 @@ def pr_state(id_, state="open", ci="pending", unresolved=0, head="abc", pr=44, *
 class PrStateTest(unittest.TestCase):
     def test_a_merged_pull_request_merges_the_task(self):
         new, commands = step(done_state(), pr_state("pr-1-44-aa", "merged", "passed"), NOW)
-        self.assertEqual((stage_of(new, 1), new["tasks"]["1"]["updated"], commands), ("merged", NOW, []))
+        self.assertEqual((stage_of(new, 1), new["tasks"]["1"]["updated"], [(c["type"], c["what"]) for c in commands]),
+                         ("merged", NOW, [("cleanup", "session")]))
         self.assertEqual(new["tasks"]["1"]["pr_state"],
                          {"head": "abc", "state": "merged", "ci": "passed", "unresolved": 0})
 
@@ -738,7 +773,7 @@ class PrStateTest(unittest.TestCase):
         state["tasks"]["1"]["pr"] = 44
         new, commands = step(state, pr_state("pr-1-44-aa", "merged", "passed"), NOW)
         self.assertEqual((stage_of(new, 1), flow_of(new)["step"], flow_of(new)["open"]), ("merged", "done", []))
-        self.assertEqual([(c["type"], c["action"]) for c in commands], [("stop", "req-1.0")])
+        self.assertEqual([(c["type"], c.get("action")) for c in commands], [("stop", "req-1.0"), ("cleanup", None)])
         self.assertEqual(new["coordinator"]["timers"], [])
 
     def test_a_merge_starts_a_dependent_task(self):
@@ -753,7 +788,7 @@ class PrStateTest(unittest.TestCase):
         state = done_state()
         state.update(branch="feature/x", github_repo="o/r")
         new, commands = step(state, pr_state("pr-1-44-aa", "merged", "passed"), NOW)
-        self.assertEqual([(c["type"], c["task"]) for c in commands], [("feature-pr", "1")])
+        self.assertEqual([(c["type"], c["task"]) for c in commands], [("feature-pr", "1"), ("cleanup", "1")])
         self.assertEqual(new["coordinator"]["outbox"], commands)
         for name, extra in (("no feature branch", {"github_repo": "o/r"}), ("no repo", {"branch": "b"}),
                             ("feature released", {"branch": "b", "github_repo": "o/r", "stage": "released"})):
@@ -1169,7 +1204,14 @@ class RecoveryFactsTest(unittest.TestCase):
         self.assertEqual([(r["action"], r["decision"], r.get("cleanup")) for r in rows],
                          [("c.0", "leave", None), ("c.1", "leave", None), ("gone.0", "leave", True)])
         new, commands = recover(self.running(), facts, NOW)
-        self.assertEqual([(c["type"], c["task"], c["what"]) for c in commands], [("cleanup", "1", "session")])
+        self.assertEqual(commands, [])  # a live task between actions keeps its parent session
+        over = self.running()
+        over["tasks"]["1"]["flow"]["step"] = "done"
+        self.assertEqual([(c["type"], c["task"], c["what"]) for c in recover(over, facts, NOW)[1]],
+                         [("cleanup", "1", "session")])
+        over["tasks"]["1"]["flow"]["step"] = "branch"
+        over["tasks"]["1"]["stage"] = "merged"
+        self.assertEqual([c["type"] for c in recover(over, facts, NOW)[1]], ["cleanup"])
 
     def test_malformed_facts_are_rejected(self):
         state = self.running()

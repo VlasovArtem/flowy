@@ -969,6 +969,15 @@ def recovery(state, facts):
     return out
 
 
+def _task_over(task):
+    """True when the task has no flow that goes on: a terminal stage, no flow of its attempt, or an ended flow. A live
+    task between two actions keeps its sessions."""
+    if not isinstance(task, dict):
+        return False
+    flow = _active(task)
+    return task.get("stage") in TERMINAL + ("failed",) or flow is None or flow.get("step") in ENDED
+
+
 def recover(state, facts, now):
     """Apply `recovery`: the results found are recorded through `step` (one synthetic `result` input each, id
     `recover-<action>`; each action is tried once, so a flow that does not close its action cannot loop), the
@@ -998,7 +1007,7 @@ def recover(state, facts, now):
                                  **fields))
         elif row["decision"] == "stop":
             commands.append({"id": _short("recover-", action) + ".c0", "type": "stop", "task": n, "action": action})
-        elif row.get("cleanup") and _text(n):
+        elif row.get("cleanup") and _text(n) and _task_over((state.get("tasks") or {}).get(n)):
             commands.append({"id": _short("recover-", action) + ".c0", "type": "cleanup", "task": n,
                              "what": "session"})
     for n in _numbers(state.get("tasks") or {}):  # a restart reads the pull requests again (no state-change comes)
@@ -1047,6 +1056,15 @@ def _after(run):
         run.command("outcome", run.inp.get("task"), input=run.inp["id"], ok=ok, **({"reason": reason} if reason else {}))
 
 
+def _close_sessions(old, run):
+    """A task that reaches merged, released, closed or failed (by any input) has its agterm sessions closed once."""
+    for n, task in (run.state.get("tasks") or {}).items():
+        before = ((old.get("tasks") or {}).get(n) or {}).get("stage")
+        if isinstance(task, dict) and task.get("stage") in TERMINAL + ("failed",) and before not in TERMINAL + ("failed",):
+            run.commands.append({"id": _short("cleanup-", f"{n}-{run.inp['id']}"), "type": "cleanup", "task": str(n),
+                                 "what": "session"})
+
+
 def step(state, input, now):  # noqa: A002 (the name of docs/coordinator.md)
     """Handle one input. Returns (new state, new commands); neither argument is changed."""
     if not isinstance(state, dict):
@@ -1066,6 +1084,7 @@ def step(state, input, now):  # noqa: A002 (the name of docs/coordinator.md)
         run = _Run(deepcopy(state), deepcopy(input), now)
         _block(run, exc.task, exc)
     _after(run)
+    _close_sessions(state, run)
     coord = run.state.setdefault("coordinator", {})
     coord["seen"] = ((coord.get("seen") or []) + [input["id"]])[-SEEN_MAX:]
     coord["seq"] = coord.get("seq", 0) + 1
