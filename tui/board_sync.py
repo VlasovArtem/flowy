@@ -23,6 +23,7 @@ import flowy_schedule  # noqa: E402
 from flowy_github import TokenError, token_env  # noqa: E402
 
 PR_LIMIT = 500
+COORDINATOR_WAIT = "2"  # seconds the sync thread waits for the outcome of a coordinator feature (the input stays queued)
 # seconds; the budget only stops new deletions: planning and one long removal can still reach the timeout
 CLEANUP_BUDGET, CLEANUP_TIMEOUT = 240, 300
 GH_LIST = ["--state", "all", "--json", "number,state,mergedAt,isDraft", "--limit", str(PR_LIMIT)]
@@ -152,9 +153,15 @@ def _trigger_pass(st: dict, result: TickResult) -> None:
     """After the sync: start a detached pass when the dry run of `claim-next` has work (picks, requests, needs).
 
     Runs in the sync worker thread. The pass starts tasks, never the board."""
-    if st.get("stage") in HIDDEN_STAGES or not _has_tick_work(st):
+    if st.get("stage") in HIDDEN_STAGES:
         return
     name = st["_dir"].name
+    if agterm.coordinator_feature(st):  # no dry run, no tick: an input waits in inbox/ and no coordinator runs
+        if any((st["_dir"] / "inbox").glob("*.json")) and (error := agterm.start_coordinator(st)):
+            result.failures.append(f"{name}: coordinator not started: {error}")
+        return
+    if not _has_tick_work(st):
+        return
     try:
         done = agterm.run_flowy_state(st["_dir"], "claim-next", "--dry-run", timeout=20)
         if done.returncode != 0:
@@ -173,15 +180,33 @@ def _trigger_pass(st: dict, result: TickResult) -> None:
         result.failures.append(f"{name}: tick not started: {error}")
 
 
+def _sync_queued(fdir) -> bool:
+    """Whether inbox/ holds a sync input that no coordinator has consumed: a new one adds nothing."""
+    for path in (fdir / "inbox").glob("*.json"):
+        try:
+            body = json.loads(path.read_text(encoding="utf-8"))
+            if body.get("type") == "state-change" and (body.get("data") or {}).get("op") == "sync":
+                return True
+        except (OSError, ValueError, AttributeError):
+            continue
+    return False
+
+
 def _sync_feature(st: dict, path: str, timeout: int, result: TickResult) -> None:
     name = st["_dir"].name
+    coordinator = agterm.coordinator_feature(st)
+    if coordinator and _sync_queued(st["_dir"]):  # a dead coordinator would otherwise grow the inbox each pass
+        return
     try:
-        done = agterm.run_flowy_state(st["_dir"], "sync", "--pr-states", path, timeout=timeout)
+        done = agterm.run_flowy_state(st["_dir"], "sync", "--pr-states", path, timeout=timeout,
+                                      **({"env": {"FLOWY_STATE_WAIT": COORDINATOR_WAIT}} if coordinator else {}))
     except subprocess.TimeoutExpired:
         result.failures.append(f"{name}: timeout")
         return
     except (OSError, ValueError) as e:
         result.failures.append(f"{name}: {e}")
+        return
+    if coordinator and done.returncode == 124:  # queued: the coordinator answers later, the input stays
         return
     if done.returncode != 0:
         result.failures.append(f"{name}: {_reason(done)}")

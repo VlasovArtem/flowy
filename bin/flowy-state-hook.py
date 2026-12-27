@@ -7,6 +7,8 @@
 The feature is the one with a task registered on the current branch of the hook's cwd (or of `git -C <dir>`).
 The input command is only parsed, never executed. Always exits 0 with empty stdout and stderr (never blocks Claude Code).
 Limitation: sync only reconciles PRs already recorded on the task (`flowy-task-step ship` records the number); `gh pr create` run by hand does not discover the PR.
+A coordinator feature (`engine: coordinator`) gets the same sync: flowy-state queues it as an input, starts the coordinator
+when none runs and waits only 2 s for the outcome (the input stays queued after that).
 Env FLOWY_STATE_HOOK=off turns it into a no-op (set for helper `claude -p` sessions). SessionEnd reasons clear/resume are ignored.
 Test overrides: FLOWY_HOOK_FLOWY, FLOWY_HOOK_STATE (executables), FLOWY_HOOK_TIMEOUT (seconds per child)."""
 import json, os, pathlib, shlex, subprocess, sys
@@ -14,6 +16,7 @@ import json, os, pathlib, shlex, subprocess, sys
 HERE = pathlib.Path(__file__).resolve().parent
 OPS = {"&&", "||", ";", "|", "&", "\n"}
 WRAPPERS = {"rtk", "command", "exec", "time", "nohup"}
+COORDINATOR_WAIT = "2"  # seconds flowy-state waits for the coordinator's outcome of a sync (it queues the input anyway)
 
 
 def timeout():
@@ -116,6 +119,14 @@ def feature_dirs(cwd, branch):
     return found
 
 
+def coordinator_feature(fdir):
+    """Whether the feature's state.json says `engine: coordinator`."""
+    try:
+        return json.loads((fdir / "state.json").read_text()).get("engine") == "coordinator"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def headless_paused_or_done(cwd):
     task_dir = os.environ.get("FLOWY_TASK_DIR")
     if not task_dir:
@@ -157,7 +168,10 @@ def handle(h):
     for fdir in feature_dirs(cwd, branch):
         if event == "PostToolUse":
             # the hook has a short budget: leave the feature PR to the board's and the orchestrator's sync
-            run([state, str(fdir), "sync"], cwd=cwd, env={**os.environ, "FLOWY_SYNC_NO_FEATURE_PR": "1"})
+            env = {**os.environ, "FLOWY_SYNC_NO_FEATURE_PR": "1"}
+            if coordinator_feature(fdir):  # sync is an input there (flowy-state starts the coordinator): no 30 s wait
+                env["FLOWY_STATE_WAIT"] = COORDINATOR_WAIT
+            run([state, str(fdir), "sync"], cwd=cwd, env=env)
         else:
             extra = ["--session", os.environ["AGTERM_SESSION_ID"]] if os.environ.get("AGTERM_SESSION_ID") else []
             # SessionEnd must stay quick: wait at most ~2s for the state lock, then give up silently
