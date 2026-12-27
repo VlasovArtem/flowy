@@ -1,6 +1,6 @@
 # 0057. Run each feature in one coordinator process around a pure step function
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-27
 Feature: 720_feature-coordinator
 Supersedes: - (for features on this engine, in part: 0027 points 3 and 6, 0032 points 2-4 and 7-8, 0033 points 2-6, 0038 points 1-2, 0040 points 1 and 7) | Superseded by: -
