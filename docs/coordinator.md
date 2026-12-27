@@ -52,7 +52,7 @@ The `id` inside the file is unchanged. Envelope:
 | Field | Type | Meaning |
 |---|---|---|
 | `v` | string | `"coord-1"` |
-| `id` | string, `[A-Za-z0-9._-]{1,100}` | unique per feature; a repeat with the same payload is a no-op, with another payload it is rejected. The producer's check is best effort (two producers can race); `step` is the authority through `seen` |
+| `id` | string, `[A-Za-z0-9._-]{1,100}` | unique per feature; a repeat of an id in `seen` is a no-op whatever its payload. Producers must not reuse an id for different data. The producer's own check is best effort (two producers can race); `step` is the authority through `seen` |
 | `type` | string | one of the six below |
 | `feature` | string | the feature folder name |
 | `ts` | string | ISO time of the producer (information only; the decision uses `now`) |
@@ -261,4 +261,4 @@ Fields the pure `step` reads or writes that sections 2-4 did not list. The modul
 - `pr-state`: an observation equal to `task.pr_state` is ignored. Merged -> `merged`; closed -> `failed`; CI failed or `unresolved` > 0 -> a PR round (`task.pr_open` is kept until the flow is done).
 - Recovery: `recovery(state, facts)` and `recover(state, facts, now)` take, per open action, `{claim, alive, result, age, code, unproven, pending, capped, recorded, refused}` and give `record`, `stop`, `relaunch` or `leave`.
 - An input that fails for one task blocks that task only (stage `blocked`, a need `stop-<n>-a<attempt>`); a malformed envelope raises `ValueError` and the loop moves it aside.
-- Known gap: `seen` holds ids only, so "same id with another payload is rejected" (section 2) cannot be enforced by `step`; a repeat is a no-op. The `answer` field `k` is ignored.
+- `seen` holds ids only. A repeat of a handled id is a no-op whatever its payload (decided: no payload hash). The `answer` field `k` is ignored.
