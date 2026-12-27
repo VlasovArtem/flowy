@@ -51,6 +51,8 @@ UNIT_FILES = frozenset((
     "test_flowy_cost_readers",
     "test_flowy_cleanup",
     "test_flowy_claude_tools",
+    "test_flowy_commands",
+    "test_flowy_coordinator",
     "test_flowy_flow",
     "test_flowy_inbox",
     "test_flowy_pr_round_unit",
@@ -152,7 +154,7 @@ INTEGRATION_FILES = frozenset((
     "test_flowy_analyze_backtest", "test_flowy_analyze_rules", "test_flowy_automation_bugs",
     "test_flowy_automation_core", "test_flowy_automation_poll", "test_flowy_claim", "test_flowy_cleanup",
     "test_flowy_commit_msg", "test_flowy_compare", "test_flowy_config", "test_flowy_cost", "test_flowy_cost_readers",
-    "test_flowy_events", "test_flowy_evidence", "test_flowy_exec", "test_flowy_feature_branch",
+    "test_flowy_coordinator", "test_flowy_events", "test_flowy_evidence", "test_flowy_exec", "test_flowy_feature_branch",
     "test_flowy_feature_pr", "test_flowy_flow_state", "test_flowy_fresh_guard",
     "test_flowy_github", "test_flowy_github_workflows", "test_flowy_hooks", "test_flowy_init",
     "test_flowy_issues", "test_flowy_judge_lint_agents", "test_flowy_linked_inspect",
@@ -180,6 +182,8 @@ ALL_ONLY = frozenset((
     "test_board_poll", "test_board_screens", "test_board_shortcuts", "test_board_start", "test_board_tick_queue",
 ))
 MIXED_UNIT_TESTS = {
+    "test_flowy_coordinator": ("LoopOrderTest.*", "LoopStartTest.*", "LoopLockTest.*", "LoopExitTest.*",
+                               "LoopRejectTest.*", "MainTest.*"),
     "test_flowy_analyze": ("FlowyAnalyzeTest.*",),
     "test_flowy_flow_state": ("FlowStateTest.*",),
     "test_flowy_state": ("StateTest.*", "InitOriginTests.*"),

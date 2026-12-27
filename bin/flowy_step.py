@@ -18,7 +18,7 @@ What happens after a handled input, in this order: the needs of closed dependenc
 not set or bad; dependencies that are merged or released; the open plan approval; open start and retry requests in
 order; the budget `budget_usd` against `coordinator.cost`, for automatic picks only), a PR round that a stored PR
 observation still wants, and the timers (`coordinator.timers`: an `action-timeout` per open action, due = now +
-the action's timeout; a `wake` is consumed when it fires). `due_inputs` turns due timers into `timer` inputs.
+the action's timeout; a `wake` is consumed when it fires). `due_inputs` turns due timers into `timer` inputs (id `timer-<timer id>-<digits of its due time>`, so a re-added timer fires again).
 
 Errors. A rejected input raises ValueError (the loop moves it to inbox/rejected/): garbage, an unknown task, a
 request that is malformed or does not apply. A *task level* fault does not raise, it blocks that one task (AC-4):
@@ -841,7 +841,9 @@ def due_inputs(state, now):
         except (KeyError, ValueError):
             late = True  # a due that cannot be read must still fire, to be consumed
         if late:
-            out.append({"v": VERSION, "id": _short("timer-", str(t["id"])), "type": "timer", "feature": state.get("feature"),
+            # the due time is in the id: a timer that is re-added for an action that stays open fires again
+            stamp = re.sub(r"[^0-9]", "", str(t.get("due"))) or "x"
+            out.append({"v": VERSION, "id": _short("timer-", f"{t['id']}-{stamp}"), "type": "timer", "feature": state.get("feature"),
                         "task": str(t.get("task")), "ts": now, "data": {"timer": t["id"], "kind": t["kind"]}})
     return out
 

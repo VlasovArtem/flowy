@@ -655,9 +655,22 @@ class TimerTest(unittest.TestCase):
         state, _ = started()
         self.assertEqual(due_inputs(state, "2026-12-27T14:00:29"), [])
         [event] = due_inputs(state, "2026-12-27T14:00:30")
-        self.assertEqual(event, {"v": "coord-1", "id": "timer-to-req-1.0", "type": "timer", "feature": "f",
+        self.assertEqual(event, {"v": "coord-1", "id": "timer-to-req-1.0-20261227140030", "type": "timer", "feature": "f",
                                  "task": "1", "ts": "2026-12-27T14:00:30",
                                  "data": {"timer": "to-req-1.0", "kind": "action-timeout"}})
+
+    def test_a_timer_that_is_due_again_gets_a_new_input_id_and_fires_again(self):
+        state, _ = started()
+        [first] = due_inputs(state, "2026-12-27T14:00:30")
+        again = deepcopy(state)
+        again["coordinator"]["timers"][0]["due"] = "2026-12-27T14:05:30"  # the re-added timer of the same action
+        again["coordinator"]["seen"].append(first["id"])  # the first firing was handled
+        [second] = due_inputs(again, "2026-12-27T14:06:00")
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertLessEqual(len(second["id"]), 100)
+        new, commands = step(again, second, "2026-12-27T14:06:00")
+        self.assertEqual(new["coordinator"]["timers"] and new["coordinator"]["timers"][0]["due"] != "2026-12-27T14:05:30", True)
+        self.assertIn(("stop", "req-1.0"), [(c["type"], c["action"]) for c in commands if c["type"] == "stop"])
 
     def test_the_timeout_recovers_a_flow_stuck_on_an_unknown_result(self):
         state, _ = started()
@@ -666,9 +679,9 @@ class TimerTest(unittest.TestCase):
         [event] = due_inputs(lost, "2026-12-27T14:01:00")
         new, commands = step(lost, event, "2026-12-27T14:01:00")
         self.assertEqual([(c["type"], c["action"]) for c in commands if c["type"] != "outcome"],
-                         [("stop", "req-1.0"), ("launch", "timer-to-req-1.0.0")])
+                         [("stop", "req-1.0"), ("launch", "timer-to-req-1.0-20261227140030.0")])
         self.assertEqual(flow_of(new)["retries"], {"branch": 1})
-        self.assertEqual([t["id"] for t in new["coordinator"]["timers"]], ["to-timer-to-req-1.0.0"])
+        self.assertEqual([t["id"] for t in new["coordinator"]["timers"]], ["to-timer-to-req-1.0-20261227140030.0"])
         again, _ = step(new, due_inputs(new, "2026-12-27T14:02:00")[0], "2026-12-27T14:02:00")
         self.assertEqual(flow_of(again)["step"], "failed")  # the second timeout fails it: a retry limit
         self.assertEqual(again["tasks"]["1"]["stage"], "failed")
@@ -1150,7 +1163,7 @@ class IdsAndClockTest(unittest.TestCase):
                                            "task": "1", "action": long_id},
                                           {"id": "wake-1", "due": NOW, "kind": "wake", "task": "1"}]
         events = due_inputs(state, NOW)
-        self.assertEqual([e["id"] for e in events][1], "timer-wake-1")
+        self.assertEqual([e["id"] for e in events][1], "timer-wake-1-20261227140000")
         for event in events:
             self.assertTrue(flowy_step.ID_RE.fullmatch(event["id"]), event["id"])
         self.assertEqual(events[0]["data"]["timer"], f"to-{long_id}")  # the data keeps the whole id

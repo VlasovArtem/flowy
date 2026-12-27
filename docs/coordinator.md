@@ -20,8 +20,8 @@ Per input, in this order. A crash between two lines continues from the line it s
 | 1 | Take the first file in `inbox/` by name. Names start with the arrival time (section 2), so name order is arrival order. Ignore `*.tmp`. | nothing happened |
 | 2 | `step(state, input, now)`. Pure: no file, clock or network. | nothing happened |
 | 3 | Write `state.json.tmp`, `fsync` it, rename over `state.json`, `fsync` the folder. | before the rename: the old state and the input are still there, step 2 repeats. After: go to 4 |
-| 4 | Run the commands in `state.outbox`, then save the state with them removed. | the outbox is run again on restart; commands are safe to repeat (section 4) |
-| 5 | Delete the input file. | the input is read again, its id is in `seen`, and `step` returns the same state and no commands |
+| 4 | Delete the input file (the state that handled it is on disk, and its commands are in `state.outbox`). | the input is read again, its id is in `seen`, and `step` returns the same state and no commands; the outbox is run on restart |
+| 5 | Run the commands in `state.outbox`, then save the state with them removed (`outbox_done`). | the outbox is run again on restart; commands are safe to repeat (section 4) |
 
 Rules:
 
@@ -69,7 +69,7 @@ Text, size and secret rules are the ones of `flowy_events.validate`. `id` is che
 | `request` | `flowy-state request` (board) | `req-<uuid4 hex>`, chosen by the producer | `{"kind": "add-task" or "revise-plan" or "retry" or "start-task", "payload": {...}}` |
 | `pr-state` | the PR-state action (task 7) | `pr-<task>-<pr>-<obs>`, `<obs>` = first 16 hex of sha256 over `head`, `state`, `ci`, `unresolved`, the PR's GitHub `updatedAt`, and the id and attempt of the latest CI run | `{"pr": int, "state": "open" or "merged" or "closed", "head": str, "ci": "pending" or "passed" or "failed" or "none", "unresolved": int}` |
 | `state-change` | `flowy-state` (every write that is not one of the types above) | `sc-<uuid4 hex>` | `{"op": str, ...}`, see below |
-| `timer` | the coordinator, for a timer in `state.timers` that is due | `timer-<timer id>` | `{"timer": "<timer id>", "kind": "action-timeout" or "wake"}` |
+| `timer` | the coordinator, for a timer in `state.timers` that is due | `timer-<timer id>-<digits of its due time>` (cut and hashed above 100 characters) | `{"timer": "<timer id>", "kind": "action-timeout" or "wake"}` |
 
 `result.type` is one of the values of `flowy_flow.RESULTS[kind]` for the open action (`branch-ready`, `tests-written`,
 `red-ok`, `red-invalid`, `red-unjudged`, `committed`, `implemented`, `generated`, `checks-passed`, `checks-failed`,
@@ -263,3 +263,6 @@ Fields the pure `step` reads or writes that sections 2-4 did not list. The modul
 - An input that fails for one task blocks that task only (stage `blocked`, a need `stop-<n>-a<attempt>`); a malformed envelope raises `ValueError` and the loop moves it aside.
 - `seen` holds ids only. A repeat of a handled id is a no-op whatever its payload (decided: no payload hash). The `answer` field `k` is ignored.
 - `bin/flowy-exec` (task 5): `flowy-exec run <feature dir> <launch.json|-> [--grace S]` and `flowy-exec stop <action folder>` or `stop <feature dir> <task> <action id>`. The `launch` command also needs `argv` (run without a shell) and optional `cwd` and `grace`; the loop that builds the command adds them. The agent gets `FLOWY_RESULT` and `FLOWY_ACTION` and the wrapper's environment. `proc.json` holds `pid` (= `pgid`), `boot`, `started`, `wrapper`, `wrapper_started`. A result that cannot be delivered, or does not fit the kind, becomes `agent-exited` with `rejected`; a timeout or a stop always reports `agent-exited` with `timeout` or `stopped`. A `stop` marker is written only for a running or not yet started agent and is never removed, so recovery must not relaunch a stopped action.
+- `bin/flowy-coordinator` (task 6, `flowy coordinate <feature>`): the loop never builds an agent spec. The `launch` command it writes (`tasks/<n>/.run/specs/<action>.launch.json`) runs the shim `flowy-coordinator agent <feature dir> <task> <action>` inside `flowy-exec`; the shim builds the spec (`flowy ws`, `yq`, `git`) and execs the script or the agent. A spec that cannot be built exits with code 3 and is reported as `agent-exited`. The agent runs headless: no agterm session, and no `capped` or `coordinator.cost` yet. `poll-pr` and `cleanup` are logged and dropped, and `notify` is a log line, until tasks 7, 8 and 10.
+- The loop exits when no flow has an open action and no timer is set. A task that waits for an answer has no open action, so the producer of the answer starts the coordinator again (task 9). A failing command is logged and counted as run; it never stops the loop. A refused `request`, `answer` or `state-change` input gets `outcome/<id>.json` with `ok: false` and a one-line reason. A refused timer input is written once per process; the timer stays in `state.json`.
+- Test hook: `FLOWY_TEST=1` with `FLOWY_COORDINATOR_AGENT=<script>` replaces the agent only when the script lies inside the feature folder.

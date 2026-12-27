@@ -1,0 +1,597 @@
+"""bin/flowy-coordinator: the loop of docs/coordinator.md section 1.
+
+LoopTest and its siblings drive the loop in-process on a real feature folder, with a fake clock, a fake sleep and a fake
+wrapper (the runner): no process, no real sleep. RealCoordinatorTest starts the real script with scripted agents:
+few cases, each a few seconds at most (AC-8)."""
+import fcntl
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+from datetime import datetime, timedelta
+
+from tests.helpers import BIN
+from tests.test_flowy_step_feature import PASS, feature
+
+sys.path.insert(0, str(BIN))
+import flowy_actions  # noqa: E402
+import flowy_commands  # noqa: E402
+import flowy_events  # noqa: E402
+import flowy_inbox  # noqa: E402
+import flowy_step  # noqa: E402
+import flowy_store  # noqa: E402
+
+COORD = str(BIN / "flowy-coordinator")
+SMALL = {"timeout": 30, "max_actions": 60, "checks": ["unit"], "reviewers": ["a"]}
+BASE = datetime(2026, 12, 27, 14, 0, 0)
+WAIT = 20
+
+
+def load_coordinator():
+    loader = importlib.machinery.SourceFileLoader("flowy_coordinator_under_test", COORD)
+    spec = importlib.util.spec_from_loader("flowy_coordinator_under_test", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+C = load_coordinator()
+
+
+class Crash(Exception):
+    """The process dies here (a hook raises it)."""
+
+
+class Clock:
+    def __init__(self):
+        self.t, self.sleeps = 0, []
+
+    def now(self):
+        return (BASE + timedelta(seconds=self.t)).isoformat(timespec="seconds")
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.t += 10
+
+
+def envelope(type_, id_, task, attempt, **data):
+    return {"v": "coord-1", "id": id_, "type": type_, "feature": "f", "task": task, "attempt": attempt,
+            "ts": "2026-12-27T14:00:00", "data": data}
+
+
+def kick(fdir, id_="sc-start"):
+    flowy_inbox.write(fdir / "inbox", {"v": "coord-1", "id": id_, "type": "state-change", "feature": "f",
+                                       "ts": "2026-12-27T14:00:00", "data": {"op": "phase", "phase": "running"}})
+
+
+class World:
+    """The fake wrapper: claims an action like flowy-exec does and answers with a scripted result."""
+
+    def __init__(self, fdir, silent=()):
+        self.fdir, self.silent = fdir, set(silent)
+        self.runs, self.dupes, self.started, self.stops = [], 0, [], []
+
+    def start(self, argv, cwd=None, log=None):
+        self.started.append([str(a) for a in argv])
+        args = [str(a) for a in argv][3:]  # after python, -I and the flowy-exec path
+        if args[0] == "run":
+            self.wrapper(json.loads(pathlib.Path(args[2]).read_text()))
+        else:
+            self.stops.append(args[3])
+
+    def reap(self):
+        pass
+
+    def wrapper(self, cmd):
+        held = flowy_actions.claim(self.fdir, cmd["task"], cmd["action"])
+        if isinstance(held, str):  # NOT-OPEN or ALREADY-CLAIMED: nothing starts
+            self.dupes += 1
+            return
+        os.close(held["fd"])
+        self.runs.append(cmd["action"])
+        if cmd["action"] not in self.silent:
+            self.answer(cmd)
+
+    def answer(self, cmd):
+        n, kind, aid, attempt = cmd["task"], cmd["kind"], cmd["action"], cmd["attempt"]
+        typ, data = PASS[kind]
+        if kind == "ship":
+            data = {"pr": 100 + int(n)}
+        event = envelope("result", flowy_events.action_event_id(n, attempt, aid, "result"), n, attempt,
+                         action=aid, type=typ, data=data)
+        flowy_inbox.write(self.fdir / "inbox", event)
+
+
+class Rig:
+    def __init__(self, parent, name="r", tasks=(1,), silent=(), config=SMALL):
+        self.fdir = pathlib.Path(parent) / name / "f"
+        self.fdir.mkdir(parents=True)
+        state = feature({n: {} for n in tasks})
+        state["coordinator"]["config"] = dict(config)
+        flowy_store.save(self.fdir, state)
+        self.world, self.clock, self.lines = World(self.fdir, silent), Clock(), []
+
+    def loop(self, hook=None, poll=0.2):
+        ctx = flowy_commands.Context(self.fdir, self.world, lambda fdir, n, action, flow: {"argv": ["agent"], "cwd": str(fdir)},
+                                     self.clock.now, self.lines.append)
+        return C.Loop(self.fdir, ctx, clock=self.clock.now, sleep=self.clock.sleep, poll=poll, hook=hook,
+                      inspect=lambda folder: (False, "gone"))
+
+    def state(self):
+        return flowy_store.load(self.fdir)
+
+    def inbox(self):
+        return flowy_inbox.list_inputs(self.fdir / "inbox")
+
+
+class LoopCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = self._tmp.name
+
+    def rig(self, **kw):
+        return Rig(self.tmp, f"r{len(os.listdir(self.tmp))}", **kw)
+
+
+class LoopOrderTest(LoopCase):
+    def test_one_input_is_stepped_saved_deleted_and_then_its_commands_run(self):
+        rig = self.rig()
+        kick(rig.fdir)
+        seen_at = {}
+
+        def hook(point):
+            state = rig.state()
+            seen_at[point] = {"seq": state["coordinator"]["seq"], "outbox": len(state["coordinator"]["outbox"]),
+                              "inbox": len(rig.inbox()), "started": len(rig.world.started)}
+            if point == "done":
+                raise Crash
+
+        with self.assertRaises(Crash):
+            rig.loop(hook=hook).run()
+        self.assertEqual(list(seen_at), ["stepped", "saved", "deleted", "ran", "done"])
+        before, saved, deleted, ran, done = (seen_at[p] for p in ("stepped", "saved", "deleted", "ran", "done"))
+        self.assertEqual((before["seq"], before["inbox"], before["started"]), (0, 1, 0))  # nothing saved yet
+        self.assertEqual((saved["seq"], saved["inbox"], saved["started"]), (1, 1, 0))  # saved, input still there
+        self.assertGreater(saved["outbox"], 0)  # the commands are in the saved state
+        self.assertEqual((deleted["inbox"], deleted["started"]), (0, 0))  # deleted before anything runs
+        self.assertGreater(ran["started"], 0)
+        self.assertEqual(ran["outbox"], saved["outbox"])  # run, but not yet taken out of the saved outbox
+        self.assertEqual(done["outbox"], 0)
+        self.assertEqual(done["started"], 1)  # the one launch of task 1's first action
+
+    def test_a_crash_at_every_point_loses_no_result_and_starts_no_action_twice(self):
+        base = self.rig(tasks=(1, 2))
+        kick(base.fdir)
+        self.assertEqual(base.loop().run(), 0)
+        expected = base.state()
+        self.assertEqual([t["flow"]["step"] for t in expected["tasks"].values()], ["done", "done"])
+        for point in C.POINTS:
+            for nth in (1, 4, 9):
+                with self.subTest(point=point, nth=nth):
+                    rig = self.rig(tasks=(1, 2))
+                    kick(rig.fdir)
+                    hits = []
+
+                    def hook(p):
+                        if p == point:
+                            hits.append(p)
+                            if len(hits) == nth:
+                                raise Crash
+
+                    with self.assertRaises(Crash):
+                        rig.loop(hook=hook).run()
+                    if point == "saved":  # died before the delete: the input is read again and changes nothing
+                        saved, [path] = rig.state(), rig.inbox()[:1]
+                        event = flowy_inbox.read(path)
+                        self.assertEqual(flowy_step.step(saved, event, rig.clock.now()), (saved, []))
+                    self.assertEqual(rig.loop().run(), 0)
+                    state = rig.state()
+                    self.assertEqual(state, expected)
+                    self.assertEqual(sorted(rig.world.runs), sorted(base.world.runs))  # each action ran once
+                    seen = state["coordinator"]["seen"]
+                    self.assertEqual((len(seen), len(set(seen))), (state["coordinator"]["seq"], len(seen)))
+
+
+class LoopStartTest(LoopCase):
+    def crashed_after_save(self, **kw):
+        """A feature whose first input was saved but whose commands never ran."""
+        rig = self.rig(**kw)
+        kick(rig.fdir)
+
+        def hook(point):
+            if point == "saved":
+                raise Crash
+        with self.assertRaises(Crash):
+            rig.loop(hook=hook).run()
+        return rig
+
+    def test_start_runs_the_saved_commands_that_did_not_run(self):
+        rig = self.crashed_after_save()
+        saved = rig.state()["coordinator"]["outbox"]
+        self.assertEqual(sorted(c["type"] for c in saved), ["launch", "outcome"])
+        self.assertEqual(rig.world.started, [])
+        self.assertEqual(rig.loop().run(), 0)
+        action = next(c["action"] for c in saved if c["type"] == "launch")
+        self.assertEqual(rig.world.runs[0], action)
+        self.assertEqual(sum(1 for argv in rig.world.started if action in argv[-1]), 1)  # once, not twice
+        self.assertEqual(rig.state()["coordinator"]["outbox"], [])
+
+    def test_start_gathers_recover_facts_from_disk(self):
+        rig = self.crashed_after_save(tasks=(1, 2, 3, 4, 5))
+        state = rig.state()
+        actions = {n: t["flow"]["open"][0]["id"] for n, t in state["tasks"].items() if t.get("flow", {}).get("open")}
+        self.assertEqual(sorted(actions), ["1", "2"])  # the cap is 2
+        a1, a2 = actions["1"], actions["2"]
+        # a1: claimed, the process is gone, a valid result file; the wrapper died before it reported
+        folder = flowy_actions.action_dir(rig.fdir, "1", a1)
+        folder.mkdir(parents=True)
+        (folder / "claim.json").write_text("{}")
+        (folder / "result.json").write_text(json.dumps({"type": "branch-ready", "data": {}}))
+        facts = rig.loop().facts(state)
+        self.assertEqual(facts[a2], {"claim": False})
+        self.assertEqual((facts[a1]["claim"], facts[a1]["alive"], facts[a1]["result"], facts[a1]["pending"],
+                          facts[a1]["recorded"]), (True, False, {"type": "branch-ready", "data": {}}, False, False))
+        self.assertGreaterEqual(facts[a1]["age"], 0)
+        # a refused result file, a live wrapper and a result input that is waiting in the inbox
+        (folder / "result.json").write_text("not json")
+        self.assertIsNone(rig.loop().facts(state)[a1]["result"])
+        self.assertTrue(rig.loop().facts(state)[a1]["refused"])
+        live = rig.loop()
+        live.inspect = lambda f: (True, "gone")
+        self.assertTrue(live.facts(state)[a1]["alive"])
+        unproven = rig.loop()
+        unproven.inspect = lambda f: (False, "unproven")
+        self.assertEqual((unproven.facts(state)[a1]["alive"], unproven.facts(state)[a1]["unproven"]), (False, True))
+        flowy_inbox.write(rig.fdir / "inbox", envelope("result", flowy_events.action_event_id("1", 1, a1, "result"),
+                                                       "1", 1, action=a1, type="branch-ready", data={}))
+        self.assertTrue(rig.loop().facts(state)[a1]["pending"])
+
+    def test_an_action_whose_wrapper_died_without_a_report_is_recovered_from_its_result_file(self):
+        rig = self.crashed_after_save()
+        a1 = rig.state()["tasks"]["1"]["flow"]["open"][0]["id"]
+        folder = flowy_actions.action_dir(rig.fdir, "1", a1)
+        folder.mkdir(parents=True)
+        (folder / "claim.json").write_text("{}")
+        (folder / "result.json").write_text(json.dumps({"type": "branch-ready", "data": {}}))
+        self.assertEqual(rig.loop().run(), 0)
+        state = rig.state()
+        self.assertIn(flowy_step._short("recover-", a1), state["coordinator"]["seen"])  # recorded once, by recover
+        self.assertNotIn(a1, rig.world.runs)  # not launched again: it has a claim
+        self.assertEqual(state["tasks"]["1"]["flow"]["step"], "done")
+
+
+class LoopLockTest(LoopCase):
+    def hold(self, rig):
+        fd = os.open(rig.fdir / "coordinator.lock", os.O_CREAT | os.O_RDWR, 0o644)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.addCleanup(os.close, fd)
+        return fd
+
+    def test_a_second_coordinator_exits_0_at_once_and_touches_nothing(self):
+        rig = self.rig()
+        kick(rig.fdir)
+        self.hold(rig)
+        before = rig.state()
+        self.assertEqual(rig.loop().run(), 0)
+        self.assertEqual((rig.state(), len(rig.inbox()), rig.world.started, rig.clock.sleeps), (before, 1, [], []))
+
+    def test_the_lock_is_free_after_the_run_and_after_a_crash(self):
+        rig = self.rig()
+        kick(rig.fdir)
+        self.assertEqual(rig.loop().run(), 0)
+        fd = self.hold(rig)  # taking it proves the first run let go
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        rig2 = self.rig()
+        kick(rig2.fdir)
+        with self.assertRaises(Crash):
+            rig2.loop(hook=lambda p: (_ for _ in ()).throw(Crash) if p == "saved" else None).run()
+        fd2 = self.hold(rig2)
+        self.assertIsNotNone(fd2)
+
+    def test_an_input_that_arrives_between_the_last_look_and_the_release_is_still_handled(self):
+        rig = self.rig()
+        kick(rig.fdir)
+        points, state = [], {"done": False}
+
+        def hook(point):
+            points.append(point)
+            if point == "before-release" and not state["done"]:
+                state["done"] = True  # a producer sees the lock held and starts nothing
+                kick(rig.fdir, "sc-late")
+            if point == "released":  # the lock is free here
+                fd = os.open(rig.fdir / "coordinator.lock", os.O_RDWR)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                finally:
+                    os.close(fd)
+
+        self.assertEqual(rig.loop(hook=hook).run(), 0)
+        self.assertIn("sc-late", rig.state()["coordinator"]["seen"])
+        self.assertEqual(rig.inbox(), [])
+        self.assertEqual(points.count("before-release"), 2)  # it took the lock again and finished the work
+
+    def test_when_another_coordinator_took_the_lock_after_the_release_it_handles_the_input(self):
+        rig = self.rig(tasks=())
+        held = []
+
+        def hook(point):
+            if point == "before-release" and not held:
+                kick(rig.fdir, "sc-late")
+            if point == "released" and not held:
+                held.append(self.hold(rig))  # the new holder
+
+        self.assertEqual(rig.loop(hook=hook).run(), 0)
+        self.assertEqual([p.name.split("-", 1)[1] for p in rig.inbox()], ["sc-late.json"])  # left to the new holder
+        self.assertNotIn("sc-late", rig.state()["coordinator"]["seen"])
+
+
+class LoopExitTest(LoopCase):
+    def test_it_exits_at_once_when_nothing_is_open_no_timer_is_set_and_the_inbox_is_empty(self):
+        rig = self.rig()
+        before = rig.state()
+        self.assertEqual(rig.loop().run(), 0)
+        self.assertEqual((rig.state(), rig.clock.sleeps, rig.world.started), (before, [], []))
+
+    def test_while_an_action_is_open_it_polls_the_inbox_and_exits_when_the_result_comes(self):
+        rig = self.rig(silent=["sc-start-s1.0"])
+        kick(rig.fdir)
+        polls = []
+
+        def sleep(seconds):
+            polls.append(seconds)
+            if len(polls) == 3:  # the agent finishes
+                rig.world.answer({"task": "1", "kind": "branch", "action": "sc-start-s1.0", "attempt": 1})
+            rig.clock.sleep(seconds)
+
+        loop = rig.loop(poll=0.05)
+        loop.sleep = sleep
+        self.assertEqual(loop.run(), 0)
+        self.assertEqual(polls, [0.05] * 3)
+        self.assertEqual(rig.state()["tasks"]["1"]["flow"]["step"], "done")
+
+    def test_a_due_timer_becomes_an_input_that_stops_the_action(self):
+        rig = self.rig(silent=["sc-start-s1.0"])
+        kick(rig.fdir)
+        self.assertEqual(rig.loop().run(), 0)  # the lost action times out (30 s on the fake clock), the retry works
+        state = rig.state()
+        self.assertTrue(any(i.startswith("timer-to-sc-start-s1.0-") for i in state["coordinator"]["seen"]))
+        self.assertEqual(rig.world.stops, ["sc-start-s1.0"])
+        self.assertEqual((state["coordinator"]["timers"], state["tasks"]["1"]["flow"]["step"]), ([], "done"))
+        self.assertGreaterEqual(len(rig.clock.sleeps), 3)
+
+
+class LoopRejectTest(LoopCase):
+    def test_a_bad_input_is_set_aside_and_the_rest_goes_on(self):
+        rig = self.rig()
+        inbox = rig.fdir / "inbox"
+        inbox.mkdir()
+        (inbox / f"{1:020d}-garbage.json").write_text("{not json")
+        flowy_inbox.write(inbox, envelope("answer", "ans-nobody", "9", 1, action="x.0", k=1, text="hi"), ts_ns=2)
+        kick(rig.fdir)
+        self.assertEqual(rig.loop().run(), 0)
+        state = rig.state()
+        self.assertEqual(state["tasks"]["1"]["flow"]["step"], "done")  # the good input ran the feature
+        self.assertEqual(rig.inbox(), [])
+        rejected = sorted(os.listdir(inbox / "rejected"))
+        self.assertEqual(rejected, [f"{1:020d}-garbage.json", f"{1:020d}-garbage.json.reason",
+                                    f"{2:020d}-ans-nobody.json", f"{2:020d}-ans-nobody.json.reason"])
+        self.assertIn("task", (inbox / "rejected" / f"{2:020d}-ans-nobody.json.reason").read_text())
+        self.assertNotIn("ans-nobody", state["coordinator"]["seen"])
+        outcome = json.loads((rig.fdir / "outcome" / "ans-nobody.json").read_text())  # the waiting caller learns why
+        self.assertEqual(outcome["ok"], False)
+        self.assertIn("task", outcome["reason"])
+        self.assertFalse((rig.fdir / "outcome" / "garbage.json").exists())  # an unreadable file has no known id
+
+    def test_a_refused_request_and_state_change_get_an_outcome_a_result_does_not(self):
+        rig = self.rig()
+        inbox = rig.fdir / "inbox"
+        base = {"v": "coord-1", "feature": "f", "ts": "2026-12-27T14:00:00"}
+        flowy_inbox.write(inbox, dict(base, id="req-bad", type="request", data={"kind": "teleport", "payload": {}}), ts_ns=1)
+        flowy_inbox.write(inbox, dict(base, id="sc-bad", type="state-change", data={"op": "nope"}), ts_ns=2)
+        flowy_inbox.write(inbox, envelope("result", "t9-a1-xx", "9", 1, action="x.0", type="branch-ready", data={}), ts_ns=3)
+        self.assertEqual(rig.loop().run(), 0)
+        self.assertEqual(sorted(os.listdir(rig.fdir / "outcome")), ["req-bad.json", "sc-bad.json"])
+        for name in ("req-bad", "sc-bad"):
+            body = json.loads((rig.fdir / "outcome" / f"{name}.json").read_text())
+            self.assertEqual(body["ok"], False)
+            self.assertTrue(0 < len(body["reason"]) <= 300 and "\n" not in body["reason"])
+        self.assertEqual(len(os.listdir(inbox / "rejected")), 6)  # three files and their reasons
+
+
+class LoopFailureTest(LoopCase):
+    def test_a_command_that_fails_does_not_stop_the_loop_and_a_restart_does_not_meet_it_again(self):
+        rig = self.rig(tasks=())
+        state = rig.state()
+        state["coordinator"]["outbox"] = [{"id": "bad.c0", "type": "notify", "need": "oops"},
+                                          {"id": "bad.c1", "type": "launch"},
+                                          {"id": "bad.c2", "type": "outcome", "input": 5}]
+        flowy_store.save(rig.fdir, state)
+        self.assertEqual(rig.loop().run(), 0)
+        self.assertEqual(rig.state()["coordinator"]["outbox"], [])
+        self.assertTrue(any("bad.c1" in line for line in rig.lines))
+        self.assertEqual(rig.loop().run(), 0)
+
+    def test_a_timer_input_that_step_refuses_is_written_once_and_does_not_keep_the_loop_busy(self):
+        rig = self.rig(tasks=())
+        state = rig.state()
+        state["coordinator"]["timers"] = [{"id": "bad", "due": "2000-01-01T00:00:00", "kind": "bogus", "task": "1"}]
+        flowy_store.save(rig.fdir, state)
+        self.assertEqual(rig.loop().run(), 0)
+        rejected = [n for n in os.listdir(rig.fdir / "inbox" / "rejected") if n.endswith(".json")]
+        self.assertEqual(len(rejected), 1)
+        self.assertLessEqual(len(rig.clock.sleeps), 1)
+
+
+class MainTest(LoopCase):
+    def test_an_inbox_error_is_a_clear_message_and_exit_1(self):
+        rig = self.rig()
+        with mock.patch.object(C.Loop, "run", side_effect=flowy_inbox.InboxError("bad")):
+            self.assertEqual(C.main([str(rig.fdir)]), 1)
+
+    def test_a_feature_folder_is_found_by_path_and_a_missing_one_is_an_error(self):
+        rig = self.rig()
+        self.assertEqual(C.main([str(rig.fdir)]), 0)
+        self.assertEqual(C.main([str(pathlib.Path(self.tmp) / "nope")]), 2)
+        self.assertEqual(C.main([]), 2)
+
+
+# --- the real script with scripted agents
+
+AGENT = r'''
+import json, os, pathlib, sys, time
+sys.path.insert(0, os.environ["FLOWY_BIN"])
+import flowy_events, flowy_inbox
+kind, n, aid = sys.argv[1:4]
+here = pathlib.Path.cwd()
+cfg = json.loads((here / "agents.json").read_text())
+with open(here / "agent.log", "a") as f:
+    f.write(f"{kind} {aid}\n")
+gate = cfg.get("gate", {}).get(f"{kind}:{n}")
+while gate and not (here / gate).exists():
+    time.sleep(0.02)
+PASS = {"branch": ("branch-ready", {}), "tests": ("tests-written", {}), "red": ("red-ok", {}),
+        "commit-tests": ("committed", {}), "implement": ("implemented", {}), "generate": ("generated", {}),
+        "check": ("checks-passed", {}), "gate": ("checks-passed", {"result": "GATE-OK"}),
+        "fix": ("fixed", {"unresolved": []}), "commit": ("committed", {}), "review": ("review-done", {"findings": []}),
+        "ci": ("ci-passed", {}), "final": ("final-checked", {"ok": True}), "ship": ("shipped", {"pr": 100 + int(n)}),
+        "decider": ("decided", {"decision": "ask", "text": "which fixture?"})}
+typ, data = PASS[kind]
+marker = here / f"asked-{n}"
+if kind == "implement" and n in cfg.get("ask", []) and not marker.exists():
+    marker.write_text("x")
+    typ, data = "question", {"k": 1, "text": "which fixture?"}
+pathlib.Path(os.environ["FLOWY_RESULT"]).write_text(json.dumps({"type": typ, "data": data}))
+'''
+
+
+class RealCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.fdir = pathlib.Path(self._tmp.name) / "f"
+        self.fdir.mkdir()
+        self.procs = []
+        self.addCleanup(self.reap)
+
+    def reap(self):
+        for proc in self.procs:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        for pid_file in self.fdir.glob("tasks/*/.run/actions/*/proc.json"):
+            try:
+                os.killpg(json.loads(pid_file.read_text())["pid"], signal.SIGKILL)
+            except (OSError, ValueError, KeyError):
+                pass
+
+    def make(self, tasks=(1,), **agents):
+        state = feature({n: {} for n in tasks})
+        state["coordinator"]["config"] = dict(SMALL)
+        flowy_store.save(self.fdir, state)
+        (self.fdir / "agents.json").write_text(json.dumps(agents))
+        script = self.fdir / "agent.py"
+        script.write_text(AGENT)
+        kick(self.fdir)
+        return script
+
+    def env(self, script, **extra):
+        return dict(os.environ, FLOWY_TEST="1", FLOWY_COORDINATOR_AGENT=str(script), FLOWY_BIN=str(BIN),
+                    FLOWY_EXEC_GRACE="0.2", **extra)
+
+    def start(self, script, **extra):
+        proc = subprocess.Popen([sys.executable, "-I", COORD, str(self.fdir), "--poll", "0.02"],
+                                env=self.env(script, **extra), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.procs.append(proc)
+        return proc
+
+    def run_to_end(self, script, timeout=WAIT):
+        proc = self.start(script)
+        out, _ = proc.communicate(timeout=timeout)
+        self.assertEqual(proc.returncode, 0, out)
+        return out
+
+    def state(self):
+        return flowy_store.load(self.fdir)
+
+    def agent_lines(self):
+        path = self.fdir / "agent.log"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def wait_for(self, condition, timeout=WAIT):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            value = condition()
+            if value:
+                return value
+            time.sleep(0.02)
+        raise AssertionError("condition not met in time")
+
+
+class RealCoordinatorTest(RealCase):
+    def test_a_task_runs_to_the_end_with_scripted_agents(self):
+        script = self.make()
+        started = time.monotonic()
+        self.run_to_end(script)
+        self.assertLess(time.monotonic() - started, 5 * 6)  # a generous bound; the timing is reported
+        state = self.state()
+        flow = state["tasks"]["1"]["flow"]
+        self.assertEqual((flow["step"], flow["open"], state["tasks"]["1"]["pr"]), ("done", [], 101))
+        self.assertEqual((state["coordinator"]["outbox"], state["coordinator"]["timers"]), ([], []))
+        log = self.agent_lines()
+        self.assertEqual(len(log), len(set(log)))  # every action ran once
+        self.assertEqual(flowy_inbox.list_inputs(self.fdir / "inbox"), [])
+        self.assertEqual(len(state["coordinator"]["seen"]), state["coordinator"]["seq"])
+
+    def test_a_killed_coordinator_restarts_and_the_result_of_the_running_agent_is_handled_once(self):
+        script = self.make(gate={"implement:1": "go"})
+        first = self.start(script)
+        self.wait_for(lambda: any(line.startswith("implement ") for line in self.agent_lines()))  # held at its gate
+        first.send_signal(signal.SIGKILL)
+        first.wait()
+        (self.fdir / "go").write_text("")  # the agent finishes while no coordinator runs
+        self.run_to_end(script)
+        state = self.state()
+        self.assertEqual(state["tasks"]["1"]["flow"]["step"], "done")
+        seen = state["coordinator"]["seen"]
+        implemented = [i for i in seen if i.startswith("t1-a1-")]
+        self.assertEqual(len(implemented), len(set(implemented)))
+        log = self.agent_lines()
+        self.assertEqual(len(log), len(set(log)))  # the agent was not started again
+
+    def test_a_question_waits_for_its_answer_and_the_answer_goes_on(self):
+        script = self.make(ask=["1"])
+        self.run_to_end(script)  # the question is asked, the developer is needed: nothing is open, it exits
+        state = self.state()
+        [need] = state["needs"]
+        self.assertEqual((need["kind"], need["task"]), ("question", "1"))
+        self.assertEqual(state["tasks"]["1"]["flow"]["open"], [])
+        task = state["tasks"]["1"]
+        flowy_inbox.write(self.fdir / "inbox", envelope(
+            "answer", flowy_events.action_event_id("1", task["attempt"], need["id"], "answered"), "1", task["attempt"],
+            action=need["id"], k=1, text="use the shared fixture"))
+        self.run_to_end(script)
+        state = self.state()
+        self.assertEqual((state["tasks"]["1"]["flow"]["step"], state["needs"]), ("done", []))
+
+    def test_two_parallel_tasks_both_finish_within_the_cap(self):
+        script = self.make(tasks=(1, 2))
+        self.run_to_end(script)
+        state = self.state()
+        self.assertEqual([t["flow"]["step"] for t in state["tasks"].values()], ["done", "done"])
+        log = self.agent_lines()
+        self.assertEqual(len(log), len(set(log)))
+        self.assertTrue(any(" sc-start-s1" in a for a in log) and any(" sc-start-s2" in a for a in log))
+
+
+if __name__ == "__main__":
+    unittest.main()
