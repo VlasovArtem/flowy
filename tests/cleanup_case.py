@@ -160,7 +160,10 @@ class CleanupCase(unittest.TestCase):
         self.env.update(PATH=f"{self.fake}{os.pathsep}{os.environ['PATH']}", FAKE_DIR=str(self.fake),
                         HOME=str(root / "home"), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                         GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t",
-                        GIT_COMMITTER_EMAIL="t@example.com")
+                        GIT_COMMITTER_EMAIL="t@example.com",
+                        # no background maintenance: it holds objects/maintenance.lock while the template is cloned
+                        GIT_CONFIG_COUNT="2", GIT_CONFIG_KEY_0="maintenance.auto", GIT_CONFIG_VALUE_0="false",
+                        GIT_CONFIG_KEY_1="gc.auto", GIT_CONFIG_VALUE_1="0")
 
     def _build(self):
         (self.tmp / "home").mkdir()
