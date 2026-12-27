@@ -65,7 +65,7 @@ MAX_TEXT = 2000  # same as flowy_events.MAX_TEXT
 TYPES = ("result", "answer", "request", "pr-state", "state-change", "timer")
 ENDED = ("done", "blocked", "failed")
 TASK_KEYS = ("stage", "title", "issue", "pr", "branch", "base", "session", "note", "worktree", "depends",
-             "run_in", "runner", "plan_hash")
+             "run_in", "runner", "plan_hash", "flowy_version")
 TASK_STAGES = ("todo", "implementation", "ai-review", "pr-review", "testing", "release-ready", "merged",
                "released", "failed", "blocked", "stalled", "closed")
 STOP_STAGES = ("blocked", "failed", "closed")  # a board stage that ends the running flow
@@ -118,6 +118,7 @@ class _Run:
         self.state, self.inp, self.now = state, inp, now
         self.commands = []
         self.reply = None  # (ok, reason) of the outcome command, emitted last
+        self.value = None  # what the caller prints when the input is accepted (the id of a new request)
 
     def eid(self, n):
         """The id the flow events of task n get: the input id, or `<input id>-s<n>` for a task it did not name."""
@@ -302,9 +303,10 @@ def _retry(run, n, task):
 
 
 def _record(run, kind, payload):
+    rid = f"r{(run.state.get('coordinator') or {}).get('seq', 0) + 1}"
     run.state.setdefault("requests", []).append(
-        {"id": f"r{(run.state.get('coordinator') or {}).get('seq', 0) + 1}", "kind": kind, "payload": payload,
-         "status": "open", "since": run.now})
+        {"id": rid, "kind": kind, "payload": payload, "status": "open", "since": run.now})
+    run.value = rid
 
 
 def _check_add_task(run, payload):
@@ -391,7 +393,7 @@ def _check_task_values(values):
     for key, value in values.items():
         if key == "stage" and value not in TASK_STAGES:
             _reject(f"unknown task stage {value!r}")
-        elif key in ("issue", "pr") and not (type(value) is int and value > 0):
+        elif key in ("issue", "pr") and value != "" and not (type(value) is int and value > 0):
             _reject(f"{key} must be a whole number from 1 up")
         elif key == "depends":
             if _dep_list(value) is None:
@@ -413,6 +415,10 @@ def _task_set(run, n, task, values):
     values = _check_task_values(values)
     if values.get("stage") in STOP_STAGES:
         _stop_flow(run, n, task, values["stage"])
+    for key in ("issue", "pr"):  # "" clears them
+        if values.get(key) == "":
+            del values[key]
+            task.pop(key, None)
     task.update(values, updated=run.now)
 
 
@@ -422,6 +428,11 @@ def _find_need(run, nid):
 
 def _op_task(run, data):
     n = str(data.get("task"))
+    tasks = run.state.setdefault("tasks", {})
+    if n not in tasks:  # `flowy-state task <new n> ...` registers the task, as it does today
+        if not re.fullmatch(r"[0-9]{1,9}", n):
+            _reject(f"task {n!r} is not a task number")
+        tasks[n] = {"stage": "todo", "created": run.now}
     task = run.task(n)
     run.inp["task"] = n
     _task_set(run, n, task, data.get("set"))
@@ -1053,7 +1064,8 @@ def _after(run):
     _sync_timers(run)
     if run.reply is not None:
         ok, reason = run.reply
-        run.command("outcome", run.inp.get("task"), input=run.inp["id"], ok=ok, **({"reason": reason} if reason else {}))
+        run.command("outcome", run.inp.get("task"), input=run.inp["id"], ok=ok, **({"reason": reason} if reason else {}),
+                    **({"value": run.value} if ok and run.value else {}))
 
 
 def _close_sessions(old, run):
