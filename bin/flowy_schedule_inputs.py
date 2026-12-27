@@ -26,9 +26,78 @@ class InputError(Exception):
     """An input that cannot be read: the reason is for the user."""
 
 
+IN_PROCESS = True  # False: every answer comes from a `flowy` process (the unit tests' fakes answer that way)
+# FLOWY_CONFIG_PROCESS=1 does the same for a process whose `flowy` is a fake (tests only)
+CONFIG_KEYS = frozenset((  # the keys `flowy ws` hands to flowy_config.py (bin/flowy); any other key needs the script
+    "engine", "runtime", "cleanup.delete_worktree", "cleanup.delete_local_branch", "cleanup.delete_remote_branch",
+    "cleanup.auto", "cleanup.interval_minutes", "planning.max_parallel_tasks", "limits.new_tests_per_task",
+    "limits.slow_tests_per_task", "board.stale_after", "tick.max_fixes", "tick.companion_layout"))
+
+
+def _workspace(fdir):
+    return pathlib.Path(fdir).resolve().parent.parent.name
+
+
+def _config_get(workspace, key):
+    """`FLOWY_CONFIG_WS=<workspace> flowy_config.py get <key>` in this process: (returncode, stdout, stderr).
+
+    The same code the `flowy` script runs, without the bash and Python start it costs each time (~50 ms)."""
+    import contextlib
+    import io
+    import flowy_config
+    out, err = io.StringIO(), io.StringIO()
+    saved = os.environ.get("FLOWY_CONFIG_WS")
+    os.environ["FLOWY_CONFIG_WS"] = workspace or ""
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = flowy_config.main(["get", key] if workspace else ["get", "--global", key])
+    finally:
+        if saved is None:
+            os.environ.pop("FLOWY_CONFIG_WS", None)
+        else:
+            os.environ["FLOWY_CONFIG_WS"] = saved
+    return code, out.getvalue(), err.getvalue()
+
+
+def _runtime(workspace):
+    """`flowy runtime` in this process (the rules of bin/flowy): (returncode, stdout, stderr)."""
+    import flowy_config
+    want = os.environ.get("FLOWY_RUNTIME", "")
+    if not want:
+        found = (flowy_config.WSROOT / workspace / "flowy.yaml").is_file()
+        code, out, err = _config_get(workspace if found else "", "runtime")  # no workspace: the global setting
+        if code:
+            return 1, "", err
+        want = out.strip()
+    inside = shutil.which("agtermctl") is not None and os.environ.get("AGTERM_ENABLED") == "1"
+    want = want or "auto"
+    if want == "harness":
+        return 0, "harness\n", ""
+    if want == "agterm":
+        if not inside:
+            return 2, "", "flowy: runtime is agterm but agtermctl is missing or this shell is not inside agterm\n"
+        return 0, "agterm\n", ""
+    if want == "auto":
+        return 0, ("agterm\n" if inside else "harness\n"), ""
+    return 2, "", f"flowy: invalid runtime '{want}' (auto | agterm | harness)\n"
+
+
 def _flowy(fdir, *args):
-    """The `flowy` next to this script, run for the workspace the feature belongs to."""
-    env = dict(os.environ, FLOWY_WS=pathlib.Path(fdir).resolve().parent.parent.name)
+    """`flowy ws <key>` or `flowy runtime` for the workspace the feature belongs to; else the `flowy` next to this
+    script, run as a process."""
+    workspace = _workspace(fdir)
+    import flowy_config
+    in_process = (IN_PROCESS and os.environ.get("FLOWY_CONFIG_PROCESS") != "1"
+                  and flowy_config.WSROOT == BIN.parent / "workspaces")  # the config of the engine that asks
+    if in_process and args[:1] == ("ws",) and len(args) == 2 and args[1] in CONFIG_KEYS:
+        if not (flowy_config.WSROOT / workspace / "flowy.yaml").is_file():
+            return subprocess.CompletedProcess(args, 2, "", f"flowy: no workspace {workspace}\n")
+        code, out, err = _config_get(workspace, args[1])
+        return subprocess.CompletedProcess(args, code, out, err)
+    if in_process and args == ("runtime",):
+        code, out, err = _runtime(workspace)
+        return subprocess.CompletedProcess(args, code, out, err)
+    env = dict(os.environ, FLOWY_WS=workspace)
     return subprocess.run([str(BIN / "flowy"), *args], capture_output=True, text=True, env=env)
 
 

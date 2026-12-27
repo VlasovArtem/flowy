@@ -288,7 +288,8 @@ class World:
     @contextlib.contextmanager
     def faked(self):
         with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(subprocess, "run", self.run), \
-                mock.patch.object(subprocess, "Popen", self.popen_class()):
+                mock.patch.object(subprocess, "Popen", self.popen_class()), \
+                mock.patch.object(flowy_schedule_inputs, "IN_PROCESS", False):  # `flowy ws` is answered by self.flowy
             yield
 
     def call(self, *args):
