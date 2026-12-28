@@ -112,7 +112,7 @@ def _active(task):
     return None
 
 
-def _pause_refusal(task):
+def _pause_refusal(task, needs=None, n=None):
     """The reason why the task is not Running, or "" (same rule as flowy_events.pause_refusal)."""
     if task.get("stage") in TERMINAL:
         return f"task is {task['stage']}"
@@ -123,6 +123,9 @@ def _pause_refusal(task):
         return "the task is already paused"
     if flow.get("step") in ENDED or flow.get("step") == "waiting":
         return f"the flow is {flow.get('step')}"
+    if n is not None and any(isinstance(x, dict) and str(x.get("task")) == str(n) and "answer" not in x
+                             for x in needs or []):
+        return "the task waits for a response"
     return ""
 
 
@@ -365,6 +368,10 @@ def _on_request(run):
     task = run.task(n)
     run.inp["task"] = n
     if kind == "retry":
+        seen = payload.get("seen")
+        if isinstance(seen, dict) and seen.get("stopped") is True and not (
+                flowy_schedule.stopped(task) and seen.get("attempt") == (task.get("attempt") or 0)):
+            _reject(f"task {n} was continued or changed: look again")
         if flowy_schedule.stopped(task):  # it takes a slot again: the scheduler continues it
             _record(run, kind, payload)
         else:
@@ -623,7 +630,7 @@ def _op_pause(run, data):
     n = str(data.get("task"))
     task = run.task(n)
     run.inp["task"] = n
-    why = _pause_refusal(task)
+    why = _pause_refusal(task, run.state.get("needs"), n)
     if why:
         run.outcome(False, why)
         return

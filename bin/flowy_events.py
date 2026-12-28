@@ -255,8 +255,14 @@ def waiting_for(task, action_id):
     return flow.get("step") == "waiting" and isinstance(continuation, dict) and continuation.get("id") == action_id
 
 
-def pause_refusal(task):
-    """The reason why the task is not Running, or "" when it is."""
+def has_open_need(needs, n):
+    """True when a need of task `n` has no answer yet."""
+    return any(isinstance(x, dict) and str(x.get("task")) == str(n) and "answer" not in x for x in needs or [])
+
+
+def pause_refusal(task, needs=None, n=None):
+    """The reason why the task is not Running, or "" when it is. `needs` (the state's list) and `n` add the
+    check for an unanswered need of the task."""
     stage = task.get("stage")
     if stage in NO_LEGACY_STAGES:
         return f"task is {stage}"
@@ -267,6 +273,8 @@ def pause_refusal(task):
         return "the task is already paused"
     if flow.get("step") in ENDED_STEPS or flow.get("step") == "waiting":
         return f"the flow is {flow.get('step')}"
+    if n is not None and has_open_need(needs, n):
+        return "the task waits for a response"
     return ""
 
 

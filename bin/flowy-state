@@ -955,7 +955,7 @@ def pause_task(fdir, st, n):
     task = st.get("tasks", {}).get(n)
     if task is None:
         refuse(f"task {n} is not registered")
-    reason = flowy_events.pause_refusal(task)
+    reason = flowy_events.pause_refusal(task, st.get("needs"), n)
     if reason:
         refuse(reason)
     stored = task["flow"]
@@ -968,6 +968,11 @@ def pause_task(fdir, st, n):
             refuse(ended)
     if any(e.get("task") == n and "action" in e and e.get("type") != "decision" and e.get("id") not in handled
            for e in events):
+        refuse(ended)
+    import flowy_inbox
+    queued = {flowy_inbox.id_of(name) for name in os.listdir(fdir / "inbox")} if (fdir / "inbox").is_dir() else set()
+    if any(flowy_events.action_event_id(n, stored.get("attempt"), a["id"], "result") in queued
+           for a in stored.get("open") or []):  # a result is in the coordinator inbox, not yet decided
         refuse(ended)
     before = {k: v for k, v in stored.items() if k not in ("config", "last", "before")}
     new = dict(before, step="blocked", paused=True, reason=flowy_events.PAUSE_REASON, open=[])
@@ -2199,13 +2204,16 @@ def state_input(feature, cmd, args, state, ts, uid, env=None):
     if cmd == "done":
         return change({"op": "done", "id": args[0]})
     if cmd == "request":
-        return envelope("request", "req-" + uid, {"kind": args[0], "payload": json.loads(args[1])})
+        payload = json.loads(args[1])
+        if args[0] == "retry" and isinstance(payload, dict) and "seen" not in payload:
+            task = (state.get("tasks") or {}).get(str(payload.get("task")))
+            if isinstance(task, dict) and flowy_schedule.stopped(task):  # bind the retry to the stop it saw
+                payload = dict(payload, seen={"stopped": True, "attempt": task.get("attempt") or 0})
+        return envelope("request", "req-" + uid, {"kind": args[0], "payload": payload})
     if cmd == "request-done":
         return change({"op": "request-done", "rid": args[0]})
     if cmd in ("release", "sync"):
         return change({"op": cmd})
-    if cmd == "pause":  # stub: the code follows the tests
-        return change({"op": "pause"})
     raise ValueError(f"{cmd} writes no input")
 
 
