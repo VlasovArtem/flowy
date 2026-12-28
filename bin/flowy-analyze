@@ -234,7 +234,8 @@ def visual_findings(acs, tasks, section):
                            "the gate would pass a result that misses the AC")
     patterns = section.get("paths") or []
     for n, t in tasks.items():
-        if not t["open"] or t["fm"].get("screens"):
+        raw = t["fm"].get("screens")
+        if not t["open"] or flowy_design.screens_of(t["fm"]) or (isinstance(raw, str) and raw.strip().lower() == "none"):
             continue
         hit = next((p for p in t["paths"] if any(fnmatch.fnmatchcase(p, g) for g in patterns)), None)
         if hit:

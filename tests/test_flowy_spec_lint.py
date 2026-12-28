@@ -297,6 +297,11 @@ class VisualRuleTest(unittest.TestCase):
             with self.subTest("pass", text=text):
                 self.assertEqual([], self.mod.visual_findings(self.spec(text)))
 
+    def test_reference_comparison_by_eye_and_hash_negative(self):
+        m = self.mod
+        self.assertEqual(1, len(m.visual_findings(self.spec("The reviewer compares the rendered screen to the reference by eye"))))
+        self.assertEqual([], m.visual_findings(self.spec("The reviewer compares the two hashes manually")))
+
     def test_prompt_and_kinds_follow_the_design_switch(self):
         m = self.mod
         self.assertEqual(m.PROMPT, m.build_prompt(False))

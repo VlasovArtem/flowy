@@ -54,7 +54,7 @@ def table(body):
     return rows[1:] if rows else []
 
 
-VISUAL_CHECK = re.compile(r"\bscreen\s+`?([A-Za-z0-9_.-]+?)`?\s*:\s*diff\s*(?:≤|<=)\s*(\d*\.?\d+)")
+VISUAL_CHECK = re.compile(r"\bscreen\s+`?([A-Za-z0-9_.-]+?)`?\s*:\s*diff\s*(?:≤|<=)\s*(\d+(?:\.\d*)?(?:[eE][-+]?\d+)?|\.\d+(?:[eE][-+]?\d+)?)(?![\w%]|\.\d)")
 AC_LINE = re.compile(r"\s*(?:[-*]\s+|\d+\.\s+)?\*{0,2}(AC-\d+)\b")
 
 

@@ -45,7 +45,7 @@ LOOKS = re.compile(r"\b(?:match(?:es|ing)?|looks?\s+(?:exactly\s+)?(?:like|the\s
 SHOT = re.compile(r"\bscreenshots?\b[^.;]{0,60}?\b(?:in|to) the PR\b", re.I)
 STEP = re.compile(r"\b(?:manual(?:ly)?|by eye|in the PR|PR (?:description|step|checklist))\b", re.I)
 COMPARE = re.compile(r"\b(?:compar\w+|by eye)\b", re.I)
-SEEN = re.compile(r"\b(?:mock-?ups?|figma|screenshots?|designs?|visual(?:ly)?)\b" + NOUN_END, re.I)
+SEEN = re.compile(r"\b(?:mock-?ups?|references?|figma|screenshots?|designs?|visual(?:ly)?)\b" + NOUN_END, re.I)
 VISUAL_LINE = ("- visual: an AC that judges the look against a mockup, reference or screenshot without a "
                "`screen <name>: diff ≤ <score>` check; suggest that form\n")
 

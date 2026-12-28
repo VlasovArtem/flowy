@@ -198,6 +198,12 @@ class VisualRulesTest(unittest.TestCase):
         fm = {} if screens is None else {"screens": screens}
         return {"fm": fm, "paths": list(paths), "open": open_}
 
+    def test_check_token_is_complete(self):
+        self.assertEqual([], flowy_scope.visual_checks("screen work: diff ≤ 0.05x"))
+        self.assertEqual([("work", 0.001)], flowy_scope.visual_checks("screen work: diff ≤ 1e-3"))
+        self.assertEqual([], flowy_scope.visual_checks("screen work: diff ≤ 5%"))
+        self.assertEqual([("work", 0.05)], flowy_scope.visual_checks("screen work: diff ≤ 0.05."))
+
     def test_visual_findings(self):
         work = {1: self.task("work", paths=("x.py",))}
         with self.subTest("unknown screen"):
@@ -231,6 +237,11 @@ class VisualRulesTest(unittest.TestCase):
             self.assertIn("ui/a/b.py", out[0])
         with self.subTest("screens none opts out"):
             self.assertEqual([], self.findings("screen work: diff ≤ 0.05", {**work, 2: self.task("none")}))
+        for shape in ([], ""):
+            with self.subTest("empty screens", screens=shape):
+                out = self.findings("screen work: diff ≤ 0.05", {**work, 2: self.task(shape)})
+                self.assertEqual(1, len(out), out)
+                self.assertIn("task 2", out[0])
         with self.subTest("closed task"):
             self.assertEqual([], self.findings("screen work: diff ≤ 0.05",
                                                {**work, 2: self.task(open_=False)}))
