@@ -376,6 +376,22 @@ def compare_images(reference, actual, out_dir):
     return score
 
 
+def screen_sources(section, name, root):
+    raise NotImplementedError("screen_sources")
+
+
+def needs_browser(sources):
+    raise NotImplementedError("needs_browser")
+
+
+def select_screens(section, arg):
+    raise NotImplementedError("select_screens")
+
+
+def run_screens(names, section, one):
+    raise NotImplementedError("run_screens")
+
+
 def setup():
     venv = venv_dir()
     cmds = [

@@ -245,6 +245,80 @@ class VisualUnitTest(unittest.TestCase):
             self.assertIn("flowy-visual setup", err.getvalue())
             self.assertFalse(out.exists())
 
+    def test_screen_sources(self):
+        root = Path("/repo")
+        section = {"reference": {"html": "d/d.html"}, "size": "100x80",
+                   "screens": {"work": {"reference": {"select": "#a", "before": "go()"},
+                                        "app": {"url": "http://x/", "select": "#c", "before": "z()"}}}}
+        got = flowy_visual.screen_sources(section, "work", root)
+        self.assertEqual(("html", root / "d/d.html", "#a", "go()"), got["reference"])
+        self.assertEqual(("url", "http://x/", "#c", "z()"), got["app"])
+        self.assertEqual((100, 80), got["size"])
+        self.assertTrue(flowy_visual.needs_browser(got))
+
+        section = {"reference": {"pngs": "ref"}, "screens": {"work": {"app": "cap.sh {out}"}}}
+        got = flowy_visual.screen_sources(section, "work", root)
+        self.assertEqual(("png", root / "ref/work.png"), got["reference"])
+        self.assertEqual(("command", "cap.sh {out}"), got["app"])
+        self.assertIsNone(got["size"])
+        self.assertFalse(flowy_visual.needs_browser(got))
+
+        section = {"reference": {"html": "d.html"}, "size": "100x80",
+                   "screens": {"work": {"reference": {"png": "x.png"}, "size": "20x30",
+                                        "app": {"html": "p.html", "select": "#s"}}}}
+        got = flowy_visual.screen_sources(section, "work", root)
+        self.assertEqual(("png", root / "x.png"), got["reference"])
+        self.assertEqual(("html", root / "p.html", "#s", None), got["app"])
+        self.assertEqual((20, 30), got["size"], "the screen size wins")
+        self.assertTrue(flowy_visual.needs_browser(got))
+
+        section = {"reference": {"html": "d.html"}, "screens": {"work": {}, "list": {}}}
+        self.assertEqual(["work", "list"], flowy_visual.select_screens(section, "all"))
+        self.assertEqual(["work"], flowy_visual.select_screens(section, "work"))
+        with self.assertRaises(flowy_visual.VisualError) as ctx:
+            flowy_visual.select_screens(section, "nope")
+        for word in ("nope", "work", "list"):
+            self.assertIn(word, str(ctx.exception))
+
+    def test_run_screens(self):
+        scores = {"a": 0.01, "b": 0.05, "c": 0.06}
+
+        def one(name):
+            return scores[name], f"{name}/side-by-side.png", f"{name}/diff.png"
+
+        def screens(*names):
+            return {"reference": {"html": "d.html"}, "max_score": 0.05, "screens": {n: {} for n in names}}
+
+        entries, code = flowy_visual.run_screens(["a", "b"], screens("a", "b"), one)
+        self.assertEqual(0, code, "below and equal to max_score pass")
+        self.assertEqual({"name": "b", "score": 0.05, "max_score": 0.05,
+                          "side_by_side": "b/side-by-side.png", "diff": "b/diff.png"}, entries[1])
+        entries, code = flowy_visual.run_screens(["a", "c"], screens("a", "c"), one)
+        self.assertEqual(1, code)
+        self.assertEqual([0.01, 0.06], [e["score"] for e in entries])
+        section = screens("c")
+        del section["max_score"]
+        entries, code = flowy_visual.run_screens(["c"], section, one)
+        self.assertEqual((0, None), (code, entries[0]["max_score"]))
+
+        message = "x/actual.png: every pixel has the same colour"
+
+        def failing(name):
+            if name == "b":
+                raise flowy_visual.VisualError(message)
+            return one(name)
+
+        entries, code = flowy_visual.run_screens(["a", "b", "a"], screens("a", "b"), failing)
+        self.assertEqual(2, code)
+        self.assertEqual(["a", "b", "a"], [e["name"] for e in entries])
+        self.assertIsNone(entries[1]["score"])
+        self.assertIsNone(entries[1]["side_by_side"])
+        self.assertEqual(message, entries[1]["error"])
+        self.assertNotIn("error", entries[0])
+        entries, code = flowy_visual.run_screens(["c", "b"], screens("b", "c"), failing)
+        self.assertEqual(2, code, "a failed capture outranks a score above max_score")
+        self.assertEqual(0.06, entries[0]["score"])
+
 
 class CompareTest(unittest.TestCase):
     def setUp(self):
