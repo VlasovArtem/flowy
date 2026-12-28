@@ -76,13 +76,32 @@ def _has(module):
     return importlib.util.find_spec(module) is not None
 
 
+def _probe(module):
+    """Import statement that fails when the module or a component flowy-visual needs is unusable."""
+    if module == "PIL":
+        return "from PIL import features; assert features.check('littlecms2'), 'Pillow without LittleCMS'"
+    return f"import {module}"
+
+
+def _usable(module):
+    if not _has(module):
+        return False
+    if module == "PIL":
+        try:
+            from PIL import features
+            return bool(features.check("littlecms2"))
+        except ImportError:
+            return False
+    return True
+
+
 def ensure_modules(modules, argv, script):
-    missing = [m for m in modules if not _has(m)]
+    missing = [m for m in modules if not _usable(m)]
     if not missing:
         return
     python = venv_dir() / "bin" / "python"
     if (os.environ.get("FLOWY_VISUAL_REEXEC") != "1" and sys.executable != str(python) and python.is_file()):
-        code = "; ".join(f"import {m}" for m in modules)
+        code = "; ".join(_probe(m) for m in modules)
         try:
             ok = subprocess.run([str(python), "-c", code], capture_output=True).returncode == 0
         except OSError:
@@ -101,7 +120,12 @@ def load_image(path):
             icc = opened.info.get("icc_profile")
             img = opened.copy()
             mode = opened.mode
-        if mode not in ("RGB", "L", "CMYK"):
+            transparent = "transparency" in opened.info
+        if mode == "I" or mode.startswith("I;16"):
+            img = img.point(lambda v: v * (1 / 256)).convert("L")
+            mode = "L"
+            transparent = False
+        if transparent or mode not in ("RGB", "L", "CMYK"):
             rgba = img.convert("RGBA")
             white = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
             img = Image.alpha_composite(white, rgba).convert("RGB")
@@ -114,13 +138,26 @@ def load_image(path):
         raise VisualError(f"{path}: cannot read the image ({err})")
 
 
+def _same_file(a, b):
+    if os.path.realpath(a) == os.path.realpath(b):
+        return True
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def compare_images(reference, actual, out_dir):
     from PIL import Image, ImageChops
     ref = load_image(reference)
     act = load_image(actual)
     for path, img in ((reference, ref), (actual, act)):
         if single_colour(img.getextrema()):
-            raise VisualError(f"{path}: every pixel has the same colour")
+            sizes = ""
+            if ref.size != act.size:
+                sizes = (f" (sizes differ: {reference} is {ref.size[0]}x{ref.size[1]}, "
+                         f"{actual} is {act.size[0]}x{act.size[1]})")
+            raise VisualError(f"{path}: every pixel has the same colour{sizes}")
     if ref.size != act.size:
         raise VisualError(f"sizes differ: {reference} is {ref.size[0]}x{ref.size[1]}, "
                           f"{actual} is {act.size[0]}x{act.size[1]}")
@@ -137,6 +174,10 @@ def compare_images(reference, actual, out_dir):
     side.paste(ref, (0, 0))
     side.paste(act, (w + GAP, 0))
     out = Path(out_dir)
+    for target in (out / "diff.png", out / "side-by-side.png"):
+        for source in (reference, actual):
+            if _same_file(target, source):
+                raise VisualError(f"{target} would overwrite the input {source}; choose another --out")
     try:
         out.mkdir(parents=True, exist_ok=True)
     except OSError as err:

@@ -26,7 +26,7 @@ _flowy_resume_agents() {
   compadd -- "${agents[@]}"
 }
 
-_flowy() {
+_flowy_main() {
   local -a cmds
   cmds=(
     'ws:the workspace of the current repo'
@@ -119,9 +119,14 @@ _flowy_visual() {
   esac
 }
 
+# The service switch lives in the persistent _flowy, so it also works when this file is autoloaded.
+_flowy() {
+  if [[ $service == flowy-visual ]]; then
+    _flowy_visual "$@"
+  else
+    _flowy_main "$@"
+  fi
+}
+
 # FLOWY_WS=<name> flowy ...
-if [[ $service == flowy ]]; then
-  _flowy "$@"
-elif [[ $service == flowy-visual ]]; then
-  _flowy_visual "$@"
-fi
+_flowy "$@"
