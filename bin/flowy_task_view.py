@@ -289,6 +289,21 @@ def colour(view):
     return {"done": "green", "blocked": "red", "waiting": "green"}.get(state, "default")
 
 
+def task_status(view):
+    """(label, colour) of the task: the AC-1 table, first match wins. Not implemented yet."""
+    return "", ""
+
+
+def controls(view):
+    """{"pause": bool, "start": bool, "why": str}: which controls the page enables. Not implemented yet."""
+    return {"pause": False, "start": False, "why": ""}
+
+
+def start_choice(view):
+    """What Start does: `retry`, `nothing`, `answer` or `engine`. Not implemented yet."""
+    return ""
+
+
 def _current_stage(view, found):
     """The stage the task is in, from the flow step; None when unknown."""
     if finished(view):

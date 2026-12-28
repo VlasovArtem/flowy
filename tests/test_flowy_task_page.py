@@ -4,6 +4,8 @@ import os
 import pathlib
 import sys
 import tempfile
+import asyncio
+import subprocess
 import threading
 import unittest
 from unittest import mock
@@ -18,7 +20,7 @@ try:
     from textual.widgets._markdown import MarkdownBulletList, MarkdownFence, MarkdownTable
     from task_header import TaskDetails, TaskHeader, header_fields
     from task_page import AnswerDialog, TaskPage
-    from theme import GREEN, RED
+    from theme import BLUE, GREEN, RED, YELLOW
 except ImportError:
     TaskPage = None
 import flowy_task_status  # noqa: E402
@@ -55,10 +57,22 @@ def plan_source(app):
 
 
 def header_colours(app):
-    """The RED / GREEN colours of the non-dim parts of the rendered header."""
+    """The RED / GREEN / BLUE / YELLOW colours of the non-dim parts of the rendered header."""
     text = app.query_one("#task-header", TaskHeader).render()
     styles = [str(text.style)] + [str(sp.style) for sp in text.spans if "dim" not in str(sp.style)]
-    return {c for c in (RED, GREEN) if any(c.lower() in st.lower() for st in styles)}
+    return {c for c in (RED, GREEN, BLUE, YELLOW) if any(c.lower() in st.lower() for st in styles)}
+
+
+def _rgb(colour):
+    return "rgb({},{},{})".format(*(int(colour[i:i + 2], 16) for i in (1, 3, 5)))
+
+
+def status_colours(app):
+    """The colours of the text of `#task-status` (a hex or an rgb form of the style)."""
+    text = app.query_one("#task-status").render()
+    styles = [str(getattr(text, "style", ""))] + [str(sp.style) for sp in text.spans]
+    flat = [s.lower().replace(" ", "") for s in styles]
+    return {c for c in (RED, GREEN, BLUE, YELLOW) if any(c.lower() in s or _rgb(c) in s for s in flat)}
 
 
 def widget_text(w):
@@ -766,29 +780,148 @@ class TaskPageTest(BoardCase):
                     strip = widget_text(app.query_one("#strip-line"))
                     self.assertEqual(strip.split()[-1], "✓")
                     self.assertNotIn("·", strip)
-                    self.assertEqual(header_colours(app), {GREEN})
+                    self.assertEqual(header_colours(app), {BLUE})
 
     async def test_header_colour_per_state(self):
         step = lambda s: {"attempt": 1, "step": s, "open": []}
         need = [{"id": "q-1-1", "task": 1, "text": "which db?"}]
-        cases = (("implement running", {"flow": step("implement")}, (), set(), "default"),
-                 ("blocked step", {"flow": step("blocked")}, (), {RED}, "red"),
-                 ("open need", {"flow": step("implement")}, need, {RED}, "red"),
-                 ("review, step done", {"stage": "pr-review", "flow": step("done")}, (), {GREEN}, "green"),
-                 ("review, open need", {"stage": "pr-review", "flow": step("done")}, need, {RED}, "red"),
-                 ("merged", {"stage": "merged", "flow": step("done")}, (), {GREEN}, "green"))
+        paused = {"attempt": 1, "step": "blocked", "paused": True, "open": [], "before": step("implement")}
+        cases = (("implement running", {"flow": step("implement")}, (), {GREEN}, "green", "Running"),
+                 ("blocked step", {"flow": step("blocked")}, (), {RED}, "red", "Blocked"),
+                 ("paused", {"stage": "blocked", "flow": paused}, (), {YELLOW}, "yellow", "Paused"),
+                 ("open need", {"flow": step("implement")}, need, {YELLOW}, "yellow", "Waiting for response"),
+                 ("review, step done", {"stage": "pr-review", "flow": step("done")}, (), {YELLOW}, "yellow",
+                  "Waiting for review"),
+                 ("review, open need", {"stage": "pr-review", "flow": step("done")}, need, {YELLOW}, "yellow",
+                  "Waiting for response"),
+                 ("merged", {"stage": "merged", "flow": step("done")}, (), {BLUE}, "blue", "Completed"))
         self.two_stages()
         async with self.page().run_test(size=(120, 40)) as pilot:
             app = pilot.app
             await self.settle(pilot)
-            for name, task, needs, want, colour in cases:
+            self.assertEqual(len(app.query("#task-status")), 1)
+            for name, task, needs, want, colour, label in cases:
                 with self.subTest(name):
                     self.state_of({"stage": "implementation", "attempt": 1, **task}, needs)
                     await self.refresh(pilot)
-                    self.assertEqual(header_colours(app), want)
                     view = tv.load(self.fdir, 1)
+                    self.assertEqual(tv.task_status(view), (label, colour))
+                    self.assertEqual(widget_text(app.query_one("#task-status")).strip(), label)
+                    self.assertEqual(header_colours(app), want)
+                    self.assertEqual(status_colours(app), want)
                     self.assertEqual(header_fields(view)["colour"], tv.colour(view))
                     self.assertEqual(header_fields(view)["colour"], colour)
+                    self.assertEqual(header_fields(view)["status"], label)
+
+    async def refresh_only(self, pilot):
+        """One refresh of the page, without waiting for the other workers (a pause may still run)."""
+        worker = pilot.app._refresh()
+        await worker.wait()
+        await pilot.pause()
+
+    def paused_flow(self):
+        return {"attempt": 1, "step": "blocked", "paused": True, "open": [],
+                "before": {"attempt": 1, "step": "implement", "open": []}}
+
+    async def test_pause_and_start_controls(self):
+        import task_page
+        from screens.confirm import ConfirmDialog
+        self.flow("implement")
+        opened, gate, entered = [], threading.Event(), threading.Event()
+
+        def slow_pause(st, n):
+            entered.set()
+            gate.wait(10)
+            return "information", "task 1 paused"
+
+        with mock.patch.object(task_page, "pause_task", side_effect=slow_pause) as pause, \
+                mock.patch.object(task_page, "start_task", return_value=("information", "task 1 started")) as start, \
+                mock.patch.object(task_page.agterm, "trigger_tick", return_value="") as tick:
+            self.addCleanup(gate.set)
+            async with self.page(opener=lambda fdir, n, need_id: opened.append(need_id)).run_test(
+                    size=(120, 40)) as pilot:
+                app = pilot.app
+                await self.settle(pilot)
+                self.assertEqual(len(app.query("#pause-task")), 1)
+                self.assertEqual(len(app.query("#start-task")), 1)
+                self.assertFalse(app.query_one("#pause-task", Button).disabled)
+                self.assertTrue(app.query_one("#start-task", Button).disabled)
+                with self.subTest("start while running"):
+                    await pilot.press("s")
+                    await self.settle(pilot)
+                    self.assertTrue(any("Running" in n for n in self.notes(app)))
+                    start.assert_not_called()
+                    tick.assert_not_called()
+                with self.subTest("cancel the confirmation"):
+                    await pilot.press("z")
+                    await self.settle(pilot)
+                    self.assertIsInstance(app.screen, ConfirmDialog)
+                    text = " ".join([app.screen.heading, *app.screen.lines]).lower()
+                    self.assertIn("stops", text)
+                    self.assertIn("runs again", text)
+                    await pilot.press("escape")
+                    await self.settle(pilot)
+                    pause.assert_not_called()
+                with self.subTest("confirm: one call, the page keeps refreshing"):
+                    await pilot.press("z")
+                    await self.settle(pilot)
+                    self.assertIsInstance(app.screen, ConfirmDialog)
+                    await pilot.press("ctrl+s")
+                    await pilot.pause()
+                    self.assertTrue(await asyncio.to_thread(entered.wait, 5))
+                    await pilot.press("z")
+                    await pilot.pause()
+                    self.assertNotIsInstance(app.screen, ConfirmDialog)
+                    self.state_of({"stage": "blocked", "attempt": 1, "flow": self.paused_flow()})
+                    await self.refresh_only(pilot)
+                    self.assertEqual(widget_text(app.query_one("#task-status")).strip(), "Paused")
+                    gate.set()
+                    await self.settle(pilot)
+                    self.assertEqual(pause.call_count, 1)
+                    self.assertTrue(any("task 1 paused" in n for n in self.notes(app)))
+                with self.subTest("start a paused task"):
+                    await self.refresh(pilot)
+                    await pilot.press("s")
+                    await self.settle(pilot)
+                    self.assertEqual(start.call_count, 1)
+                    self.assertNotIsInstance(app.screen, ConfirmDialog)
+                with self.subTest("start with an open need opens the need"):
+                    self.flow("implement", need="which db?")
+                    await self.refresh(pilot)
+                    await pilot.press("s")
+                    await self.settle(pilot)
+                    self.assertEqual(opened, ["q-1-1"])
+                    self.assertEqual(start.call_count, 1)
+                with self.subTest("click Start on a waiting flow"):
+                    self.flow("waiting")
+                    await self.refresh(pilot)
+                    await pilot.click("#start-task")
+                    await self.settle(pilot)
+                    tick.assert_called_once()
+                    self.assertEqual(start.call_count, 1)
+
+    async def test_status_and_buttons_fit_40_columns(self):
+        self.flow("waiting")
+        async with self.page().run_test(size=(40, 30)) as pilot:
+            app = pilot.app
+            await self.settle(pilot)
+            for wid in ("#task-status", "#pause-task", "#start-task"):
+                self.assertEqual(len(app.query(wid)), 1, wid)
+            status = app.query_one("#task-status")
+            pause, start = app.query_one("#pause-task", Button), app.query_one("#start-task", Button)
+            self.assertEqual(widget_text(status).strip(), "Waiting for response")
+            self.assertEqual((str(pause.label), str(start.label)), ("Pause", "Start"))
+            regions = [(w, w.region) for w in (status, pause, start)]
+            for w, r in regions:
+                self.assertLessEqual(r.right, 40, w.id)
+                self.assertEqual(r.height, 1, w.id)
+                self.assertEqual(r.y, regions[0][1].y, w.id)
+            self.assertGreaterEqual(status.region.width, len("Waiting for response"))
+            self.assertGreaterEqual(pause.region.width, len("Pause"))
+            self.assertGreaterEqual(start.region.width, len("Start"))
+            ordered = sorted((r for _, r in regions), key=lambda r: r.x)
+            for left, right in zip(ordered, ordered[1:]):
+                self.assertLessEqual(left.right, right.x)
 
     async def test_q_quits(self):
         self.two_stages()
@@ -1161,6 +1294,79 @@ class TaskPageTest(BoardCase):
             await pilot.resize_terminal(60, 30)
             await self.settle(pilot)
             self.assertEqual(columns(app), narrow)
+
+
+class ControlCallsTest(unittest.TestCase):
+    """pause_task and start_task: the calls the page workers make; run_state and the tick are mocked."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.fdir = pathlib.Path(tmp.name) / "feat"
+        self.fdir.mkdir()
+        self.st = {"_dir": self.fdir, "_ws": "ws", "feature": "feat"}
+        self.write_state([])
+
+    def write_state(self, requests):
+        (self.fdir / "state.json").write_text(json.dumps(
+            {"feature": "feat", "tasks": {"1": {"stage": "blocked", "attempt": 1}}, "needs": [],
+             "requests": requests}))
+
+    def done(self, code, out="", err=""):
+        return subprocess.CompletedProcess([], code, out, err), ""
+
+    def test_pause_results(self):
+        import task_page
+        cases = (("ok", self.done(0, "ok\n"), "information", ("task 1 paused",)),
+                 ("refused", self.done(1, "", "task 1 is not running"), "error", ("task 1 is not running",)),
+                 ("queued", self.done(124, "", "queued"), "warning", ("queued",)),
+                 ("no run", (None, "timeout"), "error", ("timeout",)))
+        for name, result, severity, words in cases:
+            with self.subTest(name), mock.patch.object(task_page, "run_state", return_value=result) as run:
+                got = task_page.pause_task(self.st, 1)
+                self.assertEqual(got[0], severity)
+                for word in words:
+                    self.assertIn(word, got[1])
+                if name == "ok":
+                    self.assertEqual(got, ("information", "task 1 paused"))
+                self.assertEqual(run.call_args.args, (self.st, "pause", "1"))
+
+    def test_start_results(self):
+        import task_page
+        payload = json.dumps({"task": 1})
+        with self.subTest("recorded, then started"), \
+                mock.patch.object(task_page, "run_state", return_value=self.done(0, "r3\n")) as run, \
+                mock.patch.object(task_page.headless, "start_tick", return_value=("information", "")) as tick:
+            self.assertEqual(task_page.start_task(self.st, 1), ("information", "task 1 started"))
+            run.assert_called_once_with(self.st, "request", "retry", payload)
+            tick.assert_called_once_with(self.st, 1, "r3", {"task": 1})
+        with self.subTest("refused by flowy-state"), \
+                mock.patch.object(task_page, "run_state", return_value=self.done(1, "", "no stopped flow")), \
+                mock.patch.object(task_page.headless, "start_tick") as tick:
+            got = task_page.start_task(self.st, 1)
+            self.assertEqual(got[0], "error")
+            self.assertIn("no stopped flow", got[1])
+            tick.assert_not_called()
+        with self.subTest("queued for the coordinator"), \
+                mock.patch.object(task_page, "run_state", return_value=self.done(124, "", "queued")), \
+                mock.patch.object(task_page.headless, "start_tick") as tick:
+            got = task_page.start_task(self.st, 1)
+            self.assertEqual(got[0], "warning")
+            self.assertIn("queued", got[1])
+            tick.assert_not_called()
+        with self.subTest("an open retry request is used again"):
+            self.write_state([{"id": "r2", "kind": "retry", "status": "open", "payload": {"task": 1}}])
+            with mock.patch.object(task_page, "run_state") as run, \
+                    mock.patch.object(task_page.headless, "start_tick", return_value=("information", "")) as tick:
+                self.assertEqual(task_page.start_task(self.st, 1), ("information", "task 1 started"))
+                run.assert_not_called()
+                tick.assert_called_once_with(self.st, 1, "r2", {"task": 1})
+        self.write_state([])
+        for severity, text in (("error", "cap reached"), ("information", "waits for a free slot")):
+            with self.subTest(severity), \
+                    mock.patch.object(task_page, "run_state", return_value=self.done(0, "r4\n")), \
+                    mock.patch.object(task_page.headless, "start_tick", return_value=(severity, text)):
+                self.assertEqual(task_page.start_task(self.st, 1), (severity, text))
 
 
 if __name__ == "__main__":

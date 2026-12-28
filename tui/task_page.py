@@ -23,10 +23,13 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "bin"))
 import agterm  # noqa: E402
 import board_links  # noqa: E402
+import headless  # noqa: E402,F401
 import flowy_task_status  # noqa: E402
 import flowy_task_view as tv  # noqa: E402
 from task_header import TaskDetails, TaskHeader, detail_fields, header_fields  # noqa: E402
 from screens.answer import AnswerForm, record_answer  # noqa: E402,F401
+from screens.close import failure, run_state  # noqa: E402,F401
+from screens.confirm import ConfirmDialog  # noqa: E402,F401
 from theme import FLOWY_THEME, NARROW_COLS, SHARED_CSS  # noqa: E402
 
 TICK_NEED = ("tq-", "dep-")  # needs of the tick scheduler: the page answers these
@@ -135,6 +138,16 @@ class AnswerDialog(ModalScreen):
                         severity="warning", markup=False)
             return
         self.dismiss(event.text)
+
+
+def pause_task(st: dict, n: int) -> tuple[str, str]:
+    """Pause task n through `flowy-state`: (severity, text). Not implemented yet. Blocks: call from a worker."""
+    return "error", "not implemented"
+
+
+def start_task(st: dict, n: int) -> tuple[str, str]:
+    """Record a retry for task n and start the engine: (severity, text). Not implemented yet. Blocks."""
+    return "error", "not implemented"
 
 
 def _workspace_repo(fdir) -> str:
