@@ -55,6 +55,9 @@ def send_request(st: dict, kind: str, payload: dict, new_session: bool = False) 
     rid, why = record_request(st, kind, payload)
     if rid is None:
         return None, why, False
+    if agterm.coordinator_feature(st):  # the request is an input: no planner session, the coordinator takes it
+        error = agterm.start_coordinator(st)
+        return rid, error, not error
     if new_session:
         sid, error = agterm.plan_request(st, rid)
         return rid, error, sid is not None

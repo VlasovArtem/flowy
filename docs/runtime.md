@@ -203,6 +203,24 @@ Known limits found by pilots 1 to 3:
 5. `.run/tick.log` does not say which process ran a claiming pass.
 6. Not exercised: a PR round that commits a fix, a round on a merged PR, a refused agent result.
 
+## Coordinator engine
+
+With `engine: coordinator` ([coordinator.md](coordinator.md), [ADR 0057](adr/0057-run-each-feature-in-one-coordinator.md)) one process per feature, `flowy coordinate <feature>` (`bin/flowy-coordinator`), is the only writer of `state.json`. Set `engine: coordinator` in `flowy.yaml` before the feature is created (`flowy-state <F> init` stores it once); `flowy coordinate <feature>` refuses a feature with another engine.
+
+Nothing runs it all the time. It exits when no flow has an open action and no timer is set, and whoever adds an input starts it again when `coordinator.lock` is free:
+
+| Producer | What it does for a coordinator feature |
+|---|---|
+| `flowy-state <F> <command>` (answer, request, task, need, release, sync, ...) | adds an input to `inbox/`, starts `flowy-coordinator`, waits up to `FLOWY_STATE_WAIT` seconds (30) for `outcome/<id>.json`; `close`, `cleanup` and the tick commands are refused |
+| the board (start, retry, answer, change request, task page answer) | the same `flowy-state` commands; the board then starts `flowy coordinate <feature>` detached when no coordinator runs, and never `flowy tick` |
+| the board's auto-sync | `flowy-state sync` is an input; when an input waits in `inbox/` and no coordinator runs, the pass starts it |
+| the `PostToolUse` hook (`git push`, `gh pr create`) | `flowy-state <F> sync` with a 2 s outcome wait (the input stays queued); SessionEnd `stall-branch` writes nothing |
+| `flowy coordinate <feature>` by hand | starts it, for example after a crash |
+
+The board shows `coordinator running` or `coordinator stopped` in the feature card (instead of the orchestrator session), read from `coordinator.lock` with a non-blocking probe that lets go at once. `f` on the feature page starts a stopped coordinator (detached, no wait). The model and tick engines are unchanged. `close` of a coordinator feature stays refused by `flowy-state` (the board's close dialog shows the refusal; a close input is a follow-up after the pilot), and `cleanup --status` is not run for it (the card shows `n/a (coordinator)`).
+
+`skills/flowy-pr-fixer`, `skills/flowy-resume` and the README still describe tick-only starts (`flowy tick`); a coordinator feature uses `flowy coordinate <feature>` instead, and those files are not rewritten here.
+
 ## Board messages (agterm)
 
 Under agterm the developer answers from the board ([ADR 0017](adr/0017-board-inbox-reply-channel.md)). The asker records a need with `--reply board` and waits with `flowy-msg read`; the board records the answer or request with `flowy-state`, then sends one of these messages. A polled need (`--poll`, see [Tick](#tick)) is recorded only: no message is sent, but a new orchestrator starts when the asker and the recorded orchestrator are both gone (tick needs start a pass instead); the asker reads it with `flowy-state <F> wait <id>` or `wait --any`. The core runtime asks with AskUserQuestion and sends none.
