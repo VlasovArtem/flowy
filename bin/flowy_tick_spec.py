@@ -407,7 +407,13 @@ def _inputs(task, action):
         elif action.get("source") == "visual":
             features = task.fdir.parent
             lines = []
-            for row in task.event(action, "visual-failed").get("screens") or []:
+            stored = (getattr(task, "flow", None) or task.record.get("flow") or {}).get("visual")
+            rows = stored.get("screens") if isinstance(stored, dict) else None
+            if not isinstance(rows, list):
+                rows = task.event(action, "visual-failed").get("screens") or []
+            over = [r for r in rows if isinstance(r, dict) and isinstance(r.get("max_score"), (int, float))
+                    and r.get("score", 0) > r["max_score"]]
+            for row in over or rows:
                 limit = row.get("max_score")
                 lines.append(f"{row.get('name')} diff={row.get('score', 0):.3f} "
                              f"max_score={'none' if limit is None else format(limit, '.3f')} "
@@ -477,6 +483,7 @@ def build_spec(fdir, n, action, flow, agterm=False):
     if kind not in SCRIPT_KINDS + AGENT_KINDS:
         raise ValueError(f"unknown action kind {kind}")
     task = _Task(fdir, n)
+    task.flow = flow if isinstance(flow, dict) else {}
     folder = task.dir / ".run" / "specs"
     path = folder / f"{action['id']}.json"
     if path.is_file():

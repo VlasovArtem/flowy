@@ -317,6 +317,43 @@ class StepDecisionTest(StepHelpers, unittest.TestCase):
             self.assertEqual(self.result("visual"), ("visual-done", {"screens": [], "round": 1}))
             self.assertEqual(self.lines("calls.log"), [])
 
+    def test_visual_pr_round_and_bounded_result(self):
+        plan = PLAN.replace("review: standard\n", "review: standard\nscreens: work\n")
+        self.plan_file.write_text(plan)
+        self.make_worktree()
+        old = self.task / "visual" / "r1"
+        old.mkdir(parents=True)
+        (old / "keep.txt").write_text("evidence")
+
+        def report(name, score, base):
+            out = base / name
+            return (json.dumps({"screens": [{"name": name, "score": score, "max_score": 0.05,
+                                             "side_by_side": str(out / "side-by-side.png"),
+                                             "diff": str(out / "diff.png")}]}), 0)
+
+        with self.subTest("a pull request round keeps the earlier images"):
+            self.set_task(flow={"pr_round": {"round": 1, "only": []}})
+            self.script(**{"visual:work": report("work", 0.01, self.task / "visual" / "p1" / "r1")})
+            kind, data = self.result("visual")
+            self.assertEqual(kind, "visual-done")
+            self.assertTrue((old / "keep.txt").is_file())
+            self.assertIn("/visual/p1/r1/", data["screens"][0]["side_by_side"])
+        with self.subTest("an error does not show absolute paths"):
+            self.set_task(flow={})
+            self.script(**{"visual:work": ("", 2, f"missing {self.task}/x.png")})
+            kind, data = self.result("visual")
+            self.assertEqual(kind, "step-failed")
+            self.assertNotIn(str(self.task), data["text"])
+        with self.subTest("many screens give a bounded result"):
+            names = [f"screen{i}" for i in range(100)]
+            self.plan_file.write_text(PLAN.replace("review: standard\n", "review: standard\nscreens: " + ", ".join(names) + "\n"))
+            self.set_task(flow={})
+            self.script(**{f"visual:{n}": report(n, 0.01, self.task / "visual" / "r1") for n in names})
+            kind, data = self.result("visual")
+            self.assertEqual(kind, "visual-done")
+            self.assertLess(len(json.dumps(data)), 9000)
+            self.assertEqual(len(data["screens"]), 100)
+
     def test_final_exempts_visual_ac(self):
         plan = PLAN.replace("AC-1, AC-2.", "AC-1, AC-2, AC-3.")
         specs = lambda third: ("# Specs\n\n## Acceptance criteria\n- **AC-1** one\n- **AC-2** two\n"

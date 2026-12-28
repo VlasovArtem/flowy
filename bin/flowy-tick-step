@@ -761,11 +761,24 @@ class Step:
         k = int((self.flow.get("visual") or {}).get("round") or 0) + 1
         if not screens:
             return "visual-done", {"screens": [], "round": k}
-        out = self.task_dir / "visual" / f"r{k}"
+        base = self.task_dir / "visual"
+        pr = self.flow.get("pr_round")
+        if isinstance(pr, dict):  # a pull request round starts a fresh flow: its captures keep the shipped commit's images
+            base = base / f"p{pr.get('round')}"
+        out = base / f"r{k}"
         if out.exists():
             shutil.rmtree(out)
         out.mkdir(parents=True)
         features = self.feature_dir.parent
+
+        hide = [(str(p), name) for p, name in ((out, "<out>"), (self.task_dir, "<task>"), (features, "<features>"),
+                                                (self.worktree, "<worktree>"), (self.ws_dir, "<workspace>")) if p]
+        hide.sort(key=lambda x: -len(x[0]))
+
+        def scrub(text):
+            for path, name in hide:
+                text = text.replace(path, name)
+            return text
 
         def rel(path):
             path = pathlib.Path(path)
@@ -781,7 +794,7 @@ class Step:
                 except (ValueError, KeyError, TypeError):
                     report = None
             if report is None or not isinstance(report, list):
-                errors.append(f"{name}: {one_line(r.stderr or r.stdout)[:300]}")
+                errors.append(f"{name}: {scrub(one_line(r.stderr or r.stdout))[:300]}")
                 continue
             failed = failed or r.returncode == 1
             for s in report:
@@ -789,7 +802,15 @@ class Step:
                              "side_by_side": rel(s["side_by_side"]), "diff": rel(s["diff"])})
         if errors:
             return "step-failed", {"text": ("visual capture failed: " + "; ".join(errors))[:flowy_events.MAX_TEXT]}
-        return ("visual-failed" if failed else "visual-done"), {"screens": rows, "round": k}
+        data = {"screens": rows, "round": k}
+        (out / "report.json").write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+        if len(json.dumps(data)) > 8000:  # the result and the event are limited to 16 KiB: keep the gate, point to the report
+            lean = [{**r, "side_by_side": r["side_by_side"], "diff": r["diff"]} if r["max_score"] is not None
+                    and r["score"] > r["max_score"] else {"name": r["name"], "score": r["score"],
+                                                         "max_score": r["max_score"]} for r in rows]
+            data = {"screens": lean, "round": k,
+                    "report": os.path.relpath(out / "report.json", features).replace(os.sep, "/")}
+        return ("visual-failed" if failed else "visual-done"), data
 
     def final(self):
         if isinstance(self.flow.get("pr_round"), dict):
