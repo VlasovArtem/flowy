@@ -26,7 +26,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y zsh
           python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check textual
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check textual pillow
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
 
       - name: Tools
@@ -73,7 +73,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y zsh
           python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check textual
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check textual pillow
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
 
       - name: Tools
@@ -120,7 +120,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y zsh
           python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check textual
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check textual pillow
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
 
       - name: Tools

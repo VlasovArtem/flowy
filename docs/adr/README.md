@@ -63,6 +63,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0057](0057-run-each-feature-in-one-coordinator.md) | Run each feature in one coordinator process around a pure step function | Accepted | structure |
 | [0058](0058-expected-result-per-planned-test.md) | Give each planned test an expected result before the code | Accepted | quality |
 | [0059](0059-pause-a-running-task.md) | Pause a running task as a stopped flow that the developer continues | Accepted | structure |
+| [0060](0060-visual-harness-dependencies.md) | Compare screens with Pillow and Playwright in a venv of their own | Accepted | structure |
 
 ## Cost levers, by expected effect
 
