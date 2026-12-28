@@ -338,6 +338,8 @@ def start_choice(view):
     step = flow.get("step") if flow else None
     if step in ("blocked", "failed"):
         return "retry"
+    if task_status(view)[0] == "Blocked":
+        return "nothing"
     if open_need(view) is not None:
         return "answer"
     if step == "waiting":

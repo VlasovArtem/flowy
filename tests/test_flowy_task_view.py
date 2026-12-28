@@ -277,6 +277,8 @@ class HeaderTest(Case):
              False, True, "retry"),
             ("blocked stage, no flow", {**tick, "stage": "blocked"}, None, None, False, True, "nothing"),
             ("open need", {**tick, "flow": step("implement")}, need, None, False, True, "answer"),
+            ("blocked stage, done flow, open need", {**tick, "stage": "failed", "flow": step("done")}, need, None,
+             False, True, "nothing"),
             ("waiting, no open need", {**tick, "flow": step("waiting")}, None, None, False, True, "engine"),
             ("merged", {**tick, "stage": "merged", "flow": step("done")}, None, None, False, False, None),
             ("waiting for review", {**tick, "stage": "pr-review", "flow": step("done")}, None, None,

@@ -1296,6 +1296,7 @@ class TaskPageTest(BoardCase):
             self.assertEqual(columns(app), narrow)
 
 
+@unittest.skipIf(TaskPage is None, "textual is not installed")
 class ControlCallsTest(unittest.TestCase):
     """pause_task and start_task: the calls the page workers make; run_state and the tick are mocked."""
 
