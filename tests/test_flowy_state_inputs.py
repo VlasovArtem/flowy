@@ -26,6 +26,7 @@ from tests.helpers import BIN
 from tests.state_inproc import load_script
 
 sys.path.insert(0, str(BIN))
+import flowy_actions  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_inbox  # noqa: E402
 
@@ -101,6 +102,7 @@ TABLE = [
     (["request", "start-task", '{"task":2,"force":false}'],
      envelope("request", "req-" + UID, {"kind": "start-task", "payload": {"task": 2, "force": False}})),
     (["request-done", "r3"], change({"op": "request-done", "rid": "r3"})),
+    (["pause", "2"], change({"op": "pause", "task": "2"})),
     (["release"], change({"op": "release"})),
     (["sync"], change({"op": "sync"})),
     (["sync", "--pr-states", "/x/y.json"], change({"op": "sync"})),
@@ -313,6 +315,51 @@ class CoordinatorFeatureTest(Rig):
         self.assertEqual((got["type"], got["task"], got["attempt"]), ("answer", "2", 1))
         self.assertEqual(got["id"], flowy_events.action_event_id("2", 1, ACTION, "answered"))
         self.assertEqual(got["data"], {"action": ACTION, "k": 1, "text": "use  the fixture"})
+
+    def running(self, **flow):
+        """Task 2 runs its `red` step with one open action."""
+        state = make_state()
+        state["tasks"]["2"]["flow"] = {
+            "feature": FEATURE, "task": "2", "attempt": 1, "step": "red", "count": 1, "config": CONFIG,
+            "open": [{"id": ACTION, "kind": "red", "status": "pending"}], **flow}
+        state["needs"] = [n for n in state["needs"] if n["id"] != ACTION]
+        self.save(state)
+
+    def test_pause_checks_the_open_actions_before_an_input(self):
+        self.running()
+        before = self.bytes()
+        code, out, err, _ = self.call(self.fdir, "pause", "2", play=self.answer(self.fdir), write_state=forbidden)
+        self.assertEqual((code, out, err), (0, "ok\n", ""))
+        self.assertEqual([(e["type"], e["data"]) for e in self.seen], [("state-change", {"op": "pause", "task": "2"})])
+        self.assertEqual(self.bytes(), before)
+        self.seen.clear()
+        folder = flowy_actions.action_dir(self.fdir, "2", ACTION)
+        folder.mkdir(parents=True)
+        (folder / "result.json").write_text("{}")
+        code, out, err, _ = self.call(self.fdir, "pause", "2", play=self.answer(self.fdir), write_state=forbidden)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("the step has just ended: try again", err)
+        self.assertEqual((self.inbox(), self.seen, self.bytes()), ([], [], before))
+
+    def test_retry_is_refused_while_an_action_is_alive(self):
+        self.running(step="blocked", paused=True, open=[], reason="paused by the developer",
+                     before={"feature": FEATURE, "task": "2", "attempt": 1, "step": "red", "count": 1,
+                             "open": [{"id": ACTION, "kind": "red", "status": "pending"}]})
+        state = json.loads((self.fdir / "state.json").read_text())
+        state["tasks"]["2"].update(stage="blocked", note="paused by the developer")
+        self.save(state)
+        before = self.bytes()
+        args = ("request", "retry", '{"task": 2}')
+        with mock.patch.object(flowy_actions, "alive", return_value=ACTION):
+            code, out, err, _ = self.call(self.fdir, *args, play=self.answer(self.fdir), write_state=forbidden)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("the stopped action is still ending: try again", err)
+        self.assertEqual((self.inbox(), self.seen, self.started, self.bytes()), ([], [], [], before))
+        with mock.patch.object(flowy_actions, "alive", return_value=None):
+            code, out, err, _ = self.call(self.fdir, *args, play=self.answer(self.fdir, value="r1"),
+                                          write_state=forbidden)
+        self.assertEqual((code, out, err), (0, "r1\n", ""))
+        self.assertEqual([(e["type"], e["data"]["kind"]) for e in self.seen], [("request", "retry")])
 
     def test_a_refusal_of_the_coordinator_goes_to_stderr_with_exit_1(self):
         before = self.bytes()

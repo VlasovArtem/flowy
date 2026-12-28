@@ -23,6 +23,10 @@ from unittest import mock
 
 from tests.helpers import BIN, ROOT
 
+sys.path.insert(0, str(BIN))
+import flowy_actions  # noqa: E402
+import flowy_events  # noqa: E402
+
 FAKE_FLOWY = r'''#!{python}
 import json, os, pathlib, sys, time
 root = pathlib.Path({root!r})
@@ -445,6 +449,23 @@ class ClaimTest(unittest.TestCase):
         self.assertEqual(st["tasks"]["1"]["attempt"], 2)
         self.assertEqual({r["id"]: r["status"] for r in st["requests"]}, {"r1": "done", "r2": "done", "r3": "open"})
 
+    def test_pause_in_one_write_frees_the_slot(self):
+        self.put(tasks={"1": todo(), "2": todo()})
+        [action] = json.loads(self.fast("flow-start", "1", "--config", json.dumps(CONFIG)))
+        flow = self.state()["tasks"]["1"]["flow"]
+        before = {k: v for k, v in flow.items() if k not in ("config", "last", "before")}
+        code, out, err, writes = self.inproc("pause", "1", cap=1)
+        self.assertEqual((code, out, err, writes), (0, "ok\n", "", 1))
+        task = self.state()["tasks"]["1"]
+        flow = task["flow"]
+        self.assertEqual((flow["step"], flow["paused"], flow["open"], flow["reason"]),
+                         ("blocked", True, [], flowy_events.PAUSE_REASON))
+        self.assertEqual(flow["before"], before)
+        self.assertEqual((task["stage"], task["note"]), ("blocked", flowy_events.PAUSE_REASON))
+        self.assertEqual(flowy_actions.claim(self.dir, "1", action["id"]), "NOT-OPEN")
+        picks = json.loads(self.fast("claim-next", cap=1))
+        self.assertEqual([p["task"] for p in picks], [2])
+
     def test_config_failures(self):
         self.put(tasks={"1": todo(), "2": todo(), "3": todo()})
         for runtime in ("harness", "fail"):  # the core path and a runtime that cannot be read: one at a time
@@ -505,7 +526,7 @@ class ClaimTest(unittest.TestCase):
                    ("init",), ("stage", "in-progress"), ("close", "1"), ("1", "sync"), ("sync",),
                    ("flow-start", "1", "--config", json.dumps(CONFIG)), ("flow-continue", "1"), ("decide", "1"),
                    ("done", "q1"), ("need", "q2", "other?"), ("task", "1", "note=x"), ("link", "issue=3"),
-                   ("feature", "branch=b"), ("phase", "running"), ("release",), ("attempt", "1"),
+                   ("feature", "branch=b"), ("phase", "running"), ("release",), ("attempt", "1"), ("pause", "1"),
                    ("event-done", "x"), ("wait", "q1", "--timeout", "1"), ("bogus",))
         for args in refused:
             with self.subTest(args=args):

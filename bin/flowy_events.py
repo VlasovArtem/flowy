@@ -17,6 +17,7 @@ SECRET_RE = re.compile(r"ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-an
 NO_LEGACY_STAGES = ("merged", "released", "closed")
 LEGACY_FILES = ("status", "questions.md")
 ENDED_STEPS = ("done", "blocked", "failed")  # of a flow
+PAUSE_REASON = "paused by the developer"
 
 
 class EventError(Exception):
@@ -254,6 +255,29 @@ def waiting_for(task, action_id):
     return flow.get("step") == "waiting" and isinstance(continuation, dict) and continuation.get("id") == action_id
 
 
+def has_open_need(needs, n):
+    """True when a need of task `n` has no answer yet."""
+    return any(isinstance(x, dict) and str(x.get("task")) == str(n) and "answer" not in x for x in needs or [])
+
+
+def pause_refusal(task, needs=None, n=None):
+    """The reason why the task is not Running, or "" when it is. `needs` (the state's list) and `n` add the
+    check for an unanswered need of the task."""
+    stage = task.get("stage")
+    if stage in NO_LEGACY_STAGES:
+        return f"task is {stage}"
+    flow = active_flow(task)
+    if flow is None:
+        return "the task has no active flow"
+    if flow.get("paused"):
+        return "the task is already paused"
+    if flow.get("step") in ENDED_STEPS or flow.get("step") == "waiting":
+        return f"the flow is {flow.get('step')}"
+    if n is not None and has_open_need(needs, n):
+        return "the task waits for a response"
+    return ""
+
+
 def one_line(text):
     return " ".join(CONTROL_RE.sub(" ", str(text)).split())[:MAX_TEXT]
 
@@ -286,7 +310,7 @@ def final_rows(state, events):
                          "type": "refused", "data": {"pr": task.get("pr"), "text": run["refused"]}, "status": "new"})
             continue
         flow = active_flow(task)
-        if flow is None or flow.get("step") not in ENDED_STEPS:
+        if flow is None or flow.get("step") not in ENDED_STEPS or flow.get("paused"):
             continue
         data = {"pr": flow.get("pr") or task.get("pr"), "text": stop_note(events, n, flow) or flow["step"]}
         rows.append({"id": f"flow-{n}-{flow.get('attempt')}", "task": n, "attempt": flow.get("attempt"),

@@ -228,6 +228,15 @@ class NewItemsTest(unittest.TestCase):
                 self.assertEqual(flowy_notify.new_items(st(hidden), st("in-progress")),
                                  [(TITLE, "x"), (TITLE, "task 1 failed")])
 
+    def test_a_paused_task_is_no_item(self):
+        def st(**flow):
+            return {"feature": FEATURE, "needs": [], "tasks": {"1": {
+                "stage": "blocked", "flow": {"step": "blocked", "open": [], **flow}}}}
+
+        before = {"feature": FEATURE, "needs": [], "tasks": {"1": {"stage": "implementation"}}}
+        self.assertEqual(flowy_notify.new_items(before, st(paused=True)), [])
+        self.assertEqual(flowy_notify.new_items(before, st()), [(TITLE, "task 1 blocked")])
+
     def test_empty_need_text_uses_the_id(self):
         after = {"feature": FEATURE, "needs": [{"id": "q1", "text": ""}]}
         self.assertEqual(flowy_notify.new_items(None, after), [(TITLE, "q1")])

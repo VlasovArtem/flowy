@@ -11,6 +11,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
 import flowy_flow
+import flowy_events
 from flowy_step import due_inputs, outbox_done, recover, recovery, step
 
 CASES = json.loads((ROOT / "tests/fixtures/flow/transitions.json").read_text())
@@ -320,6 +321,41 @@ class StopTest(unittest.TestCase):
         self.assertEqual((task["attempt"], task["stage"], task["flow"]["step"]), (2, "implementation", "branch"))
         launch = kinds(commands, "launch")[0]
         self.assertEqual((launch["id"], launch["kind"], launch["attempt"]), ("req-9.0", "branch", 2))
+
+
+    def test_pause_stops_the_flow_and_a_retry_continues_it(self):
+        state, _ = started()
+        before = flow_of(state)
+        new, commands = step(state, change("sc-1", op="pause", task="1"), NOW)
+        task = new["tasks"]["1"]
+        self.assertEqual([(c["type"], c.get("action")) for c in commands], [("stop", "req-1.0"), ("outcome", None)])
+        self.assertTrue(commands[-1]["ok"])
+        flow = task["flow"]
+        self.assertEqual((flow["step"], flow["paused"], flow["open"], flow["reason"]),
+                         ("blocked", True, [], flowy_events.PAUSE_REASON))
+        self.assertEqual(flow["before"], before)
+        self.assertEqual((task["stage"], task["note"]), ("blocked", flowy_events.PAUSE_REASON))
+        again, commands = step(new, request("req-9", "retry", task=1), NOW)
+        task = again["tasks"]["1"]
+        self.assertEqual((task["attempt"], task["flow"]["step"], task["note"]), (2, "branch", ""))
+        self.assertNotIn("paused", task["flow"])
+        self.assertNotIn("paused", task["flow"].get("before", {}))
+        self.assertEqual(kinds(commands, "launch")[0]["id"], "req-9.0")
+        waiting = {"feature": "f", "task": "1", "attempt": 1, "step": "waiting", "open": [], "count": 1,
+                   "continuation": {"id": "q-1", "kind": "red", "step": "red", "question": 1}}
+        done = {"feature": "f", "task": "1", "attempt": 1, "step": "done", "open": [], "count": 1}
+        paused, _ = step(state, change("sc-2", op="pause", task="1"), NOW)
+        merged, _ = started()
+        merged["tasks"]["1"]["stage"] = "merged"
+        for name, refused in (("no flow", state_with()), ("waiting", state_with(waiting, 1)),
+                              ("done", state_with(done, 1, "pr-review")), ("already paused", paused),
+                              ("merged", merged)):
+            with self.subTest(name):
+                kept = deepcopy(refused)
+                new, commands = step(refused, change("sc-3", op="pause", task="1"), NOW)
+                self.assertEqual([(c["type"], c["ok"]) for c in commands], [("outcome", False)])
+                self.assertTrue(commands[0]["reason"])
+                self.assertEqual(new["tasks"], kept["tasks"])
 
 
 class RetryTest(unittest.TestCase):
@@ -893,6 +929,24 @@ class PrStateTest(unittest.TestCase):
         state["tasks"]["1"]["flow"] = done
         _, commands = poke(state, "sc-later")
         self.assertEqual(kinds(commands, "launch"), [])  # one round per observation
+
+    def test_a_paused_task_keeps_its_open_round(self):
+        flow = {"feature": "f", "task": "1", "attempt": 1, "step": "final", "count": 3, "pr": 44,
+                "open": [{"id": "f.0", "kind": "final", "status": "started", "timeout": 30}]}
+        for name, stop, kept in (("pause", change("sc-1", op="pause", task="1"), True),
+                                 ("blocked by the board", change("sc-1", op="task", task="1", set={"stage": "blocked"}), False)):
+            with self.subTest(name):
+                state = state_with(flow, 1, "implementation")
+                state["tasks"]["1"]["pr"] = 44
+                state, _ = step(state, pr_state("pr-1-44-aa", ci="failed"), NOW)
+                state, _ = step(state, stop, NOW)
+                self.assertEqual(state["tasks"]["1"]["stage"], "blocked")
+                self.assertEqual(bool(state["tasks"]["1"].get("pr_open")), kept)
+                state, commands = step(state, request("req-9", "retry", task=1), NOW)
+                [launch] = kinds(commands, "launch")
+                state, commands = step(state, result("r2", launch["id"], "final-checked", attempt=2, ok=True), NOW)
+                rounds = [(c["kind"], c["round"]) for c in kinds(commands, "launch")]
+                self.assertEqual(rounds, [("pr-fix", 1)] if kept else [])
 
     def test_other_pull_requests_and_stale_attempts_are_ignored(self):
         for name, event in (("other pr", pr_state("pr-1-45-aa", ci="failed", pr=45)),

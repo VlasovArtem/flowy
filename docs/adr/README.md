@@ -62,6 +62,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0056](0056-split-integration-tests-across-ci-runners.md) | Run the integration suite as four partitions on separate CI runners | Accepted | quality |
 | [0057](0057-run-each-feature-in-one-coordinator.md) | Run each feature in one coordinator process around a pure step function | Accepted | structure |
 | [0058](0058-expected-result-per-planned-test.md) | Give each planned test an expected result before the code | Accepted | quality |
+| [0059](0059-pause-a-running-task.md) | Pause a running task as a stopped flow that the developer continues | Accepted | structure |
 
 ## Cost levers, by expected effect
 

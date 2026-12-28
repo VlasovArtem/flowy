@@ -33,6 +33,9 @@ def new_items(before: dict | None, after: dict) -> list[tuple[str, str]]:
             items.append((title, str(need.get("text") or nid)[:200]))
     for n, task in (after.get("tasks") or {}).items():
         stage = task.get("stage")
+        flow = task.get("flow")
+        if stage == "blocked" and isinstance(flow, dict) and flow.get("paused"):
+            continue
         if stage in WAITING_STAGES and (old_tasks.get(n) or {}).get("stage") not in WAITING_STAGES:
             items.append((title, f"task {n} {stage}"))
     return items

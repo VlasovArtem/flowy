@@ -263,6 +263,15 @@ class EventsTest(EventCase):
             self.assertEqual((flow_row["task"], flow_row["attempt"], flow_row["type"], flow_row["data"]["pr"]),
                              ("2", 1, "done", 7))
 
+    def test_a_paused_flow_is_no_final_row(self):
+        def state(**flow):
+            return {"tasks": {"1": {"stage": "blocked", "attempt": 1, "flow": {
+                "attempt": 1, "step": "blocked", "open": [], "reason": "paused by the developer", **flow}}}}
+
+        self.assertEqual(flowy_events.final_rows(state(paused=True), []), [])
+        rows = flowy_events.final_rows(state(), [])
+        self.assertEqual([(r["id"], r["type"]) for r in rows], [("flow-1-1", "blocked")])
+
     def test_events_unchanged_without_flow(self):
         first, second = event("e-1"), event("e-2", "question", {"text": "which?", "k": 1})
         for e in (first, second):

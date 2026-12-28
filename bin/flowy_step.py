@@ -64,6 +64,7 @@ SEEN_MAX = 500
 MAX_TEXT = 2000  # same as flowy_events.MAX_TEXT
 TYPES = ("result", "answer", "request", "pr-state", "state-change", "timer")
 ENDED = ("done", "blocked", "failed")
+PAUSE_REASON = "paused by the developer"  # same as PAUSE_REASON (this module imports no I/O)
 TASK_KEYS = ("stage", "title", "issue", "pr", "branch", "base", "session", "note", "worktree", "depends",
              "run_in", "runner", "plan_hash", "flowy_version")
 TASK_STAGES = ("todo", "implementation", "ai-review", "pr-review", "testing", "release-ready", "merged",
@@ -109,6 +110,23 @@ def _active(task):
     if isinstance(flow, dict) and flow.get("attempt") == task.get("attempt", 0) and task.get("stage") != "closed":
         return flow
     return None
+
+
+def _pause_refusal(task, needs=None, n=None):
+    """The reason why the task is not Running, or "" (same rule as flowy_events.pause_refusal)."""
+    if task.get("stage") in TERMINAL:
+        return f"task is {task['stage']}"
+    flow = _active(task)
+    if flow is None:
+        return "the task has no active flow"
+    if flow.get("paused"):
+        return "the task is already paused"
+    if flow.get("step") in ENDED or flow.get("step") == "waiting":
+        return f"the flow is {flow.get('step')}"
+    if n is not None and any(isinstance(x, dict) and str(x.get("task")) == str(n) and "answer" not in x
+                             for x in needs or []):
+        return "the task waits for a response"
+    return ""
 
 
 class _Run:
@@ -158,6 +176,8 @@ class _Run:
         if new.get("pr"):
             task["pr"] = new["pr"]
         step = new["step"]
+        if old.get("paused") and not new.get("paused") and task.get("note") == PAUSE_REASON:
+            task["note"] = ""
         task["stage"] = {"done": "pr-review", "blocked": "blocked", "failed": "failed"}.get(step, "implementation")
         old_wait = _waiting(old)
         new_wait = _waiting(new)
@@ -348,6 +368,10 @@ def _on_request(run):
     task = run.task(n)
     run.inp["task"] = n
     if kind == "retry":
+        seen = payload.get("seen")
+        if isinstance(seen, dict) and seen.get("stopped") is True and not (
+                flowy_schedule.stopped(task) and seen.get("attempt") == (task.get("attempt") or 0)):
+            _reject(f"task {n} was continued or changed: look again")
         if flowy_schedule.stopped(task):  # it takes a slot again: the scheduler continues it
             _record(run, kind, payload)
         else:
@@ -360,12 +384,14 @@ def _on_request(run):
     run.outcome(True)
 
 
-def _stop_flow(run, n, task, stage, reason=None):
+def _stop_flow(run, n, task, stage, reason=None, paused=False):
     """The board (or a fault) ended the task: stop what runs, keep the flow so that a retry continues from it."""
     stored = task.get("flow")
     if isinstance(stored, dict) and stored.get("step") not in ENDED and _active(task) is not None:
         flow = _flow_of(stored)
         new = dict(flow, step="blocked", reason=reason or f"stage set to {stage}", open=[])
+        if paused:
+            new.update(paused=True, reason=PAUSE_REASON)
         new.update(config=stored.get("config"), before=flow,
                    last={"event": run.inp["id"], "step": "blocked", "actions": []})
         run.commit(n, task, stored, new, [])
@@ -600,7 +626,19 @@ def _op_orchestrator(run, data):
     run.state["orchestrator_since"] = run.now
 
 
-OPS = {"task": _op_task, "stage": _op_stage, "phase": _op_phase, "need": _op_need, "answer": _op_answer,
+def _op_pause(run, data):
+    n = str(data.get("task"))
+    task = run.task(n)
+    run.inp["task"] = n
+    why = _pause_refusal(task, run.state.get("needs"), n)
+    if why:
+        run.outcome(False, why)
+        return
+    _stop_flow(run, n, task, "blocked", paused=True)
+    task["note"] = PAUSE_REASON
+
+
+OPS = {"pause": _op_pause, "task": _op_task, "stage": _op_stage, "phase": _op_phase, "need": _op_need, "answer": _op_answer,
        "done": _op_done, "request-done": _op_request_done, "release": _op_release, "sync": _op_sync,
        "feature": _op_feature, "link": _op_link, "orchestrator": _op_orchestrator}
 
@@ -842,6 +880,8 @@ def _pr_rounds(run):
         if not task.get("pr_open"):
             continue
         stored = _active(task)
+        if (stored or {}).get("paused"):
+            continue
         if task.get("stage") in TERMINAL + ("failed",) or task.get("stage") == "blocked":
             task["pr_open"] = False
         elif stored is not None and stored.get("step") == "done" and stored.get("pr"):

@@ -103,6 +103,7 @@ Replay rules:
 | `answer` | `id`, and `text`, or `delivery` (`sent` or `failed`) with `reason` | `flowy-state <F> answer <id> ...` |
 | `done` | `id` | `flowy-state <F> done <id>` |
 | `request-done` | `rid` | `flowy-state <F> request-done <rid>` |
+| `pause` | `task` | `flowy-state <F> pause <n>` |
 | `release` | none | `flowy-state <F> release` |
 | `sync` | none; the coordinator reads merged PRs through `pr-state` inputs | `flowy-state <F> sync` |
 

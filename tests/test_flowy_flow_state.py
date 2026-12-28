@@ -20,6 +20,7 @@ from tests.state_inproc import run_state
 from tests.test_flowy_events import BRANCH, REPO_NAME, SCRIPT, EventCase, event as old_event
 
 sys.path.insert(0, str(BIN))
+import flowy_actions  # noqa: E402
 import flowy_events  # noqa: E402
 
 CONFIG = {"timeout": 30, "max_actions": 50, "checks": ["lint", "unit"], "reviewers": ["a", "b"]}
@@ -815,6 +816,79 @@ class FlowStateTest(EventCase):
             self.ok("attempt", "2")
             self.assertEqual(self.task("2")["attempt"], 2)
             self.assertEqual(self.task("2")["flowy_version"], "9.9.9")
+
+    # pause (ADR 0059)
+
+    def test_pause_refusals(self):
+        self.patch_task("1", flow=None)
+        with self.subTest("no flow"):
+            self.assertRefused(("pause", "1"), "no active flow")
+        self.start()
+        base = deepcopy(self.task())
+        action = self.action("branch")
+        folder = flowy_actions.action_dir(self.dir, "1", action)
+        stopped = dict(base["flow"], open=[])
+
+        def reset(**fields):
+            self.patch_task("1", **{**deepcopy(base), **fields})
+
+        for step_, stage in (("waiting", "implementation"), ("blocked", "blocked"), ("failed", "failed"),
+                             ("done", "pr-review")):
+            with self.subTest(step_):
+                reset(flow=dict(stopped, step=step_), stage=stage)
+                self.assertRefused(("pause", "1"), step_)
+        with self.subTest("already paused"):
+            reset(flow=dict(stopped, step="blocked", paused=True), stage="blocked")
+            self.assertRefused(("pause", "1"), "paused")
+        for stage in ("merged", "released", "closed"):
+            with self.subTest(stage):
+                reset(stage=stage)
+                self.assertRefused(("pause", "1"), stage)
+        reset()
+        with self.subTest("unknown task"):
+            self.assertRefused(("pause", "9"), "")
+        for name in ("accepted.json", "result.json"):
+            with self.subTest(name):
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / name).write_text("{}")
+                self.assertRefused(("pause", "1"), "the step has just ended: try again")
+                (folder / name).unlink()
+        with self.subTest("an event not yet decided"):
+            self.accept(self.make("branch-ready", action))
+            self.assertRefused(("pause", "1"), "the step has just ended: try again")
+
+    def assertRefused(self, args, reason):
+        before = self.snapshot()
+        r = self.cmd(*args)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(len(r.stderr.strip().splitlines()), 1, r.stderr)
+        self.assertIn(reason, r.stderr)
+        self.assertEqual(r.stdout, "")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_a_paused_flow_continues(self):
+        self.to_checks()
+        self.patch_task("1", pr=7, worktree="/wt/1")
+        kept = {k: self.task()[k] for k in ("pr", "branch", "worktree")}
+        attempt = self.task()["attempt"]
+        r = self.cmd("pause", "1")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "ok"), r.stderr)
+        self.assertTrue(self.flow()["paused"])
+        self.patch_task("1", stage="implementation")
+        r = self.cmd("request", "retry", '{"task": 1}')
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "r1"), r.stderr)
+        self.ok("flow-continue", "1")
+        task = self.task()
+        self.assertEqual(task["attempt"], attempt + 1)
+        self.assertEqual(task["flow"]["step"], "check")
+        self.assertEqual([a["kind"] for a in task["flow"]["open"]], ["check", "check"])
+        self.assertNotIn("paused", task["flow"])
+        self.assertNotIn("paused", task["flow"].get("before", {}))
+        self.assertEqual({k: task[k] for k in kept}, kept)
+        self.ok("pause", "1")
+        self.patch_task("1", stage="merged")
+        r = self.cmd("request", "retry", '{"task": 1}')
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
 
 
 class FlowStateCliTest(EventCase):
