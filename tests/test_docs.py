@@ -99,7 +99,8 @@ class DocsTest(unittest.TestCase):
         runtime = (ROOT / "docs" / "runtime.md").read_text()
         paragraphs = [p for p in runtime.split("\n\n") if p.startswith("**Action sessions.**")]
         self.assertEqual(len(paragraphs), 1, "docs/runtime.md: one Action sessions paragraph")
-        for needle in ("`a`", "`p`", "`l`", "`q`", "`v`", "sub ", "adr/0051-"):
+        for needle in ("`a`", "`p`", "`l`", "`q`", "`v`", "`z`", "`s`", "Paused", "Waiting for response", "sub ",
+                       "adr/0051-"):
             self.assertIn(needle, paragraphs[0])
 
     def test_tick_runner_documented(self):

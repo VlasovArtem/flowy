@@ -175,6 +175,18 @@ class EngineRoutingTest(Case):
                                  ("error", "task 1: already running"))
         tick = {"id": "r5", "status": "done", "reason": "no plan", "payload": {"task": 1}}
         self.assertEqual(headless._closed({"tasks": {}}, 1, tick), ("error", "no plan"))  # the tick's own field
+        with self.subTest("a task past attempt 0, the coordinator stores no payload.seen"):
+            state = {"requests": [dict(refused, kind="retry")], "tasks": {"1": {"attempt": 1}}}
+            self.assertEqual(headless._closed(state, 1, state["requests"][0]),
+                             ("error", "task 1: already running"))
+        with self.subTest("a waiting request of a coordinator feature gives its reason"):
+            request = {"id": "r6", "status": "open", "kind": "retry", "waiting": "no free slot",
+                       "payload": {"task": 1}}
+            st = self.feature()
+            self.assertEqual(headless._waiting(st, {"tasks": {"1": {"attempt": 1}}}, 1, request), "no free slot")
+            request.pop("waiting")
+            self.assertEqual(headless._waiting(st, {"tasks": {"1": {"attempt": 1}}}, 1, request),
+                             "queued for the coordinator, see coordinator.log")
 
     def test_repeated_sync_passes_do_not_grow_the_inbox_of_a_dead_coordinator(self):
         st = self.feature()

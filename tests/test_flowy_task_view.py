@@ -212,19 +212,97 @@ class HeaderTest(Case):
     def test_colour_per_state(self):
         step = lambda s: {"attempt": 1, "step": s, "open": []}
         need = [{"id": "q-1-1", "task": 1, "text": "which db?"}]
-        cases = (("implement running", {"flow": step("implement")}, None, "default"),
+        cases = (("implement running", {"flow": step("implement")}, None, "green"),
                  ("blocked step", {"flow": step("blocked")}, None, "red"),
                  ("failed step", {"flow": step("failed")}, None, "red"),
-                 ("open need", {"flow": step("implement")}, need, "red"),
-                 ("pr review, step done", {"stage": "pr-review", "flow": step("done")}, None, "green"),
-                 ("pr review, step done, open need", {"stage": "pr-review", "flow": step("done")}, need, "red"),
-                 ("merged", {"stage": "merged", "flow": step("done")}, None, "green"),
-                 ("released", {"stage": "released", "flow": step("done")}, None, "green"),
-                 ("merged with an open need", {"stage": "merged", "flow": step("done")}, need, "green"))
+                 ("open need", {"flow": step("implement")}, need, "yellow"),
+                 ("pr review, step done", {"stage": "pr-review", "flow": step("done")}, None, "yellow"),
+                 ("pr review, step done, open need", {"stage": "pr-review", "flow": step("done")}, need, "yellow"),
+                 ("merged", {"stage": "merged", "flow": step("done")}, None, "blue"),
+                 ("released", {"stage": "released", "flow": step("done")}, None, "blue"),
+                 ("merged with an open need", {"stage": "merged", "flow": step("done")}, need, "blue"))
         for name, task, needs, want in cases:
             with self.subTest(name):
                 self.state({"attempt": 1, **task}, needs=needs)
                 self.assertEqual(self.view.colour(self.loaded()), want)
+
+    def test_task_status_table(self):
+        step = lambda s, **extra: {"attempt": 1, "step": s, "open": [], **extra}
+        need = [{"id": "q-1-1", "task": 1, "text": "which db?"}]
+        answered = [{"id": "q-1-1", "task": 1, "text": "which db?", "answer": "pg"}]
+        paused = step("blocked", paused=True, reason="paused by the developer", before=step("implement"))
+        cases = (("merged with an open need", {"stage": "merged", "flow": step("done")}, need, "Completed", "blue"),
+                 ("paused with an open need", {"stage": "blocked", "flow": paused}, need, "Paused", "yellow"),
+                 ("blocked with an open need", {"stage": "blocked", "flow": step("blocked")}, need, "Blocked", "red"),
+                 ("stage blocked, no flow", {"stage": "blocked"}, None, "Blocked", "red"),
+                 ("step waiting", {"flow": step("waiting")}, None, "Waiting for response", "yellow"),
+                 ("an answered need", {"flow": step("implement")}, answered, "Running", "green"),
+                 ("pr-review, step done", {"stage": "pr-review", "flow": step("done")}, None,
+                  "Waiting for review", "yellow"),
+                 ("pr-review, step done, open need", {"stage": "pr-review", "flow": step("done")}, need,
+                  "Waiting for response", "yellow"),
+                 ("stage blocked not yet rewritten", {"stage": "blocked", "flow": step("implement")}, None,
+                  "Running", "green"),
+                 ("todo", {"stage": "todo", "attempt": 0}, None, "Not started", "default"),
+                 ("unreadable state", None, None, "Not started", "default"),
+                 ("step done, stage failed", {"stage": "failed", "flow": step("done")}, None, "Blocked", "red"))
+        for name, task, needs, label, colour in cases:
+            with self.subTest(name):
+                if task is None:
+                    (self.fdir / "state.json").write_text("{not json")
+                else:
+                    self.state({"attempt": 1, **task}, needs=needs)
+                self.assertEqual(self.view.task_status(self.loaded()), (label, colour))
+
+    def full_state(self, task, needs=None, engine=None):
+        base = {"stage": "implementation", "attempt": 1}
+        base.update(task)
+        state = {"feature": "f", "tasks": {"1": base}, "needs": needs or []}
+        if engine:
+            state["engine"] = engine
+        (self.fdir / "state.json").write_text(json.dumps(state))
+
+    def test_controls_per_status(self):
+        step = lambda s, **extra: {"attempt": 1, "step": s, "open": [], **extra}
+        need = [{"id": "q-1-1", "task": 1, "text": "which db?"}]
+        paused = step("blocked", paused=True, before=step("implement"))
+        stopped = step("blocked", before=step("implement"))
+        tick = {"runner": "tick"}
+        cases = (  # name, task, needs, engine, pause, start, choice
+            ("running", {**tick, "flow": step("implement")}, None, None, True, False, None),
+            ("paused", {**tick, "stage": "blocked", "flow": paused}, None, None, False, True, "retry"),
+            ("blocked, stopped flow", {**tick, "stage": "blocked", "flow": stopped}, None, None, False, True, "retry"),
+            ("blocked flow, open need", {**tick, "flow": stopped}, need, None, False, True, "retry"),
+            ("failed flow", {**tick, "stage": "failed", "flow": step("failed", before=step("check"))}, None, None,
+             False, True, "retry"),
+            ("blocked stage, no flow", {**tick, "stage": "blocked"}, None, None, False, True, "nothing"),
+            ("open need", {**tick, "flow": step("implement")}, need, None, False, True, "answer"),
+            ("blocked stage, done flow, open need", {**tick, "stage": "failed", "flow": step("done")}, need, None,
+             False, True, "nothing"),
+            ("waiting, no open need", {**tick, "flow": step("waiting")}, None, None, False, True, "engine"),
+            ("merged", {**tick, "stage": "merged", "flow": step("done")}, None, None, False, False, None),
+            ("waiting for review", {**tick, "stage": "pr-review", "flow": step("done")}, None, None,
+             False, False, None),
+            ("not started", {"stage": "todo", "attempt": 0}, None, "tick", False, False, None),
+            ("coordinator feature", {"flow": step("implement")}, None, "coordinator", True, False, None),
+            ("coordinator, paused", {"stage": "blocked", "flow": paused}, None, "coordinator", False, True, "retry"))
+        for name, task, needs, engine, pause, start, choice in cases:
+            with self.subTest(name):
+                self.full_state(task, needs, engine)
+                view = self.loaded()
+                got = self.view.controls(view)
+                self.assertEqual((got["pause"], got["start"]), (pause, start))
+                if choice:
+                    self.assertEqual(self.view.start_choice(view), choice)
+        models = (("runner model, running", {"runner": "model", "flow": step("implement")}, None),
+                  ("runner model, blocked", {"runner": "model", "stage": "blocked", "flow": stopped}, None),
+                  ("engine model, stage blocked, no runner, no attempt", {"stage": "blocked", "attempt": 0}, "model"))
+        for name, task, engine in models:
+            with self.subTest(name):
+                self.full_state(task, None, engine)
+                got = self.view.controls(self.loaded())
+                self.assertEqual((got["pause"], got["start"]), (False, False))
+                self.assertIn("controlled from the board", got["why"])
 
     def test_cost_malformed_marks_tilde(self):
         self.state()

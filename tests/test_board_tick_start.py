@@ -193,6 +193,16 @@ class StartTest(unittest.TestCase):
         self.assertEqual(t.popens, [])
         self.assert_nothing_written(t)
 
+    def test_start_tick_timeout_with_open_request_says_it_stays_queued(self):
+        t = Tick(self)
+        t.tick_error = subprocess.TimeoutExpired("flowy", 330)
+        t.effect = "none"
+        t.requests = [t.request(status="open")]
+        t.save()
+        severity, text = t.tick()
+        self.assertEqual(severity, "error")
+        self.assertIn("the request stays queued", text)
+
     def test_start_tick_that_cannot_run_is_reported(self):
         for error in (OSError("no flowy"), subprocess.TimeoutExpired("flowy", 330)):
             with self.subTest(error=type(error).__name__):

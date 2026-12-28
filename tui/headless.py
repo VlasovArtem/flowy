@@ -208,12 +208,12 @@ def _launch(st: dict, n: int, feature_dir: pathlib.Path, task_dir: pathlib.Path,
     return ""
 
 
-def _state(st: dict) -> dict:
-    """state.json as it is now; st's own when it cannot be read."""
+def _state(st: dict, strict: bool = False) -> dict | None:
+    """state.json as it is now; st's own when it cannot be read (None when `strict`)."""
     try:
         return json.loads((pathlib.Path(st["_dir"]) / "state.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return st
+        return None if strict else st
 
 
 def configured_runner(st: dict) -> str:
@@ -271,6 +271,8 @@ def _waiting(st: dict, state: dict, n: int, request: dict) -> str:
     feature_dir = pathlib.Path(st["_dir"]).resolve()
     task = (state.get("tasks") or {}).get(str(n)) or {}
     if agterm.coordinator_feature(st):
+        if request.get("waiting"):
+            return str(request["waiting"])
         return "queued for the coordinator, see coordinator.log"
     try:
         if task.get("stage") == "todo" and flowy_schedule.approval_open(state):
@@ -291,6 +293,8 @@ def _closed(state: dict, n: int, request: dict | None) -> tuple[str, str]:
     """(severity, text) of a request that is no longer open: started, refused, or nothing."""
     task = (state.get("tasks") or {}).get(str(n)) or {}
     seen = ((request or {}).get("payload") or {}).get("seen")
+    if request and request.get("refused") and not seen:  # the coordinator stores no `payload.seen`
+        return "error", str(request["refused"])
     if (task.get("attempt") or 0) > ((seen or {}).get("attempt") or 0):
         return "information", ""
     if request is None:  # gone from the state: only the task's note can say
@@ -310,6 +314,7 @@ def start_tick(st: dict, n: int, rid: str, payload: dict) -> tuple[str, str]:
     The tick decides: it starts the request, queues it, or refuses it with a note. Blocks: call from a thread worker."""
     feature_dir = pathlib.Path(st["_dir"]).resolve()
     argv = [str(ROOT / "bin" / "flowy"), "tick", feature_dir.name]
+    timed_out = ""
     if agterm.coordinator_feature(st):  # `flowy coordinate`, detached: the request is an input already
         done = subprocess.CompletedProcess(argv, 0, "", "")
         failed = agterm.start_coordinator(st)
@@ -317,6 +322,9 @@ def start_tick(st: dict, n: int, rid: str, payload: dict) -> tuple[str, str]:
         try:
             done = subprocess.run(argv, capture_output=True, text=True, timeout=330,
                                   env={**os.environ, "FLOWY_WS": st["_ws"]})
+        except subprocess.TimeoutExpired as e:  # the request may stay open: the check below says so
+            timed_out = str(e)
+            done = subprocess.CompletedProcess(argv, 1, "", timed_out)
         except (OSError, subprocess.SubprocessError) as e:
             return "error", str(e) or type(e).__name__
         failed = ""
@@ -326,10 +334,17 @@ def start_tick(st: dict, n: int, rid: str, payload: dict) -> tuple[str, str]:
                   or f"flowy tick failed (exit {done.returncode})")
     deadline = time.monotonic() + (0 if failed else WAIT_LIMIT)
     while True:
-        state = _state(st)
+        state = _state(st, strict=True)
+        if not isinstance(state, dict):  # no fresh read: the start cannot be told from the old snapshot
+            if failed:
+                return "error", f"{failed}; state.json cannot be read, the request may stay queued"
+            if time.monotonic() >= deadline:
+                return "warning", "state.json cannot be read: the request may stay queued"
+            time.sleep(WAIT_STEP)
+            continue
         request = next((r for r in state.get("requests") or [] if r.get("id") == rid), None)
         if request is None or request.get("status") != "open":
-            return _closed(state, n, request)
+            return ("error", timed_out) if timed_out else _closed(state, n, request)
         if failed:
             return "error", f"{failed}; the request stays queued"
         if time.monotonic() >= deadline:

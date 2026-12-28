@@ -1,7 +1,8 @@
-"""The Textual page of one task (read-only): header, stage buttons, follow/pin log area (AC-2, AC-5, AC-6, AC-27, AC-29).
+"""The Textual page of one task: header, status, Pause and Start, stage buttons, follow/pin log area.
 
 Reads through bin/flowy_task_view.py; writes no file (bin/flowy_task_status.py appends one tick.log error line) and
-calls no flowy-msg. The pin lives in memory only."""
+calls no flowy-msg. It records only the answer, a pause and a start, through `flowy-state` (ADR 0051, 0059). The pin
+lives in memory only."""
 from __future__ import annotations
 
 import pathlib
@@ -23,16 +24,27 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "bin"))
 import agterm  # noqa: E402
 import board_links  # noqa: E402
+import json  # noqa: E402
+import re  # noqa: E402
+import headless  # noqa: E402,F401
 import flowy_task_status  # noqa: E402
 import flowy_task_view as tv  # noqa: E402
 from task_header import TaskDetails, TaskHeader, detail_fields, header_fields  # noqa: E402
 from screens.answer import AnswerForm, record_answer  # noqa: E402,F401
-from theme import FLOWY_THEME, NARROW_COLS, SHARED_CSS  # noqa: E402
+from screens.close import failure, run_state  # noqa: E402,F401
+from screens.confirm import ConfirmDialog  # noqa: E402,F401
+from theme import BLUE, FLOWY_THEME, GREEN, NARROW_COLS, RED, SHARED_CSS, YELLOW  # noqa: E402
 
 TICK_NEED = ("tq-", "dep-")  # needs of the tick scheduler: the page answers these
 GROUP = "attempt:"  # key prefix of the attempt group rows of the journal
 
+STATUS_COLOURS = {"red": RED, "green": GREEN, "blue": BLUE, "yellow": YELLOW}
+REQUEST_ID = re.compile(r"r[0-9]+")
+
 PAGE_CSS = """
+#controls { height: 1; padding: 0 1; }
+#task-status { width: auto; margin-right: 2; }
+#controls Button { height: 1; min-width: 0; border: none; padding: 0 1; margin-right: 1; }
 #stages { height: auto; padding: 0 1; }
 #stages Button { height: 1; min-width: 0; border: none; padding: 0 1; margin-right: 1; }
 #stages Button.-shown { background: $block-cursor-background; text-style: bold; }
@@ -44,6 +56,7 @@ PAGE_CSS = """
 #hints { height: 1; padding: 0 1; }
 #hints Static { width: auto; margin-right: 2; }
 .-narrow #stages Button { padding: 0; margin-right: 1; }
+.-narrow #controls Button { padding: 0; }
 """
 
 
@@ -137,6 +150,49 @@ class AnswerDialog(ModalScreen):
         self.dismiss(event.text)
 
 
+def pause_task(st: dict, n: int) -> tuple[str, str]:
+    """Pause task n through `flowy-state`: (severity, text). Blocks: call from a worker."""
+    done, why = run_state(st, "pause", str(n))
+    if done is None:
+        return "error", f"pause failed: {why}"
+    if done.returncode == 0:
+        return "information", f"task {n} paused"
+    if done.returncode == 124:
+        return "warning", f"task {n}: the pause is queued for the coordinator"
+    return "error", failure(done)
+
+
+def _open_retry(st: dict, n: int) -> str:
+    """The id of an open `retry` request of task n in the current state.json, else ""."""
+    try:
+        state = json.loads((pathlib.Path(st["_dir"]) / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    for r in state.get("requests") or [] if isinstance(state, dict) else []:
+        if isinstance(r, dict) and r.get("kind") == "retry" and r.get("status") == "open" \
+                and str((r.get("payload") or {}).get("task")) == str(n) and REQUEST_ID.fullmatch(str(r.get("id", ""))):
+            return str(r["id"])
+    return ""
+
+
+def start_task(st: dict, n: int) -> tuple[str, str]:
+    """Record a retry for task n (or use its open one) and start the engine: (severity, text). Blocks."""
+    rid = _open_retry(st, n)
+    if not rid:
+        done, why = run_state(st, "request", "retry", json.dumps({"task": n}))
+        if done is None:
+            return "error", f"start failed: {why}"
+        if done.returncode == 124:
+            return "warning", f"task {n}: the start is queued for the coordinator"
+        if done.returncode != 0:
+            return "error", failure(done)
+        rid = done.stdout.strip().splitlines()[-1].strip() if done.stdout.strip() else ""
+        if not REQUEST_ID.fullmatch(rid):
+            return "error", f"start failed: unexpected answer: {done.stdout.strip()[:80]!r}"
+    severity, text = headless.start_tick(st, n, rid, {"task": n})
+    return severity, text or f"task {n} started"
+
+
 def _workspace_repo(fdir) -> str:
     """`github.repo` of the workspace flowy.yaml, "" when unknown."""
     cfg = pathlib.Path(fdir).resolve().parent.parent / "flowy.yaml"
@@ -160,6 +216,8 @@ class TaskPage(App):
         Binding("right", "move(1)", "Next stage", show=False, priority=True),
         Binding("a", "open_need", "Open need", show=False, priority=True),
         Binding("p", "open_pr", "PR", show=False, priority=True),
+        Binding("z", "pause_task", "Pause", show=False, priority=True),
+        Binding("s", "start_task", "Start", show=False, priority=True),
         Binding("l", "toggle_raw", "Raw log", show=False, priority=True),
         Binding("q", "quit", "Quit", show=False, priority=True)]
 
@@ -179,10 +237,13 @@ class TaskPage(App):
         self._rows_key = None
         self.stage_now = None  # the stage the page shows now
         self._plan_text = None
+        self._acting = False  # a pause or a start is in progress
+        self._controls = {"pause": False, "start": False, "why": ""}
 
     def check_action(self, action: str, parameters) -> bool | None:
         """The page keys are priority bindings and reach through a modal: keep them out while one is open."""
-        if action in ("pin", "unpin", "move", "open_need", "open_pr", "toggle_raw", "quit") \
+        if action in ("pin", "unpin", "move", "open_need", "open_pr", "toggle_raw", "quit",
+                      "pause_task", "start_task") \
                 and isinstance(self.screen, ModalScreen):
             return False
         return True
@@ -190,6 +251,13 @@ class TaskPage(App):
     def compose(self) -> ComposeResult:
         yield TaskHeader({}, id="task-header")
         yield TaskDetails({}, id="task-details")
+        with Horizontal(id="controls"):
+            yield Static("", id="task-status")
+            for label, wid in (("Pause", "pause-task"), ("Start", "start-task")):
+                b = Button(label, id=wid, compact=True, disabled=True)
+                b.can_focus = False
+                b.active_effect_duration = 0
+                yield b
         yield Static("", id="strip-line")
         with Horizontal(id="stages"):
             for i, stage in enumerate(tv.STAGES):
@@ -370,7 +438,77 @@ class TaskPage(App):
             except Exception:  # noqa: BLE001 - the app is closing
                 pass
 
+    # -- pause and start
+    def _gate(self, key: str):
+        """The view when the control may act, else None (a notice says why); nothing acts through a dialog or while busy."""
+        if self._acting or isinstance(self.screen, ModalScreen):
+            return None
+        view = tv.load(self.fdir, self.n)
+        ctl = tv.controls(view)
+        if not ctl[key]:
+            self.notify(ctl["why"] or f"task {self.n} is {tv.task_status(view)[0]}: {key} is not available",
+                        severity="warning", markup=False)
+            return None
+        return view
+
+    def action_pause_task(self) -> None:
+        if self._gate("pause") is None:
+            return
+        self.push_screen(ConfirmDialog(
+            f"Pause task {self.n}?",
+            ["The current step stops now and runs again from its beginning when you press Start.",
+             "Commits and changes in the worktree stay."], "Pause"), self._pause_chosen)
+
+    def _pause_chosen(self, ok) -> None:
+        if ok is not True or self._acting or self._gate("pause") is None:
+            return
+        st = self._state_for_answer(tv.load(self.fdir, self.n))
+        self._acting = True
+        self._control(lambda: pause_task(st, self.n))
+
+    def action_start_task(self) -> None:
+        view = self._gate("start")
+        if view is None:
+            return
+        choice = tv.start_choice(view)
+        if choice == "answer":
+            self.action_open_need()
+        elif choice == "nothing":
+            self.notify("nothing to continue: start it from the board", severity="warning", markup=False)
+        else:
+            st = self._state_for_answer(view)
+            self._acting = True
+            if choice == "engine":
+                self._control(lambda: self._engine(st))
+            else:
+                self._control(lambda: start_task(st, self.n))
+
+    def _engine(self, st: dict) -> tuple[str, str]:
+        error = agterm.trigger_tick(st)
+        return ("error", error) if error else ("information", f"task {self.n}: engine started")
+
+    @work(thread=True, exclusive=False)
+    def _control(self, call) -> None:
+        """Run a pause or a start off the UI thread, say its result, refresh, and free the controls."""
+        try:
+            severity, text = call()
+        except Exception as e:  # noqa: BLE001 - a worker error would end the app
+            severity, text = "error", str(e) or type(e).__name__
+        finally:
+            self._acting = False
+        self._say(text, severity)
+        try:
+            self.call_from_thread(self.refresh_now)
+        except Exception:  # noqa: BLE001 - the app is closing
+            pass
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "pause-task":
+            self.action_pause_task()
+            return
+        if event.button.id == "start-task":
+            self.action_start_task()
+            return
         stage = (event.button.id or "").removeprefix("stage-")
         if stage in tv.STAGES:
             self.action_pin(stage)
@@ -402,11 +540,12 @@ class TaskPage(App):
             facts = tv.stage_facts(view, shown) if shown else []
             marks = tv.strip(view)
             need = tv.need_panel(view)
+            ctl = tv.controls(view)
             if need:  # the hint and `a` use one predicate: a polled tq-/dep- need
                 need = {**need, "poll": bool((tv.open_need(view) or {}).get("poll"))}
         self._submit_status(view)  # agtermctl may hang: it never delays the page below
         try:
-            self.call_from_thread(self._apply, fields, shown, text, rows, facts, details, marks, need)
+            self.call_from_thread(self._apply, fields, shown, text, rows, facts, details, marks, need, ctl)
         except Exception:  # noqa: BLE001 - the app is closing
             pass
 
@@ -441,12 +580,18 @@ class TaskPage(App):
                 self._shown = None
                 self.refresh_now()
 
-    def _apply(self, fields: dict, shown, text: str, rows=(), facts=(), details=None, marks=(), need=None) -> None:
+    def _apply(self, fields: dict, shown, text: str, rows=(), facts=(), details=None, marks=(), need=None, ctl=None) -> None:
         if shown != self.stage_now:
             self.selected = None
         self.stage_now = shown
         self.query_one(TaskHeader).update_fields(fields)
         self.query_one(TaskDetails).update_fields(details or {})
+        self._controls = ctl or self._controls
+        self.query_one("#task-status", Static).update(
+            Text(str(fields.get("status", "")), style=STATUS_COLOURS.get(str(fields.get("colour")), ""),
+                 no_wrap=True))
+        self.query_one("#pause-task", Button).disabled = not self._controls["pause"]
+        self.query_one("#start-task", Button).disabled = not self._controls["start"]
         narrow = self.has_class("-narrow")
         mark_of = dict(marks)
         for i, stage in enumerate(tv.STAGES):
