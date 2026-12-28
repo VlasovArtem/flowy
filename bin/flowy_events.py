@@ -256,8 +256,18 @@ def waiting_for(task, action_id):
 
 
 def pause_refusal(task):
-    """The reason why the task is not Running (stub: the code follows the tests)."""
-    return "not implemented"
+    """The reason why the task is not Running, or "" when it is."""
+    stage = task.get("stage")
+    if stage in NO_LEGACY_STAGES:
+        return f"task is {stage}"
+    flow = active_flow(task)
+    if flow is None:
+        return "the task has no active flow"
+    if flow.get("paused"):
+        return "the task is already paused"
+    if flow.get("step") in ENDED_STEPS or flow.get("step") == "waiting":
+        return f"the flow is {flow.get('step')}"
+    return ""
 
 
 def one_line(text):
@@ -292,7 +302,7 @@ def final_rows(state, events):
                          "type": "refused", "data": {"pr": task.get("pr"), "text": run["refused"]}, "status": "new"})
             continue
         flow = active_flow(task)
-        if flow is None or flow.get("step") not in ENDED_STEPS:
+        if flow is None or flow.get("step") not in ENDED_STEPS or flow.get("paused"):
             continue
         data = {"pr": flow.get("pr") or task.get("pr"), "text": stop_note(events, n, flow) or flow["step"]}
         rows.append({"id": f"flow-{n}-{flow.get('attempt')}", "task": n, "attempt": flow.get("attempt"),

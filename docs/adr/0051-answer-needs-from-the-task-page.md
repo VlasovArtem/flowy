@@ -4,6 +4,7 @@ Status: Accepted
 Date: 2026-12-25
 Feature: 606_task-page-enhancements
 Supersedes: - | Amends: 0046, 0048 | Superseded by: -
+Amended by: 0059 (the page may also record a pause and a start)
 
 ## Context
 - ADR 0046 makes the task page read-only: it writes nothing in `state.json` and makes no `flowy-msg` call. ADR 0048 names answering needs from the page as a follow-up.

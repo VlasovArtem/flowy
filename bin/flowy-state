@@ -53,10 +53,12 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
   request <kind> <json> [--planner ADDR]       record a change request, prints its id (r<k>). Kinds:
                                                add-task {"title","what","depends_on":[n,...]},
                                                revise-plan {"text"}, retry {"task":n} (failed, blocked or
-                                               stalled task), start-task {"task":n,"force":bool,"text"?:str<=2000,"worktree"?:bool}
+                                               stalled task, or a task whose flow is stopped, a pause too), start-task {"task":n,"force":bool,"text"?:str<=2000,"worktree"?:bool}
                                                (refused, exit 2, while another start-task request for the task is open)
                                                --planner ADDR (add-task, agterm only): also writes the planner marker
                                                .run/plan-<rid>.session; exit 3 "planner already running: <rid>"
+  pause <n>                                    stop the running flow of a tick task (flow blocked, paused);
+                                               a retry request continues it; exit 1 when it is not Running
   request-done <rid>                           mark a request done
   check-msg "<message>"                        the ADR 0017 trust rule: is this board message backed by
                                                state.json? Prints `<kind> <id>` (exit 0) or the reason
@@ -201,7 +203,7 @@ FEATURE_FIELDS = {"branch", "pr", "pr_issues"}
 KNOWN_COMMANDS = {
     "init", "orchestrator", "coordinator", "session", "stage", "link", "feature",
     "task", "stall-branch", "phase", "need", "done", "release", "close", "cleanup", "sync", "show",
-    "event", "events", "event-done", "attempt",
+    "event", "events", "event-done", "attempt", "pause",
     "flow-start", "decide", "flow-continue", "flow-pr-round", "claim-next", "claim-refuse", "needs-plan", "wait",
 }
 
@@ -510,7 +512,7 @@ def is_task(st, n):
     return type(n) is int and str(n) in st.get("tasks", {})
 
 
-def check_request(st, kind, raw):
+def check_request(fdir, st, kind, raw):
     """The payload of `request`, validated against the tasks (exit 2)."""
     if kind not in REQUEST_KINDS:
         die(f"request kind must be one of {' '.join(REQUEST_KINDS)}")
@@ -529,8 +531,15 @@ def check_request(st, kind, raw):
             die("add-task: depends_on must be a list of existing task numbers without duplicates")
     if kind == "retry":
         n = payload.get("task")
-        if not is_task(st, n) or st["tasks"][str(n)].get("stage") not in RETRY_STAGES:
-            die(f"retry: task must be a {', '.join(RETRY_STAGES)} task number")
+        if not is_task(st, n):
+            die(f"retry: task must be a {', '.join(RETRY_STAGES)} task number or a task with a stopped flow")
+        task = st["tasks"][str(n)]
+        if task.get("stage") in TERMINAL_TASK or not (task.get("stage") in RETRY_STAGES
+                                                       or flowy_schedule.stopped(task)):
+            die(f"retry: task must be a {', '.join(RETRY_STAGES)} task number or a task with a stopped flow")
+        if st.get("engine") == COORDINATOR and flowy_actions.alive(fdir / "tasks" / str(n)):
+            print("flowy-state: the stopped action is still ending: try again", file=sys.stderr)
+            sys.exit(1)
     if kind == "start-task":
         if not is_task(st, payload.get("task")):
             die("start-task: task must be an existing task number")
@@ -936,6 +945,37 @@ def flow_continue(fdir, st, n, done=None):
     close_task_requests(st, n)
     close_need(st, done)
     return actions, decision_line(n, new)
+
+
+def pause_task(fdir, st, n):
+    """`pause`: stop the running flow of a task so that a retry continues it (exit 1 when it is not Running)."""
+    def refuse(reason):
+        refuse_flow("pause", reason)
+
+    task = st.get("tasks", {}).get(n)
+    if task is None:
+        refuse(f"task {n} is not registered")
+    reason = flowy_events.pause_refusal(task)
+    if reason:
+        refuse(reason)
+    stored = task["flow"]
+    events = flowy_events.read_events(fdir)
+    handled = task.get("handled", [])
+    ended = "the step has just ended: try again"
+    for action in stored.get("open") or []:
+        folder = flowy_actions.action_dir(fdir, n, action["id"])
+        if (folder / "accepted.json").exists() or (folder / "result.json").exists():
+            refuse(ended)
+    if any(e.get("task") == n and "action" in e and e.get("type") != "decision" and e.get("id") not in handled
+           for e in events):
+        refuse(ended)
+    before = {k: v for k, v in stored.items() if k not in ("config", "last", "before")}
+    new = dict(before, step="blocked", paused=True, reason=flowy_events.PAUSE_REASON, open=[])
+    for k in ("config", "last"):
+        if k in stored:
+            new[k] = stored[k]
+    new["before"] = before
+    task.update(flow=new, stage="blocked", note=flowy_events.PAUSE_REASON, updated=now())
 
 
 def parse_pr_round(args):
@@ -2074,7 +2114,7 @@ def write_state(fdir, st):
 COORDINATOR = "coordinator"
 READ_ONLY_COMMANDS = {"check-msg", "wait", "events", "show"}
 WRITING_COMMANDS = {"orchestrator", "coordinator", "session", "stage", "link", "feature", "task", "phase", "need",
-                    "answer", "done", "request", "request-done", "release"}  # sync is told apart in run_as_input
+                    "answer", "done", "request", "request-done", "release", "pause"}  # sync is told apart in run_as_input
 OTHER_WRITERS = {"flow-start", "decide", "flow-continue", "flow-pr-round", "claim-next", "claim-refuse",
                  "event-done", "attempt"}  # tick commands; they write state.json, so they never run here
 STATE_WAIT = 30.0  # seconds a caller waits for the outcome (FLOWY_STATE_WAIT)
@@ -2154,6 +2194,8 @@ def state_input(feature, cmd, args, state, ts, uid, env=None):
             return envelope("answer", flowy_events.action_event_id(n, attempt, nid, "answered"),
                             {"action": nid, "k": 1, "text": text}, task=n, attempt=attempt)
         return change({"op": "answer", "id": nid, "text": text})
+    if cmd == "pause":
+        return change({"op": "pause", "task": str(args[0])})
     if cmd == "done":
         return change({"op": "done", "id": args[0]})
     if cmd == "request":
@@ -2735,6 +2777,10 @@ def main():
                 event_done(fdir, st, args[0])
             except flowy_events.EventError as e:
                 refuse_event(e)
+        elif cmd == "pause":
+            if len(args) != 1:
+                die("pause <n>")
+            pause_task(fdir, st, args[0])
         elif cmd == "attempt":
             if len(args) != 1:
                 die("attempt <n>")
@@ -2769,7 +2815,7 @@ def main():
         elif cmd == "request":
             if len(args) != 2:
                 die("request <kind> <json> [--planner ADDR]")
-            payload = check_request(st, args[0], args[1])
+            payload = check_request(fdir, st, args[0], args[1])
             if planner:
                 busy = planner_running(fdir, st, live)
                 if busy:
