@@ -261,6 +261,40 @@ class FlowTest(unittest.TestCase):
             self.assertEqual((task["step"], actions), ("blocked", []), task)
             self.assertIn("developer required", task["reason"])
 
+    def test_allowed_tests_are_stored(self):
+        names = ["t.C.test_b", "t.C.test_a"]
+        data = {"k": 1, "kind": "test-change", "text": "help", "tests": names}
+
+        def ask(task=None, **extra):
+            return self.feed(task or self.flow("tests", "tests"), "question", {**data, **extra}, "e1")
+
+        def answer(task, text):
+            event = {"v": "1.1", "id": "e3", "feature": "f", "task": "1", "attempt": 1, "type": "answered",
+                     "producer": {}, "ts": "now", "action": "a", "data": {"answer": text}}
+            return decide(task, event, self.CONFIG)
+
+        asked, actions = ask()
+        self.assertEqual(actions[0]["tests"], names)
+        with self.subTest("the decider allows"):
+            task, actions = self.feed(asked, "decided", {"decision": "allow"}, "e2")
+            self.assertEqual((task["approved_tests"], actions[0]["kind"]), (sorted(names), "tests"))
+            again, _ = ask(task, tests=["t.C.test_c"])
+            task, _ = self.feed(again, "decided", {"decision": "allow"}, "e4")
+            self.assertEqual(task["approved_tests"], ["t.C.test_a", "t.C.test_b", "t.C.test_c"])
+            resumed, _ = resume(task, None, 2, "e5", self.CONFIG)
+            self.assertEqual(resumed["approved_tests"], task["approved_tests"])
+        with self.subTest("the decider refuses"):
+            self.assertNotIn("approved_tests", self.feed(asked, "decided", {"decision": "refuse"}, "e2")[0])
+        for text, allowed in (("Allow, go on", True), ("no, do not allow it", False), ("refuse", False)):
+            with self.subTest(f"the developer answers {text}"):
+                waiting, _ = self.feed(asked, "decided", {"decision": "ask"}, "e2")
+                task, _ = answer(waiting, text)
+                self.assertEqual(task.get("approved_tests"), sorted(names) if allowed else None)
+                self.assertNotIn("asked_tests", task)
+        with self.subTest("only a test-change question approves"):
+            task, actions = ask(kind="question")
+            self.assertNotIn("tests", actions[0])
+
     def test_red_ok_text_commits_tests(self):
         red = self.flow(step="red", kind="red")
         task, actions = self.feed(red, "red-ok", {"text": "red not run: no json command for the workspace"}, "e1")

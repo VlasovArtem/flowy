@@ -390,6 +390,74 @@ class PlannedTestsTest(unittest.TestCase):
         self.assertEqual(flowy_red.planned_tests("# Task\n", "unit"), [])
 
 
+def action_plan(*rows):
+    """A plan with an Action column; rows: (name, kind, action)."""
+    return ("## Tests first\n| # | AC | Test | Kind | Scenario | Expected | Action | Cost |\n|---|---|---|---|---|---|---|---|\n"
+            + "".join(f"| {i} | AC-1 | `{n}` | {k} | a \\| b | e | {a} | unit |\n" for i, (n, k, a) in enumerate(rows, 1)))
+
+
+class ExpectedResultTest(unittest.TestCase):
+    """ADR 0058: each planned test has an expected result before the code."""
+
+    def judge(self, plan, *lines, approved=(), exit_code=1):
+        own, keep = flowy_red.plan_rows(plan, approved)
+        events = flowy_red.parse_events(stream(*lines))
+        result, details = flowy_red.verdict(own["unit"] + own["integration"], events, exit_code, keep=keep)
+        return result, details
+
+    def test_plan_rows(self):
+        plan = action_plan(("foo.TestA", "unit", "`keep`"), ("foo.TestB", "integration", "change: x -> y"),
+                           ("foo.TestC", "unit", "keep: proves it"), ("foo.TestC", "unit", "extend"),
+                           ("foo.TestD", "unit", "new: keep none"))
+        own, keep = flowy_red.plan_rows(plan, ["foo.TestA", "foo.TestB2"])
+        self.assertEqual(flowy_red.kept_tests(plan), {"foo.TestA"})
+        self.assertEqual(keep, set())  # an approved change of a kept test must fail first
+        self.assertEqual(own["integration"], ["foo.TestB", "foo.TestB2"])
+        self.assertNotIn("foo.TestB2", own["unit"])
+        self.assertEqual(flowy_red.kept_tests(PLAN), set())  # no Action column
+
+    def test_keep_rows(self):
+        plan = action_plan(("foo.TestNew", "unit", "new: x"), ("foo.TestOld", "unit", "keep"))
+        cases = [("passes", passing("TestOld"), "RED-OK"),
+                 ("fails", failing("TestOld"), "RED-INVALID regress foo.TestOld"),
+                 ("absent", [], "RED-INVALID missing foo.TestOld"),
+                 ("skipped", [ev("run", "TestOld"), ev("skip", "TestOld")], "RED-INVALID missing foo.TestOld"),
+                 ("error", [ev("run", "TestOld"), ev("fail", "TestOld", FailureKind="error")], "RED-INVALID error foo.TestOld")]
+        for label, lines, expected in cases:
+            with self.subTest(label):
+                self.assertEqual(self.judge(plan, *failing("TestNew"), *lines)[0], expected)
+        with self.subTest("the new test still has to fail"):
+            self.assertEqual(self.judge(plan, *passing("TestNew"), *passing("TestOld"), exit_code=0)[0],
+                             "RED-INVALID passes foo.TestNew")
+
+    def test_keep_row_with_new_subtest(self):
+        plan = action_plan(("foo.TestT", "unit", "keep"), ("foo.TestT/new", "unit", "new: x"))
+        lines = [ev("run", "TestT"), *failing("TestT/new"), *passing("TestT/old")]
+        self.assertEqual(self.judge(plan, *lines, ev("fail", "TestT"))[0], "RED-OK")
+        broken = [ev("run", "TestT"), *failing("TestT/new"), *failing("TestT/old"), ev("fail", "TestT")]
+        self.assertEqual(self.judge(plan, *broken)[0], "RED-INVALID regress foo.TestT")
+
+    def test_feature_568(self):
+        """The plan that could not go red: one row the old code passes, one contradicted test it does not list."""
+        module = "tests.test_flowy_feature_pr"
+        name = f"{module}.FeaturePrTest.test_".__add__
+        run = [line for test, make in (("body", failing), ("status", failing), ("merged_pr", failing),
+                                       ("all_merged", passing), ("first_merge", failing), ("other", passing))
+               for line in make(f"FeaturePrTest.test_{test}", package=module)]
+        rows = [(name("body"), "integration", "extend"), (name("status"), "integration", "new: x"),
+                (name("merged_pr"), "integration", "extend")]
+        old = [*rows, (name("all_merged"), "integration", "extend")]
+        kept = [*rows, (name("all_merged"), "integration", "keep")]
+        first = name("first_merge")
+        result, details = self.judge(action_plan(*old), *run)
+        self.assertEqual(result, f"RED-INVALID regress {first}")
+        self.assertIn(f"passes {name('all_merged')}", details)
+        self.assertEqual(self.judge(action_plan(*kept, (first, "integration", "change: Closes -> Part of")), *run)[0],
+                         "RED-OK")
+        self.assertEqual(self.judge(action_plan(*kept), *run, approved=[first])[0], "RED-OK")
+        self.assertEqual(self.judge(action_plan(*kept), *run)[0], f"RED-INVALID regress {first}")
+
+
 class MatchTest(unittest.TestCase):
     def test_name_matching(self):
         self.assertTrue(flowy_red.matches("foo.TestX/sub", PKG, "TestX/sub"))

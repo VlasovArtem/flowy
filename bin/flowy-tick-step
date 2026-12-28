@@ -328,10 +328,17 @@ class Step:
             raise failure("flowy-task-step branch", r)
         return "branch-ready", {}
 
+    def approved_tests(self):
+        """The tests whose change was allowed (ADR 0058), without a name that is no single existing test."""
+        names = self.flow.get("approved_tests")
+        return [n for n in names if (_PYTHON_TEST.match(n) or _GO_TEST.match(n) or self.is_rust(n)) and self.present(n)] \
+            if isinstance(names, list) else []
+
     def red(self):
         if self.front.get("red") == "none" and (self.front.get("red_reason") or "").strip():
             return "red-ok", {}
-        planned = {kind: flowy_red.planned_tests(self.plan, kind) for kind in ("unit", "integration")}
+        approved = self.approved_tests()
+        planned, _ = flowy_red.plan_rows(self.plan, approved)
         missing = [name for names in planned.values() for name in names if not self.present(name)]
         if missing:
             return red_invalid("missing tests: " + ", ".join(missing), missing)
@@ -353,7 +360,7 @@ class Step:
             args.insert(0, "--")
         else:
             args += sorted(rust)
-        r = self.in_worktree("red", *args)
+        r = self.in_worktree("red", *[f"--approved={name}" for name in approved], *args)
         lines = r.stdout.strip().splitlines()
         lines = lines[:1] + [l for l in lines[1:] if not l.startswith(flowy_red.DURATION_PREFIXES) and l != "duration unavailable"]
         rows, signature, lines = red_rows(lines)

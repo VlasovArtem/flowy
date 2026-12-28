@@ -507,6 +507,7 @@ RAISED: two paths
                  ("all extend backticks", "", ("`extend`", "`Extend`"), True),
                  ("mixed new", "", ("extend: a", "new: b"), False),
                  ("mixed replace", "", ("replace: a", "extend: b"), False),
+                 ("extend and keep", "", ("extend: a", "keep"), False),
                  ("exempt", "red: none\nred_reason: perf\n", ("extend: a", "extend: b"), False)]
         for label, front, actions, expect in cases:
             with self.subTest(label):
@@ -518,6 +519,15 @@ RAISED: two paths
                 self.assertEqual(len(warns), 1 if expect else 0, out)
                 if expect:
                     self.assertIn("red: none", warns[0])
+
+    def test_all_keep_fails(self):
+        for front, code in (("", 1), ("red: none\nred_reason: perf\n", 0)):
+            with self.subTest(front):
+                (self.feat / "state.json").unlink(missing_ok=True)
+                write(self.feat, "tasks/1/0_plan.md", self.red_task(front, ("keep", "`keep`: b")))
+                rc, out = self.analyze()
+                self.assertEqual(rc, code, out)
+                self.assertEqual(any("no test fails first" in x for x in out), bool(code), out)
 
     def test_red_text_in_forms(self):
         root = pathlib.Path(__file__).resolve().parent.parent / "skills"

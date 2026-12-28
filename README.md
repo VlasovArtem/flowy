@@ -274,7 +274,7 @@ The coordinator works through these phases:
 
 1. **Branch** from `origin/<base>`.
 2. **Implementer** companion (role `implementer`).
-3. **RED:** `WRITE-TESTS`. The coordinator checks the tests against the plan's table, then runs `flowy-task-step red`, which runs `commands.unit.json` (or `integration.json`) and judges the plan's new tests: `RED-OK`, `RED-INVALID <reason>` (sent back as `FIX-TESTS`) or `RED-UNJUDGED` (no `json` command or unreadable output: the coordinator falls back to `flowy-run unit` and `flowy-judge`). RED counts only if the code compiles and every new test fails on an assertion; stubs return errors, never panic. It then commits `test(...): failing tests` with `flowy-task-step commit`, which commits only the plan's Files paths.
+3. **RED:** `WRITE-TESTS`. The coordinator checks the tests against the plan's table, then runs `flowy-task-step red`, which runs `commands.unit.json` (or `integration.json`) and judges the plan's new tests: `RED-OK`, `RED-INVALID <reason>` (sent back as `FIX-TESTS`) or `RED-UNJUDGED` (no `json` command or unreadable output: the coordinator falls back to `flowy-run unit` and `flowy-judge`). RED counts only if the code compiles and every new or changed test fails on an assertion and every `keep` row passes; stubs return errors, never panic. It then commits `test(...): failing tests` with `flowy-task-step commit`, which commits only the plan's Files paths.
 4. **GREEN:** `IMPLEMENT`. The implementer may change a test's expectations only after `TEST-CHANGE?` is approved.
 5. **Validate:** `flowy-validate --scope full`, then `flowy-task-step commit`, which commits only the plan's Files paths.
 6. **Review** at the plan's level (below). Fixes go through a fixer round and are committed as `review fixes`.

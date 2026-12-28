@@ -293,6 +293,22 @@ class RedStepTest(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
 
     # AC-17
+    def test_keep_and_approved(self):
+        head = ("## Tests first\n| # | AC | Test | Kind | Scenario | Expected | Action |\n|---|---|---|---|---|---|---|\n")
+        keep, new = "| 1 | AC-1 | p.TestK | unit | s | e | keep |\n", "| 2 | AC-1 | p.TestA | unit | s | e | new: x |\n"
+        self.fixture("out.json", passing("TestK") + failing("TestA") + failing("TestX"))
+        self.config({"unit": {"run": "true", "json": self.cat("out.json", "; exit 1")}})
+        plan = self.task / "0_plan.md"
+        plan.write_text(head + keep + new)
+        code, out, err = self.red()
+        self.assertEqual((code, self.first(out)), (1, f"RED-INVALID regress {PKG}.TestX"), out + err)
+        code, out, err = self.red("--approved", "p.TestX")
+        self.assertEqual((code, self.first(out)), (0, "RED-OK"), out + err)
+        plan.write_text(head + keep)
+        code, out, err = self.red()
+        self.assertEqual(code, 3, out + err)
+        self.assertIn("every planned test is a keep row", self.first(out))
+
     def test_no_planned_tests(self):
         self.fixture("out.json", passing("TestA"))  # not planned, and not a failure of the run
         self.plan(INT_ROW)

@@ -34,7 +34,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from flowy_links import YamlLoadError, load_yaml_json, resolve_linked_workspaces  # noqa: E402
-from flowy_red import planned_tests  # noqa: E402
+from flowy_red import kept_tests, planned_tests  # noqa: E402
 from flowy_scope import parse_scope, section, table  # noqa: E402
 import flowy_config  # noqa: E402
 import flowy_wscmds  # noqa: E402
@@ -593,10 +593,15 @@ def main():
                 warn(f"task {n}: red cannot judge rows (no commands.<kind>.json for unit or integration): "
                      + ", ".join(names))
         if not exempt:
+            names = {*planned_tests(text, "unit"), *planned_tests(text, "integration")}
+            if is_open and names and names <= kept_tests(text):
+                fail(f"task {n}: every 'Tests first' row is `keep`, so no test fails first: add a test that fails on "
+                     "the old behaviour or set red: none with red_reason")
             actions = [c[6].replace("`", "").strip().lower() for c in tests_first_rows(text) if len(c) > 6]
             if actions and all(a.startswith("extend") for a in actions):
                 warn(f"task {n}: every 'Tests first' row extends an existing test; red will reject tests that "
-                     "already pass: add a test that fails on the old behaviour or set red: none with red_reason")
+                     "already pass: mark those `keep`, add a test that fails on the old behaviour or set red: none "
+                     "with red_reason")
         ignored = ignored_paths(root, rows) if is_open and root else set()
         for f, kind in rows.items():
             if root is None:

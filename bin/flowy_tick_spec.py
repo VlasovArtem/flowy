@@ -380,6 +380,8 @@ def _inputs(task, action):
                        ("reason", "Why the tests were refused")):
         if action.get(key):
             parts.append(_fence(title, action[key]))
+    if action["kind"] == "decider" and action.get("tests"):
+        parts.append(_fence("Tests that `allow` permits to change", "\n".join(action["tests"])))
     if action.get("answer"):
         row = task.question(action)
         if row:

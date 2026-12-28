@@ -150,7 +150,8 @@ def check(task, config):
     _named(isinstance(task, dict), "task", "not an object")
     _named(isinstance(task.get("retries", {}), dict), "task.retries", "not an object")
     _named(isinstance(task.get("continuation"), (dict, type(None))), "task.continuation", "not an object")
-    for key in ("failures", "findings", "prior", "unresolved", "queued", "resolutions", "missing_tests", "passing_tests"):
+    for key in ("failures", "findings", "prior", "unresolved", "queued", "resolutions", "missing_tests", "passing_tests",
+                "approved_tests"):
         _named(isinstance(task.get(key, []), list), f"task.{key}", "not a list")
     _named(isinstance(task.get("fail_sigs", {}), dict) and all(map(_text, task.get("fail_sigs", {}).values())),
            "task.fail_sigs", "not an object of non-empty strings")
@@ -264,6 +265,11 @@ def _advance(t, event, cfg):
     continuation = t.get("continuation")
     question = t.get("question")
 
+    def approve(names):
+        """ADR 0058: red treats these tests like `change` rows; kept by a resume as a new attempt."""
+        if names:
+            t["approved_tests"] = sorted({*t.get("approved_tests", []), *names})
+
     def resume(answer):
         _require(_text(answer))
         resumed = dict(continuation, answer=answer)
@@ -279,6 +285,9 @@ def _advance(t, event, cfg):
 
     if typ == "answered":
         if step == "waiting" and continuation and aid == continuation["id"]:
+            asked = t.pop("asked_tests", [])
+            if question == "test-change" and re.match(r"\W*allow\b", data["answer"], re.I):
+                approve(asked)
             return resume(data["answer"])
         return stop()
 
@@ -317,13 +326,14 @@ def _advance(t, event, cfg):
         return t, []
     if typ in ("question", "blocked", "step-failed") or (kind, typ) == ("red", "red-unjudged"):
         question = "test-change" if typ == "question" and data.get("kind") == "test-change" else typ
+        named = {"tests": data["tests"]} if question == "test-change" and data.get("tests") else {}
         if sibling:
-            t.setdefault("queued", []).append(dict(action=action, question=question, text=data["text"]))
+            t.setdefault("queued", []).append(dict(action=action, question=question, text=data["text"], **named))
             return t, []
         if continuation:
             return stop("developer required")
         t.update(continuation=action, question=question)
-        return one("decider", question=question, text=data["text"])
+        return one("decider", question=question, text=data["text"], **named)
 
     if (kind, typ) == ("decider", "decided") and continuation:
         decision = data["decision"]
@@ -331,6 +341,8 @@ def _advance(t, event, cfg):
             return stop("decision failed", "failed")
         if decision == "ask":
             t["step"] = "waiting"
+            if action.get("tests"):
+                t["asked_tests"] = action["tests"]
             return t, []
         if question == "red-unjudged" and decision in ("valid", "invalid"):
             t.update(continuation=None, question=None)
@@ -350,6 +362,8 @@ def _advance(t, event, cfg):
             t.pop("passing_tests", None)
             return one("tests", reason=data["reason"])
         if question == "test-change" and decision in ("allow", "refuse"):
+            if decision == "allow":
+                approve(action.get("tests"))
             return resume(decision)
         if question in ("question", "blocked", "step-failed") and decision == "plan":
             return resume(data["answer"])
