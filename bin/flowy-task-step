@@ -45,9 +45,12 @@ Prints the result of each call; branch, ship and state record progress in state.
       which required checks have no full pass on the current code: `GATE-OK tree=<sha>` (exit 0) or
       `GATE-BLOCKED <steps>` and one reason per step (exit 1), then `left <path>` lines; never writes state
 
-  flowy-task-step red --task-dir <dir> [--kind unit|integration] [--feature-dir D] [--repo DIR] [pkgs...]
+  flowy-task-step red --task-dir <dir> [--kind unit|integration] [--approved TEST]... [--feature-dir D] [--repo DIR]
+      [pkgs...]
       run commands.<kind>.json (test events, `{pkgs}` shell-quoted), judge the planned tests of that kind (ADR 0006):
-      one result line, then at most 60 detail lines and `log <path>`; never writes state or results
+      one result line, then at most 60 detail lines and `log <path>`; never writes state or results.
+      A `keep` row must pass, every other row must fail. --approved: a test whose change was allowed after the plan
+      was written; it must fail like a `change` row (ADR 0058)
 
 branch and worktree take a repository lock (<git common dir>/flowy-repo.lock) and wait for it up to
 FLOWY_REPO_LOCK_TIMEOUT seconds (default 120); BRANCH-BLOCKED / WORKTREE-BLOCKED reasons: `repository lock busy`
@@ -806,7 +809,7 @@ def cmd_gate(ctx, base):
     sys.exit(1 if missing else 0)
 
 
-def cmd_red(ctx, kind, pkgs):
+def cmd_red(ctx, kind, pkgs, approved=()):
     refuse_closed(ctx)
 
     def unjudged(reason):
@@ -836,7 +839,9 @@ def cmd_red(ctx, kind, pkgs):
         plan_text = (ctx["task_dir"] / "0_plan.md").read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as e:
         unjudged(f"cannot read the plan: {short_err(e)}")
-    own = {k: flowy_red.planned_tests(plan_text, k) for k in ("unit", "integration")}
+    own, keep = flowy_red.plan_rows(plan_text, approved)
+    if keep and keep >= {n for names in own.values() for n in names}:
+        unjudged("every planned test is a keep row: no test fails first")
     runs = []  # (kind, planned, adopted, ignore)
     for k in ([kind] if kind else json_kinds):
         planned, adopted = list(own[k]), []
@@ -881,7 +886,8 @@ def cmd_red(ctx, kind, pkgs):
             reason = f"cannot run: {short_err(text)}" if rc in (126, 127) else "unreadable output"
             results.append(f"{flowy_red.UNJUDGED} {reason}")
             continue
-        result, details = flowy_red.verdict(planned, events, rc, adopted=adopted, ignore=ignore, kinds=kind_of)
+        result, details = flowy_red.verdict(planned, events, rc, adopted=adopted, ignore=ignore, kinds=kind_of,
+                                             keep=keep)
         results.append(result)
         row_lines += [l for l in details if l.startswith("row ")]
         detail_lines += [l for l in details if not l.startswith("row ")]
@@ -1388,6 +1394,7 @@ def main():
             p.add_argument("--no-cost", action="store_true")
         if name == "red":
             p.add_argument("--kind", choices=("unit", "integration"), default=None)
+            p.add_argument("--approved", action="append", default=[], metavar="TEST")
             p.add_argument("pkgs", nargs="*")
         if name == "clear-worktree":
             p.add_argument("--force", action="store_true")
@@ -1421,7 +1428,7 @@ def main():
     elif a.cmd == "gate":
         cmd_gate(ctx, a.base)
     elif a.cmd == "red":
-        cmd_red(ctx, a.kind, a.pkgs)
+        cmd_red(ctx, a.kind, a.pkgs, a.approved)
     elif a.cmd == "commit":
         cmd_commit(ctx, a.type, a.scope, a.ticket, a.summary)
     elif a.cmd == "dev-note":

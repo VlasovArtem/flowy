@@ -22,12 +22,14 @@ One literal repo-relative file path per row, in backticks when it has a space; n
 |---|---|---|
 
 ## Tests first
-Every AC of this task maps to at least one row (`flowy-analyze` checks it). Write these before the code; they must fail on assertions first.
+Every AC of this task maps to at least one row (`flowy-analyze` checks it). Write these before the code; they must fail on assertions first, except `keep` rows, which must pass before and after.
 Refactor or perf task whose tests already pass: add a test that fails on the old behaviour, or put `red: none` and `red_reason: <why no test can fail first>` in the front matter (no red check; validate and CI still run). The two `red` lines in the front matter above are optional: delete them unless the task needs the exemption.
 Each row names one test: `module.Class.test_name` for Python, `pkg.TestName` or `pkg.TestName/sub` for Go, never a module, file or class (`flowy-analyze` refuses it).
 Kind: `unit` or `integration`, nothing else (`flowy-analyze` refuses any other Kind).
 Add as few tests as prove the ACs:
-- Action: `extend` (a new case in the existing test the row names), `new: <why no existing test fits>` or `replace: <old test>` (deleted in this task; list its file under Files). Look for an existing test first.
+- Action: `extend` (a new case in the existing test the row names), `new: <why no existing test fits>`, `replace: <old test>` (deleted in this task; list its file under Files), `change: <old expectation -> new>` (an existing test whose expectation this task makes wrong) or `keep` (an existing test that already proves the AC and passes today). Look for an existing test first.
+  - For every row ask whether it fails on today's code. If the old code already does it, the row is `keep`; red refuses any other row that passes.
+  - Search the existing tests for the behaviour this task changes. Each one that asserts the old behaviour is a `change` row; red counts a failing test the plan does not list as a regression.
 - Level: call the function directly by default, with table cases or subtests for variants of one rule. At most two rows per task run the whole program (a CLI process, a container, a full UI); for more, say why in Scenario.
 - Unit decision tests: call the production decision function with small state/task factories and mock only stable external adapters, preferably with `autospec`. Do not launch subprocesses, make network calls or sleep in a unit case or fixture.
 - Integration rows: start Scenario with `Boundary: <the real interaction>` (`flowy-analyze` WARNs on an integration or ui row without it, or with `n/a`) (for example process detection, CLI wiring, a Git operation, lock ownership or UI dispatch); keep one focused check per boundary and put decision combinations in unit rows.

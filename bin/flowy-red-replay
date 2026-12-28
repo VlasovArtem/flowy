@@ -41,7 +41,7 @@ def replay_task(task_dir):
         text = (task_dir / "0_plan.md").read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return out
-    own = {k: flowy_red.planned_tests(text, k) for k in ("unit", "integration")}
+    own, keep = flowy_red.plan_rows(text)
     kind_of = {}
     for k in ("integration", "unit"):
         kind_of.update({n: k for n in own[k]})
@@ -58,10 +58,11 @@ def replay_task(task_dir):
             rc = _exit_code(events)
             if not own[kind]:
                 continue
-            _bump(out["old"], reason(flowy_red.verdict(own[kind], events, rc, kinds=kind_of)[0]))
+            _bump(out["old"], reason(flowy_red.verdict(own[kind], events, rc, kinds=kind_of, keep=keep)[0]))
             if kind == "unit":
                 planned = own["unit"] + [n for n in own["integration"] if n not in own["unit"]]
-                result = flowy_red.verdict(planned, events, rc, adopted=set(own["integration"]), kinds=kind_of)[0]
+                result = flowy_red.verdict(planned, events, rc, adopted=set(own["integration"]), kinds=kind_of,
+                                           keep=keep)[0]
                 _bump(out["new"], reason(result))
             else:
                 _bump(out["new"], "adopted")

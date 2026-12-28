@@ -53,6 +53,53 @@ def planned_tests(plan_text, kind):
     return names
 
 
+def _split_cells(line):
+    """Cells of one table line; an escaped pipe (\\|) is cell content, so later columns keep their place."""
+    return [c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+
+
+def kept_tests(plan_text):
+    """Names of the "Tests first" rows whose Action is `keep`: they pass before the code and must still pass.
+
+    A name that another row plans with a different Action is not kept."""
+    lines = [l for l in flowy_scope.section(plan_text, "Tests first").splitlines() if l.strip().startswith("|")]
+    if not lines:
+        return set()
+    header = [c.replace("`", "").strip().lower() for c in _split_cells(lines[0])]
+    if "action" not in header:
+        return set()
+    column, keep, other = header.index("action"), set(), set()
+    for line in lines[1:]:
+        cells = _split_cells(line)
+        if len(cells) < 3:
+            continue
+        name = cells[2].replace("`", "").strip().replace(" ", "_")
+        action = cells[column].replace("`", "").strip().lower() if len(cells) > column else ""
+        (keep if re.match(r"keep\b", action) else other).add(name)
+    return keep - other
+
+
+def _shared(a, b):
+    """How many leading characters two names share."""
+    return next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+
+
+def plan_rows(plan_text, approved=()):
+    """({"unit": names, "integration": names}, keep): the planned tests, and those of them that must pass.
+
+    approved: tests whose change was allowed after the plan was written (ADR 0058). They must fail first like a
+    `change` row; one the plan does not list joins the kind of the planned row with the longest common name."""
+    own = {k: planned_tests(plan_text, k) for k in ("unit", "integration")}
+    keep = kept_tests(plan_text) - set(approved)
+    listed = [(n, k) for k in ("unit", "integration") for n in own[k]]
+    for name in dict.fromkeys(approved):
+        if any(name == n for n, _ in listed):
+            continue
+        kind = max(listed, key=lambda row: _shared(name, row[0]), default=("", "unit"))[1]
+        own[kind].append(name)
+    return own, keep
+
+
 def parse_events(text):
     events, other = [], []
     in_section = False  # captured cargo test stdout: never a Go event
@@ -182,6 +229,28 @@ def _belongs(planned, package, test):
     return any(matches(planned, package, "/".join(parts[:i])) for i in range(len(parts), 0, -1))
 
 
+def _depth(planned, package, test):
+    """How many `/` parts of the test the planned name covers, 0 when it does not cover it."""
+    parts = test.split("/")
+    return next((i for i in range(1, len(parts) + 1) if matches(planned, package, "/".join(parts[:i]))), 0)
+
+
+def _own_keys(planned, keys, tests, must):
+    """The keys a kept test answers for: not a subtest that a row in `must` names, nor a parent that failed with it."""
+    def named(key):
+        return any(_depth(q, *key) > _depth(planned, *key) for q in must)
+
+    def failed_below(key):
+        return any(k[0] == key[0] and k[1].startswith(key[1] + "/") and tests[k]["action"] == "fail" and named(k)
+                   for k in keys)
+
+    def failed_itself(key):
+        return any(k[0] == key[0] and k[1].startswith(key[1] + "/") and tests[k]["action"] == "fail" and not named(k)
+                   for k in keys)
+
+    return [k for k in keys if not named(k) and (not failed_below(k) or failed_itself(k))]
+
+
 def _any_panic(text):
     """True for any panic or fatal error, the `not implemented` stub included."""
     return bool(_PANIC.search(text))
@@ -230,13 +299,14 @@ def _aggregate(events):
     return tests, pkg_text, other, build, build_text
 
 
-def verdict(planned, events, exit_code, packages_given=True, adopted=(), ignore=(), kinds=None):
+def verdict(planned, events, exit_code, packages_given=True, adopted=(), ignore=(), kinds=None, keep=()):
     """(result_line, details). details: the build lines prefixed 'build: ', then one violation per line,
     then the abort note when it applies, then one `row <kind> <name> <reason>` line per row that is not a
     correct failure; [] for the exit UNJUDGED. packages_given is not used here.
     adopted: planned names of kinds without a json command, never `missing` but `unjudged` when not reported.
     ignore: planned names of another json kind: their test events are neither judged nor `regress`,
-    but their failures still count as a failing test of the run (the nonzero exit is explained)."""
+    but their failures still count as a failing test of the run (the nonzero exit is explained).
+    keep: planned names that must pass instead of fail; a kept test that fails is `regress`."""
     tests, pkg_text, other, build, build_text = _aggregate(events)
     adopted = set(adopted)
     kinds = kinds or {}
@@ -289,8 +359,12 @@ def verdict(planned, events, exit_code, packages_given=True, adopted=(), ignore=
             mark(f"{key[0]}.{key[1]}", REGRESS)
 
     failing = False
+    must = [p for p in planned if p not in keep]
     for p in planned:
         keys = per_planned[p]
+        reported = bool(keys)
+        if p in keep:
+            keys = _own_keys(p, keys, tests, must)
         recs = [tests[k] for k in keys]
         is_error = unattributed.get(p) == ERROR
         for k, t in zip(keys, recs):
@@ -303,6 +377,11 @@ def verdict(planned, events, exit_code, packages_given=True, adopted=(), ignore=
         if is_error:
             violations.append((ERROR, p))
             failing = True
+        elif p in keep and (unattributed.get(p) == FAIL or any(t["action"] == "fail" for t in recs)):
+            violations.append((REGRESS, p))
+            failing = True
+        elif p in keep and (any(t["action"] == "pass" for t in recs) or (reported and not keys)):
+            continue
         elif unattributed.get(p) == FAIL or any(t["action"] == "fail" for t in recs):
             failing = True
         elif any(t["action"] == "pass" for t in recs):

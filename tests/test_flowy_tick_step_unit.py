@@ -319,6 +319,18 @@ class StepDecisionTest(StepHelpers, unittest.TestCase):
         self.assertEqual(data.get("signature"), "deadbeefdeadbeef")
         self.assertLess(len(json.dumps(data).encode()), flowy_actions.MAX_RESULT)
 
+    def test_red_passes_the_approved_tests(self):
+        self.write_config("true")
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        self.script(red=("RED-OK\nlog /p/red.log", 0))
+        absent = TEST_ONE.rsplit(".", 1)[0] + ".test_absent"
+        self.set_task(flow={"attempt": 0, "approved_tests": [TEST_ONE, absent, "test_bare"]})
+        self.assertEqual(self.result("red")[0], "red-ok")
+        argv = self.calls("red")[0]["argv"]
+        self.assertEqual([a for a in argv if a.startswith("--approved")], [f"--approved={TEST_ONE}"])
+
     def test_red_exempt(self):
         self.make_worktree()
         self.write_sources()
