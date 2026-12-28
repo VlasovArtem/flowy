@@ -5,10 +5,15 @@ Pillow is imported inside functions only, so this module loads without it.
 import argparse
 import importlib.util
 import io
+import json
 import math
 import os
 import re
+import shlex
+import shutil
+import signal
 import subprocess
+import tempfile
 import sys
 from pathlib import Path
 
@@ -235,6 +240,10 @@ def parse_args(argv):
         cap.add_argument("--scale", type=parse_scale, default=2, help="device scale factor")
         cap.add_argument("--before", help="JavaScript to run before the capture")
         cap.add_argument("--out", required=True, help="PNG to write")
+    run = sub.add_parser("run", help="capture and compare the configured screens")
+    run.add_argument("screen", help="a screen name or all")
+    run.add_argument("--out", help="output folder; one subfolder per screen")
+    run.add_argument("--json", action="store_true", help="print JSON")
     sub.add_parser("setup", help="make the venv with Pillow, Playwright and Chromium")
     return parser.parse_args(argv)
 
@@ -376,6 +385,213 @@ def compare_images(reference, actual, out_dir):
     return score
 
 
+def _size_of(section, name):
+    screen = section["screens"][name]
+    text = screen.get("size") or section.get("size")
+    return parse_size(text) if text else None
+
+
+def screen_sources(section, name, root):
+    root = Path(root)
+    screen = section["screens"][name]
+    top = section.get("reference") or {}
+    ref = screen.get("reference")
+    if ref is None:
+        reference = ("png", root / top["pngs"] / f"{name}.png")
+    elif "png" in ref:
+        reference = ("png", root / ref["png"])
+    else:
+        reference = ("html", root / top["html"], ref["select"], ref.get("before"))
+    app = screen["app"]
+    if isinstance(app, str):
+        app_src = ("command", app)
+    elif "url" in app:
+        app_src = ("url", app["url"], app["select"], app.get("before"))
+    else:
+        app_src = ("html", root / app["html"], app["select"], app.get("before"))
+    return {"reference": reference, "app": app_src, "size": _size_of(section, name)}
+
+
+def needs_browser(sources):
+    return sources["reference"][0] == "html" or sources["app"][0] in ("url", "html")
+
+
+def select_screens(section, arg):
+    import flowy_design
+    names = flowy_design.screen_names(section)
+    if arg == "all":
+        return names
+    if arg in names:
+        return [arg]
+    raise VisualError(f"unknown screen '{arg}'; screens: {', '.join(names)}")
+
+
+def run_screens(names, section, one):
+    import flowy_design
+    entries, code = [], 0
+    for name in names:
+        limit = flowy_design.max_score(section, name)
+        entry = {"name": name, "score": None, "max_score": limit, "side_by_side": None, "diff": None}
+        try:
+            entry["score"], entry["side_by_side"], entry["diff"] = one(name)
+        except VisualError as err:
+            entry["error"] = str(err)
+            code = 2
+        else:
+            if code == 0 and verdict(entry["score"], limit):
+                code = 1
+        entries.append(entry)
+    return entries, code
+
+
+def _workspace_dir(script):
+    try:
+        proc = subprocess.run([str(Path(script).resolve().parent / "flowy"), "ws", "dir"],
+                              capture_output=True, text=True)
+    except OSError as err:
+        raise VisualError(f"cannot find the workspace: {err}")
+    if proc.returncode != 0:
+        raise VisualError((proc.stderr or "").strip() or "cannot find the workspace")
+    return proc.stdout.strip()
+
+
+def _repo_root():
+    try:
+        proc = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    except OSError:
+        return Path.cwd()
+    return Path(proc.stdout.strip()) if proc.returncode == 0 and proc.stdout.strip() else Path.cwd()
+
+
+def _kill_group(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, ProcessLookupError):
+        proc.kill()
+
+
+def _capture_app(src, actual, size, root):
+    kind = src[0]
+    if kind == "command":
+        cmd = src[1].replace("{out}", shlex.quote(str(actual)))
+        try:
+            proc = subprocess.Popen(cmd, shell=True, cwd=root, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.PIPE, start_new_session=True)
+        except OSError as err:
+            raise VisualError(f"capture command failed: {err}")
+        try:
+            _, err_bytes = proc.communicate(timeout=300)
+        except subprocess.TimeoutExpired:
+            _kill_group(proc)
+            try:
+                proc.communicate(timeout=10)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+            raise VisualError("capture command timed out after 300 s")
+        except OSError as err:
+            _kill_group(proc)
+            raise VisualError(f"capture command failed: {err}")
+        if proc.returncode != 0:
+            lines = (err_bytes or b"").decode("utf-8", errors="replace").strip().splitlines()
+            raise VisualError(f"capture command exited {proc.returncode}: {lines[-1] if lines else ''}".rstrip(": "))
+        if not actual.is_file():
+            raise VisualError(f"capture command wrote no {actual}")
+        return
+    fn = capture_url if kind == "url" else capture_html
+    fn(src[1], actual, select=src[2], size=size, scale=2, before=src[3])
+
+
+def _input_paths(section, root):
+    paths = []
+    for n in section["screens"]:
+        src = screen_sources(section, n, root)
+        for part in (src["reference"], src["app"]):
+            if part[0] in ("png", "html"):
+                paths.append(part[1])
+    return paths
+
+
+def _run_one(section, name, root, out_arg):
+    src = screen_sources(section, name, root)
+    if out_arg:
+        out = Path(out_arg).resolve() / name
+    else:
+        out = (Path(root) / (section.get("out") or "target/visual/{screen}").replace("{screen}", name)).resolve()
+    names = ("reference.png", "actual.png", "diff.png", "side-by-side.png")
+    for target in names:
+        for source in _input_paths(section, root):
+            if _same_file(out / target, source):
+                raise VisualError(f"{out / target} would overwrite the input {source}; choose another --out")
+    tmp = None
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        for old in names:
+            (out / old).unlink(missing_ok=True)
+        tmp = Path(tempfile.mkdtemp(prefix=".run-", dir=out))
+        ref_src = src["reference"]
+        shown = {}
+        if ref_src[0] == "png":
+            if not ref_src[1].is_file():
+                raise VisualError(f"{ref_src[1]}: no such file")
+            shutil.copyfile(ref_src[1], tmp / "reference.png")
+            shown[str(tmp / "reference.png")] = str(ref_src[1])
+        else:
+            capture_html(ref_src[1], tmp / "reference.png", select=ref_src[2], size=src["size"],
+                         scale=2, before=ref_src[3])
+            shown[str(tmp / "reference.png")] = str(out / "reference.png")
+        shown[str(tmp / "actual.png")] = str(out / "actual.png")
+        shown[str(tmp)] = str(out)
+        _capture_app(src["app"], tmp / "actual.png", src["size"], root)
+        try:
+            score = compare_images(tmp / "reference.png", tmp / "actual.png", tmp)
+        except VisualError as err:
+            msg = str(err)
+            for key in sorted(shown, key=len, reverse=True):
+                msg = msg.replace(key, shown[key])
+            raise VisualError(msg)
+        for fname in names:
+            os.replace(tmp / fname, out / fname)
+    except OSError as err:
+        raise VisualError(str(err))
+    finally:
+        if tmp is not None:
+            shutil.rmtree(tmp, ignore_errors=True)
+    return score, str(out / "side-by-side.png"), str(out / "diff.png")
+
+
+def run_command(args, argv, script):
+    import flowy_design
+    ws = _workspace_dir(script)
+    try:
+        section = flowy_design.load(ws)
+    except flowy_design.flowy_links.YamlLoadError as err:
+        raise VisualError(str(err))
+    if section is None:
+        raise VisualError(f"no design section in {ws}/flowy.yaml")
+    found = flowy_design.problems(section)
+    if found:
+        for msg in found:
+            print(f"flowy-visual: {msg}", file=sys.stderr)
+        return 2
+    root = _repo_root()
+    names = select_screens(section, args.screen)
+    modules = ("PIL",)
+    if any(needs_browser(screen_sources(section, n, root)) for n in names):
+        modules = ("PIL", "playwright")
+    ensure_modules(modules, argv, script)
+    entries, code = run_screens(names, section, lambda n: _run_one(section, n, root, args.out))
+    for entry in entries:
+        if "error" in entry:
+            print(f"flowy-visual: {entry['name']}: {entry['error']}", file=sys.stderr)
+    if args.json:
+        print(json.dumps({"screens": entries, "exit": code}))
+        return code
+    for entry in entries:
+        if "error" not in entry:
+            print(score_line(entry["name"], entry["score"]))
+    return code
+
+
 def setup():
     venv = venv_dir()
     cmds = [
@@ -402,6 +618,8 @@ def main(argv, script=__file__):
             fn, src = (capture_html, args.file) if args.cmd == "capture-html" else (capture_url, args.url)
             fn(src, args.out, select=args.select, size=args.size, scale=args.scale, before=args.before)
             return 0
+        if args.cmd == "run":
+            return run_command(args, argv, script)
         ensure_modules(("PIL",), argv, script)
         score = compare_images(args.reference, args.actual, args.out)
     except VisualError as err:

@@ -21,6 +21,7 @@ import flowy_picker  # noqa: E402
 import flowy_skills  # noqa: E402
 import flowy_trust  # noqa: E402
 import flowy_wscmds  # noqa: E402
+import flowy_design  # noqa: E402
 SETTINGS = HOME / ".claude" / "settings.json"
 TTY = sys.stdin.isatty()
 
@@ -1911,6 +1912,12 @@ def cmd_doctor(o):
         check(f"[{n}] repo {cfg.get('repo')}", cfg.get("repo") and expand(cfg["repo"]).is_dir(), "fix repo: in flowy.yaml")
         for label, hint in settings_problems(cfg, "flowy.yaml", WS_SETTING_SECTIONS):
             check(f"[{n}] {label}", False, hint)
+        if cfg.get("design") is not None:
+            design_found = flowy_design.problems(cfg["design"])
+            for msg in design_found:
+                check(f"[{n}] {msg}", False, "docs/config.md, Design")
+            if not design_found:
+                check(f"[{n}] design: {len(flowy_design.screen_names(cfg['design']))} screens", True)
         if "linked_workspaces" in cfg and cfg.get("linked_workspaces") not in (None, []):
             res = flowy_links.resolve_linked_workspaces(y.parent, WSROOT, HOME, cfg=cfg)
             for d in res["diagnostics"]:

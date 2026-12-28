@@ -481,6 +481,34 @@ text and nothing is applied. Exit 0 with the answer, else 1 with the reason. Con
 workspace's `flowy.yaml`, else in the global `agents.json`; providers are `claude` and `none`.
 `FLOWY_STATS_TIMEOUT` (seconds, default 120) falls back to 120 when it is not a positive number.
 
+## Design (`design`)
+
+Workspace-only section of `flowy.yaml` for comparing the app with a design reference. `flowy doctor` validates it.
+
+```yaml
+design:
+  reference: {html: docs/ade/design.html}   # or {pngs: docs/ade/reference/}; exactly one
+  size: 1100x720                            # points, captured at scale 2
+  paths: ["ui/**", "tui/**"]                # optional
+  max_score: 0.05                           # optional; unset = report only
+  out: target/visual/{screen}               # optional; this is the default
+  screens:
+    work:
+      reference: {select: "#p-task", before: "document.getElementById('t-task').click()"}   # or {png: <file>}
+      app: scripts/visual/capture.sh work {out}   # or {url: ..., select: ..., before: ...} or {html: ..., select: ..., before: ...}
+      size: 1100x720        # optional override
+      max_score: 0.05       # optional override
+```
+
+- `reference`: `html` (a page; screens capture an element with `select`) or `pngs` (a folder). With `pngs`, a screen without `reference` uses `<pngs>/<screen>.png`.
+- `size`: `WxH`, needed when a capture uses a browser. `max_score`: a number from 0 to 1; a screen value wins; unset means scores are only reported. `out`: default `target/visual/{screen}`.
+- `app`: a command that writes the PNG to `{out}`, or a mapping with `url` or `html`, plus `select` and `before`. Capture commands are trusted like `commands`: they come only from the workspace `flowy.yaml`.
+- Paths are relative to the repo (worktree) root.
+
+`flowy-visual run <screen>|all [--out dir] [--json]` captures both images for each screen, checks that they have the same size and prints `<screen> diff=<score>`. Exit 0 when every score is at or below `max_score` (or none is set), 1 when one is above it, 2 when a capture fails, a screen is unknown or there is no `design` section. With `all`, a failing screen does not stop the others. `--out` puts the images under `<dir>/<screen>/`; `--json` prints the entries instead of the lines. Run `flowy-visual setup` once for Pillow, Playwright and Chromium.
+
+See [writing references](design.md).
+
 ## Commit subject (`bin/flowy-commit-msg`)
 
 `git.commit` is the template of every commit subject the flow makes (test commit, task commit, review fixes, PR-review fixes). Placeholders: `{type}` (`test`, `feat`, `fix`, ...), `{scope}`, `{ticket}` (the key, or the feature's short name without a ticket) and `{summary}`. Default: `{type}({scope}): {ticket} | {summary}`. An empty scope drops `({scope})`, an empty ticket drops `{ticket}` and the separator after it. An unknown placeholder is an error (exit 2). The skills call `flowy-commit-msg --type T --scope S --ticket K --summary X` and never compose the subject themselves; the script is the single place that applies the template. Example for a Jira repo that wants no scope: `commit: "{ticket} {type}: {summary}"`.

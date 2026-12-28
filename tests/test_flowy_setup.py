@@ -411,6 +411,24 @@ class FlowySetupTest(unittest.TestCase):
         _, out = self._doctor_workspace(commands, "", "runtime: agterm\n")
         self.assertTrue([l for l in out if l.startswith("FAIL") and "runtime agterm" in l], out)
 
+        # the design section: a valid one passes, an invalid one fails naming each key
+        design = ("design:\n  reference: {html: d.html}\n  size: 100x80\n  screens:\n"
+                  "    work: {reference: {select: '#a'}, app: 'scripts/cap.sh {out}'}\n")
+        rc, out = self._doctor_workspace(commands, design)
+        self.assertIn("ok   [w] design: 1 screens", out)
+        self.assertFalse([l for l in out if l.startswith("FAIL") and "design" in l], out)
+        bad = ("design:\n  reference: {html: d.html}\n  size: 100x80\n  max_score: 2\n  screens:\n"
+               "    work: {reference: {select: '#a'}}\n")
+        rc, out = self._doctor_workspace(commands, bad)
+        fails = [l for l in out if l.startswith("FAIL")]
+        self.assertEqual(1, len([l for l in fails if l.startswith("FAIL [w] design.screens.work.app")]), out)
+        self.assertEqual(1, len([l for l in fails if l.startswith("FAIL [w] design.max_score")]), out)
+        self.assertFalse([l for l in out if l.startswith("ok") and "design:" in l], out)
+        self.assertNotEqual(0, rc)
+        # no design section: no design line
+        _, out = self._doctor_workspace(commands)
+        self.assertFalse([l for l in out if "design" in l], out)
+
 
 class SetupTest(unittest.TestCase):
     """AC-5: the doctor note for a workspace without a json unit command."""
