@@ -38,6 +38,7 @@ _flowy() {
     'resume:resume a saved feature in an available agent'
     'features:list active features in this workspace'
     'tick:advance the tasks of a feature that have an active flow'
+    'coordinate:run the coordinator loop of a feature'
     'runtime:agterm or harness'
     'report:findings per stage and lens across features'
     'doc-review:how the developer reviews a plan or ADR'
@@ -93,6 +94,8 @@ _flowy() {
         '--only[comment ids of the PR round]:comment ids:' \
         '--escalate[run the PR round with the escalation role]' \
         '1:active feature:_flowy_features' ;;
+    coordinate)
+      _arguments '1:active feature:_flowy_features' ;;
     upgrade-notes)
       _arguments '--from[start version (exclusive)]:version:' '--to[end version (inclusive)]:version:' ;;
     report)

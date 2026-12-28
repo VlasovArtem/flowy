@@ -206,7 +206,12 @@ def group_state(folder):
     record = process_record(folder)
     if record is None or record.get("boot") != boot_id() or not signal_group(record["pid"], 0):
         return "gone"
-    started = start_time(record["pid"])
+    return ownership(record, start_time(record["pid"]))
+
+
+def ownership(record, started):
+    """`ours`, `gone` or `unproven` for a group that answers a signal 0: `started` is the start time now read for
+    the record's pid (`""` when it cannot be read). A pid reused by another process has another start time. Pure."""
     if not started:
         return "unproven"
     return "ours" if started == record.get("started") else "gone"
@@ -288,6 +293,12 @@ def agtermctl(args, window, timeout=5):
     """The finished `agtermctl` call; OSError when it cannot run or does not answer."""
     socket = os.environ.get("AGTERM_SOCKET")
     place = (["--socket", socket] if socket else []) + (["--window", window] if window else [])
+    try:  # tests and slow hosts may only shorten the limit; zero, negative or not a number is ignored
+        shorter = float(os.environ["FLOWY_AGTERMCTL_TIMEOUT"])
+        if shorter > 0:
+            timeout = min(timeout, shorter)
+    except (KeyError, ValueError):
+        pass
     try:
         return subprocess.run(["agtermctl", *args, *place], capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -656,5 +667,87 @@ def close_task_session(task_dir, log):
                 write_atomic(task_dir / ".run" / TASK_SESSION, json.dumps(dict(record, replaced=left)))
                 return
             write_atomic(task_dir / ".run" / TASK_SESSION, json.dumps(dict(record, closed=True)))
-    except (OSError, ActionError) as exc:
-        log(f"task session not closed: {exc}")
+    except Exception as exc:  # noqa: BLE001  (the helper must end with a line in the log, never a traceback)
+        log(f"task session not closed: {type(exc).__name__}: {exc}")
+
+
+# the coordinator engine: the wrapper `flowy-exec` shows its action as a companion of the task session (ADR 0044)
+
+def agterm_inside():
+    """True when this process runs inside agterm and the runtime is not forced to `harness`."""
+    return os.environ.get("AGTERM_ENABLED") == "1" and os.environ.get("FLOWY_RUNTIME") != "harness"
+
+
+def session_log(fdir, n, who):
+    """A logger that appends `<time> <who>: <text>` to the task's tick.log (the parent session tails it); never raises."""
+    def log(text):
+        try:
+            path = fdir / "tasks" / n / ".run" / "tick.log"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {who}: {flowy_events.one_line(text)}\n")
+        except OSError:
+            pass
+    return log
+
+
+def open_companion(fdir, n, held, command, cwd, log):
+    """Make (or reuse) the task session and a companion of it that runs `command` (argv); returns the record of
+    session.json, or None when no session could be made. The only line for `log` in that case is one that starts
+    with `no agterm session`. Nothing raises: the action does not depend on it."""
+    folder = held["folder"]
+    name = session_name(fdir.name, n, held["attempt"], held["action"]["kind"])
+    window = os.environ.get("AGTERM_WINDOW_ID", "")
+    variables = {key: os.environ[key] for key in ("PATH", "HOME") if key in os.environ}
+    notes, record = [], None
+    try:
+        try:
+            import flowy_schedule_inputs
+            layout = flowy_schedule_inputs.companion_layout(fdir)
+        except Exception:  # noqa: BLE001  (no workspace or an unreadable setting: the default)
+            layout = "standard"
+        parent = task_session(fdir / "tasks" / n, window, notes.append, layout)
+        others = [sid for sid, listed in sessions(window).items() if listed == name]
+        marker = {"name": name, "id": None, "closed": False, "window": window, "others": others}
+        write_session(folder, marker)
+        record = marker
+        line = session_command(variables, command)
+        try:
+            record["id"] = session_new(name, cwd, line, window, parent)
+        except SessionRefused as exc:
+            if not parent:
+                raise
+            notes.append(f"companion session not made, top-level instead: {exc}")
+            record["id"] = session_new(name, cwd, line, window)
+        write_session(folder, record)
+    except (OSError, ValueError, ActionError) as exc:
+        notes.append(f"{type(exc).__name__}: {exc}" if not str(exc) else str(exc))
+        log("no agterm session, running without: " + "; ".join(notes))
+        close_session(folder, record, notes.append)
+        return None
+    for note in notes:
+        log(note)
+    return record
+
+
+def task_close_wait(fdir, n, task_dir, log, tries=20):
+    """Close what the task left in agterm: companions of wrappers that are gone, then the task session once none of
+    its actions is alive (waits up to `tries` seconds for the last wrapper). Failures are logged, never raised."""
+    try:
+        for folder in action_folders(task_dir):
+            session = read_session(folder)
+            if not session or session.get("closed"):
+                continue
+            with state_lock(fdir):
+                busy = launcher_alive(folder)
+            if not busy:
+                close_session(folder, session, log)
+        for _ in range(tries):
+            with state_lock(fdir):
+                busy = alive(task_dir)
+            if not busy:
+                break
+            time.sleep(1)
+        close_task_session(task_dir, log)
+    except Exception as exc:  # noqa: BLE001  (the helper must end with a line in the log, never a traceback)
+        log(f"task session not closed: {type(exc).__name__}: {exc}")

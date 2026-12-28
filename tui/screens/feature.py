@@ -45,6 +45,7 @@ CHIPS = (("p", "review plan"), ("s", "specs"), ("S", "sync now"), ("a", "add tas
          ("f", "orchestrator session"), ("R", "release"), ("D", "dependencies"), ("x", "close task"), ("X", "close feature"),
          ("c", "cleanup"), ("L", "log"))
 CARD = ("issue", "orchestrator", "tasks", "cost", "phase", "cleanup", "updated")
+COORDINATOR_CLEANUP = "n/a (coordinator)"  # the coordinator feature has no cleanup status; flowy-state refuses it
 SHORT = 33  # below this height, or on a narrow terminal, the chips collapse to one hint line
 STAGES_COLS = 107  # the six bordered steps and their arrows; narrower, or short, the timeline is compact
 
@@ -100,6 +101,8 @@ def page_open(app, fdir: pathlib.Path) -> bool:
 
 def start_status_refresh(app, st: dict) -> None:
     """Run `cleanup --status` in a worker of the app, so it outlives the page; join the one that runs."""
+    if agterm.coordinator_feature(st):  # `cleanup --status` is refused there: nothing to read
+        return
     state = status_refresh(app, st["_dir"])
     if not state.running:
         state.running, state.again = True, False
@@ -238,7 +241,8 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
             self.query_one(box).set_class(flush, "-flush")
         sid = orchestrator_session(st)
         card = {"issue": f"{issue} [{DIM}]{esc(repo or '')}[/]" if issue else "-",
-                "orchestrator": session_cell(self.app, sid) + (f" [{DIM}]{esc(str(sid)[:8])}[/]" if sid else ""),
+                "orchestrator": self.coordinator_cell() if agterm.coordinator_feature(st)
+                else session_cell(self.app, sid) + (f" [{DIM}]{esc(str(sid)[:8])}[/]" if sid else ""),
                 "tasks": info["tasks"], "cost": info["cost"], "phase": esc(info["phase"]),
                 "cleanup": self.cleanup_cell(st, reason=True),
                 "updated": esc(info["updated"])}
@@ -350,6 +354,8 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
 
     def cleanup_cell(self, owner: dict, reason: bool = False) -> str:
         """The markup of the cleanup status of a task or the feature, `unknown` until it was refreshed."""
+        if agterm.coordinator_feature(self.st):
+            return f"[{DIM}]{COORDINATOR_CLEANUP}[/]"
         record = (owner.get("cleanup") if status_refresh(self.app, self.st["_dir"]).known else None) or {}
         status = record.get("status") or "unknown"
         color = {"blocked": RED, "pending": YELLOW, "done": GREEN}.get(status, DIM)
@@ -426,7 +432,19 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
     def action_view(self, name: str) -> None:
         self.view_file(self.st["_dir"] / name)
 
+    def coordinator_cell(self) -> str:
+        """Whether this coordinator feature's coordinator runs (it holds coordinator.lock)."""
+        if agterm.coordinator_running(self.st["_dir"]):
+            return f"[{GREEN}]coordinator running[/]"
+        return f"coordinator stopped [{DIM}](f starts it)[/]"
+
     def action_orchestrator(self) -> None:
+        if agterm.coordinator_feature(self.st):  # no orchestrator session: start the coordinator, detached
+            error = agterm.start_coordinator(self.st)
+            self.warn(f"coordinator not started: {error}" if error else "coordinator running", "error" if error
+                      else "information")
+            self.refresh_data()
+            return
         sid, what = orchestrator_session(self.st), f"feature {self.st['feature']}"
         self.jump_to(sid, f"{what} has no session yet",
                      f"{what}: session {str(sid)[:8]} is closed (resume from the feature's orchestrator)")
@@ -455,14 +473,14 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         self.app.push_screen(CloseDialog(self.st))
 
     def action_change_plan(self, mode: str) -> None:
-        if not agterm.has_agterm(self.st["_ws"]):
+        if not agterm.has_agterm(self.st["_ws"]) and not agterm.coordinator_feature(self.st):
             self.warn("needs agterm")
             return
         self.app.push_screen(ChangePlanDialog(self.st, mode))
 
     def action_retry(self) -> None:
         cur = self.current()
-        inside = agterm.has_agterm(self.st["_ws"])
+        inside = agterm.has_agterm(self.st["_ws"]) or agterm.coordinator_feature(self.st)
         if not cur or task_group(cur[1]) != "failed":
             self.warn("retry: only failed, blocked or stalled tasks" if inside else "needs agterm")
         elif not has_number(cur[0]):
@@ -519,13 +537,16 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
 
     def refresh_cleanup_status(self) -> None:
         """Run `cleanup --status` in a thread worker, then reload; a legacy row has no state.json to write."""
-        if not self.st.get("legacy"):
+        if not self.st.get("legacy") and not agterm.coordinator_feature(self.st):
             start_status_refresh(self.app, self.st)
 
     def action_view_log(self) -> None:
         self.view_file(self.st["_dir"] / "cleanup.log", "text")
 
     def action_cleanup(self) -> None:
+        if agterm.coordinator_feature(self.st):
+            self.warn(f"cleanup: {COORDINATOR_CLEANUP}")
+            return
         tasks = (self.st.get("tasks") or {}).values()
         settings = cleanup_settings(self.st["_dir"])
         if not flowy_cleanup.has_targets(settings):

@@ -1,0 +1,1105 @@
+"""A feature as a pure function (ADR 0057, docs/coordinator.md).
+
+step(state, input, now) -> (state', commands)
+
+No file, clock, network or process: `now` is an ISO time string given by the caller, the input and the state are
+plain decoded JSON, and neither is changed.
+
+One input, one call. `step` is the only owner of `coordinator.seen` and `coordinator.seq`: it adds the id and bumps
+the number once per input, and an input already in `seen` changes nothing and returns no commands (AC-2). `seen`
+is a list of ids; it cannot tell "the same id with another payload", so a replay is a no-op whatever its payload.
+
+Commands are stored in `coordinator.outbox` by `step` itself, in the same value as the state: the loop saves the
+state (one write) and then runs the outbox, so a crash between save and run loses nothing and a replay adds
+nothing. The returned list is the new commands of this call. `outbox_done` removes the commands that ran.
+
+What happens after a handled input, in this order: the needs of closed dependencies and the budget
+(`flowy_schedule.needs`), the starts that the rules of `flowy_schedule.plan` allow (the cap `coordinator.cap`, 2 when
+not set or bad; dependencies that are merged or released; the open plan approval; open start and retry requests in
+order; the budget `budget_usd` against `coordinator.cost`, for automatic picks only), a PR round that a stored PR
+observation still wants, and the timers (`coordinator.timers`: an `action-timeout` per open action, due = now +
+the action's timeout; a `wake` is consumed when it fires). `due_inputs` turns due timers into `timer` inputs (id `timer-<timer id>-<digits of its due time>`, so a re-added timer fires again).
+
+Errors. A rejected input raises ValueError (the loop moves it to inbox/rejected/): garbage, an unknown task, a
+request that is malformed or does not apply. A *task level* fault does not raise, it blocks that one task (AC-4):
+a stored flow that does not pass `flowy_flow.check` (`TaskError`), and any ValueError while a scheduled start or
+PR round of one task is applied. The task gets stage `blocked`, the reason as its note, a need `stop-<n>-a<attempt>`
+and a `notify`; its open actions are stopped, the flow is kept so that a retry continues; the other tasks go on
+and the input counts as handled. A scheduled start that fails also closes its request.
+
+Cost and budget: the loop must keep `coordinator.cost` (`{"total": usd}` or `{"error": why}`) up to date. When
+`budget_usd` is set and there is no readable cost, automatic starts stop and a `budget` need is raised (the rule of
+`flowy_schedule.budget_stop`); requests still start. Without `budget_usd` the cost is not looked at.
+
+Clocks and ids: `now` must be a naive ISO time (no offset); a time with an offset raises ValueError in `step`,
+`due_inputs` and `recover`, and a stored `due` that is not naive or not readable counts as due. Ids built from
+another id (`timer-<timer id>`, `recover-<action>`) are cut to `<prefix>-<32 hex of sha256>` when they would pass
+the 100 characters of ID_RE; the full id stays in the data.
+
+Recovery is `recovery` and `recover`: process facts in, decisions or commands and state changes out.
+
+Input types: result, answer, request (start-task, retry, add-task, revise-plan), pr-state, state-change and timer.
+A start-task request is recorded as `r<seq>` and started by the scheduler (it may wait: `waiting` says why); a
+start with `pr_round`, a start of a task that is not fresh and a retry of a flow that has not stopped are applied at
+once (they take no new slot or are rejected). The flow ids of a start the input did not name are `<input id>-s<n>`.
+
+`flowy_flow.decide` stays the only decider of a task flow. The flow of a task is stored as
+`state["tasks"][n]["flow"]`, with `config` (the flow config), `last` and, for a blocked or failed flow, `before`
+next to it, as `flowy-state flow-start` and `decide` store it today. An input that is stale or unexpected is not an
+error: it adds its id to `seen`, bumps `seq`, sets the feature `updated`, and records `flow.last.event` and
+`flow.last.refused` (an ignored answer also gets an `outcome` command).
+"""
+import hashlib
+import re
+from copy import deepcopy
+from datetime import datetime, timedelta
+
+import flowy_feature_pr_state
+import flowy_flow
+import flowy_schedule
+
+ID_RE = re.compile(r"[A-Za-z0-9._-]{1,100}")  # same as flowy_events.ID_RE
+VERSION = "coord-1"
+SEEN_MAX = 500
+MAX_TEXT = 2000  # same as flowy_events.MAX_TEXT
+TYPES = ("result", "answer", "request", "pr-state", "state-change", "timer")
+ENDED = ("done", "blocked", "failed")
+TASK_KEYS = ("stage", "title", "issue", "pr", "branch", "base", "session", "note", "worktree", "depends",
+             "run_in", "runner", "plan_hash", "flowy_version")
+TASK_STAGES = ("todo", "implementation", "ai-review", "pr-review", "testing", "release-ready", "merged",
+               "released", "failed", "blocked", "stalled", "closed")
+STOP_STAGES = ("blocked", "failed", "closed")  # a board stage that ends the running flow
+FEATURE_STAGES = ("todo", "planning", "decomposition", "in-progress", "release-ready", "released", "closed")
+PHASES = ("specs", "plan", "approved", "running", "waiting-review", "fixing", "merged", "synced", "done")
+FLOW_ONLY = ("config", "last", "before")
+TERMINAL = flowy_schedule.TERMINAL  # merged, released, closed
+PR_STATES = ("open", "merged", "closed")
+PR_CIS = ("pending", "passed", "failed", "none")
+TIMER_KINDS = ("action-timeout", "wake")
+NEED_KEYS = ("id", "text", "task", "options", "reply", "to", "poll", "kind")
+FEATURE_KEYS = ("branch", "pr", "pr_issues")
+REPO_RE = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
+REQUEST_ID_RE = re.compile(r"r[0-9]+")
+DEFAULT_CAP = 2
+
+
+def _reject(why):
+    raise ValueError(why)
+
+
+class TaskError(ValueError):
+    """A fault of one task's stored data: `step` blocks that task instead of rejecting the input."""
+
+    def __init__(self, n, why):
+        super().__init__(why)
+        self.task = n
+
+
+def _text(value):
+    return isinstance(value, str) and bool(value)
+
+
+def _flow_of(stored):
+    return {k: v for k, v in stored.items() if k not in FLOW_ONLY}
+
+
+def _active(task):
+    """The stored flow when it belongs to the task's attempt and the task is not closed, else None."""
+    flow = task.get("flow")
+    if isinstance(flow, dict) and flow.get("attempt") == task.get("attempt", 0) and task.get("stage") != "closed":
+        return flow
+    return None
+
+
+class _Run:
+    """One call: the copied state, the input, the commands so far."""
+
+    def __init__(self, state, inp, now):
+        self.state, self.inp, self.now = state, inp, now
+        self.commands = []
+        self.reply = None  # (ok, reason) of the outcome command, emitted last
+        self.value = None  # what the caller prints when the input is accepted (the id of a new request)
+
+    def eid(self, n):
+        """The id the flow events of task n get: the input id, or `<input id>-s<n>` for a task it did not name."""
+        return self.inp["id"] if str(self.inp.get("task")) == str(n) else f"{self.inp['id']}-s{n}"
+
+    def command(self, type_, task, **fields):
+        self.commands.append(dict(id=f"{self.inp['id']}.c{len(self.commands)}", type=type_, task=task, **fields))
+
+    def outcome(self, ok, reason=None):
+        self.reply = (ok, reason)
+
+    def task(self, n):
+        task = (self.state.get("tasks") or {}).get(n)
+        if not isinstance(task, dict):
+            _reject(f"task {n} is not registered")
+        return task
+
+    def need(self, n, need):
+        self.state["needs"] = [x for x in self.state.get("needs") or [] if x.get("id") != need["id"]] + [need]
+        self.command("notify", n, need=need)
+
+    def drop_needs(self, keep):
+        self.state["needs"] = [x for x in self.state.get("needs") or [] if keep(x.get("id", ""))]
+
+    def commit(self, n, task, old, new, actions, skip=None):
+        """Store the new flow, and derive stage, stops, launches and needs from the change."""
+        old = old or {}
+        kept = {a["id"] for a in new["open"]}
+        for a in old.get("open", []):
+            if a["id"] != skip and a["id"] not in kept:
+                self.command("stop", n, action=a["id"])
+        task.update(flow=new, updated=self.now)
+        attempt = task.get("attempt", 0)
+        for a in actions:
+            fields = {k: v for k, v in a.items() if k not in ("id", "status")}
+            self.commands.append(dict(id=a["id"], type="launch", task=n, attempt=attempt, action=a["id"], **fields))
+        if new.get("pr"):
+            task["pr"] = new["pr"]
+        step = new["step"]
+        task["stage"] = {"done": "pr-review", "blocked": "blocked", "failed": "failed"}.get(step, "implementation")
+        old_wait = _waiting(old)
+        new_wait = _waiting(new)
+        if old_wait and old_wait != new_wait:
+            self.drop_needs(lambda i: i != old_wait)
+        if new_wait and new_wait != old_wait:
+            text = (self.inp.get("data") or {}).get("data", {}).get("text") if self.inp["type"] == "result" else None
+            kind = new["continuation"].get("kind")
+            self.need(n, {"id": new_wait, "text": text if _text(text) else f"{new.get('question')} on {kind}",
+                          "task": n, "since": self.now, "kind": "question", "reply": "board"})
+        if step in ("blocked", "failed"):
+            if self.inp["type"] != "state-change" and (old.get("step") != step or old.get("reason") != new.get("reason")):
+                self.need(n, {"id": f"stop-{n}-a{attempt}", "task": n, "since": self.now,
+                              "text": f"task {n} {step}: {new.get('reason', 'stopped')}"})
+        else:
+            self.drop_needs(lambda i: not i.startswith(f"stop-{n}-"))
+
+
+def _waiting(flow):
+    cont = flow.get("continuation")
+    return cont["id"] if flow.get("step") == "waiting" and isinstance(cont, dict) else None
+
+
+def _decide(run, n, task, event):
+    """Apply one flow event to the stored flow of the task, as `flowy-state decide` does."""
+    stored = task["flow"]
+    flow, config = _flow_of(stored), stored.get("config")
+    try:
+        flowy_flow.check(flow, config)
+    except ValueError as exc:
+        raise TaskError(n, f"stored flow of task {n}: {exc}") from None
+    try:
+        new, actions = flowy_flow.decide(flow, event, config)
+    except (ValueError, RecursionError):
+        new, actions = dict(flow, step="blocked", reason="invalid event data", open=[]), []
+    new["config"] = config
+    if new["step"] in ("blocked", "failed"):
+        new["before"] = flow
+    new["last"] = {"event": event["id"], "step": new["step"], "actions": [a["id"] for a in actions]}
+    run.commit(n, task, stored, new, actions, skip=event["action"])
+
+
+def _flow_event(run, n, typ, action, data):
+    return {"v": "1.1", "id": run.eid(n), "feature": run.state.get("feature") or run.inp.get("feature"),
+            "task": n, "attempt": run.task(n).get("attempt", 0), "type": typ,
+            "producer": {"role": "coordinator"}, "ts": run.now, "action": action, "data": data}
+
+
+def _ignore(run, n, task, why, reply=False):
+    """Leave the flow as it is; record `flow.last.event` and `flow.last.refused`, and with `reply` an outcome."""
+    flow = task.get("flow")
+    if isinstance(flow, dict):
+        flow["last"] = dict(flow.get("last") or {}, event=run.inp["id"], refused=why)
+    if reply:
+        run.outcome(False, why)
+
+
+def _on_result(run):
+    n, inp = run.inp["task"], run.inp
+    task = run.task(n)
+    data = inp["data"]
+    if not (_text(data.get("action")) and _text(data.get("type")) and isinstance(data.get("data", {}), dict)):
+        _reject("result needs data.action, data.type and data.data")
+    if inp.get("attempt") != task.get("attempt", 0) or _active(task) is None:
+        return _ignore(run, n, task, "the flow is not active for this attempt")
+    if not any(a.get("id") == data["action"] for a in task["flow"].get("open", [])):
+        return _ignore(run, n, task, "the action is not open")
+    _decide(run, n, task, _flow_event(run, n, data["type"], data["action"], data.get("data", {})))
+
+
+def _on_answer(run):
+    n, inp = run.inp["task"], run.inp
+    task = run.task(n)
+    data = inp["data"]
+    if not (_text(data.get("action")) and isinstance(data.get("text"), str)):
+        _reject("answer needs data.action and data.text")
+    if inp.get("attempt") != task.get("attempt", 0) or _active(task) is None:
+        return _ignore(run, n, task, "the flow is not active for this attempt", reply=True)
+    if _waiting(task["flow"]) != data["action"]:
+        return _ignore(run, n, task, "no answer is expected", reply=True)
+    _decide(run, n, task, _flow_event(run, n, "answered", data["action"], {"answer": data["text"]}))
+    run.outcome(True)
+
+
+def _config_for(run, payload):
+    config = payload.get("config", (run.state.get("coordinator") or {}).get("config"))
+    if not isinstance(config, dict):
+        _reject("no flow config: give payload.config or coordinator.config")
+    return config
+
+
+def _start(run, n, task, payload):
+    stored = task.get("flow")
+    follows_up = payload.get("pr_round") is not None and isinstance(stored, dict) and stored.get("step") == "done"
+    if _active(task) is not None and not follows_up:
+        _reject(f"task {n} already has an active flow")
+    old = task.get("attempt", 0)
+    flow = {"feature": run.state.get("feature"), "task": n, "attempt": old + 1, "step": "start", "open": [],
+            "count": 0}
+    if payload.get("pr_round") is not None:  # a new attempt of a finished flow, beginning with pr-fix (ADR 0041)
+        rnd = payload["pr_round"]
+        if not (isinstance(stored, dict) and stored.get("step") == "done" and stored.get("pr")):
+            _reject(f"the flow of task {n} is not done with a pull request")
+        if not (isinstance(rnd, dict) and type(rnd.get("round")) is int and isinstance(rnd.get("only", []), list)):
+            _reject("pr_round needs round and only")
+        config = stored.get("config")
+        flow.update(pr=stored["pr"], reviewed=True, pr_round={"round": rnd["round"], "only": rnd.get("only", [])})
+        event = _flow_event(run, n, "pr-round", "pr-round",
+                            {"round": rnd["round"], "only": rnd.get("only", []),
+                             "escalate": bool(rnd.get("escalate", False))})
+    else:
+        config = _config_for(run, payload)
+        event = _flow_event(run, n, "claim-next", "claim-next", {})
+    event["attempt"] = old + 1
+    try:
+        flowy_flow.check(flow, config)
+        new, actions = flowy_flow.decide(flow, event, config)
+    except ValueError as exc:
+        _reject(f"task {n}: {exc}")
+    new["config"] = config
+    new["last"] = {"event": event["id"], "step": new["step"], "actions": [a["id"] for a in actions]}
+    task["attempt"] = old + 1
+    run.commit(n, task, None, new, actions)
+    run.drop_needs(lambda i: not i.startswith(f"stop-{n}-"))
+
+
+def _retry(run, n, task):
+    stored = _active(task)
+    if stored is None:
+        _reject(f"task {n} has no active flow")
+    flow, config = _flow_of(stored), stored.get("config")
+    attempt = task.get("attempt", 0) + 1
+    try:
+        flowy_flow.check(flow, config)
+        new, actions = flowy_flow.resume(flow, stored.get("before"), attempt, run.eid(n), config)
+        flowy_flow.check(new, config)
+    except ValueError as exc:
+        _reject(f"task {n}: {exc}")
+    new["config"] = config
+    new["last"] = {"event": run.eid(n), "step": new["step"], "actions": [a["id"] for a in actions]}
+    task["attempt"] = attempt
+    run.commit(n, task, stored, new, actions)
+
+
+def _record(run, kind, payload):
+    rid = f"r{(run.state.get('coordinator') or {}).get('seq', 0) + 1}"
+    run.state.setdefault("requests", []).append(
+        {"id": rid, "kind": kind, "payload": payload, "status": "open", "since": run.now})
+    run.value = rid
+
+
+def _check_add_task(run, payload):
+    for key in ("title", "what"):
+        if not (isinstance(payload.get(key), str) and payload[key].strip()):
+            _reject(f"add-task: {key} must be a non-empty string")
+    deps = payload.get("depends_on")
+    tasks = run.state.get("tasks") or {}
+    if not (isinstance(deps, list) and all(type(d) is int and str(d) in tasks for d in deps)
+            and len(set(deps)) == len(deps)):
+        _reject("add-task: depends_on must be a list of existing task numbers without duplicates")
+
+
+def _check_start(run, n, payload):
+    """The request is valid now, so that a scheduled start later has no reason to refuse it."""
+    config = _config_for(run, payload)
+    try:
+        flowy_flow.check({"feature": run.state.get("feature"), "task": n, "attempt": 1, "step": "start",
+                          "open": [], "count": 0}, config)
+    except ValueError as exc:
+        _reject(f"task {n}: {exc}")
+
+
+def _on_request(run):
+    data = run.inp["data"]
+    kind, payload = data.get("kind"), data.get("payload")
+    if not isinstance(payload, dict):
+        _reject("request needs data.payload")
+    if kind in ("add-task", "revise-plan"):  # for the orchestrator to act on: recorded, left open
+        if kind == "add-task":
+            _check_add_task(run, payload)
+        elif not (isinstance(payload.get("text"), str) and payload["text"].strip()):
+            _reject("revise-plan: text must be a non-empty string")
+        _record(run, kind, payload)
+        return run.outcome(True)
+    if kind not in ("start-task", "retry"):
+        _reject(f"request kind {kind!r} is not known")
+    n = str(payload.get("task"))
+    task = run.task(n)
+    run.inp["task"] = n
+    if kind == "retry":
+        if flowy_schedule.stopped(task):  # it takes a slot again: the scheduler continues it
+            _record(run, kind, payload)
+        else:
+            _retry(run, n, task)
+    elif payload.get("pr_round") is None and task.get("stage") == "todo" and not task.get("attempt"):
+        _check_start(run, n, payload)
+        _record(run, kind, payload)
+    else:  # a PR round takes no new slot; the others are refused by _start
+        _start(run, n, task, payload)
+    run.outcome(True)
+
+
+def _stop_flow(run, n, task, stage, reason=None):
+    """The board (or a fault) ended the task: stop what runs, keep the flow so that a retry continues from it."""
+    stored = task.get("flow")
+    if isinstance(stored, dict) and stored.get("step") not in ENDED and _active(task) is not None:
+        flow = _flow_of(stored)
+        new = dict(flow, step="blocked", reason=reason or f"stage set to {stage}", open=[])
+        new.update(config=stored.get("config"), before=flow,
+                   last={"event": run.inp["id"], "step": "blocked", "actions": []})
+        run.commit(n, task, stored, new, [])
+    elif isinstance(stored, dict):
+        for a in stored.get("open", []):
+            run.command("stop", n, action=a["id"])
+
+
+def _dep_list(value):
+    """A list of task numbers (ints or digit strings) as ints, or None when `value` is not one."""
+    if not isinstance(value, list):
+        return None
+    out = []
+    for d in value:
+        if (type(d) is int and d >= 0) or (isinstance(d, str) and d.isdigit()):
+            out.append(int(d))
+        else:
+            return None
+    return out
+
+
+def _check_task_values(values):
+    """Check the value of every key; returns the values with `depends` as a list of ints."""
+    values = dict(values)
+    for key, value in values.items():
+        if key == "stage" and value not in TASK_STAGES:
+            _reject(f"unknown task stage {value!r}")
+        elif key in ("issue", "pr") and value != "" and not (type(value) is int and value > 0):
+            _reject(f"{key} must be a whole number from 1 up")
+        elif key == "depends":
+            if _dep_list(value) is None:
+                _reject("depends must be a list of task numbers")
+            values[key] = _dep_list(value)
+        elif key == "runner" and value not in ("model", "tick"):
+            _reject("runner must be model or tick")
+        elif key == "run_in" and value not in ("worktree", "checkout"):
+            _reject("run_in must be worktree or checkout")
+        elif key not in ("stage", "issue", "pr", "depends", "runner", "run_in") and not (
+                isinstance(value, str) and len(value) <= MAX_TEXT and "\n" not in value and "\r" not in value):
+            _reject(f"{key} must be one line of text of at most {MAX_TEXT} characters")
+    return values
+
+
+def _task_set(run, n, task, values):
+    if not (isinstance(values, dict) and values and set(values) <= set(TASK_KEYS)):
+        _reject(f"task set needs keys of {', '.join(TASK_KEYS)}")
+    values = _check_task_values(values)
+    if values.get("stage") in STOP_STAGES:
+        _stop_flow(run, n, task, values["stage"])
+    for key in ("issue", "pr"):  # "" clears them
+        if values.get(key) == "":
+            del values[key]
+            task.pop(key, None)
+    task.update(values, updated=run.now)
+
+
+def _find_need(run, nid):
+    return next((x for x in run.state.get("needs") or [] if x.get("id") == nid), None)
+
+
+def _op_task(run, data):
+    n = str(data.get("task"))
+    tasks = run.state.setdefault("tasks", {})
+    if n not in tasks:  # `flowy-state task <new n> ...` registers the task, as it does today
+        if not re.fullmatch(r"[0-9]{1,9}", n):
+            _reject(f"task {n!r} is not a task number")
+        tasks[n] = {"stage": "todo", "created": run.now}
+    task = run.task(n)
+    run.inp["task"] = n
+    _task_set(run, n, task, data.get("set"))
+
+
+def _op_stage(run, data):
+    if data.get("stage") not in FEATURE_STAGES:
+        _reject(f"unknown feature stage {data.get('stage')!r}")
+    run.state["stage"] = data["stage"]
+
+
+def _op_phase(run, data):
+    if data.get("phase") not in PHASES:
+        _reject(f"unknown phase {data.get('phase')!r}")
+    run.state["phase"] = data["phase"]
+
+
+def _op_need(run, data):
+    need = data.get("need")
+    if not (isinstance(need, dict) and set(need) <= set(NEED_KEYS) and isinstance(need.get("id"), str)
+            and ID_RE.fullmatch(need["id"]) and _text(need.get("text"))):
+        _reject("need needs an id and a text, and only keys of " + ", ".join(NEED_KEYS))
+    if need.get("kind", "question") not in ("question", "plan-review") or need.get("reply", "board") != "board":
+        _reject("need kind is question or plan-review, reply is board")
+    need = dict({"task": None}, **need, since=run.now)
+    run.need(need["task"], need)
+
+
+def _op_answer(run, data):
+    nid, delivery = data.get("id"), data.get("delivery")
+    if not _text(nid):
+        _reject("answer needs an id")
+    if delivery is None and not _text(data.get("text")):
+        _reject("answer needs text, or a delivery")
+    if delivery not in (None, "sent", "failed") or (delivery == "failed" and not _text(data.get("reason"))):
+        _reject("delivery is sent, or failed with a reason")
+    need = _find_need(run, nid)
+    if need is None:
+        return run.outcome(False, f"no need {nid}")
+    if delivery == "sent":
+        need["delivery"] = "sent"
+        need.pop("delivery_error", None)
+    elif delivery == "failed":
+        need.update(delivery="failed", delivery_error=" ".join(data["reason"].split()))
+    elif need.get("poll") is True and "answer" in need:  # a polled need keeps its first answer
+        return run.outcome(False, f"need {nid} is already answered")
+    else:
+        need.update(answer=" ".join(data["text"].split()), answered=run.now)
+        need.pop("delivery", None)
+        need.pop("delivery_error", None)
+
+
+def _op_done(run, data):
+    if not _text(data.get("id")):
+        _reject("done needs an id")
+    run.drop_needs(lambda i: i != data["id"])
+
+
+def _op_request_done(run, data):
+    rid = data.get("rid")
+    if not (isinstance(rid, str) and REQUEST_ID_RE.fullmatch(rid)):
+        _reject("request-done needs rid r<k>")
+    request = next((r for r in run.state.get("requests") or [] if r.get("id") == rid), None)
+    if request is None:
+        return run.outcome(False, f"no request {rid}")
+    request["status"] = "done"
+
+
+def _op_release(run, data):
+    tasks = run.state.get("tasks") or {}
+    stages = {n: t.get("stage") or "todo" for n, t in tasks.items()}
+    if run.state.get("stage") == "closed":
+        return run.outcome(False, "feature is closed")
+    if all(s == "closed" for s in stages.values()):
+        return run.outcome(False, "nothing to release")
+    for n in _numbers(tasks):
+        if stages[n] not in TERMINAL:
+            return run.outcome(False, f"not release-ready: task {n} is {stages[n]}")
+    for n, task in tasks.items():
+        if stages[n] == "merged":
+            task.update(stage="released", updated=run.now)
+    run.state["stage"] = "released"
+
+
+def _feature_pr_wanted(state):
+    """The feature PR has work to do. A state the rule cannot read (a task issue that is not a number) is no work."""
+    try:
+        return bool(flowy_feature_pr_state.needs_run(state))
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+def _feature_pr(run, n=None):
+    """The feature PR opens or changes: a background command. The helper checks again, so a repeat is harmless."""
+    if _feature_pr_wanted(run.state):
+        run.command("feature-pr", n if n is not None else _feature_pr_task(run.state))
+
+
+def _feature_pr_task(state):
+    tasks = state.get("tasks") or {}
+    shipped = [n for n in _numbers(tasks) if isinstance(tasks[n], dict) and tasks[n].get("stage") in ("merged", "released")]
+    return (shipped or _numbers(tasks) or [""])[0]
+
+
+def _pollable(task):
+    """A task whose pull request can still change: it has one and has not ended."""
+    return bool(task.get("pr")) and task.get("stage") not in TERMINAL
+
+
+def _op_sync(run, data):
+    """The merged pull requests come back as `pr-state` inputs: poll the ones that are still open."""
+    for n in _numbers(run.state.get("tasks") or {}):
+        task = run.task(n)
+        if _pollable(task):
+            run.command("poll-pr", n, pr=task["pr"])
+    _feature_pr(run)  # a failed or timed out update is tried again
+
+
+def _op_feature(run, data):
+    values = data.get("set")
+    if not (isinstance(values, dict) and values and set(values) <= set(FEATURE_KEYS)):
+        _reject(f"feature set needs keys of {', '.join(FEATURE_KEYS)}")
+    if values.get("branch", "") != "" and not _text(values["branch"]):
+        _reject("branch must be text")
+    if values.get("pr", "") != "" and not (type(values["pr"]) is int and values["pr"] > 0):
+        _reject("pr must be a number")
+    if values.get("pr_issues", "") != "" and not (isinstance(values["pr_issues"], str)
+                                                  and re.fullmatch(r"[0-9]+(,[0-9]+)*", values["pr_issues"])):
+        _reject("pr_issues must be numbers joined by commas")
+    if run.state.get("stage") == "closed":
+        return run.outcome(False, "feature is closed")
+    state = run.state
+    if "pr" in values and "pr_issues" not in values and state.get("pr") != values["pr"]:
+        state.pop("pr_issues", None)  # it belongs to the previous PR
+    for key, value in values.items():
+        if value == "":
+            state.pop(key, None)
+        else:
+            state[key] = value
+
+
+def _op_link(run, data):
+    issue, repo, force = data.get("issue"), data.get("repo"), data.get("force", False)
+    if (issue is None and repo is None) or type(force) is not bool:
+        _reject("link needs an issue or a repo, and force is true or false")
+    if issue is not None and not (type(issue) is int and issue > 0):
+        _reject("issue must be a number")
+    if repo is not None and not (isinstance(repo, str) and REPO_RE.fullmatch(repo)):
+        _reject("repo must look like owner/name")
+    state = run.state
+    if issue is not None and state.get("issue") not in (None, issue) and not force:
+        return run.outcome(False, f"issue already linked to {state['issue']}; use force to change")
+    if repo is not None and state.get("github_repo") not in (None, repo) and not force:
+        return run.outcome(False, f"github_repo already {state['github_repo']}; use force to change")
+    if issue is not None:
+        state["issue"] = issue
+    if repo is not None:
+        state["github_repo"] = repo
+
+
+def _op_orchestrator(run, data):
+    if not _text(data.get("session")) or data.get("pane") is not None and not _text(data.get("pane")):
+        _reject("orchestrator needs a session, and a pane that is text when given")
+    run.state["orchestrator"] = {"session": data["session"], "pane": data.get("pane")}
+    run.state["orchestrator_since"] = run.now
+
+
+OPS = {"task": _op_task, "stage": _op_stage, "phase": _op_phase, "need": _op_need, "answer": _op_answer,
+       "done": _op_done, "request-done": _op_request_done, "release": _op_release, "sync": _op_sync,
+       "feature": _op_feature, "link": _op_link, "orchestrator": _op_orchestrator}
+
+
+def _on_state_change(run):
+    data = run.inp["data"]
+    op = OPS.get(data.get("op"))
+    if op is None:
+        _reject(f"state-change op {data.get('op')!r} is not known")
+    op(run, data)
+    if run.reply is None:
+        run.outcome(True)
+
+
+def _numbers(tasks):
+    """Task keys in number order, the ones that are not whole numbers after them."""
+    return sorted(tasks, key=lambda k: (not str(k).isdigit(), int(k) if str(k).isdigit() else 0, str(k)))
+
+
+def _parse(now):
+    try:
+        moment = datetime.fromisoformat(now)
+    except (TypeError, ValueError):
+        _reject(f"{now!r} is not an ISO time")
+    if moment.tzinfo is not None:
+        _reject(f"{now!r} has a time zone offset: times are naive")
+    return moment
+
+
+def _short(prefix, text):
+    """`prefix + text`, or a hash of the text when that passes the id length."""
+    full = prefix + text
+    return full if len(full) <= 100 else prefix + hashlib.sha256(text.encode()).hexdigest()[:32]
+
+
+def _stamp(moment):
+    return moment.isoformat(timespec="seconds") if moment.microsecond == 0 else moment.isoformat()
+
+
+def _end_flow(run, n, task):
+    """The pull request is gone (merged or closed): stop what runs and close the flow."""
+    stored = task.get("flow")
+    if isinstance(stored, dict):
+        for a in stored.get("open", []):
+            run.command("stop", n, action=a["id"])
+        if stored.get("step") not in ENDED:
+            stored.update(step="done", open=[])
+            stored["last"] = dict(stored.get("last") or {}, event=run.inp["id"], step="done", actions=[])
+    run.drop_needs(lambda i: not i.startswith(f"stop-{n}-"))
+
+
+def _on_pr_state(run):
+    inp, data = run.inp, run.inp["data"]
+    if not _text(inp.get("task")):
+        _reject("pr-state needs a task")
+    if not (type(data.get("pr")) is int and data["pr"] > 0 and data.get("state") in PR_STATES
+            and _text(data.get("head")) and data.get("ci") in PR_CIS
+            and type(data.get("unresolved")) is int and data["unresolved"] >= 0):
+        _reject("pr-state needs pr, state, head, ci and unresolved")
+    if "attempt" in inp and not (type(inp["attempt"]) is int and inp["attempt"] >= 0):
+        _reject("attempt must be 0 or more")
+    n = inp["task"]
+    task = run.task(n)
+    obs = {k: data[k] for k in ("head", "state", "ci", "unresolved")}
+    if (task.get("pr") != data["pr"] or task.get("stage") in TERMINAL or task.get("pr_state") == obs
+            or inp.get("attempt", task.get("attempt", 0)) != task.get("attempt", 0)):
+        return  # another PR, a task that ended, an attempt that is not the task's, or nothing new
+    task.update(pr_state=obs, updated=run.now, pr_open=False)
+    if obs["state"] == "merged":
+        _end_flow(run, n, task)
+        task["stage"] = "merged"
+        _feature_pr(run, n)
+    elif obs["state"] == "closed":  # the note that `flowy-state sync` writes and the scheduler refuses
+        _end_flow(run, n, task)
+        task.update(stage="failed", note=f"PR #{data['pr']} closed unmerged")
+    else:  # a round is wanted: it starts now, or when the flow is done
+        task["pr_open"] = obs["ci"] == "failed" or obs["unresolved"] > 0
+
+
+def _on_timer(run):
+    data = run.inp["data"]
+    tid, kind = data.get("timer"), data.get("kind")
+    if not (_text(tid) and kind in TIMER_KINDS):
+        _reject("timer needs data.timer and a data.kind of " + " or ".join(TIMER_KINDS))
+    coord = run.state.setdefault("coordinator", {})
+    timer = next((t for t in coord.get("timers") or [] if t.get("id") == tid and t.get("kind") == kind), None)
+    if timer is None:  # it fired already, or its action closed and took it away
+        return
+    coord["timers"] = [t for t in coord["timers"] if t is not timer]
+    task = (run.state.get("tasks") or {}).get(str(timer.get("task")))
+    if kind == "wake" or not isinstance(task, dict) or _active(task) is None:
+        return  # a wake only lets the scheduler run
+    action, n = timer.get("action"), str(timer["task"])
+    if any(a.get("id") == action for a in task["flow"].get("open", [])):
+        run.command("stop", n, action=action)
+        _decide(run, n, task, _flow_event(run, n, "agent-exited", action, {"timeout": True}))
+
+
+# --- the feature level: errors of one task, the rules of flowy_schedule, PR rounds, timers
+
+def _block(run, n, why):
+    """A fault of one task: it blocks, the others go on."""
+    why = " ".join(str(why).split())[:500]
+    task = run.task(n)
+    stored = task.get("flow")
+    if isinstance(stored, dict) and stored.get("step") not in ENDED and _active(task) is not None:
+        _stop_flow(run, n, task, "blocked", why)
+    task.update(stage="blocked", note=why, updated=run.now)
+    nid = f"stop-{n}-a{task.get('attempt', 0)}"
+    if _find_need(run, nid) is None:
+        run.need(n, {"id": nid, "task": n, "since": run.now, "text": f"task {n} blocked: {why}"})
+    if run.inp["type"] in ("request", "answer", "state-change") and str(run.inp.get("task")) == str(n):
+        run.outcome(False, why)  # only the task the input names; another task's block is told by its own need
+
+
+def _guarded(run, n, work):
+    """Run `work`; on a ValueError undo what it did and block task n."""
+    saved, count = deepcopy(run.state), len(run.commands)
+    try:
+        work()
+    except ValueError as exc:
+        run.state.clear()
+        run.state.update(saved)
+        del run.commands[count:]
+        _block(run, n, exc)
+
+
+def _cap(state):
+    """`coordinator.cap`: a whole number from 1 up, DEFAULT_CAP when not set, 1 when it is bad (the safe cap)."""
+    value = (state.get("coordinator") or {}).get("cap")
+    if value is None:
+        return DEFAULT_CAP
+    return value if type(value) is int and value >= 1 else 1
+
+
+def _cost(state):
+    cost = (state.get("coordinator") or {}).get("cost")
+    ok = isinstance(cost, dict) and ("error" in cost or type(cost.get("total")) in (int, float))
+    return cost if ok else None
+
+
+def _budget(state):
+    value = state.get("budget_usd")
+    return value if type(value) in (int, float) else None
+
+
+def _view(state):
+    """The state as `flowy_schedule` reads it: every task of the feature is the coordinator's (runner tick)."""
+    tasks = {k: dict(t, runner="tick") for k, t in (state.get("tasks") or {}).items() if isinstance(t, dict)}
+    requests = []
+    for r in state.get("requests") or []:
+        payload = dict(r.get("payload") or {})
+        if str(payload.get("task")).isdigit():
+            payload["task"] = int(payload["task"])
+        requests.append(dict(r, payload=payload))
+    return dict(state, tasks=tasks, requests=requests)
+
+
+def _deps(tasks):
+    """{n: [dependencies]}; a stored value that is not a list of numbers counts as none (`_block_bad_deps` blocks)."""
+    return {int(k): _dep_list(t.get("depends") if t.get("depends") is not None else []) or []
+            for k, t in tasks.items() if str(k).isdigit() and isinstance(t, dict)}
+
+
+def _block_bad_deps(run):
+    for n in _numbers(run.state.get("tasks") or {}):
+        task = run.task(n)
+        if (_dep_list(task["depends"] if task.get("depends") is not None else []) is None
+                and task.get("stage") not in TERMINAL + ("blocked", "failed")):
+            _block(run, n, "depends is not a list of task numbers")
+
+
+def _apply_needs(run):
+    state = run.state
+    view = _view(state)
+    for item in flowy_schedule.needs(view, _deps(view["tasks"]), "tick", _cost(state)):
+        nid, do = item["id"], item["do"]
+        if do in ("raise", "again"):
+            task = str(item["task"]) if item.get("task") is not None else None
+            run.need(task, {"id": nid, "text": item["text"], "task": task, "options": item["options"],
+                            "since": run.now, "reply": "board"})
+        elif do == "close":
+            run.drop_needs(lambda i, nid=nid: i != nid)
+        elif item["act"] == "drop":
+            run.task(str(item["task"]))["depends"] = item["depends"]
+            run.drop_needs(lambda i, nid=nid: i != nid)
+        elif item["act"] == "close":
+            n = str(item["task"])
+            _task_set(run, n, run.task(n), {"stage": "closed"})
+            run.drop_needs(lambda i, nid=nid: i != nid)
+        else:  # budget
+            if item["budget"] == "none":
+                state.pop("budget_usd", None)
+            else:
+                state["budget_usd"] = float(item["budget"])
+            run.drop_needs(lambda i, nid=nid: i != nid)
+
+
+def _request(run, rid):
+    return next(r for r in run.state["requests"] if r["id"] == rid)
+
+
+def _schedule(run):
+    state = run.state
+    view = _view(state)
+    tasks = view["tasks"]
+    order = sorted(int(k) for k in tasks if flowy_schedule.canonical(k))
+    auto = flowy_schedule.budget_stop(_budget(state), _cost(state)) is None
+    plan = flowy_schedule.plan(view, order, _deps(tasks), "tick", _cap(state), [], auto)
+    for rid in plan["close"]:
+        _request(run, rid)["status"] = "done"
+    for refused in plan["refuse"]:
+        _request(run, refused["request"]).update(status="done", refused=refused["reason"])
+    for rid, why in plan["waiting"].items():
+        _request(run, rid)["waiting"] = why
+    for pick in plan["picks"]:
+        n, rid = str(pick["task"]), pick["request"]
+
+        def start(n=n, rid=rid, mode=pick["mode"]):
+            task = run.task(n)
+            payload = _request(run, rid)["payload"] if rid else {}
+            (_start if mode == "start" else _retry_pick)(run, n, task, payload)
+            if rid:
+                _request(run, rid).update(status="done")
+                _request(run, rid).pop("waiting", None)
+        _guarded(run, n, start)
+        if rid and _request(run, rid)["status"] != "done":  # the start failed: do not try again
+            _request(run, rid).update(status="done", refused=run.task(n).get("note"))
+
+
+def _retry_pick(run, n, task, payload):
+    _retry(run, n, task)
+
+
+def _pr_rounds(run):
+    """A stored PR observation that wants a round starts it as soon as the flow is done."""
+    for n in _numbers(run.state.get("tasks") or {}):
+        task = run.task(n)
+        if not task.get("pr_open"):
+            continue
+        stored = _active(task)
+        if task.get("stage") in TERMINAL + ("failed",) or task.get("stage") == "blocked":
+            task["pr_open"] = False
+        elif stored is not None and stored.get("step") == "done" and stored.get("pr"):
+            rnd = (stored.get("pr_round") or {}).get("round", 0) + 1
+
+            def start(n=n, task=task, rnd=rnd):
+                task["pr_open"] = False
+                _start(run, n, task, {"pr_round": {"round": rnd, "only": []}})
+            _guarded(run, n, start)
+
+
+def _sync_timers(run):
+    coord = run.state.setdefault("coordinator", {})
+    want = {}
+    for n in _numbers(run.state.get("tasks") or {}):
+        flow = _active(run.task(n))
+        for a in (flow or {}).get("open", []):
+            if isinstance(a, dict) and _text(a.get("id")) and type(a.get("timeout")) is int and a["timeout"] > 0:
+                want[f"to-{a['id']}"] = (n, a)
+    timers = [t for t in coord.get("timers") or [] if t.get("kind") != "action-timeout" or t.get("id") in want]
+    have = {t.get("id") for t in timers}
+    due = _parse(run.now)
+    for tid, (n, a) in want.items():
+        if tid not in have:
+            timers.append({"id": tid, "due": _stamp(due + timedelta(seconds=a["timeout"])),
+                           "kind": "action-timeout", "task": n, "action": a["id"]})
+    coord["timers"] = timers
+
+
+def due_inputs(state, now):
+    """The `timer` inputs of the timers that are due at `now` (the loop writes them into the inbox)."""
+    moment, out = _parse(now), []
+    for t in (state.get("coordinator") or {}).get("timers") or []:
+        try:
+            late = _parse(t["due"]) <= moment
+        except (KeyError, ValueError):
+            late = True  # a due that cannot be read must still fire, to be consumed
+        if late:
+            # the due time is in the id: a timer that is re-added for an action that stays open fires again
+            stamp = re.sub(r"[^0-9]", "", str(t.get("due"))) or "x"
+            out.append({"v": VERSION, "id": _short("timer-", f"{t['id']}-{stamp}"), "type": "timer", "feature": state.get("feature"),
+                        "task": str(t.get("task")), "ts": now, "data": {"timer": t["id"], "kind": t["kind"]}})
+    return out
+
+
+def _outbox_add(state, commands):
+    coord = state.setdefault("coordinator", {})
+    box = list(coord.get("outbox") or [])
+    have = {c["id"] for c in box}
+    coord["outbox"] = box + [c for c in commands if c["id"] not in have and not have.add(c["id"])]
+
+
+def outbox_done(state, ids):
+    """The state with the commands that ran taken out of the outbox."""
+    new = deepcopy(state)
+    coord = new.setdefault("coordinator", {})
+    coord["outbox"] = [c for c in coord.get("outbox") or [] if c["id"] not in set(ids)]
+    return new
+
+
+# --- recovery: process facts in, decisions out
+
+FACT_FLAGS = ("claim", "alive", "unproven", "pending", "capped", "recorded")
+
+
+def _check_facts(facts):
+    if not isinstance(facts, dict):
+        _reject("facts is not an object")
+    for aid, f in facts.items():
+        if not isinstance(f, dict):
+            _reject(f"facts of {aid}: not an object")
+        for key in FACT_FLAGS:
+            if key in f and type(f[key]) is not bool:
+                _reject(f"facts of {aid}: {key} is not true or false")
+        if "age" in f and type(f["age"]) not in (int, float):
+            _reject(f"facts of {aid}: age is not a number")
+        if f.get("code") is not None and type(f["code"]) is not int:
+            _reject(f"facts of {aid}: code is not a whole number or null")
+        if f.get("refused") is not None and not _text(f["refused"]):
+            _reject(f"facts of {aid}: refused is not text or null")
+        result = f.get("result")
+        if result is not None and not (isinstance(result, dict) and _text(result.get("type"))
+                                       and isinstance(result.get("data", {}), dict)):
+            _reject(f"facts of {aid}: result needs a type and an object as data")
+
+
+def recovery(state, facts):
+    """What to do with each open action, from what the loop found out about its process.
+
+    `facts[action id]` is {claim, alive, unproven, pending, capped, recorded: bool; result: {type, data} or None;
+    refused: the reason a result file was refused, or None; age: seconds; code: exit code or None; task: the task
+    number, for the cleanup of a claim whose action is not open}. These are the facts of the action launcher's repair pass.
+    An action with no entry has no claim; a malformed entry raises ValueError. Only the open actions of a flow that
+    has not ended are looked at. Returns [{task, action, decision}] with decision one of
+    - `relaunch`: no claim, so the launch never ran or was lost (the same command again; the claim makes it safe),
+    - `leave`: the process runs and is in time; or it is `unproven` (a group that is not proven ours is never
+      touched) or has a `pending` result (not yet checked), or its event is already `recorded` (`reason` says which),
+    - `stop`: the process runs past the action's timeout,
+    - `record`: the process is gone: `type` and `data` are its result, or `agent-exited` with the exit `code`, plus
+      `rejected` when a result was refused, or `budget_cap` when `capped` (a capped ending replaces any result).
+    A claim whose action is no longer open adds a row `leave` with `cleanup: True` (and its `task` when known).
+    """
+    _check_facts(facts)
+    out, opened = [], set()
+    for n in _numbers(state.get("tasks") or {}):
+        flow = _active(state["tasks"][n])
+        if flow is None or flow.get("step") in ENDED:
+            continue
+        for a in flow.get("open", []):
+            opened.add(a["id"])
+            f = facts.get(a["id"]) or {}
+            row = {"task": n, "action": a["id"]}
+            if not f.get("claim"):
+                row["decision"] = "relaunch"
+            elif f.get("unproven") or f.get("pending") or (f.get("recorded") and not f.get("alive")):
+                row.update(decision="leave", reason="unproven" if f.get("unproven") else
+                           "pending" if f.get("pending") else "recorded")
+            elif f.get("alive"):
+                late = type(a.get("timeout")) is int and f.get("age", 0) >= a["timeout"]
+                row["decision"] = "stop" if late else "leave"
+            else:
+                result, code = f.get("result"), f.get("code")
+                if result and not f.get("capped"):
+                    row.update(decision="record", type=result["type"], data=result.get("data") or {})
+                else:
+                    data = {"code": code}
+                    if f.get("capped"):
+                        data["budget_cap"] = True
+                    elif f.get("refused"):
+                        data["rejected"] = f["refused"]
+                    row.update(decision="record", type="agent-exited", data=data)
+            out.append(row)
+    for aid in sorted(facts):
+        if aid not in opened and (facts[aid] or {}).get("claim"):
+            out.append({"task": facts[aid].get("task"), "action": aid, "decision": "leave", "cleanup": True})
+    return out
+
+
+def _task_over(task):
+    """True when the task has no flow that goes on: a terminal stage, no flow of its attempt, or an ended flow. A live
+    task between two actions keeps its sessions."""
+    if not isinstance(task, dict):
+        return False
+    flow = _active(task)
+    return task.get("stage") in TERMINAL + ("failed",) or flow is None or flow.get("step") in ENDED
+
+
+def recover(state, facts, now):
+    """Apply `recovery`: the results found are recorded through `step` (one synthetic `result` input each, id
+    `recover-<action>`; each action is tried once, so a flow that does not close its action cannot loop), the
+    relaunches, stops and cleanups go to the outbox. Returns (state', new commands)."""
+    _parse(now)
+    state, commands, tried = deepcopy(state), [], set()
+    while True:
+        rows = recovery(state, facts)
+        row = next((r for r in rows if r["decision"] == "record" and r["action"] not in tried), None)
+        if row is None:
+            break
+        tried.add(row["action"])
+        task = state["tasks"][row["task"]]
+        event = {"v": VERSION, "id": _short("recover-", row["action"]), "type": "result",
+                 "feature": state.get("feature"), "task": row["task"], "attempt": task.get("attempt", 0),
+                 "ts": now, "data": {"action": row["action"], "type": row["type"],
+                                     "data": dict(row["data"], recovered=True)}}
+        state, made = step(state, event, now)
+        commands += made
+    for row in rows:
+        n, action = row["task"], row["action"]
+        if row["decision"] == "relaunch":
+            task = state["tasks"][n]
+            entry = next(a for a in task["flow"]["open"] if a["id"] == action)
+            fields = {k: v for k, v in entry.items() if k not in ("id", "status")}
+            commands.append(dict(id=action, type="launch", task=n, attempt=task.get("attempt", 0), action=action,
+                                 **fields))
+        elif row["decision"] == "stop":
+            commands.append({"id": _short("recover-", action) + ".c0", "type": "stop", "task": n, "action": action})
+        elif row.get("cleanup") and _text(n) and _task_over((state.get("tasks") or {}).get(n)):
+            commands.append({"id": _short("recover-", action) + ".c0", "type": "cleanup", "task": n,
+                             "what": "session"})
+    for n in _numbers(state.get("tasks") or {}):  # a restart reads the pull requests again (no state-change comes)
+        task = state["tasks"][n]
+        if isinstance(task, dict) and _pollable(task):
+            commands.append({"id": f"recover-poll-{n}-{task['pr']}", "type": "poll-pr", "task": n, "pr": task["pr"]})
+    if _feature_pr_wanted(state):
+        commands.append({"id": "recover-feature-pr", "type": "feature-pr", "task": _feature_pr_task(state)})
+    seen = set()
+    commands = [c for c in commands if c["id"] not in seen and not seen.add(c["id"])]
+    _outbox_add(state, commands)
+    return state, commands
+
+
+def _check_envelope(inp, state):
+    if not isinstance(inp, dict) or inp.get("v") != VERSION:
+        _reject(f"input is not a {VERSION} object")
+    if not (isinstance(inp.get("id"), str) and ID_RE.fullmatch(inp["id"])):
+        _reject("input id is not valid")
+    if inp.get("type") not in TYPES:
+        _reject(f"unknown input type {inp.get('type')!r}")
+    if not isinstance(inp.get("data"), dict):
+        _reject("input data is not an object")
+    if inp.get("feature") and state.get("feature") and inp["feature"] != state["feature"]:
+        _reject("input belongs to another feature")
+    if inp["type"] in ("result", "answer"):
+        if not _text(inp.get("task")):
+            _reject(f"{inp['type']} needs a task")
+        if type(inp.get("attempt")) is not int or inp["attempt"] < 0:
+            _reject(f"{inp['type']} needs an attempt of 0 or more")
+
+
+HANDLERS = {"result": _on_result, "answer": _on_answer, "request": _on_request, "pr-state": _on_pr_state,
+            "state-change": _on_state_change, "timer": _on_timer}
+
+
+def _after(run):
+    """Everything the feature level adds after an input, in this order."""
+    _block_bad_deps(run)
+    _apply_needs(run)
+    _schedule(run)
+    _pr_rounds(run)
+    _sync_timers(run)
+    if run.reply is not None:
+        ok, reason = run.reply
+        run.command("outcome", run.inp.get("task"), input=run.inp["id"], ok=ok, **({"reason": reason} if reason else {}),
+                    **({"value": run.value} if ok and run.value else {}))
+
+
+def _close_sessions(old, run):
+    """A task that reaches merged, released, closed or failed (by any input) has its agterm sessions closed once."""
+    for n, task in (run.state.get("tasks") or {}).items():
+        before = ((old.get("tasks") or {}).get(n) or {}).get("stage")
+        if isinstance(task, dict) and task.get("stage") in TERMINAL + ("failed",) and before not in TERMINAL + ("failed",):
+            run.commands.append({"id": _short("cleanup-", f"{n}-{run.inp['id']}"), "type": "cleanup", "task": str(n),
+                                 "what": "session"})
+
+
+def step(state, input, now):  # noqa: A002 (the name of docs/coordinator.md)
+    """Handle one input. Returns (new state, new commands); neither argument is changed."""
+    if not isinstance(state, dict):
+        _reject("state is not an object")
+    if not _text(now):
+        _reject("now is not a time string")
+    _parse(now)
+    _check_envelope(input, state)
+    seen = (state.get("coordinator") or {}).get("seen") or []
+    if input["id"] in seen:
+        return deepcopy(state), []  # a replay changes nothing (AC-2)
+    handler = HANDLERS[input["type"]]
+    run = _Run(deepcopy(state), deepcopy(input), now)
+    try:
+        handler(run)
+    except TaskError as exc:  # the stored data of one task is broken: only that task blocks
+        run = _Run(deepcopy(state), deepcopy(input), now)
+        _block(run, exc.task, exc)
+    _after(run)
+    _close_sessions(state, run)
+    coord = run.state.setdefault("coordinator", {})
+    coord["seen"] = ((coord.get("seen") or []) + [input["id"]])[-SEEN_MAX:]
+    coord["seq"] = coord.get("seq", 0) + 1
+    run.state["updated"] = now
+    _outbox_add(run.state, run.commands)
+    return run.state, run.commands

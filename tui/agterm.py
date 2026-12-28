@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import fcntl
 import functools
 import json
 import os
@@ -158,12 +159,14 @@ def remove_tmpdir(path: str) -> None:
 
 
 def run_flowy_state(fdir: pathlib.Path, cmd: str, *args: str, timeout: int = 60,
-                    run=None) -> subprocess.CompletedProcess:
+                    run=None, env: dict | None = None) -> subprocess.CompletedProcess:
     if cmd not in ALLOWED_STATE_CMDS:
         raise ValueError(f"flowy-state {cmd!r} is not allowed from the board")
     kwargs = {}
     if cmd == "cleanup":  # the board is the developer's, even when it was started from an agent session
         kwargs["env"] = {k: v for k, v in os.environ.items() if k not in AGENT_VARS}
+    if env is not None:  # extra variables on top of the board's own environment
+        kwargs["env"] = {**kwargs.get("env", os.environ), **env}
     return (run or subprocess.run)([str(ROOT / "bin" / "flowy-state"), str(fdir), cmd, *args],
                                    capture_output=True, text=True, timeout=timeout, **kwargs)
 
@@ -179,8 +182,52 @@ def run_flowy_config(*args: str, timeout: int = 15) -> subprocess.CompletedProce
         return subprocess.CompletedProcess(cmd, 127, "", f"flowy config failed to start: {e}")
 
 
+def coordinator_feature(st: dict) -> bool:
+    """Whether the feature runs on the coordinator engine (state.json says `engine: coordinator`)."""
+    return st.get("engine") == "coordinator"
+
+
+def coordinator_running(fdir: pathlib.Path) -> bool:
+    """Whether a coordinator holds coordinator.lock. A non-blocking probe that lets go at once; it creates nothing."""
+    try:
+        fd = os.open(pathlib.Path(fdir) / "coordinator.lock", os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)  # closing releases a lock the probe took
+    return False
+
+
+def start_coordinator(st: dict) -> str:
+    """Start a detached `flowy coordinate <feature>` (never waited for; it logs to coordinator.log) unless a
+    coordinator runs: "" or why it did not start. The coordinator takes the lock and exits when it has no work."""
+    fdir = pathlib.Path(st["_dir"])
+    if coordinator_running(fdir):
+        return ""
+    env = {k: v for k, v in os.environ.items() if k not in AGENT_VARS}
+    env["FLOWY_WS"] = st["_ws"]
+    try:
+        with open(fdir / "coordinator.log", "ab") as log:
+            proc = subprocess.Popen([str(ROOT / "bin" / "flowy"), "coordinate", str(fdir)], cwd=fdir, env=env,
+                                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                    start_new_session=True)
+    except OSError as e:
+        return str(e)
+    threading.Thread(target=proc.wait, daemon=True).start()  # reap it when it exits: no zombie in the board
+    return ""
+
+
 def trigger_tick(st: dict) -> str:
-    """Start a detached `flowy tick <feature>` that logs to `.run/tick.log`: "" or why it did not start."""
+    """Start a detached `flowy tick <feature>` that logs to `.run/tick.log`: "" or why it did not start.
+    A coordinator feature has no tick: it starts its coordinator instead."""
+    if coordinator_feature(st):
+        return start_coordinator(st)
     fdir = pathlib.Path(st["_dir"])
     env = {k: v for k, v in os.environ.items() if k not in AGENT_VARS}
     env["FLOWY_WS"] = st["_ws"]
@@ -486,6 +533,8 @@ def deliver(st: dict, text: str, *, need_id: str | None = None, to: str | None =
     A polled need is not delivered: its asker reads the answer."""
     if need_id and any(n.get("id") == need_id and n.get("poll") for n in st.get("needs") or []):
         return True
+    if coordinator_feature(st):  # the answer or request is an input already: the coordinator handles it
+        return not start_coordinator(st)
     fdir = pathlib.Path(st["_dir"])
     with _locks.setdefault(str(fdir), threading.Lock()):
         error = _route(_fresh(st, run), text, to, brief_kind, brief_ref, live, complete, run)
@@ -501,6 +550,8 @@ def revive(st: dict, need: dict, *, live: dict[str, dict], complete: bool, run=s
     "" when nothing was needed or the orchestrator was started, else why not. It never sends a message and never
     marks the answer: a polled asker reads it from the state."""
     nid = str(need.get("id") or "")
+    if coordinator_feature(st):  # no orchestrator to start: the coordinator handles the answer
+        return start_coordinator(st)
     if not need.get("poll") or nid.startswith(("tq-", "dep-")) or nid == "budget":
         return ""
     fdir = pathlib.Path(st["_dir"])

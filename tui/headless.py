@@ -232,6 +232,8 @@ def tick_task(st: dict, n: int) -> bool:
     """Whether starting task n is a tick start: its runner is tick, or it is new and the config says tick.
 
     Blocks: call from a thread worker."""
+    if agterm.coordinator_feature(st):  # the coordinator decides: no start gate, no headless launch here
+        return True
     task = (_state(st).get("tasks") or {}).get(str(n)) or {}
     if "runner" in task:
         return task["runner"] == "tick"
@@ -268,6 +270,8 @@ def _waiting(st: dict, state: dict, n: int, request: dict) -> str:
     """Why the open request of task n has not started it yet: what the tick's plan says."""
     feature_dir = pathlib.Path(st["_dir"]).resolve()
     task = (state.get("tasks") or {}).get(str(n)) or {}
+    if agterm.coordinator_feature(st):
+        return "queued for the coordinator, see coordinator.log"
     try:
         if task.get("stage") == "todo" and flowy_schedule.approval_open(state):
             return "waits for the plan approval"  # plan() has no entry for a todo task with an open claim
@@ -293,7 +297,7 @@ def _closed(state: dict, n: int, request: dict | None) -> tuple[str, str]:
         note = str(task.get("note") or "")
         reason = note[len(REFUSED):] if note.startswith(REFUSED) else ""
     else:  # both refusals store the reason on the request; a note may be left by an earlier request
-        reason = request.get("reason")
+        reason = request.get("reason") or request.get("refused")  # the tick says `reason`, the coordinator `refused`
     if reason:
         return "error", str(reason)
     return "warning", "nothing started: the task was already running"
@@ -306,13 +310,17 @@ def start_tick(st: dict, n: int, rid: str, payload: dict) -> tuple[str, str]:
     The tick decides: it starts the request, queues it, or refuses it with a note. Blocks: call from a thread worker."""
     feature_dir = pathlib.Path(st["_dir"]).resolve()
     argv = [str(ROOT / "bin" / "flowy"), "tick", feature_dir.name]
-    try:
-        done = subprocess.run(argv, capture_output=True, text=True, timeout=330,
-                              env={**os.environ, "FLOWY_WS": st["_ws"]})
-    except (OSError, subprocess.SubprocessError) as e:
-        return "error", str(e) or type(e).__name__
+    if agterm.coordinator_feature(st):  # `flowy coordinate`, detached: the request is an input already
+        done = subprocess.CompletedProcess(argv, 0, "", "")
+        failed = agterm.start_coordinator(st)
+    else:
+        try:
+            done = subprocess.run(argv, capture_output=True, text=True, timeout=330,
+                                  env={**os.environ, "FLOWY_WS": st["_ws"]})
+        except (OSError, subprocess.SubprocessError) as e:
+            return "error", str(e) or type(e).__name__
+        failed = ""
     # the exit is the whole feature's (another task may have failed): the request says what came of this start
-    failed = ""
     if done.returncode != 0:
         failed = ((done.stderr or "").replace("flowy-tick: ", "").strip()
                   or f"flowy tick failed (exit {done.returncode})")

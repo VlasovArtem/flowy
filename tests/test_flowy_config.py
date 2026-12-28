@@ -85,6 +85,31 @@ class MergeTest(Base):
                     got = flowy_config.effective(self.ws, keys=["engine"])["engine"]
                 self.assertEqual(got, want)
 
+    def test_engine_accepts_coordinator_and_rejects_other_values(self):
+        self.assertEqual(flowy_config.KEYS["engine"].allowed, ("model", "tick", "coordinator"))
+        self.assertEqual(flowy_config.KEYS["engine"].default, "model")
+        for value in ("model", "tick", "coordinator"):
+            with self.subTest(workspace=value):
+                self.ws_yaml(f"repo: /x\nengine: {value}\n")
+                self.assertEqual(flowy_config.effective(self.ws, keys=["engine"])["engine"], (value, "workspace"))
+        with self.subTest("global"):
+            self.ws_yaml("repo: /x\n")
+            self.global_yaml("engine: coordinator\n")
+            self.assertEqual(flowy_config.effective(self.ws, keys=["engine"])["engine"], ("coordinator", "global"))
+        with self.subTest("legacy key"), contextlib.redirect_stderr(io.StringIO()):
+            self.ws_yaml("planning:\n  runner: coordinator\n")
+            self.assertEqual(flowy_config.effective(self.ws, keys=["engine"])["engine"][0], "coordinator")
+        for bad in ("fast", "Coordinator", "coordinators", "true"):
+            with self.subTest(bad=bad):
+                self.ws_yaml(f"repo: /x\nengine: {bad}\n")
+                with self.assertRaises(flowy_config.ConfigError) as cm:
+                    flowy_config.effective(self.ws, keys=["engine"])
+                self.assertIn("model, tick, coordinator", str(cm.exception))
+        with self.subTest("default does not change"):
+            (self.ws / "flowy.yaml").unlink()
+            (self.xdg / "flowy" / "config.yaml").unlink()
+            self.assertEqual(flowy_config.get("engine", self.ws), "model")
+
     def test_legacy_warning_once_per_process(self):
         self.ws_yaml("planning:\n  runner: tick\n")
         r = self.py(f"ws = Path({str(self.ws)!r})\nprint(c.get('engine', ws)); print(c.get('engine', ws))\n")

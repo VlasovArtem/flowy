@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+"""The coordinator loop of one feature (ADR 0057, docs/coordinator.md section 1).
+
+  flowy-coordinator <feature name or folder> [--poll S]     (`flowy coordinate <feature>`)
+  flowy-coordinator agent <feature dir> <task> <action>     internal: the shim that builds the spec of an action
+                                                              and runs it; `flowy-exec` starts it
+
+It connects the inbox, `flowy_step.step` (pure: it decides), the store (`state.json`) and the commands
+(`flowy_commands`: they start `flowy-exec` and forget it). The loop reads, saves and runs; it decides nothing and it
+never waits for an agent, a check, git or the network.
+
+Per input, in this order: take the oldest file of inbox/, `step`, save the state (the commands of the step are in
+`state.coordinator.outbox`), delete the input, run the outbox, save the state with the ran commands taken out. A crash
+between two lines continues from the line it stopped at: a start runs `recover` (open actions against their claims,
+process and result files) and then the saved outbox, before it reads the inbox. A repeated launch is safe because the
+wrapper claims the action exclusively; a repeated input is a no-op through `seen`.
+
+One coordinator per feature: an exclusive flock on <feature>/coordinator.lock. A second coordinator exits 0 at once.
+When nothing is open, no timer is set and the inbox is empty, the loop RELEASES the lock and looks at inbox/ again; a
+file that arrived between the last look and the release makes it take the lock again (non-blocking) and go on, and
+when the lock is taken by then, the new holder handles the file. While an action is open it polls the inbox
+(`--poll`, 0.2 s) and writes the `timer` inputs that `due_inputs` finds due.
+
+An input that `step` refuses is moved to inbox/rejected/ with a .reason file; the loop goes on. Exit 0: normal end, or
+a second coordinator. Exit 2: bad arguments or no such feature. Exit 1: an error that stops the loop, with a message.
+`state.json` is written only through `flowy_store.save`. A task that waits for an answer has no open action, so the
+coordinator exits; whoever writes the answer into inbox/ (`flowy-state`, task 9) starts it again. Standard library
+only."""
+import fcntl
+import os
+import pathlib
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True
+BIN = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(BIN))  # python3 -I does not add it
+import flowy_actions  # noqa: E402
+import flowy_commands  # noqa: E402
+import flowy_events  # noqa: E402
+import flowy_flow  # noqa: E402
+import flowy_inbox  # noqa: E402
+import flowy_step  # noqa: E402
+import flowy_store  # noqa: E402
+
+POINTS = ("stepped", "saved", "deleted", "ran", "done")  # the points of one turn, for the crash tests
+POLL = 0.2
+
+
+class CoordinatorError(Exception):
+    pass
+
+
+def open_actions(state):
+    """(task number, task, open action) of every open action of a running flow, as `flowy_step.recovery` sees them."""
+    for n, task in sorted((state.get("tasks") or {}).items()):
+        flow = task.get("flow") if isinstance(task, dict) else None
+        if not (isinstance(flow, dict) and flow.get("attempt") == task.get("attempt", 0)
+                and task.get("stage") != "closed" and flow.get("step") not in flowy_step.ENDED):
+            continue
+        for action in flow.get("open") or []:
+            if isinstance(action, dict) and isinstance(action.get("id"), str):
+                yield str(n), task, action
+
+
+def busy(state, stuck=()):
+    """Something is still going on: an action is open or a timer is set. `stuck` are timers that `step` refused:
+    they stay in the state, but waiting for them would never end."""
+    timers = [t for t in (state.get("coordinator") or {}).get("timers") or [] if t.get("id") not in stuck]
+    return bool(timers) or next(open_actions(state), None) is not None
+
+
+def probe(folder):
+    """(a launcher holds the claim, `gone`/`ours`/`unproven` for the process group) of an action folder."""
+    return flowy_actions.launcher_alive(folder), flowy_actions.group_state(folder)
+
+
+class Loop:
+    def __init__(self, fdir, ctx=None, clock=None, sleep=time.sleep, poll=POLL, hook=None, inspect=probe):
+        self.fdir = pathlib.Path(fdir)
+        self.inbox = self.fdir / "inbox"
+        self.ctx = ctx or flowy_commands.Context(self.fdir)
+        self.clock = clock or flowy_commands.now_iso
+        self.sleep, self.poll, self.hook, self.inspect = sleep, poll, hook, inspect
+        self.lock_fd = None
+        self.refused = set()  # ids of timer inputs that step refused: never written again by this process
+
+    def point(self, name):
+        if self.hook:
+            self.hook(name)
+
+    # -- the lock
+    def lock(self):
+        fd = os.open(self.fdir / "coordinator.lock", os.O_CREAT | os.O_RDWR, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            return False
+        self.lock_fd = fd
+        return True
+
+    def unlock(self):
+        if self.lock_fd is not None:
+            os.close(self.lock_fd)  # closing releases the flock
+            self.lock_fd = None
+
+    # -- the disk
+    def load(self):
+        try:
+            state = flowy_store.load(self.fdir)
+        except flowy_store.StoreError as exc:
+            raise CoordinatorError(str(exc)) from None
+        if state is None:
+            raise CoordinatorError(f"no state.json in {self.fdir}")
+        return state
+
+    def save(self, state):
+        flowy_store.save(self.fdir, state)
+
+    # -- the loop
+    def run(self):
+        if not self.lock():
+            return 0  # another coordinator runs this feature
+        try:
+            self.start()
+            while True:
+                self.work()
+                self.point("before-release")
+                self.unlock()
+                self.point("released")
+                if not flowy_inbox.list_inputs(self.inbox):
+                    return 0
+                if not self.lock():
+                    return 0  # the new holder handles it
+        finally:
+            self.unlock()
+
+    def start(self):
+        """After a (re)start: compare the open actions with what is on disk, then run what was saved."""
+        state = self.load()
+        new, _ = flowy_step.recover(state, self.facts(state), self.clock())
+        if new != state:
+            self.save(new)
+        self.run_outbox(new)
+
+    def work(self):
+        while True:
+            while self.turn():
+                pass
+            state = self.load()
+            seen = set((state.get("coordinator") or {}).get("seen") or [])
+            due = flowy_step.due_inputs(state, self.clock())
+            if not busy(state, {e["data"]["timer"] for e in due if e["id"] in self.refused}) and not self.helpers():
+                return
+            wrote = False
+            for event in due:
+                if event["id"] in seen or event["id"] in self.refused:  # handled or refused: writing it again would spin
+                    continue
+                try:
+                    flowy_inbox.write(self.inbox, event)
+                    wrote = True
+                except flowy_inbox.InboxError:
+                    pass  # the same timer is in the inbox already
+            if wrote or flowy_inbox.list_inputs(self.inbox):
+                continue
+            self.sleep(self.poll)
+            self.ctx.runner.reap()
+
+    def helpers(self):
+        """Background helpers (`poll-pr`, `feature-pr`) that have not exited: their result comes through the inbox, so
+        the loop stays and reads it (bounded by their gh time limits). After the last one exits, the loop reads the
+        inbox once more before it can release the lock."""
+        count = getattr(self.ctx.runner, "in_flight", None)
+        return count() if callable(count) else 0
+
+    def turn(self):
+        """One input: step, save, delete, run the commands. False when the inbox is empty."""
+        got = flowy_inbox.take(self.inbox)
+        if got is None:
+            return False
+        path, event = got
+        state = self.load()
+        try:
+            new, _ = flowy_step.step(state, event, self.clock())
+        except Exception as exc:  # whatever one input does, the loop goes on (AC-4)
+            reason = str(exc) if isinstance(exc, ValueError) else f"{type(exc).__name__}: {exc}"
+            flowy_inbox.set_aside(self.inbox, path, reason)
+            self.ctx.log(f"input {event.get('id')} refused: {reason}")
+            self.refuse(event, reason)
+            return True
+        self.point("stepped")
+        if new != state:
+            self.save(new)
+        self.point("saved")
+        flowy_inbox.delete(path)
+        self.point("deleted")
+        self.run_outbox(new)
+        return True
+
+    def refuse(self, event, reason):
+        """Tell a waiting `flowy-state` caller why its input was refused; a refused timer is not tried again."""
+        if event.get("type") == "timer":
+            self.refused.add(event["id"])
+        elif event.get("type") in ("request", "answer", "state-change"):
+            short = flowy_events.one_line(reason)[:200] or "refused"
+            flowy_commands.run({"id": f"{event['id']}.refused", "type": "outcome", "input": event["id"], "ok": False,
+                                "reason": short}, self.ctx, {})
+
+    def run_outbox(self, state):
+        """Run the saved commands, then save the state without them. Safe to repeat after a crash."""
+        box = (state.get("coordinator") or {}).get("outbox") or []
+        if not box:
+            return
+        done = flowy_commands.run_all(box, self.ctx, state)
+        self.point("ran")
+        self.save(flowy_step.outbox_done(state, done))
+        self.point("done")
+
+    # -- recovery
+    def facts(self, state):
+        """What is on disk about each open action, as `flowy_step.recover` wants it: claim, process, result, age."""
+        coord = state.get("coordinator") or {}
+        seen = set(coord.get("seen") or [])
+        waiting = {flowy_inbox.id_of(p.name) for p in flowy_inbox.list_inputs(self.inbox)}
+        out = {}
+        for n, task, action in open_actions(state):
+            aid = action["id"]
+            folder = flowy_actions.action_dir(self.fdir, n, aid)
+            try:
+                claimed = (folder / "claim.json").stat()
+            except OSError:
+                out[aid] = {"claim": False}
+                continue
+            launcher, group = self.inspect(folder)
+            reported = flowy_events.action_event_id(n, task.get("attempt", 0), aid, "result")
+            fact = {"claim": True, "alive": bool(launcher) or group == "ours",
+                    "unproven": group == "unproven" and not launcher, "pending": reported in waiting,
+                    "recorded": reported in seen, "result": None, "refused": None, "code": -1,
+                    "age": max(0.0, time.time() - claimed.st_mtime)}
+            path = folder / "result.json"
+            if os.path.lexists(path):
+                value, problem = flowy_actions.parse_result(flowy_actions.read_small(path))
+                if value is not None and value["type"] in flowy_flow.RESULTS.get(action.get("kind"), ()):
+                    fact["result"] = {"type": value["type"], "data": value["data"]}
+                else:
+                    fact["refused"] = problem or f"type: not allowed for {action.get('kind')}"
+            out[aid] = fact
+        return out
+
+
+def find_feature(name):
+    """The feature folder of a name (through `flowy ws features`) or of a path."""
+    if "/" in name or os.path.isdir(name):
+        fdir = pathlib.Path(name).resolve()
+    else:
+        r = subprocess.run([str(BIN / "flowy"), "ws", "features"], capture_output=True, text=True)
+        if r.returncode or not r.stdout.strip():
+            raise CoordinatorError(f"no workspace: {r.stderr.strip()}")
+        features = pathlib.Path(r.stdout.strip()).resolve()
+        fdir = (features / name).resolve()
+        if fdir.parent != features:
+            raise CoordinatorError(f"no feature {name} in {features}")
+        os.environ.setdefault("FLOWY_WS", features.parent.name)  # for the config reads of the commands
+    if not (fdir / "state.json").is_file():
+        raise CoordinatorError(f"no feature at {fdir} (no state.json)")
+    return fdir
+
+
+def stored_engine(fdir):
+    """The engine stored in state.json when it is text, else None (an unreadable state is the loop's to report)."""
+    try:
+        engine = (flowy_store.load(fdir) or {}).get("engine")
+    except (flowy_store.StoreError, AttributeError):
+        return None
+    return engine if isinstance(engine, str) else None
+
+
+def main(argv):
+    try:
+        if argv[:1] == ["agent"] and len(argv) == 4:
+            flowy_commands.exec_agent(argv[1], argv[2], argv[3])  # does not return
+            return 1
+        poll, args = POLL, []
+        it = iter(argv)
+        for a in it:
+            if a == "--poll":
+                try:
+                    poll = float(next(it))
+                except (StopIteration, ValueError):
+                    raise CoordinatorError("--poll needs a number of seconds") from None
+                if not 0 < poll <= 60:
+                    raise CoordinatorError("--poll needs a number of seconds above 0 and up to 60")
+            else:
+                args.append(a)
+        if len(args) != 1 or args[0].startswith("-"):
+            raise CoordinatorError("usage: flowy coordinate <feature> [--poll S]")
+        fdir = find_feature(args[0])
+        engine = stored_engine(fdir)
+        if engine != "coordinator":  # else two writers: flowy-state writes state.json itself under its own lock
+            raise CoordinatorError(f"feature {args[0]}: " + (f"engine is {engine}, not coordinator" if engine
+                                                            else "no engine is stored (it is not a coordinator feature)"))
+    except CoordinatorError as exc:
+        print(f"flowy-coordinator: {exc}", file=sys.stderr)
+        return 2
+    try:
+        return Loop(fdir, poll=poll).run()
+    except (CoordinatorError, flowy_store.StoreError, flowy_inbox.InboxError, OSError, ValueError) as exc:
+        print(f"flowy-coordinator: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

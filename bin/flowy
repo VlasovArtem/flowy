@@ -20,6 +20,7 @@
 #   tick <feature> --wait <n>    wait for the flow of task n to end or ask
 #   tick <feature> --wait        wait for the feature: a pass every 30 s, print what started, merged or ended
 #   tick <feature> --pr-round <n> [--only C1,C3] [--escalate]   run a PR round of task n's finished flow
+#   coordinate <feature>         run the feature's coordinator loop (bin/flowy-coordinator, docs/coordinator.md)
 #   runtime      agterm | harness: where companions run. FLOWY_RUNTIME, then flowy.yaml `runtime`
 #                (auto | agterm | harness, default auto); auto = agterm when agtermctl is on PATH
 #                and this shell is inside agterm (AGTERM_ENABLED=1), else harness (docs/harness-mode.md)
@@ -86,6 +87,7 @@ case ${1:-} in
   features)
     w=$(find_ws); exec python3 -I "$FLOWY_HOME/bin/flowy-resume.py" --workspace-dir "$WSROOT/$w" --list-features ;;
   tick) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-tick" "$@" ;;
+  coordinate) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-coordinator" "$@" ;;
   runtime)
     want=${FLOWY_RUNTIME:-}
     if [ -z "$want" ]; then
@@ -115,5 +117,5 @@ case ${1:-} in
   upgrade-notes) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_version.py" upgrade-notes "$@" ;;
   config) shift; ws=$( (find_ws) 2>/dev/null) || ws=""; FLOWY_CONFIG_WS=$ws exec python3 -I "$FLOWY_HOME/bin/flowy_config.py" "$@" ;;
   automation) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-automation" "$@" ;;
-  *) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

@@ -147,6 +147,8 @@ Under agterm it also leaves out what a session handles: a request whose plan-onl
 
 **Polled needs.** `need <id> <text> --reply board --poll` marks a need that nobody delivers: the board records the answer and the asker reads it with `flowy-state <F> wait <id> [--timeout <seconds>]` (default 270; exit 0 prints the answer, 124 times out, 1 when it can never come). `tq-` needs are always polled.
 
+**Coordinator engine sessions.** With `engine: coordinator` ([coordinator.md](coordinator.md)) `flowy-exec run` shows each action inside agterm the way the tick does ([ADR 0044](adr/0044-tick-actions-as-companions-of-a-task-session.md)): one parent session `<feature>#<n>` per task (made or reused through `.run/task-session.json`, so a restart of the coordinator or a later action finds the same one) and one companion of it per action, named `<feature>#<n>.<attempt> <kind>` and recorded in the action's `session.json`. It is "inside agterm" when `AGTERM_ENABLED=1` and `FLOWY_RUNTIME` is not `harness`. The companion runs `flowy-exec view`, which prints the action's `output.log` as it grows and ends when the wrapper ends: the agent itself stays the wrapper's child in its own process group, so the time limit, TERM/KILL, the exit code, `result.json` and the `result` input are the same inside and outside a session (an interactive agent in a terminal is not part of this engine). The sessions are made by a thread of the wrapper while the agent already runs; the loop (`flowy-coordinator`) never calls `agtermctl`, and every call is bounded (`FLOWY_AGTERMCTL_TIMEOUT` may only shorten the limit). When no session can be made (`agtermctl` missing, refused or silent) the action runs without one and `tick.log` gets one line, `no agterm session, running without: <why>`; a companion that is refused under the parent is made at the top level. The wrapper closes its companion after it wrote the input, also after a timeout or a stop; a close that fails is one line in `tick.log` and changes nothing else. The task session is closed by the `cleanup` command with `what: session`, which the loop turns into a background helper (`flowy_commands.py close-session <feature dir> <task>`, no wait): it closes the companions of wrappers that are gone, waits up to 20 s for a running wrapper, then closes the task session unless an action is still alive. A session that is already gone counts as closed; a failed close is a line in `tick.log` and the helper exits 0.
+
 Pilot: task `tick-usage-flags` (name `tick --task/--wait` in usage and completion; 3 files, risk low), PR #415, outcome `done` with CI green. The `tick` run cost $1.64 in total in its `cost.md` (there is no coordinator session, and the orchestrator session that drove it is not counted). Comparable `model` tasks (review `fast`, at most 3 files) cost $0.74, $1.02 and $1.35. Review differs: the tick review is one reviewer, not revmux. It was not a clean single run: script steps inherited `FLOWY_STATE_HOOK=off`, so hook tests failed and the flow looped (fixed by PR #413). The run was stopped twice by hand (once for that bug, once because it had been restarted on the old engine) and then continued with `flowy tick <feature> --task <n>`.
 
 Pilot with a board answer (2026-12-21): task `flaky-fifo-test` task 1 (atomic `state.json` write in `FifoTest`; 1 file, risk low), PR #438, CI green, merged into the epic branch.
@@ -200,6 +202,24 @@ Known limits found by pilots 1 to 3:
 4. A feature based on another feature's epic branch has no feature PR, so its issues must be closed by hand or by `Closes` lines in that epic's PR.
 5. `.run/tick.log` does not say which process ran a claiming pass.
 6. Not exercised: a PR round that commits a fix, a round on a merged PR, a refused agent result.
+
+## Coordinator engine
+
+With `engine: coordinator` ([coordinator.md](coordinator.md), [ADR 0057](adr/0057-run-each-feature-in-one-coordinator.md)) one process per feature, `flowy coordinate <feature>` (`bin/flowy-coordinator`), is the only writer of `state.json`. Set `engine: coordinator` in `flowy.yaml` before the feature is created (`flowy-state <F> init` stores it once); `flowy coordinate <feature>` refuses a feature with another engine.
+
+Nothing runs it all the time. It exits when no flow has an open action and no timer is set, and whoever adds an input starts it again when `coordinator.lock` is free:
+
+| Producer | What it does for a coordinator feature |
+|---|---|
+| `flowy-state <F> <command>` (answer, request, task, need, release, sync, ...) | adds an input to `inbox/`, starts `flowy-coordinator`, waits up to `FLOWY_STATE_WAIT` seconds (30) for `outcome/<id>.json`; `close`, `cleanup` and the tick commands are refused |
+| the board (start, retry, answer, change request, task page answer) | the same `flowy-state` commands; the board then starts `flowy coordinate <feature>` detached when no coordinator runs, and never `flowy tick` |
+| the board's auto-sync | `flowy-state sync` is an input; when an input waits in `inbox/` and no coordinator runs, the pass starts it |
+| the `PostToolUse` hook (`git push`, `gh pr create`) | `flowy-state <F> sync` with a 2 s outcome wait (the input stays queued); SessionEnd `stall-branch` writes nothing |
+| `flowy coordinate <feature>` by hand | starts it, for example after a crash |
+
+The board shows `coordinator running` or `coordinator stopped` in the feature card (instead of the orchestrator session), read from `coordinator.lock` with a non-blocking probe that lets go at once. `f` on the feature page starts a stopped coordinator (detached, no wait). The model and tick engines are unchanged. `close` of a coordinator feature stays refused by `flowy-state` (the board's close dialog shows the refusal; a close input is a follow-up after the pilot), and `cleanup --status` is not run for it (the card shows `n/a (coordinator)`).
+
+`skills/flowy-pr-fixer`, `skills/flowy-resume` and the README still describe tick-only starts (`flowy tick`); a coordinator feature uses `flowy coordinate <feature>` instead, and those files are not rewritten here.
 
 ## Board messages (agterm)
 
