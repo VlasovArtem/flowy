@@ -176,6 +176,34 @@ class AnalyzeRulesTest(unittest.TestCase):
         self.assertEqual(([], []), self.rules_of("other: 1\n"))
         self.assertEqual(([], []), self.rules_of("analyze: {rules: []}\n"))
 
+    def test_frozen_coordinator_config_without_visual(self):
+        design = {"reference": {"html": "d.html"}}
+        config = {"timeout": 3600, "max_actions": 44, "checks": ["unit"], "reviewers": ["reviewer"]}
+        frozen = {"engine": "coordinator", "coordinator": {"config": config}}
+        rebuilt = {"engine": "coordinator", "coordinator": {"config": dict(config, visual=True)}}
+        cases = (  # name, front matter, feature state, design, expects a finding
+            ("frozen config", {"screens": "work"}, frozen, design, True),
+            ("config with visual", {"screens": "work"}, rebuilt, design, False),
+            ("visual false", {"screens": "work"},
+             {"engine": "coordinator", "coordinator": {"config": dict(config, visual=False)}}, design, True),
+            ("screens none", {"screens": "none"}, frozen, design, False),
+            ("no screens", {}, frozen, design, False),
+            ("no design", {"screens": "work"}, frozen, None, False),
+            ("design without reference", {"screens": "work"}, frozen, {"screens": {}}, False),
+            ("engine tick", {"screens": "work"}, {"engine": "tick"}, design, False),
+            ("coordinator without a config", {"screens": "work"}, {"engine": "coordinator", "coordinator": {}},
+             design, False),
+        )
+        for name, front, state, section, expected in cases:
+            with self.subTest(name):
+                got = self.mod.visual_config_finding(4, front, state, section)
+                if expected:
+                    self.assertIsInstance(got, str)
+                    for word in ("task 4", "visual", "flowy-state", "init"):
+                        self.assertIn(word, got)
+                else:
+                    self.assertIsNone(got)
+
 
 class VisualRulesTest(unittest.TestCase):
     @classmethod

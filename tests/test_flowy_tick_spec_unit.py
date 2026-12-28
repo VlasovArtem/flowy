@@ -408,6 +408,21 @@ class SpecDecisionTest(SpecFixture, unittest.TestCase):
         self.assertIn("CI-ERROR-SENTINEL", text)
         self.assertNotIn("CI-LATER-SENTINEL", text)
 
+        # a visual fix: the screens above max_score with the images to compare
+        rel = "feat/tasks/1/visual/r1/work"
+        shot = {"name": "work", "score": 0.12, "max_score": 0.05,
+                "side_by_side": f"{rel}/side-by-side.png", "diff": f"{rel}/diff.png"}
+        self.event("v1", "visual-failed", {"screens": [shot], "round": 1})
+        action = self.action("fix", source="visual", failures=["visual"])
+        action["id"] = "v1.0"
+        text = self.brief(action)
+        features = self.fdir.parent
+        for expected in ("work", "0.120", "0.050", str(features / rel / "side-by-side.png"),
+                         str(features / rel / "diff.png"), str(self.task / "visual" / "r1"),
+                         "Report `unresolved` as an empty list"):
+            self.assertIn(expected, text)
+        self.assertNotIn("Failed checks", text)
+
     def test_fix_brief_marks_minors_optional(self):
         issues = [{"id": "M-1", "severity": "major", "status": "accepted", "text": "MAJOR-SENTINEL"}]
         self.assertNotIn("minors_fixed", self.brief(self.action("fix", issues=issues)))

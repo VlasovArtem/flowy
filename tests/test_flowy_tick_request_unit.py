@@ -292,9 +292,10 @@ class TickRequestTest(unittest.TestCase):
     def test_the_action_limit_follows_max_fixes_and_the_number_of_checks(self):
         tick = self.tick
 
-        def config(setting, checks, level="standard"):
+        def config(setting, checks, level="standard", design=None):
             commands = {name: "run" for name in checks}
-            with (mock.patch.object(tick.flowy_evidence, "load_commands", autospec=True, return_value=commands),
+            with (mock.patch.object(tick.flowy_design, "load", autospec=True, return_value=design),
+                  mock.patch.object(tick.flowy_evidence, "load_commands", autospec=True, return_value=commands),
                   mock.patch.object(tick.flowy_schedule_inputs, "_setting", autospec=True, return_value=setting),
                   mock.patch.object(tick.flowy_tick_spec, "reviewers", autospec=True,
                                     return_value=["reviewer", "security"]) as reviewers):
@@ -315,6 +316,19 @@ class TickRequestTest(unittest.TestCase):
                                  (fixes, actions, list(checks), "standard"))
                 self.assertEqual((got["timeout"], got["reviewers"]), (3600, ["reviewer", "security"]))
         self.assertEqual(config(None, ("unit",), "heavy")["level"], "heavy")
+        design = {"reference": {"html": "d.html"}}
+        for setting, fixes, actions in ((None, 3, 59), ("5", 5, 79)):  # + 2 * (max_fixes + 1) + 3 for the visual step
+            with self.subTest(design=True, max_fixes=fixes):
+                got = config(setting, ("lint", "build", "unit"), design=design)
+                self.assertEqual((got.get("visual"), got["max_fixes"], got["max_actions"]), (True, fixes, actions))
+        with self.subTest(design=False):
+            got = config(None, ("lint", "build", "unit"), design=None)
+            self.assertNotIn("visual", got)
+            self.assertEqual(got["max_actions"], 48)
+        with self.subTest("a design section without reference"):
+            got = config(None, ("lint", "build", "unit"), design={"screens": {}})
+            self.assertNotIn("visual", got)
+            self.assertEqual(got["max_actions"], 48)
         for text in ("0", "11", "-1", "true", "3.0", "", "abc", "2.5"):
             with self.subTest(refused=text):
                 with self.assertRaisesRegex(tick.TickError, "tick.max_fixes"):

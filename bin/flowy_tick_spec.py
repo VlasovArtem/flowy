@@ -462,7 +462,7 @@ def _brief(task, action):
 def build_spec(fdir, n, action, flow, agterm=False):
     """Write the brief and the spec of the action once; returns the spec."""
     kind = action["kind"]
-    if kind not in SCRIPT_KINDS + AGENT_KINDS:
+    if kind not in SCRIPT_KINDS + AGENT_KINDS + ("visual",):
         raise ValueError(f"unknown action kind {kind}")
     task = _Task(fdir, n)
     folder = task.dir / ".run" / "specs"
@@ -470,11 +470,13 @@ def build_spec(fdir, n, action, flow, agterm=False):
     if path.is_file():
         return json.loads(path.read_text(encoding="utf-8"))
     brief = None
-    if kind in SCRIPT_KINDS:
+    if kind in SCRIPT_KINDS or kind == "visual":
         cwd = task.repo() if kind == "branch" else task.worktree()
         argv = [str(HERE / "flowy-tick-step"), kind, "--task-dir", str(task.dir)]
         if kind == "check":
             argv += ["--name", action["name"]]
+        if kind == "visual":  # stub: the real argv comes with the implementation
+            argv = argv[:2]
         spec = {"argv": argv, "cwd": cwd}
     else:
         role, profile = _role(task, action, flow)

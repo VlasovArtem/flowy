@@ -244,6 +244,11 @@ def visual_findings(acs, tasks, section):
     return out
 
 
+def visual_config_finding(n, front, feat_state, design):
+    """Not implemented yet."""
+    return None
+
+
 def rule_findings(rows, rules):
     """[(rule_id, need, level, message)] for rows missing their companion row. Pure."""
     out = []

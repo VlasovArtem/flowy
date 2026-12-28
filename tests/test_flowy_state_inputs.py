@@ -596,8 +596,17 @@ class InitEngineTest(Rig):
     def yaml(self, text, commands="commands:\n  unit: make unit\n  lint: make lint\n"):
         (self.root / "w" / "flowy.yaml").write_text("repo: /x\n" + text + commands)
 
-    def init(self, *args):
+    def init(self, *args, play=None):
         module = script()
+        module.start_coordinator = lambda d: self.started.append(pathlib.Path(d))
+        clock = FakeClock()
+
+        def sleep(seconds):
+            clock.sleep(seconds)
+            if play:
+                play()
+        module.time = types.SimpleNamespace(**{n: getattr(time, n) for n in dir(time) if not n.startswith("__")})
+        module.time.sleep, module.time.monotonic = sleep, clock.monotonic
         real = subprocess.run
 
         def fake(argv, *a, **kw):
@@ -610,6 +619,7 @@ class InitEngineTest(Rig):
             return subprocess.CompletedProcess(argv, 128, "", "not a repository")
         out, err, code = io.StringIO(), io.StringIO(), 0
         with mock.patch.object(module.subprocess, "run", fake), mock.patch.object(module.flowy_schedule_inputs, "IN_PROCESS", False), \
+                mock.patch.dict(os.environ, {"FLOWY_STATE_WAIT": "30", "FLOWY_NOTIFY": "off"}), \
                 mock.patch.object(sys, "argv", ["flowy-state", str(self.fdir), "init", *args]), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
@@ -617,7 +627,7 @@ class InitEngineTest(Rig):
             except SystemExit as e:
                 code = e.code if isinstance(e.code, int) else 0
         self.assertEqual(code, 0, err.getvalue())
-        self.err = err.getvalue()
+        self.err, self.out = err.getvalue(), out.getvalue()
         return json.loads(self.bytes())
 
     def test_each_engine_is_stored_when_the_feature_starts(self):
@@ -638,6 +648,48 @@ class InitEngineTest(Rig):
         (self.fdir / "state.json").unlink()
         self.yaml("engine: coordinator\nplanning:\n  max_parallel_tasks: 3\n")
         self.assertEqual(self.init("--title", "T")["coordinator"]["cap"], 3)
+
+    def test_init_rebuilds_the_coordinator_config_while_no_task_has_a_flow(self):
+        import flowy_step
+        before = self.init("--title", "T")["coordinator"]
+        self.assertNotIn("visual", before["config"])
+        self.assertEqual(self.seen, [])
+
+        def apply(event):
+            state = json.loads(self.bytes())
+            new, _ = flowy_step.step(state, event, TS)
+            self.save(new)
+
+        design = "engine: coordinator\ndesign:\n  reference: {html: d.html}\n"
+        self.yaml(design)
+        block = self.init("--title", "T", play=self.answer(self.fdir, mutate=apply))["coordinator"]
+        self.assertEqual([(e["type"], e["data"]["op"]) for e in self.seen], [("state-change", "config")])
+        self.assertIs(block["config"].get("visual"), True)
+        self.assertEqual(block["config"]["max_actions"], 44 + 11)  # + 2 * (max_fixes + 1) + 3
+        self.assertEqual({k: block[k] for k in ("seen", "outbox", "timers", "seq")},
+                         {k: before[k] for k in ("seen", "outbox", "timers", "seq")})
+        self.assertEqual(self.err, "")
+        with self.subTest("the same config again sends nothing"):
+            self.init("--title", "T", play=self.answer(self.fdir, mutate=apply))
+            self.assertEqual(len(self.seen), 1)
+            self.assertEqual(self.out.strip(), "ok")
+        with self.subTest("a task with a flow keeps the stored config"):
+            state = json.loads(self.bytes())
+            state["tasks"] = {"1": {"stage": "implementation", "attempt": 1, "flow": {"step": "check"}}}
+            self.save(state)
+            self.yaml("engine: coordinator\n")
+            kept = self.init("--title", "T", play=self.answer(self.fdir, mutate=apply))
+            self.assertEqual(len(self.seen), 1)
+            self.assertIs(kept["coordinator"]["config"].get("visual"), True)
+            self.assertEqual(self.out.strip(), "ok")
+        with self.subTest("the coordinator refuses the op while a task has a flow"):
+            event = {"v": "coord-1", "id": "sc-x", "type": "state-change", "feature": "f1", "ts": TS,
+                     "data": {"op": "config", "config": dict(kept["coordinator"]["config"], max_actions=99)}}
+            new, commands = flowy_step.step(kept, event, TS)
+            outcome = next(c for c in commands if c.get("type") == "outcome")
+            self.assertIs(outcome.get("ok"), False)
+            self.assertIn("task 1", outcome.get("reason", ""))
+            self.assertEqual(new["coordinator"]["config"], kept["coordinator"]["config"])
 
     def test_a_start_request_of_a_new_coordinator_feature_finds_its_flow_config(self):
         import flowy_step

@@ -14,7 +14,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import flowy_events, flowy_evidence, flowy_github, flowy_red, flowy_scope, flowy_tick_report  # noqa: E401,E402
 
-KINDS = ("branch", "red", "commit-tests", "commit", "generate", "check", "gate", "ship", "ci", "final")
+KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "ci", "final")
 NO_CHECKS_LIMIT = 600
 _ACTIONS_LINK = re.compile(r"^https://github\.com/([^/\s]+)/([^/\s]+)/actions/runs/(\d+)/job/(\d+)(?:[/?#]|$)", re.I)
 _GITHUB_REMOTE = re.compile(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/*$", re.I)
@@ -754,6 +754,9 @@ class Step:
         tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         tmp.write_text(json.dumps([{**r, "approved": False} for r in rows], indent=1) + "\n", encoding="utf-8")
         os.replace(tmp, path)
+
+    def visual(self):
+        return "step-failed", {"text": "visual: not implemented"}
 
     def final(self):
         if isinstance(self.flow.get("pr_round"), dict):
