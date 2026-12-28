@@ -108,6 +108,7 @@ class RunTest(unittest.TestCase):
             self.assertIsNone(by_name["blank"]["score"])
             self.assertIn("same colour", by_name["blank"]["error"])
             self.assertIn("3", by_name["broken"]["error"])
+            self.assertIn("flowy-visual: blank:", res.stderr)
             for name in ("same", "far", "page"):
                 folder = self.repo / "o" / name
                 self.assertEqual(str(folder / "side-by-side.png"), by_name[name]["side_by_side"])
@@ -123,6 +124,22 @@ class RunTest(unittest.TestCase):
             res = self.run_cli("run", "all", ws="plain")
             self.assertEqual(2, res.returncode)
             self.assertIn("design", res.stderr)
+
+    def test_run_keeps_inputs_and_survives_bad_stderr(self):
+        with self.subTest("input inside --out is not deleted"):
+            (self.repo / "o" / "same").mkdir(parents=True)
+            shutil.copyfile(self.repo / "ref/same.png", self.repo / "o/same/reference.png")
+            ws = self.script.parent.parent / "workspaces" / "w" / "flowy.yaml"
+            ws.write_text(ws.read_text().replace("ref/same.png", "o/same/reference.png"))
+            res = self.run_cli("run", "same", "--out", "o")
+            self.assertEqual(2, res.returncode, res.stderr)
+            self.assertIn("overwrite", res.stderr)
+            self.assertTrue((self.repo / "o/same/reference.png").is_file())
+        with self.subTest("non-UTF-8 stderr"):
+            ws.write_text(ws.read_text().replace("exit 3;", "printf '\\377' >&2; exit 3;"))
+            res = self.run_cli("run", "all", "--out", "p")
+            self.assertEqual(2, res.returncode, res.stderr)
+            self.assertNotIn("Traceback", res.stderr)
 
 
 if __name__ == "__main__":
