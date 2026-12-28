@@ -2162,6 +2162,8 @@ def state_input(feature, cmd, args, state, ts, uid, env=None):
         return change({"op": "request-done", "rid": args[0]})
     if cmd in ("release", "sync"):
         return change({"op": cmd})
+    if cmd == "pause":  # stub: the code follows the tests
+        return change({"op": "pause"})
     raise ValueError(f"{cmd} writes no input")
 
 

@@ -17,6 +17,7 @@ SECRET_RE = re.compile(r"ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-an
 NO_LEGACY_STAGES = ("merged", "released", "closed")
 LEGACY_FILES = ("status", "questions.md")
 ENDED_STEPS = ("done", "blocked", "failed")  # of a flow
+PAUSE_REASON = "paused by the developer"
 
 
 class EventError(Exception):
@@ -252,6 +253,11 @@ def waiting_for(task, action_id):
     flow = active_flow(task) or {}
     continuation = flow.get("continuation")
     return flow.get("step") == "waiting" and isinstance(continuation, dict) and continuation.get("id") == action_id
+
+
+def pause_refusal(task):
+    """The reason why the task is not Running (stub: the code follows the tests)."""
+    return "not implemented"
 
 
 def one_line(text):

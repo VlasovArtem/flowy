@@ -600,7 +600,11 @@ def _op_orchestrator(run, data):
     run.state["orchestrator_since"] = run.now
 
 
-OPS = {"task": _op_task, "stage": _op_stage, "phase": _op_phase, "need": _op_need, "answer": _op_answer,
+def _op_pause(run, data):
+    run.outcome(False, "not implemented")  # stub: the code follows the tests
+
+
+OPS = {"pause": _op_pause, "task": _op_task, "stage": _op_stage, "phase": _op_phase, "need": _op_need, "answer": _op_answer,
        "done": _op_done, "request-done": _op_request_done, "release": _op_release, "sync": _op_sync,
        "feature": _op_feature, "link": _op_link, "orchestrator": _op_orchestrator}
 
