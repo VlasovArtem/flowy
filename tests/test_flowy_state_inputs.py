@@ -666,8 +666,10 @@ class InitEngineTest(Rig):
         self.assertEqual([(e["type"], e["data"]["op"]) for e in self.seen], [("state-change", "config")])
         self.assertIs(block["config"].get("visual"), True)
         self.assertEqual(block["config"]["max_actions"], 44 + 11)  # + 2 * (max_fixes + 1) + 3
-        self.assertEqual({k: block[k] for k in ("seen", "outbox", "timers", "seq")},
-                         {k: before[k] for k in ("seen", "outbox", "timers", "seq")})
+        self.assertEqual(block["timers"], before["timers"])
+        self.assertEqual(block["seen"], before["seen"] + [self.seen[0]["id"]])
+        self.assertEqual(block["seq"], before["seq"] + 1)
+        self.assertEqual(len(block["outbox"]), len(before["outbox"]) + 1)
         self.assertEqual(self.err, "")
         with self.subTest("the same config again sends nothing"):
             self.init("--title", "T", play=self.answer(self.fdir, mutate=apply))

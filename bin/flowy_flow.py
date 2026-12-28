@@ -104,6 +104,7 @@ def _validate(task, event, config):
         _require(isinstance(names, list) and names and all(map(_text, names)))
         _require(len(set(names)) == len(names))
     _require(config.get("level", "standard") in ("fast", "standard", "heavy"))
+    _require(isinstance(config.get("visual", False), bool))
 
 
 # action kind -> event types an agent or script may report for it (agent-exited: only the launcher)
@@ -114,6 +115,7 @@ RESULTS = {kind: types if kind == "decider" else types + ("question", "blocked",
                "red": ("red-ok", "red-invalid", "red-unjudged"),
                "commit-tests": ("committed",),
                "commit": ("committed",),
+               "visual": ("visual-done", "visual-failed"),
                "implement": ("implemented",),
                "generate": ("generated",),
                "check": ("checks-passed", "checks-failed"),
@@ -147,7 +149,9 @@ def check(task, config):
            "config.max_fixes", "not an integer from 1 to 10")
     _named(config.get("level", "standard") in ("fast", "standard", "heavy"), "config.level",
            "not fast, standard or heavy")
+    _named(isinstance(config.get("visual", False), bool), "config.visual", "not true or false")
     _named(isinstance(task, dict), "task", "not an object")
+    _named(isinstance(task.get("visual", {}), dict), "task.visual", "not an object")
     _named(isinstance(task.get("retries", {}), dict), "task.retries", "not an object")
     _named(isinstance(task.get("continuation"), (dict, type(None))), "task.continuation", "not an object")
     for key in ("failures", "findings", "prior", "unresolved", "queued", "resolutions", "missing_tests", "passing_tests",
@@ -249,6 +253,17 @@ def _advance(t, event, cfg):
 
     def validate():
         return emit(*(dict(kind="check", name=n) for n in [*cfg["checks"], *t.get("extra_checks", [])]))
+
+    def after_commit():
+        if t.get("reviewed") and not t.get("unresolved"):
+            return one("ship")
+        if rounds >= review_limit:
+            return stop("review limit")
+        t["round"] = rounds + 1
+        delta = {"delta": True} if rounds else {}
+        if t.get("prior"):
+            delta["prior"] = t["prior"]
+        return emit(*(dict(kind="review", name=n, **delta) for n in cfg["reviewers"]))
 
     if event["v"] != "1.1" or any(t[k] != event[k] for k in ("feature", "task", "attempt")):
         return stop()
@@ -486,22 +501,32 @@ def _advance(t, event, cfg):
             return validate()
         if unresolved:
             return stop("unresolved fix")
-        if action.get("source") == "ci":
+        if action.get("source") in ("ci", "visual"):
             return validate()
         if action.get("generators"):
             return one("generate")
         return emit(*(dict(kind="check", name=n, targeted=True) for n in action["failures"]))
 
     if pair == ("commit", "committed"):
-        if t.get("reviewed") and not t.get("unresolved"):
-            return one("ship")
-        if rounds >= review_limit:
-            return stop("review limit")
-        t["round"] = rounds + 1
-        delta = {"delta": True} if rounds else {}
-        if t.get("prior"):
-            delta["prior"] = t["prior"]
-        return emit(*(dict(kind="review", name=n, **delta) for n in cfg["reviewers"]))
+        return one("visual") if cfg.get("visual") else after_commit()
+
+    if kind == "visual" and typ in ("visual-done", "visual-failed"):
+        screens = data["screens"]
+        _require(isinstance(screens, list))
+        for s in screens:
+            _require(isinstance(s, dict) and _text(s["name"]) and type(s["score"]) in (int, float))
+            _require(s.get("max_score") is None or type(s["max_score"]) in (int, float))
+        _require(type(data["round"]) is int and data["round"] >= 1)
+        t["visual"] = {"round": data["round"], "screens": screens}
+        if typ == "visual-done":
+            return after_commit()
+        if fixes >= max_fixes:
+            reason = "visual limit: " + ", ".join(
+                f"{s['name']} diff={s['score']:.3f} (max {s['max_score']:.3f})"
+                for s in screens if s.get("max_score") is not None and s["score"] > s["max_score"])
+            return stop(reason[:MAX_TEXT], "failed")
+        t["fixes"] = fixes + 1
+        return one("fix", source="visual", failures=["visual"])
 
     if pair == ("review", "review-done"):
         findings = t.get("findings", []) + data["findings"]

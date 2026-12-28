@@ -2152,6 +2152,8 @@ def state_input(feature, cmd, args, state, ts, uid, env=None):
         return change({"op": "orchestrator", "session": session, "pane": pane})
     if cmd in ("stage", "phase"):
         return change({"op": cmd, cmd: args[0]})
+    if cmd == "config":
+        return change({"op": "config", "config": args[0]})
     if cmd == "task":
         values = {}
         for kv in args[1:]:
@@ -2334,7 +2336,18 @@ def init_coordinator_feature(fdir, st, args):
     if (opts.get("--title", st.get("title")) != st.get("title") or budget != st.get("budget_usd")
             or opts.get("--origin", st.get("origin")) != st.get("origin")):
         die("init: the state of a coordinator feature changes only through its coordinator")
-    print("ok")
+    tasks = st.get("tasks") or {}
+    if (not (fdir.parent.parent / "flowy.yaml").is_file()
+            or any(isinstance(t, dict) and isinstance(t.get("flow"), dict) for t in tasks.values())):
+        print("ok")
+        return
+    fresh = coordinator_block(fdir).get("config")
+    if not isinstance(fresh, dict) or fresh == (st.get("coordinator") or {}).get("config"):
+        print("ok")
+        return
+    import uuid
+    event = state_input(fdir.name, "config", [fresh], st, now(), uuid.uuid4().hex)
+    send_input(fdir, "init", event, "ok", st, args)
 
 
 def run_as_input(fdir, cmd, args):
@@ -2389,8 +2402,14 @@ def run_as_input(fdir, cmd, args):
         finally:
             PREVIEW = False
         st = json.loads((fdir / "state.json").read_text())
-    import flowy_inbox, flowy_step, uuid
+    import uuid
     event = state_input(fdir.name, "sync" if sync else cmd, [] if sync else args, st, now(), uuid.uuid4().hex)
+    return send_input(fdir, cmd, event, out, st, args)
+
+
+def send_input(fdir, cmd, event, out, st, args):
+    """Check what the coordinator would decide for `event`, queue it, wait for its outcome and print `out`."""
+    import flowy_inbox, flowy_step
     try:  # what the coordinator would decide, before anything is written
         flowy_inbox.check(event)
         _, commands = flowy_step.step(st, event, now())

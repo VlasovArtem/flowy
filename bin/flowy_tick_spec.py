@@ -19,7 +19,7 @@ import flowy_tick_report
 
 HERE = pathlib.Path(__file__).resolve().parent
 BRIEFS = HERE.parent / "skills" / "flowy-task" / "tick"
-SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "generate", "check", "gate", "ship", "ci", "final")
+SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "ci", "final")
 AGENT_KINDS = ("tests", "implement", "fix", "review", "verify", "decider", "pr-fix")
 LOG_LINES = 60
 LOG_CHARS = 8000
@@ -404,6 +404,18 @@ def _inputs(task, action):
         if action.get("source") == "ci":
             parts.append(_fence("CI errors", task.event(action, "ci-failed").get("text", "")))
             parts.append("Report `unresolved` as an empty list.")
+        elif action.get("source") == "visual":
+            features = task.fdir.parent
+            lines = []
+            for row in task.event(action, "visual-failed").get("screens") or []:
+                limit = row.get("max_score")
+                lines.append(f"{row.get('name')} diff={row.get('score', 0):.3f} "
+                             f"max_score={'none' if limit is None else format(limit, '.3f')} "
+                             f"side-by-side: {features / str(row.get('side_by_side'))} "
+                             f"diff: {features / str(row.get('diff'))}")
+            parts.append(_fence("Screens above max_score", "\n".join(lines)))
+            parts.append("Make the app match the reference images; do not change the reference. "
+                         "Report `unresolved` as an empty list.")
         elif "issues" in action:
             parts += _findings("Finding", action["issues"])
             parts.append(FIX_ISSUES)
@@ -462,7 +474,7 @@ def _brief(task, action):
 def build_spec(fdir, n, action, flow, agterm=False):
     """Write the brief and the spec of the action once; returns the spec."""
     kind = action["kind"]
-    if kind not in SCRIPT_KINDS + AGENT_KINDS + ("visual",):
+    if kind not in SCRIPT_KINDS + AGENT_KINDS:
         raise ValueError(f"unknown action kind {kind}")
     task = _Task(fdir, n)
     folder = task.dir / ".run" / "specs"
@@ -470,13 +482,11 @@ def build_spec(fdir, n, action, flow, agterm=False):
     if path.is_file():
         return json.loads(path.read_text(encoding="utf-8"))
     brief = None
-    if kind in SCRIPT_KINDS or kind == "visual":
+    if kind in SCRIPT_KINDS:
         cwd = task.repo() if kind == "branch" else task.worktree()
         argv = [str(HERE / "flowy-tick-step"), kind, "--task-dir", str(task.dir)]
         if kind == "check":
             argv += ["--name", action["name"]]
-        if kind == "visual":  # stub: the real argv comes with the implementation
-            argv = argv[:2]
         spec = {"argv": argv, "cwd": cwd}
     else:
         role, profile = _role(task, action, flow)

@@ -753,8 +753,19 @@ def flow_config(fdir, plan):
         raise TickError(str(exc)) from None
     # a fix costs 5 actions plus its rechecks; each check beyond the first adds one run per round (fixes + 1 rounds)
     max_actions = MAX_ACTIONS + 6 * max(0, max_fixes - 3) + (len(checks) - 1) * (max_fixes + 1)
-    return {"timeout": FLOW_TIMEOUT, "max_actions": max_actions, "max_fixes": max_fixes, "level": level,
-            "checks": checks, "reviewers": reviewers}
+    try:
+        design = flowy_design.load(fdir.parent.parent)
+    except Exception as exc:
+        raise TickError(f"design: {exc}") from None
+    visual = flowy_design.enabled(design)
+    if visual:
+        # one visual run per commit: one more round of commits than fixes, plus the slack of the CI and final steps
+        max_actions += 2 * (max_fixes + 1) + 3
+    config = {"timeout": FLOW_TIMEOUT, "max_actions": max_actions, "max_fixes": max_fixes, "level": level,
+              "checks": checks, "reviewers": reviewers}
+    if visual:
+        config["visual"] = True
+    return config
 
 
 def dependencies(fdir, current, n):

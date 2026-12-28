@@ -8,11 +8,11 @@ nothing and exits 1. Children run without FLOWY_RESULT, FLOWY_AGENT_SESSION, AGT
 FLOWY_STATE_HOOK.
 FLOWY_CI_INTERVAL: seconds between the CI polls (default 30).
 """
-import argparse, ast, hashlib, json, os, pathlib, re, subprocess, sys, tempfile, time
+import argparse, ast, hashlib, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import flowy_events, flowy_evidence, flowy_github, flowy_red, flowy_scope, flowy_tick_report  # noqa: E401,E402
+import flowy_design, flowy_events, flowy_evidence, flowy_github, flowy_red, flowy_scope, flowy_tick_report  # noqa: E401,E402
 
 KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "ci", "final")
 NO_CHECKS_LIMIT = 600
@@ -756,7 +756,40 @@ class Step:
         os.replace(tmp, path)
 
     def visual(self):
-        return "step-failed", {"text": "visual: not implemented"}
+        """ADR 0061: run `flowy-visual run` for each screen of the task into visual/r<k>/ and report the scores."""
+        screens = flowy_design.screens_of(self.front)
+        k = int((self.flow.get("visual") or {}).get("round") or 0) + 1
+        if not screens:
+            return "visual-done", {"screens": [], "round": k}
+        out = self.task_dir / "visual" / f"r{k}"
+        if out.exists():
+            shutil.rmtree(out)
+        out.mkdir(parents=True)
+        features = self.feature_dir.parent
+
+        def rel(path):
+            path = pathlib.Path(path)
+            return pathlib.Path(os.path.relpath(path if path.is_absolute() else out / path, features)).as_posix()
+
+        rows, errors, failed = [], [], False
+        for name in screens:
+            r = run([HERE / "flowy-visual", "run", name, "--json", "--out", out], self.worktree)
+            report = None
+            if r.returncode in (0, 1):
+                try:
+                    report = json.loads(r.stdout)["screens"]
+                except (ValueError, KeyError, TypeError):
+                    report = None
+            if report is None or not isinstance(report, list):
+                errors.append(f"{name}: {one_line(r.stderr or r.stdout)[:300]}")
+                continue
+            failed = failed or r.returncode == 1
+            for s in report:
+                rows.append({"name": s["name"], "score": s["score"], "max_score": s.get("max_score"),
+                             "side_by_side": rel(s["side_by_side"]), "diff": rel(s["diff"])})
+        if errors:
+            return "step-failed", {"text": ("visual capture failed: " + "; ".join(errors))[:flowy_events.MAX_TEXT]}
+        return ("visual-failed" if failed else "visual-done"), {"screens": rows, "round": k}
 
     def final(self):
         if isinstance(self.flow.get("pr_round"), dict):
@@ -778,8 +811,15 @@ class Step:
         if outside:
             return blocked("changed outside the plan's Files table: " + ", ".join(outside), "scope")
         rows = flowy_tick_report.test_rows(self.plan)
-        untested = [ac for ac in flowy_tick_report.goal_acs(self.plan)
-                    if not any(ac in acs and self.present(test) for acs, test, _ in rows)]
+        exempt = set()
+        if (self.flow.get("config") or {}).get("visual") is True:  # a visual AC is checked by the visual step
+            try:
+                specs = (self.feature_dir / "0_specs.md").read_text(encoding="utf-8")
+            except OSError:
+                specs = ""
+            exempt = {ac for ac, text in flowy_scope.ac_texts(specs).items() if flowy_scope.visual_checks(text)}
+        untested = [ac for ac in flowy_tick_report.goal_acs(self.plan) if ac not in exempt
+                    and not any(ac in acs and self.present(test) for acs, test, _ in rows)]
         if untested:
             return blocked("no planned test in the worktree for: " + ", ".join(untested))
         flowy_tick_report.write_reports(self.task_dir, self.flow, done=True)
