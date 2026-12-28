@@ -213,6 +213,13 @@ RAISED: two paths
                          "AC-3: covered by no task plan (Goal)"):
             self.assertIn(f"FAIL {expected}", out)
 
+    def test_an_ac_named_only_in_a_note_has_no_row(self):
+        write(self.feat, "tasks/1/0_plan.md",
+              TASK.replace(FlowyAnalyzeTest.ROW2 + "\n", "") + "\nNote: AC-2 has no test here.\n")
+        rc, out = self.analyze()
+        self.assertEqual(rc, 1)
+        self.assertIn("FAIL task 1: AC-2 has no row in 'Tests first'", out)
+
     def test_plan_base_differs_from_state_warns(self):
         for state_base, feature_branch, warns in (("epic/x", None, True), ("epic/x", "epic/x", False),
                                                   ("main", None, False)):
