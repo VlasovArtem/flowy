@@ -7,6 +7,7 @@ import importlib.util
 import io
 import math
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -40,6 +41,183 @@ class _Parser(argparse.ArgumentParser):
         raise SystemExit(2)
 
 
+DEADLINE_S = 25
+_META_CHARSET = re.compile(rb"<meta\s[^>]*charset\s*=", re.IGNORECASE)
+_COMMENT = re.compile(rb"<!--.*?(?:-->|\Z)", re.DOTALL)
+_BOMS = (b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")
+
+
+def parse_size(text):
+    match = re.fullmatch(r"([1-9]\d*)x([1-9]\d*)", text)
+    if not match:
+        raise argparse.ArgumentTypeError(f"not WxH with positive integers: {text}")
+    return int(match.group(1)), int(match.group(2))
+
+
+def parse_scale(text):
+    try:
+        value = int(text)
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"not a positive integer: {text}")
+    return value
+
+
+def declares_charset(head, content_type=""):
+    if "charset=" in content_type.lower():
+        return True
+    if head.startswith(_BOMS):
+        return True
+    return bool(_META_CHARSET.search(_COMMENT.sub(b"", head[:1024])))
+
+
+def _warn_charset(source):
+    print(f"flowy-visual: warning: {source}: no charset declared", file=sys.stderr)
+
+
+def _prepare_out(out):
+    path = Path(out)
+    try:
+        path.unlink(missing_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as err:
+        raise VisualError(f"{out}: {err}")
+    return path
+
+
+def capture_html(path, out, *, select, size, scale=2, before=None):
+    if os.path.isfile(path) and _same_file(path, out):
+        raise VisualError(f"{out} is the input {path}; choose another --out")
+    _prepare_out(out)
+    if not os.path.isfile(path):
+        raise VisualError(f"{path}: no such file")
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(1024)
+        url = Path(path).resolve().as_uri()
+    except OSError as err:
+        raise VisualError(f"{path}: {err}")
+    if not declares_charset(head):
+        _warn_charset(path)
+    _capture(url, path, out, select, size, scale, before, warn=False)
+
+
+def capture_url(url, out, *, select, size, scale=2, before=None):
+    _prepare_out(out)
+    _capture(url, url, out, select, size, scale, before, warn=True)
+
+
+def _first_line(err):
+    lines = str(err).strip().splitlines()
+    return lines[0] if lines else err.__class__.__name__
+
+
+def _capture(url, source, out, select, size, scale, before, warn):
+    import time
+    from playwright.sync_api import sync_playwright, Error
+    start = time.monotonic()
+
+    def wait_ms(cap_s):
+        return max(1, int(min(cap_s, DEADLINE_S - (time.monotonic() - start)) * 1000))
+
+    def run_js(body, cap_s, timeout_msg):
+        """Run async JS in the page; the deadline is kept here, not by the page's timers."""
+        page.evaluate(
+            "() => { window.__flowy = {s: 'pending'}; Promise.resolve().then(async () => {\n" + body + "\n})"
+            ".then(() => { window.__flowy = {s: 'ok'}; }, "
+            "e => { window.__flowy = {s: 'err', m: String((e && e.message) || e)}; }); }")
+        limit = time.monotonic() + wait_ms(cap_s) / 1000
+        while True:
+            state = page.evaluate("() => window.__flowy")
+            if not state or state.get("s") == "ok":
+                return
+            if state.get("s") == "err":
+                raise VisualError(state.get("m") or "error")
+            if time.monotonic() >= limit:
+                raise VisualError(timeout_msg)
+            page.wait_for_timeout(50)
+
+    def fonts():
+        try:
+            run_js("await document.fonts.ready;", DEADLINE_S, "fonts not ready")
+        except VisualError as err:
+            raise VisualError(f"{source}: {err}")
+
+    out_path = Path(out)
+    with sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch(timeout=wait_ms(20))
+        except Error as err:
+            raise VisualError(f"cannot start the browser: {_first_line(err)}; run: flowy-visual setup")
+        try:
+            page = browser.new_page(viewport={"width": size[0], "height": size[1]},
+                                    device_scale_factor=scale, reduced_motion="reduce")
+            response = page.goto(url, wait_until="load", timeout=wait_ms(20))
+            if warn and response is not None:
+                try:
+                    head = response.body()[:1024]
+                except Error:
+                    head = b""
+                if not declares_charset(head, response.headers.get("content-type", "")):
+                    _warn_charset(source)
+            fonts()
+            if before:
+                try:
+                    run_js(before, 5, "--before timed out")
+                except VisualError as err:
+                    msg = str(err)
+                    raise VisualError(msg if msg.startswith("--before") else f"--before: {msg}")
+                except Error as err:
+                    raise VisualError(f"--before: {_first_line(err)}")
+                fonts()
+            element = page.locator(select).first
+            try:
+                element.wait_for(state="visible", timeout=wait_ms(5))
+            except Error as err:
+                if "Timeout" in str(err):
+                    raise VisualError(f"{source}: selector '{select}' matches nothing visible")
+                raise
+            data = element.screenshot(type="png", animations="disabled", caret="hide", scale="device",
+                                      timeout=wait_ms(10))
+        except Error as err:
+            raise VisualError(f"{source}: {_first_line(err)}")
+        finally:
+            try:
+                browser.close()
+            except Error:
+                pass
+    _publish(data, out_path, out, source)
+
+
+def _publish(data, out_path, out, source):
+    """Validate this capture's own bytes in a private file, then move it to `out` atomically."""
+    import tempfile
+    try:
+        fd, tmp = tempfile.mkstemp(dir=out_path.parent, prefix=".flowy-visual-", suffix=".png")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+    except OSError as err:
+        raise VisualError(f"{out}: {err}")
+    try:
+        try:
+            img = load_image(tmp)
+        except VisualError:
+            raise VisualError(f"{out}: cannot read the captured image")
+        solid = single_colour(img.getextrema())
+        try:
+            os.replace(tmp, out_path)
+        except OSError as err:
+            raise VisualError(f"{out}: {err}")
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    if solid:
+        raise VisualError(f"{out}: every pixel has the same colour (captured from {source})")
+
+
 def parse_args(argv):
     parser = _Parser(prog="flowy-visual")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -49,6 +227,14 @@ def parse_args(argv):
     cmp_.add_argument("--out", required=True, help="folder for side-by-side.png and diff.png")
     cmp_.add_argument("--name", help="screen name (default: the reference file name)")
     cmp_.add_argument("--max", type=_max_score, default=None, help="highest passing score")
+    for name, what in (("capture-html", "file"), ("capture-url", "url")):
+        cap = sub.add_parser(name, help=f"capture one element of a page ({what})")
+        cap.add_argument(what)
+        cap.add_argument("--select", required=True, help="CSS selector of the element")
+        cap.add_argument("--size", required=True, type=parse_size, help="viewport WxH")
+        cap.add_argument("--scale", type=parse_scale, default=2, help="device scale factor")
+        cap.add_argument("--before", help="JavaScript to run before the capture")
+        cap.add_argument("--out", required=True, help="PNG to write")
     sub.add_parser("setup", help="make the venv with Pillow, Playwright and Chromium")
     return parser.parse_args(argv)
 
@@ -211,6 +397,11 @@ def main(argv, script=__file__):
     try:
         if args.cmd == "setup":
             return setup()
+        if args.cmd in ("capture-html", "capture-url"):
+            ensure_modules(("PIL", "playwright"), argv, script)
+            fn, src = (capture_html, args.file) if args.cmd == "capture-html" else (capture_url, args.url)
+            fn(src, args.out, select=args.select, size=args.size, scale=args.scale, before=args.before)
+            return 0
         ensure_modules(("PIL",), argv, script)
         score = compare_images(args.reference, args.actual, args.out)
     except VisualError as err:

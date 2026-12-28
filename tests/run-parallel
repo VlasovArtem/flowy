@@ -172,7 +172,7 @@ INTEGRATION_FILES = frozenset((
     "test_flowy_task_view", "test_flowy_task_worktree", "test_flowy_templates", "test_flowy_tick",
     "test_flowy_tick_needs", "test_flowy_tick_requests", "test_flowy_tick_schedule", "test_flowy_tick_sessions",
     "test_flowy_tick_sessions_close", "test_flowy_tick_spec", "test_flowy_tick_step", "test_flowy_trust",
-    "test_flowy_unittest_json", "test_flowy_update_check", "test_flowy_version", "test_flowy_visual", "test_flowy_wscmds",
+    "test_flowy_unittest_json", "test_flowy_update_check", "test_flowy_version", "test_flowy_visual", "test_flowy_visual_capture", "test_flowy_wscmds",
     "test_helpers", "test_openai_run", "test_run_parallel", "test_tick_usage",
     "test_unit_guard", "test_untrusted_fixtures",
 ))
