@@ -284,24 +284,65 @@ def lifecycle(view):
 
 
 def colour(view):
-    """`green` for a merged or released task or one waiting for PR review, `red` when blocked, else `default`."""
-    state = lifecycle(view)
-    return {"done": "green", "blocked": "red", "waiting": "green"}.get(state, "default")
+    """The colour word of the task status (`task_status`): blue, yellow, red, green or `default`."""
+    return task_status(view)[1]
+
+
+REVIEW_STAGES = ("pr-review", "testing", "release-ready")
+STOPPED_STAGES = ("blocked", "failed", "stalled")
 
 
 def task_status(view):
-    """(label, colour) of the task: the AC-1 table, first match wins. Not implemented yet."""
-    return "", ""
+    """(label, colour) of the task: the AC-1 table, first match wins."""
+    task = view.task
+    stage = task.get("stage")
+    if stage in ("merged", "released", "closed"):
+        return "Completed", "blue"
+    flow = active_flow(view)
+    step = flow.get("step") if flow else None
+    if flow and flow.get("paused") is True:
+        return "Paused", "yellow"
+    if step in ("blocked", "failed") or (step in (None, "done") and stage in STOPPED_STAGES):
+        return "Blocked", "red"
+    if step == "waiting" or open_need(view) is not None:
+        return "Waiting for response", "yellow"
+    if flow and step == "done" and stage in REVIEW_STAGES:
+        return "Waiting for review", "yellow"
+    if flow and step != "done":
+        return "Running", "green"
+    return "Not started", "default"
+
+
+def _model_task(view):
+    """True for a task the page does not control: it is run from the board (the model engine)."""
+    task = view.task
+    engine, runner = view.state.get("engine"), task.get("runner")
+    if engine == "coordinator" or runner == "tick":
+        return False
+    if runner is None and engine != "model" and not task.get("attempt"):
+        return False  # not started: the status rules apply
+    return runner == "model" or not isinstance(task.get("flow"), dict)
 
 
 def controls(view):
-    """{"pause": bool, "start": bool, "why": str}: which controls the page enables. Not implemented yet."""
-    return {"pause": False, "start": False, "why": ""}
+    """{"pause": bool, "start": bool, "why": str}: which controls the page enables."""
+    if _model_task(view):
+        return {"pause": False, "start": False, "why": f"task {view.n} is controlled from the board"}
+    label = task_status(view)[0]
+    return {"pause": label == "Running", "start": label in ("Paused", "Blocked", "Waiting for response"), "why": ""}
 
 
 def start_choice(view):
-    """What Start does: `retry`, `nothing`, `answer` or `engine`. Not implemented yet."""
-    return ""
+    """What Start does: `retry` (a stopped flow), `answer` (an open need), `engine` (a waiting flow) or `nothing`."""
+    flow = active_flow(view)
+    step = flow.get("step") if flow else None
+    if step in ("blocked", "failed"):
+        return "retry"
+    if open_need(view) is not None:
+        return "answer"
+    if step == "waiting":
+        return "engine"
+    return "nothing"
 
 
 def _current_stage(view, found):

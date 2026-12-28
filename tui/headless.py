@@ -271,6 +271,8 @@ def _waiting(st: dict, state: dict, n: int, request: dict) -> str:
     feature_dir = pathlib.Path(st["_dir"]).resolve()
     task = (state.get("tasks") or {}).get(str(n)) or {}
     if agterm.coordinator_feature(st):
+        if request.get("waiting"):
+            return str(request["waiting"])
         return "queued for the coordinator, see coordinator.log"
     try:
         if task.get("stage") == "todo" and flowy_schedule.approval_open(state):
@@ -291,6 +293,8 @@ def _closed(state: dict, n: int, request: dict | None) -> tuple[str, str]:
     """(severity, text) of a request that is no longer open: started, refused, or nothing."""
     task = (state.get("tasks") or {}).get(str(n)) or {}
     seen = ((request or {}).get("payload") or {}).get("seen")
+    if request and request.get("refused") and not seen:  # the coordinator stores no `payload.seen`
+        return "error", str(request["refused"])
     if (task.get("attempt") or 0) > ((seen or {}).get("attempt") or 0):
         return "information", ""
     if request is None:  # gone from the state: only the task's note can say

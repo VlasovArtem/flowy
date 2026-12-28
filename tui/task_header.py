@@ -11,7 +11,7 @@ from textual.widget import Widget
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "bin"))
 import flowy_task_view as tv  # noqa: E402
 
-from theme import DIM, GREEN, NARROW_COLS, RED  # noqa: E402
+from theme import BLUE, DIM, GREEN, NARROW_COLS, RED, YELLOW  # noqa: E402
 
 PARTS = (("stage", "stage"), ("step", "step"), ("attempt", "attempt"), ("pr", "PR"), ("need", "need"),
          ("cost", "cost"))
@@ -23,6 +23,7 @@ def header_fields(view) -> dict:
     p = tv.progress(view)
     fields["progress"] = f"{p[0]}/{p[1]}" if p else tv.PLACEHOLDER
     fields["elapsed"] = tv.elapsed(view)
+    fields["status"] = tv.task_status(view)[0]
     fields["colour"] = tv.colour(view)
     return fields
 
@@ -116,7 +117,7 @@ class TaskHeader(Widget):
         return max(20, width)
 
     def _base(self) -> str:
-        return {"red": RED, "green": GREEN}.get(str(self.fields.get("colour", "default")), "")
+        return {"red": RED, "green": GREEN, "blue": BLUE, "yellow": YELLOW}.get(str(self.fields.get("colour", "default")), "")
 
     def _fits(self, keys, width, extra="") -> bool:
         """True when the line keeps every field whole once the need is cut to its shortest form."""
