@@ -1,0 +1,300 @@
+"""flowy-visual: unit rules and the compare command on real PNGs (stdlib only, no Pillow here)."""
+import contextlib
+import io
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zlib
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from tests.helpers import BIN
+
+sys.path.insert(0, str(BIN))
+import flowy_visual  # noqa: E402
+
+SCRIPT = BIN / "flowy-visual"
+
+
+def _chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+
+def png(path, rows, icc=None):
+    h, w = len(rows), len(rows[0])
+    raw = b"".join(b"\0" + bytes(c for px in row for c in px) for row in rows)
+    out = b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+    if icc is not None:
+        out += _chunk(b"iCCP", b"icc\0\0" + zlib.compress(icc))
+    out += _chunk(b"IDAT", zlib.compress(raw)) + _chunk(b"IEND", b"")
+    Path(path).write_bytes(out)
+
+
+def png_size(path):
+    return struct.unpack(">II", Path(path).read_bytes()[16:24])
+
+
+def _s15(v):
+    return struct.pack(">i", int(round(v * 65536)))
+
+
+def _pad(b):
+    return b + b"\0" * (-len(b) % 4)
+
+
+def swapped_icc():
+    def xyz(x, y, z):
+        return b"XYZ \0\0\0\0" + _s15(x) + _s15(y) + _s15(z)
+
+    text = b"swapped"
+    desc = b"desc\0\0\0\0" + struct.pack(">I", len(text) + 1) + text + b"\0" + b"\0" * 8 + b"\0" * 3 + b"\0" * 67
+    cprt = b"text\0\0\0\0" + b"none\0"
+    curv = b"curv\0\0\0\0" + struct.pack(">IH", 1, 0x0233)
+    tags = [(b"desc", desc), (b"cprt", cprt), (b"wtpt", xyz(0.9642, 1.0, 0.8249)),
+            (b"rXYZ", xyz(0.3851, 0.7169, 0.0971)), (b"gXYZ", xyz(0.4361, 0.2225, 0.0139)),
+            (b"bXYZ", xyz(0.1431, 0.0606, 0.7141)), (b"rTRC", curv), (b"gTRC", curv), (b"bTRC", curv)]
+    offset = 128 + 4 + 12 * len(tags)
+    table, body = struct.pack(">I", len(tags)), b""
+    for sig, data in tags:
+        table += sig + struct.pack(">II", offset + len(body), len(data))
+        body += _pad(data)
+    header = bytearray(128)
+    header[8:12] = struct.pack(">I", 0x02100000)
+    header[12:16], header[16:20], header[20:24] = b"mntr", b"RGB ", b"XYZ "
+    header[36:40] = b"acsp"
+    header[68:80] = _s15(0.9642) + _s15(1.0) + _s15(0.8249)
+    out = bytes(header) + table + body
+    return struct.pack(">I", len(out)) + out[4:]
+
+
+def base_rows(w=10, h=10, edit=None):
+    rows = [[((x * 10) % 256, (y * 10) % 256, 50) for x in range(w)] for y in range(h)]
+    for (x, y), px in (edit or {}).items():
+        rows[y][x] = px
+    return rows
+
+
+def shifted(rows, n, delta):
+    """Copy of rows with the first n pixels (row-major) changed by delta per channel."""
+    out = [list(r) for r in rows]
+    w = len(rows[0])
+    for i in range(n):
+        y, x = divmod(i, w)
+        out[y][x] = tuple(c + d for c, d in zip(out[y][x], delta))
+    return out
+
+
+class VisualUnitTest(unittest.TestCase):
+    def test_name_and_score_line(self):
+        self.assertEqual(flowy_visual.screen_name("ref/work.png", None), "work")
+        self.assertEqual(flowy_visual.screen_name("a/b.PNG", None), "b")
+        self.assertEqual(flowy_visual.screen_name("ref/work.png", "x"), "x")
+        self.assertEqual(flowy_visual.score_line("work", 0.0), "work diff=0.000")
+        self.assertEqual(flowy_visual.score_line("work", 0.25), "work diff=0.250")
+        self.assertEqual(flowy_visual.score_line("work", 0.0004), "work diff=0.000")
+
+    def test_verdict(self):
+        for score, limit, want in ((0.25, 0.25, 0), (0.2501, 0.25, 1), (0.0004, 0.0, 1), (0.9, None, 0)):
+            with self.subTest(score=score, limit=limit):
+                self.assertEqual(flowy_visual.verdict(score, limit), want)
+
+    def test_single_colour(self):
+        self.assertIs(flowy_visual.single_colour(((7, 7), (8, 8), (9, 9))), True)
+        self.assertIs(flowy_visual.single_colour(((7, 7), (8, 9), (9, 9))), False)
+
+    def test_missing_pillow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            err = io.StringIO()
+            with patch.dict(os.environ, {"XDG_DATA_HOME": str(Path(tmp) / "xdg")}), \
+                    patch.object(flowy_visual, "_has", return_value=False), \
+                    contextlib.redirect_stderr(err):
+                os.environ.pop("FLOWY_VISUAL_REEXEC", None)
+                (Path(tmp) / "xdg").mkdir()
+                code = flowy_visual.main(["compare", "a.png", "b.png", "--out", str(out)])
+            self.assertEqual(code, 2)
+            self.assertIn("flowy-visual setup", err.getvalue())
+            self.assertEqual(list(out.glob("*")) if out.exists() else [], [])
+
+    def test_reexec_into_venv(self):
+        class Exec(BaseException):
+            pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            xdg = Path(tmp) / "xdg"
+            venv_python = xdg / "flowy" / "visual-venv" / "bin" / "python"
+            venv_python.parent.mkdir(parents=True)
+            venv_python.write_text("")
+            argv = ["compare", "a.png", "b.png", "--out", str(Path(tmp) / "out")]
+            script = "/x/flowy-visual"
+            seen = {}
+
+            def fake_exec(path, args):
+                seen["env"] = os.environ.get("FLOWY_VISUAL_REEXEC")
+                raise Exec()
+
+            with patch.dict(os.environ, {"XDG_DATA_HOME": str(xdg)}), \
+                    patch.object(flowy_visual, "_has", return_value=False), \
+                    patch("subprocess.run", return_value=MagicMock(returncode=0)), \
+                    patch("os.execv", side_effect=fake_exec) as execv, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                os.environ.pop("FLOWY_VISUAL_REEXEC", None)
+                with self.assertRaises(Exec):
+                    flowy_visual.main(argv, script)
+                execv.assert_called_once_with(str(venv_python), [str(venv_python), script, *argv])
+                self.assertEqual(seen["env"], "1")
+
+            err = io.StringIO()
+            with patch.dict(os.environ, {"XDG_DATA_HOME": str(xdg), "FLOWY_VISUAL_REEXEC": "1"}), \
+                    patch.object(flowy_visual, "_has", return_value=False), \
+                    patch("subprocess.run", return_value=MagicMock(returncode=0)), \
+                    patch("os.execv", side_effect=fake_exec) as execv, \
+                    contextlib.redirect_stderr(err):
+                code = flowy_visual.main(argv, script)
+            execv.assert_not_called()
+            self.assertEqual(code, 2)
+            self.assertIn("flowy-visual setup", err.getvalue())
+
+    def test_setup_commands(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            venv = Path(tmp) / "flowy" / "visual-venv"
+            with patch.dict(os.environ, {"XDG_DATA_HOME": tmp}):
+                with patch("subprocess.run", return_value=MagicMock(returncode=0)) as run, \
+                        contextlib.redirect_stdout(io.StringIO()) as out:
+                    code = flowy_visual.main(["setup"])
+                cmds = [[str(a) for a in c.args[0]] for c in run.call_args_list]
+                self.assertEqual(code, 0)
+                self.assertEqual(len(cmds), 3)
+                self.assertEqual(cmds[0], [sys.executable, "-m", "venv", str(venv)])
+                self.assertEqual(cmds[1][:2], [str(venv / "bin" / "pip"), "install"])
+                self.assertIn("pillow", cmds[1])
+                self.assertIn("playwright", cmds[1])
+                self.assertEqual(cmds[2], [str(venv / "bin" / "python"), "-m", "playwright", "install", "chromium"])
+                self.assertIn("visual venv ready", out.getvalue())
+
+                def fail_pip(cmd, *a, **kw):
+                    if str(cmd[0]).endswith("pip"):
+                        raise subprocess.CalledProcessError(1, cmd)
+                    return MagicMock(returncode=0)
+
+                err = io.StringIO()
+                with patch("subprocess.run", side_effect=fail_pip) as run, contextlib.redirect_stderr(err):
+                    code = flowy_visual.main(["setup"])
+                cmds = [[str(a) for a in c.args[0]] for c in run.call_args_list]
+                self.assertEqual(code, 2)
+                self.assertEqual(len(cmds), 2)
+                self.assertFalse(any("chromium" in c for cmd in cmds for c in cmd))
+                self.assertIn(str(venv / "bin" / "pip"), err.getvalue())
+
+
+class CompareTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+
+    def run_compare(self, ref, act, *extra, out="out"):
+        return subprocess.run([sys.executable, str(SCRIPT), "compare", str(ref), str(act), "--out",
+                               str(self.dir / out), *extra], capture_output=True, text=True, timeout=120)
+
+    def pair(self, ref_rows, act_rows, icc_act=None):
+        ref, act = self.dir / "ref.png", self.dir / "act.png"
+        png(ref, ref_rows)
+        png(act, act_rows, icc=icc_act)
+        return ref, act
+
+    def test_scores(self):
+        base = base_rows()
+        cases = (
+            ("identical", base, base, "ref diff=0.000"),
+            ("quarter", base, shifted(base, 25, (100, 0, 0)), "ref diff=0.250"),
+            ("all channels by 16", base, shifted(base, 25, (16, 16, 16)), "ref diff=0.000"),
+            ("one channel by 17", base, shifted(base, 25, (0, 17, 0)), "ref diff=0.250"),
+        )
+        for label, ref_rows, act_rows, want in cases:
+            with self.subTest(label):
+                ref, act = self.pair(ref_rows, act_rows)
+                done = self.run_compare(ref, act)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(done.stdout.strip(), want)
+        with self.subTest("same pair twice"):
+            ref, act = self.pair(base, shifted(base, 25, (100, 0, 0)))
+            first = self.run_compare(ref, act, out="o1")
+            second = self.run_compare(ref, act, out="o2")
+            self.assertEqual((first.returncode, second.returncode), (0, 0), first.stderr + second.stderr)
+            self.assertEqual(first.stdout.strip(), "ref diff=0.250")
+            self.assertEqual(first.stdout, second.stdout)
+            self.assertEqual((self.dir / "o1" / "diff.png").read_bytes(), (self.dir / "o2" / "diff.png").read_bytes())
+        with self.subTest("name"):
+            ref, act = self.pair(base, base)
+            done = self.run_compare(ref, act, "--name", "work")
+            self.assertEqual(done.stdout.strip(), "work diff=0.000")
+        with self.subTest("icc profile converted to sRGB"):
+            green = [[(0, 255, 0)] * 5 + [(0, 0, 255)] * 5 for _ in range(10)]
+            red = [[(255, 0, 0)] * 5 + [(0, 0, 255)] * 5 for _ in range(10)]
+            ref, act = self.pair(red, green, icc_act=swapped_icc())
+            done = self.run_compare(ref, act)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(done.stdout.strip(), "ref diff=0.000")
+        with self.subTest("output sizes"):
+            ref, act = self.pair(base, shifted(base, 25, (100, 0, 0)))
+            done = self.run_compare(ref, act, out="sizes")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(done.stdout.strip(), "ref diff=0.250")
+            self.assertEqual(png_size(self.dir / "sizes" / "diff.png"), (10, 10))
+            self.assertEqual(png_size(self.dir / "sizes" / "side-by-side.png"), (28, 10))
+
+    def test_errors(self):
+        base = base_rows()
+        quarter = shifted(base, 25, (100, 0, 0))
+        with self.subTest("max equal passes"):
+            ref, act = self.pair(base, quarter)
+            self.assertEqual(self.run_compare(ref, act, "--max", "0.25").returncode, 0)
+        with self.subTest("max below fails"):
+            ref, act = self.pair(base, quarter)
+            self.assertEqual(self.run_compare(ref, act, "--max", "0.249").returncode, 1)
+        with self.subTest("unrounded score against max 0"):
+            big = base_rows(100, 100)
+            ref, act = self.pair(big, shifted(big, 4, (100, 0, 0)))
+            done = self.run_compare(ref, act, "--max", "0")
+            self.assertEqual(done.returncode, 1)
+            self.assertEqual(done.stdout.strip(), "ref diff=0.000")
+        with self.subTest("different sizes"):
+            ref, act = self.pair(base, base_rows(12, 10))
+            done = self.run_compare(ref, act)
+            self.assertEqual(done.returncode, 2)
+            self.assertIn("10x10", done.stderr)
+            self.assertIn("12x10", done.stderr)
+        with self.subTest("missing file"):
+            ref, _ = self.pair(base, base)
+            missing = self.dir / "nope.png"
+            done = self.run_compare(ref, missing)
+            self.assertEqual(done.returncode, 2)
+            self.assertIn(str(missing), done.stderr)
+            self.assertNotIn("Traceback", done.stderr)
+        with self.subTest("not an image"):
+            ref, _ = self.pair(base, base)
+            bad = self.dir / "x.png"
+            bad.write_text("not a png")
+            done = self.run_compare(ref, bad)
+            self.assertEqual(done.returncode, 2)
+            self.assertIn(str(bad), done.stderr)
+            self.assertNotIn("Traceback", done.stderr)
+        flat = [[(9, 9, 9)] * 10 for _ in range(10)]
+        with self.subTest("one-colour reference"):
+            ref, act = self.pair(flat, base)
+            done = self.run_compare(ref, act)
+            self.assertEqual(done.returncode, 2)
+            self.assertIn(str(ref), done.stderr)
+        with self.subTest("one-colour actual"):
+            ref, act = self.pair(base, flat)
+            done = self.run_compare(ref, act)
+            self.assertEqual(done.returncode, 2)
+            self.assertIn(str(act), done.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
