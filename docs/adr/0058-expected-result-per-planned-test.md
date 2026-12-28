@@ -1,6 +1,6 @@
 # 0058. Give each planned test an expected result before the code
 
-Status: Proposed
+Status: Approved
 Date: 2026-12-28
 Feature: -
 Supersedes: - (extends 0006, 0050, 0053) | Superseded by: -
