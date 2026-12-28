@@ -41,20 +41,129 @@ class _Parser(argparse.ArgumentParser):
         raise SystemExit(2)
 
 
+DEADLINE_S = 25
+_META_CHARSET = re.compile(rb"<meta\s[^>]*charset\s*=", re.IGNORECASE)
+_BOMS = (b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")
+
+
 def parse_size(text):
-    raise NotImplementedError("parse_size")
+    match = re.fullmatch(r"([1-9]\d*)x([1-9]\d*)", text)
+    if not match:
+        raise argparse.ArgumentTypeError(f"not WxH with positive integers: {text}")
+    return int(match.group(1)), int(match.group(2))
 
 
 def declares_charset(head, content_type=""):
-    raise NotImplementedError("declares_charset")
+    if "charset=" in content_type.lower():
+        return True
+    if head.startswith(_BOMS):
+        return True
+    return bool(_META_CHARSET.search(head[:1024]))
+
+
+def _warn_charset(source):
+    print(f"flowy-visual: warning: {source}: no charset declared", file=sys.stderr)
+
+
+def _prepare_out(out):
+    path = Path(out)
+    try:
+        path.unlink(missing_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as err:
+        raise VisualError(f"{out}: {err}")
+    return path
 
 
 def capture_html(path, out, *, select, size, scale=2, before=None):
-    raise NotImplementedError("capture_html")
+    _prepare_out(out)
+    if not os.path.isfile(path):
+        raise VisualError(f"{path}: no such file")
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(1024)
+        url = Path(path).resolve().as_uri()
+    except OSError as err:
+        raise VisualError(f"{path}: {err}")
+    if not declares_charset(head):
+        _warn_charset(path)
+    _capture(url, path, out, select, size, scale, before, warn=False)
 
 
 def capture_url(url, out, *, select, size, scale=2, before=None):
-    raise NotImplementedError("capture_url")
+    _prepare_out(out)
+    _capture(url, url, out, select, size, scale, before, warn=True)
+
+
+def _first_line(err):
+    lines = str(err).strip().splitlines()
+    return lines[0] if lines else err.__class__.__name__
+
+
+def _capture(url, source, out, select, size, scale, before, warn):
+    import time
+    from playwright.sync_api import sync_playwright, Error
+    start = time.monotonic()
+
+    def wait_ms(cap_s):
+        return max(1, int(min(cap_s, DEADLINE_S - (time.monotonic() - start)) * 1000))
+
+    def fonts():
+        page.evaluate(
+            "ms => Promise.race([document.fonts.ready.then(() => true), "
+            "new Promise((_, rej) => setTimeout(() => rej(new Error('fonts not ready')), ms))])",
+            wait_ms(DEADLINE_S))
+
+    out_path = Path(out)
+    with sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch(timeout=wait_ms(20))
+        except Error as err:
+            raise VisualError(f"cannot start the browser: {_first_line(err)}; run: flowy-visual setup")
+        try:
+            page = browser.new_page(viewport={"width": size[0], "height": size[1]},
+                                    device_scale_factor=scale, reduced_motion="reduce")
+            response = page.goto(url, wait_until="load", timeout=wait_ms(20))
+            if warn and response is not None:
+                try:
+                    head = response.body()[:1024]
+                except Error:
+                    head = b""
+                if not declares_charset(head, response.headers.get("content-type", "")):
+                    _warn_charset(source)
+            fonts()
+            if before:
+                try:
+                    page.evaluate(
+                        "([ms]) => Promise.race([(async () => {\n" + before + "\n})(), "
+                        "new Promise((_, rej) => setTimeout(() => rej(new Error('--before timed out')), ms))])",
+                        [wait_ms(5)])
+                except Error as err:
+                    raise VisualError(f"--before: {_first_line(err)}")
+                fonts()
+            element = page.locator(select).first
+            try:
+                element.wait_for(state="visible", timeout=wait_ms(5))
+            except Error as err:
+                if "Timeout" in str(err):
+                    raise VisualError(f"{source}: selector '{select}' matches nothing visible")
+                raise
+            data = element.screenshot(type="png", animations="disabled", caret="hide", scale="device",
+                                      timeout=wait_ms(10))
+            try:
+                out_path.write_bytes(data)
+            except OSError as err:
+                raise VisualError(f"{out}: {err}")
+        except Error as err:
+            raise VisualError(f"{source}: {_first_line(err)}")
+        finally:
+            try:
+                browser.close()
+            except Error:
+                pass
+    img = load_image(out)
+    if single_colour(img.getextrema()):
+        raise VisualError(f"{out}: every pixel has the same colour (captured from {source})")
 
 
 def parse_args(argv):
