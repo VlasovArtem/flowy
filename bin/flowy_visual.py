@@ -7,6 +7,7 @@ import importlib.util
 import io
 import math
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -40,6 +41,22 @@ class _Parser(argparse.ArgumentParser):
         raise SystemExit(2)
 
 
+def parse_size(text):
+    raise NotImplementedError("parse_size")
+
+
+def declares_charset(head, content_type=""):
+    raise NotImplementedError("declares_charset")
+
+
+def capture_html(path, out, *, select, size, scale=2, before=None):
+    raise NotImplementedError("capture_html")
+
+
+def capture_url(url, out, *, select, size, scale=2, before=None):
+    raise NotImplementedError("capture_url")
+
+
 def parse_args(argv):
     parser = _Parser(prog="flowy-visual")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -49,6 +66,14 @@ def parse_args(argv):
     cmp_.add_argument("--out", required=True, help="folder for side-by-side.png and diff.png")
     cmp_.add_argument("--name", help="screen name (default: the reference file name)")
     cmp_.add_argument("--max", type=_max_score, default=None, help="highest passing score")
+    for name, what in (("capture-html", "file"), ("capture-url", "url")):
+        cap = sub.add_parser(name, help=f"capture one element of a page ({what})")
+        cap.add_argument(what)
+        cap.add_argument("--select", required=True, help="CSS selector of the element")
+        cap.add_argument("--size", required=True, type=parse_size, help="viewport WxH")
+        cap.add_argument("--scale", type=int, default=2, help="device scale factor")
+        cap.add_argument("--before", help="JavaScript to run before the capture")
+        cap.add_argument("--out", required=True, help="PNG to write")
     sub.add_parser("setup", help="make the venv with Pillow, Playwright and Chromium")
     return parser.parse_args(argv)
 
@@ -211,6 +236,11 @@ def main(argv, script=__file__):
     try:
         if args.cmd == "setup":
             return setup()
+        if args.cmd in ("capture-html", "capture-url"):
+            ensure_modules(("PIL", "playwright"), argv, script)
+            fn, src = (capture_html, args.file) if args.cmd == "capture-html" else (capture_url, args.url)
+            fn(src, args.out, select=args.select, size=args.size, scale=args.scale, before=args.before)
+            return 0
         ensure_modules(("PIL",), argv, script)
         score = compare_images(args.reference, args.actual, args.out)
     except VisualError as err:

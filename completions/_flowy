@@ -106,7 +106,7 @@ _flowy_main() {
 _flowy_visual() {
   if (( CURRENT == 2 )); then
     local -a sub
-    sub=('compare:compare two PNGs of the same size' 'setup:make the venv with Pillow, Playwright and Chromium')
+    sub=('compare:compare two PNGs of the same size' 'capture-html:capture one element of an HTML file' 'capture-url:capture one element of a URL' 'setup:make the venv with Pillow, Playwright and Chromium')
     _describe 'command' sub
     return
   fi
@@ -116,6 +116,13 @@ _flowy_visual() {
       local CURRENT=$((CURRENT - 1))
       _arguments '--out[output folder]:directory:_directories' '--name[screen name]:name:' \
         '--max[highest passing score]:score:' '1:reference:_files -g "*.png"' '2:actual:_files -g "*.png"' ;;
+    capture-html|capture-url)
+      local -a words=("${(@)words[2,-1]}")
+      local CURRENT=$((CURRENT - 1))
+      local first='1:url:'
+      [[ $words[1] == capture-html ]] && first='1:file:_files -g "*.html"'
+      _arguments '--select[CSS selector]:css:' '--size[viewport WxH]:size:' '--scale[device scale factor]:scale:' \
+        '--before[JavaScript to run first]:js:' '--out[output PNG]:file:_files -g "*.png"' "$first" ;;
   esac
 }
 
