@@ -368,6 +368,7 @@ _MOVED_UNIT_TESTS = {  # cases that make no external call under the unit guard a
     ),
     "test_flowy_analyze_rules": (
         "AnalyzeRulesTest.test_rule_findings",
+        "VisualRulesTest.*",
     ),
     "test_flowy_automation_bugs": (
         "DraftTests.*",
@@ -490,6 +491,7 @@ _MOVED_UNIT_TESTS = {  # cases that make no external call under the unit guard a
     ),
     "test_flowy_spec_lint": (
         "FlowySpecLintTest.test_script_is_executable",
+        "VisualRuleTest.*",
     ),
     "test_flowy_stats": (
         "StatsTest.test_stats_file_deleted_during_walk",

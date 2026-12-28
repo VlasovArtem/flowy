@@ -36,6 +36,15 @@ Answer with only a JSON array of {"kind", "ref", "text", "fix"} objects; answer 
 """
 
 
+def visual_findings(spec):
+    """Fixed findings of kind visual: ACs that judge the look without a measurable check."""
+    return []
+
+
+def build_prompt(design):
+    return PROMPT
+
+
 def ws(key):
     r = subprocess.run([str(FL / "bin/flowy"), "ws", key], capture_output=True, text=True)
     return r.stdout.strip() if r.returncode == 0 else ""
@@ -120,10 +129,10 @@ def extract(out):
     raise ValueError("no JSON list in answer")
 
 
-def validate(items, acs):
+def validate(items, acs, kinds=KINDS):
     kept = []
     for it in items:
-        if not isinstance(it, dict) or it.get("kind") not in KINDS:
+        if not isinstance(it, dict) or it.get("kind") not in kinds:
             continue
         ref, text, fix = it.get("ref"), it.get("text"), it.get("fix")
         if not isinstance(ref, str) or not (ref == "-" or ref in acs):

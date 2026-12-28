@@ -80,3 +80,13 @@ def parse_scope(plan_text):
     if not cells_list:
         errors.append("no Files table with rows: add a `## Files` section to 0_plan.md")
     return rows, errors
+
+
+def visual_checks(text):
+    """[(screen, score)] of the `screen <name>: diff ≤ <score>` checks in text."""
+    return []
+
+
+def ac_texts(specs):
+    """{"AC-n": text} of the Acceptance criteria section."""
+    return {}

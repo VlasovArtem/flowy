@@ -210,6 +210,11 @@ def load_rules(path):
     return rules, errors
 
 
+def visual_findings(acs, tasks, section):
+    """FAIL messages for visual ACs and design.paths. Pure."""
+    return []
+
+
 def rule_findings(rows, rules):
     """[(rule_id, need, level, message)] for rows missing their companion row. Pure."""
     out = []
