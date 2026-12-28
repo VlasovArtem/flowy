@@ -6,6 +6,7 @@
 Reads <feature-dir>/0_specs.md (without its `## Spec lint` section) and reports at most 10 findings of
 kind vague (an AC with no observable result), missing (an expected negative, limit, error or
 non-functional case not covered) or conflict (two ACs, or an AC and the scope, disagree).
+In a workspace with `design.reference` it also reports kind visual (an AC that judges the look without a `screen <name>: diff ≤ <score>` check), by a fixed rule that also runs with provider none.
 Prints one line per finding and writes <feature-dir>/spec-lint.json (only on success).
 Exit: 0 no findings (or SKIP), 1 findings, 2 error.
 
@@ -19,6 +20,8 @@ Env: FLOWY_CLAUDE_BIN, FLOWY_CODEX_BIN, FLOWY_AGY_BIN (defaults claude, codex, a
 import argparse, datetime, json, os, pathlib, re, subprocess, sys
 
 FL = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(FL / "bin"))
+import flowy_scope  # noqa: E402
 KINDS = ("vague", "missing", "conflict")
 MAX = 10
 RUNNERS = ("claude", "codex", "agy")
@@ -34,6 +37,48 @@ Answer with only a JSON array of {"kind", "ref", "text", "fix"} objects; answer 
 
 ===== SPEC =====
 """
+
+
+NOUN_END = r"(?!\.\w|[_-])"
+LOOKS = re.compile(r"\b(?:match(?:es|ing)?|looks?\s+(?:exactly\s+)?(?:like|the\s+same\s+as)|identical\s+to)\b"
+                   r"[^.;]{0,80}?\b(?:mock-?ups?|references?|designs?|figma|screenshots?)\b" + NOUN_END, re.I)
+SHOT = re.compile(r"\bscreenshots?\b[^.;]{0,60}?\b(?:in|to) the PR\b", re.I)
+STEP = re.compile(r"\b(?:manual(?:ly)?|by eye|in the PR|PR (?:description|step|checklist))\b", re.I)
+COMPARE = re.compile(r"\b(?:compar\w+|by eye)\b", re.I)
+SEEN = re.compile(r"\b(?:mock-?ups?|references?|figma|screenshots?|designs?|visual(?:ly)?)\b" + NOUN_END, re.I)
+VISUAL_LINE = ("- visual: an AC that judges the look against a mockup, reference or screenshot without a "
+               "`screen <name>: diff ≤ <score>` check; suggest that form\n")
+
+
+def visual_findings(spec):
+    """Fixed findings of kind visual: ACs that judge the look without a measurable check."""
+    out = []
+    for ac, text in flowy_scope.ac_texts(spec).items():
+        if flowy_scope.visual_checks(text):
+            continue
+        if LOOKS.search(text) or SHOT.search(text) or (STEP.search(text) and COMPARE.search(text) and SEEN.search(text)):
+            out.append({"kind": "visual", "ref": ac, "text": "the look is judged without a measurable check",
+                        "fix": "add `screen <name>: diff ≤ <score>`"})
+    return out
+
+
+def build_prompt(design):
+    if not design:
+        return PROMPT
+    return PROMPT.replace('"ref" is', VISUAL_LINE + '"ref" is', 1)
+
+
+def design_section_on(path):
+    """True when the workspace flowy.yaml at path has an enabled `design` section."""
+    if path is None:
+        return False
+    import flowy_design
+    import flowy_links
+    try:
+        s = flowy_design.load(path.parent)
+        return bool(s) and flowy_design.enabled(s)
+    except (flowy_links.YamlLoadError, OSError):
+        return False
 
 
 def ws(key):
@@ -120,10 +165,10 @@ def extract(out):
     raise ValueError("no JSON list in answer")
 
 
-def validate(items, acs):
+def validate(items, acs, kinds=KINDS):
     kept = []
     for it in items:
-        if not isinstance(it, dict) or it.get("kind") not in KINDS:
+        if not isinstance(it, dict) or it.get("kind") not in kinds:
             continue
         ref, text, fix = it.get("ref"), it.get("text"), it.get("fix")
         if not isinstance(ref, str) or not (ref == "-" or ref in acs):
@@ -174,7 +219,7 @@ def default_model(provider):
     return flowy_agents.role_model_default("spec_lint", provider)
 
 
-def attempt(provider, model, prompt, acs, d):
+def attempt(provider, model, prompt, acs, d, kinds=KINDS):
     """(findings, dropped) from one provider run; RuntimeError(message) when the run or its answer is unusable."""
     argv, stdin = command(provider, model, prompt)
     try:
@@ -188,7 +233,7 @@ def attempt(provider, model, prompt, acs, d):
     if r.returncode != 0:
         raise RuntimeError(f"model exited {r.returncode}: {r.stderr[:200]}")
     try:
-        return validate(extract(r.stdout), acs)
+        return validate(extract(r.stdout), acs, kinds)
     except ValueError as e:
         raise RuntimeError(str(e))
 
@@ -200,45 +245,67 @@ def main():
     ap.add_argument("--model")
     a = ap.parse_args()
     d = pathlib.Path(a.dir)
-    cfg = role_config(yaml_path(d.resolve()))
+    ypath = yaml_path(d.resolve())
+    cfg = role_config(ypath)
     provider = a.provider or cfg.get("provider") or "claude"
     model = a.model or cfg.get("model") or default_model(provider)
-    if provider == "none":
+    design = design_section_on(ypath)
+    kinds = KINDS + ("visual",) if design else KINDS
+    spec, fixed = None, []
+    if design:
+        try:
+            spec = (d / "0_specs.md").read_text()
+            fixed = visual_findings(spec)
+        except OSError:
+            spec = None
+    if provider == "none" and not fixed:
         print("SKIP agents.spec_lint.provider is none")
         return 0
-    if provider not in RUNNERS:
+    if provider != "none" and provider not in RUNNERS:
         fail(f"provider {provider} not supported ({' | '.join(RUNNERS)} | none)")
-    # Tries: the FLOWY_AGENT override, the configured provider (fallback_model), then `fallback` (default claude).
-    tries = [(provider, model)]
-    if not a.provider:
-        tries = [override(provider, model, cfg, yaml_path(d.resolve()))]
-        if tries[0][0] != provider:
-            tries.append((provider, cfg.get("fallback_model") or model))
-    extra = cfg.get("fallback") or "claude"
-    if extra not in [t[0] for t in tries] and extra in RUNNERS:
-        tries.append((extra, cfg.get("fallback_model") or default_model(extra)))
-    if os.environ.get("FLOWY_AGENT", "").partition("_")[0] == "codex":
-        if tries[0][0] != "codex":
-            fail("Codex selector requires Codex spec lint")
-        tries = tries[:1]
-    try:
-        spec = (d / "0_specs.md").read_text()
-    except OSError as e:
-        fail(f"cannot read 0_specs.md: {e}")
-    acs = set(AC.findall(section(spec, "Acceptance criteria")))
-    prompt = PROMPT + strip_section(spec, "Spec lint")
-    errors, result = [], None
-    for i, (prov, mdl) in enumerate(tries):
-        if i:
-            print(f"fallback spec-lint: {tries[i - 1][0]} -> {prov}", file=sys.stderr)
-        try:
-            result = attempt(prov, mdl, prompt, acs, d)
-            model = mdl
-            break
-        except RuntimeError as e:
-            errors.append(str(e))
-    if result is None:
-        fail(" | ".join(errors))
+    result = None
+    if provider == "none":
+        result = (fixed[:MAX], max(0, len(fixed) - MAX))
+    else:
+        # Tries: the FLOWY_AGENT override, the configured provider (fallback_model), then `fallback` (default claude).
+        tries = [(provider, model)]
+        if not a.provider:
+            tries = [override(provider, model, cfg, ypath)]
+            if tries[0][0] != provider:
+                tries.append((provider, cfg.get("fallback_model") or model))
+        extra = cfg.get("fallback") or "claude"
+        if extra not in [t[0] for t in tries] and extra in RUNNERS:
+            tries.append((extra, cfg.get("fallback_model") or default_model(extra)))
+        if os.environ.get("FLOWY_AGENT", "").partition("_")[0] == "codex":
+            if tries[0][0] != "codex":
+                fail("Codex selector requires Codex spec lint")
+            tries = tries[:1]
+        if spec is None:
+            try:
+                spec = (d / "0_specs.md").read_text()
+            except OSError as e:
+                fail(f"cannot read 0_specs.md: {e}")
+        acs = set(AC.findall(section(spec, "Acceptance criteria")))
+        prompt = build_prompt(design) + strip_section(spec, "Spec lint")
+        errors = []
+        for i, (prov, mdl) in enumerate(tries):
+            if i:
+                print(f"fallback spec-lint: {tries[i - 1][0]} -> {prov}", file=sys.stderr)
+            try:
+                result = attempt(prov, mdl, prompt, acs, d, kinds)
+                model = mdl
+                break
+            except RuntimeError as e:
+                errors.append(str(e))
+        if result is None:
+            for f in fixed:
+                print(f"{f['kind']} {f['ref']}: {one(f['text'], 200)} | fix: {one(f['fix'], 120)}".rstrip())
+            fail(" | ".join(errors))
+        got, dropped = result
+        seen = {f["ref"] for f in fixed}
+        got = [f for f in got if not (f["kind"] == "visual" and f["ref"] in seen)]
+        merged = fixed + got
+        result = (merged[:MAX], dropped + len(merged) - MAX if len(merged) > MAX else dropped)
     findings, dropped = result
     out = d / "spec-lint.json"
     tmp = d / "spec-lint.json.tmp"

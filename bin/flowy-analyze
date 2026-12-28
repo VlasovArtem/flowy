@@ -22,6 +22,7 @@ Checks:
   - for open tasks: at most limits.new_tests_per_task rows in "Tests first" (FAIL; WARN with a "Test budget reason:" line)
   - for open tasks: the Cost column of "Tests first" (found by header) is unit, integration or ui; at most limits.slow_tests_per_task ui/integration rows (FAIL; WARN with a "Test budget reason:" line); no Cost column: WARN; an integration or ui row whose Scenario has no `Boundary: <the real interaction>` (or a placeholder): WARN
   - for open tasks: WARN a "Tests first" row naming no AC, and an AC with more than 2 rows
+  - with design.reference: a visual AC (`screen <name>: diff ≤ <score>`) names a known screen that is in a task's screens, with max_score set and not above the AC's score; a task whose Files rows match design.paths has `screens` (`screens: none` opts out); a visual AC needs no "Tests first" row
   - for open tasks: the analyze.rules of the workspace flowy.yaml (<ws>/features/<feature> -> <ws>/flowy.yaml): a matching row needs its companion row; WARN, or FAIL with level: fail
 """
 import fnmatch
@@ -35,7 +36,8 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from flowy_links import YamlLoadError, load_yaml_json, resolve_linked_workspaces  # noqa: E402
 from flowy_red import kept_tests, planned_tests  # noqa: E402
-from flowy_scope import parse_scope, section, table  # noqa: E402
+from flowy_scope import ac_texts, parse_scope, section, table, visual_checks  # noqa: E402
+import flowy_design  # noqa: E402
 import flowy_config  # noqa: E402
 import flowy_wscmds  # noqa: E402
 
@@ -208,6 +210,38 @@ def load_rules(path):
             rules.append({"id": f"rules[{i}]", "when": r["when"], "kind": kind, "need": need,
                           "level": level, "why": str(r.get("why") or "")})
     return rules, errors
+
+
+def visual_findings(acs, tasks, section):
+    """FAIL messages for visual ACs and design.paths. Pure."""
+    out = []
+    names = flowy_design.screen_names(section)
+    in_tasks = set()
+    for t in tasks.values():
+        in_tasks.update(flowy_design.screens_of(t["fm"]))
+    for ac, text in acs.items():
+        for screen, score in visual_checks(text):
+            if screen not in names:
+                out.append(f"0_specs.md: {ac} names unknown screen '{screen}' (design.screens: {', '.join(names)})")
+                continue
+            if screen not in in_tasks:
+                out.append(f"0_specs.md: {ac} screen '{screen}' is in no task's screens")
+            limit = flowy_design.max_score(section, screen)
+            if not isinstance(limit, (int, float)):
+                out.append(f"0_specs.md: {ac} screen '{screen}' has no max_score, so the gate passes any result")
+            elif score < limit:
+                out.append(f"0_specs.md: {ac} requires diff ≤ {score:g}, but screen '{screen}' has max_score {limit:g}: "
+                           "the gate would pass a result that misses the AC")
+    patterns = section.get("paths") or []
+    for n, t in tasks.items():
+        raw = t["fm"].get("screens")
+        if not t["open"] or flowy_design.screens_of(t["fm"]) or (isinstance(raw, str) and raw.strip().lower() == "none"):
+            continue
+        hit = next((p for p in t["paths"] if any(fnmatch.fnmatchcase(p, g) for g in patterns)), None)
+        if hit:
+            out.append(f"task {n}: {hit} matches design.paths but the front matter has no screens: "
+                       "add 'screens: <names>' or 'screens: none'")
+    return out
 
 
 def rule_findings(rows, rules):
@@ -484,6 +518,17 @@ def main():
         except (YamlLoadError, OSError, AttributeError) as err:
             warn(f"workspace commands not checked: {err}")
 
+    design = None
+    if ws_yaml is not None:
+        try:
+            design = flowy_design.load(ws_yaml.parent)
+            design = design if isinstance(design, dict) and flowy_design.enabled(design) else None
+        except (YamlLoadError, OSError, AttributeError) as err:
+            warn(f"design not checked: {err}")
+            design = None
+    visual = {a for a, t in ac_texts(specs).items() if visual_checks(t)} if design else set()
+    tasks_info = {}
+
     covered = set()
     for p in sorted(feat.glob("tasks/*/0_plan.md")):
         n, text = p.parent.name, p.read_text()
@@ -501,12 +546,14 @@ def main():
             fail(f"task {n}: {a} is not an AC of 0_specs.md")
         tested = {a for cells in tests_first_rows(text) if len(cells) > 2 and cells[2].replace("`", "").strip()
                   for a in AC.findall(cells[1])}
-        for a in sorted(goal_acs - tested, key=lambda a: int(a[3:])):
+        for a in sorted(goal_acs - tested - visual, key=lambda a: int(a[3:])):
             fail(f"task {n}: {a} has no row in 'Tests first'")
-        if not table(section(text, "Tests first")):
+        if not table(section(text, "Tests first")) and not (
+                goal_acs and goal_acs <= visual and fm.get("red") == "none"):
             fail(f"task {n}: 'Tests first' table is empty")
         is_open = task_states.get(n, {}).get("stage") not in ("merged", "released", "closed")
         rows, errors = parse_scope(text)
+        tasks_info[n] = {"fm": fm, "paths": list(rows), "open": is_open}
         if is_open:
             sbase = task_states.get(n, {}).get("base")
             pbase = fm.get("base", "").strip("\"'")
@@ -623,6 +670,9 @@ def main():
     for a in spec_acs:
         if a not in covered:
             fail(f"{a}: covered by no task plan (Goal)")
+    if design:
+        for msg in visual_findings(ac_texts(specs), tasks_info, design):
+            fail(msg)
 
     for x in fails:
         print(f"FAIL {x}")

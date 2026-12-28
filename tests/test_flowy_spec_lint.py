@@ -223,11 +223,98 @@ class FlowySpecLintTest(unittest.TestCase):
         self.assertTrue(err.startswith("ERROR"), err)
         self.assertFalse((self.feat / "spec-lint.json.tmp").exists())
 
+    def test_visual_rule_on_the_fixture_spec(self):
+        fixture = pathlib.Path(__file__).resolve().parent / "fixtures/spec_lint/visual_0_specs.md"
+        (self.feat / "0_specs.md").write_text(fixture.read_text())
+        yaml = self.tmp / "flowy.yaml"
+        yaml.write_text("design: {reference: {html: ref.html}, size: 100x100}\n")
+        code, out, err = self.run_lint()
+        self.assertEqual(code, 1, err)
+        self.assertEqual(2, len(out), out)
+        self.assertTrue(out[0].startswith("visual AC-1:"), out)
+        self.assertTrue(out[1].startswith("visual AC-2:"), out)
+        self.assertEqual(["AC-1", "AC-2"], [f["ref"] for f in self.result()["findings"]])
+        self.assertEqual({"visual"}, {f["kind"] for f in self.result()["findings"]})
+        self.assertIn("- visual:", (self.tmp / "stdin").read_text())
+        (self.tmp / "stdin").unlink()
+        (self.feat / "spec-lint.json").unlink()
+        yaml.write_text("design: {reference: {html: ref.html}, size: 100x100}\n"
+                        "agents:\n  spec_lint: {provider: none}\n")
+        code, out, err = self.run_lint()
+        self.assertEqual(code, 1, err)
+        self.assertEqual(["visual AC-1", "visual AC-2"], [l.split(":")[0] for l in out], out)
+        self.assertFalse((self.tmp / "stdin").exists(), "model was called")
+        yaml.unlink()
+        (self.feat / "spec-lint.json").unlink(missing_ok=True)
+        code, out, err = self.run_lint()
+        self.assertEqual((code, out), (0, ["PASS no findings"]), err)
+        self.assertNotIn("- visual:", (self.tmp / "stdin").read_text())
+
     def test_bad_timeout_falls_back_to_default(self):
         for bad in ("abc", "0", "-5", "nan"):
             with self.subTest(bad=bad):
                 code, out, err = self.run_lint(env={"FLOWY_SPEC_LINT_TIMEOUT": bad})
                 self.assertEqual((code, out), (0, ["PASS no findings"]), err)
+
+
+def load_lint():
+    loader = importlib.machinery.SourceFileLoader("flowy_spec_lint_visual", str(pathlib.Path(__file__).resolve().parent.parent / "bin/flowy-spec-lint"))
+    spec = importlib.util.spec_from_loader("flowy_spec_lint_visual", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+class VisualRuleTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_lint()
+
+    @staticmethod
+    def spec(text):
+        return f"# Specs\n## Acceptance criteria\n- **AC-1** {text}\n## Scope\n- In: x\n"
+
+    def test_visual_phrases(self):
+        flag = ["The work screen matches the mockup", "The panel looks like the Figma export",
+                "The page is identical to the reference", "The header looks the same as in the screenshot",
+                "The developer compares the screen with the mockup by eye",
+                "A screenshot of the screen is attached in the PR", "Visual comparison with Figma is a PR step"]
+        ok = ["The command prints one line", "The branch name matches `feature/*`",
+              "A path that matches `design.paths` is listed", "The developer compares the two hashes manually",
+              "The draft PR body has a `## Visual check` section with one row per screen",
+              "`diff.png` shows the pixels that differ from the reference"]
+        for text in flag:
+            with self.subTest("flag", text=text):
+                out = self.mod.visual_findings(self.spec(text))
+                self.assertEqual(1, len(out), out)
+                self.assertEqual(("visual", "AC-1"), (out[0]["kind"], out[0]["ref"]))
+                self.assertIn("screen <name>: diff ≤ <score>", out[0]["fix"])
+                self.assertTrue(out[0]["text"].strip())
+            for tail in (": screen work: diff ≤ 0.05", ": screen work: diff <= 0.05"):
+                with self.subTest("checked", text=text + tail):
+                    self.assertEqual([], self.mod.visual_findings(self.spec(text + tail)))
+        for text in ok:
+            with self.subTest("pass", text=text):
+                self.assertEqual([], self.mod.visual_findings(self.spec(text)))
+
+    def test_reference_comparison_by_eye_and_hash_negative(self):
+        m = self.mod
+        self.assertEqual(1, len(m.visual_findings(self.spec("The reviewer compares the rendered screen to the reference by eye"))))
+        self.assertEqual([], m.visual_findings(self.spec("The reviewer compares the two hashes manually")))
+
+    def test_prompt_and_kinds_follow_the_design_switch(self):
+        m = self.mod
+        self.assertEqual(m.PROMPT, m.build_prompt(False))
+        on = m.build_prompt(True)
+        lines = on.splitlines()
+        extra = [l for l in lines if l.startswith("- visual:")]
+        self.assertEqual(1, len(extra), on)
+        self.assertEqual(m.PROMPT.splitlines(), [l for l in lines if l not in extra])
+        self.assertLess(lines.index(extra[0]), next(i for i, l in enumerate(lines) if l.startswith('"ref" is')))
+        self.assertIn("screen <name>: diff ≤ <score>", extra[0])
+        item = [finding("visual", "AC-1")]
+        self.assertEqual(([], 1), m.validate(item, {"AC-1"}, m.KINDS))
+        self.assertEqual((item, 0), m.validate(item, {"AC-1"}, m.KINDS + ("visual",)))
 
 
 class YamlPathFallbackTest(unittest.TestCase):
