@@ -43,6 +43,7 @@ class _Parser(argparse.ArgumentParser):
 
 DEADLINE_S = 25
 _META_CHARSET = re.compile(rb"<meta\s[^>]*charset\s*=", re.IGNORECASE)
+_COMMENT = re.compile(rb"<!--.*?(?:-->|\Z)", re.DOTALL)
 _BOMS = (b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")
 
 
@@ -53,12 +54,22 @@ def parse_size(text):
     return int(match.group(1)), int(match.group(2))
 
 
+def parse_scale(text):
+    try:
+        value = int(text)
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"not a positive integer: {text}")
+    return value
+
+
 def declares_charset(head, content_type=""):
     if "charset=" in content_type.lower():
         return True
     if head.startswith(_BOMS):
         return True
-    return bool(_META_CHARSET.search(head[:1024]))
+    return bool(_META_CHARSET.search(_COMMENT.sub(b"", head[:1024])))
 
 
 def _warn_charset(source):
@@ -76,6 +87,8 @@ def _prepare_out(out):
 
 
 def capture_html(path, out, *, select, size, scale=2, before=None):
+    if os.path.isfile(path) and _same_file(path, out):
+        raise VisualError(f"{out} is the input {path}; choose another --out")
     _prepare_out(out)
     if not os.path.isfile(path):
         raise VisualError(f"{path}: no such file")
@@ -108,11 +121,28 @@ def _capture(url, source, out, select, size, scale, before, warn):
     def wait_ms(cap_s):
         return max(1, int(min(cap_s, DEADLINE_S - (time.monotonic() - start)) * 1000))
 
-    def fonts():
+    def run_js(body, cap_s, timeout_msg):
+        """Run async JS in the page; the deadline is kept here, not by the page's timers."""
         page.evaluate(
-            "ms => Promise.race([document.fonts.ready.then(() => true), "
-            "new Promise((_, rej) => setTimeout(() => rej(new Error('fonts not ready')), ms))])",
-            wait_ms(DEADLINE_S))
+            "() => { window.__flowy = {s: 'pending'}; Promise.resolve().then(async () => {\n" + body + "\n})"
+            ".then(() => { window.__flowy = {s: 'ok'}; }, "
+            "e => { window.__flowy = {s: 'err', m: String((e && e.message) || e)}; }); }")
+        limit = time.monotonic() + wait_ms(cap_s) / 1000
+        while True:
+            state = page.evaluate("() => window.__flowy")
+            if not state or state.get("s") == "ok":
+                return
+            if state.get("s") == "err":
+                raise VisualError(state.get("m") or "error")
+            if time.monotonic() >= limit:
+                raise VisualError(timeout_msg)
+            page.wait_for_timeout(50)
+
+    def fonts():
+        try:
+            run_js("await document.fonts.ready;", DEADLINE_S, "fonts not ready")
+        except VisualError as err:
+            raise VisualError(f"{source}: {err}")
 
     out_path = Path(out)
     with sync_playwright() as pw:
@@ -134,10 +164,10 @@ def _capture(url, source, out, select, size, scale, before, warn):
             fonts()
             if before:
                 try:
-                    page.evaluate(
-                        "([ms]) => Promise.race([(async () => {\n" + before + "\n})(), "
-                        "new Promise((_, rej) => setTimeout(() => rej(new Error('--before timed out')), ms))])",
-                        [wait_ms(5)])
+                    run_js(before, 5, "--before timed out")
+                except VisualError as err:
+                    msg = str(err)
+                    raise VisualError(msg if msg.startswith("--before") else f"--before: {msg}")
                 except Error as err:
                     raise VisualError(f"--before: {_first_line(err)}")
                 fonts()
@@ -150,10 +180,6 @@ def _capture(url, source, out, select, size, scale, before, warn):
                 raise
             data = element.screenshot(type="png", animations="disabled", caret="hide", scale="device",
                                       timeout=wait_ms(10))
-            try:
-                out_path.write_bytes(data)
-            except OSError as err:
-                raise VisualError(f"{out}: {err}")
         except Error as err:
             raise VisualError(f"{source}: {_first_line(err)}")
         finally:
@@ -161,8 +187,34 @@ def _capture(url, source, out, select, size, scale, before, warn):
                 browser.close()
             except Error:
                 pass
-    img = load_image(out)
-    if single_colour(img.getextrema()):
+    _publish(data, out_path, out, source)
+
+
+def _publish(data, out_path, out, source):
+    """Validate this capture's own bytes in a private file, then move it to `out` atomically."""
+    import tempfile
+    try:
+        fd, tmp = tempfile.mkstemp(dir=out_path.parent, prefix=".flowy-visual-", suffix=".png")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+    except OSError as err:
+        raise VisualError(f"{out}: {err}")
+    try:
+        try:
+            img = load_image(tmp)
+        except VisualError:
+            raise VisualError(f"{out}: cannot read the captured image")
+        solid = single_colour(img.getextrema())
+        try:
+            os.replace(tmp, out_path)
+        except OSError as err:
+            raise VisualError(f"{out}: {err}")
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    if solid:
         raise VisualError(f"{out}: every pixel has the same colour (captured from {source})")
 
 
@@ -180,7 +232,7 @@ def parse_args(argv):
         cap.add_argument(what)
         cap.add_argument("--select", required=True, help="CSS selector of the element")
         cap.add_argument("--size", required=True, type=parse_size, help="viewport WxH")
-        cap.add_argument("--scale", type=int, default=2, help="device scale factor")
+        cap.add_argument("--scale", type=parse_scale, default=2, help="device scale factor")
         cap.add_argument("--before", help="JavaScript to run before the capture")
         cap.add_argument("--out", required=True, help="PNG to write")
     sub.add_parser("setup", help="make the venv with Pillow, Playwright and Chromium")

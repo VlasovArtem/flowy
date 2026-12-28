@@ -110,6 +110,15 @@ class CaptureHtmlTest(Base):
             self.assertIn("flowy-visual setup", res.stderr)
 
 
+class CaptureDeadlineTest(Base):
+    def test_fake_timers_do_not_hang(self):
+        stub = "window.setTimeout = () => 0; await new Promise(() => {})"
+        res = self.timed("capture-html", str(FIXTURES / "page.html"), "--select", "#screen",
+                         "--size", "320x200", "--before", stub, "--out", str(self.dir / "x.png"))
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn("--before", res.stderr)
+
+
 class CaptureUrlTest(Base):
     def setUp(self):
         super().setUp()

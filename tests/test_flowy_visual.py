@@ -209,6 +209,26 @@ class VisualUnitTest(unittest.TestCase):
             with self.subTest(head=head[:30], ctype=ctype):
                 self.assertIs(flowy_visual.declares_charset(head, ctype), want)
 
+    def test_declares_charset_ignores_comments(self):
+        head = b"<!-- <meta charset=utf-8> --><html>"
+        self.assertIs(flowy_visual.declares_charset(head, ""), False)
+        self.assertIs(flowy_visual.declares_charset(b"<!-- x --><meta charset=utf-8>", ""), True)
+
+    def test_scale_must_be_positive(self):
+        self.assertEqual(flowy_visual.parse_scale("2"), 2)
+        for bad in ("0", "-1", "x", "1.5"):
+            with self.subTest(bad), self.assertRaises(argparse.ArgumentTypeError):
+                flowy_visual.parse_scale(bad)
+
+    def test_capture_html_keeps_source_as_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "mockup.html"
+            src.write_text("<html></html>")
+            for out in (src, Path(tmp) / "." / "mockup.html"):
+                with self.subTest(out=str(out)), self.assertRaises(flowy_visual.VisualError):
+                    flowy_visual.capture_html(str(src), str(out), select="#s", size=(10, 10))
+                self.assertEqual(src.read_text(), "<html></html>")
+
     def test_missing_playwright(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "out.png"
