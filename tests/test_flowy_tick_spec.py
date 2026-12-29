@@ -148,6 +148,18 @@ class SpecTest(SpecFixture, unittest.TestCase):
             self.assertNotIn("Bash(mybuild-all)", spec["allow"])
             self.assertNotIn("Build with", loaded["brief_text"])
 
+    def test_quoted_build_grant(self):
+        path = self.ws / "flowy.yaml"
+        path.write_text(path.read_text().replace(
+            '  test_one: "mytest-runner {pkgs}.{name}"',
+            '  test_one: {pkgs: "mytest-runner {pkgs}.{name}"}\n'
+            '  build: {run: \'python3 -c "print(1)" && echo $(ls)\'}'))
+        spec, _ = self.build(self.agent_action("implement"))
+        self.assertIn("Bash(python3 *)", spec["allow"])
+        for entry in spec["allow"]:
+            self.assertNotIn('"', entry)
+            self.assertNotIn("$(", entry)
+
 
 if __name__ == "__main__":
     unittest.main()
