@@ -32,6 +32,7 @@ _flowy() {
     'ws:the workspace of the current repo'
     'list:workspaces with their repos'
     'board:the board TUI over all workspaces'
+    'panel:what waits on you and what runs now, as JSON'
     'init:set up agent skills, Claude hooks and global accounts'
     'workspace:create or update a workspace'
     'doctor:check tools, agent accounts, hooks and workspaces'

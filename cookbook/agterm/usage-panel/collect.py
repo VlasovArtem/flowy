@@ -3,12 +3,15 @@
 
 Each CLI reports its own account's limits; no prompt is sent, so no quota is spent.
 An agent that fails keeps its last good numbers, marked with the error.
+
+With --flowy it writes flowy.js instead: what waits on the developer and what runs, from `flowy panel`.
 """
 import fcntl
 import json
 import os
 import re
 import select
+import shutil
 import subprocess
 import sys
 import time
@@ -20,6 +23,8 @@ from zoneinfo import ZoneInfo
 HERE = Path(__file__).resolve().parent
 DATA = HERE / "data.js"
 CACHE = HERE / "data.json"
+FLOWY_DATA = HERE / "flowy.js"
+FLOWY_CACHE = HERE / "flowy.json"
 MIN_AGE = 20  # seconds; several windows can ask at once
 TIMEOUT = 60
 HOUR = 3600
@@ -143,20 +148,46 @@ def agy_limits(groups):
     return out
 
 
+def flowy():
+    """The `flowy panel` report; a failure keeps the last one, marked with the error."""
+    if os.environ.get("AGT_SOCKET"):
+        ENV["AGTERM_SOCKET"] = os.environ["AGT_SOCKET"]  # the agterm that started this command
+    cli = shutil.which("flowy", path=ENV["PATH"]) or str(Path.home() / "git/flowy/bin/flowy")
+    try:
+        report = {**run(cli, "panel"), "error": None}
+    except Exception as e:
+        report = {"at": None, "waiting": [], "running": [], "idle": 0, **read(FLOWY_CACHE),
+                  "error": str(e)[:200] or type(e).__name__}
+    write(FLOWY_CACHE, FLOWY_DATA, "flowyData", report)
+
+
+def read(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def write(cache, script, callback, value):
+    text = json.dumps(value)
+    for path, body in ((cache, text), (script, f"window.{callback}({text});\n")):
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(body)
+        tmp.replace(path)
+
+
 def main():
-    with open(HERE / ".lock", "w") as lock:
+    job, name = (flowy, ".flowy.lock") if "--flowy" in sys.argv else (collect, ".lock")
+    with open(HERE / name, "w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        collect()
+        job()
 
 
 def collect():
-    try:
-        old = json.loads(CACHE.read_text())
-    except (OSError, ValueError):
-        old = {}
+    old = read(CACHE)
     now = time.time()
     if now - old.get("at", 0) < MIN_AGE and "--force" not in sys.argv:
         return
@@ -172,11 +203,7 @@ def collect():
 
     with ThreadPoolExecutor() as pool:
         agents = list(pool.map(one, [("claude", "Claude", claude), ("codex", "Codex", codex), ("agy", "Gemini", agy)]))
-    text = json.dumps({"at": int(now), "agents": agents})
-    for path, body in ((CACHE, text), (DATA, f"window.usageData({text});\n")):
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(body)
-        tmp.replace(path)
+    write(CACHE, DATA, "usageData", {"at": int(now), "agents": agents})
 
 
 if __name__ == "__main__":
