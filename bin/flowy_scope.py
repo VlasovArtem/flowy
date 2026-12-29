@@ -12,7 +12,7 @@ def section(text, heading, exact=False):
     Lines inside a fenced code block (``` or ~~~) are never headings.
     """
     if exact:
-        is_start = re.compile(rf"## {re.escape(heading)}[ \t]*\n?\Z").match
+        is_start = re.compile(rf"## {re.escape(heading)}[ \t\r]*\n?\Z").match
     else:
         is_start = re.compile(rf"(?i:##\s+{re.escape(heading)})[^\n]*\n").match
     body = None
@@ -108,9 +108,33 @@ def parse_scope(plan_text):
 
 def approves(answer):
     """True when the answer is an approval: yes, allow, approve or ok, with only punctuation around it."""
-    return False
+    return isinstance(answer, str) and re.fullmatch(r"\W*(yes|allow|approve|ok)\W*", answer, re.I) is not None
 
 
 def add_scope_row(plan_text, path, why):
     """plan_text with a `changed` Files row for path added; unchanged when it is a row; None when path is no valid literal file."""
-    return None
+    if not isinstance(path, str) or "|" in path or literal_path(path) is None:
+        return None
+    if path in parse_scope(plan_text)[0]:
+        return plan_text
+    body = section(plan_text, "Files", exact=True)
+    if not body:
+        return None
+    start = plan_text.index(body)
+    lines = body.splitlines(keepends=True)
+    last = None
+    for k, line in enumerate(lines):
+        if line.strip().startswith("|"):
+            last = k
+        elif last is not None:
+            break
+    if last is None:
+        return None
+    row_line = lines[last]
+    eol = row_line[len(row_line.rstrip("\r\n")):]
+    if not eol:
+        eol = "\r\n" if "\r\n" in body else "\n"
+        lines[last] += eol
+    why = " ".join(str(why).replace("|", "/").split())
+    lines.insert(last + 1, f"| {path} | changed | {why} |{eol if row_line.endswith(chr(10)) or last + 1 < len(lines) else ''}")
+    return plan_text[:start] + "".join(lines) + plan_text[start + len(body):]

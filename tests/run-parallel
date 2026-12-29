@@ -80,6 +80,7 @@ UNIT_FILES = frozenset((
     "test_flowy_task_view",
     "test_flowy_update_check",
     "test_flowy_scope",
+    "test_flowy_scope_row_unit",
     "test_plan_sections",
     "test_runner_selection",
     "test_flowy_flow_state",
