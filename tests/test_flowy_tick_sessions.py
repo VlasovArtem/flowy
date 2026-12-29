@@ -92,6 +92,9 @@ class SessionBase(Fixture):
         self.procs = []
         self.addCleanup(self.kill_stub_sessions)
         self.addCleanup(self.stop_all)  # runs before the temp dir is removed
+        self.state("need", "approve-plan", "approve the plan")  # flow-start needs a recorded plan approval
+        self.state("answer", "approve-plan", "reviewed x")
+        self.state("done", "approve-plan")
         self.state("flow-start", "3", "--config", json.dumps(tick_tests.CONFIG))
 
     # --- helpers

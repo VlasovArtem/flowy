@@ -65,6 +65,10 @@ class Fixture:
                            cwd=self.repo, env=self.env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.state("task", "3", "stage=todo", "title=Step")
+        sp = self.feature / "state.json"  # the plan approval the guard needs before a flow starts
+        st = json.loads(sp.read_text())
+        st["plan_approval"] = {"need": "plan-ok", "answer": "Approve", "ts": "t"}
+        sp.write_text(json.dumps(st))
         self.worktree_path = self.t / "flowy" / "workspaces" / ".worktrees" / "ws-demo-3"
 
     def write_config(self, generate=None, extra_steps=()):

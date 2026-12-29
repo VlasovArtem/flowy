@@ -91,6 +91,12 @@ class StateBase(unittest.TestCase):
         r = self.st("init", "--title", "Demo")
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def approve(self):
+        """Record the plan approval the way a developer's answer does."""
+        self.assertEqual(self.st("need", "approve-plan", "approve the plan").returncode, 0)
+        self.assertEqual(self.st("answer", "approve-plan", "reviewed r.json").returncode, 0)
+        self.assertEqual(self.st("done", "approve-plan").returncode, 0)
+
     def reg(self, *ns):
         for n in ns:
             r = self.st("task", str(n), "stage=todo")
@@ -498,6 +504,8 @@ class StateTest(StateBase):
 
     def test_stage_need_done(self):
         self.init()
+        self.approve()
+        self.assertEqual((self.state().get("plan_approval") or {}).get("need"), "approve-plan")
         r = self.st("stage", "in-progress")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.state()["stage"], "in-progress")
@@ -550,6 +558,11 @@ class StateTest(StateBase):
         (ref / "state.md").write_text(MD)
         r_ref = self._run_raw(str(ref), "init", "--title", "Demo", env=env, cwd=str(self.dir))
         self.assertEqual(r_ref.returncode, 0, r_ref.stderr)
+        for fd in (("myws", "feat"), (str(ref),)):  # the plan is approved before a run starts
+            for sub in (("need", "approve-plan", "p"), ("answer", "approve-plan", "reviewed r.json"),
+                        ("done", "approve-plan")):
+                r = self._run_raw(*fd, *sub, env=env, cwd=str(self.dir))
+                self.assertEqual(r.returncode, 0, r.stderr)
 
         for cmd_args in (
             ("stage", "in-progress"),
@@ -727,6 +740,60 @@ class FeaturePrStateTest(feature_pr.FeaturePrFixture, unittest.TestCase):
         self.gh(view={"7": "MERGED"}, head=self.head_sha())
         self.write_state(pr=7)
         self.assert_released()
+
+
+class ApprovalGuardTest(StateBase):
+    def record(self, nid, answer):
+        self.assertEqual(self.st("need", nid, "approve").returncode, 0)
+        if answer is not None:
+            self.assertEqual(self.st("answer", nid, answer).returncode, 0)
+        self.assertEqual(self.st("done", nid).returncode, 0)
+        return self.state().get("plan_approval")
+
+    def test_done_records_approval(self):
+        self.init()
+        self.assertIs(self.state().get("approval_required"), True)
+        self.assertNotIn("plan_approval", self.state())
+        self.assertIsNone(self.record("approve-plan", None))
+        self.assertIsNone(self.record("other", "reviewed r.json"))
+        self.assertIsNone(self.record("approve-plan", "nope"))
+        self.assertIsNone(self.record("plan-ok", "Request changes"))
+        rec = self.record("plan-ok", "Approve")
+        self.assertEqual((rec["need"], rec["answer"]), ("plan-ok", "Approve"))
+        self.assert_iso(rec["ts"])
+        st = self.state()
+        del st["plan_approval"]
+        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        rec = self.record("approve-plan", "reviewed r.json")
+        self.assertEqual((rec["need"], rec["answer"]), ("approve-plan", "reviewed r.json"))
+        self.assert_iso(rec["ts"])
+
+    def test_stage_in_progress_refused(self):
+        self.init()
+        r = self.refused(1, "stage", "in-progress")
+        self.assertIn("approval", r.stderr)
+        self.assertNotEqual(self.state()["stage"], "in-progress")
+        self.record("approve-plan", "reviewed r.json")
+        self.ok("stage", "in-progress")
+        self.assertEqual(self.state()["stage"], "in-progress")
+
+    def test_stage_in_progress_ok_for_automation(self):
+        self.init()  # an automation-origin state built directly: init --origin needs a poll run directory
+        st = self.state()
+        st.pop("approval_required")
+        st["origin"] = "automation"
+        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        self.ok("stage", "in-progress")
+        self.assertEqual(self.state()["stage"], "in-progress")
+
+    def test_old_state_not_guarded(self):
+        self.init()
+        st = self.state()
+        self.assertIs(st.get("approval_required"), True)  # new features are guarded; old ones are not
+        st.pop("approval_required")
+        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        self.ok("stage", "in-progress")
+        self.assertEqual(self.state()["stage"], "in-progress")
 
 
 class OriginTest(unittest.TestCase):

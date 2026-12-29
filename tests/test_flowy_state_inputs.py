@@ -697,10 +697,31 @@ class InitEngineTest(Rig):
         import flowy_step
         state = self.init("--title", "T")
         state["tasks"]["1"] = {"stage": "todo", "attempt": 0}
+        state["plan_approval"] = {"need": "approve-plan", "answer": "reviewed r.json", "ts": TS}
         event = {"v": "coord-1", "id": "req-1", "type": "request", "feature": "f1", "ts": TS,
                  "data": {"kind": "start-task", "payload": {"task": 1}}}
         new, commands = flowy_step.step(state, event, TS)  # no ValueError "no flow config"
         self.assertEqual(new["tasks"]["1"]["stage"], "implementation")
+
+    def test_a_start_request_waits_for_the_plan_approval_and_done_records_it(self):
+        import flowy_step
+        state = self.init("--title", "T")
+        self.assertIs(state.get("approval_required"), True)
+        state["tasks"]["1"] = {"stage": "todo", "attempt": 0}
+        start = {"v": "coord-1", "id": "req-1", "type": "request", "feature": "f1", "ts": TS,
+                 "data": {"kind": "start-task", "payload": {"task": 1}}}
+        refused, _ = flowy_step.step(state, start, TS)
+        self.assertEqual(refused["tasks"]["1"]["stage"], "todo")
+        self.assertIn("plan approval not recorded", refused["requests"][0]["refused"])
+        done = {"v": "coord-1", "id": "done-1", "type": "state-change", "feature": "f1", "ts": TS,
+                "data": {"op": "done", "id": "plan-ok"}}
+        state["needs"] = [{"id": "plan-ok", "text": "t", "answer": "Approve"}]
+        approved, _ = flowy_step.step(state, done, TS)
+        self.assertEqual(approved["plan_approval"]["need"], "plan-ok")
+        approved["tasks"]["1"] = {"stage": "todo", "attempt": 0}
+        start["id"] = "req-2"
+        started, _ = flowy_step.step(approved, start, TS)
+        self.assertEqual(started["tasks"]["1"]["stage"], "implementation")
 
     def test_a_workspace_that_cannot_give_a_config_warns_once_and_init_still_works(self):
         self.yaml("engine: coordinator\n", commands="")
@@ -789,6 +810,39 @@ class EngineRefusalTest(Rig):
         r, _ = self.coordinate("coordinator")
         self.assertNotIn("engine is", r.stderr)
         self.assertTrue((self.fdir / "coordinator.lock").exists(), r.stderr)
+
+
+class ClaimNextApprovalTest(Rig):
+    def claim(self):
+        module = script()
+        out, err, code = io.StringIO(), io.StringIO(), 0
+        with mock.patch.object(sys, "argv", ["flowy-state", str(self.fdir), "claim-next"]), \
+                mock.patch.object(module.flowy_schedule_inputs, "runner", return_value="tick"), \
+                mock.patch.object(module.flowy_schedule_inputs, "cap", return_value=2), \
+                mock.patch.dict(os.environ, {"FLOWY_NOTIFY": "off", "PATH": os.environ.get("PATH", "")}, clear=True), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                module.main()
+            except SystemExit as e:
+                code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_claim_refused_without_approval(self):
+        state = make_state(engine=None, approval_required=True, needs=[], requests=[],
+                           tasks={"1": {"stage": "todo", "title": "one"}})
+        state.pop("coordinator")
+        self.save(state)
+        before = self.bytes()
+        code, out, err = self.claim()
+        self.assertEqual(code, 1, err)
+        self.assertIn("approval", err)
+        self.assertEqual(out.strip(), "")
+        self.assertEqual(self.bytes(), before)
+        state["plan_approval"] = {"need": "approve-plan", "answer": "reviewed r.json", "ts": TS}
+        self.save(state)
+        code, out, err = self.claim()
+        self.assertEqual(code, 0, err)
+        self.assertEqual([p["task"] for p in json.loads(out)], [1])
 
 
 class RealScriptsTest(Rig):
