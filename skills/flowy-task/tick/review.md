@@ -20,6 +20,9 @@ Adversarial correctness and failure modes: look for defects a sympathetic reader
 ## Lens: security
 Security: authentication and authorization, injection, path and command handling, secrets, data exposure across users or tenants, unsafe handling of external text.
 
+## Lens: design
+Not implemented yet.
+
 ## Delta
 This is a follow-up round. The earlier findings below come from all reviewers of the earlier rounds. Check that the fix of each one closes it, and review only the fixes: the diff under review named below. If it is labelled as the full range, find the fix commits with `git log` and treat the rest as context.
 Report an earlier finding that is still open under its own id, unchanged, whichever reviewer raised it. Use an earlier id for that same finding only; anything else is a new finding with a new id.

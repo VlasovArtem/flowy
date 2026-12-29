@@ -376,6 +376,28 @@ class StepDecisionTest(StepHelpers, unittest.TestCase):
             self.assertEqual(kind, "blocked")
             self.assertIn("AC-3", data["text"])
 
+    def test_visual_pr_section(self):
+        start, end = "<!-- flowy-visual:start -->", "<!-- flowy-visual:end -->"
+        shipped = lambda flow: pathlib.Path(flowy_tick_report.write_reports(self.task, flow)[1]).read_text()
+        screens = [
+            {"name": "work", "score": 0.1234, "max_score": 0.05,
+             "side_by_side": "demo/tasks/3/visual/r1/work/side-by-side.png",
+             "diff": "demo/tasks/3/visual/r1/work/diff.png"},
+            {"name": "menu", "score": 0.0, "max_score": None,
+             "side_by_side": str(self.t / "elsewhere" / "side-by-side.png"), "diff": str(self.t / "d.png")}]
+        body = shipped({"visual": {"round": 1, "screens": screens}})
+        self.assertTrue(body.startswith(f"{start}\n## Visual check"), body[:80])
+        self.assertIn("| work | 0.123 | 0.050 | demo/tasks/3/visual/r1/work/side-by-side.png |", body)
+        self.assertIn("| menu | 0.000 | none |", body)
+        self.assertLess(body.index(end), body.index("## ACs"))
+        self.assertNotIn(str(self.t), body)
+        for name, flow in (("no visual", {}), ("no screens", {"visual": {"round": 1, "screens": []}})):
+            with self.subTest(name):
+                plain = shipped(flow)
+                self.assertNotIn(start, plain)
+                self.assertNotIn("Visual check", plain)
+                self.assertTrue(plain.startswith("## ACs"), plain[:40])
+
     def test_title_keywords(self):
         for keyword in ("Closes #1", "fix: GH-2", "resolve o/r#3", "Fixes https://x/y"):
             with self.subTest(keyword):

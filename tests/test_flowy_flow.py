@@ -701,6 +701,40 @@ class FlowTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.send(start, "c0", "committed", {}, "x1", visual="yes")
 
+    def test_design_reviewer(self):
+        screen = {"name": "work", "score": 0.01, "max_score": 0.05,
+                  "side_by_side": "f/tasks/1/visual/r1/work/side-by-side.png",
+                  "diff": "f/tasks/1/visual/r1/work/diff.png"}
+        waiting = {"feature": "f", "task": "1", "attempt": 1, "step": "visual", "count": 3, "fixes": 0,
+                   "open": [{"id": "v0", "kind": "visual", "status": "pending", "timeout": 9}]}
+        send = lambda task, aid, typ, data, eid: self.send(task, aid, typ, data, eid, visual=True)
+        names = lambda actions: [a["name"] for a in actions if a["kind"] == "review"]
+
+        with self.subTest("without screens"):
+            task, actions = send(waiting, "v0", "visual-done", {"round": 1, "screens": []}, "e0")
+            self.assertEqual(names(actions), ["a"], task.get("reason"))
+
+        with self.subTest("with screens"):
+            task, actions = send(waiting, "v0", "visual-done", {"round": 1, "screens": [screen]}, "e1")
+            self.assertEqual(names(actions), ["a", "design"], task.get("reason"))
+            ids = {a["name"]: a["id"] for a in actions}
+            task, actions = send(task, ids["a"], "review-done", {"findings": []}, "e2")
+            self.assertEqual(actions, [])
+            design = {"id": "design-1", "severity": "major"}
+            task, actions = send(task, ids["design"], "review-done", {"findings": [design]}, "e3")
+            self.assertEqual([a["kind"] for a in actions], ["verify"], task.get("reason"))
+            self.assertEqual([f["id"] for f in actions[0]["findings"]], ["design-1"])
+
+        with self.subTest("second round"):
+            prior = [{"id": "p1", "severity": "major"}]
+            again = dict(waiting, round=1, prior=prior)
+            task, actions = self.send(again, "v0", "visual-done", {"round": 2, "screens": [screen]}, "e4",
+                                      visual=True, level="heavy")
+            reviews = [a for a in actions if a["kind"] == "review"]
+            self.assertEqual(names(actions), ["a", "design"], task.get("reason"))
+            for a in reviews:
+                self.assertEqual((a.get("delta"), a.get("prior")), (True, prior))
+
     def test_resume_refusals(self):
         flow, before, config = self.stopped()
         cases = {"done": (dict(before, step="done", open=[]), None, config),

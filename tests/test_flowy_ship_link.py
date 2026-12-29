@@ -36,6 +36,12 @@ def load_task_step():
     return module
 
 
+def flowy_tick_report_module():
+    with mock.patch.object(sys, "path", [str(BIN), *sys.path]):
+        import flowy_tick_report
+    return flowy_tick_report
+
+
 class LinkedBodyTest(unittest.TestCase):
     """The rules for the link lines; ShipLinkTest checks that `ship` uses them."""
 
@@ -55,6 +61,27 @@ class LinkedBodyTest(unittest.TestCase):
             with self.subTest(name):
                 expected = body if added is None else body.rstrip("\n") + added
                 self.assertEqual(linked_body(body, "o/r", TASK, PARENT), expected)
+
+    def test_visual_section_replaced(self):
+        report = flowy_tick_report_module()
+        start, end = report.VISUAL_START, report.VISUAL_END
+        block = f"{start}\n## Visual check\nNEW\n{end}"
+        old = f"Dev text\n\n{start}\nOLD\n{end}\n\nDev tail\n"
+        appended = lambda body: body.rstrip("\n") + f"\n\n{block}\n"
+        cases = {
+            "both markers": (old, f"Dev text\n\n{block}\n\nDev tail\n"),
+            "no markers": ("Dev text\n", appended("Dev text\n")),
+            "only the start marker": (f"Dev\n{start}\nOLD\n", appended(f"Dev\n{start}\nOLD\n")),
+            "end before start": (f"{end}\nx\n{start}\n", appended(f"{end}\nx\n{start}\n")),
+        }
+        for name, (body, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(report.replace_visual(body, block), expected)
+        with self.subTest("visual_block"):
+            self.assertEqual(report.visual_block(old), f"{start}\nOLD\n{end}")
+            self.assertIsNone(report.visual_block("Dev text\n"))
+            self.assertIsNone(report.visual_block(f"{start}\nonly"))
+            self.assertIsNone(report.visual_block(f"{end}\nx\n{start}\n"))
 
 
 class ShipLinkTest(GateFixture, unittest.TestCase):
@@ -125,6 +152,17 @@ case "$1 $2" in
     shift
   done
   {create}
+  ;;
+"pr view")
+  cat "${{0%/*}}/../pr-view.json"
+  ;;
+"pr edit")
+  while [ $# -gt 0 ]; do
+    case "$1" in
+    --body-file) cp "$2" "${{0%/*}}/../pr-edit-body.txt" ;;
+    esac
+    shift
+  done
   ;;
 esac
 ''')
@@ -351,6 +389,29 @@ esac
         second = pathlib.Path(self.pr_body_path.read_text())
         self.assertNotEqual(second, self.body_file)
         self.assertFalse(second.exists(), second)
+
+    def test_reship_replaces_visual_section(self):
+        self.link()
+        create = 'echo "a pull request for branch \\"x\\" already exists: https://github.com/o/r/pull/77" >&2; exit 1'
+        self.fake_gh(create=create)
+        start, end = "<!-- flowy-visual:start -->", "<!-- flowy-visual:end -->"
+        (self.root / "pr-view.json").write_text(json.dumps({"body": f"Dev note\n\n{start}\nOLD-SCORE\n{end}\n"}))
+        edited = self.root / "pr-edit-body.txt"
+        names = lambda: [line for line in self.calls(self.gh_log) if line.startswith(("pr view ", "pr edit "))]
+
+        self.assert_ship_ok(self.ship_body(f"{start}\nNEW-SCORE\n{end}\n\n## ACs\n"))
+
+        edits = [line for line in names() if line.startswith("pr edit 77 --body-file")]
+        self.assertEqual(len(edits), 1, self.calls(self.gh_log))
+        text = edited.read_text()
+        self.assertIn("Dev note", text)
+        self.assertIn("NEW-SCORE", text)
+        self.assertNotIn("OLD-SCORE", text)
+        before = names()
+
+        self.assert_ship_ok(self.ship_body("## ACs\nno section\n"))
+
+        self.assertEqual(names(), before, self.calls(self.gh_log))
 
     def test_lookup_uses_workspace_credential(self):
         head = {**self.config_head(), "github": {"token_cmd": "echo tok123"}}

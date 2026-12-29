@@ -192,6 +192,25 @@ def _recorded_pr(path):
     return m and m[1]
 
 
+VISUAL_START = "<!-- flowy-visual:start -->"
+VISUAL_END = "<!-- flowy-visual:end -->"
+
+
+def visual_section(flow):
+    """The `## Visual check` section of the PR body; "" without screens (not implemented yet)."""
+    return ""
+
+
+def visual_block(text):
+    """The text from VISUAL_START to the end of VISUAL_END, or None (not implemented yet)."""
+    return None
+
+
+def replace_visual(body, block):
+    """`body` with its visual section replaced by `block` (not implemented yet)."""
+    return body
+
+
 def write_reports(task_dir, flow, pr=None, done=False):
     """(title, body_path): writes result.md, review.md and pr-body.md in the task folder.
 
