@@ -21,6 +21,7 @@ from tests import test_flowy_action as run_tests
 from tests import test_flowy_events as events
 from tests import test_flowy_flow_state as flow_state
 from tests.helpers import BIN, write
+from tests.state_inproc import run_state
 
 sys.path.insert(0, str(BIN))
 import flowy_events  # noqa: E402
@@ -104,9 +105,7 @@ class RecoverTest(events.EventCase):
     flow = run_tests.flow_state.FlowStateTest.flow
     open_actions = run_tests.flow_state.FlowStateTest.open_actions
     action = run_tests.flow_state.FlowStateTest.action
-    start = run_tests.flow_state.FlowStateTest.start
     make = run_tests.flow_state.FlowStateTest.make
-    decide = run_tests.flow_state.FlowStateTest.decide
     step = run_tests.flow_state.FlowStateTest.step
     to_checks = run_tests.flow_state.FlowStateTest.to_checks
     to_gate = run_tests.flow_state.FlowStateTest.to_gate
@@ -148,6 +147,24 @@ class RecoverTest(events.EventCase):
         self.addCleanup(self.kill_leftovers)
 
     # helpers
+
+    def setup_ok(self, *args):
+        """A setup call of flowy-state, in this process (tests.state_inproc); flow-continue and recover stay processes."""
+        r = run_state(self.dir, *args, env=self.env)
+        self.assertEqual(r.returncode, 0, f"{args}: {r.stderr}")
+        return r.stdout.splitlines()
+
+    def start(self, n="1"):
+        return json.loads("\n".join(self.setup_ok("flow-start", n, "--config", json.dumps(flow_state.CONFIG))))
+
+    def decide(self, n="1"):
+        out = "\n".join(self.setup_ok("decide", n))
+        return json.loads(out) if out else None
+
+    def accept(self, e):
+        r = run_state(self.dir, "event", json.dumps(e, ensure_ascii=False), env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), [f"ok {e['id']}"])
 
     def recover_process(self, *n):
         p = subprocess.Popen([ACTION, "recover", str(self.dir), *n], cwd=self.repo, env=self.env,

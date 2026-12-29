@@ -80,7 +80,10 @@ if kind == "pr-fix":  # the round file of the round, as the fixer writes it
     (pathlib.Path(os.environ["FLOWY_TASK_DIR"]) / "pr").mkdir(exist_ok=True)
     (pathlib.Path(os.environ["FLOWY_TASK_DIR"]) / "pr" / f"round-{{rounds}}.md").write_text("round\n")
 type_, data = step or ok[kind]
-pathlib.Path(os.environ["FLOWY_RESULT"]).write_text(json.dumps({{"type": type_, "data": data}}))
+result = pathlib.Path(os.environ["FLOWY_RESULT"])
+part = result.with_name(result.name + ".part")  # whole or absent: the launcher reads with no grace
+part.write_text(json.dumps({{"type": type_, "data": data}}))
+os.replace(part, result)
 '''
 
 GH = r'''#!{python}

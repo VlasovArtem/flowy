@@ -65,6 +65,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0059](0059-pause-a-running-task.md) | Pause a running task as a stopped flow that the developer continues | Accepted | structure |
 | [0060](0060-visual-harness-dependencies.md) | Compare screens with Pillow and Playwright in a venv of their own | Accepted | structure |
 | [0061](0061-visual-step-and-sign-off.md) | Check screens after the commit and let the developer sign them off in the task flow | Accepted | structure |
+| [0062](0062-one-full-integration-run-at-a-time.md) | Run one full integration suite at a time per machine and one worker per core | Accepted | quality |
 
 ## Cost levers, by expected effect
 

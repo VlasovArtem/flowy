@@ -23,4 +23,8 @@ def needs_run(state: dict) -> bool:
         return True
     if live and len(shipped) == len(live):
         return state.get("pr_issues") != expected_issues(state)
-    return bool(state.get("pr_issues")) and len(shipped) < len(live)
+    if state.get("pr") and len(shipped) < len(live):
+        # keeps the checklist and status current, and catches an early merge until its need exists
+        nid = f"feature-pr-merged-{state['pr']}"
+        return not any(n.get("id") == nid for n in state.get("needs") or [] if isinstance(n, dict))
+    return False

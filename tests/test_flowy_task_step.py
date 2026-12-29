@@ -4,10 +4,12 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 from tests.helpers import BIN, clone_fixture, copy_tree, write_exec
+from tests.state_inproc import run_state
 
 BRANCH = "feature/demo/3-step"
 PLAN = f"""---
@@ -118,8 +120,10 @@ class GitFixtureMixin:
         self.gh_log = root / "gh-calls.log"
 
     def state(self, *args):
-        subprocess.run([str(BIN / "flowy-state"), str(self.feature), *args], check=True,
-                       env=self.env, cwd=self.repo, capture_output=True)
+        """Setup call of flowy-state, in this process (tests.state_inproc); the commands under test stay processes."""
+        r = run_state(self.feature, *args, env=self.env)
+        if r.returncode:
+            raise subprocess.CalledProcessError(r.returncode, r.args, r.stdout, r.stderr)
 
     def task_state(self):
         return json.loads((self.feature / "state.json").read_text())["tasks"]["3"]
@@ -218,6 +222,15 @@ class TaskStepTest(GitFixtureMixin, unittest.TestCase):
 
     def current_branch(self):
         return git(self.repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+
+    def test_state_setup_call_leaves_the_process_unchanged(self):
+        """`state()` runs flowy-state in this process: nothing of it may outlive the call."""
+        before = (dict(os.environ), os.getcwd(), list(sys.argv), list(sys.path))
+        self.state("task", "3", "note=setup")
+        self.assertEqual(self.task_state()["note"], "setup")
+        self.assertEqual((dict(os.environ), os.getcwd(), list(sys.argv), list(sys.path)), before)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.state("task", "99", "stage=nonsense")
 
     def test_branch_creates_branch_and_sets_implementation(self):
         code, out, err = self.step("branch", "--task-dir", str(self.task), "--repo", str(self.repo))

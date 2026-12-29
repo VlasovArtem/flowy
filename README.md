@@ -411,7 +411,9 @@ A terminal board (Textual) of every feature and task and the stage it is in. It 
 agtermctl session new --name flowy-board --command "$HOME/git/flowy/bin/flowy board"
 ```
 
-The first run creates `.venv/` with Textual. It refreshes every 5 s from `workspaces/*/features/*/state.json`, the cost snapshots and the live agterm tree.
+`flowy panel` prints the short version as JSON: what waits on you and what runs now, over all workspaces. The agterm recipe [usage-panel](cookbook/agterm/usage-panel/README.md) shows it in the sidebar.
+
+The first run of the board creates `.venv/` with Textual. It refreshes every 5 s from `workspaces/*/features/*/state.json`, the cost snapshots and the live agterm tree.
 
 | Screen | Shows |
 |---|---|
