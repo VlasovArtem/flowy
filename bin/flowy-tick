@@ -333,8 +333,8 @@ def ask(fdir, n):
                       and e.get("data", {}).get("text")), {})
         text = one_line(f"task {n}: {asked.get('type', 'question')}: {asked.get('data', {}).get('text', '')}")
         offered = asked.get("data", {}).get("options")
-        must_state(fdir, n, "need", need_id, text, "--task", n, "--reply", "board", "--poll", "--kind", "question",
-                   *option_flags(offered), env=tick_env())
+        must_state(fdir, n, "need", need_id, text, "--task", n, "--reply", "board", "--poll", "--kind",
+                   "visual-ok" if flow.get("question") == "visual-ok" else "question", *option_flags(offered), env=tick_env())
         print(f"flowy-tick: need {need_id}: {text}")
         return False
     if "answer" not in need:

@@ -423,6 +423,15 @@ class SpecDecisionTest(SpecFixture, unittest.TestCase):
             self.assertIn(expected, text)
         self.assertNotIn("Failed checks", text)
 
+        # a sign-off fix: the developer's notes, fenced, and the images to compare
+        flow = {"step": "fix", "round": 1, "attempt": 1, "visual": {"round": 1, "screens": [shot]}}
+        action = self.action("fix", source="signoff", failures=["signoff"], note="NOTE-SENTINEL")
+        text = self.brief(action, flow)
+        self.assertIn("```text\nNOTE-SENTINEL\n```", text)
+        self.assertIn(str(self.task / "visual.md"), text)
+        self.assertIn(str(features / rel / "side-by-side.png"), text)
+        self.assertNotIn("Failed checks", text)
+
     def test_visual_fix_brief_reads_the_stored_flow_and_marks_failing_rows(self):
         rel = "feat/tasks/1/visual/r1"
         rows = [{"name": n, "score": s, "max_score": 0.05,

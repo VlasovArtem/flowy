@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from tests.helpers import write
 
-SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "ci", "final")
+SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "ci", "signoff", "final")
 AGENT_KINDS = ("tests", "implement", "fix", "review", "verify", "decider", "pr-fix")
 FORBIDDEN_GRANTS = ("flowy-msg", "agtermctl", "gh ", "rtk", "flowy-state")
 

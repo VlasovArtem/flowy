@@ -73,10 +73,11 @@ Text, size and secret rules are the ones of `flowy_events.validate`. `id` is che
 
 `result.type` is one of the values of `flowy_flow.RESULTS[kind]` for the open action (`branch-ready`, `tests-written`,
 `red-ok`, `red-invalid`, `red-unjudged`, `committed`, `implemented`, `generated`, `checks-passed`, `checks-failed`,
-`fixed`, `review-done`, `verified`, `shipped`, `visual-done`, `visual-failed`, `ci-passed`, `ci-failed`, `final-checked`, `decided`, `pr-fixed`, plus
+`fixed`, `review-done`, `verified`, `shipped`, `visual-done`, `visual-failed`, `ci-passed`, `ci-failed`, `final-checked`, `signed-off`, `changes-requested`, `decided`, `pr-fixed`, plus
 `question`, `blocked` and `step-failed` for every kind except `decider`), or `agent-exited` (written by the wrapper
 when the process ends without a result). `result.data` is what `flowy_flow.decide` reads today (for example
 `checks-failed` needs `failed`, `shipped` needs `pr`, `decided` needs `decision`).
+A `visual-ok` question waits without a decider, and only the answer to that need starts `signoff` with `signoff_answer`.
 
 Why `pr-state` carries `updatedAt` and the CI run: an id built from `state` and `ci` alone repeats when a PR is
 closed, reopened and closed again, or when CI is rerun on the same head, and `seen` would drop the real change.
@@ -171,7 +172,7 @@ Feature level (set by `flowy-state init`, `bin/flowy-state` around line 2166):
 | `coordinator` | object, new, see below | no |
 
 A need is `{id, text, task, since}` plus the optional `options` (list), `reply` (`"board"`), `to` (`"<session>[:<pane>]"`),
-`poll` (bool), `kind` (`"question"` or `"plan-review"`), `answer`, `answered`, `delivery` and `delivery_error`.
+`poll` (bool), `kind` (`"question"`, `"plan-review"` or `"visual-ok"`), `answer`, `answered`, `delivery` and `delivery_error`.
 A request is `{id: "r<k>", kind, payload, status: "open" or "done", since}`; the coordinator assigns `k`.
 
 Task level:

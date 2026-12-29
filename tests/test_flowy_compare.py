@@ -73,7 +73,8 @@ class CompareTest(CompareCase):
                   ev("ci-failed", 2),
                   ev("checks-failed", 1, failed=["unit"]), ev("checks-failed", 2, failed=["lint", "unit"]),
                   ev("checks-failed", 3, failed=["lint"]),
-                  ev("question", 1), ev("question", 3), ev("red-invalid", 9)]
+                  ev("question", 1), ev("question", 3), ev("red-invalid", 9),
+                  ev("question", 2, kind="visual-ok", k=1)]
         findings = [{"task": "1", "severity": "major", "status": "accepted"},
                     {"task": "2", "severity": "critical", "status": "accepted"},
                     {"task": "3", "severity": "major", "status": "rejected"},
