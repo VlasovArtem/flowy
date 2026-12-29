@@ -401,6 +401,7 @@ class FlowyReviewRunTest(unittest.TestCase):
         self.assertEqual(self.profiles_used(), ["codex-only"])
         # claude: revmux rejects claude-only -> fall back to the level profile
         self.reset_run()
+        self.profile_log.unlink(missing_ok=True)
         r, summary = self.run_real("--level", "standard",
                                    **self.agent_env(FLOWY_AGENT="claude", STUB_BAD_PROFILES="claude-only"))
         self.assertIn("revmux does not know profile 'claude-only'; using 'comprehensive'", r.stderr)

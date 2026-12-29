@@ -25,7 +25,7 @@ Config in flowy.yaml (all optional):
         heavy: expert
       followup_profile: final   # profile used on follow-up fix rounds (r2+ with --range)
       profiles_by_agent:        # profile when FLOWY_AGENT overrides the agent (provider of the selector)
-        codex:                  # default for codex: codex-only (all levels and follow-ups)
+        codex:                  # defaults: codex -> codex-only, claude -> claude-only (all levels, follow-ups)
           heavy: expert-codex   # keys: fast | standard | heavy | followup
       verify_fast: false        # pass --no-verify on fast reviews unless true
       auto_exit: 3s             # TUI auto-exit delay when running in a TTY
@@ -130,7 +130,7 @@ def level_to_profile(level, cfg):
     return mapping[lvl]
 
 
-AGENT_DEFAULT_PROFILES = {"codex": "codex-only"}
+AGENT_DEFAULT_PROFILES = {"codex": "codex-only", "claude": "claude-only"}
 UNKNOWN_PROFILE = re.compile(r"unknown profile|profile\b.*\bnot found|no such profile", re.I)
 
 
@@ -142,7 +142,7 @@ def agent_profile(level, cfg, env, followup=False):
 
     Provider comes from the account selector (`codex`, `codex_1`); (level profile, None) without an override
     or when the selector names no known account. `review.revmux.profiles_by_agent.<provider>.<level>` wins,
-    then the provider default (codex -> codex-only), then the level profile. Accounts: cfg["agent_accounts"]
+    then the provider default (codex -> codex-only, claude -> claude-only), then the level profile. Accounts: cfg["agent_accounts"]
     (the workspace's) when present, else the global registry under env HOME."""
     rm = cfg.get("revmux") if isinstance(cfg.get("revmux"), dict) else {}
     base = str(rm.get("followup_profile") or "final") if followup else level_to_profile(level, cfg)
