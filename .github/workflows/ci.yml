@@ -22,12 +22,7 @@ jobs:
           persist-credentials: false
 
       - name: Install
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y zsh
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check textual
-          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+        uses: ./.github/actions/setup
 
       - name: Tools
         shell: bash
@@ -69,12 +64,7 @@ jobs:
           persist-credentials: false
 
       - name: Install
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y zsh
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check textual
-          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+        uses: ./.github/actions/setup
 
       - name: Tools
         shell: bash
@@ -116,12 +106,7 @@ jobs:
           persist-credentials: false
 
       - name: Install
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y zsh
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check textual
-          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+        uses: ./.github/actions/setup
 
       - name: Tools
         shell: bash
