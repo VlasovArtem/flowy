@@ -90,6 +90,7 @@ UNIT_FILES = frozenset((
     "test_flowy_state_inputs",
     "test_flowy_state_sync",
     "test_flowy_state_wait",
+    "test_state_inproc",
     "test_flowy_store",
     "test_flowy_cleanup_unit",
     "test_flowy_update_check_unit",
@@ -164,7 +165,7 @@ INTEGRATION_FILES = frozenset((
     "test_flowy_linked_workflow", "test_flowy_links", "test_flowy_notify", "test_flowy_pr_feedback",
     "test_flowy_pr_read", "test_flowy_pr_round", "test_flowy_pr_round_flow", "test_flowy_pr_trust",
     "test_flowy_red_replay", "test_flowy_release", "test_flowy_repo_lock", "test_flowy_report", "test_flowy_resume",
-    "test_flowy_review", "test_flowy_review_notes", "test_flowy_setup",
+    "test_flowy_review", "test_flowy_review_notes", "test_flowy_run_lock", "test_flowy_setup",
     "test_flowy_ship_gate", "test_flowy_ship_link", "test_flowy_spawn", "test_flowy_spec_lint",
     "test_flowy_state", "test_flowy_state_close", "test_flowy_state_completion", "test_flowy_state_inputs", "test_flowy_state_more", "test_flowy_state_sync",
     "test_flowy_stats", "test_flowy_stop_guard", "test_flowy_task_clear_worktree",
@@ -655,6 +656,7 @@ SHARDS = {
     "test_flowy_action": 3,
     "test_flowy_task_step": 3,
     "test_flowy_action_recover": 2,
+    "test_flowy_feature_branch": 2,
     "test_board_actions": 8,
     "test_board_shortcuts": 5,
     "test_board_screens": 4,
@@ -757,8 +759,16 @@ def finite_float(minimum, strict):
 
 
 def default_jobs():
-    """Two files per core: tests mostly wait on subprocesses. Capped: 22 jobs failed timing tests."""
-    return min(2 * (os.cpu_count() or 1), 16)
+    """Workers for a run without -j.
+
+    Heavy files are CPU-bound, so more workers than cores only slow every file down: outside CI
+    use one core less than the machine has (at least 2). CI keeps two per core, the only setting
+    measured there. Capped at 16: 22 jobs failed timing tests.
+    """
+    cpus = os.cpu_count() or 1
+    if os.environ.get("GITHUB_ACTIONS"):
+        return min(2 * cpus, 16)
+    return min(max(cpus - 1, 2), 16)
 
 
 def classify(log_text, returncode):

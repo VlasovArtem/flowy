@@ -1,11 +1,16 @@
 """Fixture for the cleanup tests: a real git repo with a bare origin, a flowy workspace and a fake gh."""
+import contextlib
+import gc
+import io
 import json
 import os
 import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import warnings
 from unittest import mock
 
 from tests.helpers import BIN, clone_fixture, write_exec
@@ -96,6 +101,16 @@ else:
     sys.exit(1)
 """
 
+_gh_code = None
+
+
+def _fake_gh_code():
+    global _gh_code
+    if _gh_code is None:
+        _gh_code = compile(FAKE_GH, "fake-gh", "exec")
+    return _gh_code
+
+
 # `flowy ws <key>` answered from ws.json; a missing key fails like bin/flowy does
 FAKE_FLOWY = """#!/usr/bin/env python3
 import json, os, sys
@@ -134,6 +149,9 @@ class CleanupCase(unittest.TestCase):
         root = pathlib.Path(tmp.name).resolve() / "root"
         clone_fixture(self._template, root)
         self._paths(root)
+        alternates = self.origin / "objects" / "info" / "alternates"  # `branch` stores its commit once, in the repo
+        alternates.parent.mkdir(parents=True, exist_ok=True)
+        alternates.write_text(str(self.repo / ".git" / "objects") + "\n")
         self.configure()
         self.xdg = root / "xdg"  # a developer's real global settings never reach the tests
         patcher = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.xdg)})
@@ -198,12 +216,20 @@ class CleanupCase(unittest.TestCase):
         self.git("push", "-q", "-f", "origin", f"refs/heads/{branch}:refs/heads/{branch}")
 
     def branch(self, name, start="epic/F", push=True):
-        """A branch with one commit of its own; returns its tip."""
-        self.git("switch", "-q", "-c", name, start)
-        sha = self.commit(f"work on {name} {len(self.tasks)}")
-        self.git("switch", "-q", self.base)
-        if push:
-            self.push(name)
+        """A branch with one commit of its own (one file, as `commit` writes it); returns its tip.
+        One `git fast-import` makes it without touching the checkout, which stays on the base branch."""
+        message = f"work on {name} {len(self.tasks)}"
+        data = (f"commit refs/heads/{name}\nmark :1\ncommitter t <t@example.com> {int(time.time())} +0000\n"
+                f"data {len(message.encode())}\n{message}\nfrom refs/heads/{start}^0\n"
+                f"M 100644 inline {message.replace('/', '_')}\ndata {len(message.encode()) + 1}\n{message}\n\n"
+                + (f"reset refs/remotes/origin/{name}\nfrom :1\n" if push else "") + "get-mark :1\n")
+        r = subprocess.run(["git", "fast-import", "--quiet", "--cat-blob-fd=1"], cwd=self.repo, env=self.env,
+                           input=data, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"git fast-import for {name}: {r.stderr}")
+        sha = r.stdout.strip()
+        if push:  # what `push` does, in one call: the origin reads its objects from the repo (see `fresh`)
+            self.git("update-ref", f"refs/heads/{name}", sha, cwd=self.origin)
         return sha
 
     def merge(self, head, into):
@@ -285,6 +311,8 @@ class CleanupCase(unittest.TestCase):
 
     def deps(self):
         def gh(argv, body=None):
+            if not json.loads((self.fake / "gh.json").read_text()).get("hang"):
+                return self.fake_gh_inproc(argv, body)  # the fake's own code, without starting an interpreter
             r = subprocess.run([str(self.fake / "gh"), *argv], input=body, env=self.env, capture_output=True,
                                text=True, timeout=30)
             return r.returncode == 0, r.stdout, r.stderr.strip()
@@ -301,6 +329,25 @@ class CleanupCase(unittest.TestCase):
             path.write_text(json.dumps(st))
 
         return flowy_cleanup.Deps(gh, git, None, update_state)
+
+    def fake_gh_inproc(self, argv, body=None):
+        """FAKE_GH run in this process with its own argv, environment and streams, as `deps` gh answers; same
+        (ok, stdout, stderr) as the process. Nothing of it outlives the call. A `hang` config stays a process."""
+        out, err, code = io.StringIO(), io.StringIO(), 0
+        with mock.patch.object(sys, "argv", [str(self.fake / "gh"), *argv]), \
+                mock.patch.object(sys, "stdin", io.StringIO(body or "")), \
+                mock.patch.dict(os.environ, self.env, clear=True), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", ResourceWarning)  # the fake leaves its files to the exit of its process
+                namespace = {"__name__": "__main__"}
+                try:
+                    exec(_fake_gh_code(), namespace)
+                except SystemExit as e:
+                    code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+                namespace.clear()
+                gc.collect()
+        return code == 0, out.getvalue(), err.getvalue().strip()
 
     def settings(self, **cleanup):
         self.configure(cleanup=cleanup or dict(ALL_ON))
