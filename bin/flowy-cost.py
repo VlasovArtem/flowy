@@ -690,6 +690,11 @@ def render(d, sessions=False, sm=None):
     return d / "cost.md"
 
 
+def backfill(fdir, home=None) -> list:
+    """Split old orchestrator snapshots at the first task event; returns [(session_id, outcome)]. Not implemented."""
+    return []
+
+
 USAGE = "usage: flowy-cost.py record | render <task-or-feature-dir> [--sessions] [--json]"
 
 
