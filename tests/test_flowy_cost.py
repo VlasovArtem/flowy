@@ -966,6 +966,57 @@ class PhaseTest(_BindCase):
         self.assertEqual(len(fcr.load_snapshots(self.a)), 4)
 
 
+    def test_rows_reconcile_with_many_requests(self):
+        records = [self.prompt(SLASH_FEATURE), self.bind(self.a, "specs")]
+        records += [self.req(n, 1234, model="claude-haiku-5-5") for n in range(100)]
+        records += [self.bind(self.a, "plan")] + [self.req(200 + n, 24) for n in range(4)]
+        self.record(records)
+        rows = self.rows()
+        for step in ("specs", "plan"):
+            snap = self.phase(step)
+            for model, t in snap["models"].items():
+                mine = [r["usd"] for r in rows if r["phase"] == step and r["model"] == model]
+                self.assertAlmostEqual(sum(mine), t["usd"], delta=1e-4, msg=(step, model))
+
+    def test_phase_usd_adds_up_to_unsplit_price(self):
+        steps = ("specs", "plan", "decompose", "orchestrator")
+        records = [self.prompt(SLASH_FEATURE)]
+        for n, step in enumerate(steps):
+            records += [self.bind(self.a, step), self.req(n, 24)]
+        self.record(records)
+        phased = sum(self.phase(step)["usd"] for step in steps)
+        self.fresh()
+        self.record([self.prompt(SLASH_FEATURE), self.bind(self.a, "orchestrator")] + [self.req(n, 24) for n in range(4)])
+        self.assertAlmostEqual(phased, self.snapshot()["usd"], places=9)
+        self.assertGreater(phased, 0)
+
+    def test_phase_unstamped_request_inherits_after_since(self):
+        self.record([self.prompt("hi"), self.req(1, 1000), self.bind(self.a, "specs"), self.req(2, 100),
+                     self.bind(self.a, "plan"), self.req(3, 200), self.req(4, 400, ts="")])
+        self.assertEqual(self.phase("plan")["models"]["claude-sonnet-5-5"]["input"], 600)
+        self.assertEqual(self.phase("specs")["before_bind"]["requests"], 1)
+
+    def test_rows_tools_from_records_without_usage(self):
+        head = [self.prompt(SLASH_FEATURE), self.bind(self.a, "specs"), self.req(1, 100), self.bind(self.a, "plan")]
+        counted = self.req(7, 50, tools=("Bash",))
+        before = {**counted, "message": {k: v for k, v in counted["message"].items() if k != "usage"} | {
+            "content": [{"type": "tool_use", "id": "p1", "name": "Glob", "input": {}}]}}
+        after = {**before, "message": {**before["message"], "content": [
+            {"type": "tool_use", "id": "p2", "name": "Read", "input": {}},
+            {"type": "tool_use", "id": ["bad"], "name": "Grep", "input": {}}]}}
+        dup = {**counted, "message": {**counted["message"], "content": [
+            {"type": "tool_use", "name": "Edit", "input": {}}]}}
+        self.record([*head, before, counted, after, dup, dup])
+        row = next(r for r in self.rows() if r["input"] == 50)
+        self.assertEqual(row["tools"], ["Glob", "Bash", "Read", "Grep", "Edit"])
+
+    def test_phase_split_removes_total_and_keeps_no_lock_file(self):
+        self.record([self.prompt(SLASH_FEATURE), self.bind(self.a, "orchestrator"), self.req(1, 100)])
+        self.record([self.prompt(SLASH_FEATURE), self.bind(self.a, "specs"), self.req(1, 100),
+                     self.bind(self.a, "plan"), self.req(2, 200)])
+        self.assertEqual(self.files(), ["s1.plan.json", "s1.requests.jsonl", "s1.specs.json"])
+
+
 class FindingsVerdictTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

@@ -11,7 +11,7 @@ record  - hook entry (Stop / SessionEnd). Reads hook JSON on stdin. Does nothing
 render  - render cost.md for a task dir, or a feature dir (sums all tasks).
 Never raises in hook mode: a cost failure must not break a session.
 """
-import json, os, re, sys, glob, datetime, pathlib
+import json, os, re, sys, glob, datetime, pathlib, time
 
 BASE = pathlib.Path(__file__).resolve().parent.parent
 FIELDS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
@@ -56,16 +56,30 @@ def _agent(path, first):
 
 
 def _tool_names(msg):
+    """(identity, name) of the tool_use blocks of a message. The identity is the block id when it is a string,
+    else the block itself, so a repeated record without ids adds no name twice."""
     content = msg.get("content")
-    return [(b.get("id"), b.get("name")) for b in content or []
-            if isinstance(b, dict) and b.get("type") == "tool_use" and isinstance(b.get("name"), str)] \
-        if isinstance(content, list) else []
+    out = []
+    for b in content if isinstance(content, list) else []:
+        if isinstance(b, dict) and b.get("type") == "tool_use" and isinstance(b.get("name"), str):
+            tid = b.get("id")
+            ident = tid if isinstance(tid, str) and tid else ("anon", json.dumps(b, sort_keys=True, default=str))
+            out.append((ident, b["name"]))
+    return out
+
+
+def _gather(store, key, msg):
+    names, ids = store.setdefault(key, ([], set()))
+    for ident, name in _tool_names(msg):
+        if ident not in ids:
+            ids.add(ident)
+            names.append(name)
 
 
 def scan(paths, since=None, pricing=None, until=None, rows=None):
     """Per-model totals of the requests in `paths`. A list passed as `rows` gets one dict per counted request
-    (ts, model, the FIELDS, agent, tools)."""
-    seen, per_model, by_key = set(), {}, {}
+    (ts, model, the FIELDS, agent, tools). A request without a timestamp is placed (since/until) by the previous one."""
+    seen, per_model, tools_by_key, last = set(), {}, {}, None
     for i, p in enumerate(paths):
         agent = None
         try:
@@ -74,7 +88,7 @@ def scan(paths, since=None, pricing=None, until=None, rows=None):
             continue
         with fh:
             for line in fh:
-                if '"usage"' not in line:
+                if '"usage"' not in line and not (rows is not None and '"tool_use"' in line):
                     continue
                 try:
                     rec = json.loads(line)
@@ -84,21 +98,20 @@ def scan(paths, since=None, pricing=None, until=None, rows=None):
                 if not isinstance(msg, dict):
                     continue
                 u, mid, model = msg.get("usage"), msg.get("id"), msg.get("model")
+                key = (mid, rec.get("requestId")) if isinstance(mid, str) else None
+                own = {}
+                if rows is not None:  # tool names of every record of the request, usage or not
+                    _gather(tools_by_key if mid and key else own, key or 0, msg)
                 if not u or not model or model == "<synthetic>":
                     continue
-                if since and (rec.get("timestamp") or "") < since:
+                ts = rec.get("timestamp") or last
+                last = ts
+                if since and (ts or "") < since:
                     continue  # before the FLOWY-BIND line: not this feature's cost
-                if until and (rec.get("timestamp") or "") >= until:
+                if until and (ts or "") >= until:
                     continue  # from the FLOWY-BIND line on: counted, not left out
                 key = (mid, rec.get("requestId"))
-                tools = _tool_names(msg) if rows is not None else []
                 if mid and key in seen:
-                    row = by_key.get(key)
-                    if row is not None:
-                        for tid, name in tools:
-                            if tid is None or tid not in row["_ids"]:
-                                row["tools"].append(name)
-                                row["_ids"].add(tid)
                     continue
                 seen.add(key)
                 cc = u.get("cache_creation") or {}
@@ -117,12 +130,21 @@ def scan(paths, since=None, pricing=None, until=None, rows=None):
                 if rows is not None:
                     if agent is None:
                         agent = _agent(p, i == 0)
-                    row = {"ts": rec.get("timestamp"), "model": model, **req, "agent": agent,
-                           "tools": [n for _, n in tools], "_ids": {t for t, _ in tools}}
-                    rows.append(row)
-                    if mid:
-                        by_key[key] = row
+                    rows.append({"ts": rec.get("timestamp"), "model": model, **req, "agent": agent,
+                                 "_key": key if mid else None, "_own": own.get(0, ([],))[0]})
+    if rows is not None:
+        for row in rows:
+            key, own = row.pop("_key", None), row.pop("_own", [])
+            row["tools"] = list(tools_by_key[key][0]) if key in tools_by_key else own
     return per_model
+
+
+def _raw(t, p):
+    """Cost of the totals `t` at the rates `p`, in millionths of a dollar, unrounded."""
+    cost = sum(t[f] * p[f] for f in FIELDS)
+    if "long_context" in t and "long_context" in p:  # requests over the threshold pay the difference
+        cost += sum(t["long_context"][f] * (p["long_context"][f] - p[f]) for f in FIELDS)
+    return cost
 
 
 def price(per_model, pricing):
@@ -130,10 +152,7 @@ def price(per_model, pricing):
     for m, t in per_model.items():
         p = pricing.get(model_key(m, pricing))
         if p:
-            cost = sum(t[f] * p[f] for f in FIELDS)
-            if "long_context" in t and "long_context" in p:  # requests over the threshold pay the difference
-                cost += sum(t["long_context"][f] * (p["long_context"][f] - p[f]) for f in FIELDS)
-            t["usd"] = round(cost / 1e6, 4)
+            t["usd"] = round(_raw(t, p) / 1e6, 4)
         else:
             t["usd"] = None
         total += t["usd"] or 0
@@ -310,40 +329,70 @@ def record():
             extra["before_bind"] = {"requests": requests, "usd": price(before, pricing)}
     out = task / "cost"
     out.mkdir(parents=True, exist_ok=True)
+    files = {}  # name -> text, all written together under the session lock
     if len(steps) < 2:
         step = os.environ.get("FLOWY_STEP", "unknown")
         if marks and step in STEPS and len(steps) == 1 and steps[0] != step:
             step = steps[0]
         snap = {**base, "step": step, "models": per_model, "usd": price(per_model, pricing), **extra}
-        _write(out / (sid + ".json"), json.dumps(snap, indent=1))
-        keep = {sid + ".json"}
+        files[sid + ".json"] = json.dumps(snap, indent=1)
         for r in rows:
             r["phase"] = step
     else:
-        keep = set()
+        cum, done = {}, {}  # per model: raw cost so far and what the earlier phases were charged
         for n, step in enumerate(steps):
             pm = {}
             for r in rows:
                 if r["phase"] == step:
                     _add(pm, r["model"], r, pricing)
-            snap = {**base, "step": step, "models": pm, "usd": price(pm, pricing), **(extra if n == 0 else {})}
-            _write(out / f"{sid}.{step}.json", json.dumps(snap, indent=1))
-            keep.add(f"{sid}.{step}.json")
-    for p in out.glob(glob.escape(sid) + ".*.json"):
-        if p.name not in keep and p.name != sid + ".requests.jsonl":
-            p.unlink(missing_ok=True)
-    if sid + ".json" not in keep:
-        (out / (sid + ".json")).unlink(missing_ok=True)
+            total = 0.0
+            for m, t in pm.items():  # rounded cumulatively, so the phases add up to the unsplit model price
+                p = pricing.get(model_key(m, pricing))
+                if p:
+                    cum[m] = cum.get(m, 0.0) + _raw(t, p)
+                    upto = round(cum[m] / 1e6, 4)
+                    t["usd"] = round(upto - done.get(m, 0.0), 4)
+                    done[m] = upto
+                else:
+                    t["usd"] = None
+                total += t["usd"] or 0
+            snap = {**base, "step": step, "models": pm, "usd": round(total, 4), **(extra if n == 0 else {})}
+            files[f"{sid}.{step}.json"] = json.dumps(snap, indent=1)
     lines = []
     for r in rows:
         one = {}
         _add(one, r["model"], r, pricing)
-        price(one, pricing)
+        p = pricing.get(model_key(r["model"], pricing))
         lines.append(json.dumps({
             "ts": r["ts"], "phase": r["phase"], "model": r["model"], "input": r["input"], "output": r["output"],
             "cache_read": r["cache_read"], "cache_write": r["cache_write_5m"] + r["cache_write_1h"],
-            "usd": one[r["model"]]["usd"], "agent": r["agent"], "tools": r["tools"]}))
-    _write(out / (sid + ".requests.jsonl"), "".join(x + "\n" for x in lines))
+            "usd": round(_raw(one[r["model"]], p) / 1e6, 8) if p else None, "agent": r["agent"], "tools": r["tools"]}))
+    files[sid + ".requests.jsonl"] = "".join(x + "\n" for x in lines)
+    lock = os.open(out, os.O_RDONLY)  # the cost folder itself is the lock: no extra file to list
+    try:
+        try:
+            import fcntl
+            for _ in range(100):  # one recorder per session at a time; the other one writes the same data
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            else:
+                return
+        except ImportError:
+            pass
+        # stage everything, drop the stale snapshots, then publish: an interruption loses totals until the next
+        # record, it never leaves the old total beside the phase files (readers would count both)
+        for name, text in files.items():
+            (out / f"{name}.{os.getpid()}.tmp").write_text(text)
+        for old in [out / (sid + ".json"), *out.glob(glob.escape(sid) + ".*.json")]:
+            if old.name not in files:
+                old.unlink(missing_ok=True)
+        for name in files:
+            (out / f"{name}.{os.getpid()}.tmp").replace(out / name)
+    finally:
+        os.close(lock)
     render(task)
 
 
