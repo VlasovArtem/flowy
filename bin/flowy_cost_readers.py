@@ -718,6 +718,8 @@ def since_after(paths, skip):
         except OSError:
             continue
         for r in records:
+            if not isinstance(r, dict):
+                continue
             msg = r.get("message")
             u = msg.get("usage") if isinstance(msg, dict) else None
             if not u or not msg.get("model") or msg.get("model") == "<synthetic>":
@@ -726,7 +728,8 @@ def since_after(paths, skip):
             if msg.get("id") and key in seen:
                 continue
             seen.add(key)
-            stamps.append(r.get("timestamp") or "")
+            ts = r.get("timestamp")
+            stamps.append(ts if isinstance(ts, str) else "")  # a malformed stamp counts as a missing one
     stamps.sort()
     if not skip:
         return True, None

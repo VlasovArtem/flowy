@@ -105,7 +105,10 @@ def scan(paths, since=None, pricing=None, until=None, rows=None):
                     _gather(tools_by_key if mid and key else own, key or 0, msg)
                 if not u or not model or model == "<synthetic>":
                     continue
-                ts = rec.get("timestamp") or last
+                own_ts = rec.get("timestamp")
+                if not isinstance(own_ts, str):
+                    own_ts = None  # a malformed stamp counts as a missing one
+                ts = own_ts or last
                 last = ts
                 if since and (ts or "") < since:
                     continue  # before the FLOWY-BIND line: not this feature's cost
@@ -131,7 +134,7 @@ def scan(paths, since=None, pricing=None, until=None, rows=None):
                 if rows is not None:
                     if agent is None:
                         agent = _agent(p, i == 0)
-                    rows.append({"ts": rec.get("timestamp"), "model": model, **req, "agent": agent,
+                    rows.append({"ts": own_ts, "model": model, **req, "agent": agent,
                                  "_key": key if mid else None, "_own": own.get(0, ([],))[0]})
     if rows is not None:
         for row in rows:
@@ -691,11 +694,6 @@ def render(d, sessions=False, sm=None):
     return d / "cost.md"
 
 
-def backfill(fdir, home=None) -> list:
-    """Split old orchestrator snapshots at the first task event; returns [(session_id, outcome)]. Not implemented."""
-    return []
-
-
 def _epoch(ts):
     try:
         return datetime.datetime.fromisoformat(str(ts).replace("Z", "+00:00")).timestamp()  # naive = local time
@@ -721,6 +719,41 @@ def _split_point(fdir):
     return min(times) if times else None
 
 
+import contextlib
+
+
+@contextlib.contextmanager
+def _locked(out):
+    """The cost folder lock record() takes; yields False when it stays busy."""
+    fd = os.open(out, os.O_RDONLY)
+    got = True
+    try:
+        try:
+            import fcntl
+            for _ in range(100):
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            else:
+                got = False
+        except ImportError:
+            pass
+        yield got
+    finally:
+        os.close(fd)
+
+
+def _rollback(out, sid):
+    """Undo an interrupted backfill commit: drop the new phase files, put the old total back."""
+    bak = out / f"{sid}.json.bak"
+    if bak.exists():
+        for step in ("planning", "orchestrator"):
+            (out / f"{sid}.{step}.json").unlink(missing_ok=True)
+        bak.replace(out / f"{sid}.json")
+
+
 def backfill(fdir, home=None):
     """Split each old feature-level orchestrator snapshot at the first task event into <sid>.planning.json and
     <sid>.orchestrator.json. Returns [(session_id, "split" or the reason it was left unchanged)]."""
@@ -729,10 +762,15 @@ def backfill(fdir, home=None):
     fdir = pathlib.Path(fdir)
     home = pathlib.Path(home) if home else pathlib.Path.home()
     pricing = load_pricing()
+    out = fdir / "cost"
     results = []
-    for path in sorted((fdir / "cost").glob("*.json")):
-        if path.name.endswith(".requests.jsonl"):
-            continue
+    if not out.is_dir():
+        return results
+    for bak in sorted(out.glob("*.json.bak")):  # recovery of a commit that was interrupted
+        with _locked(out) as got:
+            if got:
+                _rollback(out, bak.name[:-len(".json.bak")])
+    for path in sorted(out.glob("*.json")):
         try:
             old = json.loads(path.read_text())
         except (OSError, ValueError):
@@ -742,15 +780,37 @@ def backfill(fdir, home=None):
         sid = old.get("session_id") or path.stem
         if any(s == sid for s, _ in results):
             continue
-        outcome = _backfill_one(fdir, path, old, sid, home, pricing, readers)
+        try:
+            outcome = _backfill_one(fdir, path, sid, home, pricing, readers)
+        except Exception:  # one unreadable session must not stop the others
+            outcome = "unreadable"
         results.append((sid, outcome))
     if any(o == "split" for _, o in results):
         render(fdir)
     return results
 
 
-def _backfill_one(fdir, path, old, sid, home, pricing, readers):
+def _units(x):
+    """Ten-thousandths of a dollar as an int (None for no amount)."""
+    return None if x is None else int(round(x * 1e4))
+
+
+def _backfill_one(fdir, path, sid, home, pricing, readers):
     out = fdir / "cost"
+    with _locked(out) as got:
+        if not got:
+            return "busy"
+        return _backfill_locked(fdir, path, sid, home, pricing, readers)
+
+
+def _backfill_locked(fdir, path, sid, home, pricing, readers):
+    out = fdir / "cost"
+    try:  # read under the lock: a recorder may have replaced the snapshot since the listing
+        old = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return "changed"
+    if not isinstance(old, dict) or old.get("step") != "orchestrator":
+        return "changed"
     if any(out.glob(glob.escape(sid) + ".*.json")):
         return "phase files"
     found = sorted(home.glob(".claude/projects/*/" + glob.escape(sid) + ".jsonl")) if "/" not in sid else []
@@ -772,25 +832,48 @@ def _backfill_one(fdir, path, old, sid, home, pricing, readers):
         return "sum differs"
     upd = _epoch(old.get("updated")) if old.get("updated") else None
     until = readers._stamp(upd + 2) if upd is not None else None
-    rows = []
     first = scan(paths, since, pricing, until=cut)
-    second = scan(paths, max(since or "", cut), pricing, until=until, rows=rows)
+    second = scan(paths, max(since or "", cut), pricing, until=until)
     if not first or not second:
         return "no split point"
-    usd_a, usd_b = price(first, pricing), price(second, pricing)
-    models = old.get("models") or {}
+    models = old.get("models")
+    if not isinstance(models, dict):
+        return "sum differs"
+    tot_a = tot_b = 0
     for m in set(models) | set(first) | set(second):
         a, b, o = first.get(m, {}), second.get(m, {}), models.get(m, {})
         for k in (*FIELDS, "messages"):
             if a.get(k, 0) + b.get(k, 0) != o.get(k, 0):
                 return "sum differs"
-        ua, ub, uo = a.get("usd"), b.get("usd"), o.get("usd")
-        if (ua is None and ub is None) != (uo is None) or abs((ua or 0) + (ub or 0) - (uo or 0)) > 1e-4:
+        p = pricing.get(model_key(m, pricing))
+        ou = _units(o.get("usd"))
+        if not p:
+            if ou is not None:
+                return "sum differs"
+            for t in (a, b):
+                t["usd"] = None
+            continue
+        if ou is None:
             return "sum differs"
+        ca = _raw(a, p) if a else 0.0
+        cb = _raw(b, p) if b else 0.0
+        ua = int(round(ca / 100))  # cumulative rounding, as record() does: the parts add up to the whole
+        ub = int(round((ca + cb) / 100)) - ua
+        if abs(ua + ub - ou) > 1:
+            return "sum differs"
+        if a:
+            a["usd"] = round(ua / 1e4, 4)
+            tot_a += ua
+        if b:
+            b["usd"] = round(ub / 1e4, 4)
+            tot_b += ub
+    old_total = old.get("usd")
+    if not isinstance(old_total, (int, float)) or isinstance(old_total, bool) or tot_a + tot_b != _units(old_total):
+        return "sum differs"
     files = {}
-    for step, pm, usd in (("planning", first, usd_a), ("orchestrator", second, usd_b)):
+    for step, pm, units in (("planning", first, tot_a), ("orchestrator", second, tot_b)):
         snap = dict(old)
-        snap.update({"step": step, "models": pm, "usd": usd})
+        snap.update({"step": step, "models": pm, "usd": round(units / 1e4, 4)})
         if step != "planning":
             snap.pop("startup", None)
             snap.pop("before_bind", None)
@@ -811,11 +894,27 @@ def _backfill_one(fdir, path, old, sid, home, pricing, readers):
                 row["phase"] = prev
             lines.append(json.dumps(row))
         files[reqs.name] = "".join(x + "\n" for x in lines)
-    for name, text in files.items():
-        tmp = out / f"{name}.{os.getpid()}.tmp"
-        tmp.write_text(text)
-        tmp.replace(out / name)
-    path.unlink(missing_ok=True)
+    # stage every output first (a full disk fails here, nothing published), then publish with the old total kept
+    # as <sid>.json.bak so that an interrupted commit is rolled back instead of leaving both kinds of file
+    tmps = {name: out / f"{name}.{os.getpid()}.tmp" for name in files}
+    try:
+        for name, text in files.items():
+            tmps[name].write_text(text)
+    except BaseException:
+        for t in tmps.values():
+            t.unlink(missing_ok=True)
+        raise
+    bak = out / f"{sid}.json.bak"
+    try:
+        path.replace(bak)
+        for name, t in tmps.items():
+            t.replace(out / name)
+    except BaseException:
+        for t in tmps.values():
+            t.unlink(missing_ok=True)
+        _rollback(out, sid)
+        raise
+    bak.unlink(missing_ok=True)
     return "split"
 
 

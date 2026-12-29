@@ -1062,6 +1062,33 @@ class BackfillTest(_BindCase):
     def inputs(self, snap):
         return sum(m["input"] for m in snap["models"].values())
 
+    def test_backfill_total_usd_must_match(self):
+        self.make()
+        self.event()
+        old = self.load("s1.json")
+        old["usd"] = round(old["usd"] + 0.0002, 4)
+        self.cost("s1.json").write_text(json.dumps(old))
+        self.assertEqual(fc.backfill(self.a, home=self.home), [("s1", "sum differs")])
+
+    def test_backfill_numeric_timestamp_does_not_abort_other_sessions(self):
+        self.make()
+        self.make("s2", sub=False)
+        self.event()
+        with open(self.proj / "s1.jsonl", "a") as f:
+            f.write(json.dumps({**self.req(9, 5), "timestamp": 12345}) + "\n")
+        got = dict(fc.backfill(self.a, home=self.home))
+        self.assertEqual(got["s2"], "split")
+        self.assertIn("s1", got)
+
+    def test_backfill_recovers_interrupted_commit(self):
+        self.make()
+        self.event()
+        self.cost("s1.json").replace(self.cost("s1.json.bak"))
+        self.cost("s1.planning.json").write_text("{}")
+        self.assertEqual(fc.backfill(self.a, home=self.home), [("s1", "split")])
+        self.assertFalse(self.cost("s1.json.bak").exists())
+        self.assertEqual(self.inputs(self.load("s1.planning.json")), 30)
+
     def test_backfill_splits_at_first_event(self):
         self.make()
         self.event()
