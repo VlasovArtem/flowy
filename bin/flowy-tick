@@ -46,7 +46,7 @@ import contextlib, fcntl, functools, hashlib, importlib.machinery, importlib.uti
 sys.dont_write_bytecode = True
 BIN = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))  # python3 -I does not add it
-import flowy_design, flowy_events, flowy_evidence, flowy_schedule, flowy_schedule_inputs, flowy_tick_report, flowy_tick_spec  # noqa: E402
+import flowy_design, flowy_scope, flowy_events, flowy_evidence, flowy_schedule, flowy_schedule_inputs, flowy_tick_report, flowy_tick_spec  # noqa: E402
 from flowy_actions import ActionError, read_task_session, restart_view, tree_sessions, action_dir, alive, action_folders, launcher_alive, start_time, state_lock, write_atomic  # noqa: E402
 from flowy_events import one_line  # noqa: E402
 
@@ -315,6 +315,44 @@ def drop_needs(fdir, n, needs, keep=None):
             must_state(fdir, n, "done", need_id)
 
 
+def scope_path(path):
+    return flowy_scope.valid_path(path)
+
+
+SCOPE_WHY = "approved scope answer"
+
+
+def apply_scope_answer(fdir, n, events, action, answer, task):
+    """An approved scope answer adds the Files row of the asked path and renews plan_hash (plan, then hash: rerun-safe).
+
+    Raises TickError when the approval cannot be applied now, so the answer stays open for a retry."""
+    asked = next((e for e in reversed(events) if e.get("action") == action and e.get("task") == n
+                  and e.get("data", {}).get("text")), {})
+    data = asked.get("data", {})
+    if (asked.get("type") != "question" or data.get("kind") != "scope" or not flowy_scope.approves(answer)
+            or not scope_path(data.get("path"))):
+        return
+    plan_path = fdir / "tasks" / n / "0_plan.md"
+    try:
+        old = plan_path.read_bytes().decode()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise TickError(f"task {n}: cannot read 0_plan.md to add the approved path {data['path']}: {exc}")
+    new = flowy_scope.add_scope_row(old, data["path"], SCOPE_WHY)
+    if new is None:
+        raise TickError(f"task {n}: 0_plan.md has no Files table to add the approved path {data['path']} to")
+    stored = task.get("plan_hash")
+    if hashlib.sha256(old.encode()).hexdigest() != stored and new != old:
+        print(f"flowy-tick: task {n}: 0_plan.md changed since its plan_hash: the approved path "
+              f"{data['path']} is not added", file=sys.stderr)
+        return
+    raw = new.encode()
+    if new != old:
+        tmp = plan_path.with_name(f".{plan_path.name}.{os.getpid()}.tmp")
+        tmp.write_bytes(raw)
+        os.replace(tmp, plan_path)
+    must_state(fdir, n, "task", n, f"plan_hash={hashlib.sha256(raw).hexdigest()}")
+
+
 def ask(fdir, n):
     """Raise the need of a waiting flow, or record its answer; True when the answer was recorded."""
     current = read_state(fdir)
@@ -333,6 +371,10 @@ def ask(fdir, n):
                       and e.get("data", {}).get("text")), {})
         text = one_line(f"task {n}: {asked.get('type', 'question')}: {asked.get('data', {}).get('text', '')}")
         offered = asked.get("data", {}).get("options")
+        data = asked.get("data", {})
+        if asked.get("type") == "question" and data.get("kind") == "scope" and scope_path(data.get("path")):
+            tail = f" (path: {data['path']})"
+            text = one_line(text)[:flowy_events.MAX_TEXT - len(tail)].rstrip() + tail
         must_state(fdir, n, "need", need_id, text, "--task", n, "--reply", "board", "--poll", "--kind",
                    "visual-ok" if flow.get("question") == "visual-ok" else "question", *option_flags(offered), env=tick_env())
         print(f"flowy-tick: need {need_id}: {text}")
@@ -345,6 +387,7 @@ def ask(fdir, n):
         print(f"flowy-tick: need {need_id}: the answer is over {flowy_events.MAX_TEXT} characters, answer again "
               f"with a shorter one. The long one: {need['answer']}")
         return False
+    apply_scope_answer(fdir, n, events, action, answer, task)
     attempt = task.get("attempt", 0)
     event = {"v": "1.1", "id": flowy_events.action_event_id(n, attempt, action, "answered"), "feature": fdir.name,
              "task": n, "attempt": attempt, "type": "answered", "producer": {"role": "tick"},

@@ -432,6 +432,14 @@ class DocsTest(unittest.TestCase):
         self.assertIn("flowy-stop-guard", SKILL.read_text())
         self.assertIn("flowy-stop-guard", (ROOT / "README.md").read_text())
 
+    def test_scope_question_briefs_name_path(self):
+        for name in ("implement", "fix", "tests"):
+            with self.subTest(name):
+                text = (ROOT / "skills" / "flowy-task" / "tick" / f"{name}.md").read_text()
+                lines = [line for line in text.splitlines() if '"kind": "scope"' in line]
+                self.assertEqual(len(lines), 1, lines)
+                self.assertIn('"path"', lines[0])
+
 class BoardSkillTest(unittest.TestCase):
     """Task 11: under agterm the skills wait on the board (ADR 0017)."""
 

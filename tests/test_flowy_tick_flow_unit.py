@@ -5,9 +5,12 @@ import fcntl
 import hashlib
 import json
 import subprocess
+import sys
 import unittest
 
-from tests.tick_world import CONFIG, World, flowy_events
+from tests.tick_world import CONFIG, PLAN, World, flowy_events
+
+import flowy_scope  # noqa: E402 (tests.tick_world puts bin on sys.path)
 
 FINDING = {"id": "f1", "severity": "major", "text": "bug"}
 HAPPY = ["branch", "tests", "red", "commit-tests", "implement", "generate", "check", "gate", "commit", "review",
@@ -243,6 +246,90 @@ class TickFlowTest(unittest.TestCase):
         self.assertEqual(self.w.read()["needs"], [])
         self.assertEqual([(e["id"], e["data"]["answer"]) for e in self.w.events("answered")], seen)
         self.assertEqual(self.w.agents.count("tests"), 3)
+
+    SCOPE_PLAN = PLAN + """
+## Files
+| File | New / changed | What |
+|---|---|---|
+| `bin/a.py` | changed | the code |
+
+## Steps
+1. do it
+"""
+
+    def scope_question(self, path, answer, plan=None, key="path"):
+        """A tests action asks a scope question; returns (plan before, hash before) once the answer is recorded."""
+        plan = self.SCOPE_PLAN if plan is None else plan
+        (self.w.task / "0_plan.md").write_text(plan)
+        before = hashlib.sha256(plan.encode()).hexdigest()
+        self.w.set_task(runner="tick")
+        self.w.state("task", "3", f"plan_hash={before}")
+        data = {"k": 1, "text": "may I touch it?", "kind": "scope"}
+        if path is not None:
+            data[key] = path
+        self.w.behave(tests=[("question", data), None], decider=[("decided", {"decision": "ask"})])
+        self.w.tick()
+        self.assertEqual(self.w.flow()["step"], "waiting")
+        if answer is not None:
+            self.w.state("answer", "tq-3-1", answer)
+            self.w.tick()
+            self.assertEqual(len(self.w.events("answered")), 1)
+        return plan, before
+
+    def plan_now(self):
+        data = (self.w.task / "0_plan.md").read_bytes()
+        return data.decode(), hashlib.sha256(data).hexdigest()
+
+    def test_scope_answer_adds_row_and_hash(self):
+        plan, before = self.scope_question("docs/x.md", "yes")
+        text, digest = self.plan_now()
+        rows, errors = flowy_scope.parse_scope(text)
+        self.assertEqual((rows.get("docs/x.md"), errors), ("changed", []), text)
+        self.assertIn("bin/a.py", rows)
+        self.assertNotEqual(digest, before)
+        self.assertEqual(self.w.task_state()["plan_hash"], digest)
+
+    def test_scope_answer_no_leaves_plan(self):
+        for answer in ("no", "yes but no", "use docs/y.md instead"):
+            with self.subTest(answer):
+                self.w = World(self)
+                plan, before = self.scope_question("docs/x.md", answer)
+                self.assertEqual(self.plan_now(), (plan, before))
+                self.assertEqual(self.w.task_state()["plan_hash"], before)
+        self.w = World(self)
+        plan, before = self.scope_question(None, "yes")
+        self.assertEqual(self.plan_now(), (plan, before))
+        self.assertEqual(self.w.task_state()["plan_hash"], before)
+        self.w = World(self)  # control: the same question with an approval does change the plan
+        plan, before = self.scope_question("docs/x.md", "yes")
+        self.assertIn("docs/x.md", self.plan_now()[0])
+
+    def test_scope_need_shows_path_and_bad_path_types(self):
+        self.scope_question("docs/x.md", None)
+        (need,) = self.w.read()["needs"]
+        self.assertIn("docs/x.md", need["text"])
+        for bad in (5, ["docs/x.md"]):
+            with self.subTest(bad):
+                self.w = World(self)
+                plan, before = self.scope_question(bad, "yes")
+                self.assertEqual(self.plan_now(), (plan, before))
+                self.assertEqual(self.w.task_state()["plan_hash"], before)
+
+    def test_scope_answer_existing_or_bad_path(self):
+        plan, before = self.scope_question("bin/a.py", None)
+        self.w.state("task", "3", "plan_hash=stale")  # a crash after the plan write, before the hash
+        self.w.state("answer", "tq-3-1", "yes")
+        self.w.tick()
+        text, digest = self.plan_now()
+        self.assertEqual(text, plan)
+        self.assertEqual(text.count("bin/a.py"), 1)
+        self.assertEqual(self.w.task_state()["plan_hash"], digest)
+        for path in ("../x", "src/*.py", "/abs", "dir/"):
+            with self.subTest(path):
+                self.w = World(self)
+                plan, before = self.scope_question(path, "yes")
+                self.assertEqual(self.plan_now(), (plan, before))
+                self.assertEqual(self.w.task_state()["plan_hash"], before)
 
     def test_action_agent_refused(self):
         self.w.state("need", "q1", "which?", "--task", "3")
