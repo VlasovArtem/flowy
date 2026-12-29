@@ -1,6 +1,7 @@
 """The briefs and specs of bin/flowy_tick_spec.py, with `flowy ws`, yq and Git scripted.
 
 The workspace flowy.yaml is written as JSON (which is YAML). The real processes stay in test_flowy_tick_spec."""
+import io
 import json
 import os
 import pathlib
@@ -629,6 +630,29 @@ class SpecDecisionTest(SpecFixture, unittest.TestCase):
                 self.roles(ROLES, extra=(f'decider: {{provider: {provider}, model: ""}}',))
                 spec, _ = self.build(self.agent_action("decider"))
                 self.assertEqual((spec["provider"], spec["model"]), (provider, ""))
+
+
+class GrantTest(unittest.TestCase):
+    def setUp(self):
+        self.grant = load("flowy_tick_spec_grant_under_test", BIN / "flowy_tick_spec.py")._grant
+
+    def test_unsafe_command_gets_prefix(self):
+        for tail in ('"x"', "'x'", "$(ls)", "x)", "a | b", "a && b", "a; b", "`ls`", "a\nb"):
+            with self.subTest(tail=tail):
+                entry = self.grant(f"  python3 -c {tail}")
+                self.assertEqual(entry, "Bash(python3 *)")
+                for char in ('"', "'", "$(", ")", "|", "&&", ";", "`", "\n"):
+                    self.assertNotIn(char, entry)
+
+    def test_no_prefix_returns_none_and_warns(self):
+        for command in ('FOO=1 "x"', '"x"', "   ", '"x" y'):
+            with self.subTest(command=command), patch("sys.stderr", new_callable=io.StringIO) as err:
+                self.assertIsNone(self.grant(command))
+                self.assertIn(command, err.getvalue())
+
+    def test_clean_commands_unchanged(self):
+        self.assertEqual(self.grant("mybuild-all"), "Bash(mybuild-all)")
+        self.assertEqual(self.grant("mytest-runner {pkgs}.{name}"), "Bash(mytest-runner *)")
 
 
 if __name__ == "__main__":
