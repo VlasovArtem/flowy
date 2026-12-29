@@ -2,6 +2,7 @@
 import json
 import pathlib
 import re
+import shutil
 import sys
 import tempfile
 import unittest
@@ -26,6 +27,38 @@ def need(i):
 
 
 class ModelTest(unittest.TestCase):
+    def test_show_visual_overlays_copies_of_the_images(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            first, second = root / "work" / "side-by-side.png", root / "list" / "side-by-side.png"
+            gone = root / "gone" / "side-by-side.png"
+            write(root, "work/side-by-side.png", "one")
+            write(root, "list/side-by-side.png", "two")
+            rows = [{"name": "work", "path": str(first), "exists": True},
+                    {"name": "list", "path": str(second), "exists": True},
+                    {"name": "gone", "path": str(gone), "exists": False}]
+            for label, me, has, result, want in (("shown", "%1", True, True, True), ("refused", "%1", True, False, False),
+                                                 ("no ME", "", True, True, True), ("no agterm", "%1", False, True, True)):
+                with self.subTest(label), mock.patch.object(agterm, "ME", me), \
+                        mock.patch.object(agterm, "has_agterm", return_value=has), \
+                        mock.patch.object(agterm, "overlay", return_value=result) as overlay:
+                    self.assertIs(agterm.show_visual("ws", rows), want)
+                    if not (me and has):
+                        overlay.assert_not_called()
+                        continue
+                    overlay.assert_called_once()
+                    view, kind = overlay.call_args.args
+                    self.addCleanup(shutil.rmtree, view.parent, True)
+                    self.assertEqual((view.name, kind), ("visual.md", "markdown"))
+                    self.assertEqual((view.parent / "1.png").read_text(), "one")
+                    self.assertEqual((view.parent / "2.png").read_text(), "two")
+                    text = view.read_text()
+                    self.assertIn("(1.png)", text)
+                    self.assertIn("(2.png)", text)
+                    self.assertIn(str(gone), text)
+                    self.assertNotIn(str(first), text)
+                    self.assertFalse((view.parent / "3.png").exists())
+
     def test_workspaces_counts(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

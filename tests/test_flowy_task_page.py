@@ -1180,6 +1180,40 @@ class TaskPageTest(BoardCase):
                 self.assertFalse(self.dialogs(pilot.app))
                 self.assertEqual(calls, [])
 
+    async def test_visual_need_shows_images_and_answers(self):
+        import agterm
+        png = self.task / "visual" / "r1" / "work" / "side-by-side.png"
+        png.parent.mkdir(parents=True)
+        png.write_bytes(b"png")
+        (self.task / "visual.md").write_text(
+            "# Visual check\n\n## work\n![work side-by-side](visual/r1/work/side-by-side.png)\n"
+            "[diff](visual/r1/work/diff.png)\n", encoding="utf-8")
+        rows = [{"name": "work", "path": os.path.abspath(png), "exists": True}]
+        needs = {"tq-1-2": self.tick_need("tq-1-2", kind="visual-ok", text="sign off?", options=[]),
+                 "s.0": {"id": "s.0", "kind": "visual-ok", "task": "1", "text": "sign off?", "reply": "board",
+                         "poll": True, "since": "2026-01-02T03:04:05Z"}}
+        for nid, need in needs.items():
+            with self.subTest(need=nid), mock.patch.object(agterm, "show_visual", return_value=True) as show:
+                self.set_state(needs=[need])
+                calls = []
+                async with self.page(opener=lambda *a: calls.append(a)).run_test(size=(120, 40)) as pilot:
+                    await self.settle(pilot)
+                    panel = widget_text(pilot.app.query_one("#need-panel", Static))
+                    self.assertIn(f"work: {os.path.abspath(png)}", panel)
+                    dialog = await self.open_dialog(pilot)
+                    await self.settle(pilot)
+                    for _ in range(50):  # the images open in a thread
+                        if show.call_count:
+                            break
+                        await pilot.pause(0.05)
+                    show.assert_called_once()
+                    ws, shown = show.call_args.args
+                    self.assertEqual(ws, self.fdir.resolve().parent.parent.name)
+                    self.assertEqual(shown, rows)
+                    self.assertEqual([b.label.plain for b in dialog.query_one(RadioSet).query(RadioButton)][:3],
+                                     ["Approve", "Request changes", "Accept as is"])
+                    self.assertEqual(calls, [])
+
     async def press_p(self, url_result=True):
         import task_page
         with mock.patch.object(task_page.board_links, "open_url", return_value=url_result) as open_url:

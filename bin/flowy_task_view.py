@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import time
@@ -130,16 +131,72 @@ def open_need(view):
     return mine[0] if mine else None
 
 
+VISUAL_ANSWERS = ("Approve", "Request changes", "Accept as is")
+NOTE_ANSWERS = VISUAL_ANSWERS[1:]
+
+
+class VisualRow(dict):
+    """An image row; `root` is the task folder its path must stay under (not part of the dict's items)."""
+    def __init__(self, items, root=None):
+        super().__init__(items)
+        self.root = root
+
+
+_IMG_RE = re.compile(r"!\[[^\]]*\]\(<?([^)>]+?)>?\)")
+
+
+def visual_images(task_dir):
+    """[{name, path, exists}] of the side-by-side images linked in visual.md (existence is checked here)."""
+    task_dir = pathlib.Path(task_dir)
+    try:
+        text = (task_dir / "visual.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    rows, name = [], None
+    for line in text.splitlines():
+        if line.startswith("## "):
+            name = line[3:].strip()
+            continue
+        for target in _IMG_RE.findall(line):
+            if not target.endswith("side-by-side.png"):
+                continue
+            path = os.path.abspath(task_dir / target)
+            exists = False
+            try:
+                p = pathlib.Path(path)
+                exists = (p.suffix == ".png" and p.is_file()
+                          and p.resolve().is_relative_to(task_dir.resolve()))
+            except (OSError, ValueError, RuntimeError):
+                exists = False
+            rows.append(VisualRow({"name": name or pathlib.Path(path).parent.name, "path": path, "exists": exists}, os.path.abspath(task_dir)))
+    return rows
+
+
+def visual_lines(task_dir):
+    """One line per image of visual.md: `<name>: <path>` or `<name>: missing <path>`."""
+    task_dir = pathlib.Path(task_dir)
+    if not (task_dir / "visual.md").is_file():
+        return [f"missing {task_dir / 'visual.md'}"]
+    rows = visual_images(task_dir)
+    if not rows:
+        return [f"no images in {task_dir / 'visual.md'}"]
+    return [f"{r['name']}: {'' if r['exists'] else 'missing '}{r['path']}" for r in rows]
+
+
 def need_panel(view):
     """{id, kind, text, options, since} of the open need of the task, else None. The text is data, never cut."""
     need = open_need(view)
     if not need:
         return None
     options = need.get("options")
-    return {"id": _text(need.get("id")), "kind": _text(need.get("kind") or "question"),
-            "text": str(need.get("text", "")),
-            "options": [str(o) for o in options] if isinstance(options, list) else [],
-            "since": _text(need.get("since"))}
+    panel = {"id": _text(need.get("id")), "kind": _text(need.get("kind") or "question"),
+             "text": str(need.get("text", "")),
+             "options": [str(o) for o in options] if isinstance(options, list) else [],
+             "since": _text(need.get("since"))}
+    if need.get("kind") == "visual-ok":
+        panel["options"] = list(VISUAL_ANSWERS)
+        panel["images"] = visual_lines(view.task_dir)
+    return panel
 
 
 @functools.lru_cache(maxsize=1)
