@@ -89,8 +89,25 @@ def overlay(path: pathlib.Path, kind: str, size: int = 95) -> bool:
 
 
 def show_visual(ws: str, rows: list[dict]) -> bool:
-    """Show the images of a visual check in an overlay; False when agterm refuses. Stub."""
-    return False
+    """Show the images of a visual check in a markdown overlay (copies beside the view file, as agterm shows only
+    pictures of the file's own folder). True without agterm: the caller's view lists the paths."""
+    if not ME or not has_agterm(ws):
+        return True
+    out = pathlib.Path(private_tmpdir())
+    lines: list[str] = []
+    for k, row in enumerate(rows, 1):
+        name = str(row.get("name"))
+        lines += [f"## {name}", ""]
+        copied = False
+        if row.get("exists"):
+            try:
+                shutil.copyfile(row["path"], out / f"{k}.png")
+                copied = True
+            except OSError:
+                pass
+        lines += [f"![{name}]({k}.png)" if copied else f"missing: `{row.get('path')}`", ""]
+    (out / "visual.md").write_text("\n".join(lines), encoding="utf-8")
+    return overlay(out / "visual.md", "markdown")
 
 
 def jump(sid: str | None, live: dict[str, dict]) -> bool:

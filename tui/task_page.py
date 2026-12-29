@@ -349,11 +349,18 @@ class TaskPage(App):
             self.notify("no open need", markup=False)
             return
         need = tv.open_need(view)
-        if panel["id"].startswith(TICK_NEED) and need.get("poll"):
+        if panel["kind"] == "visual-ok":
+            self._show_images(self._state_for_answer(view)["_ws"], tv.visual_images(view.task_dir))
+        if need.get("poll") and (panel["id"].startswith(TICK_NEED) or need.get("kind") == "visual-ok"):
             st = self._state_for_answer(view)
             self.push_screen(AnswerDialog(st, need), callback=lambda text: text and self._answer(st, need, text))
         else:
             self._open_need(panel["id"])
+
+    @work(thread=True)
+    def _show_images(self, ws: str, rows: list) -> None:
+        if not agterm.show_visual(ws, rows):
+            self._say("agterm refused the overlay", "error")
 
     def _say(self, message: str, severity: str = "information") -> None:
         try:
@@ -607,7 +614,9 @@ class TaskPage(App):
             body.append(need["text"])
             for i, o in enumerate(need["options"], 1):
                 body.append(f"\n  {i}. {o}")
-            here = need["id"].startswith(TICK_NEED) and bool(need.get("poll"))
+            for line in need.get("images", []):
+                body.append("\n" + line)
+            here = bool(need.get("poll")) and (need["id"].startswith(TICK_NEED) or need["kind"] == "visual-ok")
             body.append("\n[a] answer here" if here else "\n[a] open where it is answered", style="dim")
             panel.update(body)
         panel.display = bool(need)
