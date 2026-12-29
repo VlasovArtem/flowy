@@ -19,6 +19,7 @@ import flowy_events  # noqa: E402
 TOKEN_FIELDS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
 BANDS = ("<100", "100-400", ">400", "unknown")
 SMALL = 5
+PLANNING_STEPS = {"specs", "plan", "decompose", "planning"}
 DATE_RANGE = re.compile(r"(\d{4}-\d\d-\d\d)\.\.(\d{4}-\d\d-\d\d)$")
 BIN = pathlib.Path(__file__).resolve().parent
 ROW_NUMBERS = ("cost_usd", "tokens", "retry_usd", "decider_usd", "red_invalid", "red_runs", "ci_failures",
@@ -262,11 +263,25 @@ def collect(ws_dir, tasks, pr_size=None, bug_issues=None, home=None, cached_size
                    and f.get("severity") in ("critical", "major")]
         first_ts = min((t for t in (_utc(e.get("ts")) for e in events if e.get("ts")) if t is not None), default=None)
         # the feature total is the same whichever tasks are selected: feature-level and every task's snapshots
-        for snap in _read_snapshots(fdir, tasks=False):
+        feature_snaps = _read_snapshots(fdir, tasks=False)
+        by_session = {}
+        for snap in feature_snaps:
+            by_session.setdefault(snap.get("session_id"), []).append(snap)
+        phased = {sid for sid, group in by_session.items()
+                  if any(s.get("step") in PLANNING_STEPS for s in group)}
+        for snap in feature_snaps:
             usd, bad = _usd(snap)
             unpriced.update(bad)
             orch["total"] += usd
-            if snap.get("step") == "orchestrator":
+            step = snap.get("step")
+            if snap.get("session_id") in phased:
+                if step in PLANNING_STEPS:
+                    orch["planning"] += usd
+                elif step == "orchestrator":
+                    orch["run"] += usd
+                    any_orch = True
+                continue
+            if step == "orchestrator":
                 any_orch = True
                 frac = _planning_fraction(home, snap, first_ts)
                 if frac is not None:
