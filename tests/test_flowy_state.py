@@ -729,15 +729,60 @@ class FeaturePrStateTest(feature_pr.FeaturePrFixture, unittest.TestCase):
         self.assert_released()
 
 
-class InitOriginTests(unittest.TestCase):
-    # reuse StateTest's helpers without inheriting (and rerunning) its tests
-    setUp = StateTest.setUp
+class OriginTest(unittest.TestCase):
+    # the poll-marker test of `init --origin automation`; helpers reused as in InitOriginTests
+    def setUp(self):
+        StateTest.setUp(self)
+        self.ws = self.dir
+        self.dir = self.ws / "features" / "F"  # <ws>/features/<F>: the marker is checked against <ws>
+        self.dir.mkdir(parents=True)
+
     st = StateTest.st
     state = StateTest.state
     init = StateTest.init
 
+    def marker_env(self):
+        run = self.ws / "automation" / "runs" / "7"
+        run.mkdir(parents=True, exist_ok=True)
+        return {"FLOWY_AUTOMATION_RUN": str(run)}
+
+    def test_origin_needs_poll_marker(self):
+        elsewhere = self.dir / "elsewhere"
+        elsewhere.mkdir()
+        missing = self.ws / "automation" / "runs" / "9"
+        other = self.ws / "wsB"  # a foreign workspace with a valid run dir
+        (other / "automation" / "runs" / "1").mkdir(parents=True)
+        (self.ws / "automation" / "runs").mkdir(parents=True, exist_ok=True)
+        for env in ({"FLOWY_AUTOMATION_RUN": None},
+                    {"FLOWY_AUTOMATION_RUN": str(elsewhere)},
+                    {"FLOWY_AUTOMATION_RUN": str(missing)},
+                    {"FLOWY_AUTOMATION_RUN": str(other / "automation" / "runs" / "1")},
+                    {"FLOWY_AUTOMATION_RUN": str(self.ws / "automation" / "runs" / "..")}):
+            r = self.st("init", "--title", "Demo", "--origin", "automation", env=env)
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertIn("FLOWY_AUTOMATION_RUN", r.stderr)
+            self.assertFalse((self.dir / "state.json").exists())
+
+
+class InitOriginTests(unittest.TestCase):
+    # reuse StateTest's helpers without inheriting (and rerunning) its tests
+    def setUp(self):
+        StateTest.setUp(self)
+        self.ws = self.dir
+        self.dir = self.ws / "features" / "F"  # <ws>/features/<F>: the marker is checked against <ws>
+        self.dir.mkdir(parents=True)
+
+    st = StateTest.st
+    state = StateTest.state
+    init = StateTest.init
+
+    def marker_env(self):
+        run = self.ws / "automation" / "runs" / "7"
+        run.mkdir(parents=True, exist_ok=True)
+        return {"FLOWY_AUTOMATION_RUN": str(run)}
+
     def test_origin_persisted(self):
-        r = self.st("init", "--title", "Demo", "--origin", "automation")
+        r = self.st("init", "--title", "Demo", "--origin", "automation", env=self.marker_env())
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.state()["origin"], "automation")
 
@@ -755,8 +800,9 @@ class InitOriginTests(unittest.TestCase):
     def test_origin_rejected_on_existing_manual_state(self):
         self.init()
         before = self.state()
-        r = self.st("init", "--origin", "automation")
+        r = self.st("init", "--origin", "automation", env=self.marker_env())
         self.assertNotEqual(r.returncode, 0)
+        self.assertIn("without origin automation", r.stderr)
         self.assertEqual(self.state(), before)
         self.assertNotIn("origin", self.state())
 
@@ -771,8 +817,14 @@ class InitOriginTests(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertFalse((self.dir / "state.json").exists())
 
+    def test_origin_without_marker_refused_on_existing_feature(self):
+        self.init()
+        r = self.st("init", "--origin", "automation", env={"FLOWY_AUTOMATION_RUN": None})
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("FLOWY_AUTOMATION_RUN", r.stderr)
+
     def test_origin_kept_on_resume_init(self):
-        r = self.st("init", "--title", "Demo", "--origin", "automation")
+        r = self.st("init", "--title", "Demo", "--origin", "automation", env=self.marker_env())
         self.assertEqual(r.returncode, 0, r.stderr)
         r = self.st("init", "--budget", "5")
         self.assertEqual(r.returncode, 0, r.stderr)
