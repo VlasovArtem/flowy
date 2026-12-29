@@ -517,6 +517,12 @@ def _op_answer(run, data):
 def _op_done(run, data):
     if not _text(data.get("id")):
         _reject("done needs an id")
+    for need in run.state.get("needs") or []:
+        answer = need.get("answer")
+        if (need.get("id") == data["id"] and isinstance(answer, str)
+                and ((data["id"] == "approve-plan" and answer.startswith("reviewed "))
+                     or (data["id"] == "plan-ok" and answer == "Approve"))):
+            run.state["plan_approval"] = {"need": data["id"], "answer": answer, "ts": run.now}
     run.drop_needs(lambda i: i != data["id"])
 
 
@@ -873,8 +879,13 @@ def _schedule(run):
         _request(run, refused["request"]).update(status="done", refused=refused["reason"])
     for rid, why in plan["waiting"].items():
         _request(run, rid)["waiting"] = why
+    unapproved = _approval_refusal(state)
     for pick in plan["picks"]:
         n, rid = str(pick["task"]), pick["request"]
+        if unapproved:  # no run starts before the plan approval is recorded (as `flowy-state`)
+            if rid:
+                _request(run, rid).update(status="done", refused=unapproved)
+            continue
 
         def start(n=n, rid=rid, mode=pick["mode"]):
             task = run.task(n)
@@ -886,6 +897,13 @@ def _schedule(run):
         _guarded(run, n, start)
         if rid and _request(run, rid)["status"] != "done":  # the start failed: do not try again
             _request(run, rid).update(status="done", refused=run.task(n).get("note"))
+
+
+def _approval_refusal(state):
+    """Why a new feature may not start work yet, or None (as `approval_refusal` of flowy-state)."""
+    if state.get("origin") == "automation" or not state.get("approval_required") or state.get("plan_approval"):
+        return None
+    return "plan approval not recorded: answer the approve-plan need first"
 
 
 def _retry_pick(run, n, task, payload):

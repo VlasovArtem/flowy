@@ -778,9 +778,11 @@ class ApprovalGuardTest(StateBase):
         self.assertEqual(self.state()["stage"], "in-progress")
 
     def test_stage_in_progress_ok_for_automation(self):
-        r = self.st("init", "--title", "Demo", "--origin", "automation")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertNotIn("approval_required", self.state())
+        self.init()  # an automation-origin state built directly: init --origin needs a poll run directory
+        st = self.state()
+        st.pop("approval_required")
+        st["origin"] = "automation"
+        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
         self.ok("stage", "in-progress")
         self.assertEqual(self.state()["stage"], "in-progress")
 

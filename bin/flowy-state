@@ -831,6 +831,9 @@ def flow_start(fdir, st, n, raw_config, done=None):
         refuse_flow("flow-start", e)
     if flowy_events.active_flow(task):
         refuse_flow("flow-start", f"task {n} already has an active flow")
+    msg = approval_refusal(st)
+    if msg:
+        refuse_flow("flow-start", msg)
     try:
         config = json.loads(raw_config)
     except (ValueError, RecursionError):
@@ -2826,10 +2829,10 @@ def main():
             if args:  # --dry-run
                 print(dry_run_output(result, flowy_schedule.needs(st, deps, claim[0], claim[3])))
                 return
-            if result["picks"]:
-                msg = approval_refusal(st)
-                if msg:
-                    refuse_flow("claim-next", msg)
+            msg = approval_refusal(st)
+            if msg and (result["picks"] or any(t.get("stage", "todo") == "todo" and flowy_schedule.tick_owned(t, claim[0])
+                                               for t in st["tasks"].values())):
+                refuse_flow("claim-next", msg)  # a todo tick task is waiting: planning picks nothing before in-progress
             if not apply_claims(st, result, claim[0]):
                 print(json.dumps(result["picks"]))
                 return  # nothing to change: state.json is not written

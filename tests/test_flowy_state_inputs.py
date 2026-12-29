@@ -697,10 +697,31 @@ class InitEngineTest(Rig):
         import flowy_step
         state = self.init("--title", "T")
         state["tasks"]["1"] = {"stage": "todo", "attempt": 0}
+        state["plan_approval"] = {"need": "approve-plan", "answer": "reviewed r.json", "ts": TS}
         event = {"v": "coord-1", "id": "req-1", "type": "request", "feature": "f1", "ts": TS,
                  "data": {"kind": "start-task", "payload": {"task": 1}}}
         new, commands = flowy_step.step(state, event, TS)  # no ValueError "no flow config"
         self.assertEqual(new["tasks"]["1"]["stage"], "implementation")
+
+    def test_a_start_request_waits_for_the_plan_approval_and_done_records_it(self):
+        import flowy_step
+        state = self.init("--title", "T")
+        self.assertIs(state.get("approval_required"), True)
+        state["tasks"]["1"] = {"stage": "todo", "attempt": 0}
+        start = {"v": "coord-1", "id": "req-1", "type": "request", "feature": "f1", "ts": TS,
+                 "data": {"kind": "start-task", "payload": {"task": 1}}}
+        refused, _ = flowy_step.step(state, start, TS)
+        self.assertEqual(refused["tasks"]["1"]["stage"], "todo")
+        self.assertIn("plan approval not recorded", refused["requests"][0]["refused"])
+        done = {"v": "coord-1", "id": "done-1", "type": "state-change", "feature": "f1", "ts": TS,
+                "data": {"op": "done", "id": "plan-ok"}}
+        state["needs"] = [{"id": "plan-ok", "text": "t", "answer": "Approve"}]
+        approved, _ = flowy_step.step(state, done, TS)
+        self.assertEqual(approved["plan_approval"]["need"], "plan-ok")
+        approved["tasks"]["1"] = {"stage": "todo", "attempt": 0}
+        start["id"] = "req-2"
+        started, _ = flowy_step.step(approved, start, TS)
+        self.assertEqual(started["tasks"]["1"]["stage"], "implementation")
 
     def test_a_workspace_that_cannot_give_a_config_warns_once_and_init_still_works(self):
         self.yaml("engine: coordinator\n", commands="")

@@ -89,7 +89,8 @@ class EventCase(unittest.TestCase):
         self.dir.mkdir()
         self.ok("init", "--title", "Feat")
         self.ok("task", "1", "stage=implementation", f"branch={BRANCH}")
-        self.patch_state(repo=self.repo, github_repo=REPO_NAME)
+        self.patch_state(repo=self.repo, github_repo=REPO_NAME,
+                         plan_approval={"need": "plan-ok", "answer": "Approve", "ts": "t"})
         self.patch_task("1", attempt=1)
 
     def git(self, *args):

@@ -864,6 +864,9 @@ def check_start(fdir, n, inputs):
         for need in current.get("needs", []):
             if need["id"] in ("approve-plan", "plan-ok"):
                 raise TickError(f"the plan waits for approval ({need['id']})")
+        if (current.get("origin") != "automation" and current.get("approval_required")
+                and not current.get("plan_approval")):
+            raise TickError("plan approval not recorded: answer the approve-plan need first")
     busy = [k for k in flowy_schedule.running(tasks, runner, live) if str(k) != n]
     if len(busy) >= cap:
         raise TickError(f"{len(busy)} of {cap} tasks are running ({', '.join(f'task {k}' for k in busy)}): "

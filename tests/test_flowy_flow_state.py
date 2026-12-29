@@ -56,6 +56,7 @@ class FlowStateTest(EventCase):
     def setUp(self):
         super().setUp()
         self.patch_state(github_repo=REPO_NAME)
+        self.patch_state(plan_approval={"need": "approve-plan", "answer": "reviewed x", "ts": "2026-01-01T00:00:00"})
 
     # helpers
 
@@ -895,6 +896,10 @@ class FlowStateCliTest(EventCase):
     """The script itself, in a child process: the CLI wiring of flow-start, event and decide."""
     task = FlowStateTest.task
     make = FlowStateTest.make
+
+    def setUp(self):
+        super().setUp()
+        self.patch_state(plan_approval={"need": "approve-plan", "answer": "reviewed x", "ts": "2026-01-01T00:00:00"})
 
     def test_flow_start_event_and_decide_through_the_script(self):
         r = self.cmd("flow-start", "1", "--config", json.dumps(CONFIG))
