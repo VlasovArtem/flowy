@@ -2237,6 +2237,15 @@ def stored_engine(fdir):
     return engine if isinstance(engine, str) else None
 
 
+def automation_marker_ok(fdir):
+    """True when FLOWY_AUTOMATION_RUN names an existing dir <ws>/automation/runs/<n> (set by `flowy automation poll`)."""
+    d = os.environ.get("FLOWY_AUTOMATION_RUN")
+    if not d:
+        return False
+    p = pathlib.Path(d)
+    return p.is_dir() and p.parent.name == "runs" and p.parent.parent.name == "automation"
+
+
 def new_feature_engine(fdir):
     """The engine setting of the feature's workspace, read once when the feature starts; None when there is none
     (a folder outside a workspace) or it cannot be read: init never fails for it."""
@@ -2571,6 +2580,10 @@ def main():
                     die("init --origin: value missing")
                 if args[oi + 1] != "automation":
                     die("init --origin: only 'automation' is allowed")
+                if not automation_marker_ok(fdir):
+                    print("flowy-state: init --origin automation: only `flowy automation poll` may set it "
+                          "(FLOWY_AUTOMATION_RUN missing or invalid)", file=sys.stderr)
+                    sys.exit(1)
                 if st is not None and st.get("origin") != "automation":
                     die("init --origin automation: state exists without origin automation")
             if st is None:

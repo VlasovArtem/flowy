@@ -4,7 +4,7 @@ Canonical reference (ADR 0013). The skills, the README and the board point here;
 
 **Source of truth.** `state.json` of a feature is the single source of truth. Agents and hooks write it only through `~/git/flowy/bin/flowy-state` (locked, atomic). Every write regenerates the `Phase:` line and the task table of `state.md`; its free-text sections (`AC → task`, `Verify checklist`, `Next`) are edited by hand and never touched. The board (`tui/board.py`) writes state only through `flowy-state` (`sync`, `release`, `close`, `answer`, `request`, `orchestrator`, `attempt`, `request-done`, `task`); it appends `stale?` to a stage for display only.
 
-`state.json` also carries `origin`: `automation` when the feature was started by `flowy automation poll` (set once by `flowy-state init --origin automation` and kept on every later `init`; absent for a feature a developer started). Only this marker lets flowy-feature skip plan approval.
+`state.json` also carries `origin`: `automation` when the feature was started by `flowy automation poll` (set once by `flowy-state init --origin automation` and kept on every later `init`; absent for a feature a developer started; `init` refuses `--origin automation` unless `FLOWY_AUTOMATION_RUN` names a run dir set by the poll). Only this marker lets flowy-feature skip plan approval.
 
 ## Feature stages
 

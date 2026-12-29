@@ -392,6 +392,7 @@ def launch_run(n, ws_dir, repo_path):
     env = dict(os.environ)
     env["FLOWY_WS"] = ws_dir.name
     env["FLOWY_TASK_DIR"] = str(run_dir)
+    env["FLOWY_AUTOMATION_RUN"] = str(run_dir)
     proc = subprocess.Popen(
         [find_spawn(), "--headless", "--cwd", str(repo_path), "--name", f"gh-{n}", "--role", "coordinator",
          "--step", "orchestrator", "--profile", "coordinator", "--brief", str(brief)],
