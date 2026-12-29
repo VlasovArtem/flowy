@@ -100,10 +100,10 @@ class FeaturePrFixture:
         self.git(self.repo, "push", "-q", "origin", "main:refs/heads/epic/f")
 
     def gh(self, view=None, found=(), fail_create=0, number=42, head="", forks=(), draft=True, fail_edit=0, fail_ready=0,
-           fail_api=0, create_error="pull request create failed: boom"):
+           fail_api=0, create_error="pull request create failed: boom", body=""):
         cfg = {"view": view or {}, "list": list(found), "fail_create": fail_create, "next": number, "head": head,
                "forks": list(forks), "draft": draft, "fail_edit": fail_edit, "fail_ready": fail_ready,
-               "fail_api": fail_api, "create_error": create_error}
+               "fail_api": fail_api, "create_error": create_error, "body": body}
         (self.fake / "gh.json").write_text(json.dumps(cfg))
 
     def tasks(self):
@@ -158,6 +158,8 @@ class FeaturePrFixture:
 
 @unittest.skipUnless(shutil.which("yq"), "yq is required")
 class FeaturePrTest(FeaturePrFixture, unittest.TestCase):
+    PART_OF_BODY = "Part of #10\n- [x] #11\n- [x] #12\n- [ ] #13\n"
+
     def partly_merged(self, merged=1):
         return {str(n): {"stage": "merged" if n <= merged else "pr-review", "issue": 10 + n} for n in (1, 2, 3)}
 
@@ -355,7 +357,7 @@ class FeaturePrTest(FeaturePrFixture, unittest.TestCase):
 
     def test_open_pr_with_unmerged_tasks_unchanged(self):
         self.push_branch()
-        self.gh(view={"7": "OPEN"})
+        self.gh(view={"7": "OPEN"}, body=self.PART_OF_BODY)
         self.write_state(self.partly_merged(2), stage="in-progress", pr=7)
         before = (self.fdir / "state.json").read_bytes()
         r = self.run_pr()
@@ -490,7 +492,7 @@ class FeaturePrTest(FeaturePrFixture, unittest.TestCase):
         for draft, undone in ((False, 1), (True, 0)):
             with self.subTest(draft=draft):
                 (self.fake / "gh.log").unlink(missing_ok=True)
-                self.gh(view={"7": "OPEN"}, draft=draft)
+                self.gh(view={"7": "OPEN"}, draft=draft, body=self.PART_OF_BODY)
                 self.write_state(self.partly_merged(2), stage="in-progress", pr=7, pr_issues="10,11,12")
                 self.assert_ok(self.run_pr())
                 ready = self.calls("ready")

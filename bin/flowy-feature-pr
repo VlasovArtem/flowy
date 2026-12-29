@@ -111,24 +111,59 @@ def open_pr(fdir):
     issues = expected_issues(state)
     pr_issues = state.get("pr_issues")
 
-    def write_body(tmp):
+    def body_text(final):
+        if final:
+            return "".join(f"Closes #{n}\n" for n in issues.split(",") if n)
+        lines = [f"Part of #{state['issue']}"] if state.get("issue") else []
+        tasks = sorted((int(t["issue"]), (t.get("stage") or "todo") in SHIPPED) for t in live if t.get("issue"))
+        lines += [f"- [{'x' if done else ' '}] #{n}" for n, done in tasks]
+        return "".join(line + "\n" for line in lines)
+
+    def write_body(tmp, final):
         body = pathlib.Path(tmp) / "body.md"
-        body.write_text("".join(f"Closes #{n}\n" for n in issues.split(",") if n))
+        body.write_text(body_text(final))
         return str(body)
+
+    def set_status(done):
+        """Write flowy/feature-complete on the branch head; a failure is ignored."""
+        try:
+            sha = origin_sha(checkout, branch)
+            if sha:
+                gh("api", f"repos/{repo}/statuses/{sha}", "-f", f"state={'success' if done else 'pending'}",
+                   "-f", "context=flowy/feature-complete",
+                   "-f", f"description={'every task is merged' if done else 'a task is unmerged'}")
+        except Exception:
+            pass
+
+    def raise_need(number):
+        nid = f"feature-pr-merged-{number}"
+        if any(n.get("id") == nid for n in state.get("needs") or [] if isinstance(n, dict)):
+            return
+        nums = [int(n) for n in issues.split(",") if n]
+        text = f"feature PR #{number} merged early; reopen {', '.join('#' + str(n) for n in nums)}"
+        r = subprocess.run([str(FLOWY_STATE), str(fdir), "need", nid, text], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise Failed(f"#{number}: raising need {nid} failed: {first_line(r)}")
 
     def sync_open(number, is_draft, label):
         """Bring the open PR in line with the tasks; the result line."""
         if all_merged:
             with tempfile.TemporaryDirectory() as tmp:
-                gh_ok("pr", "edit", str(number), "-R", repo, "--body-file", write_body(tmp))
+                gh_ok("pr", "edit", str(number), "-R", repo, "--body-file", write_body(tmp, True))
             if is_draft:
                 gh_ok("pr", "ready", str(number), "-R", repo)
             record(number, f"pr_issues={issues}")
+            set_status(True)
             return f"FEATURE-PR-OK #{number} {label}"
         if pr_issues:
             if not is_draft:
                 gh_ok("pr", "ready", str(number), "-R", repo, "--undo")
             record(number, "pr_issues=")
+        current = gh_json("pr", "view", str(number), "-R", repo, "--json", "body").get("body") or ""
+        if current.strip() != body_text(False).strip():
+            with tempfile.TemporaryDirectory() as tmp:
+                gh_ok("pr", "edit", str(number), "-R", repo, "--body-file", write_body(tmp, False))
+        set_status(False)
         return f"FEATURE-PR-OK #{number} draft"
 
     view = {}
@@ -145,8 +180,10 @@ def open_pr(fdir):
     # git.base" would not tell, a squash merge leaves the branch ahead for good
     if view.get("state") == "MERGED" and sha in (None, view.get("headRefOid")):
         if not all_merged:
+            raise_need(recorded)
             return f"FEATURE-PR-SKIP #{recorded} is merged and tasks are unmerged"
         record(recorded, f"pr_issues={issues}")
+        set_status(True)
         return f"FEATURE-PR-OK #{recorded} reused"
     if sha is None:
         raise Failed(f"feature branch {branch} is not on origin")
@@ -163,7 +200,7 @@ def open_pr(fdir):
 
     with tempfile.TemporaryDirectory() as tmp:
         r = gh("pr", "create", "-R", repo, "--draft", "--base", base, "--head", branch,
-               "--title", state.get("feature") or fdir.resolve().name, "--body-file", write_body(tmp))
+               "--title", state.get("feature") or fdir.resolve().name, "--body-file", write_body(tmp, False))
     if r.returncode != 0:
         if "No commits between" in r.stderr:
             return f"FEATURE-PR-SKIP no commits between {base} and {branch}"
