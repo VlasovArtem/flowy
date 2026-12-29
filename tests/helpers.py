@@ -1,5 +1,6 @@
 """Shared helpers for the tests of the bin/ scripts (stdlib only)."""
 import atexit
+import contextlib
 import hashlib
 import importlib.util
 import os
@@ -102,9 +103,16 @@ def _repoint_clone(root, old, new):
     for base, dirs, files in os.walk(root, followlinks=False):
         for name in files:
             path = os.path.join(base, name)
+            if name.endswith(".lock"):  # git lock files come and go in the template
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(path)
+                continue
             if os.path.islink(path):
                 continue
-            data = pathlib.Path(path).read_bytes()
+            try:
+                data = pathlib.Path(path).read_bytes()
+            except FileNotFoundError:
+                continue
             executable = os.access(path, os.X_OK)
             if old in data and b"\0" not in data:
                 data = data.replace(old, new)
@@ -141,7 +149,8 @@ def clone_fixture(template, root):
         os.chmod(dst, os.stat(src).st_mode | 0o200)
         return dst
 
-    return shutil.copytree(template, root, symlinks=True, copy_function=copy)
+    return shutil.copytree(template, root, symlinks=True, copy_function=copy,
+                           ignore=shutil.ignore_patterns("*.lock"))
 
 
 def stub_bin(tmp, names):
