@@ -227,6 +227,17 @@ class TickQuestionTest(unittest.TestCase):
         self.assertEqual((result, out), (False, ["flowy-tick: need tq-3-1: task 3: question: which one?"]))
         self.assertEqual(calls, [("need", "tq-3-1", "task 3: question: which one?", "--task", "3", "--reply",
                                   "board", "--poll", "--kind", "question", "--option", "A", "--option", "B")])
+        options = ["Approve", "Request changes", "Accept as is"]
+        for asked, kind in (("visual-ok", "visual-ok"), ("step-failed", "question")):
+            with self.subTest(f"the flow's question {asked} gives the need kind {kind}"):
+                task = self.waiting()
+                task["flow"]["question"] = asked
+                event = self.question(kind="visual-ok", text="sign off", options=options)
+                _, calls, _ = self.ask(task, events=[event], results=[done()])
+                flags = calls[0][calls[0].index("--poll"):]
+                want = ["--poll", "--kind", kind] + [x for o in options for x in ("--option", o)]
+                self.assertEqual(list(flags), want)
+                self.assertEqual(calls[0][calls[0].index("--kind") + 1], kind)
         with self.subTest("the next question gets the next number, after each recorded answer"):
             answered = {"id": "a1", "task": "3", "type": "answered", "action": "x", "data": {"answer": "A"}}
             _, calls, _ = self.ask(self.waiting(), events=[answered, self.question(2, text="and then?")],

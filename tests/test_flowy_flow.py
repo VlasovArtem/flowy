@@ -78,6 +78,26 @@ class FlowTest(unittest.TestCase):
                     flowy_events.check_schema(dict(sample, data={"failed": ["lint"], "sig": sig}),
                                               schema, schema, "")
                 self.assertEqual(caught.exception.field, "data.sig")
+        with self.subTest("sign-off events"):
+            signed, changes, ask = ({"signed-off": {"answer": "accept", "note": "x"}},
+                                    {"changes-requested": {"note": "too tall"}},
+                                    {"k": 1, "kind": "visual-ok", "text": "sign off"})
+            self.assertEqual(rules["signed-off"]["required"], ["answer", "note"])
+            self.assertEqual(rules["signed-off"]["properties"]["answer"]["enum"], ["approve", "accept"])
+            self.assertIn("note", rules["changes-requested"]["required"])
+            self.assertEqual(rules["changes-requested"]["properties"]["note"]["minLength"], 1)
+            check = lambda typ, data: flowy_events.check_schema(dict(sample, type=typ, data=data), schema, schema, "")
+            for typ, data in (("signed-off", {"answer": "approve", "note": ""}),
+                              ("signed-off", {"answer": "accept", "note": "hinting"}),
+                              ("changes-requested", {"note": "too tall"}), ("question", ask)):
+                check(typ, data)
+            for typ, data, field in (("signed-off", {"answer": "maybe", "note": ""}, "data.answer"),
+                                     ("signed-off", {"answer": "approve"}, "data.note"),
+                                     ("changes-requested", {"note": ""}, "data.note"),
+                                     ("question", dict(ask, kind="other"), "data.kind")):
+                with self.assertRaises(flowy_events.EventError, msg=typ) as caught:
+                    check(typ, data)
+                self.assertEqual(caught.exception.field, field)
 
     def replay(self, group):
         cases = [c for c in CASES if c["group"] == group]
@@ -734,6 +754,78 @@ class FlowTest(unittest.TestCase):
             self.assertEqual(names(actions), ["a", "design"], task.get("reason"))
             for a in reviews:
                 self.assertEqual((a.get("delta"), a.get("prior")), (True, prior))
+
+    SCREEN = {"name": "work", "score": 0.0, "max_score": 0.05,
+              "side_by_side": "f/tasks/1/visual/r1/work/side-by-side.png",
+              "diff": "f/tasks/1/visual/r1/work/diff.png"}
+
+    def signoff_flow(self, answer=None, **extra):
+        action = {"id": "s", "kind": "signoff", "status": "pending", "timeout": 9}
+        if answer:
+            action["signoff_answer"] = answer
+        return {"feature": "f", "task": "1", "attempt": 1, "step": "signoff", "count": 4, "open": [action],
+                "visual": {"round": 1, "screens": [self.SCREEN]}, **extra}
+
+    def answer_event(self, task, text, event_id="e9"):
+        event = {"v": "1.1", "id": event_id, "feature": "f", "task": "1", "attempt": 1, "type": "answered",
+                 "producer": {}, "ts": "now", "action": task["continuation"]["id"], "data": {"answer": text}}
+        return decide(task, event, self.CONFIG)
+
+    def test_signoff_answer_only_from_its_wait(self):
+        ask = {"k": 1, "kind": "visual-ok", "text": "sign off"}
+        for had in (None, "Accept as is"):
+            with self.subTest(f"signoff_answer={had}"):
+                start = self.signoff_flow(had)
+                with self.subTest("(a) a visual-ok question and its answer"):
+                    waiting, actions = self.feed(start, "question", ask, "e1")
+                    self.assertEqual((waiting["step"], actions, waiting["open"]), ("waiting", [], []), waiting)
+                    self.assertEqual(waiting["question"], "visual-ok")
+                    task, actions = self.answer_event(waiting, "Approve")
+                    self.assertEqual([a["kind"] for a in actions], ["signoff"], task.get("reason"))
+                    self.assertEqual(actions[0].get("signoff_answer"), "Approve")
+                    self.assertNotIn("answer", actions[0])
+                    self.assertEqual((task["continuation"], task["question"]), (None, None))
+                with self.subTest("(b) a step-failed, then the decider plans a retry"):
+                    task, actions = self.feed(start, "step-failed", {"text": "boom"}, "e2")
+                    self.assertEqual([a["kind"] for a in actions], ["decider"])
+                    self.assertNotEqual(task["question"], "visual-ok")
+                    task, actions = self.feed(task, "decided", {"decision": "plan", "answer": "retry"}, "e3")
+                    self.assertEqual([a["kind"] for a in actions], ["signoff"], task.get("reason"))
+                    self.assertEqual(actions[0].get("answer"), "retry")
+                    self.assertNotIn("signoff_answer", actions[0])
+                with self.subTest("(c) a step-failed, the decider asks, the developer answers Approve"):
+                    task, actions = self.feed(start, "step-failed", {"text": "boom"}, "e4")
+                    task, actions = self.feed(task, "decided", {"decision": "ask"}, "e5")
+                    self.assertEqual((task["step"], actions), ("waiting", []))
+                    task, actions = self.answer_event(task, "Approve")
+                    self.assertEqual([a["kind"] for a in actions], ["signoff"], task.get("reason"))
+                    self.assertEqual(actions[0].get("answer"), "Approve")
+                    self.assertNotIn("signoff_answer", actions[0])
+        with self.subTest("(d) a second visual-ok question after an answer without a note"):
+            task, actions = self.feed(self.signoff_flow("Accept as is"), "question", ask, "e6")
+            self.assertEqual((task["step"], actions, task["question"]), ("waiting", [], "visual-ok"))
+            task, actions = self.answer_event(task, "Accept as is \u2014 ok")
+            self.assertEqual([a["kind"] for a in actions], ["signoff"], task.get("reason"))
+            self.assertEqual(actions[0].get("signoff_answer"), "Accept as is \u2014 ok")
+        config = dict(self.CONFIG)
+        with self.subTest("(e) resume of a waiting flow"):
+            waiting, _ = self.feed(self.signoff_flow(), "question", ask, "e7")
+            task, actions = resume(waiting, None, 2, "ev", config)
+            self.assertEqual((task["step"], actions), ("waiting", []))
+        with self.subTest("(f) resume of a blocked flow drops the stored answer"):
+            before = self.signoff_flow("Approve")
+            blocked = dict(before, step="blocked", open=[], reason="developer required")
+            task, actions = resume(blocked, before, 2, "ev", config)
+            self.assertEqual([a["kind"] for a in actions], ["signoff"])
+            self.assertNotIn("signoff_answer", actions[0])
+            self.assertNotIn("signoff_answer", task["open"][0])
+            self.assertEqual(before["open"][0]["signoff_answer"], "Approve")
+        with self.subTest("(g) malformed results"):
+            for typ, data in (("signed-off", {"answer": "accept", "note": ""}),
+                              ("signed-off", {"answer": "maybe", "note": "x"}),
+                              ("changes-requested", {"note": ""})):
+                with self.subTest(f"{typ} {data}"), self.assertRaises(ValueError):
+                    self.feed(self.signoff_flow(), typ, data, "e8")
 
     def test_resume_refusals(self):
         flow, before, config = self.stopped()

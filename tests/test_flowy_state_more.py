@@ -155,6 +155,10 @@ class StateTest(StateBase):
         self.ok("need", "q2", "line1\r\nline2", "--option", "a\nb", "--kind", "plan-review")
         n = self.need("q2")
         self.assertEqual((n["text"], n.get("options"), n.get("kind")), ("line1 line2", ["a b"], "plan-review"))
+        self.ok("need", "q3", "sign off", "--kind", "visual-ok", "--option", "Approve",
+                "--option", "Request changes", "--option", "Accept as is")
+        n = self.need("q3")
+        self.assertEqual((n.get("kind"), n.get("options")), ("visual-ok", ["Approve", "Request changes", "Accept as is"]))
 
     def test_need_plain_unchanged(self):
         self.init()

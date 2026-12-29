@@ -12,9 +12,9 @@ import argparse, ast, hashlib, json, os, pathlib, re, shutil, subprocess, sys, t
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import flowy_design, flowy_events, flowy_evidence, flowy_github, flowy_red, flowy_scope, flowy_tick_report  # noqa: E401,E402
+import flowy_design, flowy_events, flowy_flow, flowy_evidence, flowy_github, flowy_red, flowy_scope, flowy_tick_report  # noqa: E401,E402
 
-KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "ci", "final")
+KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "ci", "signoff", "final")
 NO_CHECKS_LIMIT = 600
 _ACTIONS_LINK = re.compile(r"^https://github\.com/([^/\s]+)/([^/\s]+)/actions/runs/(\d+)/job/(\d+)(?:[/?#]|$)", re.I)
 _GITHUB_REMOTE = re.compile(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/*$", re.I)
@@ -161,6 +161,11 @@ def run(cmd, cwd):
 
 def failure(what, r):
     return Failure(f"{what} failed (exit {r.returncode}): {one_line(r.stderr or r.stdout)[:500]}")
+
+
+def parse_signoff(text):
+    """(choice, note) of a sign-off answer: choice is approve, request or accept; None when it is none of them."""
+    return None
 
 
 class Step:
@@ -811,6 +816,9 @@ class Step:
             data = {"screens": lean, "round": k,
                     "report": os.path.relpath(out / "report.json", features).replace(os.sep, "/")}
         return ("visual-failed" if failed else "visual-done"), data
+
+    def signoff(self):
+        raise Failure("signoff is not implemented")
 
     def final(self):
         if isinstance(self.flow.get("pr_round"), dict):

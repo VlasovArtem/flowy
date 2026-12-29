@@ -130,6 +130,8 @@ RESULTS = {kind: types if kind == "decider" else types + ("question", "blocked",
                "pr-fix": ("pr-fixed",),
            }.items()}
 
+VISUAL_OK_OPTIONS = ("Approve", "Request changes", "Accept as is")
+
 
 def _named(condition, field, problem):
     if not condition:

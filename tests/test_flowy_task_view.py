@@ -457,7 +457,7 @@ class StageTest(Case):
             "implementation": ("branch", "tests", "red", "commit-tests", "implement", "commit"),
             "validate": ("generate", "check", "gate", "visual", "ci", "fix"),
             "review": ("review", "verify", "decider"),
-            "pr-review": ("ship", "final"),
+            "pr-review": ("ship", "signoff", "final"),
             "pr-fixes": ("pr-fix",),
         }
         expected = {kind: stage for stage, kinds in table.items() for kind in kinds}
@@ -467,6 +467,8 @@ class StageTest(Case):
             with self.subTest(kind):
                 self.assertEqual(self.view.stage_of(kind), stage)
                 self.assertEqual(self.view.KIND_STAGE[kind], stage)
+        with self.subTest("a fix of a sign-off is the Fix stage"):
+            self.assertEqual(self.view.stage_of("fix", "signoff"), "fix")
         with self.subTest("unknown kind"):
             self.assertEqual(self.view.stage_of("mystery"), "mystery")
         with self.subTest("context"):

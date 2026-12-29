@@ -354,6 +354,127 @@ class StepDecisionTest(StepHelpers, unittest.TestCase):
             self.assertLess(len(json.dumps(data)), 9000)
             self.assertEqual(len(data["screens"]), 100)
 
+    SIGNOFF_SAMPLE = """# Visual check: task 3 (round 1)
+
+## work
+diff=0.031 (max 0.050)
+![work side-by-side](visual/r1/work/side-by-side.png)
+[diff](visual/r1/work/diff.png)
+missing: visual/r1/work/diff.png
+
+## list
+diff=0.020 (no max)
+![list side-by-side](visual/r1/list/side-by-side.png)
+missing: visual/r1/list/side-by-side.png
+[diff](visual/r1/list/diff.png)
+missing: visual/r1/list/diff.png"""
+
+    def signoff_flow(self, answer=None, screens=True, **extra):
+        shot = "demo/tasks/3/visual/r1/{}/{}.png"
+        rows = [{"name": "work", "score": 0.031, "max_score": 0.05, "side_by_side": shot.format("work", "side-by-side"),
+                 "diff": shot.format("work", "diff")},
+                {"name": "list", "score": 0.02, "max_score": None}] if screens else []
+        action = {"id": "s1", "kind": "signoff", "status": "pending", "timeout": 9}
+        if answer is not None:
+            action["signoff_answer"] = answer
+        flow = {"open": [action], "visual": {"round": 1, "screens": rows}, **extra}
+        self.set_task(flow=flow)
+        return flow
+
+    def test_signoff_asks_and_reads_the_answer(self):
+        import flowy_flow
+        self.make_worktree()
+        shot = self.task / "visual" / "r1" / "work"
+        shot.mkdir(parents=True)
+        (shot / "side-by-side.png").write_bytes(b"png")
+        visual_md = self.task / "visual.md"
+
+        with self.subTest("no answer yet: the question and visual.md"):
+            self.signoff_flow()
+            kind, data = self.result("signoff")
+            self.assertEqual(kind, "question")
+            self.assertEqual((data["k"], data["kind"], data["options"]),
+                             (1, "visual-ok", list(flowy_flow.VISUAL_OK_OPTIONS)))
+            for part in ("work diff=0.031 (max 0.050)", "list diff=0.020 (no max)", "demo/tasks/3/visual.md"):
+                self.assertIn(part, data["text"])
+            self.assertEqual(visual_md.read_text().rstrip("\n"), self.SIGNOFF_SAMPLE)
+        answers = (
+            ("Approve", "signed-off", {"answer": "approve", "note": ""}),
+            ("Approve \u2014 looks right", "signed-off", {"answer": "approve", "note": "looks right"}),
+            ("Accept as is \u2014 1px font hinting", "signed-off", {"answer": "accept", "note": "1px font hinting"}),
+            ("Request changes \u2014 header 4px too tall", "changes-requested", {"note": "header 4px too tall"}),
+        )
+        for text, kind, data in answers:
+            with self.subTest(text):
+                self.signoff_flow(text)
+                self.assertEqual(self.result("signoff"), (kind, data))
+        for text in ("Accept as is", "Request changes \u2014 "):
+            with self.subTest(f"{text!r} without a note asks again"):
+                self.signoff_flow(text)
+                kind, data = self.result("signoff")
+                self.assertEqual((kind, data["kind"]), ("question", "visual-ok"))
+                self.assertIn("note", data["text"])
+        for text in ("maybe later", "Approve only if the header is fixed"):
+            with self.subTest(f"{text!r} is no answer"):
+                self.signoff_flow(text)
+                kind, data = self.result("signoff")
+                self.assertEqual((kind, data["kind"]), ("question", "visual-ok"))
+        with self.subTest("only the answer field is never read"):
+            flow = self.signoff_flow()
+            flow["open"][0]["answer"] = "Approve"
+            self.set_task(flow=flow)
+            kind, data = self.result("signoff")
+            self.assertEqual((kind, data["kind"]), ("question", "visual-ok"))
+        with self.subTest("k counts the earlier visual-ok questions of this task"):
+            self.signoff_flow()
+            events = [("3", "question", {"k": 1, "kind": "visual-ok", "text": "q"}),
+                      ("3", "question", {"k": 1, "text": "plain"}),
+                      ("4", "question", {"k": 1, "kind": "visual-ok", "text": "other task"})]
+            with open(self.feature / "events.jsonl", "a") as f:
+                for i, (task, typ, data) in enumerate(events):
+                    f.write(json.dumps({"v": "1.1", "id": f"q{i}", "feature": "demo", "task": task, "attempt": 0,
+                                        "type": typ, "action": f"a{i}", "ts": "2026-01-01T00:00:00",
+                                        "producer": {"role": "launcher", "session": "s1"}, "data": data}) + "\n")
+            self.assertEqual(self.result("signoff")[1]["k"], 2)
+        with self.subTest("a flow without screens"):
+            self.signoff_flow(screens=False)
+            self.result_file.unlink(missing_ok=True)
+            r = self.tick("signoff")
+            self.assertEqual(r.returncode, 1)
+            self.assertFalse(self.result_file.exists())
+        with self.subTest("a screen name that is a path"):
+            flow = self.signoff_flow()
+            flow["visual"]["screens"] = [{"name": "../x", "score": 0.1, "max_score": 0.05}]
+            self.set_task(flow=flow)
+            self.result("signoff")
+            text = visual_md.read_text()
+            self.assertIn("## ../x", text)
+            section = text.split("## ../x", 1)[1]
+            self.assertIn("refused name: ../x", section)
+            self.assertNotIn("](", section)
+            self.assertNotIn("visual/r1/../x", text)
+
+    def test_final_records_the_sign_off(self):
+        self.final_setup()
+        report = self.task / "result.md"
+        with self.subTest("accepted as is"):
+            self.set_task(flow={"signoff": {"answer": "accept", "note": "1px font hinting"}})
+            self.assertEqual(self.result("final"), ("final-checked", {"ok": True}))
+            text = report.read_text()
+            for part in ("## Visual sign-off", "Accepted as is", "1px font hinting"):
+                self.assertIn(part, text)
+        with self.subTest("approved"):
+            self.set_task(flow={"signoff": {"answer": "approve", "note": ""}})
+            self.assertEqual(self.result("final"), ("final-checked", {"ok": True}))
+            text = report.read_text()
+            self.assertIn("## Visual sign-off", text)
+            self.assertIn("Approved", text)
+            self.assertNotIn("Accepted as is", text)
+        with self.subTest("no sign-off"):
+            self.set_task(flow={})
+            self.assertEqual(self.result("final"), ("final-checked", {"ok": True}))
+            self.assertNotIn("## Visual sign-off", report.read_text())
+
     def test_final_exempts_visual_ac(self):
         plan = PLAN.replace("AC-1, AC-2.", "AC-1, AC-2, AC-3.")
         specs = lambda third: ("# Specs\n\n## Acceptance criteria\n- **AC-1** one\n- **AC-2** two\n"
