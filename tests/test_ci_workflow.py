@@ -107,14 +107,14 @@ class CiWorkflowTest(unittest.TestCase):
                                    env=env, capture_output=True, text=True)
                 self.assertEqual(r.returncode, code, r.stdout + r.stderr)
 
-    def test_all_tests_job_is_scheduled_and_non_blocking(self):
+    def test_all_tests_job_is_scheduled_and_fails_visibly(self):
         self.assertEqual(self.job().get("timeout-minutes"), 20)
         on = self.wf.get("on", {})
         self.assertIn("schedule", on)
         self.assertIn("workflow_dispatch", on)
         job = self.wf.get("jobs", {}).get("all-tests")
         self.assertIsNotNone(job, "the workflow has no job `all-tests`")
-        self.assertIs(job.get("continue-on-error"), True)
+        self.assertNotIn("continue-on-error", job)  # a red nightly run must show as failed
         cond = job.get("if", "")
         self.assertIn("schedule", cond)
         self.assertIn("workflow_dispatch", cond)

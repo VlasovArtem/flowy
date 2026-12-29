@@ -1,5 +1,6 @@
 """flowy-state event / events / event-done / attempt and bin/flowy_events.py (run as a subprocess)."""
 import contextlib
+import fcntl
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -103,15 +104,24 @@ class EventCase(unittest.TestCase):
     def state(self):
         return json.loads((self.dir / "state.json").read_text())
 
+    def write_state(self, st):
+        """Replace state.json as flowy-state does (under its lock, with a rename), so a flowy-state process that
+        runs meanwhile never reads a truncated file."""
+        with open(self.dir / ".state.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            tmp = self.dir / "state.json.test"
+            tmp.write_text(json.dumps(st))
+            os.replace(tmp, self.dir / "state.json")
+
     def patch_state(self, **fields):
         st = self.state()
         st.update(fields)
-        (self.dir / "state.json").write_text(json.dumps(st))
+        self.write_state(st)
 
     def patch_task(self, n, **fields):
         st = self.state()
         st["tasks"].setdefault(n, {"stage": "implementation"}).update(fields)
-        (self.dir / "state.json").write_text(json.dumps(st))
+        self.write_state(st)
 
     def cmd(self, *args):
         return subprocess.run([SCRIPT, str(self.dir), *args], cwd=self.repo, env=self.env,

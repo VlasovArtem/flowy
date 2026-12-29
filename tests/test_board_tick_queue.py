@@ -3,6 +3,7 @@
 A start or retry of a tick task records the request and runs a plain `flowy tick <feature>`; the pass decides. The board
 then waits for the request and says what happened. After its sync, and after an answer to a `tq-`, `dep-` or `budget`
 need, it starts a pass where a dry run of `claim-next` has work."""
+import io
 import json
 import os
 import subprocess
@@ -113,6 +114,14 @@ class QueueTest(TickScreenCase):
         t.runtime, t.settings["planning.max_parallel_tasks"] = "agterm", "3"
         t.st["tasks"]["1"] = running_flow()
         self.assertEqual(self.open_pass(t), ("information", "a pass is at work, see the task note"))
+
+    def test_board_logs_the_error_it_hides(self):
+        t = Tick(self)
+        t.config = (2, "flowy: broken engine\n")
+        err = io.StringIO()
+        with mock.patch.object(sys, "stderr", err):
+            self.assertEqual(self.open_pass(t), ("information", "a pass is at work, see the task note"))
+        self.assertIn("broken engine", err.getvalue())
 
     def test_board_waits_for_approval(self):
         t = Tick(self, needs=["approve-plan"])

@@ -284,8 +284,8 @@ def _waiting(st: dict, state: dict, n: int, request: dict) -> str:
         why = flowy_schedule.plan(state, order, deps, runner, cap, live)["waiting"].get(request["id"])
         if why:
             return why
-    except Exception:  # noqa: BLE001 - what the pass does is still its own; this only explains the wait
-        pass
+    except Exception as error:  # noqa: BLE001 - what the pass does is still its own; this only explains the wait
+        print(f"flowy board: cannot explain the wait of task {n}: {error}", file=sys.stderr)
     return "a pass is at work, see the task note"
 
 
