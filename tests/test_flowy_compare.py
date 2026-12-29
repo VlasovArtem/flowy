@@ -334,6 +334,47 @@ class CompareTest(CompareCase):
         self.assertGreater(share["planning"], 0)
         self.assertAlmostEqual(share["run"], 3 * share["planning"])
 
+    def test_planning_from_phase_steps(self):
+        self.use_timezone("Etc/GMT-3")
+        fdir = self.feature("feat", {"1": {}}, [ev("decision", 1, ts="2026-12-20T13:00:00")])
+        upd = "2026-12-20T10:30:00Z"
+        for name, step, usd in (("orch.specs", "specs", 1.0), ("orch.plan", "plan", 2.0),
+                                ("orch.decompose", "decompose", 1.0), ("orch.orchestrator", "orchestrator", 4.0)):
+            self.snap(fdir, None, name, step, usd, upd, session_id="orch")
+        # a backfilled session: planning plus orchestrator
+        self.snap(fdir, None, "old.planning", "planning", 0.5, upd, session_id="old")
+        self.snap(fdir, None, "old.orchestrator", "orchestrator", 1.5, upd, session_id="old")
+        share = self.collect("feat")["metrics"]["orchestrator_share"]
+        self.assertAlmostEqual(share["planning"], 4.5 / 10.0)
+        self.assertAlmostEqual(share["run"], 5.5 / 10.0)
+
+    def test_planning_handover_mixed_sessions(self):
+        self.use_timezone("Etc/GMT-3")
+        fdir = self.feature("feat", {"1": {}}, [ev("decision", 1, ts="2026-12-20T13:00:00")])
+        upd = "2026-12-20T10:30:00Z"
+        for name, step in (("p.specs", "specs"), ("p.plan", "plan"), ("p.decompose", "decompose")):
+            self.snap(fdir, None, name, step, 1.0, "2026-12-20T09:55:00Z", session_id="p")
+        self.orchestrator_transcript("x", ["2026-12-20T09:50:00.000Z", "2026-12-20T10:01:00.000Z",
+                                           "2026-12-20T10:02:00.000Z", "2026-12-20T10:03:00.000Z"])
+        self.snap(fdir, None, "x", "orchestrator", 4.0, upd)
+        share = self.collect("feat")["metrics"]["orchestrator_share"]
+        self.assertAlmostEqual(share["planning"], 4.0 / 7.0)
+        self.assertAlmostEqual(share["run"], 3.0 / 7.0)
+
+    def test_planning_snapshots_only(self):
+        fdir = self.feature("feat", {"1": {}}, [])
+        upd = "2026-12-20T10:30:00Z"
+        self.snap(fdir, None, "s.specs", "specs", 1.0, upd, session_id="s")
+        self.snap(fdir, None, "s.plan", "plan", 1.0, upd, session_id="s")
+        share = self.collect("feat")["metrics"]["orchestrator_share"]
+        self.assertAlmostEqual(share["planning"], 1.0)
+        self.assertAlmostEqual(share["run"], 0.0)
+
+    def test_unhashable_step_does_not_raise(self):
+        fdir = self.feature("feat", {"1": {}}, [])
+        self.snap(fdir, None, "s", {}, 1.0, "2026-12-20T10:30:00Z")
+        self.collect("feat")
+
     def subagent_transcript(self, sid, stamps):
         lines = [json.dumps({"timestamp": ts, "requestId": f"s{i}",
                              "message": {"id": f"sm{i}", "model": MODEL, "usage": {"output_tokens": 1000}}})

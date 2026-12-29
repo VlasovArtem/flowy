@@ -4,11 +4,15 @@
 record  - hook entry (Stop / SessionEnd). Reads hook JSON on stdin. Does nothing
           unless FLOWY_TASK_DIR is set or the transcript has a FLOWY-BIND line (see
           `bound`). Writes an idempotent per-session snapshot to
-          <that dir>/cost/<session_id>.json, then re-renders cost.md.
+          <that dir>/cost/<session_id>.json, then re-renders cost.md. A session that printed bind
+          lines for two or more phase steps (specs, plan, decompose, orchestrator) gets one
+          <session_id>.<step>.json per step instead; every session also gets
+          <session_id>.requests.jsonl, one row per request.
 render  - render cost.md for a task dir, or a feature dir (sums all tasks).
+backfill - split old feature-level orchestrator snapshots into planning and orchestrator at the first task event.
 Never raises in hook mode: a cost failure must not break a session.
 """
-import json, os, re, sys, glob, datetime, pathlib
+import json, os, re, sys, glob, datetime, pathlib, time
 
 BASE = pathlib.Path(__file__).resolve().parent.parent
 FIELDS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
@@ -28,16 +32,64 @@ def model_key(m, pricing):
     return m
 
 
-def scan(paths, since=None, pricing=None, until=None):
-    seen, per_model = set(), {}
-    for p in paths:
+def _add(per_model, model, req, pricing):
+    """Add one request (the FIELDS of `req`) to the totals of its model."""
+    t = per_model.setdefault(model, dict.fromkeys(FIELDS, 0) | {"messages": 0})
+    for field in FIELDS:
+        t[field] += req[field]
+    t["messages"] += 1
+    long = ((pricing or {}).get(model_key(model, pricing or {})) or {}).get("long_context")
+    if long and sum(req[field] for field in FIELDS if field != "output") > long["above"]:
+        over = t.setdefault("long_context", dict.fromkeys(FIELDS, 0))
+        for field in FIELDS:
+            over[field] += req[field]
+
+
+def _agent(path, first):
+    if first:
+        return "main"
+    try:
+        meta = json.loads(pathlib.Path(os.path.splitext(path)[0] + ".meta.json").read_text())
+        kind = meta.get("agentType")
+        return kind if isinstance(kind, str) and kind else "unknown"
+    except (OSError, ValueError, AttributeError):
+        return "unknown"
+
+
+def _tool_names(msg):
+    """(identity, name) of the tool_use blocks of a message. The identity is the block id when it is a string,
+    else the block itself, so a repeated record without ids adds no name twice."""
+    content = msg.get("content")
+    out = []
+    for b in content if isinstance(content, list) else []:
+        if isinstance(b, dict) and b.get("type") == "tool_use" and isinstance(b.get("name"), str):
+            tid = b.get("id")
+            ident = tid if isinstance(tid, str) and tid else ("anon", json.dumps(b, sort_keys=True, default=str))
+            out.append((ident, b["name"]))
+    return out
+
+
+def _gather(store, key, msg):
+    names, ids = store.setdefault(key, ([], set()))
+    for ident, name in _tool_names(msg):
+        if ident not in ids:
+            ids.add(ident)
+            names.append(name)
+
+
+def scan(paths, since=None, pricing=None, until=None, rows=None):
+    """Per-model totals of the requests in `paths`. A list passed as `rows` gets one dict per counted request
+    (ts, model, the FIELDS, agent, tools). A request without a timestamp is placed (since/until) by the previous one."""
+    seen, per_model, tools_by_key, last = set(), {}, {}, None
+    for i, p in enumerate(paths):
+        agent = None
         try:
             fh = open(p, encoding="utf-8", errors="replace")
         except OSError:
             continue
         with fh:
             for line in fh:
-                if '"usage"' not in line:
+                if '"usage"' not in line and not (rows is not None and '"tool_use"' in line):
                     continue
                 try:
                     rec = json.loads(line)
@@ -47,11 +99,20 @@ def scan(paths, since=None, pricing=None, until=None):
                 if not isinstance(msg, dict):
                     continue
                 u, mid, model = msg.get("usage"), msg.get("id"), msg.get("model")
+                key = (mid, rec.get("requestId")) if isinstance(mid, str) else None
+                own = {}
+                if rows is not None:  # tool names of every record of the request, usage or not
+                    _gather(tools_by_key if mid and key else own, key or 0, msg)
                 if not u or not model or model == "<synthetic>":
                     continue
-                if since and (rec.get("timestamp") or "") < since:
+                own_ts = rec.get("timestamp")
+                if not isinstance(own_ts, str):
+                    own_ts = None  # a malformed stamp counts as a missing one
+                ts = own_ts or last
+                last = ts
+                if since and (ts or "") < since:
                     continue  # before the FLOWY-BIND line: not this feature's cost
-                if until and (rec.get("timestamp") or "") >= until:
+                if until and (ts or "") >= until:
                     continue  # from the FLOWY-BIND line on: counted, not left out
                 key = (mid, rec.get("requestId"))
                 if mid and key in seen:
@@ -62,7 +123,6 @@ def scan(paths, since=None, pricing=None, until=None):
                 w5m = cc.get("ephemeral_5m_input_tokens")
                 if w5m is None:
                     w5m = (u.get("cache_creation_input_tokens", 0) or 0) - w1h
-                t = per_model.setdefault(model, dict.fromkeys(FIELDS, 0) | {"messages": 0})
                 req = {
                     "input": u.get("input_tokens", 0) or 0,
                     "output": u.get("output_tokens", 0) or 0,
@@ -70,15 +130,25 @@ def scan(paths, since=None, pricing=None, until=None):
                     "cache_write_5m": max(w5m, 0),
                     "cache_write_1h": w1h,
                 }
-                for field in FIELDS:
-                    t[field] += req[field]
-                t["messages"] += 1
-                long = ((pricing or {}).get(model_key(model, pricing or {})) or {}).get("long_context")
-                if long and sum(req[field] for field in FIELDS if field != "output") > long["above"]:
-                    over = t.setdefault("long_context", dict.fromkeys(FIELDS, 0))
-                    for field in FIELDS:
-                        over[field] += req[field]
+                _add(per_model, model, req, pricing)
+                if rows is not None:
+                    if agent is None:
+                        agent = _agent(p, i == 0)
+                    rows.append({"ts": own_ts, "model": model, **req, "agent": agent,
+                                 "_key": key if mid else None, "_own": own.get(0, ([],))[0]})
+    if rows is not None:
+        for row in rows:
+            key, own = row.pop("_key", None), row.pop("_own", [])
+            row["tools"] = list(tools_by_key[key][0]) if key in tools_by_key else own
     return per_model
+
+
+def _raw(t, p):
+    """Cost of the totals `t` at the rates `p`, in millionths of a dollar, unrounded."""
+    cost = sum(t[f] * p[f] for f in FIELDS)
+    if "long_context" in t and "long_context" in p:  # requests over the threshold pay the difference
+        cost += sum(t["long_context"][f] * (p["long_context"][f] - p[f]) for f in FIELDS)
+    return cost
 
 
 def price(per_model, pricing):
@@ -86,10 +156,7 @@ def price(per_model, pricing):
     for m, t in per_model.items():
         p = pricing.get(model_key(m, pricing))
         if p:
-            cost = sum(t[f] * p[f] for f in FIELDS)
-            if "long_context" in t and "long_context" in p:  # requests over the threshold pay the difference
-                cost += sum(t["long_context"][f] * (p["long_context"][f] - p[f]) for f in FIELDS)
-            t["usd"] = round(cost / 1e6, 4)
+            t["usd"] = round(_raw(t, p) / 1e6, 4)
         else:
             t["usd"] = None
         total += t["usd"] or 0
@@ -97,6 +164,8 @@ def price(per_model, pricing):
 
 
 BIND = re.compile(r"^FLOWY-BIND=(\S+) step=([\w-]+)$", re.M)
+STEPS = ("specs", "plan", "decompose", "orchestrator")
+ORCH_STEPS = ("specs", "plan", "decompose", "planning", "orchestrator")
 
 
 START = re.compile(r"^(?:run\s+)?`?/flowy-feature(?=[\s`]|$)", re.I)
@@ -135,7 +204,7 @@ def _starts_feature(text):
     return command or bool(START.match(text)) or text.startswith("Read the Flowy resume skill at ")
 
 
-def bound(tp, cwd=None):
+def bound(tp, cwd=None, binds=None):
     """Untagged sessions (the orchestrator) tag themselves by printing a line
     'FLOWY-BIND=<feature dir> step=<step>' from a command (absolute, or relative to cwd); the last one wins.
     Returns (dir, step, since). `since` is None for a clean session, which counts from its first request: every
@@ -147,11 +216,11 @@ def bound(tp, cwd=None):
     try:
         with open(tp, encoding="utf-8", errors="replace") as fh:
             for line in fh:
-                binds = "FLOWY-BIND=" in line and '"tool_result"' in line
+                has_bind = "FLOWY-BIND=" in line and '"tool_result"' in line
                 # the history is parsed only while it can still decide whether the session is clean
                 history = clean and hit is None and (
                     '"user"' in line or '"usage"' in line or '"queued_command"' in line or "isCompactSummary" in line)
-                if not binds and not history:
+                if not has_bind and not history:
                     continue
                 try:
                     rec = json.loads(line)
@@ -174,7 +243,7 @@ def bound(tp, cwd=None):
                         elif _starts_feature(text):
                             start = same
                 content, ts = msg.get("content"), rec.get("timestamp")
-                if not binds or not ts or not isinstance(content, list):
+                if not has_bind or not ts or not isinstance(content, list):
                     continue
                 for block in content:
                     if not isinstance(block, dict) or block.get("type") != "tool_result":
@@ -188,9 +257,37 @@ def bound(tp, cwd=None):
                                 clean = clean and feature is None and start is not None
                                 feature, since = target, ts
                             hit = m.groups()
+                            if binds is not None:
+                                binds.append((ts, target, m.group(2)))
     except OSError:
         pass
     return hit and hit + (None if clean else since,)
+
+
+def phases(binds, feature, since):
+    """(ts, step) of the bind lines of `feature` (from `since` on) that name a known step, in order."""
+    return [(ts, step) for ts, target, step in binds
+            if target == feature and (not since or ts >= since) and step in STEPS]
+
+
+def _assign(rows, marks):
+    """Set row["phase"]: the step of the last mark at or before the row's ts; the first mark's step before the
+    first mark; the previous row's phase for a row without ts."""
+    prev = marks[0][1]
+    for row in rows:
+        ts = row["ts"]
+        if ts is not None:
+            prev = marks[0][1]
+            for mts, step in marks:
+                if mts <= ts:
+                    prev = step
+        row["phase"] = prev
+
+
+def _write(path, text):
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text)
+    tmp.replace(path)
 
 
 def record():
@@ -199,43 +296,107 @@ def record():
     if not tp or not sid:
         return
     task_dir = os.environ.get("FLOWY_TASK_DIR")
-    since = None
+    since, binds = None, []
     if not task_dir:
-        b = bound(tp, hook.get("cwd"))
+        b = bound(tp, hook.get("cwd"), binds)
         if not b:
             return
         task_dir = b[0]
         os.environ["FLOWY_STEP"] = b[1]
         since = b[2]
     task = pathlib.Path(hook.get("cwd") or ".", task_dir).resolve()
+    marks = [] if os.environ.get("FLOWY_TASK_DIR") else phases(binds, task, since)
     sub = glob.glob(os.path.join(os.path.splitext(tp)[0], "subagents", "*.jsonl"))
     pricing = load_pricing()
-    per_model = scan([tp] + sub, since, pricing)
-    snap = {
+    rows = []
+    per_model = scan([tp] + sub, since, pricing, rows=rows)
+    if marks:
+        _assign(rows, marks)
+    steps = list(dict.fromkeys(r["phase"] for r in rows)) if marks else []
+    sys.path.insert(0, str(BASE / "bin"))
+    import flowy_cost_readers
+    base = {
         "session_id": sid,
-        "step": os.environ.get("FLOWY_STEP", "unknown"),
         "spawn": os.environ.get("FLOWY_SPAWN"),
         "event": hook.get("hook_event_name"),
         "updated": datetime.datetime.now().isoformat(timespec="seconds"),
         "subagent_transcripts": len(sub),
-        "models": per_model,
-        "usd": price(per_model, pricing),
     }
-    sys.path.insert(0, str(BASE / "bin"))
-    import flowy_cost_readers
+    extra = {}
     st = flowy_cost_readers.startup_tokens(tp, since)
     if st is not None:
-        snap["startup"] = st
+        extra["startup"] = st
     if since:
         before = scan([tp] + sub, None, pricing, until=since)
         requests = sum(t["messages"] for t in before.values())
         if requests:
-            snap["before_bind"] = {"requests": requests, "usd": price(before, pricing)}
+            extra["before_bind"] = {"requests": requests, "usd": price(before, pricing)}
     out = task / "cost"
     out.mkdir(parents=True, exist_ok=True)
-    tmp = out / (sid + ".json.tmp")
-    tmp.write_text(json.dumps(snap, indent=1))
-    tmp.replace(out / (sid + ".json"))
+    files = {}  # name -> text, all written together under the session lock
+    if len(steps) < 2:
+        step = os.environ.get("FLOWY_STEP", "unknown")
+        if marks and step in STEPS and len(steps) == 1 and steps[0] != step:
+            step = steps[0]
+        snap = {**base, "step": step, "models": per_model, "usd": price(per_model, pricing), **extra}
+        files[sid + ".json"] = json.dumps(snap, indent=1)
+        for r in rows:
+            r["phase"] = step
+    else:
+        cum, done = {}, {}  # per model: raw cost so far and what the earlier phases were charged
+        for n, step in enumerate(steps):
+            pm = {}
+            for r in rows:
+                if r["phase"] == step:
+                    _add(pm, r["model"], r, pricing)
+            total = 0.0
+            for m, t in pm.items():  # rounded cumulatively, so the phases add up to the unsplit model price
+                p = pricing.get(model_key(m, pricing))
+                if p:
+                    cum[m] = cum.get(m, 0.0) + _raw(t, p)
+                    upto = round(cum[m] / 1e6, 4)
+                    t["usd"] = round(upto - done.get(m, 0.0), 4)
+                    done[m] = upto
+                else:
+                    t["usd"] = None
+                total += t["usd"] or 0
+            snap = {**base, "step": step, "models": pm, "usd": round(total, 4), **(extra if n == 0 else {})}
+            files[f"{sid}.{step}.json"] = json.dumps(snap, indent=1)
+    lines = []
+    for r in rows:
+        one = {}
+        _add(one, r["model"], r, pricing)
+        p = pricing.get(model_key(r["model"], pricing))
+        lines.append(json.dumps({
+            "ts": r["ts"], "phase": r["phase"], "model": r["model"], "input": r["input"], "output": r["output"],
+            "cache_read": r["cache_read"], "cache_write": r["cache_write_5m"] + r["cache_write_1h"],
+            "usd": round(_raw(one[r["model"]], p) / 1e6, 8) if p else None, "agent": r["agent"], "tools": r["tools"]}))
+    files[sid + ".requests.jsonl"] = "".join(x + "\n" for x in lines)
+    lock = os.open(out, os.O_RDONLY)  # the cost folder itself is the lock: no extra file to list
+    try:
+        try:
+            import fcntl
+            for _ in range(100):  # one recorder per session at a time; the other one writes the same data
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            else:
+                return
+        except ImportError:
+            pass
+        # stage everything, drop the stale snapshots, then publish: an interruption loses totals until the next
+        # record, it never leaves the old total beside the phase files (readers would count both)
+        for name, text in files.items():
+            (out / f"{name}.{os.getpid()}.tmp").write_text(text)
+        for old in [out / (sid + ".json"), *out.glob(glob.escape(sid) + ".*.json")]:
+            if old.name not in files:
+                old.unlink(missing_ok=True)
+        for name in files:
+            (out / f"{name}.{os.getpid()}.tmp").replace(out / name)
+    finally:
+        os.close(lock)
     render(task)
 
 
@@ -474,7 +635,7 @@ def render(d, sessions=False, sm=None):
     cread = sum(r["cache_read"] for r in rows.values())
     hit = cread / (cread + fresh) * 100 if cread + fresh else 0
     nsess = len({i["session_id"] for i in sm["_snaps"]})
-    orch = sum(r["usd"] for (st, _), r in rows.items() if st == "orchestrator")
+    orch = sum(r["usd"] for (st, _), r in rows.items() if st in ORCH_STEPS)
     budget = None
     try:
         budget = json.loads((d / "state.json").read_text()).get("budget_usd")
@@ -533,7 +694,232 @@ def render(d, sessions=False, sm=None):
     return d / "cost.md"
 
 
-USAGE = "usage: flowy-cost.py record | render <task-or-feature-dir> [--sessions] [--json]"
+def _epoch(ts):
+    try:
+        return datetime.datetime.fromisoformat(str(ts).replace("Z", "+00:00")).timestamp()  # naive = local time
+    except ValueError:
+        return None
+
+
+def _split_point(fdir):
+    """Epoch seconds of the first event of the feature, else of the first task start in state.json; None if none."""
+    import flowy_events
+    times = [_epoch(e.get("ts")) for e in flowy_events.read_events(fdir) if e.get("ts")]
+    times = [t for t in times if t is not None]
+    if not times:
+        try:
+            tasks = (json.loads((fdir / "state.json").read_text()) or {}).get("tasks") or {}
+        except (OSError, ValueError, AttributeError):
+            tasks = {}
+        for t in tasks.values() if isinstance(tasks, dict) else []:
+            run = t.get("run") if isinstance(t, dict) else None
+            started = _epoch(run.get("started")) if isinstance(run, dict) and run.get("started") else None
+            if started is not None:
+                times.append(started)
+    return min(times) if times else None
+
+
+import contextlib
+
+
+@contextlib.contextmanager
+def _locked(out):
+    """The cost folder lock record() takes; yields False when it stays busy."""
+    fd = os.open(out, os.O_RDONLY)
+    got = True
+    try:
+        try:
+            import fcntl
+            for _ in range(100):
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            else:
+                got = False
+        except ImportError:
+            pass
+        yield got
+    finally:
+        os.close(fd)
+
+
+def _rollback(out, sid):
+    """Undo an interrupted backfill commit: drop the new phase files, put the old total back."""
+    bak = out / f"{sid}.json.bak"
+    if bak.exists():
+        for step in ("planning", "orchestrator"):
+            (out / f"{sid}.{step}.json").unlink(missing_ok=True)
+        bak.replace(out / f"{sid}.json")
+
+
+def backfill(fdir, home=None):
+    """Split each old feature-level orchestrator snapshot at the first task event into <sid>.planning.json and
+    <sid>.orchestrator.json. Returns [(session_id, "split" or the reason it was left unchanged)]."""
+    sys.path.insert(0, str(BASE / "bin"))
+    import flowy_cost_readers as readers
+    fdir = pathlib.Path(fdir)
+    home = pathlib.Path(home) if home else pathlib.Path.home()
+    pricing = load_pricing()
+    out = fdir / "cost"
+    results = []
+    if not out.is_dir():
+        return results
+    for bak in sorted(out.glob("*.json.bak")):  # recovery of a commit that was interrupted
+        with _locked(out) as got:
+            if got:
+                _rollback(out, bak.name[:-len(".json.bak")])
+    for path in sorted(out.glob("*.json")):
+        try:
+            old = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(old, dict) or old.get("step") != "orchestrator":
+            continue
+        sid = old.get("session_id") or path.stem
+        if any(s == sid for s, _ in results):
+            continue
+        try:
+            outcome = _backfill_one(fdir, path, sid, home, pricing, readers)
+        except Exception:  # one unreadable session must not stop the others
+            outcome = "unreadable"
+        results.append((sid, outcome))
+    if any(o == "split" for _, o in results):
+        render(fdir)
+    return results
+
+
+def _units(x):
+    """Ten-thousandths of a dollar as an int (None for no amount)."""
+    return None if x is None else int(round(x * 1e4))
+
+
+def _backfill_one(fdir, path, sid, home, pricing, readers):
+    out = fdir / "cost"
+    with _locked(out) as got:
+        if not got:
+            return "busy"
+        return _backfill_locked(fdir, path, sid, home, pricing, readers)
+
+
+def _backfill_locked(fdir, path, sid, home, pricing, readers):
+    out = fdir / "cost"
+    try:  # read under the lock: a recorder may have replaced the snapshot since the listing
+        old = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return "changed"
+    if not isinstance(old, dict) or old.get("step") != "orchestrator":
+        return "changed"
+    if any(out.glob(glob.escape(sid) + ".*.json")):
+        return "phase files"
+    found = sorted(home.glob(".claude/projects/*/" + glob.escape(sid) + ".jsonl")) if "/" not in sid else []
+    if not found:
+        return "no transcript"
+    tp = found[0]
+    try:
+        tp.read_bytes()
+    except OSError:
+        return "no transcript"
+    paths = [str(tp)] + [str(p) for p in sorted(tp.with_suffix("").glob("subagents/*.jsonl"))]
+    epoch = _split_point(fdir)
+    if epoch is None:
+        return "no split point"
+    cut = readers._stamp(epoch)
+    skip = (old.get("before_bind") or {}).get("requests") or 0
+    ok, since = readers.since_after(paths, skip if isinstance(skip, int) else 0)
+    if not ok:
+        return "sum differs"
+    upd = _epoch(old.get("updated")) if old.get("updated") else None
+    until = readers._stamp(upd + 2) if upd is not None else None
+    first = scan(paths, since, pricing, until=cut)
+    second = scan(paths, max(since or "", cut), pricing, until=until)
+    if not first or not second:
+        return "no split point"
+    models = old.get("models")
+    if not isinstance(models, dict):
+        return "sum differs"
+    tot_a = tot_b = 0
+    for m in set(models) | set(first) | set(second):
+        a, b, o = first.get(m, {}), second.get(m, {}), models.get(m, {})
+        for k in (*FIELDS, "messages"):
+            if a.get(k, 0) + b.get(k, 0) != o.get(k, 0):
+                return "sum differs"
+        p = pricing.get(model_key(m, pricing))
+        ou = _units(o.get("usd"))
+        if not p:
+            if ou is not None:
+                return "sum differs"
+            for t in (a, b):
+                t["usd"] = None
+            continue
+        if ou is None:
+            return "sum differs"
+        ca = _raw(a, p) if a else 0.0
+        cb = _raw(b, p) if b else 0.0
+        ua = int(round(ca / 100))  # cumulative rounding, as record() does: the parts add up to the whole
+        ub = int(round((ca + cb) / 100)) - ua
+        if abs(ua + ub - ou) > 1:
+            return "sum differs"
+        if a:
+            a["usd"] = round(ua / 1e4, 4)
+            tot_a += ua
+        if b:
+            b["usd"] = round(ub / 1e4, 4)
+            tot_b += ub
+    old_total = old.get("usd")
+    if not isinstance(old_total, (int, float)) or isinstance(old_total, bool) or tot_a + tot_b != _units(old_total):
+        return "sum differs"
+    files = {}
+    for step, pm, units in (("planning", first, tot_a), ("orchestrator", second, tot_b)):
+        snap = dict(old)
+        snap.update({"step": step, "models": pm, "usd": round(units / 1e4, 4)})
+        if step != "planning":
+            snap.pop("startup", None)
+            snap.pop("before_bind", None)
+        files[f"{sid}.{step}.json"] = json.dumps(snap, indent=1)
+    reqs = out / f"{sid}.requests.jsonl"
+    if reqs.is_file():
+        lines, prev = [], "planning"
+        for line in reqs.read_text().splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                lines.append(line)
+                continue
+            if isinstance(row, dict):
+                ts = row.get("ts")
+                prev = ("planning" if readers._stamp(_epoch(ts)) < cut else "orchestrator") \
+                    if ts and _epoch(ts) is not None else prev
+                row["phase"] = prev
+            lines.append(json.dumps(row))
+        files[reqs.name] = "".join(x + "\n" for x in lines)
+    # stage every output first (a full disk fails here, nothing published), then publish with the old total kept
+    # as <sid>.json.bak so that an interrupted commit is rolled back instead of leaving both kinds of file
+    tmps = {name: out / f"{name}.{os.getpid()}.tmp" for name in files}
+    try:
+        for name, text in files.items():
+            tmps[name].write_text(text)
+    except BaseException:
+        for t in tmps.values():
+            t.unlink(missing_ok=True)
+        raise
+    bak = out / f"{sid}.json.bak"
+    try:
+        path.replace(bak)
+        for name, t in tmps.items():
+            t.replace(out / name)
+    except BaseException:
+        for t in tmps.values():
+            t.unlink(missing_ok=True)
+        _rollback(out, sid)
+        raise
+    bak.unlink(missing_ok=True)
+    return "split"
+
+
+USAGE = ("usage: flowy-cost.py record | render <task-or-feature-dir> [--sessions] [--json] | "
+         "backfill <feature-dir>")
 
 
 def main():
@@ -554,6 +940,13 @@ def main():
         sm = summarize(dirs[0])
         path = render(dirs[0], "--sessions" in flags, sm)
         print(json.dumps(public(sm), indent=1) if "--json" in flags else path)
+        return
+    if cmd == "backfill" and len(dirs) == 1 and not flags:
+        got = backfill(dirs[0])
+        for sid, outcome in got:
+            print(f"{sid}: split" if outcome == "split" else f"{sid}: skipped: {outcome}")
+        if not got:
+            print("nothing to backfill")
         return
     print(USAGE, file=sys.stderr)
     sys.exit(2)
