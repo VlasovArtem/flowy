@@ -65,14 +65,14 @@ class TickTransitionTest(unittest.TestCase):
     def test_failures_reach_end(self):
         cases = (
             ("checks", "gate", "gate", "checks-failed", {"failed": ["unit"]}, {"fixes": 3},
-             "failed", "validation limit", "validation limit"),
+             "failed", "validation limit: unit", "validation limit: unit"),
             ("verify", "fix", "fix", "fixed", {"unresolved": ["f1"]},
              {"round": 1, "issues": [{"id": "f1", "severity": "major"}]},
              "blocked", "review limit", "review limit"),
             ("ship", "ship", "ship", "blocked", {"text": "no PR URL", "cause": "metadata"}, {},
              "blocked", "developer required", "developer required: no PR URL"),
             ("ci", "ci", "ci", "ci-failed", {"text": "boom"}, {"fixes": 3},
-             "failed", "validation limit", "validation limit: boom"),
+             "failed", "validation limit: ci", "validation limit: ci: boom"),
         )
         for name, step, kind, event_type, data, fields, stage, reason, note in cases:
             with self.subTest(name=name):

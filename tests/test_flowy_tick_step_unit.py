@@ -258,6 +258,46 @@ class StepDecisionTest(StepHelpers, unittest.TestCase):
             self.assertFalse(self.result_file.exists())
             self.assertTrue(self.calls("gate"), "the step did not run the gate")
 
+    def test_check_detail(self):
+        self.write_config("true")
+        self.make_worktree()
+        self.write_sources()
+        self.fake_scripts()
+        header = "FAIL: lint (exit 1, 2s) full log: /p/lint.log"
+        cases = (
+            ("go", f"{header}\n=== RUN TestX\n--- FAIL: TestX (0.00s)\n    x_test.go:5: got 1", "--- FAIL: TestX (0.00s) x_test.go:5: got 1"),
+            ("pytest", f"{header}\nFAILED t.py::test_a - boom", "FAILED t.py::test_a - boom"),
+            ("unittest", f"{header}\n======\nFAIL: test_b (m.C)\n------\nAssertionError: 1 != 2",
+             "FAIL: test_b (m.C) AssertionError: 1 != 2"),
+            ("no test line", f"{header}\nx.py:1:1: bad", None),
+            ("header only", header, None),
+            ("credential", f"{header}\nFAILED t.py::test_a - ghp_" + "a" * 22, None),
+        )
+        for name, out, want in cases:
+            with self.subTest(name):
+                self.script(run_lint=(out, 1))
+                kind, data = self.result("check", "--name", "lint")
+                self.assertEqual((kind, data["failed"]), ("checks-failed", ["lint"]))
+                if want is None:
+                    self.assertNotIn("detail", data)
+                else:
+                    self.assertEqual(data.get("detail"), want)
+        with self.subTest("ANSI is stripped"):
+            self.script(run_lint=(f"{header}\nFAILED t.py::test_a - \x1b[31mboom", 1))
+            kind, data = self.result("check", "--name", "lint")
+            self.assertNotIn("\x1b", data.get("detail", ""))
+            self.assertTrue(data.get("detail", "").startswith("FAILED t.py::test_a"))
+        with self.subTest("a long line is cut to 300"):
+            self.script(run_lint=(f"{header}\nFAILED t.py::test_a - " + "w" * 500, 1))
+            kind, data = self.result("check", "--name", "lint")
+            self.assertEqual(len(data.get("detail", "")), 300)
+            self.assertNotIn("\n", data.get("detail", ""))
+        with self.subTest("sig is unchanged"):
+            self.script(run_lint=(f"{header}\nFAILED t.py::test_a - boom 12", 1))
+            kind, data = self.result("check", "--name", "lint")
+            self.assertEqual(data["sig"], "FAILED t.py::test_a - boom N")
+            self.assertIn("detail", data)
+
     def test_visual_result_mapping(self):
         plan = PLAN.replace("review: standard\n", "review: standard\nscreens: work, list\n")
         self.plan_file.write_text(plan)

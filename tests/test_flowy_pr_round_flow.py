@@ -223,7 +223,7 @@ class PrRoundFlowTest(EventCase):
                            ("checks-failed", {"failed": ["lint"]}))
             flow = self.flow()
             self.assertEqual(flow["fixes"], 3)
-            self.assertEqual((flow["step"], flow["reason"], flow["open"]), ("failed", "validation limit", []))
+            self.assertEqual((flow["step"], flow["reason"], flow["open"]), ("failed", "validation limit: lint", []))
         with self.subTest("the agent ends twice without a result"):
             self.fresh()
             self.patch_state(github_repo=REPO_NAME)

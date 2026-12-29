@@ -60,6 +60,11 @@ def failure_signature(out):
     return ""
 
 
+def failure_detail(out):
+    """The first failing test and its message line, one line; "" when none (not implemented yet)."""
+    return ""
+
+
 def clean(value):
     if isinstance(value, str):
         return one_line(value)[:flowy_events.MAX_TEXT]
