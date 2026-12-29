@@ -88,6 +88,7 @@ UNIT_FILES = frozenset((
     "test_flowy_state_inputs",
     "test_flowy_state_sync",
     "test_flowy_state_wait",
+    "test_state_inproc",
     "test_flowy_store",
     "test_flowy_cleanup_unit",
     "test_flowy_update_check_unit",
