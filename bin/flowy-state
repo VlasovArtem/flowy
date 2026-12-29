@@ -2243,7 +2243,15 @@ def automation_marker_ok(fdir):
     if not d:
         return False
     p = pathlib.Path(d)
-    return p.is_dir() and p.parent.name == "runs" and p.parent.parent.name == "automation"
+    runs = (fdir.parent.parent / "automation" / "runs").resolve()  # the target workspace's own runs dir
+    return p.is_dir() and p.resolve().parent == runs
+
+
+def require_automation_marker(fdir):
+    if not automation_marker_ok(fdir):
+        print("flowy-state: init --origin automation: only `flowy automation poll` may set it "
+              "(FLOWY_AUTOMATION_RUN missing or invalid)", file=sys.stderr)
+        sys.exit(1)
 
 
 def new_feature_engine(fdir):
@@ -2490,6 +2498,10 @@ def main():
         print(f"flowy-state: {cmd}: refused inside an action (FLOWY_RESULT is set): report the result instead",
               file=sys.stderr)
         sys.exit(1)
+    if cmd == "init" and "--origin" in args:  # before the coordinator dispatch: an existing feature is refused too
+        oi = args.index("--origin")
+        if oi + 1 < len(args) and args[oi + 1] == "automation":
+            require_automation_marker(fdir)
     if not PREVIEW and cmd not in READ_ONLY_COMMANDS and stored_engine(fdir) == COORDINATOR and run_as_input(fdir, cmd, args):
         return
     if cmd == "sync":
@@ -2580,10 +2592,7 @@ def main():
                     die("init --origin: value missing")
                 if args[oi + 1] != "automation":
                     die("init --origin: only 'automation' is allowed")
-                if not automation_marker_ok(fdir):
-                    print("flowy-state: init --origin automation: only `flowy automation poll` may set it "
-                          "(FLOWY_AUTOMATION_RUN missing or invalid)", file=sys.stderr)
-                    sys.exit(1)
+                require_automation_marker(fdir)
                 if st is not None and st.get("origin") != "automation":
                     die("init --origin automation: state exists without origin automation")
             if st is None:
