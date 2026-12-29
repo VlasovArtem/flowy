@@ -23,6 +23,7 @@ Checks:
   - for open tasks: the Cost column of "Tests first" (found by header) is unit, integration or ui; at most limits.slow_tests_per_task ui/integration rows (FAIL; WARN with a "Test budget reason:" line); no Cost column: WARN; an integration or ui row whose Scenario has no `Boundary: <the real interaction>` (or a placeholder): WARN
   - for open tasks: WARN a "Tests first" row naming no AC, and an AC with more than 2 rows
   - with design.reference: a visual AC (`screen <name>: diff ≤ <score>`) names a known screen that is in a task's screens, with max_score set and not above the AC's score; a task whose Files rows match design.paths has `screens` (`screens: none` opts out); a visual AC needs no "Tests first" row
+  - with design.reference: a task with screens in a feature whose frozen coordinator flow config has no `visual` (run `flowy-state <feature dir> init`)
   - for open tasks: the analyze.rules of the workspace flowy.yaml (<ws>/features/<feature> -> <ws>/flowy.yaml): a matching row needs its companion row; WARN, or FAIL with level: fail
 """
 import fnmatch
@@ -242,6 +243,18 @@ def visual_findings(acs, tasks, section):
             out.append(f"task {n}: {hit} matches design.paths but the front matter has no screens: "
                        "add 'screens: <names>' or 'screens: none'")
     return out
+
+
+def visual_config_finding(n, front, feat_state, design):
+    """A FAIL message when a task with screens runs under a coordinator config stored without `visual`. Pure."""
+    if not flowy_design.enabled(design) or not flowy_design.screens_of(front) or feat_state.get("engine") != "coordinator":
+        return None
+    config = (feat_state.get("coordinator") or {}).get("config")
+    if not isinstance(config, dict) or config.get("visual") is True:
+        return None
+    return (f"task {n}: has screens, but the coordinator flow config of the feature has no visual step (stored "
+            "before design.reference was set); run `flowy-state <feature dir> init` to rebuild it while no task "
+            "has a flow")
 
 
 def rule_findings(rows, rules):
@@ -555,6 +568,9 @@ def main():
         rows, errors = parse_scope(text)
         tasks_info[n] = {"fm": fm, "paths": list(rows), "open": is_open}
         if is_open:
+            msg = visual_config_finding(n, fm, feat_state, design)
+            if msg:
+                fail(msg)
             sbase = task_states.get(n, {}).get("base")
             pbase = fm.get("base", "").strip("\"'")
             if pbase and sbase and sbase != pbase and not (sbase == feat_branch and pbase == git_base):

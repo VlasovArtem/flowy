@@ -19,7 +19,7 @@ LABELS = {"plan": "Plan", "implementation": "Implementation", "validate": "Valid
 # the one table: action kind -> stage of the page (every kind of the flow RESULTS table)
 KIND_STAGE = {
     **dict.fromkeys(("branch", "tests", "red", "commit-tests", "implement", "commit"), "implementation"),
-    **dict.fromkeys(("generate", "check", "gate", "ci", "fix"), "validate"),
+    **dict.fromkeys(("generate", "check", "gate", "visual", "ci", "fix"), "validate"),
     **dict.fromkeys(("review", "verify", "decider"), "review"),
     **dict.fromkeys(("ship", "final"), "pr-review"),
     "pr-fix": "pr-fixes",
@@ -29,7 +29,7 @@ PROGRESS_PHASES = ("branch", "tests", "red", "commit-tests", "implement", "gener
                    "ship", "ci", "final", "pr-review", "pr-fixes", "merged")
 STEP_PHASE = {
     "branch": "branch", "tests": "tests", "red": "red", "commit-tests": "commit-tests", "implement": "implement",
-    "commit": "implement", "generate": "generate", "check": "check", "gate": "check", "fix": "fix",
+    "commit": "implement", "visual": "check", "generate": "generate", "check": "check", "gate": "check", "fix": "fix",
     "review": "review", "verify": "review", "decider": "review", "ship": "ship", "ci": "ci", "pr-fix": "pr-fixes",
     "final": "final", "pr-review": "pr-review", "pr-fixes": "pr-fixes", "merged": "merged",
 }
@@ -595,7 +595,7 @@ def _spawn(a):
 
 
 COST_TOKENS = ("input", "cache_read", "cache_write_5m", "cache_write_1h")
-FALLBACK_SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "generate", "check", "gate", "ship", "ci", "final")
+FALLBACK_SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "ci", "final")
 
 
 @functools.lru_cache(maxsize=1)

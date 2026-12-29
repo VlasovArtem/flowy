@@ -408,6 +408,31 @@ class SpecDecisionTest(SpecFixture, unittest.TestCase):
         self.assertIn("CI-ERROR-SENTINEL", text)
         self.assertNotIn("CI-LATER-SENTINEL", text)
 
+        # a visual fix: the screens above max_score with the images to compare
+        rel = "feat/tasks/1/visual/r1/work"
+        shot = {"name": "work", "score": 0.12, "max_score": 0.05,
+                "side_by_side": f"{rel}/side-by-side.png", "diff": f"{rel}/diff.png"}
+        self.event("v1", "visual-failed", {"screens": [shot], "round": 1})
+        action = self.action("fix", source="visual", failures=["visual"])
+        action["id"] = "v1.0"
+        text = self.brief(action)
+        features = self.fdir.parent
+        for expected in ("work", "0.120", "0.050", str(features / rel / "side-by-side.png"),
+                         str(features / rel / "diff.png"), str(self.task / "visual" / "r1"),
+                         "Report `unresolved` as an empty list"):
+            self.assertIn(expected, text)
+        self.assertNotIn("Failed checks", text)
+
+    def test_visual_fix_brief_reads_the_stored_flow_and_marks_failing_rows(self):
+        rel = "feat/tasks/1/visual/r1"
+        rows = [{"name": n, "score": s, "max_score": 0.05,
+                 "side_by_side": f"{rel}/{n}/side-by-side.png", "diff": f"{rel}/{n}/diff.png"}
+                for n, s in (("bad", 0.0501), ("fine", 0.05))]
+        action = self.action("fix", source="visual", failures=["visual"])
+        text = self.brief(action, {"step": "fix", "round": 1, "attempt": 1, "visual": {"round": 1, "screens": rows}})
+        self.assertIn("bad diff=0.050", text)
+        self.assertNotIn("fine diff", text)
+
     def test_fix_brief_marks_minors_optional(self):
         issues = [{"id": "M-1", "severity": "major", "status": "accepted", "text": "MAJOR-SENTINEL"}]
         self.assertNotIn("minors_fixed", self.brief(self.action("fix", issues=issues)))

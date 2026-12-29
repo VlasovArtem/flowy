@@ -100,8 +100,8 @@ class StepDecisionTest(StepHelpers, unittest.TestCase):
         def done(code, out="", err=""):
             return subprocess.CompletedProcess(argv, code, out, err)
 
-        if name in ("flowy-task-step", "flowy-run"):
-            key = ("run:" if name == "flowy-run" else "") + argv[1]
+        if name in ("flowy-task-step", "flowy-run", "flowy-visual"):
+            key = {"flowy-run": "run:", "flowy-visual": "visual:"}.get(name, "") + argv[2 if name == "flowy-visual" else 1]
             with open(self.t / "calls.log", "a") as f:
                 f.write(json.dumps({"key": key, "argv": argv[1:], "cwd": str(kwargs.get("cwd"))}) + "\n")
             table = json.loads((self.t / "fake.json").read_text())
@@ -257,6 +257,124 @@ class StepDecisionTest(StepHelpers, unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
             self.assertFalse(self.result_file.exists())
             self.assertTrue(self.calls("gate"), "the step did not run the gate")
+
+    def test_visual_result_mapping(self):
+        plan = PLAN.replace("review: standard\n", "review: standard\nscreens: work, list\n")
+        self.plan_file.write_text(plan)
+        self.make_worktree()
+        shot = "demo/tasks/3/visual/r{k}/{name}/{what}.png"
+
+        def report(name, score, k=1, max_score=0.05, exit_code=0):
+            out = self.task / "visual" / f"r{k}" / name
+            return (json.dumps({"screens": [{"name": name, "score": score, "max_score": max_score,
+                                             "side_by_side": str(out / "side-by-side.png"),
+                                             "diff": str(out / "diff.png")}], "exit": exit_code}), exit_code)
+
+        def row(name, score, k=1):
+            return {"name": name, "score": score, "max_score": 0.05,
+                    "side_by_side": shot.format(k=k, name=name, what="side-by-side"),
+                    "diff": shot.format(k=k, name=name, what="diff")}
+
+        with self.subTest("both screens at or below the score"):
+            self.script(**{"visual:work": report("work", 0.01), "visual:list": report("list", 0.0)})
+            self.assertEqual(self.result("visual"),
+                             ("visual-done", {"screens": [row("work", 0.01), row("list", 0.0)], "round": 1}))
+            for name in ("work", "list"):
+                (call,) = self.calls(f"visual:{name}")
+                self.assertEqual(call["cwd"], str(self.wt))
+                self.assertEqual(call["argv"][:2], ["run", name])
+                self.assertIn("--json", call["argv"])
+                self.assertEqual(call["argv"][call["argv"].index("--out") + 1], str(self.task / "visual" / "r1"))
+        with self.subTest("a score above max_score"):
+            self.script(**{"visual:work": report("work", 0.01), "visual:list": report("list", 0.2, exit_code=1)})
+            kind, data = self.result("visual")
+            self.assertEqual((kind, data.get("round")), ("visual-failed", 1))
+            self.assertEqual(data.get("screens"), [row("work", 0.01), row("list", 0.2)])
+        with self.subTest("a capture error is a step-failed that names the screen"):
+            self.script(**{"visual:work": report("work", 0.01),
+                           "visual:list": ("", 2, "selector #x matches nothing")})
+            kind, data = self.result("visual")
+            self.assertEqual(kind, "step-failed")
+            self.assertIn("list", data["text"])
+            self.assertIn("selector #x matches nothing", data["text"])
+        with self.subTest("a report that is not JSON is a step-failed"):
+            self.script(**{"visual:work": ("not json", 0), "visual:list": report("list", 0.0)})
+            kind, data = self.result("visual")
+            self.assertEqual(kind, "step-failed")
+            self.assertIn("work", data["text"])
+        with self.subTest("the round follows the stored one"):
+            self.set_task(flow={"visual": {"round": 2}})
+            self.script(**{"visual:work": report("work", 0.01, 3), "visual:list": report("list", 0.0, 3)})
+            kind, data = self.result("visual")
+            self.assertEqual((kind, data.get("round")), ("visual-done", 3))
+            self.assertEqual(data.get("screens"), [row("work", 0.01, 3), row("list", 0.0, 3)])
+            call = self.calls("visual:work")[0]
+            self.assertEqual(call["argv"][call["argv"].index("--out") + 1], str(self.task / "visual" / "r3"))
+        with self.subTest("a plan without screens calls nothing"):
+            self.plan_file.write_text(PLAN)
+            self.set_task(flow={})
+            self.script()
+            self.assertEqual(self.result("visual"), ("visual-done", {"screens": [], "round": 1}))
+            self.assertEqual(self.lines("calls.log"), [])
+
+    def test_visual_pr_round_and_bounded_result(self):
+        plan = PLAN.replace("review: standard\n", "review: standard\nscreens: work\n")
+        self.plan_file.write_text(plan)
+        self.make_worktree()
+        old = self.task / "visual" / "r1"
+        old.mkdir(parents=True)
+        (old / "keep.txt").write_text("evidence")
+
+        def report(name, score, base):
+            out = base / name
+            return (json.dumps({"screens": [{"name": name, "score": score, "max_score": 0.05,
+                                             "side_by_side": str(out / "side-by-side.png"),
+                                             "diff": str(out / "diff.png")}]}), 0)
+
+        with self.subTest("a pull request round keeps the earlier images"):
+            self.set_task(flow={"pr_round": {"round": 1, "only": []}})
+            self.script(**{"visual:work": report("work", 0.01, self.task / "visual" / "p1" / "r1")})
+            kind, data = self.result("visual")
+            self.assertEqual(kind, "visual-done")
+            self.assertTrue((old / "keep.txt").is_file())
+            self.assertIn("/visual/p1/r1/", data["screens"][0]["side_by_side"])
+        with self.subTest("an error does not show absolute paths"):
+            self.set_task(flow={})
+            self.script(**{"visual:work": ("", 2, f"missing {self.task}/x.png")})
+            kind, data = self.result("visual")
+            self.assertEqual(kind, "step-failed")
+            self.assertNotIn(str(self.task), data["text"])
+        with self.subTest("many screens give a bounded result"):
+            names = [f"screen{i}" for i in range(100)]
+            self.plan_file.write_text(PLAN.replace("review: standard\n", "review: standard\nscreens: " + ", ".join(names) + "\n"))
+            self.set_task(flow={})
+            self.script(**{f"visual:{n}": report(n, 0.01, self.task / "visual" / "r1") for n in names})
+            kind, data = self.result("visual")
+            self.assertEqual(kind, "visual-done")
+            self.assertLess(len(json.dumps(data)), 9000)
+            self.assertEqual(len(data["screens"]), 100)
+
+    def test_final_exempts_visual_ac(self):
+        plan = PLAN.replace("AC-1, AC-2.", "AC-1, AC-2, AC-3.")
+        specs = lambda third: ("# Specs\n\n## Acceptance criteria\n- **AC-1** one\n- **AC-2** two\n"
+                               f"- **AC-3** {third}\n\n## Notes\nx\n")
+        self.final_setup(plan=plan)
+        visual = specs("The work screen looks right:\n  screen work: diff \u2264 0.05")
+        with self.subTest("a visual AC with the visual step"):
+            (self.feature / "0_specs.md").write_text(visual)
+            self.set_task(flow={"config": {"visual": True}})
+            self.assertEqual(self.result("final"), ("final-checked", {"ok": True}))
+        with self.subTest("a plain AC without a planned test"):
+            (self.feature / "0_specs.md").write_text(specs("the page loads"))
+            kind, data = self.result("final")
+            self.assertEqual(kind, "blocked")
+            self.assertIn("AC-3", data["text"])
+        with self.subTest("a visual AC in a flow without the visual step"):
+            (self.feature / "0_specs.md").write_text(visual)
+            self.set_task(flow={"config": {}})
+            kind, data = self.result("final")
+            self.assertEqual(kind, "blocked")
+            self.assertIn("AC-3", data["text"])
 
     def test_title_keywords(self):
         for keyword in ("Closes #1", "fix: GH-2", "resolve o/r#3", "Fixes https://x/y"):

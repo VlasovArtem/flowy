@@ -638,7 +638,23 @@ def _op_pause(run, data):
     task["note"] = PAUSE_REASON
 
 
-OPS = {"pause": _op_pause, "task": _op_task, "stage": _op_stage, "phase": _op_phase, "need": _op_need, "answer": _op_answer,
+def _op_config(run, data):
+    """ADR 0061: replace the flow config of the coordinator while no task has a flow (a flow keeps its own copy)."""
+    config = data.get("config")
+    if not isinstance(config, dict):
+        _reject("config needs the flow config as an object")
+    try:
+        flowy_flow.check({"feature": "f", "task": "0", "attempt": 0, "step": "start", "open": []}, config)
+    except ValueError as exc:
+        _reject(f"config: {exc}")
+    for n, task in (run.state.get("tasks") or {}).items():
+        if isinstance(task, dict) and isinstance(task.get("flow"), dict):
+            run.outcome(False, f"task {n} has a flow; the config changes only while no task has one")
+            return
+    run.state.setdefault("coordinator", {})["config"] = config
+
+
+OPS = {"config": _op_config, "pause": _op_pause, "task": _op_task, "stage": _op_stage, "phase": _op_phase, "need": _op_need, "answer": _op_answer,
        "done": _op_done, "request-done": _op_request_done, "release": _op_release, "sync": _op_sync,
        "feature": _op_feature, "link": _op_link, "orchestrator": _op_orchestrator}
 

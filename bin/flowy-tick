@@ -46,7 +46,7 @@ import contextlib, fcntl, functools, hashlib, importlib.machinery, importlib.uti
 sys.dont_write_bytecode = True
 BIN = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))  # python3 -I does not add it
-import flowy_events, flowy_evidence, flowy_schedule, flowy_schedule_inputs, flowy_tick_report, flowy_tick_spec  # noqa: E402
+import flowy_design, flowy_events, flowy_evidence, flowy_schedule, flowy_schedule_inputs, flowy_tick_report, flowy_tick_spec  # noqa: E402
 from flowy_actions import ActionError, read_task_session, restart_view, tree_sessions, action_dir, alive, action_folders, launcher_alive, start_time, state_lock, write_atomic  # noqa: E402
 from flowy_events import one_line  # noqa: E402
 
@@ -753,8 +753,19 @@ def flow_config(fdir, plan):
         raise TickError(str(exc)) from None
     # a fix costs 5 actions plus its rechecks; each check beyond the first adds one run per round (fixes + 1 rounds)
     max_actions = MAX_ACTIONS + 6 * max(0, max_fixes - 3) + (len(checks) - 1) * (max_fixes + 1)
-    return {"timeout": FLOW_TIMEOUT, "max_actions": max_actions, "max_fixes": max_fixes, "level": level,
-            "checks": checks, "reviewers": reviewers}
+    try:
+        design = flowy_design.load(fdir.parent.parent)
+    except Exception as exc:
+        raise TickError(f"design: {exc}") from None
+    visual = flowy_design.enabled(design)
+    if visual:
+        # one visual run per commit: one more round of commits than fixes, plus the slack of the CI and final steps
+        max_actions += 2 * (max_fixes + 1) + 3
+    config = {"timeout": FLOW_TIMEOUT, "max_actions": max_actions, "max_fixes": max_fixes, "level": level,
+              "checks": checks, "reviewers": reviewers}
+    if visual:
+        config["visual"] = True
+    return config
 
 
 def dependencies(fdir, current, n):

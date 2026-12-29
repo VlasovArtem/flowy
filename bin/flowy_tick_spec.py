@@ -19,7 +19,7 @@ import flowy_tick_report
 
 HERE = pathlib.Path(__file__).resolve().parent
 BRIEFS = HERE.parent / "skills" / "flowy-task" / "tick"
-SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "generate", "check", "gate", "ship", "ci", "final")
+SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "ci", "final")
 AGENT_KINDS = ("tests", "implement", "fix", "review", "verify", "decider", "pr-fix")
 LOG_LINES = 60
 LOG_CHARS = 8000
@@ -404,6 +404,24 @@ def _inputs(task, action):
         if action.get("source") == "ci":
             parts.append(_fence("CI errors", task.event(action, "ci-failed").get("text", "")))
             parts.append("Report `unresolved` as an empty list.")
+        elif action.get("source") == "visual":
+            features = task.fdir.parent
+            lines = []
+            stored = (getattr(task, "flow", None) or task.record.get("flow") or {}).get("visual")
+            rows = stored.get("screens") if isinstance(stored, dict) else None
+            if not isinstance(rows, list):
+                rows = task.event(action, "visual-failed").get("screens") or []
+            over = [r for r in rows if isinstance(r, dict) and isinstance(r.get("max_score"), (int, float))
+                    and r.get("score", 0) > r["max_score"]]
+            for row in over or rows:
+                limit = row.get("max_score")
+                lines.append(f"{row.get('name')} diff={row.get('score', 0):.3f} "
+                             f"max_score={'none' if limit is None else format(limit, '.3f')} "
+                             f"side-by-side: {features / str(row.get('side_by_side'))} "
+                             f"diff: {features / str(row.get('diff'))}")
+            parts.append(_fence("Screens above max_score", "\n".join(lines)))
+            parts.append("Make the app match the reference images; do not change the reference. "
+                         "Report `unresolved` as an empty list.")
         elif "issues" in action:
             parts += _findings("Finding", action["issues"])
             parts.append(FIX_ISSUES)
@@ -465,6 +483,7 @@ def build_spec(fdir, n, action, flow, agterm=False):
     if kind not in SCRIPT_KINDS + AGENT_KINDS:
         raise ValueError(f"unknown action kind {kind}")
     task = _Task(fdir, n)
+    task.flow = flow if isinstance(flow, dict) else {}
     folder = task.dir / ".run" / "specs"
     path = folder / f"{action['id']}.json"
     if path.is_file():

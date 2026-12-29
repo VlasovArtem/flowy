@@ -455,7 +455,7 @@ class StageTest(Case):
         flow_py = load_module(BIN / "flowy_flow.py", "flowy_flow_for_view_test")
         table = {
             "implementation": ("branch", "tests", "red", "commit-tests", "implement", "commit"),
-            "validate": ("generate", "check", "gate", "ci", "fix"),
+            "validate": ("generate", "check", "gate", "visual", "ci", "fix"),
             "review": ("review", "verify", "decider"),
             "pr-review": ("ship", "final"),
             "pr-fixes": ("pr-fix",),

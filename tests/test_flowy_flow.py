@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
 import flowy_events
 from flowy_events import MAX_TEXT
+import flowy_flow
 from flowy_flow import decide, resume
 
 CASES = json.loads((ROOT / "tests/fixtures/flow/transitions.json").read_text())
@@ -638,6 +639,67 @@ class FlowTest(unittest.TestCase):
         passed = {"head": "a" * 40, "rerun_runs": ["123"]}
         task, actions = self.send(dict(ci, fixes=1), "ci0", "ci-passed", passed, "ci5")
         self.assertEqual((task["step"], task["fixes"], kinds(actions)), ("final", 1, ["final"]), task.get("reason"))
+
+    def test_visual_step_after_every_commit(self):
+        kinds = lambda actions: [a["kind"] for a in actions]
+        screen = {"name": "work", "score": 0.01, "max_score": 0.05,
+                  "side_by_side": "f/tasks/1/visual/r1/work/side-by-side.png",
+                  "diff": "f/tasks/1/visual/r1/work/diff.png"}
+        bad = dict(screen, score=0.12)
+        send = lambda task, aid, typ, data, eid: self.send(task, aid, typ, data, eid, visual=True)
+
+        def validated(task, eid):
+            """Both checks and the gate pass; the commit is the next action."""
+            for i, a in enumerate([a for a in task["open"] if a["kind"] == "check"]):
+                task, actions = send(task, a["id"], "checks-passed", {"result": "ok"}, f"{eid}c{i}")
+            self.assertEqual(kinds(actions), ["gate"], task.get("reason"))
+            task, actions = send(task, actions[0]["id"], "checks-passed", {"result": "GATE-OK"}, f"{eid}g")
+            self.assertEqual(kinds(actions), ["commit"], task.get("reason"))
+            return task, actions
+
+        start = {"feature": "f", "task": "1", "attempt": 1, "step": "commit", "count": 3, "fixes": 0,
+                 "open": [{"id": "c0", "kind": "commit", "status": "pending", "timeout": 9}]}
+        task, actions = send(start, "c0", "committed", {}, "e1")
+        self.assertEqual((kinds(actions), task["step"]), (["visual"], "visual"), task.get("reason"))
+        self.assertNotIn("round", task)
+        task, actions = send(task, actions[0]["id"], "visual-failed", {"screens": [bad], "round": 1}, "e2")
+        self.assertEqual(kinds(actions), ["fix"], task.get("reason"))
+        self.assertEqual((actions[0]["source"], actions[0]["failures"], task["fixes"]), ("visual", ["visual"], 1))
+        self.assertEqual(task["visual"], {"round": 1, "screens": [bad]})
+        self.assertNotIn("reviewed", task)
+        task, actions = send(task, actions[0]["id"], "fixed", {"unresolved": []}, "e3")
+        self.assertEqual(kinds(actions), ["check", "check"], task.get("reason"))
+        self.assertFalse(any(a.get("targeted") for a in actions))
+        task, actions = validated(task, "e4")
+        task, actions = send(task, actions[0]["id"], "committed", {}, "e5")
+        self.assertEqual(kinds(actions), ["visual"], task.get("reason"))
+        task, actions = send(task, actions[0]["id"], "visual-done", {"screens": [screen], "round": 2}, "e6")
+        self.assertEqual((kinds(actions), task["round"], task["fixes"]), (["review"], 1, 1), task.get("reason"))
+        self.assertEqual(task["visual"], {"round": 2, "screens": [screen]})
+        # a CI fix: checks, gate, commit, then the visual step, and only then the ship
+        ci = {"feature": "f", "task": "1", "attempt": 1, "step": "fix", "count": 3, "fixes": 1, "reviewed": True,
+              "open": [{"id": "f0", "kind": "fix", "status": "pending", "timeout": 9, "source": "ci",
+                        "failures": ["ci"]}]}
+        task, actions = send(ci, "f0", "fixed", {"unresolved": []}, "i1")
+        task, actions = validated(task, "i2")
+        task, actions = send(task, actions[0]["id"], "committed", {}, "i3")
+        self.assertEqual(kinds(actions), ["visual"], task.get("reason"))
+        task, actions = send(task, actions[0]["id"], "visual-done", {"screens": [screen], "round": 1}, "i4")
+        self.assertEqual(kinds(actions), ["ship"], task.get("reason"))
+        # a capture error is a step-failed of the flow: a decider, not a fix
+        waiting = {"feature": "f", "task": "1", "attempt": 1, "step": "visual", "count": 3, "fixes": 1,
+                   "open": [{"id": "v0", "kind": "visual", "status": "pending", "timeout": 9}]}
+        task, actions = send(waiting, "v0", "step-failed", {"text": "capture"}, "s1")
+        self.assertEqual(kinds(actions), ["decider"], task.get("reason"))
+        self.assertEqual((actions[0]["question"], task["fixes"]), ("step-failed", 1))
+        # the config key is checked
+        config = {"timeout": 9, "max_actions": 50, "checks": ["lint"], "reviewers": ["a"]}
+        flowy_flow.check(waiting, dict(config, visual=True))
+        with self.assertRaises(ValueError) as caught:
+            flowy_flow.check(waiting, dict(config, visual="yes"))
+        self.assertIn("config.visual", str(caught.exception))
+        with self.assertRaises(ValueError):
+            self.send(start, "c0", "committed", {}, "x1", visual="yes")
 
     def test_resume_refusals(self):
         flow, before, config = self.stopped()
