@@ -6,6 +6,7 @@
 - `planning.runner` is renamed to the top-level `engine`; the old key is still read with a warning on stderr.
 - The default test run and CI run every test file except the heaviest (`EXCLUDED_SLOW`, by total CPU); a scheduled `all-tests` CI job runs them all; slow files are sharded (ADR 0052).
 - A test file or shard over 90 s now fails tests/run-parallel and CI (BUDGET_OVERRIDES for exceptions); ADR 0052 supersedes 0036.
+- Prices for `gpt-5.5`, `gpt-6.3-astra` and `gpt-6.1-terra` are added to `pricing.json`, so their sessions show dollars and count in the budget check.
 
 ### Upgrade
 - Run `flowy workspace update <name>` for each workspace that sets `planning.runner`: it rewrites the key to `engine`.
