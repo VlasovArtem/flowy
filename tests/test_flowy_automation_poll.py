@@ -35,10 +35,10 @@ for page in json.load(open(sys.argv[1])): print(json.dumps(page))' "$FAKE_GH_FIX
 """
 
 FAKE_SPAWN = r"""#!/bin/bash
-# logs: args | FLOWY_WS | FLOWY_TASK_DIR | cwd | pid. FAKE_SPAWN_FAIL="gh-2 gh-5": those names exit 1 without a session.
+# logs: args | FLOWY_WS | FLOWY_TASK_DIR | cwd | pid | FLOWY_AUTOMATION_RUN. FAKE_SPAWN_FAIL="gh-2 gh-5": those names exit 1 without a session.
 name=; prev=
 for a in "$@"; do [[ $prev == --name ]] && name=$a; prev=$a; done
-echo "$* | ws=${FLOWY_WS:-} | dir=${FLOWY_TASK_DIR:-} | cwd=$PWD | pid=$$" >> "$FAKE_SPAWN_LOG"
+echo "$* | ws=${FLOWY_WS:-} | dir=${FLOWY_TASK_DIR:-} | cwd=$PWD | run=${FLOWY_AUTOMATION_RUN:-} | pid=$$" >> "$FAKE_SPAWN_LOG"
 for f in ${FAKE_SPAWN_FAIL:-}; do [[ $f == "$name" ]] && { echo "spawn failed" >&2; exit 1; }; done
 mkdir -p "$FLOWY_TASK_DIR/.run"
 echo "sess-$name" > "$FLOWY_TASK_DIR/.run/coordinator.session"
@@ -180,6 +180,19 @@ class ListTests(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse(self.gh_log.exists())
         self.assertEqual(self.spawn_calls(), [])
+
+
+@unittest.skipUnless(HAS_YQ, "yq is required")
+class PollTest(Base):
+    def test_spawn_sets_automation_run(self):
+        self.write_yaml()
+        self.set_pages([[issue(7)]])
+        r = self.poll(FAKE_SPAWN_SLEEP="1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = self.spawn_calls()
+        self.assertEqual(len(calls), 1)
+        run_dir = (self.runs_dir / "7").resolve()
+        self.assertIn(f"run={run_dir} |", calls[0])
 
 
 @unittest.skipUnless(HAS_YQ, "yq is required")

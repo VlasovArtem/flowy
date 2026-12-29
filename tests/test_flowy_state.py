@@ -729,6 +729,31 @@ class FeaturePrStateTest(feature_pr.FeaturePrFixture, unittest.TestCase):
         self.assert_released()
 
 
+class OriginTest(unittest.TestCase):
+    # the poll-marker test of `init --origin automation`; helpers reused as in InitOriginTests
+    setUp = StateTest.setUp
+    st = StateTest.st
+    state = StateTest.state
+    init = StateTest.init
+
+    def marker_env(self):
+        run = self.dir / "automation" / "runs" / "7"
+        run.mkdir(parents=True, exist_ok=True)
+        return {"FLOWY_AUTOMATION_RUN": str(run)}
+
+    def test_origin_needs_poll_marker(self):
+        elsewhere = self.dir / "elsewhere"
+        elsewhere.mkdir()
+        missing = self.dir / "automation" / "runs" / "9"
+        for env in ({"FLOWY_AUTOMATION_RUN": None},
+                    {"FLOWY_AUTOMATION_RUN": str(elsewhere)},
+                    {"FLOWY_AUTOMATION_RUN": str(missing)}):
+            r = self.st("init", "--title", "Demo", "--origin", "automation", env=env)
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertIn("FLOWY_AUTOMATION_RUN", r.stderr)
+            self.assertFalse((self.dir / "state.json").exists())
+
+
 class InitOriginTests(unittest.TestCase):
     # reuse StateTest's helpers without inheriting (and rerunning) its tests
     setUp = StateTest.setUp
@@ -736,8 +761,13 @@ class InitOriginTests(unittest.TestCase):
     state = StateTest.state
     init = StateTest.init
 
+    def marker_env(self):
+        run = self.dir / "automation" / "runs" / "7"
+        run.mkdir(parents=True, exist_ok=True)
+        return {"FLOWY_AUTOMATION_RUN": str(run)}
+
     def test_origin_persisted(self):
-        r = self.st("init", "--title", "Demo", "--origin", "automation")
+        r = self.st("init", "--title", "Demo", "--origin", "automation", env=self.marker_env())
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.state()["origin"], "automation")
 
@@ -772,7 +802,7 @@ class InitOriginTests(unittest.TestCase):
         self.assertFalse((self.dir / "state.json").exists())
 
     def test_origin_kept_on_resume_init(self):
-        r = self.st("init", "--title", "Demo", "--origin", "automation")
+        r = self.st("init", "--title", "Demo", "--origin", "automation", env=self.marker_env())
         self.assertEqual(r.returncode, 0, r.stderr)
         r = self.st("init", "--budget", "5")
         self.assertEqual(r.returncode, 0, r.stderr)
