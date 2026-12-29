@@ -791,6 +791,39 @@ class EngineRefusalTest(Rig):
         self.assertTrue((self.fdir / "coordinator.lock").exists(), r.stderr)
 
 
+class ClaimNextApprovalTest(Rig):
+    def claim(self):
+        module = script()
+        out, err, code = io.StringIO(), io.StringIO(), 0
+        with mock.patch.object(sys, "argv", ["flowy-state", str(self.fdir), "claim-next"]), \
+                mock.patch.object(module.flowy_schedule_inputs, "runner", return_value="tick"), \
+                mock.patch.object(module.flowy_schedule_inputs, "cap", return_value=2), \
+                mock.patch.dict(os.environ, {"FLOWY_NOTIFY": "off", "PATH": os.environ.get("PATH", "")}, clear=True), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                module.main()
+            except SystemExit as e:
+                code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_claim_refused_without_approval(self):
+        state = make_state(engine=None, approval_required=True, needs=[], requests=[],
+                           tasks={"1": {"stage": "todo", "title": "one"}})
+        state.pop("coordinator")
+        self.save(state)
+        before = self.bytes()
+        code, out, err = self.claim()
+        self.assertEqual(code, 1, err)
+        self.assertIn("approval", err)
+        self.assertEqual(out.strip(), "")
+        self.assertEqual(self.bytes(), before)
+        state["plan_approval"] = {"need": "approve-plan", "answer": "reviewed r.json", "ts": TS}
+        self.save(state)
+        code, out, err = self.claim()
+        self.assertEqual(code, 0, err)
+        self.assertEqual([p["task"] for p in json.loads(out)], [1])
+
+
 class RealScriptsTest(Rig):
     """The real flowy-state starts the real flowy-coordinator, which saves the state and writes the outcome."""
 
