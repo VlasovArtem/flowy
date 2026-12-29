@@ -519,8 +519,8 @@ def command(name):
     return f"<command-name>{name}</command-name>\n<command-message>{name[1:]}</command-message>\n<command-args></command-args>"
 
 
-class BindTest(unittest.TestCase):
-    """The `record` hook for a session that links itself with a FLOWY-BIND line."""
+class _BindCase(unittest.TestCase):
+    """Helpers for tests of the `record` hook on a session that links itself with a FLOWY-BIND line."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -537,8 +537,11 @@ class BindTest(unittest.TestCase):
         self.clock += 1
         return f"2026-12-01T10:{self.clock // 60:02d}:{self.clock % 60:02d}.000Z"
 
-    def user(self, content, **extra):
-        return {"type": "user", "timestamp": self.stamp(), "message": {"role": "user", "content": content}, **extra}
+    def user(self, content, ts=None, **extra):
+        rec = {"type": "user", "timestamp": ts or self.stamp(), "message": {"role": "user", "content": content}, **extra}
+        if ts == "":
+            del rec["timestamp"]
+        return rec
 
     def prompt(self, text, **extra):
         return self.user(text, **extra)
@@ -548,17 +551,24 @@ class BindTest(unittest.TestCase):
                 "attachment": {"type": "queued_command", "commandMode": mode, "origin": {"kind": origin}, "prompt": text},
                 **extra}
 
-    def req(self, rid, input_tokens, model="claude-sonnet-5-5"):
-        return {"type": "assistant", "timestamp": self.stamp(), "requestId": f"r{rid}",
-                "message": {"id": f"m{rid}", "model": model, "usage": {"input_tokens": input_tokens, "output_tokens": 0}}}
+    def req(self, rid, input_tokens, model="claude-sonnet-5-5", tools=(), content=None, ts=None, usage=None):
+        """An assistant record; `ts=""` leaves the timestamp out; `tools` become tool_use blocks in the content."""
+        msg = {"id": f"m{rid}", "model": model, "usage": usage or {"input_tokens": input_tokens, "output_tokens": 0}}
+        if tools or content is not None:
+            msg["content"] = (content or []) + [{"type": "tool_use", "id": f"u{rid}{n}", "name": t, "input": {"secret": "x"}}
+                                                for n, t in enumerate(tools)]
+        rec = {"type": "assistant", "timestamp": ts or self.stamp(), "requestId": f"r{rid}", "message": msg}
+        if ts == "":
+            del rec["timestamp"]
+        return rec
 
-    def bind(self, d, step="orchestrator"):
-        return self.user([{"type": "tool_result", "tool_use_id": "t", "content": f"FLOWY-BIND={d} step={step}"}])
+    def bind(self, d, step="orchestrator", ts=None):
+        return self.user([{"type": "tool_result", "tool_use_id": "t", "content": f"FLOWY-BIND={d} step={step}"}], ts=ts)
 
     def summary(self):
         return self.user("This session is being continued from a previous conversation.", isCompactSummary=True)
 
-    def record(self, records, sub=(), env=None):
+    def record(self, records, sub=(), env=None, sub_records=None):
         """Write the transcript (dicts, or raw lines) and run the hook on it."""
         def line(r):
             return (r if isinstance(r, str) else json.dumps(r)) + "\n"
@@ -567,6 +577,10 @@ class BindTest(unittest.TestCase):
         if sub:
             first = next(r["timestamp"] for r in records if isinstance(r, dict) and "timestamp" in r)
             write(self.root, f"t{self.runs}/subagents/x.jsonl", "".join(line({**r, "timestamp": first}) for r in sub))
+        for name, (recs, meta) in (sub_records or {}).items():
+            write(self.root, f"t{self.runs}/subagents/{name}.jsonl", "".join(line(r) for r in recs))
+            if meta is not None:
+                write(self.root, f"t{self.runs}/subagents/{name}.meta.json", json.dumps(meta))
         payload = json.dumps({"session_id": "s1", "transcript_path": str(path), "cwd": str(self.root),
                               "hook_event_name": "Stop"})
         clean = {k: v for k, v in os.environ.items() if k not in ("FLOWY_TASK_DIR", "FLOWY_STEP", "FLOWY_SPAWN")}
@@ -585,6 +599,13 @@ class BindTest(unittest.TestCase):
 
     def tokens(self, d=None):
         return sum(m["input"] for m in self.snapshot(d)["models"].values())
+
+    def files(self, d=None):
+        return sorted(p.name for p in ((d or self.a) / "cost").glob("*"))
+
+
+class BindTest(_BindCase):
+    """The `record` hook for a session that links itself with a FLOWY-BIND line."""
 
     def test_bind_clean_session_counts_from_first_request(self):
         start = self.prompt(SLASH_FEATURE)
@@ -717,6 +738,232 @@ class BindTest(unittest.TestCase):
         bad.append('{"type": "user", "usage": "\u044f'.encode()[:-1])
         self.record([start, before, *bad, self.bind(self.a), self.req(2, 400)])
         self.assertEqual(self.tokens(), 500)
+
+
+STEPS = ("specs", "plan", "decompose", "orchestrator")
+TOKEN_FIELDS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
+
+
+class PhaseTest(_BindCase):
+    """`record` writes one snapshot per phase step and a row per request (feature 794)."""
+
+    def phase(self, step, d=None):
+        return json.loads(((d or self.a) / "cost" / f"s1.{step}.json").read_text())
+
+    def phase_inputs(self, d=None):
+        return {s: sum(m["input"] for m in self.phase(s, d)["models"].values())
+                for s in STEPS if (self.a / "cost" / f"s1.{s}.json").exists()}
+
+    def rows(self, d=None):
+        path = (d or self.a) / "cost" / "s1.requests.jsonl"
+        self.assertTrue(path.exists(), "no request rows file")
+        text = path.read_text()
+        return [json.loads(line) for line in text.splitlines()]
+
+    def four_steps(self, sub_records=None, sub=()):
+        recs = [self.prompt(SLASH_FEATURE), self.bind(self.a, "specs"), self.req(1, 100),
+                self.bind(self.a, "plan"), self.req(2, 200), self.bind(self.a, "decompose"), self.req(3, 400),
+                self.bind(self.a, "orchestrator"), self.req(4, 800)]
+        return recs
+
+    def test_phase_snapshot_per_step(self):
+        self.record(self.four_steps())
+        self.assertEqual(self.files(), ["s1.decompose.json", "s1.orchestrator.json", "s1.plan.json",
+                                        "s1.requests.jsonl", "s1.specs.json"])
+        self.assertEqual(self.phase_inputs(), {"specs": 100, "plan": 200, "decompose": 400, "orchestrator": 800})
+        for step in STEPS:
+            snap = self.phase(step)
+            for key in ("session_id", "step", "models", "usd", "updated", "subagent_transcripts"):
+                self.assertIn(key, snap, step)
+            self.assertEqual((snap["session_id"], snap["step"]), ("s1", step))
+        md = (self.a / "cost.md").read_text()
+        table = section(md, "| Step")
+        for step in STEPS:
+            self.assertEqual(sum(1 for line in table if line.startswith(f"| {step} |")), 1, step)
+        total = fc.summarize(self.a)["total"]
+        self.assertGreater(total, 0)
+        self.assertIn(f"tasks {fc.USD}0.00 + orchestrator {fc.USD}{total:.2f}", md)
+
+    def test_phase_request_by_timestamp(self):
+        t = lambda n: f"2026-12-01T11:00:{n:02d}.000Z"  # noqa: E731
+        base = [self.prompt(SLASH_FEATURE, ts=t(0)), self.bind(self.a, "specs", ts=t(1)), self.req(1, 100, ts=t(2))]
+        with self.subTest("request at exactly the bind time"):
+            self.fresh()
+            self.record([*base, self.bind(self.a, "plan", ts=t(10)), self.req(2, 200, ts=t(10)),
+                         self.bind(self.a, "decompose", ts=t(20)), self.req(3, 400, ts=t(21))])
+            self.assertEqual(self.phase_inputs(), {"specs": 100, "plan": 200, "decompose": 400})
+        with self.subTest("request without timestamp"):
+            self.fresh()
+            self.record([*base, self.bind(self.a, "plan", ts=t(10)), self.req(2, 200, ts=t(11)),
+                         self.req(3, 400, ts=""), self.bind(self.a, "decompose", ts=t(20)), self.req(4, 800, ts=t(21))])
+            self.assertEqual(self.phase_inputs(), {"specs": 100, "plan": 600, "decompose": 800})
+        with self.subTest("subagent request between binds"):
+            self.fresh()
+            self.record([*base, self.bind(self.a, "plan", ts=t(10)), self.req(2, 200, ts=t(11)),
+                         self.bind(self.a, "decompose", ts=t(20)), self.req(3, 400, ts=t(21))],
+                        sub_records={"agent-1": ([self.req(9, 1000, ts=t(15))], None)})
+            self.assertEqual(self.phase_inputs(), {"specs": 100, "plan": 1200, "decompose": 400})
+
+    def test_phase_sums_equal_single_snapshot(self):
+        long_usage = {"input_tokens": 50000, "output_tokens": 2000, "cache_read_input_tokens": 40000,
+                      "cache_creation": {"ephemeral_5m_input_tokens": 10000, "ephemeral_1h_input_tokens": 10000}}
+
+        def records(step_of):
+            return [self.prompt(SLASH_FEATURE), self.bind(self.a, step_of(0)), self.req(1, 100),
+                    self.bind(self.a, step_of(1)), self.req(2, 200), self.req(5, 0, model="claude-haiku-5-5", usage=long_usage),
+                    self.bind(self.a, step_of(2)), self.req(3, 400), self.bind(self.a, step_of(3)), self.req(4, 800)]
+        subs = lambda: {"agent-1": ([self.req(9, 1000, ts="2026-12-01T10:00:05.000Z")], None)}  # noqa: E731
+        self.record(records(lambda i: "orchestrator"), sub_records=subs())
+        self.assertEqual(self.files(), ["s1.json", "s1.requests.jsonl"])
+        single = self.snapshot()
+        single_total = fc.summarize(self.a)["total"]
+        self.fresh()
+        for f in (self.a / "cost").glob("*"):
+            f.unlink()
+        self.record(records(lambda i: STEPS[i]), sub_records=subs())
+        self.assertNotIn("s1.json", self.files())
+        phases = [self.phase(s) for s in STEPS]
+        self.assertEqual(set().union(*(p["models"] for p in phases)), set(single["models"]))
+        for model, want in single["models"].items():
+            got = [p["models"][model] for p in phases if model in p["models"]]
+            for field in (*TOKEN_FIELDS, "messages"):
+                self.assertEqual(sum(g[field] for g in got), want[field], (model, field))
+            self.assertEqual(sum(g.get("long_context", {}).get("input", 0) for g in got),
+                             want.get("long_context", {}).get("input", 0), model)
+            self.assertAlmostEqual(sum(g["usd"] for g in got), want["usd"], delta=1e-4)
+        self.assertIn("long_context", single["models"]["claude-haiku-5-5"])
+        self.assertAlmostEqual(sum(p["usd"] for p in phases), single["usd"], delta=1e-4)
+        self.assertAlmostEqual(fc.summarize(self.a)["total"], single_total, delta=1e-4)
+
+    def test_phase_pre_bind_unknown_and_malformed(self):
+        with self.subTest("clean session: before the first bind counts in its step"):
+            self.fresh()
+            self.record([self.prompt(SLASH_FEATURE), self.req(1, 100), self.bind(self.a, "specs"), self.req(2, 200),
+                         self.bind(self.a, "plan"), self.req(3, 400)])
+            self.assertEqual(self.phase_inputs(), {"specs": 300, "plan": 400})
+            self.assertNotIn("before_bind", self.phase("specs"))
+        with self.subTest("not clean: before_bind only on the earliest step"):
+            self.fresh()
+            self.record([self.prompt("hi"), self.req(1, 1000), self.bind(self.a, "specs"), self.req(2, 200),
+                         self.bind(self.a, "plan"), self.req(3, 400)])
+            self.assertEqual(self.phase_inputs(), {"specs": 200, "plan": 400})
+            self.assertEqual(self.phase("specs")["before_bind"]["requests"], 1)
+            self.assertNotIn("before_bind", self.phase("plan"))
+        with self.subTest("unknown step is ignored"):
+            self.fresh()
+            self.record([self.prompt(SLASH_FEATURE), self.bind(self.a, "plan"), self.req(1, 100),
+                         self.bind(self.a, "review"), self.req(2, 200), self.bind(self.a, "decompose"), self.req(3, 400)])
+            self.assertEqual(self.phase_inputs(), {"plan": 300, "decompose": 400})
+        with self.subTest("only unknown steps keep one file"):
+            self.fresh()
+            self.record([self.prompt(SLASH_FEATURE), self.bind(self.a, "review"), self.req(1, 100),
+                         self.bind(self.a, "other"), self.req(2, 200)])
+            self.assertEqual(self.files(), ["s1.json", "s1.requests.jsonl"])
+            self.assertEqual(self.snapshot()["step"], "other")
+            self.assertEqual(self.tokens(), 300)
+        with self.subTest("malformed lines are skipped"):
+            self.fresh()
+            garbled = self.user([{"type": "tool_result", "tool_use_id": "t", "content": "FLOWY-BIND= step="}])
+            self.record([self.prompt(SLASH_FEATURE), self.bind(self.a, "specs"), self.req(1, 100), '{"type": "assistant", "usage": ',
+                         garbled, self.bind(self.a, "plan"), self.req(2, 200)])
+            self.assertEqual(self.phase_inputs(), {"specs": 100, "plan": 200})
+        with self.subTest("bind to another feature restarts counting"):
+            self.fresh()
+            for f in (self.a / "cost").glob("*"):
+                f.unlink()
+            self.record([self.prompt(SLASH_FEATURE), self.bind(self.b, "specs"), self.req(1, 100),
+                         self.bind(self.b, "plan"), self.req(2, 200), self.bind(self.a, "specs"), self.req(3, 400),
+                         self.bind(self.a, "plan"), self.req(4, 800)])
+            self.assertEqual(self.phase_inputs(), {"specs": 400, "plan": 800})
+            self.assertFalse((self.b / "cost").exists() and any((self.b / "cost").glob("s1.*.json")))
+
+    def test_phase_single_step_keeps_one_file(self):
+        with self.subTest("one distinct step removes stale phase files"):
+            self.fresh()
+            cost = self.a / "cost"
+            cost.mkdir(exist_ok=True)
+            for step in ("plan", "planning"):
+                (cost / f"s1.{step}.json").write_text(json.dumps({"session_id": "s1", "step": step, "models": {}, "usd": 0}))
+            self.record([self.prompt(SLASH_FEATURE), self.bind(self.a), self.req(1, 100), self.bind(self.a), self.req(2, 200)])
+            self.assertEqual(self.files(), ["s1.json", "s1.requests.jsonl"])
+            self.assertEqual(self.tokens(), 300)
+        with self.subTest("task session is never split"):
+            self.fresh()
+            self.a.joinpath("cost", "s1.json").unlink(missing_ok=True)
+            (self.a / "cost" / "s1.specs.json").write_text(json.dumps({"session_id": "s1", "step": "specs", "models": {}, "usd": 0}))
+            self.record([self.prompt("hi"), self.bind(self.b, "specs"), self.req(1, 100), self.bind(self.b, "plan"), self.req(2, 200)],
+                        env={"FLOWY_TASK_DIR": str(self.a), "FLOWY_STEP": "implement"})
+            self.assertEqual(self.files(), ["s1.json", "s1.requests.jsonl"])
+            self.assertEqual(self.snapshot()["step"], "implement")
+            self.assertEqual(self.tokens(), 300)
+
+    def test_phase_return_rerun_and_stale(self):
+        def contents():
+            out = {}
+            for name in self.files():
+                if name.endswith(".json"):
+                    snap = json.loads((self.a / "cost" / name).read_text())
+                    snap.pop("updated")
+                    out[name] = snap
+                else:
+                    out[name] = (self.a / "cost" / name).read_text()
+            return out
+        records = [self.prompt(SLASH_FEATURE), self.bind(self.a, "specs"), self.req(1, 100), self.bind(self.a, "plan"),
+                   self.req(2, 200), self.bind(self.a, "specs"), self.req(3, 400)]
+        self.record(records)
+        self.assertEqual(self.phase_inputs(), {"specs": 500, "plan": 200})
+        first = contents()
+        self.record(records)
+        self.assertEqual(contents(), first)
+        resumed = [*records, self.bind(self.a, "specs")]
+        self.record(resumed)
+        self.assertEqual(contents(), first)
+        with self.subTest("a step without requests loses its file"):
+            full = [self.prompt(SLASH_FEATURE), self.bind(self.a, "specs"), self.req(1, 100), self.bind(self.a, "plan"),
+                    self.req(2, 200), self.bind(self.a, "decompose"), self.req(3, 400)]
+            self.record(full)
+            self.assertEqual(self.phase_inputs(), {"specs": 100, "plan": 200, "decompose": 400})
+            self.record(full[:-1])
+            self.assertEqual(self.phase_inputs(), {"specs": 100, "plan": 200})
+            self.assertFalse((self.a / "cost" / "s1.decompose.json").exists())
+
+    def test_request_rows(self):
+        first = self.req(7, 50, tools=("Bash",), usage={"input_tokens": 50, "output_tokens": 5, "cache_read_input_tokens": 7,
+                                                        "cache_creation": {"ephemeral_5m_input_tokens": 3,
+                                                                           "ephemeral_1h_input_tokens": 4}})
+        second = {**first, "timestamp": self.stamp(), "message": {**first["message"], "content": [
+            {"type": "tool_use", "id": "u72", "name": "Read", "input": {"file_path": "/secret"}}]}}
+        records = [self.prompt(SLASH_FEATURE), self.bind(self.a, "specs"), self.req(1, 100), self.bind(self.a, "plan"),
+                   first, second, self.bind(self.a, "decompose"), self.req(3, 400, content=[{"type": "text", "text": "PROMPTTEXT"}]),
+                   self.bind(self.a, "orchestrator"), self.req(4, 800), self.req(6, 9, model="gpt-9")]
+        late = "2026-12-01T10:59:00.000Z"
+        self.record(records, sub_records={"agent-1": ([self.req(8, 1000, ts=late)], {"agentType": "implementer"}),
+                                          "agent-2": ([self.req(10, 2000, ts=late)], None)})
+        rows = self.rows()
+        self.assertEqual(len(rows), 8)
+        keys = ["ts", "phase", "model", "input", "output", "cache_read", "cache_write", "usd", "agent", "tools"]
+        for row in rows:
+            self.assertEqual(sorted(row), sorted(keys))
+        dup = [r for r in rows if r["input"] == 50]
+        self.assertEqual(len(dup), 1)
+        self.assertEqual((dup[0]["tools"], dup[0]["cache_write"], dup[0]["phase"]), (["Bash", "Read"], 7, "plan"))
+        self.assertEqual({r["agent"] for r in rows}, {"main", "implementer", "unknown"})
+        self.assertEqual({r["agent"] for r in rows if r["input"] == 1000}, {"implementer"})
+        self.assertEqual({r["agent"] for r in rows if r["input"] == 2000}, {"unknown"})
+        self.assertIsNone(next(r for r in rows if r["model"] == "gpt-9")["usd"])
+        text = (self.a / "cost" / "s1.requests.jsonl").read_text()
+        for secret in ("PROMPTTEXT", "/secret", "file_path"):
+            self.assertNotIn(secret, text)
+        for step in STEPS:
+            snap = self.phase(step)
+            for model, t in snap["models"].items():
+                mine = [r for r in rows if r["phase"] == step and r["model"] == model]
+                self.assertEqual(len(mine), t["messages"], (step, model))
+                for src, dst in (("input", "input"), ("output", "output"), ("cache_read", "cache_read")):
+                    self.assertEqual(sum(r[src] for r in mine), t[dst], (step, model, src))
+                self.assertEqual(sum(r["cache_write"] for r in mine), t["cache_write_5m"] + t["cache_write_1h"])
+                self.assertAlmostEqual(sum(r["usd"] or 0 for r in mine), t["usd"] or 0, delta=1e-4)
+        self.assertEqual(len(fcr.load_snapshots(self.a)), 4)
 
 
 class FindingsVerdictTest(unittest.TestCase):
