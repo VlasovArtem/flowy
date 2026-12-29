@@ -707,13 +707,9 @@ def _stamp(epoch):
     return t.strftime("%Y-%m-%dT%H:%M:%S.") + f"{t.microsecond // 1000:03d}Z"
 
 
-def split_cost(paths, boundary, skip=0, until=None):
-    """(usd before, usd after) `boundary` (epoch seconds, UTC) of the requests the recorder counts for a session
-    snapshot: `paths` are the parent and subagent transcripts, `skip` the requests the snapshot left out before its
-    bind line (its `before_bind.requests`), `until` an epoch upper bound (the snapshot's own time). Priced with the
-    recorder's scan and price. None without a priced request."""
-    rec = _recorder()
-    pricing = rec.load_pricing()
+def since_after(paths, skip):
+    """(ok, since): the stamp of the first request the recorder counts after it skipped `skip` deduplicated
+    requests (by stamp order); `since` None for no skip; `ok` False when `skip` covers every request."""
     paths = [str(p) for p in ([paths] if isinstance(paths, (str, os.PathLike)) else paths)]
     stamps, seen = [], set()
     for path in paths:
@@ -722,6 +718,8 @@ def split_cost(paths, boundary, skip=0, until=None):
         except OSError:
             continue
         for r in records:
+            if not isinstance(r, dict):
+                continue
             msg = r.get("message")
             u = msg.get("usage") if isinstance(msg, dict) else None
             if not u or not msg.get("model") or msg.get("model") == "<synthetic>":
@@ -730,13 +728,27 @@ def split_cost(paths, boundary, skip=0, until=None):
             if msg.get("id") and key in seen:
                 continue
             seen.add(key)
-            stamps.append(r.get("timestamp") or "")
+            ts = r.get("timestamp")
+            stamps.append(ts if isinstance(ts, str) else "")  # a malformed stamp counts as a missing one
     stamps.sort()
-    since = None
-    if skip:
-        if skip >= len(stamps):
-            return None
-        since = stamps[skip]
+    if not skip:
+        return True, None
+    if skip >= len(stamps):
+        return False, None
+    return True, stamps[skip]
+
+
+def split_cost(paths, boundary, skip=0, until=None):
+    """(usd before, usd after) `boundary` (epoch seconds, UTC) of the requests the recorder counts for a session
+    snapshot: `paths` are the parent and subagent transcripts, `skip` the requests the snapshot left out before its
+    bind line (its `before_bind.requests`), `until` an epoch upper bound (the snapshot's own time). Priced with the
+    recorder's scan and price. None without a priced request."""
+    rec = _recorder()
+    pricing = rec.load_pricing()
+    paths = [str(p) for p in ([paths] if isinstance(paths, (str, os.PathLike)) else paths)]
+    ok, since = since_after(paths, skip)
+    if not ok:
+        return None
     cut = _stamp(boundary)
     end = _stamp(until) if until is not None else None
     first = rec.scan(paths, since, pricing, until=cut)

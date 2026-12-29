@@ -1017,6 +1017,174 @@ class PhaseTest(_BindCase):
         self.assertEqual(self.files(), ["s1.plan.json", "s1.requests.jsonl", "s1.specs.json"])
 
 
+class BackfillTest(_BindCase):
+    """`flowy-cost.py backfill` splits an old orchestrator snapshot at the first task event (feature 794)."""
+
+    CUT = "2026-12-01T10:00:10+00:00"
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.root / "home"
+        self.proj = self.home / ".claude" / "projects" / "p"
+        self.proj.mkdir(parents=True)
+
+    def t(self, n):
+        return f"2026-12-01T10:00:{n:02d}.000Z"
+
+    def make(self, sid="s1", sub=True):
+        """Record a genuine single-step session: 1 request before the bind, 2 before the cut, 3 + a subagent after."""
+        recs = [self.prompt("look at the plan", ts=self.t(0)), self.req(0, 100, ts=self.t(1)),
+                self.bind(self.a, ts=self.t(2)), self.req(1, 10, ts=self.t(3)), self.req(2, 20, ts=self.t(4)),
+                self.req(3, 40, ts=self.t(11)), self.req(4, 80, ts=self.t(12)), self.req(5, 160, ts=self.t(13))]
+        path = self.proj / f"{sid}.jsonl"
+        path.write_text("".join(json.dumps(r) + "\n" for r in recs))
+        if sub:
+            write(self.proj, f"{sid}/subagents/x.jsonl", json.dumps(self.req(6, 320, ts=self.t(14))) + "\n")
+        payload = json.dumps({"session_id": sid, "transcript_path": str(path), "cwd": str(self.root),
+                              "hook_event_name": "Stop"})
+        clean = {k: v for k, v in os.environ.items() if k not in ("FLOWY_TASK_DIR", "FLOWY_STEP", "FLOWY_SPAWN")}
+        with mock.patch.dict(os.environ, {**clean, "HOME": str(self.home)}, clear=True), \
+                mock.patch.object(sys, "stdin", io.StringIO(payload)):
+            fc.record()
+
+    def event(self, ts=None):
+        write(self.a, "events.jsonl", json.dumps({"ts": ts or self.CUT, "type": "x"}) + "\n")
+
+    def cost(self, name):
+        return self.a / "cost" / name
+
+    def load(self, name):
+        return json.loads(self.cost(name).read_text())
+
+    def blobs(self):
+        return {p.name: p.read_bytes() for p in sorted((self.a / "cost").glob("*"))}
+
+    def inputs(self, snap):
+        return sum(m["input"] for m in snap["models"].values())
+
+    def test_backfill_total_usd_must_match(self):
+        self.make()
+        self.event()
+        old = self.load("s1.json")
+        old["usd"] = round(old["usd"] + 0.0002, 4)
+        self.cost("s1.json").write_text(json.dumps(old))
+        self.assertEqual(fc.backfill(self.a, home=self.home), [("s1", "sum differs")])
+
+    def test_backfill_numeric_timestamp_does_not_abort_other_sessions(self):
+        self.make()
+        self.make("s2", sub=False)
+        self.event()
+        with open(self.proj / "s1.jsonl", "a") as f:
+            f.write(json.dumps({**self.req(9, 5), "timestamp": 12345}) + "\n")
+        got = dict(fc.backfill(self.a, home=self.home))
+        self.assertEqual(got["s2"], "split")
+        self.assertIn("s1", got)
+
+    def test_backfill_recovers_interrupted_commit(self):
+        self.make()
+        self.event()
+        self.cost("s1.json").replace(self.cost("s1.json.bak"))
+        self.cost("s1.planning.json").write_text("{}")
+        self.assertEqual(fc.backfill(self.a, home=self.home), [("s1", "split")])
+        self.assertFalse(self.cost("s1.json.bak").exists())
+        self.assertEqual(self.inputs(self.load("s1.planning.json")), 30)
+
+    def test_backfill_splits_at_first_event(self):
+        self.make()
+        self.event()
+        old = self.load("s1.json")
+        old.update({"startup": {"tokens": 5}, "spawn": "x"})
+        self.cost("s1.json").write_text(json.dumps(old))
+        total = fc.summarize(self.a)["total"]
+        got = fc.backfill(self.a, home=self.home)
+        self.assertEqual(got, [("s1", "split")])
+        self.assertFalse(self.cost("s1.json").exists())
+        planning, run = self.load("s1.planning.json"), self.load("s1.orchestrator.json")
+        self.assertEqual((planning["step"], run["step"]), ("planning", "orchestrator"))
+        self.assertEqual(self.inputs(planning), 30)
+        self.assertEqual(self.inputs(run), 600)
+        self.assertEqual(sum(m["messages"] for m in planning["models"].values()), 2)
+        self.assertEqual(sum(m["messages"] for m in run["models"].values()), 4)
+        for model, m in old["models"].items():
+            for key in (*fc.FIELDS, "messages"):
+                self.assertEqual(planning["models"].get(model, {}).get(key, 0) + run["models"].get(model, {}).get(key, 0),
+                                 m[key], key)
+        self.assertAlmostEqual(planning["usd"] + run["usd"], old["usd"], delta=1e-4)
+        for snap in (planning, run):
+            self.assertEqual(snap["spawn"], "x")
+            self.assertEqual(snap["session_id"], "s1")
+        self.assertEqual(planning["startup"], {"tokens": 5})
+        self.assertEqual(planning["before_bind"], old["before_bind"])
+        self.assertNotIn("startup", run)
+        self.assertNotIn("before_bind", run)
+        self.assertAlmostEqual(fc.summarize(self.a)["total"], total, delta=1e-4)
+        rows = [json.loads(line) for line in self.cost("s1.requests.jsonl").read_text().splitlines()]
+        self.assertEqual([r["phase"] for r in rows].count("planning"), 2)
+        self.assertEqual([r["phase"] for r in rows].count("orchestrator"), 4)
+        self.assertTrue(all(r["phase"] == "planning" for r in rows if r["ts"] < "2026-12-01T10:00:10"))
+        before = self.blobs()
+        self.assertEqual(fc.backfill(self.a, home=self.home), [("s1", "phase files")])
+        self.assertEqual(self.blobs(), before)
+
+    def test_backfill_first_task_start_without_events(self):
+        self.make()
+        write(self.a, "state.json", json.dumps({"tasks": {"1": {"run": {"started": self.CUT}}}}))
+        self.assertEqual(fc.backfill(self.a, home=self.home), [("s1", "split")])
+        self.assertEqual(self.inputs(self.load("s1.planning.json")), 30)
+        self.assertEqual(self.inputs(self.load("s1.orchestrator.json")), 600)
+        self.assertFalse(self.cost("s1.json").exists())
+
+    def test_backfill_skips_with_reason(self):
+        with self.subTest("no transcript"):
+            self.make()
+            self.event()
+            (self.proj / "s1.jsonl").unlink()
+            before = self.blobs()
+            self.assertEqual(fc.backfill(self.a, home=self.home), [("s1", "no transcript")])
+            self.assertEqual(self.blobs(), before)
+        with self.subTest("no split point"):
+            self.make()
+            (self.a / "events.jsonl").unlink()
+            before = self.blobs()
+            self.assertEqual(fc.backfill(self.a, home=self.home), [("s1", "no split point")])
+            self.assertEqual(self.blobs(), before)
+        with self.subTest("phase files"):
+            self.event()
+            write(self.a, "cost/s1.plan.json", json.dumps({"session_id": "s1", "step": "plan", "models": {}}))
+            before = self.blobs()
+            self.assertEqual(fc.backfill(self.a, home=self.home), [("s1", "phase files")])
+            self.assertEqual(self.blobs(), before)
+            self.cost("s1.plan.json").unlink()
+        with self.subTest("sum differs"):
+            old = self.load("s1.json")
+            for m in old["models"].values():
+                m["input"] += 7
+            self.cost("s1.json").write_text(json.dumps(old))
+            before = self.blobs()
+            self.assertEqual(fc.backfill(self.a, home=self.home), [("s1", "sum differs")])
+            self.assertEqual(self.blobs(), before)
+        with self.subTest("other snapshots untouched and not listed"):
+            for name in ("s2.json", "s3.json"):
+                write(self.a, f"cost/{name}", json.dumps({"session_id": name[:2], "step": "review", "models": {}}))
+            write(self.a, "tasks/1/cost/s4.json", json.dumps({"session_id": "s4", "step": "orchestrator", "models": {}}))
+            before = self.blobs()
+            task_before = (self.a / "tasks/1/cost/s4.json").read_bytes()
+            got = fc.backfill(self.a, home=self.home)
+            self.assertEqual([sid for sid, _ in got], ["s1"])
+            self.assertEqual(self.blobs(), before)
+            self.assertEqual((self.a / "tasks/1/cost/s4.json").read_bytes(), task_before)
+
+    def test_backfill_cli_exit_zero(self):
+        (self.a / "cost").mkdir()
+        write(self.a, "cost/s2.json", json.dumps({"session_id": "s2", "step": "review", "models": {}}))
+        before = self.blobs()
+        r = subprocess.run([sys.executable, str(BIN / "flowy-cost.py"), "backfill", str(self.a)],
+                           capture_output=True, text=True, env={**os.environ, "HOME": str(self.home)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("nothing to backfill", r.stdout)
+        self.assertEqual(self.blobs(), before)
+
+
 class FindingsVerdictTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
