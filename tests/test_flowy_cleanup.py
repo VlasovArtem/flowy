@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import sys
 import shutil
 import subprocess
 import tempfile
@@ -15,6 +16,8 @@ import unittest
 from importlib.machinery import SourceFileLoader
 from unittest import mock
 
+from tests.helpers import BIN
+from tests.state_inproc import load_script
 from tests.cleanup_case import AGENT_VARS, ALL_ON, SCRIPT, CleanupCase, flowy_cleanup
 import flowy_config  # noqa: E402  (bin/ is on sys.path after the import above)
 
@@ -305,7 +308,23 @@ class ExecuteCase(CleanupCase):
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
     def dry_hash(self):
-        r = self.cli("--dry-run")
+        """The hash of `cleanup --dry-run`, a setup call: bin/flowy-state main() in this process with its own argv,
+        environment, cwd and streams (real git and the fake gh as processes). The CLI itself is tested by `cli`."""
+        self.save()
+        out, err, code, cwd = io.StringIO(), io.StringIO(), 0, os.getcwd()
+        module = load_script()
+        with mock.patch.object(sys, "argv", [SCRIPT, str(self.fdir), "cleanup", "--dry-run"]), \
+                mock.patch.object(sys, "path", [str(BIN), *sys.path]), \
+                mock.patch.dict(os.environ, self.env, clear=True), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            os.chdir(self.tmp)
+            try:
+                module.main()
+            except SystemExit as e:
+                code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+            finally:
+                os.chdir(cwd)
+        r = subprocess.CompletedProcess([], code, out.getvalue(), err.getvalue())
         self.assertEqual(0, r.returncode, r.stdout + r.stderr)
         return r.stdout.split()[-1]
 
