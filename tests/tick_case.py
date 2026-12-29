@@ -153,6 +153,9 @@ class TickCase(Fixture, unittest.TestCase):
                         PATH=f"{self.path_bin}:{self.fh / 'bin'}:{self.env['PATH']}")  # gh, then the copied flowy
         self.procs = []
         self.addCleanup(self.stop_all)  # runs before the temp dir is removed
+        self.state("need", "approve-plan", "approve the plan")
+        self.state("answer", "approve-plan", "reviewed x")
+        self.state("done", "approve-plan")
         self.state("stage", "in-progress")
         self.state("task", "3", "stage=merged")  # the fixture's task is out of the way; add_task(3) brings it back
         self.configure()
