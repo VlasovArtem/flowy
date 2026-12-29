@@ -4,7 +4,10 @@
 record  - hook entry (Stop / SessionEnd). Reads hook JSON on stdin. Does nothing
           unless FLOWY_TASK_DIR is set or the transcript has a FLOWY-BIND line (see
           `bound`). Writes an idempotent per-session snapshot to
-          <that dir>/cost/<session_id>.json, then re-renders cost.md.
+          <that dir>/cost/<session_id>.json, then re-renders cost.md. A session that printed bind
+          lines for two or more phase steps (specs, plan, decompose, orchestrator) gets one
+          <session_id>.<step>.json per step instead; every session also gets
+          <session_id>.requests.jsonl, one row per request.
 render  - render cost.md for a task dir, or a feature dir (sums all tasks).
 Never raises in hook mode: a cost failure must not break a session.
 """
@@ -28,9 +31,43 @@ def model_key(m, pricing):
     return m
 
 
-def scan(paths, since=None, pricing=None, until=None):
-    seen, per_model = set(), {}
-    for p in paths:
+def _add(per_model, model, req, pricing):
+    """Add one request (the FIELDS of `req`) to the totals of its model."""
+    t = per_model.setdefault(model, dict.fromkeys(FIELDS, 0) | {"messages": 0})
+    for field in FIELDS:
+        t[field] += req[field]
+    t["messages"] += 1
+    long = ((pricing or {}).get(model_key(model, pricing or {})) or {}).get("long_context")
+    if long and sum(req[field] for field in FIELDS if field != "output") > long["above"]:
+        over = t.setdefault("long_context", dict.fromkeys(FIELDS, 0))
+        for field in FIELDS:
+            over[field] += req[field]
+
+
+def _agent(path, first):
+    if first:
+        return "main"
+    try:
+        meta = json.loads(pathlib.Path(os.path.splitext(path)[0] + ".meta.json").read_text())
+        kind = meta.get("agentType")
+        return kind if isinstance(kind, str) and kind else "unknown"
+    except (OSError, ValueError, AttributeError):
+        return "unknown"
+
+
+def _tool_names(msg):
+    content = msg.get("content")
+    return [(b.get("id"), b.get("name")) for b in content or []
+            if isinstance(b, dict) and b.get("type") == "tool_use" and isinstance(b.get("name"), str)] \
+        if isinstance(content, list) else []
+
+
+def scan(paths, since=None, pricing=None, until=None, rows=None):
+    """Per-model totals of the requests in `paths`. A list passed as `rows` gets one dict per counted request
+    (ts, model, the FIELDS, agent, tools)."""
+    seen, per_model, by_key = set(), {}, {}
+    for i, p in enumerate(paths):
+        agent = None
         try:
             fh = open(p, encoding="utf-8", errors="replace")
         except OSError:
@@ -54,7 +91,14 @@ def scan(paths, since=None, pricing=None, until=None):
                 if until and (rec.get("timestamp") or "") >= until:
                     continue  # from the FLOWY-BIND line on: counted, not left out
                 key = (mid, rec.get("requestId"))
+                tools = _tool_names(msg) if rows is not None else []
                 if mid and key in seen:
+                    row = by_key.get(key)
+                    if row is not None:
+                        for tid, name in tools:
+                            if tid is None or tid not in row["_ids"]:
+                                row["tools"].append(name)
+                                row["_ids"].add(tid)
                     continue
                 seen.add(key)
                 cc = u.get("cache_creation") or {}
@@ -62,7 +106,6 @@ def scan(paths, since=None, pricing=None, until=None):
                 w5m = cc.get("ephemeral_5m_input_tokens")
                 if w5m is None:
                     w5m = (u.get("cache_creation_input_tokens", 0) or 0) - w1h
-                t = per_model.setdefault(model, dict.fromkeys(FIELDS, 0) | {"messages": 0})
                 req = {
                     "input": u.get("input_tokens", 0) or 0,
                     "output": u.get("output_tokens", 0) or 0,
@@ -70,14 +113,15 @@ def scan(paths, since=None, pricing=None, until=None):
                     "cache_write_5m": max(w5m, 0),
                     "cache_write_1h": w1h,
                 }
-                for field in FIELDS:
-                    t[field] += req[field]
-                t["messages"] += 1
-                long = ((pricing or {}).get(model_key(model, pricing or {})) or {}).get("long_context")
-                if long and sum(req[field] for field in FIELDS if field != "output") > long["above"]:
-                    over = t.setdefault("long_context", dict.fromkeys(FIELDS, 0))
-                    for field in FIELDS:
-                        over[field] += req[field]
+                _add(per_model, model, req, pricing)
+                if rows is not None:
+                    if agent is None:
+                        agent = _agent(p, i == 0)
+                    row = {"ts": rec.get("timestamp"), "model": model, **req, "agent": agent,
+                           "tools": [n for _, n in tools], "_ids": {t for t, _ in tools}}
+                    rows.append(row)
+                    if mid:
+                        by_key[key] = row
     return per_model
 
 
@@ -97,6 +141,8 @@ def price(per_model, pricing):
 
 
 BIND = re.compile(r"^FLOWY-BIND=(\S+) step=([\w-]+)$", re.M)
+STEPS = ("specs", "plan", "decompose", "orchestrator")
+ORCH_STEPS = ("specs", "plan", "decompose", "planning", "orchestrator")
 
 
 START = re.compile(r"^(?:run\s+)?`?/flowy-feature(?=[\s`]|$)", re.I)
@@ -135,7 +181,7 @@ def _starts_feature(text):
     return command or bool(START.match(text)) or text.startswith("Read the Flowy resume skill at ")
 
 
-def bound(tp, cwd=None):
+def bound(tp, cwd=None, binds=None):
     """Untagged sessions (the orchestrator) tag themselves by printing a line
     'FLOWY-BIND=<feature dir> step=<step>' from a command (absolute, or relative to cwd); the last one wins.
     Returns (dir, step, since). `since` is None for a clean session, which counts from its first request: every
@@ -147,11 +193,11 @@ def bound(tp, cwd=None):
     try:
         with open(tp, encoding="utf-8", errors="replace") as fh:
             for line in fh:
-                binds = "FLOWY-BIND=" in line and '"tool_result"' in line
+                has_bind = "FLOWY-BIND=" in line and '"tool_result"' in line
                 # the history is parsed only while it can still decide whether the session is clean
                 history = clean and hit is None and (
                     '"user"' in line or '"usage"' in line or '"queued_command"' in line or "isCompactSummary" in line)
-                if not binds and not history:
+                if not has_bind and not history:
                     continue
                 try:
                     rec = json.loads(line)
@@ -174,7 +220,7 @@ def bound(tp, cwd=None):
                         elif _starts_feature(text):
                             start = same
                 content, ts = msg.get("content"), rec.get("timestamp")
-                if not binds or not ts or not isinstance(content, list):
+                if not has_bind or not ts or not isinstance(content, list):
                     continue
                 for block in content:
                     if not isinstance(block, dict) or block.get("type") != "tool_result":
@@ -188,9 +234,37 @@ def bound(tp, cwd=None):
                                 clean = clean and feature is None and start is not None
                                 feature, since = target, ts
                             hit = m.groups()
+                            if binds is not None:
+                                binds.append((ts, target, m.group(2)))
     except OSError:
         pass
     return hit and hit + (None if clean else since,)
+
+
+def phases(binds, feature, since):
+    """(ts, step) of the bind lines of `feature` (from `since` on) that name a known step, in order."""
+    return [(ts, step) for ts, target, step in binds
+            if target == feature and (not since or ts >= since) and step in STEPS]
+
+
+def _assign(rows, marks):
+    """Set row["phase"]: the step of the last mark at or before the row's ts; the first mark's step before the
+    first mark; the previous row's phase for a row without ts."""
+    prev = marks[0][1]
+    for row in rows:
+        ts = row["ts"]
+        if ts is not None:
+            prev = marks[0][1]
+            for mts, step in marks:
+                if mts <= ts:
+                    prev = step
+        row["phase"] = prev
+
+
+def _write(path, text):
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text)
+    tmp.replace(path)
 
 
 def record():
@@ -199,43 +273,77 @@ def record():
     if not tp or not sid:
         return
     task_dir = os.environ.get("FLOWY_TASK_DIR")
-    since = None
+    since, binds = None, []
     if not task_dir:
-        b = bound(tp, hook.get("cwd"))
+        b = bound(tp, hook.get("cwd"), binds)
         if not b:
             return
         task_dir = b[0]
         os.environ["FLOWY_STEP"] = b[1]
         since = b[2]
     task = pathlib.Path(hook.get("cwd") or ".", task_dir).resolve()
+    marks = [] if os.environ.get("FLOWY_TASK_DIR") else phases(binds, task, since)
     sub = glob.glob(os.path.join(os.path.splitext(tp)[0], "subagents", "*.jsonl"))
     pricing = load_pricing()
-    per_model = scan([tp] + sub, since, pricing)
-    snap = {
+    rows = []
+    per_model = scan([tp] + sub, since, pricing, rows=rows)
+    if marks:
+        _assign(rows, marks)
+    steps = list(dict.fromkeys(r["phase"] for r in rows)) if marks else []
+    sys.path.insert(0, str(BASE / "bin"))
+    import flowy_cost_readers
+    base = {
         "session_id": sid,
-        "step": os.environ.get("FLOWY_STEP", "unknown"),
         "spawn": os.environ.get("FLOWY_SPAWN"),
         "event": hook.get("hook_event_name"),
         "updated": datetime.datetime.now().isoformat(timespec="seconds"),
         "subagent_transcripts": len(sub),
-        "models": per_model,
-        "usd": price(per_model, pricing),
     }
-    sys.path.insert(0, str(BASE / "bin"))
-    import flowy_cost_readers
+    extra = {}
     st = flowy_cost_readers.startup_tokens(tp, since)
     if st is not None:
-        snap["startup"] = st
+        extra["startup"] = st
     if since:
         before = scan([tp] + sub, None, pricing, until=since)
         requests = sum(t["messages"] for t in before.values())
         if requests:
-            snap["before_bind"] = {"requests": requests, "usd": price(before, pricing)}
+            extra["before_bind"] = {"requests": requests, "usd": price(before, pricing)}
     out = task / "cost"
     out.mkdir(parents=True, exist_ok=True)
-    tmp = out / (sid + ".json.tmp")
-    tmp.write_text(json.dumps(snap, indent=1))
-    tmp.replace(out / (sid + ".json"))
+    if len(steps) < 2:
+        step = os.environ.get("FLOWY_STEP", "unknown")
+        if marks and step in STEPS and len(steps) == 1 and steps[0] != step:
+            step = steps[0]
+        snap = {**base, "step": step, "models": per_model, "usd": price(per_model, pricing), **extra}
+        _write(out / (sid + ".json"), json.dumps(snap, indent=1))
+        keep = {sid + ".json"}
+        for r in rows:
+            r["phase"] = step
+    else:
+        keep = set()
+        for n, step in enumerate(steps):
+            pm = {}
+            for r in rows:
+                if r["phase"] == step:
+                    _add(pm, r["model"], r, pricing)
+            snap = {**base, "step": step, "models": pm, "usd": price(pm, pricing), **(extra if n == 0 else {})}
+            _write(out / f"{sid}.{step}.json", json.dumps(snap, indent=1))
+            keep.add(f"{sid}.{step}.json")
+    for p in out.glob(glob.escape(sid) + ".*.json"):
+        if p.name not in keep and p.name != sid + ".requests.jsonl":
+            p.unlink(missing_ok=True)
+    if sid + ".json" not in keep:
+        (out / (sid + ".json")).unlink(missing_ok=True)
+    lines = []
+    for r in rows:
+        one = {}
+        _add(one, r["model"], r, pricing)
+        price(one, pricing)
+        lines.append(json.dumps({
+            "ts": r["ts"], "phase": r["phase"], "model": r["model"], "input": r["input"], "output": r["output"],
+            "cache_read": r["cache_read"], "cache_write": r["cache_write_5m"] + r["cache_write_1h"],
+            "usd": one[r["model"]]["usd"], "agent": r["agent"], "tools": r["tools"]}))
+    _write(out / (sid + ".requests.jsonl"), "".join(x + "\n" for x in lines))
     render(task)
 
 
@@ -474,7 +582,7 @@ def render(d, sessions=False, sm=None):
     cread = sum(r["cache_read"] for r in rows.values())
     hit = cread / (cread + fresh) * 100 if cread + fresh else 0
     nsess = len({i["session_id"] for i in sm["_snaps"]})
-    orch = sum(r["usd"] for (st, _), r in rows.items() if st == "orchestrator")
+    orch = sum(r["usd"] for (st, _), r in rows.items() if st in ORCH_STEPS)
     budget = None
     try:
         budget = json.loads((d / "state.json").read_text()).get("budget_usd")

@@ -424,7 +424,7 @@ def plan_request(st: dict, rid: str, run=subprocess.run) -> tuple[str | None, st
             write_private(str(marker), "pending\n")
         except OSError as e:
             return None, str(e)
-    argv = [str(ROOT / "bin" / "flowy-spawn"), "--top", "--role", "orchestrator", "--step", "orchestrator",
+    argv = [str(ROOT / "bin" / "flowy-spawn"), "--top", "--role", "orchestrator", "--step", "plan",
             "--profile", "coordinator", "--name", f"{st['feature']}-plan-{rid}", "--brief", f"{base}.md"]
     env = {**os.environ, "FLOWY_WS": st["_ws"], "FLOWY_TASK_DIR": str(st["_dir"])}
     done, error = _try(lambda: run(argv, cwd=repo, env=env, capture_output=True, text=True, timeout=60))

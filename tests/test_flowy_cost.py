@@ -928,19 +928,19 @@ class PhaseTest(_BindCase):
             self.assertFalse((self.a / "cost" / "s1.decompose.json").exists())
 
     def test_request_rows(self):
+        head = [self.prompt(SLASH_FEATURE), self.bind(self.a, "specs"), self.req(1, 100), self.bind(self.a, "plan")]
         first = self.req(7, 50, tools=("Bash",), usage={"input_tokens": 50, "output_tokens": 5, "cache_read_input_tokens": 7,
                                                         "cache_creation": {"ephemeral_5m_input_tokens": 3,
                                                                            "ephemeral_1h_input_tokens": 4}})
         second = {**first, "timestamp": self.stamp(), "message": {**first["message"], "content": [
             {"type": "tool_use", "id": "u72", "name": "Read", "input": {"file_path": "/secret"}}]}}
-        records = [self.prompt(SLASH_FEATURE), self.bind(self.a, "specs"), self.req(1, 100), self.bind(self.a, "plan"),
-                   first, second, self.bind(self.a, "decompose"), self.req(3, 400, content=[{"type": "text", "text": "PROMPTTEXT"}]),
+        records = [*head, first, second, self.bind(self.a, "decompose"), self.req(3, 400, content=[{"type": "text", "text": "PROMPTTEXT"}]),
                    self.bind(self.a, "orchestrator"), self.req(4, 800), self.req(6, 9, model="gpt-9")]
         late = "2026-12-01T10:59:00.000Z"
         self.record(records, sub_records={"agent-1": ([self.req(8, 1000, ts=late)], {"agentType": "implementer"}),
                                           "agent-2": ([self.req(10, 2000, ts=late)], None)})
         rows = self.rows()
-        self.assertEqual(len(rows), 8)
+        self.assertEqual(len(rows), 7)
         keys = ["ts", "phase", "model", "input", "output", "cache_read", "cache_write", "usd", "agent", "tools"]
         for row in rows:
             self.assertEqual(sorted(row), sorted(keys))
