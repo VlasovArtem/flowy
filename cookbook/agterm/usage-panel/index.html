@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Agent limits</title>
+<style>
+body { margin: 0; padding: 8px 12px; font: 12px/1.4 -apple-system, sans-serif; font-variant-numeric: tabular-nums;
+  background: var(--agterm-background, Canvas); color: var(--agterm-foreground, CanvasText);
+  --ok: var(--agterm-color-4, #268bd2); --warn: var(--agterm-color-3, #b58900); --bad: var(--agterm-color-1, #dc322f);
+  --track: color-mix(in srgb, var(--agterm-foreground, CanvasText) 16%, transparent);
+  --dim: color-mix(in srgb, var(--agterm-foreground, CanvasText) 78%, transparent); }
+.agent { margin-bottom: 12px; }
+.row { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 10px; }
+.name { font-weight: 600; font-size: 13px; }
+.dim { color: var(--dim); font-size: 11px; }
+.warn { color: var(--warn); } .bad { color: var(--bad); }
+.week { position: relative; margin: 5px 0 2px; }
+.days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+.day { height: 10px; background: var(--track); border-radius: 2px; overflow: hidden; }
+.fill { height: 100%; background: var(--ok); }
+.fill.warn { background: var(--warn); } .fill.bad { background: var(--bad); }
+.now { position: absolute; top: -3px; height: 16px; width: 2px; margin-left: -1px; border-radius: 1px;
+  background: var(--agterm-foreground, CanvasText); box-shadow: 0 0 0 1px var(--agterm-background, Canvas); }
+.labels { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; font-size: 10px; color: var(--dim); text-align: center; }
+.labels .today { color: var(--agterm-foreground, CanvasText); font-weight: 700; }
+button { font: inherit; font-size: 11px; color: inherit; background: var(--track); border: 0; border-radius: 4px; padding: 2px 8px; }
+</style></head><body>
+<div id="agents"></div>
+<div class="row"><span class="dim" id="foot">Loading…</span><button type="button" id="refresh">Refresh</button></div>
+<script>
+const EVERY = 300, COMMAND = 'Agent usage: refresh';
+let data = null, asked = 0, failure = '';
+const now = () => Date.now() / 1000;
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const row = (...kids) => { const r = el('div', 'row'); r.append(...kids); return r; };
+const clock = t => new Date(t * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false});
+const weekday = t => new Date(t * 1000).toLocaleDateString('en', {weekday: 'short'});
+const pct = n => (n > 0 && n < 1 ? '<1' : Math.round(n)) + '%';
+function left(s) {
+  const m = Math.max(0, Math.floor(s / 60)), d = Math.floor(m / 1440), h = Math.floor(m / 60) % 24;
+  return d ? `${d}d ${h}h` : h ? `${h}h ${m % 60}m` : `${m}m`;
+}
+// Past its reset a limit is empty again, even before the next refresh says so.
+const used = l => l.reset && l.reset <= now() ? 0 : l.used;
+
+function agent(a) {
+  const box = el('div', 'agent'), name = el('span', 'name', a.name), w = a.week;
+  if (a.plan) name.append(el('span', 'dim', '  ' + a.plan));
+  if (!w) { box.append(row(name), el('div', 'dim bad', a.error || 'No data')); return box; }
+  const u = used(w), over = w.reset && w.reset <= now();
+  // An unused window has no fixed start: its reset keeps moving until the first request.
+  const idle = !w.reset || over || (u === 0 && w.reset - (a.at || 0) > w.seconds - 120);
+  const start = idle ? now() : w.reset - w.seconds, gone = idle ? 0 : Math.min(1, (now() - start) / w.seconds);
+  const level = u >= 90 ? 'bad' : u > gone * 100 + 1 ? 'warn' : '';
+  box.append(row(name, el('span', level, `${pct(u)} used · ${pct(100 - u)} left`)));
+
+  const week = el('div', 'week'), days = el('div', 'days'), labels = el('div', 'labels');
+  for (let i = 0; i < 7; i++) {
+    const day = el('div', 'day'), fill = el('div', 'fill ' + level);
+    fill.style.width = Math.max(0, Math.min(1, u / 100 * 7 - i)) * 100 + '%';
+    day.append(fill); days.append(day);
+    labels.append(el('span', Math.min(6, Math.floor(gone * 7)) === i ? 'today' : '', weekday(start + i * 86400)));
+  }
+  const line = el('div', 'now');
+  line.style.left = gone * 100 + '%';
+  line.title = `Now: ${pct(gone * 100)} of the week has passed`;
+  week.append(days, line); box.append(week, labels);
+
+  let pace = 'week starts on first use';
+  if (!idle) {
+    const end = gone > 0.02 ? u / gone : null;
+    const out = level && end > 100 ? start + (now() - start) * 100 / u : null;
+    pace = u >= 100 ? 'limit reached' : out ? `runs out ${weekday(out)} ${clock(out)} at this pace`
+      : end != null ? (end > 95 ? 'right on pace' : `~${pct(end)} by reset at this pace`) : 'week just started';
+  }
+  box.append(row(el('span', 'dim', idle ? 'No reset scheduled' : `Resets ${weekday(w.reset)} ${clock(w.reset)} · in ${left(w.reset - now())}`),
+    el('span', 'dim ' + level, pace)));
+
+  const more = [];
+  if (a.short) {
+    const s = used(a.short), live = s > 0 && a.short.reset;
+    more.push(`5h: ${pct(s)} used` + (live ? `, resets ${clock(a.short.reset)}` : ''));
+  }
+  for (const x of a.extra || []) more.push(`${x.name} week: ${pct(used(x))} used`);
+  if (more.length) box.append(el('div', 'dim', more.join(' · ')));
+  if (a.error) box.append(el('div', 'dim bad', `Update failed, numbers from ${a.at ? clock(a.at) : 'earlier'}: ${a.error}`));
+  return box;
+}
+function draw() {
+  if (data) document.getElementById('agents').replaceChildren(...data.agents.map(agent));
+  document.getElementById('foot').textContent = failure || (data ? `Updated ${clock(data.at)}` : 'Loading…');
+}
+window.usageData = d => { data = d; draw(); };
+function load() {
+  const s = document.createElement('script');
+  s.src = 'data.js?' + Date.now();
+  s.onload = s.onerror = () => s.remove();
+  document.head.append(s);
+}
+async function refresh() {
+  asked = now();
+  try { await agterm.request('keymap.run', {args: {name: COMMAND}}); failure = ''; }
+  catch (e) { failure = 'Refresh failed: ' + (e.message || e); draw(); }
+  for (const s of [2, 5, 10, 20]) setTimeout(load, s * 1000);
+}
+document.getElementById('refresh').onclick = refresh;
+function tick() {
+  load(); draw();
+  if (now() - Math.max(asked, data ? data.at : 0) > EVERY) refresh();
+}
+load(); setTimeout(tick, 1000); setInterval(tick, 30000);
+</script></body></html>

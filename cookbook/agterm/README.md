@@ -63,6 +63,9 @@ These scripts in `bin/` handle agterm sessions and setup.
 - `flowy_task_status.py`: the task page's agterm status, info and progress calls for the parent session (module of `flowy-task-view`).
 - `flowy-setup.py` and `flowy_agterm.py` handle `flowy init --agterm` and the optional checks in `flowy doctor`.
 
+## Recipes
+- [usage-panel](usage-panel/README.md): the weekly and 5-hour limits of Claude, Codex and Gemini (`agy`) in the agterm sidebar.
+
 ## Limits
 - External `second_reviewer` providers (Codex, Agy, OpenAI) run as companion sessions, and their sandboxes may not reach the agterm socket, so they answer through files.
 - In harness mode, `flowy-msg` and companion launches exit with code 3. The coordinator can still run through `flowy-spawn --headless` and delegate to subagents.
