@@ -590,6 +590,17 @@ class CodexPricingTest(CodexCase):
                 want = (600 * p["input"] + 400 * p["cache_read"] + 50 * p["output"]) / 1e6
                 self.assertAlmostEqual(t["usd"], round(want, 4))
 
+    def test_pricing_has_added_openai_models(self):
+        pricing = json.loads((ROOT / "pricing.json").read_text())["models"]
+        fields = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
+        want = {"gpt-6.3-astra": (8, 40, 0.4, 10, 20), "gpt-6.1-terra": (1, 5, 0.05, 1.25, 2.5),
+                "gpt-5.5": (5, 30, 0.5, 0, 0)}
+        for model, rates in want.items():
+            with self.subTest(model=model):
+                self.assertIn(model, pricing)
+                self.assertEqual(tuple(pricing[model][f] for f in fields), rates)
+                self.assertIn("developers.openai.com/api/docs/pricing, fetched 2026-12-29", pricing[model]["_source"])
+
 
 # agy transcripts: one record per line, per-record (not cumulative) usage; no cwd key anywhere in them.
 def iso(t):
