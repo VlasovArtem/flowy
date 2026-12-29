@@ -125,6 +125,7 @@ RESULTS = {kind: types if kind == "decider" else types + ("question", "blocked",
                "verify": ("verified",),
                "ship": ("shipped",),
                "ci": ("ci-passed", "ci-failed"),
+               "signoff": ("signed-off", "changes-requested"),
                "final": ("final-checked",),
                "decider": ("decided",),
                "pr-fix": ("pr-fixed",),
@@ -202,7 +203,8 @@ def resume(flow, before, attempt, event_id, config):
             # a check the workspace no longer configures cannot run: recheck with the configured ones
             opened = [dict(kind="check", name=n, timeout=config["timeout"]) for n in config["checks"]]
             task["step"] = "check"
-        actions = [dict(a, timeout=a.get("timeout", config["timeout"]), id=f"{event_id}.{i}", status="pending")
+        actions = [dict({k: v for k, v in a.items() if k != "signoff_answer"},
+                        timeout=a.get("timeout", config["timeout"]), id=f"{event_id}.{i}", status="pending")
                    for i, a in enumerate(opened)]
         task.pop("missing_tests", None)
         task.pop("passing_tests", None)
@@ -287,9 +289,10 @@ def _advance(t, event, cfg):
         if names:
             t["approved_tests"] = sorted({*t.get("approved_tests", []), *names})
 
-    def resume(answer):
+    def resume(answer, signoff=False):
         _require(_text(answer))
-        resumed = dict(continuation, answer=answer)
+        resumed = {k: v for k, v in continuation.items() if k != "signoff_answer"}
+        resumed.update(signoff_answer=answer) if signoff else resumed.update(answer=answer)
         if t.get("queued"):
             item = t["queued"].pop(0)
             t.update(continuation=item.pop("action"), question=item["question"])
@@ -305,7 +308,7 @@ def _advance(t, event, cfg):
             asked = t.pop("asked_tests", [])
             if question == "test-change" and re.match(r"\W*allow\b", data["answer"], re.I):
                 approve(asked)
-            return resume(data["answer"])
+            return resume(data["answer"], signoff=question == "visual-ok")
         return stop()
 
     matches = [a for a in pending if a["id"] == aid]
@@ -336,6 +339,13 @@ def _advance(t, event, cfg):
     if (kind, typ) == ("red", "red-unjudged"):
         unjudged = data.get("unjudged")
         t["last_unjudged"] = sorted(unjudged if isinstance(unjudged, list) and unjudged else [data["text"]])
+    if typ == "question" and data.get("kind") == "visual-ok":
+        if kind != "signoff":
+            return stop()
+        if sibling or continuation:
+            return stop("developer required")
+        t.update(continuation=action, question="visual-ok", step="waiting")
+        return t, []
     if typ == "question" and data.get("kind") == "scope":
         if sibling or continuation:
             return stop("developer required")
@@ -395,9 +405,20 @@ def _advance(t, event, cfg):
         ("red", "red-ok"): "commit-tests",
         ("commit-tests", "committed"): "implement",
         ("implement", "implemented"): "generate",
-        ("ci", "ci-passed"): "final",
     }
     pair = kind, typ
+    if pair == ("ci", "ci-passed"):
+        return one("signoff" if (t.get("visual") or {}).get("screens") else "final")
+    if pair == ("signoff", "signed-off"):
+        _require(data["answer"] in ("approve", "accept") and isinstance(data["note"], str))
+        if data["answer"] == "accept":
+            _require(_text(data["note"]))
+        t["signoff"] = {"answer": data["answer"], "note": data["note"]}
+        return one("final")
+    if pair == ("signoff", "changes-requested"):
+        _require(_text(data["note"]))
+        t.update(fixes=0, count=0)
+        return one("fix", source="signoff", failures=["signoff"], note=data["note"])
     if pair in direct:
         return one(direct[pair])
     if pair == ("red", "red-invalid"):
@@ -503,7 +524,7 @@ def _advance(t, event, cfg):
             return validate()
         if unresolved:
             return stop("unresolved fix")
-        if action.get("source") in ("ci", "visual"):
+        if action.get("source") in ("ci", "visual", "signoff"):
             return validate()
         if action.get("generators"):
             return one("generate")

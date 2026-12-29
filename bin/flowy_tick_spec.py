@@ -20,7 +20,7 @@ import flowy_tick_report
 
 HERE = pathlib.Path(__file__).resolve().parent
 BRIEFS = HERE.parent / "skills" / "flowy-task" / "tick"
-SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "ci", "final")
+SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "ci", "signoff", "final")
 AGENT_KINDS = ("tests", "implement", "fix", "review", "verify", "decider", "pr-fix")
 LOG_LINES = 60
 LOG_CHARS = 8000
@@ -477,6 +477,16 @@ def _inputs(task, action, flow):
             parts.append(_fence("Screens above max_score", "\n".join(lines)))
             parts.append("Make the app match the reference images; do not change the reference. "
                          "Report `unresolved` as an empty list.")
+        elif action.get("source") == "signoff":
+            features = task.fdir.parent
+            parts.append(_fence("The developer's sign-off notes", action.get("note", "")))
+            stored = (getattr(task, "flow", None) or task.record.get("flow") or {}).get("visual")
+            rows = stored.get("screens") if isinstance(stored, dict) else None
+            lines = [f"{r.get('name')} side-by-side: {features / str(r.get('side_by_side'))}"
+                     for r in rows or [] if isinstance(r, dict) and r.get("side_by_side")]
+            parts.append(_fence("Screens", "\n".join(lines)))
+            parts.append(f"All screens: {task.dir / 'visual.md'}")
+            parts.append("Report `unresolved` as an empty list.")
         elif "issues" in action:
             parts += _findings("Finding", action["issues"])
             parts.append(FIX_ISSUES)

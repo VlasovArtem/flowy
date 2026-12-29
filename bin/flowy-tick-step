@@ -165,7 +165,14 @@ def failure(what, r):
 
 def parse_signoff(text):
     """(choice, note) of a sign-off answer: choice is approve, request or accept; None when it is none of them."""
-    return None
+    m = re.match(r"\s*(approve|request changes|accept as is)\b(.*)", text or "", re.I | re.S)
+    if not m:
+        return None
+    word, rest = m.group(1).lower(), m.group(2)
+    choice = {"approve": "approve", "request changes": "request"}.get(word, "accept")
+    if choice == "approve" and rest.strip() and rest.lstrip()[0] not in "\u2014\u2013:-":
+        return None  # "Approve only if ..." is no approval
+    return choice, rest.lstrip(" \t\r\n\u2014\u2013:.,-").strip()
 
 
 class Step:
@@ -817,8 +824,59 @@ class Step:
                     "report": os.path.relpath(out / "report.json", features).replace(os.sep, "/")}
         return ("visual-failed" if failed else "visual-done"), data
 
+    def write_visual_md(self, visual):
+        k = visual.get("round")
+        lines = [f"# Visual check: task {self.n} (round {k})"]
+        for s in visual["screens"]:
+            name = str(s["name"])
+            lines += ["", f"## {name}"]
+            m = s.get("max_score")
+            lines.append(f"diff={s['score']:.3f} (" + (f"max {m:.3f}" if m is not None else "no max") + ")")
+            if "/" in name or "\\" in name or name in (".", ".."):
+                lines.append(f"refused name: {name}")
+                continue
+            for image, label, shown in (("side-by-side.png", f"{name} side-by-side", True), ("diff.png", "diff", False)):
+                rel = f"visual/r{k}/{name}/{image}"
+                lines.append(f"{'!' if shown else ''}[{label}]({rel})")
+                if not (self.task_dir / rel).is_file():
+                    lines.append(f"missing: {rel}")
+        path = self.task_dir / "visual.md"
+        tmp = path.with_name(".visual.md.tmp")
+        tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+
     def signoff(self):
-        raise Failure("signoff is not implemented")
+        """ADR 0061: ask the developer to sign off the screens; only `signoff_answer` (the answer to that need) counts."""
+        visual = self.flow.get("visual") or {}
+        screens = visual.get("screens")
+        if not screens:
+            raise Failure("no visual result to sign off")
+        self.write_visual_md(visual)
+        open_ = [a for a in self.flow.get("open") or [] if isinstance(a, dict) and a.get("kind") == "signoff"]
+        answer = open_[0].get("signoff_answer") if open_ else None
+        parsed = parse_signoff(answer) if isinstance(answer, str) else None
+        text = None
+        if parsed:
+            choice, note = parsed
+            if choice == "approve":
+                return "signed-off", {"answer": "approve", "note": note}
+            if note:
+                if choice == "accept":
+                    return "signed-off", {"answer": "accept", "note": note}
+                return "changes-requested", {"note": note}
+            label = "Accept as is" if choice == "accept" else "Request changes"
+            text = f"{label} needs a note: answer again as '{label} \u2014 <note>'"
+        if text is None:
+            rows = ", ".join(
+                f"{s['name']} diff={s['score']:.3f} (" + (f"max {s['max_score']:.3f}" if s.get("max_score") is not None
+                                                          else "no max") + ")" for s in screens)
+            text = (f"sign off the screens against the reference: {rows}; images in "
+                    f"{self.feature_dir.name}/tasks/{self.n}/visual.md; answer Approve, "
+                    "Request changes \u2014 <notes> or Accept as is \u2014 <reason>")
+        k = 1 + sum(1 for e in flowy_events.read_events(self.feature_dir)
+                    if e.get("type") == "question" and str(e.get("task")) == str(self.n)
+                    and (e.get("data") or {}).get("kind") == "visual-ok")
+        return "question", {"k": k, "kind": "visual-ok", "text": text, "options": list(flowy_flow.VISUAL_OK_OPTIONS)}
 
     def final(self):
         if isinstance(self.flow.get("pr_round"), dict):

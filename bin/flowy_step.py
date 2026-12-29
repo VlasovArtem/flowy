@@ -186,8 +186,11 @@ class _Run:
         if new_wait and new_wait != old_wait:
             text = (self.inp.get("data") or {}).get("data", {}).get("text") if self.inp["type"] == "result" else None
             kind = new["continuation"].get("kind")
-            self.need(n, {"id": new_wait, "text": text if _text(text) else f"{new.get('question')} on {kind}",
-                          "task": n, "since": self.now, "kind": "question", "reply": "board"})
+            need = {"id": new_wait, "text": text if _text(text) else f"{new.get('question')} on {kind}",
+                    "task": n, "since": self.now, "kind": "question", "reply": "board"}
+            if new.get("question") == "visual-ok":  # the need kind comes from the flow, never from the event's data
+                need.update(kind="visual-ok", poll=True, options=list(flowy_flow.VISUAL_OK_OPTIONS))
+            self.need(n, need)
         if step in ("blocked", "failed"):
             if self.inp["type"] != "state-change" and (old.get("step") != step or old.get("reason") != new.get("reason")):
                 self.need(n, {"id": f"stop-{n}-a{attempt}", "task": n, "since": self.now,
@@ -481,8 +484,8 @@ def _op_need(run, data):
     if not (isinstance(need, dict) and set(need) <= set(NEED_KEYS) and isinstance(need.get("id"), str)
             and ID_RE.fullmatch(need["id"]) and _text(need.get("text"))):
         _reject("need needs an id and a text, and only keys of " + ", ".join(NEED_KEYS))
-    if need.get("kind", "question") not in ("question", "plan-review") or need.get("reply", "board") != "board":
-        _reject("need kind is question or plan-review, reply is board")
+    if need.get("kind", "question") not in ("question", "plan-review", "visual-ok") or need.get("reply", "board") != "board":
+        _reject("need kind is question, plan-review or visual-ok, reply is board")
     need = dict({"task": None}, **need, since=run.now)
     run.need(need["task"], need)
 

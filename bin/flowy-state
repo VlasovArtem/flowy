@@ -29,7 +29,7 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                stalled; used by the SessionEnd hook, no-op when none matches
   phase <name>                                 feature phase: specs plan approved running waiting-review
                                                fixing merged synced done (shown as Phase: in state.md)
-  need <id> <text> [--task n] [--option T]... [--reply board [--to ADDR] [--poll]] [--kind question|plan-review]
+  need <id> <text> [--task n] [--option T]... [--reply board [--to ADDR] [--poll]] [--kind question|plan-review|visual-ok]
                                                something waits on the developer (shown as ● in the board);
                                                --option (repeatable) offers answers, --reply board asks for the
                                                answer from the board, to be delivered to ADDR (default: this
@@ -240,7 +240,7 @@ ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 REQUEST_ID_RE = re.compile(r"r[0-9]+")
 REQUEST_KINDS = ["add-task", "revise-plan", "retry", "start-task"]
 MESSAGE_KINDS = {"ADD-TASK": "add-task", "REVISE-PLAN": "revise-plan", "RETRY": "retry", "START": "start-task"}
-NEED_KINDS = ["question", "plan-review"]
+NEED_KINDS = ["question", "plan-review", "visual-ok"]
 RETRY_STAGES = ("failed", "blocked", "stalled")
 # the agent of an action (FLOWY_RESULT set) only reports its result: it runs these, every other command is refused
 ALLOWED_IN_ACTIONS = {"event", "events", "show", "check-msg"}
@@ -248,7 +248,7 @@ CLAIM_STAGES = flowy_schedule_inputs.CLAIM_STAGES  # a model coordinator runs in
 POLLED_ID_RE = re.compile(r"tq-[0-9]+-[0-9]+")
 WAIT_USAGE = "wait <id> [--timeout <seconds 1-3600>] | wait --any [--timeout <seconds 1-3600>]"
 NEED_USAGE = ("need <id> <text> [--task n] [--option T]... [--reply board [--to ADDR] [--poll]] "
-              "[--kind question|plan-review]")
+              "[--kind question|plan-review|visual-ok]")
 ANSWER_USAGE = "answer <id> (<text> | -- <text> | --sent | --failed <reason>)"
 
 

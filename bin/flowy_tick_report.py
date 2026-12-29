@@ -325,8 +325,17 @@ def write_reports(task_dir, flow, pr=None, done=False):
               f"base {cell(task.get('base') or front.get('base') or 'main')}",
               f"Status: {'DONE' if done else 'IN PROGRESS'}", "", "## ACs", "| AC | Tests |", "|---|---|"]
     result += [f"| {ac} | {', '.join(map(cell, covered[ac])) or 'none'} |" for ac in acs]
-    result += ["", "## Validation", checks, "", f"## Review ({level})", summary, *follow_ups, "",
-               "## Deviations from the plan", "- none recorded", "", "## Cost", "See cost.md.", ""]
+    result += ["", "## Validation", checks, "", f"## Review ({level})", summary, *follow_ups, ""]
+    signoff = (flow or {}).get("signoff")
+    if isinstance(signoff, dict):
+        accepted = signoff.get("answer") == "accept"
+        note = str(signoff.get("note") or "")
+        result += ["## Visual sign-off",
+                   "Accepted as is by the developer. Reason:" if accepted else "Approved by the developer."]
+        if note:
+            result.append(fenced(note))
+        result.append("")
+    result += ["## Deviations from the plan", "- none recorded", "", "## Cost", "See cost.md.", ""]
     (task_dir / "result.md").write_text("\n".join(result), encoding="utf-8")
 
     review = [f"# Review ({level})", "",
