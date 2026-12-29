@@ -12,6 +12,7 @@ import os
 import pathlib
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -88,25 +89,65 @@ def overlay(path: pathlib.Path, kind: str, size: int = 95) -> bool:
     return agterm(*args) is not None
 
 
+def _md_text(text: object) -> str:
+    """text as one line of literal Markdown: no heading, image or link syntax survives."""
+    one = " ".join(str(text).split())
+    return re.sub(r"([\\`*_{}\[\]()#+!<>|~&-])", r"\\\1", one)
+
+
+def _copy_png(row: dict, dest: pathlib.Path) -> None:
+    """Copy the row's image to dest through one descriptor: opened below a pinned root without following
+    a symlink, and only when it is a regular file. Raises OSError otherwise."""
+    path = os.path.abspath(row["path"])
+    root = getattr(row, "root", None) or os.path.dirname(path)
+    parts = pathlib.PurePath(os.path.relpath(path, root)).parts
+    if not parts or ".." in parts:
+        raise OSError("outside the task folder")
+    dir_fd = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        for part in parts[:-1]:
+            nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+            os.close(dir_fd)
+            dir_fd = nxt
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
+    with os.fdopen(fd, "rb") as src:
+        if not stat.S_ISREG(os.fstat(src.fileno()).st_mode):
+            raise OSError("not a regular file")
+        with open(dest, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+
+
 def show_visual(ws: str, rows: list[dict]) -> bool:
     """Show the images of a visual check in a markdown overlay (copies beside the view file, as agterm shows only
-    pictures of the file's own folder). True without agterm: the caller's view lists the paths."""
+    pictures of the file's own folder). True without agterm or when staging fails: the caller's view lists the paths."""
     if not ME or not has_agterm(ws):
         return True
-    out = pathlib.Path(private_tmpdir())
+    try:
+        out = pathlib.Path(private_tmpdir())
+    except OSError:
+        return True
     lines: list[str] = []
     for k, row in enumerate(rows, 1):
-        name = str(row.get("name"))
+        name = _md_text(row.get("name"))
         lines += [f"## {name}", ""]
         copied = False
         if row.get("exists"):
             try:
-                shutil.copyfile(row["path"], out / f"{k}.png")
+                _copy_png(row, out / f"{k}.png")
                 copied = True
             except OSError:
                 pass
-        lines += [f"![{name}]({k}.png)" if copied else f"missing: `{row.get('path')}`", ""]
-    (out / "visual.md").write_text("\n".join(lines), encoding="utf-8")
+        if copied:
+            lines += [f"![{name}]({k}.png)", ""]
+        else:
+            lines += ["missing: `" + " ".join(str(row.get("path")).replace("`", "'").split()) + "`", ""]
+    try:
+        (out / "visual.md").write_text("\n".join(lines), encoding="utf-8")
+    except OSError:
+        remove_tmpdir(str(out))
+        return True
     return overlay(out / "visual.md", "markdown")
 
 

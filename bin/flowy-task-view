@@ -67,6 +67,8 @@ def open_need_command(fdir, n, need_id):
     hint = (f"answer need {need_id} in the board (flowy board), or: "
             f"flowy-state {shlex.quote(str(fdir))} answer {need_id} -- <text>")
     if need.get("kind") == "visual-ok":
+        if str(need.get("task")) != str(n):
+            return None
         hint += "\n" + "\n".join(tv.visual_lines(view.task_dir))
     return hint
 

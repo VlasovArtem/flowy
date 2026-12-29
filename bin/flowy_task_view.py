@@ -135,6 +135,13 @@ VISUAL_ANSWERS = ("Approve", "Request changes", "Accept as is")
 NOTE_ANSWERS = VISUAL_ANSWERS[1:]
 
 
+class VisualRow(dict):
+    """An image row; `root` is the task folder its path must stay under (not part of the dict's items)."""
+    def __init__(self, items, root=None):
+        super().__init__(items)
+        self.root = root
+
+
 _IMG_RE = re.compile(r"!\[[^\]]*\]\(<?([^)>]+?)>?\)")
 
 
@@ -161,7 +168,7 @@ def visual_images(task_dir):
                           and p.resolve().is_relative_to(task_dir.resolve()))
             except (OSError, ValueError, RuntimeError):
                 exists = False
-            rows.append({"name": name or pathlib.Path(path).parent.name, "path": path, "exists": exists})
+            rows.append(VisualRow({"name": name or pathlib.Path(path).parent.name, "path": path, "exists": exists}, os.path.abspath(task_dir)))
     return rows
 
 
