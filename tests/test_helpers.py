@@ -1,4 +1,5 @@
 """The shared fixtures of tests/helpers.py: scripts by hard link and copies of a fixture folder."""
+import contextlib
 import hashlib
 import os
 import pathlib
@@ -102,6 +103,29 @@ class HelpersTest(unittest.TestCase):
                 run.assert_not_called()
             check_tree(root)
             self.assertFalse((root / "partial").exists())
+
+    def test_clone_fixture_skips_vanishing_lock_files(self):
+        template, root = self.tmp / "template", self.tmp / "root"
+        write(template, "a/keep", f"path = {template}/repo\n")
+        write(template, "a/x.lock", "")
+        write(template, "a/objects/maintenance.lock", "")
+        real_scandir = os.scandir
+        lock = template / "a" / "x.lock"
+
+        def scandir(path):
+            with real_scandir(path) as it:
+                entries = list(it)  # listed before the lock vanishes, as in the race
+            if os.fspath(path) == str(template / "a"):
+                lock.unlink()
+            return contextlib.nullcontext(entries)
+
+        with mock.patch("tests.helpers.sys.platform", "linux"), mock.patch("os.scandir", scandir):
+            try:
+                clone_fixture(template, root)
+            except (OSError, shutil.Error) as e:
+                self.fail(f"a vanishing lock file broke the clone: {e}")
+        self.assertEqual((root / "a" / "keep").read_text(), f"path = {root}/repo\n")
+        self.assertEqual(list(root.rglob("*.lock")), [])
 
 
 if __name__ == "__main__":
