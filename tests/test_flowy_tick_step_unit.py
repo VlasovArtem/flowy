@@ -376,6 +376,50 @@ class StepDecisionTest(StepHelpers, unittest.TestCase):
             self.assertEqual(kind, "blocked")
             self.assertIn("AC-3", data["text"])
 
+    def test_visual_pr_section(self):
+        start, end = "<!-- flowy-visual:start -->", "<!-- flowy-visual:end -->"
+        shipped = lambda flow: pathlib.Path(flowy_tick_report.write_reports(self.task, flow)[1]).read_text()
+        screens = [
+            {"name": "work", "score": 0.1234, "max_score": 0.05,
+             "side_by_side": "demo/tasks/3/visual/r1/work/side-by-side.png",
+             "diff": "demo/tasks/3/visual/r1/work/diff.png"},
+            {"name": "menu", "score": 0.0, "max_score": None,
+             "side_by_side": str(self.t / "elsewhere" / "side-by-side.png"), "diff": str(self.t / "d.png")}]
+        body = shipped({"visual": {"round": 1, "screens": screens}})
+        self.assertTrue(body.startswith(f"{start}\n## Visual check"), body[:80])
+        self.assertIn("| work | 0.123 | 0.050 | demo/tasks/3/visual/r1/work/side-by-side.png |", body)
+        self.assertIn("| menu | 0.000 | none |", body)
+        self.assertLess(body.index(end), body.index("## ACs"))
+        self.assertNotIn(str(self.t), body)
+        for name, flow in (("no visual", {}), ("no screens", {"visual": {"round": 1, "screens": []}})):
+            with self.subTest(name):
+                plain = shipped(flow)
+                self.assertNotIn(start, plain)
+                self.assertNotIn("Visual check", plain)
+                self.assertTrue(plain.startswith("## ACs"), plain[:40])
+
+    def test_compact_visual_event_keeps_rows(self):
+        features = self.task.parent.parent.parent
+        rel = "demo/tasks/3/visual/r1"
+        full = [{"name": f"s{i}", "score": 0.0, "max_score": 0.05,
+                 "side_by_side": f"{rel}/s{i}/side-by-side.png", "diff": f"{rel}/s{i}/diff.png"} for i in range(50)]
+        (features / rel).mkdir(parents=True, exist_ok=True)
+        (features / rel / "report.json").write_text(json.dumps({"screens": full, "round": 1}))
+        lean = [{"name": r["name"], "score": r["score"], "max_score": r["max_score"]} for r in full]
+        flow = {"visual": {"round": 1, "screens": lean, "report": f"{rel}/report.json"}}
+        body = pathlib.Path(flowy_tick_report.write_reports(self.task, flow)[1]).read_text()
+        self.assertIn(f"| s49 | 0.000 | 0.050 | {rel}/s49/side-by-side.png |", body)
+        stale = {"visual": {**flow["visual"], "round": 2}}
+        self.assertNotIn("side-by-side.png", pathlib.Path(flowy_tick_report.write_reports(self.task, stale)[1]).read_text())
+
+    def test_pr_text_hides_capture_paths(self):
+        text = f"missing {self.t}/f/tasks/1/visual/r1/work/diff.png here"
+        out = flowy_tick_report.scrub_paths(text, self.t)
+        self.assertNotIn(str(self.t), out)
+        self.assertIn("f/tasks/1/visual/r1/work/diff.png", out)
+        out = flowy_tick_report.scrub_paths("/Users/x/ws/features/f/tasks/1/visual/r1/w/diff.png")
+        self.assertEqual(out, "f/tasks/1/visual/r1/w/diff.png")
+
     def test_title_keywords(self):
         for keyword in ("Closes #1", "fix: GH-2", "resolve o/r#3", "Fixes https://x/y"):
             with self.subTest(keyword):

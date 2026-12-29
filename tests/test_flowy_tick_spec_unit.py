@@ -511,6 +511,25 @@ class SpecDecisionTest(SpecFixture, unittest.TestCase):
         self.assertEqual((spec["role"], spec["provider"], spec["model"], spec["effort"]),
                          ("second_reviewer", "codex", "m-second", "high"))
 
+        with self.subTest("design reviewer"):
+            spec, _ = self.build(self.agent_action("review", name="design"))
+            self.assertEqual((spec["role"], spec["provider"], spec["model"]), ("reviewer", "claude", "m-reviewer"))
+            self.roles({r: m for r, m in ROLES.items() if r != "reviewer"},
+                       extra=["reviewer: {provider: codex, model: m-x}"])
+            spec, _ = self.build(self.agent_action("review", name="design"))
+            self.assertEqual((spec["role"], spec["provider"], spec["model"], spec["effort"]),
+                             ("reviewer", "claude", "claude-sonnet-5-5", ""))
+            self.assertIn("Read", spec["allow"])
+            self.plan("heavy")
+            self.roles({r: m for r, m in ROLES.items() if r != "reviewer_heavy"},
+                       extra=["reviewer_heavy: {provider: codex, model: m-x}"])
+            spec, _ = self.build(self.agent_action("review", name="design"))
+            self.assertEqual((spec["role"], spec["provider"], spec["model"]),
+                             ("reviewer_heavy", "claude", "claude-opus-5-5"))
+            self.assertIn("Read", spec["allow"])
+            self.roles(ROLES)
+            self.plan("standard")
+
         os.environ["FLOWY_WS"] = "ws"
         reviewers = self.spec_module.reviewers
         self.assertEqual(reviewers("fast"), ["reviewer"])
@@ -556,7 +575,7 @@ class SpecDecisionTest(SpecFixture, unittest.TestCase):
 
     def test_review_lenses_and_delta(self):
         lenses = {"reviewer": "Completeness, caller-trace", "second": "Adversarial correctness",
-                  "security": "Security: authentication"}
+                  "security": "Security: authentication", "design": "Design: compare"}
         for name in lenses:
             text = self.brief(self.agent_action("review", name=name))
             for other, phrase in lenses.items():
@@ -564,6 +583,29 @@ class SpecDecisionTest(SpecFixture, unittest.TestCase):
             self.assertNotIn("follow-up round", text)
         for params in ({"delta": True}, {"prior": [finding("reviewer-7")]}):
             self.assertIn("follow-up round", self.brief(self.agent_action("review", **params)))
+
+    def test_design_review_brief(self):
+        cfg = json.loads((self.ws / "flowy.yaml").read_text())
+        cfg["design"] = {"reference": {"html": "docs/ade/design.html"},
+                         "screens": {"work": {"reference": {"select": "#p"}, "app": "x {out}"}}}
+        write(self.ws, "flowy.yaml", json.dumps(cfg))
+        side, diff = "feat/tasks/1/visual/r1/work/side-by-side.png", "feat/tasks/1/visual/r1/work/diff.png"
+        screen = {"name": "work", "score": 0.01, "max_score": 0.05, "side_by_side": side, "diff": diff}
+        flow = {"step": "review", "round": 1, "visual": {"round": 1, "screens": [screen]}}
+        for kind, params in (("review", {"name": "design"}), ("verify", {})):
+            with self.subTest(kind):
+                text = self.brief(self.agent_action(kind, **params), flow)
+                self.assertIn("## Screens", text)
+                for want in ("work", "diff=0.010", "max 0.050", "docs/ade/design.html",
+                             f"{self.fdir.parent / side} (missing)", f"{self.fdir.parent / diff} (missing)"):
+                    self.assertIn(want, text)
+        with self.subTest("reviewer"):
+            self.assertIn("## Screens", self.brief(self.agent_action("review", name="reviewer"), flow))
+            plain = self.brief(self.agent_action("review", name="reviewer"))
+            self.assertNotIn("## Screens", plain)
+            self.assertNotIn("docs/ade/design.html", plain)
+            empty = dict(flow, visual={"round": 1, "screens": []})
+            self.assertNotIn("## Screens", self.brief(self.agent_action("review", name="reviewer"), empty))
 
     def test_review_asks_file_and_line(self):
         text = self.brief(self.agent_action("review", name="reviewer"))
