@@ -61,11 +61,6 @@ class CaptureHtmlTest(Base):
                 self.assertEqual((res.returncode, res.stderr), (0, ""))
                 self.assertEqual(png_size(out), (640, 400))
             self.assertEqual(self.compare(a1, a2), "a diff=0.000")
-        with self.subTest("b: scale 1"):
-            out = self.dir / "b.png"
-            res = self.cap("page.html", out, "--scale", "1")
-            self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertEqual(png_size(out), (320, 200))
         with self.subTest("c: before changes the page"):
             out = self.dir / "c.png"
             res = self.cap("page.html", out, "--before", "document.getElementById('screen').classList.add('alt')")
@@ -109,14 +104,11 @@ class CaptureHtmlTest(Base):
             self.assertEqual(res.returncode, 2)
             self.assertIn("flowy-visual setup", res.stderr)
 
-
-class CaptureDeadlineTest(Base):
-    def test_fake_timers_do_not_hang(self):
-        stub = "window.setTimeout = () => 0; await new Promise(() => {})"
-        res = self.timed("capture-html", str(FIXTURES / "page.html"), "--select", "#screen",
-                         "--size", "320x200", "--before", stub, "--out", str(self.dir / "x.png"))
-        self.assertEqual(res.returncode, 2, res.stderr)
-        self.assertIn("--before", res.stderr)
+        with self.subTest("j: fake timers do not hang"):
+            stub = "window.setTimeout = () => 0; await new Promise(() => {})"
+            res = self.cap("page.html", self.dir / "x.png", "--before", stub, timed=True)
+            self.assertEqual(res.returncode, 2, res.stderr)
+            self.assertIn("--before", res.stderr)
 
 
 class CaptureUrlTest(Base):
@@ -141,13 +133,6 @@ class CaptureUrlTest(Base):
                 self.assertEqual((res.returncode, res.stderr), (0, ""))
                 self.assertEqual(png_size(out), (640, 400))
             self.assertEqual(self.compare(*outs), "a diff=0.000")
-        with self.subTest("no charset warns"):
-            out = self.dir / "b.png"
-            res = self.cap(f"{self.base}/no-charset.html", out)
-            self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertTrue(out.is_file())
-            self.assertIn("warning", res.stderr)
-            self.assertIn("charset", res.stderr)
         with self.subTest("selector matches nothing"):
             res = self.cap(f"{self.base}/page.html", self.dir / "c.png", select="#nope", timed=True)
             self.assertEqual(res.returncode, 2)

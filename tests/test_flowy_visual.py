@@ -195,6 +195,10 @@ class VisualUnitTest(unittest.TestCase):
         for bad in ("1100", "0x5", "10x-1", "ax3", "10x10x1"):
             with self.subTest(bad), self.assertRaises(argparse.ArgumentTypeError):
                 flowy_visual.parse_size(bad)
+        self.assertEqual(flowy_visual.parse_scale("2"), 2)
+        for bad in ("0", "-1", "x", "1.5"):
+            with self.subTest(scale=bad), self.assertRaises(argparse.ArgumentTypeError):
+                flowy_visual.parse_scale(bad)
 
     def test_declares_charset(self):
         cases = [
@@ -204,21 +208,12 @@ class VisualUnitTest(unittest.TestCase):
             (b"<html>", "text/html; charset=utf-8", True),
             (b"<html>", "text/html", False),
             (b" " * 1024 + b'<meta charset="utf-8">', "", False),
+            (b"<!-- <meta charset=utf-8> --><html>", "", False),
+            (b"<!-- x --><meta charset=utf-8>", "", True),
         ]
         for head, ctype, want in cases:
             with self.subTest(head=head[:30], ctype=ctype):
                 self.assertIs(flowy_visual.declares_charset(head, ctype), want)
-
-    def test_declares_charset_ignores_comments(self):
-        head = b"<!-- <meta charset=utf-8> --><html>"
-        self.assertIs(flowy_visual.declares_charset(head, ""), False)
-        self.assertIs(flowy_visual.declares_charset(b"<!-- x --><meta charset=utf-8>", ""), True)
-
-    def test_scale_must_be_positive(self):
-        self.assertEqual(flowy_visual.parse_scale("2"), 2)
-        for bad in ("0", "-1", "x", "1.5"):
-            with self.subTest(bad), self.assertRaises(argparse.ArgumentTypeError):
-                flowy_visual.parse_scale(bad)
 
     def test_capture_html_keeps_source_as_out(self):
         with tempfile.TemporaryDirectory() as tmp:
