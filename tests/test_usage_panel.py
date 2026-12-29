@@ -88,10 +88,28 @@ class MainTest(unittest.TestCase):
         self.assertEqual((agents["agy"]["name"], agents["agy"]["week"], agents["agy"]["error"]), ("Gemini", None, "agy"))
 
 
+class FlowyTest(unittest.TestCase):
+    def test_a_failure_keeps_the_last_report(self):
+        report = {"at": 100, "waiting": [{"feature": "f"}], "running": [], "idle": 2}
+        with tempfile.TemporaryDirectory() as d:
+            here = Path(d)
+            with mock.patch.multiple(collect, HERE=here, FLOWY_DATA=here / "flowy.js", FLOWY_CACHE=here / "flowy.json"), \
+                    mock.patch.object(collect.sys, "argv", ["collect.py", "--flowy"]), \
+                    mock.patch.object(collect, "run", side_effect=[RuntimeError("first"), report, RuntimeError("down")]):
+                for want in ({"at": None, "waiting": [], "running": [], "idle": 0, "error": "first"},
+                             {**report, "error": None}, {**report, "error": "down"}):
+                    collect.main()
+                    self.assertEqual(json.loads((here / "flowy.json").read_text()), want)
+            self.assertTrue((here / "flowy.js").read_text().startswith("window.flowyData({"))
+            self.assertFalse((here / "data.js").exists())
+
+
 class RecipeTest(unittest.TestCase):
-    def test_refresh_command_name_matches_the_readme(self):
-        name = re.search(r"COMMAND = '(.+?)'", (RECIPE / "index.html").read_text())[1]
-        self.assertIn(f'command "{name}"', (RECIPE / "README.md").read_text())
+    def test_refresh_command_names_match_the_readme(self):
+        names = re.findall(r"command: '(.+?)'", (RECIPE / "index.html").read_text())
+        self.assertEqual(len(names), 2)
+        for name in names:
+            self.assertIn(f'command "{name}"', (RECIPE / "README.md").read_text())
 
 
 if __name__ == "__main__":
