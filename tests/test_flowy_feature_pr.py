@@ -39,7 +39,8 @@ if args[:2] == ["pr", "view"]:
         state = "OPEN"
     if state is None:
         sys.exit("not found")
-    print(json.dumps({"state": state, "headRefOid": cfg["head"], "isDraft": cfg["draft"]}))
+    print(json.dumps({"state": state, "headRefOid": cfg["head"], "isDraft": cfg["draft"],
+                      "body": cfg.get("body", "")}))
 elif args[:2] == ["pr", "list"]:
     print(json.dumps([{"number": n, "isCrossRepository": n in cfg["forks"], "isDraft": cfg["draft"]}
                       for n in cfg["list"]]))
@@ -52,6 +53,8 @@ elif args[:2] == ["pr", "edit"]:
     fail("fail_edit", "pull request edit failed: boom")
 elif args[:2] == ["pr", "ready"]:
     fail("fail_ready", "pull request ready failed: boom")
+elif args[0] == "api":
+    fail("fail_api", "api failed: boom")
 else:
     sys.exit(1)
 """
@@ -97,10 +100,10 @@ class FeaturePrFixture:
         self.git(self.repo, "push", "-q", "origin", "main:refs/heads/epic/f")
 
     def gh(self, view=None, found=(), fail_create=0, number=42, head="", forks=(), draft=True, fail_edit=0, fail_ready=0,
-           create_error="pull request create failed: boom"):
+           fail_api=0, create_error="pull request create failed: boom"):
         cfg = {"view": view or {}, "list": list(found), "fail_create": fail_create, "next": number, "head": head,
                "forks": list(forks), "draft": draft, "fail_edit": fail_edit, "fail_ready": fail_ready,
-               "create_error": create_error}
+               "fail_api": fail_api, "create_error": create_error}
         (self.fake / "gh.json").write_text(json.dumps(cfg))
 
     def tasks(self):
@@ -188,6 +191,19 @@ class FeaturePrTest(FeaturePrFixture, unittest.TestCase):
         self.write_state(dict(self.tasks(), **{"3": {"stage": "closed", "issue": 13}}))
         self.assert_ok(self.run_pr())
         self.assertEqual(self.body_lines(), ["Closes #10", "Closes #11", "Closes #12"])
+        # one of two tasks merged: Part of, a checklist, no Closes
+        (self.fake / "body.md").unlink()
+        self.state_path_reset()
+        self.write_state({"1": {"stage": "merged", "issue": 11}, "2": {"stage": "pr-review", "issue": 12}},
+                         stage="in-progress")
+        self.gh()
+        self.assert_ok(self.run_pr())
+        self.assertEqual(self.body_lines(), ["Part of #10", "- [x] #11", "- [ ] #12"])
+        self.assertNotIn("Closes", (self.fake / "body.md").read_text())
+
+    def state_path_reset(self):
+        (self.fdir / "state.json").unlink()
+        (self.fake / "gh.log").unlink(missing_ok=True)
 
     def test_no_parent_issue_body(self):
         self.push_branch()
@@ -316,7 +332,7 @@ class FeaturePrTest(FeaturePrFixture, unittest.TestCase):
         self.assertTrue(r.stdout.strip().endswith("draft"), r.stdout)
         [create] = self.calls("create")
         self.assertIn("--draft", create)
-        self.assertEqual(self.body_lines(), ["Closes #10", "Closes #11", "Closes #12", "Closes #13"])
+        self.assertEqual(self.body_lines(), ["Part of #10", "- [x] #11", "- [ ] #12", "- [ ] #13"])
         self.assertEqual(self.calls("ready"), [])
         st = self.state()
         self.assertEqual(st["pr"], 42)
@@ -363,6 +379,7 @@ class FeaturePrTest(FeaturePrFixture, unittest.TestCase):
         self.assertIn("FEATURE-PR-OK #7", r.stdout)
         self.assertFalse(r.stdout.strip().endswith("draft"), r.stdout)
         self.assertEqual(self.body_lines(), ["Closes #10", "Closes #11", "Closes #13"])
+        self.assertNotIn("Part of", (self.fake / "body.md").read_text())
         self.assert_readied(7, "10,11,13")
 
     def test_ready_pr_is_not_readied_again(self):
@@ -407,6 +424,47 @@ class FeaturePrTest(FeaturePrFixture, unittest.TestCase):
         self.assert_skipped(r)
         self.assertIn("#7 is merged and tasks are unmerged", r.stdout)
         self.assertEqual(self.calls("create"), [])
+        self.assertEqual(self.state()["pr"], 7)
+        needs = [n for n in self.state().get("needs", []) if n["id"] == "feature-pr-merged-7"]
+        self.assertEqual(len(needs), 1)
+        self.assertIn("#10, #11, #12, #13", needs[0]["text"])
+        self.assert_skipped(self.run_pr())
+        self.assertEqual([n["id"] for n in self.state().get("needs", [])], ["feature-pr-merged-7"])
+        self.assertEqual(self.state()["pr"], 7)
+        self.assertEqual(self.calls("create"), [])
+
+    def statuses(self):
+        return [c for c in self.calls_all() if c[0] == "api"]
+
+    def calls_all(self):
+        p = self.fake / "gh.log"
+        return [json.loads(l) for l in p.read_text().splitlines()] if p.exists() else []
+
+    def test_status_pending_then_success(self):
+        self.push_branch()
+        sha = self.head_sha()
+        self.gh(view={"7": "OPEN"})
+        self.write_state(self.partly_merged(2), stage="in-progress", pr=7)
+        self.assert_ok(self.run_pr())
+        calls = self.statuses()
+        self.assertEqual(len(calls), 1)
+        call = calls[0]
+        self.assertIn(f"repos/o/r/statuses/{sha}", call)
+        self.assertIn("state=pending", call)
+        self.assertIn("context=flowy/feature-complete", call)
+        self.write_state(pr=7)
+        self.assert_ok(self.run_pr())
+        calls = self.statuses()
+        self.assertEqual(len(calls), 2)
+        last = calls[-1]
+        self.assertIn(f"repos/o/r/statuses/{sha}", last)
+        self.assertIn("state=success", last)
+        self.assertIn("context=flowy/feature-complete", last)
+        # a failing status write is ignored
+        self.gh(view={"7": "OPEN"}, fail_api=1)
+        r = self.run_pr()
+        self.assert_ok(r)
+        self.assertIn("FEATURE-PR-OK #7", r.stdout)
 
     def test_adopted_pr_is_readied(self):
         self.push_branch()
