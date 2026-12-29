@@ -7,7 +7,7 @@
 - The default test run and CI run every test file except the heaviest (`EXCLUDED_SLOW`, by total CPU); a scheduled `all-tests` CI job runs them all; slow files are sharded (ADR 0052).
 - A test file or shard over 90 s now fails tests/run-parallel and CI (BUDGET_OVERRIDES for exceptions); ADR 0052 supersedes 0036.
 - Prices for `gpt-5.5`, `gpt-6.3-astra` and `gpt-6.1-terra` are added to `pricing.json`, so their sessions show dollars and count in the budget check.
-- A new agterm cookbook recipe, `usage-panel`, shows the weekly and 5-hour limits of Claude, Codex and agy in the agterm sidebar.
+- A new agterm cookbook recipe, `usage-panel`, shows the weekly and 5-hour limits of Claude, Codex and Gemini (`agy`) in the agterm sidebar.
 
 ### Upgrade
 - Run `flowy workspace update <name>` for each workspace that sets `planning.runner`: it rewrites the key to `engine`.

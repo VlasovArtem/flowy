@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collect Claude, Codex and agy usage limits into data.js for the agterm sidebar panel.
+"""Collect Claude, Codex and Gemini (agy) usage limits into data.js for the agterm sidebar panel.
 
 Each CLI reports its own account's limits; no prompt is sent, so no quota is spent.
 An agent that fails keeps its last good numbers, marked with the error.
@@ -168,10 +168,10 @@ def collect():
             return {"id": key, "name": name, "at": int(now), "error": None, **fn(now)}
         except Exception as e:  # one broken CLI must not hide the others
             last = before.get(key, {"id": key, "name": name, "at": None, "week": None})
-            return {**last, "error": str(e)[:200] or type(e).__name__}
+            return {**last, "name": name, "error": str(e)[:200] or type(e).__name__}
 
     with ThreadPoolExecutor() as pool:
-        agents = list(pool.map(one, [("claude", "Claude", claude), ("codex", "Codex", codex), ("agy", "agy", agy)]))
+        agents = list(pool.map(one, [("claude", "Claude", claude), ("codex", "Codex", codex), ("agy", "Gemini", agy)]))
     text = json.dumps({"at": int(now), "agents": agents})
     for path, body in ((CACHE, text), (DATA, f"window.usageData({text});\n")):
         tmp = path.with_suffix(path.suffix + ".tmp")

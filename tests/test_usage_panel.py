@@ -85,7 +85,7 @@ class MainTest(unittest.TestCase):
             self.assertTrue((here / "data.js").read_text().startswith("window.usageData({"))
         self.assertIsNone(agents["claude"]["error"])
         self.assertEqual((agents["codex"]["week"], agents["codex"]["at"], agents["codex"]["error"]), (week, 100, "down"))
-        self.assertEqual((agents["agy"]["week"], agents["agy"]["error"]), (None, "agy"))
+        self.assertEqual((agents["agy"]["name"], agents["agy"]["week"], agents["agy"]["error"]), ("Gemini", None, "agy"))
 
 
 class RecipeTest(unittest.TestCase):

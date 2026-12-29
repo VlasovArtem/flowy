@@ -1,7 +1,7 @@
 # usage-panel: agent limits in the agterm sidebar
 
 ## What it adds
-A panel at the bottom of the agterm sidebar with the limits of the Claude, Codex and agy accounts:
+A panel at the bottom of the agterm sidebar with the limits of the Claude, Codex and Gemini (`agy`) accounts:
 
 - A weekly bar split into seven day segments, filled by the share of the limit used, with a line at the current moment. A fill that ends before the line is under pace.
 - When the week resets, with a countdown, and where the current pace leads: the share used at reset, or the time the limit runs out.
@@ -48,7 +48,7 @@ agterm saves the panel with its window. A window opened later needs the last com
 |---|---|
 | Claude | `claude -p /usage`, without saving a session or loading user settings and hooks |
 | Codex | `account/rateLimits/read` of `codex app-server` |
-| agy | `agy usage --json` |
+| Gemini | `agy usage --json` |
 
 It writes `data.js` next to itself. The page reads that file every 30 seconds and starts the refresh command when the numbers are over 5 minutes old, or on **Refresh**. An agent that fails keeps its last numbers, with the error and their time.
 
