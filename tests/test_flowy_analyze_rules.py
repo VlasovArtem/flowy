@@ -1,11 +1,15 @@
 import importlib.util
 import json
 import pathlib
+import sys
 import unittest
 from importlib.machinery import SourceFileLoader
 
 from tests.helpers import BIN, git_repo, run, write
 from tests.test_flowy_analyze import PLAN, SPECS, TASK
+
+sys.path.insert(0, str(BIN))
+import flowy_scope  # noqa: E402
 
 
 def load_analyze():
@@ -93,6 +97,34 @@ class AnalyzeRulesTest(unittest.TestCase):
         self.assertEqual(0, rc, out)
         self.assertFalse([l for l in out if " needs " in l], out)
 
+    def test_visual_rules_follow_the_workspace_design(self):
+        design = ("design:\n  reference: {html: ref.html}\n  size: 100x100\n  paths: [\"src/**\"]\n"
+                  "  screens:\n    work: {reference: {select: '#w'}, app: {html: app.html, select: '#w'}, max_score: 0.05}\n")
+        repo, feat = self.make_ws(design)
+        write(feat, "0_specs.md", "# Specs\n## Acceptance criteria\n- **AC-1** a\n"
+              "- **AC-2** The work screen is close: screen work: diff ≤ 0.05\n## Scope\n")
+        plan = "## Tasks\n| # | Task | Depends on | Base | Review | Branch |\n|---|---|---|---|---|---|\n" \
+               "| 1 | one | - | main | fast | b1 |\n\n## AC coverage\n| AC | Task | Tests |\n|---|---|---|\n" \
+               "| AC-1 | 1 | T |\n| AC-2 | 1 | screen |\n"
+        write(feat, "1_plan.md", plan)
+        task = ("---\ntask: 1\nbranch: b1\nbase: main\nreview: fast\nscreens: work\n---\n## Goal\n"
+                "x; ACs covered: AC-1, AC-2\n## Files\n| File | New / changed | What |\n|---|---|---|\n"
+                "| `src/a.py` | changed | x |\n## Tests first\n"
+                "| # | AC | Test | Kind | Scenario | Expected | Action | Cost |\n|---|---|---|---|---|---|---|---|\n"
+                "| 1 | AC-1 | tests.test_a.T.test_one | unit | s | e | new: x | unit |\n")
+        write(feat, "tasks/1/0_plan.md", task)
+        rc, out = run("flowy-analyze", str(feat), cwd=repo)
+        self.assertEqual(0, rc, out)
+        write(feat, "tasks/1/0_plan.md", task.replace("screens: work\n", ""))
+        rc, out = run("flowy-analyze", str(feat), cwd=repo)
+        self.assertEqual(1, rc, out)
+        self.assertTrue([l for l in out if l.startswith("FAIL") and "design.paths" in l], out)
+        self.assertTrue([l for l in out if l.startswith("FAIL") and "'work'" in l and "no task" in l], out)
+        write(feat.parent.parent, "flowy.yaml", "other: 1\n")
+        rc, out = run("flowy-analyze", str(feat), cwd=repo)
+        self.assertIn("FAIL task 1: AC-2 has no row in 'Tests first'", out)
+        self.assertFalse([l for l in out if "screens" in l], out)
+
     def rules_of(self, text):
         tmp = git_repo()
         self.addCleanup(tmp.cleanup)
@@ -143,6 +175,104 @@ class AnalyzeRulesTest(unittest.TestCase):
         self.assertEqual(([], []), self.mod.load_rules(None))
         self.assertEqual(([], []), self.rules_of("other: 1\n"))
         self.assertEqual(([], []), self.rules_of("analyze: {rules: []}\n"))
+
+    def test_frozen_coordinator_config_without_visual(self):
+        design = {"reference": {"html": "d.html"}}
+        config = {"timeout": 3600, "max_actions": 44, "checks": ["unit"], "reviewers": ["reviewer"]}
+        frozen = {"engine": "coordinator", "coordinator": {"config": config}}
+        rebuilt = {"engine": "coordinator", "coordinator": {"config": dict(config, visual=True)}}
+        cases = (  # name, front matter, feature state, design, expects a finding
+            ("frozen config", {"screens": "work"}, frozen, design, True),
+            ("config with visual", {"screens": "work"}, rebuilt, design, False),
+            ("visual false", {"screens": "work"},
+             {"engine": "coordinator", "coordinator": {"config": dict(config, visual=False)}}, design, True),
+            ("screens none", {"screens": "none"}, frozen, design, False),
+            ("no screens", {}, frozen, design, False),
+            ("no design", {"screens": "work"}, frozen, None, False),
+            ("design without reference", {"screens": "work"}, frozen, {"screens": {}}, False),
+            ("engine tick", {"screens": "work"}, {"engine": "tick"}, design, False),
+            ("coordinator without a config", {"screens": "work"}, {"engine": "coordinator", "coordinator": {}},
+             design, False),
+        )
+        for name, front, state, section, expected in cases:
+            with self.subTest(name):
+                got = self.mod.visual_config_finding(4, front, state, section)
+                if expected:
+                    self.assertIsInstance(got, str)
+                    for word in ("task 4", "visual", "flowy-state", "init"):
+                        self.assertIn(word, got)
+                else:
+                    self.assertIsNone(got)
+
+
+class VisualRulesTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_analyze()
+
+    SECTION = {"paths": ["ui/**"], "max_score": "unset",
+               "screens": {"work": {"max_score": 0.05}, "home": {}}}
+
+    @staticmethod
+    def acs(check):
+        return flowy_scope.ac_texts(
+            f"# Specs\n## Acceptance criteria\n- **AC-1** The screen is close\n  enough: {check}\n## Scope\n- In: x\n")
+
+    def findings(self, check, tasks):
+        return self.mod.visual_findings(self.acs(check), tasks, self.SECTION)
+
+    @staticmethod
+    def task(screens=None, paths=("ui/a/b.py",), open_=True):
+        fm = {} if screens is None else {"screens": screens}
+        return {"fm": fm, "paths": list(paths), "open": open_}
+
+    def test_check_token_is_complete(self):
+        self.assertEqual([], flowy_scope.visual_checks("screen work: diff ≤ 0.05x"))
+        self.assertEqual([("work", 0.001)], flowy_scope.visual_checks("screen work: diff ≤ 1e-3"))
+        self.assertEqual([], flowy_scope.visual_checks("screen work: diff ≤ 5%"))
+        self.assertEqual([("work", 0.05)], flowy_scope.visual_checks("screen work: diff ≤ 0.05."))
+
+    def test_visual_findings(self):
+        work = {1: self.task("work", paths=("x.py",))}
+        with self.subTest("unknown screen"):
+            out = self.findings("screen x: diff ≤ 0.05", work)
+            self.assertEqual(1, len(out), out)
+            self.assertIn("AC-1", out[0])
+            self.assertIn("'x'", out[0])
+        with self.subTest("screen in no task"):
+            out = self.findings("screen work: diff ≤ 0.05", {1: self.task("none", paths=("x.py",))})
+            self.assertEqual(1, len(out), out)
+            self.assertIn("AC-1", out[0])
+            self.assertIn("'work'", out[0])
+        with self.subTest("score under max_score"):
+            out = self.findings("screen work: diff ≤ 0.02", work)
+            self.assertEqual(1, len(out), out)
+            self.assertIn("AC-1", out[0])
+            self.assertIn("0.02", out[0])
+            self.assertIn("0.05", out[0])
+        with self.subTest("screen without max_score"):
+            out = self.findings("screen home: diff ≤ 0.05", {1: self.task("home", paths=("x.py",))})
+            self.assertEqual(1, len(out), out)
+            self.assertIn("AC-1", out[0])
+            self.assertIn("'home'", out[0])
+        for score in ("0.05", "0.1"):
+            with self.subTest("fine", score=score):
+                self.assertEqual([], self.findings(f"screen work: diff ≤ {score}", work))
+        with self.subTest("paths without screens"):
+            out = self.findings("screen work: diff ≤ 0.05", {**work, 2: self.task()})
+            self.assertEqual(1, len(out), out)
+            self.assertIn("task 2", out[0])
+            self.assertIn("ui/a/b.py", out[0])
+        with self.subTest("screens none opts out"):
+            self.assertEqual([], self.findings("screen work: diff ≤ 0.05", {**work, 2: self.task("none")}))
+        for shape in ([], ""):
+            with self.subTest("empty screens", screens=shape):
+                out = self.findings("screen work: diff ≤ 0.05", {**work, 2: self.task(shape)})
+                self.assertEqual(1, len(out), out)
+                self.assertIn("task 2", out[0])
+        with self.subTest("closed task"):
+            self.assertEqual([], self.findings("screen work: diff ≤ 0.05",
+                                               {**work, 2: self.task(open_=False)}))
 
 
 if __name__ == "__main__":

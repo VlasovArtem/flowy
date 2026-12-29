@@ -8,13 +8,13 @@ nothing and exits 1. Children run without FLOWY_RESULT, FLOWY_AGENT_SESSION, AGT
 FLOWY_STATE_HOOK.
 FLOWY_CI_INTERVAL: seconds between the CI polls (default 30).
 """
-import argparse, ast, hashlib, json, os, pathlib, re, subprocess, sys, tempfile, time
+import argparse, ast, hashlib, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import flowy_events, flowy_evidence, flowy_github, flowy_red, flowy_scope, flowy_tick_report  # noqa: E401,E402
+import flowy_design, flowy_events, flowy_flow, flowy_evidence, flowy_github, flowy_red, flowy_scope, flowy_tick_report  # noqa: E401,E402
 
-KINDS = ("branch", "red", "commit-tests", "commit", "generate", "check", "gate", "ship", "ci", "final")
+KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "ci", "signoff", "final")
 NO_CHECKS_LIMIT = 600
 _ACTIONS_LINK = re.compile(r"^https://github\.com/([^/\s]+)/([^/\s]+)/actions/runs/(\d+)/job/(\d+)(?:[/?#]|$)", re.I)
 _GITHUB_REMOTE = re.compile(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/*$", re.I)
@@ -161,6 +161,19 @@ def run(cmd, cwd):
 
 def failure(what, r):
     return Failure(f"{what} failed (exit {r.returncode}): {one_line(r.stderr or r.stdout)[:500]}")
+
+
+def parse_signoff(text):
+    """(choice, note) of a sign-off answer: choice is approve, request or accept; None when it is none of them."""
+    m = re.match(r"\s*(approve|request changes|accept as is)\b(.*)", text or "", re.I | re.S)
+    if not m:
+        return None
+    word, rest = m.group(1).lower(), m.group(2)
+    choice = {"approve": "approve", "request changes": "request"}.get(word, "accept")
+    if choice == "approve" and rest.strip() and rest.lstrip()[0] not in "\u2014\u2013:-":
+        return None  # "Approve only if ..." is no approval
+    # drop only the one answer separator; the note keeps its own leading "-", "." and the like
+    return choice, re.sub(r"^\s*(?:[\u2014\u2013:]|-(?=\s))?", "", rest).strip()
 
 
 class Step:
@@ -755,6 +768,119 @@ class Step:
         tmp.write_text(json.dumps([{**r, "approved": False} for r in rows], indent=1) + "\n", encoding="utf-8")
         os.replace(tmp, path)
 
+    def visual(self):
+        """ADR 0061: run `flowy-visual run` for each screen of the task into visual/r<k>/ and report the scores."""
+        screens = flowy_design.screens_of(self.front)
+        k = int((self.flow.get("visual") or {}).get("round") or 0) + 1
+        if not screens:
+            return "visual-done", {"screens": [], "round": k}
+        base = self.task_dir / "visual"
+        pr = self.flow.get("pr_round")
+        if isinstance(pr, dict):  # a pull request round starts a fresh flow: its captures keep the shipped commit's images
+            base = base / f"p{pr.get('round')}"
+        out = base / f"r{k}"
+        if out.exists():
+            shutil.rmtree(out)
+        out.mkdir(parents=True)
+        features = self.feature_dir.parent
+
+        hide = [(str(p), name) for p, name in ((out, "<out>"), (self.task_dir, "<task>"), (features, "<features>"),
+                                                (self.worktree, "<worktree>"), (self.ws_dir, "<workspace>")) if p]
+        hide.sort(key=lambda x: -len(x[0]))
+
+        def scrub(text):
+            for path, name in hide:
+                text = text.replace(path, name)
+            return text
+
+        def rel(path):
+            path = pathlib.Path(path)
+            return pathlib.Path(os.path.relpath(path if path.is_absolute() else out / path, features)).as_posix()
+
+        rows, errors, failed = [], [], False
+        for name in screens:
+            r = run([HERE / "flowy-visual", "run", name, "--json", "--out", out], self.worktree)
+            report = None
+            if r.returncode in (0, 1):
+                try:
+                    report = json.loads(r.stdout)["screens"]
+                except (ValueError, KeyError, TypeError):
+                    report = None
+            if report is None or not isinstance(report, list):
+                errors.append(f"{name}: {scrub(one_line(r.stderr or r.stdout))[:300]}")
+                continue
+            failed = failed or r.returncode == 1
+            for s in report:
+                rows.append({"name": s["name"], "score": s["score"], "max_score": s.get("max_score"),
+                             "side_by_side": rel(s["side_by_side"]), "diff": rel(s["diff"])})
+        if errors:
+            return "step-failed", {"text": ("visual capture failed: " + "; ".join(errors))[:flowy_events.MAX_TEXT]}
+        data = {"screens": rows, "round": k}
+        (out / "report.json").write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+        if len(json.dumps(data)) > 8000:  # the result and the event are limited to 16 KiB: keep the gate, point to the report
+            lean = [{**r, "side_by_side": r["side_by_side"], "diff": r["diff"]} if r["max_score"] is not None
+                    and r["score"] > r["max_score"] else {"name": r["name"], "score": r["score"],
+                                                         "max_score": r["max_score"]} for r in rows]
+            data = {"screens": lean, "round": k,
+                    "report": os.path.relpath(out / "report.json", features).replace(os.sep, "/")}
+        return ("visual-failed" if failed else "visual-done"), data
+
+    def write_visual_md(self, visual):
+        k = visual.get("round")
+        lines = [f"# Visual check: task {self.n} (round {k})"]
+        pr = self.flow.get("pr_round")  # the same prefix as Step.visual
+        prefix = f"visual/p{pr.get('round')}" if isinstance(pr, dict) else "visual"
+        for s in visual["screens"]:
+            name = str(s["name"])
+            lines += ["", f"## {name}"]
+            m = s.get("max_score")
+            lines.append(f"diff={s['score']:.3f} (" + (f"max {m:.3f}" if m is not None else "no max") + ")")
+            if "/" in name or "\\" in name or name in (".", ".."):
+                lines.append(f"refused name: {name}")
+                continue
+            for image, label, shown in (("side-by-side.png", f"{name} side-by-side", True), ("diff.png", "diff", False)):
+                rel = f"{prefix}/r{k}/{name}/{image}"
+                lines.append(f"{'!' if shown else ''}[{label}]({rel})")
+                if not (self.task_dir / rel).is_file():
+                    lines.append(f"missing: {rel}")
+        path = self.task_dir / "visual.md"
+        tmp = path.with_name(".visual.md.tmp")
+        tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+
+    def signoff(self):
+        """ADR 0061: ask the developer to sign off the screens; only `signoff_answer` (the answer to that need) counts."""
+        visual = self.flow.get("visual") or {}
+        screens = visual.get("screens")
+        if not screens:
+            raise Failure("no visual result to sign off")
+        self.write_visual_md(visual)
+        open_ = [a for a in self.flow.get("open") or [] if isinstance(a, dict) and a.get("kind") == "signoff"]
+        answer = open_[0].get("signoff_answer") if open_ else None
+        parsed = parse_signoff(answer) if isinstance(answer, str) else None
+        text = None
+        if parsed:
+            choice, note = parsed
+            if choice == "approve":
+                return "signed-off", {"answer": "approve", "note": note}
+            if note:
+                if choice == "accept":
+                    return "signed-off", {"answer": "accept", "note": note}
+                return "changes-requested", {"note": note}
+            label = "Accept as is" if choice == "accept" else "Request changes"
+            text = f"{label} needs a note: answer again as '{label} \u2014 <note>'"
+        if text is None:
+            rows = ", ".join(
+                f"{s['name']} diff={s['score']:.3f} (" + (f"max {s['max_score']:.3f}" if s.get("max_score") is not None
+                                                          else "no max") + ")" for s in screens)
+            text = (f"sign off the screens against the reference: {rows}; images in "
+                    f"{self.feature_dir.name}/tasks/{self.n}/visual.md; answer Approve, "
+                    "Request changes \u2014 <notes> or Accept as is \u2014 <reason>")
+        k = 1 + sum(1 for e in flowy_events.read_events(self.feature_dir)
+                    if e.get("type") == "question" and str(e.get("task")) == str(self.n)
+                    and (e.get("data") or {}).get("kind") == "visual-ok")
+        return "question", {"k": k, "kind": "visual-ok", "text": text, "options": list(flowy_flow.VISUAL_OK_OPTIONS)}
+
     def final(self):
         if isinstance(self.flow.get("pr_round"), dict):
             dirty = [l[3:] for l in self.git("status", "--porcelain", "-uall").splitlines()]
@@ -775,8 +901,15 @@ class Step:
         if outside:
             return blocked("changed outside the plan's Files table: " + ", ".join(outside), "scope")
         rows = flowy_tick_report.test_rows(self.plan)
-        untested = [ac for ac in flowy_tick_report.goal_acs(self.plan)
-                    if not any(ac in acs and self.present(test) for acs, test, _ in rows)]
+        exempt = set()
+        if (self.flow.get("config") or {}).get("visual") is True:  # a visual AC is checked by the visual step
+            try:
+                specs = (self.feature_dir / "0_specs.md").read_text(encoding="utf-8")
+            except OSError:
+                specs = ""
+            exempt = {ac for ac, text in flowy_scope.ac_texts(specs).items() if flowy_scope.visual_checks(text)}
+        untested = [ac for ac in flowy_tick_report.goal_acs(self.plan) if ac not in exempt
+                    and not any(ac in acs and self.present(test) for acs, test, _ in rows)]
         if untested:
             return blocked("no planned test in the worktree for: " + ", ".join(untested))
         flowy_tick_report.write_reports(self.task_dir, self.flow, done=True)

@@ -20,6 +20,21 @@ from tests.helpers import BIN
 SCRIPT = BIN / "flowy-task-view"
 STAGE_NAMES = ("plan", "implementation", "validate", "review", "fix", "pr-review", "pr-fixes", "merged")
 MARK = "————"
+VISUAL_MD = """# Visual check: task 3 (round 1)
+
+## work
+diff=0.031 (max 0.050)
+![work side-by-side](visual/r1/work/side-by-side.png)
+[diff](visual/r1/work/diff.png)
+missing: visual/r1/work/diff.png
+
+## list
+diff=0.020 (no max)
+![list side-by-side](visual/r1/list/side-by-side.png)
+missing: visual/r1/list/side-by-side.png
+[diff](visual/r1/list/diff.png)
+missing: visual/r1/list/diff.png
+"""
 
 
 def load_module(path=BIN / "flowy_task_view.py", name="flowy_task_view_under_test"):
@@ -433,6 +448,28 @@ class HeaderTest(Case):
         self.assertEqual(panel["text"], "which db? " * 20)  # whole, not cut
         self.assertEqual(list(panel["options"]), ["pg", "sqlite"])
         self.assertEqual(panel["since"], "2026-01-02T03:04:05Z")
+        self.assertNotIn("images", panel)
+        with self.subTest("visual-ok lists the answers and the images"):
+            self.state(needs=[{"id": "tq-1-1", "task": 1, "kind": "visual-ok", "text": "sign off?"}])
+            png = self.task / "visual" / "r1" / "work" / "side-by-side.png"
+            png.parent.mkdir(parents=True)
+            png.write_bytes(b"png")
+            outside = self.fdir / "side-by-side.png"  # ../../ from the task folder: outside it
+            outside.write_bytes(b"png")
+            (self.task / "visual.md").write_text(
+                VISUAL_MD + "\n## x\n![x side-by-side](../../side-by-side.png)\n", encoding="utf-8")
+            panel = self.view.need_panel(self.loaded())
+            self.assertEqual(panel["kind"], "visual-ok")
+            self.assertEqual(list(panel["options"]), ["Approve", "Request changes", "Accept as is"])
+            self.assertEqual(list(panel["images"]), [
+                f"work: {os.path.abspath(png)}",
+                f"list: missing {os.path.abspath(self.task / 'visual/r1/list/side-by-side.png')}",
+                f"x: missing {os.path.abspath(self.task / '../../side-by-side.png')}"])
+        with self.subTest("visual-ok without visual.md"):
+            (self.task / "visual.md").unlink()
+            panel = self.view.need_panel(self.loaded())
+            self.assertEqual(list(panel["options"]), ["Approve", "Request changes", "Accept as is"])
+            self.assertEqual(list(panel["images"]), [f"missing {self.task / 'visual.md'}"])
         with self.subTest("answered only"):
             self.state(needs=[{"id": "q-1-2", "task": 1, "text": "answered", "answer": "x"},
                               {"id": "q-2-1", "task": 2, "text": "other task"}])
@@ -455,9 +492,9 @@ class StageTest(Case):
         flow_py = load_module(BIN / "flowy_flow.py", "flowy_flow_for_view_test")
         table = {
             "implementation": ("branch", "tests", "red", "commit-tests", "implement", "commit"),
-            "validate": ("generate", "check", "gate", "ci", "fix"),
+            "validate": ("generate", "check", "gate", "visual", "ci", "fix"),
             "review": ("review", "verify", "decider"),
-            "pr-review": ("ship", "final"),
+            "pr-review": ("ship", "signoff", "final"),
             "pr-fixes": ("pr-fix",),
         }
         expected = {kind: stage for stage, kinds in table.items() for kind in kinds}
@@ -467,6 +504,8 @@ class StageTest(Case):
             with self.subTest(kind):
                 self.assertEqual(self.view.stage_of(kind), stage)
                 self.assertEqual(self.view.KIND_STAGE[kind], stage)
+        with self.subTest("a fix of a sign-off is the Fix stage"):
+            self.assertEqual(self.view.stage_of("fix", "signoff"), "fix")
         with self.subTest("unknown kind"):
             self.assertEqual(self.view.stage_of("mystery"), "mystery")
         with self.subTest("context"):
@@ -1165,6 +1204,20 @@ class OpenNeedTest(Case):
         cmd = self.script.open_need_command(self.fdir, 1, "n-1")
         self.assertFalse(cmd.startswith("run: "))
         self.assertIn("answer n-1 -- <text>", cmd)
+        self.assertEqual(len(cmd.split("\n")), 1)  # a plain question stays one line
+        with self.subTest("visual-ok lists the images"):
+            self.need(kind="visual-ok")
+            png = self.task / "visual" / "r1" / "work" / "side-by-side.png"
+            png.parent.mkdir(parents=True)
+            png.write_bytes(b"png")
+            (self.task / "visual.md").write_text(VISUAL_MD, encoding="utf-8")
+            cmd = self.script.open_need_command(self.fdir, 1, "n-1")
+            lines = cmd.split("\n")
+            self.assertFalse(cmd.startswith("run: "))
+            self.assertIn("answer n-1 -- <text>", lines[0])
+            self.assertEqual(lines[1:], [
+                f"work: {os.path.abspath(png)}",
+                f"list: missing {os.path.abspath(self.task / 'visual/r1/list/side-by-side.png')}"])
 
     def test_plan_review_without_recipe_gives_hint(self):
         self.need(kind="plan-review")

@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
 import flowy_events
 from flowy_events import MAX_TEXT
+import flowy_flow
 from flowy_flow import decide, resume
 
 CASES = json.loads((ROOT / "tests/fixtures/flow/transitions.json").read_text())
@@ -77,6 +78,26 @@ class FlowTest(unittest.TestCase):
                     flowy_events.check_schema(dict(sample, data={"failed": ["lint"], "sig": sig}),
                                               schema, schema, "")
                 self.assertEqual(caught.exception.field, "data.sig")
+        with self.subTest("sign-off events"):
+            signed, changes, ask = ({"signed-off": {"answer": "accept", "note": "x"}},
+                                    {"changes-requested": {"note": "too tall"}},
+                                    {"k": 1, "kind": "visual-ok", "text": "sign off"})
+            self.assertEqual(rules["signed-off"]["required"], ["answer", "note"])
+            self.assertEqual(rules["signed-off"]["properties"]["answer"]["enum"], ["approve", "accept"])
+            self.assertIn("note", rules["changes-requested"]["required"])
+            self.assertEqual(rules["changes-requested"]["properties"]["note"]["minLength"], 1)
+            check = lambda typ, data: flowy_events.check_schema(dict(sample, type=typ, data=data), schema, schema, "")
+            for typ, data in (("signed-off", {"answer": "approve", "note": ""}),
+                              ("signed-off", {"answer": "accept", "note": "hinting"}),
+                              ("changes-requested", {"note": "too tall"}), ("question", ask)):
+                check(typ, data)
+            for typ, data, field in (("signed-off", {"answer": "maybe", "note": ""}, "data.answer"),
+                                     ("signed-off", {"answer": "approve"}, "data.note"),
+                                     ("changes-requested", {"note": ""}, "data.note"),
+                                     ("question", dict(ask, kind="other"), "data.kind")):
+                with self.assertRaises(flowy_events.EventError, msg=typ) as caught:
+                    check(typ, data)
+                self.assertEqual(caught.exception.field, field)
 
     def replay(self, group):
         cases = [c for c in CASES if c["group"] == group]
@@ -85,7 +106,9 @@ class FlowTest(unittest.TestCase):
             with self.subTest(case["name"]):
                 task, actions = decide(case["task"], case["event"], case["config"])
                 self.assertEqual(actions, case["actions"])
-                self.assertEqual(task, {**case["task"], **case["changes"]})
+                expected = {k: v for k, v in {**case["task"], **case["changes"]}.items()
+                            if k not in case.get("absent", ())}
+                self.assertEqual(task, expected)
                 self.assertEqual(len(task["open"]), len({a["id"] for a in task["open"]}))
                 if len(task["open"]) > 1:
                     self.assertLessEqual({a["kind"] for a in task["open"]},
@@ -638,6 +661,173 @@ class FlowTest(unittest.TestCase):
         passed = {"head": "a" * 40, "rerun_runs": ["123"]}
         task, actions = self.send(dict(ci, fixes=1), "ci0", "ci-passed", passed, "ci5")
         self.assertEqual((task["step"], task["fixes"], kinds(actions)), ("final", 1, ["final"]), task.get("reason"))
+
+    def test_visual_step_after_every_commit(self):
+        kinds = lambda actions: [a["kind"] for a in actions]
+        screen = {"name": "work", "score": 0.01, "max_score": 0.05,
+                  "side_by_side": "f/tasks/1/visual/r1/work/side-by-side.png",
+                  "diff": "f/tasks/1/visual/r1/work/diff.png"}
+        bad = dict(screen, score=0.12)
+        send = lambda task, aid, typ, data, eid: self.send(task, aid, typ, data, eid, visual=True)
+
+        def validated(task, eid):
+            """Both checks and the gate pass; the commit is the next action."""
+            for i, a in enumerate([a for a in task["open"] if a["kind"] == "check"]):
+                task, actions = send(task, a["id"], "checks-passed", {"result": "ok"}, f"{eid}c{i}")
+            self.assertEqual(kinds(actions), ["gate"], task.get("reason"))
+            task, actions = send(task, actions[0]["id"], "checks-passed", {"result": "GATE-OK"}, f"{eid}g")
+            self.assertEqual(kinds(actions), ["commit"], task.get("reason"))
+            return task, actions
+
+        start = {"feature": "f", "task": "1", "attempt": 1, "step": "commit", "count": 3, "fixes": 0,
+                 "open": [{"id": "c0", "kind": "commit", "status": "pending", "timeout": 9}]}
+        task, actions = send(start, "c0", "committed", {}, "e1")
+        self.assertEqual((kinds(actions), task["step"]), (["visual"], "visual"), task.get("reason"))
+        self.assertNotIn("round", task)
+        task, actions = send(task, actions[0]["id"], "visual-failed", {"screens": [bad], "round": 1}, "e2")
+        self.assertEqual(kinds(actions), ["fix"], task.get("reason"))
+        self.assertEqual((actions[0]["source"], actions[0]["failures"], task["fixes"]), ("visual", ["visual"], 1))
+        self.assertEqual(task["visual"], {"round": 1, "screens": [bad]})
+        self.assertNotIn("reviewed", task)
+        task, actions = send(task, actions[0]["id"], "fixed", {"unresolved": []}, "e3")
+        self.assertEqual(kinds(actions), ["check", "check"], task.get("reason"))
+        self.assertFalse(any(a.get("targeted") for a in actions))
+        task, actions = validated(task, "e4")
+        task, actions = send(task, actions[0]["id"], "committed", {}, "e5")
+        self.assertEqual(kinds(actions), ["visual"], task.get("reason"))
+        task, actions = send(task, actions[0]["id"], "visual-done", {"screens": [screen], "round": 2}, "e6")
+        self.assertEqual((kinds(actions), task["round"], task["fixes"]), (["review", "review"], 1, 1), task.get("reason"))
+        self.assertEqual(task["visual"], {"round": 2, "screens": [screen]})
+        # a CI fix: checks, gate, commit, then the visual step, and only then the ship
+        ci = {"feature": "f", "task": "1", "attempt": 1, "step": "fix", "count": 3, "fixes": 1, "reviewed": True,
+              "open": [{"id": "f0", "kind": "fix", "status": "pending", "timeout": 9, "source": "ci",
+                        "failures": ["ci"]}]}
+        task, actions = send(ci, "f0", "fixed", {"unresolved": []}, "i1")
+        task, actions = validated(task, "i2")
+        task, actions = send(task, actions[0]["id"], "committed", {}, "i3")
+        self.assertEqual(kinds(actions), ["visual"], task.get("reason"))
+        task, actions = send(task, actions[0]["id"], "visual-done", {"screens": [screen], "round": 1}, "i4")
+        self.assertEqual(kinds(actions), ["ship"], task.get("reason"))
+        # a capture error is a step-failed of the flow: a decider, not a fix
+        waiting = {"feature": "f", "task": "1", "attempt": 1, "step": "visual", "count": 3, "fixes": 1,
+                   "open": [{"id": "v0", "kind": "visual", "status": "pending", "timeout": 9}]}
+        task, actions = send(waiting, "v0", "step-failed", {"text": "capture"}, "s1")
+        self.assertEqual(kinds(actions), ["decider"], task.get("reason"))
+        self.assertEqual((actions[0]["question"], task["fixes"]), ("step-failed", 1))
+        # the config key is checked
+        config = {"timeout": 9, "max_actions": 50, "checks": ["lint"], "reviewers": ["a"]}
+        flowy_flow.check(waiting, dict(config, visual=True))
+        with self.assertRaises(ValueError) as caught:
+            flowy_flow.check(waiting, dict(config, visual="yes"))
+        self.assertIn("config.visual", str(caught.exception))
+        with self.assertRaises(ValueError):
+            self.send(start, "c0", "committed", {}, "x1", visual="yes")
+
+    def test_design_reviewer(self):
+        screen = {"name": "work", "score": 0.01, "max_score": 0.05,
+                  "side_by_side": "f/tasks/1/visual/r1/work/side-by-side.png",
+                  "diff": "f/tasks/1/visual/r1/work/diff.png"}
+        waiting = {"feature": "f", "task": "1", "attempt": 1, "step": "visual", "count": 3, "fixes": 0,
+                   "open": [{"id": "v0", "kind": "visual", "status": "pending", "timeout": 9}]}
+        send = lambda task, aid, typ, data, eid: self.send(task, aid, typ, data, eid, visual=True)
+        names = lambda actions: [a["name"] for a in actions if a["kind"] == "review"]
+
+        with self.subTest("without screens"):
+            task, actions = send(waiting, "v0", "visual-done", {"round": 1, "screens": []}, "e0")
+            self.assertEqual(names(actions), ["a"], task.get("reason"))
+
+        with self.subTest("with screens"):
+            task, actions = send(waiting, "v0", "visual-done", {"round": 1, "screens": [screen]}, "e1")
+            self.assertEqual(names(actions), ["a", "design"], task.get("reason"))
+            ids = {a["name"]: a["id"] for a in actions}
+            task, actions = send(task, ids["a"], "review-done", {"findings": []}, "e2")
+            self.assertEqual(actions, [])
+            design = {"id": "design-1", "severity": "major"}
+            task, actions = send(task, ids["design"], "review-done", {"findings": [design]}, "e3")
+            self.assertEqual([a["kind"] for a in actions], ["verify"], task.get("reason"))
+            self.assertEqual([f["id"] for f in actions[0]["findings"]], ["design-1"])
+
+        with self.subTest("second round"):
+            prior = [{"id": "p1", "severity": "major"}]
+            again = dict(waiting, round=1, prior=prior)
+            task, actions = self.send(again, "v0", "visual-done", {"round": 2, "screens": [screen]}, "e4",
+                                      visual=True, level="heavy")
+            reviews = [a for a in actions if a["kind"] == "review"]
+            self.assertEqual(names(actions), ["a", "design"], task.get("reason"))
+            for a in reviews:
+                self.assertEqual((a.get("delta"), a.get("prior")), (True, prior))
+
+    SCREEN = {"name": "work", "score": 0.0, "max_score": 0.05,
+              "side_by_side": "f/tasks/1/visual/r1/work/side-by-side.png",
+              "diff": "f/tasks/1/visual/r1/work/diff.png"}
+
+    def signoff_flow(self, answer=None, **extra):
+        action = {"id": "s", "kind": "signoff", "status": "pending", "timeout": 9}
+        if answer:
+            action["signoff_answer"] = answer
+        return {"feature": "f", "task": "1", "attempt": 1, "step": "signoff", "count": 4, "open": [action],
+                "visual": {"round": 1, "screens": [self.SCREEN]}, **extra}
+
+    def answer_event(self, task, text, event_id="e9"):
+        event = {"v": "1.1", "id": event_id, "feature": "f", "task": "1", "attempt": 1, "type": "answered",
+                 "producer": {}, "ts": "now", "action": task["continuation"]["id"], "data": {"answer": text}}
+        return decide(task, event, self.CONFIG)
+
+    def test_signoff_answer_only_from_its_wait(self):
+        ask = {"k": 1, "kind": "visual-ok", "text": "sign off"}
+        for had in (None, "Accept as is"):
+            with self.subTest(f"signoff_answer={had}"):
+                start = self.signoff_flow(had)
+                with self.subTest("(a) a visual-ok question and its answer"):
+                    waiting, actions = self.feed(start, "question", ask, "e1")
+                    self.assertEqual((waiting["step"], actions, waiting["open"]), ("waiting", [], []), waiting)
+                    self.assertEqual(waiting["question"], "visual-ok")
+                    task, actions = self.answer_event(waiting, "Approve")
+                    self.assertEqual([a["kind"] for a in actions], ["signoff"], task.get("reason"))
+                    self.assertEqual(actions[0].get("signoff_answer"), "Approve")
+                    self.assertNotIn("answer", actions[0])
+                    self.assertEqual((task["continuation"], task["question"]), (None, None))
+                with self.subTest("(b) a step-failed, then the decider plans a retry"):
+                    task, actions = self.feed(start, "step-failed", {"text": "boom"}, "e2")
+                    self.assertEqual([a["kind"] for a in actions], ["decider"])
+                    self.assertNotEqual(task["question"], "visual-ok")
+                    task, actions = self.feed(task, "decided", {"decision": "plan", "answer": "retry"}, "e3")
+                    self.assertEqual([a["kind"] for a in actions], ["signoff"], task.get("reason"))
+                    self.assertEqual(actions[0].get("answer"), "retry")
+                    self.assertNotIn("signoff_answer", actions[0])
+                with self.subTest("(c) a step-failed, the decider asks, the developer answers Approve"):
+                    task, actions = self.feed(start, "step-failed", {"text": "boom"}, "e4")
+                    task, actions = self.feed(task, "decided", {"decision": "ask"}, "e5")
+                    self.assertEqual((task["step"], actions), ("waiting", []))
+                    task, actions = self.answer_event(task, "Approve")
+                    self.assertEqual([a["kind"] for a in actions], ["signoff"], task.get("reason"))
+                    self.assertEqual(actions[0].get("answer"), "Approve")
+                    self.assertNotIn("signoff_answer", actions[0])
+        with self.subTest("(d) a second visual-ok question after an answer without a note"):
+            task, actions = self.feed(self.signoff_flow("Accept as is"), "question", ask, "e6")
+            self.assertEqual((task["step"], actions, task["question"]), ("waiting", [], "visual-ok"))
+            task, actions = self.answer_event(task, "Accept as is \u2014 ok")
+            self.assertEqual([a["kind"] for a in actions], ["signoff"], task.get("reason"))
+            self.assertEqual(actions[0].get("signoff_answer"), "Accept as is \u2014 ok")
+        config = dict(self.CONFIG)
+        with self.subTest("(e) resume of a waiting flow"):
+            waiting, _ = self.feed(self.signoff_flow(), "question", ask, "e7")
+            task, actions = resume(waiting, None, 2, "ev", config)
+            self.assertEqual((task["step"], actions), ("waiting", []))
+        with self.subTest("(f) resume of a blocked flow drops the stored answer"):
+            before = self.signoff_flow("Approve")
+            blocked = dict(before, step="blocked", open=[], reason="developer required")
+            task, actions = resume(blocked, before, 2, "ev", config)
+            self.assertEqual([a["kind"] for a in actions], ["signoff"])
+            self.assertNotIn("signoff_answer", actions[0])
+            self.assertNotIn("signoff_answer", task["open"][0])
+            self.assertEqual(before["open"][0]["signoff_answer"], "Approve")
+        with self.subTest("(g) malformed results"):
+            for typ, data in (("signed-off", {"answer": "accept", "note": ""}),
+                              ("signed-off", {"answer": "maybe", "note": "x"}),
+                              ("changes-requested", {"note": ""})):
+                with self.subTest(f"{typ} {data}"), self.assertRaises(ValueError):
+                    self.feed(self.signoff_flow(), typ, data, "e8")
 
     def test_resume_refusals(self):
         flow, before, config = self.stopped()

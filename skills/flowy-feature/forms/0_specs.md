@@ -8,6 +8,7 @@ Type: feature | fix | bugfix
 
 ## Acceptance criteria
 Each AC names what to observe (status code, row, event, log line). Use given/when/then when the trigger is not obvious; add the negative ones ("does not ...") and the non-functional ones (latency, idempotency, limits) that matter.
+In a workspace with `design.reference`, an AC about the look ends with `screen <name>: diff ≤ <score>` (a screen of `design.screens`, score not below its `max_score`), never "matches the mockup" or a manual comparison.
 - **AC-1** Given <state>, when <action>, then <observable result>
 - **AC-2** ...
 

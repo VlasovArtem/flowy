@@ -86,7 +86,7 @@ class FixtureParityTest(unittest.TestCase):
     REJECTED = ("wrong feature", "wrong task")
 
     def test_all_fixtures_match_decide(self):
-        self.assertEqual(len(CASES), 84)
+        self.assertEqual(len(CASES), 100)
         for case in CASES:
             with self.subTest(case["name"]):
                 state, event = self.seed(case)
@@ -101,7 +101,8 @@ class FixtureParityTest(unittest.TestCase):
                     self.assertIn("refused", new["tasks"]["1"]["flow"]["last"])
                     continue
                 new, commands = step(state, event, NOW)
-                expected_task = {**case["task"], **case["changes"]}
+                expected_task = {k: v for k, v in {**case["task"], **case["changes"]}.items()
+                                 if k not in case.get("absent", ())}
                 if case["event"]["type"] == "claim-next" and "reason" in case["task"]:
                     expected_task = {k: v for k, v in expected_task.items() if k != "reason"}
                 self.assertEqual(flow_of(new), expected_task)
@@ -263,6 +264,35 @@ class QuestionTest(unittest.TestCase):
         self.assertEqual(flow_of(state)["step"], "decider")
         self.assertEqual([(c["kind"], c["question"], c["text"]) for c in commands],
                          [("decider", "question", "which shape?")])
+
+    def test_visual_ok_waits_without_a_decider(self):
+        options = list(flowy_flow.VISUAL_OK_OPTIONS)
+        flow = {"feature": "f", "task": "1", "attempt": 1, "step": "signoff", "count": 4,
+                "visual": {"round": 1, "screens": [{"name": "work", "score": 0.0, "max_score": 0.05}]},
+                "open": [{"id": "s.0", "kind": "signoff", "status": "started", "timeout": 30}]}
+        state, commands = step(state_with(flow, 1, "implementation"),
+                               result("q1", "s.0", "question", k=1, kind="visual-ok", text="sign off work"), NOW)
+        self.assertEqual(flow_of(state)["step"], "waiting")
+        self.assertEqual(kinds(commands, "launch"), [])
+        need = {"id": "s.0", "text": "sign off work", "task": "1", "since": NOW, "kind": "visual-ok",
+                "reply": "board", "poll": True, "options": options}
+        self.assertEqual(kinds(commands, "notify")[0]["need"], need)
+        self.assertEqual(state["needs"], [need])
+        new, commands = step(state, inp("answer", "a1", action="s.0", k=1, text="Approve"), "2026-12-27T14:30:00")
+        launch = kinds(commands, "launch")[0]
+        self.assertEqual((launch["kind"], launch.get("signoff_answer")), ("signoff", "Approve"))
+        self.assertNotIn("answer", launch)
+        self.assertEqual(new["needs"], [])
+        with self.subTest("a plain question of the same action goes to a decider"):
+            _, commands = step(state_with(flow, 1, "implementation"),
+                               result("q2", "s.0", "question", k=1, text="which?"), NOW)
+            self.assertEqual([c["kind"] for c in kinds(commands, "launch")], ["decider"])
+        with self.subTest("the need op accepts visual-ok and refuses another kind"):
+            ok = {"id": "q-1", "text": "sign off", "task": "1", "kind": "visual-ok", "reply": "board"}
+            stored, _ = step(state_with(), change("sc-1", op="need", need=ok), NOW)
+            self.assertEqual(stored["needs"][0]["kind"], "visual-ok")
+            with self.assertRaises(ValueError):
+                step(state_with(), change("sc-2", op="need", need=dict(ok, kind="other")), NOW)
 
     def test_ask_notifies_and_the_answer_resumes(self):
         state, commands = self.waiting()

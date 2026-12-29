@@ -14,6 +14,7 @@ from textual.widgets import Button, Input, RadioButton, RadioSet, Static
 
 import agterm
 import flowy_events  # agterm puts bin/ on sys.path
+import flowy_task_view as tv
 
 from .confirm import HINT, ButtonRow
 
@@ -61,7 +62,8 @@ class AnswerForm(Widget):
     def __init__(self, st: dict, need: dict, head: Text, sending: bool = False) -> None:
         super().__init__()
         self.st, self.need, self.head = st, need, head
-        self.options = [str(o) for o in need.get("options") or []]
+        self.visual = need.get("kind") == "visual-ok"
+        self.options = list(tv.VISUAL_ANSWERS) if self.visual else [str(o) for o in need.get("options") or []]
         self.sending = sending
         self._focus_wanted = False
         self._refocus_send = False
@@ -71,13 +73,17 @@ class AnswerForm(Widget):
         with VerticalScroll(classes="body"):
             yield Static(self.head, id="head")
             yield Static(Text(f"{self.need.get('text') or ''}\n"), id="question")
+            if self.visual:
+                yield Static(Text(self._images()), id="images")
             with RadioSet():
-                for label in (*self.options, "Other"):
+                for label in (self.options if self.visual else (*self.options, "Other")):
                     yield RadioButton(Text(label))
-            yield Static("Other answer")
-            yield Input(placeholder="other answer", id="other")
-            yield Static("Note (optional)")
-            yield Input(placeholder="note (optional)", id="note")
+            if not self.visual:
+                yield Static("Other answer")
+                yield Input(placeholder="other answer", id="other")
+            note = "Note (required for Request changes and Accept as is)" if self.visual else "Note (optional)"
+            yield Static(note)
+            yield Input(placeholder=note.lower() if not self.visual else "note", id="note")
             with Vertical(id="sends"):
                 yield Static("", id="preview", markup=False)
                 if not self.need.get("poll"):
@@ -93,6 +99,10 @@ class AnswerForm(Widget):
         if self._focus_wanted:
             self.call_after_refresh(self.focus_input)
 
+    def _images(self) -> str:
+        task = pathlib.Path(self.st["_dir"]) / "tasks" / str(self.need.get("task"))
+        return "\n".join(tv.visual_lines(task))
+
     def focus_input(self) -> None:
         found = self.query(RadioSet)
         if found:
@@ -105,6 +115,9 @@ class AnswerForm(Widget):
         self.st, self.need, self.head = st, need, head
         for widget in self.query("#head"):
             widget.update(head)
+        if self.visual:
+            for widget in self.query("#images"):
+                widget.update(Text(self._images()))
         self.update_preview()
 
     def set_sending(self, sending: bool) -> None:
@@ -161,7 +174,10 @@ class AnswerForm(Widget):
 
     def action_send(self) -> None:
         text = self.answer()
-        if not self.need.get("poll") and not agterm.has_agterm(self.st["_ws"]):  # a polled answer is not sent
+        option = self.options[self.query_one(RadioSet).pressed_index] if self.visual and text else ""
+        if self.visual and option in tv.NOTE_ANSWERS and not self.query_one("#note", Input).value.strip():
+            self.notify(f"{option} needs a note", severity="warning", markup=False)
+        elif not self.need.get("poll") and not agterm.has_agterm(self.st["_ws"]):  # a polled answer is not sent
             self.notify("needs agterm", severity="warning", markup=False)
         elif not text:
             self.notify("choose an option or type an answer", severity="warning", markup=False)

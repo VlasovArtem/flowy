@@ -77,6 +77,12 @@ jobs:
           shellcheck --version
           python3 -c 'import textual; print("textual", textual.__version__)'
 
+      - name: Install browser
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check playwright
+          "$RUNNER_TEMP/venv/bin/python" -m playwright install --with-deps chromium
+
       - name: Integration tests
         shell: bash
         run: tests/run-parallel --suite integration --partition ${{ matrix.partition }}/4
@@ -118,6 +124,12 @@ jobs:
           gh --version
           shellcheck --version
           python3 -c 'import textual; print("textual", textual.__version__)'
+
+      - name: Install browser
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check playwright
+          "$RUNNER_TEMP/venv/bin/python" -m playwright install --with-deps chromium
 
       - name: Tests
         shell: bash

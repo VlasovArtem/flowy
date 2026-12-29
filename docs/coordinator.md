@@ -73,10 +73,11 @@ Text, size and secret rules are the ones of `flowy_events.validate`. `id` is che
 
 `result.type` is one of the values of `flowy_flow.RESULTS[kind]` for the open action (`branch-ready`, `tests-written`,
 `red-ok`, `red-invalid`, `red-unjudged`, `committed`, `implemented`, `generated`, `checks-passed`, `checks-failed`,
-`fixed`, `review-done`, `verified`, `shipped`, `ci-passed`, `ci-failed`, `final-checked`, `decided`, `pr-fixed`, plus
+`fixed`, `review-done`, `verified`, `shipped`, `visual-done`, `visual-failed`, `ci-passed`, `ci-failed`, `final-checked`, `signed-off`, `changes-requested`, `decided`, `pr-fixed`, plus
 `question`, `blocked` and `step-failed` for every kind except `decider`), or `agent-exited` (written by the wrapper
 when the process ends without a result). `result.data` is what `flowy_flow.decide` reads today (for example
 `checks-failed` needs `failed`, `shipped` needs `pr`, `decided` needs `decision`).
+A `visual-ok` question waits without a decider, and only the answer to that need starts `signoff` with `signoff_answer`.
 
 Why `pr-state` carries `updatedAt` and the CI run: an id built from `state` and `ci` alone repeats when a PR is
 closed, reopened and closed again, or when CI is rerun on the same head, and `seen` would drop the real change.
@@ -99,6 +100,7 @@ Replay rules:
 | `feature` | `set`: object of `branch`, `pr`, `pr_issues` | `flowy-state <F> feature k=v` |
 | `link` | `issue`, `repo`, `force` | `flowy-state <F> link` |
 | `orchestrator` | `session`, `pane` | `flowy-state <F> orchestrator` |
+| `config` | `config`: the flow config | `flowy-state <F> init` (only when the rebuilt config differs; refused while a task has a flow) |
 | `need` | `need`: `{id, text, task, options?, reply?, to?, poll?, kind?}` | `flowy-state <F> need ...` |
 | `answer` | `id`, and `text`, or `delivery` (`sent` or `failed`) with `reason` | `flowy-state <F> answer <id> ...` |
 | `done` | `id` | `flowy-state <F> done <id>` |
@@ -170,7 +172,7 @@ Feature level (set by `flowy-state init`, `bin/flowy-state` around line 2166):
 | `coordinator` | object, new, see below | no |
 
 A need is `{id, text, task, since}` plus the optional `options` (list), `reply` (`"board"`), `to` (`"<session>[:<pane>]"`),
-`poll` (bool), `kind` (`"question"` or `"plan-review"`), `answer`, `answered`, `delivery` and `delivery_error`.
+`poll` (bool), `kind` (`"question"`, `"plan-review"` or `"visual-ok"`), `answer`, `answered`, `delivery` and `delivery_error`.
 A request is `{id: "r<k>", kind, payload, status: "open" or "done", since}`; the coordinator assigns `k`.
 
 Task level:
@@ -278,7 +280,7 @@ A command never decides. If a command fails, the wrapper or the poller reports t
 
 Fields the pure `step` reads or writes that sections 2-4 did not list. The module docstring of `bin/flowy_step.py` has the rules.
 
-- `state.coordinator.cap` (whole number from 1, default 2): the cap on running tasks. `state.coordinator.cost` (`{total}` or `{error}`): kept by the loop; with `budget_usd` set and no readable cost, automatic starts stop and a `budget` need is raised (as `flowy_schedule.budget_stop`). `state.coordinator.config`: the default flow config for `start-task`.
+- `state.coordinator.cap` (whole number from 1, default 2): the cap on running tasks. `state.coordinator.cost` (`{total}` or `{error}`): kept by the loop; with `budget_usd` set and no readable cost, automatic starts stop and a `budget` need is raised (as `flowy_schedule.budget_stop`). `state.coordinator.config`: the default flow config for `start-task`; it carries `visual: true` when the workspace has `design.reference`, and `flowy-state <F> init` sends a rebuilt config while no task has a flow.
 - `state.coordinator.outbox`: `step` appends its commands itself, without duplicate ids, so state and commands are one value. The loop removes confirmed ones with `outbox_done`.
 - `timers`: `action-timeout` entries have id `to-<action>` and an extra `action` field. A due timer stops the action and records `agent-exited {timeout: true}`. `due_inputs(state, now)` builds the `timer` inputs. Nothing creates `wake` timers yet. Input ids over 100 characters are cut to a prefix plus a hash.
 - `now` must be a naive ISO time.

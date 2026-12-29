@@ -341,7 +341,8 @@ def collect(ws_dir, tasks, pr_size=None, bug_issues=None, home=None, cached_size
                 if has_events else None,
                 "accepted_critical_major": sum(1 for f in counted if str(f.get("task")) == n)
                 if has_findings else None,
-                "questions": count("question"),
+                "questions": sum(1 for e in mine if e.get("type") == "question"
+                                and (e.get("data") or {}).get("kind") != "visual-ok") if has_events else None,
             })
     metrics = aggregate(rows)
     if any_feature_findings:

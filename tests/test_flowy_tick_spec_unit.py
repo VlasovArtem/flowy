@@ -408,6 +408,40 @@ class SpecDecisionTest(SpecFixture, unittest.TestCase):
         self.assertIn("CI-ERROR-SENTINEL", text)
         self.assertNotIn("CI-LATER-SENTINEL", text)
 
+        # a visual fix: the screens above max_score with the images to compare
+        rel = "feat/tasks/1/visual/r1/work"
+        shot = {"name": "work", "score": 0.12, "max_score": 0.05,
+                "side_by_side": f"{rel}/side-by-side.png", "diff": f"{rel}/diff.png"}
+        self.event("v1", "visual-failed", {"screens": [shot], "round": 1})
+        action = self.action("fix", source="visual", failures=["visual"])
+        action["id"] = "v1.0"
+        text = self.brief(action)
+        features = self.fdir.parent
+        for expected in ("work", "0.120", "0.050", str(features / rel / "side-by-side.png"),
+                         str(features / rel / "diff.png"), str(self.task / "visual" / "r1"),
+                         "Report `unresolved` as an empty list"):
+            self.assertIn(expected, text)
+        self.assertNotIn("Failed checks", text)
+
+        # a sign-off fix: the developer's notes, fenced, and the images to compare
+        flow = {"step": "fix", "round": 1, "attempt": 1, "visual": {"round": 1, "screens": [shot]}}
+        action = self.action("fix", source="signoff", failures=["signoff"], note="NOTE-SENTINEL")
+        text = self.brief(action, flow)
+        self.assertIn("```text\nNOTE-SENTINEL\n```", text)
+        self.assertIn(str(self.task / "visual.md"), text)
+        self.assertIn(str(features / rel / "side-by-side.png"), text)
+        self.assertNotIn("Failed checks", text)
+
+    def test_visual_fix_brief_reads_the_stored_flow_and_marks_failing_rows(self):
+        rel = "feat/tasks/1/visual/r1"
+        rows = [{"name": n, "score": s, "max_score": 0.05,
+                 "side_by_side": f"{rel}/{n}/side-by-side.png", "diff": f"{rel}/{n}/diff.png"}
+                for n, s in (("bad", 0.0501), ("fine", 0.05))]
+        action = self.action("fix", source="visual", failures=["visual"])
+        text = self.brief(action, {"step": "fix", "round": 1, "attempt": 1, "visual": {"round": 1, "screens": rows}})
+        self.assertIn("bad diff=0.050", text)
+        self.assertNotIn("fine diff", text)
+
     def test_fix_brief_marks_minors_optional(self):
         issues = [{"id": "M-1", "severity": "major", "status": "accepted", "text": "MAJOR-SENTINEL"}]
         self.assertNotIn("minors_fixed", self.brief(self.action("fix", issues=issues)))
@@ -486,6 +520,25 @@ class SpecDecisionTest(SpecFixture, unittest.TestCase):
         self.assertEqual((spec["role"], spec["provider"], spec["model"], spec["effort"]),
                          ("second_reviewer", "codex", "m-second", "high"))
 
+        with self.subTest("design reviewer"):
+            spec, _ = self.build(self.agent_action("review", name="design"))
+            self.assertEqual((spec["role"], spec["provider"], spec["model"]), ("reviewer", "claude", "m-reviewer"))
+            self.roles({r: m for r, m in ROLES.items() if r != "reviewer"},
+                       extra=["reviewer: {provider: codex, model: m-x}"])
+            spec, _ = self.build(self.agent_action("review", name="design"))
+            self.assertEqual((spec["role"], spec["provider"], spec["model"], spec["effort"]),
+                             ("reviewer", "claude", "claude-sonnet-5-5", ""))
+            self.assertIn("Read", spec["allow"])
+            self.plan("heavy")
+            self.roles({r: m for r, m in ROLES.items() if r != "reviewer_heavy"},
+                       extra=["reviewer_heavy: {provider: codex, model: m-x}"])
+            spec, _ = self.build(self.agent_action("review", name="design"))
+            self.assertEqual((spec["role"], spec["provider"], spec["model"]),
+                             ("reviewer_heavy", "claude", "claude-opus-5-5"))
+            self.assertIn("Read", spec["allow"])
+            self.roles(ROLES)
+            self.plan("standard")
+
         os.environ["FLOWY_WS"] = "ws"
         reviewers = self.spec_module.reviewers
         self.assertEqual(reviewers("fast"), ["reviewer"])
@@ -531,7 +584,7 @@ class SpecDecisionTest(SpecFixture, unittest.TestCase):
 
     def test_review_lenses_and_delta(self):
         lenses = {"reviewer": "Completeness, caller-trace", "second": "Adversarial correctness",
-                  "security": "Security: authentication"}
+                  "security": "Security: authentication", "design": "Design: compare"}
         for name in lenses:
             text = self.brief(self.agent_action("review", name=name))
             for other, phrase in lenses.items():
@@ -539,6 +592,29 @@ class SpecDecisionTest(SpecFixture, unittest.TestCase):
             self.assertNotIn("follow-up round", text)
         for params in ({"delta": True}, {"prior": [finding("reviewer-7")]}):
             self.assertIn("follow-up round", self.brief(self.agent_action("review", **params)))
+
+    def test_design_review_brief(self):
+        cfg = json.loads((self.ws / "flowy.yaml").read_text())
+        cfg["design"] = {"reference": {"html": "docs/ade/design.html"},
+                         "screens": {"work": {"reference": {"select": "#p"}, "app": "x {out}"}}}
+        write(self.ws, "flowy.yaml", json.dumps(cfg))
+        side, diff = "feat/tasks/1/visual/r1/work/side-by-side.png", "feat/tasks/1/visual/r1/work/diff.png"
+        screen = {"name": "work", "score": 0.01, "max_score": 0.05, "side_by_side": side, "diff": diff}
+        flow = {"step": "review", "round": 1, "visual": {"round": 1, "screens": [screen]}}
+        for kind, params in (("review", {"name": "design"}), ("verify", {})):
+            with self.subTest(kind):
+                text = self.brief(self.agent_action(kind, **params), flow)
+                self.assertIn("## Screens", text)
+                for want in ("work", "diff=0.010", "max 0.050", "docs/ade/design.html",
+                             f"{self.fdir.parent / side} (missing)", f"{self.fdir.parent / diff} (missing)"):
+                    self.assertIn(want, text)
+        with self.subTest("reviewer"):
+            self.assertIn("## Screens", self.brief(self.agent_action("review", name="reviewer"), flow))
+            plain = self.brief(self.agent_action("review", name="reviewer"))
+            self.assertNotIn("## Screens", plain)
+            self.assertNotIn("docs/ade/design.html", plain)
+            empty = dict(flow, visual={"round": 1, "screens": []})
+            self.assertNotIn("## Screens", self.brief(self.agent_action("review", name="reviewer"), empty))
 
     def test_review_asks_file_and_line(self):
         text = self.brief(self.agent_action("review", name="reviewer"))

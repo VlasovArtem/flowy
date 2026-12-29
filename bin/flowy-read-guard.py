@@ -2,9 +2,11 @@
 """PreToolUse hook on Read: in a repo with a flowy workspace, a session on one of the
 `read_guard.models` (default: opus, sonnet) may not read more than `read_guard.max_lines` (default 300)
 lines of a file in one call. It must read a slice or ask the locator agent.
+Image files are not counted.
 Never blocks on its own errors."""
 import json, sys, os, pathlib, subprocess
 
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 FLOWY = pathlib.Path(__file__).resolve().parent / "flowy"
 
 
@@ -32,19 +34,20 @@ def model_of(transcript):
         pass
     return ""
 
-try:
-    h = json.load(sys.stdin)
-    cfg = guard_config(h.get("cwd"))
-    if not cfg or cfg[0] <= 0:
-        sys.exit(0)
-    LIMIT, models = cfg
+def main(h):
     inp = h.get("tool_input") or {}
     path, limit = inp.get("file_path", ""), inp.get("limit")
+    if path.lower().endswith(IMAGE_SUFFIXES):
+        return
+    cfg = guard_config(h.get("cwd"))
+    if not cfg or cfg[0] <= 0:
+        return
+    LIMIT, models = cfg
     if limit and int(limit) <= LIMIT:
-        sys.exit(0)
+        return
     m = model_of(h.get("transcript_path", "")).lower()
     if not any(x in m for x in models):
-        sys.exit(0)
+        return
     with open(path, "rb") as fh:
         n = sum(1 for _ in fh)
     if n > LIMIT:
@@ -53,6 +56,11 @@ try:
             "permissionDecision": "deny",
             "permissionDecisionReason": f"{path} has {n} lines (> {LIMIT}). Read at most a {LIMIT}-line slice: "
                 "find the range with grep -n and Read with offset/limit, or ask the locator agent a precise question."}}))
-except Exception:
-    pass
-sys.exit(0)
+
+
+if __name__ == "__main__":
+    try:
+        main(json.load(sys.stdin))
+    except Exception:
+        pass
+    sys.exit(0)

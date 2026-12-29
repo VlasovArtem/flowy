@@ -54,6 +54,30 @@ def table(body):
     return rows[1:] if rows else []
 
 
+VISUAL_CHECK = re.compile(r"\bscreen\s+`?([A-Za-z0-9_.-]+?)`?\s*:\s*diff\s*(?:≤|<=)\s*(\d+(?:\.\d*)?(?:[eE][-+]?\d+)?|\.\d+(?:[eE][-+]?\d+)?)(?![\w%]|\.\d)")
+AC_LINE = re.compile(r"\s*(?:[-*]\s+|\d+\.\s+)?\*{0,2}(AC-\d+)\b")
+
+
+def visual_checks(text):
+    """[(screen, score)] of every `screen <name>: diff ≤ <score>` in text."""
+    return [(m.group(1), float(m.group(2))) for m in VISUAL_CHECK.finditer(text)]
+
+
+def ac_texts(specs):
+    """{"AC-n": text} of the Acceptance criteria section; indented lines continue an AC."""
+    out, cur = {}, None
+    for line in section(specs, "Acceptance criteria").splitlines():
+        m = AC_LINE.match(line)
+        if m:
+            cur = m.group(1)
+            out[cur] = line.strip()
+        elif cur and line.strip() and line[:1] in " \t":
+            out[cur] += " " + line.strip()
+        else:
+            cur = None
+    return out
+
+
 def literal_path(cell):
     """The path a first-column cell names, or None when it is not one literal repo-relative file path."""
     quoted = re.fullmatch(r"`([^`]*)`", cell)

@@ -104,6 +104,7 @@ def _validate(task, event, config):
         _require(isinstance(names, list) and names and all(map(_text, names)))
         _require(len(set(names)) == len(names))
     _require(config.get("level", "standard") in ("fast", "standard", "heavy"))
+    _require(isinstance(config.get("visual", False), bool))
 
 
 # action kind -> event types an agent or script may report for it (agent-exited: only the launcher)
@@ -114,6 +115,7 @@ RESULTS = {kind: types if kind == "decider" else types + ("question", "blocked",
                "red": ("red-ok", "red-invalid", "red-unjudged"),
                "commit-tests": ("committed",),
                "commit": ("committed",),
+               "visual": ("visual-done", "visual-failed"),
                "implement": ("implemented",),
                "generate": ("generated",),
                "check": ("checks-passed", "checks-failed"),
@@ -123,10 +125,13 @@ RESULTS = {kind: types if kind == "decider" else types + ("question", "blocked",
                "verify": ("verified",),
                "ship": ("shipped",),
                "ci": ("ci-passed", "ci-failed"),
+               "signoff": ("signed-off", "changes-requested"),
                "final": ("final-checked",),
                "decider": ("decided",),
                "pr-fix": ("pr-fixed",),
            }.items()}
+
+VISUAL_OK_OPTIONS = ("Approve", "Request changes", "Accept as is")
 
 
 def _named(condition, field, problem):
@@ -147,7 +152,9 @@ def check(task, config):
            "config.max_fixes", "not an integer from 1 to 10")
     _named(config.get("level", "standard") in ("fast", "standard", "heavy"), "config.level",
            "not fast, standard or heavy")
+    _named(isinstance(config.get("visual", False), bool), "config.visual", "not true or false")
     _named(isinstance(task, dict), "task", "not an object")
+    _named(isinstance(task.get("visual", {}), dict), "task.visual", "not an object")
     _named(isinstance(task.get("retries", {}), dict), "task.retries", "not an object")
     _named(isinstance(task.get("continuation"), (dict, type(None))), "task.continuation", "not an object")
     for key in ("failures", "findings", "prior", "unresolved", "queued", "resolutions", "missing_tests", "passing_tests",
@@ -196,7 +203,8 @@ def resume(flow, before, attempt, event_id, config):
             # a check the workspace no longer configures cannot run: recheck with the configured ones
             opened = [dict(kind="check", name=n, timeout=config["timeout"]) for n in config["checks"]]
             task["step"] = "check"
-        actions = [dict(a, timeout=a.get("timeout", config["timeout"]), id=f"{event_id}.{i}", status="pending")
+        actions = [dict({k: v for k, v in a.items() if k != "signoff_answer"},
+                        timeout=a.get("timeout", config["timeout"]), id=f"{event_id}.{i}", status="pending")
                    for i, a in enumerate(opened)]
         task.pop("missing_tests", None)
         task.pop("passing_tests", None)
@@ -250,6 +258,17 @@ def _advance(t, event, cfg):
     def validate():
         return emit(*(dict(kind="check", name=n) for n in [*cfg["checks"], *t.get("extra_checks", [])]))
 
+    def after_commit():
+        if t.get("reviewed") and not t.get("unresolved"):
+            return one("ship")
+        if rounds >= review_limit:
+            return stop("review limit")
+        t["round"] = rounds + 1
+        delta = {"delta": True} if rounds else {}
+        if t.get("prior"):
+            delta["prior"] = t["prior"]
+        return emit(*(dict(kind="review", name=n, **delta) for n in _review_names(t, cfg)))
+
     if event["v"] != "1.1" or any(t[k] != event[k] for k in ("feature", "task", "attempt")):
         return stop()
     if data.get("cause") in ("metadata", "scope") or data.get("left") or data.get("out_of_plan"):
@@ -270,9 +289,10 @@ def _advance(t, event, cfg):
         if names:
             t["approved_tests"] = sorted({*t.get("approved_tests", []), *names})
 
-    def resume(answer):
+    def resume(answer, signoff=False):
         _require(_text(answer))
-        resumed = dict(continuation, answer=answer)
+        resumed = {k: v for k, v in continuation.items() if k != "signoff_answer"}
+        resumed.update(signoff_answer=answer) if signoff else resumed.update(answer=answer)
         if t.get("queued"):
             item = t["queued"].pop(0)
             t.update(continuation=item.pop("action"), question=item["question"])
@@ -288,7 +308,7 @@ def _advance(t, event, cfg):
             asked = t.pop("asked_tests", [])
             if question == "test-change" and re.match(r"\W*allow\b", data["answer"], re.I):
                 approve(asked)
-            return resume(data["answer"])
+            return resume(data["answer"], signoff=question == "visual-ok")
         return stop()
 
     matches = [a for a in pending if a["id"] == aid]
@@ -319,6 +339,13 @@ def _advance(t, event, cfg):
     if (kind, typ) == ("red", "red-unjudged"):
         unjudged = data.get("unjudged")
         t["last_unjudged"] = sorted(unjudged if isinstance(unjudged, list) and unjudged else [data["text"]])
+    if typ == "question" and data.get("kind") == "visual-ok":
+        if kind != "signoff":
+            return stop()
+        if sibling or continuation:
+            return stop("developer required")
+        t.update(continuation=action, question="visual-ok", step="waiting")
+        return t, []
     if typ == "question" and data.get("kind") == "scope":
         if sibling or continuation:
             return stop("developer required")
@@ -378,9 +405,23 @@ def _advance(t, event, cfg):
         ("red", "red-ok"): "commit-tests",
         ("commit-tests", "committed"): "implement",
         ("implement", "implemented"): "generate",
-        ("ci", "ci-passed"): "final",
     }
     pair = kind, typ
+    if pair == ("ci", "ci-passed"):
+        return one("signoff" if (t.get("visual") or {}).get("screens") else "final")
+    if pair == ("signoff", "signed-off"):
+        _require(_text(action.get("signoff_answer")))  # only the developer's answer to the wait starts a sign-off
+        _require(data["answer"] in ("approve", "accept") and isinstance(data["note"], str))
+        if data["answer"] == "accept":
+            _require(_text(data["note"]))
+        t["signoff"] = {"answer": data["answer"], "note": data["note"]}
+        return one("final")
+    if pair == ("signoff", "changes-requested"):
+        _require(_text(action.get("signoff_answer")))
+        _require(_text(data["note"]))
+        t.pop("signoff", None)
+        t.update(fixes=0, count=0)
+        return one("fix", source="signoff", failures=["signoff"], note=data["note"])
     if pair in direct:
         return one(direct[pair])
     if pair == ("red", "red-invalid"):
@@ -486,22 +527,34 @@ def _advance(t, event, cfg):
             return validate()
         if unresolved:
             return stop("unresolved fix")
-        if action.get("source") == "ci":
+        if action.get("source") in ("ci", "visual", "signoff"):
             return validate()
         if action.get("generators"):
             return one("generate")
         return emit(*(dict(kind="check", name=n, targeted=True) for n in action["failures"]))
 
     if pair == ("commit", "committed"):
-        if t.get("reviewed") and not t.get("unresolved"):
-            return one("ship")
-        if rounds >= review_limit:
-            return stop("review limit")
-        t["round"] = rounds + 1
-        delta = {"delta": True} if rounds else {}
-        if t.get("prior"):
-            delta["prior"] = t["prior"]
-        return emit(*(dict(kind="review", name=n, **delta) for n in cfg["reviewers"]))
+        return one("visual") if cfg.get("visual") else after_commit()
+
+    if kind == "visual" and typ in ("visual-done", "visual-failed"):
+        screens = data["screens"]
+        _require(isinstance(screens, list))
+        for s in screens:
+            _require(isinstance(s, dict) and _text(s["name"]) and type(s["score"]) in (int, float))
+            _require(s.get("max_score") is None or type(s["max_score"]) in (int, float))
+        _require(type(data["round"]) is int and data["round"] >= 1)
+        t["visual"] = {"round": data["round"], "screens": screens}
+        if isinstance(data.get("report"), str) and data["report"]:  # compact event: the full rows are in this file
+            t["visual"]["report"] = data["report"]
+        if typ == "visual-done":
+            return after_commit()
+        if fixes >= max_fixes:
+            reason = "visual limit: " + ", ".join(
+                f"{s['name']} diff={s['score']:.3f} (max {s['max_score']:.3f})"
+                for s in screens if s.get("max_score") is not None and s["score"] > s["max_score"])
+            return stop(reason[:MAX_TEXT], "failed")
+        t["fixes"] = fixes + 1
+        return one("fix", source="visual", failures=["visual"])
 
     if pair == ("review", "review-done"):
         findings = t.get("findings", []) + data["findings"]
@@ -560,6 +613,10 @@ def _remaining(issues, data):
                 continue
         pending.add(f["id"])
     return [f for f in issues if f["id"] in pending]
+
+
+def _review_names(t, cfg):
+    return [*cfg["reviewers"], *(["design"] if (t.get("visual") or {}).get("screens") else [])]
 
 
 def _merge(findings):

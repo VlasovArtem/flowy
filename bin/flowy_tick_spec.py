@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 import flowy_agents
+import flowy_design
 import flowy_events
 import flowy_evidence
 import flowy_scope
@@ -19,7 +20,7 @@ import flowy_tick_report
 
 HERE = pathlib.Path(__file__).resolve().parent
 BRIEFS = HERE.parent / "skills" / "flowy-task" / "tick"
-SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "generate", "check", "gate", "ship", "ci", "final")
+SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "ci", "signoff", "final")
 AGENT_KINDS = ("tests", "implement", "fix", "review", "verify", "decider", "pr-fix")
 LOG_LINES = 60
 LOG_CHARS = 8000
@@ -93,6 +94,13 @@ def _settings(role, env):
     if not model and ("model" not in settings or provider not in ("codex", "agy")):
         model = flowy_agents.role_model_default(role, provider)
     return provider, model or "", settings.get("effort") or ""
+
+
+def _design_settings(role, provider, model, effort):
+    """The design reviewer must read PNGs: only the Claude CLI's Read tool shows an image to the model."""
+    if provider == "claude":
+        return provider, model, effort
+    return "claude", flowy_agents.role_model_default(role, "claude"), ""
 
 
 def reviewers(level):
@@ -174,6 +182,13 @@ class _Task:
         if r.returncode:
             raise ValueError(f"no repo for the workspace: {r.stderr.strip()}")
         return r.stdout.strip()
+
+    def design(self):
+        """The workspace's `design` section, or None."""
+        r = _flowy(self.env, "dir")
+        if r.returncode:
+            return None
+        return flowy_design.load(pathlib.Path(r.stdout.strip()))
 
     def worktree(self):
         path = self.record.get("worktree")
@@ -317,7 +332,7 @@ def _role(task, action, flow):
             return "second_reviewer", "reviewer"
         if name == "security" or task.front.get("review") == "heavy":
             return "reviewer_heavy", "reviewer"
-        if name != "reviewer":
+        if name not in ("reviewer", "design"):
             raise ValueError(f"unknown reviewer {name}")
         return "reviewer", "reviewer"
     if kind == "verify":
@@ -373,7 +388,47 @@ def _pr_inputs(task, action):
     return "\n".join(lines)
 
 
-def _inputs(task, action):
+def _screens(task, flow):
+    """The Screens block of a review or verify brief: the images of the last visual result."""
+    features = task.fdir.parent
+    rows = flowy_tick_report.visual_rows(flow.get("visual") if isinstance(flow, dict) else None, features)
+    if not rows:
+        return []
+    lines = []
+    for row in rows:
+        limit = row.get("max_score")
+        lines.append(f"{row.get('name')}: diff={row.get('score', 0):.3f} "
+                     f"({'no max_score' if limit is None else f'max {limit:.3f}'})")
+        for label, key in (("side-by-side", "side_by_side"), ("diff", "diff")):
+            if not row.get(key):
+                lines.append(f"  {label}: (not recorded) (missing)")
+                continue
+            path = features / str(row[key])
+            shown = pathlib.Path(str(row[key]))
+            report = shown if not shown.is_absolute() else None
+            lines.append(f"  {label}: {path}" + ("" if path.exists() else " (missing)")
+                         + (f" (report as: {report})" if report else ""))
+    files = []
+    try:
+        section = task.design()
+    except Exception:
+        section = None
+    if isinstance(section, dict):
+        reference = section.get("reference")
+        if isinstance(reference, dict):
+            for key in ("html", "pngs"):
+                value = reference.get(key)
+                files += [str(v) for v in (value if isinstance(value, list) else [value]) if v]
+        for screen in (section.get("screens") or {}).values():
+            png = ((screen or {}).get("reference") or {}).get("png")
+            if png:
+                files.append(str(png))
+    lines.append("Reference files:" + ("" if files else " none"))
+    lines += [f"  {f}" for f in files]
+    return [_fence("Screens", "\n".join(lines)), "Read each image above with the Read tool before you report."]
+
+
+def _inputs(task, action, flow):
     """The parts of the brief that depend on the action."""
     kind, parts, rng = action["kind"], [], None
     for key, title in (("question", "Question kind"), ("text", "What the step reported"),
@@ -404,6 +459,34 @@ def _inputs(task, action):
         if action.get("source") == "ci":
             parts.append(_fence("CI errors", task.event(action, "ci-failed").get("text", "")))
             parts.append("Report `unresolved` as an empty list.")
+        elif action.get("source") == "visual":
+            features = task.fdir.parent
+            lines = []
+            stored = (getattr(task, "flow", None) or task.record.get("flow") or {}).get("visual")
+            rows = stored.get("screens") if isinstance(stored, dict) else None
+            if not isinstance(rows, list):
+                rows = task.event(action, "visual-failed").get("screens") or []
+            over = [r for r in rows if isinstance(r, dict) and isinstance(r.get("max_score"), (int, float))
+                    and r.get("score", 0) > r["max_score"]]
+            for row in over or rows:
+                limit = row.get("max_score")
+                lines.append(f"{row.get('name')} diff={row.get('score', 0):.3f} "
+                             f"max_score={'none' if limit is None else format(limit, '.3f')} "
+                             f"side-by-side: {features / str(row.get('side_by_side'))} "
+                             f"diff: {features / str(row.get('diff'))}")
+            parts.append(_fence("Screens above max_score", "\n".join(lines)))
+            parts.append("Make the app match the reference images; do not change the reference. "
+                         "Report `unresolved` as an empty list.")
+        elif action.get("source") == "signoff":
+            features = task.fdir.parent
+            parts.append(_fence("The developer's sign-off notes", action.get("note", "")))
+            stored = (getattr(task, "flow", None) or task.record.get("flow") or {}).get("visual")
+            rows = flowy_tick_report.visual_rows(stored, features)  # reads report.json when the payload was trimmed
+            lines = [f"{r.get('name')} side-by-side: {features / str(r.get('side_by_side'))}"
+                     for r in rows or [] if isinstance(r, dict) and r.get("side_by_side")]
+            parts.append(_fence("Screens", "\n".join(lines)))
+            parts.append(f"All screens: {task.dir / 'visual.md'}")
+            parts.append("Report `unresolved` as an empty list.")
         elif "issues" in action:
             parts += _findings("Finding", action["issues"])
             parts.append(FIX_ISSUES)
@@ -425,6 +508,7 @@ def _inputs(task, action):
     if kind == "review":
         parts += _findings("Earlier finding", action.get("prior") or [])
     if kind in ("review", "verify"):
+        parts += _screens(task, flow)
         rng, label = task.range(), ""
         if kind == "review" and (action.get("delta") or action.get("prior")):
             sha = task.reviewed(action["name"])
@@ -442,8 +526,8 @@ def _inputs(task, action):
     return parts, rng if kind == "review" else None
 
 
-def _brief(task, action):
-    inputs, rng = _inputs(task, action)
+def _brief(task, action, flow):
+    inputs, rng = _inputs(task, action, flow)
     parts = [_template(action).strip(), *inputs]
     try:
         specs = (task.fdir / "0_specs.md").read_text(encoding="utf-8")
@@ -465,6 +549,7 @@ def build_spec(fdir, n, action, flow, agterm=False):
     if kind not in SCRIPT_KINDS + AGENT_KINDS:
         raise ValueError(f"unknown action kind {kind}")
     task = _Task(fdir, n)
+    task.flow = flow if isinstance(flow, dict) else {}
     folder = task.dir / ".run" / "specs"
     path = folder / f"{action['id']}.json"
     if path.is_file():
@@ -479,6 +564,8 @@ def build_spec(fdir, n, action, flow, agterm=False):
     else:
         role, profile = _role(task, action, flow)
         provider, model, effort = _settings(role, task.env)
+        if kind == "review" and action["name"] == "design":
+            provider, model, effort = _design_settings(role, provider, model, effort)
         if provider == "none":
             raise ValueError(f"role {role} is disabled (provider none)")
         if kind == "pr-fix" and provider == "agy" and agterm:
@@ -497,7 +584,7 @@ def build_spec(fdir, n, action, flow, agterm=False):
         spec["agterm"] = True
     if not spec["cwd"]:
         raise ValueError("no worktree recorded for the task")
-    text = None if brief is None else _brief(task, action)
+    text = None if brief is None else _brief(task, action, flow)
     folder.mkdir(parents=True, exist_ok=True)
     if kind == "review" and task.head():
         _write(folder / f"{action['id']}.head", task.head() + "\n")  # where a later delta round starts

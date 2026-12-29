@@ -15,6 +15,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import DataTable, Static
 
 import agterm
+import flowy_task_view as tv
 from board_links import esc
 from board_model import LABEL, asker, inbox_items
 from theme import BLUE, RED, YELLOW
@@ -181,7 +182,10 @@ class InboxScreen(BoardScreen):
         lines = [self.head(item), ""]
         if need:
             lines.append(esc(need.get("text") or ""))
-            lines += [f"○ {esc(o)}" for o in need.get("options") or []]
+            visual = need.get("kind") == "visual-ok"
+            lines += [f"○ {esc(o)}" for o in (tv.VISUAL_ANSWERS if visual else need.get("options") or [])]
+            if visual:
+                lines += [esc(x) for x in tv.visual_lines(self._task_dir(item["st"], need))]
             if need.get("poll") and need.get("answer"):
                 lines += ["", f"answered: {esc(need['answer'])}"]
             elif not item["answerable"]:
@@ -195,11 +199,21 @@ class InboxScreen(BoardScreen):
         return rich_text("\n".join(lines))
 
     # ---------- actions ----------
-    def action_open(self) -> None:
+    def _task_dir(self, st: dict, need: dict) -> pathlib.Path:
+        return pathlib.Path(st["_dir"]) / "tasks" / str(need.get("task"))
+
+    @work(thread=True)
+    def _show_images(self, st: dict, need: dict) -> None:
+        if not agterm.show_visual(self.ws, tv.visual_images(self._task_dir(st, need))):
+            self._say("agterm refused the overlay", "error")
+
+    def action_open(self, images: bool = True) -> None:
         item = self.current()
         if item is None:
             return
         st, need = item["st"], item["need"]
+        if images and need and need.get("kind") == "visual-ok":
+            self._show_images(st, need)
         if need is None:
             self.app.push_screen(FeatureScreen(st, item["task"]))
         elif not item["answerable"]:
@@ -223,7 +237,7 @@ class InboxScreen(BoardScreen):
     def action_tab(self, step: int) -> None:
         """From the list, into the form of the selected question, as Enter does."""
         if self.focused is self.query_one(DataTable) and self._form is not None:
-            self.action_open()
+            self.action_open(images=False)
         elif step > 0:
             self.focus_next()
         else:

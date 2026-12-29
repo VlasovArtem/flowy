@@ -5,6 +5,7 @@ agent is data: it is made inert (no mention, issue reference or closing keyword)
 review.md table are inert but not fenced.
 """
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -73,6 +74,18 @@ def inert(value, title=False):
     text = (_CLOSING if title else _KEYWORD).sub(lambda m: "\u200b".join(g for g in m.groups() if g), text)
     text = re.sub(r"(?i)\b(gh)-(?=\d)", "\\1\u200b-", text)
     return text.replace("@", "@\u200b").replace("#", "#\u200b").replace("://", ":\u200b//")
+
+
+_CAPTURE_PATH = re.compile(r"(?:/[^\s`'\"|()<>]+)*/(?=[^/\s]+/tasks/[^/\s]+/visual/)")
+
+
+def scrub_paths(text, features=None):
+    """Text for the PR: a local path to a capture is shown relative to the features folder."""
+    text = str(text)
+    if features is not None:
+        for root in {str(features), os.path.realpath(features)}:
+            text = text.replace(root.rstrip("/") + "/", "")
+    return _CAPTURE_PATH.sub("", text)
 
 
 def cell(value):
@@ -192,6 +205,74 @@ def _recorded_pr(path):
     return m and m[1]
 
 
+VISUAL_START = "<!-- flowy-visual:start -->"
+VISUAL_END = "<!-- flowy-visual:end -->"
+
+
+def visual_rows(visual, features):
+    """The screens of a visual result; a compact result's rows are completed from the report of the same round."""
+    visual = visual if isinstance(visual, dict) else {}
+    rows = [dict(r) for r in visual.get("screens") or [] if isinstance(r, dict)]
+    report = visual.get("report")
+    if not rows or not isinstance(report, str) or not report or features is None:
+        return rows
+    try:
+        root = pathlib.Path(features).resolve()
+        path = (root / report).resolve()
+        path.relative_to(root)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("round") != visual.get("round"):
+            return rows
+        full = {str(r.get("name")): r for r in data.get("screens") or [] if isinstance(r, dict)}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return rows
+    for row in rows:
+        for key, value in (full.get(str(row.get("name"))) or {}).items():
+            if row.get(key) is None:
+                row[key] = value
+    return rows
+
+
+def visual_section(flow, features=None):
+    """The `## Visual check` section of the PR body; empty without screens. No image link, no absolute path."""
+    rows = visual_rows((flow or {}).get("visual"), features)
+    if not rows:
+        return ""
+    lines = [VISUAL_START, "## Visual check", "| Screen | Score | max_score | Side by side |", "|---|---|---|---|"]
+    for row in rows:
+        limit = row.get("max_score")
+        path = str(row.get("side_by_side") or "")
+        shown = "(local path not shown)" if os.path.isabs(path) else path
+        lines.append(f"| {cell(row.get('name'))} | {row.get('score', 0):.3f} | "
+                     f"{'none' if limit is None else format(limit, '.3f')} | {cell(shown)} |")
+    return "\n".join(lines + [VISUAL_END])
+
+
+def _visual_span(text):
+    """(start, end) of the first complete pair: a start marker, then an end marker, with no other marker between."""
+    pos = text.find(VISUAL_END)
+    while pos >= 0:
+        start = text.rfind(VISUAL_START, 0, pos)
+        if start >= 0 and VISUAL_END not in text[start:pos]:
+            return start, pos + len(VISUAL_END)
+        pos = text.find(VISUAL_END, pos + len(VISUAL_END))
+    return None
+
+
+def visual_block(text):
+    """The section from its start marker to the end of its end marker, else None."""
+    span = _visual_span(text)
+    return None if span is None else text[span[0]:span[1]]
+
+
+def replace_visual(body, block):
+    """`body` with its section replaced by `block`; without both markers the block is appended (nothing is removed)."""
+    span = _visual_span(body)
+    if span is None:
+        return body.rstrip("\n") + "\n\n" + block + "\n"
+    return body[:span[0]] + block + body[span[1]:]
+
+
 def write_reports(task_dir, flow, pr=None, done=False):
     """(title, body_path): writes result.md, review.md and pr-body.md in the task folder.
 
@@ -244,8 +325,17 @@ def write_reports(task_dir, flow, pr=None, done=False):
               f"base {cell(task.get('base') or front.get('base') or 'main')}",
               f"Status: {'DONE' if done else 'IN PROGRESS'}", "", "## ACs", "| AC | Tests |", "|---|---|"]
     result += [f"| {ac} | {', '.join(map(cell, covered[ac])) or 'none'} |" for ac in acs]
-    result += ["", "## Validation", checks, "", f"## Review ({level})", summary, *follow_ups, "",
-               "## Deviations from the plan", "- none recorded", "", "## Cost", "See cost.md.", ""]
+    result += ["", "## Validation", checks, "", f"## Review ({level})", summary, *follow_ups, ""]
+    signoff = (flow or {}).get("signoff")
+    if isinstance(signoff, dict):
+        accepted = signoff.get("answer") == "accept"
+        note = str(signoff.get("note") or "")
+        result += ["## Visual sign-off",
+                   "Accepted as is by the developer. Reason:" if accepted else "Approved by the developer."]
+        if note:
+            result.append(fenced(note))
+        result.append("")
+    result += ["## Deviations from the plan", "- none recorded", "", "## Cost", "See cost.md.", ""]
     (task_dir / "result.md").write_text("\n".join(result), encoding="utf-8")
 
     review = [f"# Review ({level})", "",
@@ -263,7 +353,8 @@ def write_reports(task_dir, flow, pr=None, done=False):
             texts += ["", f"### {cell(f['id'])}", fenced(text[:TEXT_LIMIT])]
     (task_dir / "review.md").write_text("\n".join(review + texts) + "\n", encoding="utf-8")
 
-    body = ["## ACs", fenced("\n".join(f"{ac}: {', '.join(covered[ac]) or 'none'}" for ac in acs)), "",
+    section = visual_section(flow or {}, feature_dir.parent)
+    body = ([section, ""] if section else []) + ["## ACs", fenced("\n".join(f"{ac}: {', '.join(covered[ac]) or 'none'}" for ac in acs)), "",
             "## Validation", checks, "", f"## Review ({level})", summary, *follow_ups]
     disputed = [f for f in findings if f["resolution"] and not confirmed(f["verdict"])]
     if disputed:
@@ -271,7 +362,7 @@ def write_reports(task_dir, flow, pr=None, done=False):
         for f in disputed:
             r = f["resolution"]
             lines.append(f"{f['id']} ({f.get('severity')}, {f['status']}): {r.get('test') or r.get('proof') or ''}")
-            lines.append(str(f.get("text") or f.get("title") or "")[:TEXT_LIMIT])
+            lines.append(scrub_paths(f.get("text") or f.get("title") or "", feature_dir.parent)[:TEXT_LIMIT])
         body += ["", "Disputed findings settled by the fixer:", fenced("\n".join(lines))]
     path = task_dir / "pr-body.md"
     path.write_text("\n".join(body)[:60000] + "\n", encoding="utf-8")

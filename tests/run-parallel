@@ -54,10 +54,12 @@ UNIT_FILES = frozenset((
     "test_flowy_cleanup",
     "test_flowy_claude_tools",
     "test_flowy_commands",
+    "test_flowy_design",
     "test_flowy_coordinator",
     "test_flowy_flow",
     "test_flowy_inbox",
     "test_flowy_pr_round_unit",
+    "test_flowy_read_guard",
     "test_flowy_red",
     "test_flowy_request_text",
     "test_flowy_schedule",
@@ -140,6 +142,7 @@ UNIT_FILES = frozenset((
     "test_flowy_task_status",
     "test_flowy_trust",
     "test_flowy_version",
+    "test_flowy_visual",
     "test_helpers",
     "test_review_protocol",
     "test_run_parallel",
@@ -174,7 +177,7 @@ INTEGRATION_FILES = frozenset((
     "test_flowy_task_view", "test_flowy_task_worktree", "test_flowy_templates", "test_flowy_tick",
     "test_flowy_tick_needs", "test_flowy_tick_requests", "test_flowy_tick_schedule", "test_flowy_tick_sessions",
     "test_flowy_tick_sessions_close", "test_flowy_tick_spec", "test_flowy_tick_step", "test_flowy_trust",
-    "test_flowy_unittest_json", "test_flowy_update_check", "test_flowy_version", "test_flowy_wscmds",
+    "test_flowy_unittest_json", "test_flowy_update_check", "test_flowy_version", "test_flowy_visual", "test_flowy_visual_capture", "test_flowy_visual_run", "test_flowy_wscmds",
     "test_helpers", "test_openai_run", "test_run_parallel", "test_tick_usage",
     "test_unit_guard", "test_untrusted_fixtures",
 ))
@@ -197,6 +200,7 @@ MIXED_UNIT_TESTS = {
     "test_flowy_state_sync": ("SyncTest.*",),
     "test_flowy_task_view": ("HeaderTest.*", "StageTest.*", "LogTest.*", "FindingsTest.*", "OpenNeedTest.*", "CliTest.test_open_from_snapshot", "CliTest.test_once_unknown_task_exit1", "CliTest.test_pin_unknown_stage_exit2"),
     "test_flowy_update_check": ("StalenessTest.*",),
+    "test_flowy_visual": ("VisualUnitTest.*",),
     "test_flowy_cleanup": ("PureSettingsTest.*",),
     "test_board_actions": ("SendIfLiveTest.*",),
     "test_board_stale": ("BoardStaleTest.test_marks_old_tasks_with_dead_sessions",
@@ -368,6 +372,7 @@ _MOVED_UNIT_TESTS = {  # cases that make no external call under the unit guard a
     ),
     "test_flowy_analyze_rules": (
         "AnalyzeRulesTest.test_rule_findings",
+        "VisualRulesTest.*",
     ),
     "test_flowy_automation_bugs": (
         "DraftTests.*",
@@ -490,6 +495,7 @@ _MOVED_UNIT_TESTS = {  # cases that make no external call under the unit guard a
     ),
     "test_flowy_spec_lint": (
         "FlowySpecLintTest.test_script_is_executable",
+        "VisualRuleTest.*",
     ),
     "test_flowy_stats": (
         "StatsTest.test_stats_file_deleted_during_walk",

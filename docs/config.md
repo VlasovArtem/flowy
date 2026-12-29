@@ -441,6 +441,8 @@ at most 10 findings (ADR 0009). It prints one line per finding (`kind ref: text 
 `agents.spec_lint` in `<feature-dir>/../../flowy.yaml`, else in the current workspace; providers are `claude`, `codex`, `agy` and `none`.
 When the model answered but every finding was invalid, the line is `PASS no valid findings (N dropped)`. `FLOWY_SPEC_LINT_TIMEOUT` (seconds, default 180) falls back to 180 when it is not a positive number.
 
+In a workspace with `design.reference`, a fixed rule adds findings of kind `visual` without the model: an AC that says the result matches, looks like or is identical to a mockup, reference, design, Figma export or screenshot, or makes a visual comparison a manual or PR step, and has no `screen <name>: diff ≤ <score>` check. It also runs with `provider: none`, and the model prompt gets one more line for the kind. Without `design.reference` the rule does not run and the prompt is unchanged.
+
 ## Analyze rules (`bin/flowy-analyze`)
 
 `flowy-analyze` checks the Files table of each open task plan (stage not `merged`, `released` or `closed`) for missing rows, before any task runs. The built-in rule: a `new` numbered ADR (`<adr dir>/<NNNN>-<slug>.md`) needs the row `<adr dir>/README.md` when that index exists; a miss is a FAIL.
@@ -450,6 +452,8 @@ Test count budget: an open task plan with more rows in "Tests first" than `limit
 Cost column: the "Tests first" table may end with a `Cost` column (`unit`, `integration` or `ui`; found by its header name, case and backticks ignored; the Kind column is read as before). An unknown or empty cost is `FAIL task <n>: 'Tests first' row <#> (<test>) has Cost '<x>'; only unit, integration or ui is allowed`. More than `limits.slow_tests_per_task` (int, default 2) rows of cost `ui` or `integration` together is `FAIL task <n>: <count> ui/integration tests in 'Tests first' (limits.slow_tests_per_task <limit>); write cheaper tests or add a 'Test budget reason:' line`; a valid `Test budget reason:` line turns it into a WARN, as for the count budget. A plan without a Cost column only gets `WARN task <n>: 'Tests first' has no Cost column ...`; the slow-test budget is not checked. A row of cost `integration` or `ui` must say what only a real interaction proves: its Scenario starts with `Boundary: <the interaction>` (for example `Boundary: a Git fast-forward in a real repo`). Without it, or with `n/a`, `-`, `none` or another placeholder, it is `WARN task <n>: 'Tests first' row <#> (<test>) is <cost> but its Scenario names no real interaction ...`. A WARN, not a FAIL, so plans written before this check stay valid; a `Test budget reason:` line does not replace it, and plans without a Cost or Scenario column are not checked.
 
 AC map: `WARN task <n>: 'Tests first' row <#> (<test>) names no AC` for a row without an AC id, and `WARN task <n>: <AC> has <count> tests in 'Tests first' (more than 2)` for an AC with more than 2 rows; both only warn and never change the exit code.
+
+Visual rules (only in a workspace with `design.reference`): a visual AC (`screen <name>: diff ≤ <score>`) is a FAIL when it names a screen not in `design.screens`, when the screen is in no task's `screens`, when the screen has no `max_score`, or when the AC score is below the screen's `max_score` (the gate would pass a result that misses the AC). A task whose Files rows match `design.paths` and whose front matter has no `screens` is a FAIL (`screens: none` opts out). A visual AC needs no row in "Tests first"; a task whose ACs are all visual and has no row needs `red: none`.
 
 Red judgeability: without a `json` command for `unit` or `integration`, analyze warns once per task, naming the rows red cannot judge.
 
@@ -481,6 +485,34 @@ statistics as numbers and fixed keys only: no titles, names, paths or block reas
 text and nothing is applied. Exit 0 with the answer, else 1 with the reason. Config is `agents.stats` in the
 workspace's `flowy.yaml`, else in the global `agents.json`; providers are `claude` and `none`.
 `FLOWY_STATS_TIMEOUT` (seconds, default 120) falls back to 120 when it is not a positive number.
+
+## Design (`design`)
+
+Workspace-only section of `flowy.yaml` for comparing the app with a design reference. `flowy doctor` validates it.
+
+```yaml
+design:
+  reference: {html: docs/ade/design.html}   # or {pngs: docs/ade/reference/}; exactly one
+  size: 1100x720                            # points, captured at scale 2
+  paths: ["ui/**", "tui/**"]                # optional
+  max_score: 0.05                           # optional; unset = report only
+  out: target/visual/{screen}               # optional; this is the default
+  screens:
+    work:
+      reference: {select: "#p-task", before: "document.getElementById('t-task').click()"}   # or {png: <file>}
+      app: scripts/visual/capture.sh work {out}   # or {url: ..., select: ..., before: ...} or {html: ..., select: ..., before: ...}
+      size: 1100x720        # optional override
+      max_score: 0.05       # optional override
+```
+
+- `reference`: `html` (a page; screens capture an element with `select`) or `pngs` (a folder). With `pngs`, a screen without `reference` uses `<pngs>/<screen>.png`.
+- `size`: `WxH`, needed when a capture uses a browser. `max_score`: a number from 0 to 1; a screen value wins; unset means scores are only reported. `out`: default `target/visual/{screen}`.
+- `app`: a command that writes the PNG to `{out}`, or a mapping with `url` or `html`, plus `select` and `before`. Capture commands are trusted like `commands`: they come only from the workspace `flowy.yaml`.
+- Paths are relative to the repo (worktree) root.
+
+`flowy-visual run <screen>|all [--out dir] [--json]` captures both images for each screen, checks that they have the same size and prints `<screen> diff=<score>`. Exit 0 when every score is at or below `max_score` (or none is set), 1 when one is above it, 2 when a capture fails, a screen is unknown or there is no `design` section. With `all`, a failing screen does not stop the others. `--out` puts the images under `<dir>/<screen>/`; `--json` prints the entries instead of the lines. Run `flowy-visual setup` once for Pillow, Playwright and Chromium.
+
+See [writing references](design.md).
 
 ## Commit subject (`bin/flowy-commit-msg`)
 

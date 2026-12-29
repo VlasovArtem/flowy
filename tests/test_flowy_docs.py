@@ -288,6 +288,13 @@ class DocsTest(unittest.TestCase):
             with self.subTest(flag):
                 self.assertRegex(resume, rf"'{flag}=\[[^\]]+\]:[^:']+:_flowy_resume_agents'")
 
+    # AC-9
+    def test_design_guide_is_linked_from_config(self):
+        config = (ROOT / "docs" / "config.md").read_text()
+        self.assertTrue((ROOT / "docs" / "design.md").is_file(), "docs/design.md is missing")
+        self.assertRegex(config, r"(?m)^## Design\b")
+        self.assertIn("](design.md)", config)
+
 
 if __name__ == "__main__":
     unittest.main()
