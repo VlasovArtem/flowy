@@ -104,3 +104,13 @@ def parse_scope(plan_text):
     if not cells_list:
         errors.append("no Files table with rows: add a `## Files` section to 0_plan.md")
     return rows, errors
+
+
+def approves(answer):
+    """True when the answer is an approval: yes, allow, approve or ok, with only punctuation around it."""
+    return False
+
+
+def add_scope_row(plan_text, path, why):
+    """plan_text with a `changed` Files row for path added; unchanged when it is a row; None when path is no valid literal file."""
+    return None
