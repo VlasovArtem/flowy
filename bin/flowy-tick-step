@@ -60,6 +60,38 @@ def failure_signature(out):
     return ""
 
 
+def failure_detail(out):
+    """The first failing test and the next message line, one line of at most 300 chars; "" when none."""
+    marker = re.compile(r"--- FAIL: \S+|FAILED \S+::\S+|FAIL: \S+ \(")
+    ansi = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+    lines = [ansi.sub("", line) for line in out.splitlines()[1:]]
+    for i, line in enumerate(lines):
+        if not marker.match(flowy_events.CONTROL_RE.sub(" ", line).strip()):
+            continue
+        parts = [line]
+        in_trace = False
+        for nxt in lines[i + 1:]:
+            s = nxt.strip()
+            if not s or not s.strip("-="):
+                continue
+            if s.startswith("Traceback (most recent call last)"):
+                in_trace = True
+                continue
+            if in_trace and nxt[:1].isspace():
+                continue
+            if not marker.match(s):
+                parts.append(nxt)
+            break
+        parts = [flowy_events.CONTROL_RE.sub(" ", x) for x in parts]
+        text = " ".join(" ".join(parts).split())[:300]
+        try:
+            flowy_events.check_string(text, "detail")
+        except flowy_events.EventError:
+            return ""
+        return text
+    return ""
+
+
 def clean(value):
     if isinstance(value, str):
         return one_line(value)[:flowy_events.MAX_TEXT]
@@ -496,6 +528,9 @@ class Step:
         sig = failure_signature(out)
         if sig:
             data["sig"] = sig
+        detail = failure_detail(out)
+        if detail:
+            data["detail"] = detail
         return "checks-failed", data
 
     def gate(self):

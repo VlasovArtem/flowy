@@ -73,6 +73,12 @@ def _text(value):
     return isinstance(value, str) and bool(value)
 
 
+def _limit_reason(t, names, with_details):
+    details = t.get("fail_details", {}) if with_details else {}
+    parts = [f"{n}: {details[n]}" if details.get(n) else n for n in names]
+    return ("validation limit: " + "; ".join(parts))[:MAX_TEXT]
+
+
 def _require(condition):
     if not condition:
         raise ValueError("invalid task, event or config structure")
@@ -162,6 +168,8 @@ def check(task, config):
         _named(isinstance(task.get(key, []), list), f"task.{key}", "not a list")
     _named(isinstance(task.get("fail_sigs", {}), dict) and all(map(_text, task.get("fail_sigs", {}).values())),
            "task.fail_sigs", "not an object of non-empty strings")
+    _named(isinstance(task.get("fail_details", {}), dict) and all(map(_text, task.get("fail_details", {}).values())),
+           "task.fail_details", "not an object of non-empty strings")
     _named(isinstance(task.get("repeats", []), list) and all(map(_text, task.get("repeats", []))),
            "task.repeats", "not a list of strings")
     try:
@@ -213,6 +221,8 @@ def resume(flow, before, attempt, event_id, config):
             task.pop("last_unjudged", None)  # a pending red-unjudged decider keeps the rows it asks about
         task.pop("unjudged_invalid", None)
         task.pop("fail_sigs", None)
+        _named(all(map(_text, task.pop("fail_details", {}).values())), "task.fail_details",
+               "not an object of non-empty strings")
         task.pop("extra_checks", None)
         task.pop("repeats", None)
         task.pop("validation", None)
@@ -478,6 +488,12 @@ def _advance(t, event, cfg):
                 sigs = t.get("fail_sigs", {})
                 if sig and sigs.get(name) == sig:
                     t.setdefault("repeats", []).append(name)
+                detail = data.get("detail")
+                _require(detail is None or _text(detail))
+                if detail:
+                    t.setdefault("fail_details", {})[name] = detail
+                else:
+                    t.get("fail_details", {}).pop(name, None)
                 if sig:
                     t.setdefault("fail_sigs", {})[name] = sig
                 elif name in sigs:
@@ -487,6 +503,7 @@ def _advance(t, event, cfg):
                 t["failures"] = failures
         elif kind == "check":
             t.get("fail_sigs", {}).pop(action["name"], None)
+            t.get("fail_details", {}).pop(action["name"], None)
         if pending or sibling:
             return t, []
         if failures:
@@ -496,7 +513,7 @@ def _advance(t, event, cfg):
                 sig = t["fail_sigs"][name]
                 return stop(f"{name} fails the same after a fix: {sig}"[:MAX_TEXT])
             if fixes >= max_fixes:
-                return stop("validation limit", "failed")
+                return stop(_limit_reason(t, failures, kind == "check"), "failed")
             t["fixes"] = fixes + 1
             if "failures" in t:
                 t["failures"] = []
@@ -586,7 +603,7 @@ def _advance(t, event, cfg):
     if pair == ("ci", "ci-failed"):
         t["reviewed"] = True
         if fixes >= max_fixes:
-            return stop("validation limit", "failed")
+            return stop(_limit_reason(t, ["ci"], False), "failed")
         t["fixes"] = fixes + 1
         return one("fix", source="ci", failures=["ci"])
     if pair == ("final", "final-checked"):
