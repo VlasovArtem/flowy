@@ -399,8 +399,18 @@ class FlowyReviewRunTest(unittest.TestCase):
         self.assertEqual(summary["profile"], "codex-only")
         self.assertEqual(summary["agent"], "codex")
         self.assertEqual(self.profiles_used(), ["codex-only"])
+        # claude: revmux rejects claude-only -> fall back to the level profile
+        self.reset_run()
+        r, summary = self.run_real("--level", "standard",
+                                   **self.agent_env(FLOWY_AGENT="claude", STUB_BAD_PROFILES="claude-only"))
+        self.assertIn("revmux does not know profile 'claude-only'; using 'comprehensive'", r.stderr)
+        self.assertEqual(self.profiles_used(), ["claude-only", "comprehensive"])
+        self.assertEqual(summary["profile"], "comprehensive")
+        self.assert_ok(r, summary)
 
     def test_review_profile_for_agent_unit(self):
+        self.assertEqual(self.agent_profile("standard", {}, {"FLOWY_AGENT": "claude"}), ("claude-only", "claude"))
+        self.assertEqual(self.agent_profile("standard", {}, {"FLOWY_AGENT": "claude_1"}), ("claude-only", "claude"))
         self.assertEqual(self.agent_profile("standard", {}, {"FLOWY_AGENT": "codex"}), ("codex-only", "codex"))
         # an account suffix selects the same provider; no prefix parsing of unknown selectors
         self.assertEqual(self.agent_profile("standard", {}, {"FLOWY_AGENT": "codex_1"}), ("codex-only", "codex"))
@@ -411,6 +421,11 @@ class FlowyReviewRunTest(unittest.TestCase):
         self.assertEqual(self.agent_profile("heavy", cfg, {"FLOWY_AGENT": "codex"}), ("x", "codex"))
         # a level the agent map does not name keeps the agent default
         self.assertEqual(self.agent_profile("standard", cfg, {"FLOWY_AGENT": "codex"}), ("codex-only", "codex"))
+        # claude: profiles_by_agent > claude-only default > review.revmux.profiles
+        cfg = {"revmux": {"profiles": {"standard": "p"},
+                          "profiles_by_agent": {"claude": {"heavy": "x"}}}}
+        self.assertEqual(self.agent_profile("heavy", cfg, {"FLOWY_AGENT": "claude"}), ("x", "claude"))
+        self.assertEqual(self.agent_profile("standard", cfg, {"FLOWY_AGENT": "claude"}), ("claude-only", "claude"))
 
     def test_missing_codex_profile_does_not_launch_mixed_review(self):
         r, summary = self.run_real("--level", "standard",
@@ -438,6 +453,10 @@ class FlowyReviewRunTest(unittest.TestCase):
             cfg = {"revmux": {"profiles_by_agent": {"codex": {"followup": "fx"}}}}
             self.assertEqual(mod.agent_profile("heavy", cfg, env, followup=True), ("fx", "codex"))
             self.assertEqual(mod.agent_profile("heavy", {}, {"HOME": env["HOME"]}, followup=True), ("final", None))
+            cenv = {**env, "FLOWY_AGENT": "claude"}
+            self.assertEqual(mod.agent_profile("heavy", {}, cenv, followup=True), ("claude-only", "claude"))
+            ccfg = {"revmux": {"profiles_by_agent": {"claude": {"followup": "fx"}}}}
+            self.assertEqual(mod.agent_profile("heavy", ccfg, cenv, followup=True), ("fx", "claude"))
         self.summary_path = self.task_dir / ".run" / "revmux-r2.json"
         r, summary = self.run_real("--level", "heavy", "--round", "r2", "--range", "abc123..HEAD",
                                    **self.agent_env(FLOWY_AGENT="codex"))
