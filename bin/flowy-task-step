@@ -1037,39 +1037,58 @@ def open_pr_url(ctx, repo, head, base):
 
 
 def _ship_text(ctx, body_file, body):
-    """The body as given to ship; None when gh already consumed it from stdin."""
+    """The body as given to ship; None when gh already consumed it from stdin or the file is gone."""
     if not body_file:
         return body
     if body_file == "-":
         return None
-    return read_body(ctx, body_file, body)
+    try:
+        return (pathlib.Path(ctx["repo_dir"]) / body_file).read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+
+
+def _pr_body(ctx, repo, pr):
+    r = gh_task(ctx, ["pr", "view", pr, "--json", "body"], repo, 60)
+    if r.returncode:
+        raise GitHubError(short_err(r.stderr or f"exit {r.returncode}"))
+    return json.loads(r.stdout)["body"]
 
 
 def refresh_visual(ctx, repo, pr, text):
-    """Replace the `## Visual check` section of an existing PR's body. Never blocks: the ship has succeeded."""
+    """Replace the `## Visual check` section of an existing PR's body. Never blocks: the ship has succeeded.
+
+    gh has no revision check: the body is read again right before the edit, and the edit is recomputed from the
+    latest body when it changed meanwhile, so a developer's edit outside the section is not overwritten."""
     block = flowy_tick_report.visual_block(text or "")
     if block is None:
         return
     path = None
     try:
-        r = gh_task(ctx, ["pr", "view", pr, "--json", "body"], repo, 60)
-        if r.returncode:
-            raise GitHubError(short_err(r.stderr or f"exit {r.returncode}"))
-        current = json.loads(r.stdout)["body"]
-        updated = flowy_tick_report.replace_visual(current, block)
-        if updated == current:
+        for _ in range(3):
+            current = _pr_body(ctx, repo, pr)
+            updated = flowy_tick_report.replace_visual(current, block)
+            if updated == current:
+                return
+            if path is None:
+                with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as f:
+                    path = f.name
+            pathlib.Path(path).write_text(updated, encoding="utf-8")
+            if _pr_body(ctx, repo, pr) != current:  # changed since we read it: recompute from the latest
+                continue
+            r = gh_task(ctx, ["pr", "edit", pr, "--body-file", path], repo, 60)
+            if r.returncode:
+                raise GitHubError(short_err(r.stderr or f"exit {r.returncode}"))
             return
-        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as f:
-            path = f.name
-            f.write(updated)
-        r = gh_task(ctx, ["pr", "edit", pr, "--body-file", path], repo, 60)
-        if r.returncode:
-            raise GitHubError(short_err(r.stderr or f"exit {r.returncode}"))
-    except (GitHubError, ValueError, KeyError, TypeError) as e:
+        raise GitHubError("the PR body keeps changing")
+    except (GitHubError, OSError, ValueError, KeyError, TypeError) as e:
         print(f"warning: visual check section not updated: {short_err(str(e))}", file=sys.stderr)
     finally:
         if path:
-            pathlib.Path(path).unlink(missing_ok=True)
+            try:
+                pathlib.Path(path).unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):

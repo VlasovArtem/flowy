@@ -76,6 +76,18 @@ def inert(value, title=False):
     return text.replace("@", "@\u200b").replace("#", "#\u200b").replace("://", ":\u200b//")
 
 
+_CAPTURE_PATH = re.compile(r"(?:/[^\s`'\"|()<>]+)*/(?=[^/\s]+/tasks/[^/\s]+/visual/)")
+
+
+def scrub_paths(text, features=None):
+    """Text for the PR: a local path to a capture is shown relative to the features folder."""
+    text = str(text)
+    if features is not None:
+        for root in {str(features), os.path.realpath(features)}:
+            text = text.replace(root.rstrip("/") + "/", "")
+    return _CAPTURE_PATH.sub("", text)
+
+
 def cell(value):
     return " ".join(inert(value).split()).replace("|", "\\|")[:TEXT_LIMIT]
 
@@ -197,9 +209,33 @@ VISUAL_START = "<!-- flowy-visual:start -->"
 VISUAL_END = "<!-- flowy-visual:end -->"
 
 
-def visual_section(flow):
+def visual_rows(visual, features):
+    """The screens of a visual result; a compact result's rows are completed from the report of the same round."""
+    visual = visual if isinstance(visual, dict) else {}
+    rows = [dict(r) for r in visual.get("screens") or [] if isinstance(r, dict)]
+    report = visual.get("report")
+    if not rows or not isinstance(report, str) or not report or features is None:
+        return rows
+    try:
+        root = pathlib.Path(features).resolve()
+        path = (root / report).resolve()
+        path.relative_to(root)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("round") != visual.get("round"):
+            return rows
+        full = {str(r.get("name")): r for r in data.get("screens") or [] if isinstance(r, dict)}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return rows
+    for row in rows:
+        for key, value in (full.get(str(row.get("name"))) or {}).items():
+            if row.get(key) is None:
+                row[key] = value
+    return rows
+
+
+def visual_section(flow, features=None):
     """The `## Visual check` section of the PR body; empty without screens. No image link, no absolute path."""
-    rows = ((flow or {}).get("visual") or {}).get("screens") or []
+    rows = visual_rows((flow or {}).get("visual"), features)
     if not rows:
         return ""
     lines = [VISUAL_START, "## Visual check", "| Screen | Score | max_score | Side by side |", "|---|---|---|---|"]
@@ -213,11 +249,14 @@ def visual_section(flow):
 
 
 def _visual_span(text):
-    start = text.find(VISUAL_START)
-    end = text.find(VISUAL_END)
-    if start < 0 or end < 0 or end < start:
-        return None
-    return start, end + len(VISUAL_END)
+    """(start, end) of the first complete pair: a start marker, then an end marker, with no other marker between."""
+    pos = text.find(VISUAL_END)
+    while pos >= 0:
+        start = text.rfind(VISUAL_START, 0, pos)
+        if start >= 0 and VISUAL_END not in text[start:pos]:
+            return start, pos + len(VISUAL_END)
+        pos = text.find(VISUAL_END, pos + len(VISUAL_END))
+    return None
 
 
 def visual_block(text):
@@ -305,7 +344,7 @@ def write_reports(task_dir, flow, pr=None, done=False):
             texts += ["", f"### {cell(f['id'])}", fenced(text[:TEXT_LIMIT])]
     (task_dir / "review.md").write_text("\n".join(review + texts) + "\n", encoding="utf-8")
 
-    section = visual_section(flow or {})
+    section = visual_section(flow or {}, feature_dir.parent)
     body = ([section, ""] if section else []) + ["## ACs", fenced("\n".join(f"{ac}: {', '.join(covered[ac]) or 'none'}" for ac in acs)), "",
             "## Validation", checks, "", f"## Review ({level})", summary, *follow_ups]
     disputed = [f for f in findings if f["resolution"] and not confirmed(f["verdict"])]
@@ -314,7 +353,7 @@ def write_reports(task_dir, flow, pr=None, done=False):
         for f in disputed:
             r = f["resolution"]
             lines.append(f"{f['id']} ({f.get('severity')}, {f['status']}): {r.get('test') or r.get('proof') or ''}")
-            lines.append(str(f.get("text") or f.get("title") or "")[:TEXT_LIMIT])
+            lines.append(scrub_paths(f.get("text") or f.get("title") or "", feature_dir.parent)[:TEXT_LIMIT])
         body += ["", "Disputed findings settled by the fixer:", fenced("\n".join(lines))]
     path = task_dir / "pr-body.md"
     path.write_text("\n".join(body)[:60000] + "\n", encoding="utf-8")

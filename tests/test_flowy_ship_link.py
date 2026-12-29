@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -82,6 +83,48 @@ class LinkedBodyTest(unittest.TestCase):
             self.assertIsNone(report.visual_block("Dev text\n"))
             self.assertIsNone(report.visual_block(f"{start}\nonly"))
             self.assertIsNone(report.visual_block(f"{end}\nx\n{start}\n"))
+
+    def test_malformed_bodies_keep_developer_text(self):
+        report = flowy_tick_report_module()
+        start, end = report.VISUAL_START, report.VISUAL_END
+        block = f"{start}\n## Visual check\nNEW\n{end}"
+        for name, body in {"orphan start": f"{start}\nNotes\n", "orphan end": f"{end}\nNotes\n"}.items():
+            with self.subTest(name):
+                for _ in range(3):
+                    body = report.replace_visual(body, block)
+                self.assertIn("Notes", body)
+                self.assertEqual(body.count(block), 1, body)
+
+    def test_stale_body_is_recomputed(self):
+        import importlib
+        task_step = load_task_step()
+        report = flowy_tick_report_module()
+        start, end = report.VISUAL_START, report.VISUAL_END
+        bodies = [f"Dev\n{start}\nOLD\n{end}\n", f"Dev EDITED\n{start}\nOLD\n{end}\n"]
+        bodies += [bodies[1], bodies[1]]
+        edits = []
+
+        def gh(ctx, cmd, repo, timeout, configured_args=()):
+            if cmd[1] == "view":
+                return types.SimpleNamespace(returncode=0, stdout=json.dumps({"body": bodies.pop(0)}), stderr="")
+            edits.append(pathlib.Path(cmd[-1]).read_text())
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with mock.patch.object(task_step, "gh_task", gh):
+            task_step.refresh_visual({}, ".", "77", f"{start}\nNEW\n{end}")
+        self.assertEqual(len(edits), 1)
+        self.assertIn("Dev EDITED", edits[0])
+        self.assertIn("NEW", edits[0])
+
+    def test_refresh_survives_local_failure(self):
+        task_step = load_task_step()
+        report = flowy_tick_report_module()
+        text = f"{report.VISUAL_START}\nNEW\n{report.VISUAL_END}"
+        gh = lambda *a, **k: types.SimpleNamespace(returncode=0, stdout=json.dumps({"body": "x"}), stderr="")
+        with mock.patch.object(task_step, "gh_task", gh), \
+                mock.patch.object(task_step.tempfile, "NamedTemporaryFile", side_effect=OSError("disk full")):
+            task_step.refresh_visual({}, ".", "77", text)  # no exception
+        self.assertIsNone(task_step._ship_text({"repo_dir": "/nonexistent"}, "gone.md", None))
 
 
 class ShipLinkTest(GateFixture, unittest.TestCase):

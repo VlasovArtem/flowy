@@ -518,6 +518,8 @@ def _advance(t, event, cfg):
             _require(s.get("max_score") is None or type(s["max_score"]) in (int, float))
         _require(type(data["round"]) is int and data["round"] >= 1)
         t["visual"] = {"round": data["round"], "screens": screens}
+        if isinstance(data.get("report"), str) and data["report"]:  # compact event: the full rows are in this file
+            t["visual"]["report"] = data["report"]
         if typ == "visual-done":
             return after_commit()
         if fixes >= max_fixes:

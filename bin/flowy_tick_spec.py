@@ -390,18 +390,24 @@ def _pr_inputs(task, action):
 
 def _screens(task, flow):
     """The Screens block of a review or verify brief: the images of the last visual result."""
-    rows = (flow.get("visual") or {}).get("screens") if isinstance(flow, dict) else None
+    features = task.fdir.parent
+    rows = flowy_tick_report.visual_rows(flow.get("visual") if isinstance(flow, dict) else None, features)
     if not rows:
         return []
-    features = task.fdir.parent
     lines = []
     for row in rows:
         limit = row.get("max_score")
         lines.append(f"{row.get('name')}: diff={row.get('score', 0):.3f} "
                      f"({'no max_score' if limit is None else f'max {limit:.3f}'})")
         for label, key in (("side-by-side", "side_by_side"), ("diff", "diff")):
-            path = features / str(row.get(key))
-            lines.append(f"  {label}: {path}" + ("" if path.exists() else " (missing)"))
+            if not row.get(key):
+                lines.append(f"  {label}: (not recorded) (missing)")
+                continue
+            path = features / str(row[key])
+            shown = pathlib.Path(str(row[key]))
+            report = shown if not shown.is_absolute() else None
+            lines.append(f"  {label}: {path}" + ("" if path.exists() else " (missing)")
+                         + (f" (report as: {report})" if report else ""))
     files = []
     try:
         section = task.design()
