@@ -64,7 +64,7 @@ These scripts in `bin/` handle agterm sessions and setup.
 - `flowy-setup.py` and `flowy_agterm.py` handle `flowy init --agterm` and the optional checks in `flowy doctor`.
 
 ## Recipes
-- [usage-panel](usage-panel/README.md): the weekly and 5-hour limits of Claude, Codex and Gemini (`agy`) in the agterm sidebar.
+- [usage-panel](usage-panel/README.md): the weekly and 5-hour limits of Claude, Codex and Gemini (`agy`) in the agterm sidebar, and optionally what waits on you and what runs in flowy.
 
 ## Limits
 - External `second_reviewer` providers (Codex, Agy, OpenAI) run as companion sessions, and their sandboxes may not reach the agterm socket, so they answer through files.

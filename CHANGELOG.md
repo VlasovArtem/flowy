@@ -8,6 +8,7 @@
 - A test file or shard over 90 s now fails tests/run-parallel and CI (BUDGET_OVERRIDES for exceptions); ADR 0052 supersedes 0036.
 - Prices for `gpt-5.5`, `gpt-6.3-astra` and `gpt-6.1-terra` are added to `pricing.json`, so their sessions show dollars and count in the budget check.
 - A new agterm cookbook recipe, `usage-panel`, shows the weekly and 5-hour limits of Claude, Codex and Gemini (`agy`) in the agterm sidebar.
+- `flowy panel` prints what waits on you and what runs now, over all workspaces, as JSON. The `usage-panel` recipe can show it above the limits, with a click to the session.
 
 ### Upgrade
 - Run `flowy workspace update <name>` for each workspace that sets `planning.runner`: it rewrites the key to `engine`.
