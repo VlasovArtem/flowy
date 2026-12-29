@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Agent limits</title>
+<style>
+body { margin: 0; padding: 8px 12px; font: 12px/1.4 -apple-system, sans-serif; font-variant-numeric: tabular-nums;
+  background: var(--agterm-background, Canvas); color: var(--agterm-foreground, CanvasText);
+  --ok: var(--agterm-color-4, #268bd2); --warn: var(--agterm-color-3, #b58900); --bad: var(--agterm-color-1, #dc322f);
+  --track: color-mix(in srgb, var(--agterm-foreground, CanvasText) 16%, transparent);
+  --dim: color-mix(in srgb, var(--agterm-foreground, CanvasText) 78%, transparent); }
+.agent { margin-bottom: 12px; }
+.row { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 10px; }
+.name { font-weight: 600; font-size: 13px; }
+.dim { color: var(--dim); font-size: 11px; }
+.warn { color: var(--warn); } .bad { color: var(--bad); }
+.week { position: relative; margin: 5px 0 2px; }
+.days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+.day { height: 10px; background: var(--track); border-radius: 2px; overflow: hidden; }
+.fill { height: 100%; background: var(--ok); }
+.fill.warn { background: var(--warn); } .fill.bad { background: var(--bad); }
+.now { position: absolute; top: -3px; height: 16px; width: 2px; margin-left: -1px; border-radius: 1px;
+  background: var(--agterm-foreground, CanvasText); box-shadow: 0 0 0 1px var(--agterm-background, Canvas); }
+.labels { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; font-size: 10px; color: var(--dim); text-align: center; }
+.labels .today { color: var(--agterm-foreground, CanvasText); font-weight: 700; }
+#flowy:not(:empty) { border-bottom: 1px solid var(--track); margin-bottom: 10px; padding-bottom: 8px; }
+h2 { font-size: 13px; font-weight: 600; margin: 0 0 3px; }
+h2:not(:first-child) { margin-top: 9px; }
+.item { display: block; box-sizing: border-box; width: 100%; padding: 3px 6px; margin: 2px 0; text-align: left; border-radius: 4px; background: none; }
+button.item { background: var(--track); cursor: pointer; }
+.item .row { flex-wrap: nowrap; }
+.item .row > :first-child, .cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .row > :last-child { flex: none; }
+button { font: inherit; color: inherit; background: var(--track); border: 0; border-radius: 4px; padding: 2px 8px; }
+</style></head><body>
+<div id="flowy"></div>
+<div id="agents"></div>
+<div class="row"><span class="dim" id="foot">Loading…</span><button type="button" id="refresh">Refresh</button></div>
+<script>
+const USAGE = {command: 'Agent usage: refresh', every: 300, file: 'data.js', data: null, asked: 0};
+const FLOWY = {command: 'Flowy status: refresh', every: 60, file: 'flowy.js', data: null, asked: 0};
+const KIND = {'plan-review': 'plan to review', question: 'question'};
+let failure = '';
+const now = () => Date.now() / 1000;
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const row = (...kids) => { const r = el('div', 'row'); r.append(...kids); return r; };
+const clock = t => new Date(t * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false});
+const weekday = t => new Date(t * 1000).toLocaleDateString('en', {weekday: 'short'});
+const pct = n => (n > 0 && n < 1 ? '<1' : Math.round(n)) + '%';
+function left(s) {
+  const m = Math.max(0, Math.floor(s / 60)), d = Math.floor(m / 1440), h = Math.floor(m / 60) % 24;
+  return d ? `${d}d ${h}h` : h ? `${h}h ${m % 60}m` : `${m}m`;
+}
+// Past its reset a limit is empty again, even before the next refresh says so.
+const used = l => l.reset && l.reset <= now() ? 0 : l.used;
+
+function agent(a) {
+  const box = el('div', 'agent'), name = el('span', 'name', a.name), w = a.week;
+  if (a.plan) name.append(el('span', 'dim', '  ' + a.plan));
+  if (!w) { box.append(row(name), el('div', 'dim bad', a.error || 'No data')); return box; }
+  const u = used(w), over = w.reset && w.reset <= now();
+  // An unused window has no fixed start: its reset keeps moving until the first request.
+  const idle = !w.reset || over || (u === 0 && w.reset - (a.at || 0) > w.seconds - 120);
+  const start = idle ? now() : w.reset - w.seconds, gone = idle ? 0 : Math.min(1, (now() - start) / w.seconds);
+  const level = u >= 90 ? 'bad' : u > gone * 100 + 1 ? 'warn' : '';
+  box.append(row(name, el('span', level, `${pct(u)} used · ${pct(100 - u)} left`)));
+
+  const week = el('div', 'week'), days = el('div', 'days'), labels = el('div', 'labels');
+  for (let i = 0; i < 7; i++) {
+    const day = el('div', 'day'), fill = el('div', 'fill ' + level);
+    fill.style.width = Math.max(0, Math.min(1, u / 100 * 7 - i)) * 100 + '%';
+    day.append(fill); days.append(day);
+    labels.append(el('span', Math.min(6, Math.floor(gone * 7)) === i ? 'today' : '', weekday(start + i * 86400)));
+  }
+  const line = el('div', 'now');
+  line.style.left = gone * 100 + '%';
+  line.title = `Now: ${pct(gone * 100)} of the week has passed`;
+  week.append(days, line); box.append(week, labels);
+
+  let pace = 'week starts on first use';
+  if (!idle) {
+    const end = gone > 0.02 ? u / gone : null;
+    const out = level && end > 100 ? start + (now() - start) * 100 / u : null;
+    pace = u >= 100 ? 'limit reached' : out ? `runs out ${weekday(out)} ${clock(out)} at this pace`
+      : end != null ? (end > 95 ? 'right on pace' : `~${pct(end)} by reset at this pace`) : 'week just started';
+  }
+  box.append(row(el('span', 'dim', idle ? 'No reset scheduled' : `Resets ${weekday(w.reset)} ${clock(w.reset)} · in ${left(w.reset - now())}`),
+    el('span', 'dim ' + level, pace)));
+
+  const more = [];
+  if (a.short) {
+    const s = used(a.short), live = s > 0 && a.short.reset;
+    more.push(`5h: ${pct(s)} used` + (live ? `, resets ${clock(a.short.reset)}` : ''));
+  }
+  for (const x of a.extra || []) more.push(`${x.name} week: ${pct(used(x))} used`);
+  if (more.length) box.append(el('div', 'dim', more.join(' · ')));
+  if (a.error) box.append(el('div', 'dim bad', `Update failed, numbers from ${a.at ? clock(a.at) : 'earlier'}: ${a.error}`));
+  return box;
+}
+function item(entry, head, side, text) {
+  // Only an item with a live session can be clicked: it selects that session.
+  const e = el(entry.session ? 'button' : 'div', 'item'), {id, window} = entry.session || {};
+  e.append(row(el('span', '', head), el('span', 'dim', side)));
+  if (text) { const t = el('div', 'dim cut', text); t.title = text; e.append(t); }
+  if (id) {
+    e.type = 'button'; e.title = 'Go to its session';
+    e.onclick = async () => {
+      try { await agterm.request('session.select', {target: id, args: window ? {window} : {}}); failure = ''; }
+      catch (x) { failure = 'Could not open the session: ' + (x.message || x); }
+      draw();
+    };
+  }
+  return e;
+}
+const age = t => t ? left(now() - t) : '';
+function flowy(d) {
+  const error = d.error && el('div', 'dim bad', `flowy status not updated${d.at ? ' since ' + clock(d.at) : ''}: ${d.error}`);
+  if (!d.at) return [error || 'No flowy status'];
+  const out = [el('h2', d.waiting.length ? 'warn' : '', d.waiting.length ? `Waiting on you (${d.waiting.length})` : 'Nothing is waiting on you')];
+  for (const w of d.waiting)
+    out.push(item(w, w.feature + (w.task != null ? ` #${w.task}` : ''), `${KIND[w.kind] || w.kind} · ${age(w.since)}`, w.text));
+  if (d.running.length) out.push(el('h2', '', 'Running now'));
+  for (const r of d.running) {
+    const tasks = r.tasks.map(t => `#${t.task} ${t.stage}${t.started ? ', started ' + age(t.started) + ' ago' : ''}`);
+    out.push(item(r, r.feature, r.total ? `${r.merged}/${r.total} merged` : r.stage,
+      tasks.join(' · ') || (r.total ? r.stage + ' · ' : '') + `updated ${age(r.updated)} ago`));
+  }
+  if (d.idle) out.push(el('div', 'dim', `${d.idle} more in progress with no activity for a day`));
+  if (error) out.push(error);
+  return out;
+}
+function draw() {
+  const data = USAGE.data;
+  if (FLOWY.data) document.getElementById('flowy').replaceChildren(...flowy(FLOWY.data));
+  if (data) document.getElementById('agents').replaceChildren(...data.agents.map(agent));
+  document.getElementById('foot').textContent = failure || (data ? `Updated ${clock(data.at)}` : 'Loading…');
+}
+window.usageData = d => { USAGE.data = d; draw(); };
+window.flowyData = d => { FLOWY.data = d; draw(); };
+function load(source) {
+  const s = document.createElement('script');
+  s.src = source.file + '?' + Date.now();
+  s.onload = s.onerror = () => s.remove();
+  document.head.append(s);
+}
+async function refresh(source) {
+  source.asked = now();
+  try { await agterm.request('keymap.run', {args: {name: source.command}}); failure = ''; }
+  catch (e) { failure = 'Refresh failed: ' + (e.message || e); draw(); }
+  for (const s of [2, 5, 10, 20]) setTimeout(load, s * 1000, source);
+}
+document.getElementById('refresh').onclick = () => { refresh(USAGE); if (FLOWY.data) refresh(FLOWY); };
+function tick() {
+  draw();
+  for (const s of [USAGE, FLOWY]) {
+    load(s);
+    // flowy.js is there only when the flowy part was set up; without it nothing is asked.
+    if ((s.data || s === USAGE) && now() - Math.max(s.asked, s.data?.at || 0) > s.every) refresh(s);
+  }
+}
+load(USAGE); load(FLOWY); setTimeout(tick, 1000); setInterval(tick, 30000);
+</script></body></html>

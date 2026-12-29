@@ -9,6 +9,8 @@
 - Prices for `gpt-5.5`, `gpt-6.3-astra` and `gpt-6.1-terra` are added to `pricing.json`, so their sessions show dollars and count in the budget check.
 - A full `flowy-run integration` takes one lock per machine, so only one integration suite runs at a time; `FLOWY_RUN_LOCK_WAIT` (default 1800 s) limits the wait and `FLOWY_RUN_LOCK` moves the lock file. Scoped runs and other checks never wait (ADR 0062).
 - `tests/run-parallel` starts one worker per core less one outside CI (at least 2); CI keeps two per core. `test_flowy_feature_branch` is sharded in two.
+- A new agterm cookbook recipe, `usage-panel`, shows the weekly and 5-hour limits of Claude, Codex and Gemini (`agy`) in the agterm sidebar.
+- `flowy panel` prints what waits on you and what runs now, over all workspaces, as JSON. The `usage-panel` recipe can show it above the limits, with a click to the session.
 
 ### Upgrade
 - Run `flowy workspace update <name>` for each workspace that sets `planning.runner`: it rewrites the key to `engine`.

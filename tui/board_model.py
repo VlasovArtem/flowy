@@ -232,6 +232,26 @@ def inbox_items(features: list[dict], live: dict[str, dict] | None = None, compl
     return sorted(items, key=lambda i: (INBOX_KINDS.index(i["kind"]), i["since"]))
 
 
+def orchestrator_session(st: dict) -> str | None:
+    orch = st.get("orchestrator")
+    if isinstance(orch, dict) and orch.get("session"):
+        return orch["session"]
+    return st.get("session")
+
+
+def asker(item: dict) -> str | None:
+    """The session of the item: who asked the need, or who ran the failed task.
+
+    A need without `to` was asked by its task's session, else by the feature orchestrator."""
+    st, need = item["st"], item["need"]
+    if need is None:
+        return st["tasks"][item["task"]].get("session")
+    if need.get("to"):
+        return str(need["to"]).split(":")[0] or None
+    task = (st.get("tasks") or {}).get(str(item["task"])) or {}
+    return task.get("session") or orchestrator_session(st)
+
+
 def _age_exceeds(updated, threshold: timedelta, now: datetime | None) -> bool:
     try:
         ts = datetime.fromisoformat(str(updated).strip().replace("Z", "+00:00"))
