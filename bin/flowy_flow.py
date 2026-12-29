@@ -410,13 +410,16 @@ def _advance(t, event, cfg):
     if pair == ("ci", "ci-passed"):
         return one("signoff" if (t.get("visual") or {}).get("screens") else "final")
     if pair == ("signoff", "signed-off"):
+        _require(_text(action.get("signoff_answer")))  # only the developer's answer to the wait starts a sign-off
         _require(data["answer"] in ("approve", "accept") and isinstance(data["note"], str))
         if data["answer"] == "accept":
             _require(_text(data["note"]))
         t["signoff"] = {"answer": data["answer"], "note": data["note"]}
         return one("final")
     if pair == ("signoff", "changes-requested"):
+        _require(_text(action.get("signoff_answer")))
         _require(_text(data["note"]))
+        t.pop("signoff", None)
         t.update(fixes=0, count=0)
         return one("fix", source="signoff", failures=["signoff"], note=data["note"])
     if pair in direct:

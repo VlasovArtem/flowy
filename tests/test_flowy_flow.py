@@ -106,7 +106,9 @@ class FlowTest(unittest.TestCase):
             with self.subTest(case["name"]):
                 task, actions = decide(case["task"], case["event"], case["config"])
                 self.assertEqual(actions, case["actions"])
-                self.assertEqual(task, {**case["task"], **case["changes"]})
+                expected = {k: v for k, v in {**case["task"], **case["changes"]}.items()
+                            if k not in case.get("absent", ())}
+                self.assertEqual(task, expected)
                 self.assertEqual(len(task["open"]), len({a["id"] for a in task["open"]}))
                 if len(task["open"]) > 1:
                     self.assertLessEqual({a["kind"] for a in task["open"]},

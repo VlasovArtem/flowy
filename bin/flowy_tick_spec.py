@@ -481,7 +481,7 @@ def _inputs(task, action, flow):
             features = task.fdir.parent
             parts.append(_fence("The developer's sign-off notes", action.get("note", "")))
             stored = (getattr(task, "flow", None) or task.record.get("flow") or {}).get("visual")
-            rows = stored.get("screens") if isinstance(stored, dict) else None
+            rows = flowy_tick_report.visual_rows(stored, features)  # reads report.json when the payload was trimmed
             lines = [f"{r.get('name')} side-by-side: {features / str(r.get('side_by_side'))}"
                      for r in rows or [] if isinstance(r, dict) and r.get("side_by_side")]
             parts.append(_fence("Screens", "\n".join(lines)))

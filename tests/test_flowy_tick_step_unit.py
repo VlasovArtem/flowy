@@ -381,6 +381,27 @@ missing: visual/r1/list/diff.png"""
         self.set_task(flow=flow)
         return flow
 
+    def test_signoff_note_keeps_its_own_punctuation(self):
+        self.make_worktree()
+        for text, expected in (("Request changes \u2014 -4px on .header", ("changes-requested", {"note": "-4px on .header"})),
+                               ("Request changes \u2014 .header is off", ("changes-requested", {"note": ".header is off"})),
+                               ("Approve - fine", ("signed-off", {"answer": "approve", "note": "fine"}))):
+            with self.subTest(text):
+                self.signoff_flow(text)
+                self.assertEqual(self.result("signoff"), expected)
+
+    def test_signoff_links_a_pr_round_to_its_own_captures(self):
+        self.make_worktree()
+        shot = self.task / "visual" / "p1" / "r1" / "work"
+        shot.mkdir(parents=True)
+        (shot / "side-by-side.png").write_bytes(b"png")
+        self.signoff_flow(pr_round={"round": 1})
+        self.result("signoff")
+        text = (self.task / "visual.md").read_text()
+        self.assertIn("![work side-by-side](visual/p1/r1/work/side-by-side.png)", text)
+        self.assertNotIn("](visual/r1/", text)
+        self.assertNotIn("missing: visual/p1/r1/work/side-by-side.png", text)
+
     def test_signoff_asks_and_reads_the_answer(self):
         import flowy_flow
         self.make_worktree()

@@ -101,7 +101,8 @@ class FixtureParityTest(unittest.TestCase):
                     self.assertIn("refused", new["tasks"]["1"]["flow"]["last"])
                     continue
                 new, commands = step(state, event, NOW)
-                expected_task = {**case["task"], **case["changes"]}
+                expected_task = {k: v for k, v in {**case["task"], **case["changes"]}.items()
+                                 if k not in case.get("absent", ())}
                 if case["event"]["type"] == "claim-next" and "reason" in case["task"]:
                     expected_task = {k: v for k, v in expected_task.items() if k != "reason"}
                 self.assertEqual(flow_of(new), expected_task)

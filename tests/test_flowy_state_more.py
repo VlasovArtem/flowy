@@ -1,5 +1,6 @@
 """bin/flowy-state, second half of StateTest (split from test_flowy_state to stay under the run-parallel budget)."""
 import datetime
+import hashlib
 import json
 import os
 import stat
@@ -159,6 +160,31 @@ class StateTest(StateBase):
                 "--option", "Request changes", "--option", "Accept as is")
         n = self.need("q3")
         self.assertEqual((n.get("kind"), n.get("options")), ("visual-ok", ["Approve", "Request changes", "Accept as is"]))
+
+    def test_visual_answer_event_needs_the_developers_stored_answer(self):
+        self.init()
+        self.reg(1)
+        st = self.state()
+        action = {"id": "s", "kind": "signoff", "status": "pending", "timeout": 9}
+        st["tasks"]["1"].update(attempt=1, flow={"feature": self.dir.name, "task": "1", "attempt": 1, "step": "waiting",
+                                                 "open": [], "count": 3, "continuation": action,
+                                                 "question": "visual-ok"})
+        st["needs"] = [{"id": "tq-1-1", "text": "sign off", "task": "1", "kind": "visual-ok", "since": "2026-01-01T00:00:00"},
+                       {"id": "tq-1-2", "text": "sign off", "task": "1", "kind": "visual-ok", "answer": "Approve",
+                        "since": "2026-01-01T00:00:00"}]
+        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        event = {"v": "1.1", "id": "t1-a1-" + hashlib.sha256(json.dumps(["1", 1, "s", "answered"]).encode()).hexdigest()[:16], "feature": self.dir.name,
+                 "task": "1", "attempt": 1, "type": "answered", "producer": {"role": "tick"},
+                 "ts": "2026-01-01T00:00:00", "action": "s", "data": {"answer": "Approve"}}
+        raw = json.dumps(event)
+        for label, args in (("no need", ("event", raw)), ("unanswered need", ("event", "--done", "tq-1-1", raw)),
+                            ("other text", ("event", "--done", "tq-1-2", json.dumps({**event, "data": {"answer": "Accept as is"}})))):
+            with self.subTest(label):
+                r = self.st(*args)
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertFalse((self.dir / "events.jsonl").exists() and "answered" in (self.dir / "events.jsonl").read_text())
+        r = self.st("event", "--done", "tq-1-2", raw)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_need_plain_unchanged(self):
         self.init()

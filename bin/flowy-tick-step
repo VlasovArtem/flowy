@@ -172,7 +172,8 @@ def parse_signoff(text):
     choice = {"approve": "approve", "request changes": "request"}.get(word, "accept")
     if choice == "approve" and rest.strip() and rest.lstrip()[0] not in "\u2014\u2013:-":
         return None  # "Approve only if ..." is no approval
-    return choice, rest.lstrip(" \t\r\n\u2014\u2013:.,-").strip()
+    # drop only the one answer separator; the note keeps its own leading "-", "." and the like
+    return choice, re.sub(r"^\s*(?:[\u2014\u2013:]|-(?=\s))?", "", rest).strip()
 
 
 class Step:
@@ -827,6 +828,8 @@ class Step:
     def write_visual_md(self, visual):
         k = visual.get("round")
         lines = [f"# Visual check: task {self.n} (round {k})"]
+        pr = self.flow.get("pr_round")  # the same prefix as Step.visual
+        prefix = f"visual/p{pr.get('round')}" if isinstance(pr, dict) else "visual"
         for s in visual["screens"]:
             name = str(s["name"])
             lines += ["", f"## {name}"]
@@ -836,7 +839,7 @@ class Step:
                 lines.append(f"refused name: {name}")
                 continue
             for image, label, shown in (("side-by-side.png", f"{name} side-by-side", True), ("diff.png", "diff", False)):
-                rel = f"visual/r{k}/{name}/{image}"
+                rel = f"{prefix}/r{k}/{name}/{image}"
                 lines.append(f"{'!' if shown else ''}[{label}]({rel})")
                 if not (self.task_dir / rel).is_file():
                     lines.append(f"missing: {rel}")
