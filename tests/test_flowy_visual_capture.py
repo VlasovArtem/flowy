@@ -69,9 +69,9 @@ class CaptureHtmlTest(Base):
             self.assertGreater(score, 0.5)
         with self.subTest("d: no charset warns"):
             out = self.dir / "d.png"
-            res = self.cap("no-charset.html", out)
+            res = self.cap("no-charset.html", out, "--scale", "1")
             self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertTrue(out.is_file())
+            self.assertEqual(png_size(out), (320, 200))
             self.assertIn("warning", res.stderr)
             self.assertIn("charset", res.stderr)
         with self.subTest("e: one colour"):
@@ -133,6 +133,13 @@ class CaptureUrlTest(Base):
                 self.assertEqual((res.returncode, res.stderr), (0, ""))
                 self.assertEqual(png_size(out), (640, 400))
             self.assertEqual(self.compare(*outs), "a diff=0.000")
+        with self.subTest("no charset warns"):
+            out = self.dir / "n.png"
+            res = self.cap(f"{self.base}/no-charset.html", out)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertTrue(out.is_file())
+            self.assertIn("warning", res.stderr)
+            self.assertIn("charset", res.stderr)
         with self.subTest("selector matches nothing"):
             res = self.cap(f"{self.base}/page.html", self.dir / "c.png", select="#nope", timed=True)
             self.assertEqual(res.returncode, 2)

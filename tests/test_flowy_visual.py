@@ -190,7 +190,7 @@ class VisualUnitTest(unittest.TestCase):
                 self.assertFalse(any("chromium" in c for cmd in cmds for c in cmd))
                 self.assertIn(str(venv / "bin" / "pip"), err.getvalue())
 
-    def test_parse_size(self):
+    def test_parse_size_and_scale(self):
         self.assertEqual(flowy_visual.parse_size("1100x720"), (1100, 720))
         for bad in ("1100", "0x5", "10x-1", "ax3", "10x10x1"):
             with self.subTest(bad), self.assertRaises(argparse.ArgumentTypeError):
