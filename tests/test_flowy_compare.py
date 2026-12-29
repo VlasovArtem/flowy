@@ -361,6 +361,20 @@ class CompareTest(CompareCase):
         self.assertAlmostEqual(share["planning"], 4.0 / 7.0)
         self.assertAlmostEqual(share["run"], 3.0 / 7.0)
 
+    def test_planning_snapshots_only(self):
+        fdir = self.feature("feat", {"1": {}}, [])
+        upd = "2026-12-20T10:30:00Z"
+        self.snap(fdir, None, "s.specs", "specs", 1.0, upd, session_id="s")
+        self.snap(fdir, None, "s.plan", "plan", 1.0, upd, session_id="s")
+        share = self.collect("feat")["metrics"]["orchestrator_share"]
+        self.assertAlmostEqual(share["planning"], 1.0)
+        self.assertAlmostEqual(share["run"], 0.0)
+
+    def test_unhashable_step_does_not_raise(self):
+        fdir = self.feature("feat", {"1": {}}, [])
+        self.snap(fdir, None, "s", {}, 1.0, "2026-12-20T10:30:00Z")
+        self.collect("feat")
+
     def subagent_transcript(self, sid, stamps):
         lines = [json.dumps({"timestamp": ts, "requestId": f"s{i}",
                              "message": {"id": f"sm{i}", "model": MODEL, "usage": {"output_tokens": 1000}}})

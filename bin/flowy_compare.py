@@ -19,7 +19,7 @@ import flowy_events  # noqa: E402
 TOKEN_FIELDS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
 BANDS = ("<100", "100-400", ">400", "unknown")
 SMALL = 5
-PLANNING_STEPS = {"specs", "plan", "decompose", "planning"}
+PLANNING_STEPS = ("specs", "plan", "decompose", "planning")
 DATE_RANGE = re.compile(r"(\d{4}-\d\d-\d\d)\.\.(\d{4}-\d\d-\d\d)$")
 BIN = pathlib.Path(__file__).resolve().parent
 ROW_NUMBERS = ("cost_usd", "tokens", "retry_usd", "decider_usd", "red_invalid", "red_runs", "ci_failures",
@@ -277,6 +277,7 @@ def collect(ws_dir, tasks, pr_size=None, bug_issues=None, home=None, cached_size
             if snap.get("session_id") in phased:
                 if step in PLANNING_STEPS:
                     orch["planning"] += usd
+                    any_orch = True
                 elif step == "orchestrator":
                     orch["run"] += usd
                     any_orch = True
