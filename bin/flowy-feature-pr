@@ -77,12 +77,7 @@ def open_pr(fdir):
     merged = sum((t.get("stage") or "todo") in SHIPPED for t in live)
     any_merged, all_merged = merged > 0, bool(live) and merged == len(live)
     recorded = state.get("pr")
-    if not recorded and not any_merged:
-        return "FEATURE-PR-SKIP no merged task"
-
     checkout = state.get("repo")
-    if not checkout or not os.path.isdir(checkout):
-        raise Failed(f"repo directory is missing: {checkout}")
 
     def gh(*args):
         try:
@@ -124,9 +119,18 @@ def open_pr(fdir):
         body.write_text(body_text(final))
         return str(body)
 
-    def set_status(done):
-        """Write flowy/feature-complete on the branch head; a failure is ignored."""
+    def set_status():
+        """Write flowy/feature-complete on the branch head; a failure is ignored. The state is read again so a
+        run that started earlier does not publish a stale snapshot over a newer run's status."""
         try:
+            fresh = json.loads((fdir / "state.json").read_text())
+            fresh_live = live_tasks(fresh)
+            done = bool(fresh_live) and all((t.get("stage") or "todo") in SHIPPED for t in fresh_live)
+        except (OSError, ValueError):
+            done = all_merged
+        try:
+            if not (checkout and os.path.isdir(checkout)):
+                return
             sha = origin_sha(checkout, branch)
             if sha:
                 gh("api", f"repos/{repo}/statuses/{sha}", "-f", f"state={'success' if done else 'pending'}",
@@ -153,65 +157,80 @@ def open_pr(fdir):
             if is_draft:
                 gh_ok("pr", "ready", str(number), "-R", repo)
             record(number, f"pr_issues={issues}")
-            set_status(True)
             return f"FEATURE-PR-OK #{number} {label}"
-        if pr_issues:
-            if not is_draft:
-                gh_ok("pr", "ready", str(number), "-R", repo, "--undo")
-            record(number, "pr_issues=")
+        # pr_issues is cleared last: until the body is safe a failed run keeps the retry marker
+        if pr_issues and not is_draft:
+            gh_ok("pr", "ready", str(number), "-R", repo, "--undo")
         current = gh_json("pr", "view", str(number), "-R", repo, "--json", "body").get("body") or ""
         if current.strip() != body_text(False).strip():
             with tempfile.TemporaryDirectory() as tmp:
                 gh_ok("pr", "edit", str(number), "-R", repo, "--body-file", write_body(tmp, False))
-        set_status(False)
+        if pr_issues:
+            record(number, "pr_issues=")
         return f"FEATURE-PR-OK #{number} draft"
 
-    view = {}
-    if recorded:
-        view = gh_json("pr", "view", str(recorded), "-R", repo, "--json", "state,headRefOid,isDraft")
-        if view.get("state") == "OPEN":
-            return sync_open(recorded, view.get("isDraft"), "reused")
-        if view.get("state") in ("MERGED", "CLOSED") and not all_merged and pr_issues:
-            record(recorded, "pr_issues=")
-            return f"FEATURE-PR-SKIP #{recorded} is {view['state'].lower()} and tasks are unmerged"
+    def work():
+        nonlocal pr_issues
+        if not recorded and not any_merged:
+            return "FEATURE-PR-SKIP no merged task"
+        if not checkout or not os.path.isdir(checkout):
+            raise Failed(f"repo directory is missing: {checkout}")
+        view = {}
+        if recorded:
+            view = gh_json("pr", "view", str(recorded), "-R", repo, "--json", "state,headRefOid,isDraft")
+            if view.get("state") == "OPEN":
+                return sync_open(recorded, view.get("isDraft"), "reused")
+            if view.get("state") in ("MERGED", "CLOSED") and not all_merged and pr_issues:
+                if view["state"] == "MERGED" and origin_sha(checkout, branch) in (None, view.get("headRefOid")):
+                    raise_need(recorded)
+                record(recorded, "pr_issues=")
+                return f"FEATURE-PR-SKIP #{recorded} is {view['state'].lower()} and tasks are unmerged"
 
-    sha = origin_sha(checkout, branch)
-    # a merged PR covers the branch only while it holds nothing newer (or GitHub deleted it); "ahead of
-    # git.base" would not tell, a squash merge leaves the branch ahead for good
-    if view.get("state") == "MERGED" and sha in (None, view.get("headRefOid")):
-        if not all_merged:
-            raise_need(recorded)
-            return f"FEATURE-PR-SKIP #{recorded} is merged and tasks are unmerged"
-        record(recorded, f"pr_issues={issues}")
-        set_status(True)
-        return f"FEATURE-PR-OK #{recorded} reused"
-    if sha is None:
-        raise Failed(f"feature branch {branch} is not on origin")
-    base = git_base(fdir.resolve().parent.parent.name)
+        sha = origin_sha(checkout, branch)
+        # a merged PR covers the branch only while it holds nothing newer (or GitHub deleted it); "ahead of
+        # git.base" would not tell, a squash merge leaves the branch ahead for good
+        if view.get("state") == "MERGED" and sha in (None, view.get("headRefOid")):
+            if not all_merged:
+                raise_need(recorded)
+                return f"FEATURE-PR-SKIP #{recorded} is merged and tasks are unmerged"
+            record(recorded, f"pr_issues={issues}")
+            return f"FEATURE-PR-OK #{recorded} reused"
+        if sha is None:
+            raise Failed(f"feature branch {branch} is not on origin")
+        base = git_base(fdir.resolve().parent.parent.name)
 
-    found = gh_json("pr", "list", "-R", repo, "--head", branch, "--base", base, "--state", "open",
-                    "--json", "number,isCrossRepository,isDraft")
-    found = [p for p in found if not p.get("isCrossRepository")]  # --head also matches a fork's branch
-    if found:
-        number = found[0]["number"]
-        record(number, f"pr={number}")  # a new number drops pr_issues
+        found = gh_json("pr", "list", "-R", repo, "--head", branch, "--base", base, "--state", "open",
+                        "--json", "number,isCrossRepository,isDraft")
+        found = [p for p in found if not p.get("isCrossRepository")]  # --head also matches a fork's branch
+        if found:
+            number = found[0]["number"]
+            record(number, f"pr={number}")  # a new number drops pr_issues
+            pr_issues = None
+            return sync_open(number, found[0].get("isDraft"), "reused")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            r = gh("pr", "create", "-R", repo, "--draft", "--base", base, "--head", branch,
+                   "--title", state.get("feature") or fdir.resolve().name, "--body-file", write_body(tmp, False))
+        if r.returncode != 0:
+            if "No commits between" in r.stderr:
+                return f"FEATURE-PR-SKIP no commits between {base} and {branch}"
+            raise Failed(f"gh pr create: {first_line(r)}")
+        m = PR_URL_RE.search(r.stdout)
+        if not m:
+            raise Failed(f"gh pr create: no pull request number in {r.stdout.strip()!r}")
+        number = int(m.group(1))
+        record(number, f"pr={number}")
         pr_issues = None
-        return sync_open(number, found[0].get("isDraft"), "reused")
+        return sync_open(number, True, r.stdout.strip().splitlines()[-1])
 
-    with tempfile.TemporaryDirectory() as tmp:
-        r = gh("pr", "create", "-R", repo, "--draft", "--base", base, "--head", branch,
-               "--title", state.get("feature") or fdir.resolve().name, "--body-file", write_body(tmp, False))
-    if r.returncode != 0:
-        if "No commits between" in r.stderr:
-            return f"FEATURE-PR-SKIP no commits between {base} and {branch}"
-        raise Failed(f"gh pr create: {first_line(r)}")
-    m = PR_URL_RE.search(r.stdout)
-    if not m:
-        raise Failed(f"gh pr create: no pull request number in {r.stdout.strip()!r}")
-    number = int(m.group(1))
-    record(number, f"pr={number}")
-    pr_issues = None
-    return sync_open(number, True, r.stdout.strip().splitlines()[-1])
+    try:
+        result = work()
+    except Failed:
+        if not all_merged:  # a failed run still marks the head pending; success only after a clean run
+            set_status()
+        raise
+    set_status()
+    return result
 
 
 def main():

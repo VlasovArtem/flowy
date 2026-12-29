@@ -50,6 +50,11 @@ elif args[:2] == ["pr", "create"]:
     print("https://github.com/o/r/pull/%d" % cfg["next"])
 elif args[:2] == ["pr", "edit"]:
     keep_body()
+    if cfg.get("merge_all_on_edit"):
+        st = json.load(open(cfg["merge_all_on_edit"]))
+        for t in st["tasks"].values():
+            t["stage"] = "merged"
+        json.dump(st, open(cfg["merge_all_on_edit"], "w"))
     fail("fail_edit", "pull request edit failed: boom")
 elif args[:2] == ["pr", "ready"]:
     fail("fail_ready", "pull request ready failed: boom")
@@ -58,6 +63,13 @@ elif args[0] == "api":
 else:
     sys.exit(1)
 """
+
+
+from tests.helpers import BIN as _BIN  # noqa: E402
+import sys as _sys  # noqa: E402
+
+_sys.path.insert(0, str(_BIN))
+from flowy_feature_pr_state import needs_run  # noqa: E402
 
 
 class FeaturePrFixture:
@@ -430,6 +442,7 @@ class FeaturePrTest(FeaturePrFixture, unittest.TestCase):
         needs = [n for n in self.state().get("needs", []) if n["id"] == "feature-pr-merged-7"]
         self.assertEqual(len(needs), 1)
         self.assertIn("#10, #11, #12, #13", needs[0]["text"])
+        self.assertTrue(needs[0]["text"].endswith("#10, #11, #12, #13"))
         self.assert_skipped(self.run_pr())
         self.assertEqual([n["id"] for n in self.state().get("needs", [])], ["feature-pr-merged-7"])
         self.assertEqual(self.state()["pr"], 7)
@@ -467,6 +480,81 @@ class FeaturePrTest(FeaturePrFixture, unittest.TestCase):
         r = self.run_pr()
         self.assert_ok(r)
         self.assertIn("FEATURE-PR-OK #7", r.stdout)
+
+    def test_needs_run_recorded_pr_with_unmerged_tasks(self):
+        st = {"branch": "epic/f", "github_repo": "o/r", "pr": 7, "needs": [],
+              "tasks": {"1": {"stage": "merged", "issue": 11}, "2": {"stage": "pr-review", "issue": 12}}}
+        self.assertTrue(needs_run(st))
+        st["needs"] = [{"id": "feature-pr-merged-7", "text": "x"}]
+        self.assertFalse(needs_run(st))
+        st["needs"] = [{"id": "feature-pr-merged-8", "text": "x"}]
+        self.assertTrue(needs_run(st))
+
+    def test_merged_pr_with_pr_issues_set_raises_need(self):
+        self.push_branch()
+        self.gh(view={"7": "MERGED"}, head=self.head_sha())
+        self.write_state(self.partly_merged(2), stage="in-progress", pr=7, pr_issues="10,11,12")
+        self.assert_skipped(self.run_pr())
+        self.assertEqual([n["id"] for n in self.state()["needs"]], ["feature-pr-merged-7"])
+        self.assertEqual(self.state()["needs"][0]["text"].split("reopen ")[1], "#10, #11, #12, #13")
+        self.assertEqual(self.state()["pr"], 7)
+
+    def test_skip_paths_publish_status(self):
+        self.push_branch()
+        sha = self.head_sha()
+        # merged PR, head unchanged, task unmerged: pending on every run
+        self.gh(view={"7": "MERGED"}, head=sha)
+        self.write_state(self.partly_merged(2), stage="in-progress", pr=7)
+        self.assert_skipped(self.run_pr())
+        self.assert_skipped(self.run_pr())
+        calls = self.statuses()
+        self.assertEqual(len(calls), 2)
+        for call in calls:
+            self.assertIn("state=pending", call)
+            self.assertIn(f"repos/o/r/statuses/{sha}", call)
+        # direct run before the first merge
+        (self.fake / "gh.log").unlink()
+        self.write_state(self.partly_merged(0), stage="in-progress")
+        self.assert_skipped(self.run_pr())
+        calls = self.statuses()
+        self.assertEqual(len(calls), 1)
+        self.assertIn("state=pending", calls[0])
+        self.assertIn("description=a task is unmerged", calls[0])
+
+    def test_status_written_on_create_path(self):
+        self.push_branch()
+        self.write_state(self.partly_merged(), stage="in-progress")
+        self.assert_ok(self.run_pr())
+        calls = self.statuses()
+        self.assertEqual(len(calls), 1)
+        self.assertIn("state=pending", calls[0])
+        self.assertIn("description=a task is unmerged", calls[0])
+
+    def test_edit_failure_on_reopen_keeps_marker_and_publishes_pending(self):
+        self.push_branch()
+        self.gh(view={"7": "OPEN"}, draft=False, fail_edit=1, body="Closes #10\n")
+        self.write_state(self.partly_merged(2), stage="in-progress", pr=7, pr_issues="10,11,12")
+        self.assert_failed(self.run_pr())
+        self.assertEqual(self.state().get("pr_issues"), "10,11,12")
+        calls = self.statuses()
+        self.assertEqual(len(calls), 1)
+        self.assertIn("state=pending", calls[0])
+        self.gh(view={"7": "OPEN"}, draft=True)
+        self.assert_ok(self.run_pr())
+        self.assertFalse(self.state().get("pr_issues"))
+        self.assertEqual(self.body_lines(), ["Part of #10", "- [x] #11", "- [x] #12", "- [ ] #13"])
+
+    def test_status_uses_tasks_merged_during_the_run(self):
+        self.push_branch()
+        self.gh(view={"7": "OPEN"})
+        self.write_state(self.partly_merged(2), stage="in-progress", pr=7)
+        cfg = json.loads((self.fake / "gh.json").read_text())
+        cfg["merge_all_on_edit"] = str(self.fdir / "state.json")
+        (self.fake / "gh.json").write_text(json.dumps(cfg))
+        self.assert_ok(self.run_pr())
+        calls = self.statuses()
+        self.assertEqual(len(calls), 1)
+        self.assertIn("state=success", calls[0])
 
     def test_adopted_pr_is_readied(self):
         self.push_branch()
