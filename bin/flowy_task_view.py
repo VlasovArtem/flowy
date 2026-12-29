@@ -130,6 +130,20 @@ def open_need(view):
     return mine[0] if mine else None
 
 
+VISUAL_ANSWERS = ("Approve", "Request changes", "Accept as is")
+NOTE_ANSWERS = VISUAL_ANSWERS[1:]
+
+
+def visual_images(task_dir):
+    """Stub: [{name, path, exists}] of the side-by-side images in visual.md."""
+    return []
+
+
+def visual_lines(task_dir):
+    """Stub: one line per image of visual.md."""
+    return []
+
+
 def need_panel(view):
     """{id, kind, text, options, since} of the open need of the task, else None. The text is data, never cut."""
     need = open_need(view)

@@ -88,6 +88,11 @@ def overlay(path: pathlib.Path, kind: str, size: int = 95) -> bool:
     return agterm(*args) is not None
 
 
+def show_visual(ws: str, rows: list[dict]) -> bool:
+    """Show the images of a visual check in an overlay; False when agterm refuses. Stub."""
+    return False
+
+
 def jump(sid: str | None, live: dict[str, dict]) -> bool:
     """Select the session; False when it is not live in the snapshot or agterm refuses."""
     info = live.get(sid.upper()) if sid else None

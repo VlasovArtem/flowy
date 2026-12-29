@@ -405,6 +405,67 @@ class InboxTest(BoardCase):
                         jump.assert_called_once()
                         self.assertEqual(jump.call_args.args[0], sid)
 
+    async def test_inbox_visual_ok_sign_off(self):
+        answers = ["Approve", "Request changes", "Accept as is"]
+
+        async def run(label, notes_typed, has=True):
+            """Open the visual-ok need, choose `label`, press ctrl+s once per note; what the screen showed."""
+            need_ = board_need("tq-1-1", "Sign off the design?", kind="visual-ok", task=1, poll=True)
+            with workspaces({"alpha": {"feat": {"needs": [need_], "tasks": {"1": {"stage": "implementation"}}}}}) \
+                    as root, sending(has=has) as sent, mock.patch.object(agterm, "ME", "%1"), \
+                    mock.patch.object(agterm, "overlay", return_value=True) as overlay:
+                task_dir = root / "alpha/features/feat/tasks/1"
+                write(task_dir, "visual/r1/work/side-by-side.png", "png")
+                write(task_dir, "visual.md",
+                      "# Visual check\n\n## work\n![work side-by-side](visual/r1/work/side-by-side.png)\n\n"
+                      "## list\n![list side-by-side](visual/r1/list/side-by-side.png)\n"
+                      "missing: visual/r1/list/side-by-side.png\n")
+                async with board.Board().run_test(size=(160, 50)) as pilot:
+                    await open_inbox(pilot)
+                    app = pilot.app
+                    await open_row(pilot, "n:feat:tq-1-1")
+                    await settle(pilot)
+                    seen = {"radios": radio_labels(app), "other": len(app.screen.query("#other")),
+                            "text": static_text(app), "overlay": list(overlay.call_args_list),
+                            "work": f"work: {task_dir / 'visual/r1/work/side-by-side.png'}",
+                            "list": f"list: missing {task_dir / 'visual/r1/list/side-by-side.png'}",
+                            "calls": []}
+                    choose(app, label)
+                    for note in notes_typed:
+                        app.screen.query_one("#note", Input).value = note
+                        await settle(pilot)
+                        await pilot.press("ctrl+s")
+                        await settle(pilot)
+                        seen["calls"].append([c.args for c in sent.state.call_args_list])
+                    seen["notes"] = notes(app)
+                    seen["fdir"] = root / "alpha/features/feat"
+                    return seen
+
+        seen = await run("Request changes", ["", "tighten the header"])
+        self.assertEqual(seen["radios"], answers)
+        self.assertEqual(seen["other"], 0)
+        self.assertIn(seen["work"], seen["text"])
+        self.assertIn(seen["list"], seen["text"])
+        self.assertEqual(len(seen["overlay"]), 1)
+        self.assertEqual(seen["overlay"][0].args[1], "markdown")
+        self.assertEqual(seen["calls"][0], [], "no record without a note")
+        self.assertIn("Request changes needs a note", seen["notes"])
+        self.assertEqual(seen["calls"][1],
+                         [(seen["fdir"], "answer", "tq-1-1", "--", "Request changes — tighten the header")])
+        with self.subTest("Accept as is without a note"):
+            seen = await run("Accept as is", [""])
+            self.assertEqual(seen["calls"], [[]])
+            self.assertIn("Accept as is needs a note", seen["notes"])
+        with self.subTest("Approve without a note"):
+            seen = await run("Approve", [""])
+            self.assertEqual(seen["calls"], [[(seen["fdir"], "answer", "tq-1-1", "--", "Approve")]])
+        with self.subTest("without agterm"):
+            seen = await run("Approve", [""], has=False)
+            self.assertEqual(seen["overlay"], [])
+            self.assertIn(seen["work"], seen["text"])
+            self.assertIn(seen["list"], seen["text"])
+            self.assertEqual(seen["calls"], [[(seen["fdir"], "answer", "tq-1-1", "--", "Approve")]])
+
     async def test_inbox_header_shows_sync_status(self):
         with workspaces({"alpha": {"feat": {"needs": [board_need()]}}}), \
                 mock.patch.object(board.Board, "sync_status", return_value=f"sync failed: {EVIL}"):
