@@ -62,17 +62,27 @@ def failure_signature(out):
 
 def failure_detail(out):
     """The first failing test and the next message line, one line of at most 300 chars; "" when none."""
-    marker = re.compile(r"--- FAIL: \S+|FAILED \S+|FAIL: \S+ \(")
-    lines = [flowy_events.CONTROL_RE.sub(" ", line) for line in out.splitlines()[1:]]
+    marker = re.compile(r"--- FAIL: \S+|FAILED \S+::\S+|FAIL: \S+ \(")
+    ansi = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+    lines = [ansi.sub("", line) for line in out.splitlines()[1:]]
     for i, line in enumerate(lines):
-        if not marker.match(line.strip()):
+        if not marker.match(flowy_events.CONTROL_RE.sub(" ", line).strip()):
             continue
         parts = [line]
+        in_trace = False
         for nxt in lines[i + 1:]:
-            if nxt.strip() and nxt.strip().strip("-=") :
-                if not marker.match(nxt.strip()):
-                    parts.append(nxt)
-                break
+            s = nxt.strip()
+            if not s or not s.strip("-="):
+                continue
+            if s.startswith("Traceback (most recent call last)"):
+                in_trace = True
+                continue
+            if in_trace and nxt[:1].isspace():
+                continue
+            if not marker.match(s):
+                parts.append(nxt)
+            break
+        parts = [flowy_events.CONTROL_RE.sub(" ", x) for x in parts]
         text = " ".join(" ".join(parts).split())[:300]
         try:
             flowy_events.check_string(text, "detail")
