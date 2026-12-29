@@ -9,6 +9,7 @@ record  - hook entry (Stop / SessionEnd). Reads hook JSON on stdin. Does nothing
           <session_id>.<step>.json per step instead; every session also gets
           <session_id>.requests.jsonl, one row per request.
 render  - render cost.md for a task dir, or a feature dir (sums all tasks).
+backfill - split old feature-level orchestrator snapshots into planning and orchestrator at the first task event.
 Never raises in hook mode: a cost failure must not break a session.
 """
 import json, os, re, sys, glob, datetime, pathlib, time
@@ -695,7 +696,131 @@ def backfill(fdir, home=None) -> list:
     return []
 
 
-USAGE = "usage: flowy-cost.py record | render <task-or-feature-dir> [--sessions] [--json]"
+def _epoch(ts):
+    try:
+        return datetime.datetime.fromisoformat(str(ts).replace("Z", "+00:00")).timestamp()  # naive = local time
+    except ValueError:
+        return None
+
+
+def _split_point(fdir):
+    """Epoch seconds of the first event of the feature, else of the first task start in state.json; None if none."""
+    import flowy_events
+    times = [_epoch(e.get("ts")) for e in flowy_events.read_events(fdir) if e.get("ts")]
+    times = [t for t in times if t is not None]
+    if not times:
+        try:
+            tasks = (json.loads((fdir / "state.json").read_text()) or {}).get("tasks") or {}
+        except (OSError, ValueError, AttributeError):
+            tasks = {}
+        for t in tasks.values() if isinstance(tasks, dict) else []:
+            run = t.get("run") if isinstance(t, dict) else None
+            started = _epoch(run.get("started")) if isinstance(run, dict) and run.get("started") else None
+            if started is not None:
+                times.append(started)
+    return min(times) if times else None
+
+
+def backfill(fdir, home=None):
+    """Split each old feature-level orchestrator snapshot at the first task event into <sid>.planning.json and
+    <sid>.orchestrator.json. Returns [(session_id, "split" or the reason it was left unchanged)]."""
+    sys.path.insert(0, str(BASE / "bin"))
+    import flowy_cost_readers as readers
+    fdir = pathlib.Path(fdir)
+    home = pathlib.Path(home) if home else pathlib.Path.home()
+    pricing = load_pricing()
+    results = []
+    for path in sorted((fdir / "cost").glob("*.json")):
+        if path.name.endswith(".requests.jsonl"):
+            continue
+        try:
+            old = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(old, dict) or old.get("step") != "orchestrator":
+            continue
+        sid = old.get("session_id") or path.stem
+        if any(s == sid for s, _ in results):
+            continue
+        outcome = _backfill_one(fdir, path, old, sid, home, pricing, readers)
+        results.append((sid, outcome))
+    if any(o == "split" for _, o in results):
+        render(fdir)
+    return results
+
+
+def _backfill_one(fdir, path, old, sid, home, pricing, readers):
+    out = fdir / "cost"
+    if any(out.glob(glob.escape(sid) + ".*.json")):
+        return "phase files"
+    found = sorted(home.glob(".claude/projects/*/" + glob.escape(sid) + ".jsonl")) if "/" not in sid else []
+    if not found:
+        return "no transcript"
+    tp = found[0]
+    try:
+        tp.read_bytes()
+    except OSError:
+        return "no transcript"
+    paths = [str(tp)] + [str(p) for p in sorted(tp.with_suffix("").glob("subagents/*.jsonl"))]
+    epoch = _split_point(fdir)
+    if epoch is None:
+        return "no split point"
+    cut = readers._stamp(epoch)
+    skip = (old.get("before_bind") or {}).get("requests") or 0
+    ok, since = readers.since_after(paths, skip if isinstance(skip, int) else 0)
+    if not ok:
+        return "sum differs"
+    upd = _epoch(old.get("updated")) if old.get("updated") else None
+    until = readers._stamp(upd + 2) if upd is not None else None
+    rows = []
+    first = scan(paths, since, pricing, until=cut)
+    second = scan(paths, max(since or "", cut), pricing, until=until, rows=rows)
+    if not first or not second:
+        return "no split point"
+    usd_a, usd_b = price(first, pricing), price(second, pricing)
+    models = old.get("models") or {}
+    for m in set(models) | set(first) | set(second):
+        a, b, o = first.get(m, {}), second.get(m, {}), models.get(m, {})
+        for k in (*FIELDS, "messages"):
+            if a.get(k, 0) + b.get(k, 0) != o.get(k, 0):
+                return "sum differs"
+        ua, ub, uo = a.get("usd"), b.get("usd"), o.get("usd")
+        if (ua is None and ub is None) != (uo is None) or abs((ua or 0) + (ub or 0) - (uo or 0)) > 1e-4:
+            return "sum differs"
+    files = {}
+    for step, pm, usd in (("planning", first, usd_a), ("orchestrator", second, usd_b)):
+        snap = dict(old)
+        snap.update({"step": step, "models": pm, "usd": usd})
+        if step != "planning":
+            snap.pop("startup", None)
+            snap.pop("before_bind", None)
+        files[f"{sid}.{step}.json"] = json.dumps(snap, indent=1)
+    reqs = out / f"{sid}.requests.jsonl"
+    if reqs.is_file():
+        lines, prev = [], "planning"
+        for line in reqs.read_text().splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                lines.append(line)
+                continue
+            if isinstance(row, dict):
+                ts = row.get("ts")
+                prev = ("planning" if readers._stamp(_epoch(ts)) < cut else "orchestrator") \
+                    if ts and _epoch(ts) is not None else prev
+                row["phase"] = prev
+            lines.append(json.dumps(row))
+        files[reqs.name] = "".join(x + "\n" for x in lines)
+    for name, text in files.items():
+        tmp = out / f"{name}.{os.getpid()}.tmp"
+        tmp.write_text(text)
+        tmp.replace(out / name)
+    path.unlink(missing_ok=True)
+    return "split"
+
+
+USAGE = ("usage: flowy-cost.py record | render <task-or-feature-dir> [--sessions] [--json] | "
+         "backfill <feature-dir>")
 
 
 def main():
@@ -716,6 +841,13 @@ def main():
         sm = summarize(dirs[0])
         path = render(dirs[0], "--sessions" in flags, sm)
         print(json.dumps(public(sm), indent=1) if "--json" in flags else path)
+        return
+    if cmd == "backfill" and len(dirs) == 1 and not flags:
+        got = backfill(dirs[0])
+        for sid, outcome in got:
+            print(f"{sid}: split" if outcome == "split" else f"{sid}: skipped: {outcome}")
+        if not got:
+            print("nothing to backfill")
         return
     print(USAGE, file=sys.stderr)
     sys.exit(2)

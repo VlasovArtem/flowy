@@ -32,7 +32,7 @@ Date: 2026-12-04
 
 ## Implementation status
 - Done: sessions ledger and `untracked`/`unpriced` reporting, OpenAI snapshot, "API-equivalent" wording, findings ledger (`flowy-findings`), by-stage table in `render`, `flowy report`.
-- Done: phase snapshots (`<session>.<step>.json`) and request rows (`<session>.requests.jsonl`) in `flowy-cost.py record`; the skill prints a bind line per phase.
+- Done: phase snapshots (`<session>.<step>.json`) and request rows (`<session>.requests.jsonl`) in `flowy-cost.py record`; the skill prints a bind line per phase; `flowy-cost.py backfill` splits old orchestrator snapshots into `planning` and `orchestrator`.
 - Done: Codex and agy session-log readers, prices for Codex (OpenAI) and agy (Gemini) models in `pricing.json` with source and date, `render --sessions` and `--json`, billing labels and coverage.
 - Open: one model has no price (`codex-auto-review`), and long-context rates are applied for Claude Haiku 5.5 only, not for Codex and agy models.
 - The tuning rule is applied by hand from `flowy report`; nothing drops a lens automatically.
