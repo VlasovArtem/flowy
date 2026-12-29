@@ -17,6 +17,7 @@ import flowy_events
 import flowy_evidence
 import flowy_scope
 import flowy_tick_report
+import flowy_wscmds
 
 HERE = pathlib.Path(__file__).resolve().parent
 BRIEFS = HERE.parent / "skills" / "flowy-task" / "tick"
@@ -149,10 +150,19 @@ def _cut(text):
 
 def _grant(command):
     """The allow entry of a workspace command; a `{pkgs}` command is allowed by its prefix."""
-    if "{pkgs}" not in command and "{name}" not in command:
+    placeholders = "{pkgs}" in command or "{name}" in command
+    head = command.partition("{")[0] if placeholders else command
+    breaking = (*flowy_wscmds.OPERATORS, ")", "\n")
+    if not command.strip() or any(t in head for t in breaking):
+        words = head.split()
+        word = words[0] if words else ""
+        if word and not flowy_wscmds.ENV_ASSIGN.match(word) and not any(t in word for t in breaking):
+            return f"Bash({word} *)"
+        print(f"warning: no allow rule for workspace command {command!r}", file=sys.stderr)
+        return None
+    if not placeholders:
         return f"Bash({command})"
-    prefix = command.partition("{")[0]
-    return f"Bash({prefix}*)" if prefix.strip() else None
+    return f"Bash({head}*)" if head.strip() else None
 
 
 def _name(action):

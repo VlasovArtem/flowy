@@ -641,8 +641,9 @@ class GrantTest(unittest.TestCase):
             with self.subTest(tail=tail):
                 entry = self.grant(f"  python3 -c {tail}")
                 self.assertEqual(entry, "Bash(python3 *)")
+                inner = entry[len("Bash("):-1]
                 for char in ('"', "'", "$(", ")", "|", "&&", ";", "`", "\n"):
-                    self.assertNotIn(char, entry)
+                    self.assertNotIn(char, inner)
 
     def test_no_prefix_returns_none_and_warns(self):
         for command in ('FOO=1 "x"', '"x"', "   ", '"x" y'):
