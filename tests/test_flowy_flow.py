@@ -444,7 +444,7 @@ class FlowTest(unittest.TestCase):
     def send(self, task, action_id, typ, data, event_id, **cfg):
         event = {"v": "1.1", "id": event_id, "feature": "f", "task": "1", "attempt": task["attempt"],
                  "type": typ, "producer": {}, "ts": "now", "action": action_id, "data": data}
-        config = dict(self.CONFIG, checks=["lint", "unit"], **cfg)
+        config = dict(self.CONFIG, **{"checks": ["lint", "unit"], **cfg})
         return decide(task, event, config)
 
     def fail_check(self, task, name, sig, event_id, action_id=None, detail=None, **cfg):
