@@ -405,9 +405,17 @@ class RunParallelTest(unittest.TestCase):
         spec = importlib.util.spec_from_loader("run_parallel_jobs", loader)
         mod = importlib.util.module_from_spec(spec)
         loader.exec_module(mod)
-        for cpus, jobs in ((1, 2), (4, 8), (8, 16), (11, 16), (64, 16), (None, 2)):
-            with self.subTest(cpus=cpus), mock.patch.object(mod.os, "cpu_count", return_value=cpus):
-                self.assertEqual(mod.default_jobs(), jobs)
+        local = ((1, 2), (2, 2), (4, 3), (8, 7), (11, 10), (64, 16), (None, 2))
+        ci = ((1, 2), (4, 8), (8, 16), (11, 16), (64, 16), (None, 2))
+        for in_ci, cases in ((False, local), (True, ci)):
+            for cpus, jobs in cases:
+                with self.subTest(ci=in_ci, cpus=cpus), mock.patch.object(
+                    mod.os, "cpu_count", return_value=cpus
+                ), mock.patch.dict(os.environ):
+                    os.environ.pop("GITHUB_ACTIONS", None)
+                    if in_ci:
+                        os.environ["GITHUB_ACTIONS"] = "true"
+                    self.assertEqual(mod.default_jobs(), jobs)
 
     def test_default_run_includes_the_full_discovery(self):
         import importlib.machinery, importlib.util

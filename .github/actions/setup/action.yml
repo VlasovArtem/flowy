@@ -1,0 +1,32 @@
+name: Set up test tools
+description: Install zsh, Textual and Pillow. The zsh packages are cached, so a slow Ubuntu mirror does not hold up a job.
+
+runs:
+  using: composite
+  steps:
+    - name: Cache the zsh packages
+      uses: actions/cache@v6
+      with:
+        path: ~/zsh-debs
+        # Raise v1 to download the packages again.
+        key: zsh-debs-ubuntu-24.04-${{ runner.arch }}-v1
+
+    - name: Install zsh
+      shell: bash
+      run: |
+        debs="$HOME/zsh-debs"
+        mkdir -p "$debs"
+        cd "$debs"
+        download() { rm -f ./*.deb; apt-get download zsh zsh-common; }
+        if ! compgen -G "*.deb" > /dev/null; then
+          # The package lists of the runner image can be missing or out of date.
+          download || { sudo apt-get update; download; }
+        fi
+        sudo dpkg -i ./*.deb || { sudo apt-get update; sudo apt-get install -y --fix-broken zsh; }
+
+    - name: Install Textual and Pillow
+      shell: bash
+      run: |
+        python3 -m venv "$RUNNER_TEMP/venv"
+        "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check textual pillow
+        echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"

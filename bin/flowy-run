@@ -49,6 +49,27 @@ evidence() {  # <start|finish> <args...>: prints the run id of start; FAIL and e
     { print -r -- "FAIL: $check (cannot record the result: ${res##*$'\n'})"; exit 2; }
   print -r -- "$res"
 }
+# One full integration run at a time per machine (ADR 0062): the lock comes BEFORE the evidence start and the timer, so
+# the recorded tree and the duration belong to the run and not to the wait. A lock problem never fails a check.
+# zsystem flock uses fcntl: the kernel frees the lock when this process dies, and a child never inherits it.
+notes=() lockfd=
+if [[ $check == integration && $scope == full && -z ${FLOWY_RUN_LOCKED:-} ]]; then
+  export FLOWY_RUN_LOCKED=1  # a suite that calls `flowy-run integration` itself must not wait for this run
+  lockfile=${FLOWY_RUN_LOCK:-${XDG_CACHE_HOME:-$HOME/.cache}/flowy/integration.lock}
+  lockwait=${FLOWY_RUN_LOCK_WAIT:-1800}; [[ $lockwait == <-> ]] || lockwait=1800  # the flow stops an action after 3600 s
+  note() { notes+=("flowy-run: $*"); print -ru2 -- "flowy-run: $*"; }
+  if mkdir -p "${lockfile:h}" 2>/dev/null && touch "$lockfile" 2>/dev/null && zmodload zsh/system 2>/dev/null; then
+    if ! zsystem flock -t 0 -f lockfd "$lockfile" 2>/dev/null; then
+      lockfd=
+      note "waiting up to ${lockwait}s for another full integration run (lock $lockfile)"
+      waited=$SECONDS
+      zsystem flock -t "$lockwait" -f lockfd "$lockfile" 2>/dev/null || {
+        lockfd=; note "waited $((SECONDS - waited))s, no lock: running anyway" }
+    fi
+  else
+    note "cannot use the lock file $lockfile: running without the lock"
+  fi
+fi
 run=
 if [[ -n $gate && -n $tdir && -f $tdir/0_plan.md ]]; then
   packages=()
@@ -56,8 +77,11 @@ if [[ -n $gate && -n $tdir && -f $tdir/0_plan.md ]]; then
   run=$(evidence start --command="$template" "${packages[@]}") || { print -r -- "$run"; exit 2; }
 fi
 start=$SECONDS
-print -r -- "\$ $cmd" >"$log"; zsh -c "$cmd" >>"$log" 2>&1; rc=$?
+print -r -- "\$ $cmd" >"$log"
+(( $#notes )) && print -r -- "${(F)notes}" >>"$log"
+if [[ -n $lockfd ]]; then zsh -c "$cmd" >>"$log" 2>&1 {lockfd}>&-; rc=$?; else zsh -c "$cmd" >>"$log" 2>&1; rc=$?; fi
 dur=$((SECONDS - start))
+[[ -n $lockfd ]] && exec {lockfd}>&-  # release at once: the evidence and the summary need no lock
 if [[ -n $run ]]; then
   res=$(evidence finish --run "$run" --exit "$rc") || { print -r -- "$res"; exit 2; }
 fi

@@ -7,6 +7,7 @@
 #   gh [--task-dir DIR] <issue|pr|repo ...>   the GitHub CLI under the owning workspace's github.token_cmd (docs/adr/0022)
 #   list         workspaces with their repos
 #   board        the board TUI over all workspaces
+#   panel        what waits on you and what runs now, over all workspaces, as JSON (tui/board_panel.py)
 #   init --agterm [--yes]       preview or install optional agterm hooks and skill links
 #   init [--yes]                 interactive setup for global agents, workflow roles, skills and hooks
 #   workspace add [flags]        create a workspace, including its agent account order (--help for flags)
@@ -73,6 +74,7 @@ case ${1:-} in
   list)
     for y in "$WSROOT"/*/flowy.yaml; do [ -f "$y" ] && printf '%-20s %s\n' "$(basename "$(dirname "$y")")" "$(yq -r .repo "$y")"; done ;;
   board) shift; exec "$FLOWY_HOME/tui/board" "$@" ;;
+  panel) shift; exec python3 -I "$FLOWY_HOME/tui/board_panel.py" "$@" ;;
   init) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" init "$@" ;;
   workspace)
     case ${2:-} in
@@ -117,5 +119,5 @@ case ${1:-} in
   upgrade-notes) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_version.py" upgrade-notes "$@" ;;
   config) shift; ws=$( (find_ws) 2>/dev/null) || ws=""; FLOWY_CONFIG_WS=$ws exec python3 -I "$FLOWY_HOME/bin/flowy_config.py" "$@" ;;
   automation) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-automation" "$@" ;;
-  *) sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

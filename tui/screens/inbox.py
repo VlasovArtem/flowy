@@ -17,12 +17,11 @@ from textual.widgets import DataTable, Static
 import agterm
 import flowy_task_view as tv
 from board_links import esc
-from board_model import LABEL, inbox_items
+from board_model import LABEL, asker, inbox_items
 from theme import BLUE, RED, YELLOW
 
 from .answer import AnswerForm, record_answer
-from .base import (BoardScreen, GroupedTable, HeaderBar, group_heading, orchestrator_session, rich_text,
-                   session_cell)
+from .base import (BoardScreen, GroupedTable, HeaderBar, group_heading, rich_text, session_cell)
 from .feature import FeatureScreen
 from .footer import BoardFooter
 
@@ -49,19 +48,6 @@ def _cut(text: str, width: int) -> str:
     line = Text(" ".join(text.split()))
     line.truncate(max(width, 1), overflow="ellipsis")
     return line.plain
-
-
-def _asker(item: dict) -> str | None:
-    """The session of the item: who asked the need, or who ran the failed task.
-
-    A need without `to` was asked by its task's session, else by the feature orchestrator."""
-    st, need = item["st"], item["need"]
-    if need is None:
-        return st["tasks"][item["task"]].get("session")
-    if need.get("to"):
-        return str(need["to"]).split(":")[0] or None
-    task = (st.get("tasks") or {}).get(str(item["task"])) or {}
-    return task.get("session") or orchestrator_session(st)
 
 
 class InboxScreen(BoardScreen):
@@ -156,7 +142,7 @@ class InboxScreen(BoardScreen):
     def head(self, item: dict) -> str:
         task = f" · task {esc(item['task'])}" if item["task"] else ""
         need = f" · {esc(item['need']['id'])}" if item["need"] else ""
-        return f"[b]{esc(item['feature'])}[/]{task}{need} · {session_cell(self.app, _asker(item))}"
+        return f"[b]{esc(item['feature'])}[/]{task}{need} · {session_cell(self.app, asker(item))}"
 
     def update_panel(self) -> None:
         item = self.current()
@@ -286,7 +272,7 @@ class InboxScreen(BoardScreen):
         item = self.current()
         if item is None:
             return
-        sid = _asker(item)
+        sid = asker(item)
         if not agterm.has_agterm(self.ws):
             self.warn("needs agterm")
         elif not sid or not agterm.is_live(self.app.live.get(sid.upper())):

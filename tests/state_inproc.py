@@ -33,11 +33,12 @@ def load_script():
     if _code is None:
         _code = loader.get_code(loader.name)
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    saved_path = list(sys.path)  # the script puts its own directory on sys.path too
     sys.path.insert(0, str(BIN))
     try:
         exec(_code, module.__dict__)
     finally:
-        sys.path.remove(str(BIN))
+        sys.path[:] = saved_path
     return module
 
 
@@ -91,7 +92,7 @@ def run_state(fdir, *args, env=None, branches=None, flowy=None, clock=None, tool
 
     with mock.patch.object(shutil, "which", fake_which), mock.patch.object(module.subprocess, "run", fake_run), \
             mock.patch.object(module.flowy_schedule_inputs, "IN_PROCESS", False), mock.patch.dict(os.environ, environ, clear=True), \
-            mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            mock.patch.object(sys, "argv", argv), mock.patch.object(sys, "path", [str(BIN), *sys.path]), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:
             module.main()
         except SystemExit as e:

@@ -20,7 +20,7 @@ from textual.widgets import DataTable, Static
 import agterm
 import board_links
 import headless
-from board_model import task_order
+from board_model import orchestrator_session, task_order  # noqa: F401 - the screens import it from here
 from theme import BLUE, DIM, GREEN, RED, YELLOW
 
 from .close import failure, run_state
@@ -37,13 +37,6 @@ REFUSED = "agterm refused the overlay (another one open? ⌘W closes it)"
 def rich_text(markup: str) -> Text:
     """Rich Text, never a str: Textual would parse a str with its own markup, which esc does not cover."""
     return Text.from_markup(markup, emoji=False)
-
-
-def orchestrator_session(st: dict) -> str | None:
-    orch = st.get("orchestrator")
-    if isinstance(orch, dict) and orch.get("session"):
-        return orch["session"]
-    return st.get("session")
 
 
 def session_cell(app, sid: str | None) -> str:
