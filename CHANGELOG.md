@@ -7,6 +7,8 @@
 - The default test run and CI run every test file except the heaviest (`EXCLUDED_SLOW`, by total CPU); a scheduled `all-tests` CI job runs them all; slow files are sharded (ADR 0052).
 - A test file or shard over 90 s now fails tests/run-parallel and CI (BUDGET_OVERRIDES for exceptions); ADR 0052 supersedes 0036.
 - Prices for `gpt-5.5`, `gpt-6.3-astra` and `gpt-6.1-terra` are added to `pricing.json`, so their sessions show dollars and count in the budget check.
+- A full `flowy-run integration` takes one lock per machine, so only one integration suite runs at a time; `FLOWY_RUN_LOCK_WAIT` (default 1800 s) limits the wait and `FLOWY_RUN_LOCK` moves the lock file. Scoped runs and other checks never wait (ADR 0062).
+- `tests/run-parallel` starts one worker per core less one outside CI (at least 2); CI keeps two per core. `test_flowy_feature_branch` is sharded in two.
 
 ### Upgrade
 - Run `flowy workspace update <name>` for each workspace that sets `planning.runner`: it rewrites the key to `engine`.
