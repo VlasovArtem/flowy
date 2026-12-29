@@ -674,7 +674,7 @@ class FlowTest(unittest.TestCase):
         task, actions = send(task, actions[0]["id"], "committed", {}, "e5")
         self.assertEqual(kinds(actions), ["visual"], task.get("reason"))
         task, actions = send(task, actions[0]["id"], "visual-done", {"screens": [screen], "round": 2}, "e6")
-        self.assertEqual((kinds(actions), task["round"], task["fixes"]), (["review"], 1, 1), task.get("reason"))
+        self.assertEqual((kinds(actions), task["round"], task["fixes"]), (["review", "review"], 1, 1), task.get("reason"))
         self.assertEqual(task["visual"], {"round": 2, "screens": [screen]})
         # a CI fix: checks, gate, commit, then the visual step, and only then the ship
         ci = {"feature": "f", "task": "1", "attempt": 1, "step": "fix", "count": 3, "fixes": 1, "reviewed": True,

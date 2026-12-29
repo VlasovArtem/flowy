@@ -17,7 +17,7 @@ Prints the result of each call; branch, ship and state record progress in state.
       push, open a draft PR with gh, task stage -> pr-review with pr=<N>; first the gate (below) on HEAD's tree:
       `SHIP-BLOCKED validation: <steps>` and the reason per step, without a push
       With `github_repo` in state.json ship requires an open task `issue` and appends the missing `Closes #`/`Part of #`
-      lines to the body of a PR it opens (an existing PR's body is not changed); `SHIP-BLOCKED` names the cause.
+      lines to the body of a PR it opens (an existing PR's body changes only between the `<!-- flowy-visual:start -->` and `<!-- flowy-visual:end -->` markers, when the new body has that section); `SHIP-BLOCKED` names the cause.
       FLOWY_ISSUE_VIEW_TIMEOUT: seconds for the issue lookup (default 30)
   flowy-task-step commit --task-dir <dir> --type T --summary S [--scope SC] [--ticket K] [--repo DIR]
       commit the changes to the paths in the plan's Files table, and nothing else (ADR 0019)
@@ -98,6 +98,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import flowy_evidence, flowy_red, flowy_scope  # noqa: E401,E402
 import flowy_github  # noqa: E402
+import flowy_tick_report  # noqa: E402
 from flowy_github import GitHubError, run_gh  # noqa: E402
 
 
@@ -1035,6 +1036,42 @@ def open_pr_url(ctx, repo, head, base):
     return ""
 
 
+def _ship_text(ctx, body_file, body):
+    """The body as given to ship; None when gh already consumed it from stdin."""
+    if not body_file:
+        return body
+    if body_file == "-":
+        return None
+    return read_body(ctx, body_file, body)
+
+
+def refresh_visual(ctx, repo, pr, text):
+    """Replace the `## Visual check` section of an existing PR's body. Never blocks: the ship has succeeded."""
+    block = flowy_tick_report.visual_block(text or "")
+    if block is None:
+        return
+    path = None
+    try:
+        r = gh_task(ctx, ["pr", "view", pr, "--json", "body"], repo, 60)
+        if r.returncode:
+            raise GitHubError(short_err(r.stderr or f"exit {r.returncode}"))
+        current = json.loads(r.stdout)["body"]
+        updated = flowy_tick_report.replace_visual(current, block)
+        if updated == current:
+            return
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as f:
+            path = f.name
+            f.write(updated)
+        r = gh_task(ctx, ["pr", "edit", pr, "--body-file", path], repo, 60)
+        if r.returncode:
+            raise GitHubError(short_err(r.stderr or f"exit {r.returncode}"))
+    except (GitHubError, ValueError, KeyError, TypeError) as e:
+        print(f"warning: visual check section not updated: {short_err(str(e))}", file=sys.stderr)
+    finally:
+        if path:
+            pathlib.Path(path).unlink(missing_ok=True)
+
+
 def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
     explicit = base is not None
     base = base or base_or_main(ctx)
@@ -1079,7 +1116,9 @@ def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
         if temp_body:
             pathlib.Path(temp_body).unlink(missing_ok=True)
     code, out, err = r.returncode, r.stdout or "", r.stderr or ""
+    existed = False
     if code and "already exists" in err:
+        existed = True
         out, code = err, 0  # recovery: the PR exists, take its URL from gh's message
         if not re.search(PR_URL, out):  # the API's message has no URL
             try:
@@ -1093,6 +1132,8 @@ def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
     if not m:
         blocked(ctx, "SHIP", "no PR URL", "gh pr create did not return a PR URL", "")
     pr = m.group(1)
+    if existed:
+        refresh_visual(ctx, repo, pr, text if link else _ship_text(ctx, body_file, body))
     set_state(ctx, "stage=pr-review", f"pr={pr}", f"base={base}", "note=")
     cost = HERE / "flowy-cost.py"
     if render_cost and cost.exists():

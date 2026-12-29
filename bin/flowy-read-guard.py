@@ -2,9 +2,11 @@
 """PreToolUse hook on Read: in a repo with a flowy workspace, a session on one of the
 `read_guard.models` (default: opus, sonnet) may not read more than `read_guard.max_lines` (default 300)
 lines of a file in one call. It must read a slice or ask the locator agent.
+Image files are not counted.
 Never blocks on its own errors."""
 import json, sys, os, pathlib, subprocess
 
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 FLOWY = pathlib.Path(__file__).resolve().parent / "flowy"
 
 
@@ -33,12 +35,14 @@ def model_of(transcript):
     return ""
 
 def main(h):
+    inp = h.get("tool_input") or {}
+    path, limit = inp.get("file_path", ""), inp.get("limit")
+    if path.lower().endswith(IMAGE_SUFFIXES):
+        return
     cfg = guard_config(h.get("cwd"))
     if not cfg or cfg[0] <= 0:
         return
     LIMIT, models = cfg
-    inp = h.get("tool_input") or {}
-    path, limit = inp.get("file_path", ""), inp.get("limit")
     if limit and int(limit) <= LIMIT:
         return
     m = model_of(h.get("transcript_path", "")).lower()

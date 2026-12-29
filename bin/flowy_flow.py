@@ -263,7 +263,7 @@ def _advance(t, event, cfg):
         delta = {"delta": True} if rounds else {}
         if t.get("prior"):
             delta["prior"] = t["prior"]
-        return emit(*(dict(kind="review", name=n, **delta) for n in cfg["reviewers"]))
+        return emit(*(dict(kind="review", name=n, **delta) for n in _review_names(t, cfg)))
 
     if event["v"] != "1.1" or any(t[k] != event[k] for k in ("feature", "task", "attempt")):
         return stop()
@@ -585,6 +585,10 @@ def _remaining(issues, data):
                 continue
         pending.add(f["id"])
     return [f for f in issues if f["id"] in pending]
+
+
+def _review_names(t, cfg):
+    return [*cfg["reviewers"], *(["design"] if (t.get("visual") or {}).get("screens") else [])]
 
 
 def _merge(findings):

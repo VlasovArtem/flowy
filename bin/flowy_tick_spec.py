@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 import flowy_agents
+import flowy_design
 import flowy_events
 import flowy_evidence
 import flowy_scope
@@ -95,6 +96,13 @@ def _settings(role, env):
     return provider, model or "", settings.get("effort") or ""
 
 
+def _design_settings(role, provider, model, effort):
+    """The design reviewer must read PNGs: only the Claude CLI's Read tool shows an image to the model."""
+    if provider == "claude":
+        return provider, model, effort
+    return "claude", flowy_agents.role_model_default(role, "claude"), ""
+
+
 def reviewers(level):
     """The reviewer names of a review level; the workspace is FLOWY_WS or the cwd's."""
     names = ["reviewer"]
@@ -174,6 +182,13 @@ class _Task:
         if r.returncode:
             raise ValueError(f"no repo for the workspace: {r.stderr.strip()}")
         return r.stdout.strip()
+
+    def design(self):
+        """The workspace's `design` section, or None."""
+        r = _flowy(self.env, "dir")
+        if r.returncode:
+            return None
+        return flowy_design.load(pathlib.Path(r.stdout.strip()))
 
     def worktree(self):
         path = self.record.get("worktree")
@@ -373,7 +388,41 @@ def _pr_inputs(task, action):
     return "\n".join(lines)
 
 
-def _inputs(task, action):
+def _screens(task, flow):
+    """The Screens block of a review or verify brief: the images of the last visual result."""
+    rows = (flow.get("visual") or {}).get("screens") if isinstance(flow, dict) else None
+    if not rows:
+        return []
+    features = task.fdir.parent
+    lines = []
+    for row in rows:
+        limit = row.get("max_score")
+        lines.append(f"{row.get('name')}: diff={row.get('score', 0):.3f} "
+                     f"({'no max_score' if limit is None else f'max {limit:.3f}'})")
+        for label, key in (("side-by-side", "side_by_side"), ("diff", "diff")):
+            path = features / str(row.get(key))
+            lines.append(f"  {label}: {path}" + ("" if path.exists() else " (missing)"))
+    files = []
+    try:
+        section = task.design()
+    except Exception:
+        section = None
+    if isinstance(section, dict):
+        reference = section.get("reference")
+        if isinstance(reference, dict):
+            for key in ("html", "pngs"):
+                value = reference.get(key)
+                files += [str(v) for v in (value if isinstance(value, list) else [value]) if v]
+        for screen in (section.get("screens") or {}).values():
+            png = ((screen or {}).get("reference") or {}).get("png")
+            if png:
+                files.append(str(png))
+    lines.append("Reference files:" + ("" if files else " none"))
+    lines += [f"  {f}" for f in files]
+    return [_fence("Screens", "\n".join(lines)), "Read each image above with the Read tool before you report."]
+
+
+def _inputs(task, action, flow):
     """The parts of the brief that depend on the action."""
     kind, parts, rng = action["kind"], [], None
     for key, title in (("question", "Question kind"), ("text", "What the step reported"),
@@ -443,6 +492,7 @@ def _inputs(task, action):
     if kind == "review":
         parts += _findings("Earlier finding", action.get("prior") or [])
     if kind in ("review", "verify"):
+        parts += _screens(task, flow)
         rng, label = task.range(), ""
         if kind == "review" and (action.get("delta") or action.get("prior")):
             sha = task.reviewed(action["name"])
@@ -460,8 +510,8 @@ def _inputs(task, action):
     return parts, rng if kind == "review" else None
 
 
-def _brief(task, action):
-    inputs, rng = _inputs(task, action)
+def _brief(task, action, flow):
+    inputs, rng = _inputs(task, action, flow)
     parts = [_template(action).strip(), *inputs]
     try:
         specs = (task.fdir / "0_specs.md").read_text(encoding="utf-8")
@@ -498,6 +548,8 @@ def build_spec(fdir, n, action, flow, agterm=False):
     else:
         role, profile = _role(task, action, flow)
         provider, model, effort = _settings(role, task.env)
+        if kind == "review" and action["name"] == "design":
+            provider, model, effort = _design_settings(role, provider, model, effort)
         if provider == "none":
             raise ValueError(f"role {role} is disabled (provider none)")
         if kind == "pr-fix" and provider == "agy" and agterm:
@@ -516,7 +568,7 @@ def build_spec(fdir, n, action, flow, agterm=False):
         spec["agterm"] = True
     if not spec["cwd"]:
         raise ValueError("no worktree recorded for the task")
-    text = None if brief is None else _brief(task, action)
+    text = None if brief is None else _brief(task, action, flow)
     folder.mkdir(parents=True, exist_ok=True)
     if kind == "review" and task.head():
         _write(folder / f"{action['id']}.head", task.head() + "\n")  # where a later delta round starts

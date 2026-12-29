@@ -5,6 +5,7 @@ agent is data: it is made inert (no mention, issue reference or closing keyword)
 review.md table are inert but not fenced.
 """
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -197,18 +198,40 @@ VISUAL_END = "<!-- flowy-visual:end -->"
 
 
 def visual_section(flow):
-    """The `## Visual check` section of the PR body; "" without screens (not implemented yet)."""
-    return ""
+    """The `## Visual check` section of the PR body; empty without screens. No image link, no absolute path."""
+    rows = ((flow or {}).get("visual") or {}).get("screens") or []
+    if not rows:
+        return ""
+    lines = [VISUAL_START, "## Visual check", "| Screen | Score | max_score | Side by side |", "|---|---|---|---|"]
+    for row in rows:
+        limit = row.get("max_score")
+        path = str(row.get("side_by_side") or "")
+        shown = "(local path not shown)" if os.path.isabs(path) else path
+        lines.append(f"| {cell(row.get('name'))} | {row.get('score', 0):.3f} | "
+                     f"{'none' if limit is None else format(limit, '.3f')} | {cell(shown)} |")
+    return "\n".join(lines + [VISUAL_END])
+
+
+def _visual_span(text):
+    start = text.find(VISUAL_START)
+    end = text.find(VISUAL_END)
+    if start < 0 or end < 0 or end < start:
+        return None
+    return start, end + len(VISUAL_END)
 
 
 def visual_block(text):
-    """The text from VISUAL_START to the end of VISUAL_END, or None (not implemented yet)."""
-    return None
+    """The section from its start marker to the end of its end marker, else None."""
+    span = _visual_span(text)
+    return None if span is None else text[span[0]:span[1]]
 
 
 def replace_visual(body, block):
-    """`body` with its visual section replaced by `block` (not implemented yet)."""
-    return body
+    """`body` with its section replaced by `block`; without both markers the block is appended (nothing is removed)."""
+    span = _visual_span(body)
+    if span is None:
+        return body.rstrip("\n") + "\n\n" + block + "\n"
+    return body[:span[0]] + block + body[span[1]:]
 
 
 def write_reports(task_dir, flow, pr=None, done=False):
@@ -282,7 +305,8 @@ def write_reports(task_dir, flow, pr=None, done=False):
             texts += ["", f"### {cell(f['id'])}", fenced(text[:TEXT_LIMIT])]
     (task_dir / "review.md").write_text("\n".join(review + texts) + "\n", encoding="utf-8")
 
-    body = ["## ACs", fenced("\n".join(f"{ac}: {', '.join(covered[ac]) or 'none'}" for ac in acs)), "",
+    section = visual_section(flow or {})
+    body = ([section, ""] if section else []) + ["## ACs", fenced("\n".join(f"{ac}: {', '.join(covered[ac]) or 'none'}" for ac in acs)), "",
             "## Validation", checks, "", f"## Review ({level})", summary, *follow_ups]
     disputed = [f for f in findings if f["resolution"] and not confirmed(f["verdict"])]
     if disputed:
