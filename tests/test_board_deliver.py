@@ -364,7 +364,7 @@ class DeliverTest(unittest.TestCase):
         run = FakeRun()
         self.assertEqual(agterm.plan_request(st, "r1", run=run), ("NEW-SID", ""))
         brief = self.run_dir / "plan-r1.md"
-        self.assertEqual(run.argvs(), [[SPAWN, "--top", "--role", "orchestrator", "--step", "orchestrator",
+        self.assertEqual(run.argvs(), [[SPAWN, "--top", "--role", "orchestrator", "--step", "plan",
                                         "--profile", "coordinator", "--name", "feat-plan-r1", "--brief", str(brief)]],
                          "one spawn: no flowy-msg send, no flowy-state orchestrator")
         kwargs = run.calls[0][1]

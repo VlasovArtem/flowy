@@ -39,6 +39,13 @@ class CostDocsTest(unittest.TestCase):
                 self.assertNotIn(f"{reader} session", still_open)
         self.assertIn("120 s", section(adr, "Decision"))
 
+    def test_skill_prints_phase_binds(self):
+        skill = (ROOT / "skills" / "flowy-feature" / "SKILL.md").read_text()
+        for step in ("specs", "plan", "decompose", "orchestrator"):
+            with self.subTest(step=step):
+                self.assertRegex(skill, rf'echo "FLOWY-BIND=<features>/<feature> step={step}"')
+        self.assertTrue(any("flowy-spawn" in line and "--step decompose" in line for line in skill.splitlines()))
+
     def test_docs_state_bind_rule(self):
         config = section((DOCS / "config.md").read_text(), "Cost (`cost.md`)")
         for needle in ("**What a session is charged for.**", "first request", "FLOWY-BIND", "Left out", "before_bind"):
