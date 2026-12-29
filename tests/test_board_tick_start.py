@@ -62,6 +62,12 @@ class Tick(Launch):
                 task["note"] = "start refused: x"
         self.save()
 
+    @contextlib.contextmanager
+    def patched(self):
+        # `flowy ws` is answered by self.run: without this the in-process config reader bypasses the fake
+        with super().patched(), mock.patch.object(flowy_schedule_inputs, "IN_PROCESS", False):
+            yield
+
     def save(self):
         state = {"feature": "feat", "stage": "in-progress", "tasks": self.st["tasks"], "needs": self.st["needs"],
                  "requests": self.requests}
