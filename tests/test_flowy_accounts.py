@@ -379,8 +379,9 @@ class FlowyAccountsTest(unittest.TestCase):
                 self.assertIn('  claude: ["~/.claude-work", "default"]', output.getvalue())
                 self.assertIn('  agy: ["~/.agy-work"]', output.getvalue())
                 self.assertNotIn("resume_models:", output.getvalue())
-                for role in setup.DEFAULT_AGENTS:
+                for role in setup.ROLE_NAMES:
                     self.assertIn(f"\n  {role}: {{provider:", output.getvalue())
+                self.assertNotIn("\n  runner: ", output.getvalue())
                 self.assertNotIn("\n  codex: ", output.getvalue())
                 self.assertFalse(setup.WSROOT.exists())
                 scan.assert_not_called()
@@ -422,7 +423,7 @@ class FlowyAccountsTest(unittest.TestCase):
               patch.object(setup, "ask", return_value=r"\e[C"),
               contextlib.redirect_stdout(io.StringIO()) as output):
             roles = setup.workspace_roles(args, current, accounts={"claude": ["default"]})
-        self.assertEqual(roles["orchestrator"]["model"], "sonnet")
+        self.assertEqual(roles["planner"]["model"], "sonnet")
         self.assertIn("Opus for complex plans; Sonnet for routine changes", output.getvalue())
         self.assertEqual(output.getvalue().count("terminal key sequences"), 2)
         self.assertIn("sonnet — Everyday implementation", picker.call_args_list[2].args[1][2])

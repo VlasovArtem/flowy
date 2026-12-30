@@ -88,8 +88,8 @@ permissions:                        # added to the allowlists of Claude companio
   reviewer: []
 
 agents:                             # role -> provider, model, effort (optional)
-  orchestrator:    {provider: claude, model: claude-opus-5-5}   # documents the model for /flowy-feature
-  runner:          {provider: claude, model: claude-sonnet-5-5}  # optional: the fresh session /flowy-feature hands over to after planning (falls back to `coordinator`)
+  planner:         {provider: claude, model: claude-opus-5-5}   # plans: specs, plan, task plans, analyze; the session you start /flowy-feature in
+  orchestrator:    {provider: claude, model: claude-sonnet-5-5}  # runs the tasks: the fresh session after planning (falls back to `coordinator` when unset); `runner` is an alias
   coordinator:     {provider: claude, model: claude-sonnet-5-5}
   implementer:     {provider: claude, model: claude-sonnet-5-5}
   fixer:           {provider: claude, model: claude-sonnet-5-5}
@@ -310,13 +310,13 @@ Before checking accounts, Flowy saves `<feature>/.run/resume-handoff.json` with 
 **Codex permissions.** Flowy starts Codex sessions, companions and judge and spec-lint subprocesses with `-s danger-full-access -a never`. They can access the filesystem and network with the permissions of your account and run commands without approval. Use only in trusted workspaces. The readiness probe stays read-only. This leaves your global Codex settings and existing sessions unchanged.
 
 - `--agent=<selector>` moves the whole flow to that account's provider: the top session and the roles it starts.
-- `--orchestrator-agent=<selector>` chooses the account for the planning phase and the `orchestrator` role only. It defaults to `--agent`.
+- `--planner-agent=<selector>` (the old name `--orchestrator-agent` still works) chooses the account for the planning phase and the `planner` role only. It defaults to `--agent`; `--agent` applies to every other role, `orchestrator` included. Both flags with different values are a usage error. `FLOWY_ORCHESTRATOR_AGENT` is used only when `FLOWY_PLANNER_AGENT` is not set.
 
 Both accept the selectors printed by `flowy resume --list-agents`. Their values are saved in the handoff and reused by the next resume; a flag overrides only its own saved value. The order is:
 
 | Agent for | First one that is set |
 |---|---|
-| planning | `--orchestrator-agent`, saved `orchestrator_agent`, `--agent`, saved `agent`, the workspace's account order |
+| planning | `--planner-agent`, saved `orchestrator_agent`, `--agent`, saved `agent`, the workspace's account order |
 | execution | `--agent`, saved `agent`, the workspace's account order |
 
 An unknown, empty or no longer configured selector, or one whose provider has no adapter or installed CLI, stops the resume with exit 2 before any provider call. After a Claude planner, Flowy starts a fresh execution session automatically only when the execution selector names a non-Claude provider and the plan is ready. When it names another Claude account, such as `claude_1`, run `flowy resume` again to start execution on it.
@@ -340,7 +340,7 @@ Limits:
 
 ### Resume models
 
-`flowy resume` uses the workspace's configured `agents` roles without separate resume-model settings: `orchestrator` for planning and `runner` (or `coordinator`) for execution, including any per-provider `models` map on those roles.
+`flowy resume` uses the workspace's configured `agents` roles without separate resume-model settings: `planner` for planning and `orchestrator` (then `coordinator`) for execution, including any per-provider `models` map on those roles.
 
 Codex and Agy use a stronger model for specifications, planning, and decomposition, then a lower-cost model for implementation, validation, and review. A feature whose tasks are already in progress resumes directly on the execution model. When the planner saves an approved plan, task plans, and the next step as `run task 1`, exit the planning CLI. Flowy then opens a fresh execution session, starting with the same account. Pending approvals keep the handoff from starting.
 
@@ -355,11 +355,15 @@ The readiness check uses the same model as the session it would launch. This let
 
 ## Providers (`adapters/agents/`)
 
-`flowy workspace add` writes every built-in workflow role under `agents`. Interactive `flowy workspace update <name>` shows those roles and adds missing entries. For an older workspace with no `runner`, the wizard copies its current coordinator settings to preserve the existing fallback. Custom role entries stay in the file. To edit a single role without the wizard, use `--agent-role ROLE:PROVIDER[:MODEL]`.
+`flowy workspace add` writes every built-in workflow role under `agents`. Interactive `flowy workspace update <name>` shows those roles and adds missing entries. A layer that sets `orchestrator` and no `planner` is legacy: its `orchestrator` is read as the `planner` and its run role is its `runner`, else the other layer's, else `coordinator`. The wizard and `--agent-role` save such a layer as `planner` plus `orchestrator` with the models in use before, and never write `runner` or an `orchestrator` without a `planner`. `flowy doctor` warns about a legacy layer with an Opus `orchestrator`.
+
+**Roles.** `planner` (Opus) plans; `orchestrator` (Sonnet) runs the tasks; `runner` is a read alias of `orchestrator` (`agents.runner` reads the same settings; with both set, `orchestrator` wins). Files are never rewritten when read.
+
+**Upgrading.** Where only `orchestrator` is set (workspace `flowy.yaml` or `~/.config/flowy/agents.json`), set `planner` to that model and `orchestrator` to a Sonnet model, then restart the board and any open orchestrator sessions. Custom role entries stay in the file. To edit a single role without the wizard, use `--agent-role ROLE:PROVIDER[:MODEL]`.
 
 | Workflow roles | Provider choices |
 |---|---|
-| `orchestrator`, `runner`, `coordinator`, `escalation`, `reviewer`, `reviewer_heavy` | Claude |
+| `planner`, `orchestrator`, `coordinator`, `escalation`, `reviewer`, `reviewer_heavy` | Claude |
 | `decider` | Claude, Codex or Agy |
 | `implementer`, `fixer` | Claude, or Codex when its companion can reach the agterm message socket |
 | `second_reviewer` | Claude, Codex, Agy, OpenAI, or `none` |

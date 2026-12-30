@@ -59,7 +59,7 @@ def model_id(value, field, *, allow_empty=False):
 def choices(config, provider, phase):
     agents = config.get("agents") or {}
     if isinstance(agents, dict):
-        roles = ("orchestrator",) if phase == "planning" else ("runner", "coordinator")
+        roles = ("planner",) if phase == "planning" else ("orchestrator", "coordinator")
         for role in roles:
             info = agents.get(role) or {}
             if not isinstance(info, dict):

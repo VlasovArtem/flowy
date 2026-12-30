@@ -10,7 +10,8 @@ import flowy_models
 
 
 DEFAULT_AGENTS = {
-    "orchestrator": ("claude", "claude-opus-5-5"),
+    "planner": ("claude", "claude-opus-5-5"),
+    "orchestrator": ("claude", "claude-sonnet-5-5"),
     "runner": ("claude", "claude-sonnet-5-5"),
     "coordinator": ("claude", "claude-sonnet-5-5"),
     "implementer": ("claude", "claude-sonnet-5-5"),
@@ -26,8 +27,8 @@ DEFAULT_AGENTS = {
 }
 
 ROLE_NOTES = {
-    "orchestrator": "the session you start /flowy-feature in",
-    "runner": "fresh execution session after planning; defaults to coordinator for older workspaces",
+    "planner": "plans: specs, plan, task plans, analyze; the session you start /flowy-feature in",
+    "orchestrator": "runs the tasks: the fresh execution session after planning; defaults to coordinator when unset",
     "escalation": "fixer after ESCALATE",
     "decider": "decides questions and blocks of a tick task",
     "second_reviewer": "standard and heavy review; none to skip",
@@ -57,7 +58,8 @@ ROLE_FIELDS = ("provider", "model", "effort", "models", "yes", "no", "fallback",
 
 PROVIDER_ROLE_DEFAULTS = {
     "codex": {
-        "orchestrator": "gpt-6.2-astra",
+        "planner": "gpt-6.2-astra",
+        "orchestrator": "gpt-6-luna",
         "runner": "gpt-6-luna",
         "coordinator": "gpt-6-luna",
         "implementer": "gpt-6-luna",
@@ -71,7 +73,8 @@ PROVIDER_ROLE_DEFAULTS = {
         "spec_lint": "gpt-6-luna",
     },
     "agy": {
-        "orchestrator": "gemini-4-neon-xhigh",
+        "planner": "gemini-4-neon-xhigh",
+        "orchestrator": "gemini-4-hydrogen-medium",
         "runner": "gemini-4-hydrogen-medium",
         "coordinator": "gemini-4-hydrogen-medium",
         "implementer": "gemini-4-hydrogen-medium",
@@ -102,7 +105,8 @@ SECOND_REVIEWER_MODELS = {
 }
 
 ROLE_MODEL_HINTS = {
-    ("claude", "orchestrator"): "Opus for complex plans; Sonnet for routine changes",
+    ("claude", "planner"): "Opus for complex plans; Sonnet for routine changes",
+    ("claude", "orchestrator"): "Sonnet runs the tasks; Opus only for unusually hard runs",
     ("claude", "escalation"): "Opus for hard blockers",
     ("claude", "reviewer_heavy"): "Opus for deep review",
     ("claude", "judge"): "Haiku for low-cost decisions",
@@ -135,6 +139,8 @@ def default_roles(*, primary_provider=None, enabled_providers=None, has_codex=No
         primary_provider = enabled[0]
     defaults = {}
     for role, (default_prov, default_model) in DEFAULT_AGENTS.items():
+        if role == "runner":
+            continue  # alias of orchestrator
         if primary_provider and primary_provider in native_providers(role) and role != "second_reviewer":
             prov = primary_provider
             model = role_model_default(role, prov)
@@ -245,8 +251,40 @@ def save_agents(path, agents):
 
 
 def normalize_layer(roles):
-    """Return a copy of one roles layer in the planner/orchestrator layout (stub: not implemented)."""
-    return {role: dict(settings) if isinstance(settings, dict) else settings for role, settings in (roles or {}).items()}
+    """Return a copy of one roles layer in the planner/orchestrator layout, without `runner`.
+
+    With `planner`: orchestrator is its own orchestrator, else its runner. Without `planner` but with
+    `orchestrator` (legacy): planner is that orchestrator and orchestrator is its runner, or none.
+    With only `runner`: orchestrator is the runner. Pure: never touches files.
+    """
+    layer = {role: dict(settings) if isinstance(settings, dict) else settings for role, settings in (roles or {}).items()}
+    if "planner" in layer:
+        planner = layer["planner"]
+        orch = layer["orchestrator"] if "orchestrator" in layer else layer.get("runner")
+        has_orch = "orchestrator" in layer or "runner" in layer
+    elif "orchestrator" in layer:
+        planner = layer["orchestrator"]
+        orch = layer.get("runner")
+        has_orch = "runner" in layer
+    elif "runner" in layer:
+        planner = None
+        orch = layer["runner"]
+        has_orch = True
+    else:
+        return layer
+    out = {}
+    placed = False
+    for key, value in layer.items():
+        if key in ("planner", "orchestrator", "runner"):
+            if not placed:
+                placed = True
+                if planner is not None:
+                    out["planner"] = planner
+                if has_orch:
+                    out["orchestrator"] = orch
+            continue
+        out[key] = value
+    return out
 
 
 def _adapt_role_for_providers(role, settings, allowed_providers):
@@ -285,12 +323,16 @@ def effective_roles(workspace_roles, global_roles=None, *, allowed_providers=Non
     """
     merged = {
         role: _adapt_role_for_providers(role, settings, allowed_providers)
-        for role, settings in (global_roles or {}).items()
+        for role, settings in normalize_layer(global_roles).items()
         if isinstance(settings, dict)
     }
-    for role, settings in (workspace_roles or {}).items():
+    for role, settings in normalize_layer(workspace_roles).items():
         if isinstance(settings, dict):
             merged[role] = dict(settings)
+    if "orchestrator" not in merged and isinstance(merged.get("coordinator"), dict):
+        merged["orchestrator"] = dict(merged["coordinator"])
+    if isinstance(merged.get("orchestrator"), dict):
+        merged["runner"] = dict(merged["orchestrator"])
     return merged
 
 
@@ -346,7 +388,7 @@ def resolve_key(roles, dotted_key):
 
 
 def override_roles(roles, selector, orch_selector, accounts):
-    """Apply FLOWY_AGENT / FLOWY_ORCHESTRATOR_AGENT to merged roles; returns (roles, kept).
+    """Apply FLOWY_AGENT / the planning selector (planner role only) to merged roles; returns (roles, kept).
 
     `kept` lists (role, configured_provider) of roles left unchanged although a target was
     selected: roles that permit no override target (override-only providers count as permitted
@@ -360,7 +402,7 @@ def override_roles(roles, selector, orch_selector, accounts):
     for role, settings in out.items():
         if not isinstance(settings, dict):
             continue
-        sel = orch_selector if role == "orchestrator" and orch_selector else selector
+        sel = orch_selector if role == "planner" and orch_selector else selector
         target = provider_of(sel, accounts)
         current = settings.get("provider")
         if target is None or current == "none":

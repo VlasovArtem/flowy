@@ -482,14 +482,41 @@ def role_issues(roles):
     return flowy_agents.role_issues(roles)
 
 
+ROLE_NAMES = tuple(role for role in DEFAULT_AGENTS if role != "runner")
+
+
+def normalized_layer(raw, inherited=None):
+    """A raw roles layer in the planner/orchestrator layout, as setup edits and saves it.
+
+    A legacy layer (orchestrator, no planner, no runner) keeps its run model: the layer's coordinator
+    becomes its orchestrator unless the other layer (`inherited`) already sets one.
+    """
+    layer = flowy_agents.normalize_layer(raw)
+    if (isinstance(raw, dict) and "orchestrator" in raw and "planner" not in raw and "runner" not in raw
+            and "orchestrator" not in layer and not (inherited and "orchestrator" in inherited)
+            and isinstance(raw.get("coordinator"), dict)):
+        layer["orchestrator"] = {key: value for key, value in raw["coordinator"].items()
+                                 if key in ("provider", "model", "effort", "models")}
+    return layer
+
+
+def ensure_planner(layer, planner):
+    """Never leave a layer with `orchestrator` and no `planner`: add the planner in use."""
+    if "orchestrator" in layer and "planner" not in layer and isinstance(planner, dict):
+        layer["planner"] = dict(planner)
+    return layer
+
+
 def load_global_roles():
     try:
-        return flowy_agents.load_agents(flowy_agents.agents_path(HOME))
+        return normalized_layer(flowy_agents.load_agents(flowy_agents.agents_path(HOME)))
     except (OSError, ValueError):
         return {}
 
 
 def apply_role_update(roles, defaults, role, provider, model=None):
+    if role == "runner":
+        role = "orchestrator"  # alias
     if role not in ROLE_PROVIDERS or provider not in flowy_agents.native_providers(role):
         allowed = ", ".join(flowy_agents.native_providers(role) if role in ROLE_PROVIDERS else ())
         raise ValueError(f"{role}: choose one of {allowed}" if allowed else f"unknown workflow role {role!r}")
@@ -505,6 +532,8 @@ def apply_role_update(roles, defaults, role, provider, model=None):
     roles[role] = {**previous, "provider": provider, "model": "" if provider == "none" else model}
     if previous.get("provider") != provider:
         roles[role].pop("effort", None)
+    if role == "orchestrator":
+        ensure_planner(roles, defaults.get("planner"))
     if role == "judge":
         roles[role].setdefault("yes", 0.7)
         roles[role].setdefault("no", 0.3)
@@ -517,7 +546,10 @@ def pick_workspace_roles_interactive(current, global_roles, effective_accounts, 
     """Interactive workspace role selector: inherits global roles and only saves overrides."""
     allowed = [p for p in flowy_accounts.PROVIDERS if effective_accounts.get(p)]
     base_defaults = flowy_agents.default_roles(enabled_providers=allowed, has_codex="codex" in allowed or None)
+    global_roles = normalized_layer(global_roles)
     inherited = flowy_agents.effective_roles({}, {**base_defaults, **global_roles}, allowed_providers=allowed)
+    inherited.pop("runner", None)
+    current = normalized_layer(current, global_roles)
     overrides = {role: dict(settings) for role, settings in current.items() if isinstance(settings, dict)}
     has_global = bool(global_roles)
 
@@ -533,7 +565,7 @@ def pick_workspace_roles_interactive(current, global_roles, effective_accounts, 
     )
     flowy_picker.print_done("Customize workspace roles", "Yes" if want_edit else "No (inherit global)")
     if not want_edit:
-        return overrides if has_global or not new else inherited
+        return ensure_planner(overrides, inherited["planner"]) if has_global or not new else inherited
 
     catalog_targets = {p: effective_accounts[p] for p in allowed if p != "claude" and effective_accounts.get(p)}
     catalogs = (
@@ -545,7 +577,7 @@ def pick_workspace_roles_interactive(current, global_roles, effective_accounts, 
         else {}
     )
     enabled = set(allowed)
-    names = list(DEFAULT_AGENTS)
+    names = list(ROLE_NAMES)
 
     while True:
         menu = ["Continue →"]
@@ -593,6 +625,8 @@ def pick_workspace_roles_interactive(current, global_roles, effective_accounts, 
             continue
         if provider == "inherit":
             overrides.pop(role, None)
+            if role == "planner" and "orchestrator" in overrides:
+                overrides["planner"] = dict(inherited["planner"])
             flowy_picker.print_done(role, "inherited from global")
             continue
         if provider == "none":
@@ -668,6 +702,8 @@ def pick_workspace_roles_interactive(current, global_roles, effective_accounts, 
         eff_disp = f" [{updated['effort']}]" if updated.get("effort") else ""
         flowy_picker.print_done(role, f"{provider} / {updated.get('model') or 'profile default'}{eff_disp} [workspace]")
 
+    if "orchestrator" in overrides:
+        ensure_planner(overrides, inherited["planner"])
     return overrides if has_global or not new else {**inherited, **overrides}
 
 
@@ -675,11 +711,11 @@ def workspace_roles(o, current, *, new=False, accounts=None):
     """Return all role settings, retaining fields beyond provider, model and effort."""
     if not isinstance(current, dict) or any(not isinstance(settings, dict) for settings in current.values()):
         raise ValueError("agents must map workflow role names to settings objects")
-    roles = {role: dict(settings or {}) for role, settings in current.items()}
+    global_roles = load_global_roles()
+    roles = {role: dict(settings or {}) for role, settings in normalized_layer(current, global_roles).items()}
     interactive = TTY and not o.yes
     effective_accounts = flowy_accounts.workspace_accounts({"agent_accounts": accounts or {}}, HOME)
     allowed_providers = [p for p in flowy_accounts.PROVIDERS if effective_accounts.get(p)]
-    global_roles = load_global_roles()
     base_defaults = flowy_agents.default_roles(
         enabled_providers=allowed_providers or None,
         has_codex=("codex" in allowed_providers) if allowed_providers else None,
@@ -689,6 +725,7 @@ def workspace_roles(o, current, *, new=False, accounts=None):
         {**base_defaults, **global_roles},
         allowed_providers=allowed_providers or None,
     )
+    defaults.pop("runner", None)
 
     has_role_flags = bool(
         o.second_reviewer is not None
@@ -707,10 +744,10 @@ def workspace_roles(o, current, *, new=False, accounts=None):
 
     if new or interactive:
         for role, settings in defaults.items():
-            if role == "runner" and role not in roles and "coordinator" in current:
-                # Existing workspaces use the coordinator when runner is unset.
-                settings = {key: roles["coordinator"][key] for key in ("provider", "model", "effort")
-                            if key in roles["coordinator"]}
+            if role == "orchestrator" and role not in roles and "coordinator" in current:
+                # Existing workspaces use the coordinator when no orchestrator is set.
+                settings = {key: current["coordinator"][key] for key in ("provider", "model", "effort")
+                            if key in current["coordinator"]}
             if role in roles and roles[role].get("provider", settings["provider"]) != settings["provider"]:
                 settings = {**settings, "model": ""}
             roles[role] = {**settings, **roles.get(role, {})}
@@ -737,7 +774,7 @@ def workspace_roles(o, current, *, new=False, accounts=None):
         set_role(role, provider, model if model_separator else None)
 
     if interactive:
-        names = list(DEFAULT_AGENTS)
+        names = list(ROLE_NAMES)
         catalogs = {}
         while True:
             menu = ["Done", *(f"{role} — {roles[role]['provider']} / {roles[role].get('model') or 'profile default'}"
@@ -971,6 +1008,7 @@ def pick_global_roles(saved_agents, accounts, catalogs):
     enabled_list = [p for p in flowy_accounts.PROVIDERS if p in accounts]
     defaults = flowy_agents.default_roles(enabled_providers=enabled_list, has_codex="codex" in accounts or None)
     roles = {}
+    saved_agents = normalized_layer(saved_agents)
     for role, settings in defaults.items():
         saved = saved_agents.get(role) or {}
         if saved and saved.get("provider") in (flowy_agents.native_providers(role) if role in ROLE_PROVIDERS else ()):
@@ -986,7 +1024,7 @@ def pick_global_roles(saved_agents, accounts, catalogs):
         if extra not in roles:
             roles[extra] = dict(settings)
     enabled = set(enabled_list)
-    names = list(DEFAULT_AGENTS)
+    names = list(ROLE_NAMES)
 
     while True:
         menu = ["Continue →"]
@@ -1247,7 +1285,8 @@ def cmd_init(o):
     role_flags = getattr(o, "agent_role", None) or []
     if role_flags:
         defaults = flowy_agents.default_roles()
-        agents = {role: {**settings, **(saved_agents.get(role) or {})} for role, settings in defaults.items()}
+        saved_layer = normalized_layer(saved_agents)
+        agents = {role: {**settings, **(saved_layer.get(role) or {})} for role, settings in defaults.items()}
         for entry in role_flags:
             role, separator, spec = entry.partition(":")
             provider, model_separator, model = spec.partition(":")
@@ -1783,6 +1822,16 @@ def settings_problems(data, where, sections=None):
     return out
 
 
+def legacy_opus_orchestrator(layer):
+    """Whether a raw roles layer sets an Opus claude `orchestrator` and no `planner`."""
+    info = layer.get("orchestrator") if isinstance(layer, dict) and "planner" not in layer else None
+    if not isinstance(info, dict):
+        return False
+    models = info.get("models") if isinstance(info.get("models"), dict) else {}
+    model = info.get("model") if info.get("provider") == "claude" else models.get("claude")
+    return isinstance(model, str) and "opus" in model.lower()
+
+
 def cmd_doctor(o):
     pretty = sys.stdout.isatty()
     ok = True
@@ -1870,6 +1919,9 @@ def cmd_doctor(o):
                 check(f"[global] {field}", False, hint)
             if not global_problems:
                 check(f"global workflow roles {tilde(agents_file)}", True)
+            if legacy_opus_orchestrator(global_roles):
+                note(f"WARNING {tilde(agents_file)}: orchestrator is an Opus model and no planner is set;"
+                     " set planner (Opus) and an orchestrator (Sonnet)")
     gpath = flowy_config.global_path()
     try:
         gdata = flowy_config._read(gpath)
@@ -1968,6 +2020,9 @@ def cmd_doctor(o):
         )
         if configured_roles and not problems:
             check(f"[{n}] workflow role settings", True)
+        if legacy_opus_orchestrator(configured_roles):
+            note(f"[{n}] WARNING {tilde(y)}: orchestrator is an Opus model and no planner is set;"
+                 " set planner (Opus) and an orchestrator (Sonnet)")
         for provider in flowy_accounts.PROVIDERS:
             try:
                 for phase in flowy_models.PHASES:

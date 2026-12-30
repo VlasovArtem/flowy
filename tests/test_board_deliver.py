@@ -189,7 +189,7 @@ class DeliverTest(unittest.TestCase):
                 self.assertIn(named, body)
                 self.assertNotIn(text, body)
                 marked = [self.state_argv("answer", need, "--sent")] if need else []
-                self.assertEqual(run.argvs(), [self.spawn_argv("runner", brief.name),
+                self.assertEqual(run.argvs(), [self.spawn_argv("orchestrator", brief.name),
                                                self.state_argv("orchestrator", "NEW-SID"), *marked])
 
     def test_spawn_env_and_cwd(self):
@@ -331,7 +331,7 @@ class DeliverTest(unittest.TestCase):
     def test_need_id_with_leading_punctuation_spawns(self):
         run = FakeRun()
         self.assertTrue(self.deliver(self.state(), run, {}, need_id="_scope", to=None, ref="_scope"))
-        self.assertEqual(run.argvs(SPAWN), [self.spawn_argv("runner", "answer-_scope.md")])
+        self.assertEqual(run.argvs(SPAWN), [self.spawn_argv("orchestrator", "answer-_scope.md")])
 
     def test_bare_address_gets_the_left_pane(self):
         run = FakeRun()
@@ -572,7 +572,7 @@ class DeliverTest(unittest.TestCase):
                 if not spawns:
                     self.assertEqual(run.calls, [])
                     continue
-                self.assertEqual(run.argvs(), [self.spawn_argv("runner", f"answer-{need['id']}.md"),
+                self.assertEqual(run.argvs(), [self.spawn_argv("orchestrator", f"answer-{need['id']}.md"),
                                                self.state_argv("orchestrator", "NEW-SID")])
                 self.assertEqual((self.run_dir / "answer-q1.txt").read_text(encoding="utf-8"), "blue")
                 again = FakeRun()  # the successor is recorded now: it counts as live
