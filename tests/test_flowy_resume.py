@@ -329,7 +329,8 @@ class ResumeAgentFlagsTest(ResumeBase):
         dry = self.flowy("resume", self.feature.name, "--dry-run", "--orchestrator-agent=agy")
         self.assertEqual(dry.returncode, 0, dry.stderr)
         listed = {role for section in self.sections(dry.stdout).values() for role, _, _ in section["roles"]}
-        self.assertTrue(listed <= {"orchestrator"}, listed)
+        self.assertTrue(listed <= {"planner"}, listed)
+        self.assertIn("planner", listed)
         self.assertNotIn("", dry.stdout.splitlines())
         self.assertIn("phase: planning account=agy model=", dry.stdout)
         self.assertIn("  claude: ", dry.stdout)
@@ -419,7 +420,8 @@ class ResumeAgentFlagsTest(ResumeBase):
         for phase in ("planning", "execution"):
             self.assertEqual(sections[phase]["roles"], [("implementer", "codex", "gpt-6-luna"),
                                                         ("judge", "codex", "gpt-6-luna"),
-                                                        ("orchestrator", "codex", "gpt-6.2-astra"),
+                                                        ("orchestrator", "codex", "gpt-6-luna"),
+                                                        ("planner", "codex", "gpt-6.2-astra"),
                                                         ("runner", "codex", "gpt-6-luna")])
         self.assertNotIn("kept judge", result.stdout)
         self.assertNotIn("kept", result.stderr)
@@ -551,8 +553,9 @@ class ResumeAgentFlagsTest(ResumeBase):
         for phase in ("planning", "execution"):
             roles = {role: (provider, model) for role, provider, model in sections[phase]["roles"]}
             self.assertEqual(roles["runner"], ("codex", "gpt-6-luna"))
+            self.assertEqual(roles.get("orchestrator"), ("codex", "gpt-6-luna"))
             self.assertEqual(roles["implementer"], ("codex", "gpt-6-luna"))
-            self.assertNotIn("orchestrator", roles)
+            self.assertNotIn("planner", roles)
         self.env["FLOWY_TEST_CLAUDE_OK"] = "1"
         self.env["FLOWY_TEST_PLAN_STATUS"] = "draft"
         result = self.flowy("resume", self.planning.name, "--orchestrator-agent=claude", "--agent=codex_1")

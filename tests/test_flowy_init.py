@@ -32,7 +32,7 @@ class FlowyGlobalAgentsTest(unittest.TestCase):
             with patch.dict(os.environ, {"XDG_CONFIG_HOME": directory}, clear=False):
                 path = flowy_agents.agents_path(home)
                 global_roles = {
-                    "orchestrator": {"provider": "claude", "model": "opus"},
+                    "planner": {"provider": "claude", "model": "opus"},
                     "second_reviewer": {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high"},
                 }
                 flowy_agents.save_agents(path, global_roles)
@@ -40,13 +40,13 @@ class FlowyGlobalAgentsTest(unittest.TestCase):
                 self.assertEqual(loaded, global_roles)
 
                 ws_roles = {
-                    "orchestrator": {"provider": "claude", "model": "sonnet"},
+                    "planner": {"provider": "claude", "model": "sonnet"},
                 }
                 eff = flowy_agents.effective_roles(ws_roles, loaded)
-                self.assertEqual(eff["orchestrator"]["model"], "sonnet")
+                self.assertEqual(eff["planner"]["model"], "sonnet")
                 self.assertEqual(eff["second_reviewer"]["model"], "gpt-6.2-sol")
                 self.assertEqual(
-                    flowy_agents.resolve_role_key(ws_roles, loaded, "agents.orchestrator.model"),
+                    flowy_agents.resolve_role_key(ws_roles, loaded, "agents.planner.model"),
                     "sonnet",
                 )
                 self.assertEqual(
@@ -89,6 +89,25 @@ class FlowyGlobalAgentsTest(unittest.TestCase):
                 self.assertEqual(saved_agents["orchestrator"]["model"], "opus")
                 self.assertEqual(saved_agents["second_reviewer"]["provider"], "codex")
                 self.assertEqual(saved_agents["second_reviewer"]["model"], "gpt-6.2-sol")
+                self.assertIn("planner", saved_agents)
+                self.assertNotIn("runner", saved_agents)
+
+                # A legacy agents.json is saved in the new layout with the models in use before the save
+                agents_file = flowy_agents.agents_path(home)
+                agents_file.write_text(json.dumps({
+                    "orchestrator": {"provider": "claude", "model": "claude-opus-5-5"},
+                    "runner": {"provider": "claude", "model": "claude-sonnet-5-5"},
+                    "second_reviewer": {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+                    "judge": {"provider": "claude", "model": "claude-haiku-5-5", "yes": 0.7, "no": 0.3},
+                }))
+                args.agent_role = ["reviewer:claude:claude-sonnet-5-5"]
+                self.assertEqual(setup.cmd_init(args), 0)
+                saved_agents = json.loads(agents_file.read_text())
+                self.assertEqual(saved_agents.get("planner", {}).get("model"), "claude-opus-5-5")
+                self.assertEqual(saved_agents["orchestrator"]["model"], "claude-sonnet-5-5")
+                self.assertNotIn("runner", saved_agents)
+                self.assertEqual(saved_agents["reviewer"]["model"], "claude-sonnet-5-5")
+                self.assertEqual(saved_agents["judge"]["model"], "claude-haiku-5-5")
 
                 # Skills linked ONLY for claude, NOT for codex or agy
                 self.assertTrue((home / ".claude" / "skills" / "flowy-feature").is_symlink())
@@ -105,7 +124,8 @@ class FlowyGlobalAgentsTest(unittest.TestCase):
                     agent_role=None,
                 )
                 ws_roles = setup.workspace_roles(ws_args, {}, new=True)
-                self.assertEqual(ws_roles["orchestrator"]["model"], "opus")
+                self.assertEqual(ws_roles["planner"]["model"], "claude-opus-5-5")
+                self.assertEqual(ws_roles["orchestrator"]["model"], "claude-sonnet-5-5")
                 self.assertEqual(ws_roles["second_reviewer"]["model"], "gpt-6.2-sol")
 
 
@@ -186,7 +206,7 @@ class FlowyInlinePickerAndWizardTest(unittest.TestCase):
 
             # Sequence of prompts:
             # Step 1 confirm_toggle: Enable Claude? -> True; Enable Codex? -> True (agy not installed -> skipped)
-            # Step 2 pick: edit orchestrator (1), effort (0=default), then Continue (0)
+            # Step 2 pick: edit planner (1), effort (0=default), then Continue (0)
             # Step 2 autocomplete: provider -> "claude", model -> "opus", fallback model for codex -> "gpt-6.2-astra"
             # Step 3 pick: skills checklist -> [0, 1] (claude, codex)
             # Step 3 confirm_toggle: Install Claude hooks? -> True
@@ -219,8 +239,9 @@ class FlowyInlinePickerAndWizardTest(unittest.TestCase):
                 saved_accounts = json.loads((home / "flowy" / "accounts.json").read_text())
                 self.assertEqual(saved_accounts, {"claude": ["default"], "codex": ["default"]})
                 saved_agents = json.loads((home / "flowy" / "agents.json").read_text())
-                self.assertEqual(saved_agents["orchestrator"]["model"], "opus")
-                self.assertEqual(saved_agents["orchestrator"]["models"]["codex"], "gpt-6.2-astra")
+                self.assertEqual(saved_agents["planner"]["model"], "opus")
+                self.assertEqual(saved_agents["planner"]["models"]["codex"], "gpt-6.2-astra")
+                self.assertNotIn("runner", saved_agents)
 
                 # Skills linked ONLY for claude & codex, NOT agy
                 self.assertTrue((home / ".claude" / "skills" / "flowy-feature").is_symlink())
@@ -267,10 +288,11 @@ class FlowyInlinePickerAndWizardTest(unittest.TestCase):
                 self.assertEqual(setup.cmd_init(args), 0)
 
                 saved_agents = json.loads((home / "flowy" / "agents.json").read_text())
+                self.assertEqual(saved_agents.get("planner", {}).get("provider"), "codex")
+                self.assertEqual(saved_agents.get("planner", {}).get("model"), "gpt-6.2-astra")
                 self.assertEqual(saved_agents["orchestrator"]["provider"], "codex")
-                self.assertEqual(saved_agents["orchestrator"]["model"], "gpt-6.2-astra")
-                self.assertEqual(saved_agents["runner"]["provider"], "codex")
-                self.assertEqual(saved_agents["runner"]["model"], "gpt-6-luna")
+                self.assertEqual(saved_agents["orchestrator"]["model"], "gpt-6-luna")
+                self.assertNotIn("runner", saved_agents)
                 self.assertEqual(saved_agents["spec_lint"]["provider"], "codex")
 
                 # Codex skills linked; Claude skills & hooks NOT touched
@@ -280,8 +302,8 @@ class FlowyInlinePickerAndWizardTest(unittest.TestCase):
 
                 # Role-based model resolution for resume on codex and fallback provider
                 cfg = {"agents": {
-                    "orchestrator": {"provider": "claude", "model": "opus", "models": {"codex": "gpt-6.2-sol"}},
-                    "runner": {"provider": "claude", "model": "sonnet", "models": {"codex": "gpt-6-luna"}},
+                    "planner": {"provider": "claude", "model": "opus", "models": {"codex": "gpt-6.2-sol"}},
+                    "orchestrator": {"provider": "claude", "model": "sonnet", "models": {"codex": "gpt-6-luna"}},
                 }}
                 self.assertEqual(flowy_models.choices(cfg, "claude", "planning"), ("opus",))
                 self.assertEqual(flowy_models.choices(cfg, "codex", "planning"), ("gpt-6.2-sol",))
@@ -325,16 +347,17 @@ class FlowyInlinePickerAndWizardTest(unittest.TestCase):
     def test_global_three_providers_workspace_one_provider_and_partial_override(self):
         setup = test_flowy_setup.FlowySetupTest()._load()
         global_roles = flowy_agents.default_roles(enabled_providers=["claude", "codex", "agy"])
-        global_roles["orchestrator"]["models"]["codex"] = "gpt-6.2-sol"
+        global_roles["planner"]["models"]["codex"] = "gpt-6.2-sol"
 
         # Workspace enables ONLY codex, with no explicit role overrides -> inherited roles adapt to codex
         eff = flowy_agents.effective_roles({}, global_roles, allowed_providers=["codex"])
+        self.assertEqual(eff["planner"]["provider"], "codex")
+        self.assertEqual(eff["planner"]["model"], "gpt-6.2-sol")
         self.assertEqual(eff["orchestrator"]["provider"], "codex")
-        self.assertEqual(eff["orchestrator"]["model"], "gpt-6.2-sol")
-        self.assertEqual(eff["runner"]["provider"], "codex")
-        self.assertEqual(eff["runner"]["model"], "gpt-6-luna")
+        self.assertEqual(eff["orchestrator"]["model"], "gpt-6-luna")
+        self.assertEqual(eff["runner"], eff["orchestrator"])
         self.assertEqual(eff["spec_lint"]["provider"], "codex")
-        self.assertNotIn("models", eff["orchestrator"])
+        self.assertNotIn("models", eff["planner"])
 
         # Interactive workspace role customization:
         # 1) User chooses NOT to customize -> returns {} (inherits all global roles)
@@ -350,24 +373,24 @@ class FlowyInlinePickerAndWizardTest(unittest.TestCase):
                 result = setup.pick_workspace_roles_interactive({}, global_roles, {"codex": ["default"]}, new=True)
                 self.assertEqual(result, {})
 
-            # 2) User customizes ONLY orchestrator -> only orchestrator is returned as workspace override
+            # 2) User customizes ONLY planner -> only planner is returned as workspace override
             with (
                 patch.dict(os.environ, {"XDG_CONFIG_HOME": directory, "NO_COLOR": "1"}, clear=True),
                 patch.object(setup, "HOME", home),
                 patch.object(setup.flowy_models, "catalogs", return_value={}),
                 patch.object(setup.flowy_picker, "confirm_toggle", return_value=True),
-                patch.object(setup.flowy_picker, "pick", side_effect=[1, 0, 0]),  # edit orchestrator, effort=default, Continue
+                patch.object(setup.flowy_picker, "pick", side_effect=[1, 0, 0]),  # edit planner, effort=default, Continue
                 patch.object(setup.flowy_picker, "autocomplete", side_effect=["codex", "gpt-6.2-astra"]),
                 contextlib.redirect_stdout(io.StringIO()),
             ):
                 result = setup.pick_workspace_roles_interactive({}, global_roles, {"codex": ["default"]}, new=True)
-                self.assertEqual(list(result.keys()), ["orchestrator"])
-                self.assertEqual(result["orchestrator"]["provider"], "codex")
-                self.assertEqual(result["orchestrator"]["model"], "gpt-6.2-astra")
+                self.assertEqual(list(result.keys()), ["planner"])
+                self.assertEqual(result["planner"]["provider"], "codex")
+                self.assertEqual(result["planner"]["model"], "gpt-6.2-astra")
                 # Everything else still comes from global adapted to codex
                 merged = flowy_agents.effective_roles(result, global_roles, allowed_providers=["codex"])
-                self.assertEqual(merged["orchestrator"]["model"], "gpt-6.2-astra")
-                self.assertEqual(merged["runner"]["provider"], "codex")
+                self.assertEqual(merged["planner"]["model"], "gpt-6.2-astra")
+                self.assertEqual(merged["orchestrator"]["provider"], "codex")
                 self.assertEqual(merged["runner"]["model"], "gpt-6-luna")
 
 

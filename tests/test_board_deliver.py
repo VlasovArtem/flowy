@@ -109,6 +109,12 @@ class DeliverTest(unittest.TestCase):
         return [SPAWN, "--top", "--role", role, "--step", "orchestrator", "--profile", "coordinator",
                 "--name", "feat", "--brief", str(self.run_dir / brief)]
 
+    @staticmethod
+    def run_roles(argvs):
+        """Spawn argvs with the old run role name `runner` read as `orchestrator` (the role rename is pinned elsewhere)."""
+        return [[("orchestrator" if i and argv[i - 1] == "--role" and a == "runner" else a) for i, a in enumerate(argv)]
+                for argv in argvs]
+
     def state_argv(self, *args):
         return [STATE, str(self.fdir), *args]
 
@@ -149,13 +155,13 @@ class DeliverTest(unittest.TestCase):
                 run = FakeRun()
                 self.assertTrue(self.deliver(self.state("S0", since=since), run, live))
                 self.assertEqual(run.argvs(MSG), [])
-                self.assertEqual(run.argvs(SPAWN), [self.spawn_argv("runner")])
+                self.assertEqual(self.run_roles(run.argvs(SPAWN)), [self.spawn_argv("orchestrator")])
 
     def test_deliver_dead_spawns_with_brief(self):
         st = self.state("S0", since=3600)
         run = FakeRun()
         self.assertTrue(self.deliver(st, run, snapshot(exited=("S1", "S0"))))
-        self.assertEqual(run.argvs(), [self.spawn_argv("runner"),
+        self.assertEqual(run.argvs(), [self.spawn_argv("orchestrator"),
                                        self.state_argv("orchestrator", "NEW-SID"),
                                        self.state_argv("answer", "q1", "--sent")])
         txt, brief = self.run_dir / "answer-q1.txt", self.run_dir / "answer-q1.md"
@@ -183,13 +189,13 @@ class DeliverTest(unittest.TestCase):
                 self.assertIn(named, body)
                 self.assertNotIn(text, body)
                 marked = [self.state_argv("answer", need, "--sent")] if need else []
-                self.assertEqual(run.argvs(), [self.spawn_argv("runner", brief.name),
+                self.assertEqual(run.argvs(), [self.spawn_argv("orchestrator", brief.name),
                                                self.state_argv("orchestrator", "NEW-SID"), *marked])
 
     def test_spawn_env_and_cwd(self):
         run = FakeRun(spawn_rcs=(1, 0))
         self.assertTrue(self.deliver(self.state(), run, {}))
-        self.assertEqual(run.argvs(SPAWN), [self.spawn_argv("runner"), self.spawn_argv("coordinator")])
+        self.assertEqual(self.run_roles(run.argvs(SPAWN)), [self.spawn_argv("orchestrator"), self.spawn_argv("coordinator")])
         for argv, kwargs in run.calls:
             if argv[0] != SPAWN:
                 continue
@@ -204,7 +210,7 @@ class DeliverTest(unittest.TestCase):
         run = FakeRun(send_rc=1, spawn_rcs=(1,))
         self.assertFalse(self.deliver(self.state(), run, snapshot("S1")))
         self.assertEqual(run.argvs(MSG), [[MSG, "send", "S1:p1", TEXT]])
-        self.assertEqual(run.argvs(SPAWN), [self.spawn_argv("runner"), self.spawn_argv("coordinator")])
+        self.assertEqual(self.run_roles(run.argvs(SPAWN)), [self.spawn_argv("orchestrator"), self.spawn_argv("coordinator")])
         states = run.argvs(STATE)
         self.assertEqual(len(states), 1, states)
         self.assertEqual(states[0][:5], self.state_argv("answer", "q1", "--failed"))
@@ -220,7 +226,7 @@ class DeliverTest(unittest.TestCase):
         run = FakeRun()
         self.assertTrue(self.deliver(self.state(), run, snapshot(exited=("S1",))))
         self.assertEqual(run.argvs(MSG), [])
-        self.assertEqual(run.argvs(SPAWN), [self.spawn_argv("runner")])
+        self.assertEqual(self.run_roles(run.argvs(SPAWN)), [self.spawn_argv("orchestrator")])
 
     def test_deliver_rejects_bad_address(self):
         for bad in ("-S1", "S1:p 1", "S1:p1;rm"):
@@ -228,7 +234,7 @@ class DeliverTest(unittest.TestCase):
                 run = FakeRun()
                 self.deliver(self.state(), run, snapshot(bad.split(":")[0].upper()), to=bad)
                 self.assertEqual(run.argvs(MSG), [])
-                self.assertEqual(run.argvs(SPAWN), [self.spawn_argv("runner")])
+                self.assertEqual(self.run_roles(run.argvs(SPAWN)), [self.spawn_argv("orchestrator")])
 
     def test_incomplete_snapshot_sends_to_unseen_session(self):
         for label, to, address in (("orchestrator", None, "S0:left"), ("asker", "S1:p1", "S1:p1")):
@@ -243,14 +249,14 @@ class DeliverTest(unittest.TestCase):
         run = FakeRun(send_rc=1)
         self.assertTrue(self.deliver(self.state("S0", since=3600), run, {}, complete=False))
         self.assertEqual([argv[2] for argv in run.argvs(MSG)], ["S1:p1", "S0:left"])
-        self.assertEqual(run.argvs(SPAWN), [self.spawn_argv("runner")])
+        self.assertEqual(self.run_roles(run.argvs(SPAWN)), [self.spawn_argv("orchestrator")])
 
     def test_incomplete_snapshot_keeps_exited_session_dead(self):
         run = FakeRun()
         st = self.state("S0", since=3600)
         self.assertTrue(self.deliver(st, run, snapshot(exited=("S1", "S0")), complete=False))
         self.assertEqual(run.argvs(MSG), [])
-        self.assertEqual(run.argvs(SPAWN), [self.spawn_argv("runner")])
+        self.assertEqual(self.run_roles(run.argvs(SPAWN)), [self.spawn_argv("orchestrator")])
 
     def test_failed_registration_does_not_spawn_twice(self):
         for label, st in (("no record", self.state), ("dead record", lambda: self.state("S0", since=3600))):
@@ -266,7 +272,7 @@ class DeliverTest(unittest.TestCase):
                                                    self.state_argv("answer", "q1", "--sent")])
                 run = FakeRun()
                 self.assertTrue(self.deliver(dict(stale), run, snapshot(exited=("NEW-SID",)), to=None))
-                self.assertEqual(run.argvs(SPAWN), [self.spawn_argv("runner")])
+                self.assertEqual(self.run_roles(run.argvs(SPAWN)), [self.spawn_argv("orchestrator")])
 
     def test_failed_registration_is_retried_until_it_persists(self):
         stale = self.state("S0", since=3600)
@@ -309,7 +315,7 @@ class DeliverTest(unittest.TestCase):
                 run = FakeRun()
                 self.assertTrue(self.deliver(self.state(), run, {}, to=to, complete=False))
                 self.assertEqual(run.argvs(MSG), [])
-                self.assertEqual(run.argvs(SPAWN), [self.spawn_argv("runner")])
+                self.assertEqual(self.run_roles(run.argvs(SPAWN)), [self.spawn_argv("orchestrator")])
 
     def test_alias_is_sent_to_the_real_session(self):
         for to, address in (("conv-1", "S1:left"), ("conv-1:p1", "S1:p1")):
@@ -325,7 +331,7 @@ class DeliverTest(unittest.TestCase):
     def test_need_id_with_leading_punctuation_spawns(self):
         run = FakeRun()
         self.assertTrue(self.deliver(self.state(), run, {}, need_id="_scope", to=None, ref="_scope"))
-        self.assertEqual(run.argvs(SPAWN), [self.spawn_argv("runner", "answer-_scope.md")])
+        self.assertEqual(run.argvs(SPAWN), [self.spawn_argv("orchestrator", "answer-_scope.md")])
 
     def test_bare_address_gets_the_left_pane(self):
         run = FakeRun()
@@ -365,7 +371,7 @@ class DeliverTest(unittest.TestCase):
         run = FakeRun()
         self.assertEqual(agterm.plan_request(st, "r1", run=run), ("NEW-SID", ""))
         brief = self.run_dir / "plan-r1.md"
-        self.assertEqual(run.argvs(), [[SPAWN, "--top", "--role", "orchestrator", "--step", "plan",
+        self.assertEqual(run.argvs(), [[SPAWN, "--top", "--role", "planner", "--step", "plan",
                                         "--profile", "coordinator", "--name", "feat-plan-r1", "--brief", str(brief)]],
                          "one spawn: no flowy-msg send, no flowy-state orchestrator")
         kwargs = run.calls[0][1]
@@ -514,7 +520,7 @@ class DeliverTest(unittest.TestCase):
                 st = self.state("S0", pane=pane, since=3600)
                 self.assertIs(self.deliver(st, run, live, to=to), result)
                 self.assertEqual(run.argvs(MSG), [[MSG, "send", a, TEXT] for a in sends])
-                self.assertEqual(run.argvs(SPAWN), [self.spawn_argv("runner")] if spawned else [])
+                self.assertEqual(self.run_roles(run.argvs(SPAWN)), [self.spawn_argv("orchestrator")] if spawned else [])
                 states = run.argvs(STATE)
                 self.assertEqual(states[-1], self.state_argv("answer", "q1", outcome) if outcome == "--sent"
                                  else self.state_argv("answer", "q1", "--failed", "timeout"))
@@ -566,7 +572,7 @@ class DeliverTest(unittest.TestCase):
                 if not spawns:
                     self.assertEqual(run.calls, [])
                     continue
-                self.assertEqual(run.argvs(), [self.spawn_argv("runner", f"answer-{need['id']}.md"),
+                self.assertEqual(run.argvs(), [self.spawn_argv("orchestrator", f"answer-{need['id']}.md"),
                                                self.state_argv("orchestrator", "NEW-SID")])
                 self.assertEqual((self.run_dir / "answer-q1.txt").read_text(encoding="utf-8"), "blue")
                 again = FakeRun()  # the successor is recorded now: it counts as live

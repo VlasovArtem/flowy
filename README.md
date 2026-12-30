@@ -37,9 +37,9 @@ Or let Claude do it: run `/flowy` in the service repo; it previews the detected 
 
 `flowy init` links skills for Claude Code, Codex, and Agy and lets you choose global primaries and backups. Any workspace can replace the whole global order with its own selection. Use `flowy doctor` to recheck the effective selections. [Agent account setup](docs/config.md#agent-accounts)
 
-If an agent runs out of quota, pause its session and run `flowy resume <feature>` from the service repo. Flowy saves a handoff, checks the configured accounts in order, and starts a fresh session with the first ready account using the workspace's configured `agents` models (`orchestrator` for planning, `runner`/`coordinator` for execution, or provider defaults). Tab completion offers active features from the current workspace. [Resume details](docs/config.md#resume-a-feature)
+If an agent runs out of quota, pause its session and run `flowy resume <feature>` from the service repo. Flowy saves a handoff, checks the configured accounts in order, and starts a fresh session with the first ready account using the workspace's configured `agents` models (`planner` for planning, `orchestrator`/`coordinator` for execution, or provider defaults). Tab completion offers active features from the current workspace. [Resume details](docs/config.md#resume-a-feature)
 
-Run `flowy resume --list-agents` to see account names. Use `--agent=codex` for the whole flow or `--agent=codex_1` for the first Codex backup. To choose a separate account for planning and the orchestrator, add `--orchestrator-agent=<selector>`. Flowy saves both choices for the next resume. [Agent selection order](docs/config.md#choosing-the-agent)
+Run `flowy resume --list-agents` to see account names. Use `--agent=codex` for the whole flow or `--agent=codex_1` for the first Codex backup. To choose a separate account for planning (the `planner` role), add `--orchestrator-agent=<selector>`. Flowy saves both choices for the next resume. [Agent selection order](docs/config.md#choosing-the-agent)
 
 `flowy workspace add` detects the GitHub repo, the base branch and the stack (Go, Flutter, Node, Python, Rust; first-level folders for a monorepo) and writes `workspaces/<name>/flowy.yaml` as a new git repo. Every question has a flag (`flowy workspace add --help`), and `--print` shows the config without writing it. All keys are described in [docs/config.md](docs/config.md).
 
@@ -350,12 +350,12 @@ features/<KEY>_<slug>/
 
 ## Models and cost
 
-Set per workspace in `agents:` (see [docs/config.md](docs/config.md)). The same role settings are also used by `flowy resume` (`orchestrator` for planning, `runner`/`coordinator` for execution, with provider defaults as fallback). `flowy workspace add` writes these defaults:
+Set per workspace in `agents:` (see [docs/config.md](docs/config.md)). The same role settings are also used by `flowy resume` (`planner` for planning, `orchestrator`/`coordinator` for execution, with provider defaults as fallback). `flowy workspace add` writes these defaults:
 
 | Role | Default |
 |---|---|
-| orchestrator (the session you run /flowy-feature in), escalation, reviewer_heavy | Claude Opus |
-| runner, coordinator, implementer, fixer, reviewer | Claude Sonnet |
+| planner (the session you run /flowy-feature in), escalation, reviewer_heavy | Claude Opus |
+| orchestrator (runs the tasks; alias `runner`), coordinator, implementer, fixer, reviewer | Claude Sonnet |
 | second_reviewer | Codex (or `openai`, `claude`, `none`) |
 | locator agent | Claude Haiku |
 | spec_lint (flowy-spec-lint), judge | Claude Haiku (judge may be jev) |

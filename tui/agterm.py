@@ -422,7 +422,7 @@ def spawn_orchestrator(ws: str, st: dict, brief_path: pathlib.Path, *, run=subpr
         return None, "the feature has no repo"
     env = {**os.environ, "FLOWY_WS": ws, "FLOWY_TASK_DIR": str(st["_dir"])}
     error = ""
-    for role in ("runner", "coordinator"):
+    for role in ("orchestrator", "coordinator"):
         argv = [str(ROOT / "bin" / "flowy-spawn"), "--top", "--role", role, "--step", "orchestrator",
                 "--profile", "coordinator", "--name", st["feature"], "--brief", str(brief_path)]
         done, error = _try(lambda: run(argv, cwd=repo, env=env, capture_output=True, text=True, timeout=60))
@@ -519,7 +519,7 @@ def plan_request(st: dict, rid: str, run=subprocess.run) -> tuple[str | None, st
             write_private(str(marker), "pending\n")
         except OSError as e:
             return None, str(e)
-    argv = [str(ROOT / "bin" / "flowy-spawn"), "--top", "--role", "orchestrator", "--step", "plan",
+    argv = [str(ROOT / "bin" / "flowy-spawn"), "--top", "--role", "planner", "--step", "plan",
             "--profile", "coordinator", "--name", f"{st['feature']}-plan-{rid}", "--brief", f"{base}.md"]
     env = {**os.environ, "FLOWY_WS": st["_ws"], "FLOWY_TASK_DIR": str(st["_dir"])}
     done, error = _try(lambda: run(argv, cwd=repo, env=env, capture_output=True, text=True, timeout=60))
