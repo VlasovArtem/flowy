@@ -282,6 +282,20 @@ class FlowyIssuesTest(unittest.TestCase):
         self.assertIn(["issue", "edit", "102", "--repo", "VlasovArtem/flowy", "--parent", "101"], edits2)
         self.assertIn(["issue", "edit", "103", "--repo", "VlasovArtem/flowy", "--parent", "101"], edits2)
 
+    def test_symlinked_workspace_keeps_its_registered_name(self):
+        target = self.root / "svc" / "specs"
+        target.parent.mkdir()
+        self.ws.rename(target)
+        self.ws.symlink_to(target)
+        self._init_feature()
+        self._write_plan([("1", "First task"), ("2", "Second task")])
+        for fdir in (self.fdir, target / "features" / "demo-feat"):
+            self.flowy_log.write_text("")
+            r = self._run("plan", str(fdir))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            names = {line.split(" ")[0] for line in self.flowy_log.read_text().splitlines()}
+            self.assertEqual(names, {"myws"})
+
     def test_create_parent_only(self):
         self._init_feature()
         self._write_plan([("1", "First task"), ("2", "Second task")])

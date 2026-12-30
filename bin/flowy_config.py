@@ -79,6 +79,21 @@ def workspace_path(name: str) -> Path:
     return WSROOT / name / "flowy.yaml"
 
 
+def feature_workspace(fdir) -> tuple:
+    """(name, dir) of the workspace that holds <ws>/features/<feature>, else (None, None).
+
+    A registered workspace may be a symlink (to a folder inside the service repo): it keeps the name it is
+    registered under, not the name of the link target."""
+    resolved = Path(fdir).resolve()
+    if resolved.parent.name != "features":
+        return None, None
+    target = resolved.parent.parent
+    for name in workspace_names():
+        if (WSROOT / name).resolve() == target:
+            return name, WSROOT / name
+    return target.name, target
+
+
 def workspace_names() -> list[str]:
     try:
         return sorted(p.parent.name for p in WSROOT.glob("*/flowy.yaml"))
