@@ -48,7 +48,11 @@ def start_planning(st: dict, rid: str) -> tuple[bool, str]:
         return False, "needs agterm"
     if why := _refusal(st, rid):
         return False, why
-    sid, why = agterm.plan_request(st, rid)
+    with agterm.planner_lock(st):  # re-read the request under the lock, then reserve in plan_request
+        st = _fresh(st)
+        if why := plan_requests.ended(st) or _refusal(st, rid):
+            return False, why
+        sid, why = agterm.plan_request(st, rid)
     if sid is None:
         return False, f"{rid}: planner not started: {why}"
     return True, f"{rid}: planning started"
@@ -56,10 +60,11 @@ def start_planning(st: dict, rid: str) -> tuple[bool, str]:
 
 def withdraw(st: dict, rid: str) -> tuple[bool, str]:
     """Close the open request rid: (done, message). Blocks: call from a thread worker."""
-    st = _fresh(st)
-    if why := _refusal(st, rid):
-        return False, why
-    done, why = run_state(st, "request-done", rid)
+    with agterm.planner_lock(st):
+        st = _fresh(st)
+        if why := _refusal(st, rid):
+            return False, why
+        done, why = run_state(st, "request-done", rid)
     if done is None or done.returncode != 0:
         return False, f"{rid} not withdrawn: {why or failure(done)}"
     return True, f"{rid} withdrawn"
@@ -83,8 +88,7 @@ class RequestDialog(ModalScreen):
         self.running = False
 
     def state_text(self) -> str:
-        live, complete = agterm.live_snapshot()
-        return plan_requests.request_state(self.st, self.request["id"], live, complete)[0]
+        return plan_requests.request_state(self.st, self.request["id"], self.app.live, self.app.live_complete)[0]
 
     def compose(self) -> ComposeResult:
         # every dynamic value goes in as rich Text: Textual would parse a str as its own markup
@@ -133,11 +137,14 @@ class RequestDialog(ModalScreen):
 
     @work(thread=True)
     def _run(self, action) -> None:
-        self.app.call_from_thread(self._done, *action(self.st, self.request["id"]))
+        try:
+            result = action(self.st, self.request["id"])
+        except Exception as e:  # the dialog must stay closable
+            result = (False, f"{self.request['id']}: {type(e).__name__}: {e}")
+        self.app.call_from_thread(self._done, *result)
 
     def _done(self, ok: bool, message: str) -> None:
         app = self.app
         self.running = False
-        self.dismiss()
+        self.dismiss()  # FeatureScreen refreshes once no load runs
         app.notify(message, severity="information" if ok else "error", markup=False)
-        app.action_refresh()

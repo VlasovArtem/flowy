@@ -211,10 +211,17 @@ def write_private(path: str, text: str) -> None:
     parent = os.path.dirname(path)
     os.makedirs(parent, mode=0o700, exist_ok=True)
     os.chmod(parent, 0o700)
-    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        os.fchmod(f.fileno(), 0o600)
-        f.write(text)
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"  # published whole by os.replace
+    fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 def remove_tmpdir(path: str) -> None:
@@ -389,6 +396,39 @@ def planner_marker(path) -> tuple[str, bool] | None:
         return None
 
 
+_held = threading.local()
+
+
+@contextlib.contextmanager
+def planner_lock(st: dict):
+    """Serialize planner reservation and request withdrawal of one feature across threads and processes.
+
+    Re-entrant within a thread."""
+    run_dir = pathlib.Path(st["_dir"]) / ".run"
+    key = str(run_dir)
+    held = getattr(_held, "keys", None)
+    if held is None:
+        held = _held.keys = set()
+    if key in held:
+        yield
+        return
+    with _locks.setdefault(f"{key}/planner", threading.Lock()):
+        try:
+            run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd = os.open(run_dir / "planner.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        except OSError:
+            fd = None  # no lock file: the in-process lock still holds
+        try:
+            if fd is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            held.add(key)
+            yield
+        finally:
+            held.discard(key)
+            if fd is not None:
+                os.close(fd)  # releases the flock
+
+
 def _planner_running(run_dir: pathlib.Path) -> str | None:
     """The request whose plan-only session may still be running, or None."""
     snapshot = None
@@ -420,7 +460,7 @@ def plan_request(st: dict, rid: str, run=subprocess.run) -> tuple[str | None, st
         return None, f"invalid request {rid!r}"
     base = pathlib.Path(st["_dir"]) / ".run" / f"plan-{rid}"
     marker = pathlib.Path(f"{base}.session")
-    with _locks.setdefault(f"{base.parent}/planner", threading.Lock()):  # check and reserve as one step
+    with planner_lock(st):  # check and reserve as one step
         other = _planner_running(base.parent)
         if other:
             return None, f"planner already running: {other}"

@@ -478,7 +478,7 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
 
     def action_open(self) -> None:
         if request := self.current_request():
-            self.app.push_screen(RequestDialog(self.st, request))
+            self.app.push_screen(RequestDialog(self.st, request), lambda _: self.refresh_after_load())
             return
         cur = self.current()
         if cur:
