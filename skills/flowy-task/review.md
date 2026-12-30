@@ -10,6 +10,8 @@ Check the active review engine first: `~/git/flowy/bin/flowy-review engine` (pri
 | Synthesis | merge + verifier (builtin) / revmux synthesis (`--no-verify`) | merge + verifier (builtin) / revmux synthesis+verify | merge + verifier (builtin) / revmux synthesis+verify; every critical proved by a test |
 | Rounds | 1 | 1 | up to 3 (stop when no critical/major) |
 
+**Subagent models (both engines).** A `code-reviewer` subagent runs on `agent_model.code_reviewer` (`fast`, `standard`), on `agent_model.reviewer_heavy` on `heavy` (no output → `opus`). The `security-reviewer` subagent runs on `agent_model.reviewer_heavy` (no output → no `model`, its frontmatter is opus), also for the `security-reviewer` that `expert` may add under `revmux`. The second reviewer run as a subagent uses `agent_model.second_reviewer` (provider `none` still skips it). The `verifier` subagent uses `agent_model.verifier`. Run `~/git/flowy/bin/flowy ws agent_model.<role>` and pass its output (`opus`, `sonnet`, `haiku` or `fable`) as `model` of the Agent call; no output → no `model` (never an empty string), the agent frontmatter applies; a non-zero exit is a config error: record it in log.md and report it, do not treat the role as unset. The `opus` fallback applies only when the command prints nothing.
+
 ## Start (revmux)
 When `flowy-review engine` prints `revmux`:
 1. Start a companion pane so the TUI is visible (auto-exits on finish, or falls back to `--no-tui` when headless):
@@ -24,7 +26,7 @@ When `flowy-review engine` prints `revmux`:
 4. For follow-up rounds on `heavy` after fixes: write the accepted findings to `{{TASK_DIR}}/.run/accepted-r<k>.md` and rerun with `--round r<k> --range <base-of-fixes>..HEAD --accepted {{TASK_DIR}}/.run/accepted-r<k>.md` (at most 3 rounds; stop when no critical/major remain). `flowy-review` automatically switches follow-up fix rounds (`r2+` with `--range`) to `final` (or `review.revmux.followup_profile`) instead of re-running `expert`.
 
 ## Start (builtin)
-When `flowy-review engine` prints `builtin`. Round 1 fills the briefs with `scripts/fill.sh`, `RANGE=origin/{{BASE}}...HEAD`, `ACCEPTED=none` and `OUTPUT={{TASK_DIR}}/.run/second-findings-r1.md`. Reviewers are one-shot: close each one when its output arrives. In the core runtime, run them as `code-reviewer` subagents with the same filled briefs; for the second reviewer, save its answer to the OUTPUT file if it did not write it.
+When `flowy-review engine` prints `builtin`. Round 1 fills the briefs with `scripts/fill.sh`, `RANGE=origin/{{BASE}}...HEAD`, `ACCEPTED=none` and `OUTPUT={{TASK_DIR}}/.run/second-findings-r1.md`. Reviewers are one-shot: close each one when its output arrives. In the core runtime, run them as `code-reviewer` subagents with the same filled briefs and the models of **Subagent models**; for the second reviewer, save its answer to the OUTPUT file if it did not write it.
 - Claude: fill reviewer-claude.md (TASK_DIR, FEATURE_DIR, RANGE, ACCEPTED, COORD) and `flowy-spawn --name reviewer-claude --role <code_reviewer|reviewer_heavy> --step review --profile reviewer --brief <file>`. It sends `FINDINGS`.
 - Second reviewer (skip when `agents.second_reviewer.provider` is `none`): fill reviewer-second.md (TASK_DIR, FEATURE_DIR, RANGE, ACCEPTED, OUTPUT) and `flowy-spawn --name reviewer-second --role second_reviewer --step review-second --brief <file>`. It writes the OUTPUT file ending with `END-OF-FINDINGS`; poll the file. Codex: if its screen shows "Hooks need review", `agtermctl session type --target <id> "3"` (never "trust all").
 - Scope: the round's range plus the blast radius (callers, sibling paths, tests). Not the whole repo.
@@ -37,7 +39,7 @@ For every function whose result changes: all callers (repository and service, in
 2. The reviewers (plus `security-reviewer` on `heavy` for auth, SQL or API code) work independently with their own lenses (`reviewer-claude`: completeness/caller-trace/contracts/tests; `reviewer-second`: adversarial correctness/failure modes) and never see each other's findings. Each finding: severity (`critical`/`major`/`minor`), lens, `file:line`, issue, failing scenario (required for critical/major), fix.
 3. A reviewer output that is missing, failed or unterminated (no verdict line; no `END-OF-FINDINGS` from the second reviewer) is not an approval: retry that reviewer once, then `ESCALATE`.
 4. Merge and dedupe by root cause (the higher severity wins), give each finding an id, and write the critical/major ones to `{{TASK_DIR}}/.run/findings-r<k>.md`. None → no verifier.
-5. One verifier for all of them. Fill verifier.md (TASK_DIR, FEATURE_DIR, RANGE, FINDINGS, OUTPUT) with `OUTPUT={{TASK_DIR}}/.run/verdicts-r<k>.md`. Core: a `verifier` subagent with the filled brief; save its answer to that file if it did not write it. agterm: `flowy-spawn --name verifier-r<k> --role verifier --step review-verify --profile reviewer --allow Write --brief <file>`, poll the file for `END-OF-VERDICTS`; after 3 timeouts of `flowy-msg read` without it, close the verifier.
+5. One verifier for all of them. Fill verifier.md (TASK_DIR, FEATURE_DIR, RANGE, FINDINGS, OUTPUT) with `OUTPUT={{TASK_DIR}}/.run/verdicts-r<k>.md`. Core: a `verifier` subagent (`agent_model.verifier`) with the filled brief; save its answer to that file if it did not write it. agterm: `flowy-spawn --name verifier-r<k> --role verifier --step review-verify --profile reviewer --allow Write --brief <file>`, poll the file for `END-OF-VERDICTS`; after 3 timeouts of `flowy-msg read` without it, close the verifier.
 6. Status: `CONFIRMED` → ACCEPTED, `REFUTED` → DROPPED, `UNSETTLED` → DISPUTED (protected findings: see **Burden of proof**).
 
 A verdict that is missing or omitted (verifier failed, unterminated file, id left out) or given without a code path is `UNSETTLED`.
@@ -46,7 +48,7 @@ A verdict that is missing or omitted (verifier failed, unterminated file, id lef
 After the fixes of round `k-1` are committed, review only the fixes:
 - base-of-fixes is the previous round's reviewed commit: `RANGE=<base-of-fixes>..HEAD`.
 - First write the findings accepted so far to `{{TASK_DIR}}/.run/accepted-r<k>.md`, then fill `ACCEPTED={{TASK_DIR}}/.run/accepted-r<k>.md`.
-- Fresh reviewers with newly filled briefs (`security-reviewer` only when the delta touches auth, SQL or API code), output `{{TASK_DIR}}/.run/second-findings-r<k>.md`.
+- Fresh reviewers with newly filled briefs and the same models (`code_reviewer` or `reviewer_heavy`, `second_reviewer`, `verifier`; `security-reviewer` only when the delta touches auth, SQL or API code), output `{{TASK_DIR}}/.run/second-findings-r<k>.md`.
 - New critical/major findings, and accepted ones a fix does not close, go to the verifier (`{{TASK_DIR}}/.run/verdicts-r<k>.md`).
 
 No new fix commit → no further round. There are at most 3 rounds; stop when a round leaves no critical/major. One still open after the last round → the task is BLOCKED: `flowy-task-step report blocked` (coordinator.md, Messages).

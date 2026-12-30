@@ -1789,7 +1789,26 @@ def cmd_workspace_role(o):
         print(f"flowy: {err}", file=sys.stderr)
         return 2
     if getattr(o, "claude_family", False):
-        return 0  # stub: the model family is not implemented yet
+        if not isinstance(value, dict) or value.get("provider") == "none":
+            return 0
+        models = value.get("models")
+        if models is not None and not isinstance(models, dict):
+            print(f"flowy: {o.key}.models must be a mapping in {path}", file=sys.stderr)
+            return 2
+        model = value.get("model") if value.get("provider") == "claude" else (models or {}).get("claude")
+        if model is None or model == "":
+            return 0
+        if not isinstance(model, str):
+            print(f"flowy: {o.key} model must be a string in {path}", file=sys.stderr)
+            return 2
+        low = model.lower()
+        for family in ("opus", "sonnet", "haiku", "fable"):
+            if family in low:
+                print(family)
+                return 0
+        print(f"flowy: {o.key}: claude model '{model}' has no opus, sonnet, haiku or fable family; "
+              "the agent frontmatter model applies", file=sys.stderr)
+        return 0
     if value is None:
         print(f"flowy: {o.key} not set in {path} or global agents.json", file=sys.stderr)
         return 2

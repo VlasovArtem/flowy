@@ -176,7 +176,7 @@ class ReviewProtocolDocsTest(unittest.TestCase):
         self.assertRegex(before_builtin, r"security-reviewer[^\n]*reviewer_heavy|reviewer_heavy[^\n]*security-reviewer")
         feature = doc("skills/flowy-feature/SKILL.md")
         self.assertIn("agents.plan_reviewer", feature)
-        self.assertRegex(feature, r"\|[^\n]*high-risk[^\n]*\n|\|\s*`?opus`?\s*\|")
+        self.assertRegex(feature, r"\|\s*high\s*\|[^\n]*\(opus\)")
         for rel in ("docs/config.md", "docs/runtime.md"):
             text = doc(rel)
             with self.subTest(file=rel):
