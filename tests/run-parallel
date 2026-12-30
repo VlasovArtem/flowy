@@ -36,6 +36,7 @@ OK, FAIL, ERROR, SKIP, TIMEOUT = "OK", "FAIL", "ERROR", "SKIP", "TIMEOUT"
 # unit cases are listed in MIXED_UNIT_TESTS and integration runs the remainder.
 UNIT_FILES = frozenset((
     "test_board_actions",
+    "test_board_answers",
     "test_board_model",
     "test_board_plan_actions",
     "test_board_stale",

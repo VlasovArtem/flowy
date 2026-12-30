@@ -550,15 +550,17 @@ class DeliverTest(unittest.TestCase):
             ("no to, orchestrator live", "S0", 3600, snapshot("S0"), True, {"to": None}, False),
             *[(f"id {nid}", "S0", 3600, snapshot(), True, {"id": nid}, False) for nid in tick_ids],
             ("not polled", "S0", 3600, snapshot(), True, {"poll": False}, False),
+            ("visual-ok", "S0", 3600, snapshot(), True, {"kind": "visual-ok"}, False),
         ]
         for name, orch, since, live, complete, change, spawns in cases:
             with self.subTest(name):
                 shutil.rmtree(self.run_dir, ignore_errors=True)
                 st = self.state(orch, since=since)
-                need = {"id": "q1", "poll": True, "to": "S1", "answer": "blue", **change}
+                need = {"id": "q1", "poll": True, "reply": "board", "to": "S1", "answer": "blue", **change}
                 run = FakeRun()
-                error = agterm.revive(st, need, live=live, complete=complete, run=run)
-                self.assertEqual(error, "")
+                with mock.patch.object(agterm, "has_agterm", return_value=True):
+                    revived = agterm.revive(st, need, live=live, complete=complete, run=run)
+                self.assertEqual(revived, (spawns, ""))
                 self.assertEqual(run.argvs(MSG), [], "revive never sends")
                 self.assertEqual([a for a in run.argvs(STATE) if a[2] == "answer"], [], "nor marks the answer")
                 if not spawns:
@@ -568,11 +570,15 @@ class DeliverTest(unittest.TestCase):
                                                self.state_argv("orchestrator", "NEW-SID")])
                 self.assertEqual((self.run_dir / "answer-q1.txt").read_text(encoding="utf-8"), "blue")
                 again = FakeRun()  # the successor is recorded now: it counts as live
-                self.assertEqual(agterm.revive(st, need, live=live, complete=complete, run=again), "")
+                with mock.patch.object(agterm, "has_agterm", return_value=True):
+                    self.assertEqual(agterm.revive(st, need, live=live, complete=complete, run=again), (False, ""))
                 self.assertEqual(again.calls, [])
         run = FakeRun(spawn_rcs=(1,))  # a failed spawn is reported
-        error = agterm.revive(self.state("S0", since=3600), {"id": "q1", "poll": True, "answer": "blue"},
-                              live=snapshot(), complete=True, run=run)
+        with mock.patch.object(agterm, "has_agterm", return_value=True):
+            started, error = agterm.revive(self.state("S0", since=3600),
+                                           {"id": "q1", "poll": True, "reply": "board", "answer": "blue"},
+                                           live=snapshot(), complete=True, run=run)
+        self.assertFalse(started)
         self.assertIn("spawn boom", error)
         self.assertEqual(run.argvs(MSG), [])
 

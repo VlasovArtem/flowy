@@ -159,12 +159,55 @@ class EngineRoutingTest(Case):
         with mock.patch.object(agterm.subprocess, "Popen", side_effect=self.popen):
             ok = agterm.deliver(st, "REVISE-PLAN r1", brief_kind="request", brief_ref="r1", live={}, complete=True,
                                 run=self.run_)
-            error = agterm.revive(st, {"id": "q-1-1", "poll": True}, live={}, complete=True, run=self.run_)
+            revived = agterm.revive(st, {"id": "q-1-1", "poll": True}, live={}, complete=True, run=self.run_)
         self.assertTrue(ok)
-        self.assertEqual(error, "")
+        self.assertEqual(revived, (False, ""))
         self.assertEqual(self.runs, [])  # no session, no agtermctl
         self.assertEqual(len(self.popens), 2)
 
+    def test_revive_coordinator_feature_planning_need(self):
+        def need(**extra):
+            return {"id": "approve-plan", "poll": True, "reply": "board", "kind": "plan-review", "to": "ASK-1",
+                    "answer": "ok", **extra}
+
+        def run_orchestrator(argv, **kwargs):
+            self.runs.append(argv)
+            out = "NEW-SID\n" if pathlib.Path(argv[0]).name == "flowy-spawn" else ""
+            return subprocess.CompletedProcess(argv, 0, out, "")
+
+        def spawns():
+            return [a for a in self.runs if pathlib.Path(a[0]).name == "flowy-spawn"]
+
+        live_orch = {"ORCH-1": {"id": "ORCH-1", "status": "idle", "window": None, "foreground": ["claude"],
+                                "commandWait": False}}
+        cases = [  # name, snapshot, need, orchestrator spawned, coordinator started
+            ("asker and orchestrator gone", {}, need(), True, True),
+            ("orchestrator live", live_orch, need(), False, True),
+            ("visual-ok", {}, need(kind="visual-ok"), False, True),
+        ]
+        for name, live, n, spawned, coordinator in cases:
+            with self.subTest(name):
+                self.popens.clear()
+                self.runs.clear()
+                st = self.feature(orchestrator={"session": "ORCH-1", "pane": None},
+                                  orchestrator_since="2020-01-01T00:00:00", repo=str(self.F))
+                with mock.patch.object(agterm.subprocess, "Popen", side_effect=self.popen), \
+                        mock.patch.object(agterm, "has_agterm", return_value=True), \
+                        mock.patch.object(agterm, "_register", return_value=True), \
+                        mock.patch.object(agterm, "_write_brief", return_value=pathlib.Path("brief.md")):
+                    revived = agterm.revive(st, n, live=live, complete=True, run=run_orchestrator)
+                self.assertEqual(self.argv_words(), [["flowy", "coordinate", str(self.F)]])
+                self.assertEqual(len(spawns()), 1 if spawned else 0, self.runs)
+                self.assertEqual(revived, (spawned, ""))
+        with self.subTest("coordinator start fails"):
+            self.runs.clear()
+            st = self.feature(orchestrator=None)
+            with mock.patch.object(agterm.subprocess, "Popen", side_effect=OSError("no exec")), \
+                    mock.patch.object(agterm, "has_agterm", return_value=True):
+                started, error = agterm.revive(st, need(), live={}, complete=True, run=run_orchestrator)
+            self.assertFalse(started)
+            self.assertIn("no exec", error)
+            self.assertEqual(spawns(), [])
 
     def test_refused_request_of_the_coordinator_is_an_error_with_its_reason(self):
         refused = {"id": "r4", "status": "done", "refused": "task 1: already running", "payload": {"task": 1}}
