@@ -322,6 +322,30 @@ class CompareTest(CompareCase):
         os.environ["TZ"] = tz
         time.tzset()
 
+    def test_compare_startup_once_per_split_session(self):
+        fdir = self.feature("feat", {"1": {}})
+        # one task session split in two files: the startup counts once, from the file that has it
+        self.snap(fdir, 1, "s.implement", "implement", 1.0, "2026-12-20T10:00:00", session_id="s", startup={"tokens": 9000})
+        self.snap(fdir, 1, "s.review", "review", 1.0, "2026-12-20T10:01:00", session_id="s", subagent=True)
+        # a split session whose files carry no startup: read once from its transcript
+        self.snap(fdir, 1, "t.implement", "implement", 1.0, "2026-12-20T10:10:00", session_id="t")
+        self.snap(fdir, 1, "t.review", "review", 1.0, "2026-12-20T10:11:00", session_id="t", subagent=True)
+        usage = {"input_tokens": 100, "cache_creation_input_tokens": 900, "output_tokens": 5}
+        line = {"type": "assistant", "timestamp": "2026-12-20T10:10:01Z", "message": {"model": MODEL, "usage": usage}}
+        write(self.home, ".claude/projects/p/t.jsonl", json.dumps(line) + "\n")
+        # feature-level sessions: their subagent files are run cost, not planning
+        self.snap(fdir, None, "o", "orchestrator", 1.0, "2026-12-20T10:30:00Z", session_id="o")
+        self.snap(fdir, None, "o.implement", "implement", 3.0, "2026-12-20T10:30:00Z", session_id="o", subagent=True)
+        self.snap(fdir, None, "p.plan", "plan", 1.0, "2026-12-20T10:30:00Z", session_id="p")
+        self.snap(fdir, None, "p.orchestrator", "orchestrator", 1.0, "2026-12-20T10:30:00Z", session_id="p")
+        self.snap(fdir, None, "p.review", "review", 2.0, "2026-12-20T10:30:00Z", session_id="p", subagent=True)
+        metrics = self.collect("feat")["metrics"]
+        self.assertEqual(metrics["startup_sessions"], "2 of 2")
+        self.assertEqual(metrics["startup_tokens"]["median"], 5000)
+        share = metrics["orchestrator_share"]
+        self.assertAlmostEqual(share["planning"], 1.0 / 12.0)
+        self.assertAlmostEqual(share["run"], 7.0 / 12.0)
+
     def test_planning_split_at_first_event(self):
         self.use_timezone("Etc/GMT-3")  # local = UTC+3: the event at 13:00 local is 10:00Z
         fdir = self.feature("feat", {"1": {}}, [ev("decision", 1, ts="2026-12-20T13:00:00")])
@@ -333,6 +357,23 @@ class CompareTest(CompareCase):
         share = self.collect("feat")["metrics"]["orchestrator_share"]
         self.assertGreater(share["planning"], 0)
         self.assertAlmostEqual(share["run"], 3 * share["planning"])
+
+    def test_planning_fraction_ignores_mapped_subagent_requests(self):
+        self.use_timezone("Etc/GMT-3")
+        fdir = self.feature("feat", {"1": {}}, [ev("decision", 1, ts="2026-12-20T13:00:00")])
+        self.orchestrator_transcript("orch", ["2026-12-20T09:50:00.000Z"])
+        sub = self.home / ".claude" / "projects" / "p" / "orch" / "subagents"
+        later = [json.dumps({"timestamp": "2026-12-20T10:05:00.000Z", "requestId": f"s{i}",
+                             "message": {"id": f"sm{i}", "model": MODEL, "usage": {"output_tokens": 1000}}})
+                 for i in range(9)]
+        write(sub, "agent-1.jsonl", "\n".join(later) + "\n")
+        write(sub, "agent-1.meta.json", json.dumps({"agentType": "implementer"}))
+        self.snap(fdir, None, "orch.orchestrator", "orchestrator", 1.0, "2026-12-20T10:30:00Z", session_id="orch")
+        self.snap(fdir, None, "orch.implement", "implement", 9.0, "2026-12-20T10:30:00Z", session_id="orch",
+                  subagent=True)
+        share = self.collect("feat")["metrics"]["orchestrator_share"]
+        self.assertAlmostEqual(share["planning"], 0.1)
+        self.assertAlmostEqual(share["run"], 0.9)
 
     def test_planning_from_phase_steps(self):
         self.use_timezone("Etc/GMT-3")

@@ -265,5 +265,5 @@ On the board's feature page, `c` opens the cleanup confirmation: it runs the dry
 
 ## Limits
 - External `second_reviewer` providers (Codex, Agy, OpenAI) run as companion sessions with agterm. In the core runtime, builtin review uses its own reviewer subagents. Install revmux to get a multi-provider review without agterm.
-- In the core runtime, the headless coordinator's cost is recorded against `<task>/cost/<session_id>.json` via `FLOWY_TASK_DIR`/`FLOWY_STEP`/`FLOWY_SPAWN` (separating task cost from the orchestrator), while subagent costs roll up into the coordinator session.
+- In the core runtime, the headless coordinator's cost is recorded via `FLOWY_TASK_DIR`/`FLOWY_STEP`/`FLOWY_SPAWN` (separating task cost from the orchestrator) in `<task>/cost/<session_id>.<step>.json` files, one per step (`<session_id>.json` only when all its requests belong to one step), while a subagent of a mapped type (`implementer`, `fixer`, `pr-fixer`, `code-reviewer`, `security-reviewer`, `verifier`) gets its own step file and role row, and fix rounds on the headless path run as `fixer` (validation, review) or `pr-fixer` (PR feedback), `implementer` only when those types are not installed.
 - Keep the role boundaries anyway: only the implementer/fixer edits code, reviewers never edit, the orchestrator never fixes during validation.

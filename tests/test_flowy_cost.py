@@ -963,7 +963,7 @@ class PhaseTest(_BindCase):
                     self.assertEqual(sum(r[src] for r in mine), t[dst], (step, model, src))
                 self.assertEqual(sum(r["cache_write"] for r in mine), t["cache_write_5m"] + t["cache_write_1h"])
                 self.assertAlmostEqual(sum(r["usd"] or 0 for r in mine), t["usd"] or 0, delta=1e-4)
-        self.assertEqual(len(fcr.load_snapshots(self.a)), 4)
+        self.assertEqual(len(fcr.load_snapshots(self.a)), 5)
 
 
     def test_rows_reconcile_with_many_requests(self):
@@ -1015,6 +1015,209 @@ class PhaseTest(_BindCase):
         self.record([self.prompt(SLASH_FEATURE), self.bind(self.a, "specs"), self.req(1, 100),
                      self.bind(self.a, "plan"), self.req(2, 200)])
         self.assertEqual(self.files(), ["s1.plan.json", "s1.requests.jsonl", "s1.specs.json"])
+
+
+MAPPED = {"implementer": ("implement", "implementer"), "template-implementer": ("implement", "implementer"),
+          "fixer": ("validate-fixer", "fixer"), "pr-fixer": ("pr-fix", "fixer"),
+          "code-reviewer": ("review", "code_reviewer"), "security-reviewer": ("review", "code_reviewer"),
+          "verifier": ("review-verify", "verifier")}
+LONG_USAGE = {"input_tokens": 50000, "output_tokens": 2000, "cache_read_input_tokens": 40000,
+              "cache_creation": {"ephemeral_5m_input_tokens": 10000, "ephemeral_1h_input_tokens": 10000}}
+
+
+class SubagentStepTest(_BindCase):
+    """`record` splits the cost of mapped subagents into their own steps and roles (feature 162)."""
+
+    ENV = lambda self: {"FLOWY_TASK_DIR": str(self.a), "FLOWY_STEP": "task-coordinator"}  # noqa: E731
+
+    def subs(self):
+        """One transcript per agent type of the table, each with its own input size (a power of two)."""
+        out, n = {}, 1
+        for i, kind in enumerate(MAPPED):
+            n = 1000 * 2 ** i
+            out[f"agent-{kind}"] = ([self.req(100 + i, n)], {"agentType": kind})
+        return out
+
+    def step_file(self, step):
+        return json.loads((self.a / "cost" / f"s1.{step}.json").read_text())
+
+    def inputs(self, snap):
+        return sum(m["input"] for m in snap["models"].values())
+
+    def clear(self):
+        for f in (self.a / "cost").glob("*"):
+            f.unlink()
+
+    def test_subagent_steps_get_own_rows(self):
+        self.record([self.prompt("hi"), self.req(1, 100)], sub_records=self.subs(), env=self.ENV())
+        steps = ("task-coordinator", "implement", "validate-fixer", "pr-fix", "review", "review-verify")
+        self.assertEqual(self.files(), sorted([*(f"s1.{s}.json" for s in steps), "s1.requests.jsonl"]))
+        want = {"task-coordinator": 100, "implement": 1000 + 2000, "validate-fixer": 4000, "pr-fix": 8000,
+                "review": 16000 + 32000, "review-verify": 64000}
+        for step, tokens in want.items():
+            snap = self.step_file(step)
+            self.assertEqual((snap["step"], self.inputs(snap)), (step, tokens), step)
+        roles = {"implement": "implementer", "validate-fixer": "fixer", "pr-fix": "fixer", "review": "code_reviewer",
+                 "review-verify": "verifier"}
+        for step, role in roles.items():
+            snap = self.step_file(step)
+            self.assertEqual((snap.get("role"), snap.get("subagent")), (role, True), step)
+        parent = self.step_file("task-coordinator")
+        self.assertNotIn("role", parent)
+        self.assertNotIn("subagent", parent)
+        self.assertEqual(getattr(fc, "AGENT_STEPS", None), MAPPED)
+        sm = fc.summarize(self.a)
+        fc.render(self.a, False, sm)
+        md = (self.a / "cost.md").read_text()
+        by_step = {r["step"]: r for r in sm["by_step"]}
+        self.assertEqual({s: r["tokens"] for s, r in by_step.items()}, want)
+        for step in steps:
+            self.assertEqual(sum(1 for line in section(md, "| Step") if line.startswith(f"| {step} |")), 1, step)
+        by_role = {r["role"]: r for r in sm["by_role"]}
+        self.assertEqual(by_role["implementer"]["tokens"], 3000)
+        self.assertEqual(by_role["fixer"]["tokens"], 12000)
+        self.assertEqual(by_role["code_reviewer"]["tokens"], 48000)
+        self.assertEqual(by_role["verifier"]["tokens"], 64000)
+        for role in ("implementer", "fixer", "code_reviewer", "verifier"):
+            self.assertEqual(by_role[role]["sessions"], 1, role)
+            self.assertEqual(sum(1 for line in section(md, "| Role") if line.startswith(f"| {role} |")), 1, role)
+
+    def test_subagent_split_sums_equal_single(self):
+        def subs():
+            out = self.subs()
+            out["agent-implementer"] = ([self.req(300, 0, model="claude-haiku-5-5", usage=LONG_USAGE)],
+                                        {"agentType": "implementer"})
+            return out
+        records = [self.prompt("hi"), self.req(1, 100), self.req(2, 0, model="claude-haiku-5-5", usage=LONG_USAGE)]
+        self.record(records, sub_records=subs(), env=self.ENV())
+        split = [json.loads(p.read_text()) for p in sorted((self.a / "cost").glob("s1.*.json"))]
+        self.assertGreater(len(split), 1)
+        split_total = fc.summarize(self.a)["total"]
+        self.fresh()
+        self.clear()
+        self.record(records, sub_records={k: (v[0], None) for k, v in subs().items()}, env=self.ENV())
+        self.assertEqual(self.files(), ["s1.json", "s1.requests.jsonl"])
+        single = self.snapshot()
+        self.assertIn("long_context", single["models"]["claude-haiku-5-5"])
+        self.assertEqual(set().union(*(p["models"] for p in split)), set(single["models"]))
+        for model, want in single["models"].items():
+            got = [p["models"][model] for p in split if model in p["models"]]
+            for field in (*TOKEN_FIELDS, "messages"):
+                self.assertEqual(sum(g[field] for g in got), want[field], (model, field))
+            self.assertEqual(sum(g.get("long_context", {}).get("input", 0) for g in got),
+                             want.get("long_context", {}).get("input", 0), model)
+            self.assertAlmostEqual(sum(g["usd"] for g in got), want["usd"], delta=1e-4)
+        self.assertAlmostEqual(sum(p["usd"] for p in split), single["usd"], delta=1e-4)
+        self.assertAlmostEqual(split_total, fc.summarize(self.a)["total"], delta=1e-4)
+
+    def test_unmapped_or_bad_meta_stays_in_parent(self):
+        write(self.root, "t0/subagents/agent-bad.meta.json", '{"agentType": ')
+        write(self.root, "t0/subagents/agent-list.meta.json", '["fixer"]')
+        subs = {"agent-locator": ([self.req(10, 1)], {"agentType": "locator"}),
+                "agent-plan": ([self.req(11, 2)], {"agentType": "plan-reviewer"}),
+                "agent-old": ([self.req(12, 4)], {"agentType": "reviewer"}),
+                "agent-general": ([self.req(13, 8)], {"agentType": "general-purpose"}),
+                "agent-none": ([self.req(14, 16)], None),
+                "agent-bad": ([self.req(15, 32)], None),
+                "agent-list": ([self.req(16, 64)], None),
+                # a mapped agent whose transcript has no billable request
+                "agent-fixer": ([self.prompt("fix it")], {"agentType": "fixer"})}
+        self.record([self.prompt("hi"), self.req(1, 128)], sub_records=subs, env=self.ENV())
+        self.assertEqual(self.files(), ["s1.json", "s1.requests.jsonl"])
+        snap = self.snapshot()
+        self.assertEqual(snap["step"], "task-coordinator")
+        self.assertNotIn("subagent", snap)
+        self.assertEqual(self.tokens(), 255)
+        self.assertEqual(getattr(fc, "AGENT_STEPS", None), MAPPED)
+
+    def test_subagent_step_with_phases(self):
+        t = lambda n: f"2026-12-01T11:00:{n:02d}.000Z"  # noqa: E731
+        records = [self.prompt("hi", ts=t(0)), self.req(1, 1000, ts=t(1)), self.bind(self.a, "plan", ts=t(10)),
+                   self.req(2, 200, ts=t(11)), self.bind(self.a, "orchestrator", ts=t(20)), self.req(3, 400, ts=t(21))]
+        subs = {"agent-1": ([self.req(9, 3000, ts=t(25))], {"agentType": "implementer"}),
+                "agent-2": ([self.req(7, 700, ts=t(13))], {"agentType": "implementer"}),
+                "agent-3": ([self.req(8, 5000, ts=t(12))], {"agentType": "locator"})}
+        self.record(records, sub_records=subs)
+        self.assertEqual(self.files(), ["s1.implement.json", "s1.orchestrator.json", "s1.plan.json", "s1.requests.jsonl"])
+        plan, orch, impl = (json.loads((self.a / "cost" / f"s1.{s}.json").read_text())
+                            for s in ("plan", "orchestrator", "implement"))
+        self.assertEqual((self.inputs(plan), self.inputs(orch), self.inputs(impl)), (5200, 400, 3700))
+        self.assertEqual((impl.get("role"), impl.get("subagent")), ("implementer", True))
+        self.assertNotIn("subagent", plan)
+        self.assertEqual(plan["before_bind"]["requests"], 1)
+        for other in (orch, impl):
+            self.assertNotIn("before_bind", other)
+            self.assertNotIn("startup", other)
+        rows = [json.loads(x) for x in (self.a / "cost" / "s1.requests.jsonl").read_text().splitlines()]
+        self.assertEqual({r["input"]: r["phase"] for r in rows if r["agent"] != "main"},
+                         {3000: "implement", 700: "implement", 5000: "plan"})
+
+    def test_split_spawn_counted_once(self):
+        def run(unpriced):
+            self.clear()
+            write(self.a, ".run/sessions.jsonl", "".join(json.dumps(e) + "\n" for e in (
+                {"spawn": "c-1", "name": "coord", "step": "task-coordinator", "provider": "claude", "model": "m"},
+                {"spawn": "i-1", "name": "impl", "step": "implement", "role": "implementer", "provider": "claude",
+                 "model": "m"})))
+            bad = {"model": "gpt-9", "usd": None} if unpriced else {}
+            write(self.a, "cost/c.task-coordinator.json", mk("c", 1.0, "task-coordinator", spawn="c-1"))
+            write(self.a, "cost/c.implement.json", mk("c", bad.get("usd", 1.0), "implement", spawn="c-1",
+                                                      role="implementer", subagent=True,
+                                                      **({"model": "gpt-9"} if unpriced else {})))
+            write(self.a, "cost/c.review.json", mk("c", 1.0, "review", spawn="c-1", role="code_reviewer", subagent=True))
+            write(self.a, "cost/i.json", mk("i", 1.0, "implement", spawn="i-1", role="implementer"))
+            sm = fc.summarize(self.a)
+            fc.render(self.a, False, sm)
+            return sm, (self.a / "cost.md").read_text()
+        sm, md = run(False)
+        self.assertEqual(sm["coverage"]["claude"], {"spawned": 2, "counted": 2, "priced": 2, "unpriced": 0, "partial": 0})
+        self.assertNotIn("Untracked", md)
+        self.assertIn("| claude | 2 | 2 | 2 | 0 | 0 |", md)
+        roles = {line.split("|")[1].strip(): [c.strip() for c in line.split("|")[2:-1]] for line in section(md, "| Role")}
+        self.assertEqual(roles["implementer"][0], "1 / 1 + 1 subagent")
+        self.assertEqual(roles["code_reviewer"][0], "1")
+        self.assertEqual(roles["task-coordinator"][0], "1 / 1")
+        sm, md = run(True)
+        self.assertEqual(sm["coverage"]["claude"], {"spawned": 2, "counted": 2, "priced": 1, "unpriced": 1, "partial": 0})
+        self.assertNotIn("Untracked", md)
+
+    def test_subagent_split_rerun(self):
+        cost = self.a / "cost"
+        cost.mkdir(parents=True)
+        (cost / "s1.json").write_text(mk("s1", 9.0, "task-coordinator"))
+        records = [self.prompt("hi"), self.req(1, 100)]
+        self.record(records, sub_records=self.subs(), env=self.ENV())
+        names = self.files()
+        total = fc.summarize(self.a)["total"]
+        tokens = sum(self.inputs(json.loads(p.read_text())) for p in cost.glob("s1.*.json"))
+        self.assertNotIn("s1.json", names)
+        self.assertEqual(sorted(n for n in names if n != "s1.requests.jsonl"),
+                         sorted(f"s1.{s}.json" for s in ("task-coordinator", "implement", "validate-fixer", "pr-fix",
+                                                          "review", "review-verify")))
+        self.assertEqual(tokens, 100 + sum(1000 * 2 ** i for i in range(len(MAPPED))))
+        self.record(records, sub_records=self.subs(), env=self.ENV())
+        self.assertEqual(self.files(), names)
+        self.assertEqual(fc.summarize(self.a)["total"], total)
+        self.assertEqual(sum(self.inputs(json.loads(p.read_text())) for p in cost.glob("s1.*.json")), tokens)
+
+    def test_only_mapped_step_keeps_single_file(self):
+        self.record([self.prompt("hi")], sub_records={"agent-1": ([self.req(5, 900)], {"agentType": "implementer"})},
+                    env=self.ENV())
+        self.assertEqual(self.files(), ["s1.json", "s1.requests.jsonl"])
+        snap = self.snapshot()
+        self.assertEqual((snap["step"], snap.get("role"), snap.get("subagent")), ("implement", "implementer", True))
+        self.assertEqual(self.tokens(), 900)
+
+    def test_by_stage_has_subagent_review_cost(self):
+        task = self.root / "feat" / "tasks" / "1"
+        task.mkdir(parents=True)
+        add_finding(self.root / "feat", stage="review-r1", reviewer="r", severity="major", status="accepted")
+        self.record([self.prompt("hi"), self.req(1, 100)],
+                    sub_records={"agent-1": ([self.req(5, 1000000)], {"agentType": "code-reviewer"})},
+                    env={"FLOWY_TASK_DIR": str(task), "FLOWY_STEP": "task-coordinator"})
+        row = next(line for line in section((task / "cost.md").read_text(), "| Stage") if line.startswith("| review |"))
+        cells = [c.strip() for c in row.strip("|").split("|")]
+        self.assertEqual(cells[6], "2.00")
 
 
 class BackfillTest(_BindCase):
