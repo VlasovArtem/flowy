@@ -677,6 +677,60 @@ class ActionsTest(BoardCase):
                     self.assertEqual(screen_name(app), "FeatureScreen")
                     self.assert_note(app, "r1", "information")
 
+        with self.subTest("coordinator feature"):
+            spec = {"alpha": {"feat": {"stage": "in-progress", "tasks": PLAN_TASKS, "engine": "coordinator",
+                                       "orchestrator": {"session": "ORCH-1"}}}}
+            with workspaces(spec), requests(live=session_info("ORCH-1")) as flowy, \
+                    mock.patch.object(agterm, "start_coordinator", return_value="") as coordinator:
+                async with board.Board().run_test(size=(200, 70)) as pilot:
+                    await open_feature(pilot)
+                    app = pilot.app
+                    await tap(pilot, "a")
+                    orchestrator = radio(app, ORCHESTRATOR)
+                    self.assertTrue(orchestrator.disabled)
+                    self.assertFalse(orchestrator.value)
+                    self.assertTrue(radio(app, NEW_SESSION).value)
+                    self.assertEqual(app.screen.query_one("#send", Button).label.plain, "Send to a new session ⌃s")
+                    await fill_add(pilot)
+                    await press(pilot, "ctrl+s")
+                    flowy.deliver.assert_not_called()
+                    flowy.plan.assert_called_once()
+                    coordinator.assert_called_once()
+                    self.assertEqual(screen_name(app), "FeatureScreen")
+
+    async def test_request_dialog(self):
+        request = {"id": "r3", "kind": "add-task", "status": "open", "since": "2026-05-01T10:00:00",
+                   "payload": {"title": "Show linked", "what": "what [b]x[/b] to do", "depends_on": [2]}}
+        spec = {"alpha": {"feat": {"stage": "in-progress", "tasks": PLAN_TASKS, "requests": [request]}}}
+        with workspaces(spec), requests() as flowy:
+            async with board.Board().run_test(size=(200, 60)) as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                await highlight(pilot, "r:r3")
+                await tap(pilot, "enter")
+                self.assertEqual(screen_name(app), "RequestDialog")
+                shown = dialog_text(app)
+                for text in ("r3", "Show linked", "what [b]x[/b] to do", "#2", "not planned"):
+                    self.assertIn(text, shown)
+                button(app, "Withdraw")
+                button(app, "Start planning").press()
+                await settle(pilot)
+                self.assertEqual(screen_name(app), "FeatureScreen")
+                flowy.plan.assert_called_once()
+                self.assertEqual(flowy.plan.call_args.args[1], "r3")
+                flowy.state.assert_not_called()
+                self.assert_note(app, "r3: planning started", "information")
+                await highlight(pilot, "r:r3")
+                await tap(pilot, "enter")
+                self.assertEqual(screen_name(app), "RequestDialog")
+                button(app, "Withdraw").press()
+                await settle(pilot)
+                self.assertEqual(screen_name(app), "FeatureScreen")
+                flowy.state.assert_called_once()
+                self.assertEqual(flowy.state.call_args.args[1:3], ("request-done", "r3"))
+                flowy.plan.assert_called_once()
+                self.assert_note(app, "r3 withdrawn", "information")
+
     async def test_add_task_writer_follows_choice(self):
         with workspaces(PLAN_SPEC), requests():
             async with board.Board().run_test(size=(200, 70)) as pilot:
