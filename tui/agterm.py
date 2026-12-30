@@ -47,6 +47,16 @@ def agterm(*args: str) -> dict | None:
         return None
 
 
+def session_text(sid: str, window: str | None, pane: str | None) -> str | None:
+    """The visible screen of a session's pane as text, or None on any failure (stub: not implemented)."""
+    return None
+
+
+def session_type(sid: str, window: str | None, pane: str | None, line: str) -> bool:
+    """Type `line` into a session's pane; False on any failure (stub: not implemented)."""
+    return False
+
+
 def live_snapshot() -> tuple[dict[str, dict], bool]:
     """(session id -> {id, status, window, foreground, commandWait}, complete): complete only when every window tree was read."""
     found: dict[str, dict] = {}

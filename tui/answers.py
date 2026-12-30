@@ -54,3 +54,13 @@ def message(feature: str, nid: str, status: str | None, revived: tuple[bool, str
     if error:
         return f"{head}, nobody is waiting: orchestrator not started: {error}"
     return f"{feature}: {nid} {status}" if status else head
+
+
+def target(st: dict, need: dict, live: dict[str, dict], complete: bool) -> tuple[str, str | None, str | None] | None:
+    """(session id, window, stored pane) the nudge goes to, or None (stub: not implemented)."""
+    return None
+
+
+def nudge_record(fdir: pathlib.Path, need: dict) -> dict | None:
+    """The nudge count file of this answer time, or None (stub: not implemented)."""
+    return None
