@@ -13,6 +13,7 @@ Rules:
 - Use only the commands from the workspace, `~/git/flowy/bin/flowy ws commands`; never a similar-looking target of your own.
 - Never change a test's expectation without the coordinator's OK (`TEST-CHANGE?` in the brief).
 - Never commit, push, switch branches, stash or reset. The coordinator commits.
+- When the prompt says `TEST-ONLY` (burden of proof), write just the reproducing test, run it on the unchanged production code, change no production file, and report its original result (`FAILS` or `PASSES`).
 - Do only what the prompt lists; report anything out of scope.
 - Stop and report `BLOCKED <what and why>` when the work would contradict an accepted ADR, needs a new dependency, a migration or a stored copy the plan does not name, or the plan is wrong.
 

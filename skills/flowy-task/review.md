@@ -54,7 +54,7 @@ After the fixes of round `k-1` are committed, review only the fixes:
 No new fix commit → no further round. There are at most 3 rounds; stop when a round leaves no critical/major. One still open after the last round → the task is BLOCKED: `flowy-task-step report blocked` (coordinator.md, Messages).
 
 ## Burden of proof
-- DISPUTED critical/major: ask a fixer round to write a test reproducing the scenario. It fails → ACCEPTED (keep the test). It passes → DROPPED, noted in the PR.
+- DISPUTED critical/major: ask a `fixer` round (prompt marked `TEST-ONLY`: test only, production code unchanged, original result reported) to write a test reproducing the scenario. It fails → ACCEPTED (keep the test). It passes → DROPPED, noted in the PR.
 - Protected findings (auth bypass, cross-tenant data access, privilege escalation, data loss): `REFUTED alone` never drops them, they become DISPUTED. They are dropped only by a passing reproducing test or by a written file:line proof in review.md.
 - A disputed finding that nothing settles stays open and blocks.
 - A finding reported by both reviewers still goes to the verifier.

@@ -193,7 +193,19 @@ def _utc(ts):
     return t.timestamp()
 
 
-def _planning_fraction(home, snap, first_event):
+MAPPED_AGENTS = {"implementer", "template-implementer", "fixer", "pr-fixer", "code-reviewer",
+                 "security-reviewer", "verifier"}
+
+
+def _mapped_agent(path):
+    try:
+        meta = json.loads(path.with_suffix(".meta.json").read_text())
+        return isinstance(meta, dict) and meta.get("agentType") in MAPPED_AGENTS
+    except (OSError, ValueError):
+        return False
+
+
+def _planning_fraction(home, snap, first_event, split=False):
     """Share of an orchestrator snapshot's cost requested before the first event (epoch seconds), from its
     transcript and subagent transcripts, over the requests the snapshot recorded; None when there is no event,
     no transcript or no priced request."""
@@ -204,7 +216,8 @@ def _planning_fraction(home, snap, first_event):
     skip = (snap.get("before_bind") or {}).get("requests") or 0
     updated = _utc(snap.get("updated")) if snap.get("updated") else None
     for path in sorted(base.glob(f"*/{session_id}.jsonl")):
-        paths = [path] + sorted(path.with_suffix("").glob("subagents/*.jsonl"))
+        paths = [path] + sorted(p for p in path.with_suffix("").glob("subagents/*.jsonl")
+                                if not (split and _mapped_agent(p)))  # mapped ones have their own files
         got = flowy_cost_readers.split_cost(paths, first_event, skip=skip if isinstance(skip, int) else 0,
                                             until=None if updated is None else updated + 2)
         if got:
@@ -287,7 +300,8 @@ def collect(ws_dir, tasks, pr_size=None, bug_issues=None, home=None, cached_size
                 any_orch = True
             elif step == "orchestrator":
                 any_orch = True
-                frac = _planning_fraction(home, snap, first_ts)
+                frac = _planning_fraction(home, snap, first_ts, any(
+                    s.get("subagent") for s in by_session.get(snap.get("session_id"), [])))
                 if frac is not None:
                     orch["planning"] += usd * frac
                     orch["run"] += usd * (1 - frac)

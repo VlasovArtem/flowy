@@ -12,7 +12,7 @@ render  - render cost.md for a task dir, or a feature dir (sums all tasks).
 backfill - split old feature-level orchestrator snapshots into planning and orchestrator at the first task event.
 Never raises in hook mode: a cost failure must not break a session.
 """
-import json, os, re, sys, glob, datetime, pathlib, time
+import json, os, re, sys, glob, datetime, pathlib, time, urllib.parse
 
 BASE = pathlib.Path(__file__).resolve().parent.parent
 FIELDS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
@@ -366,6 +366,7 @@ def record():
         snap = {**base, "step": step, "models": per_model, "usd": price(per_model, pricing), **extra, **mapped(step)}
         files[sid + ".json"] = json.dumps(snap, indent=1)
     else:
+        last = {r["model"]: r["phase"] for r in rows}  # the step of a model's final part
         cum, done = {}, {}  # per model: raw cost so far and what the earlier phases were charged
         for n, step in enumerate(steps):
             pm = {}
@@ -377,7 +378,8 @@ def record():
                 p = pricing.get(model_key(m, pricing))
                 if p:
                     cum[m] = cum.get(m, 0.0) + _raw(t, p)
-                    upto = round(cum[m] / 1e6, 4)
+                    # the final part lands on the unsplit price, free of float drift in the running sum
+                    upto = round((_raw(per_model[m], p) if last[m] == step else cum[m]) / 1e6, 4)
                     t["usd"] = round(upto - done.get(m, 0.0), 4)
                     done[m] = upto
                 else:
@@ -385,7 +387,7 @@ def record():
                 total += t["usd"] or 0
             snap = {**base, "step": step, "models": pm, "usd": round(total, 4), **(extra if n == 0 else {}),
                     **mapped(step)}
-            files[f"{sid}.{step}.json"] = json.dumps(snap, indent=1)
+            files[f"{sid}.{urllib.parse.quote(step, safe='')}.json"] = json.dumps(snap, indent=1)
     lines = []
     for r in rows:
         one = {}
@@ -912,7 +914,7 @@ def _backfill_locked(fdir, path, sid, home, pricing, readers):
         if step != "planning":
             snap.pop("startup", None)
             snap.pop("before_bind", None)
-        files[f"{sid}.{step}.json"] = json.dumps(snap, indent=1)
+        files[f"{sid}.{urllib.parse.quote(step, safe='')}.json"] = json.dumps(snap, indent=1)
     reqs = out / f"{sid}.requests.jsonl"
     if reqs.is_file():
         lines, prev = [], "planning"

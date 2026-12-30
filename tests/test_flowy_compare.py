@@ -358,6 +358,23 @@ class CompareTest(CompareCase):
         self.assertGreater(share["planning"], 0)
         self.assertAlmostEqual(share["run"], 3 * share["planning"])
 
+    def test_planning_fraction_ignores_mapped_subagent_requests(self):
+        self.use_timezone("Etc/GMT-3")
+        fdir = self.feature("feat", {"1": {}}, [ev("decision", 1, ts="2026-12-20T13:00:00")])
+        self.orchestrator_transcript("orch", ["2026-12-20T09:50:00.000Z"])
+        sub = self.home / ".claude" / "projects" / "p" / "orch" / "subagents"
+        later = [json.dumps({"timestamp": "2026-12-20T10:05:00.000Z", "requestId": f"s{i}",
+                             "message": {"id": f"sm{i}", "model": MODEL, "usage": {"output_tokens": 1000}}})
+                 for i in range(9)]
+        write(sub, "agent-1.jsonl", "\n".join(later) + "\n")
+        write(sub, "agent-1.meta.json", json.dumps({"agentType": "implementer"}))
+        self.snap(fdir, None, "orch.orchestrator", "orchestrator", 1.0, "2026-12-20T10:30:00Z", session_id="orch")
+        self.snap(fdir, None, "orch.implement", "implement", 9.0, "2026-12-20T10:30:00Z", session_id="orch",
+                  subagent=True)
+        share = self.collect("feat")["metrics"]["orchestrator_share"]
+        self.assertAlmostEqual(share["planning"], 0.1)
+        self.assertAlmostEqual(share["run"], 0.9)
+
     def test_planning_from_phase_steps(self):
         self.use_timezone("Etc/GMT-3")
         fdir = self.feature("feat", {"1": {}}, [ev("decision", 1, ts="2026-12-20T13:00:00")])

@@ -205,6 +205,13 @@ class ReviewProtocolDocsTest(unittest.TestCase):
         pr_fixer = doc("skills/flowy-pr-fixer/SKILL.md")
         self.assertNotRegex(pr_fixer, r"start an `implementer` subagent")
 
+    def test_fixer_has_test_only_mode_for_burden_of_proof(self):
+        for rel in ("agents/fixer.md", "skills/flowy-validate/briefs/fixer.md", "skills/flowy-task/review.md"):
+            with self.subTest(file=rel):
+                text = doc(rel)
+                self.assertIn("TEST-ONLY", text)
+                self.assertRegex(text, r"(?is)TEST-ONLY.*(original|unchanged)")
+
     def test_ledger_command_order(self):
         text = doc("skills/flowy-task/review.md")
         self.assertIn("flowy-findings add {{FEATURE_DIR}}", text)
