@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 from tests.helpers import ROOT
-from tests.test_flowy_visual import png
+from tests.test_flowy_visual import QUARTER, marks, png
 
 PAGE = ('<!DOCTYPE html><meta charset="utf-8"><style>html,body{margin:0}'
         '#s{width:100px;height:80px;background:linear-gradient(90deg,#c33 50%,#36c 50%)}</style><div id="s"></div>\n')
@@ -30,6 +30,10 @@ design:
     broken:
       reference: {{png: ref/same.png}}
       app: exit 3; {{out}}
+    sparse:
+      reference: {{png: ref/sparse.png}}
+      app: cp ref/sparse-app.png {{out}}
+      max_score: 0.05
     page:
       size: 100x80
       reference: {{select: "#s"}}
@@ -60,6 +64,8 @@ class RunTest(unittest.TestCase):
         png(self.repo / "ref/far.png", two_colours((200, 0, 0), (0, 0, 200)))
         png(self.repo / "ref/other.png", two_colours((0, 200, 0), (250, 250, 0)))
         png(self.repo / "ref/blank.png", two_colours((200, 0, 0), (0, 0, 200)))
+        png(self.repo / "ref/sparse.png", marks())
+        png(self.repo / "ref/sparse-app.png", marks(QUARTER))
         png(self.repo / "ref/one-colour.png", two_colours((9, 9, 9), (9, 9, 9)))
 
     def run_cli(self, *args, ws="w"):
@@ -94,6 +100,11 @@ class RunTest(unittest.TestCase):
             self.assertEqual(1, res.returncode, res.stderr)
             self.assertTrue(res.stdout.startswith("far diff="), res.stdout)
 
+        with self.subTest("run sparse"):
+            res = self.run_cli("run", "sparse")
+            self.assertEqual(1, res.returncode, res.stderr)
+            self.assertEqual("sparse diff=0.250\n", res.stdout)
+
         with self.subTest("run all --json --out o"):
             res = self.run_cli("run", "all", "--json", "--out", "o")
             self.assertEqual(2, res.returncode, res.stderr)
@@ -101,7 +112,10 @@ class RunTest(unittest.TestCase):
             data = json.loads(res.stdout)
             self.assertEqual(2, data["exit"])
             by_name = {e["name"]: e for e in data["screens"]}
-            self.assertEqual(["same", "far", "blank", "broken", "page"], [e["name"] for e in data["screens"]])
+            self.assertEqual(["same", "far", "blank", "broken", "sparse", "page"], [e["name"] for e in data["screens"]])
+            self.assertEqual({"name", "score", "max_score", "side_by_side", "diff"}, set(by_name["sparse"]))
+            self.assertEqual(0.25, by_name["sparse"]["score"])
+            self.assertEqual(0.05, by_name["sparse"]["max_score"])
             self.assertEqual(0.0, by_name["same"]["score"])
             self.assertEqual(0.05, by_name["far"]["max_score"])
             self.assertGreater(by_name["far"]["score"], 0.05)

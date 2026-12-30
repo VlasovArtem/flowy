@@ -267,6 +267,10 @@ def single_colour(extrema):
     return all(lo == hi for lo, hi in extrema)
 
 
+def tile_spans(length):
+    return []
+
+
 def _has(module):
     return importlib.util.find_spec(module) is not None
 
