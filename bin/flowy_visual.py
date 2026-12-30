@@ -18,6 +18,9 @@ import sys
 from pathlib import Path
 
 TOLERANCE = 16
+TILE = 32
+SHIFT = 4
+TILE_THRESHOLD = 8
 GAP = 8
 
 
@@ -231,6 +234,9 @@ def parse_args(argv):
     cmp_.add_argument("actual")
     cmp_.add_argument("--out", required=True, help="folder for side-by-side.png and diff.png")
     cmp_.add_argument("--name", help="screen name (default: the reference file name)")
+    cmp_.add_argument("--metric", choices=("tiles", "pixels"), default="tiles",
+                      help="tiles: share of content tiles of 32 px that differ, after a shift of up to 4 px; "
+                           "pixels: share of pixels that differ by more than 16 of 255")
     cmp_.add_argument("--max", type=_max_score, default=None, help="highest passing score")
     for name, what in (("capture-html", "file"), ("capture-url", "url")):
         cap = sub.add_parser(name, help=f"capture one element of a page ({what})")
@@ -268,7 +274,11 @@ def single_colour(extrema):
 
 
 def tile_spans(length):
-    return []
+    spans = [(start, min(start + TILE, length)) for start in range(0, length, TILE)]
+    if len(spans) > 1 and spans[-1][1] - spans[-1][0] < 2 * SHIFT:
+        last = spans.pop()
+        spans[-1] = (spans[-1][0], last[1])
+    return spans
 
 
 def _has(module):
@@ -346,8 +356,59 @@ def _same_file(a, b):
         return False
 
 
-def compare_images(reference, actual, out_dir):
-    from PIL import Image, ImageChops
+def _channel_max(a, b):
+    from PIL import ImageChops
+    bands = ImageChops.difference(a, b).split()
+    return ImageChops.lighter(ImageChops.lighter(bands[0], bands[1]), bands[2])
+
+
+def _tile_score(ref, act):
+    """Share of content tiles that differ, and the boxes of the differing tiles."""
+    from PIL import ImageStat
+    w, h = ref.size
+    base = _channel_max(ref, act)
+    open_tiles, content, flat_differing = [], 0, []
+    for y0, y1 in tile_spans(h):
+        for x0, x1 in tile_spans(w):
+            box = (x0, y0, x1, y1)
+            if single_colour(ref.crop(box).getextrema()) and single_colour(act.crop(box).getextrema()):
+                if base.crop(box).getextrema()[1] <= TILE_THRESHOLD:
+                    continue
+                content += 1
+                flat_differing.append(box)
+                continue
+            content += 1
+            open_tiles.append(box)
+    offsets = sorted(((dx, dy) for dx in range(-SHIFT, SHIFT + 1) for dy in range(-SHIFT, SHIFT + 1)),
+                     key=lambda o: (abs(o[0]) + abs(o[1]), o))
+    for dx, dy in offsets:
+        if not open_tiles:
+            break
+        if (dx, dy) == (0, 0):
+            diff = base
+        else:
+            shifted = ref.copy()
+            shifted.paste(act, (-dx, -dy))
+            diff = _channel_max(ref, shifted)
+        ox0, ox1 = max(0, -dx), min(w, w - dx)
+        oy0, oy1 = max(0, -dy), min(h, h - dy)
+        still = []
+        for box in open_tiles:
+            x0, y0 = max(box[0], ox0), max(box[1], oy0)
+            x1, y1 = min(box[2], ox1), min(box[3], oy1)
+            if x1 <= x0 or y1 <= y0:
+                still.append(box)
+                continue
+            total = ImageStat.Stat(diff.crop(box)).sum[0]
+            if total / ((x1 - x0) * (y1 - y0)) > TILE_THRESHOLD:
+                still.append(box)
+        open_tiles = still
+    boxes = flat_differing + open_tiles
+    return (len(boxes) / content if content else 0.0), boxes
+
+
+def compare_images(reference, actual, out_dir, metric="tiles"):
+    from PIL import Image
     ref = load_image(reference)
     act = load_image(actual)
     for path, img in ((reference, ref), (actual, act)):
@@ -361,14 +422,18 @@ def compare_images(reference, actual, out_dir):
         raise VisualError(f"sizes differ: {reference} is {ref.size[0]}x{ref.size[1]}, "
                           f"{actual} is {act.size[0]}x{act.size[1]}")
     w, h = ref.size
-    bands = ImageChops.difference(ref, act).split()
-    mask = ImageChops.lighter(ImageChops.lighter(bands[0], bands[1]), bands[2])
-    mask = mask.point(lambda v: 255 if v > TOLERANCE else 0)
-    score = mask.histogram()[255] / (w * h)
-
     white = Image.new("RGB", (w, h), (255, 255, 255))
     diff = Image.blend(ref.convert("L").convert("RGB"), white, 0.5)
-    diff.paste((255, 0, 0), mask=mask)
+    if metric == "pixels":
+        mask = _channel_max(ref, act).point(lambda v: 255 if v > TOLERANCE else 0)
+        score = mask.histogram()[255] / (w * h)
+        diff.paste((255, 0, 0), mask=mask)
+    else:
+        score, boxes = _tile_score(ref, act)
+        from PIL import ImageDraw
+        draw = ImageDraw.Draw(diff)
+        for x0, y0, x1, y1 in boxes:
+            draw.rectangle([x0, y0, x1 - 1, y1 - 1], outline=(255, 0, 0), width=2)
     side = Image.new("RGB", (2 * w + GAP, h), (255, 255, 255))
     side.paste(ref, (0, 0))
     side.paste(act, (w + GAP, 0))
@@ -625,7 +690,7 @@ def main(argv, script=__file__):
         if args.cmd == "run":
             return run_command(args, argv, script)
         ensure_modules(("PIL",), argv, script)
-        score = compare_images(args.reference, args.actual, args.out)
+        score = compare_images(args.reference, args.actual, args.out, args.metric)
     except VisualError as err:
         print(f"flowy-visual: {err}", file=sys.stderr)
         return 2

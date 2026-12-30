@@ -526,6 +526,8 @@ design:
 
 `flowy-visual run <screen>|all [--out dir] [--json]` captures both images for each screen, checks that they have the same size and prints `<screen> diff=<score>`. Exit 0 when every score is at or below `max_score` (or none is set), 1 when one is above it, 2 when a capture fails, a screen is unknown or there is no `design` section. With `all`, a failing screen does not stop the others. `--out` puts the images under `<dir>/<screen>/`; `--json` prints the entries instead of the lines. Run `flowy-visual setup` once for Pillow, Playwright and Chromium.
 
+The score is the share of content tiles that differ. Both images are cut into tiles of 32 px (a last strip under 8 px joins the tile before it). A tile that is one colour on both sides is not content when the colours differ by at most 8 of 255; otherwise it is a content tile. A content tile differs when its mean difference stays above 8 after the app image is shifted by up to 4 px in x and y; pixels the shift moves out of the image are ignored. Tiles that differ get a red outline in `diff.png`, drawn on the greyed reference. The number is higher than a pixel share, so choose `max_score` from a first `run`. `flowy-visual compare --metric pixels` gives the old score, the share of pixels that differ by more than 16.
+
 See [writing references](design.md).
 
 ## Commit subject (`bin/flowy-commit-msg`)

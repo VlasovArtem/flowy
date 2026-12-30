@@ -3,7 +3,7 @@
 Status: Accepted
 Date: 2026-12-28
 Feature: 752_design-track
-Supersedes: - | Superseded by: -
+Supersedes: - | Superseded by: 0067 (in part: point 3)
 
 ## Context
 `flowy-visual` must render an HTML mockup, capture one element, and compare two PNGs with a score that is the same on every run. flowy's only third-party package is `textual`, in the board's `.venv`. Most workspaces have no UI and must not pay for a browser.

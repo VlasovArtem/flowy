@@ -514,6 +514,7 @@ class CompareTest(unittest.TestCase):
             self.assertEqual(png_size(self.dir / "same" / "diff.png"), (256, 256))
             self.assertFalse(any(px == red for row in img for px in row))
         with self.subTest("pixels"):
+            ref, act = self.pair(marks(), marks(QUARTER))
             done = self.run_compare(ref, act, "--metric", "pixels", out="p")
             self.assertEqual(done.returncode, 0, done.stderr)
             img = read_png(self.dir / "p" / "diff.png")
