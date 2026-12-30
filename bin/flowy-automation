@@ -14,6 +14,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # python3 -I does not add it
+from flowy_launch import script_argv  # noqa: E402
+
 FLOWY_HOME = pathlib.Path(__file__).resolve().parent.parent
 DURATION_RE = re.compile(r"[1-9][0-9]*[mh]")
 DEFAULTS = {"enabled": False, "label": None, "max_concurrent": 1, "start_timeout": "30m", "interval": None}
@@ -394,7 +397,7 @@ def launch_run(n, ws_dir, repo_path):
     env["FLOWY_TASK_DIR"] = str(run_dir)
     env["FLOWY_AUTOMATION_RUN"] = str(run_dir)
     proc = subprocess.Popen(
-        [find_spawn(), "--headless", "--cwd", str(repo_path), "--name", f"gh-{n}", "--role", "coordinator",
+        [*script_argv(find_spawn()), "--headless", "--cwd", str(repo_path), "--name", f"gh-{n}", "--role", "coordinator",
          "--step", "orchestrator", "--profile", "coordinator", "--brief", str(brief)],
         cwd=str(repo_path), env=env, start_new_session=True,
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

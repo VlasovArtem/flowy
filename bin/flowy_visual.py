@@ -17,6 +17,8 @@ import tempfile
 import sys
 from pathlib import Path
 
+from flowy_launch import script_argv
+
 TOLERANCE = 16
 TILE = 32
 SHIFT = 4
@@ -515,7 +517,7 @@ def run_screens(names, section, one):
 
 def _workspace_dir(script):
     try:
-        proc = subprocess.run([str(Path(script).resolve().parent / "flowy"), "ws", "dir"],
+        proc = subprocess.run([*script_argv(Path(script).resolve().parent / "flowy"), "ws", "dir"],
                               capture_output=True, text=True)
     except OSError as err:
         raise VisualError(f"cannot find the workspace: {err}")

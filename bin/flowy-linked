@@ -20,6 +20,7 @@ if _BIN_DIR not in sys.path:
     sys.path.insert(0, _BIN_DIR)
 
 import flowy_links  # noqa: E402
+from flowy_launch import script_argv  # noqa: E402
 
 
 class CliError(Exception):
@@ -46,7 +47,7 @@ def resolve_ws_dir(ws_arg: str | None) -> Path:
 
     flowy_bin = Path(_BIN_DIR) / "flowy"
     proc = subprocess.run(
-        [str(flowy_bin), "ws", "dir"],
+        [*script_argv(flowy_bin), "ws", "dir"],
         capture_output=True,
         text=True,
     )

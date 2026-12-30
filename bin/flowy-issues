@@ -11,6 +11,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from flowy_github import GitHubError, flowy_ws_get, run_gh as workspace_gh  # noqa: E402
+from flowy_launch import script_argv  # noqa: E402
 
 REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 ISSUE_URL_RE = re.compile(r"/issues/(\d+)\b")
@@ -198,7 +199,7 @@ def parse_issue_number(stdout):
 
 
 def flowy_state(fdir, *args):
-    r = subprocess.run([str(FLOWY_STATE), str(fdir), *args], capture_output=True, text=True)
+    r = subprocess.run([*script_argv(FLOWY_STATE), str(fdir), *args], capture_output=True, text=True)
     if r.returncode != 0:
         die(f"flowy-state failed: {r.stderr.strip() or r.stdout.strip()}")
 

@@ -13,6 +13,7 @@ import argparse, ast, hashlib, json, os, pathlib, re, shutil, subprocess, sys, t
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import flowy_design, flowy_events, flowy_flow, flowy_evidence, flowy_github, flowy_red, flowy_schedule_inputs, flowy_scope, flowy_tick_report  # noqa: E401,E402
+from flowy_launch import script_argv
 
 KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "ci", "signoff", "final")
 NO_CHECKS_LIMIT = 600
@@ -232,7 +233,7 @@ class Step:
         return pathlib.Path(path)
 
     def task_step(self, cmd, *args, cwd=None):
-        return run([HERE / "flowy-task-step", cmd, "--task-dir", self.task_dir, *args], cwd or self.task_dir)
+        return run([*script_argv(HERE / "flowy-task-step"), cmd, "--task-dir", self.task_dir, *args], cwd or self.task_dir)
 
     def in_worktree(self, cmd, *args):
         return self.task_step(cmd, "--repo", self.worktree, *args, cwd=self.worktree)
@@ -484,7 +485,7 @@ class Step:
 
     def flowy_run(self, check, *packages, empty_fails=False):
         """(passed, output) of one flowy-run check in the worktree; empty_fails: a crash with no output is a failure."""
-        r = run([HERE / "flowy-run", check, *packages], self.worktree)
+        r = run([*script_argv(HERE / "flowy-run"), check, *packages], self.worktree)
         if empty_fails and r.returncode and not r.stdout.strip():
             return False, ""
         if r.returncode == 0 and r.stdout.startswith("PASS:"):
@@ -688,7 +689,7 @@ class Step:
         return "shipped", {"pr": int(m[1])}
 
     def gh(self, *args):
-        return run([HERE / "flowy", "gh", "--task-dir", self.task_dir, *args], self.worktree)
+        return run([*script_argv(HERE / "flowy"), "gh", "--task-dir", self.task_dir, *args], self.worktree)
 
     def ci(self):
         pr = str(self.flow.get("pr") or self.task.get("pr") or "")
@@ -964,7 +965,7 @@ class Step:
 
         rows, errors, failed = [], [], False
         for name in screens:
-            r = run([HERE / "flowy-visual", "run", name, "--json", "--out", out], self.worktree)
+            r = run([*script_argv(HERE / "flowy-visual"), "run", name, "--json", "--out", out], self.worktree)
             report = None
             if r.returncode in (0, 1):
                 try:

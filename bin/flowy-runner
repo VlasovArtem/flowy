@@ -19,7 +19,7 @@ run() {
     local chk=${words[1]}
     args=(${words[2,-1]})
     [[ -n $override && ( $chk == unit || $chk == integration ) ]] && args=(${=override})
-    out+=$(~/git/flowy/bin/flowy-run $chk "${args[@]}")$'\n'; rc=$?
+    out+=$(zsh ~/git/flowy/bin/flowy-run $chk "${args[@]}")$'\n'; rc=$?
     (( rc )) && break
   done
   print -r -- "[$name]"$'\n'"$out" | agtermctl msg send --stdin --to "$fixer" >/dev/null

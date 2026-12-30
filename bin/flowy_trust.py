@@ -12,6 +12,7 @@ import tempfile
 from collections import namedtuple
 
 import flowy_github
+from flowy_launch import script_argv
 
 Settings = namedtuple("Settings", "mode network trusted")
 Place = namedtuple("Place", "workspace ws_dir feature task trust_dir")
@@ -254,7 +255,7 @@ def session_fields(workspace=None):
     if workspace:
         env["FLOWY_WS"] = workspace
     try:
-        res = subprocess.run([str(flowy_github.HOME / "bin" / "flowy"), "runtime"], env=env, capture_output=True,
+        res = subprocess.run([*script_argv(flowy_github.HOME / "bin" / "flowy"), "runtime"], env=env, capture_output=True,
                              text=True, stdin=subprocess.DEVNULL, timeout=30)
         if res.returncode == 0 and re.fullmatch(r"[a-z]+", res.stdout.strip()):
             runtime = res.stdout.strip()

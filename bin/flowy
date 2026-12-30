@@ -73,7 +73,7 @@ case ${1:-} in
   gh) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_github.py" "$@" ;;
   list)
     for y in "$WSROOT"/*/flowy.yaml; do [ -f "$y" ] && printf '%-20s %s\n' "$(basename "$(dirname "$y")")" "$(yq -r .repo "$y")"; done ;;
-  board) shift; exec "$FLOWY_HOME/tui/board" "$@" ;;
+  board) shift; exec bash "$FLOWY_HOME/tui/board" "$@" ;;
   panel) shift; exec python3 -I "$FLOWY_HOME/tui/board_panel.py" "$@" ;;
   init) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" init "$@" ;;
   workspace)
@@ -108,13 +108,13 @@ case ${1:-} in
       auto) [ $has_agterm = yes ] && echo agterm || echo harness ;;
       *) die "invalid runtime '$want' (auto | agterm | harness)" ;;
     esac ;;
-  report) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-findings" report "$("$0" ws features)" "$@" ;;
+  report) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-findings" report "$(bash "$0" ws features)" "$@" ;;
   doc-review)
     ad=""
     for d in ${FLOWY_ANNOTATE:+"$FLOWY_ANNOTATE"} "$HOME/.claude/skills/annotate-document" "$HOME/.claude/skills/webrev"; do
       [ -x "$d/scripts/webrev.py" ] && { ad=$d; break; }
     done
-    if [ -n "$ad" ] && [ "$("$0" runtime 2>/dev/null)" = agterm ]; then echo "annotate-document $ad"; else echo claude; fi ;;
+    if [ -n "$ad" ] && [ "$(bash "$0" runtime 2>/dev/null)" = agterm ]; then echo "annotate-document $ad"; else echo claude; fi ;;
   version) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_version.py" version "$@" ;;
   upgrade-notes) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_version.py" upgrade-notes "$@" ;;
   config) shift; ws=$( (find_ws) 2>/dev/null) || ws=""; FLOWY_CONFIG_WS=$ws exec python3 -I "$FLOWY_HOME/bin/flowy_config.py" "$@" ;;

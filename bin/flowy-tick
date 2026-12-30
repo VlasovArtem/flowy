@@ -49,6 +49,7 @@ sys.path.insert(0, str(BIN))  # python3 -I does not add it
 import flowy_design, flowy_scope, flowy_events, flowy_evidence, flowy_schedule, flowy_schedule_inputs, flowy_tick_report, flowy_tick_spec  # noqa: E402
 from flowy_actions import ActionError, read_task_session, restart_view, tree_sessions, action_dir, alive, action_folders, launcher_alive, start_time, state_lock, write_atomic  # noqa: E402
 from flowy_events import one_line  # noqa: E402
+from flowy_launch import script_argv  # noqa: E402
 
 CHILDREN = []  # the runners this process started
 MAX_LAUNCHES = 3  # runners started for an action that none of them claimed
@@ -94,7 +95,7 @@ def load_action():
 
 
 def find_feature(name):
-    r = subprocess.run([str(BIN / "flowy"), "ws", "features"], capture_output=True, text=True)
+    r = subprocess.run([*script_argv(BIN / "flowy"), "ws", "features"], capture_output=True, text=True)
     if r.returncode or not r.stdout.strip():
         raise TickError(f"no workspace: {r.stderr.strip()}", 2)
     features = pathlib.Path(r.stdout.strip()).resolve()
@@ -121,7 +122,7 @@ def read_state(fdir):
 def state(fdir, *args, env=None):
     """`flowy-state`, again while the state lock is busy: no other trigger may follow this one."""
     for delay in (*BUSY_DELAYS, None):
-        r = subprocess.run([str(BIN / "flowy-state"), str(fdir), *args], capture_output=True, text=True, env=env)
+        r = subprocess.run([*script_argv(BIN / "flowy-state"), str(fdir), *args], capture_output=True, text=True, env=env)
         r.stderr = flowy_schedule_inputs.forward_warning(r.stderr)  # the deprecation line once, not in the errors
         if delay is None or r.returncode != 2 or "lock busy" not in r.stderr:
             return r
@@ -212,7 +213,7 @@ def runner_alive(marker):
 @functools.cache
 def agterm_runtime():
     """(`flowy runtime` prints agterm, why it failed or None); asked once per process, an error means harness."""
-    r = subprocess.run([str(BIN / "flowy"), "runtime"], capture_output=True, text=True)
+    r = subprocess.run([*script_argv(BIN / "flowy"), "runtime"], capture_output=True, text=True)
     if r.returncode:
         return False, one_line(r.stderr) or f"exit {r.returncode}"
     return r.stdout.strip() == "agterm", None
@@ -274,7 +275,7 @@ def launch(fdir, n):
 
 def recover_actions(fdir, n):
     """`flowy-action recover` of the task; True when it succeeded."""
-    r = subprocess.run([str(BIN / "flowy-action"), "recover", str(fdir), n], capture_output=True, text=True)
+    r = subprocess.run([*script_argv(BIN / "flowy-action"), "recover", str(fdir), n], capture_output=True, text=True)
     if r.returncode:
         print(f"flowy-tick: task {n}: recover: {(r.stdout + r.stderr).strip()}", file=sys.stderr)
     return not r.returncode
@@ -507,7 +508,7 @@ def sync_feature(fdir, timeout=SYNC_TIMEOUT):
         feature_log(fdir, "sync: no time left")
         return
     try:
-        r = subprocess.run([str(BIN / "flowy-state"), str(fdir), "sync"], capture_output=True, text=True,
+        r = subprocess.run([*script_argv(BIN / "flowy-state"), str(fdir), "sync"], capture_output=True, text=True,
                            timeout=timeout)
     except subprocess.TimeoutExpired:
         feature_log(fdir, f"sync: timed out after {timeout:g} s")
@@ -575,7 +576,7 @@ def raise_need(fdir, item):
 
 def close_dependent(fdir, n):
     """`flowy-state close --task n` with the hash of its dry run (outward: PR and issue); the problem or None."""
-    base = [str(BIN / "flowy-state"), str(fdir), "close", "--task", str(n)]
+    base = [*script_argv(BIN / "flowy-state"), str(fdir), "close", "--task", str(n)]
     try:
         dry = subprocess.run([*base, "--dry-run"], capture_output=True, text=True, timeout=CLOSE_TIMEOUT)
         lines = dry.stdout.splitlines()
@@ -756,7 +757,7 @@ def tick(fdir, failed=None, sync=False, sync_timeout=SYNC_TIMEOUT):
 def run_action(fdir, n, action_id):
     hook("run")
     spec = fdir / "tasks" / n / ".run" / "specs" / f"{action_id}.json"
-    r = subprocess.run([str(BIN / "flowy-action"), "run", str(fdir), n, action_id, "--spec", str(spec)],
+    r = subprocess.run([*script_argv(BIN / "flowy-action"), "run", str(fdir), n, action_id, "--spec", str(spec)],
                        stderr=subprocess.PIPE, text=True)
     sys.stderr.write(r.stderr)
     # the pass below runs in this process: neither it nor the lock holder may count this runner as at work.

@@ -11,6 +11,8 @@ Exit: 0 ok, 2 error (one ERROR line on stderr)."""
 import argparse, datetime, json, os, pathlib, re, subprocess, sys
 
 FL = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(FL / "bin"))
+from flowy_launch import script_argv  # noqa: E402
 MISSES = ".misses.jsonl"
 
 
@@ -23,7 +25,7 @@ def fail(msg):
 
 
 def ws(key):
-    r = subprocess.run([str(FL / "bin/flowy"), "ws", key], capture_output=True, text=True)
+    r = subprocess.run([*script_argv(FL / "bin/flowy"), "ws", key], capture_output=True, text=True)
     return r.stdout.strip() if r.returncode == 0 else ""
 
 

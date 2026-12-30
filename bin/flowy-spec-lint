@@ -22,6 +22,7 @@ import argparse, datetime, json, os, pathlib, re, subprocess, sys
 FL = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(FL / "bin"))
 import flowy_scope  # noqa: E402
+from flowy_launch import script_argv  # noqa: E402
 KINDS = ("vague", "missing", "conflict")
 MAX = 10
 RUNNERS = ("claude", "codex", "agy")
@@ -82,7 +83,7 @@ def design_section_on(path):
 
 
 def ws(key):
-    r = subprocess.run([str(FL / "bin/flowy"), "ws", key], capture_output=True, text=True)
+    r = subprocess.run([*script_argv(FL / "bin/flowy"), "ws", key], capture_output=True, text=True)
     return r.stdout.strip() if r.returncode == 0 else ""
 
 

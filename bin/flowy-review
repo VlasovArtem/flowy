@@ -42,6 +42,8 @@ import subprocess
 import sys
 
 FL = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(FL / "bin"))
+from flowy_launch import script_argv  # noqa: E402
 
 DEFAULT_PROFILES = {
     "fast": "focused",
@@ -73,7 +75,7 @@ def run_capture(*cmd, cwd=None):
 
 def load_review_config(cwd=None):
     """Read the `review` block from the active workspace's flowy.yaml, or {}."""
-    rc, ws_dir, _ = run_capture(str(FL / "bin" / "flowy"), "ws", "dir", cwd=cwd)
+    rc, ws_dir, _ = run_capture(*script_argv(FL / "bin" / "flowy"), "ws", "dir", cwd=cwd)
     if rc != 0 or not ws_dir:
         return {}
     yaml_path = pathlib.Path(ws_dir) / "flowy.yaml"
@@ -90,7 +92,7 @@ def load_review_config(cwd=None):
 
 
 def load_git_base(cwd=None):
-    rc, base, _ = run_capture(str(FL / "bin" / "flowy"), "ws", "git.base", cwd=cwd)
+    rc, base, _ = run_capture(*script_argv(FL / "bin" / "flowy"), "ws", "git.base", cwd=cwd)
     return base if rc == 0 and base else "main"
 
 
@@ -167,7 +169,7 @@ def agent_profile(level, cfg, env, followup=False):
 
 
 def workspace_accounts_cfg(cwd=None):
-    rc, ws_dir, _ = run_capture(str(FL / "bin" / "flowy"), "ws", "dir", cwd=cwd)
+    rc, ws_dir, _ = run_capture(*script_argv(FL / "bin" / "flowy"), "ws", "dir", cwd=cwd)
     if rc != 0 or not ws_dir:
         return {}
     rc, out, _ = run_capture("yq", "-o=json", ".agent_accounts // {}", str(pathlib.Path(ws_dir) / "flowy.yaml"))

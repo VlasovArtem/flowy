@@ -100,6 +100,7 @@ import flowy_evidence, flowy_red, flowy_scope  # noqa: E401,E402
 import flowy_github  # noqa: E402
 import flowy_tick_report  # noqa: E402
 from flowy_github import GitHubError, run_gh  # noqa: E402
+from flowy_launch import script_argv  # noqa: E402
 
 
 def die(msg, code=2):
@@ -149,7 +150,7 @@ def resolve_context(task_dir, feature_dir_override=None, repo_override=None):
 
 
 def call_flowy_state(feature_dir, *args):
-    r = subprocess.run([str(HERE / "flowy-state"), str(feature_dir), *args], capture_output=True, text=True)
+    r = subprocess.run([*script_argv(HERE / "flowy-state"), str(feature_dir), *args], capture_output=True, text=True)
     return r.returncode, r.stdout, r.stderr
 
 
@@ -592,7 +593,7 @@ def cmd_report(ctx, a):
     if headless:
         write_run_files(ctx, a.type, data, pr)
     else:
-        code, _, err = run([str(HERE / "flowy-msg"), "send", a.orch, f"EVENT {event_id}"], None)
+        code, _, err = run([*script_argv(HERE / "flowy-msg"), "send", a.orch, f"EVENT {event_id}"], None)
         if code:
             print(f"flowy-task-step: warning: could not notify {a.orch}: {short_err(err)}", file=sys.stderr)
     print(f"REPORTED {event_id}")
@@ -751,7 +752,7 @@ def generate_worktree(ctx, ws_dir, path):
         blocked(ctx, "WORKTREE", why, detail, "")
 
     for name in filter(None, out.splitlines()):
-        r = subprocess.run([str(HERE / "flowy-run"), name], cwd=path, env=env, capture_output=True, text=True)
+        r = subprocess.run([*script_argv(HERE / "flowy-run"), name], cwd=path, env=env, capture_output=True, text=True)
         if r.returncode:
             sys.stderr.write(r.stdout + r.stderr)
             remove(f"generate step {name} failed")
@@ -1301,7 +1302,7 @@ def commit_scope(ctx, top, scope, to_add, old, message):
     if not staged:
         return staged
     ctype, scope_name, ticket, summary = message
-    code, out, err = run([str(HERE / "flowy-commit-msg"), f"--type={ctype}", f"--scope={scope_name}",
+    code, out, err = run([*script_argv(HERE / "flowy-commit-msg"), f"--type={ctype}", f"--scope={scope_name}",
                           f"--ticket={ticket}", f"--summary={summary}"], top)
     if code:
         blocked(ctx, "COMMIT", "commit message", "flowy-commit-msg failed", err)

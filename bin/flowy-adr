@@ -19,6 +19,8 @@ import subprocess
 import sys
 
 FL = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(FL / "bin"))
+from flowy_launch import script_argv  # noqa: E402
 CANDIDATES = ("docs/adr", "docs/adrs", "docs/decisions", "docs/architecture/decisions",
               "doc/adr", "adr", "documentation/adr")
 ACCEPTED = {"accepted", "approved", "unknown"}
@@ -37,7 +39,7 @@ def repo_root():
 
 
 def adr_dir(root):
-    configured = sh(str(FL / "bin" / "flowy"), "ws", "adr.dir")
+    configured = sh(*script_argv(FL / "bin" / "flowy"), "ws", "adr.dir")
     for rel in ([configured] if configured else []) + list(CANDIDATES):
         if (root / rel).is_dir():
             return rel

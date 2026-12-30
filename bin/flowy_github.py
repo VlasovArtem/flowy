@@ -17,6 +17,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # python3 -I does not add it
+from flowy_launch import script_argv  # noqa: E402
+
 
 class TokenError(Exception):
     """Raised when the workspace lookup or github.token_cmd fails, times out or prints nothing."""
@@ -30,7 +33,7 @@ def run_flowy_ws(ws_name, key, timeout=None):
     """The finished `flowy ws <key>` process with FLOWY_WS=<ws_name>."""
     env = dict(os.environ)
     env["FLOWY_WS"] = ws_name
-    return subprocess.run([find_flowy_bin(), "ws", key], capture_output=True, text=True, env=env, timeout=timeout)
+    return subprocess.run([*script_argv(find_flowy_bin()), "ws", key], capture_output=True, text=True, env=env, timeout=timeout)
 
 
 def flowy_ws_get(ws_name, key):
