@@ -307,7 +307,7 @@ class InboxScreen(BoardScreen):
             problem = "tick not started"
         else:
             live, complete = agterm.live_snapshot()
-            error = agterm.revive(st, {**need, "answer": stored}, live=live, complete=complete)
+            _, error = agterm.revive(st, {**need, "answer": stored}, live=live, complete=complete)
             problem = "orchestrator not started"
         if error:
             self._say(f"{st['feature']}: {nid} recorded, {problem}: {error}", "error")

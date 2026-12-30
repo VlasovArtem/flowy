@@ -655,33 +655,33 @@ def deliver(st: dict, text: str, *, need_id: str | None = None, to: str | None =
     return not error
 
 
-def revive(st: dict, need: dict, *, live: dict[str, dict], complete: bool, run=subprocess.run) -> str:
+def revive(st: dict, need: dict, *, live: dict[str, dict], complete: bool, run=subprocess.run) -> tuple[bool, str]:
     """Start an orchestrator for a polled answer when its asker and the recorded orchestrator are both gone.
 
-    "" when nothing was needed or the orchestrator was started, else why not. It never sends a message and never
-    marks the answer: a polled asker reads it from the state."""
+    (started, error): whether an orchestrator was started, and why not when it failed. It never sends a message
+    and never marks the answer: a polled asker reads it from the state."""
     nid = str(need.get("id") or "")
     if coordinator_feature(st):  # no orchestrator to start: the coordinator handles the answer
-        return start_coordinator(st)
+        return False, start_coordinator(st) or "not implemented"  # stub: task 2 returns (False, "") here
     if not need.get("poll") or nid.startswith(("tq-", "dep-")) or nid == "budget":
-        return ""
+        return False, ""
     fdir = pathlib.Path(st["_dir"])
     with _locks.setdefault(str(fdir), threading.Lock()):
         st = _fresh(st, run)
         to = need.get("to")
         orch = st.get("orchestrator") or {}
         if to and _target(to, live, complete) is not None:
-            return ""
+            return False, ""
         if tries_orchestrator(st, live, complete):
-            return ""
+            return False, ""
         try:
             brief = _write_brief(st, need["answer"], "answer", nid)
         except (OSError, ValueError, KeyError) as e:
-            return str(e)
+            return False, str(e)
         replaced = _disk_record(fdir)  # before the spawn: the new session may record itself
         sid, error = spawn_orchestrator(st["_ws"], st, brief, run=run)
         if sid is None:
-            return error
+            return False, error
         if not _register(fdir, sid, run):
             _spawned[str(fdir)] = (sid, datetime.datetime.now().isoformat(timespec="seconds"), replaced)
-    return ""
+    return False, ""

@@ -292,6 +292,20 @@ class PollTest(BoardCase):
             self.assertTrue(sent)
             self.assertEqual(run.argvs(MSG) + run.argvs(SPAWN), [])
 
+    async def test_answer_nobody_waiting_shown(self):
+        # a plan review needs agterm to be answered, so a free-text planning need stands in for approve-plan
+        with feature(polled("q1", "keep?", to=screens.ADDR)) as fdir, processes() as seen, \
+                mock.patch.object(agterm, "has_agterm", return_value=False):
+            async with board.Board().run_test(size=SIZE) as pilot:
+                await screens.open_inbox(pilot)
+                await self.send(pilot, "q1", "Soft")
+                self.assertEqual(stored(fdir)["answer"], "Soft")
+                self.assert_note(pilot.app, "feat: q1 recorded, nobody is waiting: type `continue` in the session "
+                                            "or run /flowy-feature feat")
+                row = "\n".join(screens.row_lines(pilot.app, "n:feat:q1"))
+                self.assertIn("nobody is waiting", row)
+                self.assertEqual(seen, [], "no orchestrator spawned")
+
     async def test_asker_not_live_shown(self):
         live = {"ASKER-1": deliver_tests.session("ASKER-1")}
         exited = {"ASKER-1": deliver_tests.session("ASKER-1", exited=True)}
