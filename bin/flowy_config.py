@@ -94,6 +94,16 @@ def feature_workspace(fdir) -> tuple:
     return target.name, target
 
 
+def workspaces() -> dict:
+    """Not implemented yet: the registry, name -> dir, of every usable workspace."""
+    return {}
+
+
+def workspace_dir(name: str) -> Path:
+    """Not implemented yet: the dir of workspace `name`; ConfigError when it is unknown, broken or duplicated."""
+    raise ConfigError(f"not implemented: workspace_dir({name!r})")
+
+
 def workspace_names() -> list[str]:
     try:
         return sorted(p.parent.name for p in WSROOT.glob("*/flowy.yaml"))

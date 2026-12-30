@@ -486,6 +486,20 @@ class TickTest(Fixture, unittest.TestCase):
         seen = set((self.t / "ws.log").read_text().split())
         self.assertEqual(seen, {"ws"})
 
+    def test_tick_starts_task_in_renamed_workspace(self):
+        real = self.t / "a"  # a folder whose name differs from `name:`; registered as workspaces/ws
+        link = self.fh / "workspaces" / "ws"
+        os.rename(self.ws_dir, real)
+        with open(real / "flowy.yaml", "a", encoding="utf-8") as handle:
+            handle.write("\nname: b\n")
+        link.symlink_to(real)
+        self.ws_dir, self.feature, self.task = link, link / "features" / "demo", link / "features" / "demo" / "tasks" / "3"
+        self.behave(branch=["wait"])
+        self.tick()
+        self.until(lambda: self.agents() == ["branch"], "the branch agent")
+        seen = set((self.t / "ws.log").read_text().split())
+        self.assertEqual(seen, {"b"})
+
     def test_runner_killed_before_claim(self):
         self.hold("run")
         self.tick(process=True)

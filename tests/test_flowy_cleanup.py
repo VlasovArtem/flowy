@@ -865,13 +865,16 @@ class WorktreeTest(ExecuteCase):
         (ahead / "more").write_text("more\n")
         self.git("add", "-A", cwd=ahead)
         self.git("commit", "-q", "-m", "after the merge", cwd=ahead)
+        old_name = self.wt_task(6, path=self.ws.parent / ".worktrees" / "old-F-6")  # `*-<feature>-<n>`, listed, on the branch
         deps = self.deps()
         planned = self.plan(deps=deps)
         self.assert_task(planned, 1, "delete")
+        self.assert_task(planned, 6, "delete")
         for n in (2, 3, 4, 5):
             self.assert_task(planned, n, "blocked")
         self.run_plan(planned, deps)
         self.assertFalse(self.worktree_path(1).exists())
+        self.assertFalse(old_name.exists())
         self.assertNotIn("feature/F/1", self.heads())
         for n, path in enumerate((dirty, wrong, detached, ahead), 2):
             self.assertTrue(path.is_dir(), path)
