@@ -1788,6 +1788,8 @@ def cmd_workspace_role(o):
     except (OSError, ValueError) as err:
         print(f"flowy: {err}", file=sys.stderr)
         return 2
+    if getattr(o, "claude_family", False):
+        return 0  # stub: the model family is not implemented yet
     if value is None:
         print(f"flowy: {o.key} not set in {path} or global agents.json", file=sys.stderr)
         return 2
@@ -2249,6 +2251,7 @@ def main():
     wr = sp.add_parser("workspace-role")
     wr.add_argument("path")
     wr.add_argument("key")
+    wr.add_argument("--claude-family", action="store_true")
     sp.add_parser("doctor")
     o = ap.parse_args()
     sys.exit({"init": cmd_init, "workspace-add": cmd_workspace_add, "workspace-update": cmd_workspace_update,
