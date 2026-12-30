@@ -35,6 +35,7 @@ from .cleanup import NOT_WRITTEN, CleanupDialog
 from .close import TIMEOUT, CloseDialog, failure, run_state
 from .deps import DepsScreen
 from .footer import BoardFooter
+from .request import RequestDialog
 from .task import TaskScreen, _start_lock, start_refusal
 
 GROUPS = {"failed": ("✕", "FAILED / ◆ BLOCKED / ⧖ STALLED", RED), "active": ("▶", "ACTIVE", GREEN),
@@ -476,6 +477,9 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         self.app.push_screen(ActionsDialog([(key, label, actions[key]) for key, label in CHIPS]), chosen)
 
     def action_open(self) -> None:
+        if request := self.current_request():
+            self.app.push_screen(RequestDialog(self.st, request))
+            return
         cur = self.current()
         if cur:
             self.app.push_screen(TaskScreen(self.st, cur[0]))

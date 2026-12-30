@@ -389,13 +389,11 @@ def planner_marker(path) -> tuple[str, bool] | None:
         return None
 
 
-def _planner_running(run_dir: pathlib.Path, rid: str) -> str | None:
-    """The other request whose plan-only session may still be running, or None."""
+def _planner_running(run_dir: pathlib.Path) -> str | None:
+    """The request whose plan-only session may still be running, or None."""
     snapshot = None
     for marker in sorted(run_dir.glob("plan-*.session")):
         other = marker.stem.removeprefix("plan-")
-        if other == rid:
-            continue
         read = planner_marker(marker)
         if read is None:
             continue
@@ -423,12 +421,14 @@ def plan_request(st: dict, rid: str, run=subprocess.run) -> tuple[str | None, st
     base = pathlib.Path(st["_dir"]) / ".run" / f"plan-{rid}"
     marker = pathlib.Path(f"{base}.session")
     with _locks.setdefault(f"{base.parent}/planner", threading.Lock()):  # check and reserve as one step
-        other = _planner_running(base.parent, rid)
+        other = _planner_running(base.parent)
         if other:
             return None, f"planner already running: {other}"
         try:
             write_private(f"{base}.md", f"Plan-only session for feature {st['feature']}. Follow the Plan-only session "
-                                        f"section of flowy-feature for request {rid}.\n")
+                                        f"section of flowy-feature for request {rid}. If 1_plan.md or tasks/ already has the "
+                                        f"task of this request (an earlier session stopped), continue it instead "
+                                        f"of adding a second one.\n")
             write_private(str(marker), "pending\n")
         except OSError as e:
             return None, str(e)
