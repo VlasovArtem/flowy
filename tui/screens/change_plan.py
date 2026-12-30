@@ -47,7 +47,7 @@ def record_request(st: dict, kind: str, payload: dict) -> tuple[str | None, str]
 
 
 def send_request(st: dict, kind: str, payload: dict, new_session: bool = False) -> tuple[str | None, str, bool]:
-    """Record the request and deliver it, or start a plan-only session for it: (id or None, why, delivered).
+    """Record the request and deliver it, or start a plan-only session for it (always, for add-task on a coordinator feature): (id or None, why, delivered).
 
     why tells why it was not recorded, or, with an id, why the planner did not start.
 
@@ -55,8 +55,11 @@ def send_request(st: dict, kind: str, payload: dict, new_session: bool = False) 
     rid, why = record_request(st, kind, payload)
     if rid is None:
         return None, why, False
-    if agterm.coordinator_feature(st):  # the request is an input: no planner session, the coordinator takes it
+    if agterm.coordinator_feature(st):  # the coordinator takes the request; a new task also gets a plan-only session
         error = agterm.start_coordinator(st)
+        if kind == "add-task" and agterm.has_agterm(st["_ws"]):
+            sid, why = agterm.plan_request(st, rid)
+            return rid, "" if sid else why, sid is not None
         return rid, error, not error
     if new_session:
         sid, error = agterm.plan_request(st, rid)
@@ -108,6 +111,7 @@ class ChangePlanDialog(ModalScreen):
         tasks = self.st.get("tasks") or {}
         writer = rich_text(session_cell(self.app, orchestrator_session(self.st))).plain
         orchestrator = agterm.tries_orchestrator(self.st, self.app.live, self.app.live_complete)
+        coordinator = agterm.coordinator_feature(self.st)
         numbers = sorted(filter(has_number, tasks), key=task_order)
         with Vertical(classes="dialog"):
             with Vertical(classes="head"):
@@ -126,8 +130,9 @@ class ChangePlanDialog(ModalScreen):
                         yield SelectionList(*((f"task {n}", int(n)) for n in numbers))
                     yield Static("Who writes the task plan")
                     with RadioSet(id="writer"):
-                        yield RadioButton(Text(f"orchestrator session {writer}"), value=orchestrator)
-                        yield RadioButton(Text("a new flowy-feature session"), value=not orchestrator)
+                        yield RadioButton(Text(f"orchestrator session {writer}"),
+                                          value=orchestrator and not coordinator, disabled=coordinator)
+                        yield RadioButton(Text("a new flowy-feature session"), value=coordinator or not orchestrator)
                     yield Static("", id="happens", classes="happens")
                 with Vertical(id="revise"):
                     yield Static("what to change in the plan")

@@ -373,7 +373,7 @@ class DeliverTest(unittest.TestCase):
         self.assertEqual((kwargs["env"]["FLOWY_WS"], kwargs["env"]["FLOWY_TASK_DIR"]), ("wsx", str(self.fdir)))
         self.assertFalse(kwargs.get("shell"))
         text = brief.read_text()
-        for part in ("Plan-only session", "feature feat", "request r1"):
+        for part in ("Plan-only session", "feature feat", "request r1", "continue it"):
             self.assertIn(part, text)
         self.assertNotIn("r2", text)
         self.assert_private(brief)
@@ -454,6 +454,23 @@ class DeliverTest(unittest.TestCase):
                     self.assertEqual(result, (None, "planner already running: r2"))
                     self.assertEqual(run.argvs(), [])
                     self.assertFalse((self.run_dir / "plan-r1.session").exists())
+                else:
+                    self.assertEqual(result, ("NEW-SID", ""))
+
+    def test_plan_request_own_live_marker(self):
+        for name, text, age, live, running in (("live", "S2", 600, snapshot("S2"), True),
+                                               ("pending 60 s", "pending", 60, {}, True),
+                                               ("gone", "S2", 600, {}, False)):
+            with self.subTest(name):
+                marker = self.marker("r1", text, age)
+                before = marker.read_text()
+                run = FakeRun()
+                with mock.patch.object(agterm, "live_snapshot", return_value=(live, True)):
+                    result = agterm.plan_request(self.state(), "r1", run=run)
+                if running:
+                    self.assertEqual(result, (None, "planner already running: r1"))
+                    self.assertEqual(run.argvs(), [])
+                    self.assertEqual(marker.read_text(), before)
                 else:
                     self.assertEqual(result, ("NEW-SID", ""))
 
