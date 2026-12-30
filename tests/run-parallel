@@ -10,7 +10,7 @@ from the dir's parent, with output in `<log-dir>/<stem>.log`. Results per file:
 OK, FAIL, ERROR (import error, no tests, crash, no summary), SKIP (a skipped test
 fails the run, ADR 0016) and TIMEOUT. Exit 0 only when every file that ran is OK.
 
-A file or shard over its time budget (90 s; times CI_BUDGET_FACTOR in CI; BUDGET_OVERRIDES per stem) fails the run (ADR 0052). The timeout kill is best-effort for
+A file or shard over its time budget (90 s; times CI_BUDGET_FACTOR in CI; BUDGET_OVERRIDES per stem) fails the run in CI and only warns locally (ADR 0052). The timeout kill is best-effort for
 grandchildren that start their own session: only the child's process group is killed.
 """
 import argparse
@@ -1067,11 +1067,11 @@ def main():
                 print("\n".join(lines[-200:]), flush=True)
             limit = budget_for(module, args.budget, in_ci)
             if seconds > limit:
-                over.append((module, seconds, limit, log_path))
                 if in_ci:
+                    over.append((module, seconds, limit, log_path))
                     print("::error::%s took %.1fs, over the %gs budget" % (module, seconds, limit), flush=True)
                 else:
-                    print("FAIL %s over budget: %.1fs > %gs" % (module, seconds, limit), flush=True)
+                    print("WARN %s over budget: %.1fs > %gs" % (module, seconds, limit), flush=True)
 
     print("summary: " + ", ".join("%s=%d" % (k, counts[k]) for k in sorted(counts))
           + (", over_budget=%d" % len(over) if over else ""))

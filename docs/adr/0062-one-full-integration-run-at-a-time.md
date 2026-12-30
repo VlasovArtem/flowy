@@ -28,3 +28,7 @@ We will make `bin/flowy-run` take one lock per user and machine for a full `inte
 - Good: a full run on an otherwise idle machine finishes within its file budgets; runs no longer slow each other down; a crashed run leaves no lock.
 - Bad / cost: with several flows, a gate waits up to 30 min; after the limit two suites may overlap, as today. A run outside `flowy-run` (`tests/run-parallel` by hand) does not take the lock.
 - Follow-ups: `docs/config.md` documents the variables.
+
+## Amendment (2026-12-29, feature 677)
+
+A full `unit` run also takes the lock (same file, shared with full `integration`), so two full runs never overlap. The default wait is 900 s for `unit` and 1800 s for `integration` because the flow stops an action after 3600 s and the wait cannot be excluded from that; `FLOWY_RUN_LOCK_WAIT` overrides both. Runs over packages, `lint`, `build` and generate steps never wait.
