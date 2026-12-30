@@ -275,5 +275,65 @@ class VisualRulesTest(unittest.TestCase):
                                                {**work, 2: self.task(open_=False)}))
 
 
+class AnalyzeGuardTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_analyze()
+
+    @staticmethod
+    def guard(**kw):
+        return {"file": "tests/test_g.py", "line": 7, "forbid": "flowy_flow", "in": ["bin/*"],
+                "except": ["bin/flowy_flow.py"], "level": "warn", **kw}
+
+    def test_guard_findings(self):
+        f = self.mod.guard_findings
+        plan = "- bin/flowy-x imports flowy_flow to run it\n- other line\n"
+        rows = {"bin/flowy-x": "new"}
+        with self.subTest("match"):
+            out = f(rows, plan, [self.guard()])
+            self.assertEqual(1, len(out), out)
+            self.assertEqual("warn", out[0][0])
+            for part in ("bin/flowy-x", "flowy_flow", "tests/test_g.py"):
+                self.assertIn(part, out[0][1])
+        with self.subTest("basename mention"):
+            self.assertEqual(1, len(f(rows, "- flowy-x uses flowy_flow\n", [self.guard()])))
+        with self.subTest("level fail"):
+            out = f(rows, plan, [self.guard(level="fail")])
+            self.assertEqual(["fail"], [lvl for lvl, _ in out])
+        with self.subTest("excepted"):
+            self.assertEqual([], f({"bin/flowy_flow.py": "changed"}, "- bin/flowy_flow.py has flowy_flow\n",
+                                   [self.guard()]))
+        with self.subTest("glob mismatch"):
+            self.assertEqual([], f(rows, plan, [self.guard(**{"in": ["tui/*"]})]))
+        with self.subTest("deleted"):
+            self.assertEqual([], f({"bin/flowy-x": "deleted"}, plan, [self.guard()]))
+        with self.subTest("literal on another line"):
+            self.assertEqual([], f(rows, "- bin/flowy-x is new\n- flowy_flow elsewhere\n", [self.guard()]))
+
+    def test_parse_guards(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            (root / "tests").mkdir()
+            (root / "tests" / "test_a.py").write_text(
+                "# flowy-guard: forbid=foo in=bin/*,lib/* except=bin/ok level=fail\n"
+                "# flowy-guard: in=bin/*\n"
+                "# flowy-guard: forbid=x in=bin/* bogus=1\n"
+                "# just a comment\n")
+            guards, errors = self.mod.parse_guards(root)
+        self.assertEqual(1, len(guards), guards)
+        g = guards[0]
+        self.assertEqual(("tests/test_a.py", 1, "foo", ["bin/*", "lib/*"], ["bin/ok"], "fail"),
+                         (g["file"], g["line"], g["forbid"], g["in"], g["except"], g["level"]))
+        self.assertEqual(2, len(errors), errors)
+        self.assertTrue(errors[0].startswith("tests/test_a.py:2:"), errors)
+        self.assertTrue(errors[1].startswith("tests/test_a.py:3:"), errors)
+
+    def test_repo_guard_markers(self):
+        guards, errors = self.mod.parse_guards(BIN.parent)
+        self.assertEqual([], errors)
+        self.assertTrue({"flowy_flow", "flowy-action", "flowy_actions"} <= {g["forbid"] for g in guards}, guards)
+
+
 if __name__ == "__main__":
     unittest.main()

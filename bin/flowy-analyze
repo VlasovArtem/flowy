@@ -282,6 +282,16 @@ def rule_findings(rows, rules):
     return out
 
 
+def parse_guards(root):
+    """(guards, errors) from `# flowy-guard:` markers in root/tests. Stub."""
+    return [], []
+
+
+def guard_findings(rows, plan_text, guards):
+    """[(level, message)] for rows a guard test forbids. Stub."""
+    return []
+
+
 def names_no_test(name, files, root):
     """True when a "Tests first" name is a module, class, file or folder, not one test."""
     def probe(path, check):
