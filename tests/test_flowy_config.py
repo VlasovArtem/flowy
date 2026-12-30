@@ -49,6 +49,31 @@ class Base(unittest.TestCase):
 
 @unittest.skipUnless(HAS_YQ, "yq is required")
 class MergeTest(Base):
+    def test_reviewer_budget_fallback(self):
+        def caps(ws, gl, role):
+            key = f"sessions.budget_usd.{role}"
+            try:
+                return flowy_config.effective(None, keys=[key], ws_config=ws, global_config=gl)[key]
+            except flowy_config.ConfigError as e:
+                return ("unknown key", str(e))
+        def budget(**kw):
+            return {"sessions": {"budget_usd": kw}}
+        cases = [
+            ("workspace reviewer", budget(reviewer=2), {}, (2, "workspace"), (2, "workspace")),
+            ("own key wins", budget(reviewer=2, verifier=3), {}, (2, "workspace"), (3, "workspace")),
+            ("workspace over global", budget(reviewer=2), budget(code_reviewer=5), (2, "workspace"), (2, "workspace")),
+            ("global reviewer", {}, budget(reviewer=4), (4, "global"), (4, "global")),
+        ]
+        for name, ws, gl, code, ver in cases:
+            with self.subTest(name):
+                self.assertEqual(caps(ws, gl, "code_reviewer"), code)
+                self.assertEqual(caps(ws, gl, "verifier"), ver)
+        with self.subTest("plan_reviewer"):
+            self.assertNotEqual(caps(budget(reviewer=2), {}, "plan_reviewer")[1], "workspace")
+            self.assertEqual(caps(budget(reviewer=2), {}, "plan_reviewer")[0], caps({}, {}, "plan_reviewer")[0])
+        with self.subTest("global own key over global reviewer"):
+            self.assertEqual(caps({}, budget(reviewer=4, code_reviewer=6), "code_reviewer"), (6, "global"))
+
     def test_workspace_over_global_over_default(self):
         self.global_yaml("cleanup:\n  interval_minutes: 30\n")
         self.ws_yaml("repo: /x\n")

@@ -925,6 +925,12 @@ class RevmuxReaderTest(CodexCase):
         s = self.snapshot("revmux-f-task-1-r1")
         self.assertEqual((s["usd"], s["duration_s"], s["uncounted"]), (0.036, 2, []))
 
+    def test_revmux_role(self):
+        self.round({"bugs": result()})
+        self.render()
+        s = self.snapshot("revmux-f-task-1-r1")
+        self.assertEqual(s["role"], "code_reviewer")
+
     def test_token_only_stages_are_reported_not_priced(self):
         self.round({"bugs": result(), "adversarial": None}, [{"name": "verify", "model": "opus", "tokens": 7000}])
         md = self.render()

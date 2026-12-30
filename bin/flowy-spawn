@@ -32,7 +32,7 @@ while (( $# )); do
   esac
 done
 # a reviewer role without an explicit profile gets the restricted reviewer profile, never the broad custom one
-(( profile_given )) || [[ $role != (reviewer|reviewer_heavy|second_reviewer) ]] || profile=reviewer
+(( profile_given )) || [[ $role != (plan_reviewer|code_reviewer|verifier|reviewer|reviewer_heavy|second_reviewer) ]] || profile=reviewer
 : ${name:?--name} ${step:?--step} ${FLOWY_TASK_DIR:?FLOWY_TASK_DIR must be set}
 if (( ! headless )) && [[ -n $resume || -n $prompt_text ]]; then
   echo "flowy-spawn: --resume and --prompt require --headless" >&2

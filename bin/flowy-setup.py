@@ -482,14 +482,16 @@ def role_issues(roles):
     return flowy_agents.role_issues(roles)
 
 
-ROLE_NAMES = tuple(role for role in DEFAULT_AGENTS if role != "runner")
+ROLE_NAMES = tuple(role for role in DEFAULT_AGENTS if role not in flowy_agents.READ_ALIASES)
 
 
-def normalized_layer(raw, inherited=None):
+def normalized_layer(raw, inherited=None, stored=None, fill_verifier=True):
     """A raw roles layer in the planner/orchestrator layout, as setup edits and saves it.
 
     A legacy layer (orchestrator, no planner, no runner) keeps its run model: the layer's coordinator
     becomes its orchestrator unless the other layer (`inherited`) already sets one.
+    A layer with `code_reviewer` and no `verifier` gets a copy of it as `verifier` unless the other layer as
+    stored (`stored`, default `inherited`) sets a `verifier`; `reviewer` is never kept.
     """
     layer = flowy_agents.normalize_layer(raw)
     if (isinstance(raw, dict) and "orchestrator" in raw and "planner" not in raw and "runner" not in raw
@@ -497,7 +499,27 @@ def normalized_layer(raw, inherited=None):
             and isinstance(raw.get("coordinator"), dict)):
         layer["orchestrator"] = {key: value for key, value in raw["coordinator"].items()
                                  if key in ("provider", "model", "effort", "models")}
+    other = inherited if stored is None else stored
+    if fill_verifier and isinstance(layer.get("code_reviewer"), dict) and "verifier" not in layer and not (other and "verifier" in other):
+        layer["verifier"] = dict(layer["code_reviewer"])
     return layer
+
+
+def implicit_verifier(raw, edited=()):
+    """True when a saved layer has no explicit verifier of its own and none was edited: it stays unset."""
+    if "verifier" in edited or "reviewer" in edited:
+        return False
+    return "verifier" not in flowy_agents.normalize_layer(raw)
+
+
+def follow_code_reviewer(roles, implicit, *, keep=False):
+    """An implicit verifier follows the final code_reviewer (keep=False drops it instead)."""
+    if implicit:
+        if keep and isinstance(roles.get("code_reviewer"), dict):
+            roles["verifier"] = dict(roles["code_reviewer"])
+        else:
+            roles.pop("verifier", None)
+    return roles
 
 
 def ensure_planner(layer, planner):
@@ -517,6 +539,10 @@ def load_global_roles():
 def apply_role_update(roles, defaults, role, provider, model=None):
     if role == "runner":
         role = "orchestrator"  # alias
+    if role == "reviewer":
+        apply_role_update(roles, defaults, "code_reviewer", provider, model)
+        apply_role_update(roles, defaults, "verifier", provider, model)
+        return
     if role not in ROLE_PROVIDERS or provider not in flowy_agents.native_providers(role):
         allowed = ", ".join(flowy_agents.native_providers(role) if role in ROLE_PROVIDERS else ())
         raise ValueError(f"{role}: choose one of {allowed}" if allowed else f"unknown workflow role {role!r}")
@@ -548,6 +574,7 @@ def pick_workspace_roles_interactive(current, global_roles, effective_accounts, 
     base_defaults = flowy_agents.default_roles(enabled_providers=allowed, has_codex="codex" in allowed or None)
     inherited = flowy_agents.effective_roles({}, {**base_defaults, **global_roles}, allowed_providers=allowed)
     inherited.pop("runner", None)
+    inherited.pop("reviewer", None)
     overrides = {role: dict(settings) for role, settings in current.items() if isinstance(settings, dict)}
     has_global = bool(global_roles)
 
@@ -702,7 +729,10 @@ def pick_workspace_roles_interactive(current, global_roles, effective_accounts, 
 
     if "orchestrator" in overrides:
         ensure_planner(overrides, inherited["planner"])
-    return overrides if has_global or not new else {**inherited, **overrides}
+    result = overrides if has_global or not new else {**inherited, **overrides}
+    if "verifier" not in overrides:
+        result.pop("verifier", None)
+    return result
 
 
 def workspace_roles(o, current, *, new=False, accounts=None):
@@ -710,7 +740,13 @@ def workspace_roles(o, current, *, new=False, accounts=None):
     if not isinstance(current, dict) or any(not isinstance(settings, dict) for settings in current.values()):
         raise ValueError("agents must map workflow role names to settings objects")
     global_roles = load_global_roles()
-    roles = {role: dict(settings or {}) for role, settings in normalized_layer(current, global_roles).items()}
+    try:
+        stored_global = flowy_agents.normalize_layer(flowy_agents.load_agents(flowy_agents.agents_path(HOME)))
+    except (OSError, ValueError):
+        stored_global = {}
+    roles = {role: dict(settings or {})
+             for role, settings in normalized_layer(current, global_roles, stored_global, fill_verifier=False).items()}
+    verifier_implicit = "verifier" not in roles and "verifier" not in stored_global
     interactive = TTY and not o.yes
     effective_accounts = flowy_accounts.workspace_accounts({"agent_accounts": accounts or {}}, HOME)
     allowed_providers = [p for p in flowy_accounts.PROVIDERS if effective_accounts.get(p)]
@@ -724,6 +760,7 @@ def workspace_roles(o, current, *, new=False, accounts=None):
         allowed_providers=allowed_providers or None,
     )
     defaults.pop("runner", None)
+    defaults.pop("reviewer", None)
 
     has_role_flags = bool(
         o.second_reviewer is not None
@@ -734,6 +771,7 @@ def workspace_roles(o, current, *, new=False, accounts=None):
     )
     if interactive and sys.stdout.isatty() and not has_role_flags:
         roles = pick_workspace_roles_interactive(roles, global_roles, effective_accounts, new=new)
+        follow_code_reviewer(roles, verifier_implicit and "verifier" not in roles, keep=True)
         problems = list(role_issues(roles))
         if problems:
             field, hint = problems[0]
@@ -752,6 +790,9 @@ def workspace_roles(o, current, *, new=False, accounts=None):
             roles[role] = {**settings, **roles.get(role, {})}
 
     def set_role(role, provider, model=None):
+        nonlocal verifier_implicit
+        if role in ("verifier", "reviewer"):
+            verifier_implicit = False
         apply_role_update(roles, defaults, role, provider, model)
 
     if o.second_reviewer is not None or o.second_model is not None:
@@ -820,6 +861,7 @@ def workspace_roles(o, current, *, new=False, accounts=None):
                 set_role(role, provider, "")
     if "orchestrator" in roles:
         ensure_planner(roles, defaults.get("planner"))
+    follow_code_reviewer(roles, verifier_implicit, keep=True)
     problems = list(role_issues(roles))
     if problems:
         field, hint = problems[0]
@@ -1009,6 +1051,8 @@ def pick_global_roles(saved_agents, accounts, catalogs):
     enabled_list = [p for p in flowy_accounts.PROVIDERS if p in accounts]
     defaults = flowy_agents.default_roles(enabled_providers=enabled_list, has_codex="codex" in accounts or None)
     roles = {}
+    verifier_implicit = implicit_verifier(saved_agents)
+    edited = set()
     saved_agents = normalized_layer(saved_agents)
     for role, settings in defaults.items():
         saved = saved_agents.get(role) or {}
@@ -1046,6 +1090,7 @@ def pick_global_roles(saved_agents, accounts, catalogs):
         if choice == 0:
             break
         role = names[choice - 1]
+        edited.add(role)
         permitted = flowy_agents.native_providers(role)
         cur_prov = roles[role]["provider"]
         prov_items = []
@@ -1127,7 +1172,7 @@ def pick_global_roles(saved_agents, accounts, catalogs):
                 roles[role]["models"] = models_map
         eff_disp = f" [{roles[role]['effort']}]" if roles[role].get("effort") else ""
         flowy_picker.print_done(role, f"{provider} / {roles[role].get('model') or 'profile default'}{eff_disp}")
-    return roles
+    return follow_code_reviewer(roles, verifier_implicit and not edited & {"verifier"})
 
 
 def interactive_init_wizard(o, saved_accounts, saved_agents, overrides):
@@ -1287,6 +1332,7 @@ def cmd_init(o):
     if role_flags:
         defaults = flowy_agents.default_roles()
         saved_layer = normalized_layer(saved_agents)
+        verifier_implicit = implicit_verifier(saved_agents, {entry.partition(":")[0] for entry in role_flags})
         agents = {role: {**settings, **(saved_layer.get(role) or {})} for role, settings in defaults.items()}
         for extra, settings in saved_layer.items():
             if extra not in agents:
@@ -1302,6 +1348,8 @@ def cmd_init(o):
             except ValueError as err:
                 print(f"flowy: {err}", file=sys.stderr)
                 return 2
+    if agents is not None:
+        follow_code_reviewer(agents, verifier_implicit)
     agents_changed = agents is not None and agents != saved_agents
     if agents_changed:
         print(f"- save global workflow role settings to {tilde(agents_file)}")

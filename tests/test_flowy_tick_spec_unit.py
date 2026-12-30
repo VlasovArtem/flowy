@@ -495,7 +495,7 @@ class SpecDecisionTest(SpecFixture, unittest.TestCase):
             (self.agent_action("fix", issues=issues), 2, "escalation"),
             (self.agent_action("review", name="reviewer"), 1, "reviewer_heavy"),
             (self.agent_action("review", name="security"), 1, "reviewer_heavy"),
-            (self.agent_action("verify"), 1, "reviewer"),
+            (self.agent_action("verify"), 1, "verifier"),
             (self.agent_action("pr-fix", escalate=False), 1, "fixer"),
             (self.agent_action("pr-fix", escalate=True), 1, "escalation"),
         )
@@ -516,19 +516,19 @@ class SpecDecisionTest(SpecFixture, unittest.TestCase):
 
         self.plan("standard")
         spec, _ = self.build(self.agent_action("review", name="reviewer"))
-        self.assertEqual((spec["role"], spec["model"]), ("reviewer", "m-reviewer"))
+        self.assertEqual((spec["role"], spec["model"]), ("code_reviewer", "m-reviewer"))
         spec, _ = self.build(self.agent_action("review", name="second"))
         self.assertEqual((spec["role"], spec["provider"], spec["model"], spec["effort"]),
                          ("second_reviewer", "codex", "m-second", "high"))
 
         with self.subTest("design reviewer"):
             spec, _ = self.build(self.agent_action("review", name="design"))
-            self.assertEqual((spec["role"], spec["provider"], spec["model"]), ("reviewer", "claude", "m-reviewer"))
-            self.roles({r: m for r, m in ROLES.items() if r != "reviewer"},
-                       extra=["reviewer: {provider: codex, model: m-x}"])
+            self.assertEqual((spec["role"], spec["provider"], spec["model"]), ("code_reviewer", "claude", "m-reviewer"))
+            self.roles({r: m for r, m in ROLES.items() if r != "code_reviewer"},
+                       extra=["code_reviewer: {provider: codex, model: m-x}"])
             spec, _ = self.build(self.agent_action("review", name="design"))
             self.assertEqual((spec["role"], spec["provider"], spec["model"], spec["effort"]),
-                             ("reviewer", "claude", "claude-sonnet-5-5", ""))
+                             ("code_reviewer", "claude", "claude-sonnet-5-5", ""))
             self.assertIn("Read", spec["allow"])
             self.plan("heavy")
             self.roles({r: m for r, m in ROLES.items() if r != "reviewer_heavy"},

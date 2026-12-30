@@ -100,13 +100,16 @@ class FlowyGlobalAgentsTest(unittest.TestCase):
                     "second_reviewer": {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high"},
                     "judge": {"provider": "claude", "model": "claude-haiku-5-5", "yes": 0.7, "no": 0.3},
                 }))
-                args.agent_role = ["reviewer:claude:claude-sonnet-5-5"]
+                args.agent_role = ["reviewer:claude:claude-opus-5-5"]
                 self.assertEqual(setup.cmd_init(args), 0)
                 saved_agents = json.loads(agents_file.read_text())
                 self.assertEqual(saved_agents.get("planner", {}).get("model"), "claude-opus-5-5")
                 self.assertEqual(saved_agents["orchestrator"]["model"], "claude-sonnet-5-5")
                 self.assertNotIn("runner", saved_agents)
-                self.assertEqual(saved_agents["reviewer"]["model"], "claude-sonnet-5-5")
+                self.assertNotIn("reviewer", saved_agents)
+                self.assertEqual(saved_agents["code_reviewer"]["model"], "claude-opus-5-5")
+                self.assertEqual(saved_agents["verifier"]["model"], "claude-opus-5-5")
+                self.assertIn("plan_reviewer", saved_agents)
                 self.assertEqual(saved_agents["judge"]["model"], "claude-haiku-5-5")
 
                 # Skills linked ONLY for claude, NOT for codex or agy
@@ -127,6 +130,71 @@ class FlowyGlobalAgentsTest(unittest.TestCase):
                 self.assertEqual(ws_roles["planner"]["model"], "claude-opus-5-5")
                 self.assertEqual(ws_roles["orchestrator"]["model"], "claude-sonnet-5-5")
                 self.assertEqual(ws_roles["second_reviewer"]["model"], "gpt-6.2-sol")
+                self.assertNotIn("reviewer", ws_roles)
+                self.assertEqual(ws_roles["code_reviewer"]["model"], "claude-opus-5-5")
+                self.assertEqual(ws_roles["verifier"]["model"], "claude-opus-5-5")
+
+    def test_saved_layers_keep_the_verifier_fallback(self):
+        setup = test_flowy_setup.FlowySetupTest()._load()
+        opus = {"provider": "claude", "model": "claude-opus-5-5"}
+        sonnet = {"provider": "claude", "model": "claude-sonnet-5-5"}
+        haiku = {"provider": "claude", "model": "claude-haiku-5-5"}
+        layer = setup.normalized_layer({"code_reviewer": dict(opus)})
+        self.assertEqual(layer.get("verifier", {}).get("model"), "claude-opus-5-5")
+        self.assertNotIn("reviewer", layer)
+        for name, global_file, expected in (
+            ("global code_reviewer only", {"code_reviewer": sonnet}, "claude-opus-5-5"),
+            ("global verifier", {"code_reviewer": sonnet, "verifier": haiku}, "claude-haiku-5-5"),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory).resolve()
+                args = types.SimpleNamespace(
+                    yes=True, second_reviewer=None, second_model=None, implementer=None, judge=None,
+                    agent_role=["judge:claude"],
+                )
+                with (
+                    patch.dict(os.environ, {"XDG_CONFIG_HOME": directory}, clear=False),
+                    patch.object(setup, "HOME", home),
+                ):
+                    flowy_agents.save_agents(flowy_agents.agents_path(home), global_file)
+                    roles = setup.workspace_roles(args, {"code_reviewer": dict(opus)}, new=True)
+                self.assertEqual(roles["code_reviewer"]["model"], "claude-opus-5-5")
+                self.assertEqual(roles["verifier"]["model"], expected)
+                self.assertNotIn("reviewer", roles)
+
+    def test_workspace_edit_and_global_save_keep_verifier_implicit(self):
+        setup = test_flowy_setup.FlowySetupTest()._load()
+        sonnet = {"provider": "claude", "model": "claude-sonnet-5-5"}
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            workspaces = home / "workspaces"
+            workspaces.mkdir()
+            args = types.SimpleNamespace(
+                yes=True, second_reviewer=None, second_model=None, implementer=None, judge=None,
+                agent_role=["code_reviewer:claude:claude-opus-5-5"],
+            )
+            with (
+                patch.dict(os.environ, {"XDG_CONFIG_HOME": directory, "ZDOTDIR": directory}, clear=True),
+                patch.object(setup, "HOME", home),
+                patch.object(setup, "SETTINGS", home / ".claude" / "settings.json"),
+                patch.object(setup, "WSROOT", workspaces),
+                patch.object(setup.flowy_accounts, "probe", return_value="signed in"),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                # Finding 1: the stale Sonnet verifier is not saved next to an Opus code_reviewer
+                roles = setup.workspace_roles(args, {"code_reviewer": dict(sonnet)})
+                self.assertEqual(roles["code_reviewer"]["model"], "claude-opus-5-5")
+                self.assertEqual(roles["verifier"]["model"], "claude-opus-5-5")
+                self.assertNotIn("reviewer", roles)
+                # Finding 2: an unrelated global save does not add an explicit verifier
+                agents_file = flowy_agents.agents_path(home)
+                flowy_agents.save_agents(agents_file, {"code_reviewer": dict(sonnet)})
+                init_args = types.SimpleNamespace(
+                    yes=True, zsh_completion=False, claude_account=["default"], codex_account=None,
+                    agy_account=None, agent_role=["judge:claude"], skills_for=["claude"],
+                )
+                self.assertEqual(setup.cmd_init(init_args), 0)
+                self.assertNotIn("verifier", flowy_agents.load_agents(agents_file))
 
 
 class FlowyInlinePickerAndWizardTest(unittest.TestCase):
