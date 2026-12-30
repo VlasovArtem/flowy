@@ -923,7 +923,9 @@ def skill_links_for_providers(providers, accounts, statuses=None, workspaces=Non
         for source, target in flowy_skills.skill_links(FL, workspaces, HOME, provider, profile)
     }
     todo = [(s, t) for t, s in links.items() if flowy_skills.needs_link(s, t)]
-    clash = [t for s, t in todo if t.exists() and not t.is_symlink()]
+    foreign = [t for s, t in todo if s.parent == FL / "agents" and flowy_skills.foreign_agent_link(FL, t)]
+    todo = [(s, t) for s, t in todo if t not in foreign]
+    clash = [t for s, t in todo if t.exists() and not t.is_symlink()] + foreign
     return links, todo, clash
 
 
@@ -948,8 +950,8 @@ def apply_init_plan(*, accounts, saved_accounts, agents=None, saved_agents=None,
     logs = []
     _, todo, _ = skill_links_for_providers(skill_providers, accounts, statuses)
     for stale in stale_agent_links(skill_providers, accounts, statuses):
-        stale.unlink()
-        logs.append(f"  unlink {tilde(stale)}")
+        if flowy_skills.remove_stale_link(FL, stale):
+            logs.append(f"  unlink {tilde(stale)}")
     for s, t in todo:
         if flowy_skills.create_link(s, t, replace_symlink=True):
             logs.append(f"  link {tilde(t)} -> {tilde(s)}")

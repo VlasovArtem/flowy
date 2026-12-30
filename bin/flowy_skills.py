@@ -26,22 +26,48 @@ def claude_root(home, selector):
     return home / ".claude" if selector == "default" else pathlib.Path(selector)
 
 
+def engine_agent_link_target(engine, entry):
+    """For a symlink, its target path (parents normalised, final target not followed) when directly under <engine>/agents/, else None."""
+    if not entry.is_symlink():
+        return None
+    parent = pathlib.Path(os.path.realpath(entry.parent))
+    target = pathlib.Path(os.path.normpath(parent / os.readlink(entry)))
+    if target.parent == pathlib.Path(os.path.realpath(engine / "agents")):
+        return target
+    return None
+
+
+def is_dangling_engine_link(engine, entry):
+    target = engine_agent_link_target(engine, entry)
+    return target is not None and not os.path.lexists(target)
+
+
+def foreign_agent_link(engine, entry):
+    """A symlink in a Claude agents/ dir that does not point into <engine>/agents/."""
+    return entry.is_symlink() and engine_agent_link_target(engine, entry) is None
+
+
+def remove_stale_link(engine, entry):
+    """Remove entry only if it is still a dangling engine link: move it aside first, restore anything else."""
+    aside = entry.with_name(f".{entry.name}.flowy-stale-{os.getpid()}")
+    try:
+        os.rename(entry, aside)
+    except FileNotFoundError:
+        return False
+    if is_dangling_engine_link(engine, aside):
+        aside.unlink()
+        return True
+    if not os.path.lexists(entry):
+        os.rename(aside, entry)
+    return False
+
+
 def dangling_agent_links(engine, home, selector):
     """Symlinks in a Claude profile's agents/ that point directly into <engine>/agents/ at a file that is gone."""
     agents = claude_root(home, selector) / "agents"
-    found = []
     if not agents.is_dir():
-        return found
-    engine_agents = engine / "agents"
-    for entry in sorted(agents.iterdir()):
-        if not entry.is_symlink():
-            continue
-        target = pathlib.Path(os.readlink(entry))
-        if not target.is_absolute():
-            target = agents / target
-        if target.parent == engine_agents and not target.exists():
-            found.append(entry)
-    return found
+        return []
+    return [e for e in sorted(agents.iterdir()) if is_dangling_engine_link(engine, e)]
 
 
 def needs_link(source, target):
