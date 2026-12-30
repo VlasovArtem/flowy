@@ -691,6 +691,17 @@ class SchedulingTest(unittest.TestCase):
         self.assertEqual(launched(commands), [("2", "branch")])  # the older request first
         self.assertEqual([r["status"] for r in state["requests"]], ["done", "done", "open"])
 
+    def test_schedule_stores_the_closed_reason(self):
+        state, _ = poke(feature_state({1: {}}))  # task 1 runs: its flow is at the branch step
+        state["requests"].append({"id": "r9", "kind": "start-task", "payload": {"task": 1}, "status": "open",
+                                  "waiting": "queued: 1 of 1 running"})
+        new, commands = poke(state, "sc-poke2")
+        by_id = {r["id"]: r for r in new["requests"]}
+        self.assertEqual(by_id["r9"]["status"], "done")
+        self.assertEqual(by_id["r9"].get("closed"), "already running (step branch)")
+        self.assertNotIn("waiting", by_id["r9"])
+        self.assertEqual(launched(commands), [])
+
     def test_a_request_waits_for_its_dependencies_unless_forced(self):
         state = feature_state({1: {}, 2: {"depends": [1]}}, stage="todo")
         waiting, commands = step(state, request("req-1", "start-task", task=2), NOW)

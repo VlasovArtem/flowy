@@ -8,13 +8,31 @@ from tests.fakes import request as req, schedule_state as state, task
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
+import flowy_events
 import flowy_schedule
 
+STOPPED_AFTER = "the task stopped after this request: start it again"
+ANOTHER = "another start of the task is under way"
+DEAD_OPEN = "waits until the dead agent is recorded"
 EMPTY = {"picks": [], "close": [], "refuse": [], "waiting": {}}
 
 
 def go(st, order=(), deps=None, runner="tick", cap=4, live=(), auto=True):
     return flowy_schedule.plan(st, list(order), deps or {}, runner, cap, set(live), auto=auto)
+
+
+def closes(result):
+    return [(c["request"], c["reason"]) if isinstance(c, dict) else (c, None) for c in result["close"]]
+
+
+def dead_task(step="failed", attempt=1, event_for="a", open_ids=(), task_attempt=None, **extra):
+    """A tick task whose flow holds `open_ids` as open actions and whose last event belongs to `event_for`."""
+    out = task("implementation", task_attempt or attempt, "tick", step, flow_attempt=attempt)
+    out["flow"]["open"] = [{"id": i} for i in open_ids]
+    if event_for:
+        out["flow"]["last"] = {"event": flowy_events.action_event_id("1", attempt, event_for)}
+    out["flow"].update(extra)
+    return out
 
 
 def picks(result):
@@ -91,6 +109,7 @@ class ScheduleTest(unittest.TestCase):
 
     def test_request_outcomes(self):
         stopped = {"attempt": 1, "stopped": True}
+        dead = {"attempt": 1, "stopped": False, "dead": ["a"]}
         closed_pr = "PR #12 closed unmerged"
         rows = [
             ("model task", {1: task(runner="model")}, "start-task", None, dict(), EMPTY),
@@ -128,17 +147,33 @@ class ScheduleTest(unittest.TestCase):
             ("retry without seen", {1: task("blocked", 1, "tick", "blocked")}, "retry", None, dict(),
              dict(picks=[(1, "continue", "r1")])),
             ("start without seen on a stopped flow", {1: task("blocked", 1, "tick", "blocked")}, "start-task", None,
-             dict(), dict(close=["r1"])),
+             dict(), dict(close=[("r1", STOPPED_AFTER)])),
             ("running", {1: task("implementation", 1, "tick", "red")}, "start-task", None, dict(),
-             dict(close=["r1"])),
+             dict(close=[("r1", "already running (step red)")])),
             ("waiting for an answer", {1: task("implementation", 1, "tick", "waiting")}, "retry", stopped, dict(),
-             dict(close=["r1"])),
+             dict(close=[("r1", "it waits for an answer")])),
             ("stopped only after the request", {1: task("blocked", 1, "tick", "blocked")}, "retry",
-             {"attempt": 1, "stopped": False}, dict(), dict(close=["r1"])),
+             {"attempt": 1, "stopped": False}, dict(), dict(close=[("r1", STOPPED_AFTER)])),
             ("seen an older attempt", {1: task("blocked", 2, "tick", "blocked")}, "retry", stopped, dict(),
-             dict(close=["r1"])),
+             dict(close=[("r1", STOPPED_AFTER)])),
             ("open claim of another request", {1: task(run={"attempt": 1, "request": "r9"})}, "start-task", None,
-             dict(), dict(picks=[(1, "start", "r9")], close=["r1"])),
+             dict(), dict(picks=[(1, "start", "r9")], close=[("r1", ANOTHER)])),
+            ("(a) death of the seen agent ended the flow", {1: dead_task("failed")}, "start-task", dead, dict(),
+             dict(picks=[(1, "continue", "r1")])),
+            ("(b) seen attempt 1, task attempt 2", {1: dead_task("failed", 1, task_attempt=2)}, "start-task", dead,
+             dict(), dict(close=[("r1", STOPPED_AFTER)])),
+            ("(c) open flow, dead action still open", {1: dead_task("red", open_ids=["a"])}, "start-task", dead,
+             dict(), dict(waiting={"r1": DEAD_OPEN})),
+            ("(d) open flow, another action open", {1: dead_task("red", open_ids=["b"])}, "start-task", dead,
+             dict(), dict(close=[("r1", "its agent had died: step red runs again")])),
+            ("(e) waiting flow with the dead action open", {1: dead_task("waiting", open_ids=["a"])}, "start-task",
+             dead, dict(), dict(waiting={"r1": DEAD_OPEN})),
+            ("(f) waiting flow, nothing dead", {1: dead_task("waiting")}, "start-task", None, dict(),
+             dict(close=[("r1", "it waits for an answer")])),
+            ("(g) running without dead", {1: dead_task("red", open_ids=["a"])}, "start-task", {"attempt": 1},
+             dict(), dict(close=[("r1", "already running (step red)")])),
+            ("(h) blocked stage without a flow", {1: task("blocked", 1, "tick")}, "start-task", None, dict(),
+             dict(close=[("r1", "not started: the task has no flow to continue")])),
         ]
         for name, tasks, kind, seen, extra, want in rows:
             with self.subTest(name):
@@ -147,8 +182,15 @@ class ScheduleTest(unittest.TestCase):
                 result = go(st, order=[], deps=extra.get("deps"))
                 expected = {**EMPTY, **want, "picks": []}
                 self.assertEqual(picks(result), want.get("picks", []))
-                self.assertEqual({k: v for k, v in result.items() if k != "picks"},
-                                 {k: v for k, v in expected.items() if k != "picks"})
+                self.assertEqual(closes(result), want.get("close", []))
+                self.assertEqual({k: v for k, v in result.items() if k not in ("picks", "close")},
+                                 {k: v for k, v in expected.items() if k not in ("picks", "close")})
+        with self.subTest("(j) two requests with the same seen"):
+            st = state({1: dead_task("failed")}, requests=[req("r1", "start-task", 1, dead),
+                                                           req("r2", "start-task", 1, dead)])
+            result = go(st)
+            self.assertEqual(picks(result), [(1, "continue", "r1")])
+            self.assertEqual(closes(result), [("r2", ANOTHER)])
         with self.subTest("closed PR asked twice"):
             one = task("failed", 1, "tick", "failed", note=closed_pr)
             first = go(state({1: one}, requests=[req("r1", "retry", 1, stopped)]))
@@ -162,11 +204,18 @@ class ScheduleTest(unittest.TestCase):
             self.assertEqual((second["picks"], second["close"], second["waiting"]), ([], [], {}))
 
     def test_request_while_running_never_continues(self):
-        st = state({1: task("blocked", 1, "tick", "blocked")},
-                   requests=[req("r1", "start-task", 1, {"attempt": 1, "stopped": False})])
-        result = go(st, order=[1])
-        self.assertEqual(result["close"], ["r1"])
-        self.assertEqual(result["picks"], [])
+        cases = {
+            "live agent, then blocked": (dead_task("blocked", event_for="b"), {"attempt": 1, "stopped": False}),
+            "dead agent, then paused": (dead_task("blocked", event_for="a", paused=True),
+                                        {"attempt": 1, "stopped": False, "dead": ["a"]}),
+            "dead agent, then blocked by the relaunched one": (dead_task("blocked", event_for="b"),
+                                                               {"attempt": 1, "stopped": False, "dead": ["a"]}),
+        }
+        for name, (t, seen) in cases.items():
+            with self.subTest(name):
+                result = go(state({1: t}, requests=[req("r1", "start-task", 1, seen)]), order=[1])
+                self.assertEqual(closes(result), [("r1", STOPPED_AFTER)])
+                self.assertEqual(result["picks"], [])
 
     def test_cap_counts_running(self):
         running = {1: task("implementation", 1, "tick", "red"), 2: task("implementation", 1, "model")}

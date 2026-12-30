@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import unittest
+from unittest import mock
 
 from tests.tick_world import World
 
@@ -105,6 +106,24 @@ class ScheduleTest(PassCase):
         self.assertIn("task 1", r.stderr)
         self.assertIn("UNPROVEN", r.stderr)
         self.assertTrue(self.w.started(2), self.w.task_state(2))  # advanced and started all the same
+
+    def test_lost_claim_next_fails_the_pass(self):
+        self.w.add_task(2)
+        rid = self.w.state("request", "start-task", json.dumps({"task": 2})).stdout.strip()
+        run = self.w.run
+
+        def busy(argv, *args, **kwargs):
+            if str(argv[0]).endswith("flowy-state") and "claim-next" in [str(a) for a in argv]:
+                return subprocess.CompletedProcess(argv, 2, "", "lock busy\n")
+            return run(argv, *args, **kwargs)
+
+        self.w.run = busy
+        with mock.patch("time.sleep"):
+            r = self.w.refused()
+        self.assertIn("lock busy", r.stderr)
+        request = next(x for x in self.w.read()["requests"] if x["id"] == rid)
+        self.assertEqual(request["status"], "open")
+        self.assertFalse(self.w.task_state(2).get("attempt"), self.w.task_state(2))
 
     def test_model_runner_starts_nothing(self):
         self.w.configure(runner=None)
@@ -414,6 +433,28 @@ class RequestTest(PassCase):
         self.assertFalse(task.get("attempt"), task)
         self.assertIsNotNone(self.w.need("task-2"))
 
+    def test_start_after_dead_agent_continues(self):
+        self.w = World(self, flow=True)  # task 3 has a started flow with one open action
+        self.w.configure()
+        state = self.w.read()
+        (action,) = state["tasks"]["3"]["flow"]["open"]
+        state["tasks"]["3"]["flow"]["retries"] = {action["kind"]: 1}  # the one relaunch of the step is used
+        (self.w.feature / "state.json").write_text(json.dumps(state))
+        folder = self.w.feature / "tasks" / "3" / ".run" / "actions" / action["id"]
+        folder.mkdir(parents=True)
+        (folder / "claim.json").write_text(json.dumps({"task": "3", "attempt": 1, "action": action["id"]}))
+        rid = self.request("start-task", task=3)
+        seen = next(r for r in self.w.read()["requests"] if r["id"] == rid)["payload"]["seen"]
+        self.assertEqual(seen.get("dead"), [action["id"]])
+        self.w.post("agent-exited", {"code": 143})  # what `repair` records for the dead agent
+        self.w.tick()
+        task = self.w.task_state(3)
+        self.assertEqual(task.get("attempt"), 2, task)
+        self.assertNotEqual(task.get("stage"), "failed", task)
+        request = next(r for r in self.w.read()["requests"] if r["id"] == rid)
+        self.assertEqual(request["status"], "done")
+        self.assertNotIn("closed", request)
+
     def test_task_with_open_request_runs_the_pass(self):
         self.w.agterm(cap=5)
         self.stopped_task(3)
@@ -422,6 +463,13 @@ class RequestTest(PassCase):
             self.w.tick("--task", "3")
             self.assertEqual(self.status(rid), "done")
             self.assertEqual(self.w.task_state(3).get("attempt"), 2, self.w.task_state(3))
+        with self.subTest("start for a running task"):
+            rid = self.request("start-task", task=3)
+            r = self.w.refused("--task", "3")
+            step = self.w.step(3)
+            self.assertIn(f"task 3: request {rid} was closed: already running (step {step})", r.stderr)
+            self.assertEqual(self.status(rid), "done")
+            self.assertEqual(self.w.task_state(3).get("attempt"), 2)
         with self.subTest("refused start"):
             self.w.add_task(4)
             self.held_claim(4)
@@ -437,6 +485,8 @@ class RequestTest(PassCase):
             r = self.w.refused("--task", "6")
             self.assertIn(f"task 6: request {rid} is queued: ", r.stderr)
             self.assertNotIn("queued: task 6", r.stderr)  # the task is named once
+            self.assertTrue(r.stderr.strip().endswith(f"task 6: request {rid} is queued: waits for task 5"),
+                            r.stderr)  # the stored `waiting`
             self.assertEqual(self.status(rid), "open")
             self.assertFalse(self.w.task_state(6).get("attempt"), self.w.task_state(6))
         with self.subTest("the pass fails"):
