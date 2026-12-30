@@ -233,8 +233,8 @@ class RoleLayerTest(unittest.TestCase):
         bad_ref["reviewer"] = {"provider": "nope", "model": "m"}
         issues = list(flowy_agents.role_issues(bad))
         self.assertTrue(any("code_reviewer" in str(i) for i in issues), issues)
-        self.assertTrue(any("nope" in str(i) for i in issues), issues)
-        self.assertTrue(any("nope" in str(i) for i in flowy_agents.role_issues(bad_ref)))
+        self.assertTrue(any("agents.code_reviewer.provider" in str(i) for i in issues), issues)
+        self.assertTrue(any("agents.reviewer.provider" in str(i) for i in flowy_agents.role_issues(bad_ref)))
 
     def test_reviewer_layers(self):
         def r(model):

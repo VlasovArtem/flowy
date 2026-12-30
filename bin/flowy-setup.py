@@ -482,14 +482,16 @@ def role_issues(roles):
     return flowy_agents.role_issues(roles)
 
 
-ROLE_NAMES = tuple(role for role in DEFAULT_AGENTS if role != "runner")
+ROLE_NAMES = tuple(role for role in DEFAULT_AGENTS if role not in flowy_agents.READ_ALIASES)
 
 
-def normalized_layer(raw, inherited=None):
+def normalized_layer(raw, inherited=None, stored=None):
     """A raw roles layer in the planner/orchestrator layout, as setup edits and saves it.
 
     A legacy layer (orchestrator, no planner, no runner) keeps its run model: the layer's coordinator
     becomes its orchestrator unless the other layer (`inherited`) already sets one.
+    A layer with `code_reviewer` and no `verifier` gets a copy of it as `verifier` unless the other layer as
+    stored (`stored`, default `inherited`) sets a `verifier`; `reviewer` is never kept.
     """
     layer = flowy_agents.normalize_layer(raw)
     if (isinstance(raw, dict) and "orchestrator" in raw and "planner" not in raw and "runner" not in raw
@@ -497,6 +499,9 @@ def normalized_layer(raw, inherited=None):
             and isinstance(raw.get("coordinator"), dict)):
         layer["orchestrator"] = {key: value for key, value in raw["coordinator"].items()
                                  if key in ("provider", "model", "effort", "models")}
+    other = inherited if stored is None else stored
+    if isinstance(layer.get("code_reviewer"), dict) and "verifier" not in layer and not (other and "verifier" in other):
+        layer["verifier"] = dict(layer["code_reviewer"])
     return layer
 
 
@@ -517,6 +522,10 @@ def load_global_roles():
 def apply_role_update(roles, defaults, role, provider, model=None):
     if role == "runner":
         role = "orchestrator"  # alias
+    if role == "reviewer":
+        apply_role_update(roles, defaults, "code_reviewer", provider, model)
+        apply_role_update(roles, defaults, "verifier", provider, model)
+        return
     if role not in ROLE_PROVIDERS or provider not in flowy_agents.native_providers(role):
         allowed = ", ".join(flowy_agents.native_providers(role) if role in ROLE_PROVIDERS else ())
         raise ValueError(f"{role}: choose one of {allowed}" if allowed else f"unknown workflow role {role!r}")
@@ -548,6 +557,7 @@ def pick_workspace_roles_interactive(current, global_roles, effective_accounts, 
     base_defaults = flowy_agents.default_roles(enabled_providers=allowed, has_codex="codex" in allowed or None)
     inherited = flowy_agents.effective_roles({}, {**base_defaults, **global_roles}, allowed_providers=allowed)
     inherited.pop("runner", None)
+    inherited.pop("reviewer", None)
     overrides = {role: dict(settings) for role, settings in current.items() if isinstance(settings, dict)}
     has_global = bool(global_roles)
 
@@ -710,7 +720,12 @@ def workspace_roles(o, current, *, new=False, accounts=None):
     if not isinstance(current, dict) or any(not isinstance(settings, dict) for settings in current.values()):
         raise ValueError("agents must map workflow role names to settings objects")
     global_roles = load_global_roles()
-    roles = {role: dict(settings or {}) for role, settings in normalized_layer(current, global_roles).items()}
+    try:
+        stored_global = flowy_agents.normalize_layer(flowy_agents.load_agents(flowy_agents.agents_path(HOME)))
+    except (OSError, ValueError):
+        stored_global = {}
+    roles = {role: dict(settings or {})
+             for role, settings in normalized_layer(current, global_roles, stored_global).items()}
     interactive = TTY and not o.yes
     effective_accounts = flowy_accounts.workspace_accounts({"agent_accounts": accounts or {}}, HOME)
     allowed_providers = [p for p in flowy_accounts.PROVIDERS if effective_accounts.get(p)]
@@ -724,6 +739,7 @@ def workspace_roles(o, current, *, new=False, accounts=None):
         allowed_providers=allowed_providers or None,
     )
     defaults.pop("runner", None)
+    defaults.pop("reviewer", None)
 
     has_role_flags = bool(
         o.second_reviewer is not None

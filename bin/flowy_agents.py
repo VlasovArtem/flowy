@@ -18,6 +18,9 @@ DEFAULT_AGENTS = {
     "fixer": ("claude", "claude-sonnet-5-5"),
     "escalation": ("claude", "claude-opus-5-5"),
     "decider": ("claude", "claude-sonnet-5-5"),
+    "plan_reviewer": ("claude", "claude-sonnet-5-5"),
+    "code_reviewer": ("claude", "claude-sonnet-5-5"),
+    "verifier": ("claude", "claude-sonnet-5-5"),
     "reviewer": ("claude", "claude-sonnet-5-5"),
     "reviewer_heavy": ("claude", "claude-opus-5-5"),
     "second_reviewer": ("codex", ""),
@@ -31,6 +34,9 @@ ROLE_NOTES = {
     "orchestrator": "runs the tasks: the fresh execution session after planning; defaults to coordinator when unset",
     "escalation": "fixer after ESCALATE",
     "decider": "decides questions and blocks of a tick task",
+    "plan_reviewer": "plan and task-plan review (subagents of the planner)",
+    "code_reviewer": "fast and standard code review; `reviewer` is an alias",
+    "verifier": "checks merged critical/major findings; defaults to code_reviewer when unset",
     "second_reviewer": "standard and heavy review; none to skip",
     "judge": "flowy-judge yes/no checks; jev = TypeSafe Jev (sends context to TypeSafe)",
     "spec_lint": "flowy-spec-lint: Haiku check of 0_specs.md before planning; none to skip",
@@ -44,6 +50,9 @@ ROLE_PROVIDERS = {
     "spec_lint": ("claude", "codex", "agy", "none"),
     "stats": ("claude", "none"),
 }
+
+# Roles kept only as read aliases: `runner` (of orchestrator) and `reviewer` (of code_reviewer and verifier).
+READ_ALIASES = ("runner", "reviewer")
 
 # Providers a role accepts only through the FLOWY_AGENT override; none now that judge and spec_lint run on codex/agy.
 OVERRIDE_ONLY_PROVIDERS = {}
@@ -66,6 +75,9 @@ PROVIDER_ROLE_DEFAULTS = {
         "fixer": "gpt-6-luna",
         "escalation": "gpt-6.2-astra",
         "decider": "gpt-6.2-sol",
+        "plan_reviewer": "gpt-6.2-sol",
+        "code_reviewer": "gpt-6.2-sol",
+        "verifier": "gpt-6.2-sol",
         "reviewer": "gpt-6.2-sol",
         "reviewer_heavy": "gpt-6.2-astra",
         "second_reviewer": "",
@@ -81,6 +93,9 @@ PROVIDER_ROLE_DEFAULTS = {
         "fixer": "gemini-4-hydrogen-medium",
         "escalation": "gemini-4-neon-xhigh",
         "decider": "gemini-4-hydrogen-medium",
+        "plan_reviewer": "gemini-4-hydrogen-medium",
+        "code_reviewer": "gemini-4-hydrogen-medium",
+        "verifier": "gemini-4-hydrogen-medium",
         "reviewer": "gemini-4-hydrogen-medium",
         "reviewer_heavy": "gemini-4-neon-xhigh",
         "second_reviewer": "gemini-4-hydrogen-medium",
@@ -139,8 +154,8 @@ def default_roles(*, primary_provider=None, enabled_providers=None, has_codex=No
         primary_provider = enabled[0]
     defaults = {}
     for role, (default_prov, default_model) in DEFAULT_AGENTS.items():
-        if role == "runner":
-            continue  # alias of orchestrator
+        if role in READ_ALIASES:
+            continue  # alias of orchestrator / code_reviewer
         if primary_provider and primary_provider in native_providers(role) and role != "second_reviewer":
             prov = primary_provider
             model = role_model_default(role, prov)
@@ -250,12 +265,29 @@ def save_agents(path, agents):
         temporary.unlink(missing_ok=True)
 
 
+def _normalize_reviewer(layer):
+    """Replace `reviewer` of a copied layer with `code_reviewer` and `verifier` where those are missing."""
+    if "reviewer" not in layer:
+        return layer
+    reviewer = layer["reviewer"]
+    out = {}
+    for key, value in layer.items():
+        if key != "reviewer":
+            out[key] = value
+            continue
+        for new in ("code_reviewer", "verifier"):
+            if new not in layer:
+                out[new] = dict(reviewer) if isinstance(reviewer, dict) else reviewer
+    return out
+
+
 def normalize_layer(roles):
-    """Return a copy of one roles layer in the planner/orchestrator layout, without `runner`.
+    """Return a copy of one roles layer in the planner/orchestrator layout, without `runner` and `reviewer`.
 
     With `planner`: orchestrator is its own orchestrator, else its runner. Without `planner` but with
     `orchestrator` (legacy): planner is that orchestrator and orchestrator is its runner, or none.
-    With only `runner`: orchestrator is the runner. Pure: never touches files.
+    With only `runner`: orchestrator is the runner. `reviewer` fills `code_reviewer` and `verifier` where
+    they are missing (never `plan_reviewer`). Pure: never touches files.
     """
     layer = {role: dict(settings) if isinstance(settings, dict) else settings for role, settings in (roles or {}).items()}
     if "planner" in layer:
@@ -271,7 +303,7 @@ def normalize_layer(roles):
         orch = layer["runner"]
         has_orch = True
     else:
-        return layer
+        return _normalize_reviewer(layer)
     out = {}
     placed = False
     for key, value in layer.items():
@@ -284,7 +316,7 @@ def normalize_layer(roles):
                     out["orchestrator"] = orch
             continue
         out[key] = value
-    return out
+    return _normalize_reviewer(out)
 
 
 def _adapt_role_for_providers(role, settings, allowed_providers):
@@ -333,6 +365,10 @@ def effective_roles(workspace_roles, global_roles=None, *, allowed_providers=Non
         merged["orchestrator"] = dict(merged["coordinator"])
     if isinstance(merged.get("orchestrator"), dict):
         merged["runner"] = dict(merged["orchestrator"])
+    if isinstance(merged.get("code_reviewer"), dict):
+        if "verifier" not in merged:
+            merged["verifier"] = dict(merged["code_reviewer"])
+        merged["reviewer"] = dict(merged["code_reviewer"])
     return merged
 
 

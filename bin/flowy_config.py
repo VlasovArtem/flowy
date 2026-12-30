@@ -231,6 +231,17 @@ def _warn_legacy() -> None:
         print(LEGACY_WARNING, file=sys.stderr)
 
 
+_REVIEWER_BUDGET_FALLBACK = (BUDGET_PREFIX + "code_reviewer", BUDGET_PREFIX + "verifier")
+
+
+def _stored_or_reviewer(key: str, data: dict, where: str) -> object:
+    """_stored, and for the code_reviewer and verifier caps the same file's `reviewer` cap when the key is missing."""
+    v = _stored(key, data, where)
+    if v is _MISSING and key in _REVIEWER_BUDGET_FALLBACK:
+        v = _stored(BUDGET_PREFIX + "reviewer", data, where)
+    return v
+
+
 def _stored(key: str, data: dict, where: str) -> object:
     """The valid value of `key` in one file's data, or _MISSING (absent or null)."""
     v = _dig(data, key)
@@ -256,7 +267,7 @@ def effective(ws_dir: Path | None, *, keys=None, ws_config: dict | None = None,
     wname = str(wpath) if wpath is not None else "workspace"
     out: dict[str, tuple[object, str]] = {}
     for key in keys:
-        v = _stored(key, wdata, wname)
+        v = _stored_or_reviewer(key, wdata, wname)
         if v is not _MISSING:
             out[key] = (v, "workspace")
             continue
@@ -268,7 +279,7 @@ def effective(ws_dir: Path | None, *, keys=None, ws_config: dict | None = None,
                     raise _invalid("engine", legacy, f"{wname} (planning.runner)")
                 out[key] = (legacy, "workspace (planning.runner)")
                 continue
-        v = _stored(key, gdata, str(gpath))
+        v = _stored_or_reviewer(key, gdata, str(gpath))
         if v is not _MISSING:
             out[key] = (v, "global")
             continue

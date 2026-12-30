@@ -635,7 +635,7 @@ def parse_revmux(run):
     for st in manifest.get("stages") or []:
         if st.get("name") != "find" and _num(st.get("tokens")):  # `find` is the sum of the agents
             uncounted.append({"name": st["name"], "model": st.get("model"), "tokens": st["tokens"]})
-    snap = {"provider": "revmux", "role": "reviewer", "step": "review", "billing": "API-equivalent", "partial": False,
+    snap = {"provider": "revmux", "role": "code_reviewer", "step": "review", "billing": "API-equivalent", "partial": False,
             "models": models, "usd": round(sum(t["usd"] or 0 for t in models.values()), 4), "uncounted": uncounted}
     if _num(manifest.get("duration_ms")) is not None:
         snap["duration_s"] = round(manifest["duration_ms"] / 1000, 3)

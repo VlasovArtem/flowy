@@ -344,9 +344,9 @@ def _role(task, action, flow):
             return "reviewer_heavy", "reviewer"
         if name not in ("reviewer", "design"):
             raise ValueError(f"unknown reviewer {name}")
-        return "reviewer", "reviewer"
+        return "code_reviewer", "reviewer"
     if kind == "verify":
-        return "reviewer", "reviewer"
+        return "verifier", "reviewer"
     return "decider", None
 
 
