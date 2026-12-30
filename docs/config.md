@@ -365,7 +365,8 @@ The readiness check uses the same model as the session it would launch. This let
 
 | Workflow roles | Provider choices |
 |---|---|
-| `planner`, `orchestrator`, `coordinator`, `escalation`, `plan_reviewer`, `code_reviewer`, `verifier`, `reviewer`, `reviewer_heavy` | Claude |
+| `planner`, `orchestrator`, `coordinator`, `escalation`, `reviewer_heavy` | Claude |
+| `plan_reviewer`, `code_reviewer`, `verifier`, `reviewer` (alias) | Claude, Codex or Agy. The plan subagents of `plan_reviewer` always run on Claude: with another provider they use the role's `models.claude`, else Sonnet. |
 | `decider` | Claude, Codex or Agy |
 | `implementer`, `fixer` | Claude, or Codex when its companion can reach the agterm message socket |
 | `second_reviewer` | Claude, Codex, Agy, OpenAI, or `none` |

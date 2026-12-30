@@ -162,6 +162,40 @@ class FlowyGlobalAgentsTest(unittest.TestCase):
                 self.assertEqual(roles["verifier"]["model"], expected)
                 self.assertNotIn("reviewer", roles)
 
+    def test_workspace_edit_and_global_save_keep_verifier_implicit(self):
+        setup = test_flowy_setup.FlowySetupTest()._load()
+        sonnet = {"provider": "claude", "model": "claude-sonnet-5-5"}
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            workspaces = home / "workspaces"
+            workspaces.mkdir()
+            args = types.SimpleNamespace(
+                yes=True, second_reviewer=None, second_model=None, implementer=None, judge=None,
+                agent_role=["code_reviewer:claude:claude-opus-5-5"],
+            )
+            with (
+                patch.dict(os.environ, {"XDG_CONFIG_HOME": directory, "ZDOTDIR": directory}, clear=True),
+                patch.object(setup, "HOME", home),
+                patch.object(setup, "SETTINGS", home / ".claude" / "settings.json"),
+                patch.object(setup, "WSROOT", workspaces),
+                patch.object(setup.flowy_accounts, "probe", return_value="signed in"),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                # Finding 1: the stale Sonnet verifier is not saved next to an Opus code_reviewer
+                roles = setup.workspace_roles(args, {"code_reviewer": dict(sonnet)})
+                self.assertEqual(roles["code_reviewer"]["model"], "claude-opus-5-5")
+                self.assertEqual(roles["verifier"]["model"], "claude-opus-5-5")
+                self.assertNotIn("reviewer", roles)
+                # Finding 2: an unrelated global save does not add an explicit verifier
+                agents_file = flowy_agents.agents_path(home)
+                flowy_agents.save_agents(agents_file, {"code_reviewer": dict(sonnet)})
+                init_args = types.SimpleNamespace(
+                    yes=True, zsh_completion=False, claude_account=["default"], codex_account=None,
+                    agy_account=None, agent_role=["judge:claude"], skills_for=["claude"],
+                )
+                self.assertEqual(setup.cmd_init(init_args), 0)
+                self.assertNotIn("verifier", flowy_agents.load_agents(agents_file))
+
 
 class FlowyInlinePickerAndWizardTest(unittest.TestCase):
     def test_autocomplete_filter_ranking(self):
