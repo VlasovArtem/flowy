@@ -275,6 +275,21 @@ def alive(task_dir):
                  if launcher_alive(folder) or group_state(folder) != "gone"), None)
 
 
+def dead_actions(task_dir, actions):
+    """The ids of `actions` when every one has a dead agent (claimed, launcher and process group gone, no valid
+    result), else []. The caller holds the state lock; nothing is signalled."""
+    ids = [a.get("id") if isinstance(a, dict) else a for a in actions or []]
+    if not ids or not all(isinstance(a, str) and a for a in ids):
+        return []
+    for action in ids:
+        folder = task_dir / ".run" / "actions" / action
+        if (not (folder / "claim.json").is_file() or launcher_alive(folder) or group_state(folder) != "gone"
+                or any(parse_result(read_small(folder / name))[0] is not None
+                       for name in ("accepted.json", "result.json"))):
+            return []
+    return ids
+
+
 # the agterm session that hosts the wrapper of an action
 
 SESSION_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]*")

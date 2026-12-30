@@ -439,6 +439,7 @@ class RequestTest(PassCase):
         state = self.w.read()
         (action,) = state["tasks"]["3"]["flow"]["open"]
         state["tasks"]["3"]["flow"]["retries"] = {action["kind"]: 1}  # the one relaunch of the step is used
+        state["tasks"]["3"]["runner"] = "tick"  # flow-start records no runner; a tick task has one
         (self.w.feature / "state.json").write_text(json.dumps(state))
         folder = self.w.feature / "tasks" / "3" / ".run" / "actions" / action["id"]
         folder.mkdir(parents=True)
@@ -458,6 +459,8 @@ class RequestTest(PassCase):
     def test_task_with_open_request_runs_the_pass(self):
         self.w.agterm(cap=5)
         self.stopped_task(3)
+        self.w.behave(branch=["wait"], tests=[("blocked", {"text": "stop here", "cause": "scope"}), "wait"])
+        # attempt 2 waits at `tests`: the flow stays running
         with self.subTest("retry continues"):
             rid = self.request("retry", task=3)
             self.w.tick("--task", "3")

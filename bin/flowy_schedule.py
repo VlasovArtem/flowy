@@ -4,6 +4,7 @@
 """
 import re
 
+import flowy_events
 from flowy_events import ENDED_STEPS, active_flow
 
 TERMINAL = ("merged", "released", "closed")
@@ -88,15 +89,45 @@ def stopped(task):
     return bool(flow) and flow.get("step") in ("blocked", "failed")
 
 
-def _saw_stop(request, task):
+def end_request(request, **fields):
+    """End a request in place: `done`, no `waiting`, and the fields that are not None (`closed`, `refused`...)."""
+    request["status"] = "done"
+    request.pop("waiting", None)
+    for key, value in fields.items():
+        if value is not None:
+            request[key] = value
+    return request
+
+
+def _open_ids(flow):
+    return [a.get("id") if isinstance(a, dict) else a for a in (flow or {}).get("open") or []]
+
+
+def _saw_stop(request, task, n):
+    """The request saw the stop it finds: a stop of its attempt, or (start-task) the stop that the death of an
+    agent it saw has caused (the flow's last event is the one of a dead action, no pause) (ADR 0064)."""
     seen = request["payload"].get("seen")
-    if isinstance(seen, dict):
-        return seen.get("stopped") is True and seen.get("attempt") == (task.get("attempt") or 0)
-    return request["kind"] == "retry"  # recorded before `seen` existed: a retry checked the stage
+    if not isinstance(seen, dict):
+        return request["kind"] == "retry"  # recorded before `seen` existed: a retry checked the stage
+    attempt = task.get("attempt") or 0
+    if seen.get("attempt") != attempt:
+        return False
+    if seen.get("stopped") is True:
+        return True
+    flow = active_flow(task) or {}
+    last = flow.get("last")
+    event = last.get("event") if isinstance(last, dict) else None
+    dead = seen.get("dead")
+    return (request["kind"] == "start-task" and isinstance(dead, list) and bool(event) and not flow.get("paused")
+            and any(event == flowy_events.action_event_id(str(n), attempt, a) for a in dead))
 
 
 def plan(state, order, deps, runner, cap, live, auto=True):
-    """{picks: [{task, mode, request, attempt}], close: [request ids], refuse: [...], waiting: {request: why}}.
+    """{picks: [{task, mode, request, attempt}], close: [{request, reason}], refuse: [...], waiting: {request: why}}.
+
+    A request that is not picked is closed with the first reason that holds: another start of the task, a dead
+    action still open (it waits instead), the flow waits for an answer, the task stopped after the request, its
+    agent had died, running, no flow (ADR 0064). Pure: it reads only its arguments, `seen.dead` included.
 
     Input contract: `order` (plan order), the keys and values of `deps` ({n: [n]}) and `live` hold int task
     numbers, while `state["tasks"]` is keyed by strings. A task missing from `deps` has no dependencies, so a
@@ -168,7 +199,7 @@ def plan(state, order, deps, runner, cap, live, auto=True):
             refuse = ("the flow is done", False)
         if refuse:
             out["refuse"].append({"request": rid, "task": n, "reason": refuse[0], "keep_note": refuse[1]})
-        elif stopped(task) and not claim and n not in picked and _saw_stop(request, task):
+        elif stopped(task) and not claim and n not in picked and _saw_stop(request, task, n):
             if approval and stage == "todo":
                 out["waiting"][rid] = "waits for the plan approval"
             elif used >= cap:
@@ -177,7 +208,25 @@ def plan(state, order, deps, runner, cap, live, auto=True):
                 pick(n, "continue", rid, attempt + 1)
                 used += 1
         else:
-            out["close"].append(rid)
+            seen = payload.get("seen")
+            dead = seen.get("dead") if isinstance(seen, dict) and isinstance(seen.get("dead"), list) else []
+            step = (flow or {}).get("step")
+            if claim or n in picked:
+                why = "another start of the task is under way"
+            elif dead and flow and seen.get("attempt") == attempt and any(a in _open_ids(flow) for a in dead):
+                out["waiting"][rid] = "waits until the dead agent is recorded"
+                continue
+            elif step == "waiting":
+                why = "it waits for an answer"
+            elif stopped(task) or (dead and not flow and seen.get("attempt") != attempt):  # moved on since
+                why = "the task stopped after this request: start it again"
+            elif flow and dead:
+                why = f"its agent had died: step {step} runs again"
+            elif flow:
+                why = f"already running (step {step})"
+            else:
+                why = "not started: the task has no flow to continue"
+            out["close"].append({"request": rid, "reason": why})
 
     if auto and auto_open(state):
         for n in order:
