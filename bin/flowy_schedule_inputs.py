@@ -36,9 +36,14 @@ CONFIG_KEYS = frozenset((  # the keys `flowy ws` hands to flowy_config.py (bin/f
 
 
 def _workspace(fdir):
+    """(name, name to hand `flowy`): the registered name of the feature's workspace, None when it has none; for a
+    workspace whose name is invalid or duplicated the entry, which `flowy` then refuses with the reason."""
     import flowy_config
 
-    return flowy_config.feature_workspace(fdir)[0] or pathlib.Path(fdir).resolve().parent.parent.name
+    try:
+        return flowy_config.feature_workspace(fdir)[0], None
+    except flowy_config.ConfigError:
+        return None, flowy_config.feature_entry(fdir)
 
 
 def _config_get(workspace, key):
@@ -67,7 +72,7 @@ def _runtime(workspace):
     import flowy_config
     want = os.environ.get("FLOWY_RUNTIME", "")
     if not want:
-        found = (flowy_config.WSROOT / workspace / "flowy.yaml").is_file()
+        found = workspace in flowy_config.workspaces()
         code, out, err = _config_get(workspace if found else "", "runtime")  # no workspace: the global setting
         if code:
             return 1, "", err
@@ -88,19 +93,21 @@ def _runtime(workspace):
 def _flowy(fdir, *args):
     """`flowy ws <key>` or `flowy runtime` for the workspace the feature belongs to; else the `flowy` next to this
     script, run as a process."""
-    workspace = _workspace(fdir)
+    workspace, broken = _workspace(fdir)
     import flowy_config
-    in_process = (IN_PROCESS and os.environ.get("FLOWY_CONFIG_PROCESS") != "1"
+    in_process = (workspace is not None and IN_PROCESS and os.environ.get("FLOWY_CONFIG_PROCESS") != "1"
                   and flowy_config.WSROOT == BIN.parent / "workspaces")  # the config of the engine that asks
     if in_process and args[:1] == ("ws",) and len(args) == 2 and args[1] in CONFIG_KEYS:
-        if not (flowy_config.WSROOT / workspace / "flowy.yaml").is_file():
+        if workspace not in flowy_config.workspaces():
             return subprocess.CompletedProcess(args, 2, "", f"flowy: no workspace {workspace}\n")
         code, out, err = _config_get(workspace, args[1])
         return subprocess.CompletedProcess(args, code, out, err)
     if in_process and args == ("runtime",):
         code, out, err = _runtime(workspace)
         return subprocess.CompletedProcess(args, code, out, err)
-    env = dict(os.environ, FLOWY_WS=workspace)
+    env = dict(os.environ)
+    if workspace or broken:
+        env["FLOWY_WS"] = workspace or broken
     return subprocess.run([*script_argv(BIN / "flowy"), *args], capture_output=True, text=True, env=env)
 
 

@@ -19,6 +19,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # python3 -I does not add it
 from flowy_launch import script_argv  # noqa: E402
+import flowy_config  # noqa: E402
 
 
 class TokenError(Exception):
@@ -141,9 +142,17 @@ def _wsroot():
     return HOME / "workspaces"
 
 
+def _ws_dir(name):
+    """The dir of the registered workspace `name`; a missing, invalid or duplicated name is a GitHubError."""
+    try:
+        return flowy_config.workspace_dir(name, _wsroot())
+    except flowy_config.ConfigError as err:
+        raise GitHubError(str(err))
+
+
 def _load_cfg(name, deadline):
     """The parsed flowy.yaml of workspace `name`; any read problem is an error, never an absence."""
-    y = _wsroot() / name / "flowy.yaml"
+    y = _ws_dir(name) / "flowy.yaml"
     if not y.is_file():
         raise GitHubError(f"no workspace {name}")
     r = _proc(["yq", "-o=json", ".", str(y)], deadline, f"reading the config of workspace {name}", cap=30)
@@ -167,10 +176,7 @@ def _registered_repo(cfg):
 
 
 def _all_workspaces():
-    root = _wsroot()
-    if not root.is_dir():
-        return []
-    return sorted(d.name for d in root.iterdir() if (d / "flowy.yaml").is_file())
+    return flowy_config.workspace_names(_wsroot())
 
 
 def _clean_git_env():
@@ -195,7 +201,7 @@ def _checkout_top(cwd, deadline, clean_env=False):
 def _artifact_owner(path, kind):
     p = pathlib.Path(path).resolve()
     for name in _all_workspaces():
-        feats = (_wsroot() / name / "features").resolve()
+        feats = (_ws_dir(name) / "features").resolve()
         try:
             rel = p.relative_to(feats).parts
         except ValueError:
@@ -226,8 +232,7 @@ def resolve_workspace(cwd, workspace=None, feature_dir=None, task_dir=None, dead
     if workspace is not None or named:
         if not named or not NAME_RE.match(named) or ".." in named:
             raise GitHubError(f"invalid workspace name {named!r}")
-        if not (_wsroot() / named / "flowy.yaml").is_file():
-            raise GitHubError(f"no workspace {named}")
+        _ws_dir(named)
         return named, None
     top = _checkout_top(cwd, deadline)
     if top is None:

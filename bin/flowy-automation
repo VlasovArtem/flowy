@@ -31,10 +31,29 @@ def find_ws_dir(name):
     name = name or os.environ.get("FLOWY_WS", "")
     if not name:
         die("no workspace: pass --workspace or set FLOWY_WS")
-    ws_dir = FLOWY_HOME / "workspaces" / name
-    if not (ws_dir / "flowy.yaml").is_file():
-        die(f"no workspace {name}")
-    return ws_dir
+    shutil.which("yq") or die("yq is required to read flowy.yaml")  # the registry reads every flowy.yaml
+    config = _config()
+    try:
+        return config.workspace_dir(name)
+    except config.ConfigError as err:
+        die(str(err))
+
+
+def _config():
+    if str(FLOWY_HOME / "bin") not in sys.path:
+        sys.path.insert(0, str(FLOWY_HOME / "bin"))
+    import flowy_config
+    return flowy_config
+
+
+def ws_name(ws_dir):
+    """The registered name of the workspace dir."""
+    config = _config()
+    try:
+        name = config.workspace_name_of(ws_dir)
+    except config.ConfigError as err:
+        die(str(err))
+    return name or die(f"{ws_dir} is not a registered workspace")
 
 
 def load_config(ws_dir):
@@ -257,7 +276,7 @@ def bug_drafts(auto_dir):
 def gh_json(ws_dir, repo_path, args):
     sys.path.insert(0, str(FLOWY_HOME / "bin"))
     from flowy_github import run_gh
-    r = run_gh(args, cwd=repo_path, workspace=ws_dir.name, timeout=120)
+    r = run_gh(args, cwd=repo_path, workspace=ws_name(ws_dir), timeout=120)
     if r.returncode != 0:
         raise RuntimeError(f"gh {args[0]} failed: {(r.stderr or '').strip()}")
     vals = parse_json_stream(r.stdout)
@@ -393,7 +412,7 @@ def launch_run(n, ws_dir, repo_path):
     session_file = run_dir / ".run" / "coordinator.session"
     session_file.unlink(missing_ok=True)
     env = dict(os.environ)
-    env["FLOWY_WS"] = ws_dir.name
+    env["FLOWY_WS"] = ws_name(ws_dir)
     env["FLOWY_TASK_DIR"] = str(run_dir)
     env["FLOWY_AUTOMATION_RUN"] = str(run_dir)
     proc = subprocess.Popen(
@@ -446,7 +465,7 @@ def cmd_poll(ws_dir):
             runs = adopt_orphans(auto_dir, load_runs(auto_dir))
             sys.path.insert(0, str(FLOWY_HOME / "bin"))
             from flowy_github import token_env
-            issues = list_issues(cfg["label"], gh_repo, token_env(ws_dir.name))
+            issues = list_issues(cfg["label"], gh_repo, token_env(ws_name(ws_dir)))
         except Exception as e:
             sys.stderr.write(f"flowy-automation: poll: {e}\n")
             try:

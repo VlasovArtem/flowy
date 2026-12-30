@@ -98,7 +98,7 @@ class StatsScreen(FlowyScreen):
 
     @work(thread=True)
     def _read(self) -> None:
-        data, why = read_stats(board_model.WORKSPACES / self.ws, os.getpid())
+        data, why = read_stats(board_model.flowy_config.workspace_dir(self.ws, board_model.WORKSPACES), os.getpid())
         self.app.call_from_thread(self._show, data, why)
 
     def _show(self, data: dict | None, why: str) -> None:
@@ -114,7 +114,7 @@ class StatsScreen(FlowyScreen):
 
     @work(thread=True)
     def _suggest(self) -> None:
-        text = read_suggestion(board_model.WORKSPACES / self.ws, os.getpid())
+        text = read_suggestion(board_model.flowy_config.workspace_dir(self.ws, board_model.WORKSPACES), os.getpid())
         self.app.call_from_thread(self._show_suggestion, text)
 
     def _show_suggestion(self, text: str) -> None:

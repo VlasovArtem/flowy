@@ -23,7 +23,7 @@ from textual.widgets import Button, DataTable, Markdown, RichLog, Static
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "bin"))
 import agterm  # noqa: E402
-from flowy_config import feature_workspace  # noqa: E402
+from flowy_config import ConfigError, feature_workspace  # noqa: E402
 import board_links  # noqa: E402
 import json  # noqa: E402
 import re  # noqa: E402
@@ -341,7 +341,13 @@ class TaskPage(App):
 
     def _state_for_answer(self, view) -> dict:
         fdir = self.fdir.resolve()
-        return {**view.state, "_dir": fdir, "_ws": feature_workspace(fdir)[0] or fdir.parents[1].name, "feature": fdir.name}
+        try:
+            name = feature_workspace(fdir)[0]
+        except ConfigError as err:
+            self.notify(str(err), severity="error")
+            name = None
+        return {**view.state, "_dir": fdir, "_ws": name or fdir.parents[1].name,  # workspace-name-ok: unregistered, `flowy` refuses it
+                "feature": fdir.name}
 
     def action_open_need(self) -> None:
         view = tv.load(self.fdir, self.n)

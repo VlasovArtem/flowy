@@ -23,7 +23,8 @@ import urllib.parse
 from dataclasses import asdict, dataclass, field
 
 from flowy_github import GITHUB_COM, TokenError, _clean_git_env, _remote_host, token_env
-from flowy_config import feature_workspace
+import flowy_config
+from flowy_config import ConfigError, feature_workspace
 
 DISPOSABLE = ("__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache", ".mypy_cache", "node_modules", ".venv",
               "build", "dist", "target")
@@ -199,7 +200,10 @@ def make_gh(fdir, run_gh, timeout=None, secrets=None):
     def env():
         try:
             # the origin was checked against github.com: an exported GH_HOST must not redirect the calls
-            return dict(token_env(feature_workspace(fdir)[0], timeout=timeout), GH_HOST=GITHUB_COM), ""
+            name = feature_workspace(fdir)[0] or flowy_config.name_or_folder(pathlib.Path(fdir).resolve().parent.parent)  # workspace-name-ok
+            return dict(token_env(name, timeout=timeout), GH_HOST=GITHUB_COM), ""
+        except ConfigError as e:
+            return None, str(e)
         except TokenError as e:
             return None, _redact_token_error(e)
 
@@ -539,12 +543,24 @@ def _ignored(facts, path):
     return ignored_files(path, lambda argv: (0, facts.git(*argv), ""))
 
 
-def _expected_path(fdir, n):
-    """Where `flowy-task-step worktree` puts the worktree of task `n`."""
+def _expected_path(fdir, n, recorded=None):
+    """Where `flowy-task-step worktree` puts the worktree of task `n`: the recorded path when it sits in the same
+    `.worktrees` folder and ends `-<feature>-<n>` (made under an older name of the workspace), else under the
+    registered name."""
     ws_dir = fdir.parent.parent
+    try:
+        ws_name = feature_workspace(fdir)[0]
+    except ConfigError as err:
+        raise Blocked(str(err)) from None
+    ws_name = ws_name or flowy_config.name_or_folder(ws_dir)
     feature = _front_matter(fdir / "tasks" / n / "0_plan.md", "feature") or fdir.name
     feature = re.sub(r"[^A-Za-z0-9._-]", "_", feature)
-    return (ws_dir.parent / ".worktrees" / f"{ws_dir.name}-{feature}-{n}").resolve()
+    standard = (ws_dir.parent / ".worktrees" / f"{ws_name}-{feature}-{n}").resolve()
+    if isinstance(recorded, str) and recorded:
+        old = pathlib.Path(recorded).resolve()
+        if old.name.endswith(f"-{feature}-{n}") and old.parent == standard.parent:
+            return old
+    return standard
 
 
 def _digest_of(value):
@@ -642,7 +658,7 @@ def _worktree_item(ctx, n, task):
                 raise Local(reason)
             item.action = "gone"
             return item
-        if path != _expected_path(fdir, n):
+        if path != _expected_path(fdir, n, str(path)):
             raise Local("not at the expected path")
         entry = facts.worktrees().get(path)
         if entry is None:

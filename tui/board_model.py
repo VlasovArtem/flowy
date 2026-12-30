@@ -82,13 +82,13 @@ def feature_cost(d: pathlib.Path) -> float:
 def load_workspaces() -> list[dict]:
     """Every workspace with a flowy.yaml, with its settings and features."""
     out = []
-    for config in sorted(WORKSPACES.glob("*/flowy.yaml")):
-        ws = config.parent
+    for ws_name, ws in sorted(flowy_config.workspaces(WORKSPACES).items()):
+        config = ws / "flowy.yaml"
         github_repo = _yq(config, '.github.repo // ""')
         features = load_features(ws)
         for st in features:
             st["_github_repo"] = github_repo
-        out.append({"name": ws.name, "dir": ws,
+        out.append({"name": ws_name, "dir": ws,
                     "tracker": _yq(config, '.trackers[0].type // "none"') or "none",
                     "github_repo": github_repo,
                     "repo": _yq(config, '.repo // ""'),
@@ -101,8 +101,10 @@ def load_workspaces() -> list[dict]:
 def load_features(ws_dir: pathlib.Path | None = None) -> list[dict]:
     """The features of one workspace, or of all of them."""
     out = []
-    dirs = sorted(ws_dir.glob("features/*/") if ws_dir else WORKSPACES.glob("*/features/*/"))
+    dirs = sorted(ws_dir.glob("features/*/") if ws_dir else
+                  (d for w in flowy_config.workspaces(WORKSPACES).values() for d in w.glob("features/*/")))
     thresholds: dict[pathlib.Path, timedelta] = {}
+    names: dict[pathlib.Path, str] = {}
     for d in dirs:
         sj, sm = d / "state.json", d / "state.md"
         if sj.exists():
@@ -120,7 +122,12 @@ def load_features(ws_dir: pathlib.Path | None = None) -> list[dict]:
                 need.update(reply="board", poll=True)
         st["_dir"] = d
         ws = d.parent.parent
-        st["_ws"] = ws.name
+        if ws not in names:
+            try:
+                names[ws] = flowy_config.workspace_name_of(ws, WORKSPACES) or ws.name  # workspace-name-ok
+            except flowy_config.ConfigError:
+                names[ws] = ws.name  # workspace-name-ok
+        st["_ws"] = names[ws]
         if ws not in thresholds:
             thresholds[ws] = stale_after(ws)
         st["_stale_after"] = thresholds[ws]

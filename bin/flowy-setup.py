@@ -362,7 +362,8 @@ def account_flags(o):
 def known_accounts(*account_lists):
     known = list(account_lists)
     if shutil.which("yq"):
-        for path in sorted(WSROOT.glob("*/flowy.yaml")):
+        for ws_path in sorted(flowy_config.workspaces(WSROOT).values()):
+            path = ws_path / "flowy.yaml"
             try:
                 configured = json.loads(run("yq", "-o=json", ".agent_accounts // {}", str(path)) or "{}")
                 known.append(flowy_accounts.normalize_accounts(configured, HOME))
@@ -902,7 +903,7 @@ def claude_settings_plan(settings_path=None):
 
 def skill_links_for_providers(providers, accounts, statuses=None, workspaces=None):
     """Compute skill symlink plan only for the selected providers and their profiles."""
-    workspaces = sorted(WSROOT.glob("*/")) if workspaces is None else workspaces
+    workspaces = sorted(flowy_config.workspaces(WSROOT).values()) if workspaces is None else workspaces
     selected = [p for p in flowy_accounts.PROVIDERS if p in providers]
     profiles = []
     for provider in selected:
@@ -1463,17 +1464,20 @@ def cmd_workspace_add(o):
         flowy_picker.print_info(f"Service repo: {flowy_picker.bold(str(repo))}")
     else:
         print(f"Service repo: {repo}")
-    for y in WSROOT.glob("*/flowy.yaml"):
+    for taken, taken_dir in sorted(flowy_config.workspaces(WSROOT).items()):
+        y = taken_dir / "flowy.yaml"
         r = run("yq", "-r", ".repo", str(y))
         if r and expand(r) == repo:
-            sys.exit(f"flowy: {repo} already has the workspace {y.parent.name} ({y})")
+            sys.exit(f"flowy: {repo} already has the workspace {taken} ({y})")
     a = {"repo": tilde(repo)}
     try:
         a["name"] = o.name or ask("Workspace name", repo.name, o.yes)
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", a["name"]):
             sys.exit("flowy: the name may use a-z, 0-9, '.', '_' and '-'")
-        if (WSROOT / a["name"]).exists():
-            sys.exit(f"flowy: {WSROOT / a['name']} exists")
+        try:
+            new_dir = flowy_config.new_workspace_dir(a["name"], WSROOT)
+        except flowy_config.ConfigError as err:
+            sys.exit(f"flowy: {err}")
 
         if pretty:
             flowy_picker.print_info("")
@@ -1520,7 +1524,7 @@ def cmd_workspace_add(o):
         a["budget"] = o.budget or ask("Default budget per feature, USD", "15", o.yes)
 
         text = render_yaml(a)
-        d = WSROOT / a["name"]
+        d = new_dir
         if pretty:
             flowy_picker.print_info("")
             flowy_picker.print_step(4, 4, "Review & Create")
@@ -1656,7 +1660,11 @@ def cmd_workspace_update(o):
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", o.name):
         print("flowy: invalid workspace name", file=sys.stderr)
         return 2
-    path = (WSROOT / o.name / "flowy.yaml").resolve()
+    try:
+        path = (flowy_config.workspace_dir(o.name, WSROOT) / "flowy.yaml").resolve()
+    except flowy_config.ConfigError as err:
+        print(f"flowy: {err}", file=sys.stderr)
+        return 2
     if not path.is_file():
         print(f"flowy: no workspace {o.name}", file=sys.stderr)
         return 2
@@ -2067,12 +2075,15 @@ def cmd_doctor(o):
     if pretty:
         print(flowy_picker.dim("│"))
     section("Workspaces")
-    wss = sorted(WSROOT.glob("*/flowy.yaml"))
+    wss = sorted(flowy_config.workspaces(WSROOT).items())
+    for entry, message in flowy_config.registry_problems(WSROOT):
+        check(f"workspace entry {entry}", False, message)
     check("at least one workspace", wss, "flowy workspace add (in a service repo)")
     workspace_accounts = {}
-    for y in wss:
+    for ws_name, ws_dir in wss:
+        y = ws_dir / "flowy.yaml"
         cfg = json.loads(run("yq", "-o=json", ".", str(y)) or "{}")
-        n = y.parent.name
+        n = ws_name if ws_dir.name == ws_name else f"{ws_name} (entry {ws_dir.name})"  # entry name: workspace-name-ok
         try:
             workspace_accounts[n] = flowy_accounts.normalize_accounts(cfg.get("agent_accounts", {}), HOME)
         except (OSError, ValueError) as err:
@@ -2087,7 +2098,7 @@ def cmd_doctor(o):
             if not design_found:
                 check(f"[{n}] design: {len(flowy_design.screen_names(cfg['design']))} screens", True)
         if "linked_workspaces" in cfg and cfg.get("linked_workspaces") not in (None, []):
-            res = flowy_links.resolve_linked_workspaces(y.parent, WSROOT, HOME, cfg=cfg)
+            res = flowy_links.resolve_linked_workspaces(ws_dir, WSROOT, HOME, cfg=cfg)
             for d in res["diagnostics"]:
                 target = d.get("workspace") or (f"#{d['index']}" if d.get("index") is not None else "config")
                 check(f"[{n}] linked_workspaces ({target})", False, f"{d['message']}; {d['hint']}")

@@ -97,12 +97,12 @@ def locate(task_dir):
     rel = ()
     if name:
         try:
-            rel = path.resolve().relative_to((flowy_github._wsroot() / name / "features").resolve()).parts
-        except ValueError:
+            rel = path.resolve().relative_to((flowy_github._ws_dir(name) / "features").resolve()).parts
+        except (ValueError, flowy_github.GitHubError):
             rel = ()
     if not name or len(rel) != 3 or rel[1] != "tasks":
         raise TrustError(f"task folder {task_dir} is not features/<feature>/tasks/<n> of a registered workspace")
-    ws_dir = flowy_github._wsroot() / name
+    ws_dir = flowy_github._ws_dir(name)
     return Place(name, ws_dir, rel[0], rel[2], ws_dir / "trust" / rel[0])
 
 

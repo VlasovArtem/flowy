@@ -62,6 +62,8 @@ def _make_isolated_flowy_home(home: Path) -> tuple[Path, Path]:
     bin_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "bin" / "flowy", bin_dir / "flowy")
     shutil.copy2(ROOT / "bin" / "flowy_links.py", bin_dir / "flowy_links.py")
+    for module in (ROOT / "bin").glob("flowy_*.py"):
+        shutil.copy2(module, bin_dir / module.name)
     if (ROOT / "bin" / "flowy_version.py").exists():
         shutil.copy2(ROOT / "bin" / "flowy_version.py", bin_dir / "flowy_version.py")
     ws_root = flowy_home / "workspaces"

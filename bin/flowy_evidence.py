@@ -65,7 +65,7 @@ def scope_paths(task_dir):
 
 def task_id(task_dir):
     task_dir = pathlib.Path(task_dir).resolve()
-    return f"{task_dir.parent.parent.name}/{task_dir.name}"
+    return f"{task_dir.parent.parent.name}/{task_dir.name}"  # feature name: workspace-name-ok
 
 
 def result_path(task_dir, step, scope):

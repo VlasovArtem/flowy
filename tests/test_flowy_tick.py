@@ -494,6 +494,7 @@ class TickTest(Fixture, unittest.TestCase):
             handle.write("\nname: b\n")
         link.symlink_to(real)
         self.ws_dir, self.feature, self.task = link, link / "features" / "demo", link / "features" / "demo" / "tasks" / "3"
+        self.env["FLOWY_WS"] = "b"
         self.behave(branch=["wait"])
         self.tick()
         self.until(lambda: self.agents() == ["branch"], "the branch agent")
