@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from tests.helpers import BIN, copy_tree, ROOT, stub_bin, write
+from tests.helpers import BIN, copy_tree, ROOT, stub_bin, use_wsroot, write
 
 sys.path.insert(0, str(BIN))
 import flowy_schedule_inputs  # noqa: E402
@@ -94,6 +94,7 @@ class RuntimeTest(unittest.TestCase):
               f"repo: {repo}\n" + (f"tick:\n  companion_layout: {layout}\n" if layout is not None else ""))
         fdir = home / "workspaces" / "ws" / "features" / "feat"
         fdir.mkdir(parents=True)
+        use_wsroot(self, home / "workspaces")  # the in-process name lookup reads this registry (ADR 0071)
         return fdir, fbin
 
     @unittest.skipUnless(HAS_YQ, "yq is required")

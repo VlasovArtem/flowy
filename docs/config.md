@@ -5,12 +5,17 @@ it and `flowy workspace update <name>` to edit the setup choices. You can also e
 in the workspace. Skills read values with
 `~/git/flowy/bin/flowy ws <dotted.key>` from inside the service repo.
 
+`name:` is the workspace's name: what `flowy list`, `FLOWY_WS` and `linked_workspaces` use. Without it the name is the
+entry name under `workspaces/` (a symlink keeps the name of the link, not of its target). A name matches
+`[a-z0-9][a-z0-9._-]*` without `..`; an invalid or duplicated name, or two entries on one dir, resolves to nothing:
+`flowy doctor` fails and names the entries (docs/adr/0071).
+
 It holds workflow facts only. Code style and conventions stay in the repo's CLAUDE.md / AGENTS.md;
 secret values stay in `.env.*` files next to it (gitignored).
 
 ```yaml
 version: 1
-name: my-service                    # folder name under workspaces/
+name: my-service                    # the workspace name (docs/adr/0071); without it, the folder name under workspaces/
 repo: ~/code/my-service             # the service repo; worktrees of it resolve to it too
 
 github:

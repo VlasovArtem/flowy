@@ -44,6 +44,10 @@ class ConfigError(Exception):
     """A settings file or value is unusable."""
 
 
+class UnknownWorkspace(ConfigError):
+    """No workspace has this name."""
+
+
 @dataclass(frozen=True)
 class Key:
     type: str
@@ -76,29 +80,257 @@ def global_path(home: Path | None = None) -> Path:
 
 
 def workspace_path(name: str) -> Path:
-    return WSROOT / name / "flowy.yaml"
+    return workspace_dir(name) / "flowy.yaml"
 
 
-def feature_workspace(fdir) -> tuple:
-    """(name, dir) of the workspace that holds <ws>/features/<feature>, else (None, None).
-
-    A registered workspace may be a symlink (to a folder inside the service repo): it keeps the name it is
-    registered under, not the name of the link target."""
-    resolved = Path(fdir).resolve()
-    if resolved.parent.name != "features":
-        return None, None
-    target = resolved.parent.parent
-    for name in workspace_names():
-        if (WSROOT / name).resolve() == target:
-            return name, WSROOT / name
-    return target.name, target
+_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+_registry_cache: dict = {}
 
 
-def workspace_names() -> list[str]:
+def _valid_name(name) -> bool:
+    return isinstance(name, str) and bool(_NAME_RE.fullmatch(name)) and ".." not in name
+
+
+def _scan(root=None):
+    """(good, problems, entries): name -> entry path; lookup key -> message; [(entry path, real dir, name|None, message|None)].
+
+    The name of a workspace is `name:` of its flowy.yaml, else the entry name (ADR 0071). An invalid or duplicated
+    name, or two entries on one dir, makes those entries unusable; nothing falls back to the entry name."""
+    root = Path(root) if root is not None else WSROOT
     try:
-        return sorted(p.parent.name for p in WSROOT.glob("*/flowy.yaml"))
+        listing = sorted(p for p in root.iterdir() if not p.name.startswith("."))
     except OSError:
-        return []
+        listing = []
+    sig = [str(root)]
+    for entry in listing:
+        try:
+            st = (entry / "flowy.yaml").stat()
+            sig.append((entry.name, str(entry.resolve()), st.st_mtime_ns, st.st_size))
+        except OSError:
+            sig.append((entry.name, str(entry.resolve()), None, None))
+    key = tuple(sig)
+    if _registry_cache.get("key") == key:
+        return _registry_cache["value"]
+    entries = []
+    for entry in listing:
+        ypath = entry / "flowy.yaml"
+        real = entry.resolve()
+        if not ypath.is_file():
+            if entry.is_symlink():
+                entries.append([entry, real, None, f"workspace entry {entry.name!r}: target {real} is missing or has no flowy.yaml"])
+            continue
+        try:
+            raw = _quick_name(ypath)
+            if raw is _COMPLEX:
+                raw = _snapshot(ypath)[0].get("name", _MISSING)
+        except ConfigError as err:
+            entries.append([entry, real, None, f"workspace entry {entry.name!r}: {err}"])
+            continue
+        if raw is _MISSING:
+            entries.append([entry, real, entry.name, None])
+        elif _valid_name(raw):
+            entries.append([entry, real, raw, None])
+        else:
+            entries.append([entry, real, None, f"workspace entry {entry.name!r}: invalid name: {raw!r} in {ypath} "
+                            "(use [a-z0-9][a-z0-9._-]*)"])
+    for field, label in ((2, "name"), (1, "dir")):
+        groups: dict = {}
+        for item in entries:
+            if item[3] is None:
+                groups.setdefault(item[field], []).append(item)
+        for value, group in groups.items():
+            if len(group) > 1:
+                names = ", ".join(sorted(i[0].name for i in group))
+                for item in group:
+                    item[3] = f"workspace {label} {str(value)!r} is used by more than one entry: {names}"
+    good = {i[2]: i[0] for i in entries if i[3] is None}
+    problems = {}
+    for item in entries:
+        if item[3] is not None:
+            problems[item[0].name] = item[3]
+            if item[2] is not None:
+                problems[item[2]] = item[3]
+    value = (good, problems, [tuple(i) for i in entries])
+    _registry_cache.update(key=key, value=value)
+    return value
+
+
+_COMPLEX = object()
+_QKEY = re.compile(r"(?P<i> *)(?P<k>[A-Za-z_][A-Za-z0-9_-]*):(?:[ ]+(?P<v>.*?))?[ ]*$")
+_QPLAIN = re.compile(r"[A-Za-z0-9_/.~][^\s#:\[\]{}&*!|>%@`,?\"'\\]*(?: [^\s#:\[\]{}&*!|>%@`,?\"'\\]+)*")
+_QQUOTED = re.compile(r"\"[^\"\\\n]*\"|'[^'\n]*'")
+_QSPECIAL = re.compile(r"(?i)null|~|true|false|yes|no|on|off|y|n|[-+]?[0-9.][0-9._e+:-]*|[-+.]?(inf|nan)")
+
+
+def _quick_name(ypath):
+    """`name:` read in-process, only when the whole file is a plain nested mapping that this reader can check line
+    by line (so it accepts what the YAML parser accepts): the value, _MISSING when there is no such key, _COMPLEX
+    when anything else is in the file and the yq parser has to decide."""
+    try:
+        text = ypath.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as err:
+        raise ConfigError(f"cannot read {ypath}: {err}") from err
+    if text.lstrip().startswith(("{", "[")):  # a flow mapping: JSON in-process, any other flow style by the parser
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return _COMPLEX
+        return data.get("name", _MISSING) if isinstance(data, dict) else _COMPLEX
+    found = _MISSING
+    top: set = set()
+    stack = [0]
+    opens = False
+    first = True
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if "\t" in line or not line.isascii():
+            return _COMPLEX
+        if "#" in line:
+            if re.search(r"[\"']", line):
+                return _COMPLEX
+            line = re.sub(r"[ ]+#.*$", "", line)
+        m = _QKEY.fullmatch(line)
+        if m is None:
+            return _COMPLEX
+        n, key, v = len(m.group("i")), m.group("k"), m.group("v")
+        if v is not None and _QQUOTED.fullmatch(v) is None and _QPLAIN.fullmatch(v) is None:
+            return _COMPLEX
+        if first and n != 0:
+            return _COMPLEX
+        first = False
+        if n > stack[-1]:
+            if not opens:
+                return _COMPLEX
+            stack.append(n)
+        elif n < stack[-1]:
+            while stack[-1] > n:
+                stack.pop()
+            if stack[-1] != n:
+                return _COMPLEX
+        opens = v is None
+        if n == 0:
+            if key in top:
+                return _COMPLEX
+            top.add(key)
+            if key == "name":
+                if v is None:
+                    return _COMPLEX
+                if v[0] in "\"'":
+                    found = v[1:-1]
+                elif _QSPECIAL.fullmatch(v) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9._ -]*", v):
+                    return _COMPLEX
+                else:
+                    found = v
+    return found
+
+
+def workspaces(root=None) -> dict:
+    """name -> dir (the registry entry) of every usable workspace under `root` (default: workspaces/)."""
+    return dict(_scan(root)[0])
+
+
+def workspace_dir(name: str, root=None) -> Path:
+    """The dir of workspace `name`; ConfigError when it is unknown, broken or duplicated."""
+    good, problems, entries = _scan(root)
+    if name in good:
+        return good[name]
+    if name in problems:
+        raise ConfigError(problems[name])
+    raise UnknownWorkspace(f"no workspace {name}; entries: {', '.join(i[0].name for i in entries) or 'none'}")
+
+
+def registry_problems(root=None) -> list:
+    """[(entry name, message)] of the entries that cannot be used: broken target, invalid or duplicated name."""
+    return [(i[0].name, i[3]) for i in _scan(root)[2] if i[3] is not None]
+
+
+def broken_entries(root=None) -> list:
+    """[(entry path, real dir, message)] of the entries that cannot be used."""
+    return [(i[0], i[1], i[3]) for i in _scan(root)[2] if i[3] is not None]
+
+
+def owner_problem(path, root=None):
+    """The message of the broken registry entry whose dir holds `path`, else None."""
+    p = Path(path).resolve()
+    for entry, real, message in broken_entries(root):
+        if p == real or real in p.parents:
+            return message
+    return None
+
+
+def owner_problem_name(name, root=None):
+    """The message of the broken registry entry that claims workspace name `name` (or is the entry of that name)."""
+    return _scan(root)[1].get(name)
+
+
+def new_workspace_dir(name: str, root=None) -> Path:
+    """The dir a new workspace `name` is created in; ConfigError when the name or the entry is taken."""
+    base = Path(root) if root is not None else WSROOT
+    if not _valid_name(name):
+        raise ConfigError(f"invalid workspace name {name!r} (use [a-z0-9][a-z0-9._-]*, no '..')")
+    good, problems, entries = _scan(root)
+    if name in good or name in problems:
+        raise ConfigError(f"workspace name {name!r} is already taken")
+    target = base / name
+    if target.exists() or target.is_symlink() or any(i[0].name == name for i in entries):
+        raise ConfigError(f"{target} exists")
+    return target
+
+
+def workspace_names(root=None) -> list[str]:
+    return sorted(_scan(root)[0])
+
+
+def workspace_name_of(ws_dir, root=None) -> str | None:
+    """The registered name of workspace dir `ws_dir` (a registry entry or what it points to); None when unregistered."""
+    real = Path(ws_dir).resolve()
+    for entry, target, name, message in _scan(root)[2]:
+        if target == real:
+            if message is not None:
+                raise ConfigError(message)
+            return name
+    return None
+
+
+def name_or_folder(ws_dir, root=None) -> str:
+    """The registered name of workspace dir `ws_dir`, else its folder name. Only for naming a worktree folder of an
+    unregistered workspace: never for a credential, a setting or `FLOWY_WS` (those need a registered name)."""
+    return workspace_name_of(ws_dir, root) or Path(ws_dir).resolve().name  # workspace-name-ok
+
+
+def feature_workspace(fdir, root=None) -> tuple:
+    """(name, dir) of the workspace that holds <ws>/features/<feature>.
+
+    (None, None) for a feature dir outside every registered workspace; ConfigError when its workspace has an
+    invalid or duplicated name. The name is `name:` of flowy.yaml, never the name of a link target."""
+    resolved = Path(fdir).resolve()
+    if resolved.parent.name != "features":  # workspace-name-ok
+        return None, None
+    name = workspace_name_of(resolved.parent.parent, root)  # workspace-name-ok
+    if name is None:
+        return None, None
+    return name, workspace_dir(name, root)
+
+
+def registry_main(argv) -> int:
+    """CLI for bash: `dir <name>`, `names`, `list` (name<TAB>dir)."""
+    args = list(argv)
+    try:
+        if len(args) == 2 and args[0] == "dir":
+            print(workspace_dir(args[1]))
+        elif args == ["names"]:
+            print("\n".join(workspace_names()))
+        elif args == ["list"]:
+            for name, path in sorted(workspaces().items()):
+                print(f"{name}\t{path}")
+        else:
+            sys.stderr.write("usage: flowy_config.py registry dir <name> | names | list\n")
+            return 2
+    except ConfigError as err:
+        sys.stderr.write(f"flowy: {err}\n")
+        return 1
+    return 0
 
 
 BUDGET_PREFIX = "sessions.budget_usd."
@@ -521,13 +753,6 @@ def _parse(argv):
     return pos, opts
 
 
-def _workspace_dir(name: str) -> Path:
-    if not flowy_links.is_safe_workspace_name(name) or not workspace_path(name).is_file():
-        names = workspace_names()
-        raise ConfigError(f"unknown workspace '{name}'; workspaces: {', '.join(names) if names else '(none)'}")
-    return WSROOT / name
-
-
 def main(argv) -> int:
     try:
         pos, opts = _parse(list(argv))
@@ -554,7 +779,7 @@ def main(argv) -> int:
             if not ws_name:
                 return _usage_error("run inside a flowy repo or pass --global/--workspace <name>")
             level = "workspace"
-        ws_dir = _workspace_dir(ws_name) if ws_name else None
+        ws_dir = workspace_dir(ws_name) if ws_name else None
         if cmd == "list":
             return _list(ws_dir, ws_name, opts["json"])
         if cmd == "get":
@@ -607,4 +832,6 @@ def _list(ws_dir, ws_name, as_json: bool) -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["registry"]:
+        sys.exit(registry_main(sys.argv[2:]))
     sys.exit(main(sys.argv[1:]))

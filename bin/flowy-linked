@@ -21,6 +21,7 @@ if _BIN_DIR not in sys.path:
 
 import flowy_links  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
+import flowy_config  # noqa: E402
 from flowy_config import feature_workspace  # noqa: E402
 
 
@@ -59,9 +60,17 @@ def resolve_ws_dir(ws_arg: str | None) -> Path:
     return Path(out)
 
 
+def resolve_links(ws_dir: Path) -> dict:
+    """resolve_linked_workspaces; a workspace the registry refuses is a CliError."""
+    try:
+        return flowy_links.resolve_linked_workspaces(ws_dir)
+    except flowy_config.ConfigError as err:
+        raise CliError(str(err)) from None
+
+
 def require_link(ws_dir: Path, target_workspace: str) -> dict:
     """Resolve linked workspaces and return the usable entry for target_workspace."""
-    resolved = flowy_links.resolve_linked_workspaces(ws_dir)
+    resolved = resolve_links(ws_dir)
     for link in resolved["links"]:
         if link["workspace"] == target_workspace:
             return link
@@ -127,7 +136,7 @@ def _is_expected_termination(returncode: int, truncated: bool) -> bool:
 def cmd_list(args: argparse.Namespace) -> int:
     """List usable linked workspaces and report diagnostics."""
     ws_dir = resolve_ws_dir(args.ws)
-    resolved = flowy_links.resolve_linked_workspaces(ws_dir)
+    resolved = resolve_links(ws_dir)
 
     if args.json:
         print(json.dumps(resolved))

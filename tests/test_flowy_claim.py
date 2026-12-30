@@ -107,8 +107,9 @@ class ClaimTest(unittest.TestCase):
         (self.root / "cfg" / f"{ws}.json").write_text(json.dumps(answers))
 
     def feature(self, ws="ws", tasks=None, requests=(), stage="in-progress", needs=()):
-        fdir = self.root / ws / "features" / "feat"
+        fdir = self.root / "workspaces" / ws / "features" / "feat"  # workspaces/<ws>/flowy.yaml registers it (ADR 0071)
         fdir.mkdir(parents=True, exist_ok=True)
+        (fdir.parent.parent / "flowy.yaml").write_text("repo: /nowhere\n")
         st = {"feature": "feat", "title": "Feat", "stage": stage, "needs": list(needs), "requests": list(requests),
               "tasks": tasks or {}}
         (fdir / "state.json").write_text(json.dumps(st, indent=1) + "\n")

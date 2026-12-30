@@ -4,6 +4,7 @@ import pathlib
 import tempfile
 import unittest
 
+from tests.helpers import register_workspace
 from tests.state_inproc import run_state
 
 MD = """# State: demo
@@ -25,6 +26,7 @@ class StateLinksTest(unittest.TestCase):
         self.dir = self.ws / "features" / "feat"
         self.dir.mkdir(parents=True)
         (self.ws / "flowy.yaml").write_text("name: myws\n")
+        register_workspace(self, self.ws)
         self.log = self.root / "fake.log"
 
     def st(self, *args, fdir=None, out="", rc=0):

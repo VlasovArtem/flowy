@@ -36,21 +36,22 @@
 #                (AskUserQuestion in the session)
 set -euo pipefail
 FLOWY_HOME=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
-WSROOT=$FLOWY_HOME/workspaces
 die() { echo "flowy: $*" >&2; exit 2; }
+registry() { python3 -I "$FLOWY_HOME/bin/flowy_config.py" registry "$@"; }   # the one name <-> dir map (ADR 0071)
 expand() { local p=$1; [[ $p == "~"* ]] && p=$HOME${p:1}; (cd "$p" 2>/dev/null && pwd -P) || echo "$p"; }
 
 find_ws() {
   if [ -n "${FLOWY_WS:-}" ]; then
-    [ -f "$WSROOT/$FLOWY_WS/flowy.yaml" ] || die "no workspace $FLOWY_WS"; echo "$FLOWY_WS"; return
+    registry dir "$FLOWY_WS" >/dev/null || exit 2; echo "$FLOWY_WS"; return
   fi
   local common top
   common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || die "not in a git repo (or set FLOWY_WS)"
   top=$(cd "$common/.." && pwd -P)                    # the main repo, also from a worktree
-  for y in "$WSROOT"/*/flowy.yaml; do
-    [ -f "$y" ] || continue
-    [ "$(expand "$(yq -r .repo "$y")")" = "$top" ] && { basename "$(dirname "$y")"; return; }
-  done
+  local n d
+  while IFS=$'\t' read -r n d; do
+    [ -f "$d/flowy.yaml" ] || continue
+    [ "$(expand "$(yq -r .repo "$d/flowy.yaml")")" = "$top" ] && { echo "$n"; return; }
+  done < <(registry list)
   die "no workspace for $top (flowy list)"
 }
 
@@ -58,7 +59,7 @@ case ${1:-} in board|doctor|list|init) python3 -I "$FLOWY_HOME/bin/flowy_version
 
 case ${1:-} in
   ws)
-    w=$(find_ws); d=$WSROOT/$w; repo=$(expand "$(yq -r .repo "$d/flowy.yaml")")
+    w=$(find_ws); d=$(registry dir "$w"); repo=$(expand "$(yq -r .repo "$d/flowy.yaml")")
     case ${2:-} in
       "") printf 'FLOWY_WS=%s\nFLOWY_WS_DIR=%s\nFLOWY_FEATURES=%s\nFLOWY_REPO=%s\n' "$w" "$d" "$d/features" "$repo" ;;
       name) echo "$w" ;; dir) echo "$d" ;; features) echo "$d/features" ;; repo) echo "$repo" ;;
@@ -73,7 +74,7 @@ case ${1:-} in
     esac ;;
   gh) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_github.py" "$@" ;;
   list)
-    for y in "$WSROOT"/*/flowy.yaml; do [ -f "$y" ] && printf '%-20s %s\n' "$(basename "$(dirname "$y")")" "$(yq -r .repo "$y")"; done ;;
+    while IFS=$'\t' read -r n d; do printf '%-20s %s\n' "$n" "$(yq -r .repo "$d/flowy.yaml")"; done < <(registry list) ;;
   board) shift; exec bash "$FLOWY_HOME/tui/board" "$@" ;;
   panel) shift; exec python3 -I "$FLOWY_HOME/tui/board_panel.py" "$@" ;;
   init) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" init "$@" ;;
@@ -86,9 +87,9 @@ case ${1:-} in
   resume)
     shift
     case ${1:-} in -h|--help) exec python3 -I "$FLOWY_HOME/bin/flowy-resume.py" --help ;; esac
-    w=$(find_ws); exec python3 -I "$FLOWY_HOME/bin/flowy-resume.py" --workspace-dir "$WSROOT/$w" "$@" ;;
+    w=$(find_ws); exec python3 -I "$FLOWY_HOME/bin/flowy-resume.py" --workspace-dir "$(registry dir "$w")" "$@" ;;
   features)
-    w=$(find_ws); exec python3 -I "$FLOWY_HOME/bin/flowy-resume.py" --workspace-dir "$WSROOT/$w" --list-features ;;
+    w=$(find_ws); exec python3 -I "$FLOWY_HOME/bin/flowy-resume.py" --workspace-dir "$(registry dir "$w")" --list-features ;;
   tick) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-tick" "$@" ;;
   coordinate) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-coordinator" "$@" ;;
   runtime)

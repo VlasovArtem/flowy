@@ -16,7 +16,7 @@ ENGINE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ENGINE / "bin"))
 import flowy_accounts  # noqa: E402
 import flowy_agents  # noqa: E402
-from flowy_config import feature_workspace  # noqa: E402
+from flowy_config import ConfigError, feature_workspace  # noqa: E402
 import flowy_feature_pr_state  # noqa: E402
 import flowy_models  # noqa: E402
 import flowy_skills  # noqa: E402
@@ -138,7 +138,7 @@ def select_agents(agents, selector, label, feature):
         return None
     listed = ", ".join(agents) or "none"
     if selector not in agents:
-        name = feature_workspace(feature)[0]
+        name = feature_workspace(feature)[0] or "no registered workspace"
         raise ValueError(f"{label} {selector!r} is not configured in {name}; available selectors: {listed}")
     provider = agents[selector][0]
     if not (ENGINE / "adapters" / "agents" / provider).exists():
@@ -311,6 +311,7 @@ def launch_command(provider, binary, workspace, handoff, model):
 def run_phase(workspace, repo, agents, home, config, handoff, checkpoint, execution=None, planning=None, roster=None, feature=None):
     phase = checkpoint["phase"]
     last_failure = None
+    ws_name = feature_workspace(feature)[0] if feature is not None else None  # ConfigError: an invalid or duplicated name
     config = phase_config(config, roster or agents, execution, planning)[0]
     for alias, (provider, profile) in agents.items():
         env = flowy_accounts.account_environment(provider, profile, home)
@@ -334,7 +335,9 @@ def run_phase(workspace, repo, agents, home, config, handoff, checkpoint, execut
                 flowy_skills.create_link(source, link)
             checkpoint["resuming_agent"] = {"alias": alias, "provider": provider, "profile": profile, "model": model}
             write_handoff(handoff, checkpoint)
-            env.update(FLOWY_WS=feature_workspace(feature)[0], FLOWY_RESUME_HANDOFF=str(handoff), FLOWY_RUNTIME="harness")
+            env.update(FLOWY_RESUME_HANDOFF=str(handoff), FLOWY_RUNTIME="harness")
+            if ws_name:
+                env["FLOWY_WS"] = ws_name
             for variable, selector in (("FLOWY_AGENT", execution), ("FLOWY_PLANNER_AGENT", planning),
                                        ("FLOWY_ORCHESTRATOR_AGENT", planning)):
                 if selector:
@@ -510,7 +513,7 @@ def main():
                     print(f"  {alias}: {flowy_accounts.display_profile(provider, profile, home)} ({choices})")
             return 0
         return resume(feature, workspace, repo, agents, home, config, selectors)
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as err:
+    except (OSError, ValueError, KeyError, ConfigError, subprocess.SubprocessError) as err:
         print(f"flowy resume: {err}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:

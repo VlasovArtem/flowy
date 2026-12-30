@@ -61,7 +61,9 @@ it is real and the fix is small, inside the Files table and without a design cha
 def _workspace_env(fdir):
     env = dict(os.environ)
     if fdir is not None and fdir.parent.name == "features":
-        env["FLOWY_WS"] = feature_workspace(fdir)[0]
+        name = feature_workspace(fdir)[0]  # ConfigError: an invalid or duplicated name stops the step with its message
+        if name:
+            env["FLOWY_WS"] = name
     return env
 
 

@@ -74,6 +74,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0068](0068-planner-and-orchestrator-roles.md) | Name the planning role `planner` and give `orchestrator` the run | Accepted | structure |
 | [0069](0069-reviewer-roles.md) | Split the reviewer role into plan reviewer, code reviewer and verifier | Accepted | structure |
 | [0070](0070-start-scripts-through-their-interpreter.md) | Start flowy's scripts through their interpreter, not by path | Accepted | structure |
+| [0071](0071-workspace-name-and-registry.md) | Read the workspace name from flowy.yaml and register outside workspaces by a pointer file | Accepted | structure |
 
 ## Cost levers, by expected effect
 

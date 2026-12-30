@@ -203,3 +203,31 @@ def fake_calls(path):
     import json
     log = pathlib.Path(str(path) + ".calls")
     return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def use_wsroot(case, root):
+    """Make `root` the workspaces/ folder flowy_config reads in this process (ADR 0071: a workspace is known by
+    its registry entry, not by the folder name); undone when `case` ends."""
+    from unittest import mock
+    if str(BIN) not in sys.path:
+        sys.path.insert(0, str(BIN))
+    import flowy_config
+    patcher = mock.patch.object(flowy_config, "WSROOT", pathlib.Path(root))
+    patcher.start()
+    case.addCleanup(patcher.stop)
+    return pathlib.Path(root)
+
+
+def register_workspace(case, ws_dir, name=None, root=None):
+    """Register workspace dir `ws_dir` as `name` (default: its folder name) under a temp workspaces/ root by a
+    symlink, and make that root the one flowy_config reads. Returns the registered name."""
+    ws_dir = pathlib.Path(ws_dir)
+    name = name or ws_dir.name
+    if root is None:
+        root = pathlib.Path(tempfile.mkdtemp(prefix="flowy-wsroot-")).resolve()
+        case.addCleanup(shutil.rmtree, root, ignore_errors=True)
+    link = pathlib.Path(root) / name
+    if not link.exists() and not link.is_symlink():
+        link.symlink_to(ws_dir)
+    use_wsroot(case, root)
+    return name

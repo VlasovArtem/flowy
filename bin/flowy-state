@@ -225,6 +225,23 @@ def die(msg):
     sys.exit(2)
 
 
+def feature_ws_name(fdir):
+    """The registered name of the feature's workspace; None when the feature is in none. An invalid or duplicated name stops."""
+    try:
+        return flowy_config.feature_workspace(fdir)[0]
+    except flowy_config.ConfigError as e:
+        die(str(e))
+
+
+def workspace_owner(fdir):
+    """The registered name of the workspace of a feature folder that holds a flowy.yaml; stops when none registers it,
+    so no GitHub call or setting falls back to the ambient account or to another workspace."""
+    name = feature_ws_name(fdir)
+    if name is None:
+        die(f"{fdir} is in no registered workspace: its credentials and settings cannot be verified")
+    return name
+
+
 def cells(line):
     return [c.strip() for c in line.strip().strip("|").split("|")]
 
@@ -1476,7 +1493,8 @@ def resolve_gh_env(fdir, timeout):
     if fdir.parent.name != "features" or not (fdir.parent.parent / "flowy.yaml").is_file():
         return None, True
     try:
-        ws_env = dict(os.environ, FLOWY_WS=flowy_config.feature_workspace(fdir)[0])
+        ws_env = dict(os.environ)
+        ws_env["FLOWY_WS"] = workspace_owner(fdir)
         r = subprocess.run([*script_argv(flowy_bin()), "ws", "github.token_cmd"], capture_output=True, text=True,
                            env=ws_env, timeout=timeout)
         if r.returncode != 0:
@@ -1515,7 +1533,8 @@ def resolve_github_repo(fdir):
     try:
         if fdir.parent.name != "features" or not (fdir.parent.parent / "flowy.yaml").is_file():
             return None
-        env = dict(os.environ, FLOWY_WS=flowy_config.feature_workspace(fdir)[0])
+        env = dict(os.environ)
+        env["FLOWY_WS"] = workspace_owner(fdir)
         r = subprocess.run([*script_argv(flowy_bin()), "ws", "github.repo"], capture_output=True, text=True, env=env, timeout=5)
         val = r.stdout.strip() if r.returncode == 0 else ""
         return val if REPO_RE.fullmatch(val) else None
@@ -1872,7 +1891,7 @@ def github_env(fdir):
     if fdir.parent.name != "features" or not (fdir.parent.parent / "flowy.yaml").is_file():
         return None
     try:
-        return token_env(flowy_config.feature_workspace(fdir)[0], timeout=gh_timeout())
+        return token_env(workspace_owner(fdir), timeout=gh_timeout())
     except TokenError as e:
         die(str(e))
 
@@ -2476,7 +2495,8 @@ def coordinator_block(fdir):
         tick = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
         loader.exec_module(tick)
         saved = os.environ.get("FLOWY_WS")
-        os.environ["FLOWY_WS"] = flowy_config.feature_workspace(fdir)[0]  # the reviewer settings are read for this workspace
+        if feature_ws_name(fdir):
+            os.environ["FLOWY_WS"] = feature_ws_name(fdir)  # the reviewer settings are read for this workspace
         try:
             block["config"] = tick.flow_config(fdir, "")
         finally:
@@ -2520,7 +2540,8 @@ def start_coordinator(fdir):
     """Start `flowy-coordinator` for the feature, detached: never waited for, its output goes to coordinator.log."""
     env = dict(os.environ)
     if fdir.parent.name == "features":
-        env.setdefault("FLOWY_WS", flowy_config.feature_workspace(fdir)[0])
+        if feature_ws_name(fdir):
+            env.setdefault("FLOWY_WS", feature_ws_name(fdir))
     with open(fdir / "coordinator.log", "ab") as log:
         subprocess.Popen([sys.executable, "-I", str(pathlib.Path(__file__).resolve().parent / "flowy-coordinator"),
                           str(fdir)], stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env,

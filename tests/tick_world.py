@@ -17,7 +17,7 @@ import sys
 import tempfile
 from unittest import mock
 
-from tests.helpers import BIN
+from tests.helpers import BIN, use_wsroot
 from tests.state_inproc import run_state
 from tests.test_flowy_task_worktree import PLAN
 
@@ -72,6 +72,8 @@ class World:
         case.addCleanup(tmp.cleanup)
         self.t = pathlib.Path(tmp.name).resolve()
         self.ws_dir = self.t / "workspaces" / "ws"
+        self.ws_dir.mkdir(parents=True)
+        use_wsroot(case, self.t / "workspaces")  # the workspace is registered: flowy-state fails closed otherwise
         self.feature = self.ws_dir / "features" / "demo"
         self.task = self.feature / "tasks" / "3"
         self.task.mkdir(parents=True)
