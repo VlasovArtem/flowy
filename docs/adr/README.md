@@ -63,13 +63,14 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0057](0057-run-each-feature-in-one-coordinator.md) | Run each feature in one coordinator process around a pure step function | Accepted | structure |
 | [0058](0058-expected-result-per-planned-test.md) | Give each planned test an expected result before the code | Accepted | quality |
 | [0059](0059-pause-a-running-task.md) | Pause a running task as a stopped flow that the developer continues | Accepted | structure |
-| [0060](0060-visual-harness-dependencies.md) | Compare screens with Pillow and Playwright in a venv of their own | Accepted | structure |
+| [0060](0060-visual-harness-dependencies.md) | Compare screens with Pillow and Playwright in a venv of their own | Superseded in part by 0067 | structure |
 | [0061](0061-visual-step-and-sign-off.md) | Check screens after the commit and let the developer sign them off in the task flow | Accepted | structure |
 | [0062](0062-one-full-integration-run-at-a-time.md) | Run one full integration suite at a time per machine and one worker per core | Accepted | quality |
 | [0063](0063-narrow-fix-round-rechecks.md) | Narrow fix-round rechecks to touched and failed test files and run the full suite at the gate | Accepted | quality |
 | [0064](0064-continue-a-task-whose-agent-was-dead-at-the-start.md) | Continue a task whose agent was already dead when the start was requested | Accepted | quality |
 | [0065](0065-waits-without-limit-and-waiter-records.md) | Wait for board answers without a time limit and record who waits | Accepted | structure |
 | [0066](0066-nudge-an-idle-session.md) | Nudge an idle session that does not wait for its answer | Accepted | structure |
+| [0067](0067-tile-score-for-screens.md) | Score screens by differing tiles, not by differing pixels | Accepted | quality |
 
 ## Cost levers, by expected effect
 

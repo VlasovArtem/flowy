@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""flowy-visual compare <reference> <actual> --out <dir> [--name S] [--max F] | setup"""
+"""flowy-visual compare <reference> <actual> --out <dir> [--name S] [--max F] [--metric tiles|pixels] | setup"""
 import os
 import sys
 

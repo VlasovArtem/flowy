@@ -116,7 +116,7 @@ _flowy_visual() {
       local -a words=("${(@)words[2,-1]}")
       local CURRENT=$((CURRENT - 1))
       _arguments '--out[output folder]:directory:_directories' '--name[screen name]:name:' \
-        '--max[highest passing score]:score:' '1:reference:_files -g "*.png"' '2:actual:_files -g "*.png"' ;;
+        '--max[highest passing score]:score:' '--metric[score]:metric:(tiles pixels)' '1:reference:_files -g "*.png"' '2:actual:_files -g "*.png"' ;;
     capture-html|capture-url)
       local -a words=("${(@)words[2,-1]}")
       local CURRENT=$((CURRENT - 1))
