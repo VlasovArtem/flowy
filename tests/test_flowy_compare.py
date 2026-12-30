@@ -343,8 +343,8 @@ class CompareTest(CompareCase):
         self.assertEqual(metrics["startup_sessions"], "2 of 2")
         self.assertEqual(metrics["startup_tokens"]["median"], 5000)
         share = metrics["orchestrator_share"]
-        self.assertAlmostEqual(share["planning"], 1.0 / 8.0)
-        self.assertAlmostEqual(share["run"], 7.0 / 8.0)
+        self.assertAlmostEqual(share["planning"], 1.0 / 12.0)
+        self.assertAlmostEqual(share["run"], 7.0 / 12.0)
 
     def test_planning_split_at_first_event(self):
         self.use_timezone("Etc/GMT-3")  # local = UTC+3: the event at 13:00 local is 10:00Z

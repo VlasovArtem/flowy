@@ -278,11 +278,14 @@ def collect(ws_dir, tasks, pr_size=None, bug_issues=None, home=None, cached_size
                 if step in PLANNING_STEPS:
                     orch["planning"] += usd
                     any_orch = True
-                elif step == "orchestrator":
+                elif step == "orchestrator" or snap.get("subagent"):
                     orch["run"] += usd
                     any_orch = True
                 continue
-            if step == "orchestrator":
+            if snap.get("subagent"):
+                orch["run"] += usd
+                any_orch = True
+            elif step == "orchestrator":
                 any_orch = True
                 frac = _planning_fraction(home, snap, first_ts)
                 if frac is not None:
@@ -308,14 +311,23 @@ def collect(ws_dir, tasks, pr_size=None, bug_issues=None, home=None, cached_size
             task = task if isinstance(task, dict) else {}
             snaps = _read_snapshots(fdir / "tasks" / n)
             cost = tokens = 0 if snaps else None
+            seen_startup = {}
             for s in snaps:
                 usd, bad = _usd(s)
                 unpriced.update(bad)
                 cost += usd
                 tokens += _tokens(s)
                 start = (s.get("startup") or {}).get("tokens") if isinstance(s.get("startup"), dict) else None
+                sid = s.get("session_id")
+                key = sid if sid is not None else ("none", len(seen_startup))
+                if key in seen_startup:
+                    if _num(seen_startup[key][1]) is None and _num(start) is not None:
+                        seen_startup[key] = (sid, start)
+                    continue
+                seen_startup[key] = (sid, start)
+            for sid, start in seen_startup.values():
                 if _num(start) is None:
-                    start = _transcript_startup(home, s.get("session_id"))
+                    start = _transcript_startup(home, sid)
                 sessions += 1
                 if _num(start) is not None:
                     startups.append(start)

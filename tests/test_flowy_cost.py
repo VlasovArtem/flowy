@@ -963,7 +963,7 @@ class PhaseTest(_BindCase):
                     self.assertEqual(sum(r[src] for r in mine), t[dst], (step, model, src))
                 self.assertEqual(sum(r["cache_write"] for r in mine), t["cache_write_5m"] + t["cache_write_1h"])
                 self.assertAlmostEqual(sum(r["usd"] or 0 for r in mine), t["usd"] or 0, delta=1e-4)
-        self.assertEqual(len(fcr.load_snapshots(self.a)), 4)
+        self.assertEqual(len(fcr.load_snapshots(self.a)), 5)
 
 
     def test_rows_reconcile_with_many_requests(self):
@@ -1217,7 +1217,7 @@ class SubagentStepTest(_BindCase):
                     env={"FLOWY_TASK_DIR": str(task), "FLOWY_STEP": "task-coordinator"})
         row = next(line for line in section((task / "cost.md").read_text(), "| Stage") if line.startswith("| review |"))
         cells = [c.strip() for c in row.strip("|").split("|")]
-        self.assertEqual(cells[6], "3.00")
+        self.assertEqual(cells[6], "2.00")
 
 
 class BackfillTest(_BindCase):

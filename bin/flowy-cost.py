@@ -165,6 +165,13 @@ def price(per_model, pricing):
 
 BIND = re.compile(r"^FLOWY-BIND=(\S+) step=([\w-]+)$", re.M)
 STEPS = ("specs", "plan", "decompose", "orchestrator")
+# subagent type (meta agentType) -> (step, role) its requests are costed under
+AGENT_STEPS = {
+    "implementer": ("implement", "implementer"), "template-implementer": ("implement", "implementer"),
+    "fixer": ("validate-fixer", "fixer"), "pr-fixer": ("pr-fix", "fixer"),
+    "code-reviewer": ("review", "code_reviewer"), "security-reviewer": ("review", "code_reviewer"),
+    "verifier": ("review-verify", "verifier"),
+}
 ORCH_STEPS = ("specs", "plan", "decompose", "planning", "orchestrator")
 
 
@@ -312,7 +319,27 @@ def record():
     per_model = scan([tp] + sub, since, pricing, rows=rows)
     if marks:
         _assign(rows, marks)
-    steps = list(dict.fromkeys(r["phase"] for r in rows)) if marks else []
+    parent = os.environ.get("FLOWY_STEP", "unknown")
+    marked = list(dict.fromkeys(r["phase"] for r in rows)) if marks else []
+    if marks and len(marked) == 1 and parent in STEPS and marked[0] != parent:
+        parent = marked[0]
+    for r in rows:
+        if not marks or len(marked) < 2:
+            r["phase"] = parent
+        if r["agent"] in AGENT_STEPS:
+            r["phase"] = AGENT_STEPS[r["agent"]][0]
+    steps = list(dict.fromkeys(r["phase"] for r in rows))
+    if len(steps) > 1:  # the parent transcript's first step comes first: it alone carries startup / before_bind
+        first = next((r["phase"] for r in rows if r["agent"] == "main"), steps[0])
+        steps.remove(first)
+        steps.insert(0, first)
+
+    def mapped(step):
+        """{"role", "subagent"} when every row of the step is from a mapped subagent, else {}."""
+        mine = [r for r in rows if r["phase"] == step]
+        if mine and all(r["agent"] in AGENT_STEPS for r in mine):
+            return {"role": AGENT_STEPS[mine[0]["agent"]][1], "subagent": True}
+        return {}
     sys.path.insert(0, str(BASE / "bin"))
     import flowy_cost_readers
     base = {
@@ -335,13 +362,9 @@ def record():
     out.mkdir(parents=True, exist_ok=True)
     files = {}  # name -> text, all written together under the session lock
     if len(steps) < 2:
-        step = os.environ.get("FLOWY_STEP", "unknown")
-        if marks and step in STEPS and len(steps) == 1 and steps[0] != step:
-            step = steps[0]
-        snap = {**base, "step": step, "models": per_model, "usd": price(per_model, pricing), **extra}
+        step = steps[0] if steps else parent
+        snap = {**base, "step": step, "models": per_model, "usd": price(per_model, pricing), **extra, **mapped(step)}
         files[sid + ".json"] = json.dumps(snap, indent=1)
-        for r in rows:
-            r["phase"] = step
     else:
         cum, done = {}, {}  # per model: raw cost so far and what the earlier phases were charged
         for n, step in enumerate(steps):
@@ -360,7 +383,8 @@ def record():
                 else:
                     t["usd"] = None
                 total += t["usd"] or 0
-            snap = {**base, "step": step, "models": pm, "usd": round(total, 4), **(extra if n == 0 else {})}
+            snap = {**base, "step": step, "models": pm, "usd": round(total, 4), **(extra if n == 0 else {}),
+                    **mapped(step)}
             files[f"{sid}.{step}.json"] = json.dumps(snap, indent=1)
     lines = []
     for r in rows:
@@ -541,7 +565,7 @@ def summarize(d):
             "session_id": s["session_id"], "step": step, "spawn": s.get("spawn"), "partial": bool(s.get("partial")),
             "provider": s.get("provider") or e.get("provider") or "claude",
             "role": s.get("role") or e.get("role") or e.get("step") or step,
-            "billing": s.get("billing") or "API-equivalent",
+            "billing": s.get("billing") or "API-equivalent", "subagent": s.get("subagent") is True,
         }
         snaps.append((info, part))
         for m, t, usd, reasoning in part:
@@ -559,7 +583,10 @@ def summarize(d):
     by_step = _group(items, lambda i, m: (i["step"], m), ("step", "model"))
     # a group with an unpriced member has usd None; the total counts every priced member
     total = round(sum(usd or 0 for _, _, _, usd, _ in items), 4)
-    snap_by_spawn = {i["spawn"]: (i, part) for i, part in snaps if i["spawn"]}
+    snap_by_spawn = {}
+    for i, part in snaps:
+        if i["spawn"]:
+            snap_by_spawn.setdefault(i["spawn"], []).append((i, part))
     coverage = {}
     for k, e in spawned.items():
         prov = e.get("provider")
@@ -568,12 +595,11 @@ def summarize(d):
         c = coverage.setdefault(prov or "unknown", dict.fromkeys(("spawned", "counted", "priced", "unpriced", "partial"), 0))
         c["spawned"] += 1
         hit = snap_by_spawn.get(e.get("spawn"))
-        if hit:
-            info, part = hit
-            if any(_tokens(t) for _, t, _, _ in part):  # counted = has a snapshot with tokens
+        if hit:  # one spawn can have several snapshot files (a split session): it counts once
+            if any(_tokens(t) for _, part in hit for _, t, _, _ in part):  # counted = has a snapshot with tokens
                 c["counted"] += 1
-                c["partial"] += info["partial"]
-                c["unpriced" if any(usd is None for _, _, usd, _ in part) else "priced"] += 1
+                c["partial"] += any(info["partial"] for info, _ in hit)
+                c["unpriced" if any(usd is None for _, part in hit for _, _, usd, _ in part) else "priced"] += 1
     by_provider, by_role = (_group(items, lambda i, m: (i["provider"],), ("provider",)),
                             _group(items, lambda i, m: (i["role"],), ("role",)))
     n_prov, n_role = {}, {}
@@ -583,8 +609,14 @@ def summarize(d):
                 n[k] = n.get(k, 0) + 1
     for r in by_provider:
         r["spawned"] = n_prov.get(r["provider"], 0)
+    own, via = {}, {}
+    for i, part in snaps:
+        if part:
+            (via if i["subagent"] else own).setdefault(i["role"], set()).add(i["session_id"])
     for r in by_role:
         r["spawned"] = n_role.get(r["role"], 0)
+        r["own"] = len(own.get(r["role"], ()))
+        r["subagent_sessions"] = len(via.get(r["role"], set()) - own.get(r["role"], set()))
     return {
         "total": total, "by_step": by_step,
         "by_provider": by_provider, "by_role": by_role,
@@ -618,6 +650,9 @@ def group_table(title, key, rows):
     out = ["", title, "", f"| {key.capitalize()} | Sessions | Tokens | {USD} | Billing |", "|---|---|---|---|---|"]
     for r in rows:
         n = f"{r['sessions']} / {r['spawned']}" if "spawned" in r else r["sessions"]  # counted / spawned
+        if "own" in r:  # a role: own sessions / own spawns, + sessions that reach it only through subagents
+            n = (f"{r['own']} / {r['spawned']}" + (f" + {r['subagent_sessions']} subagent" if r["subagent_sessions"] else "")
+                 if r["spawned"] else r["sessions"])
         out.append(f"| {short(r[key])} | {n} | {_tok(r)} | {_usd(r['usd'])} | {r['billing']} |")
     return out
 

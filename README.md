@@ -98,7 +98,7 @@ After `git pull`, run `flowy doctor` and do the listed steps.
 ~/git/flowy/                 engine (this repo)
   bin/        flowy (CLI), flowy-state, flowy-spawn, flowy-run, flowy-cost.py, ...
   skills/     flowy-feature, flowy-task, flowy-validate, flowy-pr-fixer, flowy-templater
-  agents/     implementer, plan-reviewer, code-reviewer, verifier, locator, jira-reader, ...
+  agents/     implementer, fixer, pr-fixer, plan-reviewer, code-reviewer, verifier, locator, jira-reader, ...
   tui/        the board
   docs/adr/   flowy's own architecture decisions
   trackers/   tracker adapters: jira, github, none
@@ -176,6 +176,7 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 | `verifier` | Sonnet | Verify mode: checks the merged critical/major findings against the code; writes only its output file. |
 | `security-reviewer` | Opus | Heavy reviews that touch auth, SQL or API code. |
 | `implementer`, `template-implementer` | Sonnet | Writing tests and code. |
+| `fixer`, `pr-fixer` | Sonnet | Fix rounds: validation failures and review findings, PR feedback. |
 
 ### Scripts (`~/git/flowy/bin/`)
 
