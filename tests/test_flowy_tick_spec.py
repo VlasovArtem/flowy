@@ -68,6 +68,9 @@ class SpecTest(SpecFixture, unittest.TestCase):
                 self.assertEqual(spec["argv"][:4], [str(self.fh / "bin" / "flowy-tick-step"), kind,
                                                     "--task-dir", str(self.task)])
                 self.assertEqual(spec["argv"][4:], ["--name", "unit"] if kind == "check" else [])
+                if kind == "check":
+                    spec, _ = self.build(self.action(kind, name="unit", targeted=True))
+                    self.assertEqual(spec["argv"][4:], ["--name", "unit", "--targeted"])
                 self.assertEqual(spec["cwd"], str(self.repo if kind == "branch" else self.worktree))
         unknown = self.action("nonsense")
         with self.assertRaises(ValueError):

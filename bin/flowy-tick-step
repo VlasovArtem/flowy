@@ -967,6 +967,7 @@ def main(argv):
     ap.add_argument("kind", choices=KINDS)
     ap.add_argument("--task-dir", required=True)
     ap.add_argument("--name", help="the check of the check kind")
+    ap.add_argument("--targeted", action="store_true", help="recheck only touched and previously failed modules")
     a = ap.parse_args(argv)
     result = os.environ.pop("FLOWY_RESULT", None)
     for name in ("FLOWY_AGENT_SESSION", "AGTERM_SESSION_ID", "FLOWY_STATE_HOOK"):

@@ -258,6 +258,176 @@ class StepDecisionTest(StepHelpers, unittest.TestCase):
             self.assertFalse(self.result_file.exists())
             self.assertTrue(self.calls("gate"), "the step did not run the gate")
 
+    # -- narrowed fix-round rechecks (ADR 0063)
+
+    def narrow_world(self, changed=(), files=(), run=None, gate=None, pkgs=True):
+        """A worktree with `files`, a git diff of `changed` and a flowy-run that `run(argv)` answers; its calls."""
+        self.make_worktree()
+        for path in files:
+            target = self.wt / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("x = 1\n")
+        unit = {"run": "true", "pkgs": "true {pkgs}"} if pkgs else "true"
+        self.ws_dir.mkdir(parents=True, exist_ok=True)
+        (self.ws_dir / "flowy.yaml").write_text(json.dumps({"commands": {"unit": unit, "lint": {"run": "true"}}}))
+        self.script()
+        calls, base = [], self.fake_run
+
+        def wrapped(cmd, *args, **kwargs):
+            argv = [str(c) for c in cmd]
+            name = pathlib.Path(argv[0]).name
+            if name == "flowy-run":
+                calls.append(argv[1:])
+                out, code = run(argv[1:])
+                return subprocess.CompletedProcess(argv, code, out + "\n" if out else "", "")
+            if name == "flowy-task-step" and argv[1] == "gate":
+                out, code = gate()
+                return subprocess.CompletedProcess(argv, code, out + "\n", "")
+            if name == "git" and argv[1] == "diff":
+                return subprocess.CompletedProcess(argv, 0, "".join(f + "\0" for f in changed), "")
+            return base(cmd, *args, **kwargs)
+
+        patch = mock.patch.object(subprocess, "run", wrapped)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return calls
+
+    def failed_log(self, *lines):
+        log = self.t / "unit.log"
+        log.write_text("".join(line + "\n" for line in lines))
+        return f"FAIL: unit (exit 1, 3s) full log: {log}"
+
+    def failed_record(self, name="unit"):
+        path = self.task / "validate" / f"failed-{name}.json"
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def test_targeted_check_runs_touched_modules(self):
+        calls = self.narrow_world(
+            changed=("tests/test_flowy_inbox.py", "bin/flowy-schedule", "README.md"),
+            files=("tests/test_flowy_inbox.py", "tests/test_flowy_schedule.py", "bin/flowy-schedule"),
+            run=lambda argv: ("PASS: unit (1s)", 0))
+        kind, data = self.result("check", "--name", "unit", "--targeted")
+        self.assertEqual(kind, "checks-passed")
+        self.assertEqual(calls, [["unit", "tests.test_flowy_inbox", "tests.test_flowy_schedule"]])
+
+    def test_targeted_check_adds_failed_modules(self):
+        first = self.failed_log("tests.test_flowy_red FAIL 3.0s", "tests.test_flowy_inbox ok 1.0s")
+        outputs = [(first, 1)]
+        calls = self.narrow_world(
+            changed=("tests/test_flowy_inbox.py",),
+            files=("tests/test_flowy_inbox.py", "tests/test_flowy_red.py", "tests/test_flowy_scope.py"),
+            run=lambda argv: outputs.pop(0) if outputs else ("PASS: unit (1s)", 0))
+        with self.subTest("a full failure records the module"):
+            kind, data = self.result("check", "--name", "unit")
+            self.assertEqual((kind, data["failed"]), ("checks-failed", ["unit"]))
+            self.assertIn("tests.test_flowy_red", self.failed_record() or [])
+        with self.subTest("the recheck includes it"):
+            second = self.failed_log("tests.test_flowy_scope FAIL 2.0s")
+            outputs.append((second, 1))
+            kind, _ = self.result("check", "--name", "unit", "--targeted")
+            self.assertEqual(kind, "checks-failed")
+            self.assertEqual(calls[1], ["unit", "tests.test_flowy_inbox", "tests.test_flowy_red"])
+            self.assertEqual(sorted(self.failed_record() or []), ["tests.test_flowy_red", "tests.test_flowy_scope"])
+        with self.subTest("a narrowed pass keeps the record"):
+            kind, _ = self.result("check", "--name", "unit", "--targeted")
+            self.assertEqual(kind, "checks-passed")
+            self.assertEqual(calls[2][0:2], ["unit", "tests.test_flowy_inbox"])
+            self.assertIn("tests.test_flowy_scope", calls[2])
+            self.assertTrue(self.failed_record())
+        with self.subTest("a full pass deletes it"):
+            kind, _ = self.result("check", "--name", "unit")
+            self.assertEqual(kind, "checks-passed")
+            self.assertEqual(calls[3], ["unit"])
+            self.assertIsNone(self.failed_record())
+
+    def test_targeted_check_falls_back_to_full(self):
+        cases = (
+            ("no changed test and no failed module", dict(changed=("README.md",), files=("tests/test_flowy_inbox.py",)), None),
+            ("failed module file deleted", dict(changed=(), files=()), ["tests.test_flowy_red"]),
+            ("no pkgs form", dict(changed=("tests/test_flowy_inbox.py",), files=("tests/test_flowy_inbox.py",), pkgs=False), None),
+        )
+        for name, world, failed in cases:
+            with self.subTest(name):
+                calls = self.narrow_world(run=lambda argv: ("PASS: unit (1s)", 0), **world)
+                if failed:
+                    record = self.task / "validate" / "failed-unit.json"
+                    record.parent.mkdir(parents=True, exist_ok=True)
+                    record.write_text(json.dumps(failed))
+                kind, _ = self.result("check", "--name", "unit", "--targeted")
+                self.assertEqual(kind, "checks-passed")
+                self.assertEqual(calls, [["unit"]])
+        with self.subTest("a failed module that exists narrows"):
+            calls = self.narrow_world(files=("tests/test_flowy_red.py",), run=lambda argv: ("PASS: unit (1s)", 0))
+            record = self.task / "validate" / "failed-unit.json"
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(json.dumps(["tests.test_flowy_red"]))
+            self.result("check", "--name", "unit", "--targeted")
+            self.assertEqual(calls, [["unit", "tests.test_flowy_red"]])
+
+    def test_check_without_target_is_full(self):
+        for name, pkgs in (("plain check", True), ("string-only command", False)):
+            with self.subTest(name):
+                calls = self.narrow_world(changed=("tests/test_flowy_inbox.py",), files=("tests/test_flowy_inbox.py",),
+                                          run=lambda argv: ("PASS: unit (1s)", 0), pkgs=pkgs)
+                self.result("check", "--name", "unit")
+                self.assertEqual(calls, [["unit"]])
+        with self.subTest("string-only command, targeted"):
+            calls = self.narrow_world(changed=("tests/test_flowy_inbox.py",), files=("tests/test_flowy_inbox.py",),
+                                      run=lambda argv: ("PASS: unit (1s)", 0), pkgs=False)
+            self.result("check", "--name", "unit", "--targeted")
+            self.assertEqual(calls, [["unit"]])
+        with self.subTest("same world with a pkgs form: only the targeted check narrows"):
+            calls = self.narrow_world(changed=("tests/test_flowy_inbox.py",), files=("tests/test_flowy_inbox.py",),
+                                      run=lambda argv: ("PASS: unit (1s)", 0))
+            self.result("check", "--name", "unit")
+            self.result("check", "--name", "unit", "--targeted")
+            self.assertEqual(calls, [["unit"], ["unit", "tests.test_flowy_inbox"]])
+
+    def test_gate_runs_narrowed_checks_in_full(self):
+        for name, reason in (("older failed full record", "unit: failed (exit 1)"),
+                             ("narrowed only", "unit: narrowed run only")):
+            with self.subTest(name):
+                answers = [("GATE-BLOCKED unit\n" + reason, 1), ("GATE-OK tree=abc", 0)]
+                calls = self.narrow_world(run=lambda argv: ("PASS: unit (1s)", 0), gate=lambda: answers.pop(0))
+                kind, data = self.result("gate")
+                self.assertEqual(kind, "checks-passed")
+                self.assertEqual(data.get("result"), "GATE-OK")
+                self.assertEqual(calls, [["unit"]])
+                self.assertEqual(answers, [])
+
+    def test_gate_full_run_failure_is_a_failed_check(self):
+        answers = [("GATE-BLOCKED unit\nunit: narrowed run only", 1), ("GATE-OK tree=abc", 0)]
+        calls = self.narrow_world(run=lambda argv: (self.failed_log("tests.test_flowy_red FAIL 1.0s"), 1),
+                                  gate=lambda: answers.pop(0))
+        kind, data = self.result("gate")
+        self.assertEqual((kind, data["failed"]), ("checks-failed", ["unit"]))
+        self.assertTrue(data.get("detail") is None or isinstance(data["detail"], str))
+        self.assertEqual(calls, [["unit"]])
+        self.assertEqual(len(answers), 1, "the gate was not rerun after a failed full run")
+        self.assertIn("tests.test_flowy_red", self.failed_record() or [])
+
+    def test_narrowed_selection_error_runs_full(self):
+        def run(argv):
+            return ("FAIL: unit (exit 2, 1s) full log: /nonexistent.log", 2) if len(argv) > 1 else ("PASS: unit (2s)", 0)
+        calls = self.narrow_world(changed=("tests/test_flowy_inbox.py",), files=("tests/test_flowy_inbox.py",), run=run)
+        kind, data = self.result("check", "--name", "unit", "--targeted")
+        self.assertEqual(kind, "checks-passed")
+        self.assertEqual(calls, [["unit", "tests.test_flowy_inbox"], ["unit"]])
+        self.assertIsNone(self.failed_record())
+
+    def test_targeted_check_filters_by_suite(self):
+        calls = self.narrow_world(changed=("tests/test_flowy_tick_step.py",), files=("tests/test_flowy_tick_step.py",),
+                                  run=lambda argv: ("PASS: unit (1s)", 0))
+        kind, _ = self.result("check", "--name", "unit", "--targeted")
+        self.assertEqual(kind, "checks-passed")
+        self.assertEqual(calls, [["unit"]])
+        with self.subTest("a unit module next to it is kept"):
+            calls = self.narrow_world(changed=("tests/test_flowy_tick_step.py", "tests/test_flowy_inbox.py"),
+                                      files=("tests/test_flowy_tick_step.py", "tests/test_flowy_inbox.py"),
+                                      run=lambda argv: ("PASS: unit (1s)", 0))
+            self.result("check", "--name", "unit", "--targeted")
+            self.assertEqual(calls, [["unit", "tests.test_flowy_inbox"]])
+
     def test_check_detail(self):
         self.write_config("true")
         self.make_worktree()
