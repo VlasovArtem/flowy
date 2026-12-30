@@ -36,7 +36,9 @@ CONFIG_KEYS = frozenset((  # the keys `flowy ws` hands to flowy_config.py (bin/f
 
 
 def _workspace(fdir):
-    return pathlib.Path(fdir).resolve().parent.parent.name
+    import flowy_config
+
+    return flowy_config.feature_workspace(fdir)[0] or pathlib.Path(fdir).resolve().parent.parent.name
 
 
 def _config_get(workspace, key):

@@ -15,6 +15,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from flowy_config import feature_workspace  # noqa: E402
 from flowy_feature_pr_state import SHIPPED, expected_issues, live_tasks  # noqa: E402
 from flowy_github import GitHubError, _clean_git_env, run_flowy_ws, run_gh  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
@@ -198,7 +199,7 @@ def open_pr(fdir):
             return f"FEATURE-PR-OK #{recorded} reused"
         if sha is None:
             raise Failed(f"feature branch {branch} is not on origin")
-        base = git_base(fdir.resolve().parent.parent.name)
+        base = git_base(feature_workspace(fdir)[0] or fdir.resolve().parent.parent.name)
 
         found = gh_json("pr", "list", "-R", repo, "--head", branch, "--base", base, "--state", "open",
                         "--json", "number,isCrossRepository,isDraft")

@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from flowy_config import feature_workspace  # noqa: E402
 from flowy_github import GitHubError, flowy_ws_get, run_gh as workspace_gh  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
 
@@ -25,11 +26,7 @@ def die(msg, code=1):
 
 def workspace_info(fdir):
     """Derive (ws_name, ws_dir) from <ws_dir>/features/<feature>."""
-    resolved = fdir.resolve()
-    if resolved.parent.name == "features":
-        ws_dir = resolved.parent.parent
-        return ws_dir.name, ws_dir
-    return None, None
+    return feature_workspace(fdir)
 
 
 def resolve_repo(ws_name):
