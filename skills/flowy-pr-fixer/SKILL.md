@@ -38,10 +38,10 @@ mkdir -p $FLOWY_TASK_DIR/.run
 ~/.claude/skills/flowy-task/scripts/fill.sh ~/.claude/skills/flowy-pr-fixer/fixer.md $FLOWY_TASK_DIR/.run/pr-fixer.md \
   TASK_DIR=$FLOWY_TASK_DIR PR=<pr> ROUND=$k ONLY="<ids or all>" MAIN="none"
 ```
-**Core path:** start an `implementer` subagent with `$FLOWY_TASK_DIR/.run/pr-fixer.md` as its prompt (`model: opus` for `--model opus` or escalation). Its final reply is the result; there is no `flowy-msg` wait.
+**Core path:** start an `implementer` subagent with `$FLOWY_TASK_DIR/.run/pr-fixer.md` as its prompt on `agent_model.fixer`, or `agent_model.escalation` for `--model opus` or an escalation (no output → `opus`). Run `~/git/flowy/bin/flowy ws agent_model.<role>` and pass its output (`opus`, `sonnet`, `haiku` or `fable`) as `model` of the Agent call; no output → no `model` (never an empty string), the agent frontmatter applies; a non-zero exit is a config error: record it in log.md and report it, do not treat the role as unset. The `opus` fallback applies only to escalation, when the command prints nothing. Its final reply is the result; there is no `flowy-msg` wait.
 - `PR-FIXED <round file>` → 3.
-- `ESCALATE <reason>` → rerun this step with `model: opus` and the same round (it continues from the round file). Already escalated → show the reason to the user and stop.
-- `ASK C<i>: <text>` → a question only the developer can answer (intent, product, scope): ask the user, then rerun the subagent with the answer appended to the brief.
+- `ESCALATE <reason>` → rerun this step with the escalation model and the same round (it continues from the round file). Already escalated → show the reason to the user and stop.
+- `ASK C<i>: <text>` → a question only the developer can answer (intent, product, scope): ask the user, then rerun the subagent with the answer appended to the brief and the model of the run it repeats.
 
 **Extension point: agterm.** When `flowy runtime` prints `agterm`, fill `MAIN="$AGTERM_SESSION_ID:$AGTERM_PANE_ID"` and start the companion instead:
 ```sh

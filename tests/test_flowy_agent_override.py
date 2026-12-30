@@ -448,6 +448,77 @@ class OverrideCliTest(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout)
         self.assertIn("agents.implementer: no model for provider codex", r.stderr)
 
+    def family(self, roles_yaml, key, env=None, accounts=("claude", "codex")):
+        """Run cmd_workspace_role --claude-family in process, isolated from this machine's config."""
+        import argparse, contextlib, io
+        from unittest import mock
+        mod = load_setup()
+        tmp = self.base / "unit"
+        tmp.mkdir(exist_ok=True)
+        home = tmp / "home"
+        home.mkdir(exist_ok=True)
+        lines = ["repo: /tmp/none", "agent_accounts:"] + [f"  {a}: [default]" for a in accounts]
+        path = tmp / "flowy.yaml"
+        path.write_text("\n".join(lines) + "\n" + roles_yaml)
+        clean = {k: v for k, v in os.environ.items()
+                 if k not in ("XDG_CONFIG_HOME", "FLOWY_AGENT", "FLOWY_PLANNER_AGENT", "FLOWY_ORCHESTRATOR_AGENT")}
+        clean.update(env or {})
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(mod, "HOME", home), mock.patch.dict(os.environ, clean, clear=True), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = mod.cmd_workspace_role(argparse.Namespace(path=str(path), key=f"agents.{key}", claude_family=True))
+        return code, out.getvalue().strip(), err.getvalue()
+
+    def test_agent_model_prints_family(self):
+        r = self.ws("agent_model.implementer")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "sonnet"), r.stderr)
+        r = self.ws("agent_model.planner")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "opus"), r.stderr)
+
+    def test_agent_model_non_claude_role(self):
+        roles = (
+            "agents:\n"
+            "  verifier:\n    provider: codex\n    model: gpt-x\n    models:\n      claude: claude-haiku-5-5\n"
+            "  fixer:\n    provider: codex\n    model: gpt-x\n"
+            "  second_reviewer:\n    provider: none\n")
+        self.assertEqual(self.family(roles, "verifier")[:2], (0, "haiku"))
+        self.assertEqual(self.family(roles, "fixer")[:2], (0, ""))
+        self.assertEqual(self.family(roles, "second_reviewer")[:2], (0, ""))
+
+    def test_agent_model_prints_nothing(self):
+        roles = "agents:\n  fixer:\n    provider: claude\n    model: custom-model\n"
+        self.assertEqual(self.family(roles, "escalation")[:2], (0, ""))
+        self.assertEqual(self.family(roles, "nosuch")[:2], (0, ""))
+        code, out, err = self.family(roles, "fixer")
+        self.assertEqual((code, out), (0, ""))
+        self.assertIn("custom-model", err)
+        mod_roles = "agents: [broken\n"
+        code, out, _ = self.family(mod_roles, "fixer")
+        self.assertEqual((code, out), (2, ""))
+
+    def test_agent_model_invalid_config_exits_2(self):
+        bad = [
+            "agents:\n  fixer:\n    provider: claude\n    model: null\n",
+            "agents:\n  fixer:\n    provider: codex\n    models: null\n",
+            "agents:\n  fixer:\n    provider: codex\n    models: [a]\n",
+            "agents:\n  fixer:\n    provider: claude\n    model: 5\n",
+            "agents:\n  fixer:\n    provider: claude\n    model: --opus\n",
+            "agents:\n  fixer: sonnet\n",
+            "agents: [fixer]\n",
+        ]
+        for roles in bad:
+            with self.subTest(roles=roles):
+                code, out, err = self.family(roles, "fixer")
+                self.assertEqual((code, out), (2, ""))
+                self.assertNotIn("Traceback", err)
+
+    def test_agent_model_resolves_like_ws_agents(self):
+        roles = "agents:\n  reviewer:\n    provider: claude\n    model: claude-opus-5-5\n"
+        self.assertEqual(self.family(roles, "code_reviewer")[:2], (0, "opus"))
+        roles = "agents:\n  implementer:\n    provider: claude\n    model: claude-sonnet-5-5\n"
+        self.assertEqual(self.family(roles, "implementer")[:2], (0, "sonnet"))
+        self.assertEqual(self.family(roles, "implementer", env={"FLOWY_AGENT": "codex"})[:2], (0, ""))
+
 
 if __name__ == "__main__":
     unittest.main()

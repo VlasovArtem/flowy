@@ -153,6 +153,37 @@ class ReviewProtocolDocsTest(unittest.TestCase):
                 self.assertNotRegex(text, r"`reviewer`\s+(subagents?|agents?)|independent `reviewer`|and `reviewer`")
                 self.assertNotRegex(text, r"\| `reviewer`")
 
+    def test_subagent_instructions_pass_role_model(self):
+        skills = {
+            "skills/flowy-feature/SKILL.md": ("plan_reviewer",),
+            "skills/flowy-task/coordinator.md": ("implementer", "verifier"),
+            "skills/flowy-task/review.md": ("code_reviewer", "reviewer_heavy", "second_reviewer", "verifier"),
+            "skills/flowy-validate/SKILL.md": ("fixer", "escalation"),
+            "skills/flowy-pr-fixer/SKILL.md": ("fixer", "escalation"),
+        }
+        for rel, roles in skills.items():
+            text = doc(rel)
+            with self.subTest(file=rel):
+                for role in roles:
+                    self.assertIn(f"agent_model.{role}", text)
+                self.assertRegex(text, r"(?i)no output[^\n]*no `model`")
+                self.assertRegex(text, r"(?i)non-zero exit[^\n]*not (treat|treated)[^\n]*unset|not treat[^\n]*unset")
+                self.assertIn("never an empty string", text)
+        for rel in ("skills/flowy-task/review.md", "skills/flowy-validate/SKILL.md", "skills/flowy-pr-fixer/SKILL.md"):
+            self.assertIn("opus", doc(rel), rel)
+        review = doc("skills/flowy-task/review.md")
+        before_builtin = review.split("Start (builtin)")[0]
+        self.assertRegex(before_builtin, r"security-reviewer[^\n]*reviewer_heavy|reviewer_heavy[^\n]*security-reviewer")
+        feature = doc("skills/flowy-feature/SKILL.md")
+        self.assertIn("agents.plan_reviewer", feature)
+        self.assertRegex(feature, r"\|\s*high\s*\|[^\n]*\(opus\)")
+        for rel in ("docs/config.md", "docs/runtime.md"):
+            text = doc(rel)
+            with self.subTest(file=rel):
+                self.assertIn("agent_model.", text)
+                self.assertIn("frontmatter", text)
+                self.assertRegex(text, r"(?i)pinned version")
+
     def test_ledger_command_order(self):
         text = doc("skills/flowy-task/review.md")
         self.assertIn("flowy-findings add {{FEATURE_DIR}}", text)
