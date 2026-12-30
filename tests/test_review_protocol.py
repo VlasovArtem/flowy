@@ -47,8 +47,8 @@ class ReviewProtocolDocsTest(unittest.TestCase):
     def test_reviewers_per_level(self):
         text = doc("skills/flowy-task/review.md")
         fast, standard, heavy = table_row(text, "Builtin reviewers")
-        self.assertIn("`reviewer`", fast)
-        for name in ("`reviewer`", "`second_reviewer`"):
+        self.assertIn("`code_reviewer`", fast)
+        for name in ("`code_reviewer`", "`second_reviewer`"):
             self.assertIn(name, standard)
         for name in ("`reviewer_heavy`", "`second_reviewer`", "`security-reviewer`"):
             self.assertIn(name, heavy)
@@ -60,7 +60,7 @@ class ReviewProtocolDocsTest(unittest.TestCase):
 
     def test_verifier_brief_and_mode(self):
         brief = doc("skills/flowy-task/verifier.md")
-        agent = doc("agents/reviewer.md")
+        agent = doc("agents/verifier.md")
         for verdict in VERDICTS:
             with self.subTest(verdict=verdict):
                 self.assertIn(verdict, brief)
@@ -115,11 +115,43 @@ class ReviewProtocolDocsTest(unittest.TestCase):
         delta = text.split("### Delta rounds", 1)[1].split("\n## ", 1)[0]
         self.assertIn("write the findings accepted so far to `{{TASK_DIR}}/.run/accepted-r<k>.md`", delta)
 
-    def test_reviewer_agent_verify_mode_write_exception(self):
-        agent = doc("agents/reviewer.md")
-        for line in agent.splitlines():
-            if "never edit" in line.lower():
-                self.assertIn("verify mode", line.lower().split("never edit", 1)[1], line)
+    def test_reviewer_agent_files(self):
+        self.assertFalse((ROOT / "agents" / "reviewer.md").exists())
+        read = "Read, Grep, Glob, Bash"
+        expect = {"plan-reviewer": (read, ("Spec mode", "Tasks mode")),
+                  "code-reviewer": (read, ("Code mode",)),
+                  "verifier": (read + ", Write", ("Verify mode",))}
+        for name, (tools, modes) in expect.items():
+            with self.subTest(agent=name):
+                text = doc(f"agents/{name}.md")
+                front = text.split("---")[1]
+                fields = dict(line.split(":", 1) for line in front.strip().splitlines() if ":" in line)
+                fields = {k.strip(): v.strip() for k, v in fields.items()}
+                self.assertEqual(fields.get("name"), name)
+                self.assertEqual(fields.get("model"), "sonnet")
+                self.assertEqual([t.strip() for t in fields.get("tools", "").split(",")], tools.split(", "))
+                found = re.findall(r"^## (\w+ mode)\b", text, re.M)
+                self.assertEqual(found, list(modes))
+                if name != "verifier":
+                    self.assertNotIn("{{OUTPUT}}", text)
+                    self.assertNotRegex(text.lower(), r"output file")
+        self.assertRegex(doc("agents/verifier.md").lower(), r"output file")
+
+    def test_callers_name_the_new_roles(self):
+        review = doc("skills/flowy-task/review.md")
+        self.assertRegex(review, r"--role <?(code_reviewer\|reviewer_heavy|reviewer_heavy\|code_reviewer)>?")
+        self.assertIn("--role verifier", review)
+        feature = doc("skills/flowy-feature/SKILL.md")
+        self.assertIn("plan-reviewer", feature)
+        self.assertIn("agents.plan_reviewer", feature)
+        for rel in ("skills/flowy-task/review.md", "skills/flowy-task/coordinator.md", "skills/flowy-task/SKILL.md",
+                    "skills/flowy-feature/SKILL.md", "docs/runtime.md"):
+            text = doc(rel)
+            with self.subTest(file=rel):
+                self.assertNotIn("--role reviewer ", text)
+                self.assertNotIn("--role reviewer\n", text)
+                self.assertNotRegex(text, r"`reviewer`\s+(subagents?|agents?)|independent `reviewer`|and `reviewer`")
+                self.assertNotRegex(text, r"\| `reviewer`")
 
     def test_ledger_command_order(self):
         text = doc("skills/flowy-task/review.md")

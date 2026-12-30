@@ -53,3 +53,22 @@ per side; a group with fewer than 5 tasks on a side that has tasks is flagged `(
 `FLOWY_COMPARE_OFFLINE=1` makes no gh call: sizes are `unknown` and bugs `n/a`.
 
 A task with no cost snapshots, or a feature with no `events.jsonl` or `findings.jsonl`, has `n/a` for those metrics (left out of medians, means and sums), not zero.
+
+## Reviewer roles (#770)
+
+The reviewer role was split into `plan_reviewer`, `code_reviewer` and `verifier`. The baseline
+`baseline-2026-12-30-reviewer-roles.json` holds the tasks of four features finished before the split. It was made with:
+
+```
+bin/flowy-stats --ws-dir <workspace> --compare 565_planner-orchestrator-split,752_design-track,813_visual-tile-score,848_tick-ci-setting - --save docs/measurements/baseline-2026-12-30-reviewer-roles.json
+```
+
+After the split, plan and run at least 3 features, then compare:
+
+```
+bin/flowy-stats --ws-dir <workspace> --compare - <feature>,<feature>,<feature> --baseline docs/measurements/baseline-2026-12-30-reviewer-roles.json
+```
+
+Read `cost_usd` (cost per task) and `accepted_critical_major` (accepted critical/major findings). The cost per role is in each
+feature's `cost.md` under "By role" (`code_reviewer`, `reviewer_heavy`, `verifier`). The after run is still to be done: it needs real
+features and does not block the merge.

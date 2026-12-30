@@ -98,7 +98,7 @@ After `git pull`, run `flowy doctor` and do the listed steps.
 ~/git/flowy/                 engine (this repo)
   bin/        flowy (CLI), flowy-state, flowy-spawn, flowy-run, flowy-cost.py, ...
   skills/     flowy-feature, flowy-task, flowy-validate, flowy-pr-fixer, flowy-templater
-  agents/     implementer, reviewer, locator, jira-reader, ...
+  agents/     implementer, plan-reviewer, code-reviewer, verifier, locator, jira-reader, ...
   tui/        the board
   docs/adr/   flowy's own architecture decisions
   trackers/   tracker adapters: jira, github, none
@@ -142,7 +142,7 @@ flowchart LR
     P --> TK
     TK --> C[flowy-task<br/>coordinator]
     C --> V[flowy-validate<br/>script runners + fixer]
-    V --> R[review<br/>reviewer + second reviewer]
+    V --> R[review<br/>code reviewer + second reviewer]
     R --> PR[draft PR]
     PR --> PF[flowy-pr-fixer]
     PF --> V
@@ -171,7 +171,9 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 |---|---|---|
 | `jira-reader` | cheap | Reads the ticket, comments, links and Confluence pages, and returns a brief. |
 | `locator` | Haiku | Answers precise "where is X / who calls Y" questions with `file:line` ranges, so the orchestrator never reads large files. |
-| `reviewer` | Sonnet / Opus | Spec mode for the plan review, code mode for the diff review. |
+| `plan-reviewer` | Sonnet / Opus | Spec mode for the plan review, tasks mode for the analysts. |
+| `code-reviewer` | Sonnet / Opus | Code mode for the diff review. |
+| `verifier` | Sonnet | Verify mode: checks the merged critical/major findings against the code; writes only its output file. |
 | `security-reviewer` | Opus | Heavy reviews that touch auth, SQL or API code. |
 | `implementer`, `template-implementer` | Sonnet | Writing tests and code. |
 
@@ -252,7 +254,7 @@ Change it per workspace with `planning:` in flowy.yaml. The caller-trace questio
 ### 3. Task files
 Each task gets one independently reviewable PR, usually under 400 changed lines. On GitHub, Flowy reuses or creates a parent issue and creates task issues automatically. With 3 or more tasks, independent tasks branch from `epic/<feature>`; with fewer they branch from `git.base`. A stacked task can branch from its dependency. Each task gets `tasks/<n>/0_plan.md`: exact files, anchors, a "Tests first" table (names, scenarios, expected values) and generation steps. The implementer can work from it without exploring the code.
 
-**Analyze** (before any task runs): `bin/flowy-analyze` checks AC coverage from the specs to the plan, the task plans and their test rows (each row names one test), the task list against the task folders, dependencies (no cycles), and that `changed` files exist in the repo. For tasks not merged, released or closed, the Files table must have rows, each one literal file path (no globs, directories or multiple paths). It is a script with no model and always runs. For medium and high risk multi-task features, analyst `reviewer` agents in tasks mode then check the task plans against the code: anchors and callers, two tasks changing the same file, order of migrations and contracts (1-task features skip the LLM analyst since plan review already covered the scope). A finding that changes the approach goes back to approval.
+**Analyze** (before any task runs): `bin/flowy-analyze` checks AC coverage from the specs to the plan, the task plans and their test rows (each row names one test), the task list against the task folders, dependencies (no cycles), and that `changed` files exist in the repo. For tasks not merged, released or closed, the Files table must have rows, each one literal file path (no globs, directories or multiple paths). It is a script with no model and always runs. For medium and high risk multi-task features, analyst `plan-reviewer` agents in tasks mode then check the task plans against the code: anchors and callers, two tasks changing the same file, order of migrations and contracts (1-task features skip the LLM analyst since plan review already covered the scope). A finding that changes the approach goes back to approval.
 
 ### 4. Task run (`flowy-task`, coordinator)
 `flowy-feature` fills `coordinator.md` for each ready task. In agterm, it starts coordinators with `flowy-spawn --top`, each in its own worktree. Set `planning.max_parallel_tasks` in `flowy.yaml` to limit concurrent coordinators (default 2). Harness mode runs one coordinator at a time with `flowy-spawn --headless`. You can also [start or continue a task from the board](#starting-and-continuing-tasks).
@@ -291,11 +293,11 @@ The coordinator reports with `flowy-task-step report` (`done`, `failed`, `blocke
 
 ### 6. Review levels
 
-If `revmux` is installed on the machine (and `review.engine` is `auto`, the default), `bin/flowy-review` runs `revmux` using the mapped profile: in a companion pane with agterm, or with `--no-tui` in the session in harness mode. revmux tasks are stored under `<task>/.run/revmux`, so the service repo stays untouched. To keep token cost down, `fast` passes `--no-verify` by default (`review.revmux.verify_fast: true` to enable), follow-up fix rounds (`r2+` with `--range`) automatically downgrade to `final` (`review.revmux.followup_profile`), and repo guides (`CLAUDE.md`/`AGENTS.md`) and full feature specs (`context/0_specs.md`) are referenced instead of duplicated inline. Otherwise flowy falls back to the built-in reviewers and verifier (companion sessions with agterm, `reviewer` subagents without). Set `review.engine: builtin` or `review.revmux.profiles` in `flowy.yaml` to override.
+If `revmux` is installed on the machine (and `review.engine` is `auto`, the default), `bin/flowy-review` runs `revmux` using the mapped profile: in a companion pane with agterm, or with `--no-tui` in the session in harness mode. revmux tasks are stored under `<task>/.run/revmux`, so the service repo stays untouched. To keep token cost down, `fast` passes `--no-verify` by default (`review.revmux.verify_fast: true` to enable), follow-up fix rounds (`r2+` with `--range`) automatically downgrade to `final` (`review.revmux.followup_profile`), and repo guides (`CLAUDE.md`/`AGENTS.md`) and full feature specs (`context/0_specs.md`) are referenced instead of duplicated inline. Otherwise flowy falls back to the built-in reviewers and verifier (companion sessions with agterm, `code-reviewer` subagents without). Set `review.engine: builtin` or `review.revmux.profiles` in `flowy.yaml` to override.
 
 | | fast | standard | heavy |
 |---|---|---|---|
-| Built-in reviewers | `reviewer` | `reviewer` + `second_reviewer` | `reviewer_heavy` + `second_reviewer` (high effort) + `security-reviewer` when auth, SQL or API code changes |
+| Built-in reviewers | `code_reviewer` | `code_reviewer` + `second_reviewer` | `reviewer_heavy` + `second_reviewer` (high effort) + `security-reviewer` when auth, SQL or API code changes |
 | `revmux` profile | `focused` (`--no-verify`) | `comprehensive` | `expert` (`final` on follow-up fix rounds) |
 | Verifier / synthesis | verifier (built-in) / revmux synthesis (`--no-verify`) | verifier (built-in) / revmux synthesis+verify | verifier (built-in) / revmux synthesis+verify; every critical proved by a test |
 | Rounds | 1 | 1 | up to 3 |
@@ -355,7 +357,7 @@ Set per workspace in `agents:` (see [docs/config.md](docs/config.md)). The same 
 | Role | Default |
 |---|---|
 | planner (the session you run /flowy-feature in), escalation, reviewer_heavy | Claude Opus |
-| orchestrator (runs the tasks; alias `runner`), coordinator, implementer, fixer, reviewer | Claude Sonnet |
+| orchestrator (runs the tasks; alias `runner`), coordinator, implementer, fixer, plan_reviewer, code_reviewer, verifier | Claude Sonnet |
 | second_reviewer | Codex (or `openai`, `claude`, `none`) |
 | locator agent | Claude Haiku |
 | spec_lint (flowy-spec-lint), judge | Claude Haiku (judge may be jev) |

@@ -196,6 +196,118 @@ class FlowyGlobalAgentsTest(unittest.TestCase):
                 self.assertEqual(setup.cmd_init(init_args), 0)
                 self.assertNotIn("verifier", flowy_agents.load_agents(agents_file))
 
+    def test_foreign_agent_link_and_replaced_entry_survive_init(self):
+        setup = test_flowy_setup.FlowySetupTest()._load()
+        engine_agents = setup.FL / "agents"
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            agents = home / ".claude" / "agents"
+            agents.mkdir(parents=True)
+            mine = home / "mine" / "code-reviewer.md"
+            mine.parent.mkdir()
+            mine.write_text("mine\n")
+            (agents / "code-reviewer.md").symlink_to(mine)
+            with patch.object(setup, "HOME", home), patch.object(setup, "WSROOT", home / "ws"):
+                _, todo, clash = setup.skill_links_for_providers(["claude"], {"claude": ["default"]}, workspaces=[])
+                self.assertIn(agents / "code-reviewer.md", clash)
+                self.assertNotIn(agents / "code-reviewer.md", [t for _, t in todo])
+                setup.apply_init_plan(accounts={"claude": ["default"]}, saved_accounts={"claude": ["default"]},
+                                      skill_providers=["claude"], install_hooks=False)
+            self.assertEqual((agents / "code-reviewer.md").resolve(), mine.resolve())
+            # a relative link into the engine is still found, and a replaced entry is not deleted
+            skills = setup.flowy_skills
+            rel = agents / "reviewer.md"
+            rel.symlink_to(os.path.relpath(engine_agents / "reviewer.md", agents))
+            self.assertEqual(skills.dangling_agent_links(setup.FL, home, "default"), [rel])
+            rel.unlink()
+            rel.write_text("real\n")
+            self.assertFalse(skills.remove_stale_link(setup.FL, rel))
+            self.assertEqual(rel.read_text(), "real\n")
+            self.assertEqual([p.name for p in agents.iterdir() if p.name.startswith(".")], [])
+
+    def test_stale_agent_links_and_doctor(self):
+        setup = test_flowy_setup.FlowySetupTest()._load()
+        engine_agents = setup.FL / "agents"
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            workspaces = home / "workspaces"
+            workspaces.mkdir()
+            agents = home / ".claude" / "agents"
+            agents.mkdir(parents=True)
+            old = agents / "reviewer.md"
+            old.symlink_to(engine_agents / "reviewer.md")
+            gone = agents / "gone-agent.md"
+            gone.symlink_to(engine_agents / "gone-agent.md")
+            elsewhere = agents / "elsewhere.md"
+            elsewhere.symlink_to(home / "nowhere" / "elsewhere.md")
+            real = agents / "code-reviewer.md"
+            real.write_text("my own reviewer\n")
+            init_args = types.SimpleNamespace(
+                yes=True, zsh_completion=False, claude_account=["default"], codex_account=None,
+                agy_account=None, agent_role=["judge:claude"], skills_for=["claude"],
+            )
+            env = {"XDG_CONFIG_HOME": directory, "ZDOTDIR": directory, "NO_COLOR": "1"}
+            with (
+                patch.dict(os.environ, env, clear=True),
+                patch.object(setup, "HOME", home),
+                patch.object(setup, "SETTINGS", home / ".claude" / "settings.json"),
+                patch.object(setup, "WSROOT", workspaces),
+                patch.object(setup.flowy_accounts, "probe", return_value="signed in"),
+                patch.object(setup.flowy_accounts, "scan", return_value={("claude", "default"): "signed in"}),
+                patch.object(setup.flowy_picker, "run_with_spinner", side_effect=lambda _lbl, fn: fn()),
+                contextlib.redirect_stdout(io.StringIO()) as out,
+            ):
+                self.assertEqual(setup.cmd_init(init_args), 0)
+                self.assertFalse(old.is_symlink(), "dangling link into the engine's agents/ is removed")
+                self.assertFalse(gone.is_symlink())
+                self.assertIn("unlink", out.getvalue())
+                self.assertTrue(elsewhere.is_symlink(), "a link that points elsewhere is untouched")
+                self.assertEqual(real.read_text(), "my own reviewer\n")
+                self.assertFalse(real.is_symlink())
+                for name in ("plan-reviewer.md", "verifier.md"):
+                    self.assertTrue((agents / name).is_symlink(), name)
+                    self.assertEqual((agents / name).resolve(), (engine_agents / name).resolve())
+
+                out.truncate(0)
+                out.seek(0)
+                with patch.object(setup, "cookbook_lines", return_value=[]):
+                    setup.cmd_doctor(types.SimpleNamespace())
+                lines = [x for x in out.getvalue().splitlines() if "agents linked" in x]
+                self.assertEqual(len(lines), 1, out.getvalue())
+                self.assertIn("code-reviewer.md", lines[0])
+                self.assertNotIn("plan-reviewer.md", lines[0])
+                self.assertNotIn("verifier.md", lines[0])
+
+                # the real file goes: everything is linked, and a new dangling engine link is the only work left
+                real.unlink()
+                self.assertEqual(setup.cmd_init(init_args), 0)
+                self.assertTrue((agents / "code-reviewer.md").is_symlink())
+                late = agents / "late-agent.md"
+                late.symlink_to(engine_agents / "late-agent.md")
+                out.truncate(0)
+                out.seek(0)
+                self.assertEqual(setup.cmd_init(init_args), 0)
+                self.assertFalse(late.is_symlink())
+                self.assertNotIn("Nothing to do.", out.getvalue())
+                self.assertTrue(elsewhere.is_symlink())
+
+            # a Codex-only setup has no Claude agents check
+            buf = io.StringIO()
+            with (
+                patch.dict(os.environ, env, clear=True),
+                patch.object(setup, "HOME", home),
+                patch.object(setup, "SETTINGS", home / ".claude" / "settings.json"),
+                patch.object(setup, "WSROOT", workspaces),
+                patch.object(setup.flowy_accounts, "load_accounts", return_value={"codex": ["default"]}),
+                patch.object(setup.flowy_accounts, "scan", return_value={("codex", "default"): "signed in"}),
+                patch.object(setup.flowy_picker, "run_with_spinner", side_effect=lambda _lbl, fn: fn()),
+                patch.object(setup, "cookbook_lines", return_value=[]),
+                contextlib.redirect_stdout(buf),
+            ):
+                setup.cmd_doctor(types.SimpleNamespace())
+            self.assertNotIn("agents linked", buf.getvalue())
+            self.assertIn("codex skills linked", buf.getvalue())
+
 
 class FlowyInlinePickerAndWizardTest(unittest.TestCase):
     def test_autocomplete_filter_ranking(self):

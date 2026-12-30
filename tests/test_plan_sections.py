@@ -60,7 +60,7 @@ class PlanSectionsDocsTest(unittest.TestCase):
             "`approach`", "`tasks`", "`risk`"))
 
     def test_reviewer_spec_mode(self):
-        self.assert_all(heading_section(doc("agents/reviewer.md"), "Spec mode"), (
+        self.assert_all(heading_section(doc("agents/plan-reviewer.md"), "Spec mode"), (
             "Consumers", "Invariants", "Complexity", "is not raised", "empty or false reason", "Break it",
             "reorder events", "interrupt between writes", "trigger two rules on the same state",
             "shortest failing sequence", "a reader or writer that is missing",
@@ -82,7 +82,7 @@ class PlanSectionsDocsTest(unittest.TestCase):
                 self.assertNotIn(text, section)
 
     def test_reviewer_accepts_old_plans(self):
-        agent = doc("agents/reviewer.md")
+        agent = doc("agents/plan-reviewer.md")
         self.assertIn("not when the plan is already `status: approved`", heading_section(agent, "Spec mode"))
         self.assertIn("only when `1_plan.md` has that section", heading_section(agent, "Tasks mode"))
 

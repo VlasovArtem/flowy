@@ -1,0 +1,402 @@
+{
+ "version": "0.18.0",
+ "created": "2026-12-30T17:35:56",
+ "sets": {
+  "a": "565_planner-orchestrator-split,752_design-track,813_visual-tile-score,848_tick-ci-setting",
+  "b": "-"
+ },
+ "tasks": [
+  {
+   "key": "565_planner-orchestrator-split#1",
+   "feature": "565_planner-orchestrator-split",
+   "task": "1",
+   "review": "standard",
+   "band": ">400",
+   "flowy_version": "0.18.0",
+   "pr_size": 568,
+   "cost_usd": 2.9566,
+   "tokens": 5778416,
+   "retry_usd": 0.2244,
+   "decider_usd": 0,
+   "bugs": 0,
+   "red_invalid": 1,
+   "red_runs": 2,
+   "ci_failures": 0,
+   "failed_unit_checks": 0,
+   "accepted_critical_major": 4,
+   "questions": 0
+  },
+  {
+   "key": "565_planner-orchestrator-split#2",
+   "feature": "565_planner-orchestrator-split",
+   "task": "2",
+   "review": "standard",
+   "band": "100-400",
+   "flowy_version": "0.18.0",
+   "pr_size": 255,
+   "cost_usd": 1.8866999999999998,
+   "tokens": 2467727,
+   "retry_usd": 0.2065,
+   "decider_usd": 0.0343,
+   "bugs": 0,
+   "red_invalid": 1,
+   "red_runs": 2,
+   "ci_failures": 0,
+   "failed_unit_checks": 0,
+   "accepted_critical_major": 1,
+   "questions": 1
+  },
+  {
+   "key": "752_design-track#1",
+   "feature": "752_design-track",
+   "task": "1",
+   "review": "standard",
+   "band": ">400",
+   "flowy_version": "0.18.0",
+   "pr_size": 601,
+   "cost_usd": 1.2013,
+   "tokens": 1361791,
+   "retry_usd": 0.0982,
+   "decider_usd": 0,
+   "bugs": 0,
+   "red_invalid": 2,
+   "red_runs": 3,
+   "ci_failures": 0,
+   "failed_unit_checks": 0,
+   "accepted_critical_major": 3,
+   "questions": 0
+  },
+  {
+   "key": "752_design-track#2",
+   "feature": "752_design-track",
+   "task": "2",
+   "review": "standard",
+   "band": ">400",
+   "flowy_version": "0.18.0",
+   "pr_size": 460,
+   "cost_usd": 1.0396,
+   "tokens": 1143280,
+   "retry_usd": 0,
+   "decider_usd": 0,
+   "bugs": 0,
+   "red_invalid": 0,
+   "red_runs": 1,
+   "ci_failures": 0,
+   "failed_unit_checks": 0,
+   "accepted_critical_major": 3,
+   "questions": 0
+  },
+  {
+   "key": "752_design-track#3",
+   "feature": "752_design-track",
+   "task": "3",
+   "review": "standard",
+   "band": ">400",
+   "flowy_version": "0.18.0",
+   "pr_size": 869,
+   "cost_usd": 1.6071,
+   "tokens": 1943949,
+   "retry_usd": 0,
+   "decider_usd": 0,
+   "bugs": 0,
+   "red_invalid": 0,
+   "red_runs": 1,
+   "ci_failures": 0,
+   "failed_unit_checks": 0,
+   "accepted_critical_major": 5,
+   "questions": 0
+  },
+  {
+   "key": "752_design-track#4",
+   "feature": "752_design-track",
+   "task": "4",
+   "review": "standard",
+   "band": ">400",
+   "flowy_version": "0.18.0",
+   "pr_size": 434,
+   "cost_usd": 1.5998999999999999,
+   "tokens": 2506518,
+   "retry_usd": 0,
+   "decider_usd": 0,
+   "bugs": 0,
+   "red_invalid": 0,
+   "red_runs": 1,
+   "ci_failures": 1,
+   "failed_unit_checks": 0,
+   "accepted_critical_major": 2,
+   "questions": 0
+  },
+  {
+   "key": "752_design-track#5",
+   "feature": "752_design-track",
+   "task": "5",
+   "review": "standard",
+   "band": ">400",
+   "flowy_version": "0.18.0",
+   "pr_size": 589,
+   "cost_usd": 3.7586,
+   "tokens": 8595949,
+   "retry_usd": 0.46490000000000004,
+   "decider_usd": 0.0682,
+   "bugs": 0,
+   "red_invalid": 2,
+   "red_runs": 3,
+   "ci_failures": 0,
+   "failed_unit_checks": 0,
+   "accepted_critical_major": 3,
+   "questions": 1
+  },
+  {
+   "key": "752_design-track#6",
+   "feature": "752_design-track",
+   "task": "6",
+   "review": "standard",
+   "band": ">400",
+   "flowy_version": "0.18.0",
+   "pr_size": 537,
+   "cost_usd": 2.9958,
+   "tokens": 4930813,
+   "retry_usd": 0.1165,
+   "decider_usd": 0.0479,
+   "bugs": 0,
+   "red_invalid": 1,
+   "red_runs": 2,
+   "ci_failures": 0,
+   "failed_unit_checks": 2,
+   "accepted_critical_major": 4,
+   "questions": 1
+  },
+  {
+   "key": "752_design-track#7",
+   "feature": "752_design-track",
+   "task": "7",
+   "review": "standard",
+   "band": ">400",
+   "flowy_version": "0.18.0",
+   "pr_size": 543,
+   "cost_usd": 3.5617,
+   "tokens": 8222830,
+   "retry_usd": 0.1708,
+   "decider_usd": 0,
+   "bugs": 0,
+   "red_invalid": 1,
+   "red_runs": 2,
+   "ci_failures": 0,
+   "failed_unit_checks": 1,
+   "accepted_critical_major": 3,
+   "questions": 0
+  },
+  {
+   "key": "752_design-track#8",
+   "feature": "752_design-track",
+   "task": "8",
+   "review": "standard",
+   "band": "100-400",
+   "flowy_version": "0.18.0",
+   "pr_size": 379,
+   "cost_usd": 1.8935,
+   "tokens": 2779761,
+   "retry_usd": 0.13,
+   "decider_usd": 0,
+   "bugs": 0,
+   "red_invalid": 4,
+   "red_runs": 5,
+   "ci_failures": 1,
+   "failed_unit_checks": 0,
+   "accepted_critical_major": 2,
+   "questions": 0
+  },
+  {
+   "key": "752_design-track#9",
+   "feature": "752_design-track",
+   "task": "9",
+   "review": "standard",
+   "band": ">400",
+   "flowy_version": "0.18.0",
+   "pr_size": 1743,
+   "cost_usd": 1.2813,
+   "tokens": 1850512,
+   "retry_usd": 0,
+   "decider_usd": 0.0479,
+   "bugs": 0,
+   "red_invalid": 0,
+   "red_runs": 1,
+   "ci_failures": 0,
+   "failed_unit_checks": 1,
+   "accepted_critical_major": 2,
+   "questions": 0
+  },
+  {
+   "key": "813_visual-tile-score#1",
+   "feature": "813_visual-tile-score",
+   "task": "1",
+   "review": "standard",
+   "band": "100-400",
+   "flowy_version": "0.18.0",
+   "pr_size": 365,
+   "cost_usd": 1.0783,
+   "tokens": 1302544,
+   "retry_usd": 0,
+   "decider_usd": 0.0331,
+   "bugs": 0,
+   "red_invalid": 0,
+   "red_runs": 1,
+   "ci_failures": 0,
+   "failed_unit_checks": 0,
+   "accepted_critical_major": 0,
+   "questions": 1
+  },
+  {
+   "key": "848_tick-ci-setting#1",
+   "feature": "848_tick-ci-setting",
+   "task": "1",
+   "review": "standard",
+   "band": "100-400",
+   "flowy_version": "0.18.0",
+   "pr_size": 152,
+   "cost_usd": 1.4129999999999998,
+   "tokens": 1740036,
+   "retry_usd": 0,
+   "decider_usd": 0.0548,
+   "bugs": 0,
+   "red_invalid": 0,
+   "red_runs": 1,
+   "ci_failures": 0,
+   "failed_unit_checks": 2,
+   "accepted_critical_major": 1,
+   "questions": 1
+  }
+ ],
+ "unpriced": [],
+ "report_unpriced": [],
+ "metrics": {
+  "tasks": {
+   "a": 13,
+   "b": null
+  },
+  "cost_usd": {
+   "a": {
+    "median": 1.6071,
+    "mean": 2.0210307692307694
+   },
+   "b": null
+  },
+  "tokens": {
+   "a": {
+    "median": 2467727,
+    "mean": 3432625.076923077
+   },
+   "b": null
+  },
+  "red_invalid": {
+   "a": {
+    "invalid": 12,
+    "runs": 25
+   },
+   "b": null
+  },
+  "retry_usd": {
+   "a": {
+    "mean": 0.10856153846153846,
+    "total": 1.4113
+   },
+   "b": null
+  },
+  "decider_usd": {
+   "a": {
+    "median": 0,
+    "mean": 0.022015384615384614
+   },
+   "b": null
+  },
+  "ci_failures": {
+   "a": 2,
+   "b": null
+  },
+  "failed_unit_checks": {
+   "a": 6,
+   "b": null
+  },
+  "accepted_critical_major": {
+   "a": 46,
+   "b": null
+  },
+  "bugs_after_merge": {
+   "a": 0,
+   "b": null
+  },
+  "overruled_answers": {
+   "a": null,
+   "b": null
+  },
+  "questions_per_task": {
+   "a": 0.38461538461538464,
+   "b": null
+  },
+  "orchestrator_share": {
+   "a": {
+    "planning": 0.500316037443652,
+    "run": 0.07118837366810264
+   },
+   "b": null
+  },
+  "startup_tokens": {
+   "a": {
+    "median": 12421,
+    "mean": 13606.366336633664
+   },
+   "b": null
+  },
+  "startup_sessions": {
+   "a": "101 of 114",
+   "b": null
+  }
+ },
+ "groups": [
+  {
+   "review": "standard",
+   "band": "100-400",
+   "a": {
+    "count": 4,
+    "median": 1.6498499999999998,
+    "mean": 1.567875
+   },
+   "b": {
+    "count": 0,
+    "median": null,
+    "mean": null
+   },
+   "small": true
+  },
+  {
+   "review": "standard",
+   "band": ">400",
+   "a": {
+    "count": 9,
+    "median": 1.6071,
+    "mean": 2.2224333333333335
+   },
+   "b": {
+    "count": 0,
+    "median": null,
+    "mean": null
+   },
+   "small": false
+  }
+ ],
+ "pr_sizes": {
+  "VlasovArtem/flowy#854": 568,
+  "VlasovArtem/flowy#855": 255,
+  "VlasovArtem/flowy#763": 601,
+  "VlasovArtem/flowy#764": 460,
+  "VlasovArtem/flowy#765": 869,
+  "VlasovArtem/flowy#766": 434,
+  "VlasovArtem/flowy#767": 589,
+  "VlasovArtem/flowy#768": 537,
+  "VlasovArtem/flowy#769": 543,
+  "VlasovArtem/flowy#772": 379,
+  "VlasovArtem/flowy#792": 1743,
+  "VlasovArtem/flowy#846": 365,
+  "VlasovArtem/flowy#850": 152
+ }
+}
