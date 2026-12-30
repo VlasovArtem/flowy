@@ -12,7 +12,7 @@ from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Grid, Horizontal, ItemGrid
-from textual.widgets import Static
+from textual.widgets import Button, Static
 
 import agterm
 import board_links
@@ -29,7 +29,8 @@ from theme import DIM, GREEN, RED, YELLOW
 from .actions import ActionsDialog
 from .base import (GROUP_COLOR, BoardScreen, ClickAction, FeatureScreenBase, GroupedTable, HeaderBar, group_heading,
                    orchestrator_session, repo_name, rich_text, session_cell)
-from .change_plan import ChangePlanDialog, has_number, record_request, report, send_request
+from .change_plan import ChangePlanDialog as BaseChangePlanDialog
+from .change_plan import has_number, record_request, report, send_request
 from .cleanup import NOT_WRITTEN, CleanupDialog
 from .close import TIMEOUT, CloseDialog, failure, run_state
 from .deps import DepsScreen
@@ -95,6 +96,23 @@ class StatusRefresh:
 
 def status_refresh(app, fdir: pathlib.Path) -> StatusRefresh:
     return app.__dict__.setdefault("cleanup_refreshes", {}).setdefault(fdir, StatusRefresh())
+
+
+class ChangePlanDialog(BaseChangePlanDialog):  # same name: the dialog's CSS and tests key on it
+    """The change-plan dialog of this page: it reads the stage again before recording, as the feature may have
+    been closed while the dialog was open."""
+
+    @work(thread=True)
+    def _send(self, kind: str, payload: dict, new_session: bool) -> None:
+        if why := plan_requests.ended_now(self.st):
+            self.app.call_from_thread(self._refused, why)
+            return
+        self.app.call_from_thread(self._sent, *send_request(self.st, kind, payload, new_session))
+
+    def _refused(self, why: str) -> None:
+        self.sending = False
+        self.query_one("#send", Button).disabled = False
+        self.notify(why, severity="warning", markup=False)
 
 
 def page_open(app, fdir: pathlib.Path) -> bool:
@@ -344,7 +362,15 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         deps = payload.get("depends_on")
         deps = " ".join(f"#{esc(d)}" for d in deps) if isinstance(deps, list) and deps else f"[{DIM}]-[/]"
         title = esc(" ".join(str(payload.get("title") or "-").split()))
-        return ["", esc(rid), title, f"[{color}]{esc(state)}[/]", deps, "", "", "", session_cell(self.app, sid), ""]
+        return ["", esc(rid), title, f"[{color}]{esc(state)}[/]", deps, "", "", "", self.request_session(sid), ""]
+
+    def request_session(self, sid: str | None) -> str:
+        """The accepted planner or orchestrator session: its id, and its status when the snapshot lists it."""
+        if not sid:
+            return session_cell(self.app, sid)
+        info = self.app.live.get(sid.upper())
+        status = session_cell(self.app, sid) if agterm.is_live(info) else f"[{DIM}]unseen[/]"
+        return f"{esc(sid[:8])} {status}"
 
     def current_request(self) -> dict | None:
         key = self.current_key()
@@ -509,13 +535,20 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         self.app.push_screen(CloseDialog(self.st))
 
     def action_change_plan(self, mode: str) -> None:
-        if why := plan_requests.ended(self.st):
+        if why := plan_requests.ended_now(self.st) or plan_requests.ended(self.st):
             self.warn(why)
             return
         if not agterm.has_agterm(self.st["_ws"]) and not agterm.coordinator_feature(self.st):
             self.warn("needs agterm")
             return
-        self.app.push_screen(ChangePlanDialog(self.st, mode))
+        self.app.push_screen(ChangePlanDialog(self.st, mode), lambda _: self.refresh_after_load())
+
+    def refresh_after_load(self) -> None:
+        """Refresh once no load runs: one that started before a Send was recorded shows the old requests."""
+        if getattr(self.app, "_loading", False):
+            self.set_timer(0.1, self.refresh_after_load)
+        else:
+            self.app.action_refresh()
 
     def action_retry(self) -> None:
         cur = self.current()

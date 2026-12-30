@@ -734,7 +734,7 @@ class ActionsTest(BoardCase):
                 self.assertTrue(any("#2" in c for c in cells), cells)
                 await highlight(pilot, "r:r3")
                 panel = app.screen.query_one("#detail", Static).render().plain
-                for text in ("r3", "what [b]x[/b] {EVIL}", "#2"):
+                for text in ("r3", "what [b]x[/b] {EVIL}", "#2", "2026-05-01 10:00:00"):
                     self.assertIn(text, panel)
                 for key in ("d", "u", "t", "v", "x"):
                     await press(pilot, key)
@@ -758,6 +758,23 @@ class ActionsTest(BoardCase):
                         self.assertEqual(screen_name(pilot.app), "FeatureScreen")
                         self.assert_note(pilot.app, f"feature is {stage}: its plan cannot change", "warning")
                         flowy.state.assert_not_called()
+
+    async def test_send_refused_when_feature_closed_meanwhile(self):
+        with workspaces(PLAN_SPEC) as root, requests() as flowy:
+            async with board.Board().run_test(size=(200, 70)) as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                await tap(pilot, "a")
+                await choose_writer(pilot, ORCHESTRATOR)
+                await fill_add(pilot)
+                path = root / "alpha/features/feat/state.json"
+                data = json.loads(path.read_text())
+                data["stage"] = "closed"
+                path.write_text(json.dumps(data))
+                await press(pilot, "ctrl+s")
+                self.assertEqual(screen_name(app), "ChangePlanDialog")
+                self.assert_note(app, "feature is closed: its plan cannot change", "warning")
+                flowy.state.assert_not_called()
 
     async def test_board_writes_no_plan_files(self):
         with workspaces(PLAN_SPEC) as root, mock.patch.object(agterm, "has_agterm", return_value=True), \

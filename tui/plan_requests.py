@@ -1,6 +1,7 @@
 """Open add-task requests as the board shows them: which are open, who plans them, and the ended-feature warning."""
 from __future__ import annotations
 
+import json
 import pathlib
 import re
 
@@ -12,6 +13,15 @@ ENDED = ("released", "closed")
 def ended(st: dict) -> str:
     """The warning for a feature whose plan cannot change, else ""."""
     stage = st.get("stage")
+    return f"feature is {stage}: its plan cannot change" if stage in ENDED else ""
+
+
+def ended_now(st: dict) -> str:
+    """The warning for the stage state.json has now; st's own stage when it cannot be read."""
+    try:
+        stage = json.loads((pathlib.Path(st["_dir"]) / "state.json").read_text(encoding="utf-8")).get("stage")
+    except (OSError, ValueError, AttributeError):
+        return ended(st)
     return f"feature is {stage}: its plan cannot change" if stage in ENDED else ""
 
 
