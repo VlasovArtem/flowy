@@ -209,7 +209,8 @@ def parse_signoff(text):
 
 
 class Step:
-    def __init__(self, task_dir, name):
+    def __init__(self, task_dir, name, targeted=False):
+        self.targeted = targeted
         self.task_dir = pathlib.Path(task_dir).expanduser().resolve()
         self.feature_dir = self.task_dir.parent.parent
         self.plan_bytes = (self.task_dir / "0_plan.md").read_bytes()
@@ -518,13 +519,105 @@ class Step:
         found = sorted(f if f == "." else f"./{f}" for f in folders if (self.worktree / f).is_dir())
         return found or ["."]
 
-    def check(self):
-        if not self.name:
-            raise Failure("check needs --name")
-        passed, out = self.flowy_run(self.name, empty_fails=True)
+    # -- narrowed rechecks (ADR 0063)
+
+    def failed_path(self, name):
+        return self.task_dir / "validate" / f"failed-{name}.json"
+
+    def failed_modules(self, name):
+        try:
+            data = json.loads(self.failed_path(name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        return [m for m in data if isinstance(m, str)] if isinstance(data, list) else []
+
+    def clear_failed(self, name):
+        try:
+            self.failed_path(name).unlink()
+        except OSError:
+            pass
+
+    def log_modules(self, out, kinds=("FAIL", "TIMEOUT", "ERROR")):
+        """The `<module> FAIL|TIMEOUT|ERROR` modules of the full log named in a flowy-run failure; [] on any problem."""
+        m = re.search(r"full log: (\S+)", out.splitlines()[0] if out else "")
+        if not m:
+            return []
+        try:
+            text = pathlib.Path(m[1]).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return []
+        return sorted({x[1] for x in re.finditer(r"^(\S+) (%s)\b" % "|".join(kinds), text, re.M)})
+
+    def record_failed(self, name, out):
+        """Union the modules failing in `out` into the record of the check."""
+        found = set(self.failed_modules(name)) | set(self.log_modules(out))
+        if not found:
+            return
+        try:
+            self.failed_path(name).parent.mkdir(parents=True, exist_ok=True)
+            self.failed_path(name).write_text(json.dumps(sorted(found)), encoding="utf-8")
+        except OSError:
+            pass
+
+    def suite_modules(self, name):
+        """The stems of the unit or integration suite of the test runner; empty on any error or for another check."""
+        if name not in ("unit", "integration"):
+            return set()
+        try:
+            import importlib.machinery, importlib.util
+            path = self.worktree / "tests" / "run-parallel"
+            if not path.is_file():
+                path = HERE.parent / "tests" / "run-parallel"
+            loader = importlib.machinery.SourceFileLoader("flowy_run_parallel_inventory", str(path))
+            spec = importlib.util.spec_from_loader(loader.name, loader)
+            module = importlib.util.module_from_spec(spec)
+            loader.exec_module(module)
+            return set(module.SUITES[name])
+        except Exception:  # noqa: BLE001 - any trouble means no narrowing
+            return set()
+
+    def touched_modules(self, name):
+        """The test modules a narrowed recheck of `name` runs; [] when the check must run in full."""
+        e = flowy_evidence.entry(self.commands(), name)
+        if not (e.get("run") and e.get("pkgs")):
+            return []
+        suite = self.suite_modules(name)
+        if not suite:
+            return []
+        merge_base = self.git("merge-base", self.base_ref(), "HEAD").strip()
+        changed = self.git("diff", "-z", "--no-renames", "--name-only", merge_base).split("\0")
+        tests = self.worktree / "tests"
+        found = set()
+        for f in (c for c in changed if c):
+            path = pathlib.PurePosixPath(f)
+            if path.parent.as_posix() == "tests" and path.suffix == ".py" and path.name.startswith("test_"):
+                found.add(path.stem)
+            elif path.parts[0] == "bin" and len(path.parts) > 1:
+                stem = path.stem.replace("-", "_")
+                if len(stem) >= 5 and stem != "flowy" and tests.is_dir():
+                    found.update(t.stem for t in tests.glob(f"test_*{stem}*.py"))
+        found.update(m.rsplit(".", 1)[-1] for m in self.failed_modules(name) if m.startswith("tests."))
+        modules = sorted(f"tests.{m}" for m in found if m in suite and (tests / f"{m}.py").is_file())
+        return modules if len(modules) <= 12 else []
+
+    def run_check(self, name, targeted=False):
+        """(passed, output) of one check; a narrowed run records or keeps the failed modules, a full pass clears them."""
+        modules = self.touched_modules(name) if targeted else []
+        passed, out = self.flowy_run(name, *modules, empty_fails=True)
+        if modules and not passed:
+            code = re.match(r"FAIL: \S+ \(exit (\d+)", out)
+            if code and code[1] == "2" and not self.log_modules(out):
+                modules = []  # the runner rejected the selection: run in full
+                passed, out = self.flowy_run(name, empty_fails=True)
         if passed:
-            return "checks-passed", {"result": out}
-        data = {"failed": [self.name]}
+            if not modules:
+                self.clear_failed(name)
+        else:
+            self.record_failed(name, out)
+        return passed, out
+
+    def failed_check(self, name, out):
+        data = {"failed": [name]}
         sig = failure_signature(out)
         if sig:
             data["sig"] = sig
@@ -533,9 +626,37 @@ class Step:
             data["detail"] = detail
         return "checks-failed", data
 
+    def check(self):
+        if not self.name:
+            raise Failure("check needs --name")
+        passed, out = self.run_check(self.name, self.targeted)
+        if passed:
+            return "checks-passed", {"result": out}
+        return self.failed_check(self.name, out)
+
     def gate(self):
         r = self.in_worktree("gate")
         lines = r.stdout.strip().splitlines()
+        if r.returncode == 1 and lines and lines[0].startswith("GATE-BLOCKED "):
+            reasons = {}
+            for line in lines[1:]:
+                step, _, reason = line.partition(": ")
+                reasons[step.strip()] = reason.strip()
+            commands = self.commands()
+            skip = ("no run command", "no merge base", "not committed")
+            todo = [s for s in lines[0][len("GATE-BLOCKED "):].split(", ")
+                    if s not in self.generate_names() and flowy_evidence.entry(commands, s).get("run")
+                    and not reasons.get(s, "").startswith(skip)]
+            for step in todo:
+                passed, out = self.run_check(step)
+                if not passed:
+                    return self.failed_check(step, out)
+            if todo:
+                r = self.in_worktree("gate")
+                lines = r.stdout.strip().splitlines()
+        return self.gate_result(r, lines)
+
+    def gate_result(self, r, lines):
         first = lines[0] if lines else ""
         extra = left_over(lines[1:])
         if r.returncode == 0 and first.startswith("GATE-OK"):
@@ -975,7 +1096,7 @@ def main(argv):
     try:
         if not result:
             raise Failure("FLOWY_RESULT is not set")
-        step = Step(a.task_dir, a.name)
+        step = Step(a.task_dir, a.name, a.targeted)
         os.environ["FLOWY_TASK_DIR"] = str(step.task_dir)
         if step.ws_dir:
             os.environ["FLOWY_WS"] = step.ws_dir.name

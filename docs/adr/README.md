@@ -66,6 +66,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0060](0060-visual-harness-dependencies.md) | Compare screens with Pillow and Playwright in a venv of their own | Accepted | structure |
 | [0061](0061-visual-step-and-sign-off.md) | Check screens after the commit and let the developer sign them off in the task flow | Accepted | structure |
 | [0062](0062-one-full-integration-run-at-a-time.md) | Run one full integration suite at a time per machine and one worker per core | Accepted | quality |
+| [0063](0063-narrow-fix-round-rechecks.md) | Narrow fix-round rechecks to touched and failed test files and run the full suite at the gate | Accepted | quality |
 
 ## Cost levers, by expected effect
 

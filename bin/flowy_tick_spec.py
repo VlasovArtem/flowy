@@ -570,6 +570,8 @@ def build_spec(fdir, n, action, flow, agterm=False):
         argv = [str(HERE / "flowy-tick-step"), kind, "--task-dir", str(task.dir)]
         if kind == "check":
             argv += ["--name", action["name"]]
+            if action.get("targeted"):
+                argv.append("--targeted")
         spec = {"argv": argv, "cwd": cwd}
     else:
         role, profile = _role(task, action, flow)
