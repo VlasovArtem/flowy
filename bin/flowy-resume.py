@@ -84,6 +84,10 @@ def ready_for_execution(feature, text, state):
     plan = feature / "1_plan.md"
     if not plan.is_file() or not any(feature.glob("tasks/*/0_plan.md")):
         return False
+    open_tasks = [str(key) for key, task in (state.get("tasks") or {}).items()
+                  if (task or {}).get("stage") in (None, "todo")]
+    if any(not (feature / "tasks" / key / "0_plan.md").is_file() for key in open_tasks):
+        return False
     header = plan.read_text().split("---", 2)
     return len(header) == 3 and not header[0].strip() and bool(
         re.search(r"^status:[ \t]*approved[ \t]*$", header[1], re.MULTILINE))
@@ -143,10 +147,10 @@ def select_agents(agents, selector, label, workspace):
 
 
 def saved_selectors(feature):
-    """(agent, orchestrator_agent) saved in the previous handoff; (None, None) when missing, legacy or corrupt."""
+    """(agent, planner_agent) saved in the previous handoff; (None, None) when missing, legacy or corrupt."""
     try:
         data = json.loads((feature / ".run" / "resume-handoff.json").read_text())
-        values = [data.get("agent"), data.get("orchestrator_agent")]
+        values = [data.get("agent"), data.get("planner_agent") or data.get("orchestrator_agent")]
     except (OSError, ValueError, AttributeError, RecursionError):
         return None, None
     return tuple(value if isinstance(value, str) and value else None for value in values)
@@ -329,7 +333,8 @@ def run_phase(workspace, repo, agents, home, config, handoff, checkpoint, execut
             checkpoint["resuming_agent"] = {"alias": alias, "provider": provider, "profile": profile, "model": model}
             write_handoff(handoff, checkpoint)
             env.update(FLOWY_WS=workspace.name, FLOWY_RESUME_HANDOFF=str(handoff), FLOWY_RUNTIME="harness")
-            for variable, selector in (("FLOWY_AGENT", execution), ("FLOWY_ORCHESTRATOR_AGENT", planning)):
+            for variable, selector in (("FLOWY_AGENT", execution), ("FLOWY_PLANNER_AGENT", planning),
+                                       ("FLOWY_ORCHESTRATOR_AGENT", planning)):
                 if selector:
                     env[variable] = selector
                 else:
@@ -369,7 +374,7 @@ def resume(feature, workspace, repo, agents, home, config, selectors=(None, None
             "repo": str(repo), "engine": str(ENGINE), "state_md": text, "state": state,
             "git": git_checkpoint(repo, state), "account_checks": [], "phase": work_phase(feature, text, state),
             "saved_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            "agent": saved_agent, "orchestrator_agent": saved_orch,
+            "agent": saved_agent, "planner_agent": saved_orch,
         }
         linked_context = read_linked_context(feature)
         if linked_context is not None:
@@ -397,8 +402,6 @@ def resume(feature, workspace, repo, agents, home, config, selectors=(None, None
                   "while a non-claude provider override applies", file=sys.stderr, flush=True)
         result = run_phase(workspace, repo, phase_agents, home, config, handoff, checkpoint, execution, planning, roster)
         if result or checkpoint["phase"] != "planning":
-            return result
-        if checkpoint["resuming_agent"]["provider"] == "claude" and (execution is None or agents[execution][0] == "claude"):
             return result
         text, state = read_state(feature)
         if not ready_for_execution(feature, text, state):
@@ -431,11 +434,16 @@ def main():
     parser.add_argument("--list-agents", action="store_true", help="list configured account selectors")
     parser.add_argument("--dry-run", action="store_true", help="show the checkpoint and candidates without contacting providers")
     parser.add_argument("--agent", help="choose an account such as codex or codex_1 (first Codex backup)")
-    parser.add_argument("--orchestrator-agent", help="choose the planning-phase account; defaults to the saved value, then --agent")
+    parser.add_argument("--planner-agent", help="choose the planning-phase account (the planner role); defaults to the saved value, then --agent")
+    parser.add_argument("--orchestrator-agent", help="old name of --planner-agent")
     parser.add_argument("feature", nargs="?", help="saved feature folder or ticket prefix in the current workspace")
     args = parser.parse_args()
     if args.workspace_dir is None:
         parser.error("run through flowy from inside a configured service repository")
+    if args.planner_agent is not None and args.orchestrator_agent is not None and args.planner_agent != args.orchestrator_agent:
+        parser.error("--planner-agent and --orchestrator-agent differ; use --planner-agent only")
+    planner_flag = args.planner_agent if args.planner_agent is not None else args.orchestrator_agent
+    planner_flag_name = "--planner-agent" if args.planner_agent is not None else "--orchestrator-agent"
     workspace = args.workspace_dir.resolve()
     root = (workspace / "features").resolve()
     if args.list_features:
@@ -469,10 +477,10 @@ def main():
         saved_agent, saved_orch = saved_selectors(feature)
         selectors = resolve_selectors(
             select_agents(agents, args.agent, "--agent", workspace),
-            select_agents(agents, args.orchestrator_agent, "--orchestrator-agent", workspace),
+            select_agents(agents, planner_flag, planner_flag_name, workspace),
             select_agents(agents, saved_agent, "saved agent", workspace) if args.agent is None else None,
-            select_agents(agents, saved_orch, "saved orchestrator agent", workspace)
-            if args.orchestrator_agent is None else None)
+            select_agents(agents, saved_orch, "saved planner agent", workspace)
+            if planner_flag is None else None)
         planning, execution = selectors[:2]
         text, state = read_state(feature)
         if is_finished(text, state):

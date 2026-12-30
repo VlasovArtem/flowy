@@ -1693,7 +1693,7 @@ def cmd_workspace_agents(o):
         allowed = [p for p in flowy_accounts.PROVIDERS if eff_accounts.get(p)]
         roles = flowy_agents.effective_roles(cfg.get("agents") or {}, global_roles, allowed_providers=allowed or None)
         roles, _ = flowy_agents.override_roles(
-            roles, os.environ.get("FLOWY_AGENT"), os.environ.get("FLOWY_ORCHESTRATOR_AGENT"), eff_accounts)
+            roles, os.environ.get("FLOWY_AGENT"), flowy_agents.planner_selector(), eff_accounts)
     except (OSError, ValueError) as err:
         print(f"flowy: agents: {err}", file=sys.stderr)
         return 2
@@ -1712,7 +1712,7 @@ def cmd_workspace_role(o):
         allowed = [p for p in flowy_accounts.PROVIDERS if eff_accounts.get(p)]
         roles = flowy_agents.effective_roles(cfg.get("agents") or {}, global_roles, allowed_providers=allowed or None)
         roles, _ = flowy_agents.override_roles(
-            roles, os.environ.get("FLOWY_AGENT"), os.environ.get("FLOWY_ORCHESTRATOR_AGENT"), eff_accounts)
+            roles, os.environ.get("FLOWY_AGENT"), flowy_agents.planner_selector(), eff_accounts)
         value = flowy_agents.resolve_key(roles, o.key)
     except (OSError, ValueError) as err:
         print(f"flowy: {err}", file=sys.stderr)

@@ -259,11 +259,13 @@ class DocsTest(unittest.TestCase):
         config_doc = section((ROOT / "docs" / "config.md").read_text(), "\n## Resume a feature\n", "\n## ")
         resume_skill = (ROOT / "skills" / "flowy-resume" / "SKILL.md").read_text()
         for name, text in (("docs/config.md", config_doc), ("flowy-resume skill", resume_skill)):
-            for flag in ("--agent", "--orchestrator-agent", "--list-agents"):
+            for flag in ("--agent", "--planner-agent", "--orchestrator-agent", "--list-agents"):
                 with self.subTest(doc=name, flag=flag):
                     self.assertRegex(text, re.escape(flag) + r"(?![\w-])")
             with self.subTest(doc=name, default="--agent"):
-                self.assertRegex(text, r"(?i)--orchestrator-agent[^\n]{0,200}?\bdefaults?\b[^\n]{0,40}?--agent(?![\w-])")
+                self.assertRegex(text, r"(?i)--planner-agent[^\n]{0,200}?\bdefaults?\b[^\n]{0,40}?--agent(?![\w-])")
+            with self.subTest(doc=name, alias="--orchestrator-agent"):
+                self.assertRegex(text, r"(?i)--orchestrator-agent[^\n]{0,120}?\b(old|alias)\b|\b(old|alias)\b[^\n]{0,120}?--orchestrator-agent")
 
     # AC-9b
     def test_resume_skill_non_claude_coordinator_delegation(self):
@@ -276,10 +278,11 @@ class DocsTest(unittest.TestCase):
     def test_resume_skill_planner_exits_for_non_claude_execution(self):
         text = (ROOT / "skills" / "flowy-resume" / "SKILL.md").read_text()
         bullet = next((ln for ln in text.splitlines() if ln.startswith("- ") and "planning resume" in ln), "")
-        for token in ("`FLOWY_AGENT`", "non-Claude", "Claude too", "`run task 1`", "exit the planning CLI",
+        for token in ("every provider", "`run task 1`", "exit the planning CLI", "never hand over",
                       "Do not continue `/flowy-feature`"):
             with self.subTest(token):
                 self.assertIn(token, bullet)
+        self.assertNotIn("non-Claude", bullet)
 
     def test_completion_orchestrator_agent(self):
         text = (ROOT / "completions" / "_flowy").read_text()

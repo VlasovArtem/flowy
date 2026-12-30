@@ -296,32 +296,32 @@ Pause the previous agent, including any scheduled retry, and run from the servic
 flowy resume ANON-8587_company-media-spend-cap
 flowy resume ANON-8587_company-media-spend-cap --agent=codex
 flowy resume ANON-8587_company-media-spend-cap --agent=codex_1
-flowy resume ANON-8587_company-media-spend-cap --agent=codex --orchestrator-agent=claude
+flowy resume ANON-8587_company-media-spend-cap --agent=codex --planner-agent=claude
 ```
 
 By default Flowy checks accounts in the workspace's effective order. Each check sends a small generic prompt from a temporary directory to see whether the account can answer. The check can use a small amount of quota and does not include feature or repository data. Flowy starts the first ready account. An explicit selector checks only that account, with no fallback to another one. The bare provider name selects its primary, and suffixes `_1`, `_2`, and so on select its backups in order. Use `flowy resume --list-agents` to see valid selectors or `--dry-run` to see the candidate order without contacting providers.
 
 Before checking accounts, Flowy saves `<feature>/.run/resume-handoff.json` with the persisted feature state, coordinator and task references, and a Git checkpoint. The new session reads the latest artifacts and reconciles the recorded phase with the live branch, review and PR state. It uses harness mode to keep delegation in the selected session. Chat history stays with the original CLI. Work saved only in that conversation still needs to be brought over manually. If every check fails, the handoff stays on disk. A later interruption in the new session can be handled by calling `flowy resume` again.
 
-`flowy features` lists active feature folders in the current workspace. The zsh completion for `flowy resume` uses that list and completes `--agent` and `--orchestrator-agent` from the workspace's configured accounts.
+`flowy features` lists active feature folders in the current workspace. The zsh completion for `flowy resume` uses that list and completes `--agent` and `--planner-agent` from the workspace's configured accounts.
 
 ### Choosing the agent
 
 **Codex permissions.** Flowy starts Codex sessions, companions and judge and spec-lint subprocesses with `-s danger-full-access -a never`. They can access the filesystem and network with the permissions of your account and run commands without approval. Use only in trusted workspaces. The readiness probe stays read-only. This leaves your global Codex settings and existing sessions unchanged.
 
 - `--agent=<selector>` moves the whole flow to that account's provider: the top session and the roles it starts.
-- `--orchestrator-agent=<selector>` (`--planner-agent` is added in the next PR of this feature) chooses the account for the planning phase and the `planner` role only. It defaults to `--agent`; `--agent` applies to every other role, `orchestrator` included.
+- `--planner-agent=<selector>` chooses the account for the planning phase and the `planner` role only. It defaults to `--agent`; `--agent` applies to every other role, `orchestrator` included. `--orchestrator-agent` is the old name of the same flag; both with different values are a usage error.
 
 Both accept the selectors printed by `flowy resume --list-agents`. Their values are saved in the handoff and reused by the next resume; a flag overrides only its own saved value. The order is:
 
 | Agent for | First one that is set |
 |---|---|
-| planning | `--orchestrator-agent`, saved `orchestrator_agent`, `--agent`, saved `agent`, the workspace's account order |
+| planning | `--planner-agent` (or `--orchestrator-agent`), saved `planner_agent` (a handoff saved with `orchestrator_agent` is still read), `--agent`, saved `agent`, the workspace's account order |
 | execution | `--agent`, saved `agent`, the workspace's account order |
 
-An unknown, empty or no longer configured selector, or one whose provider has no adapter or installed CLI, stops the resume with exit 2 before any provider call. After a Claude planner, Flowy starts a fresh execution session automatically only when the execution selector names a non-Claude provider and the plan is ready. When it names another Claude account, such as `claude_1`, run `flowy resume` again to start execution on it.
+An unknown, empty or no longer configured selector, or one whose provider has no adapter or installed CLI, stops the resume with exit 2 before any provider call. After every planning resume, on any provider, Flowy saves the execution checkpoint and starts a fresh execution session on the `orchestrator` model when the planning session exits successfully and the plan is approved with task plans ready. The planning session itself hands over to no one. If the planning session fails, or the plan is not approved or not ready, no second session starts. If the execution session fails to start or fails, `flowy resume` returns its result and the execution checkpoint stays for the next `flowy resume`. Without `--agent`, and when neither phase has a flag or saved selector, execution prefers the planner's account; otherwise it follows the execution order above.
 
-The session gets `FLOWY_AGENT` (execution selector) and `FLOWY_ORCHESTRATOR_AGENT` (planning selector), each only when set, and agterm companions inherit both. While they are set, `flowy ws agents.<role>` applies them:
+The session gets `FLOWY_AGENT` (execution selector) and `FLOWY_PLANNER_AGENT` (planning selector; `FLOWY_ORCHESTRATOR_AGENT` is set to the same value for old tools, and is read only when `FLOWY_PLANNER_AGENT` is not set), each only when set, and agterm companions inherit both. While they are set, `flowy ws agents.<role>` applies them:
 
 - An overridden role takes `models.<provider>`, else the provider's default model for that role, and drops `effort`. A role with no model for the provider is an error. A `model` set for another provider is not reused.
 - A role already on that provider keeps its settings, with `models.<provider>` taking precedence over `model`.

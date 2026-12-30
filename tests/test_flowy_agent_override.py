@@ -318,6 +318,11 @@ class OverrideCliTest(unittest.TestCase):
             "  claude: [default]",
             "  codex: [default]",
             "agents:",
+            "  planner:",
+            "    provider: claude",
+            "    model: claude-opus-5-5",
+            "    models:",
+            "      codex: gpt-planner-codex",
             "  implementer:",
             "    provider: claude",
             "    model: claude-sonnet-5-5",
@@ -360,6 +365,23 @@ class OverrideCliTest(unittest.TestCase):
         self.assertIn("exec claude", r.stdout)  # adapters/agents/claude output
         self.assertIn("claude-sonnet-5-5", r.stdout)
         self.assertNotIn("FLOWY_AGENT=", r.stdout)
+
+    def test_planner_env_wins_over_old_name(self):
+        cases = (
+            ("both names", {"FLOWY_PLANNER_AGENT": "claude", "FLOWY_ORCHESTRATOR_AGENT": "codex"}, "claude"),
+            ("only new", {"FLOWY_PLANNER_AGENT": "codex"}, "codex"),
+            ("only old", {"FLOWY_ORCHESTRATOR_AGENT": "codex"}, "codex"),
+            ("neither", {}, "claude"),
+        )
+        for name, extra, provider in cases:
+            with self.subTest(name):
+                r = self.ws("agents.planner.provider", extra=extra)
+                self.assertEqual((r.returncode, r.stdout.strip()), (0, provider), r.stderr)
+        r = self.ws("agents.planner.model", extra={"FLOWY_PLANNER_AGENT": "codex"})
+        self.assertEqual(r.stdout.strip(), "gpt-planner-codex")
+        # the planning selector never touches the other roles
+        r = self.ws("agents.implementer.provider", extra={"FLOWY_PLANNER_AGENT": "codex"})
+        self.assertEqual(r.stdout.strip(), "claude")
 
     def test_ws_role_and_effective_agents_apply_override(self):
         r = self.ws("agents.implementer.provider", extra={"FLOWY_AGENT": "codex"})
