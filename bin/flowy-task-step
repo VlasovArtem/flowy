@@ -702,7 +702,7 @@ def cmd_worktree(ctx, base):
     ws_name = ws_name or flowy_config.name_or_folder(ws_dir)
     feature = re.sub(r"[^A-Za-z0-9._-]", "_", ctx["plan"].get("feature") or feature_dir.name)
     suffix = f"-{feature}-{ctx['task_n']}"
-    path = (ws_dir.parent / ".worktrees" / f"{ws_name}{suffix}").resolve()
+    path = (flowy_config.worktree_parent(ws_dir) / f"{ws_name}{suffix}").resolve()
     created = False
     with repo_lock(ctx, "WORKTREE"):
         reload_state(ctx)
@@ -723,10 +723,16 @@ def cmd_worktree(ctx, base):
             if listed is None:
                 blocked(ctx, "WORKTREE", "git worktree list failed", "git worktree list failed", err)
         ref = f"refs/heads/{branch}"
-        if isinstance(recorded, str) and recorded:  # a worktree made under an older name of the workspace is kept
+        parents = [q.resolve() for q in flowy_config.worktree_parents(ws_dir)]
+        if isinstance(recorded, str) and recorded:  # a worktree made under an older name or parent is kept
             old = pathlib.Path(recorded).resolve()
-            if old.name.endswith(suffix) and old.parent == path.parent and listed.get(old) == ref:
+            if old.name.endswith(suffix) and old.parent in parents and listed.get(old) == ref:
                 path = old
+        if path not in listed:  # the worktree of this task made before the workspace moved to a `.path` entry
+            for parent in parents[1:]:
+                older = parent / f"{ws_name}{suffix}"
+                if listed.get(older) == ref:
+                    path = older
         if path in listed:
             if listed[path] != ref:
                 on = (listed[path] or "a detached HEAD").removeprefix("refs/heads/")

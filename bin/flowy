@@ -11,6 +11,7 @@
 #   init --agterm [--yes]       preview or install optional agterm hooks and skill links
 #   init [--yes]                 interactive setup for global agents, workflow roles, skills and hooks
 #   workspace add [flags]        create a workspace, including its agent account order (--help for flags)
+#   workspace add --path <dir>   register an existing workspace dir without a symlink (workspaces/<name>.path)
 #   workspace update <name>      update a workspace using its current settings (--help for flags)
 #   Update notice is shown before board, doctor, list, init, and valid workspace add/update in a terminal.
 #   doctor                       check tools, agent accounts, hooks and workspaces
@@ -74,7 +75,9 @@ case ${1:-} in
     esac ;;
   gh) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_github.py" "$@" ;;
   list)
-    while IFS=$'\t' read -r n d; do printf '%-20s %s\n' "$n" "$(yq -r .repo "$d/flowy.yaml")"; done < <(registry list) ;;
+    while IFS=$'\t' read -r n d; do
+      case $d in broken:*) printf '%-20s %s\n' "$n" "${d}" ;; *) printf '%-20s %s\n' "$n" "$(yq -r .repo "$d/flowy.yaml")" ;; esac
+    done < <(registry list) ;;
   board) shift; exec bash "$FLOWY_HOME/tui/board" "$@" ;;
   panel) shift; exec python3 -I "$FLOWY_HOME/tui/board_panel.py" "$@" ;;
   init) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-setup.py" init "$@" ;;
@@ -121,5 +124,5 @@ case ${1:-} in
   upgrade-notes) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_version.py" upgrade-notes "$@" ;;
   config) shift; ws=$( (find_ws) 2>/dev/null) || ws=""; FLOWY_CONFIG_WS=$ws exec python3 -I "$FLOWY_HOME/bin/flowy_config.py" "$@" ;;
   automation) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-automation" "$@" ;;
-  *) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
