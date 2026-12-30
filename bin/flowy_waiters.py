@@ -105,17 +105,40 @@ def waiters(fdir):
     return found
 
 
-def mark_read(fdir, need_id, answered):
+def _gen(answered, gen):
+    return (str(gen) if gen is not None else "", str(answered))
+
+
+def mark_read(fdir, need_id, answered, gen=None):
+    """Record that the answer (its time and generation) was printed. A record of a newer answer is never replaced
+    by an older one (a delayed waiter), and the check and the rename happen under one lock."""
     if not pathlib.Path(fdir).is_dir():
         return
+    lock = None
     try:
         wdir = pathlib.Path(fdir) / DIR
         wdir.mkdir(parents=True, exist_ok=True)
+        lock = os.open(wdir / f".read-{need_id}.lock", os.O_RDWR | os.O_CREAT, 0o644)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        final = wdir / f"read-{need_id}.json"
+        try:
+            old = json.loads(final.read_text())
+            if isinstance(old, dict) and old.get("answered") is not None \
+                    and _gen(old["answered"], old.get("gen")) > _gen(answered, gen):
+                return
+        except (OSError, ValueError, RecursionError):
+            pass
         tmp = wdir / f".read-{os.getpid()}-{uuid.uuid4().hex[:8]}.tmp"
-        tmp.write_text(json.dumps({"need": need_id, "answered": answered}))
-        os.rename(tmp, wdir / f"read-{need_id}.json")
+        rec = {"need": need_id, "answered": answered}
+        if gen is not None:
+            rec["gen"] = gen
+        tmp.write_text(json.dumps(rec))
+        os.rename(tmp, final)
     except OSError as e:
         print(f"flowy-state: pick-up record not written: {e}", file=sys.stderr)
+    finally:
+        if lock is not None:
+            os.close(lock)
 
 
 def picked_up(fdir, need):
@@ -123,7 +146,8 @@ def picked_up(fdir, need):
         data = json.loads((pathlib.Path(fdir) / DIR / f"read-{need.get('id')}.json").read_text())
     except (OSError, ValueError, RecursionError, AttributeError):
         return False
-    return isinstance(data, dict) and need.get("answered") is not None and data.get("answered") == need.get("answered")
+    return (isinstance(data, dict) and need.get("answered") is not None and data.get("answered") == need.get("answered")
+            and data.get("gen") == need.get("answer_gen"))
 
 
 def planning_need(need):
@@ -165,10 +189,16 @@ def ancestors():
 
 
 def alive(pid):
+    """The process exists and is not a zombie (an ended parent that its supervisor has not reaped yet)."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
+        pass
+    try:
+        stat = pathlib.Path(f"/proc/{pid}/stat").read_text()
+        return stat.rsplit(")", 1)[1].split()[0] != "Z"
+    except (OSError, IndexError):
+        pass
     return True

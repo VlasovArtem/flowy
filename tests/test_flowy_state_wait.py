@@ -437,6 +437,17 @@ class WaitAnyTest(Base):
         self.assertEqual(record["answered"], self.need("n1")["answered"])
         self.assertEqual((self.dir / "state.json").read_bytes(), states[0], "wait writes nothing to state.json")
 
+    def test_wait_any_of_unrelated_session_writes_no_pickup(self):
+        st = self.state()
+        st["orchestrator"] = {"session": "ORCH"}
+        self.write_state(st)
+        self.seed([self.polled("n1", "blue", answered=ago(0), to="ASKER")])
+        with mock.patch.dict(os.environ, {"AGTERM_SESSION_ID": "OTHER"}):
+            code, out, _ = self.run_any("--any", "--timeout", "30", live={"ASKER", "ORCH", "OTHER"})
+        self.assertEqual((code, self.ids(out)), (0, ["n1"]), self.last_stderr)
+        self.assertEqual(flowy_waiters.waiters(self.dir), [])
+        self.assertFalse((self.dir / ".run" / "waiters" / "read-n1.json").exists())
+
     def test_unlimited_wait_ends_with_session_or_feature(self):
         self.seed()
         with self.subTest("an ancestor ended"):

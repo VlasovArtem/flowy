@@ -81,6 +81,23 @@ class PickUpTest(Base):
         self.assertFalse(flowy_waiters.picked_up(self.fdir, need))
         self.assertEqual(flowy_waiters.waiters(self.fdir), [], "a pick-up record is no waiter")
 
+    def test_same_second_answers_and_stale_writer(self):
+        self.wdir().mkdir(parents=True)
+        first = {"id": "q1", "answer": "a", "answered": "T1", "answer_gen": "001"}
+        second = {"id": "q1", "answer": "b", "answered": "T1", "answer_gen": "002"}
+        flowy_waiters.mark_read(self.fdir, "q1", "T1", "001")
+        self.assertTrue(flowy_waiters.picked_up(self.fdir, first))
+        self.assertFalse(flowy_waiters.picked_up(self.fdir, second), "same second, another answer: unread")
+        flowy_waiters.mark_read(self.fdir, "q1", "T1", "002")
+        flowy_waiters.mark_read(self.fdir, "q1", "T1", "001")  # a delayed waiter of the old answer
+        self.assertTrue(flowy_waiters.picked_up(self.fdir, second))
+
+    def test_zombie_is_not_alive(self):
+        with mock.patch("os.kill"), mock.patch.object(pathlib.Path, "read_text", return_value="1 (sh) Z 0 0"):
+            self.assertFalse(flowy_waiters.alive(4242))
+        with mock.patch("os.kill"), mock.patch.object(pathlib.Path, "read_text", return_value="1 (sh) S 0 0"):
+            self.assertTrue(flowy_waiters.alive(4242))
+
 
 class CoversTest(Base):
     STATE = {"orchestrator": {"session": "O1"}}

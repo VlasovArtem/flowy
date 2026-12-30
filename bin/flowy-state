@@ -179,6 +179,7 @@ stays queued), 1 with the reason when the coordinator refuses it. The tick comma
 --dry-run) are refused with exit 1 there.
 """
 import contextlib, copy, datetime, fcntl, functools, hashlib, importlib.machinery, importlib.util, io, json, math, os, pathlib, re, shlex, shutil, signal, subprocess, sys, time
+import threading
 import urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -358,6 +359,7 @@ def answer_need(st, args):
                 print(f"answer refused: {problem}", file=sys.stderr)
                 sys.exit(1)
         need["answer"], need["answered"] = text, now()
+        need["answer_gen"] = f"{time.time_ns():020d}"  # distinct and ordered across writers (whole seconds are not)
         need.pop("delivery", None)
         need.pop("delivery_error", None)
         return text
@@ -444,7 +446,7 @@ def wait_need(path, args):
                     print(need["answer"])
                     sys.stdout.flush()
                     if flowy_waiters.planning_need(need) and need.get("answered") is not None:
-                        flowy_waiters.mark_read(fdir, nid, need["answered"])
+                        flowy_waiters.mark_read(fdir, nid, need["answered"], need.get("answer_gen"))
                     return
                 tasks = st.get("tasks") if isinstance(st.get("tasks"), dict) else {}
                 task = tasks.get(str(need.get("task"))) if need.get("task") is not None else None
@@ -507,8 +509,12 @@ def any_items(st, fdir, agterm, runner, listing):
         def to_session(need):
             return str(need["to"]).split(":")[0].upper() if need.get("to") else None
         planners = inputs.live_planners(fdir, None)  # the markers that name a session need the listing
-        named = any(sid not in (None, "pending") for sid in planners.values())
-        if named or any(task_session(n) and task_session(n) == to_session(n) for n in answers):
+        named = {sid for sid in planners.values() if sid not in (None, "pending")}
+        # the listing only decides items that a marker or a task session could hide
+        needs_listing = any(to_session(n) in named for n in answers) \
+            or any(r["id"] in planners and planners[r["id"]] in named for r in requests) \
+            or any(task_session(n) and task_session(n) == to_session(n) for n in answers)
+        if needs_listing:
             live = listing()
             planners = inputs.live_planners(fdir, live)
         else:
@@ -553,11 +559,32 @@ def wait_any(fdir, path, args):
             fail(str(e))
         runner = "model"
     seen = [None, None]  # when the listing was fetched, the listing
+    fetch = {"thread": None, "result": None}
 
-    def listing():  # agtermctl at most every 10 s, and only when an item depends on a session
-        if seen[0] is None or time.monotonic() - seen[0] >= 10:
-            seen[:] = [time.monotonic(), flowy_schedule_inputs.fetch_live_sessions()]
+    class ListingPending(Exception):
+        """The session listing is not back yet: the loop goes on polling the lifecycle and asks again."""
+
+    def listing():  # agtermctl at most every 10 s, in a thread so a stalled call never blocks the lifecycle checks
+        if seen[0] is not None and time.monotonic() - seen[0] < 10:
+            return seen[1]
+        thread = fetch["thread"]
+        if thread is None:
+            def run():
+                fetch["result"] = (flowy_schedule_inputs.fetch_live_sessions(),)
+            thread = fetch["thread"] = threading.Thread(target=run, daemon=True)
+            fetch["result"] = None
+            thread.start()
+        thread.join(0.5)
+        if thread.is_alive() or fetch["result"] is None:
+            raise ListingPending()
+        fetch["thread"] = None
+        seen[:] = [time.monotonic(), fetch["result"][0]]
         return seen[1]
+
+    def handed_over_to_other(state):
+        orch = state.get("orchestrator") if isinstance(state, dict) else None
+        orch = str(orch["session"]).upper() if isinstance(orch, dict) and orch.get("session") else None
+        return unlimited and orch is not None and session is not None and orch != session
     session = wait_session()
     waiter = None
     deadline = time.monotonic() + timeout
@@ -581,9 +608,7 @@ def wait_any(fdir, path, args):
                         fail(why)
                 if not isinstance(st, dict) or not isinstance(st.get("needs"), list):
                     fail("state.json has no needs list")
-                orch = st.get("orchestrator")
-                orch = str(orch["session"]).upper() if isinstance(orch, dict) and orch.get("session") else None
-                handed_over = unlimited and orch is not None and session is not None and orch != session
+                handed_over = handed_over_to_other(st)
             elif unlimited:
                 bad_since = time.monotonic() if bad_since is None else bad_since
                 if time.monotonic() - bad_since >= 60:
@@ -595,19 +620,45 @@ def wait_any(fdir, path, args):
             elif waiter is None:
                 waiter = flowy_waiters.register(fdir, "any", None, session)
             if st is not None and not handed_over:
-                items = any_items(st, fdir, agterm, runner, listing)
+                covered = []
+                try:
+                    items = any_items(st, fdir, agterm, runner, listing)
+                    if items:
+                        by_id = {n.get("id"): n for n in st["needs"] if isinstance(n, dict)}
+                        planners = {}
+                        if agterm:
+                            planners = flowy_schedule_inputs.live_planners(fdir, None)
+                            named = {sid for sid in planners.values() if sid not in (None, "pending")}
+                            if any(sid in named for sid in (str(by_id[i["id"]]["to"]).split(":")[0].upper()
+                                                           for i in items if i.get("kind") == "answer"
+                                                           and by_id.get(i["id"], {}).get("to"))):
+                                planners = flowy_schedule_inputs.live_planners(fdir, listing() or {})
+                        for item in items:
+                            need = by_id.get(item["id"]) if item.get("kind") == "answer" else None
+                            if (need and flowy_waiters.planning_need(need) and need.get("answered") is not None
+                                    and flowy_waiters.covers(waiter.record, need, st, planners)):
+                                covered.append(need)
+                except ListingPending:
+                    items = []
+                if items:  # the lookup took time: the state and the ownership may have changed meanwhile
+                    try:
+                        fresh = json.loads(path.read_text())
+                    except (OSError, ValueError, RecursionError):
+                        fresh = None
+                    if unlimited:
+                        why = unlimited_end(fdir, fresh, ancestors)
+                        if why:
+                            fail(why)
+                    if fresh is None or handed_over_to_other(fresh):
+                        if waiter is not None and handed_over_to_other(fresh or {}):
+                            waiter.release()
+                            waiter = None
+                        items = []
                 if items:
                     print(json.dumps(items))
                     sys.stdout.flush()
-                    planners = flowy_schedule_inputs.live_planners(fdir, None) if agterm else {}
-                    if any(sid not in (None, "pending") for sid in planners.values()):  # needs the listing
-                        planners = flowy_schedule_inputs.live_planners(fdir, listing() or {})
-                    by_id = {n.get("id"): n for n in st["needs"] if isinstance(n, dict)}
-                    for item in items:
-                        need = by_id.get(item["id"]) if item.get("kind") == "answer" else None
-                        if (need and flowy_waiters.planning_need(need) and need.get("answered") is not None
-                                and flowy_waiters.covers(waiter.record, need, st, planners)):
-                            flowy_waiters.mark_read(fdir, need["id"], need["answered"])
+                    for need in covered:
+                        flowy_waiters.mark_read(fdir, need["id"], need["answered"], need.get("answer_gen"))
                     return
             if unlimited:
                 time.sleep(1)
