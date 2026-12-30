@@ -479,6 +479,16 @@ analyze:
     - {when: "cookbook/*/*.md", kind: new, need: "{dir}/README.md", why: "a new cookbook page is listed in its README"}
 ```
 
+### Guard markers
+
+A repo test can declare what its files must not contain with a comment line in `tests/**/*.py`:
+
+```python
+# flowy-guard: forbid=flowy_flow in=bin/*,adapters/* except=bin/flowy_flow.py level=warn
+```
+
+`forbid` (a literal) and `in` (comma-separated globs of guarded files) are required; `except` (globs) and `level` (`warn` default, or `fail`) are optional. When a task plan's Files has a new or changed row matching `in` and not `except` (a `deleted` row never matches), and one line of the plan mentions both the file (path or file name) and the literal, `flowy-analyze` prints `WARN task <n>: <file> is forbidden to contain <literal> by the guard <test file>:<line>; a plan line names both` (`FAIL` with `level=fail`). A malformed marker is a FAIL line `flowy-guard: <file>:<line>: <why>`; the other checks still run. A repo without markers is unaffected.
+
 `flowy-analyze --backtest <features-dir>` (run in the repo) applies the built-in rule and the rules of the `flowy.yaml` one level above `<features-dir>` to every `tasks/<n>/0_plan.md` under it, with no stage gating. It prints `<feature> task <n> <rule> <need> <verdict>` per finding (`<rule>` is `adr-index` or `rules[<i>]`), then `backtest: <k> plans, <c> catch, <f> false-alarm, <u> unknown`, and exits 0 (2 when the folder is missing or the cwd is not a git repo). `catch`: the task's merged PR changed the needed path; `false-alarm`: the merge exists and did not change it; `unknown`: no `pr` in `state.json` or no `Merge pull request #<pr> ` commit in the local history (squash and rebase merges). It reads local git history only, no `gh`. The result for the flowy workspace is in `docs/analyze-backtest.md`.
 
 ## Statistics suggestions (`bin/flowy-stats suggest`)

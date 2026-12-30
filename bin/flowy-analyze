@@ -25,6 +25,7 @@ Checks:
   - with design.reference: a visual AC (`screen <name>: diff ≤ <score>`) names a known screen that is in a task's screens, with max_score set and not above the AC's score; a task whose Files rows match design.paths has `screens` (`screens: none` opts out); a visual AC needs no "Tests first" row
   - with design.reference: a task with screens in a feature whose frozen coordinator flow config has no `visual` (run `flowy-state <feature dir> init`)
   - for open tasks: the analyze.rules of the workspace flowy.yaml (<ws>/features/<feature> -> <ws>/flowy.yaml): a matching row needs its companion row; WARN, or FAIL with level: fail
+  - for open tasks: `# flowy-guard: forbid=<literal> in=<globs> [except=<globs>] [level=fail]` markers in tests/**/*.py: a Files row matching in= and not except= whose plan line names the file and the literal; WARN, or FAIL with level=fail; a malformed marker is a FAIL
 """
 import fnmatch
 import json
@@ -282,6 +283,70 @@ def rule_findings(rows, rules):
     return out
 
 
+GUARD_RE = re.compile(r"^\s*#\s*flowy-guard:\s*(.*)$")
+GUARD_KEYS = ("forbid", "in", "except", "level")
+
+
+def parse_guards(root):
+    """(guards, errors) from `# flowy-guard:` markers in root/tests/**/*.py. Never raises."""
+    guards, errors = [], []
+    try:
+        files = sorted(pathlib.Path(root).joinpath("tests").rglob("*.py"))
+    except OSError:
+        return guards, errors
+    for path in files:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if "flowy-guard:" not in text:
+            continue
+        rel = path.relative_to(root).as_posix()
+        for no, line in enumerate(text.splitlines(), 1):
+            m = GUARD_RE.match(line)
+            if not m:
+                continue
+            kv, bad = {}, None
+            for tok in m.group(1).split():
+                key, eq, val = tok.partition("=")
+                if not eq or key not in GUARD_KEYS:
+                    bad = f"unknown or malformed '{tok}'"
+                    break
+                kv[key] = val
+            if bad is None and not kv.get("forbid"):
+                bad = "missing forbid="
+            if bad is None and not kv.get("in"):
+                bad = "missing in="
+            if bad is None and kv.get("level", "warn") not in ("warn", "fail"):
+                bad = f"level must be warn or fail, not '{kv['level']}'"
+            if bad:
+                errors.append(f"{rel}:{no}: {bad}")
+                continue
+            split = lambda v: [x for x in v.split(",") if x]
+            guards.append({"file": rel, "line": no, "forbid": kv["forbid"], "in": split(kv["in"]),
+                           "except": split(kv.get("except", "")), "level": kv.get("level", "warn")})
+    return guards, errors
+
+
+def guard_findings(rows, plan_text, guards):
+    """[(level, message)] for rows a guard test forbids when a plan line names the file and the literal. Pure."""
+    out = []
+    lines = plan_text.splitlines()
+    for g in guards:
+        for path, kind in rows.items():
+            if "delete" in kind:
+                continue
+            if not any(fnmatch.fnmatchcase(path, pat) for pat in g["in"]):
+                continue
+            if any(fnmatch.fnmatchcase(path, pat) for pat in g["except"]):
+                continue
+            base = path.rpartition("/")[2]
+            if any(g["forbid"] in ln and (path in ln or base in ln) for ln in lines):
+                out.append((g["level"], f"{path} is forbidden to contain {g['forbid']} by the guard "
+                            f"{g['file']}:{g['line']}; a plan line names both"))
+    return out
+
+
 def names_no_test(name, files, root):
     """True when a "Tests first" name is a module, class, file or folder, not one test."""
     def probe(path, check):
@@ -508,6 +573,9 @@ def main():
     feat_branch = feat_state.get("branch")
 
     rules, rule_errors = load_rules(workspace_yaml(feat))
+    guards, guard_errors = parse_guards(root) if root else ([], [])
+    for e in guard_errors:
+        fail(f"flowy-guard: {e}")
     git_base = git_base_of(workspace_yaml(feat))
     limits, limit_errors = read_limits(feat)
     for e in limit_errors:
@@ -576,6 +644,8 @@ def main():
             if pbase and sbase and sbase != pbase and not (sbase == feat_branch and pbase == git_base):
                 warn(f"task {n}: plan base '{pbase}' differs from state.json base '{sbase}'")
             for _id, _need, level, msg in rule_findings(rows, rules):
+                (fail if level == "fail" else warn)(f"task {n}: {msg}")
+            for level, msg in guard_findings(rows, text, guards):
                 (fail if level == "fail" else warn)(f"task {n}: {msg}")
             for e in errors:
                 fail(f"task {n}: {e}")
