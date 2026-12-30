@@ -15,7 +15,10 @@ WORKSPACES = ROOT / "workspaces"
 if str(ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(ROOT / "bin"))
 
+import agterm  # noqa: E402
+import answers  # noqa: E402
 import flowy_config  # noqa: E402
+import flowy_waiters  # noqa: E402
 POLLED_ID_RE = re.compile(r"tq-[0-9]+-[0-9]+")  # as in bin/flowy-state
 
 FEATURE_STAGES = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released", "closed"]
@@ -222,6 +225,10 @@ def inbox_items(features: list[dict], live: dict[str, dict] | None = None, compl
             if polled:
                 marker = ("answered (polled)" if answered else
                           "asker not live" if _asker_gone(need.get("to"), live, complete) else "")
+                if answered and st.get("_dir") and flowy_waiters.planning_need(need):
+                    marker = answers.status(st, need, live=live, complete=complete,
+                                            agterm=agterm.has_agterm(st["_ws"]),
+                                            fdir=pathlib.Path(st["_dir"])) or marker
             items.append({**base, "kind": "plan-review" if plan else "question", "task": need.get("task"),
                           "need": need, "since": str(need.get("since") or ""),
                           "answerable": bool(board and (need.get("to") or polled) and not answered), "marker": marker})

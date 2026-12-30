@@ -11,6 +11,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -23,6 +24,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.append(str(ROOT / "bin"))
 
 from flowy_cleanup import AGENT_VARS  # noqa: E402
+import flowy_waiters  # noqa: E402
 AGTERM = "agtermctl"
 SOCKET = ["--socket", os.environ["AGTERM_SOCKET"]] if os.environ.get("AGTERM_SOCKET") else []
 ME = os.environ.get("AGTERM_SESSION_ID")
@@ -44,6 +46,51 @@ def agterm(*args: str) -> dict | None:
         return json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
+
+
+PANE_NAMES = {"primary", "left", "top", "split", "right", "bottom", "scratch"}
+
+
+def _pane_args(pane: str | None) -> list[str]:
+    """One explicit pane selector: a name as `--pane`, a stored token as `--pane-id`, `--pane left` when none is stored."""
+    if not pane:
+        return ["--pane", "left"]
+    return ["--pane", pane] if pane.lower() in PANE_NAMES else ["--pane-id", pane]
+
+
+def _session_args(sid: str, window: str | None, pane: str | None) -> list[str]:
+    return ["--target", sid, *(["--window", window] if window else []), *_pane_args(pane)]
+
+
+def write_record(path: pathlib.Path, record: dict) -> None:
+    """Write a small JSON record whole to a temporary file and rename it over `path`."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(record))
+    os.replace(tmp, path)
+
+
+def nudge_line(feature: str, nid: str, fdir: str | os.PathLike | None = None) -> str:
+    """The fixed line the board types into an idle session (never the answer). The command names the feature folder
+    (quoted, absolute) when given: the feature name alone is not a target `flowy-state` resolves from anywhere."""
+    where = shlex.quote(str(fdir)) if fdir else feature
+    return f"flowy: need {nid} of {feature} was answered. Read it with: {ROOT / 'bin' / 'flowy-state'} {where} wait {nid}"
+
+
+def session_text(sid: str, window: str | None, pane: str | None) -> str | None:
+    """The visible screen of a session's pane as text, or None on any failure (an unknown pane token included)."""
+    out = agterm("session", "text", *_session_args(sid, window, pane))
+    if not isinstance(out, dict) or out.get("ok") is False:
+        return None
+    result = out.get("result")
+    if isinstance(result, dict):
+        result = result.get("text")
+    return result if isinstance(result, str) else None
+
+
+def session_type(sid: str, window: str | None, pane: str | None, line: str) -> bool:
+    """Type `line` into a session's pane; False on any failure."""
+    out = agterm("session", "type", *_session_args(sid, window, pane), line)  # no `--`: agterm appends its own options after the text
+    return isinstance(out, dict) and out.get("ok") is not False
 
 
 def live_snapshot() -> tuple[dict[str, dict], bool]:
@@ -655,33 +702,55 @@ def deliver(st: dict, text: str, *, need_id: str | None = None, to: str | None =
     return not error
 
 
-def revive(st: dict, need: dict, *, live: dict[str, dict], complete: bool, run=subprocess.run) -> str:
+@contextlib.contextmanager
+def _feature_lock(fdir: pathlib.Path):
+    """An exclusive flock per feature folder, shared by every board process (best effort when it cannot be made)."""
+    fd = None
+    try:
+        (fdir / ".run").mkdir(parents=True, exist_ok=True)
+        fd = os.open(fdir / ".run" / "revive.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError:
+        if fd is not None:
+            os.close(fd)
+            fd = None
+    try:
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)  # closing releases the lock
+
+
+def revive(st: dict, need: dict, *, live: dict[str, dict], complete: bool, run=subprocess.run) -> tuple[bool, str]:
     """Start an orchestrator for a polled answer when its asker and the recorded orchestrator are both gone.
 
-    "" when nothing was needed or the orchestrator was started, else why not. It never sends a message and never
-    marks the answer: a polled asker reads it from the state."""
+    (started, error): whether an orchestrator was started, and why not when it failed. It never sends a message
+    and never marks the answer: a polled asker reads it from the state."""
     nid = str(need.get("id") or "")
-    if coordinator_feature(st):  # no orchestrator to start: the coordinator handles the answer
-        return start_coordinator(st)
-    if not need.get("poll") or nid.startswith(("tq-", "dep-")) or nid == "budget":
-        return ""
+    if coordinator_feature(st):  # the coordinator handles the answer; a new orchestrator may follow below
+        error = start_coordinator(st)
+        if error:
+            return False, error
+    if not flowy_waiters.planning_need(need):
+        return False, ""
+    if not has_agterm(st["_ws"]):
+        return False, ""
     fdir = pathlib.Path(st["_dir"])
-    with _locks.setdefault(str(fdir), threading.Lock()):
+    with _locks.setdefault(str(fdir), threading.Lock()), _feature_lock(fdir):  # also against other boards
         st = _fresh(st, run)
         to = need.get("to")
-        orch = st.get("orchestrator") or {}
         if to and _target(to, live, complete) is not None:
-            return ""
+            return False, ""
         if tries_orchestrator(st, live, complete):
-            return ""
+            return False, ""
         try:
             brief = _write_brief(st, need["answer"], "answer", nid)
         except (OSError, ValueError, KeyError) as e:
-            return str(e)
+            return False, str(e)
         replaced = _disk_record(fdir)  # before the spawn: the new session may record itself
         sid, error = spawn_orchestrator(st["_ws"], st, brief, run=run)
         if sid is None:
-            return error
+            return False, error
         if not _register(fdir, sid, run):
             _spawned[str(fdir)] = (sid, datetime.datetime.now().isoformat(timespec="seconds"), replaced)
-    return ""
+    return True, ""

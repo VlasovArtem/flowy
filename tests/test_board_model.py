@@ -13,6 +13,7 @@ from tests.helpers import ROOT, write
 sys.path.insert(0, str(ROOT / "tui"))
 import agterm  # noqa: E402
 import board_model  # noqa: E402
+import flowy_waiters  # noqa: E402
 
 TAG = re.compile(r"\[[a-zA-Z@/#]")
 
@@ -291,6 +292,18 @@ class ModelTest(unittest.TestCase):
         # answered, but the delivery was never recorded: not shown as an unanswered question (AC-10)
         lost = state("e", "planning", needs=[ask("q", "2026-01-01T00:00:00", answer="yes", **board)])
         self.assertEqual(board_model.inbox_items([lost])[0]["marker"], "not delivered")
+        # an answered planning need shows whether a session waits for it; a task need keeps "answered (polled)"
+        with tempfile.TemporaryDirectory() as tmp:
+            polled = {"reply": "board", "poll": True, "answered": "2026-01-02T00:00:00", "answer": "ok"}
+            g = {**state("g", "planning", needs=[ask("approve-plan", "2026-01-01T00:00:00", **polled),
+                                                 ask("tq-1-1", "2026-01-02T00:00:00", **polled)]),
+                 "_ws": "alpha", "_dir": tmp}
+            with mock.patch.object(flowy_waiters, "waiters", return_value=[]), \
+                    mock.patch.object(flowy_waiters, "picked_up", return_value=False), \
+                    mock.patch.object(agterm, "has_agterm", return_value=False):
+                markers = {i["need"]["id"]: i["marker"] for i in board_model.inbox_items([g])}
+        self.assertTrue(markers["approve-plan"].startswith("recorded, nobody is waiting:"), markers)
+        self.assertEqual(markers["tq-1-1"], "answered (polled)")
 
     def test_webrev_runs_the_installed_script(self):
         with tempfile.TemporaryDirectory() as tmp:

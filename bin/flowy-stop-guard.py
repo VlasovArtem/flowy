@@ -3,7 +3,7 @@
 transcript) has an open polled need and no `flowy-state <dir> wait` process runs. Allows when
 `stop_hook_active` is set (loop guard). On its own errors it prints one line to stderr and still
 exits 0 with empty stdout."""
-import json, os, re, subprocess, sys
+import glob, json, os, re, subprocess, sys
 
 BIND = re.compile(r"FLOWY-BIND=(\S+) step=([\w-]+)")
 
@@ -63,9 +63,18 @@ try:
         ps = subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True, timeout=5).stdout
     if any("flowy-state" in l and d in l and " wait" in l for l in ps.splitlines()):
         sys.exit(0)
+    cmd = "wait --any --timeout 0"
+    if me:  # a live plan-only session of this feature is left out of `wait --any`: it waits for the id
+        try:
+            for marker in glob.glob(os.path.join(d, ".run", "plan-*.session")):
+                with open(marker, encoding="utf-8") as fh:
+                    if fh.read().strip().split(":")[0].lower() == me:
+                        cmd = f"wait {polled[0]} --timeout 0"
+        except OSError:
+            pass
     print(json.dumps({"decision": "block", "reason":
         f"Open polled need(s) {', '.join(polled)}, but no waiter runs. Start "
-        f"`~/git/flowy/bin/flowy-state {d} wait --any --timeout 3600` as a background Bash command now, "
+        f"`~/git/flowy/bin/flowy-state {d} {cmd}` as a background Bash command now, "
         "and handle its output before ending the turn. A foreground `wait` that exits 124 is looped, "
         "never the end of the turn."}))
 except SystemExit:
