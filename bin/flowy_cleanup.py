@@ -200,7 +200,14 @@ def make_gh(fdir, run_gh, timeout=None, secrets=None):
     def env():
         try:
             # the origin was checked against github.com: an exported GH_HOST must not redirect the calls
-            name = feature_workspace(fdir)[0] or flowy_config.name_or_folder(pathlib.Path(fdir).resolve().parent.parent)  # workspace-name-ok
+            name = feature_workspace(fdir)[0]
+            if name is None:
+                # an unregistered copy: `flowy` refuses its folder name as an unknown workspace, so no token comes
+                # from it; a folder named like a registered workspace must never reach that workspace's token command
+                name = flowy_config.name_or_folder(pathlib.Path(fdir).resolve().parent.parent)  # workspace-name-ok
+                if name in flowy_config.workspace_names() or flowy_config.owner_problem_name(name):
+                    return None, (f"the feature is not in the registered workspace {name!r}: "
+                                  "credentials of another workspace are not used")
             return dict(token_env(name, timeout=timeout), GH_HOST=GITHUB_COM), ""
         except ConfigError as e:
             return None, str(e)

@@ -150,9 +150,9 @@ def _ws_dir(name):
         raise GitHubError(str(err))
 
 
-def _load_cfg(name, deadline):
+def _load_cfg(name, deadline, ydir=None):
     """The parsed flowy.yaml of workspace `name`; any read problem is an error, never an absence."""
-    y = _ws_dir(name) / "flowy.yaml"
+    y = (ydir or _ws_dir(name)) / "flowy.yaml"
     if not y.is_file():
         raise GitHubError(f"no workspace {name}")
     r = _proc(["yq", "-o=json", ".", str(y)], deadline, f"reading the config of workspace {name}", cap=30)
@@ -200,6 +200,9 @@ def _checkout_top(cwd, deadline, clean_env=False):
 
 def _artifact_owner(path, kind):
     p = pathlib.Path(path).resolve()
+    for _entry, real, message in flowy_config.broken_entries(_wsroot()):
+        if (real / "features").resolve() in p.parents and p.is_dir():
+            raise GitHubError(message)  # never "not under a registered workspace": the callers retry that one
     for name in _all_workspaces():
         feats = (_ws_dir(name) / "features").resolve()
         try:
@@ -238,6 +241,13 @@ def resolve_workspace(cwd, workspace=None, feature_dir=None, task_dir=None, dead
     if top is None:
         raise GitHubError("not in a git repo (or set FLOWY_WS)")
     found, broken = [], []
+    for entry, real, message in flowy_config.broken_entries(_wsroot()):
+        if not (real / "flowy.yaml").is_file():
+            continue  # a missing target registers no repo
+        path = _registered_repo(_load_cfg(entry.name, deadline, ydir=real))
+        if path is not None and ((_checkout_top(path, deadline, clean_env=True) if path.is_dir() else None) == top
+                                 or path == top):
+            raise GitHubError(f"cannot tell whether {top} is registered: {message}")
     for n in _all_workspaces():
         path = _registered_repo(_load_cfg(n, deadline))
         if path is None:

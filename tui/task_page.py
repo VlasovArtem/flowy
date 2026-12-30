@@ -339,15 +339,19 @@ class TaskPage(App):
         self._shown = None
         self.refresh_now()
 
-    def _state_for_answer(self, view) -> dict:
+    def _state_for_answer(self, view) -> dict | None:
+        """The state an action acts on, with the registered workspace name; None (and a message) when the feature has
+        no registered owner, so no action starts under another workspace's name."""
         fdir = self.fdir.resolve()
         try:
             name = feature_workspace(fdir)[0]
         except ConfigError as err:
-            self.notify(str(err), severity="error")
-            name = None
-        return {**view.state, "_dir": fdir, "_ws": name or fdir.parents[1].name,  # workspace-name-ok: unregistered, `flowy` refuses it
-                "feature": fdir.name}
+            self.notify(str(err), severity="error", markup=False)
+            return None
+        if name is None:
+            self.notify(f"{fdir} is in no registered workspace", severity="error", markup=False)
+            return None
+        return {**view.state, "_dir": fdir, "_ws": name, "feature": fdir.name}
 
     def action_open_need(self) -> None:
         view = tv.load(self.fdir, self.n)
@@ -356,10 +360,15 @@ class TaskPage(App):
             self.notify("no open need", markup=False)
             return
         need = tv.open_need(view)
-        if panel["kind"] == "visual-ok":
-            self._show_images(self._state_for_answer(view)["_ws"], tv.visual_images(view.task_dir))
-        if need.get("poll") and (panel["id"].startswith(TICK_NEED) or need.get("kind") == "visual-ok"):
+        answers = bool(need.get("poll") and (panel["id"].startswith(TICK_NEED) or need.get("kind") == "visual-ok"))
+        st = None
+        if panel["kind"] == "visual-ok" or answers:
             st = self._state_for_answer(view)
+            if st is None:
+                return
+        if panel["kind"] == "visual-ok":
+            self._show_images(st["_ws"], tv.visual_images(view.task_dir))
+        if answers:
             self.push_screen(AnswerDialog(st, need), callback=lambda text: text and self._answer(st, need, text))
         else:
             self._open_need(panel["id"])
@@ -477,6 +486,8 @@ class TaskPage(App):
         if ok is not True or self._acting or self._gate("pause") is None:
             return
         st = self._state_for_answer(tv.load(self.fdir, self.n))
+        if st is None:
+            return
         self._acting = True
         self._control(lambda: pause_task(st, self.n))
 
@@ -491,6 +502,8 @@ class TaskPage(App):
             self.notify("nothing to continue: start it from the board", severity="warning", markup=False)
         else:
             st = self._state_for_answer(view)
+            if st is None:
+                return
             self._acting = True
             if choice == "engine":
                 self._control(lambda: self._engine(st))

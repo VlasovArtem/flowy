@@ -602,7 +602,7 @@ def main():
                 for level, key, problem, fix in flowy_wscmds.check(
                         ws_yaml, pathlib.Path(os.path.expanduser(ws_repo)), linked, git_base):
                     (fail if level == "FAIL" else warn)(f"{key}: {problem}" + (f" - {fix}" if fix else ""))
-        except (YamlLoadError, OSError, AttributeError) as err:
+        except (YamlLoadError, OSError, AttributeError, flowy_config.ConfigError) as err:
             warn(f"workspace commands not checked: {err}")
 
     design = None

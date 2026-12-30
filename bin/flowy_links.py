@@ -128,16 +128,24 @@ def resolve_linked_workspaces(
     home: Path | str | None = None,
     cfg: dict | None = None,
 ) -> dict:
-    """Resolve and validate linked_workspaces declared in a workspace's flowy.yaml."""
+    """Resolve and validate linked_workspaces declared in a workspace's flowy.yaml. ConfigError when the registry
+    lists that dir under an invalid or duplicated name."""
     import flowy_config  # here: flowy_config imports this module
 
     ws_path = Path(ws_dir)
     root_path = Path(ws_root) if ws_root is not None else None  # None: the registry of workspaces/
-    owning = None
     try:
         owning = flowy_config.workspace_name_of(ws_path, root_path)
     except flowy_config.ConfigError:
-        pass
+        # a duplicated or invalid name is refused; an owner file that does not parse yields the `malformed` result
+        if cfg is not None:
+            raise
+        try:
+            load_yaml_json(ws_path / "flowy.yaml")
+        except YamlLoadError:
+            owning = None
+        else:
+            raise
     if owning is None:  # a dir that no registry lists: its folder name, its parent as the root
         owning = ws_path.name  # workspace-name-ok
         root_path = root_path or ws_path.parent
@@ -362,7 +370,12 @@ def main(argv: list[str] | None = None) -> int:
     if len(args) != 2 or args[0] != "resolve":
         sys.stderr.write("usage: flowy_links.py resolve <ws-dir>\n")
         return 2
-    result = resolve_linked_workspaces(args[1])
+    import flowy_config
+    try:
+        result = resolve_linked_workspaces(args[1])
+    except flowy_config.ConfigError as err:
+        sys.stderr.write(f"flowy: {err}\n")
+        return 1
     print(json.dumps(result))
     return 0
 

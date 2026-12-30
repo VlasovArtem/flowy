@@ -703,11 +703,11 @@ def cmd_worktree(ctx, base):
     feature = re.sub(r"[^A-Za-z0-9._-]", "_", ctx["plan"].get("feature") or feature_dir.name)
     suffix = f"-{feature}-{ctx['task_n']}"
     path = (ws_dir.parent / ".worktrees" / f"{ws_name}{suffix}").resolve()
-    recorded = ctx["task_state"].get("worktree")
     created = False
     with repo_lock(ctx, "WORKTREE"):
         reload_state(ctx)
         refuse_closed(ctx)
+        recorded = ctx["task_state"].get("worktree")
         code, _, err = run(["git", "fetch", "origin"], repo)
         if code:
             blocked(ctx, "WORKTREE", "git fetch failed", "git fetch failed", err)

@@ -233,6 +233,15 @@ def feature_ws_name(fdir):
         die(str(e))
 
 
+def workspace_owner(fdir):
+    """The registered name of the workspace of a feature folder that holds a flowy.yaml; stops when none registers it,
+    so no GitHub call or setting falls back to the ambient account or to another workspace."""
+    name = feature_ws_name(fdir)
+    if name is None:
+        die(f"{fdir} is in no registered workspace: its credentials and settings cannot be verified")
+    return name
+
+
 def cells(line):
     return [c.strip() for c in line.strip().strip("|").split("|")]
 
@@ -1485,8 +1494,7 @@ def resolve_gh_env(fdir, timeout):
         return None, True
     try:
         ws_env = dict(os.environ)
-        if feature_ws_name(fdir):
-            ws_env["FLOWY_WS"] = feature_ws_name(fdir)
+        ws_env["FLOWY_WS"] = workspace_owner(fdir)
         r = subprocess.run([*script_argv(flowy_bin()), "ws", "github.token_cmd"], capture_output=True, text=True,
                            env=ws_env, timeout=timeout)
         if r.returncode != 0:
@@ -1526,8 +1534,7 @@ def resolve_github_repo(fdir):
         if fdir.parent.name != "features" or not (fdir.parent.parent / "flowy.yaml").is_file():
             return None
         env = dict(os.environ)
-        if feature_ws_name(fdir):
-            env["FLOWY_WS"] = feature_ws_name(fdir)
+        env["FLOWY_WS"] = workspace_owner(fdir)
         r = subprocess.run([*script_argv(flowy_bin()), "ws", "github.repo"], capture_output=True, text=True, env=env, timeout=5)
         val = r.stdout.strip() if r.returncode == 0 else ""
         return val if REPO_RE.fullmatch(val) else None
@@ -1884,7 +1891,7 @@ def github_env(fdir):
     if fdir.parent.name != "features" or not (fdir.parent.parent / "flowy.yaml").is_file():
         return None
     try:
-        return token_env(feature_ws_name(fdir), timeout=gh_timeout())
+        return token_env(workspace_owner(fdir), timeout=gh_timeout())
     except TokenError as e:
         die(str(e))
 

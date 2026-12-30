@@ -597,6 +597,28 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual("p", name)
         self.assertEqual((self.root / "q").resolve(), self.dir_of("q"))
 
+    def test_name_read_follows_the_whole_mapping(self):
+        # an indented top-level mapping, a non-string scalar, a `#` inside a scalar and a broken sibling are read by YAML
+        self.folder(self.root / "i1", "  name: dup\n  repo: /r\n")
+        self.folder(self.root / "i2", "name: dup\nrepo: /r\n")
+        self.folder(self.root / "hex", "name: 0x10\n")
+        self.folder(self.root / "hash", "name: foo#x\n")
+        self.folder(self.root / "open", "name: ok\nrepo: [\n")
+        self.folder(self.root / "nl", 'name: "a\\n"\n')
+        for entry in ("i1", "i2"):
+            self.assertIn("i1", self.message(entry))
+        self.assertIn("dup", self.message("dup"))
+        for entry in ("hex", "hash", "open", "nl"):
+            self.assertNotIn(entry, flowy_config.workspaces())
+            self.assertIn(entry, self.message(entry))
+        self.assertEqual(set(), set(flowy_config.workspaces()))
+
+    def test_new_workspace_dir_checks_the_name(self):
+        for bad in ("a..b", "../x", "Big", ""):
+            with self.assertRaises(flowy_config.ConfigError):
+                flowy_config.new_workspace_dir(bad)
+        self.assertEqual(self.root / "fine", flowy_config.new_workspace_dir("fine"))
+
     def test_no_workspace_name_from_path(self):
         import re
         pattern = re.compile(r"WSROOT /|parent\.parent\.name|features\.parent\.name|ws_dir\.name|workspace\.name|"

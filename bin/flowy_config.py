@@ -88,7 +88,7 @@ _registry_cache: dict = {}
 
 
 def _valid_name(name) -> bool:
-    return isinstance(name, str) and bool(_NAME_RE.match(name)) and ".." not in name
+    return isinstance(name, str) and bool(_NAME_RE.fullmatch(name)) and ".." not in name
 
 
 def _scan(root=None):
@@ -156,12 +156,16 @@ def _scan(root=None):
 
 
 _COMPLEX = object()
-_NAME_LINE = re.compile(r"""^name[ \t]*:(?:[ \t]+(?P<v>"[^"\\\n]*"|'[^'\n]*'|[^\s#"'\[\]{}&*!|>%@`,?:-][^\s#]*))?[ \t]*(?:#.*)?$""")
+_QKEY = re.compile(r"(?P<i> *)(?P<k>[A-Za-z_][A-Za-z0-9_-]*):(?:[ ]+(?P<v>.*?))?[ ]*$")
+_QPLAIN = re.compile(r"[A-Za-z0-9_/.~][^\s#:\[\]{}&*!|>%@`,?\"'\\]*(?: [^\s#:\[\]{}&*!|>%@`,?\"'\\]+)*")
+_QQUOTED = re.compile(r"\"[^\"\\\n]*\"|'[^'\n]*'")
+_QSPECIAL = re.compile(r"(?i)null|~|true|false|yes|no|on|off|y|n|[-+]?[0-9.][0-9._e+:-]*|[-+.]?(inf|nan)")
 
 
 def _quick_name(ypath):
-    """`name:` read in-process when it is a plain top-level scalar (or absent): the value, _MISSING when there is
-    no such key, _COMPLEX when the file needs the yq parser. Only the file named by the entry is read."""
+    """`name:` read in-process, only when the whole file is a plain nested mapping that this reader can check line
+    by line (so it accepts what the YAML parser accepts): the value, _MISSING when there is no such key, _COMPLEX
+    when anything else is in the file and the yq parser has to decide."""
     try:
         text = ypath.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as err:
@@ -173,18 +177,51 @@ def _quick_name(ypath):
             return _COMPLEX
         return data.get("name", _MISSING) if isinstance(data, dict) else _COMPLEX
     found = _MISSING
+    top: set = set()
+    stack = [0]
+    opens = False
+    first = True
     for line in text.splitlines():
-        if not re.match(r"name\b|[\"']name[\"']", line):
+        if not line.strip() or line.lstrip().startswith("#"):
             continue
-        m = _NAME_LINE.match(line)
-        if m is None or found is not _MISSING:
+        if "\t" in line or not line.isascii():
             return _COMPLEX
-        v = m.group("v")
-        if v is None:
+        if "#" in line:
+            if re.search(r"[\"']", line):
+                return _COMPLEX
+            line = re.sub(r"[ ]+#.*$", "", line)
+        m = _QKEY.fullmatch(line)
+        if m is None:
             return _COMPLEX
-        found = v[1:-1] if v[0] in "\"'" else v
-        if v[0] not in "\"'" and re.fullmatch(r"(?i)null|~|true|false|yes|no|on|off|[-+]?[0-9.][0-9._e+-]*", v):
+        n, key, v = len(m.group("i")), m.group("k"), m.group("v")
+        if v is not None and _QQUOTED.fullmatch(v) is None and _QPLAIN.fullmatch(v) is None:
             return _COMPLEX
+        if first and n != 0:
+            return _COMPLEX
+        first = False
+        if n > stack[-1]:
+            if not opens:
+                return _COMPLEX
+            stack.append(n)
+        elif n < stack[-1]:
+            while stack[-1] > n:
+                stack.pop()
+            if stack[-1] != n:
+                return _COMPLEX
+        opens = v is None
+        if n == 0:
+            if key in top:
+                return _COMPLEX
+            top.add(key)
+            if key == "name":
+                if v is None:
+                    return _COMPLEX
+                if v[0] in "\"'":
+                    found = v[1:-1]
+                elif _QSPECIAL.fullmatch(v) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9._ -]*", v):
+                    return _COMPLEX
+                else:
+                    found = v
     return found
 
 
@@ -208,9 +245,30 @@ def registry_problems(root=None) -> list:
     return [(i[0].name, i[3]) for i in _scan(root)[2] if i[3] is not None]
 
 
+def broken_entries(root=None) -> list:
+    """[(entry path, real dir, message)] of the entries that cannot be used."""
+    return [(i[0], i[1], i[3]) for i in _scan(root)[2] if i[3] is not None]
+
+
+def owner_problem(path, root=None):
+    """The message of the broken registry entry whose dir holds `path`, else None."""
+    p = Path(path).resolve()
+    for entry, real, message in broken_entries(root):
+        if p == real or real in p.parents:
+            return message
+    return None
+
+
+def owner_problem_name(name, root=None):
+    """The message of the broken registry entry that claims workspace name `name` (or is the entry of that name)."""
+    return _scan(root)[1].get(name)
+
+
 def new_workspace_dir(name: str, root=None) -> Path:
     """The dir a new workspace `name` is created in; ConfigError when the name or the entry is taken."""
     base = Path(root) if root is not None else WSROOT
+    if not _valid_name(name):
+        raise ConfigError(f"invalid workspace name {name!r} (use [a-z0-9][a-z0-9._-]*, no '..')")
     good, problems, entries = _scan(root)
     if name in good or name in problems:
         raise ConfigError(f"workspace name {name!r} is already taken")
@@ -236,18 +294,9 @@ def workspace_name_of(ws_dir, root=None) -> str | None:
 
 
 def name_or_folder(ws_dir, root=None) -> str:
-    """The registered name of workspace dir `ws_dir`; a dir no registry lists keeps its folder name (`flowy` then
-    refuses it as an unknown workspace, so no credential or setting of another workspace is used)."""
+    """The registered name of workspace dir `ws_dir`, else its folder name. Only for naming a worktree folder of an
+    unregistered workspace: never for a credential, a setting or `FLOWY_WS` (those need a registered name)."""
     return workspace_name_of(ws_dir, root) or Path(ws_dir).resolve().name  # workspace-name-ok
-
-
-def feature_entry(fdir, root=None) -> str | None:
-    """The registry entry (folder or link name under workspaces/) that holds the feature dir, usable or not."""
-    resolved = Path(fdir).resolve()
-    for entry, target, name, message in _scan(root)[2]:
-        if target == resolved.parent.parent and resolved.parent.name == "features":  # workspace-name-ok
-            return entry.name
-    return None
 
 
 def feature_workspace(fdir, root=None) -> tuple:

@@ -36,14 +36,14 @@ CONFIG_KEYS = frozenset((  # the keys `flowy ws` hands to flowy_config.py (bin/f
 
 
 def _workspace(fdir):
-    """(name, name to hand `flowy`): the registered name of the feature's workspace, None when it has none; for a
-    workspace whose name is invalid or duplicated the entry, which `flowy` then refuses with the reason."""
+    """(name, None): the registered name of the feature's workspace, None when it has none. A workspace whose name is
+    invalid or duplicated is an InputError with the registry's reason: no entry is ever handed on as a name."""
     import flowy_config
 
     try:
         return flowy_config.feature_workspace(fdir)[0], None
-    except flowy_config.ConfigError:
-        return None, flowy_config.feature_entry(fdir)
+    except flowy_config.ConfigError as err:
+        raise InputError(str(err)) from None
 
 
 def _config_get(workspace, key):
@@ -93,7 +93,13 @@ def _runtime(workspace):
 def _flowy(fdir, *args):
     """`flowy ws <key>` or `flowy runtime` for the workspace the feature belongs to; else the `flowy` next to this
     script, run as a process."""
-    workspace, broken = _workspace(fdir)
+    try:
+        workspace, broken = _workspace(fdir)
+    except InputError as err:  # an invalid or duplicated name: the answer of the script, which refuses it too
+        if args == ("runtime",) and IN_PROCESS and os.environ.get("FLOWY_CONFIG_PROCESS") != "1":
+            code, out, msg = _runtime(None)  # as the script: a workspace it cannot find has the global runtime
+            return subprocess.CompletedProcess(args, code, out, msg)
+        return subprocess.CompletedProcess(args, 2, "", f"flowy: {err}\n")
     import flowy_config
     in_process = (workspace is not None and IN_PROCESS and os.environ.get("FLOWY_CONFIG_PROCESS") != "1"
                   and flowy_config.WSROOT == BIN.parent / "workspaces")  # the config of the engine that asks

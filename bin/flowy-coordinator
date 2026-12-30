@@ -264,12 +264,14 @@ def find_feature(name):
         fdir = (features / name).resolve()
         if fdir.parent != features:
             raise CoordinatorError(f"no feature {name} in {features}")
-        try:
-            ws_name = feature_workspace(fdir)[0]
-        except ConfigError as err:
-            raise CoordinatorError(str(err)) from None
-        if ws_name:
-            os.environ.setdefault("FLOWY_WS", ws_name)  # for the config reads of the commands
+    try:
+        ws_name = feature_workspace(fdir)[0]
+    except ConfigError as err:
+        raise CoordinatorError(str(err)) from None
+    if ws_name:
+        os.environ["FLOWY_WS"] = ws_name  # for the config reads of the commands: the owner, not an inherited name
+    else:
+        os.environ.pop("FLOWY_WS", None)
     if not (fdir / "state.json").is_file():
         raise CoordinatorError(f"no feature at {fdir} (no state.json)")
     return fdir
