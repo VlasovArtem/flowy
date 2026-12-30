@@ -89,6 +89,24 @@ class FlowyGlobalAgentsTest(unittest.TestCase):
                 self.assertEqual(saved_agents["orchestrator"]["model"], "opus")
                 self.assertEqual(saved_agents["second_reviewer"]["provider"], "codex")
                 self.assertEqual(saved_agents["second_reviewer"]["model"], "gpt-6.2-sol")
+                self.assertIn("planner", saved_agents)
+                self.assertNotIn("runner", saved_agents)
+
+                # A legacy agents.json is saved in the new layout with the models in use before the save
+                agents_file = flowy_agents.agents_path(home)
+                agents_file.write_text(json.dumps({
+                    "orchestrator": {"provider": "claude", "model": "claude-opus-5-5"},
+                    "runner": {"provider": "claude", "model": "claude-sonnet-5-5"},
+                    "judge": {"provider": "claude", "model": "claude-haiku-5-5", "yes": 0.7, "no": 0.3},
+                }))
+                args.agent_role = ["reviewer:claude:claude-sonnet-5-5"]
+                self.assertEqual(setup.cmd_init(args), 0)
+                saved_agents = json.loads(agents_file.read_text())
+                self.assertEqual(saved_agents.get("planner", {}).get("model"), "claude-opus-5-5")
+                self.assertEqual(saved_agents["orchestrator"]["model"], "claude-sonnet-5-5")
+                self.assertNotIn("runner", saved_agents)
+                self.assertEqual(saved_agents["reviewer"]["model"], "claude-sonnet-5-5")
+                self.assertEqual(saved_agents["judge"]["model"], "claude-haiku-5-5")
 
                 # Skills linked ONLY for claude, NOT for codex or agy
                 self.assertTrue((home / ".claude" / "skills" / "flowy-feature").is_symlink())
@@ -267,10 +285,11 @@ class FlowyInlinePickerAndWizardTest(unittest.TestCase):
                 self.assertEqual(setup.cmd_init(args), 0)
 
                 saved_agents = json.loads((home / "flowy" / "agents.json").read_text())
+                self.assertEqual(saved_agents.get("planner", {}).get("provider"), "codex")
+                self.assertEqual(saved_agents.get("planner", {}).get("model"), "gpt-6.2-astra")
                 self.assertEqual(saved_agents["orchestrator"]["provider"], "codex")
-                self.assertEqual(saved_agents["orchestrator"]["model"], "gpt-6.2-astra")
-                self.assertEqual(saved_agents["runner"]["provider"], "codex")
-                self.assertEqual(saved_agents["runner"]["model"], "gpt-6-luna")
+                self.assertEqual(saved_agents["orchestrator"]["model"], "gpt-6-luna")
+                self.assertNotIn("runner", saved_agents)
                 self.assertEqual(saved_agents["spec_lint"]["provider"], "codex")
 
                 # Codex skills linked; Claude skills & hooks NOT touched
@@ -280,8 +299,8 @@ class FlowyInlinePickerAndWizardTest(unittest.TestCase):
 
                 # Role-based model resolution for resume on codex and fallback provider
                 cfg = {"agents": {
-                    "orchestrator": {"provider": "claude", "model": "opus", "models": {"codex": "gpt-6.2-sol"}},
-                    "runner": {"provider": "claude", "model": "sonnet", "models": {"codex": "gpt-6-luna"}},
+                    "planner": {"provider": "claude", "model": "opus", "models": {"codex": "gpt-6.2-sol"}},
+                    "orchestrator": {"provider": "claude", "model": "sonnet", "models": {"codex": "gpt-6-luna"}},
                 }}
                 self.assertEqual(flowy_models.choices(cfg, "claude", "planning"), ("opus",))
                 self.assertEqual(flowy_models.choices(cfg, "codex", "planning"), ("gpt-6.2-sol",))

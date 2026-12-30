@@ -64,17 +64,21 @@ class OverrideRolesTest(unittest.TestCase):
         self.assertEqual(str(cm.exception), "agents.implementer: no model for provider codex")
 
     def test_orchestrator_role_uses_orchestrator_agent(self):
-        out, _ = flowy_agents.override_roles(base_roles(), "codex", "claude", ACCOUNTS)
-        self.assertEqual(out["orchestrator"]["provider"], "claude")
-        self.assertEqual(out["orchestrator"]["model"], "claude-opus-5-5")
-        self.assertEqual(out["runner"]["provider"], "codex")
+        roles = base_roles()
+        roles["planner"] = {"provider": "claude", "model": "claude-opus-5-5"}
+        roles["orchestrator"] = {"provider": "claude", "model": "claude-sonnet-5-5"}
+        out, _ = flowy_agents.override_roles(roles, "codex", "claude", ACCOUNTS)
+        self.assertEqual(out["planner"]["provider"], "claude")
+        self.assertEqual(out["planner"]["model"], "claude-opus-5-5")
+        self.assertEqual(out["orchestrator"]["provider"], "codex")
+        self.assertEqual(out["orchestrator"]["model"], flowy_agents.role_model_default("orchestrator", "codex"))
 
     def test_orchestrator_agent_alone_only_touches_orchestrator(self):
         roles = base_roles()
         out, _ = flowy_agents.override_roles(copy.deepcopy(roles), None, "codex", ACCOUNTS)
-        self.assertEqual(out["orchestrator"]["provider"], "codex")
-        self.assertEqual({k: v for k, v in out.items() if k != "orchestrator"},
-                         {k: v for k, v in roles.items() if k != "orchestrator"})
+        touched = {"planner", "orchestrator", "runner"}
+        self.assertEqual({k: v for k, v in out.items() if k not in touched},
+                         {k: v for k, v in roles.items() if k not in touched})
 
     def test_none_roles_stay_none(self):
         roles = base_roles()
@@ -193,6 +197,86 @@ class OverrideRolesTest(unittest.TestCase):
         self.assertIsNone(flowy_agents.resolve_key(roles, "agents.reviewer.model"))
         self.assertIsNone(flowy_agents.resolve_key(roles, "implementer.model"))
         self.assertIsNone(flowy_agents.resolve_key(roles, "agents"))
+
+
+def role(model, provider="claude"):
+    return {"provider": provider, "model": model}
+
+
+OPUS, SONNET, HAIKU = "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"
+
+
+class RoleLayerTest(unittest.TestCase):
+    def models(self, roles, *names):
+        return tuple(roles.get(name, {}).get("model") for name in names)
+
+    def test_default_roles(self):
+        names = ("planner", "orchestrator")
+        claude = flowy_agents.default_roles(primary_provider="claude", enabled_providers=["claude"])
+        self.assertEqual(self.models(claude, *names), (OPUS, SONNET))
+        self.assertNotIn("runner", claude)
+        codex = flowy_agents.default_roles(primary_provider="codex", enabled_providers=["codex"])
+        self.assertEqual(self.models(codex, *names), ("gpt-6.2-astra", "gpt-6-luna"))
+        self.assertNotIn("runner", codex)
+        agy = flowy_agents.default_roles(primary_provider="agy", enabled_providers=["agy"])
+        self.assertEqual(self.models(agy, *names), ("gemini-4-neon-xhigh", "gemini-4-hydrogen-medium"))
+        self.assertNotIn("runner", agy)
+
+    def test_legacy_and_new_layers(self):
+        cases = [
+            ("legacy", {"orchestrator": role("X"), "runner": role("Y")}, ("X", "Y", "Y")),
+            ("new", {"planner": role("P"), "orchestrator": role("O")}, ("P", "O", "O")),
+            ("new runner", {"planner": role("P"), "runner": role("R")}, ("P", "R", "R")),
+            ("new both", {"planner": role("P"), "orchestrator": role("O"), "runner": role("R")}, ("P", "O", "O")),
+            ("only runner", {"runner": role("R")}, (None, "R", "R")),
+        ]
+        for name, layer, expected in cases:
+            for where in ("workspace", "global"):
+                with self.subTest(name, where=where):
+                    before = copy.deepcopy(layer)
+                    merged = flowy_agents.effective_roles(layer, {}) if where == "workspace" \
+                        else flowy_agents.effective_roles({}, layer)
+                    self.assertEqual(self.models(merged, "planner", "orchestrator", "runner"), expected)
+                    self.assertEqual(layer, before)
+        legacy = {"orchestrator": role(OPUS), "runner": role(SONNET)}
+        before = copy.deepcopy(legacy)
+        merged = flowy_agents.effective_roles({}, legacy, allowed_providers=["codex"])
+        self.assertEqual(legacy, before)
+        self.assertEqual(self.models(merged, "planner", "orchestrator", "runner"),
+                         ("gpt-6.2-astra", "gpt-6-luna", "gpt-6-luna"))
+        no_models = {"orchestrator": role(OPUS)}
+        merged = flowy_agents.effective_roles({}, no_models, allowed_providers=["codex"])
+        self.assertEqual(merged["planner"], {"provider": "codex", "model": "gpt-6.2-astra"})
+
+    def test_legacy_without_runner(self):
+        ws = {"orchestrator": role("X"), "coordinator": role("C")}
+        merged = flowy_agents.effective_roles(ws, {})
+        self.assertEqual(self.models(merged, "planner", "orchestrator", "runner"), ("X", "C", "C"))
+        merged = flowy_agents.effective_roles(ws, {"runner": role("G")})
+        self.assertEqual(self.models(merged, "planner", "orchestrator", "runner"), ("X", "G", "G"))
+        merged = flowy_agents.effective_roles(
+            {"orchestrator": role("Xw")}, {"orchestrator": role("Xg"), "runner": role("Yg"), "coordinator": role("C")})
+        self.assertEqual(self.models(merged, "planner", "orchestrator", "runner"), ("Xw", "Yg", "Yg"))
+        merged = flowy_agents.effective_roles(
+            {"orchestrator": role("Xw"), "runner": role("Yw")}, {"orchestrator": role("Xg"), "coordinator": role("C")})
+        self.assertEqual(self.models(merged, "planner", "orchestrator", "runner"), ("Xw", "Yw", "Yw"))
+        merged = flowy_agents.effective_roles(
+            {"orchestrator": role("Xw")}, {"orchestrator": role("Xg"), "coordinator": role("C")})
+        self.assertEqual(self.models(merged, "planner", "orchestrator", "runner"), ("Xw", "C", "C"))
+
+    def test_choices_per_phase(self):
+        flowy_models = flowy_agents.flowy_models
+        cfg = {"agents": {"planner": role("P"), "orchestrator": role("O"), "coordinator": role("C")}}
+        self.assertEqual(flowy_models.choices(cfg, "claude", "planning"), ("P",))
+        self.assertEqual(flowy_models.choices(cfg, "claude", "execution"), ("O",))
+        cfg = {"agents": {"orchestrator": role("O"), "coordinator": role("C")}}
+        self.assertEqual(flowy_models.choices(cfg, "claude", "planning"), (None,))
+        self.assertEqual(flowy_models.choices(cfg, "codex", "planning"), flowy_models.DEFAULTS["codex"]["planning"])
+        self.assertEqual(flowy_models.choices(cfg, "claude", "execution"), ("O",))
+        cfg = {"agents": {"planner": role("P"), "coordinator": role("C")}}
+        self.assertEqual(flowy_models.choices(cfg, "claude", "execution"), ("C",))
+        cfg = {"agents": {"planner": role("P"), "orchestrator": role("O", "codex"), "coordinator": role("C")}}
+        self.assertEqual(flowy_models.choices(cfg, "claude", "execution"), ("C",))
 
 
 class EffectiveRolesIgnoreEnvTest(unittest.TestCase):

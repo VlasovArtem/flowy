@@ -83,6 +83,126 @@ class FlowyAccountsTest(unittest.TestCase):
                 self.assertIn("Claude (~/.claude-new): signed in", output.getvalue())
                 self.assertEqual(config.read_text(), saved)
 
+    def test_doctor_warns_legacy_opus_orchestrator(self):
+        setup = test_flowy_setup.FlowySetupTest()._load()
+        accounts = setup.flowy_accounts
+        opus = {"provider": "claude", "model": "claude-opus-5-5"}
+        sonnet = {"provider": "claude", "model": "claude-sonnet-5-5"}
+        layers = {
+            "oldopus": {"orchestrator": opus, "runner": sonnet},
+            "newplan": {"planner": opus, "orchestrator": opus},
+            "oldsonnet": {"orchestrator": sonnet},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            workspaces = home / "workspaces"
+            for name, agents in layers.items():
+                (workspaces / name).mkdir(parents=True)
+                (workspaces / name / "flowy.yaml").write_text(json.dumps({"repo": str(home), "agents": agents}))
+            output = io.StringIO()
+
+            def doctor():
+                output.seek(0)
+                output.truncate()
+                with (patch.dict(os.environ, {"XDG_CONFIG_HOME": directory, "ZDOTDIR": directory}, clear=True),
+                      patch.object(setup, "HOME", home),
+                      patch.object(setup, "SETTINGS", home / ".claude" / "settings.json"),
+                      patch.object(setup, "WSROOT", workspaces),
+                      patch.object(setup, "run", side_effect=lambda *cmd: Path(cmd[-1]).read_text()),
+                      patch.object(setup.shutil, "which", side_effect=lambda command: command),
+                      patch.object(accounts, "probe", return_value=accounts.SIGNED_IN),
+                      contextlib.redirect_stdout(output)):
+                    code = setup.cmd_doctor(types.SimpleNamespace())
+                return code, output.getvalue().splitlines()
+
+            def warned(lines, needle):
+                return [line for line in lines if needle in line and "planner" in line]
+
+            code, lines = doctor()
+            hits = warned(lines, "oldopus/flowy.yaml")
+            self.assertEqual(len(hits), 1, lines)
+            self.assertIn("warn", hits[0].lower())
+            self.assertEqual(warned(lines, "newplan/flowy.yaml"), [])
+            self.assertEqual(warned(lines, "oldsonnet/flowy.yaml"), [])
+            self.assertFalse([line for line in lines if line.startswith("FAIL") and "orchestrator" in line], lines)
+            (workspaces / "oldopus" / "flowy.yaml").write_text(
+                json.dumps({"repo": str(home), "agents": layers["oldsonnet"]}))
+            self.assertEqual(doctor()[0], code)
+            agents_file = home / "flowy" / "agents.json"
+            agents_file.parent.mkdir(parents=True)
+            agents_file.write_text(json.dumps({"orchestrator": opus, "runner": sonnet}))
+            code_global, lines = doctor()
+            hits = warned(lines, "agents.json")
+            self.assertEqual(len(hits), 1, lines)
+            self.assertEqual(code_global, code)
+            agents_file.write_text(json.dumps({"planner": opus, "orchestrator": opus}))
+            self.assertEqual(warned(doctor()[1], "agents.json"), [])
+
+    @unittest.skipUnless(shutil.which("yq"), "workspace updates require yq")
+    def test_workspace_update_saves_legacy_layer_in_new_layout(self):
+        setup = test_flowy_setup.FlowySetupTest()._load()
+        opus = {"provider": "claude", "model": "claude-opus-5-5"}
+        sonnet = {"provider": "claude", "model": "claude-sonnet-5-5"}
+        haiku = {"provider": "claude", "model": "claude-haiku-5-5"}
+        original = ('repo: ~/service\ngit: {base: main}\n'
+                    'agents:\n'
+                    '  orchestrator: {provider: claude, model: claude-opus-5-5}\n'
+                    '  runner: {provider: claude, model: claude-sonnet-5-5}\n'
+                    '  implementer: {provider: claude, model: sonnet, effort: high}\n')
+
+        def args(**over):
+            base = dict(name="work", yes=True, print_only=False, claude_account=None, github=None,
+                        gh_account=None, tracker=None, base=None, integration=None, branch=None,
+                        second_reviewer=None, second_model=None, implementer=None, judge=None, budget=None,
+                        agent_role=None)
+            return types.SimpleNamespace(**{**base, **over})
+
+        def saved(config):
+            out = subprocess.run(["yq", "-o=json", ".", str(config)], check=True, capture_output=True, text=True)
+            return json.loads(out.stdout)
+
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            (home / "work").mkdir()
+            config = home / "work" / "flowy.yaml"
+            cases = [
+                ("no change asked", {}, opus, sonnet),
+                ("runner role set", {"agent_role": ["runner:claude:claude-haiku-5-5"]}, opus, haiku),
+                ("orchestrator role set", {"agent_role": ["orchestrator:claude:claude-haiku-5-5"]}, opus, haiku),
+            ]
+            for name, over, planner, orchestrator in cases:
+                with self.subTest(name):
+                    config.write_text(original)
+                    with (patch.object(setup, "HOME", home), patch.object(setup, "WSROOT", home),
+                          patch.dict(os.environ, {"XDG_CONFIG_HOME": directory}),
+                          contextlib.redirect_stdout(io.StringIO())):
+                        self.assertEqual(setup.cmd_workspace_update(args(**over)), 0)
+                    data = saved(config)
+                    self.assertEqual(data["agents"].get("planner"), planner)
+                    self.assertEqual(data["agents"].get("orchestrator"), orchestrator)
+                    self.assertNotIn("runner", data["agents"])
+                    self.assertEqual(data["agents"]["implementer"],
+                                     {"provider": "claude", "model": "sonnet", "effort": "high"})
+                    self.assertEqual(data["git"], {"base": "main"})
+                    self.assertEqual(data["repo"], "~/service")
+            with self.subTest("reset planner to global keeps a planner next to orchestrator"):
+                global_roles = {"planner": opus, "orchestrator": sonnet}
+                names = list(setup.DEFAULT_AGENTS)
+                index = names.index("planner") + 1 if "planner" in names else 1
+                current = {"planner": haiku, "orchestrator": haiku}
+                with (patch.dict(os.environ, {"XDG_CONFIG_HOME": directory, "NO_COLOR": "1"}, clear=True),
+                      patch.object(setup, "HOME", home),
+                      patch.object(setup.flowy_models, "catalogs", return_value={}),
+                      patch.object(setup.flowy_picker, "confirm_toggle", return_value=True),
+                      patch.object(setup.flowy_picker, "pick", side_effect=[index, 0]),
+                      patch.object(setup.flowy_picker, "autocomplete", return_value="inherit"),
+                      contextlib.redirect_stdout(io.StringIO())):
+                    result = setup.pick_workspace_roles_interactive(
+                        current, global_roles, {"claude": ["default"]}, new=False)
+                self.assertEqual(result.get("planner"), opus)
+                self.assertEqual(result.get("orchestrator"), haiku)
+                self.assertNotIn("runner", result)
+
     def test_account_picker_keeps_current_values_and_maps_backup_order(self):
         setup = test_flowy_setup.FlowySetupTest()._load()
         home = Path("/home/example")
@@ -266,6 +386,7 @@ class FlowyAccountsTest(unittest.TestCase):
                 scan.assert_not_called()
 
     def test_role_picker_keeps_existing_runner_fallback_and_custom_roles(self):
+        # A coordinator-only layer fills the run role (orchestrator) from the coordinator; `runner` is only an alias.
         setup = test_flowy_setup.FlowySetupTest()._load()
         current = {
             "coordinator": {"provider": "claude", "model": "sonnet", "effort": "low"},
@@ -282,7 +403,7 @@ class FlowyAccountsTest(unittest.TestCase):
         self.addCleanup(environment.stop)
         with patch.object(setup, "TTY", True), patch.object(setup.flowy_picker, "pick", return_value=0) as picker:
             roles = setup.workspace_roles(args, current)
-        self.assertEqual(roles["runner"], current["coordinator"])
+        self.assertEqual(roles.get("runner", roles.get("orchestrator")), current["coordinator"])
         self.assertEqual(roles["tester"], current["tester"])
         self.assertEqual(roles["second_reviewer"], {"provider": "agy", "model": "gemini-4-hydrogen-medium"})
         self.assertIn("spec_lint", roles)

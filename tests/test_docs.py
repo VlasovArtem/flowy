@@ -810,7 +810,12 @@ class AutomationDocsTests(unittest.TestCase):
         for needle in ("3 or more tasks", "planning model", "Once per feature", "templated", "automation", "flowy resume",
                        "## Notes for the task files", "then stop (--plan-only)"):
             self.assertIn(needle, rule)
-        self.assertIn("only the step 3.7 hand-over uses `--role orchestrator`", text)
+        self.assertIn("--role planner", rule)
+        self.assertNotIn("--role orchestrator", rule)
+        short = text[text.index("**Short context**"):text.index("Cost tracking for this session")]
+        self.assertIn("--role orchestrator", short)
+        self.assertNotIn("--role runner", text)
+        self.assertIn("returned to planning: <event> <reason>", text)
         self.assertIn("Notes for the task files", text[text.index("## 4. Task files"):text.index("## 4b.")])
 
     def test_config_documents_keys(self):

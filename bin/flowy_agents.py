@@ -244,6 +244,11 @@ def save_agents(path, agents):
         temporary.unlink(missing_ok=True)
 
 
+def normalize_layer(roles):
+    """Return a copy of one roles layer in the planner/orchestrator layout (stub: not implemented)."""
+    return {role: dict(settings) if isinstance(settings, dict) else settings for role, settings in (roles or {}).items()}
+
+
 def _adapt_role_for_providers(role, settings, allowed_providers):
     """Adapt an inherited global role when a workspace enables a subset of CLI providers."""
     allowed = [p for p in flowy_accounts.PROVIDERS if allowed_providers and p in allowed_providers]
