@@ -60,12 +60,14 @@ if sys.argv[1] == "spec":
     if (T / "stop").exists():  # the test is over: the flow blocks here instead of running to its end
         sys.exit("the test is over")
     note("specs.log", kind + " " + action)
+    note("ws.log", os.environ.get("FLOWY_WS", ""))
     if kind in table.get("broken", []):
         sys.exit("fake builder failed")
     print(json.dumps({{"argv": [sys.argv[0], "agent", kind], "cwd": FEATURE, "grace": 0, "name": kind}}))
     sys.exit(0)
 
 kind = sys.argv[2]
+note("ws.log", os.environ.get("FLOWY_WS", ""))
 log = T / "agents.log"
 calls = [l.split()[0] for l in log.read_text().splitlines()] if log.exists() else []
 task = json.loads((pathlib.Path(FEATURE) / "state.json").read_text())["tasks"]["3"]
@@ -471,6 +473,18 @@ class TickTest(Fixture, unittest.TestCase):
         self.assertEqual(self.agents(), ["branch", "tests", "red", "commit-tests", "implement", "generate",
                                          "check", "gate", "commit", "review", "ship", "ci", "final"],
                          [(e["type"], e.get("action"), e.get("data")) for e in self.events()])  # a repeat says why
+
+    def test_tick_starts_task_in_symlinked_workspace(self):
+        real = self.t / "specs"  # outside workspaces/: the registered name is the link's, not the folder's
+        link = self.fh / "workspaces" / "ws"  # the fake agent finds the feature under this name
+        os.rename(self.ws_dir, real)
+        link.symlink_to(real)
+        self.ws_dir, self.feature, self.task = link, link / "features" / "demo", link / "features" / "demo" / "tasks" / "3"
+        self.behave(branch=["wait"])
+        self.tick()
+        self.until(lambda: self.agents() == ["branch"], "the branch agent")
+        seen = set((self.t / "ws.log").read_text().split())
+        self.assertEqual(seen, {"ws"})
 
     def test_runner_killed_before_claim(self):
         self.hold("run")

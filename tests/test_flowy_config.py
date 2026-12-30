@@ -477,5 +477,34 @@ class CliTest(Base):
         self.assertIn("not set", err)
 
 
+class SymlinkedNameTest(Base):
+    SOURCES = ("bin/flowy_tick_spec.py", "bin/flowy-tick", "bin/flowy-tick-step", "bin/flowy-task-step",
+               "bin/flowy_cleanup.py", "bin/flowy-state", "bin/flowy-coordinator", "bin/flowy_notify.py",
+               "bin/flowy-resume.py", "bin/flowy-linked", "tui/task_page.py")
+
+    def test_symlinked_workspace_tick_keeps_registered_name(self):
+        root = self.base / "home" / "workspaces"
+        target = self.base / "svc" / "specs"
+        (target / "features" / "f").mkdir(parents=True)
+        (target / "flowy.yaml").write_text("repo: x\n")
+        root.mkdir(parents=True)
+        (root / "reg").symlink_to(target)
+        import flowy_tick_spec
+        with mock.patch.object(flowy_config, "WSROOT", root):
+            env = flowy_tick_spec._workspace_env((root / "reg" / "features" / "f").resolve())
+        self.assertEqual(env.get("FLOWY_WS"), "reg")
+
+    def test_no_site_reads_the_name_from_the_path(self):
+        import re
+        pattern = re.compile(r"parent\.parent\.name|features\.parent\.name|ws_dir\.name|workspace\.name")
+        allowed = ("worktrees",)  # the worktree folder names stay until task 2
+        found = []
+        for rel in self.SOURCES:
+            for n, line in enumerate((BIN.parent / rel).read_text(encoding="utf-8").splitlines(), 1):
+                if pattern.search(line) and not any(a in line for a in allowed):
+                    found.append(f"{rel}:{n}: {line.strip()}")
+        self.assertEqual(found, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 from flowy_launch import script_argv
+from flowy_config import feature_workspace
 
 FLOWY = pathlib.Path(__file__).resolve().parent / "flowy"
 WAITING_STAGES = ("failed", "blocked", "stalled")
@@ -47,7 +48,7 @@ def runtime(fdir: pathlib.Path) -> str:
     """"agterm" or "harness", as `flowy runtime` says for the feature's workspace."""
     env = dict(os.environ)
     if fdir.parent.name == "features" and (fdir.parent.parent / "flowy.yaml").exists():
-        env["FLOWY_WS"] = fdir.parent.parent.name
+        env["FLOWY_WS"] = feature_workspace(fdir)[0]
     r = subprocess.run([*script_argv(FLOWY), "runtime"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                        env=env, timeout=5)
     return "agterm" if r.returncode == 0 and r.stdout.strip() == "agterm" else "harness"

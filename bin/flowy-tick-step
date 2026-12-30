@@ -14,6 +14,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import flowy_design, flowy_events, flowy_flow, flowy_evidence, flowy_github, flowy_red, flowy_schedule_inputs, flowy_scope, flowy_tick_report  # noqa: E401,E402
 from flowy_launch import script_argv
+from flowy_config import feature_workspace  # noqa: E402
 
 KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "ci", "signoff", "final")
 NO_CHECKS_LIMIT = 600
@@ -1109,7 +1110,7 @@ def main(argv):
         step = Step(a.task_dir, a.name, a.targeted)
         os.environ["FLOWY_TASK_DIR"] = str(step.task_dir)
         if step.ws_dir:
-            os.environ["FLOWY_WS"] = step.ws_dir.name
+            os.environ["FLOWY_WS"] = feature_workspace(step.feature_dir)[0]
         kind, data = getattr(step, a.kind.replace("-", "_"))()
         write_result(result, kind, data)
     except (Failure, flowy_evidence.EvidenceError, OSError, ValueError) as e:

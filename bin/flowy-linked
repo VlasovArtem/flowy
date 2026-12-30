@@ -21,6 +21,7 @@ if _BIN_DIR not in sys.path:
 
 import flowy_links  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
+from flowy_config import feature_workspace  # noqa: E402
 
 
 class CliError(Exception):
@@ -447,7 +448,7 @@ def _derive_workspace_name(feature_dir: Path, ws_override: str | None) -> str:
     if ws_override is not None:
         return ws_override
     if feature_dir.parent.name == "features":
-        return feature_dir.parent.parent.name
+        return feature_workspace(feature_dir)[0] or ""
     return ""
 
 
