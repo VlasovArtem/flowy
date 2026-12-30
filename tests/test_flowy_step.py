@@ -86,7 +86,7 @@ class FixtureParityTest(unittest.TestCase):
     REJECTED = ("wrong feature", "wrong task")
 
     def test_all_fixtures_match_decide(self):
-        self.assertEqual(len(CASES), 100)
+        self.assertEqual(len(CASES), 103)
         for case in CASES:
             with self.subTest(case["name"]):
                 state, event = self.seed(case)

@@ -65,6 +65,7 @@ KEYS: dict[str, Key] = {
     "board.stale_after": Key("duration", r"^[0-9]+[smhd]$", "30m"),
     "tick.max_fixes": Key("int", "1..10", 3),
     "tick.companion_layout": Key("enum", ("standard", "tui"), "standard"),
+    "tick.ci": Key("bool", (True, False), True),
 }
 _DURATION = re.compile(r"^[0-9]+[smhd]$")
 

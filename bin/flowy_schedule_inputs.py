@@ -31,7 +31,7 @@ IN_PROCESS = True  # False: every answer comes from a `flowy` process (the unit 
 CONFIG_KEYS = frozenset((  # the keys `flowy ws` hands to flowy_config.py (bin/flowy); any other key needs the script
     "engine", "runtime", "cleanup.delete_worktree", "cleanup.delete_local_branch", "cleanup.delete_remote_branch",
     "cleanup.auto", "cleanup.interval_minutes", "planning.max_parallel_tasks", "limits.new_tests_per_task",
-    "limits.slow_tests_per_task", "board.stale_after", "tick.max_fixes", "tick.companion_layout"))
+    "limits.slow_tests_per_task", "board.stale_after", "tick.max_fixes", "tick.companion_layout", "tick.ci"))
 
 
 def _workspace(fdir):
@@ -165,6 +165,16 @@ def runtime(fdir):
     """`flowy runtime` stripped; `harness` on any error."""
     result = _flowy(fdir, "runtime")
     return result.stdout.strip() if not result.returncode else "harness"
+
+
+def ci_enabled(fdir):
+    """tick.ci of the feature's workspace as a bool (True when not set); InputError otherwise."""
+    value = _setting(fdir, "tick.ci")
+    if value is None or value == "true":
+        return True
+    if value == "false":
+        return False
+    raise InputError(f"invalid tick.ci '{value}' (true | false)")
 
 
 def companion_layout(fdir):

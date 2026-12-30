@@ -111,6 +111,7 @@ def _validate(task, event, config):
         _require(len(set(names)) == len(names))
     _require(config.get("level", "standard") in ("fast", "standard", "heavy"))
     _require(isinstance(config.get("visual", False), bool))
+    _require(isinstance(config.get("ci", True), bool))
 
 
 # action kind -> event types an agent or script may report for it (agent-exited: only the launcher)
@@ -159,6 +160,7 @@ def check(task, config):
     _named(config.get("level", "standard") in ("fast", "standard", "heavy"), "config.level",
            "not fast, standard or heavy")
     _named(isinstance(config.get("visual", False), bool), "config.visual", "not true or false")
+    _named(isinstance(config.get("ci", True), bool), "config.ci", "not true or false")
     _named(isinstance(task, dict), "task", "not an object")
     _named(isinstance(task.get("visual", {}), dict), "task.visual", "not an object")
     _named(isinstance(task.get("retries", {}), dict), "task.retries", "not an object")
@@ -267,6 +269,9 @@ def _advance(t, event, cfg):
 
     def validate():
         return emit(*(dict(kind="check", name=n) for n in [*cfg["checks"], *t.get("extra_checks", [])]))
+
+    def after_ci():
+        return one("signoff" if (t.get("visual") or {}).get("screens") else "final")
 
     def after_commit():
         if t.get("reviewed") and not t.get("unresolved"):
@@ -418,7 +423,7 @@ def _advance(t, event, cfg):
     }
     pair = kind, typ
     if pair == ("ci", "ci-passed"):
-        return one("signoff" if (t.get("visual") or {}).get("screens") else "final")
+        return after_ci()
     if pair == ("signoff", "signed-off"):
         _require(_text(action.get("signoff_answer")))  # only the developer's answer to the wait starts a sign-off
         _require(data["answer"] in ("approve", "accept") and isinstance(data["note"], str))
@@ -599,7 +604,7 @@ def _advance(t, event, cfg):
         return one("fix", issues=issues, **({"minors": action["minors"]} if action.get("minors") else {}))
     if pair == ("ship", "shipped"):
         t["pr"] = data["pr"]
-        return one("ci")
+        return one("ci") if cfg.get("ci", True) else after_ci()
     if pair == ("ci", "ci-failed"):
         t["reviewed"] = True
         if fixes >= max_fixes:
