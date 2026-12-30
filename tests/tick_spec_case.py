@@ -43,7 +43,8 @@ ROLES = {
     "implementer": "m-implementer",
     "fixer": "m-fixer",
     "escalation": "m-escalation",
-    "reviewer": "m-reviewer",
+    "code_reviewer": "m-reviewer",
+    "verifier": "m-verifier",
     "reviewer_heavy": "m-heavy",
 }
 # stated, not left to the default: an unset second_reviewer depends on the CLIs installed on the machine

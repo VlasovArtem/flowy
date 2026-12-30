@@ -148,7 +148,8 @@ class FlowyAccountsTest(unittest.TestCase):
                     'agents:\n'
                     '  orchestrator: {provider: claude, model: claude-opus-5-5}\n'
                     '  runner: {provider: claude, model: claude-sonnet-5-5}\n'
-                    '  implementer: {provider: claude, model: sonnet, effort: high}\n')
+                    '  implementer: {provider: claude, model: sonnet, effort: high}\n'
+                    '  reviewer: {provider: claude, model: claude-opus-5-5}\n')
 
         def args(**over):
             base = dict(name="work", yes=True, print_only=False, claude_account=None, github=None,
@@ -181,6 +182,9 @@ class FlowyAccountsTest(unittest.TestCase):
                     self.assertEqual(data["agents"].get("planner"), planner)
                     self.assertEqual(data["agents"].get("orchestrator"), orchestrator)
                     self.assertNotIn("runner", data["agents"])
+                    self.assertNotIn("reviewer", data["agents"])
+                    self.assertEqual(data["agents"].get("code_reviewer"), opus)
+                    self.assertEqual(data["agents"].get("verifier"), opus)
                     self.assertEqual(data["agents"]["implementer"],
                                      {"provider": "claude", "model": "sonnet", "effort": "high"})
                     self.assertEqual(data["git"], {"base": "main"})

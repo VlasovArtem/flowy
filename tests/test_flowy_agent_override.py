@@ -50,10 +50,11 @@ class OverrideRolesTest(unittest.TestCase):
 
     def test_override_model_precedence(self):
         roles = base_roles()
+        self.assertIn("code_reviewer", roles)
         roles["implementer"]["models"] = {"codex": "gpt-custom", "claude": "claude-sonnet-5-5"}
         out, _ = flowy_agents.override_roles(roles, "codex", None, ACCOUNTS)
         self.assertEqual(out["implementer"]["model"], "gpt-custom")
-        self.assertEqual(out["reviewer"]["model"], flowy_agents.role_model_default("reviewer", "codex"))
+        self.assertEqual(out["code_reviewer"]["model"], flowy_agents.role_model_default("reviewer", "codex"))
 
     def test_override_no_model_raises(self):
         roles = base_roles()
@@ -89,14 +90,15 @@ class OverrideRolesTest(unittest.TestCase):
 
     def test_effort_dropped_on_override(self):
         roles = base_roles()
+        self.assertIn("code_reviewer", roles)
         roles["implementer"]["effort"] = "high"
-        roles["reviewer"]["effort"] = "high"
-        roles["reviewer"]["models"] = {"codex": "gpt-x"}
+        roles["code_reviewer"]["effort"] = "high"
+        roles["code_reviewer"]["models"] = {"codex": "gpt-x"}
         self.assertEqual(list(flowy_agents.role_issues(roles)), [])
         out, _ = flowy_agents.override_roles(roles, "codex", None, ACCOUNTS)
         self.assertNotIn("effort", out["implementer"])
-        self.assertNotIn("effort", out["reviewer"])
-        self.assertEqual(out["reviewer"]["model"], "gpt-x")
+        self.assertNotIn("effort", out["code_reviewer"])
+        self.assertEqual(out["code_reviewer"]["model"], "gpt-x")
 
     def test_no_env_no_change(self):
         roles = base_roles()
@@ -221,6 +223,45 @@ class RoleLayerTest(unittest.TestCase):
         agy = flowy_agents.default_roles(primary_provider="agy", enabled_providers=["agy"])
         self.assertEqual(self.models(agy, *names), ("gemini-4-neon-xhigh", "gemini-4-hydrogen-medium"))
         self.assertNotIn("runner", agy)
+        reviewers = ("plan_reviewer", "code_reviewer", "verifier")
+        for roles, model in ((claude, SONNET), (codex, "gpt-6.2-sol"), (agy, "gemini-4-hydrogen-medium")):
+            self.assertEqual(self.models(roles, *reviewers), (model,) * 3)
+            self.assertNotIn("reviewer", roles)
+        bad = copy.deepcopy(claude)
+        bad["code_reviewer"]["provider"] = "nope"
+        bad_ref = copy.deepcopy(claude)
+        bad_ref["reviewer"] = {"provider": "nope", "model": "m"}
+        issues = list(flowy_agents.role_issues(bad))
+        self.assertTrue(any("code_reviewer" in str(i) for i in issues), issues)
+        self.assertTrue(any("nope" in str(i) for i in issues), issues)
+        self.assertTrue(any("nope" in str(i) for i in flowy_agents.role_issues(bad_ref)))
+
+    def test_reviewer_layers(self):
+        def r(model):
+            return {"provider": "claude", "model": model}
+        cases = [
+            ("only reviewer", {"reviewer": r("R")}, {}, ("R", "R", "R")),
+            ("reviewer and verifier", {"reviewer": r("R"), "verifier": r("V")}, {}, ("R", "V", "R")),
+            ("only code_reviewer", {"code_reviewer": r("C")}, {}, ("C", "C", "C")),
+            ("workspace reviewer wins", {"reviewer": r("R")}, {"code_reviewer": r("G"), "verifier": r("GV")},
+             ("R", "R", "R")),
+            ("workspace code_reviewer", {"code_reviewer": r("C")}, {"verifier": r("GV")}, ("C", "GV", "C")),
+        ]
+        for name, ws, gl, expected in cases:
+            for where in ("workspace", "global"):
+                with self.subTest(name, where=where):
+                    layer = dict(ws, reviewer_heavy=r("H"))
+                    before = copy.deepcopy(layer)
+                    if where == "workspace":
+                        merged = flowy_agents.effective_roles(layer, gl)
+                    elif gl:
+                        continue
+                    else:
+                        merged = flowy_agents.effective_roles({}, layer)
+                    self.assertEqual(self.models(merged, "code_reviewer", "verifier", "reviewer"), expected)
+                    self.assertEqual(merged["reviewer_heavy"]["model"], "H")
+                    self.assertEqual(layer, before)
+                    self.assertNotIn("plan_reviewer", merged)
 
     def test_legacy_and_new_layers(self):
         cases = [

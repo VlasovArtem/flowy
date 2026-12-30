@@ -527,16 +527,17 @@ class ReviewerProfileTest(unittest.TestCase):
         self.task.mkdir(parents=True)
         (self.task / "brief.md").write_text("Review.\n")
 
-    def allowed(self):
+    def allowed(self, role="reviewer", profile="reviewer"):
         stubs = self.base / "stubs"
-        stubs.mkdir()
+        stubs.mkdir(exist_ok=True)
         for tool in ("yq", "python3", "git"):
-            (stubs / tool).symlink_to(shutil.which(tool))
+            if not (stubs / tool).exists():
+                (stubs / tool).symlink_to(shutil.which(tool))
         env = {"PATH": f"{stubs}:/usr/bin:/bin", "HOME": str(self.base), "FLOWY_RUNTIME": "harness",
                "FLOWY_WS": "ws", "FLOWY_TASK_DIR": str(self.task)}
         r = subprocess.run([str(self.fh / "bin" / "flowy-spawn"), "--dry-run", "--name", "feat#1", "--step",
-                            "task-reviewer", "--role", "reviewer", "--profile", "reviewer", "--brief",
-                            str(self.task / "brief.md")], cwd=self.repo, env=env, capture_output=True, text=True,
+                            "task-reviewer", "--role", role, *(["--profile", profile] if profile else []),
+                            "--brief", str(self.task / "brief.md")], cwd=self.repo, env=env, capture_output=True, text=True,
                            timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         m = re.search(r"--allowedTools (.*)$", r.stdout, re.M)
@@ -554,6 +555,18 @@ class ReviewerProfileTest(unittest.TestCase):
             if found is None:
                 return None
         return found
+
+    def test_reviewer_roles_default_to_the_reviewer_profile(self):
+        role = "    provider: claude\n    model: claude-sonnet-5-5\n"
+        (self.fh / "workspaces" / "ws" / "flowy.yaml").write_text(
+            f"repo: {self.repo}\nagents:\n"
+            + "".join(f"  {name}:\n{role}" for name in ("plan_reviewer", "code_reviewer", "verifier", "reviewer")))
+        expected = self.allowed("reviewer", "reviewer")
+        for name in ("plan_reviewer", "code_reviewer", "verifier"):
+            with self.subTest(name):
+                self.assertEqual(self.allowed(name, None), expected)
+        with self.subTest("an explicit profile wins"):
+            self.assertNotEqual(self.allowed("code_reviewer", "custom"), expected)
 
     def test_reviewer_profile_limits_authenticated_github_commands(self):
         allow = self.allowed()
