@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.18.0 - 2026-12-25
+## 0.18.0 - 2026-12-30
 
 - Settings can be set globally in `~/.config/flowy/config.yaml` and changed with `flowy config list|get|set|unset` or the board's config screen (`c`) (ADR 0049).
 - `planning.runner` is renamed to the top-level `engine`; the old key is still read with a warning on stderr.
@@ -11,9 +11,19 @@
 - `tests/run-parallel` starts one worker per core less one outside CI (at least 2); CI keeps two per core. `test_flowy_feature_branch` is sharded in two.
 - A new agterm cookbook recipe, `usage-panel`, shows the weekly and 5-hour limits of Claude, Codex and Gemini (`agy`) in the agterm sidebar.
 - `flowy panel` prints what waits on you and what runs now, over all workspaces, as JSON. The `usage-panel` recipe can show it above the limits, with a click to the session.
+- The task coordinator runs each feature in one process (#720); a failed CI job is rerun once on an unchanged commit; resume and the gate recover from an extra or missing check instead of stopping with 'unexpected event'; the decider is skipped for no-json red and scope questions.
+- The task page shows the task status with pause and start buttons, and `flowy tick` has a `pause` command for a running task. The board lists requested tasks, can start planning for one or withdraw it, and shows the stored reason of a start; a start continues after a dead agent.
+- An approved scope answer adds the Files row and renews `plan_hash`, so the task no longer blocks at commit. `_grant` emits only allow rules that `--allowedTools` accepts, and a failure after the validation limit names the failing check and test.
+- Plan approval is recorded and guarded: a feature cannot enter `in-progress` or claim a next task without it, and `init --origin automation` marks automation runs. `flowy-analyze` flags plan files that a repo guard test forbids and counts a Goal AC only when a Tests first row names a test.
+- Fix rounds rerun only the touched tests and run the full suite once at the gate; a unit run takes a lock and warns locally when over budget.
+- A feature PR uses a Part-of body, shows a feature-complete status and raises an early-merge need instead of closing sub-issues early.
+- The design track adds visual checks for UI work in `flowy-feature`; `flowy-visual` scores screens by differing tiles (`--metric pixels` gives the old score). The cost report splits specs, planning and decomposition from the orchestrator step.
+- A board answer reaches an idle orchestrator: the orchestrator waits without a limit and the board nudges an idle session. The default profile for provider `claude` enables only claude, so revmux starts with a single agent.
+- Tests and CI: faster integration tests that do not collide, `*.lock` files are skipped in `clone_fixture`, `test_board_tick_queue` is repaired and nightly failures are visible, the zsh packages are cached in CI.
 
 ### Upgrade
 - Run `flowy workspace update <name>` for each workspace that sets `planning.runner`: it rewrites the key to `engine`.
+- Restart a running `flowy board` and any open feature orchestrator to load the new behaviour.
 
 ## 0.17.0 - 2026-12-23
 
