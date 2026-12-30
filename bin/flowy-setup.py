@@ -1778,6 +1778,13 @@ def cmd_workspace_role(o):
         cfg = json.loads(run("yq", "-o=json", ".", str(path)))
         if not isinstance(cfg, dict):
             raise ValueError("expected a workspace configuration object")
+        if getattr(o, "claude_family", False):
+            ws_agents = cfg.get("agents")
+            if ws_agents is not None and not isinstance(ws_agents, dict):
+                raise ValueError(f"agents must be a mapping of workflow roles in {path}")
+            for name, settings in (ws_agents or {}).items():
+                if not isinstance(settings, dict):
+                    raise ValueError(f"agents.{name} must be a mapping of role settings in {path}")
         global_roles = flowy_agents.load_agents(flowy_agents.agents_path(HOME))
         eff_accounts = flowy_accounts.workspace_accounts(cfg, HOME)
         allowed = [p for p in flowy_accounts.PROVIDERS if eff_accounts.get(p)]
@@ -1791,23 +1798,26 @@ def cmd_workspace_role(o):
     if getattr(o, "claude_family", False):
         if not isinstance(value, dict) or value.get("provider") == "none":
             return 0
-        models = value.get("models")
-        if models is not None and not isinstance(models, dict):
-            print(f"flowy: {o.key}.models must be a mapping in {path}", file=sys.stderr)
+        try:
+            if "models" in value:
+                if not isinstance(value["models"], dict):
+                    raise ValueError(f"{o.key}.models must be a mapping of provider names to model IDs")
+                for prov, mod in value["models"].items():
+                    flowy_models.model_id(mod, f"{o.key}.models.{prov}", allow_empty=True)
+            if "model" in value:
+                flowy_models.model_id(value["model"], f"{o.key}.model", allow_empty=True)
+        except ValueError as err:
+            print(f"flowy: {err} in {path}", file=sys.stderr)
             return 2
-        model = value.get("model") if value.get("provider") == "claude" else (models or {}).get("claude")
-        if model is None or model == "":
+        model = value.get("model") if value.get("provider") == "claude" else (value.get("models") or {}).get("claude")
+        if not model:
             return 0
-        if not isinstance(model, str):
-            print(f"flowy: {o.key} model must be a string in {path}", file=sys.stderr)
-            return 2
         low = model.lower()
         for family in ("opus", "sonnet", "haiku", "fable"):
             if family in low:
                 print(family)
                 return 0
-        print(f"flowy: {o.key}: claude model '{model}' has no opus, sonnet, haiku or fable family; "
-              "the agent frontmatter model applies", file=sys.stderr)
+        print(f"flowy: {o.key}: claude model '{model}' has no opus, sonnet, haiku or fable family", file=sys.stderr)
         return 0
     if value is None:
         print(f"flowy: {o.key} not set in {path} or global agents.json", file=sys.stderr)

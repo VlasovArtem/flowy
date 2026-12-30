@@ -496,6 +496,22 @@ class OverrideCliTest(unittest.TestCase):
         code, out, _ = self.family(mod_roles, "fixer")
         self.assertEqual((code, out), (2, ""))
 
+    def test_agent_model_invalid_config_exits_2(self):
+        bad = [
+            "agents:\n  fixer:\n    provider: claude\n    model: null\n",
+            "agents:\n  fixer:\n    provider: codex\n    models: null\n",
+            "agents:\n  fixer:\n    provider: codex\n    models: [a]\n",
+            "agents:\n  fixer:\n    provider: claude\n    model: 5\n",
+            "agents:\n  fixer:\n    provider: claude\n    model: --opus\n",
+            "agents:\n  fixer: sonnet\n",
+            "agents: [fixer]\n",
+        ]
+        for roles in bad:
+            with self.subTest(roles=roles):
+                code, out, err = self.family(roles, "fixer")
+                self.assertEqual((code, out), (2, ""))
+                self.assertNotIn("Traceback", err)
+
     def test_agent_model_resolves_like_ws_agents(self):
         roles = "agents:\n  reviewer:\n    provider: claude\n    model: claude-opus-5-5\n"
         self.assertEqual(self.family(roles, "code_reviewer")[:2], (0, "opus"))
