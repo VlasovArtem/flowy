@@ -322,6 +322,30 @@ class CompareTest(CompareCase):
         os.environ["TZ"] = tz
         time.tzset()
 
+    def test_compare_startup_once_per_split_session(self):
+        fdir = self.feature("feat", {"1": {}})
+        # one task session split in two files: the startup counts once, from the file that has it
+        self.snap(fdir, 1, "s.implement", "implement", 1.0, "2026-12-20T10:00:00", session_id="s", startup={"tokens": 9000})
+        self.snap(fdir, 1, "s.review", "review", 1.0, "2026-12-20T10:01:00", session_id="s", subagent=True)
+        # a split session whose files carry no startup: read once from its transcript
+        self.snap(fdir, 1, "t.implement", "implement", 1.0, "2026-12-20T10:10:00", session_id="t")
+        self.snap(fdir, 1, "t.review", "review", 1.0, "2026-12-20T10:11:00", session_id="t", subagent=True)
+        usage = {"input_tokens": 100, "cache_creation_input_tokens": 900, "output_tokens": 5}
+        line = {"type": "assistant", "timestamp": "2026-12-20T10:10:01Z", "message": {"model": MODEL, "usage": usage}}
+        write(self.home, ".claude/projects/p/t.jsonl", json.dumps(line) + "\n")
+        # feature-level sessions: their subagent files are run cost, not planning
+        self.snap(fdir, None, "o", "orchestrator", 1.0, "2026-12-20T10:30:00Z", session_id="o")
+        self.snap(fdir, None, "o.implement", "implement", 3.0, "2026-12-20T10:30:00Z", session_id="o", subagent=True)
+        self.snap(fdir, None, "p.plan", "plan", 1.0, "2026-12-20T10:30:00Z", session_id="p")
+        self.snap(fdir, None, "p.orchestrator", "orchestrator", 1.0, "2026-12-20T10:30:00Z", session_id="p")
+        self.snap(fdir, None, "p.review", "review", 2.0, "2026-12-20T10:30:00Z", session_id="p", subagent=True)
+        metrics = self.collect("feat")["metrics"]
+        self.assertEqual(metrics["startup_sessions"], "2 of 2")
+        self.assertEqual(metrics["startup_tokens"]["median"], 5000)
+        share = metrics["orchestrator_share"]
+        self.assertAlmostEqual(share["planning"], 1.0 / 8.0)
+        self.assertAlmostEqual(share["run"], 7.0 / 8.0)
+
     def test_planning_split_at_first_event(self):
         self.use_timezone("Etc/GMT-3")  # local = UTC+3: the event at 13:00 local is 10:00Z
         fdir = self.feature("feat", {"1": {}}, [ev("decision", 1, ts="2026-12-20T13:00:00")])
