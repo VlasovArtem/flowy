@@ -728,7 +728,7 @@ class ActionsTest(BoardCase):
                 self.assertIn("r:r3", row_keys)
                 self.assertIn("REQUESTED (1)", rendered(data.get_row("g:requested")[2]))
                 cells = [rendered(c) for c in data.get_row("r:r3")]
-                self.assertIn("r3", cells)
+                self.assertIn("r3", [c.plain for c in cells])
                 self.assertTrue(any("Show {EVIL}" in c for c in cells), cells)
                 self.assertTrue(any("not planned" in c for c in cells), cells)
                 self.assertTrue(any("#2" in c for c in cells), cells)

@@ -1,19 +1,42 @@
-"""Open add-task requests of a feature as the board shows them (pure logic, no Textual)."""
-import agterm  # noqa: F401
+"""Open add-task requests as the board shows them: which are open, who plans them, and the ended-feature warning."""
+from __future__ import annotations
+
+import pathlib
+import re
+
+import agterm
 
 ENDED = ("released", "closed")
 
 
 def ended(st: dict) -> str:
-    """Why the plan cannot change, or "" while the feature is not released or closed."""
-    return ""
+    """The warning for a feature whose plan cannot change, else ""."""
+    stage = st.get("stage")
+    return f"feature is {stage}: its plan cannot change" if stage in ENDED else ""
 
 
 def open_add_requests(st: dict) -> list[dict]:
-    """The open add-task requests, in recorded order."""
-    return []
+    """The open add-task requests with a usable id and payload, in recorded order."""
+    requests = st.get("requests")
+    if not isinstance(requests, list):
+        return []
+    return [r for r in requests
+            if isinstance(r, dict) and r.get("kind") == "add-task" and r.get("status") == "open"
+            and isinstance(r.get("id"), str) and re.fullmatch(r"r[0-9]+", r["id"])
+            and isinstance(r.get("payload"), dict)]
 
 
 def request_state(st: dict, rid: str, live: dict, complete: bool) -> tuple[str, str | None]:
-    """(state, session) of an open request: starting, planning, with orchestrator or not planned."""
-    return ("not implemented", None)
+    """(state, session) of request rid: starting, planning, with orchestrator or not planned."""
+    # same liveness rule as agterm._planner_running
+    read = agterm.planner_marker(pathlib.Path(st["_dir"]) / ".run" / f"plan-{rid}.session")
+    if read:
+        text, recent = read
+        if text == "pending":
+            if recent:
+                return "starting", None
+        elif agterm.ADDRESS_RE.fullmatch(text) and agterm._target(text, live, complete, recent):
+            return "planning", text.partition(":")[0]
+    if not agterm.coordinator_feature(st) and agterm.tries_orchestrator(st, live, complete):
+        return "with orchestrator", st["orchestrator"]["session"]
+    return "not planned", None

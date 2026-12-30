@@ -380,6 +380,15 @@ def spawn_orchestrator(ws: str, st: dict, brief_path: pathlib.Path, *, run=subpr
     return None, error
 
 
+def planner_marker(path) -> tuple[str, bool] | None:
+    """(text, recent) of one plan-<rid>.session marker, or None when it cannot be read."""
+    try:
+        text = pathlib.Path(path).read_text(encoding="utf-8").strip()
+        return text, time.time() - pathlib.Path(path).stat().st_mtime < RECENT_SECONDS
+    except (OSError, ValueError):
+        return None
+
+
 def _planner_running(run_dir: pathlib.Path, rid: str) -> str | None:
     """The other request whose plan-only session may still be running, or None."""
     snapshot = None
@@ -387,11 +396,10 @@ def _planner_running(run_dir: pathlib.Path, rid: str) -> str | None:
         other = marker.stem.removeprefix("plan-")
         if other == rid:
             continue
-        try:
-            sid = marker.read_text(encoding="utf-8").strip()
-            recent = time.time() - marker.stat().st_mtime < RECENT_SECONDS
-        except (OSError, ValueError):
+        read = planner_marker(marker)
+        if read is None:
             continue
+        sid, recent = read
         if sid == "pending":  # reserved, the spawn has not returned
             if recent:
                 return other

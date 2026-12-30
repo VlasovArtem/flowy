@@ -20,6 +20,7 @@ import board_sync
 import flowy_cleanup
 import flowy_config
 import headless
+import plan_requests
 from board_links import esc
 from board_model import (DEFAULT_STALE_AFTER, FEATURE_TIMELINE, LABEL, feature_group, feature_header,
                          feature_timeline, format_time, needs_for, open_needs, stage_cell, task_graph, task_group, task_order)
@@ -36,6 +37,7 @@ from .footer import BoardFooter
 from .task import TaskScreen, _start_lock, start_refusal
 
 GROUPS = {"failed": ("✕", "FAILED / ◆ BLOCKED / ⧖ STALLED", RED), "active": ("▶", "ACTIVE", GREEN),
+          "requested": ("+", "REQUESTED", YELLOW),
           "merged": ("✓", "MERGED", YELLOW), "hidden": ("✕", "CLOSED", DIM)}
 HINT = ("p plan · s specs · S sync · a add · e revise · f orch · R release · D deps · x close task · X close feature"
         " · c cleanup · L log")
@@ -312,20 +314,43 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         groups: dict[str, list[str]] = {g: [] for g in GROUPS}
         for n in sorted(tasks, key=task_order):
             groups[task_group(tasks[n])].append(n)
+        requests = plan_requests.open_add_requests(self.st)
+        groups["requested"] = [r["id"] for r in requests]
+        by_id = {r["id"]: r for r in requests}
         if not self.app.show_released:
             groups["hidden"] = []
-        rows, first = [], None
+        rows, first, first_request = [], None, None
         for group, numbers in groups.items():
             if not numbers:
                 continue
             glyph, title, color = GROUPS[group]
             rows.append((f"g:{group}", ["", "", group_heading(glyph, title, len(numbers), color), *pad]))
+            if group == "requested":
+                first_request = f"r:{numbers[0]}"
+                rows.extend((f"r:{rid}", self.request_row(by_id[rid])) for rid in numbers)
+                continue
             for n in numbers:
                 first = first or f"t:{n}"
                 rows.append((f"t:{n}", self.task_row(n, tasks[n], graph.get(n))))
                 if group == "failed":
                     rows.append((f"g:hint:{n}", ["", "", self.retry_hint(tasks[n]), *pad]))
-        return rows, f"t:{self.first_task}" if self.first_task else first
+        return rows, f"t:{self.first_task}" if self.first_task else first or first_request
+
+    def request_row(self, request: dict) -> list[str]:
+        rid = request["id"]
+        payload = request["payload"]
+        state, sid = plan_requests.request_state(self.st, rid, self.app.live, self.app.live_complete)
+        color = RED if state == "not planned" else DIM if state == "starting" else GREEN
+        deps = payload.get("depends_on")
+        deps = " ".join(f"#{esc(d)}" for d in deps) if isinstance(deps, list) and deps else f"[{DIM}]-[/]"
+        title = esc(" ".join(str(payload.get("title") or "-").split()))
+        return ["", esc(rid), title, f"[{color}]{esc(state)}[/]", deps, "", "", "", session_cell(self.app, sid), ""]
+
+    def current_request(self) -> dict | None:
+        key = self.current_key()
+        if not key or not key.startswith("r:"):
+            return None
+        return next((r for r in plan_requests.open_add_requests(self.st) if r["id"] == key[2:]), None)
 
     def retry_hint(self, task: dict) -> str:
         closes = [f"{label} #{esc(task[key])}" for key, label in (("pr", "PR"), ("issue", "issue")) if task.get(key)]
@@ -377,9 +402,17 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
 
     def update_panel(self) -> None:
         needs = open_needs(self.st)
-        lines = [] if self.st.get("tasks") else [Text("No tasks yet.")]
+        request = self.current_request()
+        has_requests = bool(plan_requests.open_add_requests(self.st))
+        lines = [] if self.st.get("tasks") or has_requests else [Text("No tasks yet.")]
         if cur := self.current():
             lines.append(self.dates_line(*cur))
+        if request:
+            payload = request["payload"]
+            deps = payload.get("depends_on")
+            deps = " ".join(f"#{d}" for d in deps) if isinstance(deps, list) and deps else "-"
+            lines.append(Text(f"{request['id']} · requested {format_time(request.get('since'))} · depends on {deps}"))
+            lines.append(Text(str(payload.get("what") or "")))
         if needs:
             lines.append(self.inbox_line(needs))
         panel = self.query_one("#detail", Static)
@@ -466,6 +499,9 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
 
     def action_close(self) -> None:
         """The task under the cursor; with no task row, the feature."""
+        if request := self.current_request():
+            self.warn(f"{request['id']} is not a task yet")
+            return
         cur = self.current()
         self.app.push_screen(CloseDialog(self.st, cur[0] if cur else None))
 
@@ -473,6 +509,9 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         self.app.push_screen(CloseDialog(self.st))
 
     def action_change_plan(self, mode: str) -> None:
+        if why := plan_requests.ended(self.st):
+            self.warn(why)
+            return
         if not agterm.has_agterm(self.st["_ws"]) and not agterm.coordinator_feature(self.st):
             self.warn("needs agterm")
             return
