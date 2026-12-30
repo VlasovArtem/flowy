@@ -422,5 +422,18 @@ class CompareTest(CompareCase):
         self.assertAlmostEqual(share["run"], 4 / 5)
 
 
+    def test_reviewer_roles_baseline_loads(self):
+        path = ROOT / "docs" / "measurements" / "baseline-2026-12-30-reviewer-roles.json"
+        self.assertTrue(path.is_file(), "missing the committed baseline")
+        report = flowy_compare.from_rows(json.loads(path.read_text(encoding="utf-8")))
+        rows = report["tasks"]
+        self.assertGreaterEqual(len({r["feature"] for r in rows}), 3)
+        self.assertTrue(any(r.get("cost_usd") is not None for r in rows))
+        self.assertTrue(any(r.get("accepted_critical_major") is not None for r in rows))
+        metrics = flowy_compare.aggregate(rows)
+        self.assertIsNotNone(metrics["cost_usd"])
+        self.assertIsNotNone(metrics["accepted_critical_major"])
+
+
 if __name__ == "__main__":
     unittest.main()

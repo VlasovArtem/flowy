@@ -125,7 +125,7 @@ class PermissionsTest(unittest.TestCase):
                 with self.subTest(role="reviewer", cmd=f"{spelling} {read}"):
                     self.assertTrue(allowed(reviewer, self.q(f"{spelling} {read}")))
         # every read example in the reviewer and explorer prompts is preapproved for the reviewer
-        for rel in ("agents/reviewer.md", "agents/explorer.md"):
+        for rel in ("agents/plan-reviewer.md", "agents/code-reviewer.md", "agents/explorer.md"):
             found = [m.group(0) for m in WORKFLOW_CMD.finditer(text(rel))]
             self.assertTrue(found, f"{rel} has no `flowy gh` example")
             for cmd in found:
@@ -208,7 +208,8 @@ class AuditTest(unittest.TestCase):
                             ("skills/flowy-pr-fixer/SKILL.md", "flowy gh pr view"),
                             ("skills/flowy-templater/SKILL.md", "flowy gh --task-dir"),
                             ("agents/explorer.md", "flowy gh issue view"),
-                            ("agents/reviewer.md", "flowy gh pr view"),
+                            ("agents/plan-reviewer.md", "flowy gh pr view"),
+                            ("agents/code-reviewer.md", "flowy gh pr view"),
                             ("trackers/github.md", "flowy gh issue view")):
             self.assertIn(expect, text(rel), rel)
 
