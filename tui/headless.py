@@ -295,6 +295,9 @@ def _closed(state: dict, n: int, request: dict | None) -> tuple[str, str]:
     seen = ((request or {}).get("payload") or {}).get("seen")
     if request and request.get("refused") and not seen:  # the coordinator stores no `payload.seen`
         return "error", str(request["refused"])
+    if request and request.get("closed"):
+        text = str(request["closed"])
+        return ("information" if text.startswith("its agent had died") else "warning"), text
     if (task.get("attempt") or 0) > ((seen or {}).get("attempt") or 0):
         return "information", ""
     if request is None:  # gone from the state: only the task's note can say

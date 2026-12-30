@@ -153,7 +153,9 @@ def start_block(st: dict, n: str, running: tuple[str, str | None, dict[str, dict
            for need in st.get("needs") or []):
         return "answer its question in the Inbox first", "warning"
     if open_request:
-        return f"start already requested ({open_request})", "warning"
+        found = next((r for r in st.get("requests") or [] if str(r.get("id")) == str(open_request)), None)
+        waiting = (found or {}).get("waiting")
+        return f"start already requested ({open_request})" + (f": {waiting}" if waiting else ""), "warning"
     try:
         tick = headless.tick_task(st, int(n))
     except Exception as e:  # noqa: BLE001 - an unhandled worker error would exit the app

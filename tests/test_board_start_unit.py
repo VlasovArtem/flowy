@@ -99,6 +99,12 @@ class StartBlockTest(StartUnitCase):
     def test_an_open_request_blocks_and_names_itself(self):
         self.assertEqual(self.block({2: task_state(2)}, rid="r3")[0], ("start already requested (r3)", "warning"))
         self.start_gate.assert_not_called()
+        for extra, text in (({"waiting": "queued: 2 of 2 running"}, "start already requested (r2): queued: 2 of 2 running"),
+                            ({}, "start already requested (r2)")):
+            with self.subTest(extra):
+                req = {**request(2, "open"), **extra}
+                result, _ = self.block({2: task_state(2)}, requests=[req], rid="r2")
+                self.assertEqual(result, (text, "warning"))
 
     def test_the_gate_decides_last_and_a_tick_task_skips_it(self):
         self.start_gate.return_value = "multiple dependencies not supported yet"
