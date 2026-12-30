@@ -23,6 +23,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.append(str(ROOT / "bin"))
 
 from flowy_cleanup import AGENT_VARS  # noqa: E402
+import flowy_waiters  # noqa: E402
 AGTERM = "agtermctl"
 SOCKET = ["--socket", os.environ["AGTERM_SOCKET"]] if os.environ.get("AGTERM_SOCKET") else []
 ME = os.environ.get("AGTERM_SESSION_ID")
@@ -661,9 +662,13 @@ def revive(st: dict, need: dict, *, live: dict[str, dict], complete: bool, run=s
     (started, error): whether an orchestrator was started, and why not when it failed. It never sends a message
     and never marks the answer: a polled asker reads it from the state."""
     nid = str(need.get("id") or "")
-    if coordinator_feature(st):  # no orchestrator to start: the coordinator handles the answer
-        return False, start_coordinator(st) or "not implemented"  # stub: task 2 returns (False, "") here
-    if not need.get("poll") or nid.startswith(("tq-", "dep-")) or nid == "budget":
+    if coordinator_feature(st):  # the coordinator handles the answer; a new orchestrator may follow below
+        error = start_coordinator(st)
+        if error:
+            return False, error
+    if not flowy_waiters.planning_need(need):
+        return False, ""
+    if not has_agterm(st["_ws"]):
         return False, ""
     fdir = pathlib.Path(st["_dir"])
     with _locks.setdefault(str(fdir), threading.Lock()):
@@ -684,4 +689,4 @@ def revive(st: dict, need: dict, *, live: dict[str, dict], complete: bool, run=s
             return False, error
         if not _register(fdir, sid, run):
             _spawned[str(fdir)] = (sid, datetime.datetime.now().isoformat(timespec="seconds"), replaced)
-    return False, ""
+    return True, ""

@@ -190,7 +190,7 @@ class EngineRoutingTest(Case):
                 self.popens.clear()
                 self.runs.clear()
                 st = self.feature(orchestrator={"session": "ORCH-1", "pane": None},
-                                  orchestrator_since="2020-01-01T00:00:00")
+                                  orchestrator_since="2020-01-01T00:00:00", repo=str(self.F))
                 with mock.patch.object(agterm.subprocess, "Popen", side_effect=self.popen), \
                         mock.patch.object(agterm, "has_agterm", return_value=True), \
                         mock.patch.object(agterm, "_register", return_value=True), \

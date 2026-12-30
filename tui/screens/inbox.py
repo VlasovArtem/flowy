@@ -15,7 +15,9 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import DataTable, Static
 
 import agterm
+import answers
 import flowy_task_view as tv
+import flowy_waiters
 from board_links import esc
 from board_model import LABEL, asker, inbox_items
 from theme import BLUE, RED, YELLOW
@@ -287,32 +289,41 @@ class InboxScreen(BoardScreen):
     @work(thread=True)
     def _answer(self, st: dict, need: dict, text: str) -> None:
         try:
+            before = self._waited(st, need)
             stored, error = record_answer(st, need["id"], text)
             if stored is None:
                 self._say(f"answer not recorded: {error}", "error")
                 return
             if need.get("poll"):
-                self._recorded(st, need, stored)
+                self._recorded(st, need, stored, before)
                 return
             self._send(st, need, f"ANSWER {need['id']}: {stored}", "answer", need["id"])
         finally:
             self.app.call_from_thread(self._answered, (st["feature"], need["id"]))
 
-    def _recorded(self, st: dict, need: dict, stored: str) -> None:
+    def _waited(self, st: dict, need: dict) -> bool:
+        """Whether a waiter for this polled planning need runs now (before its answer is recorded)."""
+        if not need.get("poll") or not flowy_waiters.planning_need(need):
+            return False
+        return answers.waiting(pathlib.Path(st["_dir"]), need, st, agterm.live_snapshot()[0])
+
+    def _recorded(self, st: dict, need: dict, stored: str, before: bool = False) -> None:
         """A polled answer is stored (on a worker thread): nothing is sent. A `tq-`, `dep-` or `budget` one starts a
         pass; any other starts an orchestrator when its asker and the recorded one are gone."""
         nid = need["id"]
         if nid.startswith(("tq-", "dep-")) or nid == "budget":
             error = agterm.trigger_tick(st)
-            problem = "tick not started"
+            if error:
+                self._say(f"{st['feature']}: {nid} recorded, tick not started: {error}", "error")
+            else:
+                self._say(f"{st['feature']}: {nid} recorded")
         else:
             live, complete = agterm.live_snapshot()
-            _, error = agterm.revive(st, {**need, "answer": stored}, live=live, complete=complete)
-            problem = "orchestrator not started"
-        if error:
-            self._say(f"{st['feature']}: {nid} recorded, {problem}: {error}", "error")
-        else:
-            self._say(f"{st['feature']}: {nid} recorded")
+            done = {**need, "answer": stored}
+            revived = agterm.revive(st, done, live=live, complete=complete)
+            status = answers.status(st, done, live=live, complete=complete, agterm=agterm.has_agterm(st["_ws"]),
+                                    fdir=pathlib.Path(st["_dir"]))
+            self._say(answers.message(st["feature"], nid, status, revived, before), "error" if revived[1] else "information")
         self.app.call_from_thread(self.app.action_refresh)
 
     def _send(self, st: dict, need: dict, message: str, kind: str, ref: str) -> None:
@@ -331,12 +342,13 @@ class InboxScreen(BoardScreen):
             k = self._save_review(st)
             if k is None:
                 return
+            before = self._waited(st, need)
             stored, error = record_answer(st, need["id"], f"reviewed reviews/plan-{k}.json")
             if stored is None:
                 self._say(f"review not recorded: {error}", "error")
                 return
             if need.get("poll"):
-                self._recorded(st, need, stored)
+                self._recorded(st, need, stored, before)
                 return
             self._send(st, need, f"REVIEW approve-plan reviews/plan-{k}.json", "review", str(k))
         except (OSError, ValueError) as e:
