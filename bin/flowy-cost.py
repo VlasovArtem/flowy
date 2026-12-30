@@ -313,7 +313,7 @@ def record():
         since = b[2]
     task = pathlib.Path(hook.get("cwd") or ".", task_dir).resolve()
     marks = [] if os.environ.get("FLOWY_TASK_DIR") else phases(binds, task, since)
-    sub = glob.glob(os.path.join(os.path.splitext(tp)[0], "subagents", "*.jsonl"))
+    sub = sorted(glob.glob(os.path.join(os.path.splitext(tp)[0], "subagents", "*.jsonl")))
     pricing = load_pricing()
     rows = []
     per_model = scan([tp] + sub, since, pricing, rows=rows)
@@ -366,7 +366,11 @@ def record():
         snap = {**base, "step": step, "models": per_model, "usd": price(per_model, pricing), **extra, **mapped(step)}
         files[sid + ".json"] = json.dumps(snap, indent=1)
     else:
-        last = {r["model"]: r["phase"] for r in rows}  # the step of a model's final part
+        last = {}  # the step of a model's final part: the last one written, whatever the order of the rows
+        for step in steps:
+            for r in rows:
+                if r["phase"] == step:
+                    last[r["model"]] = step
         cum, done = {}, {}  # per model: raw cost so far and what the earlier phases were charged
         for n, step in enumerate(steps):
             pm = {}
