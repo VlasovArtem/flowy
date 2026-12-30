@@ -38,13 +38,18 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                polled: nobody delivers the answer, the asker reads it with wait,
                                                and the first answer wins (also for tq- needs; an empty one, a credential or over
                                                2000 characters is refused)
-  wait <id> [--timeout <seconds>]              print the answer of a need once it has one (exit 0); 1..3600 s,
+  wait <id> [--timeout <seconds 0-3600>]       print the answer of a need once it has one (exit 0); 1..3600 s,
                                                default 270; exit 124 on timeout, 1 when the need is missing, its
-                                               task is closed or its flow is done|blocked|failed. Read-only, no lock
-  wait --any [--timeout <seconds>]             print a JSON array of the answers and open add-task|revise-plan
+                                               task is closed or its flow is done|blocked|failed. --timeout 0
+                                               waits until an answer, the session ends or the feature closes
+                                               (exit 1). Keeps a waiter record in <F>/.run/waiters/; never
+                                               writes state.json, takes no lock
+  wait --any [--timeout <seconds 0-3600>]      print a JSON array of the answers and open add-task|revise-plan
                                                requests the orchestrator has to act on (exit 0); 1..3600 s,
                                                default 270; exit 124 on timeout, 1 when state.json is unreadable.
-                                               Read-only, no lock
+                                               --timeout 0: no limit, ends (exit 1) when the session or the
+                                               feature is gone; a session that is no longer the orchestrator
+                                               stays silent. Never writes state.json, takes no lock
   answer <id> (<text> | -- <text> | --sent | --failed <reason>)
                                                record the answer to a need (prints the stored text; the need
                                                stays until done), or how its delivery went; after -- the
@@ -189,6 +194,7 @@ import flowy_flow  # noqa: E402
 import flowy_version  # noqa: E402
 import flowy_schedule  # noqa: E402
 import flowy_schedule_inputs  # noqa: E402
+import flowy_waiters  # noqa: E402
 
 FEATURE_STAGES = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released", "closed"]
 TASK_STAGES = ["todo", "implementation", "ai-review", "pr-review", "testing", "release-ready", "merged", "released",
@@ -246,7 +252,8 @@ RETRY_STAGES = ("failed", "blocked", "stalled")
 ALLOWED_IN_ACTIONS = {"event", "events", "show", "check-msg"}
 CLAIM_STAGES = flowy_schedule_inputs.CLAIM_STAGES  # a model coordinator runs in todo to ai-review
 POLLED_ID_RE = re.compile(r"tq-[0-9]+-[0-9]+")
-WAIT_USAGE = "wait <id> [--timeout <seconds 1-3600>] | wait --any [--timeout <seconds 1-3600>]"
+WAIT_USAGE = ("wait <id> [--timeout <seconds 0-3600, 0 = no limit>] | "
+              "wait --any [--timeout <seconds 0-3600, 0 = no limit>]")
 NEED_USAGE = ("need <id> <text> [--task n] [--option T]... [--reply board [--to ADDR] [--poll]] "
               "[--kind question|plan-review|visual-ok]")
 ANSWER_USAGE = "answer <id> (<text> | -- <text> | --sent | --failed <reason>)"
@@ -357,16 +364,39 @@ def answer_need(st, args):
     return "ok"
 
 
+def wait_session():
+    return (os.environ.get("AGTERM_SESSION_ID") or "").upper() or None
+
+
+def parse_timeout(raw):
+    """The seconds of `--timeout` (0 = no limit), None when not a whole number from 0 to 3600."""
+    if not re.fullmatch(r"[0-9]{1,4}", raw) or not 0 <= int(raw) <= 3600:
+        return None
+    return int(raw)
+
+
+def unlimited_end(fdir, st, ancestors):
+    """Why a wait without limit has to end (its session or its feature is gone), else None."""
+    if any(not flowy_waiters.alive(pid) for pid in ancestors):
+        return "session ended"
+    if not pathlib.Path(fdir).is_dir():
+        return "feature folder is gone"
+    if isinstance(st, dict) and st.get("stage") in ("closed", "released"):
+        return f"feature is {st['stage']}"
+    return None
+
+
 def wait_need(path, args):
-    """`wait`: print the answer of a need when it has one; exit 124 on timeout, 1 when it can never come."""
+    """`wait`: print the answer of a need when it has one; exit 124 on timeout, 1 when it can never come.
+    `--timeout 0` waits without limit and ends (exit 1) when its session or the feature is gone."""
     timeout, nid = 270, None
     it = iter(args)
     for a in it:
         if a == "--timeout":
             raw = next(it, "")
-            if not re.fullmatch(r"[0-9]{1,4}", raw) or not 1 <= int(raw) <= 3600:
-                die(f"wait: --timeout must be a whole number of seconds from 1 to 3600, got {raw!r}")
-            timeout = int(raw)
+            timeout = parse_timeout(raw)
+            if timeout is None:
+                die(f"wait: --timeout must be a whole number of seconds from 0 to 3600, got {raw!r}")
         elif nid is None:
             nid = a
         else:
@@ -379,37 +409,65 @@ def wait_need(path, args):
         sys.exit(1)
     if not ID_RE.fullmatch(nid) or ".." in nid:
         fail(f"invalid need id {nid!r}")
-    deadline = time.monotonic() + timeout
-    while True:
-        try:
-            st = json.loads(path.read_text())
-        except (OSError, ValueError, RecursionError) as e:  # a missing or half-written file: retry until the deadline
-            st, err = None, e
-        if st is not None:
-            needs = st.get("needs") if isinstance(st, dict) else None
-            if not isinstance(needs, list):
-                fail("state.json has no needs list")
-            need = next((n for n in needs if isinstance(n, dict) and n.get("id") == nid), None)
-            if need is None:
-                fail(f"no need {nid}")
-            if "answer" in need:
-                if not isinstance(need["answer"], str):
-                    fail(f"invalid answer for need {nid}")
-                print(need["answer"])
-                return
-            tasks = st.get("tasks") if isinstance(st.get("tasks"), dict) else {}
-            task = tasks.get(str(need.get("task"))) if need.get("task") is not None else None
-            if isinstance(task, dict):
-                if task.get("stage") == "closed":
-                    fail(f"task {need['task']} is closed")
-                flow = flowy_events.active_flow(task)  # a flow of an older attempt says nothing
-                if flow and flow.get("step") in flowy_events.ENDED_STEPS:
-                    fail(f"the flow of task {need['task']} is {flow['step']}")
-        if time.monotonic() >= deadline:
-            if st is None:
-                fail(f"state.json unreadable: {err}")
-            sys.exit(124)
-        time.sleep(min(1, max(0.0, deadline - time.monotonic())))
+    fdir = pathlib.Path(path).parent
+    unlimited = timeout == 0
+    ancestors = flowy_waiters.ancestors() if unlimited else []
+    started = time.monotonic()
+    deadline = started + timeout
+    bad_since = None
+    waiter = flowy_waiters.register(fdir, "need", nid, wait_session())
+    try:
+        while True:
+            if unlimited:
+                why = unlimited_end(fdir, None, ancestors)
+                if why:
+                    fail(why)
+            try:
+                st = json.loads(path.read_text())
+            except (OSError, ValueError, RecursionError) as e:  # a missing or half-written file: retry until the deadline
+                st, err = None, e
+            if st is not None:
+                bad_since = None
+                if unlimited:
+                    why = unlimited_end(fdir, st, ancestors)
+                    if why:
+                        fail(why)
+                needs = st.get("needs") if isinstance(st, dict) else None
+                if not isinstance(needs, list):
+                    fail("state.json has no needs list")
+                need = next((n for n in needs if isinstance(n, dict) and n.get("id") == nid), None)
+                if need is None:
+                    fail(f"no need {nid}")
+                if "answer" in need:
+                    if not isinstance(need["answer"], str):
+                        fail(f"invalid answer for need {nid}")
+                    print(need["answer"])
+                    sys.stdout.flush()
+                    if flowy_waiters.planning_need(need) and need.get("answered") is not None:
+                        flowy_waiters.mark_read(fdir, nid, need["answered"])
+                    return
+                tasks = st.get("tasks") if isinstance(st.get("tasks"), dict) else {}
+                task = tasks.get(str(need.get("task"))) if need.get("task") is not None else None
+                if isinstance(task, dict):
+                    if task.get("stage") == "closed":
+                        fail(f"task {need['task']} is closed")
+                    flow = flowy_events.active_flow(task)  # a flow of an older attempt says nothing
+                    if flow and flow.get("step") in flowy_events.ENDED_STEPS:
+                        fail(f"the flow of task {need['task']} is {flow['step']}")
+            elif unlimited:
+                bad_since = time.monotonic() if bad_since is None else bad_since
+                if time.monotonic() - bad_since >= 60:
+                    fail(f"state.json unreadable: {err}")
+            if unlimited:
+                time.sleep(1)
+                continue
+            if time.monotonic() >= deadline:
+                if st is None:
+                    fail(f"state.json unreadable: {err}")
+                sys.exit(124)
+            time.sleep(min(1, max(0.0, deadline - time.monotonic())))
+    finally:
+        waiter.release()
 
 
 def _since_age(since):
@@ -427,7 +485,8 @@ def any_items(st, fdir, agterm, runner, listing):
     answers = []
     for need in st["needs"]:
         nid = need.get("id") if isinstance(need, dict) else None
-        if not isinstance(nid, str) or need.get("reply") != "board" or not isinstance(need.get("answer"), str):
+        if not isinstance(nid, str) or need.get("reply") != "board" or not isinstance(need.get("answer"), str) \
+                or need.get("kind") == "visual-ok":  # a task flow applies a visual-ok answer
             continue
         dep = re.fullmatch(r"dep-([0-9]+)", nid)
         if nid.startswith("tq-") or nid == "budget" or (
@@ -466,46 +525,101 @@ def any_items(st, fdir, agterm, runner, listing):
 
 def wait_any(fdir, path, args):
     """`wait --any`: print what the orchestrator of a tick feature has to act on, as a JSON array; exit 124 on
-    timeout, 1 when the state was never readable. Read-only: it never takes the lock and never writes."""
+    timeout, 1 when the state was never readable. Read-only: it never takes the lock and never writes.
+    `--timeout 0` waits without limit; it ends (exit 1) with its session or feature, and a session that is not the
+    recorded orchestrator stays silent."""
     timeout, it = 270, iter(args[1:])
     for a in it:
         raw = next(it, "") if a == "--timeout" else None
-        if raw is None or not re.fullmatch(r"[0-9]{1,4}", raw) or not 1 <= int(raw) <= 3600:
+        timeout = parse_timeout(raw) if raw is not None else None
+        if timeout is None:
             die(WAIT_USAGE)
-        timeout = int(raw)
+    unlimited = timeout == 0
 
     def fail(msg):
         print(f"flowy-state: wait: {msg}", file=sys.stderr)
         sys.exit(1)
+    fdir = pathlib.Path(fdir)
+    ancestors = flowy_waiters.ancestors() if unlimited else []
+    if unlimited:
+        why = unlimited_end(fdir, None, ancestors)
+        if why:
+            fail(why)
     agterm = flowy_schedule_inputs.runtime(fdir) == "agterm"
     try:
         runner = flowy_schedule_inputs.runner(fdir)
     except flowy_schedule_inputs.InputError as e:
-        fail(str(e))
+        if not (unlimited and ": flowy: no workspace " in str(e)):  # a feature outside a workspace has no engine
+            fail(str(e))
+        runner = "model"
     seen = [None, None]  # when the listing was fetched, the listing
 
     def listing():  # agtermctl at most every 10 s, and only when an item depends on a session
         if seen[0] is None or time.monotonic() - seen[0] >= 10:
             seen[:] = [time.monotonic(), flowy_schedule_inputs.fetch_live_sessions()]
         return seen[1]
+    session = wait_session()
+    waiter = None
     deadline = time.monotonic() + timeout
-    while True:
-        try:
-            st = json.loads(path.read_text())
-        except (OSError, ValueError, RecursionError) as e:  # a missing or half-written file: retry until the deadline
-            st, err = None, e
-        if st is not None:
-            if not isinstance(st, dict) or not isinstance(st.get("needs"), list):
-                fail("state.json has no needs list")
-            items = any_items(st, fdir, agterm, runner, listing)
-            if items:
-                print(json.dumps(items))
-                return
-        if time.monotonic() >= deadline:
-            if st is None:
-                fail(f"state.json unreadable: {err}")
-            sys.exit(124)
-        time.sleep(min(1, max(0.0, deadline - time.monotonic())))
+    bad_since = None
+    try:
+        while True:
+            if unlimited:
+                why = unlimited_end(fdir, None, ancestors)
+                if why:
+                    fail(why)
+            try:
+                st = json.loads(path.read_text())
+            except (OSError, ValueError, RecursionError) as e:  # a missing or half-written file: retry until the deadline
+                st, err = None, e
+            handed_over = False
+            if st is not None:
+                bad_since = None
+                if unlimited:
+                    why = unlimited_end(fdir, st, ancestors)
+                    if why:
+                        fail(why)
+                if not isinstance(st, dict) or not isinstance(st.get("needs"), list):
+                    fail("state.json has no needs list")
+                orch = st.get("orchestrator")
+                orch = str(orch["session"]).upper() if isinstance(orch, dict) and orch.get("session") else None
+                handed_over = unlimited and orch is not None and session is not None and orch != session
+            elif unlimited:
+                bad_since = time.monotonic() if bad_since is None else bad_since
+                if time.monotonic() - bad_since >= 60:
+                    fail(f"state.json unreadable: {err}")
+            if handed_over:  # the old session does not wake
+                if waiter is not None:
+                    waiter.release()
+                    waiter = None
+            elif waiter is None:
+                waiter = flowy_waiters.register(fdir, "any", None, session)
+            if st is not None and not handed_over:
+                items = any_items(st, fdir, agterm, runner, listing)
+                if items:
+                    print(json.dumps(items))
+                    sys.stdout.flush()
+                    planners = flowy_schedule_inputs.live_planners(fdir, None) if agterm else {}
+                    if any(sid not in (None, "pending") for sid in planners.values()):  # needs the listing
+                        planners = flowy_schedule_inputs.live_planners(fdir, listing() or {})
+                    by_id = {n.get("id"): n for n in st["needs"] if isinstance(n, dict)}
+                    for item in items:
+                        need = by_id.get(item["id"]) if item.get("kind") == "answer" else None
+                        if (need and flowy_waiters.planning_need(need) and need.get("answered") is not None
+                                and flowy_waiters.covers(waiter.record, need, st, planners)):
+                            flowy_waiters.mark_read(fdir, need["id"], need["answered"])
+                    return
+            if unlimited:
+                time.sleep(1)
+                continue
+            if time.monotonic() >= deadline:
+                if st is None:
+                    fail(f"state.json unreadable: {err}")
+                sys.exit(124)
+            time.sleep(min(1, max(0.0, deadline - time.monotonic())))
+    finally:
+        if waiter is not None:
+            waiter.release()
 
 
 def is_task(st, n):

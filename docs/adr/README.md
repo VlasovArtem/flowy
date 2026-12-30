@@ -68,6 +68,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0062](0062-one-full-integration-run-at-a-time.md) | Run one full integration suite at a time per machine and one worker per core | Accepted | quality |
 | [0063](0063-narrow-fix-round-rechecks.md) | Narrow fix-round rechecks to touched and failed test files and run the full suite at the gate | Accepted | quality |
 | [0064](0064-continue-a-task-whose-agent-was-dead-at-the-start.md) | Continue a task whose agent was already dead when the start was requested | Accepted | quality |
+| [0065](0065-waits-without-limit-and-waiter-records.md) | Wait for board answers without a time limit and record who waits | Accepted | structure |
 
 ## Cost levers, by expected effect
 
