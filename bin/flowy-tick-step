@@ -539,14 +539,14 @@ class Step:
 
     def log_modules(self, out, kinds=("FAIL", "TIMEOUT", "ERROR")):
         """The `<module> FAIL|TIMEOUT|ERROR` modules of the full log named in a flowy-run failure; [] on any problem."""
-        m = re.search(r"full log: (\S+)", out.splitlines()[0] if out else "")
+        m = re.search(r"full log: (.+?)\s*$", out.splitlines()[0] if out else "")
         if not m:
             return []
         try:
             text = pathlib.Path(m[1]).read_text(encoding="utf-8", errors="replace")
         except OSError:
             return []
-        return sorted({x[1] for x in re.finditer(r"^(\S+) (%s)\b" % "|".join(kinds), text, re.M)})
+        return sorted({re.sub(r"\[\d+/\d+\]$", "", x[1]) for x in re.finditer(r"^(\S+) (%s)\b" % "|".join(kinds), text, re.M)})
 
     def record_failed(self, name, out):
         """Union the modules failing in `out` into the record of the check."""
@@ -567,7 +567,7 @@ class Step:
             import importlib.machinery, importlib.util
             path = self.worktree / "tests" / "run-parallel"
             if not path.is_file():
-                path = HERE.parent / "tests" / "run-parallel"
+                return set()
             loader = importlib.machinery.SourceFileLoader("flowy_run_parallel_inventory", str(path))
             spec = importlib.util.spec_from_loader(loader.name, loader)
             module = importlib.util.module_from_spec(spec)
@@ -584,8 +584,12 @@ class Step:
         suite = self.suite_modules(name)
         if not suite:
             return []
-        merge_base = self.git("merge-base", self.base_ref(), "HEAD").strip()
-        changed = self.git("diff", "-z", "--no-renames", "--name-only", merge_base).split("\0")
+        try:
+            merge_base = self.git("merge-base", self.base_ref(), "HEAD").strip()
+            changed = self.git("diff", "-z", "--no-renames", "--name-only", merge_base).split("\0")
+            changed += self.git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
+        except Failure:
+            return []
         tests = self.worktree / "tests"
         found = set()
         for f in (c for c in changed if c):

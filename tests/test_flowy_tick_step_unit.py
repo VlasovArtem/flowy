@@ -263,6 +263,8 @@ class StepDecisionTest(StepHelpers, unittest.TestCase):
     def narrow_world(self, changed=(), files=(), run=None, gate=None, pkgs=True):
         """A worktree with `files`, a git diff of `changed` and a flowy-run that `run(argv)` answers; its calls."""
         self.make_worktree()
+        (self.wt / "tests").mkdir(exist_ok=True)
+        shutil.copy(BIN.parent / "tests" / "run-parallel", self.wt / "tests" / "run-parallel")
         for path in files:
             target = self.wt / path
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -285,6 +287,8 @@ class StepDecisionTest(StepHelpers, unittest.TestCase):
                 return subprocess.CompletedProcess(argv, code, out + "\n", "")
             if name == "git" and argv[1] == "diff":
                 return subprocess.CompletedProcess(argv, 0, "".join(f + "\0" for f in changed), "")
+            if name == "git" and argv[1] == "ls-files":
+                return subprocess.CompletedProcess(argv, 0, "", "")
             return base(cmd, *args, **kwargs)
 
         patch = mock.patch.object(subprocess, "run", wrapped)
