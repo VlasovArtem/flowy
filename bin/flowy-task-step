@@ -723,10 +723,16 @@ def cmd_worktree(ctx, base):
             if listed is None:
                 blocked(ctx, "WORKTREE", "git worktree list failed", "git worktree list failed", err)
         ref = f"refs/heads/{branch}"
-        if isinstance(recorded, str) and recorded:  # a worktree made under an older name of the workspace is kept
+        parents = [q.resolve() for q in flowy_config.worktree_parents(ws_dir)]
+        if isinstance(recorded, str) and recorded:  # a worktree made under an older name or parent is kept
             old = pathlib.Path(recorded).resolve()
-            if old.name.endswith(suffix) and old.parent == path.parent and listed.get(old) == ref:
+            if old.name.endswith(suffix) and old.parent in parents and listed.get(old) == ref:
                 path = old
+        if path not in listed:  # the worktree of this task made before the workspace moved to a `.path` entry
+            for parent in parents[1:]:
+                older = parent / f"{ws_name}{suffix}"
+                if listed.get(older) == ref:
+                    path = older
         if path in listed:
             if listed[path] != ref:
                 on = (listed[path] or "a detached HEAD").removeprefix("refs/heads/")

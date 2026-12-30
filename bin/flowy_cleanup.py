@@ -565,7 +565,8 @@ def _expected_path(fdir, n, recorded=None):
     standard = (flowy_config.worktree_parent(ws_dir) / f"{ws_name}-{feature}-{n}").resolve()
     if isinstance(recorded, str) and recorded:
         old = pathlib.Path(recorded).resolve()
-        if old.name.endswith(f"-{feature}-{n}") and old.parent == standard.parent:
+        parents = [q.resolve() for q in flowy_config.worktree_parents(ws_dir)]
+        if old.name.endswith(f"-{feature}-{n}") and old.parent in parents:
             return old
     return standard
 

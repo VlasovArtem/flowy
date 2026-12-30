@@ -685,5 +685,64 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(["b"], [line.split()[0] for line in listed.stdout.splitlines()])
 
 
+class PointerHardeningTest(unittest.TestCase):
+    """Review fixes for `.path` entries: bad pointers, symlinks, no clobbering, worktree parents."""
+
+    setUp = RegistryTest.setUp
+    folder = RegistryTest.folder
+    dir_of = RegistryTest.dir_of
+
+    def test_bad_pointer_text_is_a_per_entry_problem(self):
+        good = self.folder(self.root / "good")
+        (self.root / "tilde.path").write_text("~no_such_flowy_user_868/x\n")
+        (self.root / "nul.path").write_text("/a\0b\n")
+        self.assertEqual(good, self.dir_of("good"))
+        names = {entry for entry, _ in flowy_config.registry_problems()}
+        self.assertEqual({"tilde", "nul"}, names)
+
+    def test_symlinked_pointer_file_is_not_trusted(self):
+        target = self.folder(self.base / "out" / "svc")
+        real = self.base / "elsewhere.txt"
+        real.write_text(f"{target}\n")
+        (self.root / "svc.path").symlink_to(real)
+        self.assertNotIn("svc", flowy_config.workspaces())
+        self.assertTrue(flowy_config.registry_problems())
+
+    def test_symlink_to_workspace_dir_named_path_stays_a_directory_entry(self):
+        target = self.folder(self.base / "out" / "d")
+        (self.root / "x.path").symlink_to(target)
+        self.assertEqual(target, self.dir_of("x.path"))
+
+    def test_write_pointer_never_overwrites_and_rejects_untrippable_paths(self):
+        first = self.folder(self.base / "out" / "a")
+        second = self.folder(self.base / "out" / "b")
+        flowy_config.write_pointer("n", first, self.root)
+        with self.assertRaises(flowy_config.ConfigError):
+            flowy_config.write_pointer("n", second, self.root)
+        self.assertEqual(f"{first}\n", (self.root / "n.path").read_text())
+        for bad in (self.base / "out" / "a ", pathlib.Path("/x/y\nz")):
+            with self.assertRaises(flowy_config.ConfigError):
+                flowy_config.write_pointer("m", bad, self.root)
+        self.assertFalse((self.root / "m.path").exists())
+
+    def test_declared_name_keeps_the_yaml_type(self):
+        for text, expected in (('name: "null"\n', (True, "null")), ("name: null\n", (True, None)),
+                               ("name: 5\n", (True, 5)), ("repo: /r\n", (False, None))):
+            where = self.folder(self.base / "t", text)
+            self.assertEqual(expected, flowy_config.declared_name(where / "flowy.yaml"), text)
+
+    def test_worktree_parent_by_kind_of_entry(self):
+        plain = self.folder(self.root / "plain")
+        linked = self.folder(self.base / "elsewhere" / "specs")
+        (self.root / "reg").symlink_to(linked)
+        pointed = self.folder(self.base / "outside" / "svc")
+        (self.root / "svc.path").write_text(f"{pointed}\n")
+        self.assertEqual(self.root / ".worktrees", flowy_config.worktree_parent(plain))
+        self.assertEqual(linked.parent / ".worktrees", flowy_config.worktree_parent(linked))
+        self.assertEqual(self.root / ".worktrees", flowy_config.worktree_parent(pointed))
+        # a workspace moved from a symlink to a .path entry still finds worktrees next to its target
+        self.assertIn(pointed.parent / ".worktrees", flowy_config.worktree_parents(pointed))
+
+
 if __name__ == "__main__":
     unittest.main()

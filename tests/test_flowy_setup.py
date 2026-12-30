@@ -542,5 +542,85 @@ class PathWorkspaceTest(unittest.TestCase):
         self.assertNotIn("broken", lines["fine"])
 
 
+class PathWorkspaceFixTest(PathWorkspaceTest):
+    """Review fixes of `workspace add --path`: YAML types, repo identity, settings failures, refusal reasons."""
+
+    def add(self, path, *extra):
+        return self.flowy("workspace", "add", "--path", str(path), "--yes", *extra)
+
+    def test_refusals_name_their_reason(self):
+        self.folder(self.wsroot / "taken", self.repo("taken"))
+        good = self.folder(self.base / "outside" / "good", self.repo("good"))
+        self.assertEqual(0, self.add(good)[0])
+        no_yaml = self.base / "outside" / "bare"
+        no_yaml.mkdir()
+        cases = [("is not a directory", self.base / "outside" / "nope"), ("not found", no_yaml),
+                 ("already registered", good),
+                 ("already taken", self.folder(self.base / "elsewhere" / "taken", self.repo("other"))),
+                 ("already has the workspace", self.folder(self.base / "outside" / "twin", self.base / "repos" / "good"))]
+        for fragment, path in cases:
+            with self.subTest(fragment):
+                before = self.snapshot()
+                code, out, err = self.add(path)
+                self.assertNotEqual(0, code)
+                self.assertIn(fragment, err)
+                self.assertEqual(before, self.snapshot())
+
+    def test_string_null_name_is_a_name_not_absent(self):
+        owner = self.folder(self.base / "outside" / "owner", self.repo("owner"))
+        (owner / "flowy.yaml").write_text('name: "null"\nrepo: ' + str(self.base / "repos" / "owner") + "\n")
+        self.assertEqual(0, self.add(owner)[0])
+        other = self.folder(self.base / "outside" / "svc", self.repo("svc"))
+        (other / "flowy.yaml").write_text('name: "null"\nrepo: ' + str(self.base / "repos" / "svc") + "\n")
+        before = self.snapshot()
+        code, out, err = self.add(other)
+        self.assertNotEqual(0, code)
+        self.assertIn("taken", err)
+        self.assertEqual(before, self.snapshot())
+
+    def test_untyped_names_are_refused(self):
+        for text in ("name: null\n", "name: true\n", "name: 5\n", 'name: ""\n'):
+            with self.subTest(text):
+                where = self.base / "outside" / "typed"
+                where.mkdir(parents=True, exist_ok=True)
+                (where / "flowy.yaml").write_text(text)
+                before = self.snapshot()
+                code, out, err = self.add(where)
+                self.assertNotEqual(0, code)
+                self.assertIn("invalid name", err)
+                self.assertEqual(before, self.snapshot())
+
+    def test_linked_worktree_of_a_registered_repo_is_refused(self):
+        main = self.repo("main")
+        subprocess.run(["git", "-C", str(main), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                        "--allow-empty", "-m", "i"], check=True)
+        linked = self.base / "linked"
+        subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", "-b", "b", str(linked)], check=True)
+        self.assertEqual(0, self.add(self.folder(self.base / "outside" / "a", main))[0])
+        before = self.snapshot()
+        code, out, err = self.add(self.folder(self.base / "outside" / "b", linked))
+        self.assertNotEqual(0, code)
+        self.assertIn("already has the workspace", err)
+        self.assertEqual(before, self.snapshot())
+
+    def test_unusable_settings_leave_no_pointer(self):
+        self.settings.parent.mkdir(parents=True)
+        self.settings.write_text("{not json")
+        target = self.folder(self.base / "outside" / "svc", self.repo("svc"))
+        code, out, err = self.add(target)
+        self.assertNotEqual(0, code)
+        self.assertFalse((self.wsroot / "svc.path").exists())
+        self.assertEqual("{not json", self.settings.read_text())
+        self.settings.write_text("{}")
+        self.assertEqual(0, self.add(target)[0])  # a retry is not blocked
+
+    def test_path_that_cannot_round_trip_is_refused(self):
+        target = self.folder(self.base / "outside" / "team ", self.repo("team"))
+        before = self.snapshot()
+        code, out, err = self.add(target)
+        self.assertNotEqual(0, code)
+        self.assertEqual(before, self.snapshot())
+
+
 if __name__ == "__main__":
     unittest.main()

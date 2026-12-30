@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -87,6 +88,33 @@ _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 _registry_cache: dict = {}
 
 
+def _is_pointer(entry) -> bool:
+    """True for a `<name>.path` entry that is itself a regular file (a symlink is never a pointer: ADR 0071)."""
+    if not (entry.name.endswith(".path") and len(entry.name) > 5):
+        return False
+    try:
+        return stat.S_ISREG(entry.lstat().st_mode)
+    except OSError:
+        return False
+
+
+def _safe_resolve(path) -> Path:
+    try:
+        return Path(path).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return Path(os.path.abspath(str(path).replace("\0", "?")))
+
+
+def pointer_text_problem(target) -> str | None:
+    """Why `target` cannot be written to a `.path` file and read back unchanged, else None."""
+    text = str(target)
+    if not os.path.isabs(text):
+        return f"{text!r} is not an absolute path"
+    if text != text.strip() or any(c in text for c in "\r\n\0") or len(text.splitlines()) != 1:
+        return f"{text!r} has leading or trailing blanks, a line break or a NUL, so it cannot be stored in a .path file"
+    return None
+
+
 def _read_pointer(entry):
     """(dir, problem) of a `<entry>.path` file: one line, `~` or an absolute path."""
     try:
@@ -96,7 +124,12 @@ def _read_pointer(entry):
     if len(lines) != 1 or not lines[0].strip():
         return entry, f"workspace entry {entry.name!r}: {entry} must hold exactly one line, the workspace dir"
     text = lines[0].strip()
-    target = Path(text).expanduser() if text.startswith("~") else Path(text)
+    if "\0" in text:
+        return entry, f"workspace entry {entry.name!r}: {text!r} in {entry} holds a NUL"
+    try:
+        target = Path(text).expanduser() if text.startswith("~") else Path(text)
+    except (RuntimeError, ValueError) as err:
+        return entry, f"workspace entry {entry.name!r}: cannot expand {text!r} in {entry}: {err}"
     if not target.is_absolute():
         return entry, f"workspace entry {entry.name!r}: {text!r} in {entry} is not an absolute path"
     return target, None
@@ -104,6 +137,26 @@ def _read_pointer(entry):
 
 def _valid_name(name) -> bool:
     return isinstance(name, str) and bool(_NAME_RE.fullmatch(name)) and ".." not in name
+
+
+def valid_name(name) -> bool:
+    """True for a usable workspace name (the registry's rule)."""
+    return _valid_name(name)
+
+
+def declared_name(ypath):
+    """(present, value) of `name:` in the flowy.yaml `ypath`, with its YAML type (a string; None for `null`; a number,
+    ...), read as the registry reads it. ConfigError when the file cannot be read or parsed."""
+    raw = _quick_name(Path(ypath))
+    if raw is _COMPLEX:
+        raw = _snapshot(ypath)[0].get("name", _MISSING)
+    return (False, None) if raw is _MISSING else (True, raw)
+
+
+def declared_repo(ypath):
+    """(present, value) of the top-level `repo:` of flowy.yaml `ypath`; ConfigError when it cannot be read."""
+    data = _snapshot(ypath)[0]
+    return ("repo" in data, data.get("repo"))
 
 
 def _scan(root=None):
@@ -118,7 +171,7 @@ def _scan(root=None):
         listing = []
     found = []  # (entry, dir, entry name, pointer problem)
     for entry in listing:
-        if entry.name.endswith(".path") and len(entry.name) > 5 and entry.is_file():
+        if _is_pointer(entry):
             target, problem = _read_pointer(entry)
             found.append((entry, target, entry.name[:-5], problem))
         else:
@@ -127,9 +180,9 @@ def _scan(root=None):
     for entry, where, _ename, problem in found:
         try:
             st = (where / "flowy.yaml").stat()
-            sig.append((entry.name, str(where.resolve()), problem, st.st_mtime_ns, st.st_size))
-        except OSError:
-            sig.append((entry.name, str(where.resolve()), problem, None, None))
+            sig.append((entry.name, str(_safe_resolve(where)), problem, st.st_mtime_ns, st.st_size))
+        except (OSError, ValueError):
+            sig.append((entry.name, str(_safe_resolve(where)), problem, None, None))
         if where is not entry:
             try:
                 sig.append(entry.read_text(encoding="utf-8"))
@@ -141,12 +194,16 @@ def _scan(root=None):
     entries = []
     for entry, where, ename, problem in found:
         ypath = where / "flowy.yaml"
-        real = where.resolve()
+        real = _safe_resolve(where)
         pointer = where is not entry
         if problem is not None:
             entries.append([entry, real, None, problem, where, ename])
             continue
-        if not ypath.is_file():
+        try:
+            is_yaml = ypath.is_file()
+        except (OSError, ValueError):
+            is_yaml = False
+        if not is_yaml:
             if entry.is_symlink() or pointer:
                 entries.append([entry, real, None, f"workspace entry {entry.name!r}: target {real} is missing or has no flowy.yaml",
                                 where, ename])
@@ -351,25 +408,57 @@ def pointer_path(name: str, root=None) -> Path:
     return (Path(root) if root is not None else WSROOT) / (name + ".path")
 
 
+@contextlib.contextmanager
+def registry_lock(root=None):
+    """Hold the registry's writer lock: checks and publication of a new entry happen under it."""
+    base = Path(root) if root is not None else WSROOT
+    base.mkdir(parents=True, exist_ok=True)
+    with open(base / ".registry.lock", "a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def write_pointer(name: str, target, root=None) -> Path:
-    """Write the `.path` entry of `name` atomically (the one writer: `flowy workspace add --path`)."""
+    """Write the `.path` entry of `name` atomically and never over an existing entry (the one writer:
+    `flowy workspace add --path`; call it under registry_lock together with the checks)."""
+    problem = pointer_text_problem(target)
+    if problem:
+        raise ConfigError(problem)
     pointer = pointer_path(name, root)
     pointer.parent.mkdir(parents=True, exist_ok=True)
     tmp = pointer.with_name(f".{pointer.name}.tmp{os.getpid()}")
     tmp.write_text(f"{target}\n", encoding="utf-8")
-    os.replace(tmp, pointer)
+    try:
+        os.link(tmp, pointer)  # fails when the entry exists: never clobbers
+    except FileExistsError:
+        raise ConfigError(f"{pointer} exists") from None
+    finally:
+        tmp.unlink()
     return pointer
 
 
 def worktree_parent(ws_dir, root=None) -> Path:
     """The `.worktrees` folder of workspace dir `ws_dir`: `workspaces/.worktrees` for a workspace registered by a
     `.path` entry, else next to the dir (a symlinked workspace: next to its target)."""
-    real = Path(ws_dir).resolve()
+    real = _safe_resolve(ws_dir)
     base = Path(root) if root is not None else WSROOT
     for entry, target, _name, _message, _dir, _ename in _scan(root)[2]:
-        if target == real and entry.name.endswith(".path") and entry.is_file():
+        if target == real and _is_pointer(entry):
             return base / ".worktrees"
     return Path(ws_dir).parent / ".worktrees"
+
+
+def worktree_parents(ws_dir, root=None) -> list:
+    """[current parent, ...older ones]: a workspace moved from a symlink to a `.path` entry keeps the worktrees
+    that already sit next to its target."""
+    parents = [worktree_parent(ws_dir, root)]
+    legacy = _safe_resolve(ws_dir).parent / ".worktrees"
+    if legacy not in [p.resolve() for p in parents]:
+        parents.append(legacy)
+    return parents
 
 
 def registry_main(argv) -> int:

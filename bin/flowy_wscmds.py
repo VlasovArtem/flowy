@@ -183,7 +183,7 @@ def check(workspace_yaml, repo, linked_repos, base):
             if real not in checkouts:
                 checkouts.append(real)
     worktrees = [_real(os.path.join(os.path.dirname(c), ".worktrees")) for c in checkouts]
-    worktrees.append(_real(flowy_config.worktree_parent(pathlib.Path(workspace_yaml).resolve().parent)))
+    worktrees.extend(_real(q) for q in flowy_config.worktree_parents(pathlib.Path(workspace_yaml).resolve().parent))
     git = _Git(repo, base)
 
     findings = []
