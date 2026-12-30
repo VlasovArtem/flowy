@@ -108,6 +108,19 @@ class QueueTest(TickScreenCase):
                          ("warning", "nothing started: the task was already running"))
         t = Tick(self, attempt=2)  # started by the pass: above what the request saw
         self.assertEqual(self.open_pass(t, effect="closed", seen=1), ("information", ""))
+        for closed, severity, attempt, seen in (
+                ("already running (step red)", "warning", 0, 0),
+                ("its agent had died: step red runs again", "information", 0, 0),
+                ("the task stopped after this request: start it again", "warning", 1, None)):
+            with self.subTest(closed):
+                t = Tick(self, attempt=attempt)
+                request = t.request(status="open", seen=seen or 0)
+                if seen is None:  # the coordinator stores no `seen`
+                    del request["payload"]["seen"]
+                request["closed"] = closed
+                t.requests, t.effect = [request], "closed"
+                t.save()
+                self.assertEqual(t.tick(payload={"task": 2}), (severity, closed))
 
     def test_board_pass_at_work(self):
         t = Tick(self)
