@@ -154,8 +154,13 @@ launch=$dir/launch-${name//[^A-Za-z0-9._-]/_}.sh
   print -r -- "cd ${(q)repo}"
   print -r -- "export FLOWY_TASK_DIR=${(q)task} FLOWY_STEP=${(q)step} FLOWY_SPAWN=${(q)spawn_id} FLOWY_AGENT_SESSION=1"
   [[ -z ${FLOWY_AGENT:-} ]] || print -r -- "export FLOWY_AGENT=${(q)FLOWY_AGENT}"
-  local planner_agent=${FLOWY_PLANNER_AGENT:-${FLOWY_ORCHESTRATOR_AGENT:-}}
-  [[ -z $planner_agent ]] || print -r -- "export FLOWY_PLANNER_AGENT=${(q)planner_agent} FLOWY_ORCHESTRATOR_AGENT=${(q)planner_agent}"
+  local planner_agent
+  if (( ${+FLOWY_PLANNER_AGENT} )); then planner_agent=$FLOWY_PLANNER_AGENT; else planner_agent=${FLOWY_ORCHESTRATOR_AGENT:-}; fi
+  if [[ -n $planner_agent ]]; then
+    print -r -- "export FLOWY_PLANNER_AGENT=${(q)planner_agent} FLOWY_ORCHESTRATOR_AGENT=${(q)planner_agent}"
+  else
+    print -r -- "unset FLOWY_PLANNER_AGENT FLOWY_ORCHESTRATOR_AGENT"
+  fi
   if (( ! headless )); then
     # Keep the lifecycle outside the provider sandbox, including adapters using exec.
     print -r -- "${(q)FL}/bin/flowy-status active"

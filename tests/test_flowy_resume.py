@@ -49,6 +49,9 @@ elif os.environ.get("FLOWY_TEST_PLAN_STATUS"):
         (feature / "tasks/1").mkdir(parents=True)
         (feature / "tasks/1/0_plan.md").write_text("# Task\n")
         (feature / "state.md").write_text("Phase: approved\n\n## Next\nrun task 1\n")
+        if os.environ.get("FLOWY_TEST_TWO_TASKS"):
+            (feature / "state.json").write_text(json.dumps(
+                {"stage": "decomposition", "tasks": {"1": {"stage": "todo"}, "2": {"stage": "todo"}}}))
 if not probe and os.environ.get("FLOWY_TEST_EXIT"):
     sys.exit(int(os.environ["FLOWY_TEST_EXIT"]))
 """
@@ -564,6 +567,20 @@ class ResumeAgentFlagsTest(ResumeBase):
         self.assertEqual(handoff["phase"], "execution")
         self.assertEqual(handoff["previous_resume"]["alias"], "claude")
         self.assertEqual(handoff["resuming_agent"]["alias"], "claude")
+
+    def test_claude_planner_with_partial_task_plans_does_not_hand_over(self):
+        self.env["FLOWY_TEST_CLAUDE_OK"] = "1"
+        self.env["FLOWY_TEST_PLAN_STATUS"] = "approved"
+        self.env["FLOWY_TEST_TWO_TASKS"] = "1"
+        self.with_roles()
+        feature = self.workspace / "features" / "APP-55_partial"
+        feature.mkdir()
+        (feature / "state.md").write_text("Phase: plan\n\n## Next\nfinish the plan\n")
+        result = self.flowy("resume", feature.name, "--agent=claude")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([event["probe"] for event in self.agent_events()], [True, False])
+        handoff = json.loads((feature / ".run/resume-handoff.json").read_text())
+        self.assertEqual(handoff["phase"], "planning")
 
     def test_planner_agent_flag_and_old_alias(self):
         self.with_roles()

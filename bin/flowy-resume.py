@@ -84,6 +84,10 @@ def ready_for_execution(feature, text, state):
     plan = feature / "1_plan.md"
     if not plan.is_file() or not any(feature.glob("tasks/*/0_plan.md")):
         return False
+    open_tasks = [str(key) for key, task in (state.get("tasks") or {}).items()
+                  if (task or {}).get("stage") in (None, "todo")]
+    if any(not (feature / "tasks" / key / "0_plan.md").is_file() for key in open_tasks):
+        return False
     header = plan.read_text().split("---", 2)
     return len(header) == 3 and not header[0].strip() and bool(
         re.search(r"^status:[ \t]*approved[ \t]*$", header[1], re.MULTILINE))
