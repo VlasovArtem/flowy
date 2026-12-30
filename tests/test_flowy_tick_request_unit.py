@@ -253,8 +253,8 @@ class TickRequestTest(unittest.TestCase):
         with self.subTest("a broken task does not stop the next pick"):
             tasks = {"1": task_state(1), "2": task_state(2)}
             failed, again, log, refused, begin_flow, pass_over, _ = self.picks(
-                [{"task": 1}, {"task": 2}], tasks=tasks, begin=[RuntimeError("boom"), None])
-            self.assertEqual(failed, {"1"})
+                [{"task": 1}, {"task": 2}], tasks=tasks, begin=[RuntimeError("boom"), None], refuse=[ok])
+            self.assertEqual((failed, again, refused), (set(), 1, [("claim-refuse", "1", "boom")]))
             self.assertEqual([c.args[1] for c in begin_flow.call_args_list], ["1", "2"])
             self.assertEqual([c.args[2] for c in pass_over.call_args_list], ["2"])
         with self.subTest("an unreadable pick is logged and skipped"):
@@ -270,7 +270,7 @@ class TickRequestTest(unittest.TestCase):
     def test_a_failed_claim_next_is_logged_and_picks_nothing(self):
         tick = self.tick
         cases = (
-            ("lock busy", subprocess.CompletedProcess([], 2, "", "lock busy\n"), "claim-next: lock busy", False),
+            ("lock busy", subprocess.CompletedProcess([], 2, "", "lock busy\n"), "claim-next: lock busy", True),
             ("config refusal", subprocess.CompletedProcess([], 1, "", "bad engine\n"), "claim-next: bad engine", True),
             ("not json", subprocess.CompletedProcess([], 0, "{", ""), "claim-next: unreadable answer", False),
             ("not a list", subprocess.CompletedProcess([], 0, "{}", ""), "claim-next: unreadable answer", False),

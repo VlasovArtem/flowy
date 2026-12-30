@@ -5,6 +5,7 @@ writes there is data: it is checked, never run."""
 import contextlib, fcntl, functools, json, math, os, pathlib, re, shlex, signal, stat, subprocess, sys, time
 
 import flowy_events
+import flowy_flow
 
 MAX_RESULT = 16384
 
@@ -273,6 +274,45 @@ def alive(task_dir):
     """The id of the first action of the task with a live launcher or process, else None."""
     return next((folder.name for folder in action_folders(task_dir)
                  if launcher_alive(folder) or group_state(folder) != "gone"), None)
+
+
+def _valid_result(task_dir, entry, value, attempt, parse_pr, github_repo):
+    """True when `value` would be accepted for the open action `entry`: an allowed type for its kind and an event
+    that passes the schema, as recovery judges it. Takes no lock."""
+    kind = entry.get("kind") if isinstance(entry, dict) else None
+    if value["type"] not in flowy_flow.RESULTS.get(kind, ()):
+        return False
+    n, action = task_dir.name, entry["id"]
+    event = {"v": "1.1", "id": flowy_events.action_event_id(n, attempt, action), "feature": task_dir.parent.parent.name,
+             "task": n, "attempt": attempt, "type": value["type"], "producer": {"role": "launcher", "session": "check"},
+             "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "action": action, "data": value["data"]}
+    try:
+        flowy_events.validate_action(event, event["feature"], parse_pr, github_repo)
+    except (flowy_events.EventError, ValueError, RecursionError, OSError):
+        return False
+    return True
+
+
+def dead_actions(task_dir, actions, attempt=0, parse_pr=None, github_repo=None):
+    """The ids of `actions` when every one has a dead agent (claimed, launcher and process group gone, no result
+    that recovery would accept), else []. The caller holds the state lock; nothing is signalled."""
+    entries = [a if isinstance(a, dict) else {"id": a} for a in actions or []]
+    ids = [a.get("id") for a in entries]
+    if not ids or not all(isinstance(a, str) and a for a in ids):
+        return []
+    for entry in entries:
+        folder = task_dir / ".run" / "actions" / entry["id"]
+        if not (folder / "claim.json").is_file() or launcher_alive(folder) or group_state(folder) != "gone":
+            return []
+        for name in ("accepted.json", "result.json"):
+            value = parse_result(read_small(folder / name))[0]
+            if value is not None and _valid_result(task_dir, entry, value, attempt, parse_pr or _no_pr, github_repo):
+                return []
+    return ids
+
+
+def _no_pr(pr, github_repo):
+    raise ValueError(pr)
 
 
 # the agterm session that hosts the wrapper of an action

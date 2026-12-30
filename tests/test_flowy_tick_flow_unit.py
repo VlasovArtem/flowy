@@ -382,6 +382,31 @@ class TickFlowTest(unittest.TestCase):
         self.assertIn("without claiming", event["data"]["text"])
         self.assertEqual(self.w.flow()["step"], "blocked")
 
+    def test_runner_that_cannot_start_blocks_the_flow(self):
+        def no_fork(argv):
+            raise OSError("no fork")
+
+        self.w.popen = no_fork
+        self.w.call()  # the failure is recorded: the exit status is not what this test is about
+        self.assertEqual(self.w.flow()["step"], "blocked", self.w.task_state())
+        (event,) = self.w.events("blocked")
+        self.assertIn("no fork", event["data"]["text"])
+
+    def test_decider_that_cannot_start_keeps_the_error_in_the_note(self):
+        self.w.set_task(runner="tick")
+        self.w.behave(tests=[("question", {"k": 1, "text": "which one?"}), None])
+        real = self.w.popen
+
+        def no_fork_for_decider(argv):
+            if any(a["kind"] == "decider" for a in self.w.flow().get("open", [])):
+                raise OSError("no fork for the decider")
+            return real(argv)
+
+        self.w.popen = no_fork_for_decider
+        self.w.tick()
+        self.assertEqual(self.w.flow()["step"], "failed", self.w.task_state())
+        self.assertIn("no fork for the decider", self.w.task_state()["note"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -128,10 +128,15 @@ def state(fdir, *args, env=None):
         time.sleep(delay)
 
 
+LAUNCH_ERROR = "cannot start the action runner: "
+
+
 def record_failure(fdir, n, attempt, action, problem):
     """The action cannot be started: record the event that stops the flow. True when it was recorded."""
     if action["kind"] == "decider":  # accepts no `blocked`: one retry, then `failed`
         type_, data = "agent-exited", {"code": -1}
+        if isinstance(problem, OSError):  # the cause reaches the task note (AC-6)
+            data["rejected"] = one_line(f"{LAUNCH_ERROR}{problem}")
     else:
         type_, data = "blocked", {"text": one_line(problem) or "cannot start the action", "cause": "metadata"}
     event = {"v": "1.1", "id": flowy_events.action_event_id(n, attempt, action["id"]), "feature": fdir.name,
@@ -254,10 +259,13 @@ def launch(fdir, n):
             prepare_spec(fdir, n, action, flow)
         except Exception as exc:  # whatever the builder raises, the flow must not stay open
             return record_failure(fdir, n, task.get("attempt", 0), action, exc)
-        with open(fdir / "tasks" / n / ".run" / "tick.log", "ab") as log:
-            child = subprocess.Popen(
-                [sys.executable, "-I", str(BIN / "flowy-tick"), fdir.name, "--run", n, action["id"]],
-                stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd=fdir, start_new_session=True)
+        try:
+            with open(fdir / "tasks" / n / ".run" / "tick.log", "ab") as log:
+                child = subprocess.Popen(
+                    [sys.executable, "-I", str(BIN / "flowy-tick"), fdir.name, "--run", n, action["id"]],
+                    stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd=fdir, start_new_session=True)
+        except OSError as exc:  # the runner cannot start: the flow must not stay open
+            return record_failure(fdir, n, task.get("attempt", 0), action, exc)
         CHILDREN.append(child)
         write_atomic(marker, json.dumps(
             {"pid": child.pid, "started": start_time(child.pid), "launches": launches + 1}))
@@ -513,7 +521,7 @@ def sync_feature(fdir, timeout=SYNC_TIMEOUT):
 
 
 CLAIM_ERRORS = []  # the failures of `claim-next` in this process, for `--task`
-CONFIG_FAILURES = []  # refusals (exit 1) of `claim-next` and `needs-plan`, e.g. an invalid engine: the pass fails
+CONFIG_FAILURES = []  # failures of `claim-next` (exit 1 refusals, exit 2 lock busy) and `needs-plan`, e.g. an invalid engine: the pass fails
 
 
 def claim_next(fdir):
@@ -523,8 +531,7 @@ def claim_next(fdir):
     if r.returncode:
         feature_log(fdir, f"claim-next: {one_line(r.stderr) or f'exit {r.returncode}'}")
         CLAIM_ERRORS.append(one_line(r.stderr) or f"claim-next: exit {r.returncode}")
-        if r.returncode == 1:
-            CONFIG_FAILURES.append(CLAIM_ERRORS[-1])
+        CONFIG_FAILURES.append(CLAIM_ERRORS[-1])  # exit 2 `lock busy` too: the request stays open, the pass fails
         return []
     try:
         picks = json.loads(r.stdout)
@@ -702,7 +709,10 @@ def start_picks(fdir, again, failed):
             continue
         except Exception as exc:  # one broken task must not stop the others
             print(f"flowy-tick: task {n}: {exc}", file=sys.stderr)
-            failed.add(n)
+            if state(fdir, "claim-refuse", n, str(exc)).returncode:  # no claim left: the flow had started
+                failed.add(n)
+            else:
+                again.touch()
             continue
         current = read_state(fdir)
         pass_over(fdir, current, n, current["tasks"][n], again, failed)
@@ -908,6 +918,12 @@ def start_task(fdir, n):
         raise TickError(f"task {n}: request {rid} is queued: {queued_reason(fdir, n)}")
     note = task.get("note") or ""
     grew = (task.get("attempt") or 0) > before
+    closed = request.get("closed")
+    if closed:  # the stored outcome holds even when another start (an automatic pick) grew the attempt
+        if closed.startswith("its agent had died"):
+            print(f"task {n}: {closed}")
+            return status
+        raise TickError(f"task {n}: request {rid} was closed: {closed}")
     if not grew and note.startswith("start refused: "):
         raise TickError(f"task {n}: {note}")
     if not grew and not flowy_events.active_flow(task):
@@ -917,6 +933,9 @@ def start_task(fdir, n):
 
 def queued_reason(fdir, n):
     """Why the open request of task n waits: the scheduling rule that holds it back (as `check_start`), else "waiting"."""
+    waiting = (open_request(read_state(fdir), n) or {}).get("waiting")
+    if waiting:
+        return waiting
     try:
         check_start(fdir, n, schedule_inputs(fdir))
     except TickError as exc:

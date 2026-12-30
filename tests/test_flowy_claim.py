@@ -264,7 +264,7 @@ class ClaimTest(unittest.TestCase):
             self.assertEqual([p["task"] for p in json.loads(out)], [1])  # the second prints the open claim
 
     def test_start_closes_request_in_one_write(self):
-        reqs = [{"id": "r1", "kind": "start-task", "payload": {"task": 1}, "status": "open"},
+        reqs = [{"id": "r1", "kind": "start-task", "payload": {"task": 1}, "status": "open", "waiting": "queued"},
                 {"id": "r2", "kind": "start-task", "payload": {"task": 1}, "status": "open"},
                 {"id": "r3", "kind": "add-task", "payload": {"title": "t", "what": "w", "depends_on": []},
                  "status": "open"},
@@ -279,6 +279,101 @@ class ClaimTest(unittest.TestCase):
         self.assertEqual({r["id"]: r["status"] for r in st["requests"]},
                          {"r1": "done", "r2": "done", "r3": "open", "r4": "open"})
         self.assertEqual(st["tasks"]["1"]["run"]["attempt"], 1)  # sync and the next pass still read it
+        by_id = {r["id"]: r for r in st["requests"]}
+        self.assertNotIn("closed", by_id["r1"])
+        self.assertNotIn("waiting", by_id["r1"])
+        self.assertEqual(by_id["r2"]["closed"], "another start of the task is under way")
+        self.assertNotIn("waiting", by_id["r2"])
+
+    def test_request_sees_dead_agent(self):
+        def flow(*ids, step="red"):
+            return {"attempt": 1, "step": step, "open": [{"id": i, "kind": "implement"} for i in ids], "count": 0}
+
+        def folder(n, action):
+            path = flowy_actions.action_dir(self.dir, str(n), action)
+            path.mkdir(parents=True)
+            (path / "claim.json").write_text(json.dumps({"task": str(n), "attempt": 1, "action": action}))
+            return path
+
+        def tick(**kw):
+            return {"stage": "implementation", "runner": "tick", "attempt": 1, **kw}
+
+        self.put(tasks={str(n): tick(flow=flow("a")) for n in range(2, 9)} | {"9": tick(flow=flow("a", "b")),
+                                                                              "10": tick(flow=flow(step="blocked"))})
+        folder(2, "a")  # claim.json only
+        folder(3, "a").joinpath("proc.json").write_text(
+            json.dumps({"pid": 4242, "boot": "not-our-boot", "started": "x"}))
+        folder(4, "a").joinpath("result.json").write_text(json.dumps({"type": "implemented", "data": {}}))
+        folder(5, "a").joinpath("result.json").write_text('{"type": "done", "da')  # partial
+        held = folder(6, "a")  # a launcher holds the claim: the test
+        folder(8, "a")  # no claim.json below
+        (self.dir / "tasks" / "8" / ".run" / "actions" / "a" / "claim.json").unlink()
+        folder(9, "a")  # dead
+        folder(9, "b")
+        (self.dir / "tasks" / "9" / ".run" / "actions" / "b" / "result.json").write_text(
+            json.dumps({"type": "implemented", "data": {}}))  # one valid result: not all open actions are dead
+        with open(held / "claim.json") as hold:
+            fcntl.flock(hold, fcntl.LOCK_EX)
+            self.request("start-task", {"task": 6})
+            fcntl.flock(hold, fcntl.LOCK_UN)
+        for n in (2, 3, 4, 5, 8, 9, 10):
+            self.request("start-task", {"task": n})
+        seen = {r["payload"]["task"]: r["payload"]["seen"] for r in self.state()["requests"]}
+        self.assertEqual(seen[2].get("dead"), ["a"])
+        self.assertEqual(seen[3].get("dead"), ["a"])
+        self.assertEqual(seen[5].get("dead"), ["a"])
+        for n in (4, 6, 8, 9, 10):
+            self.assertNotIn("dead", seen[n], n)
+        self.assertEqual(seen[2]["attempt"], 1)
+
+    def test_request_sees_dead_agent_whose_result_would_be_refused(self):
+        def tick(**kw):
+            return {"stage": "implementation", "runner": "tick", "attempt": 1, **kw}
+
+        flow = {"attempt": 1, "step": "implement", "count": 0, "open": [{"id": "a", "kind": "implement"}]}
+        results = {2: {"type": "review-done", "data": {}},  # not a result of an implement action
+                   3: {"type": "implemented", "data": {}}}  # one that recovery records
+        self.put(tasks={str(n): tick(flow=flow) for n in results})
+        for n, value in results.items():
+            path = flowy_actions.action_dir(self.dir, str(n), "a")
+            path.mkdir(parents=True)
+            (path / "claim.json").write_text(json.dumps({"task": str(n), "attempt": 1, "action": "a"}))
+            (path / "result.json").write_text(json.dumps(value))
+            self.request("start-task", {"task": n})
+        seen = {r["payload"]["task"]: r["payload"]["seen"] for r in self.state()["requests"]}
+        self.assertEqual(seen[2].get("dead"), ["a"])
+        self.assertNotIn("dead", seen[3])
+
+    def test_waiting_and_closed_reasons_are_stored(self):
+        run = {"attempt": 1, "step": "run", "open": [], "count": 0}
+        self.put(tasks={"1": {"stage": "implementation", "runner": "tick", "attempt": 1, "flow": run},
+                        "2": todo(), "3": todo()}, requests=[
+            {"id": "r1", "kind": "start-task", "payload": {"task": 1}, "status": "open"},
+            {"id": "r2", "kind": "start-task", "payload": {"task": 2}, "status": "open"},
+            {"id": "r3", "kind": "start-task", "payload": {"task": 3}, "status": "open"}])
+        self.assertEqual(json.loads(self.fast("claim-next", cap=1)), [])
+        reqs = {r["id"]: r for r in self.state()["requests"]}
+        self.assertEqual((reqs["r1"]["status"], reqs["r1"].get("closed")), ("done", "already running (step run)"))
+        self.assertNotIn("waiting", reqs["r1"])
+        self.assertEqual(reqs["r2"]["waiting"], "queued: 1 of 1 running")
+        self.assertEqual(reqs["r3"]["waiting"], "queued: 1 of 1 running")
+        before = self.raw()
+        code, out, err, writes = self.inproc("claim-next", cap=1)
+        self.assertEqual((code, writes), (0, 0), err)
+        self.assertEqual(self.raw(), before)
+        tasks = self.state()["tasks"]
+        tasks["1"]["stage"] = "merged"
+        self.put(tasks=tasks)
+        picks = json.loads(self.fast("claim-next", cap=1))
+        self.assertEqual([(p["task"], p["request"]) for p in picks], [(2, "r2")])
+        reqs = {r["id"]: r for r in self.state()["requests"]}
+        self.assertNotIn("waiting", reqs["r2"])  # claimed
+        self.assertEqual(reqs["r3"]["waiting"], "queued: 1 of 1 running")
+        self.ok("flow-start", "2", "--config", json.dumps(CONFIG))
+        self.ok("request-done", "r3")
+        for r in self.state()["requests"]:
+            self.assertNotIn("waiting", r, r)
+            self.assertEqual(r["status"], "done")
 
     def test_open_claim_keeps_its_request(self):
         self.put(tasks={"1": todo()}, requests=[

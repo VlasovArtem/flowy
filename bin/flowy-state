@@ -1078,11 +1078,18 @@ def flow_pr_round(fdir, st, args):
 
 
 def close_task_requests(st, n):
-    """A start or a continue answers every open start and retry request of the task, in the same write."""
+    """A start or a continue answers every open start and retry request of the task, in the same write.
+
+    The request of the task's claim for this attempt is the one that started it; the others are closed with the
+    reason (none gets one without such a claim)."""
+    task = (st.get("tasks") or {}).get(str(n)) or {}
+    run = task.get("run") if isinstance(task.get("run"), dict) else {}
+    winner = run.get("request") if run.get("attempt") == task.get("attempt") else None
+    reason = "another start of the task is under way" if run.get("attempt") == task.get("attempt") else None
     for r in st.get("requests") or []:
         if (r.get("status") == "open" and r.get("kind") in flowy_schedule.REQUEST_KINDS
                 and str((r.get("payload") or {}).get("task")) == str(n)):
-            r["status"] = "done"
+            flowy_schedule.end_request(r, closed=None if r.get("id") == winner else reason)
 
 
 def planner_running(fdir, st, live):
@@ -1112,9 +1119,16 @@ def write_planner_marker(fdir, rid, addr):
         sys.exit(1)
 
 
-def request_seen(task):
-    """What a start or retry request saw under the lock: {attempt, stopped} (ADR 0040)."""
-    return {"attempt": task.get("attempt") or 0, "stopped": flowy_schedule.stopped(task)}
+def request_seen(task, task_dir, github_repo=None):
+    """What a start or retry request saw under the lock: {attempt, stopped, dead?} (ADR 0040, 0064).
+
+    `dead` lists the open actions of the active flow when every one has a dead agent; the caller holds the lock."""
+    seen = {"attempt": task.get("attempt") or 0, "stopped": flowy_schedule.stopped(task)}
+    dead = flowy_actions.dead_actions(task_dir, (flowy_events.active_flow(task) or {}).get("open"),
+                                      task.get("attempt") or 0, parse_pr, github_repo)
+    if dead:
+        seen["dead"] = dead
+    return seen
 
 
 def read_cost(fdir):
@@ -1169,7 +1183,7 @@ def claim_inputs(fdir, path):
 
 def dry_run_output(result, needs=()):
     """`claim-next --dry-run`: the three lists of AC-22; a pass has work when one of them is not empty."""
-    requests = ([{"request": rid, "do": "close"} for rid in result["close"]]
+    requests = ([{"request": c["request"], "do": "close"} for c in result["close"]]
                 + [{"request": r["request"], "do": "refuse"} for r in result["refuse"]])
     return json.dumps({"picks": result["picks"], "requests": requests, "needs": [n["id"] for n in needs]})
 
@@ -1181,6 +1195,9 @@ def apply_claims(st, result, runner):
     stamp = now()
     changed = False
     for pick in result["picks"]:
+        request = requests.get(pick["request"])
+        if request is not None and request.pop("waiting", None) is not None:
+            changed = True
         task = tasks[str(pick["task"])]
         if flowy_schedule.open_claim(task, runner):
             continue  # claimed already: its request stays open until the start
@@ -1189,16 +1206,21 @@ def apply_claims(st, result, runner):
         task["updated"] = stamp
         st["stage"] = "in-progress"
         changed = True
-    for rid in result["close"]:
-        requests[rid]["status"] = "done"
+    for item in result["close"]:
+        flowy_schedule.end_request(requests[item["request"]], closed=item["reason"])
         changed = True
     for item in result["refuse"]:
         request = requests[item["request"]]
-        request.update(status="done", reason=item["reason"])
+        flowy_schedule.end_request(request, reason=item["reason"])
         if not item["keep_note"]:
             task = tasks[str(item["task"])]
             task.update(note=f"start refused: {item['reason']}", updated=stamp)
         changed = True
+    for rid, why in result["waiting"].items():
+        request = requests.get(rid)
+        if request is not None and request.get("status") == "open" and request.get("waiting") != why:
+            request["waiting"] = why
+            changed = True
     return changed
 
 
@@ -1213,7 +1235,7 @@ def refuse_claim(st, n, reason, runner):
     task.update(note=f"start refused: {reason}", updated=now())
     for r in st.get("requests") or []:
         if r.get("id") == claim.get("request") and r.get("status") == "open":
-            r.update(status="done", reason=reason)
+            flowy_schedule.end_request(r, reason=reason)
 
 
 def open_task(st, n):
@@ -2913,7 +2935,8 @@ def main():
                             and (r.get("payload") or {}).get("task") == payload["task"]):
                         die(f"start already requested ({r['id']})")
             if args[0] in flowy_schedule.REQUEST_KINDS:  # what it saw now, whatever the caller sent
-                payload["seen"] = request_seen(st["tasks"][str(payload["task"])])
+                payload["seen"] = request_seen(st["tasks"][str(payload["task"])],
+                                               fdir / "tasks" / str(payload["task"]), st.get("github_repo"))
             out = f"r{len(requests) + 1}"
             requests.append({"id": out, "kind": args[0], "payload": payload, "status": "open", "since": now()})
             if planner:
@@ -2925,7 +2948,7 @@ def main():
             if req is None:
                 print(f"no request {args[0]}", file=sys.stderr)
                 sys.exit(1)
-            req["status"] = "done"
+            flowy_schedule.end_request(req)
         else:
             die(f"unknown command {cmd}")
         if PREVIEW:

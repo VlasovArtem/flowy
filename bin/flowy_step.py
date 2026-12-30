@@ -533,7 +533,7 @@ def _op_request_done(run, data):
     request = next((r for r in run.state.get("requests") or [] if r.get("id") == rid), None)
     if request is None:
         return run.outcome(False, f"no request {rid}")
-    request["status"] = "done"
+    flowy_schedule.end_request(request)
 
 
 def _op_release(run, data):
@@ -873,10 +873,10 @@ def _schedule(run):
     order = sorted(int(k) for k in tasks if flowy_schedule.canonical(k))
     auto = flowy_schedule.budget_stop(_budget(state), _cost(state)) is None
     plan = flowy_schedule.plan(view, order, _deps(tasks), "tick", _cap(state), [], auto)
-    for rid in plan["close"]:
-        _request(run, rid)["status"] = "done"
+    for item in plan["close"]:
+        flowy_schedule.end_request(_request(run, item["request"]), closed=item["reason"])
     for refused in plan["refuse"]:
-        _request(run, refused["request"]).update(status="done", refused=refused["reason"])
+        flowy_schedule.end_request(_request(run, refused["request"]), refused=refused["reason"])
     for rid, why in plan["waiting"].items():
         _request(run, rid)["waiting"] = why
     unapproved = _approval_refusal(state)
@@ -884,7 +884,7 @@ def _schedule(run):
         n, rid = str(pick["task"]), pick["request"]
         if unapproved:  # no run starts before the plan approval is recorded (as `flowy-state`)
             if rid:
-                _request(run, rid).update(status="done", refused=unapproved)
+                flowy_schedule.end_request(_request(run, rid), refused=unapproved)
             continue
 
         def start(n=n, rid=rid, mode=pick["mode"]):
@@ -892,11 +892,10 @@ def _schedule(run):
             payload = _request(run, rid)["payload"] if rid else {}
             (_start if mode == "start" else _retry_pick)(run, n, task, payload)
             if rid:
-                _request(run, rid).update(status="done")
-                _request(run, rid).pop("waiting", None)
+                flowy_schedule.end_request(_request(run, rid))
         _guarded(run, n, start)
         if rid and _request(run, rid)["status"] != "done":  # the start failed: do not try again
-            _request(run, rid).update(status="done", refused=run.task(n).get("note"))
+            flowy_schedule.end_request(_request(run, rid), refused=run.task(n).get("note"))
 
 
 def _approval_refusal(state):
