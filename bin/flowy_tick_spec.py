@@ -76,7 +76,7 @@ def _default(role, env):
     enabled = [provider for provider, profiles in accounts.items() if profiles]
     roles = {role: flowy_agents.default_roles(enabled_providers=enabled)[role]}
     roles, _ = flowy_agents.override_roles(
-        roles, env.get("FLOWY_AGENT"), env.get("FLOWY_ORCHESTRATOR_AGENT"), accounts)
+        roles, env.get("FLOWY_AGENT"), flowy_agents.planner_selector(env), accounts)
     return roles[role]
 
 

@@ -389,7 +389,7 @@ def resolve_key(roles, dotted_key):
 
 def planner_selector(env=os.environ):
     """The planning-phase selector from the environment: FLOWY_PLANNER_AGENT, else the old FLOWY_ORCHESTRATOR_AGENT."""
-    return None  # not implemented
+    return env.get("FLOWY_PLANNER_AGENT") or env.get("FLOWY_ORCHESTRATOR_AGENT") or None
 
 
 def override_roles(roles, selector, orch_selector, accounts):
