@@ -241,7 +241,8 @@ class FlowyGlobalAgentsTest(unittest.TestCase):
 
                 out.truncate(0)
                 out.seek(0)
-                setup.cmd_doctor(types.SimpleNamespace())
+                with patch.object(setup, "cookbook_lines", return_value=[]):
+                    setup.cmd_doctor(types.SimpleNamespace())
                 lines = [x for x in out.getvalue().splitlines() if "agents linked" in x]
                 self.assertEqual(len(lines), 1, out.getvalue())
                 self.assertIn("code-reviewer.md", lines[0])
@@ -271,6 +272,7 @@ class FlowyGlobalAgentsTest(unittest.TestCase):
                 patch.object(setup.flowy_accounts, "load_accounts", return_value={"codex": ["default"]}),
                 patch.object(setup.flowy_accounts, "scan", return_value={("codex", "default"): "signed in"}),
                 patch.object(setup.flowy_picker, "run_with_spinner", side_effect=lambda _lbl, fn: fn()),
+                patch.object(setup, "cookbook_lines", return_value=[]),
                 contextlib.redirect_stdout(buf),
             ):
                 setup.cmd_doctor(types.SimpleNamespace())

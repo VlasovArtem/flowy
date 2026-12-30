@@ -1,6 +1,6 @@
 ---
 name: security-reviewer
-description: Security review of a flowy task diff with fresh context, alongside reviewer on heavy reviews (auth, SQL or API code changes). Never edits files.
+description: Security review of a flowy task diff with fresh context, alongside code-reviewer on heavy reviews (auth, SQL or API code changes). Never edits files.
 tools: Read, Grep, Glob, Bash
 model: opus
 ---

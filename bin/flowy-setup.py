@@ -927,12 +927,29 @@ def skill_links_for_providers(providers, accounts, statuses=None, workspaces=Non
     return links, todo, clash
 
 
+def stale_agent_links(providers, accounts, statuses=None):
+    """Dangling links into the engine's agents/ in the selected Claude profiles."""
+    if "claude" not in providers:
+        return []
+    profiles = list(accounts.get("claude", [])) or ["default"]
+    if statuses:
+        profiles += [p for (kind, p), st in statuses.items() if kind == "claude" and st != "CLI not installed"]
+    found = []
+    for profile in dict.fromkeys(profiles):
+        if profile == "default" or pathlib.Path(profile).is_dir():
+            found.extend(flowy_skills.dangling_agent_links(FL, HOME, profile))
+    return list(dict.fromkeys(found))
+
+
 def apply_init_plan(*, accounts, saved_accounts, agents=None, saved_agents=None,
                     skill_providers=(), statuses=None, install_hooks=True,
                     install_zsh_completion=False):
     """Apply the confirmed init plan and return human-readable result lines."""
     logs = []
     _, todo, _ = skill_links_for_providers(skill_providers, accounts, statuses)
+    for stale in stale_agent_links(skill_providers, accounts, statuses):
+        stale.unlink()
+        logs.append(f"  unlink {tilde(stale)}")
     for s, t in todo:
         if flowy_skills.create_link(s, t, replace_symlink=True):
             logs.append(f"  link {tilde(t)} -> {tilde(s)}")
@@ -1372,21 +1389,24 @@ def cmd_init(o):
         ]
 
     _, todo, clash = skill_links_for_providers(skill_providers, accounts, statuses)
+    stale = stale_agent_links(skill_providers, accounts, statuses)
     install_hooks = "claude" in skill_providers or "claude" in accounts or not accounts
     _, _, changed = claude_settings_plan(SETTINGS) if install_hooks else ({}, {}, False)
 
     print(f"- skills target agents: {', '.join(skill_providers) or 'none'}")
     print(f"- links to create: {len(todo)}" + (f" ({len(clash)} blocked by real files: " + ", ".join(map(str, clash)) + ")" if clash else ""))
+    if stale:
+        print(f"- dangling agent links to remove: {len(stale)} ({', '.join(tilde(s) for s in stale)})")
     if install_hooks:
         print(f"- {SETTINGS}: " + ("add the flowy hooks (read guard, fresh guard, cost) and the engine to additionalDirectories" if changed else "already set up"))
     rc = completion_pending()
     want_comp = False
     if rc:
         print(f"- {rc}: zsh completion for flowy is not set up (optional)")
-    if not todo and not changed and not rc and not accounts_changed and not agents_changed:
+    if not todo and not stale and not changed and not rc and not accounts_changed and not agents_changed:
         print("Nothing to do.")
         return 0
-    if (todo or changed or accounts_changed or agents_changed) and not confirm("Apply?", o.yes):
+    if (todo or stale or changed or accounts_changed or agents_changed) and not confirm("Apply?", o.yes):
         return 1
     if rc:
         want_comp = o.zsh_completion or confirm(f"Add zsh completion to {tilde(rc)}?", o.yes, default=False)
@@ -1994,6 +2014,16 @@ def cmd_doctor(o):
         check("fresh-guard hook", "flowy-fresh-guard.py" in cmds, "flowy init")
         check("stop-guard hook", "flowy-stop-guard.py" in cmds, "flowy init")
         check("skills linked", (HOME / ".claude/skills/flowy-feature").exists(), "flowy init")
+        missing = []
+        for profile in dict.fromkeys(["default"] + list(global_accounts.get("claude", []))):
+            if profile != "default" and not pathlib.Path(profile).is_dir():
+                continue
+            root = flowy_skills.claude_root(HOME, profile)
+            for source in sorted((FL / "agents").glob("*.md")):
+                if flowy_skills.needs_link(source, root / "agents" / source.name):
+                    missing.append(source.name)
+        missing = list(dict.fromkeys(missing))
+        check("agents linked", not missing, "flowy init" + (f" (not linked: {', '.join(missing)})" if missing else ""))
     else:
         for provider in global_accounts:
             profile = global_accounts[provider][0]
