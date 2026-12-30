@@ -395,9 +395,14 @@ class DocsTest(unittest.TestCase):
         asking = flat(text[text.index("**Asking the developer.**"):text.index("\n- **", text.index("**Asking the developer.**") + 5)])
         step5 = flat(text[text.index("## 5. Run the tasks"):text.index("## 6. Report")])
         for part, name in ((asking, "Asking the developer"), (step5, "step 5")):
-            for needle in ("flowy-state $F wait --any --timeout 3600",
+            for needle in ("flowy-state $F wait --any --timeout 0",
                            "FLOWY_WAIT=3600 ~/git/flowy/bin/flowy tick <feature> --wait"):
                 self.assertIn(needle, part, name)
+        self.assertNotIn("--timeout 3600", text)
+        step3 = flat(text[text.index("## 3. Plan"):text.index("## 4. Task files")])
+        self.assertIn("wait --any --timeout 0", step3[step3.index("3.5"):])
+        plan_only = flat(text[text.index("### Plan-only session"):text.index("## 6. Report")])
+        self.assertIn("wait <id> --timeout 0", plan_only)
         self.assertIn("`--poll`", asking)
         self.assertIn("all tick tasks", asking)
         self.assertIn("flowy-msg", asking)

@@ -7,15 +7,21 @@ import io
 import json
 import os
 import pathlib
+import shutil
 import tempfile
 import time
 import types
 import unittest
 from unittest import mock
 
+import sys
+
 from tests.fakes import FakeClock
 from tests.helpers import BIN
 from tests.state_inproc import run_state
+
+sys.path.insert(0, str(BIN))
+import flowy_waiters  # noqa: E402
 
 SCRIPT = str(BIN / "flowy-state")
 
@@ -85,6 +91,39 @@ class WaitTest(Base):
         r = self.ok("wait", "q1", "--timeout", "5")  # the command itself
         self.assertEqual(r.stdout, "blue\n")
 
+    def test_wait_without_limit(self):
+        self.init()
+        self.ok("need", "q1", "which?", "--reply", "board", "--poll")
+        module, clock, calls, during = load_state(), FakeClock(), [], []
+        module.time = types.SimpleNamespace(**{n: getattr(time, n) for n in dir(time) if not n.startswith("__")})
+
+        def sleep(seconds):
+            calls.append(seconds)
+            if len(calls) == 2:
+                during.extend(flowy_waiters.waiters(self.dir))
+                clock.advance(8 * 3600)
+                self.ok("answer", "q1", "blue")
+            elif len(calls) > 50:
+                raise AssertionError("the wait never saw the answer")
+            else:
+                clock.advance(seconds)
+        module.time.sleep, module.time.monotonic = sleep, clock.monotonic
+        out, code = io.StringIO(), 0
+        env = {k: v for k, v in os.environ.items() if k != "AGTERM_SESSION_ID"}
+        with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out), \
+                mock.patch.object(flowy_waiters, "ancestors", return_value=[]), \
+                mock.patch.object(flowy_waiters, "alive", return_value=True):
+            try:
+                module.wait_need(self.dir / "state.json", ["q1", "--timeout", "0"])
+            except SystemExit as e:
+                code = e.code
+        self.assertEqual((code, out.getvalue()), (0, "blue\n"))
+        self.assertGreaterEqual(clock.now, 8 * 3600)
+        self.assertEqual([w["need"] for w in during], ["q1"], "a waiter record exists during the wait")
+        self.assertEqual(flowy_waiters.waiters(self.dir), [])
+        record = json.loads((self.dir / ".run" / "waiters" / "read-q1.json").read_text())
+        self.assertEqual(record["answered"], self.need("q1")["answered"])
+
     def test_wait_reads_a_repaired_state(self):
         self.init()
         self.ok("need", "q1", "which?")
@@ -137,12 +176,16 @@ class WaitTest(Base):
     def test_wait_bad_timeout(self):
         self.init()
         self.ok("need", "q1", "which?")
-        for bad in ("0", "abc", "3601", "\u00b2", "9" * 5000):
+        for bad in ("abc", "-1", "3601", "\u00b2", "9" * 5000):
             with self.subTest(bad):
                 r = self.st("wait", "q1", "--timeout", bad)
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
                 self.assertIn("timeout", r.stderr)
                 self.assertNotIn("unknown command", r.stderr)
+        self.ok("answer", "q1", "blue")
+        r = self.st("wait", "q1", "--timeout", "0")  # 0 is valid now: no limit; an answer ends it
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("blue", r.stdout)
 
     def test_wait_terminal_task(self):
         self.init()
@@ -260,13 +303,17 @@ def ago(seconds):
     return (datetime.datetime.now() - datetime.timedelta(seconds=seconds)).isoformat(timespec="seconds")
 
 
+class StopWaiting(Exception):
+    pass
+
+
 class WaitAnyTest(Base):
     """wait --any: the answers and requests the orchestrator of a tick feature has to act on, read from state.json."""
 
     def setUp(self):
         super().setUp()
         self.module = load_state()
-        clock = FakeClock()  # a wait that times out takes no real time
+        clock = self.clock = FakeClock()  # a wait that times out takes no real time
         self.module.time = types.SimpleNamespace(**{n: getattr(time, n) for n in dir(time) if not n.startswith("__")})
         self.module.time.sleep, self.module.time.monotonic = clock.sleep, clock.monotonic
         self.init()
@@ -339,11 +386,99 @@ class WaitAnyTest(Base):
         self.ok("request-done", "r2")
         code, out, _ = self.run_any("--any", "--timeout", "1", runtime="harness")
         self.assertEqual((code, out), (124, ""))
-        for args in (("--any", "--timeout", "0"), ("--any", "q1"), ("--any", "--timeout", "3601")):
+        self.seed([self.polled("c1", "x"), self.polled("v1", "y", kind="visual-ok")])  # a task flow applies it (D8)
+        code, out, _ = self.run_any("--any", "--timeout", "1", runtime="harness")
+        self.assertEqual((code, self.ids(out)), (0, ["c1"]))
+        for args in (("--any", "q1"), ("--any", "--timeout", "3601"), ("--any", "--timeout", "-1")):
             with self.subTest(args=args):
                 r = self.st("wait", *args)
                 self.assertEqual((r.returncode, r.stdout), (2, ""), r.stderr)
-                self.assertIn("wait --any [--timeout <seconds 1-3600>]", r.stderr)
+                self.assertIn("wait --any [--timeout <seconds 0-3600, 0 = no limit>]", r.stderr)
+
+    def run_unlimited(self, env=None, stop_after=20, on_sleep=None, alive=True, ancestors=(4242,)):
+        """(code, stdout, sleeps) of wait_any --timeout 0 on the fake clock; the loop is stopped by an AssertionError."""
+        calls = []
+
+        def sleep(seconds):
+            calls.append(seconds)
+            if on_sleep:
+                on_sleep(len(calls))
+            if len(calls) > stop_after:
+                raise StopWaiting()
+            self.clock.advance(seconds)
+        environ = {k: v for k, v in os.environ.items() if k != "AGTERM_SESSION_ID"}
+        environ.update(env or {})
+        alive_patch = {"side_effect": alive} if callable(alive) else {"return_value": alive}
+        with mock.patch.dict(os.environ, environ, clear=True), mock.patch.object(self.module.time, "sleep", sleep), \
+                mock.patch.object(flowy_waiters, "ancestors", return_value=list(ancestors)), \
+                mock.patch.object(flowy_waiters, "alive", **alive_patch):
+            try:
+                code, out, _ = self.run_any("--any", "--timeout", "0", runtime="harness")
+            except StopWaiting:
+                code, out = "still waiting", ""
+        return code, out, calls
+
+    def test_wait_any_without_limit(self):
+        self.seed()
+        during, states = [], []
+
+        def on_sleep(n):
+            if n == 2:
+                during.extend(flowy_waiters.waiters(self.dir))
+                self.clock.advance(8 * 3600)
+                self.seed([self.polled("n1", "blue", answered=ago(0))])
+                states.append((self.dir / "state.json").read_bytes())
+        code, out, _ = self.run_unlimited(on_sleep=on_sleep)
+        self.assertEqual((code, self.ids(out)), (0, ["n1"]), self.last_stderr)
+        self.assertGreaterEqual(self.clock.now, 8 * 3600)
+        self.assertEqual([(w["kind"], w["need"]) for w in during], [("any", None)])
+        self.assertEqual(flowy_waiters.waiters(self.dir), [])
+        record = json.loads((self.dir / ".run" / "waiters" / "read-n1.json").read_text())
+        self.assertEqual(record["answered"], self.need("n1")["answered"])
+        self.assertEqual((self.dir / "state.json").read_bytes(), states[0], "wait writes nothing to state.json")
+
+    def test_unlimited_wait_ends_with_session_or_feature(self):
+        self.seed()
+        with self.subTest("an ancestor ended"):
+            code, out, _ = self.run_unlimited(alive=False)
+            self.assertEqual((code, out), (1, ""))
+            self.assertTrue(self.last_stderr.strip())
+            self.assertNotIn("Traceback", self.last_stderr)
+            self.assertEqual(flowy_waiters.waiters(self.dir), [])
+        for stage in ("closed", "released"):
+            with self.subTest(stage):
+                st = self.state()
+                st["stage"] = stage
+                self.write_state(st)
+                code, out, _ = self.run_unlimited()
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(stage, self.last_stderr)
+                self.assertEqual(flowy_waiters.waiters(self.dir), [])
+        with self.subTest("handed over to another session"):
+            st = self.state()
+            st["stage"] = "in-progress"
+            st["orchestrator"] = {"session": "NEW1"}
+            self.write_state(st)
+
+            def on_sleep(n):
+                if n == 2:
+                    self.clock.advance(8 * 3600)
+                    self.seed([self.polled("n1", "blue", answered=ago(0))])
+                    st2 = self.state()
+                    st2["orchestrator"] = {"session": "NEW1"}
+                    self.write_state(st2)
+                    self.assertEqual(flowy_waiters.waiters(self.dir), [], "the old session has no waiter record")
+            code, out, calls = self.run_unlimited(env={"AGTERM_SESSION_ID": "OLD1"}, on_sleep=on_sleep)
+            self.assertEqual((code, out), ("still waiting", ""))
+            self.assertGreater(len(calls), 2)
+            self.assertEqual(flowy_waiters.waiters(self.dir), [])
+            self.assertFalse((self.dir / ".run" / "waiters" / "read-n1.json").exists())
+        with self.subTest("folder gone"):
+            shutil.rmtree(self.dir)
+            code, out, _ = self.run_unlimited()
+            self.assertEqual((code, out), (1, ""))
+            self.assertTrue(self.last_stderr.strip())
+            self.assertNotIn("Traceback", self.last_stderr)
 
     def test_wait_any_fails_on_an_invalid_engine(self):
         inputs = self.module.flowy_schedule_inputs
