@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 import flowy_agents
+from flowy_config import feature_workspace
 import flowy_design
 import flowy_events
 import flowy_evidence
@@ -60,7 +61,7 @@ it is real and the fix is small, inside the Files table and without a design cha
 def _workspace_env(fdir):
     env = dict(os.environ)
     if fdir is not None and fdir.parent.name == "features":
-        env["FLOWY_WS"] = fdir.parent.parent.name
+        env["FLOWY_WS"] = feature_workspace(fdir)[0]
     return env
 
 

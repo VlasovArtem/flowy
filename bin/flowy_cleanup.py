@@ -23,6 +23,7 @@ import urllib.parse
 from dataclasses import asdict, dataclass, field
 
 from flowy_github import GITHUB_COM, TokenError, _clean_git_env, _remote_host, token_env
+from flowy_config import feature_workspace
 
 DISPOSABLE = ("__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache", ".mypy_cache", "node_modules", ".venv",
               "build", "dist", "target")
@@ -198,7 +199,7 @@ def make_gh(fdir, run_gh, timeout=None, secrets=None):
     def env():
         try:
             # the origin was checked against github.com: an exported GH_HOST must not redirect the calls
-            return dict(token_env(fdir.parent.parent.name, timeout=timeout), GH_HOST=GITHUB_COM), ""
+            return dict(token_env(feature_workspace(fdir)[0], timeout=timeout), GH_HOST=GITHUB_COM), ""
         except TokenError as e:
             return None, _redact_token_error(e)
 

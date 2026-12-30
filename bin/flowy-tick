@@ -49,6 +49,7 @@ sys.path.insert(0, str(BIN))  # python3 -I does not add it
 import flowy_design, flowy_scope, flowy_events, flowy_evidence, flowy_schedule, flowy_schedule_inputs, flowy_tick_report, flowy_tick_spec  # noqa: E402
 from flowy_actions import ActionError, read_task_session, restart_view, tree_sessions, action_dir, alive, action_folders, launcher_alive, start_time, state_lock, write_atomic  # noqa: E402
 from flowy_events import one_line  # noqa: E402
+from flowy_config import feature_workspace  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
 
 CHILDREN = []  # the runners this process started
@@ -111,7 +112,7 @@ def find_feature(name):
         raise TickError(f"feature {name} runs on the coordinator engine: use `flowy coordinate {name}`")
     if stage in ("closed", "released"):
         raise TickError(f"feature {name} is {stage}")
-    os.environ["FLOWY_WS"] = features.parent.name  # for every command and runner below
+    os.environ["FLOWY_WS"] = feature_workspace(features / "_")[0]  # for every command and runner below
     return fdir
 
 

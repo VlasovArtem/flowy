@@ -16,6 +16,7 @@ ENGINE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ENGINE / "bin"))
 import flowy_accounts  # noqa: E402
 import flowy_agents  # noqa: E402
+from flowy_config import feature_workspace  # noqa: E402
 import flowy_feature_pr_state  # noqa: E402
 import flowy_models  # noqa: E402
 import flowy_skills  # noqa: E402
@@ -137,7 +138,7 @@ def select_agents(agents, selector, label, workspace):
         return None
     listed = ", ".join(agents) or "none"
     if selector not in agents:
-        raise ValueError(f"{label} {selector!r} is not configured in {workspace.name}; available selectors: {listed}")
+        raise ValueError(f"{label} {selector!r} is not configured in {feature_workspace(workspace / "features" / "_")[0]}; available selectors: {listed}")
     provider = agents[selector][0]
     if not (ENGINE / "adapters" / "agents" / provider).exists():
         raise ValueError(f"{label} {selector!r} has no agent adapter for {provider}; available selectors: {listed}")
@@ -332,7 +333,7 @@ def run_phase(workspace, repo, agents, home, config, handoff, checkpoint, execut
                 flowy_skills.create_link(source, link)
             checkpoint["resuming_agent"] = {"alias": alias, "provider": provider, "profile": profile, "model": model}
             write_handoff(handoff, checkpoint)
-            env.update(FLOWY_WS=workspace.name, FLOWY_RESUME_HANDOFF=str(handoff), FLOWY_RUNTIME="harness")
+            env.update(FLOWY_WS=feature_workspace(workspace / "features" / "_")[0], FLOWY_RESUME_HANDOFF=str(handoff), FLOWY_RUNTIME="harness")
             for variable, selector in (("FLOWY_AGENT", execution), ("FLOWY_PLANNER_AGENT", planning),
                                        ("FLOWY_ORCHESTRATOR_AGENT", planning)):
                 if selector:

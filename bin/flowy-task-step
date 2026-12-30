@@ -101,6 +101,7 @@ import flowy_github  # noqa: E402
 import flowy_tick_report  # noqa: E402
 from flowy_github import GitHubError, run_gh  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
+from flowy_config import feature_workspace  # noqa: E402
 
 
 def die(msg, code=2):
@@ -744,7 +745,7 @@ def generate_worktree(ctx, ws_dir, path):
     if code:
         remove("workspace config: yq failed, fix flowy.yaml")
     env = {k: v for k, v in os.environ.items() if k != "FLOWY_TASK_DIR"}
-    env["FLOWY_WS"] = ws_dir.name
+    env["FLOWY_WS"] = feature_workspace(ctx["feature_dir"])[0]
 
     def remove(why):
         code, _, rm_err = run(["git", "worktree", "remove", "--force", str(path)], ctx["repo_dir"])
@@ -776,7 +777,7 @@ def check_gate(ctx, base, rev=None):
     for step, reason in missing:
         line = f"{step}: {reason}"
         if not reason.startswith(("no run command", "no merge base", "not committed")):
-            command = (f"cd {shlex.quote(top)} && FLOWY_WS={shlex.quote(workspace.name)} "
+            command = (f"cd {shlex.quote(top)} && FLOWY_WS={shlex.quote(feature_workspace(ctx["feature_dir"])[0])} "
                        f"FLOWY_TASK_DIR={shlex.quote(str(task_dir))} {shlex.quote(str(HERE / 'flowy-run'))} "
                        f"{shlex.quote(step)}")
             if not flowy_evidence.entry(commands, step).get("run"):
