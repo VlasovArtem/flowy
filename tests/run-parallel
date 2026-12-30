@@ -37,6 +37,7 @@ OK, FAIL, ERROR, SKIP, TIMEOUT = "OK", "FAIL", "ERROR", "SKIP", "TIMEOUT"
 UNIT_FILES = frozenset((
     "test_board_actions",
     "test_board_answers",
+    "test_board_nudge",
     "test_board_model",
     "test_board_plan_actions",
     "test_board_stale",
@@ -155,7 +156,7 @@ UNIT_FILES = frozenset((
 INTEGRATION_FILES = frozenset((
     "test_adr_index", "test_board_actions", "test_board_activation", "test_board_case", "test_flowy_schedule_inputs_parity",
     "test_board_cleanup", "test_board_config", "test_board_coordinator", "test_board_deliver", "test_board_deps",
-    "test_board_footer", "test_board_headless", "test_board_links", "test_board_phone", "test_board_poll", "test_board_screens", "test_board_shortcuts",
+    "test_board_footer", "test_board_headless", "test_board_links", "test_board_nudge", "test_board_phone", "test_board_poll", "test_board_screens", "test_board_shortcuts",
     "test_board_signal", "test_board_stale", "test_board_start", "test_board_stats", "test_board_task_deps", "test_board_task_worktree", "test_board_tick_queue", "test_board_tick_start",
     "test_ci_workflow", "test_docs", "test_extension_points",
     "test_flowy_accounts", "test_flowy_ack", "test_flowy_action", "test_flowy_action_fifo",
@@ -192,6 +193,7 @@ ALL_ONLY = frozenset((
     "test_board_poll", "test_board_screens", "test_board_shortcuts", "test_board_start", "test_board_tick_queue",
 ))
 MIXED_UNIT_TESTS = {
+    "test_board_nudge": ("DecideTest.*", "NudgeTest.*"),
     "test_flowy_coordinator": ("LoopOrderTest.*", "LoopStartTest.*", "LoopLockTest.*", "LoopExitTest.*",
                                "LoopRejectTest.*", "MainTest.*"),
     "test_flowy_analyze": ("FlowyAnalyzeTest.*",),

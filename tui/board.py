@@ -26,6 +26,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "bin"))
 import agterm  # noqa: E402
 import board_model  # noqa: E402
 import board_sync  # noqa: E402
+import nudge  # noqa: E402
 from screens import WorkspacesScreen  # noqa: E402
 from theme import FLOWY_THEME, NARROW_COLS, SHARED_CSS  # noqa: E402
 
@@ -124,6 +125,10 @@ class Board(App):
         if self.in_agterm:
             waiting = bool(board_model.inbox_items([st for ws in workspaces for st in ws["features"]]))
             self.signal_status(waiting, live)
+            try:
+                nudge.run([st for ws in workspaces for st in ws["features"]], live, complete)
+            except Exception:  # a failed nudge never keeps the board from refreshing
+                pass
         self.call_from_thread(self.apply, workspaces, live, complete)
 
     def apply(self, workspaces: list[dict], live: dict[str, dict], complete: bool) -> None:
