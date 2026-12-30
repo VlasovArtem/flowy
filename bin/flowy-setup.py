@@ -1449,6 +1449,8 @@ def parse_tracker(spec):
 
 
 def cmd_workspace_add(o):
+    if o.path:
+        sys.exit("flowy: workspace add --path is not implemented")
     top = run("git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=o.repo or None)
     if not top:
         sys.exit("flowy: run this inside the service repo, or pass --repo <path>")
@@ -2266,6 +2268,7 @@ def main():
                    help="install skills for this agent provider: claude, codex, or agy (repeatable)")
     w = sp.add_parser("workspace-add")
     w.add_argument("--repo"); w.add_argument("--name")
+    w.add_argument("--path", metavar="DIR", help="register the existing workspace dir DIR without a symlink")
     u = sp.add_parser("workspace-update")
     u.add_argument("name")
     for parser in (w, u):

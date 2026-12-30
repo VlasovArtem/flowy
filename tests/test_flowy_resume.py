@@ -163,6 +163,35 @@ class FlowyResumeTest(ResumeBase):
         self.assertEqual(events[3]["cwd"], str(self.repo))
         self.assertTrue((self.home / ".agents/skills/flowy-resume/SKILL.md").is_file())
 
+    def test_codex_add_dir_is_current_outside_workspace(self):
+        shutil.rmtree(self.workspace)
+        outside = self.root / "outside" / "service"
+        (outside / "features").mkdir(parents=True)
+        (outside / "flowy.yaml").write_text(json.dumps({"repo": str(self.repo)}))
+        feature = outside / "features" / "APP-42_example"
+        feature.mkdir()
+        (feature / "state.md").write_text("Phase: approved\n\n## Next\nrun task 1\n")
+        (feature / "state.json").write_text(json.dumps({
+            "stage": "in-progress",
+            "tasks": {"1": {"stage": "ai-review", "branch": "feature/APP-42", "session": "old-session"}},
+        }))
+        (self.engine / "workspaces" / "service.path").write_text(f"{outside}\n")
+        other_repo = self.root / "other-service"
+        other_repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(other_repo)], check=True)
+        other = self.root / "outside" / "other"
+        other.mkdir()
+        (other / "flowy.yaml").write_text(json.dumps({"repo": str(other_repo)}))
+        (self.engine / "workspaces" / "other.path").write_text(f"{other}\n")
+        result = self.flowy("resume", "APP-42", "--agent=codex")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        launch = self.agent_events()[-1]
+        self.assertFalse(launch["probe"])
+        args = launch["args"]
+        added = [args[i + 1] for i, a in enumerate(args) if a == "--add-dir"]
+        self.assertEqual([str(outside)], added)
+        self.assertNotIn(str(other), " ".join(args))
+
     def test_explicit_agent_and_failed_probe_never_try_another_account(self):
         result = self.flowy("resume", self.feature.name, "--agent=claude")
         self.assertEqual(result.returncode, 2)

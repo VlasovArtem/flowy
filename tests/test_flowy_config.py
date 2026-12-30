@@ -597,6 +597,30 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual("p", name)
         self.assertEqual((self.root / "q").resolve(), self.dir_of("q"))
 
+    def test_broken_path_entry_is_reported(self):
+        ok = self.folder(self.base / "outside" / "okdir")
+        plain = self.folder(self.root / "plain")
+        gone = self.base / "outside" / "gone"
+        nofile = self.base / "outside" / "nofile"
+        nofile.mkdir(parents=True)
+        (self.root / "ok.path").write_text(f"{ok}\n")
+        (self.root / "empty.path").write_text("")
+        (self.root / "two.path").write_text(f"{ok}\n{ok}\n")
+        (self.root / "rel.path").write_text("outside/okdir\n")
+        (self.root / "gone.path").write_text(f"{gone}\n")
+        (self.root / "nofile.path").write_text(f"{nofile}\n")
+        (self.root / "isdir.path").mkdir()
+        self.assertEqual(ok, self.dir_of("ok"))
+        self.assertEqual(plain, self.dir_of("plain"))
+        self.assertEqual({"ok", "plain"}, set(flowy_config.workspaces()))
+        for entry in ("empty", "two", "rel", "gone", "nofile"):
+            self.assertNotIn(entry, flowy_config.workspaces())
+            self.assertIn(entry, self.message(entry))
+            self.assertIn(entry, dict(flowy_config.registry_problems()))
+        self.assertIn(str(gone), self.message("gone"))
+        self.assertIn(str(nofile), self.message("nofile"))
+        self.assertNotIn("isdir", flowy_config.workspaces())
+
     def test_name_read_follows_the_whole_mapping(self):
         # an indented top-level mapping, a non-string scalar, a `#` inside a scalar and a broken sibling are read by YAML
         self.folder(self.root / "i1", "  name: dup\n  repo: /r\n")

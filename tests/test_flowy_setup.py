@@ -1,8 +1,14 @@
 import importlib.util
+import json
+import pathlib
+import shutil
+import subprocess
+import tempfile
 import unittest
 from importlib.machinery import SourceFileLoader
 
-from tests.helpers import BIN
+from tests.helpers import BIN, copy_tree
+from tests.test_extension_points import make_env
 
 
 class FlowySetupTest(unittest.TestCase):
@@ -441,6 +447,99 @@ class SetupTest(unittest.TestCase):
         self.assertTrue(any("red is not run" in l and not l.startswith(("FAIL", "WARN")) for l in out), out)
         _, out = self._doctor_workspace("  build: scripts/build.sh\n  unit: {pkgs: 'ls {pkgs}', json: 'ls {pkgs}'}\n")
         self.assertFalse(any("red is not run" in l for l in out), out)
+
+
+@unittest.skipUnless(shutil.which("yq") and shutil.which("git"), "needs yq and git")
+class PathWorkspaceTest(unittest.TestCase):
+    """AC-5, AC-6: a workspace registered by `workspaces/<entry>.path`, without a symlink."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = pathlib.Path(tmp.name).resolve()
+        self.fhome = self.base / "fhome"
+        copy_tree(BIN, self.fhome / "bin")
+        self.wsroot = self.fhome / "workspaces"
+        self.wsroot.mkdir()
+        self.home = self.base / "home"
+        self.home.mkdir()
+        self.stubs = self.base / "stubs"
+        self.stubs.mkdir()
+        self.env = make_env(self.stubs, self.home)
+        self.env.pop("FLOWY_HOME", None)
+        self.settings = self.home / ".claude" / "settings.json"
+
+    def repo(self, name):
+        path = self.base / "repos" / name
+        path.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(path)], check=True)
+        return path
+
+    def folder(self, where, repo):
+        where.mkdir(parents=True, exist_ok=True)
+        (where / "flowy.yaml").write_text(f"repo: {repo}\n", encoding="utf-8")
+        (where / "features").mkdir(exist_ok=True)
+        return where
+
+    def flowy(self, *args, **extra):
+        env = dict(self.env, **extra)
+        r = subprocess.run([str(self.fhome / "bin" / "flowy"), *args], env=env, cwd=self.base,
+                           capture_output=True, text=True, timeout=120)
+        return r.returncode, r.stdout, r.stderr
+
+    def snapshot(self):
+        listing = sorted(p.name for p in self.wsroot.iterdir())
+        settings = self.settings.read_text() if self.settings.exists() else None
+        return listing, settings
+
+    def test_workspace_add_by_path(self):
+        target = self.folder(self.base / "outside" / "svc", self.repo("svc"))
+        code, out, err = self.flowy("workspace", "add", "--path", str(target), "--yes")
+        self.assertEqual(0, code, out + err)
+        pointer = self.wsroot / "svc.path"
+        self.assertTrue(pointer.is_file())
+        self.assertEqual(str(target), pointer.read_text().strip())
+        self.assertFalse((self.wsroot / "svc").exists() or (self.wsroot / "svc").is_symlink())
+        code, out, err = self.flowy("ws", "dir", FLOWY_WS="svc")
+        self.assertEqual(0, code, err)
+        self.assertEqual(target, pathlib.Path(out.strip()).resolve())
+        dirs = json.loads(self.settings.read_text())["permissions"]["additionalDirectories"]
+        self.assertIn(str(target), dirs)
+        self.assertNotIn(str(target.parent), dirs)
+
+    def test_workspace_add_path_refusals(self):
+        existing = self.folder(self.wsroot / "taken", self.repo("taken"))
+        self.assertTrue(existing.is_dir())
+        good = self.folder(self.base / "outside" / "good", self.repo("good"))
+        code, out, err = self.flowy("workspace", "add", "--path", str(good), "--yes")
+        self.assertEqual(0, code, out + err)
+        before = self.snapshot()
+        no_yaml = self.base / "outside" / "bare"
+        no_yaml.mkdir()
+        same_name = self.folder(self.base / "elsewhere" / "taken", self.repo("other"))
+        same_repo = self.folder(self.base / "outside" / "twin", self.base / "repos" / "good")
+        cases = {"missing dir": self.base / "outside" / "nope", "no flowy.yaml": no_yaml,
+                 "dir registered": good, "name taken": same_name, "repo has a workspace": same_repo}
+        for label, path in cases.items():
+            with self.subTest(label):
+                code, out, err = self.flowy("workspace", "add", "--path", str(path), "--yes")
+                self.assertNotEqual(0, code, out)
+                self.assertTrue(err.strip(), label)
+                self.assertEqual(before, self.snapshot())
+
+    def test_doctor_reports_broken_entry(self):
+        self.folder(self.wsroot / "fine", self.repo("fine"))
+        gone = self.base / "outside" / "gone"
+        (self.wsroot / "gone.path").write_text(f"{gone}\n")
+        code, out, err = self.flowy("doctor")
+        self.assertNotEqual(0, code)
+        self.assertTrue([l for l in out.splitlines() if l.startswith("FAIL") and "gone" in l], out)
+        code, out, err = self.flowy("list")
+        self.assertEqual(0, code, err)
+        lines = {l.split()[0]: l for l in out.splitlines() if l.strip()}
+        self.assertIn("broken", lines.get("gone", ""), out)
+        self.assertIn("fine", lines)
+        self.assertNotIn("broken", lines["fine"])
 
 
 if __name__ == "__main__":
