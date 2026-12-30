@@ -1,6 +1,7 @@
 """Status of a planning answer on the board: recorded, picked up, or nobody waits (pure, no Textual)."""
 from __future__ import annotations
 
+import json
 import pathlib
 
 import agterm as agterm_mod  # puts bin/ on sys.path
@@ -34,6 +35,9 @@ def status(st: dict, need: dict, *, live: dict[str, dict] | None, complete: bool
         return "picked up"
     feature = st.get("feature")
     if agterm:
+        step = next_step(st, need, live=live or {}, complete=complete, fdir=fdir) if live else None
+        if step:
+            return NOBODY + step
         snap = live or {}
         to = need.get("to")
         asker_gone = not to or agterm_mod._target(to, snap, complete and live is not None) is None
@@ -57,10 +61,64 @@ def message(feature: str, nid: str, status: str | None, revived: tuple[bool, str
 
 
 def target(st: dict, need: dict, live: dict[str, dict], complete: bool) -> tuple[str, str | None, str | None] | None:
-    """(session id, window, stored pane) the nudge goes to, or None (stub: not implemented)."""
-    return None
+    """(session id, window, stored pane) the nudge goes to, or None when no candidate is live in the snapshot.
+
+    The asker when it is a live plan-only session or the live coordinator of the need's task; else the recorded
+    orchestrator when live (an old orchestrator that asked is not nudged); else the asker when live."""
+    fdir = pathlib.Path(st["_dir"])
+
+    def pick(address: str | None) -> tuple[str, str | None, str | None] | None:
+        if not address:
+            return None
+        sid, _, pane = str(address).partition(":")
+        info = agterm_mod.live_info(sid, live)
+        if not agterm_mod.is_live(info):
+            return None
+        return info["id"], info.get("window"), pane or None
+
+    asker = pick(need.get("to"))
+    if asker:
+        known = {k: v for k, v in live.items() if agterm_mod.is_live(v)}
+        key = str(need["to"]).partition(":")[0].upper()
+        info = agterm_mod.live_info(key, live)
+        keys = {key, str(info["id"]).upper()}
+        if any(s and str(s).upper() in keys for s in flowy_schedule_inputs.live_planners(fdir, known).values()):
+            return asker
+        tasks = st.get("tasks") if isinstance(st.get("tasks"), dict) else {}
+        task = tasks.get(str(need.get("task"))) if need.get("task") is not None else None
+        if isinstance(task, dict) and task.get("session") and str(task["session"]).partition(":")[0].upper() in keys:
+            return asker
+    orch = st.get("orchestrator") if isinstance(st.get("orchestrator"), dict) else {}
+    if orch.get("session"):
+        got = pick(f"{orch['session']}:{orch.get('pane') or ''}")
+        if got:
+            return got
+    return asker
 
 
 def nudge_record(fdir: pathlib.Path, need: dict) -> dict | None:
-    """The nudge count file of this answer time, or None (stub: not implemented)."""
-    return None
+    """The nudge count file `{answered, count, last, held}` of this answer time, or None."""
+    try:
+        data = json.loads((pathlib.Path(fdir) / flowy_waiters.DIR / f"nudge-{need.get('id')}.json").read_text())
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict) or data.get("answered") != need.get("answered"):
+        return None
+    return data
+
+
+def next_step(st: dict, need: dict, *, live: dict[str, dict], complete: bool, fdir: pathlib.Path) -> str | None:
+    """What happens next under agterm when a live target exists (the nudge), else None."""
+    if target(st, need, live, complete) is None:
+        return None
+    feature = st.get("feature")
+    cont = f"type `continue` in the session or run /flowy-feature {feature}"
+    record = nudge_record(fdir, need) or {}
+    if record.get("answered") != need.get("answered"):  # the record of an older answer
+        record = {}
+    held = record.get("held")
+    exhausted = (record.get("count") or 0) >= 3
+    if held:
+        text = f"nudge held ({held})"
+        return f"{text}, {cont}" if held == "not a Claude session" or exhausted or held == "nudged 3 times" else text
+    return cont if exhausted else "nudging the session"

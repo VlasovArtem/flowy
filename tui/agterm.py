@@ -47,14 +47,40 @@ def agterm(*args: str) -> dict | None:
         return None
 
 
+PANE_NAMES = {"primary", "left", "top", "split", "right", "bottom", "scratch"}
+
+
+def _pane_args(pane: str | None) -> list[str]:
+    """One explicit pane selector: a name as `--pane`, a stored token as `--pane-id`, `--pane left` when none is stored."""
+    if not pane:
+        return ["--pane", "left"]
+    return ["--pane", pane] if pane.lower() in PANE_NAMES else ["--pane-id", pane]
+
+
+def _session_args(sid: str, window: str | None, pane: str | None) -> list[str]:
+    return ["--target", sid, *(["--window", window] if window else []), *_pane_args(pane)]
+
+
+def nudge_line(feature: str, nid: str) -> str:
+    """The fixed line the board types into an idle session (never the answer)."""
+    return f"flowy: need {nid} of {feature} was answered. Read it with: {ROOT / 'bin' / 'flowy-state'} {feature} wait {nid}"
+
+
 def session_text(sid: str, window: str | None, pane: str | None) -> str | None:
-    """The visible screen of a session's pane as text, or None on any failure (stub: not implemented)."""
-    return None
+    """The visible screen of a session's pane as text, or None on any failure (an unknown pane token included)."""
+    out = agterm("session", "text", *_session_args(sid, window, pane))
+    if not isinstance(out, dict) or out.get("ok") is False:
+        return None
+    result = out.get("result")
+    if isinstance(result, dict):
+        result = result.get("text")
+    return result if isinstance(result, str) else None
 
 
 def session_type(sid: str, window: str | None, pane: str | None, line: str) -> bool:
-    """Type `line` into a session's pane; False on any failure (stub: not implemented)."""
-    return False
+    """Type `line` into a session's pane; False on any failure."""
+    out = agterm("session", "type", *_session_args(sid, window, pane), "--", line)
+    return isinstance(out, dict) and out.get("ok") is not False
 
 
 def live_snapshot() -> tuple[dict[str, dict], bool]:
