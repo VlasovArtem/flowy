@@ -356,17 +356,23 @@ class RunParallelTest(unittest.TestCase):
         self.module("test_a.py", PASSING)
         with self.subTest(ci=False):
             r = self.run_runner("--budget", "0")
-            self.assertEqual(r.returncode, 1, r.stdout)
-            self.assertRegex(r.stdout, r"FAIL pkg\.test_a over budget: ")
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertRegex(r.stdout, r"WARN pkg\.test_a over budget")
             self.assertNotIn("::error::", r.stdout)
-            self.assertIn("failed: pkg.test_a (over budget)", r.stdout)
-            self.assertRegex(r.stdout, r"summary:.*over_budget=1")
+            self.assertNotIn("failed:", r.stdout)
         with self.subTest(ci=True):
             r = self.run_runner("--budget", "0", env=self.env(GITHUB_ACTIONS="true"))
             self.assertEqual(r.returncode, 1, r.stdout)
             self.assertRegex(r.stdout, r"::error::pkg\.test_a took ")
             self.assertIn("failed: pkg.test_a (over budget)", r.stdout)
             self.assertRegex(r.stdout, r"summary:.*over_budget=1")
+        with self.subTest(ci=False, failing=True):
+            self.module("test_b.py", "import unittest\nclass T(unittest.TestCase):\n    def test_x(self):\n        self.fail('boom')\n")
+            r = self.run_runner("--budget", "0")
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertRegex(r.stdout, r"failed: .*pkg\.test_b")
+            self.assertNotRegex(r.stdout, r"failed: .*pkg\.test_a")
+            self.assertRegex(r.stdout, r"WARN pkg\.test_a over budget")
 
     def test_budget_for(self):
         import importlib.machinery, importlib.util

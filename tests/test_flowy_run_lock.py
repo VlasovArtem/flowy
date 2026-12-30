@@ -68,6 +68,15 @@ class RunLockTest(GateFixture, unittest.TestCase):
             self.assertTrue(out.startswith("PASS: integration"), out)
         self.assertEqual(self.lines(), ["start", "end", "start", "end"])
 
+    def test_two_full_unit_runs_do_not_overlap(self):
+        self.script("unit", f"echo start >> {shlex.quote(str(self.trace))}\nsleep 1\necho end >> {shlex.quote(str(self.trace))}\n")
+        a, b = self.spawn("unit"), self.spawn("unit")
+        for p in (a, b):
+            code, out, err = self.finish(p)
+            self.assertEqual(code, 0, out + err)
+            self.assertTrue(out.startswith("PASS: unit"), out)
+        self.assertEqual(self.lines(), ["start", "end", "start", "end"])
+
     def test_waiting_run_keeps_stdout_form_and_says_so_on_stderr(self):
         self.trace_script(2)
         holder = self.spawn("integration")
@@ -107,13 +116,17 @@ class RunLockTest(GateFixture, unittest.TestCase):
         self.trace_script(8)
         holder = self.spawn("integration")
         self.wait_for(lambda: self.lines() == ["start"], "the holder to start")
-        for args in (("integration", "pkg"), ("unit",), ("lint",)):
+        for args in (("integration", "pkg"), ("unit", "pkg"), ("lint",)):
             begun = time.monotonic()
             code, out, err = self.finish(self.spawn(*args))
             self.assertEqual(code, 0, f"{args}: {out}{err}")
             self.assertLess(time.monotonic() - begun, 6, f"{args} waited for the lock")
             self.assertNotIn("waiting", err)
         self.assertIsNone(holder.poll(), "the holder ended before the other runs")
+        # a full unit run is not on the never-wait list: it shares the lock with the full integration holder
+        code, out, err = self.finish(self.spawn("unit"))
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("waiting", err)
 
     def test_killed_holder_frees_the_lock(self):
         self.trace_script(25)

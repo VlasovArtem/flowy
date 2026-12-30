@@ -69,7 +69,7 @@ class GateFixture:
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith(("FLOWY_", "GIT_")) and k != "AGTERM_SESSION_ID"}
         self.env.update(HOME=str(self.root), FLOWY_HOME=str(self.home), FLOWY_WS="t",
-                        FLOWY_TASK_DIR=str(self.task))
+                        FLOWY_TASK_DIR=str(self.task), FLOWY_RUN_LOCK=str(root / "run.lock"))
 
     def _build(self):
         copy_tree(BIN, self.home / "bin")

@@ -23,3 +23,7 @@ We will shard the slow files with `SHARDS`. The default run is budgeted by total
 
 ## Amendment (2026-12-26, feature 681)
 The board is not the core of the application. The expensive board UI files (`ALL_ONLY` in `tests/run-parallel`) are left out of `--suite integration`, so PR runs skip them. `--all`, run by the scheduled and manual `all-tests` job, and naming a file still run them. A board change is checked by naming its files or running `--all`; a regression is otherwise found only after the merge.
+
+## Amendment (2026-12-29, feature 677)
+
+A file or shard over its time budget is a WARN (`WARN <module> over budget`, exit 0) outside CI, so no fixer starts for it. In CI (`GITHUB_ACTIONS` set) it stays an error (`::error::`, exit 1), and a CI run over the limit is not retried.
