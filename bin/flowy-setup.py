@@ -546,10 +546,8 @@ def pick_workspace_roles_interactive(current, global_roles, effective_accounts, 
     """Interactive workspace role selector: inherits global roles and only saves overrides."""
     allowed = [p for p in flowy_accounts.PROVIDERS if effective_accounts.get(p)]
     base_defaults = flowy_agents.default_roles(enabled_providers=allowed, has_codex="codex" in allowed or None)
-    global_roles = normalized_layer(global_roles)
     inherited = flowy_agents.effective_roles({}, {**base_defaults, **global_roles}, allowed_providers=allowed)
     inherited.pop("runner", None)
-    current = normalized_layer(current, global_roles)
     overrides = {role: dict(settings) for role, settings in current.items() if isinstance(settings, dict)}
     has_global = bool(global_roles)
 
@@ -744,7 +742,8 @@ def workspace_roles(o, current, *, new=False, accounts=None):
 
     if new or interactive:
         for role, settings in defaults.items():
-            if role == "orchestrator" and role not in roles and "coordinator" in current:
+            if (role == "orchestrator" and role not in roles and "orchestrator" not in global_roles
+                    and "coordinator" in current):
                 # Existing workspaces use the coordinator when no orchestrator is set.
                 settings = {key: current["coordinator"][key] for key in ("provider", "model", "effort")
                             if key in current["coordinator"]}
@@ -819,6 +818,8 @@ def workspace_roles(o, current, *, new=False, accounts=None):
                         roles[role]["effort"] = efforts[index]
             else:
                 set_role(role, provider, "")
+    if "orchestrator" in roles:
+        ensure_planner(roles, defaults.get("planner"))
     problems = list(role_issues(roles))
     if problems:
         field, hint = problems[0]
@@ -1287,6 +1288,9 @@ def cmd_init(o):
         defaults = flowy_agents.default_roles()
         saved_layer = normalized_layer(saved_agents)
         agents = {role: {**settings, **(saved_layer.get(role) or {})} for role, settings in defaults.items()}
+        for extra, settings in saved_layer.items():
+            if extra not in agents:
+                agents[extra] = dict(settings)
         for entry in role_flags:
             role, separator, spec = entry.partition(":")
             provider, model_separator, model = spec.partition(":")
@@ -1828,7 +1832,7 @@ def legacy_opus_orchestrator(layer):
     if not isinstance(info, dict):
         return False
     models = info.get("models") if isinstance(info.get("models"), dict) else {}
-    model = info.get("model") if info.get("provider") == "claude" else models.get("claude")
+    model = (info.get("model") or models.get("claude")) if info.get("provider") == "claude" else models.get("claude")
     return isinstance(model, str) and "opus" in model.lower()
 
 

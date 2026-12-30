@@ -310,13 +310,13 @@ Before checking accounts, Flowy saves `<feature>/.run/resume-handoff.json` with 
 **Codex permissions.** Flowy starts Codex sessions, companions and judge and spec-lint subprocesses with `-s danger-full-access -a never`. They can access the filesystem and network with the permissions of your account and run commands without approval. Use only in trusted workspaces. The readiness probe stays read-only. This leaves your global Codex settings and existing sessions unchanged.
 
 - `--agent=<selector>` moves the whole flow to that account's provider: the top session and the roles it starts.
-- `--planner-agent=<selector>` (the old name `--orchestrator-agent` still works) chooses the account for the planning phase and the `planner` role only. It defaults to `--agent`; `--agent` applies to every other role, `orchestrator` included. Both flags with different values are a usage error. `FLOWY_ORCHESTRATOR_AGENT` is used only when `FLOWY_PLANNER_AGENT` is not set.
+- `--orchestrator-agent=<selector>` (`--planner-agent` is added in the next PR of this feature) chooses the account for the planning phase and the `planner` role only. It defaults to `--agent`; `--agent` applies to every other role, `orchestrator` included.
 
 Both accept the selectors printed by `flowy resume --list-agents`. Their values are saved in the handoff and reused by the next resume; a flag overrides only its own saved value. The order is:
 
 | Agent for | First one that is set |
 |---|---|
-| planning | `--planner-agent`, saved `orchestrator_agent`, `--agent`, saved `agent`, the workspace's account order |
+| planning | `--orchestrator-agent`, saved `orchestrator_agent`, `--agent`, saved `agent`, the workspace's account order |
 | execution | `--agent`, saved `agent`, the workspace's account order |
 
 An unknown, empty or no longer configured selector, or one whose provider has no adapter or installed CLI, stops the resume with exit 2 before any provider call. After a Claude planner, Flowy starts a fresh execution session automatically only when the execution selector names a non-Claude provider and the plan is ready. When it names another Claude account, such as `claude_1`, run `flowy resume` again to start execution on it.
