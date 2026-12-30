@@ -43,6 +43,7 @@ sys.path.insert(0, str(BIN))
 import flowy_actions  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_github  # noqa: E402
+import flowy_schedule_inputs  # noqa: E402
 import flowy_tick_report  # noqa: E402
 
 
@@ -1182,6 +1183,27 @@ missing: visual/r1/list/diff.png"""
         case = self.ci_run([check_entry("lint-job", "pass"), check_entry("unit-job", "pass")])
         self.assertEqual(case.result[0], "ci-passed", case.result)
         self.assertEqual((case.polls, case.reruns), (2, []))  # the set must be stable: two equal polls
+
+    def test_ci_follows_the_live_setting(self):
+        with self.subTest("tick.ci false passes without asking GitHub"):
+            case = self.ci_run([check_entry("unit-job", "pass")], ci="false")
+            self.assertEqual(case.result, ("ci-passed", {}))
+            self.assertEqual((case.polls, case.reruns), (0, []))
+        with self.subTest("an unreadable setting warns and watches CI"):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                case = self.ci_run([check_entry("unit-job", "pass")],
+                                   ci=flowy_schedule_inputs.InputError("tick.ci: broken"))
+            self.assertEqual(case.result[0], "ci-passed")
+            self.assertEqual(case.polls, 2)
+            lines = [l for l in err.getvalue().splitlines() if "tick.ci" in l]
+            self.assertEqual(len(lines), 1, err.getvalue())
+            self.assertIn("broken", lines[0])
+        with self.subTest("an unreadable setting never passes a red CI"):
+            with contextlib.redirect_stderr(io.StringIO()):
+                case = self.ci_run([check_entry("unit-job", "fail")],
+                                   ci=flowy_schedule_inputs.InputError("tick.ci: broken"))
+            self.assertEqual(case.result[0], "ci-failed")
 
     def test_ci_red_reports_the_log_tail(self):
         noise = "".join(f"noise line {i} " + "x" * 80 + "\n" for i in range(200))

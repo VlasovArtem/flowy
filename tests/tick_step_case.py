@@ -18,6 +18,7 @@ from tests.test_flowy_task_worktree import BRANCH, git
 sys.path.insert(0, str(BIN))
 import flowy_events  # noqa: E402
 import flowy_github  # noqa: E402
+import flowy_schedule_inputs  # noqa: E402
 
 def load_step():
     loader = importlib.machinery.SourceFileLoader("flowy_tick_step", str(BIN / "flowy-tick-step"))
@@ -310,7 +311,8 @@ class StepHelpers:
     def cargo(self, name):
         return f'[package]\nname = "{name}"\nversion = "0.1.0"\n'
 
-    def ci_case(self, module, *polls, head=HEAD, events=(), record=None, attempt=1, rerun=None, log="NEWLOG boom\n"):
+    def ci_case(self, module, *polls, head=HEAD, events=(), record=None, attempt=1, rerun=None, log="NEWLOG boom\n",
+                ci="true"):
         """ci() of a Step with a task folder, a feature folder with `events`, an optional rerun `record`, a fake
         git giving `head` and a fake gh giving each poll's checks in turn, the last one for ever. `rerun` fakes
         flowy_github.run_gh."""
@@ -343,7 +345,9 @@ class StepHelpers:
             calls.append(list(args))
             return (rerun or (lambda: types.SimpleNamespace(returncode=0, stdout="", stderr="")))()
 
-        with mock.patch.object(flowy_github, "run_gh", run_gh):
+        setting = {"side_effect" if isinstance(ci, Exception) else "return_value": ci}  # `flowy ws tick.ci`
+        with (mock.patch.object(flowy_github, "run_gh", run_gh),
+              mock.patch.object(flowy_schedule_inputs, "_setting", **setting)):
             result = step.ci()
         record_path = task_dir / ".run" / "ci.json"
         stored = json.loads(record_path.read_text()) if record_path.exists() else None

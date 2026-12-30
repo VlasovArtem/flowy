@@ -581,6 +581,7 @@ class ModelAndTickFeatureTest(Rig):
 
 class InitEngineTest(Rig):
     """`init` stores the engine of the workspace when the feature starts, and nothing changes it later (AC-6)."""
+    ci = "true"
 
     def setUp(self):
         super().setUp()
@@ -616,6 +617,8 @@ class InitEngineTest(Rig):
                 return subprocess.CompletedProcess(argv, 0, '{"provider": "none"}', "")
             if list(argv[1:3]) == ["ws", "tick.max_fixes"]:
                 return subprocess.CompletedProcess(argv, 0, "3\n", "")
+            if list(argv[1:3]) == ["ws", "tick.ci"]:
+                return subprocess.CompletedProcess(argv, 0, self.ci + "\n", "")
             return subprocess.CompletedProcess(argv, 128, "", "not a repository")
         out, err, code = io.StringIO(), io.StringIO(), 0
         with mock.patch.object(module.subprocess, "run", fake), mock.patch.object(module.flowy_schedule_inputs, "IN_PROCESS", False), \
@@ -645,6 +648,12 @@ class InitEngineTest(Rig):
         self.assertEqual({k: block[k] for k in ("seen", "outbox", "timers", "seq")}, {"seen": [], "outbox": [], "timers": [], "seq": 0})
         self.assertNotIn("cap", block)  # the workspace sets none: the default of the step stays
         self.assertEqual(self.err, "")
+        (self.fdir / "state.json").unlink()
+        self.ci = "false"
+        config = self.init("--title", "T")["coordinator"]["config"]
+        self.assertIs(config.get("ci"), False)
+        self.assertEqual({k: v for k, v in config.items() if k != "ci"}, block["config"])
+        self.ci = "true"
         (self.fdir / "state.json").unlink()
         self.yaml("engine: coordinator\nplanning:\n  max_parallel_tasks: 3\n")
         self.assertEqual(self.init("--title", "T")["coordinator"]["cap"], 3)

@@ -23,7 +23,7 @@ print(json.dumps([r.returncode, r.stdout, r.stderr]))
 
 CONFIGS = {
     "empty": "repo: /tmp/none\n",
-    "tick": "repo: /tmp/none\nengine: tick\nplanning:\n  max_parallel_tasks: 3\ntick:\n  max_fixes: 5\n  companion_layout: tui\n",
+    "tick": "repo: /tmp/none\nengine: tick\nplanning:\n  max_parallel_tasks: 3\ntick:\n  max_fixes: 5\n  companion_layout: tui\n  ci: false\n",
     "legacy": "repo: /tmp/none\nplanning:\n  runner: tick\n",
     "bad engine": "repo: /tmp/none\nengine: nope\n",
     "bad cap": "repo: /tmp/none\nplanning:\n  max_parallel_tasks: zero\n",
@@ -32,7 +32,7 @@ CONFIGS = {
     "runtime bad": "repo: /tmp/none\nruntime: sideways\n",
     "unparsable": "repo: [unclosed\n",
 }
-KEYS = ("engine", "planning.max_parallel_tasks", "tick.max_fixes", "tick.companion_layout", "runtime")
+KEYS = ("engine", "planning.max_parallel_tasks", "tick.max_fixes", "tick.companion_layout", "tick.ci", "runtime")
 ENVS = {"outside": {}, "inside": {"AGTERM_ENABLED": "1"}, "forced": {"FLOWY_RUNTIME": "agterm", "AGTERM_ENABLED": "1"},
         "forced bad": {"FLOWY_RUNTIME": "x"}}
 
