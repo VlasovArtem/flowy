@@ -6,6 +6,8 @@ import pathlib
 import subprocess
 import sys
 
+from flowy_launch import script_argv
+
 FLOWY = pathlib.Path(__file__).resolve().parent / "flowy"
 WAITING_STAGES = ("failed", "blocked", "stalled")
 HIDDEN_STAGES = ("released", "closed")  # not in the Inbox, as tui/board_model.py
@@ -46,7 +48,7 @@ def runtime(fdir: pathlib.Path) -> str:
     env = dict(os.environ)
     if fdir.parent.name == "features" and (fdir.parent.parent / "flowy.yaml").exists():
         env["FLOWY_WS"] = fdir.parent.parent.name
-    r = subprocess.run([str(FLOWY), "runtime"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+    r = subprocess.run([*script_argv(FLOWY), "runtime"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                        env=env, timeout=5)
     return "agterm" if r.returncode == 0 and r.stdout.strip() == "agterm" else "harness"
 

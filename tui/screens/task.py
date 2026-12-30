@@ -19,6 +19,7 @@ from textual.widgets.option_list import Option
 import agterm
 import board_links
 import flowy_task_view as tv
+from flowy_launch import script_argv
 import headless
 from board_links import esc
 from board_model import DEFAULT_STALE_AFTER, LABEL, TIMELINE, format_time, task_cost, task_graph, task_is_stale, timeline
@@ -371,7 +372,7 @@ class TaskScreen(FeatureScreenBase):
 
     @work(thread=True)
     def _clear_worktree(self, st: dict, force: bool) -> None:
-        argv = [str(headless.ROOT / "bin" / "flowy-task-step"), "clear-worktree", "--task-dir",
+        argv = [*script_argv(headless.ROOT / "bin" / "flowy-task-step"), "clear-worktree", "--task-dir",
                 str(pathlib.Path(st["_dir"]).resolve() / "tasks" / self.n), *(["--force"] if force else [])]
         try:
             try:

@@ -39,7 +39,7 @@ if (( ! headless )) && [[ -n $resume || -n $prompt_text ]]; then
   exit 2
 fi
 if (( ! dry && ! headless )); then
-  rt=$("$FL/bin/flowy" runtime 2>&1) || { echo "flowy-spawn: $rt" >&2; exit 3; }
+  rt=$(bash "$FL/bin/flowy" runtime 2>&1) || { echo "flowy-spawn: $rt" >&2; exit 3; }
   [[ $rt == agterm ]] || { echo "flowy-spawn: runtime is $rt: companions need agterm; use a subagent (docs/runtime.md)" >&2; exit 3; }
 fi
 FLOWY_TASK_DIR=${FLOWY_TASK_DIR:A}
@@ -50,11 +50,11 @@ else
   repo=$(git rev-parse --show-toplevel)
 fi
 task=$(cd "$FLOWY_TASK_DIR" && pwd)
-ws() { "$FL/bin/flowy" ws "$@" 2>/dev/null || true; }
+ws() { bash "$FL/bin/flowy" ws "$@" 2>/dev/null || true; }
 if [[ -n $role ]]; then
   provider=$(ws "agents.$role.provider"); model=$(ws "agents.$role.model"); effort=$(ws "agents.$role.effort")
   # ws() hides stderr: show why the lookup failed (e.g. an override with no model) before the generic error.
-  [[ -n $provider ]] || "$FL/bin/flowy" ws "agents.$role.provider" >/dev/null || true
+  [[ -n $provider ]] || bash "$FL/bin/flowy" ws "agents.$role.provider" >/dev/null || true
   [[ -n $provider ]] || { echo "flowy-spawn: agents.$role is not set in flowy.yaml" >&2; exit 2; }
   [[ $provider == none ]] && { echo "flowy-spawn: role $role is disabled (provider none)" >&2; exit 3; }
 else
@@ -113,7 +113,7 @@ if (( ! top )) && [[ $provider == claude && -z $cmd ]]; then
   lean_env=(${(z)$(python3 -I "$FL/bin/flowy_claude_tools.py" spawn "$profile" "${allow[@]}" 2>/dev/null || true)})
   if (( headless )) && [[ -n $role ]]; then
     # the effective setting (workspace over global); unset prints nothing, a failed lookup is an error, never "no cap"
-    budget=$("$FL/bin/flowy" config get "sessions.budget_usd.$role") || { echo "flowy-spawn: cannot read sessions.budget_usd.$role" >&2; exit 2; }
+    budget=$(bash "$FL/bin/flowy" config get "sessions.budget_usd.$role") || { echo "flowy-spawn: cannot read sessions.budget_usd.$role" >&2; exit 2; }
     [[ -z $budget ]] || lean_env+=("FLOWY_CLAUDE_BUDGET=$budget")
   fi
 fi

@@ -12,7 +12,7 @@ pkgs=("$@")
 logdir="${FLOWY_TASK_DIR:-${TMPDIR:-/tmp}/flowy-validate}/validate/logs"
 mkdir -p "$logdir"
 log="$logdir/$check-$(date +%H%M%S).log"
-y="$("$FL/bin/flowy" ws dir 2>/dev/null)/flowy.yaml"
+y="$(bash "$FL/bin/flowy" ws dir 2>/dev/null)/flowy.yaml"
 [[ -f $y ]] || { echo "FAIL: $check (no flowy workspace for this repo)"; exit 2; }
 out=$(yq -o=json '.commands' "$y" | python3 -I -c '
 import json, shlex, sys

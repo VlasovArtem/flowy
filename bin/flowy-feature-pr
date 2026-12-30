@@ -17,6 +17,7 @@ import tempfile
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from flowy_feature_pr_state import SHIPPED, expected_issues, live_tasks  # noqa: E402
 from flowy_github import GitHubError, _clean_git_env, run_flowy_ws, run_gh  # noqa: E402
+from flowy_launch import script_argv  # noqa: E402
 
 PR_URL_RE = re.compile(r"/pull/(\d+)\b")
 FLOWY_STATE = pathlib.Path(__file__).resolve().parent / "flowy-state"
@@ -99,7 +100,7 @@ def open_pr(fdir):
             raise Failed(f"gh {args[0]} {args[1]}: unexpected output")
 
     def record(number, field):
-        r = subprocess.run([str(FLOWY_STATE), str(fdir), "feature", field], capture_output=True, text=True)
+        r = subprocess.run([*script_argv(FLOWY_STATE), str(fdir), "feature", field], capture_output=True, text=True)
         if r.returncode != 0:
             raise Failed(f"#{number}: recording {field} failed: {first_line(r)}")
 
@@ -145,7 +146,7 @@ def open_pr(fdir):
             return
         nums = [int(n) for n in issues.split(",") if n]
         text = f"feature PR #{number} merged early; reopen {', '.join('#' + str(n) for n in nums)}"
-        r = subprocess.run([str(FLOWY_STATE), str(fdir), "need", nid, text], capture_output=True, text=True)
+        r = subprocess.run([*script_argv(FLOWY_STATE), str(fdir), "need", nid, text], capture_output=True, text=True)
         if r.returncode != 0:
             raise Failed(f"#{number}: raising need {nid} failed: {first_line(r)}")
 

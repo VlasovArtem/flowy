@@ -18,6 +18,7 @@ ROOT = agterm.ROOT
 sys.path.append(str(ROOT / "bin"))
 import flowy_schedule  # noqa: E402
 import flowy_schedule_inputs  # noqa: E402
+from flowy_launch import script_argv  # noqa: E402
 
 DEAD = "exited without status, see coordinator.log"
 CLOSED_NOTE_RE = re.compile(r"PR #\S+ closed unmerged")  # the note `flowy-state sync` writes
@@ -96,7 +97,7 @@ def start_gate(st: dict, n: int) -> str:
     """Run `flowy-task-step start-gate` for task n: "" when the task may start, else the refusal.
 
     Blocks: call from a thread worker."""
-    argv = [str(ROOT / "bin" / "flowy-task-step"), "start-gate", "--task-dir",
+    argv = [*script_argv(ROOT / "bin" / "flowy-task-step"), "start-gate", "--task-dir",
             str(pathlib.Path(st["_dir"]).resolve() / "tasks" / str(n))]
     try:
         done = subprocess.run(argv, capture_output=True, text=True, timeout=60,
@@ -118,7 +119,7 @@ def _dev_note(text: str) -> str:
 
 def _worktree(task_dir: pathlib.Path, env: dict) -> tuple[str, str]:
     """(worktree path, "") or ("", error)."""
-    done = subprocess.run([str(ROOT / "bin" / "flowy-task-step"), "worktree", "--task-dir", str(task_dir)],
+    done = subprocess.run([*script_argv(ROOT / "bin" / "flowy-task-step"), "worktree", "--task-dir", str(task_dir)],
                           capture_output=True, text=True, timeout=300, env=env)
     if done.returncode != 0:
         text = "\n".join(t.strip() for t in (done.stdout, done.stderr) if t and t.strip())
@@ -169,12 +170,12 @@ def _launch(st: dict, n: int, feature_dir: pathlib.Path, task_dir: pathlib.Path,
         return (counted.stderr or "").strip() or f"attempt failed (exit {counted.returncode})"
     if (run / "questions.md").exists():  # the gone session's question: kept, and named in the continue block
         (run / "questions.md").replace(run / "questions.prev.md")
-    noted = subprocess.run([str(ROOT / "bin" / "flowy-task-step"), "continue-note", "--task-dir", str(task_dir)],
+    noted = subprocess.run([*script_argv(ROOT / "bin" / "flowy-task-step"), "continue-note", "--task-dir", str(task_dir)],
                            capture_output=True, text=True, timeout=60, env=env)
     if noted.returncode != 0:
         return (noted.stderr or "").strip() or f"continue-note failed (exit {noted.returncode})"
     continue_note = noted.stdout.strip()
-    done = subprocess.run([str(skill / "scripts" / "fill.sh"), str(skill / "coordinator.md"), str(brief),
+    done = subprocess.run([*script_argv(skill / "scripts" / "fill.sh"), str(skill / "coordinator.md"), str(brief),
                            f"TASK_DIR={task_dir}", f"FEATURE_DIR={feature_dir}", f"N={n}", f"BRANCH={branch}",
                            f"BASE={base}", f"REVIEW={review}", "ORCH=headless",
                            f"ATTEMPT={counted.stdout.strip()}",
@@ -191,7 +192,7 @@ def _launch(st: dict, n: int, feature_dir: pathlib.Path, task_dir: pathlib.Path,
             closed = agterm.run_flowy_state(feature_dir, *args)
             if closed.returncode != 0:
                 return f"could not close the old session's records: {(closed.stderr or '').strip()}"
-    argv = [str(ROOT / "bin" / "flowy-spawn"), "--headless", "--cwd", cwd, "--name",
+    argv = [*script_argv(ROOT / "bin" / "flowy-spawn"), "--headless", "--cwd", cwd, "--name",
             f"{st.get('feature') or feature_dir.name}#{n}", "--role", "coordinator", "--step", "task-coordinator",
             "--profile", "coordinator", "--brief", str(brief)]
     with open(run / "coordinator.log", "ab") as log:
@@ -218,7 +219,7 @@ def _state(st: dict, strict: bool = False) -> dict | None:
 
 def configured_runner(st: dict) -> str:
     """The workspace's `engine`, "model" when not set. Blocks: call from a thread worker."""
-    done = subprocess.run([str(ROOT / "bin" / "flowy"), "ws", "engine"], capture_output=True, text=True,
+    done = subprocess.run([*script_argv(ROOT / "bin" / "flowy"), "ws", "engine"], capture_output=True, text=True,
                           timeout=60, env={**os.environ, "FLOWY_WS": st["_ws"]})
     rest = flowy_schedule_inputs.forward_warning(done.stderr)
     if done.returncode == 0:
@@ -316,7 +317,7 @@ def start_tick(st: dict, n: int, rid: str, payload: dict) -> tuple[str, str]:
 
     The tick decides: it starts the request, queues it, or refuses it with a note. Blocks: call from a thread worker."""
     feature_dir = pathlib.Path(st["_dir"]).resolve()
-    argv = [str(ROOT / "bin" / "flowy"), "tick", feature_dir.name]
+    argv = [*script_argv(ROOT / "bin" / "flowy"), "tick", feature_dir.name]
     timed_out = ""
     if agterm.coordinator_feature(st):  # `flowy coordinate`, detached: the request is an input already
         done = subprocess.CompletedProcess(argv, 0, "", "")

@@ -20,6 +20,7 @@ from textual.widgets import DataTable, Static
 import agterm
 import board_links
 import headless
+from flowy_launch import script_argv
 from board_model import orchestrator_session, task_order  # noqa: F401 - the screens import it from here
 from theme import BLUE, DIM, GREEN, RED, YELLOW
 
@@ -141,7 +142,7 @@ class FlowyScreen(Screen):
     @work(thread=True)
     def _open_page(self, st: dict, n: str) -> None:
         """Open (or restore) the page of task n: `flowy-task-view <feature-dir> <n> --open`."""
-        argv = [str(headless.ROOT / "bin" / "flowy-task-view"), str(pathlib.Path(st["_dir"]).resolve()),
+        argv = [*script_argv(headless.ROOT / "bin" / "flowy-task-view"), str(pathlib.Path(st["_dir"]).resolve()),
                 str(n), "--open"]
         try:
             done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,

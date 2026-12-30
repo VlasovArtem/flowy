@@ -10,13 +10,15 @@ Exit 0 ok, 2 error (unknown placeholder, missing type or summary), never a trace
 import argparse, pathlib, re, subprocess, sys
 
 FL = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(FL / "bin"))
+from flowy_launch import script_argv  # noqa: E402
 DEFAULT = "{type}({scope}): {ticket} | {summary}"
 FIELDS = ("type", "scope", "ticket", "summary")
 
 
 def workspace_template():
     try:
-        r = subprocess.run([str(FL / "bin/flowy"), "ws", "git.commit"], capture_output=True, text=True, timeout=30)
+        r = subprocess.run([*script_argv(FL / "bin/flowy"), "ws", "git.commit"], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return ""
     return r.stdout.strip() if r.returncode == 0 else ""

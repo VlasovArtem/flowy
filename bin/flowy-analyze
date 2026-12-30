@@ -42,6 +42,7 @@ from flowy_scope import ac_texts, parse_scope, section, table, visual_checks  # 
 import flowy_design  # noqa: E402
 import flowy_config  # noqa: E402
 import flowy_wscmds  # noqa: E402
+from flowy_launch import script_argv  # noqa: E402
 
 AC = re.compile(r"\bAC-\d+\b")
 MAX_TESTS_PER_AC = 2
@@ -425,7 +426,7 @@ def adr_dir(root):
     if root is None:
         return None
     if root not in _ADR_DIRS:
-        r = subprocess.run([str(HERE / "flowy-adr"), "dir"], cwd=root, capture_output=True, text=True)
+        r = subprocess.run([*script_argv(HERE / "flowy-adr"), "dir"], cwd=root, capture_output=True, text=True)
         out = r.stdout.strip()
         _ADR_DIRS[root] = out if r.returncode == 0 and out and out != "none in repo" else None
     return _ADR_DIRS[root]

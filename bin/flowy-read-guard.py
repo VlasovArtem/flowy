@@ -6,13 +6,16 @@ Image files are not counted.
 Never blocks on its own errors."""
 import json, sys, os, pathlib, subprocess
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from flowy_launch import script_argv  # noqa: E402
+
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 FLOWY = pathlib.Path(__file__).resolve().parent / "flowy"
 
 
 def guard_config(cwd):
     """(limit, models) for the workspace of cwd, or None when cwd has no workspace."""
-    r = subprocess.run([str(FLOWY), "ws", "dir"], cwd=cwd or None, capture_output=True, text=True, timeout=3)
+    r = subprocess.run([*script_argv(FLOWY), "ws", "dir"], cwd=cwd or None, capture_output=True, text=True, timeout=3)
     if r.returncode:
         return None
     y = pathlib.Path(r.stdout.strip()) / "flowy.yaml"

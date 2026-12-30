@@ -18,6 +18,7 @@ import flowy_evidence
 import flowy_scope
 import flowy_tick_report
 import flowy_wscmds
+from flowy_launch import script_argv
 
 HERE = pathlib.Path(__file__).resolve().parent
 BRIEFS = HERE.parent / "skills" / "flowy-task" / "tick"
@@ -64,7 +65,7 @@ def _workspace_env(fdir):
 
 
 def _flowy(env, *args):
-    return subprocess.run([str(HERE / "flowy"), "ws", *args], env=env, capture_output=True, text=True)
+    return subprocess.run([*script_argv(HERE / "flowy"), "ws", *args], env=env, capture_output=True, text=True)
 
 
 def _default(role, env):
@@ -567,7 +568,7 @@ def build_spec(fdir, n, action, flow, agterm=False):
     brief = None
     if kind in SCRIPT_KINDS:
         cwd = task.repo() if kind == "branch" else task.worktree()
-        argv = [str(HERE / "flowy-tick-step"), kind, "--task-dir", str(task.dir)]
+        argv = [*script_argv(HERE / "flowy-tick-step"), kind, "--task-dir", str(task.dir)]
         if kind == "check":
             argv += ["--name", action["name"]]
             if action.get("targeted"):

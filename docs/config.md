@@ -66,8 +66,8 @@ commands:                           # everything the flow runs; nothing else is 
   test_one: go test {pkgs} -run {name}    # one test while implementing
   packages: Go packages, e.g. ./internal/foo/...   # how to name a package (text for the agents)
 
-For Flowy's own Python tests, `tests/run-parallel --suite unit` and
-`tests/run-parallel --suite integration` are separate blocking checks in CI.
+For Flowy's own Python tests, `python3 tests/run-parallel --suite unit` and
+`python3 tests/run-parallel --suite integration` are separate blocking checks in CI.
 Each discovered `test*.py` module appears in the explicit `UNIT_FILES` and/or
 `INTEGRATION_FILES` sets in `tests/run-parallel`. Most modules have one home.
 For a mixed module, list its isolated methods in `MIXED_UNIT_TESTS`; integration

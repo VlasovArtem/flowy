@@ -14,6 +14,8 @@ Test overrides: FLOWY_HOOK_FLOWY, FLOWY_HOOK_STATE (executables), FLOWY_HOOK_TIM
 import json, os, pathlib, shlex, subprocess, sys
 
 HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from flowy_launch import script_argv  # noqa: E402
 OPS = {"&&", "||", ";", "|", "&", "\n"}
 WRAPPERS = {"rtk", "command", "exec", "time", "nohup"}
 COORDINATOR_WAIT = "2"  # seconds flowy-state waits for the coordinator's outcome of a sync (it queues the input anyway)
@@ -104,7 +106,7 @@ def run(argv, cwd=None, env=None):
 
 def feature_dirs(cwd, branch):
     flowy = os.environ.get("FLOWY_HOOK_FLOWY") or str(HERE / "flowy")
-    r = run([flowy, "ws", "features"], cwd=cwd)
+    r = run([*script_argv(flowy), "ws", "features"], cwd=cwd)
     root = pathlib.Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
     if not root or not root.is_dir():
         return []
@@ -171,11 +173,11 @@ def handle(h):
             env = {**os.environ, "FLOWY_SYNC_NO_FEATURE_PR": "1"}
             if coordinator_feature(fdir):  # sync is an input there (flowy-state starts the coordinator): no 30 s wait
                 env["FLOWY_STATE_WAIT"] = COORDINATOR_WAIT
-            run([state, str(fdir), "sync"], cwd=cwd, env=env)
+            run([*script_argv(state), str(fdir), "sync"], cwd=cwd, env=env)
         else:
             extra = ["--session", os.environ["AGTERM_SESSION_ID"]] if os.environ.get("AGTERM_SESSION_ID") else []
             # SessionEnd must stay quick: wait at most ~2s for the state lock, then give up silently
-            run([state, str(fdir), "stall-branch", branch, *extra], cwd=cwd,
+            run([*script_argv(state), str(fdir), "stall-branch", branch, *extra], cwd=cwd,
                 env={**os.environ, "FLOWY_STATE_LOCK_TIMEOUT": "2"})
 
 

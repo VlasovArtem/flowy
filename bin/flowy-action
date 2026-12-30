@@ -28,6 +28,7 @@ from flowy_actions import (ActionError, action_dir, action_folders, boot_id, cla
                            process_record, read_session, read_small, read_task, refusal_reason, session_command,
                            session_name, session_new, SessionRefused, sessions, task_session, signal_group, start_time, state_lock,
                            write_atomic, write_session)
+from flowy_launch import script_argv  # noqa: E402
 
 ADAPTERS = BIN.parent / "adapters" / "agents"
 COMMON_KEYS = {"cwd", "grace", "role", "name", "agterm", "kind", "attempt", "source"}
@@ -739,7 +740,7 @@ def envelope(fdir, n, held, type_, data):
 
 def state_event(fdir, *flags_and_event):
     *flags, event = flags_and_event
-    return subprocess.run([str(BIN / "flowy-state"), str(fdir), "event", *flags, json.dumps(event)],
+    return subprocess.run([*script_argv(BIN / "flowy-state"), str(fdir), "event", *flags, json.dumps(event)],
                           capture_output=True, text=True)
 
 

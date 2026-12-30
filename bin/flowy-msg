@@ -11,7 +11,7 @@
 #          messages, or exit 124 at the timeout. --all returns them too.
 set -euo pipefail
 FL=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
-rt=$("$FL/bin/flowy" runtime 2>&1) || { echo "flowy-msg: $rt" >&2; exit 3; }
+rt=$(bash "$FL/bin/flowy" runtime 2>&1) || { echo "flowy-msg: $rt" >&2; exit 3; }
 if [ "$rt" != agterm ]; then
   echo "flowy-msg: runtime is $rt, not agterm: no session messaging. Run this step as a subagent (docs/harness-mode.md) and ask the user with AskUserQuestion." >&2
   exit 3
@@ -32,7 +32,7 @@ case ${1:-} in
     if [[ $* =~ ^EVENT[[:space:]]t[0-9]+-a[0-9]+-(question|blocked|failed|escalate|done)-[0-9a-f]{12}(-[0-9]+)?$ ]]; then
       state=blocked
       [[ ${BASH_REMATCH[1]} != "done" ]] || state=completed
-      "$FL/bin/flowy-status" "$state"
+      bash "$FL/bin/flowy-status" "$state"
     fi ;;
   read)
     shift; t=270; all=0
@@ -43,8 +43,8 @@ case ${1:-} in
         *) echo "flowy-msg: read [--timeout S] [--all]" >&2; exit 2 ;;
       esac
     done
-    "$FL/bin/flowy-status" waiting
-    trap '"$FL/bin/flowy-status" active' EXIT
+    bash "$FL/bin/flowy-status" waiting
+    trap 'bash "$FL/bin/flowy-status" active' EXIT
     if [ "$all" = 1 ]; then
       agtermctl msg read --ack --wait --timeout "$t" ${socket[@]+"${socket[@]}"}
       exit 0

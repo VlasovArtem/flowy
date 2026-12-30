@@ -25,6 +25,7 @@ sys.path.append(str(ROOT / "bin"))
 
 from flowy_cleanup import AGENT_VARS  # noqa: E402
 import flowy_waiters  # noqa: E402
+from flowy_launch import script_argv  # noqa: E402
 AGTERM = "agtermctl"
 SOCKET = ["--socket", os.environ["AGTERM_SOCKET"]] if os.environ.get("AGTERM_SOCKET") else []
 ME = os.environ.get("AGTERM_SESSION_ID")
@@ -284,13 +285,13 @@ def run_flowy_state(fdir: pathlib.Path, cmd: str, *args: str, timeout: int = 60,
         kwargs["env"] = {k: v for k, v in os.environ.items() if k not in AGENT_VARS}
     if env is not None:  # extra variables on top of the board's own environment
         kwargs["env"] = {**kwargs.get("env", os.environ), **env}
-    return (run or subprocess.run)([str(ROOT / "bin" / "flowy-state"), str(fdir), cmd, *args],
+    return (run or subprocess.run)([*script_argv(ROOT / "bin" / "flowy-state"), str(fdir), cmd, *args],
                                    capture_output=True, text=True, timeout=timeout, **kwargs)
 
 
 def run_flowy_config(*args: str, timeout: int = 15) -> subprocess.CompletedProcess:
     """`flowy config *args`: the board writes settings only through the CLI."""
-    cmd = [str(ROOT / "bin" / "flowy"), "config", *args]
+    cmd = [*script_argv(ROOT / "bin" / "flowy"), "config", *args]
     try:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -331,7 +332,7 @@ def start_coordinator(st: dict) -> str:
     env["FLOWY_WS"] = st["_ws"]
     try:
         with open(fdir / "coordinator.log", "ab") as log:
-            proc = subprocess.Popen([str(ROOT / "bin" / "flowy"), "coordinate", str(fdir)], cwd=fdir, env=env,
+            proc = subprocess.Popen([*script_argv(ROOT / "bin" / "flowy"), "coordinate", str(fdir)], cwd=fdir, env=env,
                                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                     start_new_session=True)
     except OSError as e:
@@ -352,7 +353,7 @@ def trigger_tick(st: dict) -> str:
         (fdir / ".run").mkdir(exist_ok=True)
         with open(fdir / ".run" / "tick.log", "a", encoding="utf-8") as log:
             try:
-                subprocess.Popen([str(ROOT / "bin" / "flowy"), "tick", st["feature"]], cwd=fdir, env=env,
+                subprocess.Popen([*script_argv(ROOT / "bin" / "flowy"), "tick", st["feature"]], cwd=fdir, env=env,
                                  stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                  start_new_session=True)
             except OSError as e:
@@ -367,7 +368,7 @@ def trigger_tick(st: dict) -> str:
 def has_agterm(ws: str) -> bool:
     """Whether the workspace's runtime is agterm (cached for the board's lifetime)."""
     try:
-        out = subprocess.run([str(ROOT / "bin" / "flowy"), "runtime"], env={**os.environ, "FLOWY_WS": ws},
+        out = subprocess.run([*script_argv(ROOT / "bin" / "flowy"), "runtime"], env={**os.environ, "FLOWY_WS": ws},
                              capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -406,7 +407,7 @@ def _send(to: str, text: str, *, ws: str, run=subprocess.run) -> str:
     """"" when flowy-msg delivered text to `to`, else why not (`timeout` included)."""
     if not ADDRESS_RE.fullmatch(to):
         return "invalid address"
-    _, error = _try(lambda: run([str(ROOT / "bin" / "flowy-msg"), "send", to, text],
+    _, error = _try(lambda: run([*script_argv(ROOT / "bin" / "flowy-msg"), "send", to, text],
                                 env={**os.environ, "FLOWY_WS": ws}, capture_output=True, text=True, timeout=30))
     return error
 
@@ -423,7 +424,7 @@ def spawn_orchestrator(ws: str, st: dict, brief_path: pathlib.Path, *, run=subpr
     env = {**os.environ, "FLOWY_WS": ws, "FLOWY_TASK_DIR": str(st["_dir"])}
     error = ""
     for role in ("orchestrator", "coordinator"):
-        argv = [str(ROOT / "bin" / "flowy-spawn"), "--top", "--role", role, "--step", "orchestrator",
+        argv = [*script_argv(ROOT / "bin" / "flowy-spawn"), "--top", "--role", role, "--step", "orchestrator",
                 "--profile", "coordinator", "--name", st["feature"], "--brief", str(brief_path)]
         done, error = _try(lambda: run(argv, cwd=repo, env=env, capture_output=True, text=True, timeout=60))
         if done is not None:
@@ -519,7 +520,7 @@ def plan_request(st: dict, rid: str, run=subprocess.run) -> tuple[str | None, st
             write_private(str(marker), "pending\n")
         except OSError as e:
             return None, str(e)
-    argv = [str(ROOT / "bin" / "flowy-spawn"), "--top", "--role", "planner", "--step", "plan",
+    argv = [*script_argv(ROOT / "bin" / "flowy-spawn"), "--top", "--role", "planner", "--step", "plan",
             "--profile", "coordinator", "--name", f"{st['feature']}-plan-{rid}", "--brief", f"{base}.md"]
     env = {**os.environ, "FLOWY_WS": st["_ws"], "FLOWY_TASK_DIR": str(st["_dir"])}
     done, error = _try(lambda: run(argv, cwd=repo, env=env, capture_output=True, text=True, timeout=60))
@@ -546,7 +547,7 @@ def spawn_pr_fixer(ws: str, st: dict, n: str, *, run=subprocess.run) -> tuple[st
         write_private(str(brief), f"Run `/flowy-pr-fixer {pr}` (feature {st['feature']}, task {n}).\n")
     except OSError as e:
         return None, str(e)
-    argv = [str(ROOT / "bin" / "flowy-spawn"), "--top", "--role", "coordinator", "--step", "pr-fixer",
+    argv = [*script_argv(ROOT / "bin" / "flowy-spawn"), "--top", "--role", "coordinator", "--step", "pr-fixer",
             "--profile", "fixer", "--name", f"{st['feature']}#{n}-fix", "--brief", str(brief)]
     env = {**os.environ, "FLOWY_WS": ws, "FLOWY_TASK_DIR": str(tdir)}
     done, error = _try(lambda: run(argv, cwd=repo, env=env, capture_output=True, text=True, timeout=60))

@@ -2,6 +2,9 @@
 """One-shot OpenAI Responses API call for a flowy reviewer role (see ./openai)."""
 import argparse, json, os, pathlib, re, subprocess, sys, urllib.request
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "bin"))
+from flowy_launch import script_argv  # noqa: E402
+
 LIMIT = 400_000  # characters of context
 
 def read(p):
@@ -36,7 +39,7 @@ def main():
     out = pathlib.Path(m.group(1))
     task = pathlib.Path(os.environ.get("FLOWY_TASK_DIR", "."))
     base = os.environ.get("FLOWY_BASE") or subprocess.run(
-        [str(pathlib.Path(__file__).resolve().parents[2] / "bin/flowy"), "ws", "git.base"],
+        [*script_argv(pathlib.Path(__file__).resolve().parents[2] / "bin/flowy"), "ws", "git.base"],
         capture_output=True, text=True).stdout.strip() or "main"
     given = re.search(r"^RANGE:[ \t]*(\S+)[ \t]*$", brief, re.M)
     if given:

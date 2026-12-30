@@ -12,6 +12,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import flowy_task_view as tv  # noqa: E402
+from flowy_launch import script_argv  # noqa: E402
 
 
 def _positive(text):
@@ -39,7 +40,7 @@ def parse_args(argv):
 def _review_script():
     """The annotate-document entry point (<dir>/scripts/webrev.py) when `flowy doc-review` names its directory."""
     flowy = pathlib.Path(os.path.realpath(__file__)).parent / "flowy"
-    r = subprocess.run([str(flowy), "doc-review"], capture_output=True, text=True, timeout=5)
+    r = subprocess.run([*script_argv(flowy), "doc-review"], capture_output=True, text=True, timeout=5)
     head, _, directory = r.stdout.strip().partition(" ")
     if r.returncode != 0 or head != "annotate-document" or not directory:
         return None

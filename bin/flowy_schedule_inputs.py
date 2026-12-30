@@ -16,6 +16,7 @@ import time
 
 import flowy_events
 import flowy_schedule
+from flowy_launch import script_argv
 
 BIN = pathlib.Path(__file__).resolve().parent
 PENDING_SECONDS = 120  # a plan-only marker reading `pending` counts this long
@@ -98,7 +99,7 @@ def _flowy(fdir, *args):
         code, out, err = _runtime(workspace)
         return subprocess.CompletedProcess(args, code, out, err)
     env = dict(os.environ, FLOWY_WS=workspace)
-    return subprocess.run([str(BIN / "flowy"), *args], capture_output=True, text=True, env=env)
+    return subprocess.run([*script_argv(BIN / "flowy"), *args], capture_output=True, text=True, env=env)
 
 
 _WARNING = "is deprecated, use engine"

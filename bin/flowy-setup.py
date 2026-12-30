@@ -22,6 +22,7 @@ import flowy_skills  # noqa: E402
 import flowy_trust  # noqa: E402
 import flowy_wscmds  # noqa: E402
 import flowy_design  # noqa: E402
+from flowy_launch import script_argv  # noqa: E402
 SETTINGS = HOME / ".claude" / "settings.json"
 TTY = sys.stdin.isatty()
 
@@ -1781,7 +1782,7 @@ def cookbook_lines():
     def ask(*cmd):
         """(exit code, stdout, stderr text without the flowy prefix) or (None, "", reason)."""
         try:
-            r = subprocess.run(list(cmd), cwd=os.getcwd(), env=env, capture_output=True, text=True, timeout=20)
+            r = subprocess.run([*script_argv(cmd[0]), *cmd[1:]], cwd=os.getcwd(), env=env, capture_output=True, text=True, timeout=20)
         except subprocess.TimeoutExpired:
             return None, "", f"{pathlib.Path(cmd[0]).name} timed out"
         except Exception as err:  # noqa: BLE001 - doctor must never raise from cookbook probes

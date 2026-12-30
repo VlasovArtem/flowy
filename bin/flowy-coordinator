@@ -43,6 +43,7 @@ import flowy_flow  # noqa: E402
 import flowy_inbox  # noqa: E402
 import flowy_step  # noqa: E402
 import flowy_store  # noqa: E402
+from flowy_launch import script_argv  # noqa: E402
 
 POINTS = ("stepped", "saved", "deleted", "ran", "done")  # the points of one turn, for the crash tests
 POLL = 0.2
@@ -255,7 +256,7 @@ def find_feature(name):
     if "/" in name or os.path.isdir(name):
         fdir = pathlib.Path(name).resolve()
     else:
-        r = subprocess.run([str(BIN / "flowy"), "ws", "features"], capture_output=True, text=True)
+        r = subprocess.run([*script_argv(BIN / "flowy"), "ws", "features"], capture_output=True, text=True)
         if r.returncode or not r.stdout.strip():
             raise CoordinatorError(f"no workspace: {r.stderr.strip()}")
         features = pathlib.Path(r.stdout.strip()).resolve()

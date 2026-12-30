@@ -22,12 +22,14 @@ Each judgement is appended to $FLOWY_TASK_DIR/judge.log when FLOWY_TASK_DIR is s
 import argparse, datetime, json, os, pathlib, re, subprocess, sys, urllib.error, urllib.request
 
 FL = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(FL / "bin"))
+from flowy_launch import script_argv  # noqa: E402
 MAX_CHARS = 100_000          # ~25k tokens: inside Jev's 32k-tokens-per-question limit
 JEV_URL = "https://api.typesafe.ai/v1/systemone"
 
 
 def ws(key):
-    r = subprocess.run([str(FL / "bin/flowy"), "ws", key], capture_output=True, text=True)
+    r = subprocess.run([*script_argv(FL / "bin/flowy"), "ws", key], capture_output=True, text=True)
     return r.stdout.strip() if r.returncode == 0 else ""
 
 

@@ -6,3 +6,5 @@ os.environ["FLOWY_NOTIFY"] = "off"
 for _var in ("AGTERM_SESSION_ID", "AGTERM_PANE_ID", "AGTERM_WINDOW_ID", "FLOWY_RESULT",
              "FLOWY_TASK_DIR", "FLOWY_STEP", "FLOWY_SPAWN"):
     os.environ.pop(_var, None)
+
+from tests import launch_shim  # noqa: E402,F401 - scripts start through their interpreter (ADR 0070)

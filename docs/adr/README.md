@@ -73,6 +73,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0067](0067-tile-score-for-screens.md) | Score screens by differing tiles, not by differing pixels | Accepted | quality |
 | [0068](0068-planner-and-orchestrator-roles.md) | Name the planning role `planner` and give `orchestrator` the run | Accepted | structure |
 | [0069](0069-reviewer-roles.md) | Split the reviewer role into plan reviewer, code reviewer and verifier | Accepted | structure |
+| [0070](0070-start-scripts-through-their-interpreter.md) | Start flowy's scripts through their interpreter, not by path | Accepted | structure |
 
 ## Cost levers, by expected effect
 
