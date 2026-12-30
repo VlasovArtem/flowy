@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 
 import agterm as agterm_mod  # puts bin/ on sys.path
@@ -107,18 +108,37 @@ def nudge_record(fdir: pathlib.Path, need: dict) -> dict | None:
     return data
 
 
+def known_hold(info: dict | None) -> str:
+    """Why a live session is certainly not typed into (from the snapshot alone), else ""."""
+    info = info or {}
+    status = info.get("status")
+    if status == "active":
+        return "session is busy"
+    if status == "blocked":
+        return "session asks something"
+    if status not in (None, "idle", "completed"):
+        return "agterm error"
+    fg = info.get("foreground") or []
+    if not fg or os.path.basename(str(fg[0])) != "claude":
+        return "not a Claude session"
+    return ""
+
+
 def next_step(st: dict, need: dict, *, live: dict[str, dict], complete: bool, fdir: pathlib.Path) -> str | None:
     """What happens next under agterm when a live target exists (the nudge), else None."""
-    if target(st, need, live, complete) is None:
+    where = target(st, need, live, complete)
+    if where is None:
         return None
     feature = st.get("feature")
     cont = f"type `continue` in the session or run /flowy-feature {feature}"
     record = nudge_record(fdir, need) or {}
     if record.get("answered") != need.get("answered"):  # the record of an older answer
         record = {}
-    held = record.get("held")
-    exhausted = (record.get("count") or 0) >= 3
+    exhausted = (record.get("count") or 0) >= 3 or record.get("held") == "nudged 3 times"
+    if exhausted:  # exhaustion comes before any other reason
+        return f"nudge held (nudged 3 times), {cont}"
+    held = known_hold(agterm_mod.live_info(where[0], live)) or record.get("held")
     if held:
         text = f"nudge held ({held})"
-        return f"{text}, {cont}" if held == "not a Claude session" or exhausted or held == "nudged 3 times" else text
-    return cont if exhausted else "nudging the session"
+        return f"{text}, {cont}" if held == "not a Claude session" else text
+    return "nudging the session"

@@ -125,7 +125,10 @@ class Board(App):
         if self.in_agterm:
             waiting = bool(board_model.inbox_items([st for ws in workspaces for st in ws["features"]]))
             self.signal_status(waiting, live)
-            nudge.run([st for ws in workspaces for st in ws["features"]], live, complete)
+            try:
+                nudge.run([st for ws in workspaces for st in ws["features"]], live, complete)
+            except Exception:  # a failed nudge never keeps the board from refreshing
+                pass
         self.call_from_thread(self.apply, workspaces, live, complete)
 
     def apply(self, workspaces: list[dict], live: dict[str, dict], complete: bool) -> None:

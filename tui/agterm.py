@@ -11,6 +11,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -61,9 +62,18 @@ def _session_args(sid: str, window: str | None, pane: str | None) -> list[str]:
     return ["--target", sid, *(["--window", window] if window else []), *_pane_args(pane)]
 
 
-def nudge_line(feature: str, nid: str) -> str:
-    """The fixed line the board types into an idle session (never the answer)."""
-    return f"flowy: need {nid} of {feature} was answered. Read it with: {ROOT / 'bin' / 'flowy-state'} {feature} wait {nid}"
+def write_record(path: pathlib.Path, record: dict) -> None:
+    """Write a small JSON record whole to a temporary file and rename it over `path`."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(record))
+    os.replace(tmp, path)
+
+
+def nudge_line(feature: str, nid: str, fdir: str | os.PathLike | None = None) -> str:
+    """The fixed line the board types into an idle session (never the answer). The command names the feature folder
+    (quoted, absolute) when given: the feature name alone is not a target `flowy-state` resolves from anywhere."""
+    where = shlex.quote(str(fdir)) if fdir else feature
+    return f"flowy: need {nid} of {feature} was answered. Read it with: {ROOT / 'bin' / 'flowy-state'} {where} wait {nid}"
 
 
 def session_text(sid: str, window: str | None, pane: str | None) -> str | None:
@@ -79,7 +89,7 @@ def session_text(sid: str, window: str | None, pane: str | None) -> str | None:
 
 def session_type(sid: str, window: str | None, pane: str | None, line: str) -> bool:
     """Type `line` into a session's pane; False on any failure."""
-    out = agterm("session", "type", *_session_args(sid, window, pane), "--", line)
+    out = agterm("session", "type", *_session_args(sid, window, pane), line)  # no `--`: agterm appends its own options after the text
     return isinstance(out, dict) and out.get("ok") is not False
 
 

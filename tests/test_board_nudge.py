@@ -1,5 +1,6 @@
 """tui/nudge.py: the board types one fixed line into an idle Claude session about its planning answer (AC-8, AC-9)."""
 import json
+import shlex
 import pathlib
 import sys
 import tempfile
@@ -152,6 +153,7 @@ class NudgeTest(Case):
         return EMPTY
 
     def run_once(self, live=None, now=None, complete=True):
+        (self.fdir / "state.json").write_text(json.dumps({"feature": "feat", "needs": self.needs, "tasks": {}}))
         nudge.run([self.state()], live_of("ASK-1") if live is None else live, complete,
                   now=(lambda: time.time()) if now is None else now)
 
@@ -173,7 +175,7 @@ class NudgeTest(Case):
                 self.assertTrue(typed.endswith("\n"), typed)
                 self.assertEqual(typed.count("\n"), 1)
                 self.assertTrue(typed.startswith("flowy: need approve-plan of feat was answered."), typed)
-                self.assertIn("flowy-state feat wait approve-plan", typed)
+                self.assertIn(f"flowy-state {shlex.quote(str(self.fdir))} wait approve-plan", typed)
                 self.assertNotIn(ANSWER, typed)
                 self.assertNotIn("migration", typed)
                 self.assertEqual(self.read[-1], args[:-1], "the typed pane is the pane that was read")
@@ -253,6 +255,87 @@ class NudgeTest(Case):
             self.assertEqual(got and got[0], "ASK-1")
         with self.subTest("nobody live"):
             self.assertIsNone(answers.target(st, need(), live_of("OTHER-1"), True))
+
+
+class ReviewFixTest(NudgeTest):
+    """Reproductions of the review findings (new tests; the inherited ones run again, so they are skipped here)."""
+
+    def test_types_fixed_line(self):
+        pass
+
+    test_interval_and_limit = test_two_boards = test_failed_typing_counts = test_target_order = test_types_fixed_line
+
+    def typed_line(self):
+        self.run_once()
+        return self.type_mock.call_args.args[-1]
+
+    def test_command_names_the_folder(self):
+        self.assertIn(f"flowy-state {self.fdir} wait approve-plan", self.typed_line())
+
+    def test_partial_snapshot_holds(self):
+        self.run_once(complete=False)
+        self.type_mock.assert_not_called()
+        self.assertIn("agterm error", self.count_file().read_text())
+
+    def test_closed_or_released_feature_is_skipped(self):
+        for stage in ("closed", "released"):
+            nudge.run([self.state(stage=stage)], live_of("ASK-1"), True)
+            self.type_mock.assert_not_called()
+
+    def test_need_done_during_the_screen_read(self):
+        def gone(sid, window, pane):
+            self.needs[:] = []
+            (self.fdir / "state.json").write_text(json.dumps({"feature": "feat", "needs": [], "tasks": {}}))
+            return EMPTY
+        self.text_mock.side_effect = gone
+        self.run_once()
+        self.type_mock.assert_not_called()
+
+    def test_unknown_status_and_foreign_program_hold(self):
+        for live in (live_of(ask_1={"status": "weird"}), live_of(ask_1={"foreground": ["vim", "claude"]})):
+            self.run_once(live)
+            self.type_mock.assert_not_called()
+
+    def test_exhausted_makes_no_screen_read(self):
+        self.count_file().parent.mkdir(parents=True)
+        self.count_file().write_text(json.dumps({"answered": self.needs[0]["answered"], "count": 3, "last": 0, "held": ""}))
+        self.run_once()
+        self.assertEqual(self.read, [])
+        self.assertIn("nudged 3 times", self.count_file().read_text())
+
+    def test_stale_held_is_cleared(self):
+        t0 = time.time()
+        self.run_once(live_of(ask_1={"status": "active"}), now=lambda: t0)
+        self.run_once(now=lambda: t0 + 1)
+        self.assertEqual(json.loads(self.count_file().read_text())["count"], 1)
+        self.run_once(live_of(ask_1={"status": "active"}), now=lambda: t0 + 2)
+        self.run_once(now=lambda: t0 + 3)
+        self.assertEqual(json.loads(self.count_file().read_text())["held"], "")
+
+
+class SessionTypeTest(unittest.TestCase):
+    def test_no_delimiter_before_the_text(self):
+        with mock.patch.object(agterm, "agterm", return_value={"ok": True}) as call:
+            self.assertTrue(agterm.session_type("S-1", None, "S-1:left", "flowy: x"))
+        args = call.call_args.args
+        self.assertEqual(args[-1], "flowy: x")
+        self.assertNotIn("--", args)
+
+
+class NextStepTest(Case):
+    def test_known_hold_from_the_snapshot(self):
+        st, n = self.state(), need()
+        live = live_of(ask_1={"foreground": ["codex"]})
+        self.assertIn("nudge held (not a Claude session)", answers.next_step(st, n, live=live, complete=True, fdir=self.fdir))
+        live = live_of(ask_1={"status": "active"})
+        self.assertEqual(answers.next_step(st, n, live=live, complete=True, fdir=self.fdir), "nudge held (session is busy)")
+
+    def test_exhaustion_comes_first(self):
+        n = need()
+        self.count_file().parent.mkdir(parents=True)
+        self.count_file().write_text(json.dumps({"answered": n["answered"], "count": 3, "held": "session is busy"}))
+        got = answers.next_step(self.state(), n, live=live_of("ASK-1"), complete=True, fdir=self.fdir)
+        self.assertTrue(got.startswith("nudge held (nudged 3 times)"), got)
 
 
 @unittest.skipIf(board is None, "textual is not installed")

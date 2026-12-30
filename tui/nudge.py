@@ -17,6 +17,7 @@ import flowy_waiters
 MIN_AGE = 5  # seconds an answer waits for its waiter before it is nudged
 INTERVAL = 300  # seconds between two nudges of one answer
 LIMIT = 3  # nudges per answer
+HIDDEN = ("closed", "released")  # features whose answers nobody waits for any more
 RULE_SHARE = 0.5  # a rule line is at least this share of `─`
 
 
@@ -37,8 +38,9 @@ def prompt_empty(text: str) -> bool | None:
     return False if box.startswith("❯") else None
 
 
-def line_for(feature: str, nid: str) -> str:
-    return agterm.nudge_line(feature, nid)
+def line_for(st: dict, nid: str) -> str:
+    """The fixed line; the command names the feature folder (a bare feature name is not a target outside a workspace)."""
+    return agterm.nudge_line(st["feature"], nid, st["_dir"])
 
 
 def _answered_ts(need: dict) -> float | None:
@@ -48,85 +50,123 @@ def _answered_ts(need: dict) -> float | None:
         return None
 
 
-def decide(st: dict, need: dict, *, live: dict[str, dict], complete: bool, screen, now: float) -> tuple[bool, str]:
-    """(type?, held reason). `screen(sid, window, pane)` reads the pane's text, or None. The cheap checks come first."""
+def _decide(st: dict, need: dict, live: dict[str, dict], complete: bool, screen, now: float):
+    """(type?, held reason, checked target). The target is the one whose screen was read: it is the one typed into."""
     nid = need.get("id")
     if not flowy_waiters.planning_need(need) or not need.get("answer") or not agterm.NEED_ID_RE.fullmatch(str(nid)):
-        return False, ""
+        return False, "", None
     answered = _answered_ts(need)
     if answered is None or now - answered < MIN_AGE:
-        return False, ""
+        return False, "", None
     fdir = pathlib.Path(st["_dir"])
-    if flowy_waiters.picked_up(fdir, need) or answers.waiting(fdir, need, st, live, complete):
-        return False, ""
+    # ADR 0065: waiting first, picked up second (a waiter prints, marks read, then releases its record)
+    if answers.waiting(fdir, need, st, live, complete) or flowy_waiters.picked_up(fdir, need):
+        return False, "", None
     where = answers.target(st, need, live, complete)
     if where is None:
-        return False, ""
-    sid, window, pane = where
-    info = agterm.live_info(sid, live) or {}
-    status = info.get("status")
-    if status == "active":
-        return False, "session is busy"
-    if status == "blocked":
-        return False, "session asks something"
-    if not any(os.path.basename(str(tok)) == "claude" for tok in info.get("foreground") or []):
-        return False, "not a Claude session"
-    text = screen(sid, window, pane)
+        return False, "", None
+    if not complete:  # a failed window listing: the new owner may be live, so hold and look again
+        return False, "agterm error", None
+    record = answers.nudge_record(fdir, need) or {}
+    if (record.get("count") or 0) >= LIMIT:  # nothing more is typed: no agterm call
+        return False, "nudged 3 times", None
+    if now - (record.get("last") or 0) < INTERVAL and not record.get("held"):
+        return False, "", None
+    why = answers.known_hold(agterm.live_info(where[0], live))
+    if why:
+        return False, why, None
+    text = screen(*where)
     if text is None:
-        return False, "agterm error"
+        return False, "agterm error", None
     if prompt_empty(text) is not True:
-        return False, "unsent text or unknown prompt"
-    return True, ""
+        return False, "unsent text or unknown prompt", None
+    return True, "", where
 
 
-def _update(path: pathlib.Path, need: dict, now: float, change) -> bool:
-    """Run `change(record) -> bool` on the count record under an exclusive lock; the record is written when it
-    returns True. Returns that result (False when the file cannot be used)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
+def decide(st: dict, need: dict, *, live: dict[str, dict], complete: bool, screen, now: float) -> tuple[bool, str]:
+    """(type?, held reason). `screen(sid, window, pane)` reads the pane's text, or None. The cheap checks come first."""
+    ok, why, _ = _decide(st, need, live, complete, screen, now)
+    return ok, why
+
+
+def _still_open(st: dict, need: dict) -> bool:
+    """Whether state.json still has this very answer (time and generation) open and unread: checked under the lock."""
+    fdir = pathlib.Path(st["_dir"])
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        fresh = json.loads((fdir / "state.json").read_text())
+    except (OSError, ValueError, RecursionError):
+        return False
+    if not isinstance(fresh, dict) or fresh.get("stage") in HIDDEN:
+        return False
+    tasks = fresh.get("tasks") if isinstance(fresh.get("tasks"), dict) else {}
+    for n in fresh.get("needs") or []:
+        if not isinstance(n, dict) or n.get("id") != need.get("id"):
+            continue
+        if (tasks.get(str(n.get("task"))) or {}).get("stage") == "closed":
+            return False
+        return (bool(n.get("answer")) and n.get("answered") == need.get("answered")
+                and n.get("answer_gen") == need.get("answer_gen") and not flowy_waiters.picked_up(fdir, n))
+    return False
+
+
+def _update(st: dict, path: pathlib.Path, need: dict, change) -> bool:
+    """Run `change(record) -> bool` on the count record under a stable lock; the record is written whole to a
+    temporary file and renamed over the old one when it returns True. Nothing runs for an answer that is no longer
+    the open one in state.json, or older than the record. Returns whether `change` ran and wrote."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = os.open(path.with_name("." + path.name + ".lock"), os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not _still_open(st, need):
+            return False
         try:
-            record = json.loads(os.read(fd, 1 << 16).decode() or "{}")
-        except ValueError:
-            record = {}
+            record = json.loads(path.read_text())
+        except (OSError, ValueError, RecursionError):
+            record = None
+        mine = str(need.get("answered"))
+        if isinstance(record, dict) and record.get("answered") is not None:
+            if record["answered"] != need.get("answered") and str(record["answered"]) > mine:
+                return False  # a delayed board never replaces the count of a newer answer
         if not isinstance(record, dict) or record.get("answered") != need.get("answered"):
             record = {"answered": need.get("answered"), "count": 0, "last": 0, "held": ""}
         if not change(record):
             return False
-        os.lseek(fd, 0, os.SEEK_SET)
-        os.ftruncate(fd, 0)
-        os.write(fd, json.dumps(record).encode())
+        agterm.write_record(path, record)
         return True
     finally:
-        os.close(fd)  # closing releases the lock
+        os.close(lock)  # closing releases the lock
 
 
-def _hold(path: pathlib.Path, need: dict, now: float, why: str) -> None:
+def _hold(st: dict, path: pathlib.Path, need: dict, why: str) -> None:
     def change(record: dict) -> bool:
-        if record.get("held") == why:
+        if record.get("held") == why or (record.get("count") or 0) >= LIMIT and why != "nudged 3 times":
             return False
         record["held"] = why
         return True
-    _update(path, need, now, change)
+    _update(st, path, need, change)
 
 
-def _nudge(path: pathlib.Path, need: dict, now: float, where, line: str) -> None:
-    """Count the nudge under the lock before typing (I4), then type outside it."""
+def _nudge(st: dict, path: pathlib.Path, need: dict, now: float, where, line: str) -> None:
+    """Count the nudge under the lock before typing (I4), then type outside it, into the checked pane."""
     state = {"go": False}
 
     def change(record: dict) -> bool:
         if (record.get("count") or 0) >= LIMIT:
+            if record.get("held") == "nudged 3 times":
+                return False
             record["held"] = "nudged 3 times"
             return True
         if now - (record.get("last") or 0) < INTERVAL:
-            return False
+            if not record.get("held"):
+                return False
+            record["held"] = ""  # nothing holds it: it is only waiting for its interval
+            return True
         record["count"] = (record.get("count") or 0) + 1
         record["last"] = now
         record["held"] = ""
         state["go"] = True
         return True
-    _update(path, need, now, change)
+    _update(st, path, need, change)
     if state["go"]:
         agterm.session_type(*where, line + "\n")
 
@@ -134,16 +174,18 @@ def _nudge(path: pathlib.Path, need: dict, now: float, where, line: str) -> None
 def run(features: list[dict], live: dict[str, dict], complete: bool, *, now=time.time) -> None:
     """Nudge, where it is due, the target of every answered planning need of the features."""
     for st in features:
-        try:
-            for need in st.get("needs") or []:
+        if st.get("stage") in HIDDEN:
+            continue
+        for need in st.get("needs") or []:
+            try:
                 if ((st.get("tasks") or {}).get(str(need.get("task"))) or {}).get("stage") == "closed":
                     continue
                 t = now()
-                ok, why = decide(st, need, live=live, complete=complete, screen=agterm.session_text, now=t)
+                ok, why, where = _decide(st, need, live, complete, agterm.session_text, t)
                 path = pathlib.Path(st["_dir"]) / flowy_waiters.DIR / f"nudge-{need['id']}.json"
                 if ok:
-                    _nudge(path, need, t, answers.target(st, need, live, complete), line_for(st["feature"], need["id"]))
+                    _nudge(st, path, need, t, where, line_for(st, need["id"]))
                 elif why:
-                    _hold(path, need, t, why)
-        except (OSError, KeyError, TypeError, ValueError):
-            continue
+                    _hold(st, path, need, why)
+            except Exception:  # one bad need or feature never stops the others
+                continue
