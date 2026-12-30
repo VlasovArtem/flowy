@@ -12,7 +12,7 @@ from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Grid, Horizontal, ItemGrid
-from textual.widgets import Static
+from textual.widgets import Button, Static
 
 import agterm
 import board_links
@@ -20,6 +20,7 @@ import board_sync
 import flowy_cleanup
 import flowy_config
 import headless
+import plan_requests
 from board_links import esc
 from board_model import (DEFAULT_STALE_AFTER, FEATURE_TIMELINE, LABEL, feature_group, feature_header,
                          feature_timeline, format_time, needs_for, open_needs, stage_cell, task_graph, task_group, task_order)
@@ -28,7 +29,8 @@ from theme import DIM, GREEN, RED, YELLOW
 from .actions import ActionsDialog
 from .base import (GROUP_COLOR, BoardScreen, ClickAction, FeatureScreenBase, GroupedTable, HeaderBar, group_heading,
                    orchestrator_session, repo_name, rich_text, session_cell)
-from .change_plan import ChangePlanDialog, has_number, record_request, report, send_request
+from .change_plan import ChangePlanDialog as BaseChangePlanDialog
+from .change_plan import has_number, record_request, report, send_request
 from .cleanup import NOT_WRITTEN, CleanupDialog
 from .close import TIMEOUT, CloseDialog, failure, run_state
 from .deps import DepsScreen
@@ -36,6 +38,7 @@ from .footer import BoardFooter
 from .task import TaskScreen, _start_lock, start_refusal
 
 GROUPS = {"failed": ("✕", "FAILED / ◆ BLOCKED / ⧖ STALLED", RED), "active": ("▶", "ACTIVE", GREEN),
+          "requested": ("+", "REQUESTED", YELLOW),
           "merged": ("✓", "MERGED", YELLOW), "hidden": ("✕", "CLOSED", DIM)}
 HINT = ("p plan · s specs · S sync · a add · e revise · f orch · R release · D deps · x close task · X close feature"
         " · c cleanup · L log")
@@ -93,6 +96,23 @@ class StatusRefresh:
 
 def status_refresh(app, fdir: pathlib.Path) -> StatusRefresh:
     return app.__dict__.setdefault("cleanup_refreshes", {}).setdefault(fdir, StatusRefresh())
+
+
+class ChangePlanDialog(BaseChangePlanDialog):  # same name: the dialog's CSS and tests key on it
+    """The change-plan dialog of this page: it reads the stage again before recording, as the feature may have
+    been closed while the dialog was open."""
+
+    @work(thread=True)
+    def _send(self, kind: str, payload: dict, new_session: bool) -> None:
+        if why := plan_requests.ended_now(self.st):
+            self.app.call_from_thread(self._refused, why)
+            return
+        self.app.call_from_thread(self._sent, *send_request(self.st, kind, payload, new_session))
+
+    def _refused(self, why: str) -> None:
+        self.sending = False
+        self.query_one("#send", Button).disabled = False
+        self.notify(why, severity="warning", markup=False)
 
 
 def page_open(app, fdir: pathlib.Path) -> bool:
@@ -312,20 +332,51 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         groups: dict[str, list[str]] = {g: [] for g in GROUPS}
         for n in sorted(tasks, key=task_order):
             groups[task_group(tasks[n])].append(n)
+        requests = plan_requests.open_add_requests(self.st)
+        groups["requested"] = [r["id"] for r in requests]
+        by_id = {r["id"]: r for r in requests}
         if not self.app.show_released:
             groups["hidden"] = []
-        rows, first = [], None
+        rows, first, first_request = [], None, None
         for group, numbers in groups.items():
             if not numbers:
                 continue
             glyph, title, color = GROUPS[group]
             rows.append((f"g:{group}", ["", "", group_heading(glyph, title, len(numbers), color), *pad]))
+            if group == "requested":
+                first_request = f"r:{numbers[0]}"
+                rows.extend((f"r:{rid}", self.request_row(by_id[rid])) for rid in numbers)
+                continue
             for n in numbers:
                 first = first or f"t:{n}"
                 rows.append((f"t:{n}", self.task_row(n, tasks[n], graph.get(n))))
                 if group == "failed":
                     rows.append((f"g:hint:{n}", ["", "", self.retry_hint(tasks[n]), *pad]))
-        return rows, f"t:{self.first_task}" if self.first_task else first
+        return rows, f"t:{self.first_task}" if self.first_task else first or first_request
+
+    def request_row(self, request: dict) -> list[str]:
+        rid = request["id"]
+        payload = request["payload"]
+        state, sid = plan_requests.request_state(self.st, rid, self.app.live, self.app.live_complete)
+        color = RED if state == "not planned" else DIM if state == "starting" else GREEN
+        deps = payload.get("depends_on")
+        deps = " ".join(f"#{esc(d)}" for d in deps) if isinstance(deps, list) and deps else f"[{DIM}]-[/]"
+        title = esc(" ".join(str(payload.get("title") or "-").split()))
+        return ["", esc(rid), title, f"[{color}]{esc(state)}[/]", deps, "", "", "", self.request_session(sid), ""]
+
+    def request_session(self, sid: str | None) -> str:
+        """The accepted planner or orchestrator session: its id, and its status when the snapshot lists it."""
+        if not sid:
+            return session_cell(self.app, sid)
+        info = self.app.live.get(sid.upper())
+        status = session_cell(self.app, sid) if agterm.is_live(info) else f"[{DIM}]unseen[/]"
+        return f"{esc(sid[:8])} {status}"
+
+    def current_request(self) -> dict | None:
+        key = self.current_key()
+        if not key or not key.startswith("r:"):
+            return None
+        return next((r for r in plan_requests.open_add_requests(self.st) if r["id"] == key[2:]), None)
 
     def retry_hint(self, task: dict) -> str:
         closes = [f"{label} #{esc(task[key])}" for key, label in (("pr", "PR"), ("issue", "issue")) if task.get(key)]
@@ -377,9 +428,17 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
 
     def update_panel(self) -> None:
         needs = open_needs(self.st)
-        lines = [] if self.st.get("tasks") else [Text("No tasks yet.")]
+        request = self.current_request()
+        has_requests = bool(plan_requests.open_add_requests(self.st))
+        lines = [] if self.st.get("tasks") or has_requests else [Text("No tasks yet.")]
         if cur := self.current():
             lines.append(self.dates_line(*cur))
+        if request:
+            payload = request["payload"]
+            deps = payload.get("depends_on")
+            deps = " ".join(f"#{d}" for d in deps) if isinstance(deps, list) and deps else "-"
+            lines.append(Text(f"{request['id']} · requested {format_time(request.get('since'))} · depends on {deps}"))
+            lines.append(Text(str(payload.get("what") or "")))
         if needs:
             lines.append(self.inbox_line(needs))
         panel = self.query_one("#detail", Static)
@@ -466,6 +525,9 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
 
     def action_close(self) -> None:
         """The task under the cursor; with no task row, the feature."""
+        if request := self.current_request():
+            self.warn(f"{request['id']} is not a task yet")
+            return
         cur = self.current()
         self.app.push_screen(CloseDialog(self.st, cur[0] if cur else None))
 
@@ -473,10 +535,20 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         self.app.push_screen(CloseDialog(self.st))
 
     def action_change_plan(self, mode: str) -> None:
+        if why := plan_requests.ended_now(self.st) or plan_requests.ended(self.st):
+            self.warn(why)
+            return
         if not agterm.has_agterm(self.st["_ws"]) and not agterm.coordinator_feature(self.st):
             self.warn("needs agterm")
             return
-        self.app.push_screen(ChangePlanDialog(self.st, mode))
+        self.app.push_screen(ChangePlanDialog(self.st, mode), lambda _: self.refresh_after_load())
+
+    def refresh_after_load(self) -> None:
+        """Refresh once no load runs: one that started before a Send was recorded shows the old requests."""
+        if getattr(self.app, "_loading", False):
+            self.set_timer(0.1, self.refresh_after_load)
+        else:
+            self.app.action_refresh()
 
     def action_retry(self) -> None:
         cur = self.current()

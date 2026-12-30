@@ -4,7 +4,9 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tui" / "screens"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tui"))
 import plan_actions
+import plan_requests
 
 
 class RequestPayloadTest(unittest.TestCase):
@@ -27,6 +29,19 @@ class RequestPayloadTest(unittest.TestCase):
     def test_unknown_mode_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "unknown change-plan mode"):
             plan_actions.request_payload("close")
+
+
+class OpenAddRequestsTest(unittest.TestCase):
+    def test_open_add_requests(self):
+        def req(rid, kind="add-task", status="open", payload=None):
+            return {"id": rid, "kind": kind, "status": status, "payload": {"title": rid} if payload is None else payload}
+
+        st = {"requests": [req("r1"), req("r2", status="done"), req("r3", kind="retry"), "junk", None, 5,
+                           {"id": "r4", "kind": "add-task", "status": "open", "payload": "x"},
+                           {"id": "r5", "kind": "add-task", "status": "open"}, req("r10")]}
+        self.assertEqual([r["id"] for r in plan_requests.open_add_requests(st)], ["r1", "r10"])
+        self.assertEqual(plan_requests.open_add_requests({}), [])
+        self.assertEqual(plan_requests.open_add_requests({"requests": None}), [])
 
 
 if __name__ == "__main__":

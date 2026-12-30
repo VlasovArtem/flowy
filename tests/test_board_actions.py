@@ -714,6 +714,68 @@ class ActionsTest(BoardCase):
                 flowy.state.assert_called_once()
                 self.assertEqual(screen_name(pilot.app), "FeatureScreen")  # no second record by resending
 
+    async def test_requested_task_row(self):
+        request = {"id": "r3", "kind": "add-task", "status": "open", "since": "2026-05-01T10:00:00",
+                   "payload": {"title": "Show {EVIL}", "what": "what [b]x[/b] {EVIL}", "depends_on": [2]}}
+        spec = {"alpha": {"feat": {"stage": "in-progress", "tasks": PLAN_TASKS, "requests": [request]}}}
+        with workspaces(spec), requests() as flowy:
+            async with board.Board().run_test(size=(200, 60)) as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                data = app.screen.query_one(DataTable)
+                row_keys = [row.key.value for row in data.ordered_rows]
+                self.assertIn("g:requested", row_keys)
+                self.assertIn("r:r3", row_keys)
+                self.assertIn("REQUESTED (1)", rendered(data.get_row("g:requested")[2]))
+                cells = [rendered(c) for c in data.get_row("r:r3")]
+                self.assertIn("r3", [c.plain for c in cells])
+                self.assertTrue(any("Show {EVIL}" in c for c in cells), cells)
+                self.assertTrue(any("not planned" in c for c in cells), cells)
+                self.assertTrue(any("#2" in c for c in cells), cells)
+                await highlight(pilot, "r:r3")
+                panel = app.screen.query_one("#detail", Static).render().plain
+                for text in ("r3", "what [b]x[/b] {EVIL}", "#2", "2026-05-01 10:00:00"):
+                    self.assertIn(text, panel)
+                for key in ("d", "u", "t", "v", "x"):
+                    await press(pilot, key)
+                    self.assertEqual(screen_name(app), "FeatureScreen", key)
+                flowy.state.assert_not_called()
+                self.assert_note(app, "r3 is not a task yet", "warning")
+
+    async def test_change_plan_refused_on_ended_feature(self):
+        for stage in ("released", "closed"):
+            for key in ("a", "e"):
+                spec = {"alpha": {"feat": {"stage": stage, "tasks": PLAN_TASKS}}}
+                with self.subTest(stage=stage, key=key), workspaces(spec), requests() as flowy:
+                    async with board.Board().run_test(size=(200, 60)) as pilot:
+                        await settle(pilot)
+                        await pilot.press("enter", "h")
+                        await pilot.pause()
+                        await highlight(pilot, "f:feat")
+                        await pilot.press("enter")
+                        await pilot.pause()
+                        await press(pilot, key)
+                        self.assertEqual(screen_name(pilot.app), "FeatureScreen")
+                        self.assert_note(pilot.app, f"feature is {stage}: its plan cannot change", "warning")
+                        flowy.state.assert_not_called()
+
+    async def test_send_refused_when_feature_closed_meanwhile(self):
+        with workspaces(PLAN_SPEC) as root, requests() as flowy:
+            async with board.Board().run_test(size=(200, 70)) as pilot:
+                await open_feature(pilot)
+                app = pilot.app
+                await tap(pilot, "a")
+                await choose_writer(pilot, ORCHESTRATOR)
+                await fill_add(pilot)
+                path = root / "alpha/features/feat/state.json"
+                data = json.loads(path.read_text())
+                data["stage"] = "closed"
+                path.write_text(json.dumps(data))
+                await press(pilot, "ctrl+s")
+                self.assertEqual(screen_name(app), "ChangePlanDialog")
+                self.assert_note(app, "feature is closed: its plan cannot change", "warning")
+                flowy.state.assert_not_called()
+
     async def test_board_writes_no_plan_files(self):
         with workspaces(PLAN_SPEC) as root, mock.patch.object(agterm, "has_agterm", return_value=True), \
                 mock.patch.object(agterm, "spawn_orchestrator", return_value=("ORCH-1", "")), \

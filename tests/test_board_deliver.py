@@ -17,6 +17,7 @@ from tests.helpers import ROOT
 
 sys.path.insert(0, str(ROOT / "tui"))
 import agterm  # noqa: E402
+import plan_requests  # noqa: E402
 
 MSG = str(ROOT / "bin" / "flowy-msg")
 STATE = str(ROOT / "bin" / "flowy-state")
@@ -406,6 +407,33 @@ class DeliverTest(unittest.TestCase):
         then = time.time() - age
         os.utime(path, (then, then))
         return path
+
+    def test_request_state(self):
+        NP = ("not planned", None)
+        cases = (("pending 60 s", "pending", 60, {}, True, None, ("starting", None)),
+                 ("pending 180 s", "pending", 180, {}, True, None, NP),
+                 ("live", "S2", 600, snapshot("S2"), True, None, ("planning", "S2")),
+                 ("live with pane", "S2:left", 600, snapshot("S2"), True, None, ("planning", "S2")),
+                 ("gone", "S2", 600, {}, True, None, NP),
+                 ("unseen in a partial snapshot", "S2", 600, {}, False, None, ("planning", "S2")),
+                 ("unseen at 5 s", "S2", 5, {}, True, None, ("planning", "S2")),
+                 ("exited", "S2", 5, snapshot(exited=("S2",)), True, None, NP),
+                 ("empty marker", "", 5, snapshot("S0"), True, None, NP),
+                 ("malformed marker", "../x y", 5, snapshot("S0"), True, None, NP),
+                 ("no marker, live orchestrator", None, 0, snapshot("S0"), True, "S0", ("with orchestrator", "S0")),
+                 ("no marker, dead orchestrator", None, 0, {}, True, "S0", NP),
+                 ("live planner and orchestrator", "S2", 600, snapshot("S0", "S2"), True, "S0", ("planning", "S2")))
+        for name, text, age, live, complete, orch, want in cases:
+            with self.subTest(name):
+                (self.run_dir / "plan-r1.session").unlink(missing_ok=True)
+                if text is not None:
+                    self.marker("r1", text, age)
+                st = self.state(orchestrator=orch)
+                self.assertEqual(plan_requests.request_state(st, "r1", live, complete), want)
+        with self.subTest("coordinator engine"):
+            (self.run_dir / "plan-r1.session").unlink(missing_ok=True)
+            st = {**self.state(orchestrator="S0"), "engine": "coordinator"}
+            self.assertEqual(plan_requests.request_state(st, "r1", snapshot("S0"), True), NP)
 
     def test_plan_request_one_planner_per_feature(self):
         for name, text, age, live, complete, running in (
