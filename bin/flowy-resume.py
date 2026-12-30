@@ -132,13 +132,14 @@ def configured_agents(accounts):
             for index, profile in enumerate(accounts.get(provider, []))}
 
 
-def select_agents(agents, selector, label, workspace):
+def select_agents(agents, selector, label, feature):
     """Validate a selector flag or saved value; returns it (None stays None)."""
     if selector is None:
         return None
     listed = ", ".join(agents) or "none"
     if selector not in agents:
-        raise ValueError(f"{label} {selector!r} is not configured in {feature_workspace(workspace / "features" / "_")[0]}; available selectors: {listed}")
+        name = feature_workspace(feature)[0]
+        raise ValueError(f"{label} {selector!r} is not configured in {name}; available selectors: {listed}")
     provider = agents[selector][0]
     if not (ENGINE / "adapters" / "agents" / provider).exists():
         raise ValueError(f"{label} {selector!r} has no agent adapter for {provider}; available selectors: {listed}")
@@ -307,7 +308,7 @@ def launch_command(provider, binary, workspace, handoff, model):
             "--add-dir", str(workspace), "--prompt-interactive", prompt]
 
 
-def run_phase(workspace, repo, agents, home, config, handoff, checkpoint, execution=None, planning=None, roster=None):
+def run_phase(workspace, repo, agents, home, config, handoff, checkpoint, execution=None, planning=None, roster=None, feature=None):
     phase = checkpoint["phase"]
     last_failure = None
     config = phase_config(config, roster or agents, execution, planning)[0]
@@ -333,7 +334,7 @@ def run_phase(workspace, repo, agents, home, config, handoff, checkpoint, execut
                 flowy_skills.create_link(source, link)
             checkpoint["resuming_agent"] = {"alias": alias, "provider": provider, "profile": profile, "model": model}
             write_handoff(handoff, checkpoint)
-            env.update(FLOWY_WS=feature_workspace(workspace / "features" / "_")[0], FLOWY_RESUME_HANDOFF=str(handoff), FLOWY_RUNTIME="harness")
+            env.update(FLOWY_WS=feature_workspace(feature)[0], FLOWY_RESUME_HANDOFF=str(handoff), FLOWY_RUNTIME="harness")
             for variable, selector in (("FLOWY_AGENT", execution), ("FLOWY_PLANNER_AGENT", planning),
                                        ("FLOWY_ORCHESTRATOR_AGENT", planning)):
                 if selector:
@@ -401,7 +402,7 @@ def resume(feature, workspace, repo, agents, home, config, selectors=(None, None
         if coordinator and agents[coordinator][0] != "claude":
             print("flowy: warning: --headless supports only provider claude; flowy-spawn --headless exits 2 "
                   "while a non-claude provider override applies", file=sys.stderr, flush=True)
-        result = run_phase(workspace, repo, phase_agents, home, config, handoff, checkpoint, execution, planning, roster)
+        result = run_phase(workspace, repo, phase_agents, home, config, handoff, checkpoint, execution, planning, roster, feature)
         if result or checkpoint["phase"] != "planning":
             return result
         text, state = read_state(feature)
@@ -425,7 +426,7 @@ def resume(feature, workspace, repo, agents, home, config, selectors=(None, None
         else:
             preferred = planner["alias"]
             phase_agents = {preferred: agents[preferred], **agents}
-        return run_phase(workspace, repo, phase_agents, home, config, handoff, checkpoint, execution, planning, roster)
+        return run_phase(workspace, repo, phase_agents, home, config, handoff, checkpoint, execution, planning, roster, feature)
 
 
 def main():
@@ -477,10 +478,10 @@ def main():
         feature = find_feature(root, args.feature)
         saved_agent, saved_orch = saved_selectors(feature)
         selectors = resolve_selectors(
-            select_agents(agents, args.agent, "--agent", workspace),
-            select_agents(agents, planner_flag, planner_flag_name, workspace),
-            select_agents(agents, saved_agent, "saved agent", workspace) if args.agent is None else None,
-            select_agents(agents, saved_orch, "saved planner agent", workspace)
+            select_agents(agents, args.agent, "--agent", feature),
+            select_agents(agents, planner_flag, planner_flag_name, feature),
+            select_agents(agents, saved_agent, "saved agent", feature) if args.agent is None else None,
+            select_agents(agents, saved_orch, "saved planner agent", feature)
             if planner_flag is None else None)
         planning, execution = selectors[:2]
         text, state = read_state(feature)

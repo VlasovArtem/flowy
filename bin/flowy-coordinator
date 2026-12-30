@@ -264,7 +264,7 @@ def find_feature(name):
         fdir = (features / name).resolve()
         if fdir.parent != features:
             raise CoordinatorError(f"no feature {name} in {features}")
-        os.environ.setdefault("FLOWY_WS", feature_workspace(features / "_")[0])  # for the config reads of the commands
+        os.environ.setdefault("FLOWY_WS", feature_workspace(fdir)[0])  # for the config reads of the commands
     if not (fdir / "state.json").is_file():
         raise CoordinatorError(f"no feature at {fdir} (no state.json)")
     return fdir

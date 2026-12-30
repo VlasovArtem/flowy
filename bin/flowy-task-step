@@ -777,7 +777,8 @@ def check_gate(ctx, base, rev=None):
     for step, reason in missing:
         line = f"{step}: {reason}"
         if not reason.startswith(("no run command", "no merge base", "not committed")):
-            command = (f"cd {shlex.quote(top)} && FLOWY_WS={shlex.quote(feature_workspace(ctx["feature_dir"])[0])} "
+            ws_name = feature_workspace(ctx["feature_dir"])[0]
+            command = (f"cd {shlex.quote(top)} && FLOWY_WS={shlex.quote(ws_name)} "
                        f"FLOWY_TASK_DIR={shlex.quote(str(task_dir))} {shlex.quote(str(HERE / 'flowy-run'))} "
                        f"{shlex.quote(step)}")
             if not flowy_evidence.entry(commands, step).get("run"):
