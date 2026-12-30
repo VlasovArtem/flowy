@@ -183,7 +183,7 @@ class FlowyResumeTest(ResumeBase):
         other.mkdir()
         (other / "flowy.yaml").write_text(json.dumps({"repo": str(other_repo)}))
         (self.engine / "workspaces" / "other.path").write_text(f"{other}\n")
-        result = self.flowy("resume", "APP-42", "--agent=codex")
+        result = self.flowy("resume", "APP-42", "--agent=codex_1")
         self.assertEqual(result.returncode, 0, result.stderr)
         launch = self.agent_events()[-1]
         self.assertFalse(launch["probe"])

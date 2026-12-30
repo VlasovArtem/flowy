@@ -702,7 +702,7 @@ def cmd_worktree(ctx, base):
     ws_name = ws_name or flowy_config.name_or_folder(ws_dir)
     feature = re.sub(r"[^A-Za-z0-9._-]", "_", ctx["plan"].get("feature") or feature_dir.name)
     suffix = f"-{feature}-{ctx['task_n']}"
-    path = (ws_dir.parent / ".worktrees" / f"{ws_name}{suffix}").resolve()
+    path = (flowy_config.worktree_parent(ws_dir) / f"{ws_name}{suffix}").resolve()
     created = False
     with repo_lock(ctx, "WORKTREE"):
         reload_state(ctx)

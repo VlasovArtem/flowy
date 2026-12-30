@@ -11,6 +11,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from flowy_links import load_yaml_json  # noqa: E402
+import flowy_config  # noqa: E402
 
 KEYS = ("build", "lint", "unit", "integration", "test_one")
 OPERATORS = ("'", '"', "|", "&&", ";", "$(", "`", "(")
@@ -182,7 +183,7 @@ def check(workspace_yaml, repo, linked_repos, base):
             if real not in checkouts:
                 checkouts.append(real)
     worktrees = [_real(os.path.join(os.path.dirname(c), ".worktrees")) for c in checkouts]
-    worktrees.append(_real(pathlib.Path(workspace_yaml).resolve().parent.parent / ".worktrees"))
+    worktrees.append(_real(flowy_config.worktree_parent(pathlib.Path(workspace_yaml).resolve().parent)))
     git = _Git(repo, base)
 
     findings = []

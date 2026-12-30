@@ -87,6 +87,21 @@ _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 _registry_cache: dict = {}
 
 
+def _read_pointer(entry):
+    """(dir, problem) of a `<entry>.path` file: one line, `~` or an absolute path."""
+    try:
+        lines = entry.read_text(encoding="utf-8").strip().splitlines()
+    except (OSError, UnicodeDecodeError) as err:
+        return entry, f"workspace entry {entry.name!r}: cannot read {entry}: {err}"
+    if len(lines) != 1 or not lines[0].strip():
+        return entry, f"workspace entry {entry.name!r}: {entry} must hold exactly one line, the workspace dir"
+    text = lines[0].strip()
+    target = Path(text).expanduser() if text.startswith("~") else Path(text)
+    if not target.is_absolute():
+        return entry, f"workspace entry {entry.name!r}: {text!r} in {entry} is not an absolute path"
+    return target, None
+
+
 def _valid_name(name) -> bool:
     return isinstance(name, str) and bool(_NAME_RE.fullmatch(name)) and ".." not in name
 
@@ -101,38 +116,55 @@ def _scan(root=None):
         listing = sorted(p for p in root.iterdir() if not p.name.startswith("."))
     except OSError:
         listing = []
-    sig = [str(root)]
+    found = []  # (entry, dir, entry name, pointer problem)
     for entry in listing:
+        if entry.name.endswith(".path") and len(entry.name) > 5 and entry.is_file():
+            target, problem = _read_pointer(entry)
+            found.append((entry, target, entry.name[:-5], problem))
+        else:
+            found.append((entry, entry, entry.name, None))
+    sig = [str(root)]
+    for entry, where, _ename, problem in found:
         try:
-            st = (entry / "flowy.yaml").stat()
-            sig.append((entry.name, str(entry.resolve()), st.st_mtime_ns, st.st_size))
+            st = (where / "flowy.yaml").stat()
+            sig.append((entry.name, str(where.resolve()), problem, st.st_mtime_ns, st.st_size))
         except OSError:
-            sig.append((entry.name, str(entry.resolve()), None, None))
+            sig.append((entry.name, str(where.resolve()), problem, None, None))
+        if where is not entry:
+            try:
+                sig.append(entry.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError):
+                pass
     key = tuple(sig)
     if _registry_cache.get("key") == key:
         return _registry_cache["value"]
     entries = []
-    for entry in listing:
-        ypath = entry / "flowy.yaml"
-        real = entry.resolve()
+    for entry, where, ename, problem in found:
+        ypath = where / "flowy.yaml"
+        real = where.resolve()
+        pointer = where is not entry
+        if problem is not None:
+            entries.append([entry, real, None, problem, where, ename])
+            continue
         if not ypath.is_file():
-            if entry.is_symlink():
-                entries.append([entry, real, None, f"workspace entry {entry.name!r}: target {real} is missing or has no flowy.yaml"])
+            if entry.is_symlink() or pointer:
+                entries.append([entry, real, None, f"workspace entry {entry.name!r}: target {real} is missing or has no flowy.yaml",
+                                where, ename])
             continue
         try:
             raw = _quick_name(ypath)
             if raw is _COMPLEX:
                 raw = _snapshot(ypath)[0].get("name", _MISSING)
         except ConfigError as err:
-            entries.append([entry, real, None, f"workspace entry {entry.name!r}: {err}"])
+            entries.append([entry, real, None, f"workspace entry {entry.name!r}: {err}", where, ename])
             continue
         if raw is _MISSING:
-            entries.append([entry, real, entry.name, None])
+            entries.append([entry, real, ename, None, where, ename])
         elif _valid_name(raw):
-            entries.append([entry, real, raw, None])
+            entries.append([entry, real, raw, None, where, ename])
         else:
             entries.append([entry, real, None, f"workspace entry {entry.name!r}: invalid name: {raw!r} in {ypath} "
-                            "(use [a-z0-9][a-z0-9._-]*)"])
+                            "(use [a-z0-9][a-z0-9._-]*)", where, ename])
     for field, label in ((2, "name"), (1, "dir")):
         groups: dict = {}
         for item in entries:
@@ -143,11 +175,12 @@ def _scan(root=None):
                 names = ", ".join(sorted(i[0].name for i in group))
                 for item in group:
                     item[3] = f"workspace {label} {str(value)!r} is used by more than one entry: {names}"
-    good = {i[2]: i[0] for i in entries if i[3] is None}
+    good = {i[2]: i[4] for i in entries if i[3] is None}
     problems = {}
     for item in entries:
         if item[3] is not None:
-            problems[item[0].name] = item[3]
+            problems[item[5]] = item[3]
+            problems.setdefault(item[0].name, item[3])
             if item[2] is not None:
                 problems[item[2]] = item[3]
     value = (good, problems, [tuple(i) for i in entries])
@@ -242,7 +275,7 @@ def workspace_dir(name: str, root=None) -> Path:
 
 def registry_problems(root=None) -> list:
     """[(entry name, message)] of the entries that cannot be used: broken target, invalid or duplicated name."""
-    return [(i[0].name, i[3]) for i in _scan(root)[2] if i[3] is not None]
+    return [(i[5], i[3]) for i in _scan(root)[2] if i[3] is not None]
 
 
 def broken_entries(root=None) -> list:
@@ -273,7 +306,7 @@ def new_workspace_dir(name: str, root=None) -> Path:
     if name in good or name in problems:
         raise ConfigError(f"workspace name {name!r} is already taken")
     target = base / name
-    if target.exists() or target.is_symlink() or any(i[0].name == name for i in entries):
+    if target.exists() or target.is_symlink() or any(i[5] == name for i in entries):
         raise ConfigError(f"{target} exists")
     return target
 
@@ -285,7 +318,7 @@ def workspace_names(root=None) -> list[str]:
 def workspace_name_of(ws_dir, root=None) -> str | None:
     """The registered name of workspace dir `ws_dir` (a registry entry or what it points to); None when unregistered."""
     real = Path(ws_dir).resolve()
-    for entry, target, name, message in _scan(root)[2]:
+    for entry, target, name, message, _dir, _ename in _scan(root)[2]:
         if target == real:
             if message is not None:
                 raise ConfigError(message)
@@ -313,6 +346,32 @@ def feature_workspace(fdir, root=None) -> tuple:
     return name, workspace_dir(name, root)
 
 
+def pointer_path(name: str, root=None) -> Path:
+    """The `.path` registry file of workspace `name`."""
+    return (Path(root) if root is not None else WSROOT) / (name + ".path")
+
+
+def write_pointer(name: str, target, root=None) -> Path:
+    """Write the `.path` entry of `name` atomically (the one writer: `flowy workspace add --path`)."""
+    pointer = pointer_path(name, root)
+    pointer.parent.mkdir(parents=True, exist_ok=True)
+    tmp = pointer.with_name(f".{pointer.name}.tmp{os.getpid()}")
+    tmp.write_text(f"{target}\n", encoding="utf-8")
+    os.replace(tmp, pointer)
+    return pointer
+
+
+def worktree_parent(ws_dir, root=None) -> Path:
+    """The `.worktrees` folder of workspace dir `ws_dir`: `workspaces/.worktrees` for a workspace registered by a
+    `.path` entry, else next to the dir (a symlinked workspace: next to its target)."""
+    real = Path(ws_dir).resolve()
+    base = Path(root) if root is not None else WSROOT
+    for entry, target, _name, _message, _dir, _ename in _scan(root)[2]:
+        if target == real and entry.name.endswith(".path") and entry.is_file():
+            return base / ".worktrees"
+    return Path(ws_dir).parent / ".worktrees"
+
+
 def registry_main(argv) -> int:
     """CLI for bash: `dir <name>`, `names`, `list` (name<TAB>dir)."""
     args = list(argv)
@@ -324,6 +383,8 @@ def registry_main(argv) -> int:
         elif args == ["list"]:
             for name, path in sorted(workspaces().items()):
                 print(f"{name}\t{path}")
+            for entry, message in registry_problems():
+                print(f"{entry}\t\tbroken: {message}")
         else:
             sys.stderr.write("usage: flowy_config.py registry dir <name> | names | list\n")
             return 2
