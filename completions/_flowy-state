@@ -106,7 +106,7 @@ _flowy_state() {
     return 0
   fi
 
-  if [[ $words[CURRENT-1] == wait ]]; then  # wait <id> | wait --any, both with --timeout
+  if [[ $words[CURRENT-1] == wait ]]; then  # wait <id> | wait --any, both with --timeout (0 = no limit)
     compadd -- --any --timeout
     return 0
   elif [[ $words[CURRENT-1] == --any ]]; then

@@ -54,9 +54,20 @@ class StopGuardTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         out = json.loads(r.stdout)
         self.assertEqual(out["decision"], "block")
-        self.assertIn("wait --any", out["reason"])
+        self.assertIn("wait --any --timeout 0", out["reason"])
+        self.assertNotIn("--timeout 3600", out["reason"])
         self.assertIn(str(self.feature), out["reason"])
         self.assertIn("approve-plan", out["reason"])
+        with self.subTest("plan-only asker"):  # `wait --any` leaves its need out
+            self.state([{"id": "approve-plan", "poll": True, "reply": "board", "to": "bbb:1"}])
+            run_dir = self.feature / ".run"
+            run_dir.mkdir()
+            (run_dir / "plan-r1.session").write_text("BBB\n")
+            r = run(self.payload(), env={"FLOWY_STOP_PS": "", "AGTERM_SESSION_ID": "BBB"})
+            reason = json.loads(r.stdout)["reason"]
+            self.assertIn("wait approve-plan --timeout 0", reason)
+            self.assertNotIn("--any", reason)
+            self.assertNotIn("--timeout 3600", reason)
 
     def test_stop_hook_active_allows(self):
         self.state(self.POLLED)
