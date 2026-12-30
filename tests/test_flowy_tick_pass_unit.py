@@ -502,6 +502,19 @@ class RequestTest(PassCase):
             self.assertEqual(self.status(rid), "open")
             self.assertFalse(self.w.task_state(7).get("attempt"), self.w.task_state(7))
 
+    def test_task_start_reports_a_request_closed_by_an_automatic_claim(self):
+        self.w.agterm(cap=5)
+        self.w.behave(branch=["wait"])
+        self.w.add_task(8)
+        path = self.w.feature / "state.json"
+        data = json.loads(path.read_text())
+        data["tasks"]["8"]["run"] = {"attempt": 1, "request": None}  # a claim that survived a crashed tick
+        path.write_text(json.dumps(data))
+        rid = self.request("start-task", task=8, text=TEXT)
+        r = self.w.refused("--task", "8")
+        self.assertIn(f"task 8: request {rid} was closed: another start of the task is under way", r.stderr)
+        self.assertEqual(self.w.task_state(8).get("attempt"), 1)  # the automatic pick did start the task
+
     def test_killed_at_each_point_starts_once(self):
         for point, stop in (("claimed", False), ("hashed", False), ("started", False), ("unlock", False),
                             ("unlock", True)):

@@ -303,7 +303,7 @@ class ClaimTest(unittest.TestCase):
         folder(2, "a")  # claim.json only
         folder(3, "a").joinpath("proc.json").write_text(
             json.dumps({"pid": 4242, "boot": "not-our-boot", "started": "x"}))
-        folder(4, "a").joinpath("result.json").write_text(json.dumps({"type": "done", "data": {}}))
+        folder(4, "a").joinpath("result.json").write_text(json.dumps({"type": "implemented", "data": {}}))
         folder(5, "a").joinpath("result.json").write_text('{"type": "done", "da')  # partial
         held = folder(6, "a")  # a launcher holds the claim: the test
         folder(8, "a")  # no claim.json below
@@ -311,7 +311,7 @@ class ClaimTest(unittest.TestCase):
         folder(9, "a")  # dead
         folder(9, "b")
         (self.dir / "tasks" / "9" / ".run" / "actions" / "b" / "result.json").write_text(
-            json.dumps({"type": "done", "data": {}}))  # one valid result: not all open actions are dead
+            json.dumps({"type": "implemented", "data": {}}))  # one valid result: not all open actions are dead
         with open(held / "claim.json") as hold:
             fcntl.flock(hold, fcntl.LOCK_EX)
             self.request("start-task", {"task": 6})
@@ -325,6 +325,24 @@ class ClaimTest(unittest.TestCase):
         for n in (4, 6, 8, 9, 10):
             self.assertNotIn("dead", seen[n], n)
         self.assertEqual(seen[2]["attempt"], 1)
+
+    def test_request_sees_dead_agent_whose_result_would_be_refused(self):
+        def tick(**kw):
+            return {"stage": "implementation", "runner": "tick", "attempt": 1, **kw}
+
+        flow = {"attempt": 1, "step": "implement", "count": 0, "open": [{"id": "a", "kind": "implement"}]}
+        results = {2: {"type": "review-done", "data": {}},  # not a result of an implement action
+                   3: {"type": "implemented", "data": {}}}  # one that recovery records
+        self.put(tasks={str(n): tick(flow=flow) for n in results})
+        for n, value in results.items():
+            path = flowy_actions.action_dir(self.dir, str(n), "a")
+            path.mkdir(parents=True)
+            (path / "claim.json").write_text(json.dumps({"task": str(n), "attempt": 1, "action": "a"}))
+            (path / "result.json").write_text(json.dumps(value))
+            self.request("start-task", {"task": n})
+        seen = {r["payload"]["task"]: r["payload"]["seen"] for r in self.state()["requests"]}
+        self.assertEqual(seen[2].get("dead"), ["a"])
+        self.assertNotIn("dead", seen[3])
 
     def test_waiting_and_closed_reasons_are_stored(self):
         run = {"attempt": 1, "step": "run", "open": [], "count": 0}

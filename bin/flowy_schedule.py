@@ -103,6 +103,9 @@ def _open_ids(flow):
     return [a.get("id") if isinstance(a, dict) else a for a in (flow or {}).get("open") or []]
 
 
+BUDGET_CAP_REASON = "budget cap reached"  # the reason the flow stops with on a capped agent
+
+
 def _saw_stop(request, task, n):
     """The request saw the stop it finds: a stop of its attempt, or (start-task) the stop that the death of an
     agent it saw has caused (the flow's last event is the one of a dead action, no pause) (ADR 0064)."""
@@ -119,6 +122,7 @@ def _saw_stop(request, task, n):
     event = last.get("event") if isinstance(last, dict) else None
     dead = seen.get("dead")
     return (request["kind"] == "start-task" and isinstance(dead, list) and bool(event) and not flow.get("paused")
+            and flow.get("reason") != BUDGET_CAP_REASON  # the cap stop stays (ADR 0054)
             and any(event == flowy_events.action_event_id(str(n), attempt, a) for a in dead))
 
 

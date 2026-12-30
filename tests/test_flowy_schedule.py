@@ -160,6 +160,8 @@ class ScheduleTest(unittest.TestCase):
              dict(), dict(picks=[(1, "start", "r9")], close=[("r1", ANOTHER)])),
             ("(a) death of the seen agent ended the flow", {1: dead_task("failed")}, "start-task", dead, dict(),
              dict(picks=[(1, "continue", "r1")])),
+            ("(a2) the death was a budget cap", {1: dead_task("failed", reason="budget cap reached")}, "start-task",
+             dead, dict(), dict(close=[("r1", STOPPED_AFTER)])),
             ("(b) seen attempt 1, task attempt 2", {1: dead_task("failed", 1, task_attempt=2)}, "start-task", dead,
              dict(), dict(close=[("r1", STOPPED_AFTER)])),
             ("(c) open flow, dead action still open", {1: dead_task("red", open_ids=["a"])}, "start-task", dead,

@@ -1119,12 +1119,13 @@ def write_planner_marker(fdir, rid, addr):
         sys.exit(1)
 
 
-def request_seen(task, task_dir):
+def request_seen(task, task_dir, github_repo=None):
     """What a start or retry request saw under the lock: {attempt, stopped, dead?} (ADR 0040, 0064).
 
     `dead` lists the open actions of the active flow when every one has a dead agent; the caller holds the lock."""
     seen = {"attempt": task.get("attempt") or 0, "stopped": flowy_schedule.stopped(task)}
-    dead = flowy_actions.dead_actions(task_dir, (flowy_events.active_flow(task) or {}).get("open"))
+    dead = flowy_actions.dead_actions(task_dir, (flowy_events.active_flow(task) or {}).get("open"),
+                                      task.get("attempt") or 0, parse_pr, github_repo)
     if dead:
         seen["dead"] = dead
     return seen
@@ -2935,7 +2936,7 @@ def main():
                         die(f"start already requested ({r['id']})")
             if args[0] in flowy_schedule.REQUEST_KINDS:  # what it saw now, whatever the caller sent
                 payload["seen"] = request_seen(st["tasks"][str(payload["task"])],
-                                               fdir / "tasks" / str(payload["task"]))
+                                               fdir / "tasks" / str(payload["task"]), st.get("github_repo"))
             out = f"r{len(requests) + 1}"
             requests.append({"id": out, "kind": args[0], "payload": payload, "status": "open", "since": now()})
             if planner:

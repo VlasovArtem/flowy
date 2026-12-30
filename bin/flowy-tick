@@ -128,10 +128,15 @@ def state(fdir, *args, env=None):
         time.sleep(delay)
 
 
+LAUNCH_ERROR = "cannot start the action runner: "
+
+
 def record_failure(fdir, n, attempt, action, problem):
     """The action cannot be started: record the event that stops the flow. True when it was recorded."""
     if action["kind"] == "decider":  # accepts no `blocked`: one retry, then `failed`
         type_, data = "agent-exited", {"code": -1}
+        if isinstance(problem, OSError):  # the cause reaches the task note (AC-6)
+            data["rejected"] = one_line(f"{LAUNCH_ERROR}{problem}")
     else:
         type_, data = "blocked", {"text": one_line(problem) or "cannot start the action", "cause": "metadata"}
     event = {"v": "1.1", "id": flowy_events.action_event_id(n, attempt, action["id"]), "feature": fdir.name,
@@ -914,7 +919,7 @@ def start_task(fdir, n):
     note = task.get("note") or ""
     grew = (task.get("attempt") or 0) > before
     closed = request.get("closed")
-    if not grew and closed:
+    if closed:  # the stored outcome holds even when another start (an automatic pick) grew the attempt
         if closed.startswith("its agent had died"):
             print(f"task {n}: {closed}")
             return status
