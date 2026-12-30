@@ -656,6 +656,25 @@ def deliver(st: dict, text: str, *, need_id: str | None = None, to: str | None =
     return not error
 
 
+@contextlib.contextmanager
+def _feature_lock(fdir: pathlib.Path):
+    """An exclusive flock per feature folder, shared by every board process (best effort when it cannot be made)."""
+    fd = None
+    try:
+        (fdir / ".run").mkdir(parents=True, exist_ok=True)
+        fd = os.open(fdir / ".run" / "revive.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError:
+        if fd is not None:
+            os.close(fd)
+            fd = None
+    try:
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)  # closing releases the lock
+
+
 def revive(st: dict, need: dict, *, live: dict[str, dict], complete: bool, run=subprocess.run) -> tuple[bool, str]:
     """Start an orchestrator for a polled answer when its asker and the recorded orchestrator are both gone.
 
@@ -671,10 +690,9 @@ def revive(st: dict, need: dict, *, live: dict[str, dict], complete: bool, run=s
     if not has_agterm(st["_ws"]):
         return False, ""
     fdir = pathlib.Path(st["_dir"])
-    with _locks.setdefault(str(fdir), threading.Lock()):
+    with _locks.setdefault(str(fdir), threading.Lock()), _feature_lock(fdir):  # also against other boards
         st = _fresh(st, run)
         to = need.get("to")
-        orch = st.get("orchestrator") or {}
         if to and _target(to, live, complete) is not None:
             return False, ""
         if tries_orchestrator(st, live, complete):

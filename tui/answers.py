@@ -10,12 +10,16 @@ import flowy_waiters
 NOBODY = "recorded, nobody is waiting: "
 
 
-def waiting(fdir: pathlib.Path, need: dict, st: dict, live: dict[str, dict] | None = None) -> bool:
-    """Whether a live waiter covers the need's answer. `live` is the board's snapshot (None: unknown)."""
+def waiting(fdir: pathlib.Path, need: dict, st: dict, live: dict[str, dict] | None = None,
+            complete: bool = True) -> bool:
+    """Whether a live waiter covers the need's answer. `live` is the board's snapshot (None: unknown).
+
+    A partial snapshot is unknown liveness, as for `wait --any`; a complete one leaves out exited sessions."""
     found = flowy_waiters.waiters(fdir)
     if not found:
         return False
-    planners = flowy_schedule_inputs.live_planners(fdir, live)
+    known = None if live is None or not complete else {k: v for k, v in live.items() if agterm_mod.is_live(v)}
+    planners = flowy_schedule_inputs.live_planners(fdir, known)
     return any(flowy_waiters.covers(w, need, st, planners) for w in found)
 
 
@@ -24,7 +28,7 @@ def status(st: dict, need: dict, *, live: dict[str, dict] | None, complete: bool
     """`recorded`, `picked up` or `recorded, nobody is waiting: <next>` for an answered planning need, else None."""
     if not flowy_waiters.planning_need(need) or not need.get("answer"):
         return None
-    if waiting(fdir, need, st, live):
+    if waiting(fdir, need, st, live, complete):
         return "recorded"
     if flowy_waiters.picked_up(fdir, need):
         return "picked up"
@@ -42,9 +46,9 @@ def message(feature: str, nid: str, status: str | None, revived: tuple[bool, str
             waited_before: bool = False) -> str:
     """The board message after a planning answer was recorded."""
     head = f"{feature}: {nid} recorded"
-    if waited_before or status in ("recorded", "picked up"):
-        return head
     started, error = revived
+    if waited_before or status in ("recorded", "picked up"):
+        return f"{head}, but not started: {error}" if error else head
     if started:
         return f"{head}, nobody is waiting: started a new orchestrator"
     if error:

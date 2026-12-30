@@ -305,7 +305,8 @@ class InboxScreen(BoardScreen):
         """Whether a waiter for this polled planning need runs now (before its answer is recorded)."""
         if not need.get("poll") or not flowy_waiters.planning_need(need):
             return False
-        return answers.waiting(pathlib.Path(st["_dir"]), need, st, agterm.live_snapshot()[0])
+        live, complete = agterm.live_snapshot()
+        return answers.waiting(pathlib.Path(st["_dir"]), need, st, live, complete)
 
     def _recorded(self, st: dict, need: dict, stored: str, before: bool = False) -> None:
         """A polled answer is stored (on a worker thread): nothing is sent. A `tq-`, `dep-` or `budget` one starts a
