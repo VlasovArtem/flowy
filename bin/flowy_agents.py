@@ -387,6 +387,11 @@ def resolve_key(roles, dotted_key):
     return node
 
 
+def planner_selector(env=os.environ):
+    """The planning-phase selector from the environment: FLOWY_PLANNER_AGENT, else the old FLOWY_ORCHESTRATOR_AGENT."""
+    return None  # not implemented
+
+
 def override_roles(roles, selector, orch_selector, accounts):
     """Apply FLOWY_AGENT / the planning selector (planner role only) to merged roles; returns (roles, kept).
 

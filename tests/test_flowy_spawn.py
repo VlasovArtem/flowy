@@ -118,6 +118,23 @@ class HeadlessSpawnTest(unittest.TestCase):
         self.assertIn("export FLOWY_AGENT=claude", r.stdout)
         self.assertIn("FLOWY_ORCHESTRATOR_AGENT=claude", r.stdout)
         self.assertRegex(r.stdout, r"export FLOWY_TASK_DIR=.* FLOWY_AGENT_SESSION=1")
+        # the new name is exported; a stale old name is never exported with another value
+        r = self.spawn(
+            "--dry-run", "--name", "feat#1", "--step", "task-coordinator", "--role", "coordinator",
+            "--brief", str(self.brief),
+            extra_env={"FLOWY_PLANNER_AGENT": "codex_1", "FLOWY_ORCHESTRATOR_AGENT": "stale"},
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("export FLOWY_PLANNER_AGENT=codex_1", r.stdout)
+        self.assertNotIn("FLOWY_ORCHESTRATOR_AGENT=stale", r.stdout)
+        r = self.spawn(
+            "--dry-run", "--name", "feat#1", "--step", "task-coordinator", "--role", "coordinator",
+            "--brief", str(self.brief), extra_env={"FLOWY_PLANNER_AGENT": "codex_1"},
+        )
+        self.assertIn("export FLOWY_PLANNER_AGENT=codex_1", r.stdout)
+        for line in r.stdout.splitlines():
+            if "FLOWY_ORCHESTRATOR_AGENT=" in line:
+                self.assertIn("FLOWY_ORCHESTRATOR_AGENT=codex_1", line)
         r = self.spawn("--dry-run", "--name", "feat#1", "--step", "task-coordinator", "--role", "coordinator",
                        "--brief", str(self.brief))
         self.assertNotIn("FLOWY_AGENT=", r.stdout)
