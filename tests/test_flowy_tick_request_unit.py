@@ -196,8 +196,10 @@ class TickRequestTest(unittest.TestCase):
         tick = self.tick
         fdir = self.feature / "features" / "demo"
 
-        def config(commands, plan="", max_fixes=3):
+        def config(commands, plan="", max_fixes=3, ci=None):
             with (mock.patch.object(tick.flowy_evidence, "load_commands", autospec=True, return_value=commands),
+                  mock.patch.object(tick.flowy_schedule_inputs, "_setting", autospec=True,
+                                    **{"side_effect" if isinstance(ci, Exception) else "return_value": ci}),
                   mock.patch.object(tick.flowy_schedule_inputs, "max_fixes", autospec=True, return_value=max_fixes),
                   mock.patch.object(tick.flowy_tick_spec, "reviewers", autospec=True, return_value=["reviewer"])):
                 return tick.flow_config(fdir, plan)
@@ -212,6 +214,12 @@ class TickRequestTest(unittest.TestCase):
             got = config({"lint": "l", "unit": {"run": "u"}}, "---\nreview: heavy\n---\n", max_fixes=5)
             self.assertEqual((got["checks"], got["level"], got["max_fixes"]), (["lint", "unit"], "heavy", 5))
             self.assertEqual(got["max_actions"], tick.MAX_ACTIONS + 6 * 2 + 1 * 6)
+        for name, ci in (("an invalid tick.ci", tick.flowy_schedule_inputs.InputError(
+                              "tick.ci: invalid tick.ci 'no-ci' (true | false)")),
+                         ("a tick.ci that is not a bool", "maybe")):
+            with self.subTest(name):
+                with self.assertRaisesRegex(tick.TickError, "tick.ci"):
+                    config({"unit": "make test"}, ci=ci)
 
     def picks(self, picks, begin=None, check=None, refuse=None, tasks=None):
         """`start_picks` with scripted claims; (failed, touched again, log lines, claim-refuse calls, begin calls)."""
@@ -292,11 +300,13 @@ class TickRequestTest(unittest.TestCase):
     def test_the_action_limit_follows_max_fixes_and_the_number_of_checks(self):
         tick = self.tick
 
-        def config(setting, checks, level="standard", design=None):
+        def config(setting, checks, level="standard", design=None, ci=None):
+            by_key = {"tick.max_fixes": setting, "tick.ci": ci}
             commands = {name: "run" for name in checks}
             with (mock.patch.object(tick.flowy_design, "load", autospec=True, return_value=design),
                   mock.patch.object(tick.flowy_evidence, "load_commands", autospec=True, return_value=commands),
-                  mock.patch.object(tick.flowy_schedule_inputs, "_setting", autospec=True, return_value=setting),
+                  mock.patch.object(tick.flowy_schedule_inputs, "_setting", autospec=True,
+                                    side_effect=lambda fdir, key: by_key.get(key)),
                   mock.patch.object(tick.flowy_tick_spec, "reviewers", autospec=True,
                                     return_value=["reviewer", "security"]) as reviewers):
                 got = tick.flow_config(self.feature / "a" / "b", f"---\nreview: {level}\n---\n")
@@ -316,6 +326,14 @@ class TickRequestTest(unittest.TestCase):
                                  (fixes, actions, list(checks), "standard"))
                 self.assertEqual((got["timeout"], got["reviewers"]), (3600, ["reviewer", "security"]))
         self.assertEqual(config(None, ("unit",), "heavy")["level"], "heavy")
+        for ci in (None, "true", "false"):
+            with self.subTest(ci=ci):
+                got = config(None, ("lint", "build", "unit"), ci=ci)
+                if ci == "false":
+                    self.assertIs(got.get("ci"), False)
+                else:
+                    self.assertNotIn("ci", got)
+                self.assertEqual((got["max_fixes"], got["max_actions"]), (3, 48))
         design = {"reference": {"html": "d.html"}}
         for setting, fixes, actions in ((None, 3, 59), ("5", 5, 79)):  # + 2 * (max_fixes + 1) + 3 for the visual step
             with self.subTest(design=True, max_fixes=fixes):

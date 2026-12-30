@@ -12,7 +12,7 @@ import argparse, ast, hashlib, json, os, pathlib, re, shutil, subprocess, sys, t
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import flowy_design, flowy_events, flowy_flow, flowy_evidence, flowy_github, flowy_red, flowy_scope, flowy_tick_report  # noqa: E401,E402
+import flowy_design, flowy_events, flowy_flow, flowy_evidence, flowy_github, flowy_red, flowy_schedule_inputs, flowy_scope, flowy_tick_report  # noqa: E401,E402
 
 KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "ci", "signoff", "final")
 NO_CHECKS_LIMIT = 600
@@ -694,6 +694,11 @@ class Step:
         pr = str(self.flow.get("pr") or self.task.get("pr") or "")
         if not pr:
             raise Failure("no pull request recorded for the task")
+        try:
+            if not flowy_schedule_inputs.ci_enabled(self.feature_dir):
+                return "ci-passed", {}
+        except flowy_schedule_inputs.InputError as exc:
+            print(f"flowy-tick-step: warning: {one_line(exc)}; watching CI", file=sys.stderr)
         interval = float(os.environ.get("FLOWY_CI_INTERVAL") or 30)
         head = self.git("rev-parse", "HEAD").strip()
         record = self.rerun_record()

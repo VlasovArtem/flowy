@@ -105,6 +105,7 @@ agents:                             # role -> provider, model, effort (optional)
 
 tick:                               # optional
   companion_layout: standard        # standard | tui: the task companion shows tail of tick.log, or the task page (docs/runtime.md#tick)
+  ci: true                          # false: skip the ci step (a repo without CI)
 runtime: auto                       # auto (agterm companions when inside agterm, else harness subagents) | agterm | harness
                                     # FLOWY_RUNTIME overrides it per shell; see docs/runtime.md
 review:
@@ -156,6 +157,8 @@ board:
 
 **Fix limit.** `tick.max_fixes` (integer 1 to 10, default 3; anything else makes `flowy tick` refuse to start the flow) is read when a flow starts and stored in the flow config as `max_fixes`; `max_actions` is 40 plus 6 for every unit above 3. N fixes for failed checks allow up to N+1 check rounds: a targeted recheck is part of its fix and does not use up the count, review fixes are not counted, CI fixes are. The flow ends `failed` with `validation limit: <check>: <first failing test and message>` (the test part only when known; `gate` names its failed checks, `ci` is `ci`) when a check still fails after the Nth fix. A check that fails the same after a fix stops earlier ([ADR 0045](adr/0045-stop-when-a-check-fails-the-same-after-a-fix.md)). When a CI fix leaves the commit unchanged, the `ci` step reruns the failed GitHub Actions jobs once per task attempt instead of reporting the same failure again; a second unchanged failure stops the task ([ADR 0055](adr/0055-rerun-failed-ci-jobs-once-on-an-unchanged-head.md)). A changed setting applies to the next flow; a continued flow keeps its stored value.
 
+**CI step.** `tick.ci: false` (bool, default `true`) makes a tick flow go from `ship` straight to `signoff` or `final`, with no `ci` step; use it for a repo without CI. It is read and stored in the flow config as `ci: false` when a flow starts; a continued flow keeps its stored value. An open `ci` step reads the setting when it starts and, with `false`, reports `ci-passed` without asking GitHub. A feature with `engine: coordinator` reads it at `flowy-state init`, like `tick.max_fixes`. An invalid value refuses a new flow; an open `ci` step then prints a warning and watches CI. Local checks and the gate still run before `ship`; nothing remote checks the PR.
+
 **Task runner.** `engine` chooses who runs a task: `model`, the default (a coordinator session), or `tick` (`flowy tick <feature> --task <n>` drives the stored flow, and the orchestrator handles only the final row; see [runtime.md](runtime.md)). `flowy ws engine` prints the effective value, `model` when no level sets it. `coordinator` runs the whole feature in one coordinator process ([ADR 0057](adr/0057-run-each-feature-in-one-coordinator.md), [coordinator.md](coordinator.md)); `flowy coordinate <feature>` starts it. `flowy-state init` stores the workspace's engine as `engine` in `state.json` when it creates the feature. Only `coordinator` is sticky: a later change of the setting does not move a started coordinator feature. For `model` and `tick` the stored value is a record; scheduling still follows the live workspace setting (`flowy_schedule_inputs.runner`), and a feature without a stored engine (made before the setting) behaves as model or tick. `flowy tick` refuses a feature whose stored engine is `coordinator` (exit 1), and `flowy coordinate` refuses any feature whose stored engine is not `coordinator`, or that has none (exit 2): a second writer would race `flowy-state`. `planning.runner` is the old name of `engine`: it is still read with a warning, and `flowy workspace update <name>` rewrites it. `flowy tick` reads `planning.max_parallel_tasks` as the cap of running tick tasks (2 when not set, 1 outside agterm; an invalid value stops `claim-next` with exit 1). The budget stop of a tick feature: above 1.5 x the feature's `budget_usd` (a fixed factor, not `default_usd` or `stop_factor`; no stop when it is not set), or when the cost cannot be read, only tasks the developer requested start, and a `budget` need is raised ([runtime.md](runtime.md#tick)). `tick.companion_layout` (default `standard`; `tui` shows the task page, see [runtime.md](runtime.md#tick)) chooses what the task's parent session in agterm runs; any other value fails `flowy ws` validation.
 
 ## Global settings and `flowy config`
@@ -177,6 +180,7 @@ Whitelisted settings can also be set once for every workspace in the global file
 | `board.stale_after` | duration | `^[0-9]+[smhd]$` | 30m |
 | `tick.max_fixes` | int | 1 to 10 | 3 |
 | `tick.companion_layout` | enum | standard, tui | standard |
+| `tick.ci` | bool | true, false | true |
 
 `engine` (who runs a task, see Task runner below) replaces `planning.runner`; the old key is still read (workspace `engine` > workspace `planning.runner` > global `engine` > `model`) with a deprecation warning on stderr.
 

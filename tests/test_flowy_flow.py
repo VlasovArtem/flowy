@@ -775,6 +775,12 @@ class FlowTest(unittest.TestCase):
         self.assertIn("config.visual", str(caught.exception))
         with self.assertRaises(ValueError):
             self.send(start, "c0", "committed", {}, "x1", visual="yes")
+        flowy_flow.check(waiting, dict(config, ci=False))
+        with self.assertRaises(ValueError) as caught:
+            flowy_flow.check(waiting, dict(config, ci="no"))
+        self.assertIn("config.ci", str(caught.exception))
+        with self.assertRaises(ValueError):
+            self.send(start, "c0", "committed", {}, "x2", ci="no")
 
     def test_design_reviewer(self):
         screen = {"name": "work", "score": 0.01, "max_score": 0.05,

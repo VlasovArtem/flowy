@@ -172,6 +172,30 @@ class MergeTest(Base):
             tag = subprocess.run(["yq", "-r", ".cleanup.auto | tag", str(path)], capture_output=True, text=True)
             self.assertEqual(tag.stdout.strip(), "!!bool")
             self.assertIs(flowy_config.get("cleanup.auto", self.ws), True)
+        with self.subTest("tick.ci"):
+            self.assertIn("tick.ci", flowy_config.KEYS)
+            self.ws_yaml("repo: /x\n")
+            self.global_yaml("")
+            self.assertIs(flowy_config.get("tick.ci", self.ws), True)
+            self.global_yaml("tick:\n  ci: false\n")
+            self.assertIs(flowy_config.get("tick.ci", self.ws), False)
+            self.ws_yaml("repo: /x\ntick:\n  ci: true\n")
+            self.assertIs(flowy_config.get("tick.ci", self.ws), True)
+            self.global_yaml("")
+            for raw in ('"false"', "no-ci", "0"):
+                with self.subTest("tick.ci value", value=raw):
+                    self.ws_yaml(f"repo: /x\ntick:\n  ci: {raw}\n")
+                    with self.assertRaises(flowy_config.ConfigError) as cm:
+                        flowy_config.get("tick.ci", self.ws)
+                    self.assertIn("tick.ci", str(cm.exception))
+                    self.assertIn("true | false", str(cm.exception))
+            with self.subTest("tick.ci invalid in the global file"):
+                self.ws_yaml("repo: /x\n")
+                self.global_yaml("tick:\n  ci: no-ci\n")
+                with self.assertRaises(flowy_config.ConfigError) as cm:
+                    flowy_config.get("tick.ci", self.ws)
+                self.assertIn("tick.ci", str(cm.exception))
+                self.assertIn("true | false", str(cm.exception))
 
     def test_every_key_is_in_the_docs_table(self):
         text = (pathlib.Path(__file__).resolve().parent.parent / "docs" / "config.md").read_text()
@@ -181,7 +205,7 @@ class MergeTest(Base):
             cells = [c.strip() for c in line.strip().strip("|").split("|")]
             if line.startswith("|") and cells and cells[0].startswith("`") and cells[0].endswith("`"):
                 keys.add(cells[0].strip("`"))
-        self.assertLessEqual({"limits.new_tests_per_task", "limits.slow_tests_per_task"}, keys)
+        self.assertLessEqual({"limits.new_tests_per_task", "limits.slow_tests_per_task", "tick.ci"}, keys)
         self.assertEqual(keys, set(flowy_config.KEYS))
 
 
@@ -411,6 +435,12 @@ class CliTest(Base):
         self.assertEqual((code, out.strip()), (0, "5"), err)
         code, out, err = self.flowy("ws", "engine")
         self.assertEqual((code, out.strip()), (0, "model"), err)
+        code, out, err = self.flowy("ws", "tick.ci")
+        self.assertEqual((code, out.strip()), (0, "true"), err)
+        write(self.xdg, "flowy/config.yaml", "tick:\n  ci: false\n")
+        code, out, err = self.flowy("ws", "tick.ci")
+        self.assertEqual((code, out.strip()), (0, "false"), err)
+        write(self.xdg, "flowy/config.yaml", "tick:\n  max_fixes: 5\n")
         write(self.xdg, "flowy/config.yaml", "tick:\n  max_fixes: 5\nlimits:\n  new_tests_per_task: 2\n")
         for key, want in (("limits.new_tests_per_task", "2"), ("limits.slow_tests_per_task", "2")):
             with self.subTest(key):
