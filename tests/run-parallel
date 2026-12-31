@@ -134,6 +134,7 @@ UNIT_FILES = frozenset((
     "test_flowy_github",
     "test_flowy_github_workflows",
     "test_flowy_init",
+    "test_flowy_names",
     "test_flowy_notify",
     "test_flowy_pr_read",
     "test_flowy_pr_trust",

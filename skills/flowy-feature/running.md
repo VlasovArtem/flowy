@@ -1,5 +1,7 @@
 # flowy-feature: running steps
 
+On start and resume run `~/git/flowy/bin/flowy-state $F orchestrator --role orchestrator`.
+
 ## 5. Run the tasks (in dependency order; `flowy runtime` agterm: ready tasks run in parallel)
 Cost: print the `step=orchestrator` bind line before the first task starts (see Cost tracking in `SKILL.md`).
 Parallelism: the cap is `planning.max_parallel_tasks` (`~/git/flowy/bin/flowy ws planning.max_parallel_tasks`; not set: 2). Under agterm (`flowy runtime`) start, in dependency order (`Depends on` of `1_plan.md`, or `tasks.<n>.depends`), every `todo` task whose dependencies are `merged|released`, while fewer than the cap run. A running coordinator = any task with a live `tasks.<n>.session` or a live `$T/.run/coordinator.pid` that is not yet closed or verified, whatever its stage (`todo` before its `branch` step, `pr-review` waiting for `CLOSE`); count a launch as soon as it is spawned. Use this one set for the cap, the liveness check and to leave tasks out of startable. The core path starts one coordinator at a time.

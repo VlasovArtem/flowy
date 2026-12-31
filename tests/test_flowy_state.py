@@ -643,8 +643,8 @@ class SessionRoleNameTest(StateBase):
 
     def run_st(self, tools, *args, env=None):
         e = dict(os.environ, **(env or self.ENV))
-        e.pop("FLOWY_RESULT", None)
-        e.pop("FLOWY_AUTOMATION_RUN", None)
+        for k in ("FLOWY_RESULT", "FLOWY_AUTOMATION_RUN", "AGTERM_SOCKET", "AGTERM_WINDOW_ID"):
+            e.pop(k, None)
         return run_state(self.dir, *args, env=e, clock=FakeClock(), tools=tools)
 
     def test_orchestrator_role_renames_session(self):
