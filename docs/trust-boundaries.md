@@ -224,6 +224,8 @@ Never recorded: tokens, environment values, request headers, command arguments, 
 
 An AI-approved plan is marked: issue label `plan-ai-approved`, the approver in `state.json` and `reviews/plan-<n>.json`, the line "Plan approved by <who>, not by a human" in the PR body, an `AI` tag on the board and the list of approvals in `flowy away status`.
 
+Routing ([ADR 0074](adr/0074-rule-based-routing-of-plan-approvals.md)) narrows the grant: `bin/flowy_route.py` computes `leader`, `plan_approver` or `developer` from the plan (`risk`, one task, no open decision, `## Complexity`, `developer_only`, `## Paths`), the lists `routing.sensitive_paths` and `routing.developer_paths`, and the budget. `approve --by leader` needs `leader`; a model approval and `flowy away review` are refused on `developer`; a token approval or rejection must come from the session of the open round. A developer approval is never refused. The lists and the declared facts are rules, not a security boundary: whoever can edit flowy.yaml or the plan can change them.
+
 Limit: agents run as the developer's user, so without a sandbox (#268, #273) a grant or an approval can be forged. Spawn profiles that already allow `bin/*` are protected only by the checks above.
 
 ## Configuration and migration

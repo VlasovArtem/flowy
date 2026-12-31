@@ -18,6 +18,7 @@ from unittest import mock
 
 from tests.helpers import BIN, register_workspace
 from tests.state_inproc import run_state
+from tests.test_flowy_route import ELIGIBLE_PLAN, with_fact
 
 if str(BIN) not in sys.path:
     sys.path.insert(0, str(BIN))
@@ -26,6 +27,7 @@ import flowy_away  # noqa: E402
 import flowy_away_review  # noqa: E402
 import flowy_cost_explain  # noqa: E402
 import flowy_labels  # noqa: E402
+import flowy_route  # noqa: E402
 
 ORIG_RUN_SPAWN = flowy_away_review.run_spawn
 SPAWN_SIG = inspect.signature(ORIG_RUN_SPAWN)
@@ -72,17 +74,23 @@ class AwayReviewTest(unittest.TestCase):
         shutil.rmtree(self.F, ignore_errors=True)
         self.F.mkdir(parents=True)
         (self.F / "0_specs.md").write_text("# specs\n")
-        (self.F / "1_plan.md").write_text("# plan v1\n")
+        (self.F / "1_plan.md").write_text(ELIGIBLE_PLAN)
         (self.ws / "flowy.yaml").write_text("name: ws\n" + (f"planning:\n  approval_rounds: {limit}\n" if limit else ""))
         r = self.st("init", "--budget", "5")
         self.assertEqual(r.returncode, 0, r.stderr)
+        repo = self.ws.parent / "repo"  # the checkout the route reads Paths against
+        repo.mkdir(exist_ok=True)
+        st = self.state()
+        st["repo"] = str(repo)
+        (self.F / "state.json").write_text(json.dumps(st, indent=1) + "\n")
         r = self.st("need", "approve-plan", "approve 1_plan.md")
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def st(self, *args, sid=None):
         env = dict(os.environ)
         env["CLAUDE_CODE_SESSION_ID"] = sid or self.sid
-        return run_state(self.F, *args, env=env)
+        real_yq = {"yq": lambda argv, kw: subprocess.CompletedProcess(argv, 0, "{}", "")}  # the unit guard forbids the real yq: no routing key
+        return run_state(self.F, *args, env=env, tools=real_yq)
 
     def state_call(self, fdir, *args):
         return self.st(*args)
@@ -472,7 +480,8 @@ class AwayReviewTest(unittest.TestCase):
                 cfg["agents"] = agents
             return cfg
         with mock.patch.dict(os.environ, {"FLOWY_WS": "some-other-workspace"}), \
-                mock.patch.object(flowy_away_review.flowy_config, "_parse_bytes", side_effect=parse):
+                mock.patch.object(flowy_away_review.flowy_config, "_parse_bytes", side_effect=parse), \
+                mock.patch.object(flowy_away_review.flowy_route, "load_yaml_json", return_value={"agents": agents}):
             rc, out, err = self.review()
         self.assertEqual((rc, self.last_line(out)), (0, "approved"), err)
         self.assertIn("--by claude-sonnet-5-5 ", self.spawned[0]["brief"])
@@ -539,6 +548,50 @@ class AwayReviewTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(flowy_away_review.review(empty), 2)
         self.assertEqual(list(empty.iterdir()), [])
+
+
+class PreflightRouteTest(unittest.TestCase):
+    """`flowy away review` refuses a plan whose route is `developer` (task 1 of #878; ADR 0074)."""
+
+    setUp = AwayReviewTest.setUp
+    make_feature = AwayReviewTest.make_feature
+    st = AwayReviewTest.st
+    state_call = AwayReviewTest.state_call
+    state = AwayReviewTest.state
+    rounds = AwayReviewTest.rounds
+    review = AwayReviewTest.review
+    last_line = AwayReviewTest.last_line
+
+    def test_review_refused_for_developer_route(self):
+        with self.subTest("an eligible plan passes"):
+            st, why = flowy_away_review._preflight(self.F)
+            self.assertIsNone(why)
+            self.assertIsNotNone(st)
+        with self.subTest("a plan_approver route passes"):
+            (self.F / "1_plan.md").write_text(with_fact(ELIGIBLE_PLAN, "risk: low", "risk: high"))
+            st, why = flowy_away_review._preflight(self.F)
+            self.assertIsNone(why)
+            self.assertIsNotNone(st)
+        for name, plan in (
+                ("developer_only set", with_fact(ELIGIBLE_PLAN, "developer_only: none", "developer_only: task")),
+                ("developer_only missing", with_fact(ELIGIBLE_PLAN, "developer_only: none\n", "")),
+                ("permission path", with_fact(ELIGIBLE_PLAN, "- docs/notes.md", "- .claude/settings.json"))):
+            with self.subTest(name):
+                (self.F / "1_plan.md").write_text(plan)
+                st, why = flowy_away_review._preflight(self.F)
+                self.assertIsNone(st)
+                rules = flowy_route.route(self.F, flowy_away.active_grant())[1]
+                self.assertTrue(rules, "the route fired no rule")
+                self.assertIn("developer", why)
+                for rule in rules:
+                    self.assertIn(rule, why)
+        with self.subTest("the review command refuses and spawns nothing"):
+            rc, out, err = self.review()
+            self.assertEqual(rc, 2)
+            self.assertTrue(self.last_line(out).startswith("refused:"), out)
+            self.assertIn("developer", out)
+            self.spawn.assert_not_called()
+            self.assertEqual(self.rounds(), [])
 
 
 if __name__ == "__main__":

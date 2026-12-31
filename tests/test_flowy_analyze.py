@@ -8,6 +8,7 @@ import unittest.mock
 
 from tests.analyze_inproc import run_analyze
 from tests.helpers import feature_skill_text, git_repo, run, run_env, write
+from tests.test_flowy_route import ELIGIBLE_PLAN, with_fact
 
 SPECS = "# Specs\n## Acceptance criteria\n- **AC-1** a\n- **AC-2** b\n## Scope\n"
 PLAN = """## Tasks
@@ -863,6 +864,111 @@ class FlowyAnalyzeBoundaryTest(AnalyzeFixture, unittest.TestCase):
         subprocess.run(["git", "add", "-f", "src/a.py"], cwd=self.repo, check=True)
         rc, out = self.analyze()
         self.assertEqual(rc, 0, out)
+
+ROUTE_PLAN = ELIGIBLE_PLAN + """
+## AC coverage
+| AC | Task | Tests |
+|---|---|---|
+| AC-1 | 1 | T |
+| AC-2 | 1 | T |
+"""
+AGAIN = "approve the plan again"
+
+
+class RoutePathsTest(unittest.TestCase):
+    """Plan approvals against the route rules (task 1 of #878; ADR 0074): the plan facts and lists of an approved plan."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = pathlib.Path(os.path.realpath(tmp.name))
+        self.repo = base / "repo"
+        self.feat = base / "ws" / "features" / "f"
+        write(self.repo, "src/a.py", "")
+        write(self.repo, "bin/flowy-state", "")
+        write(self.feat, "0_specs.md", SPECS)
+        write(self.feat, "1_plan.md", ROUTE_PLAN)
+        write(self.feat, "tasks/1/0_plan.md", TASK)
+        env = unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(base / "xdg")})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def record(self, approver="opus", route="leader", need=False, tasks=True):
+        st = {"repo": str(self.repo), "needs": [], "tasks": {"1": {"stage": "todo"}} if tasks else {},
+              "plan_approval": {"approver": approver, "plan_sha": "x", "route": route, "rules": []}}
+        if need:
+            st["needs"] = [{"id": "approve-plan", "text": "approve"}]
+        write(self.feat, "state.json", json.dumps(st))
+
+    def again(self):
+        rc, out = run_analyze(self.feat, self.repo)
+        return [line for line in out if line.startswith("FAIL") and AGAIN in line]
+
+    def files_task(self, path):
+        return TASK.replace("| `src/a.py` | changed | x |", f"| `{path}` | changed | x |")
+
+    def test_listed_file_needs_literal_path(self):
+        write(self.feat, "tasks/1/0_plan.md", self.files_task("bin/flowy-state"))
+        self.record(route="plan_approver")
+        with self.subTest("Paths lacks the listed file"):
+            fails = self.again()
+            self.assertEqual(len(fails), 1, fails)
+            self.assertIn("bin/flowy-state", fails[0])
+        with self.subTest("Paths has only a glob"):
+            write(self.feat, "1_plan.md", with_fact(ROUTE_PLAN, "- docs/notes.md", "- bin/*"))
+            fails = self.again()
+            self.assertEqual(len(fails), 1, fails)
+            self.assertIn("bin/flowy-state", fails[0])
+        with self.subTest("Paths has the literal path"):
+            write(self.feat, "1_plan.md", with_fact(ROUTE_PLAN, "- docs/notes.md", "- bin/flowy-state"))
+            self.assertEqual(self.again(), [])
+        with self.subTest("a file that no list matches needs no entry"):
+            write(self.feat, "tasks/1/0_plan.md", TASK)
+            write(self.feat, "1_plan.md", ROUTE_PLAN)
+            self.assertEqual(self.again(), [])
+        with self.subTest("a developer-list file"):
+            write(self.repo, ".claude/settings.json", "")
+            write(self.feat, "tasks/1/0_plan.md", self.files_task(".claude/settings.json"))
+            fails = self.again()
+            self.assertEqual(len(fails), 1, fails)
+            self.assertIn(".claude/settings.json", fails[0])
+        with self.subTest("a developer approval is not checked"):
+            self.record(approver="developer")
+            self.assertEqual(self.again(), [])
+        with self.subTest("no approval is not checked"):
+            write(self.feat, "state.json", json.dumps({"repo": str(self.repo), "needs": [], "tasks": {"1": {"stage": "todo"}}}))
+            self.assertEqual(self.again(), [])
+
+    def test_approval_no_longer_fits(self):
+        with self.subTest("leader approval of a plan that still fits"):
+            self.record()
+            self.assertEqual(self.again(), [])
+        with self.subTest("recorded leader, route now plan_approver"):
+            write(self.feat, "1_plan.md", with_fact(ROUTE_PLAN, "risk: low", "risk: medium"))
+            fails = self.again()
+            self.assertEqual(len(fails), 1, fails)
+        with self.subTest("recorded leader, route now developer"):
+            write(self.feat, "1_plan.md", with_fact(ROUTE_PLAN, "developer_only: none", "developer_only: task"))
+            self.assertEqual(len(self.again()), 1)
+        with self.subTest("recorded plan_approver, route now developer"):
+            self.record(route="plan_approver")
+            self.assertEqual(len(self.again()), 1)
+        with self.subTest("recorded plan_approver, route now plan_approver"):
+            write(self.feat, "1_plan.md", with_fact(ROUTE_PLAN, "risk: low", "risk: medium"))
+            self.assertEqual(self.again(), [])
+        with self.subTest("an open approve-plan need skips the check"):
+            self.record(need=True)
+            write(self.feat, "1_plan.md", with_fact(ROUTE_PLAN, "risk: low", "risk: medium"))
+            self.assertEqual(self.again(), [])
+        with self.subTest("a developer approval is not affected"):
+            self.record(approver="developer")
+            self.assertEqual(self.again(), [])
+        with self.subTest("spent budget is not re-checked"):
+            self.record()
+            write(self.feat, "1_plan.md", ROUTE_PLAN)
+            write(self.feat, "cost/s.json", json.dumps({"step": "plan", "session_id": "s", "models": {"m": {"usd": 99}}}))
+            self.assertEqual(self.again(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

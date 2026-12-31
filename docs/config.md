@@ -518,6 +518,15 @@ analyze:
     - {when: "cookbook/*/*.md", kind: new, need: "{dir}/README.md", why: "a new cookbook page is listed in its README"}
 ```
 
+### Routing lists
+
+`routing.sensitive_paths` and `routing.developer_paths` (lists of non-empty strings, [ADR 0074](adr/0074-rule-based-routing-of-plan-approvals.md)) are matched with `fnmatch` against the entries of `## Paths` in `1_plan.md` (`*` also matches `/`). Each list replaces its defaults; an explicit empty list matches nothing. A path on `sensitive_paths` keeps the plan from route `leader` (a plan_approver may approve it); a path on `developer_paths` routes it to `developer`. A malformed value routes `developer` and `flowy-analyze` FAILs naming the key.
+
+| Key | Default |
+|---|---|
+| `routing.sensitive_paths` | `*state*`, `*config*`, `*schema*`, `*flowy.yaml`, `*auth*`, `*settings*.json`, `*migrat*` |
+| `routing.developer_paths` | `.claude/settings*.json`, `*/.claude/settings*.json`, `*perm*` |
+
 ### Guard markers
 
 A repo test can declare what its files must not contain with a comment line in `tests/**/*.py`:

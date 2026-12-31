@@ -23,6 +23,7 @@ import flowy_agents  # noqa: E402
 import flowy_away  # noqa: E402
 import flowy_config  # noqa: E402
 import flowy_labels  # noqa: E402
+import flowy_route  # noqa: E402
 
 BIN = os.path.dirname(os.path.realpath(__file__))
 FL = os.path.dirname(BIN)
@@ -107,26 +108,6 @@ def record_round_cost(fdir, session, cwd) -> bool:
 def _refuse(why):
     print(f"refused: {' '.join(str(why).split())}")
     return 2
-
-
-def _feature_cost(fdir):
-    """(total usd, None) or (None, why): every cost file must parse, else the cost is unreadable."""
-    root = pathlib.Path(fdir)
-    try:
-        if (root / "cost").exists():
-            os.listdir(root / "cost")
-        for path in sorted([*root.glob("cost/*.json"), *root.glob("tasks/*/cost/*.json")]):
-            if not isinstance(json.loads(path.read_text(encoding="utf-8")), dict):
-                return None, f"{path.relative_to(root)} is not an object"
-        spec = importlib.util.spec_from_file_location("flowy_cost_script", os.path.join(BIN, "flowy-cost.py"))
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        total = module.summarize(root)["total"]
-        if type(total) not in (int, float):
-            raise ValueError(f"total {total!r}")
-        return total, None
-    except Exception as e:
-        return None, f"the feature cost is unreadable: {type(e).__name__}: {e}"
 
 
 def _read_state(fdir, tries=3):
@@ -283,11 +264,14 @@ def _preflight(fdir):
         return None, "no open unanswered approve-plan need"
     budget = st.get("budget_usd")
     if budget is not None:
-        total, why = _feature_cost(fdir)
+        total, why = flowy_route.feature_cost(fdir)
         if why:
             return None, why
         if total >= budget:
             return None, f"the feature budget is spent ({total:.2f} of {budget} USD)"
+    name, rules = flowy_route.route(fdir, flowy_away.active_grant())
+    if name == "developer":
+        return None, f"the plan routes to {flowy_route.refusal_text(name, rules)}: the developer approves"
     return st, None
 
 
