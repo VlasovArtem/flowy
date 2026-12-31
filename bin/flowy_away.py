@@ -12,6 +12,7 @@ import math
 import os
 import pathlib
 import re
+import subprocess
 import sys
 import time
 import uuid
@@ -344,6 +345,12 @@ def cmd_check(a):
     return _err(why)
 
 
+def cmd_state(a):
+    """`approve` / `reject`: flowy-state does every check."""
+    state = os.path.join(os.path.dirname(os.path.abspath(__file__)), "flowy-state")
+    return subprocess.run([sys.executable, state, a.feature, a.cmd, *a.rest]).returncode
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="flowy away", description="developer-started, time- and budget-limited grant")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -359,6 +366,11 @@ def main(argv=None) -> int:
     ck = sub.add_parser("check", help="exit 0 when the scope is granted")
     ck.add_argument("scope", choices=SCOPES)
     ck.set_defaults(fn=cmd_check)
+    for name in ("approve", "reject"):
+        p = sub.add_parser(name, help=f"flowy-state <feature> {name} ...")
+        p.add_argument("feature")
+        p.add_argument("rest", nargs=argparse.REMAINDER)
+        p.set_defaults(fn=cmd_state)
     a = ap.parse_args(argv)
     if a.cmd != "on":
         sweep()

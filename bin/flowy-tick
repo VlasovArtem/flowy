@@ -46,7 +46,7 @@ import contextlib, fcntl, functools, hashlib, importlib.machinery, importlib.uti
 sys.dont_write_bytecode = True
 BIN = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))  # python3 -I does not add it
-import flowy_design, flowy_scope, flowy_events, flowy_evidence, flowy_schedule, flowy_schedule_inputs, flowy_tick_report, flowy_tick_spec  # noqa: E402
+import flowy_approval, flowy_design, flowy_scope, flowy_events, flowy_evidence, flowy_schedule, flowy_schedule_inputs, flowy_tick_report, flowy_tick_spec  # noqa: E402
 from flowy_actions import ActionError, read_task_session, restart_view, tree_sessions, action_dir, alive, action_folders, launcher_alive, start_time, state_lock, write_atomic  # noqa: E402
 from flowy_events import one_line  # noqa: E402
 from flowy_config import ConfigError, feature_workspace  # noqa: E402
@@ -887,6 +887,9 @@ def check_start(fdir, n, inputs):
         if (current.get("origin") != "automation" and current.get("approval_required")
                 and not current.get("plan_approval")):
             raise TickError("plan approval not recorded: answer the approve-plan need first")
+        msg = flowy_approval.away_refusal(fdir, current)
+        if msg:
+            raise TickError(msg)
     busy = [k for k in flowy_schedule.running(tasks, runner, live) if str(k) != n]
     if len(busy) >= cap:
         raise TickError(f"{len(busy)} of {cap} tasks are running ({', '.join(f'task {k}' for k in busy)}): "

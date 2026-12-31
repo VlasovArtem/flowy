@@ -21,7 +21,8 @@ def canonical(key):
 
 
 def approval_open(state):
-    return any(n.get("id") in APPROVAL_NEEDS for n in state.get("needs") or [])
+    return (any(n.get("id") in APPROVAL_NEEDS for n in state.get("needs") or [])
+            or bool((state.get("away_review") or {}).get("open")))
 
 
 def auto_open(state):
