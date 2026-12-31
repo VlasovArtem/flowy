@@ -34,9 +34,12 @@ def make_roots(worktree=None, repo=None, features=None, flowy=ENGINE, home=None)
         real = os.path.realpath(p)
         if real != p and real != "/":
             roots.append((real.rstrip("/"), token))
-        for top in _MAC_LINKS:  # macOS: /var is /private/var; a text may hold either form
-            if real.startswith("/private" + top + "/") or real == "/private" + top:
-                roots.append((real[len("/private"):], token))
+        for top in _MAC_LINKS:  # macOS: /var is /private/var; add the alias only when it resolves to this root
+            for form in (p, real):
+                if form.startswith("/private" + top + "/") or form == "/private" + top:
+                    alias = form[len("/private"):]
+                    if os.path.realpath(alias) == real:
+                        roots.append((alias, token))
     return sorted(roots, key=lambda r: -len(r[0]))
 
 
