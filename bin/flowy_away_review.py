@@ -390,6 +390,8 @@ def _finish(fdir, k, sid, kind, rc) -> int:
         if r.returncode != 0:
             print(f"flowy away: round {k}: approval not recorded: {(r.stderr or r.stdout).strip()}", file=sys.stderr)
             reason = "approval not recorded"
+        elif (r.stderr or "").strip():  # the approval is saved; a failed mark is only reported
+            print(r.stderr.strip(), file=sys.stderr)
         st = _read_state(fdir)
         if st is None:
             return _refuse("state.json unreadable after the round")

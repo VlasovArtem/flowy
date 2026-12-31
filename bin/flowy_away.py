@@ -385,8 +385,10 @@ def _approval_lines(g):
             folder = pathlib.Path(str(item.get("feature")))
             if not folder.is_absolute():
                 folder = pathlib.Path(g["workspace"]) / "features" / folder
-            if item.get("plan_sha") and flowy_approval.plan_sha(folder) != item["plan_sha"]:
-                changed = True
+            if not folder.is_dir():
+                pass  # moved or deleted: nothing is established
+            elif item.get("plan_sha"):
+                changed = flowy_approval.plan_sha(folder) != item["plan_sha"]
             else:
                 st = json.loads((folder / "state.json").read_text(encoding="utf-8"))
                 changed = flowy_approval.plan_changed(folder, st)

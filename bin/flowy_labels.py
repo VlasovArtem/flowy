@@ -33,6 +33,18 @@ def _target(st):
     return int(m.group(1)) if m and int(m.group(1)) > 0 else None
 
 
+def github_tracker(fdir):
+    """False only when the workspace answered and has no `github` tracker (Jira only, or `trackers: []`); an unanswered lookup is True."""
+    try:
+        ws = flowy_config.feature_workspace(fdir)[0]
+    except flowy_config.ConfigError:
+        return True
+    rc, out = flowy_github.flowy_ws_get(ws, "trackers[].type")
+    if rc != 0:
+        return True
+    return "github" in out.split()
+
+
 def apply_label(fdir, st, label, comment=None, tries=3, sleep=time.sleep):
     """Add `label` (and `comment`) to the issue of the feature; (ok, message). Retries; state.json is never written."""
     n = _target(st)

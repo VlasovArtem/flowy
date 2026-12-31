@@ -187,7 +187,7 @@ def marked_body(text, st):
     if not who:
         return text
     line = f"Plan approved by {who}, not by a human"
-    if line in text:
+    if any(x.strip() == line for x in text.splitlines()):
         return text
     return text.rstrip("\n") + "\n\n" + line
 
