@@ -426,6 +426,10 @@ Current limits:
 
 Plans approved this way are marked as not approved by a human. See [Away grants](docs/trust-boundaries.md#away-grants) and [ADR 0073](docs/adr/0073-away-mode-grant.md).
 
+### Team leader
+
+One Claude session can take the issues of a milestone through `/flowy-feature`, one at a time, with agterm. [docs/leader.md](docs/leader.md) says how to start, watch, hand over and stop it, and what stays with you (`bin/flowy-leader-start.py`, `bin/flowy-leader-watch.py`).
+
 ## Board (`flowy board`)
 
 A terminal board (Textual) of every feature and task and the stage it is in. It drills down from workspaces to features to tasks, and its Inbox collects what waits on you. It writes state only through `flowy-state` (your answers, sync) and sends your answers to the asking session ([ADR 0017](docs/adr/0017-board-inbox-reply-channel.md)). Answers to polled needs are recorded, not sent: the asker reads them. Start it in its own agterm session:
