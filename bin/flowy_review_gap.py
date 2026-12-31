@@ -170,3 +170,31 @@ def raise_need(feature_dir, task_n, text, run=subprocess.run):
     except (OSError, subprocess.TimeoutExpired):
         return False
     return r.returncode == 0
+
+
+# --- fallback run (task 3 of 921): stubs, filled in by the implementation ---
+
+def parse_fallback_model(value):
+    """auto | none | <executor>/<model>[:<effort>]; ValueError for an invalid value."""
+    return ""
+
+
+def auto_model(finished):
+    return ""
+
+
+def fallback_profile(text, name, missing, model):
+    return ""
+
+
+def merge_findings(first, second):
+    return []
+
+
+def merge_reports(a, b, model):
+    return ""
+
+
+def plan_fallback(rm_cfg, outcome, finished=()):
+    """The fallback model when `outcome` is degraded and the key allows a run, else None."""
+    return None
