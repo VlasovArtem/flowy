@@ -368,7 +368,34 @@ def _status_lines(g):
              f"budget: {spent_txt}"]
     if "merge" in g["scopes"]:
         lines.append(MERGE_NOTE)
+    lines += _approval_lines(g)
     return lines
+
+
+def _approval_lines(g):
+    """One line per approval of the grant: feature, approver, time; a changed plan is named."""
+    import flowy_approval  # here: flowy_approval imports this module
+    out = []
+    for item in g.get("approvals") or []:
+        if not isinstance(item, dict):
+            continue
+        line = f"approval: {item.get('feature')} by {item.get('approver')} at {item.get('ts')}"
+        changed = False
+        try:
+            folder = pathlib.Path(str(item.get("feature")))
+            if not folder.is_absolute():
+                folder = pathlib.Path(g["workspace"]) / "features" / folder
+            if item.get("plan_sha") and flowy_approval.plan_sha(folder) != item["plan_sha"]:
+                changed = True
+            else:
+                st = json.loads((folder / "state.json").read_text(encoding="utf-8"))
+                changed = flowy_approval.plan_changed(folder, st)
+        except Exception:
+            pass
+        if changed:
+            line += " (plan changed since approval)"
+        out.append(line)
+    return out
 
 
 def cmd_on(a):

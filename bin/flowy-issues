@@ -271,6 +271,15 @@ def cmd_create(fdir, ok, parent_only):
     else:
         print(f"parent: reusing #{p_issue}")
 
+    marked = load_state(fdir)  # the link above is written by flowy-state: label the issue it holds
+    if ai_approver(marked):
+        try:
+            ok_l, msg = apply_label(fdir, marked, "plan-ai-approved")
+            if not ok_l:
+                print(f"flowy-issues: label plan-ai-approved not set: {msg}", file=sys.stderr)
+        except Exception as e:
+            print(f"flowy-issues: label plan-ai-approved not set: {e}", file=sys.stderr)
+
     if parent_only:
         return
 

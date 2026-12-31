@@ -1499,6 +1499,8 @@ class ApprovalMarksTest(StateBase):
             self.assertEqual(sorted(p.name for p in reviews.iterdir()), ["plan-1.json"])
             r = self.st("approve", "--by", "opus", "--token", "t1", env=self.APPR)
             self.assertEqual(r.returncode, 0, r.stderr)
+            label.assert_not_called()
+            self.ok("approval-round", "commit", "1", env=self.PLANNER)
             self.assertEqual(label.call_count, 1)
             self.assertEqual(label.call_args.args[2], "plan-ai-approved")
         self.assertEqual((reviews / "plan-1.json").read_text(), old)

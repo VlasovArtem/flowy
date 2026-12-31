@@ -177,14 +177,22 @@ def ai_approve_refusal(fdir, st, by, token=None, sha=None, session=None, current
 
 def ai_approver(st):
     """The name of the AI that approved the plan, or None (no approval, no name, or the developer)."""
-    return None
+    who = (st.get("plan_approval") or {}).get("approver")
+    return who if isinstance(who, str) and who and who != "developer" else None
 
 
 def marked_body(text, st):
     """`text` with the line naming the AI approver of the plan; unchanged without one."""
-    return text
+    who = ai_approver(st)
+    if not who:
+        return text
+    line = f"Plan approved by {who}, not by a human"
+    if line in text:
+        return text
+    return text.rstrip("\n") + "\n\n" + line
 
 
 def plan_changed(fdir, st) -> bool:
     """True when the plan files differ from the revision stored with the approval."""
-    return False
+    stored = (st.get("plan_approval") or {}).get("plan_sha")
+    return bool(stored) and plan_sha(fdir) != stored
