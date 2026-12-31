@@ -455,6 +455,17 @@ class FlowySetupTest(unittest.TestCase):
         self.assertTrue([l for l in out if l.startswith("note ") and "build" in l and "no command" in l], out)
         self.assertFalse([l for l in out if l.startswith("FAIL [w] commands.")], out)
 
+    def test_doctor_invalid_fallback_model(self):
+        commands = "  build: scripts/build.sh\n"
+        rc, out = self._doctor_workspace(commands, "review: {revmux: {fallback_model: codex/gpt}}\n")
+        fails = [l for l in out if l.startswith("FAIL") and "review.revmux.fallback_model" in l]
+        self.assertEqual(len(fails), 1, out)
+        self.assertNotEqual(rc, 0)
+        for value in ("none", "auto", "claude/sonnet:high"):
+            with self.subTest(value=value):
+                _, out = self._doctor_workspace(commands, "review: {revmux: {fallback_model: %s}}\n" % value)
+                self.assertFalse([l for l in out if l.startswith("FAIL") and "fallback_model" in l], out)
+
     def test_doctor_reports_unknown_and_invalid_settings(self):
         commands = "  build: scripts/build.sh\n"
         rc, out = self._doctor_workspace(

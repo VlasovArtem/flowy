@@ -19,6 +19,14 @@ args = sys.argv[1:]
 def flag(name):
     i = args.index(name)
     return args[i + 1]
+if "--dump-defaults" in args:
+    d = pathlib.Path(flag("--dump-defaults")) / "prompts" / "profiles"
+    d.mkdir(parents=True, exist_ok=True)
+    for name in ("focused", "comprehensive", "expert", "final"):
+        (d / (name + ".md")).write_text("---\\nname: " + name + "\\nroster:\\n"
+            "  - {name: opus-bugs, lenses: [bugs], model: claude/opus:high}\\n"
+            "  - {name: adversarial, lenses: [adversarial], model: codex/gpt-6.2-sol}\\n---\\nBody\\n")
+    sys.exit(0)
 if "new" in args:
     new_rc = int(env.get("STUB_NEW_RC", "0"))
     if new_rc:
@@ -48,26 +56,29 @@ if env.get("STUB_PROFILE_LOG"):
 if prof in [p for p in env.get("STUB_BAD_PROFILES", "").split(",") if p]:
     print("unknown profile: " + prof, file=sys.stderr)
     sys.exit(2)
+sfx = "_FALLBACK" if flag("--task").endswith("-fallback") else ""
+def senv(name):
+    return env.get(name + sfx)
 report = round_dir / "report.md"
-if "STUB_REPORT_BYTES" in env:
+if "STUB_REPORT_BYTES" in env and not sfx:
     report.write_bytes(b"\\xff\\xfe\\x80 not utf-8")
-elif "STUB_REPORT" in env:
-    report.write_text(env["STUB_REPORT"])
-if "STUB_REPORT_MODE" in env:
+elif senv("STUB_REPORT") is not None:
+    report.write_text(senv("STUB_REPORT"))
+if "STUB_REPORT_MODE" in env and not sfx:
     report.chmod(int(env["STUB_REPORT_MODE"], 8))
-if "STUB_FINDINGS" in env:
-    (round_dir / "findings.json").write_text(env["STUB_FINDINGS"])
-if "STUB_MANIFEST" in env:
-    (round_dir / "manifest.json").write_text(env["STUB_MANIFEST"])
-if "STUB_EVENTS" in env:
-    (round_dir / "events.jsonl").write_text(env["STUB_EVENTS"])
+if senv("STUB_FINDINGS") is not None:
+    (round_dir / "findings.json").write_text(senv("STUB_FINDINGS"))
+if senv("STUB_MANIFEST") is not None:
+    (round_dir / "manifest.json").write_text(senv("STUB_MANIFEST"))
+if senv("STUB_EVENTS") is not None:
+    (round_dir / "events.jsonl").write_text(senv("STUB_EVENTS"))
 if env.get("STUB_RUN_LOG"):
     with open(env["STUB_RUN_LOG"], "a") as log:
-        log.write("run\\n")
+        log.write(json.dumps(args) + "\\n")
 sys.stdout.flush()
 if env.get("STUB_SIGNAL") == "TERM":
     os.kill(os.getpid(), signal.SIGTERM)
-sys.exit(int(env.get("STUB_RC", "0")))
+sys.exit(int(senv("STUB_RC") or "0"))
 """
 
 AGTERMCTL_STUB = """#!/usr/bin/env python3
@@ -135,13 +146,24 @@ class FlowyReviewRunTest(unittest.TestCase):
         env["FLOWY_REVMUX_BIN"] = str(self.stub)
         env["PATH"] = f"{self.fake_bin}{os.pathsep}{env['PATH']}"
         env["STUB_AGTERM_LOG"] = str(self.agterm_log)
+        env.update(getattr(self, "ws_env", {}))
         env.update(stub_env)
         return env
+
+    def use_workspace(self, review_yaml):
+        """A copy of bin/ with its own registry holding workspace `w`, so load_review_config reads `review_yaml`."""
+        engine = self.base / "engine"
+        shutil.copytree(BIN, engine / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+        ws = engine / "workspaces" / "w"
+        ws.mkdir(parents=True)
+        (ws / "flowy.yaml").write_text(f"repo: {self.repo}\n{review_yaml}")
+        self.review_bin = engine / "bin"
+        self.ws_env = {"FLOWY_WS": "w"}
 
     def run_real(self, *args, **stub_env):
         """A non-dry run of round r1; returns (CompletedProcess, summary dict or None)."""
         cmd = [
-            str(BIN / "flowy-review"),
+            str(getattr(self, "review_bin", BIN) / "flowy-review"),
             "run",
             "--task-dir", str(self.task_dir),
             "--feature-dir", str(self.feature_dir),
@@ -150,7 +172,7 @@ class FlowyReviewRunTest(unittest.TestCase):
             "--round", "r1",
             *args,
         ]
-        r = subprocess.run(cmd, cwd=self.repo, env=self.stub_environ(**stub_env),
+        r = subprocess.run(cmd, cwd=getattr(self, "run_cwd", self.repo), env=self.stub_environ(**stub_env),
                            capture_output=True, text=True, timeout=60)
         summary = json.loads(self.summary_path.read_text()) if self.summary_path.is_file() else None
         return r, summary
@@ -330,6 +352,7 @@ class FlowyReviewRunTest(unittest.TestCase):
                 self.assertTrue(pathlib.Path(summary["findings_json"]).is_file(), summary)
 
     def test_degraded_codex_round_is_not_ok(self):
+        self.use_workspace("review:\n  engine: revmux\n  revmux:\n    fallback_model: none\n")
         r, summary = self.run_real(
             "--notify", "sess:pane", STUB_RC="1", STUB_REPORT=REPORT, STUB_FINDINGS=ONE_FINDING,
             STUB_MANIFEST=json.dumps(DEGRADED_CODEX_MANIFEST), STUB_EVENTS=CODEX_EVENTS)
@@ -340,6 +363,123 @@ class FlowyReviewRunTest(unittest.TestCase):
         self.assertIsNone(summary["fallback"])
         sent = self.notifications()
         self.assertTrue(any("REVMUX-DONE" in n[-1] and "missing=adversarial" in n[-1] for n in sent), sent)
+
+    def fallback_setup(self, fallback_model="claude/sonnet:high"):
+        cfg_dir = self.base / "revcfg"
+        (cfg_dir / "prompts" / "profiles").mkdir(parents=True)
+        (cfg_dir / "prompts" / "profiles" / "comprehensive.md").write_text(
+            "---\nname: comprehensive\nroster:\n"
+            "  - {name: opus-bugs, lenses: [bugs], model: claude/opus:high}\n"
+            "  - {name: adversarial, lenses: [adversarial], model: codex/gpt-6.2-sol}\n---\nBody\n")
+        self.use_workspace(
+            "review:\n  engine: revmux\n  revmux:\n    fallback_model: %s\n    args: ['--config-dir=%s', '--profile', 'comprehensive', '--foo']\n"
+            % (fallback_model, cfg_dir))
+        return cfg_dir
+
+    def first_run_env(self, run_log):
+        return dict(STUB_RC="1", STUB_REPORT=REPORT, STUB_FINDINGS='{"findings": [{"id": "f1", "severity": "major", "issue": "x"}]}',
+                    STUB_MANIFEST=json.dumps(DEGRADED_CODEX_MANIFEST), STUB_EVENTS=CODEX_EVENTS, STUB_RUN_LOG=str(run_log),
+                    STUB_REPORT_FALLBACK="# Second\nfallback report\n",
+                    STUB_FINDINGS_FALLBACK='{"findings": [{"id": "x1", "severity": "minor", "issue": "y"}]}',
+                    STUB_MANIFEST_FALLBACK=json.dumps({"degraded": [], "agents": {
+                        "adversarial": {"executor": "claude", "requested_model": "claude-sonnet", "lenses": ["adversarial"]}}}))
+
+    def test_codex_missing_runs_one_fallback(self):
+        cfg_dir = self.fallback_setup()
+        run_log = self.base / "run.log"
+        r, summary = self.run_real(**self.first_run_env(run_log))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIsNotNone(summary, r.stderr)
+        runs = [json.loads(l) for l in run_log.read_text().splitlines()]
+        self.assertEqual(len(runs), 2, runs)
+        first, second = runs
+
+        def value(argv, name):
+            return argv[argv.index(name) + 1]
+        self.assertTrue(value(first, "--task").endswith("-task-1"))
+        self.assertEqual(value(second, "--task"), value(first, "--task") + "-fallback")
+        self.assertEqual(value(second, "--profile"), "comprehensive-fallback")
+        cdir = value(second, "--config-dir")
+        self.assertTrue(cdir.startswith(str(self.task_dir / ".run")), cdir)
+        self.assertNotEqual(cdir, str(cfg_dir))
+        self.assertEqual(second.count("--config-dir"), 1, second)
+        self.assertEqual(second.count("--profile"), 1, second)
+        self.assertFalse([a for a in second if a.startswith("--config-dir=")], second)
+        self.assertNotIn("x", second)
+        self.assertIn("--foo", second)
+        self.assertNotIn("--no-verify", second)
+        self.assertIn("{name: adversarial, lenses: [adversarial], model: claude/sonnet:high}",
+                      (pathlib.Path(cdir) / "prompts" / "profiles" / "comprehensive-fallback.md").read_text())
+        self.assertEqual(summary["outcome"], "degraded", summary)
+        self.assertEqual([m["name"] for m in summary["missing"]], ["adversarial"])
+        self.assertEqual(summary["fallback"]["outcome"], "ok")
+        self.assertEqual(summary["fallback"]["model"], "claude/sonnet:high")
+        self.assertEqual(summary["fallback"]["lenses"], ["adversarial"])
+        findings = json.loads(pathlib.Path(summary["findings_json"]).read_text())["findings"]
+        self.assertEqual([f["id"] for f in findings], ["f1", "fallback-x1"])
+        report = pathlib.Path(summary["report_md"]).read_text()
+        self.assertIn("All good.", report)
+        self.assertIn("fallback report", report)
+        # the fallback run gets its own inputs, not the first run's findings
+        fb_dir = pathlib.Path(summary["fallback"]["round_dir"])
+        self.assertTrue((fb_dir / "scope.md").is_file())
+        self.assertTrue((fb_dir / "goal.md").is_file())
+        self.assertNotIn("f1", (fb_dir / "goal.md").read_text())
+
+    def test_fallback_resolves_partial_relative_config_and_last_profile(self):
+        (self.repo / "partial").mkdir()
+        (self.repo / "partial" / "marker.txt").write_text("mine")
+        self.use_workspace("review:\n  engine: revmux\n  revmux:\n    fallback_model: claude/sonnet:high\n"
+                           "    args: ['--config-dir', './partial', '--profile', 'expert', '--lenses=bugs']\n")
+        self.run_cwd = self.base
+        run_log = self.base / "run.log"
+        r, summary = self.run_real(**self.first_run_env(run_log))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(summary["outcome"], "degraded", summary)
+        second = [json.loads(l) for l in run_log.read_text().splitlines()][1]
+        cdir = pathlib.Path(second[second.index("--config-dir") + 1])
+        self.assertEqual((cdir / "marker.txt").read_text(), "mine")
+        self.assertEqual(second[second.index("--profile") + 1], "expert-fallback")
+        self.assertEqual(second.count("--profile"), 1, second)
+        self.assertFalse([a for a in second if a.startswith("--lenses")], second)
+        self.assertTrue((cdir / "prompts" / "profiles" / "expert-fallback.md").is_file())
+
+    def test_invalid_fallback_model_stops_before_revmux(self):
+        self.use_workspace("review:\n  engine: revmux\n  revmux:\n    fallback_model: codex/gpt\n")
+        run_log = self.base / "run.log"
+        r, summary = self.run_real(STUB_RUN_LOG=str(run_log), **GOOD)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("fallback_model", r.stderr)
+        self.assertFalse(run_log.exists())
+        self.assertIsNone(summary)
+
+    def test_fallback_keeps_no_verify_of_fast_level(self):
+        self.fallback_setup()
+        run_log = self.base / "run.log"
+        r, summary = self.run_real("--level", "fast", **self.first_run_env(run_log))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        first, second = [json.loads(l) for l in run_log.read_text().splitlines()]
+        self.assertIn("--no-verify", first)
+        self.assertIn("--no-verify", second)
+
+    def test_failed_fallback_is_fallback_failed(self):
+        self.fallback_setup()
+        for name, extra in (
+            ("degraded again", {"STUB_MANIFEST_FALLBACK": json.dumps({"degraded": ["adversarial"], "agents": {
+                "adversarial": {"executor": "claude", "requested_model": "claude-sonnet", "lenses": ["adversarial"]}}})}),
+            ("exit 2", {"STUB_RC_FALLBACK": "2"}),
+        ):
+            with self.subTest(name):
+                self.reset_run()
+                run_log = self.base / f"run-{name.replace(' ', '-')}.log"
+                r, summary = self.run_real(**{**self.first_run_env(run_log), **extra})
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertEqual(summary["outcome"], "failed", summary)
+                self.assertTrue(summary["reason"].startswith("fallback_failed"), summary)
+                self.assertIn("not retried automatically", summary["reason"])
+                self.assertEqual(len(run_log.read_text().splitlines()), 2)
+                self.assertEqual([m["name"] for m in summary["missing"]], ["adversarial"])
+                self.assertEqual(summary["fallback"]["outcome"], "failed")
 
     def test_claude_usage_limit_pauses(self):
         fs = str(BIN / "flowy-state")

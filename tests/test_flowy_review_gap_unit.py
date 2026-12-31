@@ -185,5 +185,70 @@ class FreshnessTest(unittest.TestCase):
             self.assertEqual([x["agent"] for x in e], ["b"])
 
 
+class FallbackModelTest(unittest.TestCase):
+    def test_parse_fallback_model(self):
+        for value, want in ((None, "auto"), ("", "auto"), ("auto", "auto"), ("none", "none"),
+                            ("claude/sonnet:high", "claude/sonnet:high"), ("claude/opus", "claude/opus")):
+            with self.subTest(value=value):
+                self.assertEqual(gap.parse_fallback_model(value), want)
+        for value in ("codex/gpt-6.2-sol", "claude", "claude/", "x/y:z:w", "42"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError) as cm:
+                    gap.parse_fallback_model(value)
+                self.assertIn("review.revmux.fallback_model", str(cm.exception))
+
+    def test_auto_model(self):
+        def agent(model, lenses):
+            return {"name": "a", "provider": "claude", "executor": "claude", "requested_model": model, "lenses": lenses}
+        self.assertEqual(gap.auto_model([agent("claude-sonnet-4-6", ["bugs"])]), "claude/opus:high")
+        self.assertEqual(gap.auto_model([agent("claude-opus", ["bugs"])]), "claude/sonnet:high")
+        self.assertEqual(gap.auto_model([agent("claude-sonnet-4-6", ["design"])]), "claude/sonnet:high")
+        self.assertEqual(gap.auto_model([]), "claude/sonnet:high")
+
+    def test_none_and_invalid_stop(self):
+        fin = [{"name": "a", "provider": "claude", "requested_model": "claude-opus", "lenses": ["bugs"]}]
+        self.assertIsNone(gap.plan_fallback({"fallback_model": "none"}, "degraded", fin))
+        self.assertEqual(gap.plan_fallback({"fallback_model": "claude/sonnet:high"}, "degraded", fin), "claude/sonnet:high")
+        self.assertEqual(gap.plan_fallback({}, "degraded", fin), "claude/sonnet:high")
+        self.assertIsNone(gap.plan_fallback({"fallback_model": "claude/sonnet:high"}, "ok", fin))
+        self.assertIsNone(gap.plan_fallback({"fallback_model": "claude/sonnet:high"}, "failed", fin))
+        with self.assertRaises(ValueError):
+            gap.plan_fallback({"fallback_model": "codex/gpt"}, "degraded", fin)
+        with self.assertRaises(ValueError):
+            gap.plan_fallback({"fallback_model": "codex/gpt"}, "ok", fin)
+
+
+class FallbackProfileTest(unittest.TestCase):
+    def test_profile_roster_only_missing(self):
+        text = ("---\nname: comprehensive\nroster:\n"
+                "  - {name: opus-bugs, lenses: [bugs], model: claude/opus:high}\n"
+                "  - {name: adversarial, lenses: [adversarial], model: codex/gpt-6.2-sol}\n---\nBody text\n")
+        missing = [{"name": "adversarial", "lenses": ["adversarial"], "provider": "codex"}]
+        out = gap.fallback_profile(text, "comprehensive-fallback", missing, "claude/sonnet:high")
+        self.assertIn("{name: adversarial, lenses: [adversarial], model: claude/sonnet:high}", out)
+        self.assertNotIn("opus-bugs", out)
+        self.assertNotIn("gpt-6.2-sol", out)
+        self.assertIn("Body text", out)
+        self.assertIn("comprehensive-fallback", out)
+
+
+class MergeTest(unittest.TestCase):
+    def test_merge_findings_and_reports(self):
+        first = [{"id": "f1", "severity": "major", "issue": "a"}]
+        second = [{"id": "x1", "severity": "minor", "issue": "b"}]
+        merged = gap.merge_findings(first, second)
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(json.dumps(merged[0]), json.dumps(first[0]))
+        self.assertEqual(merged[1]["id"], "fallback-x1")
+        self.assertEqual(merged[1]["source"], "fallback")
+        self.assertEqual(merged[1]["issue"], "b")
+        self.assertEqual(first, [{"id": "f1", "severity": "major", "issue": "a"}])
+        rep = gap.merge_reports("A\n", "B\n", "claude/sonnet:high")
+        self.assertTrue(rep.startswith("A"))
+        self.assertIn("## Fallback review (claude/sonnet:high)", rep)
+        self.assertTrue(rep.rstrip().endswith("B"))
+        self.assertLess(rep.index("A"), rep.index("## Fallback review"))
+
+
 if __name__ == "__main__":
     unittest.main()

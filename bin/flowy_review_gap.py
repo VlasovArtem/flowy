@@ -170,3 +170,85 @@ def raise_need(feature_dir, task_n, text, run=subprocess.run):
     except (OSError, subprocess.TimeoutExpired):
         return False
     return r.returncode == 0
+
+
+# --- fallback run (task 3 of 921) ---
+
+FALLBACK_MODEL = re.compile(r"([a-z]+)/([A-Za-z0-9._-]+)(:[a-z]+)?")
+
+
+def parse_fallback_model(value):
+    """auto | none | <executor>/<model>[:<effort>]; ValueError for an invalid value."""
+    if value is None or value == "":
+        return "auto"
+    v = str(value).strip()
+    if v in ("auto", "none"):
+        return v
+    m = FALLBACK_MODEL.fullmatch(v)
+    if not m:
+        raise ValueError(f"review.revmux.fallback_model: invalid value '{v}' (expected auto | none | <executor>/<model>[:<effort>])")
+    if m.group(1) == "codex":
+        raise ValueError(f"review.revmux.fallback_model: '{v}' uses codex, the provider that is out; use another executor")
+    return v
+
+
+def auto_model(finished):
+    """claude/opus:high when a finished reviewer ran the bugs lens on a sonnet model, else claude/sonnet:high."""
+    for f in finished or ():
+        model = str(f.get("actual_model") or f.get("requested_model") or "")
+        if "bugs" in (f.get("lenses") or []) and "sonnet" in model.lower():
+            return "claude/opus:high"
+    return "claude/sonnet:high"
+
+
+def fallback_profile(text, name, missing, model):
+    """The profile text with its roster replaced by one entry per missing reviewer, under the name `name`."""
+    entries = [f"  - {{name: {m['name']}, lenses: [{', '.join(m.get('lenses') or [])}], model: {model}}}" for m in missing]
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return "\n".join(["---", f"name: {name}", "roster:", *entries, "---", ""]) + text
+    end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), len(lines))
+    head, out, i, named, rostered = lines[1:end], [], 0, False, False
+    while i < len(head):
+        line = head[i]
+        if re.match(r"name\s*:", line):
+            out.append(f"name: {name}")
+            named = True
+        elif re.match(r"roster\s*:", line):
+            out.append("roster:")
+            out.extend(entries)
+            rostered = True
+            while i + 1 < len(head) and (not head[i + 1].strip() or head[i + 1][:1] in " \t-"):
+                i += 1
+        else:
+            out.append(line)
+        i += 1
+    if not named:
+        out.insert(0, f"name: {name}")
+    if not rostered:
+        out.extend(["roster:", *entries])
+    return "\n".join(["---", *out, *lines[end:]]) + "\n"
+
+
+def merge_findings(first, second):
+    """Every finding of the first run unchanged, then those of the fallback run marked `source: fallback`."""
+    out = list(first)
+    for f in second:
+        f = dict(f)
+        if f.get("id") is not None:
+            f["id"] = f"fallback-{f['id']}"
+        f["source"] = "fallback"
+        out.append(f)
+    return out
+
+
+def merge_reports(a, b, model):
+    return f"{a.rstrip()}\n\n## Fallback review ({model})\n\n{b.strip()}\n"
+
+
+def plan_fallback(rm_cfg, outcome, finished=()):
+    """The fallback model when `outcome` is degraded and the key allows a run, else None. ValueError for a bad key."""
+    value = parse_fallback_model((rm_cfg or {}).get("fallback_model"))
+    if outcome != "degraded" or value == "none":
+        return None
+    return auto_model(finished) if value == "auto" else value
