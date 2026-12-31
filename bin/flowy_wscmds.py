@@ -198,3 +198,18 @@ def check(workspace_yaml, repo, linked_repos, base):
                 findings.append(found)
                 break
     return findings
+
+
+def grant(command):
+    """The allow entry of a workspace command; a `{pkgs}` command is allowed by its prefix. None: not implemented."""
+    return None
+
+
+def test_lines(commands):
+    """Brief lines naming the test commands of the `commands` mapping. Not implemented."""
+    return []
+
+
+def test_grants(commands, role):
+    """Allow rules of the test commands for a role. Not implemented."""
+    return []

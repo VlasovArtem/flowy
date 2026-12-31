@@ -163,6 +163,49 @@ class SpecTest(SpecFixture, unittest.TestCase):
             self.assertNotIn('"', entry)
             self.assertNotIn("$(", entry)
 
+    COMMANDS = ('  test_one: "mytest-runner {pkgs}.{name}"\n  unit: {run: "mytest-all", pkgs: "mytest-runner {pkgs}"}\n'
+                '  integration: "mytest-int"')
+
+    def with_commands(self):
+        path = self.ws / "flowy.yaml"
+        path.write_text(path.read_text().replace(
+            '  test_one: "mytest-runner {pkgs}.{name}"\n  unit: mytest-runner', self.COMMANDS))
+
+    @staticmethod
+    def covered(rule_list, command):
+        for rule in rule_list:
+            if rule.startswith("Bash(") and rule.endswith(")"):
+                body = rule[5:-1]
+                if body == command or (body.endswith("*") and command.startswith(body[:-1])):
+                    return True
+        return False
+
+    def test_tick_briefs_name_test_commands(self):
+        self.with_commands()
+        for kind in ("tests", "implement", "fix", "pr-fix"):
+            with self.subTest(kind):
+                text = self.brief(self.agent_action(kind))
+                for command in ("mytest-runner {pkgs}.{name}", "mytest-all", "mytest-int"):
+                    self.assertIn(f"`{command}`", text)
+                self.assertIn("unittest discover", text)
+        text = self.brief(self.agent_action("review"))
+        for command in ("mytest-all", "mytest-int", "unittest discover"):
+            self.assertNotIn(command, text)
+
+    def test_tick_allow_covers_named_commands(self):
+        self.with_commands()
+        for kind in ("implement", "fix"):
+            with self.subTest(kind):
+                spec, loaded = self.build(self.agent_action(kind))
+                named = re.findall(r"`([^`]+)`", loaded["brief_text"].split("Run one test with:", 1)[1])
+                self.assertIn("mytest-all", named)
+                for command in named:
+                    if command.startswith("unittest") or " " in command and command.split()[0] == "unittest":
+                        continue
+                    self.assertTrue(self.covered(spec["allow"], command), (command, spec["allow"]))
+                for command in ("mytest-runner {pkgs}", "mytest-all", "mytest-int"):
+                    self.assertTrue(self.covered(spec["allow"], command), (command, spec["allow"]))
+
 
 if __name__ == "__main__":
     unittest.main()
