@@ -1,5 +1,7 @@
 """Shared base class for the Textual board tests: a faster, hermetic event loop and startup."""
 import asyncio
+import collections
+import gc
 import json
 import os
 import pathlib
@@ -21,8 +23,10 @@ try:
     from screens.feature import FeatureScreen  # noqa: E402
     import textual.app  # noqa: E402
     import textual.pilot  # noqa: E402
+    from textual.css.stylesheet import Stylesheet  # noqa: E402
+    from textual.widgets import Button  # noqa: E402
 except ImportError:
-    agterm = board = flowy_cleanup = headless = FeatureScreen = textual = textual_idle = None
+    agterm = board = flowy_cleanup = headless = FeatureScreen = textual = textual_idle = Stylesheet = Button = None
 else:
     from tests import textual_idle  # noqa: E402  (outside the guard: a renamed Textual name must raise)
 
@@ -42,14 +46,48 @@ def fake_workspace_config(fdir):
     return {"cleanup": values}
 
 
+_PARSE_CACHE = collections.OrderedDict()  # process-wide LRU of parsed rules (ADR 0072)
+_PARSE_CACHE_MAX = 512
+_installed = []  # (class, name, original) of the patches in place
+
+
+def _cached_parse_rules(original):
+    def _parse_rules(self, *args, **kwargs):
+        try:
+            key = (args, tuple(sorted(kwargs.items())), tuple(sorted(self._variables.items())))
+            hash(key)
+        except TypeError:
+            return original(self, *args, **kwargs)
+        hit = _PARSE_CACHE.get(key)
+        if hit is not None:
+            _PARSE_CACHE.move_to_end(key)
+            return list(hit)
+        rules = original(self, *args, **kwargs)  # a raise is not stored
+        if not any(rule.errors for rule in rules):
+            _PARSE_CACHE[key] = list(rules)
+            if len(_PARSE_CACHE) > _PARSE_CACHE_MAX:
+                _PARSE_CACHE.popitem(last=False)
+        return list(rules)
+    return _parse_rules
+
+
 def install_patches(stylesheet_cls, button_cls):
-    """Install the CSS parse cache and the no-op button press effect (ADR 0072); not implemented yet."""
-    raise NotImplementedError("install_patches")
+    """Install the CSS parse cache and the no-op button press effect (ADR 0072); a missing name raises."""
+    original_parse = getattr(stylesheet_cls, "_parse_rules")
+    original_effect = getattr(button_cls, "_start_active_affect")
+    _installed.append((stylesheet_cls, "_parse_rules", original_parse))
+    stylesheet_cls._parse_rules = _cached_parse_rules(original_parse)
+    _installed.append((button_cls, "_start_active_affect", original_effect))
+    button_cls._start_active_affect = lambda self: None
 
 
 def uninstall_patches():
-    """Undo `install_patches`; not implemented yet."""
-    raise NotImplementedError("uninstall_patches")
+    """Undo the latest `install_patches` (installs nest: each call undoes its own two patches)."""
+    for _ in range(2):
+        if not _installed:
+            return
+        cls, name, original = _installed.pop()
+        setattr(cls, name, original)
 
 
 async def reset_to_root(pilot):
@@ -92,6 +130,16 @@ class BoardCase(unittest.IsolatedAsyncioTestCase):
         asyncio.get_running_loop().set_debug(False)
         if board is None:
             return
+        threshold = gc.get_threshold()
+
+        def restore_gc():
+            gc.set_threshold(*threshold)
+            gc.unfreeze()
+        self.addCleanup(restore_gc)  # first: runs also when a later set-up step fails
+        gc.freeze()
+        gc.set_threshold(50_000, *threshold[1:])
+        install_patches(Stylesheet, Button)
+        self.addCleanup(uninstall_patches)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.xdg = pathlib.Path(tmp.name).resolve()  # a developer's real global settings never reach the tests
