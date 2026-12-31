@@ -1730,6 +1730,77 @@ def cmd_workspace_add(o):
     return 0
 
 
+IGNORE_COMMENTS = (
+    "# local files of a feature folder (docs/config.md, Shared and local files): machine values, the repo path",
+    "# of this device, coordinator inbox and outcomes, screenshots, locks and temporary files",
+)
+LOCAL_IGNORES = ("**/state.local.json", "flowy.local.yaml", "**/.run/", "**/inbox/", "**/outcome/",
+                 "**/validate/logs/", "**/visual/", "**/cost/*.json", "*.lock", "*.tmp")
+LOCAL_PROBES = (
+    "features/f/state.local.json", "flowy.local.yaml", "features/f/.run/x", "features/f/tasks/1/.run/x",
+    "features/f/inbox/x", "features/f/outcome/x", "features/f/tasks/1/validate/logs/x",
+    "features/f/tasks/1/visual/x", "features/f/cost/x.json", "features/f/tasks/1/cost/x.json",
+    "features/f/.state.lock", "features/f/coordinator.lock", "features/f/state.json.tmp",
+)
+
+
+def missing_ignore_lines(text):
+    have = {line.strip() for line in text.splitlines()}
+    out = []
+    for line in (FL / "examples/workspace.gitignore").read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and line not in have:
+            out.append(line)
+    return out
+
+
+def in_git(ws_dir):
+    try:
+        r = subprocess.run(["git", "-C", str(ws_dir), "rev-parse", "--is-inside-work-tree"],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and r.stdout.strip() == "true"
+
+
+def add_ignore_lines(ws_dir, lines):
+    gi = pathlib.Path(ws_dir) / ".gitignore"
+    text = gi.read_text() if gi.is_file() else ""
+    if text and not text.endswith("\n"):
+        text += "\n"
+    text += "\n".join([*IGNORE_COMMENTS, *lines]) + "\n"
+    tmp = gi.with_name(".gitignore.tmp")
+    tmp.write_text(text)
+    os.replace(tmp, gi)
+
+
+def local_file_problems(ws_dir):
+    if not in_git(ws_dir):
+        return []
+    bad = []
+    try:
+        args = ["git", "-C", str(ws_dir), "ls-files", "-z", "-c", "-i"]
+        for pat in LOCAL_IGNORES:
+            args += ["-x", pat]
+        r = subprocess.run(args, capture_output=True, text=True, timeout=30)
+        if r.returncode != 0:
+            raise OSError((r.stderr.strip().splitlines() or ["git ls-files failed"])[0])
+        for path in [x for x in r.stdout.split("\0") if x]:
+            bad.append((f"local file tracked: {path}", f"git rm --cached {path}, then commit"))
+        r = subprocess.run(["git", "-C", str(ws_dir), "check-ignore", "--no-index", "--stdin", "-z"],
+                           input="\0".join(LOCAL_PROBES) + "\0", capture_output=True, text=True, timeout=30)
+        if r.returncode not in (0, 1):
+            raise OSError((r.stderr.strip().splitlines() or ["git check-ignore failed"])[0])
+        ignored = {x for x in r.stdout.split("\0") if x}
+        notign = [p for p in LOCAL_PROBES if p not in ignored]
+        if notign:
+            bad.append((f".gitignore does not ignore local files ({', '.join(notign)})",
+                        "flowy workspace update <name>"))
+    except (OSError, subprocess.SubprocessError) as err:
+        return [(f"local files not checked: {err}", "check the git repo of the workspace")]
+    return bad
+
+
 def workspace_updates(o, cfg):
     changes = {}
     pretty = TTY and not o.yes and sys.stdout.isatty()
@@ -1862,12 +1933,18 @@ def cmd_workspace_update(o):
             return 1
         if note:
             print(f"Planned: {note}")
+        ws = path.parent
+        gi = ws / ".gitignore"
+        missing = (missing_ignore_lines(gi.read_text() if gi.is_file() else "")
+                   if (gi.is_file() or in_git(ws)) else [])
+        if missing:
+            print("Planned: add to .gitignore: " + ", ".join(missing))
         changes = workspace_updates(o, cfg)
         if not changes:
             if o.print_only:
                 print(original)
                 return 0
-            if not note:
+            if not note and not missing:
                 if pretty:
                     flowy_picker.print_footer("Nothing to update.")
                 else:
@@ -1877,7 +1954,10 @@ def cmd_workspace_update(o):
                 if pretty:
                     flowy_picker.print_footer("Cancelled. No changes were written.")
                 return 1
-            commit_workspace(path, original, None, None, True)
+            if note:
+                commit_workspace(path, original, None, None, True)
+            if missing:
+                add_ignore_lines(ws, missing)
             if pretty:
                 flowy_picker.print_footer(f"Updated {tilde(path)}.")
             else:
@@ -1901,6 +1981,8 @@ def cmd_workspace_update(o):
                 flowy_picker.print_footer("Cancelled. No changes were written.")
             return 1
         commit_workspace(path, original, expression, patch, bool(note))
+        if missing:
+            add_ignore_lines(ws, missing)
     except (EOFError, KeyboardInterrupt):
         if pretty:
             print()
@@ -2270,6 +2352,11 @@ def cmd_doctor(o):
         if not bad_local:
             check(f"[{n}] repo {repo if repo else '(not set)'}", repo is not None and repo.is_dir(),
                   "fix repo: in flowy.yaml or flowy.local.yaml")
+        local_found = local_file_problems(ws_dir)
+        if in_git(ws_dir) and not local_found:
+            check(f"[{n}] local files ignored", True)
+        for label, hint in local_found:
+            check(f"[{n}] {label}", False, hint.replace("<name>", ws_name))
         for label, hint in settings_problems(cfg, "flowy.yaml", WS_SETTING_SECTIONS):
             check(f"[{n}] {label}", False, hint)
         if cfg.get("design") is not None:

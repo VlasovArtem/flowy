@@ -377,7 +377,8 @@ class FlowyAccountsTest(unittest.TestCase):
                 for old in before.splitlines():
                     self.assertIn(old, lines)
                 self.assertEqual(lines.count("**/inbox/"), 1)
-                self.assertEqual(len([l for l in lines if l.strip() == "**/.run/"]), 1)
+                self.assertEqual(len([l for l in lines if l.strip() == "**/.run/"]),
+                                 len([l for l in before.splitlines() if l.strip() == "**/.run/"]))
                 for entry in setup.LOCAL_IGNORES:
                     self.assertIn(entry, [l.strip() for l in lines])
                 self.assertEqual(setup.missing_ignore_lines(text), [])
