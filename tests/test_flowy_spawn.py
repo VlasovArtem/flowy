@@ -254,6 +254,17 @@ class HeadlessSpawnTest(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stderr)
         self.assertIn("session-id", r.stderr)
 
+    def test_plan_approver_refuses_another_profile(self):
+        for profile in ("custom", "coordinator", "implementer"):
+            with self.subTest(profile=profile):
+                r = self.spawn("--headless", "--dry-run", "--name", "feat#1", "--step", "plan-approval",
+                               "--role", "plan_approver", "--profile", profile, "--brief", str(self.brief))
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn("reviewer profile", r.stderr)
+        r = self.spawn("--headless", "--dry-run", "--name", "feat#1", "--step", "plan-approval",
+                       "--role", "plan_approver", "--profile", "reviewer", "--brief", str(self.brief))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def launch_fixer(self, *extra):
         capture = self.base / "capture.json"
         fake = self.make_fake_claude(

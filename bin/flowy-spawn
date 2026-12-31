@@ -34,6 +34,10 @@ while (( $# )); do
 done
 # a reviewer role without an explicit profile gets the restricted reviewer profile, never the broad custom one
 (( profile_given )) || [[ $role != (plan_reviewer|plan_approver|code_reviewer|verifier|reviewer|reviewer_heavy|second_reviewer) ]] || profile=reviewer
+if [[ $role == plan_approver && $profile != reviewer ]]; then
+  echo "flowy-spawn: role plan_approver runs only with the reviewer profile (got $profile)" >&2
+  exit 2
+fi
 : ${name:?--name} ${step:?--step} ${FLOWY_TASK_DIR:?FLOWY_TASK_DIR must be set}
 if [[ -n $given_sid ]]; then
   if (( ! headless )) || [[ -n $resume ]]; then

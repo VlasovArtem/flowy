@@ -889,7 +889,7 @@ class ApprovalGuardTest(StateBase):
         self.init()
         cost = self.dir / "cost"
         cost.mkdir()
-        (cost / "s1.json").write_text('{"total": 0.5}')
+        (cost / "s1.json").write_text(json.dumps({"step": "plan-approval", "session_id": "s1", "models": {"m": {"usd": 0.5}}}))
         rec = {"need": "approve-plan", "answer": "approved by claude-opus-5-5", "ts": "2026-01-01T00:00:00Z",
                "approver": "claude-opus-5-5", "review_sessions": ["s1", "s2"]}
         self.edit(lambda st: st.__setitem__("plan_approval", rec))
@@ -897,7 +897,7 @@ class ApprovalGuardTest(StateBase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("s2", r.stderr)
         self.assertNotEqual(self.state().get("stage"), "in-progress")
-        (cost / "s2.plan-approval.json").write_text('{"total": 0.7}')
+        (cost / "s2.plan-approval.json").write_text(json.dumps({"step": "plan-approval", "session_id": "s2", "models": {"m": {"usd": 0.7}}}))
         r = self.st("stage", "in-progress")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.state()["stage"], "in-progress")
@@ -1084,8 +1084,10 @@ class ApprovalGuardTest(StateBase):
             self.reset()
             self.ready()
             before, grant_before = self.raw_state(), self.grant_bytes()
+            self.ok("approve", "--by", "opus", "--token", "t1", env=self.APPR)
+            before = self.raw_state()
             with mock.patch.object(flowy_away, "update_grant", autospec=True, return_value=None):
-                r = self.model_approve()
+                r = self.st("approval-round", "commit", "1", env=self.PLANNER)
             self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
             self.assertIn("grant", r.stderr)
             self.assertEqual(self.raw_state(), before)
@@ -1107,6 +1109,9 @@ class ApprovalGuardTest(StateBase):
         with mock.patch.dict(os.environ, self.APPR), mock.patch.object(subprocess, "run", side_effect=fake_run):
             code = flowy_away.main(argv)
         self.assertEqual(code, 0)
+        self.assertNotIn("plan_approval", self.state())  # staged only: nothing is authorized yet
+        self.assertEqual(self.read_grant()["approvals"], [])
+        self.ok("approval-round", "commit", "1", env=self.PLANNER)
         st = self.state()
         rec = st["plan_approval"]
         self.assertEqual((rec["approver"], rec["plan_sha"], rec["review_sessions"], rec["need"]),
@@ -1261,10 +1266,31 @@ class ApprovalGuardTest(StateBase):
             self.assertEqual(shown, self.state()["away_review"])
             self.assertEqual((shown["open"], shown["rounds"][0]["n"], shown["rounds"][0]["status"]), (True, 1, "open"))
 
+    def test_staged_verdict_is_recorded_only_by_commit(self):
+        self.ready()
+        self.ok("approve", "--by", "opus", "--token", "t1", env=self.APPR)
+        st = self.state()
+        self.assertNotIn("plan_approval", st)
+        self.assertEqual(st["away_review"]["rounds"][0]["status"], "open")
+        self.assertIn("approve-plan", [n["id"] for n in st["needs"]])
+        with self.subTest("a failed round drops the staged verdict"):
+            self.ok("approval-round", "fail", "1", "timeout")
+            self.assertNotIn("staged", self.state()["away_review"]["rounds"][0])
+            self.refused(1, "approval-round", "commit", "1", env=self.PLANNER)
+            self.assertNotIn("plan_approval", self.state())
+        with self.subTest("the plan changed after staging"):
+            self.open_round(token="t2")
+            self.ok("approve", "--by", "opus", "--token", "t2", env=self.APPR)
+            (self.dir / "1_plan.md").write_text("plan v2\n")
+            r = self.refused(1, "approval-round", "commit", "2", env=self.PLANNER)
+            self.assertRegex(r.stderr, "changed")
+            self.assertNotIn("plan_approval", self.state())
+
     def test_missing_round_cost_blocks_start(self):
         self.ready()
         self.reg(1)
         self.ok("approve", "--by", "opus", "--token", "t1", env=self.APPR)
+        self.ok("approval-round", "commit", "1", env=self.PLANNER)
         self.assertEqual(self.state()["plan_approval"]["review_sessions"], ["appr"])
         with mock.patch.object(flowy_approval, "round_cost_recorded", autospec=True, return_value=False):
             for args in (("stage", "in-progress"), ("flow-start", "1", "--config", self.CFG)):

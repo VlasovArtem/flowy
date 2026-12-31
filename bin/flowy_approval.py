@@ -30,13 +30,17 @@ def plan_sha(fdir) -> str:
 
 
 def round_cost_recorded(fdir, session) -> bool:
-    """True when a cost snapshot of the session (`cost/<session>.json` or `cost/<session>.<step>.json`) parses to a dict."""
+    """True when a cost snapshot of the session (`cost/<session>.json` or `cost/<session>.<step>.json`) is a valid snapshot of the session (same contract as the budget readers, with a usd amount)."""
     if not isinstance(session, str) or not session or "/" in session or session.startswith("."):
         return False
     root = pathlib.Path(fdir) / "cost"
     for p in [root / f"{session}.json", *sorted(root.glob(glob.escape(session) + ".*.json"))]:
         try:
-            if isinstance(json.loads(p.read_text(encoding="utf-8")), dict):
+            s = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(s, dict) and isinstance(s.get("step", ""), str) and s.get("session_id") == session \
+                    and isinstance(s.get("models"), dict) and any(
+                        isinstance(m, dict) and isinstance(m.get("usd"), (int, float)) and not isinstance(m.get("usd"), bool)
+                        for m in s["models"].values()):
                 return True
         except (OSError, ValueError):
             continue
@@ -119,7 +123,7 @@ def _open_need(st):
     return next((n for n in st.get("needs") or [] if n.get("id") == "approve-plan"), None)
 
 
-def ai_approve_refusal(fdir, st, by, token=None, sha=None, session=None, current=None):
+def ai_approve_refusal(fdir, st, by, token=None, sha=None, session=None, current=None, token_hash=None):
     """Why an AI approval (or a model's rejection) is refused, or None."""
     if not by or not by.strip():
         return "no approver name: --by is required"
@@ -159,12 +163,12 @@ def ai_approve_refusal(fdir, st, by, token=None, sha=None, session=None, current
         return None
     if failed_rounds(st) >= round_limit(fdir):
         return "the review round limit failed: the developer approves"
-    if not token:
+    if not token and not token_hash:
         return "no token: --token is required"
     rnd = next((r for r in rounds if r.get("status") == "open"), None)
     if rnd is None:
         return "no open review round"
-    if hashlib.sha256(token.encode()).hexdigest() != rnd.get("token_hash"):
+    if (token_hash or hashlib.sha256(token.encode()).hexdigest()) != rnd.get("token_hash"):
         return "the token is not the one of the open review round"
     if rnd.get("sha") != current:
         return "the plan files changed since the reviewed revision"

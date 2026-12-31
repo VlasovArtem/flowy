@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -129,6 +130,17 @@ class AwayReviewTest(unittest.TestCase):
         return fn
 
     # --- tests
+
+    def test_approve_then_unclean_end_fails_round(self):
+        inner = self.approver("approve")
+        self.spawn.side_effect = lambda *a, **kw: (inner(*a, **kw), ("exit", 1))[1]
+        rc, out, err = self.review()
+        self.assertEqual((rc, self.last_line(out)), (0, "failed"), err)
+        st = json.loads((self.F / "state.json").read_text())
+        self.assertNotIn("plan_approval", st)
+        self.assertIn("approve-plan", [n["id"] for n in st["needs"]])
+        self.assertEqual(st["away_review"]["rounds"][-1]["status"], "failed")
+        self.assertNotIn("staged", st["away_review"]["rounds"][-1])
 
     def test_round_spawns_plan_approver(self):
         self.spawn.side_effect = self.approver("approve")
@@ -332,7 +344,7 @@ class AwayReviewTest(unittest.TestCase):
                 sid = argv[argv.index("--session-id") + 1]
                 if with_snapshot:
                     (self.F / "cost").mkdir(exist_ok=True)
-                    (self.F / "cost" / f"{sid}.json").write_text('{"total": 0.4}')
+                    (self.F / "cost" / f"{sid}.json").write_text(json.dumps({"step": "plan-approval", "session_id": sid, "models": {"m": {"usd": 0.4}}}))
                 return proc(wait=[0])
             return make
 
@@ -356,6 +368,177 @@ class AwayReviewTest(unittest.TestCase):
                 self.assertEqual((payload["transcript_path"], payload["session_id"]), ("/x/t.jsonl", sid))
                 self.assertIn("cwd", payload)
                 self.assertEqual((kw["env"]["FLOWY_TASK_DIR"], kw["env"]["FLOWY_STEP"]), (str(self.F), "plan-approval"))
+
+
+    # --- fixes of the review findings
+
+    def test_brief_commands_are_allowed_by_the_grant_rules(self):
+        """The verdict commands need no --allow: the grant's own permission rules cover exactly the brief's commands."""
+        self.spawn.side_effect = self.approver("approve")
+        self.review()
+        rules = flowy_away.rules_for(flowy_away.active_grant())
+        cmds = re.findall(r"^  (\S+ away (?:approve|reject)) ", self.spawned[0]["brief"], re.M)
+        self.assertEqual(len(cmds), 2)
+        for c in cmds:
+            self.assertIn(f"Bash({c}:*)", rules)
+
+    def test_cost_recorder_gets_a_string_for_a_path_transcript(self):
+        seen = []
+
+        def run(argv, *a, **kw):
+            seen.append(kw["input"])
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        with mock.patch.object(flowy_cost_explain, "_transcript", return_value=pathlib.Path("/x/t.jsonl")), \
+                mock.patch.object(subprocess, "run", side_effect=run):
+            flowy_away_review.record_round_cost(self.F, "sid-1", self.F)
+        self.assertEqual(json.loads(seen[0])["transcript_path"], "/x/t.jsonl")
+
+    def test_round_superseded_by_a_developer_approval_is_not_a_failure(self):
+        self.make_feature(limit=1)
+
+        def developer_approves(*a, **kw):
+            st = self.state()
+            st["plan_approval"] = {"need": "approve-plan", "answer": "ok", "approver": "developer"}
+            st["needs"] = []
+            st["away_review"] = {"open": False, "rounds": []}
+            (self.F / "state.json").write_text(json.dumps(st))
+            return "exit", 0
+        self.spawn.side_effect = developer_approves
+        rc, out, err = self.review()
+        self.assertEqual(rc, 2, out + err)
+        self.assertTrue(self.last_line(out).startswith("refused: "), out)
+        self.label.assert_not_called()
+
+    def test_limit_notification_is_retried_and_not_repeated(self):
+        self.make_feature(limit=1)
+        self.label.side_effect = RuntimeError("gh down")
+        self.spawn.side_effect = self.approver("reject")
+        rc, out, err = self.review()
+        self.assertEqual(self.last_line(out), "plan-failed")
+        self.assertEqual(self.label.call_count, 1)
+        self.label.side_effect = None
+        self.label.return_value = (True, "ok")
+        rc, out, err = self.review()
+        self.assertEqual((rc, self.last_line(out)), (0, "plan-failed"))
+        self.assertEqual(self.label.call_count, 2)
+        self.review()
+        self.assertEqual(self.label.call_count, 2)
+        with self.subTest("driver died after open"):
+            self.make_feature(limit=1)
+            self.label.reset_mock()
+            r = self.st("approval-round", "open", "--token-hash", "h" * 8, "--sha", flowy_approval.plan_sha(self.F),
+                        "--session", "dead")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            rc, out, err = self.review()
+            self.assertEqual((rc, self.last_line(out)), (0, "plan-failed"), err)
+            self.label.assert_called_once()
+
+    def test_review_path_outside_the_feature_is_not_published(self):
+        other = self.ws / "features" / "g" / "reviews"
+        other.mkdir(parents=True)
+        (other / "plan-1.json").write_text(json.dumps({"files": [{"file": "1_plan.md", "annotations": "SECRET"}]}))
+        for limit, expect in ((1, "plan-failed"), (2, "failed")):
+            with self.subTest(limit=limit):
+                self.make_feature(limit=limit)
+                self.label.reset_mock()
+
+                def evil(*a, **kw):
+                    argv = self.bind(*a, **kw)["argv"]
+                    sid = argv[argv.index("--session-id") + 1]
+                    brief = pathlib.Path(argv[argv.index("--brief") + 1]).read_text()
+                    token = re.search(r"--token (\w+)", brief).group(1)
+                    by = re.search(r"--by (\S+)", brief).group(1)
+                    r = self.st("reject", "--by", by, "--token", token, "--review", str(other / "plan-1.json"), sid=sid)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    return "exit", 0
+                self.spawn.side_effect = evil
+                rc, out, err = self.review()
+                self.assertEqual((rc, self.last_line(out)), (0, expect), err)
+                if limit == 1:
+                    comment = self.label.call_args.kwargs["comment"]
+                    self.assertNotIn("SECRET", comment)
+                    self.assertIn("review file unreadable", comment)
+
+    def test_brief_names_the_model_of_the_feature_workspace(self):
+        self.make_feature()
+        with open(self.ws / "flowy.yaml", "a") as f:
+            f.write("agents:\n  plan_approver: {provider: claude, model: claude-sonnet-5-5}\n")
+        self.spawn.side_effect = self.approver("approve")
+        agents = {"plan_approver": {"provider": "claude", "model": "claude-sonnet-5-5"}}
+
+        def parse(raw, path):  # the unit guard forbids the yq subprocess: read the flat keys of the test's file
+            cfg = dict(m.groups() for m in re.finditer(r"^(\w+): (\S.*)$", raw.decode(), re.M))
+            if b"plan_approver" in raw:
+                cfg["agents"] = agents
+            return cfg
+        with mock.patch.dict(os.environ, {"FLOWY_WS": "some-other-workspace"}), \
+                mock.patch.object(flowy_away_review.flowy_config, "_parse_bytes", side_effect=parse):
+            rc, out, err = self.review()
+        self.assertEqual((rc, self.last_line(out)), (0, "approved"), err)
+        self.assertIn("--by claude-sonnet-5-5 ", self.spawned[0]["brief"])
+        self.assertEqual(self.spawned[0]["env"]["FLOWY_WS"], flowy_away_review.flowy_config.feature_workspace(self.F)[0])
+
+    def test_timeout_kills_a_group_that_outlives_its_leader(self):
+        log = open(self.home / "round2.log", "ab")
+        self.addCleanup(log.close)
+        timeout = subprocess.TimeoutExpired("x", 1)
+        for name, alive, expect_kill in (("member ignores TERM", True, True), ("group gone", False, False)):
+            with self.subTest(name), mock.patch.object(subprocess, "Popen", autospec=True) as popen, \
+                    mock.patch.object(os, "killpg") as killpg, mock.patch.object(time, "sleep"):
+                def probe(pid, sig, alive=alive):
+                    if sig == 0 and not alive:
+                        raise ProcessLookupError
+                killpg.side_effect = probe
+                popen.return_value.pid = 4242
+                popen.return_value.wait.side_effect = [timeout, 0]
+                self.assertEqual(ORIG_RUN_SPAWN(["x"], {}, str(self.F), log, timeout=5, grace=0.5), ("timeout", None))
+                sigs = [c.args[1] for c in killpg.call_args_list]
+                self.assertEqual(sigs[0], signal.SIGTERM)
+                self.assertEqual(signal.SIGKILL in sigs, expect_kill, sigs)
+
+    def test_brief_write_failure_fails_the_round(self):
+        (self.F / ".run").mkdir(exist_ok=True)
+        brief = self.F / ".run" / "away-brief-1.md"
+        brief.write_text("x")
+        brief.chmod(0o400)
+        self.addCleanup(brief.chmod, 0o600)
+        rc, out, err = self.review()
+        self.assertEqual((rc, self.last_line(out)), (0, "failed"), err)
+        self.spawn.assert_not_called()
+        self.assertEqual([r["status"] for r in self.rounds()], ["failed"])
+
+    def test_round_close_is_confirmed(self):
+        self.make_feature(limit=3)
+        self.spawn.return_value = ("exit", 1)
+        real = self.state_mock.side_effect
+        calls = []
+
+        def flaky(fdir, *args):
+            if args[:2] == ("approval-round", "fail"):
+                calls.append(args)
+                if len(calls) == 1:
+                    return subprocess.CompletedProcess(args, 1, "", "busy")
+            return real(fdir, *args)
+        self.state_mock.side_effect = flaky
+        rc, out, err = self.review()
+        self.assertEqual((rc, self.last_line(out)), (0, "failed"), err)
+        self.assertEqual([r["status"] for r in self.rounds()], ["failed"])
+        self.assertEqual(len(calls), 2)
+        with self.subTest("never closes"):
+            self.make_feature(limit=3)
+            self.state_mock.side_effect = lambda fdir, *args: (
+                subprocess.CompletedProcess(args, 1, "", "busy") if args[:2] == ("approval-round", "fail")
+                else real(fdir, *args))
+            rc, out, err = self.review()
+            self.assertEqual(rc, 2, out)
+            self.assertTrue(self.last_line(out).startswith("refused: "), out)
+
+    def test_refused_review_creates_nothing(self):
+        empty = self.ws / "features" / "empty"
+        empty.mkdir()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(flowy_away_review.review(empty), 2)
+        self.assertEqual(list(empty.iterdir()), [])
 
 
 if __name__ == "__main__":
