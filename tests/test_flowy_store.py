@@ -399,6 +399,144 @@ class StateFileTest(unittest.TestCase):
         same = self.tmp / "common"
         run("same common dir", old_here, common=lambda cwd: same, want="legacy")
 
+    def _probe(self, d, *, ls, ws=None, common=None):
+        """status of `d` with `ls` = (exit, stderr) for every `ls-files` probe; rev-parse gives `common(cwd)`."""
+        def git(args, cwd):
+            if args[0] == "ls-files":
+                return subprocess.CompletedProcess(args, ls[0], "", ls[1])
+            if args[0] == "rev-parse":
+                return subprocess.CompletedProcess(args, 0, str(common(cwd) if common else cwd) + "\n", "")
+            return subprocess.CompletedProcess(args, 1, "", "")
+        with mock.patch.object(flowy_statefile, "_git", autospec=True, side_effect=git), \
+                mock.patch.object(flowy_statefile, "workspace_repo_of", return_value=ws):
+            return flowy_statefile.status(d)
+
+    def test_probe_failures_and_a_cached_legacy_result_are_checked_again(self):
+        old = {"repo": "", "orchestrator": {"session": "S"}, "tasks": {"1": {"stage": "todo", "session": "OLD"}}}
+        in_git = self.tmp / "checkout"
+        (in_git / ".git").mkdir(parents=True)
+        (in_git / ".git" / "index").write_text("one")
+        cases = [
+            ("probe could not run", self.tmp, (flowy_statefile._PROBE_FAILED, ""), "foreign"),
+            ("index file corrupt", in_git, (128, "fatal: index file corrupt"), "foreign"),
+            ("not a repository inside a checkout", in_git, (128, "fatal: not a git repository: /gone/.git/wt"),
+             "foreign"),
+            ("exit 128 with no text inside a checkout", in_git, (128, ""), "foreign"),
+            ("outside git, translated text", self.tmp, (128, "fatal: kein Git-Repository"), "legacy"),
+            ("untracked inside a checkout", in_git, (1, "error: pathspec did not match"), "legacy"),
+        ]
+        for label, root, ls, want in cases:
+            with self.subTest(label):
+                name = "f-" + label.replace(" ", "-").replace(",", "")
+                d = self._old_dir(f"checkout/{name}" if root is in_git else name, old)
+                self.assertEqual(self._probe(d, ls=ls), want)
+        with self.subTest("a broken .git pointer"):
+            linked = self.tmp / "linked"
+            linked.mkdir()
+            (linked / ".git").write_text("gitdir: /gone/.git/worktrees/x\n")
+            d = linked / "f"
+            (d / ".run").mkdir(parents=True)
+            (d / "state.json").write_text(json.dumps(old), encoding="utf-8")  # raw-state-ok
+            (d / ".run" / "sessions.jsonl").write_text("{}\n")
+            self.assertEqual(self._probe(d, ls=(128, "fatal: not a git repository: /gone/.git/worktrees/x")),
+                             "foreign")
+        with self.subTest("the session file is removed after a legacy result"):
+            d = self._old_dir("cached-removed", old)
+            self.assertEqual(self._probe(d, ls=(1, "")), "legacy")
+            (d / ".run" / "sessions.jsonl").unlink()
+            self.assertEqual(self._probe(d, ls=(1, "")), "foreign")
+        with self.subTest("git add of the session file after a legacy result"):
+            d = in_git / "added"
+            (d / ".run").mkdir(parents=True)
+            (d / "state.json").write_text(json.dumps(old), encoding="utf-8")  # raw-state-ok
+            (d / ".run" / "sessions.jsonl").write_text("{}\n")
+            self.assertEqual(self._probe(d, ls=(1, "")), "legacy")
+            tmp = in_git / ".git" / "index.lock"
+            tmp.write_text("two, with the session file")
+            os.replace(tmp, in_git / ".git" / "index")
+            self.assertEqual(self._probe(d, ls=(0, "")), "foreign")
+        with self.subTest("the workspace repo changes after a legacy result"):
+            repo = self.tmp / "r-same"
+            repo.mkdir()
+            other = self.tmp / "r-other"
+            other.mkdir()
+            d = self._old_dir("cached-ws", dict(old, repo=str(repo)))
+            common = lambda cwd: self.tmp / ("c-" + pathlib.Path(cwd).name)  # noqa: E731
+            self.assertEqual(self._probe(d, ls=(1, ""), ws=str(repo), common=common), "legacy")
+            self.assertEqual(self._probe(d, ls=(1, ""), ws=str(other), common=common), "foreign")
+
+    def test_git_probe_runs_without_git_env_in_a_fixed_locale(self):
+        seen = {}
+
+        def run(cmd, **kw):
+            seen.update(kw["env"])
+            return subprocess.CompletedProcess(cmd, 1, "", "")
+        with mock.patch.dict(os.environ, {"GIT_DIR": "/elsewhere/.git", "GIT_INDEX_FILE": "/x", "LANG": "de_DE"}), \
+                mock.patch.object(subprocess, "run", side_effect=run):
+            flowy_statefile._git(["ls-files"], self.tmp)
+        self.assertNotIn("GIT_DIR", seen)
+        self.assertNotIn("GIT_INDEX_FILE", seen)
+        self.assertEqual(seen["LC_ALL"], "C")
+
+    def test_a_dict_read_stripped_is_not_saved_after_a_later_load_reads_it_as_legacy(self):
+        old = {"repo": "", "orchestrator": {"session": "S"}, "tasks": {"1": {"stage": "todo", "session": "OLD"}}}
+        d = self._old_dir("flaky", old)
+        before = (d / "state.json").read_bytes()  # raw-state-ok
+
+        def load(ls):
+            def git(args, cwd):
+                return subprocess.CompletedProcess(args, ls, "", "")
+            with mock.patch.object(flowy_statefile, "_git", autospec=True, side_effect=git), \
+                    mock.patch.object(flowy_statefile, "workspace_repo_of", return_value=None):
+                return flowy_statefile.load(d, repo=False)
+        stripped = load(flowy_statefile._PROBE_FAILED)  # the locked load: the probe failed once
+        self.assertNotIn("session", stripped["tasks"]["1"])
+        self.assertEqual(load(1)["tasks"]["1"]["session"], "OLD")  # a later read (a notification) caches legacy
+        stripped["stage"] = "in-progress"
+        with mock.patch.object(flowy_statefile, "_git", autospec=True,
+                               side_effect=lambda a, c: subprocess.CompletedProcess(a, 1, "", "")), \
+                mock.patch.object(flowy_statefile, "workspace_repo_of", return_value=None):
+            with self.assertRaises(flowy_statefile.StateFileError):
+                flowy_statefile.save(d, stripped)
+        self.assertEqual((d / "state.json").read_bytes(), before)  # raw-state-ok
+        self.assertFalse(flowy_statefile.local_path(d).exists())
+
+    def test_device_id_unreadable_is_kept_and_empty_one_is_repaired_once(self):
+        h = self.tmp / "h-unreadable"
+        path = h / ".config" / "flowy" / "device-id"
+        path.parent.mkdir(parents=True)
+        path.write_text("abc\n")
+        path.chmod(0)
+        self.addCleanup(path.chmod, 0o600)
+        if os.access(path, os.R_OK):
+            self.skipTest("running as root: the file stays readable")
+        self.assertIsNone(flowy_statefile.device_id(home=h))
+        with self.assertRaises(flowy_statefile.StateFileError):
+            flowy_statefile.device_id(create=True, home=h)
+        path.chmod(0o600)
+        self.assertEqual(path.read_text(), "abc\n")
+        own = self.home / ".config" / "flowy" / "device-id"
+        own.chmod(0)
+        self.addCleanup(own.chmod, 0o600)
+        raw = flowy_statefile.load(self.feature)
+        before = flowy_statefile.state_path(self.feature).read_bytes()
+        with self.assertRaises(flowy_statefile.StateFileError):
+            flowy_statefile.save(self.feature, raw)
+        self.assertEqual(flowy_statefile.state_path(self.feature).read_bytes(), before)
+        own.chmod(0o600)
+        empty = self.tmp / "h-empty"
+        (empty / ".config" / "flowy").mkdir(parents=True)
+        (empty / ".config" / "flowy" / "device-id").write_text("")
+        got = []
+        threads = [threading.Thread(target=lambda: got.append(flowy_statefile.device_id(create=True, home=empty)))
+                   for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(len(set(got)), 1)
+        self.assertEqual((empty / ".config" / "flowy" / "device-id").read_text().strip(), got[0])
+
     def test_crash_between_writes_keeps_values(self):
         class FailState(flowy_store.FileOps):
             def replace(self, src, dst):

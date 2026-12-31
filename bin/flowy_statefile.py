@@ -8,6 +8,7 @@ so an old `repo` value in state.json no longer counts in a registered workspace.
 flowy_config is imported lazily (hooks must not pay for it).
 """
 import copy
+import fcntl
 import glob
 import json
 import os
@@ -71,6 +72,8 @@ def load(fdir, *, repo=True):
         data = strip(shared)
         if st == "corrupt":
             _warn_corrupt(fdir)
+    data = _State(data)
+    data.flowy_status = st  # the ownership this dict was read with; save refuses it when that changed
     if isinstance(repo, str):
         data["repo"] = repo
     elif repo:
@@ -98,6 +101,11 @@ class StateFileError(Exception):
     pass
 
 
+class _State(dict):
+    """A loaded state: a dict that remembers the status (local, legacy, foreign, corrupt) it was read with."""
+    flowy_status = None
+
+
 def local_path(fdir):
     return pathlib.Path(fdir) / LOCAL
 
@@ -106,47 +114,74 @@ def _set(v):
     return v is not None and v != ""
 
 
-def device_id(*, create=False, home=None):
-    """The random id of this device (~/.config/flowy/device-id); created on first use when `create`."""
+def _device_path(home=None):
     base = pathlib.Path(home) if home is not None else pathlib.Path.home()
-    path = base / ".config" / "flowy" / "device-id"
+    return base / ".config" / "flowy" / "device-id"
+
+
+def _read_device(path):
+    """("missing" | "empty" | "error" | "ok", id or None): an unreadable file is an error, not a missing one."""
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return "missing", None
+    except (OSError, ValueError):
+        return "error", None
+    return ("ok", text) if text else ("empty", None)
+
+
+def device_id(*, create=False, home=None):
+    """The random id of this device (~/.config/flowy/device-id); created on first use when `create`.
+
+    An unreadable file reads as no id and, with `create`, raises StateFileError; it is never replaced. A missing or
+    empty file is created under the lock file `device-id.lock`, rechecked once the lock is held, so two processes
+    agree on one id."""
+    path = _device_path(home)
     key = str(path)
     with _DEVICE_LOCK:
         if key in _DEVICE:
             return _DEVICE[key]
-    def read():
-        try:
-            text = path.read_text(encoding="utf-8").strip()
-        except OSError:
-            return None
-        return text or None
-    value = read()
-    if value is None and create:
+    kind, value = _read_device(path)
+    if kind == "error" and create:
+        raise StateFileError(f"{path} cannot be read: fix its permissions; nothing was written")
+    if kind in ("missing", "empty") and create:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"device-id.{os.getpid()}.{threading.get_ident()}.tmp")
+        lock = os.open(path.with_name("device-id.lock"), os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            tmp.unlink()
-        except OSError:
-            pass
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(secrets.token_hex(16) + "\n")
-        try:
-            try:
-                os.link(tmp, path)
-            except FileExistsError:
-                if read() is None:  # an empty file is a missing one
-                    os.replace(tmp, path)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            kind, value = _read_device(path)
+            if kind == "error":
+                raise StateFileError(f"{path} cannot be read: fix its permissions; nothing was written")
+            if kind in ("missing", "empty"):
+                tmp = path.with_name(f"device-id.{os.getpid()}.{threading.get_ident()}.tmp")
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(secrets.token_hex(16) + "\n")
+                try:
+                    if kind == "missing":
+                        try:
+                            os.link(tmp, path)
+                        except FileExistsError:
+                            pass
+                    else:
+                        os.replace(tmp, path)
+                finally:
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
+                kind, value = _read_device(path)
         finally:
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
-        value = read()
-    if value is not None:
+            os.close(lock)
+    if kind == "ok":
         with _DEVICE_LOCK:
             _DEVICE[key] = value
-    return value
+        return value
+    return None
 
 
 def strip(shared):
@@ -299,8 +334,43 @@ def _session_files(fdir):
     return out
 
 
+def _git_entry(path):
+    """The nearest `.git` (dir or file) at or above `path`, or None: positive evidence of a folder outside Git."""
+    cur = pathlib.Path(os.path.realpath(path))
+    for d in (cur, *cur.parents):
+        if os.path.lexists(d / ".git"):
+            return d / ".git"
+    return None
+
+
+def _stamp(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+
+
+def _index_stamp(fdir):
+    """The identity of the Git index that tracks `fdir` (a `git add` or `git rm --cached` rewrites it)."""
+    entry = _git_entry(fdir)
+    if entry is None:
+        return None
+    gitdir = entry
+    if not os.path.isdir(entry):
+        try:
+            text = entry.read_text(encoding="utf-8").strip()
+        except (OSError, ValueError):
+            return ("unreadable", str(entry))
+        if not text.startswith("gitdir:"):
+            return ("unreadable", str(entry))
+        gitdir = pathlib.Path(entry.parent, text[len("gitdir:"):].strip())
+    return (str(entry), _stamp(entry), _stamp(gitdir / "index"))
+
+
 def _fingerprint(fdir, shared):
-    """What a positive old-file result stands on: the repo value and the identity of the session files."""
+    """What a positive old-file result stands on: the repo value, the workspace repo, the identity of the session
+    files and of the Git index that tracks them; any change revalidates it."""
     files = []
     for f in _session_files(fdir):
         try:
@@ -308,7 +378,9 @@ def _fingerprint(fdir, shared):
         except OSError:
             continue
         files.append((str(f), st.st_dev, st.st_ino))
-    return (str(shared.get("repo") or ""), tuple(files))
+    repo = str(shared.get("repo") or "")
+    ws = workspace_repo_of(fdir) if repo else None
+    return (repo, ws, tuple(files), _index_stamp(fdir))
 
 
 def _common_dir(path):
@@ -329,15 +401,15 @@ def _old_file_here(fdir, shared):
         return True
     _LEGACY.pop(key, None)
     untracked = False
+    outside = _git_entry(fdir) is None
     for f in _session_files(fdir):
         r = _git(["ls-files", "--error-unmatch", "--", os.path.relpath(f, fdir)], fdir)
-        if r.returncode == 0 or r.returncode == _PROBE_FAILED:
-            continue
-        err = (r.stderr or "").lower()
-        if r.returncode == 1 or (r.returncode == 128 and (not err.strip() or "not a git repository" in err)):
+        # positive evidence only: exit 1 is an unmatched path; exit 128 counts only where no `.git` exists at or
+        # above the folder (the diagnostic text is not read: it is translated, and a broken repository prints it too)
+        if r.returncode == 1 or (r.returncode == 128 and outside):
             untracked = True
             break
-        # any other failure (an unreadable index): indeterminate, no migration
+        # tracked, a probe that could not run, or any other failure (broken metadata, an unreadable index): no migration
     if not untracked:
         return False
     repo = shared.get("repo")
@@ -372,6 +444,7 @@ def adopt_line(fdir):
 def _git(args, cwd):
     try:
         env = {k: v for k, v in os.environ.items() if k not in _GIT_VARS}
+        env.update(LC_ALL="C", LANGUAGE="C")
         return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=10, env=env)
     except (OSError, subprocess.SubprocessError):
         return subprocess.CompletedProcess(args, _PROBE_FAILED, "", "")
@@ -406,11 +479,18 @@ def save(fdir, data, *, durable=False, ops=None, adopting=False):
     kind, local = _read_local(fdir)
     if kind == "corrupt":
         raise StateFileError(f"{local_path(fdir)} cannot be read: fix or delete it; nothing was written")
+    if _read_device(_device_path())[0] == "error":
+        raise StateFileError(f"{_device_path()} cannot be read: fix its permissions; nothing was written")
     new = not state_path(fdir).exists()
     s = "local" if new else status(fdir)
     key = os.path.realpath(fdir)
-    if not new and not adopting and s in ("local", "legacy") and _LOADED.get(key) in ("foreign", "corrupt"):
-        _LOADED.pop(key, None)  # `data` came from a load that stripped the machine values
+    origin = getattr(data, "flowy_status", None)  # the status `data` was loaded with (None: not from load)
+    owned = s in ("local", "legacy")
+    changed = origin is not None and (origin in ("local", "legacy")) != owned
+    if not new and not adopting and (changed or (owned and _LOADED.get(key) in ("foreign", "corrupt"))):
+        # `data` was read with another ownership than the files have now (a Git or config read that failed once):
+        # saving it would lose machine values (a stripped dict saved as local, or old keys stripped as foreign)
+        _LOADED.pop(key, None)
         raise StateFileError(f"{fdir.name}: the feature changed while it was read; nothing was written, try again")
     both = new or adopting or s in ("local", "legacy")
     if not both and data.get("engine") == "coordinator":
@@ -436,3 +516,5 @@ def save(fdir, data, *, durable=False, ops=None, adopting=False):
             _write(local_path(fdir), lbytes, durable, ops)
     _write(state_path(fdir), sbytes, durable, ops)
     _LOADED[key] = "local" if both else s
+    if isinstance(data, _State):
+        data.flowy_status = _LOADED[key]

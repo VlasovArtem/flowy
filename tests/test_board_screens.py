@@ -341,6 +341,37 @@ class InboxTest(BoardCase):
                 await settle(pilot)
                 self.assertIn(f"not delivered: {EVIL}", static_text(pilot.app))
 
+    async def test_inbox_board_need_without_to_is_recorded_not_sent(self):
+        open_need = {k: v for k, v in board_need("q1", options=["Soft", "Hard"]).items() if k != "to"}
+        done = {k: v for k, v in board_need("q2", answer="Hard").items() if k != "to"}
+        with workspaces({"alpha": {"feat": {"needs": [open_need, done]}}}) as root, sending(has=False) as sent, \
+                mock.patch.object(agterm, "revive", return_value=(False, "")) as revive:
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_inbox(pilot)
+                app = pilot.app
+                await open_row(pilot, "n:feat:q1")
+                await settle(pilot)
+                self.assertNotIn("answer in session", static_text(app))
+                choose(app, "Soft")
+                await pilot.pause()
+                await pilot.press("ctrl+s")
+                await settle(pilot)
+                self.assertEqual([c.args for c in sent.state.call_args_list],
+                                 [(root / "alpha/features/feat", "answer", "q1", "--", "Soft")])
+                sent.deliver.assert_not_called()
+                revive.assert_called_once()
+                await pilot.press("escape")
+                await highlight(pilot, "n:feat:q2")
+                await settle(pilot)
+                shown = static_text(app)
+                self.assertIn("answered: Hard", shown)
+                self.assertNotIn("answer in session", shown)
+                app.clear_notifications()
+                await pilot.press("enter")
+                await settle(pilot)
+                await self.assert_note(pilot, "already answered")
+                sent.deliver.assert_not_called()
+
     async def test_inbox_non_board_need_display_only(self):
         legacy = {"id": "q1", "text": "legacy question", "task": None}
         plan = {"id": "approve-plan", "text": "approve in session", "task": None, "kind": "plan-review"}

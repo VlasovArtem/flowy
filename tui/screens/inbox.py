@@ -54,6 +54,12 @@ def _answerable(item) -> bool:
         and not need.get("answer")
 
 
+def _recorded_answer(need) -> bool:
+    """An answer that was only recorded (a polled need, or a board need without `to`): nothing is delivered."""
+    return bool(need) and bool(need.get("answer")) and bool(
+        need.get("poll") or (need.get("reply") == "board" and not need.get("to")))
+
+
 def _cut(text: str, width: int) -> str:
     """text on one line, shortened to width cells."""
     line = Text(" ".join(text.split()))
@@ -197,7 +203,7 @@ class InboxScreen(BoardScreen):
             lines += [f"○ {esc(o)}" for o in (tv.VISUAL_ANSWERS if visual else need.get("options") or [])]
             if visual:
                 lines += [esc(x) for x in tv.visual_lines(self._task_dir(item["st"], need))]
-            if need.get("poll") and need.get("answer"):
+            if _recorded_answer(need):
                 lines += ["", f"answered: {esc(need['answer'])}"]
             elif not _answerable(item):
                 lines += ["", "answer in session"]
@@ -228,7 +234,7 @@ class InboxScreen(BoardScreen):
         if need is None:
             self.app.push_screen(FeatureScreen(st, item["task"]))
         elif not _answerable(item):
-            answered = need.get("poll") and need.get("answer")
+            answered = _recorded_answer(need)
             self.warn("already answered" if answered else "answer in session", "information")
         elif item["kind"] == "question":
             self.update_panel()
