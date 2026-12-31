@@ -389,10 +389,11 @@ class RunTest(ExecCase):
         self.assertIn("rejected", event["data"]["data"])
 
     def test_a_signal_is_reported_with_its_name(self):
-        agent = self.agent("import os, signal; os.kill(os.getpid(), signal.SIGABRT)")
+        # a core-dumping signal would make macOS write a crash report (#864)
+        agent = self.agent("import os, signal; os.kill(os.getpid(), signal.SIGTERM)")
         self.assertEqual(self.run_exec(launch(agent))[0], 0)
         (event,) = self.inputs()
-        self.assertEqual(event["data"]["data"], {"code": -1, "signal": "SIGABRT"})
+        self.assertEqual(event["data"]["data"], {"code": -1, "signal": "SIGTERM"})
 
     def test_the_time_limit_stops_the_group_with_term_then_kill(self):
         pids, ready = self.root / "pids", self.root / "ready"
