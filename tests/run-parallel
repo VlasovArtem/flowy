@@ -234,7 +234,8 @@ MIXED_UNIT_TESTS = {
                         "FlowyCostTest.test_mixed_requests_sum_per_rate", "FlowyCostTest.test_only_tiered_model_pays_long_rates",
                         "FlowyCostTest.test_docs_state_long_context_rule", "FlowyCostTest.test_render_old_and_long_context_snapshots",
                         "FlowyCostTest.test_long_prompt_missing_cache_fields", "FlowyCostTest.test_render_left_out_line",
-                        "FlowyCostTest.test_output_tokens_do_not_count_toward_prompt_length"),
+                        "FlowyCostTest.test_output_tokens_do_not_count_toward_prompt_length",
+                        "FlowyCostTest.test_cache_hit_per_step", "FlowyCostTest.test_cache_hit_without_input_tokens"),
 }
 _MOVED_UNIT_TESTS = {  # cases that make no external call under the unit guard and run under 0.5 s
     "test_board_actions": (

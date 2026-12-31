@@ -326,6 +326,52 @@ class FlowyCostTest(unittest.TestCase):
         self.assertTrue(rows[0].endswith("| Billing |"))
         self.assertTrue(rows[1].endswith("| subscription |"))
 
+    def _tok_snap(self, sid, step, inp, w5, w1, read, out=0):
+        t = {"input": inp, "output": out, "cache_read": read, "cache_write_5m": w5, "cache_write_1h": w1, "usd": 1.0}
+        return json.dumps({"session_id": sid, "step": step, "models": {"claude-sonnet-5-5": t}, "usd": 1.0})
+
+    @staticmethod
+    def _step_table(md):
+        """The by-step table as cell lists: header first, separator dropped."""
+        lines = md.splitlines()
+        start = next(n for n, line in enumerate(lines) if line.startswith("| Step | Model"))
+        rows = []
+        for line in lines[start:]:
+            if not line.startswith("|"):
+                break
+            rows.append([c.strip() for c in line.strip("|").split("|")])
+        return [rows[0]] + rows[2:]
+
+    def test_cache_hit_per_step(self):
+        write(self.d, "tasks/1/cost/a.json", self._tok_snap("a", "alpha", 100, 50, 50, 800))
+        write(self.d, "tasks/1/cost/b.json", self._tok_snap("b", "beta", 900, 0, 0, 100))
+        write(self.d, "tasks/1/cost/c.json", self._tok_snap("c", "gamma", 0, 0, 0, 500))
+        js = self.cost_json()
+        md = (self.d / "cost.md").read_text()
+        header = self._step_table(md)[0]
+        self.assertIn("Cache hit", header)
+        i = header.index("Cache hit")
+        self.assertEqual(header[i - 1], "Cache read")
+        self.assertEqual(header[i + 1], "Output")
+        cells = {}
+        for parts in self._step_table(md)[1:]:
+            cells[parts[0]] = parts[i]
+        self.assertEqual(cells, {"alpha": "80%", "beta": "10%", "gamma": "100%"})
+        hits = {r["step"]: r["cache_hit"] for r in js["by_step"]}
+        self.assertEqual(hits, {"alpha": 80.0, "beta": 10.0, "gamma": 100.0})
+        self.assertIn("cache hit: 56%", md)
+
+    def test_cache_hit_without_input_tokens(self):
+        write(self.d, "tasks/1/cost/a.json", self._tok_snap("a", "alpha", 0, 0, 0, 0, out=5))
+        js = self.cost_json()
+        md = (self.d / "cost.md").read_text()
+        table = self._step_table(md)
+        self.assertIn("Cache hit", table[0])
+        i = table[0].index("Cache hit")
+        row = table[1]
+        self.assertEqual(row[i], "-")
+        self.assertIsNone(js["by_step"][0]["cache_hit"])
+
     def test_top_level_reasoning_fallback(self):
         t = {"input": 1000, "output": 500, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0, "usd": 0.01}
         write(self.d, "tasks/1/cost/r.json", json.dumps({"session_id": "r", "step": "review", "reasoning": 200, "models": {"gpt-9": t}}))
