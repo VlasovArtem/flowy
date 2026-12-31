@@ -1,5 +1,7 @@
 """bin/flowy-state: stages, phase command, state.md regeneration, lock timeout (run as a subprocess)."""
+import datetime
 import fcntl
+import hashlib
 import importlib.util
 import json
 import os
@@ -25,6 +27,9 @@ from tests.test_flowy_state_close import FAKE_GH
 SCRIPT = str(BIN / "flowy-state")
 sys.path.insert(0, str(BIN))
 import flowy_names  # noqa: E402
+import flowy_approval  # noqa: E402
+import flowy_away  # noqa: E402
+import flowy_schedule_inputs  # noqa: E402
 
 MD = """# State: demo
 
@@ -874,6 +879,339 @@ class ApprovalGuardTest(StateBase):
         (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
         self.ok("stage", "in-progress")
         self.assertEqual(self.state()["stage"], "in-progress")
+
+    # --- AI approval (ADR 0073, task 2 of #872): `approve`, `reject`, `approval-round`, the open-review gate
+
+    PLANNER = {"CLAUDE_CODE_SESSION_ID": "planner"}
+    APPR = {"CLAUDE_CODE_SESSION_ID": "appr"}
+    CFG = json.dumps({"timeout": 30, "max_actions": 60, "checks": ["unit"], "reviewers": ["a"]})
+
+    def setUp(self):
+        super().setUp()
+        self.ws = self.dir / "ws"
+        self.dir = self.ws / "features" / "f1"
+        self.dir.mkdir(parents=True)
+        (self.dir / "1_plan.md").write_text("plan v1\n")
+        home = self.ws.parent / "home"
+        home.mkdir()
+        env = mock.patch.dict(os.environ, {"HOME": str(home)})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+        self.spent = mock.patch.object(flowy_away, "budget_spent", autospec=True, return_value=0.0)
+        self.spent.start()
+        self.addCleanup(self.spent.stop)
+        self.spent = flowy_away.budget_spent
+
+    def grant(self, **over):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        iso = lambda t: t.strftime("%Y-%m-%dT%H:%M:%SZ")
+        g = {"id": "g1", "created": iso(now), "expires": iso(now + datetime.timedelta(hours=1)),
+             "workspace": os.path.realpath(self.ws), "scopes": ["approve-plans"], "budget_usd": 5, "cost_baseline": 0,
+             "leader": None, "rules_added": [], "approvals": []}
+        g.update(over)
+        flowy_away.save_grant(g)
+        return g
+
+    def grant_bytes(self):
+        p = flowy_away.grant_path()
+        return p.read_bytes() if p.exists() else None
+
+    def read_grant(self):
+        return json.loads(flowy_away.grant_path().read_text())
+
+    def psha(self):
+        return flowy_approval.plan_sha(self.dir)
+
+    def edit(self, fn):
+        st = self.state()
+        fn(st)
+        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+
+    def open_round(self, token="t1", session="appr", expect=0):
+        r = self.st("approval-round", "open", "--token-hash", hashlib.sha256(token.encode()).hexdigest(),
+                    "--sha", self.psha(), "--session", session, env=self.PLANNER)
+        self.assertEqual(r.returncode, expect, r.stderr)
+        return r
+
+    def ready(self):
+        """Grant, a plan written by session `planner` that waits for approval, round 1 open for token t1."""
+        self.init()
+        self.grant()
+        self.ok("need", "approve-plan", "approve the plan", env=self.PLANNER)
+        self.assertEqual(self.state().get("plan_authors"), ["planner"])
+        self.open_round()
+
+    def reset(self):
+        shutil.rmtree(self.dir)
+        self.dir.mkdir(parents=True)
+        (self.dir / "1_plan.md").write_text("plan v1\n")
+        if flowy_away.grant_path().exists():
+            flowy_away.grant_path().unlink()
+        self.spent.return_value = 0.0
+
+    def model_approve(self, *extra, env=None):
+        return self.st("approve", "--by", "opus", "--token", "t1", *extra, env=self.APPR if env is None else env)
+
+    def test_ai_approve_refusals(self):
+        def no_grant(t):
+            flowy_away.grant_path().unlink()
+
+        def expired(t):
+            t.grant(expires="2020-01-01T00:00:00Z")
+
+        def budget(t):
+            t.spent.return_value = 99.0
+
+        def authors(value):
+            return lambda t: t.edit(lambda st: st.__setitem__("plan_authors", value))
+
+        def no_need(t):
+            t.edit(lambda st: st.__setitem__("needs", []))
+
+        def answered(t):
+            t.ok("answer", "approve-plan", "reviewed r.json")
+
+        def plan_edited(t):
+            (t.dir / "1_plan.md").write_text("plan v2\n")
+
+        def no_round(t):
+            t.ok("approval-round", "fail", "1", "timeout")
+
+        def round_two(t):
+            t.ok("approval-round", "fail", "1", "timeout")
+            t.open_round(token="t2")
+
+        def coordinator(t):
+            t.edit(lambda st: st.__setitem__("engine", "coordinator"))
+
+        planner = {"CLAUDE_CODE_SESSION_ID": "planner"}
+        no_session = {"CLAUDE_CODE_SESSION_ID": None}
+        base = ("approve", "--by", "opus", "--token", "t1")
+        cases = (  # name, setup, args, env, reason in stderr
+            ("no --by", None, ("approve", "--token", "t1"), None, "approver"),
+            ("developer", None, ("approve", "--by", "developer", "--token", "t1"), None, "developer"),
+            ("no grant", no_grant, base, None, "grant"),
+            ("expired", expired, base, None, "grant"),
+            ("scope merge only", lambda t: t.grant(scopes=["merge"]), base, None, "approve-plans"),
+            ("budget spent", budget, base, None, "budget"),
+            ("another workspace", lambda t: t.grant(workspace="/elsewhere"), base, None, "workspace"),
+            ("an author", None, base, planner, "author"),
+            ("no session id", None, base, no_session, "session"),
+            ("no authors", authors([]), base, None, "author"),
+            ("author without id", authors([None]), base, None, "author|session"),
+            ("no need", no_need, base, None, "approve-plan|need"),
+            ("need answered", answered, base, None, "developer|answer"),
+            ("plan edited", plan_edited, base, None, "plan|changed"),
+            ("no open round", no_round, base, None, "round"),
+            ("token of round 1", round_two, base, None, "token|round"),
+            ("coordinator", coordinator, base, None, "developer approves"),
+        )
+        for name, setup, args, env, reason in cases:
+            with self.subTest(name):
+                self.reset()
+                self.ready()
+                if setup:
+                    setup(self)
+                before, grant_before = self.raw_state(), self.grant_bytes()
+                r = self.st(*args, env=env if env is not None else self.APPR)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertRegex(r.stderr, reason)
+                self.assertEqual(self.raw_state(), before)
+                self.assertEqual(self.grant_bytes(), grant_before)
+        with self.subTest("the grant ends at the write"):
+            self.reset()
+            self.ready()
+            before, grant_before = self.raw_state(), self.grant_bytes()
+            with mock.patch.object(flowy_away, "update_grant", autospec=True, return_value=None):
+                r = self.model_approve()
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("grant", r.stderr)
+            self.assertEqual(self.raw_state(), before)
+            self.assertEqual(self.grant_bytes(), grant_before)
+
+    def test_ai_approve_records_and_closes_need(self):
+        self.ready()
+        sha = self.psha()
+        argv = ["approve", str(self.dir), "--by", "opus", "--token", "t1"]
+        real_run = subprocess.run
+
+        def fake_run(cmd, *a, **kw):
+            cmd = list(cmd)
+            i = next((k for k, c in enumerate(cmd) if os.path.basename(str(c)) == "flowy-state"), None)
+            if i is None:
+                return real_run(cmd, *a, **kw)
+            return run_state(cmd[i + 1], *cmd[i + 2:], env=dict(os.environ), clock=FakeClock())
+
+        with mock.patch.dict(os.environ, self.APPR), mock.patch.object(subprocess, "run", side_effect=fake_run):
+            code = flowy_away.main(argv)
+        self.assertEqual(code, 0)
+        st = self.state()
+        rec = st["plan_approval"]
+        self.assertEqual((rec["approver"], rec["plan_sha"], rec["review_sessions"], rec["need"]),
+                         ("opus", sha, ["appr"], "approve-plan"))
+        self.assert_iso(rec["ts"])
+        self.assertNotIn("approve-plan", [n["id"] for n in st["needs"]])
+        self.assertEqual(st["away_review"], {"open": False, "rounds": []})
+        approvals = self.read_grant()["approvals"]
+        self.assertEqual(len(approvals), 1)
+        self.assertEqual({k: approvals[0].get(k) for k in ("feature", "approver", "plan_sha")},
+                         {"feature": "f1", "approver": "opus", "plan_sha": sha})
+        self.assertTrue(approvals[0].get("ts"))
+        self.ok("done", "approve-plan")
+        self.assertEqual(self.state()["plan_approval"], rec)
+
+    def test_leader_approve(self):
+        leader = {"CLAUDE_CODE_SESSION_ID": "L"}
+
+        def lead(env=leader, sha=None):
+            return self.st("approve", "--by", "leader", "--sha", sha or self.psha(), env=env)
+
+        def refuse(name, r):
+            self.assertEqual(r.returncode, 1, f"{name}: {r.stdout}{r.stderr}")
+
+        def failed_rounds(n, how):
+            for k in range(1, n + 1):
+                self.open_round(token=f"t{k}")
+                if how == "fail":
+                    self.ok("approval-round", "fail", str(k), "timeout")
+                else:
+                    self.ok("reject", "--by", "opus", "--token", f"t{k}", "--review", f"reviews/plan-{k}.json",
+                            env=self.APPR)
+
+        with mock.patch.object(flowy_approval, "round_limit", autospec=True, return_value=2):
+            for name, over, env, sha, how in (
+                    ("no leader named", {"leader": None}, leader, None, None),
+                    ("another session", {"leader": "L"}, {"CLAUDE_CODE_SESSION_ID": "X"}, None, None),
+                    ("wrong sha", {"leader": "L"}, leader, "0" * 64, None),
+                    ("round limit failed", {"leader": "L"}, leader, None, "fail"),
+                    ("round limit rejected", {"leader": "L"}, leader, None, "reject")):
+                with self.subTest(name):
+                    self.reset()
+                    self.init()
+                    self.grant(**over)
+                    self.ok("need", "approve-plan", "approve the plan", env=self.PLANNER)
+                    if how:
+                        failed_rounds(2, how)
+                    before, grant_before = self.raw_state(), self.grant_bytes()
+                    refuse(name, lead(env, sha))
+                    self.assertEqual(self.raw_state(), before)
+                    self.assertEqual(self.grant_bytes(), grant_before)
+            with self.subTest("the leader approves"):
+                self.reset()
+                self.init()
+                self.grant(leader="L")
+                self.ok("need", "approve-plan", "approve the plan", env=self.PLANNER)
+                self.assertEqual(lead().returncode, 0)
+                st = self.state()
+                self.assertEqual(st["plan_approval"]["approver"], "leader")
+                self.assertEqual(st["plan_approval"]["review_sessions"], [])
+                self.assertNotIn("approve-plan", [n["id"] for n in st["needs"]])
+                self.assertEqual(self.read_grant()["approvals"][0]["approver"], "leader")
+
+    def test_open_review_blocks_todo_starts(self):
+        self.init()
+        self.grant()
+        self.approve()
+        self.reg(1, 2)
+        v1 = self.state()["plan_approval"]
+        self.ok("need", "approve-plan", "approve the plan again", env=self.PLANNER)
+        self.open_round()
+        for args in (("done", "approve-plan"), ("stage", "in-progress"), ("flow-start", "1", "--config", self.CFG)):
+            with self.subTest(args[0]):
+                r = self.refused(1, *args)
+                self.assertIn("review", r.stderr)
+        self.ok("reject", "--by", "opus", "--token", "t1", "--review", "reviews/plan-2.json", env=self.APPR)
+        st = self.state()
+        self.assertEqual((st["away_review"]["rounds"][0]["status"], st["away_review"]["rounds"][0]["review"]),
+                         ("rejected", "reviews/plan-2.json"))
+        self.assertIs(st["away_review"]["open"], True)
+        need = self.need("approve-plan")
+        self.assertNotIn("answer", need)
+        self.assertEqual(st["plan_approval"], v1)
+
+    def test_rounds_survive_until_approval(self):
+        self.init()
+        self.grant()
+        self.ok("need", "approve-plan", "approve the plan", env=self.PLANNER)
+        self.assertEqual(self.open_round().stdout.strip(), "1")
+        self.ok("approval-round", "fail", "1", "timeout")
+        self.st("need", "approve-plan", "approve the plan again", env=self.PLANNER)
+        (self.dir / "1_plan.md").write_text("plan v2\n")
+        flowy_away.grant_path().unlink()
+        self.grant()
+        self.assertEqual(self.open_round(token="t2").stdout.strip(), "2")
+        rounds = self.state()["away_review"]["rounds"]
+        self.assertEqual([r["n"] for r in rounds], [1, 2])
+        self.assertEqual(rounds[0]["status"], "failed")
+        self.assertIn("timeout", rounds[0]["reason"])
+        self.ok("answer", "approve-plan", "reviewed r.json")
+        self.ok("done", "approve-plan")
+        st = self.state()
+        self.assertEqual(st["plan_approval"]["approver"], "developer")
+        self.assertNotIn("review_sessions", st["plan_approval"])
+        self.assertEqual(st["away_review"], {"open": False, "rounds": []})
+        self.ok("stage", "in-progress")
+
+    def test_approval_round_commands(self):
+        self.init()
+        self.grant()
+        h, sha = hashlib.sha256(b"t1").hexdigest(), self.psha()
+        opn = ("approval-round", "open", "--token-hash", h, "--sha", sha, "--session", "appr")
+        with self.subTest("show of a fresh state"):
+            r = self.refused(0, "approval-round", "show")
+            self.assertEqual(json.loads(r.stdout), {"open": False, "rounds": []})
+        with self.subTest("no need"):
+            self.refused(1, *opn, env=self.PLANNER)
+        self.ok("need", "approve-plan", "approve the plan", env=self.PLANNER)
+        with self.subTest("no grant"):
+            keep = self.grant_bytes()
+            flowy_away.grant_path().unlink()
+            self.refused(1, *opn, env=self.PLANNER)
+            flowy_away.grant_path().write_bytes(keep)
+        with self.subTest("a valid open prints the number"):
+            r = self.ok(*opn, env=self.PLANNER)
+            self.assertEqual(r.stdout.strip(), "1")
+        with self.subTest("a round is open"):
+            self.refused(1, *opn, env=self.PLANNER)
+        with self.subTest("fail of a missing round"):
+            self.refused(1, "approval-round", "fail", "9", "x")
+        with self.subTest("show"):
+            r = self.refused(0, "approval-round", "show")
+            shown = json.loads(r.stdout)
+            self.assertEqual(shown, self.state()["away_review"])
+            self.assertEqual((shown["open"], shown["rounds"][0]["n"], shown["rounds"][0]["status"]), (True, 1, "open"))
+
+    def test_missing_round_cost_blocks_start(self):
+        self.ready()
+        self.reg(1)
+        self.ok("approve", "--by", "opus", "--token", "t1", env=self.APPR)
+        self.assertEqual(self.state()["plan_approval"]["review_sessions"], ["appr"])
+        with mock.patch.object(flowy_approval, "round_cost_recorded", autospec=True, return_value=False):
+            for args in (("stage", "in-progress"), ("flow-start", "1", "--config", self.CFG)):
+                with self.subTest("uncosted", cmd=args[0]):
+                    r = self.refused(1, *args)
+                    self.assertIn("appr", r.stderr)
+            with self.subTest("claim-next"):
+                with mock.patch.object(flowy_schedule_inputs, "runner", return_value="tick"), \
+                        mock.patch.object(flowy_schedule_inputs, "cap", return_value=2), \
+                        mock.patch.object(flowy_schedule_inputs, "live_models", return_value=[]):
+                    r = self.st("claim-next", env={"FLOWY_NOTIFY": "off"})
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(json.loads(r.stdout), [])
+                st = self.state()
+                self.assertNotIn("run", st["tasks"]["1"])
+                self.assertNotIn("refused", json.dumps(st["tasks"]["1"]))
+        with mock.patch.object(flowy_approval, "round_cost_recorded", autospec=True, return_value=True):
+            for args in (("stage", "in-progress"), ("flow-start", "1", "--config", self.CFG)):
+                with self.subTest("costed", cmd=args[0]):
+                    self.ok(*args)
+        with self.subTest("developer approval"):
+            self.reset()
+            self.init()
+            self.approve()
+            with mock.patch.object(flowy_approval, "round_cost_recorded", autospec=True, return_value=False):
+                self.ok("stage", "in-progress")
 
 
 class OriginTest(unittest.TestCase):

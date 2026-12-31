@@ -92,9 +92,9 @@ class TickRequestTest(unittest.TestCase):
 
     # --- the scheduling gates (`check_start`), the flow start (`begin_flow`), the picks (`start_picks`)
 
-    def gate(self, tasks, n="1", inputs=("tick", 1, ()), needs=(), deps=()):
+    def gate(self, tasks, n="1", inputs=("tick", 1, ()), needs=(), deps=(), state=None):
         """`check_start` over `tasks` {n: task} with the schedule inputs (runner, cap, live model tasks)."""
-        current = feature_state({k: v for k, v in tasks.items()}, needs=[{"id": i} for i in needs])
+        current = feature_state({k: v for k, v in tasks.items()}, needs=[{"id": i} for i in needs], **(state or {}))
         with (mock.patch.object(self.tick, "read_state", autospec=True, return_value=current),
               mock.patch.object(self.tick, "dependencies", autospec=True, return_value=list(deps))):
             return self.tick.check_start(self.feature, n, inputs)
@@ -116,6 +116,9 @@ class TickRequestTest(unittest.TestCase):
             ("dependency not merged", {"1": task(), "2": task(stage="pr-review")}, {"deps": ["2"]},
              "task 1 depends on task 2, which is not merged"),
             ("plan approval", {"1": task()}, {"needs": ["plan-ok"]}, "the plan waits for approval (plan-ok)"),
+            ("plan review open", {"1": task()},
+             {"state": {"away_review": {"open": True, "rounds": [{"n": 1, "status": "open"}]}}},
+             "plan review is open"),
             ("capacity", {"1": task(), "2": running()}, {}, "1 of 1 tasks are running (task 2)"),
             ("capacity of two", {"1": task(), "2": running(), "3": running("fix")}, {"inputs": ("tick", 2, ())},
              "2 of 2 tasks are running (task 2, task 3)"),
