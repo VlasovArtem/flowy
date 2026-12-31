@@ -19,6 +19,7 @@ DEFAULT_AGENTS = {
     "escalation": ("claude", "claude-opus-5-5"),
     "decider": ("claude", "claude-sonnet-5-5"),
     "plan_reviewer": ("claude", "claude-sonnet-5-5"),
+    "plan_approver": ("claude", "claude-opus-5-5"),
     "code_reviewer": ("claude", "claude-sonnet-5-5"),
     "verifier": ("claude", "claude-sonnet-5-5"),
     "reviewer": ("claude", "claude-sonnet-5-5"),
@@ -35,6 +36,7 @@ ROLE_NOTES = {
     "escalation": "fixer after ESCALATE",
     "decider": "decides questions and blocks of a tick task",
     "plan_reviewer": "plan and task-plan review (subagents of the planner)",
+    "plan_approver": "approves plans under an away grant (flowy away review); claude only; Opus when unset",
     "code_reviewer": "fast and standard code review; `reviewer` is an alias",
     "verifier": "checks merged critical/major findings; defaults to code_reviewer when unset",
     "second_reviewer": "standard and heavy review; none to skip",
@@ -49,6 +51,7 @@ ROLE_PROVIDERS = {
     "judge": ("claude", "codex", "agy", "jev"),
     "spec_lint": ("claude", "codex", "agy", "none"),
     "stats": ("claude", "none"),
+    "plan_approver": ("claude",),
 }
 
 # Roles kept only as read aliases: `runner` (of orchestrator) and `reviewer` (of code_reviewer and verifier).
@@ -369,6 +372,8 @@ def effective_roles(workspace_roles, global_roles=None, *, allowed_providers=Non
         if "verifier" not in merged:
             merged["verifier"] = dict(merged["code_reviewer"])
         merged["reviewer"] = dict(merged["code_reviewer"])
+    if "plan_approver" not in merged:
+        merged["plan_approver"] = {"provider": "claude", "model": DEFAULT_AGENTS["plan_approver"][1]}
     return merged
 
 

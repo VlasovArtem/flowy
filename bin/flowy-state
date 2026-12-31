@@ -63,9 +63,10 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                need itself. A coordinator feature is refused
   reject --by NAME --token T --review PATH     the open review round ends rejected with the review file PATH; the
                                                need stays open
-  approval-round open --token-hash H --sha SHA --session ID | fail <k> <reason> | show
+  approval-round open --token-hash H --sha SHA --session ID | fail <k> <reason> | commit <k> | show
                                                the review rounds (`away_review` in state.json): open a round, end an
-                                               open one as failed, print the record
+                                               open one as failed, record the approval staged by a model's `approve`
+                                               (after the approver ended cleanly), print the record
   request <kind> <json> [--planner ADDR]       record a change request, prints its id (r<k>). Kinds:
                                                add-task {"title","what","depends_on":[n,...]},
                                                revise-plan {"text"}, retry {"task":n} (failed, blocked or
@@ -1026,9 +1027,22 @@ def ai_approval(fdir, st, cmd, args):
     open_round = next((r for r in rounds if r.get("status") == "open"), None)
     ts = now()
     if cmd == "reject":
+        open_round.pop("staged", None)
         open_round.update(status="rejected", review=f["--review"], ts=ts)
         st["away_review"] = review
         return "ok"
+    if by != "leader":  # a model's verdict is staged: `approval-round commit` records it once the approver ended cleanly
+        if flowy_approval.plan_sha(fdir) != psha:
+            refuse_flow(cmd, "the plan files changed while the approval was checked")
+        open_round["staged"] = {"by": by, "plan_sha": psha, "ts": ts}
+        st["away_review"] = review
+        return "staged"
+    return record_ai_approval(fdir, st, cmd, by, psha, g0, open_round, review, ts)
+
+
+def record_ai_approval(fdir, st, cmd, by, psha, g0, open_round, review, ts):
+    """Record an AI approval: the grant entry, `plan_approval`, the closed need, the reset rounds."""
+    rounds = review.get("rounds") or []
     record = {"need": "approve-plan", "answer": f"approved by {by}", "ts": ts, "approver": by, "plan_sha": psha,
               "review_sessions": [r["session"] for r in rounds if r.get("session")]}
     entry = {"feature": fdir.name, "approver": by, "ts": ts, "plan_sha": psha}
@@ -1094,10 +1108,25 @@ def approval_round(fdir, st, args):
         review["open"] = True
         st["away_review"] = review
         return str(n)
+    if args[:1] == ["commit"] and len(args) == 2:
+        rnd = next((r for r in rounds if str(r.get("n")) == args[1]), None)
+        if rnd is None or rnd.get("status") != "open" or not rnd.get("staged"):
+            refuse_flow("approval-round", f"no open round {args[1]} with a staged approval")
+        staged = rnd["staged"]
+        g0 = flowy_away.active_grant()  # checked below with the round's session, token hash and revision
+        psha = flowy_approval.plan_sha(fdir)
+        if staged.get("plan_sha") != psha:
+            refuse_flow("approval-round", "the plan files changed since the approval was staged")
+        msg = flowy_approval.ai_approve_refusal(fdir, st, staged.get("by"), session=rnd.get("session"), current=psha,
+                                                token_hash=rnd.get("token_hash"))
+        if msg:
+            refuse_flow("approval-round", msg)
+        return record_ai_approval(fdir, st, "approval-round", staged["by"], psha, g0, rnd, review, now())
     if args[:1] == ["fail"] and len(args) >= 3:
         rnd = next((r for r in rounds if str(r.get("n")) == args[1]), None)
         if rnd is None or rnd.get("status") != "open":
             refuse_flow("approval-round", f"no open round {args[1]}")
+        rnd.pop("staged", None)
         rnd.update(status="failed", reason=" ".join(" ".join(args[2:]).split()), ts=now())
         st["away_review"] = review
         return "ok"

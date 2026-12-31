@@ -508,6 +508,15 @@ def cmd_state(a):
     return subprocess.run([sys.executable, state, feature, a.cmd, *a.rest]).returncode
 
 
+def cmd_review(a):
+    """`review <F>`: one approval round; flowy_away_review does every check."""
+    feature = os.path.abspath(os.path.expanduser(a.feature))
+    if not os.path.isdir(feature):
+        return _err(f"review: the feature must be an existing folder: {a.feature}")
+    import flowy_away_review
+    return flowy_away_review.review(pathlib.Path(feature))
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="flowy away", description="developer-started, time- and budget-limited grant")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -528,6 +537,9 @@ def main(argv=None) -> int:
         p.add_argument("feature")
         p.add_argument("rest", nargs=argparse.REMAINDER)
         p.set_defaults(fn=cmd_state)
+    rv = sub.add_parser("review", help="run one plan approval round of the plan_approver")
+    rv.add_argument("feature")
+    rv.set_defaults(fn=cmd_review)
     a = ap.parse_args(argv)
     if a.cmd not in ("on", "off"):
         _safe_sweep()
