@@ -133,6 +133,7 @@ class FlowyJudgeAgentsTest(JudgeLintAgentsBase):
         self.assertEqual((code, out[0].split()[:2]), (0, ["yes", "0.9"]), err)
         (call,) = fake_calls(self.claude)
         self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "m-fb")
+        self.assertEqual(call["argv"], ["-p", "--model", "m-fb", "--tools", "", "--strict-mcp-config"])
         self.assertIn("fallback judge: codex -> claude", err)
 
     def test_codex_override_does_not_send_judge_context_to_fallback(self):
