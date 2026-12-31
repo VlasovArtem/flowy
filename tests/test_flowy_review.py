@@ -57,6 +57,13 @@ if "STUB_REPORT_MODE" in env:
     report.chmod(int(env["STUB_REPORT_MODE"], 8))
 if "STUB_FINDINGS" in env:
     (round_dir / "findings.json").write_text(env["STUB_FINDINGS"])
+if "STUB_MANIFEST" in env:
+    (round_dir / "manifest.json").write_text(env["STUB_MANIFEST"])
+if "STUB_EVENTS" in env:
+    (round_dir / "events.jsonl").write_text(env["STUB_EVENTS"])
+if env.get("STUB_RUN_LOG"):
+    with open(env["STUB_RUN_LOG"], "a") as log:
+        log.write("run\\n")
 sys.stdout.flush()
 if env.get("STUB_SIGNAL") == "TERM":
     os.kill(os.getpid(), signal.SIGTERM)
@@ -73,6 +80,17 @@ REPORT = "# Report\nAll good.\n"
 NO_FINDINGS = '{"findings": []}'
 ONE_FINDING = '{"findings": [{"severity": "major", "issue": "x"}]}'
 GOOD = {"STUB_REPORT": REPORT, "STUB_FINDINGS": NO_FINDINGS}
+
+
+DEGRADED_CODEX_MANIFEST = {
+    "degraded": ["adversarial"],
+    "agents": {
+        "opus-bugs": {"executor": "claude", "requested_model": "claude-opus", "lenses": ["bugs"]},
+        "adversarial": {"executor": "codex", "requested_model": "gpt-6.2-sol", "lenses": ["adversarial"]},
+    },
+}
+CODEX_EVENTS = json.dumps({"type": "agent_degraded", "agent": "adversarial",
+                           "text": "codex failed: ERROR: You've hit your usage limit. try again at 8:20 PM."}) + "\n"
 
 
 def load_review_module():
@@ -113,7 +131,7 @@ class FlowyReviewRunTest(unittest.TestCase):
 
     def stub_environ(self, **stub_env):
         # FLOWY_AGENT of the calling session would override the profile under test
-        env = {k: v for k, v in os.environ.items() if not k.startswith("STUB_") and k != "FLOWY_AGENT"}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("STUB_") and k not in ("FLOWY_AGENT", "FLOWY_RESULT")}
         env["FLOWY_REVMUX_BIN"] = str(self.stub)
         env["PATH"] = f"{self.fake_bin}{os.pathsep}{env['PATH']}"
         env["STUB_AGTERM_LOG"] = str(self.agterm_log)
@@ -310,6 +328,43 @@ class FlowyReviewRunTest(unittest.TestCase):
                 self.assertEqual(summary["rc"], rc)
                 self.assertTrue(pathlib.Path(summary["report_md"]).is_file(), summary)
                 self.assertTrue(pathlib.Path(summary["findings_json"]).is_file(), summary)
+
+    def test_degraded_codex_round_is_not_ok(self):
+        r, summary = self.run_real(
+            "--notify", "sess:pane", STUB_RC="1", STUB_REPORT=REPORT, STUB_FINDINGS=ONE_FINDING,
+            STUB_MANIFEST=json.dumps(DEGRADED_CODEX_MANIFEST), STUB_EVENTS=CODEX_EVENTS)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIsNotNone(summary, r.stderr)
+        self.assertEqual(summary.get("outcome"), "degraded", summary)
+        self.assertEqual(summary["missing"][0]["name"], "adversarial")
+        self.assertIsNone(summary["fallback"])
+        sent = self.notifications()
+        self.assertTrue(any("REVMUX-DONE" in n[-1] and "missing=adversarial" in n[-1] for n in sent), sent)
+
+    def test_claude_usage_limit_pauses(self):
+        fs = str(BIN / "flowy-state")
+        env = self.stub_environ()
+        subprocess.run([sys.executable, fs, str(self.feature_dir), "init", "--title", "t"], check=True,
+                       capture_output=True, env=env)
+        subprocess.run([sys.executable, fs, str(self.feature_dir), "task", "1", "stage=ai-review"], check=True,
+                       capture_output=True, env=env)
+        run_log = self.base / "run.log"
+        manifest = {"degraded": ["opus-bugs"], "agents": {"opus-bugs": {
+            "executor": "claude", "requested_model": "claude-opus", "lenses": ["bugs"]}}}
+        r, summary = self.run_real(
+            "--notify", "sess:pane", STUB_RC="1", STUB_REPORT=REPORT, STUB_FINDINGS=NO_FINDINGS,
+            STUB_MANIFEST=json.dumps(manifest), STUB_RUN_LOG=str(run_log),
+            STUB_EVENTS=json.dumps({"type": "agent_degraded", "agent": "opus-bugs",
+                                    "text": "agent opus-bugs rate limited: rejected"}) + "\n")
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertEqual(summary.get("outcome"), "paused", summary)
+        sent = self.notifications()
+        self.assertTrue(any("REVMUX-PAUSED" in n[-1] for n in sent), sent)
+        st = json.loads((self.feature_dir / "state.json").read_text())
+        needs = [n for n in st["needs"] if n.get("id") == "task-1"]
+        self.assertEqual(len(needs), 1, st["needs"])
+        self.assertEqual(str(needs[0].get("task")), "1")
+        self.assertEqual(len(run_log.read_text().splitlines()), 1)
 
     def test_new_failure_writes_summary(self):
         self.assert_ok(*self.run_real(**GOOD))
