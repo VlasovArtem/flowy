@@ -732,6 +732,25 @@ class RegistryTest(unittest.TestCase):
                         hits.append(f"{rel}:{number}: {line.strip()}")
             self.assertEqual([], hits)
 
+    def test_local_override_edge_cases(self):
+        ws = self.folder(self.root / "e", "repo: /r\n")
+        path = ws / flowy_config.LOCAL_FILE
+        home = self.root / "h"
+        path.symlink_to(self.root / "gone.yaml")
+        with self.assertRaises(flowy_config.ConfigError) as cm:
+            flowy_config.workspace_repo(ws, home=home)
+        self.assertIn(str(path), str(cm.exception))
+        path.unlink()
+        path.write_text('repo: "a\\u0000b"\n')
+        with self.assertRaises(flowy_config.ConfigError) as cm:
+            flowy_config.workspace_repo(ws, home=home)
+        self.assertIn(str(path), str(cm.exception))
+        path.write_text("repo: ~//src/x\n")
+        self.assertEqual((home / "src/x").resolve(), flowy_config.workspace_repo(ws, home=home))
+        path.write_text("repo: 0x10\n")
+        with self.assertRaises(flowy_config.ConfigError):
+            flowy_config.workspace_repo(ws, home=home)
+
     def test_bad_local_file_raises(self):
         ws = self.folder(self.root / "b", "repo: /r\n")
         path = ws / flowy_config.LOCAL_FILE

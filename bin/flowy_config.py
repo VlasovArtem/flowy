@@ -175,31 +175,44 @@ def workspace_repo(ws, root=None, home=None):
     else:
         ws_dir = workspace_dir(str(ws), root)
     local = ws_dir / LOCAL_FILE
-    got = _quick_scan(local, "repo") if local.exists() else (_MISSING, set())
-    if got is _COMPLEX:
-        data = _snapshot(local)[0]
-        got = (data.get("repo"), set(data))
-    for key in got[1]:
-        if key != "repo":
-            raise ConfigError(f"{local}: unknown key {key!r}; {LOCAL_FILE} holds only repo")
-    value = None if got[0] is _MISSING else got[0]
-    if value is not None and not isinstance(value, str):
-        raise ConfigError(f"{local}: repo must be a path")
-    if value is None or not value.strip():
-        value = declared_repo(ws_dir / "flowy.yaml")[1]
-        if not isinstance(value, str) or not value.strip():
-            return None
-    value = value.strip()
+    source = local
+    try:
+        got = _quick_scan(local, "repo") if os.path.lexists(local) else (_MISSING, set())
+        if got is _COMPLEX:
+            data = _snapshot(local)[0]
+            got = (data.get("repo"), set(data))
+        for key in sorted(got[1]):
+            if key != "repo":
+                raise ConfigError(f"{local}: unknown key {key!r}; {LOCAL_FILE} holds only repo")
+        value = None if got[0] is _MISSING else got[0]
+        if value is not None and not isinstance(value, str):
+            raise ConfigError(f"{local}: repo must be a path")
+        if value is None or not value.strip():
+            source = ws_dir / "flowy.yaml"
+            value = declared_repo(source)[1]
+            if not isinstance(value, str) or not value.strip():
+                return None
+        value = value.strip()
+        if "\0" in value:
+            raise ConfigError(f"{source}: repo holds a NUL character")
+    except ConfigError as err:
+        err.file = source
+        raise
     base = Path(home) if home is not None else Path.home()
-    if value == "~":
-        path = base
-    elif value.startswith("~/"):
-        path = base / value[2:]
-    else:
-        path = Path(value)
-        if not path.is_absolute():
-            path = ws_dir / path
-    return path.resolve()
+    try:
+        if value == "~":
+            path = base
+        elif value.startswith("~/"):
+            path = base / value[2:].lstrip("/")
+        else:
+            path = Path(value)
+            if not path.is_absolute():
+                path = ws_dir / path
+        return path.resolve()
+    except (OSError, RuntimeError, ValueError) as err:
+        bad = ConfigError(f"{source}: cannot resolve repo {value!r}: {err}")
+        bad.file = source
+        raise bad from err
 
 
 def _scan(root=None):
@@ -356,7 +369,7 @@ def _quick_scan(ypath, wanted):
                     return _COMPLEX
                 if v[0] in "\"'":
                     found = v[1:-1]
-                elif _QSPECIAL.fullmatch(v) or (wanted == "name" and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9._ -]*", v)):
+                elif _QSPECIAL.fullmatch(v) or (wanted == "repo" and re.match(r"[-+]?\.?[0-9]", v)) or (wanted == "name" and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9._ -]*", v)):
                     return _COMPLEX
                 else:
                     found = v

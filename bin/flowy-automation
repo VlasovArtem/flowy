@@ -471,7 +471,7 @@ def cmd_poll(ws_dir):
             runs = adopt_orphans(auto_dir, load_runs(auto_dir))
             sys.path.insert(0, str(FLOWY_HOME / "bin"))
             from flowy_github import token_env
-            issues = list_issues(cfg["label"], gh_repo, token_env(ws_name(ws_dir)))
+            issues = list_issues(cfg["label"], gh_repo, token_env(ws_name(ws_dir), cwd=repo_path))
         except Exception as e:
             sys.stderr.write(f"flowy-automation: poll: {e}\n")
             try:

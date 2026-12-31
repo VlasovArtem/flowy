@@ -68,14 +68,21 @@ def lookup_token_cmd(ws_name, timeout):
     raise TokenError(f"flowy ws github.token_cmd failed (exit {r.returncode}): {err}")
 
 
-def token_env(ws_name, timeout=None):
-    """Env dict for `gh`, with GH_TOKEN from github.token_cmd when configured. The token is never printed."""
+def token_env(ws_name, timeout=None, cwd=None):
+    """Env dict for `gh`, with GH_TOKEN from github.token_cmd when configured. The token is never printed.
+    The command runs in `cwd`, default the workspace repo (flowy.local.yaml over flowy.yaml) when it is a dir."""
     env = dict(os.environ)
     cmd = lookup_token_cmd(ws_name, timeout)
     if not cmd:
         return env
+    if cwd is None:
+        try:
+            repo = flowy_config.workspace_repo(ws_name, _wsroot())
+            cwd = repo if repo is not None and repo.is_dir() else None
+        except (flowy_config.ConfigError, OSError, ValueError):
+            cwd = None
     try:
-        r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout, cwd=cwd)
     except subprocess.TimeoutExpired:
         raise TokenError(f"github.token_cmd timed out after {timeout:g}s")
     if r.returncode != 0:
@@ -168,11 +175,12 @@ def _load_cfg(name, deadline, ydir=None):
 
 
 def _registered_repo(ws_dir):
-    """The repo path of the workspace dir (flowy.local.yaml over flowy.yaml), or None when missing or unusable."""
+    """The repo path of the workspace dir (flowy.local.yaml over flowy.yaml), or None when no repo is set.
+    A file that cannot be read is a GitHubError, never an absent repo (ADR 0022)."""
     try:
         return flowy_config.workspace_repo(ws_dir)
-    except flowy_config.ConfigError:
-        return None
+    except flowy_config.ConfigError as err:
+        raise GitHubError(str(err))
 
 
 def _all_workspaces():

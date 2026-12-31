@@ -2239,7 +2239,7 @@ def cmd_doctor(o):
         try:
             repo = flowy_config.workspace_repo(ws_dir, home=HOME)
         except flowy_config.ConfigError as err:
-            check(f"[{n}] {ws_dir / (flowy_config.LOCAL_FILE if str(ws_dir / flowy_config.LOCAL_FILE) in str(err) else 'flowy.yaml')}", False, str(err))
+            check(f"[{n}] {getattr(err, 'file', None) or ws_dir / flowy_config.LOCAL_FILE}", False, str(err))
             repo = None
             bad_local = True
         if not bad_local:
