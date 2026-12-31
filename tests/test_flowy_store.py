@@ -142,6 +142,14 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(read_local(self.dir)["orchestrator"], {"session": "S"})
         self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["state.json", "state.local.json"])
 
+    def test_save_ports_text_fields(self):
+        home = os.environ["HOME"]
+        flowy_store.save(self.dir, {"tasks": {"1": {"stage": "blocked", "note": f"{home}/x",
+                                                    "flow": {"step": "blocked", "reason": f"no {home}/y"}}}})
+        task = read_shared(self.dir)["tasks"]["1"]
+        self.assertEqual(task["note"], "~/x")
+        self.assertEqual(task["flow"]["reason"], "no ~/y")
+
     def test_save_order_is_fsync_file_replace_fsync_dir(self):
         ops = FailAt(None)
         data = {"a": 1, "tasks": {"1": {"session": "S"}}}

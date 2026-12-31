@@ -199,6 +199,7 @@ from flowy_github import TokenError, _clean_git_env, token_env  # noqa: E402
 import flowy_cleanup  # noqa: E402
 import flowy_config  # noqa: E402
 import flowy_statefile  # noqa: E402
+import flowy_paths  # noqa: E402
 import flowy_notify  # noqa: E402
 import flowy_actions  # noqa: E402
 import flowy_answers  # noqa: E402
@@ -898,6 +899,25 @@ def scripted(e, st):
     return task is not None and "flow" in task and ("action" in e or e.get("type") == "decision")
 
 
+def _port_event(fdir, st, event):
+    """A copy of the event with the paths of data, reason and refused stored as tokens (ADR 0077)."""
+    roots = flowy_paths.feature_roots(fdir, st, event.get("task"))
+    out = dict(event)
+    for k in ("data", "reason", "refused"):
+        if k in out:
+            out[k] = flowy_paths.port_strings(out[k], roots)
+    flowy_events.check_strings(out)  # the stored form must keep both limits too
+    flowy_events.check_size(out)
+    return out
+
+
+def _port_old(fdir, st, old):
+    try:
+        return _port_event(fdir, st, old)
+    except flowy_events.EventError:
+        return old
+
+
 def record_event(fdir, st, raw, check=False, need=None):
     """`event`: the line to print; the caller holds the lock. With check, nothing is appended."""
     try:
@@ -912,10 +932,12 @@ def record_event(fdir, st, raw, check=False, need=None):
             raise flowy_events.EventError("action", "the task has no active flow", "leave the field out")
         return record_action_event(fdir, st, event, check, need)
     flowy_events.validate(event, fdir.name, parse_pr, st.get("github_repo"))
-    # a replay is answered before the attempt and closed checks
+    raw_event, event = event, _port_event(fdir, st, event)
+    # a replay is answered before the attempt and closed checks; the log may hold the raw form of an older version
     for old in flowy_events.read_events(fdir):
         if old.get("id") == event["id"]:
-            if flowy_events.payload_key(old) == flowy_events.payload_key(event):
+            if (flowy_events.payload_key(old) == flowy_events.payload_key(raw_event)
+                    or flowy_events.payload_key(_port_old(fdir, st, old)) == flowy_events.payload_key(event)):
                 return f"duplicate {event['id']}"
             raise flowy_events.EventError("id", "already used by another event", "send it with a new id")
     task = open_task(st, event["task"])
@@ -940,6 +962,7 @@ def record_action_event(fdir, st, event, check, need=None):
         raise flowy_events.EventError("type", "claim-next is not accepted", "flow-start starts the flow")
     if event["type"] == "pr-round":
         raise flowy_events.EventError("type", "pr-round is not accepted", "flow-pr-round starts the round")
+    ported = _port_event(fdir, st, event)
     for old in flowy_events.read_events(fdir):  # before the open check: a replay comes after the decision
         if (old.get("type") != "decision" and old.get("task") == event["task"] and old.get("attempt") == attempt
                 and old.get("action") == action and (old.get("type") == "answered") == answered):
@@ -961,6 +984,7 @@ def record_action_event(fdir, st, event, check, need=None):
             raise flowy_events.EventError("action", "not open", "stop: nothing more is expected for it")
         if event["type"] not in (*flowy_flow.RESULTS.get(job.get("kind"), ()), "agent-exited"):
             raise flowy_events.EventError("type", "not a result of this kind of action", "send one of its results")
+    event = ported  # the visual-ok check above compared the raw answer
     expected = flowy_events.action_event_id(event["task"], attempt, action, "answered" if answered else "result")
     if event["id"] != expected:
         raise flowy_events.EventError("id", "not the id of this action", f"send it as {expected}")
@@ -2565,6 +2589,7 @@ def write_state(fdir, st):
     except (OSError, ValueError):
         before = None
     st["updated"] = now()
+    flowy_paths.port_state(st, fdir)
     md = fdir / "state.md"
     new_md = None
     try:

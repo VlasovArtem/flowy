@@ -516,6 +516,8 @@ def save(fdir, data, *, durable=False, ops=None, adopting=False):
     """Write the feature: state.local.json first (only when its bytes change), then state.json. The caller holds
     its lock. A foreign feature gets only its shared part written (a coordinator feature is refused)."""
     fdir = pathlib.Path(fdir)
+    import flowy_paths
+    flowy_paths.port_state(data, fdir)
     kind, local = _read_local(fdir)
     if kind == "corrupt":
         raise StateFileError(f"{local_path(fdir)} cannot be read: fix or delete it; nothing was written")

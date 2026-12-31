@@ -565,7 +565,7 @@ class TaskStepTest(GitFixtureMixin, unittest.TestCase):
                     self.assertEqual(code, 1, out + err)
                     self.assertTrue(out.startswith(f"{command.upper()}-BLOCKED"), out + err)
                     note = self.task_state()["note"]
-                    self.assertIn(str(repo), note)
+                    self.assertIn(str(repo).replace(str(self.root), "~"), note)
                     self.assertIn("--repo", note)
                     self.assertNotIn("invalid branch name", note)
 
