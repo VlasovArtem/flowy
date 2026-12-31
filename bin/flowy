@@ -49,11 +49,10 @@ find_ws() {
   local common top
   common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || die "not in a git repo (or set FLOWY_WS)"
   top=$(cd "$common/.." && pwd -P)                    # the main repo, also from a worktree
-  local n d
-  while IFS=$'\t' read -r n d; do
-    [ -f "$d/flowy.yaml" ] || continue
-    [ "$(expand "$(yq -r .repo "$d/flowy.yaml")")" = "$top" ] && { echo "$n"; return; }
-  done < <(registry list)
+  local n r
+  while IFS=$'\t' read -r n r; do
+    [ -n "$r" ] && [ "$r" = "$top" ] && { echo "$n"; return; }
+  done < <(registry repos)
   die "no workspace for $top (flowy list)"
 }
 
@@ -61,7 +60,7 @@ case ${1:-} in board|doctor|list|init) python3 -I "$FLOWY_HOME/bin/flowy_version
 
 case ${1:-} in
   ws)
-    w=$(find_ws); d=$(registry dir "$w"); repo=$(expand "$(yq -r .repo "$d/flowy.yaml")")
+    w=$(find_ws); d=$(registry dir "$w"); repo=$(registry repo "$w")
     case ${2:-} in
       "") printf 'FLOWY_WS=%s\nFLOWY_WS_DIR=%s\nFLOWY_FEATURES=%s\nFLOWY_REPO=%s\n' "$w" "$d" "$d/features" "$repo" ;;
       name) echo "$w" ;; dir) echo "$d" ;; features) echo "$d/features" ;; repo) echo "$repo" ;;
@@ -77,7 +76,7 @@ case ${1:-} in
   gh) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_github.py" "$@" ;;
   list)
     while IFS=$'\t' read -r n d; do
-      case $d in broken:*) printf '%-20s %s\n' "$n" "${d}" ;; *) printf '%-20s %s\n' "$n" "$(yq -r .repo "$d/flowy.yaml")" ;; esac
+      case $d in broken:*) printf '%-20s %s\n' "$n" "${d}" ;; *) if r=$(registry repo "$n" 2>&1); then printf '%-20s %s\n' "$n" "$r"; else printf '%-20s %s\n' "$n" "error: ${r#flowy: }"; fi ;; esac
     done < <(registry list) ;;
   board) shift; exec bash "$FLOWY_HOME/tui/board" "$@" ;;
   panel) shift; exec python3 -I "$FLOWY_HOME/tui/board_panel.py" "$@" ;;

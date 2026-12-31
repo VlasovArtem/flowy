@@ -17,6 +17,7 @@ from tests.test_board_screens import (agterm, board, notes, open_task, screen_na
 
 sys.path.insert(0, str(ROOT / "tui"))
 import headless  # noqa: E402
+import board_model  # noqa: E402
 
 PLAN = ("# Plan\n\n## Tasks\n\n| # | Title | Deps | Base | Review | Branch |\n|---|---|---|---|---|---|\n"
         "| 2 | a | - | main | standard | feature/x/2-a |\n")
@@ -498,8 +499,9 @@ class HeadlessScreenTests(BoardCase):
 
     def patch_start(self):
         stack = [mock.patch.object(agterm, "run_flowy_state", return_value=state_result("r9\n")),
-                 mock.patch.object(headless.subprocess, "Popen")]
-        started = [p.start() for p in stack]
+                 mock.patch.object(headless.subprocess, "Popen"),
+                 mock.patch.object(board_model.flowy_config, "workspace_repo", return_value=None)]
+        started = [p.start() for p in stack][:2]
         for p in stack:
             self.addCleanup(p.stop)
         return started

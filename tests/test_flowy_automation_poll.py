@@ -215,7 +215,7 @@ class StartTests(Base):
         self.assertIn("--role coordinator", call)
         self.assertIn("--step orchestrator", call)
         self.assertIn("--profile coordinator", call)
-        self.assertIn(f"--cwd {self.repo}", call)
+        self.assertIn(f"--cwd {self.repo.resolve()}", call)
         self.assertIn("ws=demo", call)
         self.assertIn(f"dir={run_dir.resolve()}", call)
         self.assertIn(f"cwd={self.repo.resolve()}", call)
@@ -247,7 +247,7 @@ class StartTests(Base):
         r = self.poll()
         self.assertEqual(r.returncode, 0, r.stderr)
         call = self.spawn_calls()[0]
-        self.assertIn(f"--cwd {self.home / 'r'}", call)
+        self.assertIn(f"--cwd {(self.home / 'r').resolve()}", call)
         self.assertIn(f"cwd={(self.home / 'r').resolve()}", call)
 
     def test_second_poll_idempotent(self):

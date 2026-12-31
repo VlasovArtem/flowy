@@ -2,6 +2,7 @@
 
 **Unreleased**
 
+- A workspace's `flowy.local.yaml` can override `repo` for one device; all readers resolve the repo through `flowy_config.workspace_repo` (#869).
 - The opt-in `coordinator` engine (`engine: coordinator` in a feature's state; #731) is first used for 921; the report is in `docs/measurements/720-coordinator-pilot.md`.
 - `revmux` review: a missing reviewer is reported (`degraded`), its lenses rerun once on `review.revmux.fallback_model`, a Claude usage limit pauses the round, and a heavy ship needs `flowy-task-step accept-review`.
 - `flowy-feature`: the planning and running steps are in `planning.md` and `running.md` beside `SKILL.md`; a session loads only the phase it needs.

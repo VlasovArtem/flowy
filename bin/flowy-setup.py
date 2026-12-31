@@ -1000,17 +1000,17 @@ def cmd_workspace_add_path(o):
         if pointer.exists() or pointer.is_symlink():
             sys.exit(f"flowy: {pointer} exists")
         try:
-            _, repo_text = flowy_config.declared_repo(yaml)
+            repo_text = flowy_config.workspace_repo(d)
         except flowy_config.ConfigError:
             repo_text = None
-        if isinstance(repo_text, str) and repo_text.strip():
-            repo = repo_identity(repo_text)
+        if repo_text is not None:
+            repo = repo_identity(str(repo_text))
             for taken, taken_dir in sorted(flowy_config.workspaces(WSROOT).items()):
                 try:
-                    _, r = flowy_config.declared_repo(taken_dir / "flowy.yaml")
+                    r = flowy_config.workspace_repo(taken_dir)
                 except flowy_config.ConfigError:
                     continue
-                if isinstance(r, str) and r.strip() and repo_identity(r) == repo:
+                if r is not None and repo_identity(str(r)) == repo:
                     sys.exit(f"flowy: {repo} already has the workspace {taken} ({taken_dir / 'flowy.yaml'})")
         try:
             staged, changed = stage_workspace_grants(extra=[d])
@@ -1610,8 +1610,11 @@ def cmd_workspace_add(o):
         print(f"Service repo: {repo}")
     for taken, taken_dir in sorted(flowy_config.workspaces(WSROOT).items()):
         y = taken_dir / "flowy.yaml"
-        r = run("yq", "-r", ".repo", str(y))
-        if r and expand(r) == repo:
+        try:
+            r = flowy_config.workspace_repo(taken_dir)
+        except flowy_config.ConfigError:
+            continue
+        if r is not None and r == repo:
             sys.exit(f"flowy: {repo} already has the workspace {taken} ({y})")
     a = {"repo": tilde(repo)}
     try:
@@ -2232,7 +2235,16 @@ def cmd_doctor(o):
             workspace_accounts[n] = flowy_accounts.normalize_accounts(cfg.get("agent_accounts", {}), HOME)
         except (OSError, ValueError) as err:
             check(f"[{n}] agent_accounts in flowy.yaml", False, str(err))
-        check(f"[{n}] repo {cfg.get('repo')}", cfg.get("repo") and expand(cfg["repo"]).is_dir(), "fix repo: in flowy.yaml")
+        bad_local = False
+        try:
+            repo = flowy_config.workspace_repo(ws_dir, home=HOME)
+        except flowy_config.ConfigError as err:
+            check(f"[{n}] {ws_dir / (flowy_config.LOCAL_FILE if str(ws_dir / flowy_config.LOCAL_FILE) in str(err) else 'flowy.yaml')}", False, str(err))
+            repo = None
+            bad_local = True
+        if not bad_local:
+            check(f"[{n}] repo {repo if repo else '(not set)'}", repo is not None and repo.is_dir(),
+                  "fix repo: in flowy.yaml or flowy.local.yaml")
         for label, hint in settings_problems(cfg, "flowy.yaml", WS_SETTING_SECTIONS):
             check(f"[{n}] {label}", False, hint)
         if cfg.get("design") is not None:
@@ -2251,11 +2263,11 @@ def cmd_doctor(o):
             linked_repos = [l.get("repo") for l in res["links"] if l.get("repo")]
         else:
             linked_repos = []
-        if cfg.get("repo") and cfg.get("commands") is not None:
+        if repo is not None and cfg.get("commands") is not None:
             git_cfg = cfg.get("git")
             base = git_cfg.get("base") if isinstance(git_cfg, dict) and git_cfg.get("base") else "main"
             try:
-                findings = flowy_wscmds.check(y, expand(cfg["repo"]), linked_repos, base)
+                findings = flowy_wscmds.check(y, repo, linked_repos, base)
             except (flowy_links.YamlLoadError, OSError) as err:
                 findings = []
                 note(f"[{n}] workspace commands not checked: {err}")
@@ -2267,7 +2279,7 @@ def cmd_doctor(o):
             total = len(flowy_wscmds.entries_of(cfg["commands"]))
             if total and not any(f[0] == "FAIL" for f in findings):
                 check(f"[{n}] workspace commands: {total} checked", True)
-        if cfg.get("repo"):
+        if repo is not None:
             cmds = cfg.get("commands")
             unit = cmds.get("unit") if isinstance(cmds, dict) else None
             js = unit.get("json") if isinstance(unit, dict) else None

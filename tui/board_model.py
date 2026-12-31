@@ -79,6 +79,14 @@ def feature_cost(d: pathlib.Path) -> float:
     return total
 
 
+def _repo_text(ws: pathlib.Path) -> str:
+    """The workspace repo (flowy.local.yaml over flowy.yaml); empty when unset or unreadable: the board never fails on it."""
+    try:
+        return str(flowy_config.workspace_repo(ws) or "")
+    except flowy_config.ConfigError:
+        return ""
+
+
 def load_workspaces() -> list[dict]:
     """Every workspace with a flowy.yaml, with its settings and features."""
     out = []
@@ -91,7 +99,7 @@ def load_workspaces() -> list[dict]:
         out.append({"name": ws_name, "dir": ws,
                     "tracker": _yq(config, '.trackers[0].type // "none"') or "none",
                     "github_repo": github_repo,
-                    "repo": _yq(config, '.repo // ""'),
+                    "repo": _repo_text(ws),
                     "linked": [n for n in _yq(config, ".linked_workspaces[].workspace").splitlines()
                                if n not in ("", "null")],
                     "features": features})
