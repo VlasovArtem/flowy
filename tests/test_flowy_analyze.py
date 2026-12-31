@@ -7,7 +7,7 @@ import tempfile
 import unittest.mock
 
 from tests.analyze_inproc import run_analyze
-from tests.helpers import git_repo, run, run_env, write
+from tests.helpers import feature_skill_text, git_repo, run, run_env, write
 
 SPECS = "# Specs\n## Acceptance criteria\n- **AC-1** a\n- **AC-2** b\n## Scope\n"
 PLAN = """## Tasks
@@ -545,7 +545,7 @@ RAISED: two paths
         self.assertTrue([l for l in form.split("## Tests first")[1].splitlines() if "red: none" in l])
         tests = (root / "flowy-task/tick/tests.md").read_text()
         self.assertTrue([l for l in tests.splitlines() if "red: none" in l and "fail" in l], tests)
-        skill = (root / "flowy-feature/SKILL.md").read_text()
+        skill = feature_skill_text()
         step4 = skill.split("## 4. Task files")[1].split("## 4b")[0]
         self.assertIn("red: none", step4)
 

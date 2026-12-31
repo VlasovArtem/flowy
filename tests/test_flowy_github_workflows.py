@@ -132,8 +132,8 @@ class PermissionsTest(unittest.TestCase):
                 with self.subTest(file=rel, cmd=cmd):
                     self.assertTrue(allowed(reviewer, self.q(cmd.strip() + " 1")), cmd)
         # the coordinator reaches the qualified wrapper (installed path) for every spelling the prompts use
-        for rel in ("skills/flowy-feature/SKILL.md", "skills/flowy-pr-fixer/SKILL.md",
-                    "skills/flowy-templater/SKILL.md", "skills/flowy-feature/forms/state.md"):
+        for rel in ("skills/flowy-feature/SKILL.md", "skills/flowy-feature/planning.md", "skills/flowy-feature/running.md",
+                    "skills/flowy-pr-fixer/SKILL.md", "skills/flowy-templater/SKILL.md", "skills/flowy-feature/forms/state.md"):
             for m in WORKFLOW_CMD.finditer(text(rel)):
                 with self.subTest(file=rel, cmd=m.group(0)):
                     self.assertTrue(allowed(coord, self.q(m.group(0).strip() + " 1")), m.group(0))
@@ -204,7 +204,7 @@ class AuditTest(unittest.TestCase):
                     raw.append(f"{p.relative_to(ROOT)}:{n}")
         self.assertEqual(raw, [], "raw `gh` command in a workflow prompt; use ~/git/flowy/bin/flowy gh")
         for rel, expect in (("skills/flowy-feature/forms/state.md", "flowy gh pr checks"),
-                            ("skills/flowy-feature/SKILL.md", "flowy gh pr checks"),
+                            ("skills/flowy-feature/running.md", "flowy gh pr checks"),
                             ("skills/flowy-pr-fixer/SKILL.md", "flowy gh pr view"),
                             ("skills/flowy-templater/SKILL.md", "flowy gh --task-dir"),
                             ("agents/explorer.md", "flowy gh issue view"),
