@@ -26,6 +26,7 @@ from flowy_github import GITHUB_COM, TokenError, _clean_git_env, _remote_host, t
 import flowy_config
 from flowy_config import ConfigError, feature_workspace
 import flowy_statefile  # noqa: E402
+import flowy_paths  # noqa: E402
 
 DISPOSABLE = ("__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache", ".mypy_cache", "node_modules", ".venv",
               "build", "dist", "target")
@@ -1156,12 +1157,19 @@ def open_log(fdir, secrets=(), auto=False):
     A write failure is a warning: the deletion has happened and is still reported (AC-19)."""
     path = pathlib.Path(fdir) / "cleanup.log"
     blocked = _logged_blocks(path) if auto else {}
+    try:
+        state = flowy_statefile.load(fdir)
+    except Exception:
+        state = {}
 
     def log(item, result, error=""):
         entry = {"ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                  "task": item.task, "kind": item.kind, "target": item.target, "result": result, "sha": item.sha,
                  "error": error, "auto": auto}
         entry = {k: redact(v, secrets) if isinstance(v, str) else v for k, v in entry.items()}
+        roots = flowy_paths.feature_roots(fdir, state, item.task)
+        for k in ("target", "error"):
+            entry[k] = flowy_paths.to_portable(entry[k], roots)
         if result in ("skipped", "failed") and blocked.get((item.task, item.kind, entry["target"])) == entry["error"]:
             return
         try:

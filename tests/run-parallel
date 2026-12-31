@@ -105,6 +105,7 @@ UNIT_FILES = frozenset((
     "test_flowy_waiters",
     "test_state_inproc",
     "test_flowy_store",
+    "test_flowy_paths",
     "test_flowy_cleanup_unit",
     "test_flowy_update_check_unit",
     "test_board_activation",

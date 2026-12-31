@@ -128,7 +128,7 @@ class PathsTest(unittest.TestCase):
             self.assertNotIn("$REPO", tokens)
             self.assertIn("$FEATURES", tokens)
         with self.subTest("broken state.json"):
-            (fdir / "state.json").write_text("{")
+            (fdir / "state.json").write_text("{")  # raw-state-ok
             tokens = {t for _, t in flowy_paths.feature_roots(fdir, task="1")}
             self.assertNotIn("$WORKTREE", tokens)
             self.assertIn("$FLOWY", tokens)

@@ -229,7 +229,7 @@ class StateTest(StateBase):
     def test_records_store_portable_paths(self):
         home = os.environ["HOME"]
         wt = f"{home}/wt/f-1"
-        self.init()
+        self.init(MD)
         self.assertEqual(self.st("task", "1", "stage=todo", f"worktree={wt}").returncode, 0)
         st = read_state(self.dir)
         st["tasks"]["1"]["attempt"] = 1

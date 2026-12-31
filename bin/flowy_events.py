@@ -3,6 +3,8 @@
 Event text is data from another agent: it is checked and stored, never run."""
 import hashlib, json, os, pathlib, re, sys
 
+import flowy_paths
+
 TYPES = ("done", "failed", "blocked", "question", "escalate")
 REQUIRED = ("v", "id", "feature", "task", "attempt", "type", "producer", "ts", "data")
 MAX_TEXT = 2000
@@ -355,6 +357,12 @@ def read_events(fdir):
 
 def append(fdir, event, roots=None):
     """Add one line with a single write; the caller holds the state lock."""
+    if roots is None:
+        roots = flowy_paths.feature_roots(fdir, task=event.get("task"))
+    event = dict(event)
+    for k in ("data", "reason", "refused"):
+        if k in event:
+            event[k] = flowy_paths.port_strings(event[k], roots)
     line = (dumps(event) + "\n").encode()
     fd = os.open(fdir / "events.jsonl", os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
     try:

@@ -199,6 +199,7 @@ from flowy_github import TokenError, _clean_git_env, token_env  # noqa: E402
 import flowy_cleanup  # noqa: E402
 import flowy_config  # noqa: E402
 import flowy_statefile  # noqa: E402
+import flowy_paths  # noqa: E402
 import flowy_notify  # noqa: E402
 import flowy_actions  # noqa: E402
 import flowy_answers  # noqa: E402
@@ -898,6 +899,16 @@ def scripted(e, st):
     return task is not None and "flow" in task and ("action" in e or e.get("type") == "decision")
 
 
+def _port_event(fdir, st, event):
+    """A copy of the event with the paths of data, reason and refused stored as tokens (ADR 0077)."""
+    roots = flowy_paths.feature_roots(fdir, st, event.get("task"))
+    out = dict(event)
+    for k in ("data", "reason", "refused"):
+        if k in out:
+            out[k] = flowy_paths.port_strings(out[k], roots)
+    return out
+
+
 def record_event(fdir, st, raw, check=False, need=None):
     """`event`: the line to print; the caller holds the lock. With check, nothing is appended."""
     try:
@@ -912,6 +923,7 @@ def record_event(fdir, st, raw, check=False, need=None):
             raise flowy_events.EventError("action", "the task has no active flow", "leave the field out")
         return record_action_event(fdir, st, event, check, need)
     flowy_events.validate(event, fdir.name, parse_pr, st.get("github_repo"))
+    event = _port_event(fdir, st, event)
     # a replay is answered before the attempt and closed checks
     for old in flowy_events.read_events(fdir):
         if old.get("id") == event["id"]:
@@ -940,6 +952,7 @@ def record_action_event(fdir, st, event, check, need=None):
         raise flowy_events.EventError("type", "claim-next is not accepted", "flow-start starts the flow")
     if event["type"] == "pr-round":
         raise flowy_events.EventError("type", "pr-round is not accepted", "flow-pr-round starts the round")
+    event = _port_event(fdir, st, event)
     for old in flowy_events.read_events(fdir):  # before the open check: a replay comes after the decision
         if (old.get("type") != "decision" and old.get("task") == event["task"] and old.get("attempt") == attempt
                 and old.get("action") == action and (old.get("type") == "answered") == answered):
@@ -2565,6 +2578,7 @@ def write_state(fdir, st):
     except (OSError, ValueError):
         before = None
     st["updated"] = now()
+    flowy_paths.port_state(st, fdir)
     md = fdir / "state.md"
     new_md = None
     try:
