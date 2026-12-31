@@ -376,24 +376,33 @@ def _status_lines(g):
 def _decision_lines(g):
     """The plan decisions logged in the grant's workspace since the grant started (answers.jsonl of each feature)."""
     import flowy_answers
-    started = _parse(g["created"])
+    try:
+        started = _parse(g["created"])
+    except (ValueError, TypeError):
+        return ["decisions: grant start unreadable"]
     out, bad = [], 0
     for path in sorted(pathlib.Path(g["workspace"]).glob("features/*/answers.jsonl")):
         records, skipped = flowy_answers.read(path.parent)
         bad += skipped
         for r in records:
+            if r.get("kind") != "plan-approval":
+                continue  # another kind of answer
+            if (r.get("answer") not in ("approved", "rejected") or not isinstance(r.get("by"), str)
+                    or not isinstance(r.get("route"), str) or not isinstance(r.get("rules"), list)):
+                bad += 1
+                continue
             try:
                 ts = _parse(r["ts"])
-            except (KeyError, ValueError):
+            except (KeyError, ValueError, TypeError):
                 bad += 1
                 continue
             if ts < started:
                 continue
             cost = r.get("cost_usd")
-            rules = r.get("rules")
-            out.append((ts, f"decision: {path.parent.name} {r.get('answer')} by {r.get('by')} route {r.get('route')} "
-                            f"[{', '.join(str(x) for x in rules) if isinstance(rules, list) else ''}] "
-                            f"cost {'-' if cost is None else f'{cost:g}' if isinstance(cost, (int, float)) else cost}"))
+            rules = r["rules"]
+            out.append((ts, f"decision: {path.parent.name} {r['answer']} by {r['by']} route {r['route']} "
+                            f"[{', '.join(str(x) for x in rules)}] "
+                            f"cost {'-' if cost is None else f'{cost:g}' if isinstance(cost, (int, float)) and not isinstance(cost, bool) else cost}"))
     lines = [x for _, x in sorted(out, key=lambda t: t[0])]
     if not lines:
         lines.append("decisions: none")

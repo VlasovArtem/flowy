@@ -209,7 +209,13 @@ class Loop:
     def log_approval(self, old, new):
         """After the save: one decision line for a developer plan approval this step newly recorded; a failure only warns."""
         pa = new.get("plan_approval")
-        if not pa or pa == old.get("plan_approval") or pa.get("approver") != "developer":
+        if not pa or pa.get("approver") != "developer":
+            return
+
+        def answered(st):  # an answered approval need still open: the step consumed it when it is gone
+            return {n.get("id") for n in st.get("needs") or [] if isinstance(n, dict) and "answer" in n
+                    and n.get("id") in ("approve-plan", "plan-ok")}
+        if pa == old.get("plan_approval") and not (answered(old) - answered(new)):
             return
         try:
             route, rules = flowy_route.route(self.fdir, flowy_away.active_grant())

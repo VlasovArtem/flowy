@@ -51,6 +51,28 @@ class AnswersTest(unittest.TestCase):
             json.loads(line)
         self.assertEqual(flowy_answers.read(self.dir)[1], 0)
 
+    def test_partial_tail_does_not_swallow_next_record(self):
+        (self.dir / "answers.jsonl").write_bytes(b'{"kind": "x"')
+        self.assertTrue(flowy_answers.append(self.dir, self.rec(1)))
+        records, bad = flowy_answers.read(self.dir)
+        self.assertEqual((len(records), bad), (1, 1))
+
+    def test_invalid_utf8_costs_one_line(self):
+        flowy_answers.append(self.dir, self.rec(1))
+        with open(self.dir / "answers.jsonl", "ab") as f:
+            f.write(b'{"by": "\xff"}\n')
+        flowy_answers.append(self.dir, self.rec(2))
+        records, bad = flowy_answers.read(self.dir)
+        self.assertEqual((len(records), bad), (2, 1))
+
+    def test_session_cost_sums_split_snapshots(self):
+        c = self.dir / "cost"
+        c.mkdir()
+        (c / "s1.json").write_text(json.dumps({"session_id": "s1", "models": {"m": {"usd": 1.5}}}))
+        (c / "s1.step.json").write_text(json.dumps({"session_id": "s1", "models": {"m": {"usd": 0.5}}}))
+        self.assertEqual(flowy_answers.session_cost(self.dir, ["s1"]), 2.0)
+        self.assertIsNone(flowy_answers.session_cost(self.dir, ["s1", "s2"]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -362,6 +362,20 @@ def _review_locked(fdir) -> int:
     return _finish(fdir, k, sid, kind, rc)
 
 
+def _log_rejection(fdir, sid):
+    """Append the decision line of this session's persisted rejection (taken from state once); a failure only warns."""
+    try:
+        r = _state(fdir, "approval-round", "take-decision", sid)
+        d = json.loads((r.stdout or "null").strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() else None
+        if not isinstance(d, dict):
+            return
+        rec = flowy_answers.plan_record("rejected", d.get("by"), d.get("plan_sha"), d.get("route"), d.get("rules"),
+                                        flowy_answers.session_cost(fdir, [sid]))
+        flowy_answers.append(fdir, rec)
+    except Exception as e:  # a log failure never changes the round
+        print(f"flowy: answers.jsonl not written: {e}", file=sys.stderr)
+
+
 def _finish(fdir, k, sid, kind, rc) -> int:
     """Report the round from the persisted state; a round still open is failed first and confirmed."""
     reason = "timeout" if kind == "timeout" else "error" if kind == "error" else f"exit {rc}" if rc else "no verdict"
@@ -383,6 +397,8 @@ def _finish(fdir, k, sid, kind, rc) -> int:
     st, rnd = _fail_round(fdir, st, sid, reason)
     if st is None:
         return _refuse("state.json unreadable after the round")
+    if rnd is None or rnd.get("status") == "rejected":
+        _log_rejection(fdir, sid)  # a rejection persisted in state is logged once, also after a reset
     if rnd is None:  # the round list was reset: an approval was recorded (by the approver, or meanwhile by someone else)
         if _approved_by_round(st, sid):
             print("approved")
@@ -395,14 +411,8 @@ def _finish(fdir, k, sid, kind, rc) -> int:
     if status not in ("rejected", "failed"):
         return _refuse(f"round {k} could not be closed")
     result = "failed"
-    if status == "rejected":  # a model rejection is a decision no routing check enforces: route computed now
-        try:
-            name, rules = flowy_route.route(fdir, flowy_away.active_grant())
-            flowy_answers.append(fdir, flowy_answers.plan_record(
-                "rejected", _model(fdir) or "plan_approver", flowy_approval.plan_sha(fdir), name, rules,
-                flowy_answers.session_cost(fdir, [sid])))
-        except Exception as e:  # a log failure never changes the round
-            print(f"flowy: answers.jsonl not written: {e}", file=sys.stderr)
+    if status == "rejected":
+        _log_rejection(fdir, sid)
     if status == "rejected" and rnd.get("review") and _annotations(fdir, str(rnd["review"])) is not None:
         result = f"notes {rnd['review']}"
     if flowy_approval.failed_rounds(st) >= flowy_approval.round_limit(fdir):
