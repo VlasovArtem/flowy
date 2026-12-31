@@ -4,6 +4,7 @@ import importlib.util
 import re
 import subprocess
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 from tests import test_board_screens as screens
@@ -209,6 +210,25 @@ class BoardLinksTest(unittest.TestCase):
         self.assertFalse(self.bl.open_url(None, platform="darwin", popen=popen))
         self.assertFalse(self.bl.open_url("", platform="darwin", popen=popen))
         popen.assert_not_called()
+
+    @unittest.skipIf(screens.board is None, "textual is not installed")
+    def test_feature_row_ai_tag(self):
+        from screens.workspace import WorkspaceScreen
+        screen = SimpleNamespace(app=SimpleNamespace(live={}, live_complete=True))
+        for name, approval, tagged in (("model", {"approver": "claude-opus-5-5"}, True),
+                                       ("developer", {"approver": "developer"}, False), ("none", None, False)):
+            with self.subTest(name):
+                st = {"feature": "f", "ticket": "#12", "title": "Zeta title", "stage": "in-progress", "tasks": {},
+                      "needs": [], "_cost": 0}
+                if approval:
+                    st["plan_approval"] = approval
+                label = WorkspaceScreen.feature_row(screen, st)[1]
+                if tagged:
+                    self.assertIn("AI", label)
+                    self.assertLess(label.index("#12"), label.index("AI"))
+                    self.assertLess(label.index("AI"), label.index("Zeta title"))
+                else:
+                    self.assertNotIn("AI", label)
 
 
 @unittest.skipIf(screens.board is None, "textual is not installed")

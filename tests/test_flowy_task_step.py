@@ -670,6 +670,27 @@ class TaskStepTest(GitFixtureMixin, unittest.TestCase):
         t = self.task_state()
         self.assertEqual((t["stage"], t["pr"]), ("pr-review", 77))
 
+    def test_ship_marks_ai_approved_plan(self):
+        self._on_task_branch_with_commit()
+        path = self.feature / "state.json"
+        st = json.loads(path.read_text())
+        st.pop("github_repo", None)
+        st["plan_approval"] = {"need": "approve-plan", "answer": "approved by claude-opus-5-5",
+                               "ts": "2026-01-01T00:00:00Z", "approver": "claude-opus-5-5"}
+        path.write_text(json.dumps(st))
+        copy = self.root / "body-copy.md"
+        self.fake_gh('while [ $# -gt 0 ]; do\n'
+                     f'  if [ "$1" = "--body-file" ]; then cp "$2" "{copy}"; fi\n'
+                     '  shift\ndone\necho https://github.com/o/r/pull/77\n')
+        body = self.root / "body.md"
+        body.write_text("body")
+        code, out, err = self.step("ship", "--task-dir", str(self.task), "--repo", str(self.repo),
+                                   "--title", "My title", "--body-file", str(body), "--no-cost")
+        self.assertEqual(code, 0, err)
+        self.assertIn("SHIP-OK pr=77", out)
+        self.assertEqual(copy.read_text(), "body\n\nPlan approved by claude-opus-5-5, not by a human")
+        self.assertEqual(body.read_text(), "body")
+
     def test_ship_push_or_gh_failure_sets_blocked(self):
         self._on_task_branch_with_commit()
         self.fake_gh("echo 'boom: no auth' >&2\nexit 1\n")

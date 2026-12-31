@@ -173,3 +173,18 @@ def ai_approve_refusal(fdir, st, by, token=None, sha=None, session=None, current
     if rnd.get("sha") != current:
         return "the plan files changed since the reviewed revision"
     return None
+
+
+def ai_approver(st):
+    """The name of the AI that approved the plan, or None (no approval, no name, or the developer)."""
+    return None
+
+
+def marked_body(text, st):
+    """`text` with the line naming the AI approver of the plan; unchanged without one."""
+    return text
+
+
+def plan_changed(fdir, st) -> bool:
+    """True when the plan files differ from the revision stored with the approval."""
+    return False

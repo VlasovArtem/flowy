@@ -13,6 +13,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from flowy_config import feature_workspace  # noqa: E402
 from flowy_github import GitHubError, flowy_ws_get, run_gh as workspace_gh  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
+from flowy_approval import ai_approver  # noqa: E402,F401
+from flowy_labels import apply_label  # noqa: E402,F401
 
 REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 ISSUE_URL_RE = re.compile(r"/issues/(\d+)\b")
