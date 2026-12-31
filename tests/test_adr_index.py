@@ -54,6 +54,7 @@ class AdrIndexTest(unittest.TestCase):
         for number in superseded:
             self.assertFalse([l for l in out if l.startswith(number)], number)
         self.assertIn("0052 | accepted", [" | ".join(l.split(" | ")[:2]) for l in out])
+        self.assertIn("0073 | accepted", [" | ".join(l.split(" | ")[:2]) for l in out])
 
 
 if __name__ == "__main__":
