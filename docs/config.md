@@ -5,12 +5,29 @@ it and `flowy workspace update <name>` to edit the setup choices. You can also e
 in the workspace. Skills read values with
 `~/git/flowy/bin/flowy ws <dotted.key>` from inside the service repo.
 
+`name:` is the workspace's name: what `flowy list`, `FLOWY_WS` and `linked_workspaces` use. Without it the name is the
+entry name under `workspaces/` (a symlink keeps the name of the link, not of its target). A name matches
+`[a-z0-9][a-z0-9._-]*` without `..`; an invalid or duplicated name, or two entries on one dir, resolves to nothing:
+`flowy doctor` fails and names the entries (docs/adr/0071).
+
+**Registry.** An entry under `workspaces/` is a folder, a symlink to one, or a pointer file `workspaces/<entry>.path`
+holding one line: the workspace dir (absolute or `~/...`). Register a dir outside `workspaces/` with
+`flowy workspace add --path <dir>`: it writes `<name>.path` (the `name:` of its `flowy.yaml`, else the folder name) and
+adds that dir, never its parent, to Claude `permissions.additionalDirectories`. It refuses, writing nothing, a missing
+dir, a dir without `flowy.yaml`, a dir already registered, a name already taken and a repo that already has a workspace.
+A pointer whose target is missing, or that does not hold exactly one absolute path, is a broken entry: `flowy doctor`
+fails, `flowy list` marks it `broken`, and the other workspaces keep working. Task worktrees of a `.path` workspace are
+created in `workspaces/.worktrees/`; a symlinked workspace creates `.worktrees` next to its target.
+
+To move a workspace from a symlink to a pointer, remove the link only (`rm workspaces/<entry>`, never its target), then
+run `flowy workspace add --path <target>`.
+
 It holds workflow facts only. Code style and conventions stay in the repo's CLAUDE.md / AGENTS.md;
 secret values stay in `.env.*` files next to it (gitignored).
 
 ```yaml
 version: 1
-name: my-service                    # folder name under workspaces/
+name: my-service                    # the workspace name (docs/adr/0071); without it, the folder name under workspaces/
 repo: ~/code/my-service             # the service repo; worktrees of it resolve to it too
 
 github:

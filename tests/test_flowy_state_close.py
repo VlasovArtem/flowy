@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 from tests.fakes import FakeClock
-from tests.helpers import BIN, write_exec
+from tests.helpers import BIN, register_workspace, write_exec
 from tests.state_inproc import run_state as run_inproc
 
 sys.path.insert(0, str(BIN))
@@ -144,6 +144,9 @@ class CloseTest(unittest.TestCase):
         self.dir = wsdir / "features" / "demo"
         self.dir.mkdir(parents=True)
         (wsdir / "flowy.yaml").write_text("name: ws\n")
+        self.wsroot = wsdir.parent / "wsroot"  # the registry: workspaces/ws -> wsdir (ADR 0071)
+        self.wsroot.mkdir()
+        register_workspace(self, wsdir, root=self.wsroot)
         own = {k.replace("_", ".", 1): v for k, v in ws.items()}
         other = {"github.repo": "other/repo", "github.token_cmd": "echo other-token"}
         (self.fake / "ws.json").write_text(json.dumps({"ws": own, "other": other}))
@@ -261,7 +264,15 @@ class CloseTest(unittest.TestCase):
         return run_inproc(self.dir, *args, env=e, tools=self.tools(e), clock=FakeClock())
 
     def run_state_real(self, *args, **env):
-        return subprocess.run([SCRIPT, str(self.dir), *args], capture_output=True, text=True,
+        script = SCRIPT
+        wsroot = getattr(self, "wsroot", None)
+        if wsroot is not None:  # the script reads workspaces/ next to its bin/: a copy whose workspaces/ is the registry
+            home = wsroot.parent / "engine"
+            if not home.exists():
+                shutil.copytree(BIN, home / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+                (home / "workspaces").symlink_to(wsroot)
+            script = str(home / "bin" / "flowy-state")
+        return subprocess.run([script, str(self.dir), *args], capture_output=True, text=True,
                               env=self.env(**env), timeout=30)
 
     def dry_run(self, *args, **env):
@@ -759,7 +770,8 @@ class TokenEnvTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         home = pathlib.Path(tmp.name)
         (home / "bin").mkdir()
-        shutil.copy(BIN / "flowy", home / "bin" / "flowy")
+        shutil.rmtree(home / "bin")  # the whole engine bin/: flowy reads the registry through flowy_config.py
+        shutil.copytree(BIN, home / "bin", ignore=shutil.ignore_patterns("__pycache__"))
         (home / "workspaces" / "ws").mkdir(parents=True)
         self.yaml = home / "workspaces" / "ws" / "flowy.yaml"
         patch = mock.patch.dict(os.environ, {"PATH": f"{home / 'bin'}{os.pathsep}{os.environ['PATH']}"})

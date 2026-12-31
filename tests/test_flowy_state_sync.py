@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 import pathlib
+import shutil
 import stat
 import subprocess
 import sys
@@ -477,11 +478,16 @@ class SyncTest(unittest.TestCase):
         if agterm:
             e["AGTERM_ENABLED"] = "1"
         e.update(env or {})
-        return subprocess.run([SCRIPT, *args], capture_output=True, text=True, env=e, cwd=cwd, timeout=30)
+        engine = pathlib.Path(self._tmp.name) / "engine" / "bin" / "flowy-state"
+        script = str(engine) if engine.exists() else SCRIPT
+        return subprocess.run([script, *args], capture_output=True, text=True, env=e, cwd=cwd, timeout=30)
 
     def _setup_workspace(self, ws="myws", feat="feat", token_cmd=None, token_lookup_rc=0, token_lookup_stderr=""):
         root = pathlib.Path(self._tmp.name)
-        ws_root = root / "workspaces" / ws
+        engine = root / "engine"  # a copy of bin/ whose workspaces/ is the registry (ADR 0071)
+        if not engine.exists():
+            shutil.copytree(BIN, engine / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+        ws_root = engine / "workspaces" / ws
         features_dir = ws_root / "features"
         fdir = features_dir / feat
         fdir.mkdir(parents=True, exist_ok=True)

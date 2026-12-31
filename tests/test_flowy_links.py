@@ -62,6 +62,8 @@ def _make_isolated_flowy_home(home: Path) -> tuple[Path, Path]:
     bin_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "bin" / "flowy", bin_dir / "flowy")
     shutil.copy2(ROOT / "bin" / "flowy_links.py", bin_dir / "flowy_links.py")
+    for module in (ROOT / "bin").glob("flowy_*.py"):
+        shutil.copy2(module, bin_dir / module.name)
     if (ROOT / "bin" / "flowy_version.py").exists():
         shutil.copy2(ROOT / "bin" / "flowy_version.py", bin_dir / "flowy_version.py")
     ws_root = flowy_home / "workspaces"
@@ -373,3 +375,87 @@ class LinkedWorkspacesDoctorTest(unittest.TestCase):
                     rc_absent = setup.cmd_doctor(args)
                 self.assertEqual(rc_absent, 0)
                 self.assertNotIn("linked_workspaces", out_absent.getvalue())
+
+
+@unittest.skipUnless(shutil.which("yq") and shutil.which("git"), "requires yq and git")
+class LinkedNameTest(unittest.TestCase):
+    """Linked workspaces by the registered name, through flowy_config (ADR 0071)."""
+
+    def setUp(self):
+        import sys
+        if str(ROOT / "bin") not in sys.path:
+            sys.path.insert(0, str(ROOT / "bin"))
+        import flowy_config
+        self.config = flowy_config
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name).resolve()
+        self.root = self.home / "workspaces"
+        self.root.mkdir()
+        patcher = patch.object(flowy_config, "WSROOT", self.root)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_symlinked_and_renamed_link_target(self):
+        flowy_links = _load_flowy_links()
+        owner_repo, target_repo = self.home / "repos" / "owner", self.home / "repos" / "target"
+        _init_committed_repo(owner_repo)
+        sha = _init_committed_repo(target_repo)
+        real = self.home / "svc" / "specs"
+        _write_yaml_json(real / "flowy.yaml", {"name": "tgt", "repo": str(target_repo)})
+        (self.root / "reg").symlink_to(real)
+        _write_yaml_json(self.root / "owner" / "flowy.yaml",
+                         {"repo": str(owner_repo), "linked_workspaces": [{"workspace": "tgt"}]})
+        res = flowy_links.resolve_linked_workspaces(self.root / "owner", home=self.home)
+        self.assertEqual([], res["diagnostics"])
+        self.assertEqual([("tgt", str(real.resolve()), sha)],
+                         [(l["workspace"], l["workspace_dir"], l["head"]) for l in res["links"]])
+
+    @staticmethod
+    def run_analyze(inproc, feature, repo):
+        """analyze_inproc.run_analyze, with `yq` really run (the registry reads flowy.yaml files)."""
+        import sys
+        real_run = subprocess.run
+        module = inproc._load()
+
+        def fake_run(argv, *args, **kwargs):
+            if argv and argv[0] == "yq":
+                return real_run(argv, *args, **kwargs)
+            if argv == ["git", "rev-parse", "--show-toplevel"]:
+                return subprocess.CompletedProcess(argv, 0, f"{repo.resolve()}\n", "")
+            if argv[:2] == ["git", "--literal-pathspecs"]:
+                return subprocess.CompletedProcess(argv, 0, b"", b"")
+            return subprocess.CompletedProcess(argv, 0, "none in repo\n", "")
+
+        with patch.object(module.subprocess, "run", fake_run), patch.object(sys, "argv", ["flowy-analyze", str(feature)]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            return module.main()
+
+    def test_analyze_owner_name_from_registry(self):
+        import sys
+        from tests import analyze_inproc
+        from tests.test_flowy_analyze import AnalyzeFixture, PLAN, SPECS, TASK
+        repo = self.home / "repos" / "svc"
+        _init_committed_repo(repo)
+        real = self.home / "svc" / "specs"
+        _write_yaml_json(real / "flowy.yaml", {"repo": str(repo), "commands": {},
+                                               "linked_workspaces": [{"workspace": "other"}]})
+        (self.root / "reg").symlink_to(real)
+        feat = real / "features" / "f"
+        for name, text in (("0_specs.md", SPECS), ("1_plan.md", PLAN), ("tasks/1/0_plan.md", TASK)):
+            (feat / name).parent.mkdir(parents=True, exist_ok=True)
+            (feat / name).write_text(text, encoding="utf-8")
+        calls = []
+        links_module = sys.modules.get("flowy_links") or __import__("flowy_links")
+
+        def record(ws_dir, *args, **kwargs):
+            calls.append((Path(ws_dir), kwargs.get("ws_root")))
+            return {"links": []}
+
+        with patch.object(links_module, "resolve_linked_workspaces", record), \
+                patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / "xdg")}):
+            self.run_analyze(analyze_inproc, feat.resolve(), repo)
+        self.assertEqual(1, len(calls), calls)
+        ws_dir, ws_root = calls[0]
+        self.assertEqual(("reg", self.root), (ws_dir.name, ws_dir.parent))  # not `specs`, not `svc`
+        self.assertIn(ws_root, (None, self.root))

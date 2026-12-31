@@ -7,7 +7,7 @@ from importlib.machinery import SourceFileLoader
 import importlib.util
 from unittest.mock import patch
 
-from tests.helpers import write
+from tests.helpers import use_wsroot, write
 
 SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "ci", "signoff", "final")
 AGENT_KINDS = ("tests", "implement", "fix", "review", "verify", "decider", "pr-fix")
@@ -100,6 +100,7 @@ class SpecFixture:
         self.fdir = self.ws / "features" / "feat"
         self.task = self.fdir / "tasks" / "1"
         self.task.mkdir(parents=True)
+        use_wsroot(self, self.fh / "workspaces")  # the engine copy's workspaces/ is the registry
         self.roles(ROLES)
         write(self.fdir, "0_specs.md", SPECS)
         self.plan("standard")

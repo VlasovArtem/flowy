@@ -183,7 +183,7 @@ def collect(ws_dir: pathlib.Path, board_pid: int | None = None) -> dict:
             if status in CLEANUP:
                 cleanup[status] += 1
             try:
-                worktrees.add(_expected_path(fdir, n))
+                worktrees.add(_expected_path(fdir, n, task.get("worktree")))
             except (Blocked, OSError):
                 unread_worktrees = True
     for row in by_type.values():

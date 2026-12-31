@@ -362,7 +362,8 @@ def account_flags(o):
 def known_accounts(*account_lists):
     known = list(account_lists)
     if shutil.which("yq"):
-        for path in sorted(WSROOT.glob("*/flowy.yaml")):
+        for ws_path in sorted(flowy_config.workspaces(WSROOT).values()):
+            path = ws_path / "flowy.yaml"
             try:
                 configured = json.loads(run("yq", "-o=json", ".agent_accounts // {}", str(path)) or "{}")
                 known.append(flowy_accounts.normalize_accounts(configured, HOME))
@@ -897,12 +898,145 @@ def claude_settings_plan(settings_path=None):
     dirs = new.setdefault("permissions", {}).setdefault("additionalDirectories", [])
     if str(FL) not in dirs:
         dirs.append(str(FL))
+    add_outside_workspace_dirs(dirs)
     return st, new, new != st
+
+
+def add_outside_workspace_dirs(dirs, extra=()):
+    """Append every registered workspace dir (and `extra`) that resolves outside the flowy home to `dirs`; never a
+    parent (ADR 0026)."""
+    home = FL.resolve()
+    for ws_dir in [*sorted(flowy_config.workspaces(WSROOT).values()), *extra]:
+        real = pathlib.Path(ws_dir).resolve()
+        if real != home and home not in real.parents and str(real) not in dirs:
+            dirs.append(str(real))
+
+
+def stage_workspace_grants(extra=()):
+    """(new settings, changed) with the outside workspace dirs in Claude `additionalDirectories` (only that key).
+    Nothing is written; SystemExit-free: raises ValueError when the settings file is unusable."""
+    try:
+        st = json.loads(SETTINGS.read_text()) if SETTINGS.exists() else {}
+    except (OSError, ValueError) as err:
+        raise ValueError(f"cannot read {SETTINGS}: {err}") from err
+    if not isinstance(st, dict):
+        raise ValueError(f"{SETTINGS} must hold a JSON object")
+    new = json.loads(json.dumps(st))
+    perms = new.setdefault("permissions", {})
+    if not isinstance(perms, dict) or not isinstance(perms.setdefault("additionalDirectories", []), list):
+        raise ValueError(f"{SETTINGS}: permissions.additionalDirectories must be a list")
+    add_outside_workspace_dirs(perms["additionalDirectories"], extra)
+    return new, new != st
+
+
+def write_settings_atomic(new):
+    """Replace the Claude settings file in one step (a failure leaves the old file)."""
+    SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+    tmp = SETTINGS.with_name(f".{SETTINGS.name}.flowy{os.getpid()}")
+    try:
+        tmp.write_text(json.dumps(new, indent=2) + "\n")
+        if SETTINGS.exists():
+            os.chmod(tmp, SETTINGS.stat().st_mode & 0o7777)
+        os.replace(tmp, SETTINGS)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+def repo_identity(path):
+    """The main checkout of the git repository at `path` (so a linked worktree and its main checkout compare equal);
+    the resolved path when it is not a repository."""
+    p = expand(path)
+    if p.is_dir():
+        common = run("git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=p)
+        if common:
+            return pathlib.Path(common).parent.resolve()
+    return p
+
+
+def cmd_workspace_add_path(o):
+    """Register the existing workspace dir `o.path` by `workspaces/<name>.path`; every refusal writes nothing."""
+    d = pathlib.Path(o.path).expanduser()
+    if not d.is_absolute():
+        d = pathlib.Path.cwd() / d
+    if not d.is_dir():
+        sys.exit(f"flowy: {d} is not a directory")
+    d = d.resolve()
+    yaml = d / "flowy.yaml"
+    if not yaml.is_file():
+        sys.exit(f"flowy: {yaml} not found; a workspace dir needs a flowy.yaml")
+    problem = flowy_config.pointer_text_problem(d)
+    if problem:
+        sys.exit(f"flowy: {problem}")
+    try:
+        present, raw = flowy_config.declared_name(yaml)
+    except flowy_config.ConfigError as err:
+        sys.exit(f"flowy: {err}")
+    if present:
+        name = raw
+        if not flowy_config.valid_name(name):
+            sys.exit(f"flowy: invalid name: {name!r} in {yaml} (use [a-z0-9][a-z0-9._-]*)")
+        if o.name and o.name != name:
+            sys.exit(f"flowy: --name {o.name} differs from name: {name} in {yaml}")
+    else:
+        name = o.name or d.name
+        if not flowy_config.valid_name(name):
+            sys.exit(f"flowy: invalid workspace name {name!r} (use [a-z0-9][a-z0-9._-]*); set name: in {yaml}")
+    with flowy_config.registry_lock(WSROOT):
+        try:
+            registered = flowy_config.workspace_name_of(d, WSROOT)
+        except flowy_config.ConfigError:
+            registered = "a broken entry"
+        if registered:
+            sys.exit(f"flowy: {d} is already registered ({registered})")
+        try:
+            flowy_config.new_workspace_dir(name, WSROOT)
+        except flowy_config.ConfigError as err:
+            sys.exit(f"flowy: {err}")
+        pointer = flowy_config.pointer_path(name, WSROOT)
+        if pointer.exists() or pointer.is_symlink():
+            sys.exit(f"flowy: {pointer} exists")
+        try:
+            _, repo_text = flowy_config.declared_repo(yaml)
+        except flowy_config.ConfigError:
+            repo_text = None
+        if isinstance(repo_text, str) and repo_text.strip():
+            repo = repo_identity(repo_text)
+            for taken, taken_dir in sorted(flowy_config.workspaces(WSROOT).items()):
+                try:
+                    _, r = flowy_config.declared_repo(taken_dir / "flowy.yaml")
+                except flowy_config.ConfigError:
+                    continue
+                if isinstance(r, str) and r.strip() and repo_identity(r) == repo:
+                    sys.exit(f"flowy: {repo} already has the workspace {taken} ({taken_dir / 'flowy.yaml'})")
+        try:
+            staged, changed = stage_workspace_grants(extra=[d])
+        except ValueError as err:
+            sys.exit(f"flowy: {err}")
+        if o.print_only:
+            print(f"would write {pointer}: {d}")
+            return 0
+        try:
+            flowy_config.write_pointer(name, d, WSROOT)
+        except (OSError, flowy_config.ConfigError) as err:
+            sys.exit(f"flowy: {err}")
+        granted = False
+        if changed:
+            try:
+                write_settings_atomic(staged)
+                granted = True
+            except OSError as err:
+                pointer.unlink(missing_ok=True)
+                sys.exit(f"flowy: cannot write {SETTINGS}: {err}; {pointer} was not kept")
+    print(f"Registered {name}: {pointer} -> {d}")
+    if granted:
+        print(f"  added {d} to additionalDirectories in {tilde(SETTINGS)}")
+    return 0
 
 
 def skill_links_for_providers(providers, accounts, statuses=None, workspaces=None):
     """Compute skill symlink plan only for the selected providers and their profiles."""
-    workspaces = sorted(WSROOT.glob("*/")) if workspaces is None else workspaces
+    workspaces = sorted(flowy_config.workspaces(WSROOT).values()) if workspaces is None else workspaces
     selected = [p for p in flowy_accounts.PROVIDERS if p in providers]
     profiles = []
     for provider in selected:
@@ -1448,6 +1582,8 @@ def parse_tracker(spec):
 
 
 def cmd_workspace_add(o):
+    if getattr(o, 'path', None):
+        return cmd_workspace_add_path(o)
     top = run("git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=o.repo or None)
     if not top:
         sys.exit("flowy: run this inside the service repo, or pass --repo <path>")
@@ -1463,17 +1599,20 @@ def cmd_workspace_add(o):
         flowy_picker.print_info(f"Service repo: {flowy_picker.bold(str(repo))}")
     else:
         print(f"Service repo: {repo}")
-    for y in WSROOT.glob("*/flowy.yaml"):
+    for taken, taken_dir in sorted(flowy_config.workspaces(WSROOT).items()):
+        y = taken_dir / "flowy.yaml"
         r = run("yq", "-r", ".repo", str(y))
         if r and expand(r) == repo:
-            sys.exit(f"flowy: {repo} already has the workspace {y.parent.name} ({y})")
+            sys.exit(f"flowy: {repo} already has the workspace {taken} ({y})")
     a = {"repo": tilde(repo)}
     try:
         a["name"] = o.name or ask("Workspace name", repo.name, o.yes)
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", a["name"]):
             sys.exit("flowy: the name may use a-z, 0-9, '.', '_' and '-'")
-        if (WSROOT / a["name"]).exists():
-            sys.exit(f"flowy: {WSROOT / a['name']} exists")
+        try:
+            new_dir = flowy_config.new_workspace_dir(a["name"], WSROOT)
+        except flowy_config.ConfigError as err:
+            sys.exit(f"flowy: {err}")
 
         if pretty:
             flowy_picker.print_info("")
@@ -1520,7 +1659,7 @@ def cmd_workspace_add(o):
         a["budget"] = o.budget or ask("Default budget per feature, USD", "15", o.yes)
 
         text = render_yaml(a)
-        d = WSROOT / a["name"]
+        d = new_dir
         if pretty:
             flowy_picker.print_info("")
             flowy_picker.print_step(4, 4, "Review & Create")
@@ -1656,7 +1795,11 @@ def cmd_workspace_update(o):
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", o.name):
         print("flowy: invalid workspace name", file=sys.stderr)
         return 2
-    path = (WSROOT / o.name / "flowy.yaml").resolve()
+    try:
+        path = (flowy_config.workspace_dir(o.name, WSROOT) / "flowy.yaml").resolve()
+    except flowy_config.ConfigError as err:
+        print(f"flowy: {err}", file=sys.stderr)
+        return 2
     if not path.is_file():
         print(f"flowy: no workspace {o.name}", file=sys.stderr)
         return 2
@@ -2067,12 +2210,15 @@ def cmd_doctor(o):
     if pretty:
         print(flowy_picker.dim("│"))
     section("Workspaces")
-    wss = sorted(WSROOT.glob("*/flowy.yaml"))
+    wss = sorted(flowy_config.workspaces(WSROOT).items())
+    for entry, message in flowy_config.registry_problems(WSROOT):
+        check(f"workspace entry {entry}", False, message)
     check("at least one workspace", wss, "flowy workspace add (in a service repo)")
     workspace_accounts = {}
-    for y in wss:
+    for ws_name, ws_dir in wss:
+        y = ws_dir / "flowy.yaml"
         cfg = json.loads(run("yq", "-o=json", ".", str(y)) or "{}")
-        n = y.parent.name
+        n = ws_name if ws_dir.name == ws_name else f"{ws_name} (entry {ws_dir.name})"  # entry name: workspace-name-ok
         try:
             workspace_accounts[n] = flowy_accounts.normalize_accounts(cfg.get("agent_accounts", {}), HOME)
         except (OSError, ValueError) as err:
@@ -2087,7 +2233,7 @@ def cmd_doctor(o):
             if not design_found:
                 check(f"[{n}] design: {len(flowy_design.screen_names(cfg['design']))} screens", True)
         if "linked_workspaces" in cfg and cfg.get("linked_workspaces") not in (None, []):
-            res = flowy_links.resolve_linked_workspaces(y.parent, WSROOT, HOME, cfg=cfg)
+            res = flowy_links.resolve_linked_workspaces(ws_dir, WSROOT, HOME, cfg=cfg)
             for d in res["diagnostics"]:
                 target = d.get("workspace") or (f"#{d['index']}" if d.get("index") is not None else "config")
                 check(f"[{n}] linked_workspaces ({target})", False, f"{d['message']}; {d['hint']}")
@@ -2255,6 +2401,7 @@ def main():
                    help="install skills for this agent provider: claude, codex, or agy (repeatable)")
     w = sp.add_parser("workspace-add")
     w.add_argument("--repo"); w.add_argument("--name")
+    w.add_argument("--path", metavar="DIR", help="register the existing workspace dir DIR without a symlink")
     u = sp.add_parser("workspace-update")
     u.add_argument("name")
     for parser in (w, u):

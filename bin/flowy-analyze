@@ -80,7 +80,12 @@ def workspace_yaml(feat):
     feat = pathlib.Path(feat)
     if feat.parent.name != "features":
         return None
-    path = feat.parent.parent / "flowy.yaml"
+    try:
+        ws_dir = flowy_config.feature_workspace(feat)[1]
+    except flowy_config.ConfigError as err:
+        sys.stderr.write(f"flowy-analyze: {err}\n")
+        raise SystemExit(1)
+    path = (ws_dir or feat.parent.parent) / "flowy.yaml"  # a feature of no registered workspace: the folder it is in
     return path if path.is_file() else None
 
 
@@ -597,7 +602,7 @@ def main():
                 for level, key, problem, fix in flowy_wscmds.check(
                         ws_yaml, pathlib.Path(os.path.expanduser(ws_repo)), linked, git_base):
                     (fail if level == "FAIL" else warn)(f"{key}: {problem}" + (f" - {fix}" if fix else ""))
-        except (YamlLoadError, OSError, AttributeError) as err:
+        except (YamlLoadError, OSError, AttributeError, flowy_config.ConfigError) as err:
             warn(f"workspace commands not checked: {err}")
 
     design = None

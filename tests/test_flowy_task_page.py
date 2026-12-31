@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 
 from tests.board_case import BoardCase
-from tests.helpers import BIN, ROOT
+from tests.helpers import BIN, ROOT, register_workspace
 
 sys.path.insert(0, str(ROOT / "tui"))
 sys.path.insert(0, str(BIN))
@@ -93,7 +93,11 @@ class TaskPageTest(BoardCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.fdir = pathlib.Path(tmp.name) / "feat"
+        ws = pathlib.Path(tmp.name) / "ws"
+        (ws / "flowy.yaml").parent.mkdir()
+        (ws / "flowy.yaml").write_text("repo: /r\n")
+        register_workspace(self, ws)  # the feature belongs to a registered workspace (ADR 0071)
+        self.fdir = ws / "features" / "feat"
         self.task = self.fdir / "tasks" / "1"
         (self.task / ".run" / "actions").mkdir(parents=True)
         (self.task / ".run" / "specs").mkdir()

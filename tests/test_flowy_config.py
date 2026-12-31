@@ -506,5 +506,243 @@ class SymlinkedNameTest(Base):
         self.assertEqual(found, [])
 
 
+class RegistryTest(unittest.TestCase):
+    """The workspace registry: name -> dir comes from `name:` of flowy.yaml, else the entry name (ADR 0071)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = pathlib.Path(self.tmp.name).resolve()
+        self.root = self.base / "workspaces"
+        self.root.mkdir()
+        patcher = mock.patch.object(flowy_config, "WSROOT", self.root)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def folder(self, where, yaml_text="repo: /r\n"):
+        where.mkdir(parents=True, exist_ok=True)
+        (where / "flowy.yaml").write_text(yaml_text, encoding="utf-8")
+        (where / "features" / "f").mkdir(parents=True, exist_ok=True)
+        return where
+
+    def dir_of(self, name):
+        try:
+            return flowy_config.workspace_dir(name).resolve()
+        except flowy_config.ConfigError as err:
+            self.fail(f"workspace {name!r} should resolve: {err}")
+
+    def message(self, name):
+        with self.assertRaises(flowy_config.ConfigError) as caught:
+            flowy_config.workspace_dir(name)
+        return str(caught.exception)
+
+    def test_renamed_workspace_is_found_by_name(self):
+        a = self.folder(self.root / "a", "name: b\nrepo: /r\n")
+        self.assertEqual(a, self.dir_of("b"))
+        name, ws_dir = flowy_config.feature_workspace(a / "features" / "f")
+        self.assertEqual("b", name)
+        self.assertEqual(a, pathlib.Path(ws_dir).resolve())
+        self.assertIn("b", flowy_config.workspaces())
+        self.assertNotIn("a", flowy_config.workspaces())
+        self.assertIn("a", self.message("a"))  # the entry name is not a name
+
+    def test_entry_name_without_name_key(self):
+        folder = self.folder(self.root / "plain")
+        target = self.folder(self.base / "elsewhere" / "specs")
+        (self.root / "reg").symlink_to(target)
+        self.assertEqual(folder, self.dir_of("plain"))
+        self.assertEqual(target, self.dir_of("reg"))
+        self.assertEqual({"plain", "reg"}, set(flowy_config.workspaces()))
+        name, ws_dir = flowy_config.feature_workspace((self.root / "reg" / "features" / "f").resolve())
+        self.assertEqual("reg", name)
+        self.assertEqual(self.root / "reg", pathlib.Path(ws_dir))
+        self.assertEqual((None, None), flowy_config.feature_workspace(self.base / "x" / "features" / "f"))
+
+    def test_invalid_names_fail_only_those(self):
+        good = self.folder(self.root / "good", "name: fine\nrepo: /r\n")
+        bad = {"empty": 'name: ""\n', "number": "name: 5\n", "dots": "name: a..b\n", "path": "name: ../x\n",
+               "upper": "name: Big\n", "broken": "name: [unclosed\n"}
+        for entry, text in bad.items():
+            self.folder(self.root / entry, text)
+        self.assertEqual(good, self.dir_of("fine"))
+        for entry in bad:
+            self.assertNotIn(entry, flowy_config.workspaces())  # never the entry name as a fallback
+            self.assertIn(entry, self.message(entry))
+            with self.assertRaises(flowy_config.ConfigError):
+                flowy_config.feature_workspace(self.root / entry / "features" / "f")
+        self.assertEqual({"fine"}, set(flowy_config.workspaces()))
+
+    def test_duplicate_names_resolve_to_nothing(self):
+        self.folder(self.root / "x1", "name: dup\n")
+        self.folder(self.root / "x2", "name: dup\n")
+        text = self.message("dup")
+        self.assertIn("x1", text)
+        self.assertIn("x2", text)
+        with self.assertRaises(flowy_config.ConfigError):
+            flowy_config.feature_workspace(self.root / "x1" / "features" / "f")
+        self.assertNotIn("dup", flowy_config.workspaces())
+        # two entries, one dir
+        shared = self.folder(self.base / "shared")
+        (self.root / "l1").symlink_to(shared)
+        (self.root / "l2").symlink_to(shared)
+        for entry in ("l1", "l2"):
+            text = self.message(entry)
+            self.assertIn("l1", text)
+            self.assertIn("l2", text)
+        # a link whose target folder is named like another workspace stays itself
+        self.folder(self.root / "q")
+        other = self.folder(self.base / "else" / "q")
+        (self.root / "p").symlink_to(other)
+        name, _ = flowy_config.feature_workspace((self.root / "p" / "features" / "f").resolve())
+        self.assertEqual("p", name)
+        self.assertEqual((self.root / "q").resolve(), self.dir_of("q"))
+
+    def test_broken_path_entry_is_reported(self):
+        ok = self.folder(self.base / "outside" / "okdir")
+        plain = self.folder(self.root / "plain")
+        gone = self.base / "outside" / "gone"
+        nofile = self.base / "outside" / "nofile"
+        nofile.mkdir(parents=True)
+        (self.root / "ok.path").write_text(f"{ok}\n")
+        (self.root / "empty.path").write_text("")
+        (self.root / "two.path").write_text(f"{ok}\n{ok}\n")
+        (self.root / "rel.path").write_text("outside/okdir\n")
+        (self.root / "gone.path").write_text(f"{gone}\n")
+        (self.root / "nofile.path").write_text(f"{nofile}\n")
+        (self.root / "isdir.path").mkdir()
+        self.assertEqual(ok, self.dir_of("ok"))
+        self.assertEqual(plain, self.dir_of("plain"))
+        self.assertEqual({"ok", "plain"}, set(flowy_config.workspaces()))
+        for entry in ("empty", "two", "rel", "gone", "nofile"):
+            self.assertNotIn(entry, flowy_config.workspaces())
+            self.assertIn(entry, self.message(entry))
+            self.assertIn(entry, dict(flowy_config.registry_problems()))
+        self.assertIn(str(gone), self.message("gone"))
+        self.assertIn(str(nofile), self.message("nofile"))
+        self.assertNotIn("isdir", flowy_config.workspaces())
+
+    def test_name_read_follows_the_whole_mapping(self):
+        # an indented top-level mapping, a non-string scalar, a `#` inside a scalar and a broken sibling are read by YAML
+        self.folder(self.root / "i1", "  name: dup\n  repo: /r\n")
+        self.folder(self.root / "i2", "name: dup\nrepo: /r\n")
+        self.folder(self.root / "hex", "name: 0x10\n")
+        self.folder(self.root / "hash", "name: foo#x\n")
+        self.folder(self.root / "open", "name: ok\nrepo: [\n")
+        self.folder(self.root / "nl", 'name: "a\\n"\n')
+        for entry in ("i1", "i2"):
+            self.assertIn("i1", self.message(entry))
+        self.assertIn("dup", self.message("dup"))
+        for entry in ("hex", "hash", "open", "nl"):
+            self.assertNotIn(entry, flowy_config.workspaces())
+            self.assertIn(entry, self.message(entry))
+        self.assertEqual(set(), set(flowy_config.workspaces()))
+
+    def test_new_workspace_dir_checks_the_name(self):
+        for bad in ("a..b", "../x", "Big", ""):
+            with self.assertRaises(flowy_config.ConfigError):
+                flowy_config.new_workspace_dir(bad)
+        self.assertEqual(self.root / "fine", flowy_config.new_workspace_dir("fine"))
+
+    def test_no_workspace_name_from_path(self):
+        import re
+        pattern = re.compile(r"WSROOT /|parent\.parent\.name|features\.parent\.name|ws_dir\.name|workspace\.name|"
+                             r"ws_path\.name|y\.parent\.name|ws\.name|workspace_dir\.name|WORKSPACES /|_wsroot\(\) /|"
+                             r"\"workspaces\" /|\$\{?WSROOT\}?/\$")
+        allowed = ("bin/flowy_config.py", "workspace-name-ok")  # the helper itself; a line may carry the marker
+        found = []
+        files = [p for d in ("bin", "tui") for p in sorted((BIN.parent / d).rglob("*"))
+                 if p.is_file() and "__pycache__" not in p.parts and p.suffix not in (".pyc", ".png", ".json")]
+        for path in files:
+            rel = path.relative_to(BIN.parent).as_posix()
+            if rel == allowed[0]:
+                continue
+            try:
+                lines = path.read_text(encoding="utf-8").splitlines()
+            except UnicodeDecodeError:
+                continue
+            for n, line in enumerate(lines, 1):
+                if pattern.search(line) and allowed[1] not in line:
+                    found.append(f"{rel}:{n}: {line.strip()}")
+        self.assertEqual([], found)
+
+    @unittest.skipUnless(HAS_YQ, "needs yq")
+    def test_bash_ws_and_list_use_the_name(self):
+        home = self.base / "fhome"
+        copy_tree(BIN, home / "bin")
+        a = self.folder(home / "workspaces" / "a", "name: b\nrepo: /r\n")
+        stubs = self.base / "stubs"
+        stubs.mkdir()
+        env = make_env(stubs, self.base / "h", {"FLOWY_WS": "b"})
+        env.pop("FLOWY_HOME", None)
+        ran = subprocess.run([str(home / "bin" / "flowy"), "ws", "dir"], env=env, capture_output=True, text=True,
+                             cwd=self.base, timeout=60)
+        self.assertEqual(0, ran.returncode, ran.stderr)
+        self.assertEqual(a, pathlib.Path(ran.stdout.strip()).resolve())
+        env.pop("FLOWY_WS")
+        listed = subprocess.run([str(home / "bin" / "flowy"), "list"], env=env, capture_output=True, text=True,
+                                cwd=self.base, timeout=60)
+        self.assertEqual(0, listed.returncode, listed.stderr)
+        self.assertEqual(["b"], [line.split()[0] for line in listed.stdout.splitlines()])
+
+
+class PointerHardeningTest(unittest.TestCase):
+    """Review fixes for `.path` entries: bad pointers, symlinks, no clobbering, worktree parents."""
+
+    setUp = RegistryTest.setUp
+    folder = RegistryTest.folder
+    dir_of = RegistryTest.dir_of
+
+    def test_bad_pointer_text_is_a_per_entry_problem(self):
+        good = self.folder(self.root / "good")
+        (self.root / "tilde.path").write_text("~no_such_flowy_user_868/x\n")
+        (self.root / "nul.path").write_text("/a\0b\n")
+        self.assertEqual(good, self.dir_of("good"))
+        names = {entry for entry, _ in flowy_config.registry_problems()}
+        self.assertEqual({"tilde", "nul"}, names)
+
+    def test_symlinked_pointer_file_is_not_trusted(self):
+        target = self.folder(self.base / "out" / "svc")
+        real = self.base / "elsewhere.txt"
+        real.write_text(f"{target}\n")
+        (self.root / "svc.path").symlink_to(real)
+        self.assertNotIn("svc", flowy_config.workspaces())
+        self.assertTrue(flowy_config.registry_problems())
+
+    def test_symlink_to_workspace_dir_named_path_stays_a_directory_entry(self):
+        target = self.folder(self.base / "out" / "d")
+        (self.root / "x.path").symlink_to(target)
+        self.assertEqual(target, self.dir_of("x.path"))
+
+    def test_write_pointer_never_overwrites_and_rejects_untrippable_paths(self):
+        first = self.folder(self.base / "out" / "a")
+        second = self.folder(self.base / "out" / "b")
+        flowy_config.write_pointer("n", first, self.root)
+        with self.assertRaises(flowy_config.ConfigError):
+            flowy_config.write_pointer("n", second, self.root)
+        self.assertEqual(f"{first}\n", (self.root / "n.path").read_text())
+        for bad in (self.base / "out" / "a ", pathlib.Path("/x/y\nz")):
+            with self.assertRaises(flowy_config.ConfigError):
+                flowy_config.write_pointer("m", bad, self.root)
+        self.assertFalse((self.root / "m.path").exists())
+
+    def test_declared_name_keeps_the_yaml_type(self):
+        for text, expected in (('name: "null"\n', (True, "null")), ("name: null\n", (True, None)),
+                               ("name: 5\n", (True, 5)), ("repo: /r\n", (False, None))):
+            where = self.folder(self.base / "t", text)
+            self.assertEqual(expected, flowy_config.declared_name(where / "flowy.yaml"), text)
+
+    def test_worktree_parent_by_kind_of_entry(self):
+        plain = self.folder(self.root / "plain")
+        linked = self.folder(self.base / "elsewhere" / "specs")
+        (self.root / "reg").symlink_to(linked)
+        pointed = self.folder(self.base / "outside" / "svc")
+        (self.root / "svc.path").write_text(f"{pointed}\n")
+        self.assertEqual(self.root / ".worktrees", flowy_config.worktree_parent(plain))
+        self.assertEqual(linked.parent / ".worktrees", flowy_config.worktree_parent(linked))
+        self.assertEqual(self.root / ".worktrees", flowy_config.worktree_parent(pointed))
+        # a workspace moved from a symlink to a .path entry still finds worktrees next to its target
+        self.assertIn(pointed.parent / ".worktrees", flowy_config.worktree_parents(pointed))
+
+
 if __name__ == "__main__":
     unittest.main()

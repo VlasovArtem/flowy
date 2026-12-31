@@ -22,7 +22,7 @@ import unittest
 from unittest import mock
 
 from tests.fakes import FakeClock
-from tests.helpers import BIN
+from tests.helpers import BIN, use_wsroot
 from tests.state_inproc import load_script
 
 sys.path.insert(0, str(BIN))
@@ -588,6 +588,7 @@ class InitEngineTest(Rig):
         self.root = self.tmp / "home" / "workspaces"
         self.fdir = self.root / "w" / "features" / "f1"
         self.fdir.mkdir(parents=True)
+        use_wsroot(self, self.root)  # the workspace is registered
         self.yaml("engine: coordinator\n")
         env = {"XDG_CONFIG_HOME": str(self.tmp / "xdg")}
         patcher = mock.patch.dict(os.environ, env)

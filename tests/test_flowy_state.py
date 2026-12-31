@@ -15,7 +15,7 @@ from importlib.machinery import SourceFileLoader
 
 from tests import test_flowy_feature_pr as feature_pr
 from tests.fakes import FakeClock
-from tests.helpers import BIN
+from tests.helpers import BIN, copy_tree
 from tests.state_inproc import run_state
 from tests.test_flowy_state_close import FAKE_GH
 
@@ -133,6 +133,9 @@ class StateBase(unittest.TestCase):
         fake_flowy = fake_bin / "flowy"
         fake_flowy.write_text(body)
         fake_flowy.chmod(fake_flowy.stat().st_mode | stat.S_IEXEC)
+        if not (self.dir / "bin").exists():  # a copy of bin/ whose workspaces/ is this one: the workspace is registered
+            copy_tree(BIN, self.dir / "bin")
+        self.script = str(self.dir / "bin" / "flowy-state")
         env = dict(os.environ)
         env["PATH"] = f"{fake_bin}{os.pathsep}{env['PATH']}"
         return fdir, env, call_log
@@ -143,7 +146,8 @@ class StateBase(unittest.TestCase):
             e = dict(env)
         else:
             e.pop("FLOWY_RESULT", None)
-        return subprocess.run([SCRIPT, *args], capture_output=True, text=True, env=e, cwd=cwd, timeout=20)
+        script = getattr(self, "script", SCRIPT)
+        return subprocess.run([script, *args], capture_output=True, text=True, env=e, cwd=cwd, timeout=20)
 
     def put_state(self, stages, stage):
         """Write task stages straight into state.json: released/closed can't be set with `task`."""

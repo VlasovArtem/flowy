@@ -283,7 +283,7 @@ def _valid_result(task_dir, entry, value, attempt, parse_pr, github_repo):
     if value["type"] not in flowy_flow.RESULTS.get(kind, ()):
         return False
     n, action = task_dir.name, entry["id"]
-    event = {"v": "1.1", "id": flowy_events.action_event_id(n, attempt, action), "feature": task_dir.parent.parent.name,
+    event = {"v": "1.1", "id": flowy_events.action_event_id(n, attempt, action), "feature": task_dir.parent.parent.name,  # feature name: workspace-name-ok
              "task": n, "attempt": attempt, "type": value["type"], "producer": {"role": "launcher", "session": "check"},
              "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "action": action, "data": value["data"]}
     try:
