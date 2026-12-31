@@ -1,10 +1,42 @@
 #!/usr/bin/env python3
-"""flowy away: the developer's time- and budget-limited grant (ADR 0073). Stub: the code is not written yet."""
-import contextlib
-import pathlib
-import sys
+"""flowy away: the developer's time- and budget-limited grant (ADR 0073).
 
-NOT_IMPLEMENTED = "flowy away: not implemented"
+The grant lives in ~/.config/flowy/away.json. Every check tests the expiry itself; `sweep` only cleans up.
+"""
+import argparse
+import contextlib
+import datetime as dt
+import fcntl
+import json
+import math
+import os
+import pathlib
+import re
+import sys
+import uuid
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import flowy_config  # noqa: E402
+import flowy_cost_readers  # noqa: E402
+
+FIELDS = ("id", "created", "expires", "workspace", "scopes", "budget_usd", "cost_baseline", "leader",
+          "rules_added", "approvals")
+SCOPES = ("approve-plans", "merge")
+MAX_HOURS = 72
+MERGE_NOTE = "note: nothing uses the merge grant yet (#873)"
+
+
+def _now():
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def _parse(s):
+    t = dt.datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+    return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+
+
+def _iso(t):
+    return t.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def grant_path() -> pathlib.Path:
@@ -12,32 +44,91 @@ def grant_path() -> pathlib.Path:
 
 
 def load_grant():
-    return None
+    """The grant dict, or None when the file is absent, unreadable, not an object or lacks a contract field."""
+    try:
+        g = json.loads(grant_path().read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(g, dict) or any(f not in g for f in FIELDS):
+        return None
+    return g
 
 
 def save_grant(g):
-    return None
+    p = grant_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(g, indent=2) + "\n")
+    os.replace(tmp, p)
+
+
+def _expired(g, now):
+    try:
+        return now >= _parse(g["expires"])
+    except (ValueError, TypeError):
+        return True
 
 
 def active_grant(now=None):
-    return None
-
-
-def check(scope, workspace_dir=None, now=None):
-    return False, NOT_IMPLEMENTED
-
-
-def budget_spent(g) -> float:
-    return 0.0
-
-
-def update_grant(fn):
-    return None
+    g = load_grant()
+    if g is None or _expired(g, now or _now()):
+        return None
+    return g
 
 
 @contextlib.contextmanager
 def grant_lock():
-    yield
+    p = grant_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p.with_name(p.name + ".lock"), "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def update_grant(fn):
+    """Apply fn to the active grant under the lock and save it; None (nothing written) when it is gone or expired."""
+    with grant_lock():
+        g = active_grant()
+        if g is None:
+            return None
+        g2 = fn(g)
+        save_grant(g2)
+        return g2
+
+
+def recorded_cost(ws_dir) -> float:
+    total = 0.0
+    for s in flowy_cost_readers.load_snapshots(pathlib.Path(ws_dir) / "features"):
+        for m in (s.get("models") or {}).values():
+            u = m.get("usd") if isinstance(m, dict) else None
+            if isinstance(u, (int, float)) and not isinstance(u, bool) and math.isfinite(u):
+                total += u
+    return total
+
+
+def budget_spent(g) -> float:
+    return round(max(0.0, recorded_cost(g["workspace"]) - g["cost_baseline"]), 4)
+
+
+def check(scope, workspace_dir=None, now=None):
+    """(ok, reason). Fails closed."""
+    g = active_grant(now)
+    if g is None:
+        return False, "no active away grant"
+    if scope not in (g.get("scopes") or []):
+        return False, f"the grant does not name {scope}"
+    try:
+        spent, budget = budget_spent(g), float(g["budget_usd"])
+    except (TypeError, ValueError, OSError):
+        return False, "the grant budget is unreadable"
+    if not spent < budget:
+        return False, f"the budget is spent ({spent:g} of {budget:g} USD)"
+    if workspace_dir is not None and os.path.realpath(workspace_dir) != g["workspace"]:
+        return False, "the grant belongs to another workspace"
+    return True, "ok"
 
 
 def rules_for(g) -> list:
@@ -52,13 +143,149 @@ def remove_rules(g):
     return None
 
 
+def _sweep_locked(now=None):
+    g = load_grant()
+    if g is not None and _expired(g, now or _now()):
+        remove_rules(g)
+        grant_path().unlink(missing_ok=True)
+
+
 def sweep(now=None):
-    return None
+    with grant_lock():
+        _sweep_locked(now)
+
+
+def _err(msg):
+    print(f"flowy away: {msg}", file=sys.stderr)
+    return 1
+
+
+def _duration(s):
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)([mhd])", s or "")
+    if not m:
+        return None
+    hours = float(m.group(1)) * {"m": 1 / 60, "h": 1, "d": 24}[m.group(2)]
+    return dt.timedelta(hours=hours) if 0 < hours <= MAX_HOURS else None
+
+
+def _budget(s):
+    try:
+        v = float(s)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) and v > 0 else None
+
+
+def _status_lines(g):
+    spent = budget_spent(g)
+    left = max(0.0, float(g["budget_usd"]) - spent)
+    lines = [f"away: on", f"scopes: {', '.join(g['scopes'])}", f"expires: {g['expires']}",
+             f"budget: spent {spent:g} USD, left {left:g} USD of {float(g['budget_usd']):g}"]
+    if "merge" in g["scopes"]:
+        lines.append(MERGE_NOTE)
+    return lines
+
+
+def cmd_on(a):
+    delta = _duration(a.duration)
+    if delta is None:
+        return _err(f"--for must be a number plus m, h or d, above 0 and at most {MAX_HOURS}h (got {a.duration!r})")
+    budget = _budget(a.budget)
+    if budget is None:
+        return _err(f"--budget must be a positive number of USD (got {a.budget!r})")
+    scopes = [s for s, on in (("approve-plans", a.approve_plans), ("merge", a.merge)) if on]
+    if not scopes:
+        return _err("name at least one scope: --approve-plans or --merge")
+    if not sys.stdin.isatty():
+        return _err("needs the developer at a terminal (stdin is not one)")
+    for var in sorted(os.environ):
+        if var in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "FLOWY_TASK_DIR") or var.startswith("CODEX_"):
+            return _err(f"refused inside an agent session ({var} is set)")
+    sweep()
+    if grant_path().exists():
+        return _err("a grant is already there: run `flowy away off` first" if load_grant() is not None
+                    else f"{grant_path()} exists but is unreadable: run `flowy away off` first")
+    name = os.environ.get("FLOWY_CONFIG_WS", "")
+    if not name:
+        return _err("no workspace here (run it inside a flowy workspace repo)")
+    try:
+        ws = os.path.realpath(flowy_config.workspace_dir(name))
+    except flowy_config.ConfigError as e:
+        return _err(str(e))
+    now = _now().replace(microsecond=0)
+    g = {"id": uuid.uuid4().hex, "created": _iso(now), "expires": _iso(now + delta), "workspace": ws,
+         "scopes": scopes, "budget_usd": budget, "cost_baseline": recorded_cost(ws), "leader": a.leader,
+         "rules_added": [], "approvals": []}
+    print(f"workspace: {ws}\nscopes: {', '.join(scopes)}\nexpires: {g['expires']}\nbudget: {budget:g} USD")
+    if "merge" in scopes:
+        print(MERGE_NOTE)
+    for r in rules_for(g):
+        print(f"permission rule: {r}")
+    try:
+        typed = input("Type yes to start: ")
+    except (EOFError, KeyboardInterrupt):
+        typed = None
+    if typed != "yes":
+        return _err("not confirmed; nothing changed")
+    with grant_lock():
+        _sweep_locked()
+        if grant_path().exists():
+            return _err("a grant appeared meanwhile: run `flowy away off` first")
+        save_grant(g)
+        apply_rules(g)
+    print("away: on")
+    return 0
+
+
+def cmd_off(a):
+    with grant_lock():
+        p = grant_path()
+        if not p.exists():
+            print("away: off")
+            return 0
+        g = load_grant()
+        if g is None:
+            print("flowy away: the grant file was unreadable; rules it added may remain in ~/.claude/settings.json",
+                  file=sys.stderr)
+        else:
+            remove_rules(g)
+        p.unlink(missing_ok=True)
+    print("away: off")
+    return 0
+
+
+def cmd_status(a):
+    g = active_grant()
+    print("\n".join(_status_lines(g)) if g else "away: off")
+    return 0
+
+
+def cmd_check(a):
+    ok, why = check(a.scope)
+    if ok:
+        return 0
+    return _err(why)
 
 
 def main(argv=None) -> int:
-    print(NOT_IMPLEMENTED, file=sys.stderr)
-    return 1
+    ap = argparse.ArgumentParser(prog="flowy away", description="developer-started, time- and budget-limited grant")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    on = sub.add_parser("on", help="start a grant (needs a terminal)")
+    on.add_argument("--for", dest="duration", required=True, help="duration, e.g. 8h (max 72h)")
+    on.add_argument("--budget", required=True, help="USD the run may spend")
+    on.add_argument("--approve-plans", action="store_true")
+    on.add_argument("--merge", action="store_true")
+    on.add_argument("--leader", default=None, help="session id of the leader session")
+    on.set_defaults(fn=cmd_on)
+    sub.add_parser("off", help="end the grant").set_defaults(fn=cmd_off)
+    sub.add_parser("status", help="show the grant").set_defaults(fn=cmd_status)
+    ck = sub.add_parser("check", help="exit 0 when the scope is granted")
+    ck.add_argument("scope", choices=SCOPES)
+    ck.set_defaults(fn=cmd_check)
+    a = ap.parse_args(argv)
+    if a.cmd != "on":
+        sweep()
+    return a.fn(a)
 
 
 if __name__ == "__main__":

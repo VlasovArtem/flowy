@@ -44,6 +44,7 @@ class AwayGrantTest(unittest.TestCase):
         (self.ws / "features").mkdir(parents=True)
         self.other = base / "other"
         self.other.mkdir()
+        (self.ws / "flowy.yaml").write_text("name: ws\n")
         name = register_workspace(self, self.ws)
         patcher = mock.patch.dict(os.environ, {"HOME": str(self.home), "PATH": os.environ["PATH"],
                                                "FLOWY_CONFIG_WS": name}, clear=True)
