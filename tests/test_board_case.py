@@ -231,6 +231,7 @@ class BoardCaseGcTest(unittest.TestCase):
             async def test_never_runs(self):
                 raise AssertionError("ran")
 
+        gc.unfreeze()  # an earlier import or test may have left objects frozen; the baseline is nothing frozen
         threshold, frozen = gc.get_threshold(), gc.get_freeze_count()
         stack = list(board_case._installed)
         result = unittest.TestResult()
