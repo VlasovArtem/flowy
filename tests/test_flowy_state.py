@@ -7,11 +7,14 @@ import pathlib
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
 from importlib.machinery import SourceFileLoader
+
+from unittest import mock
 
 from tests import test_flowy_feature_pr as feature_pr
 from tests.fakes import FakeClock
@@ -20,6 +23,8 @@ from tests.state_inproc import run_state
 from tests.test_flowy_state_close import FAKE_GH
 
 SCRIPT = str(BIN / "flowy-state")
+sys.path.insert(0, str(BIN))
+import flowy_names  # noqa: E402
 
 MD = """# State: demo
 
@@ -624,6 +629,72 @@ class StateTest(StateBase):
                 self.assertIn("flowy-state: no feature folder", r.stderr)
                 if needle:
                     self.assertIn(needle, r.stderr)
+
+
+@unittest.skipUnless(shutil.which("yq"), "yq is required")
+class SessionRoleNameTest(StateBase):
+    ENV = {"AGTERM_SESSION_ID": "envS", "AGTERM_PANE_ID": "envP"}
+
+    def agtermctl(self, rc, calls):
+        def tool(argv, kw):
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, rc, "", "")
+        return {"agtermctl": tool}
+
+    def run_st(self, tools, *args, env=None):
+        e = dict(os.environ, **(env or self.ENV))
+        e.pop("FLOWY_RESULT", None)
+        e.pop("FLOWY_AUTOMATION_RUN", None)
+        return run_state(self.dir, *args, env=e, clock=FakeClock(), tools=tools)
+
+    def test_orchestrator_role_renames_session(self):
+        self.init()
+        name = self.dir.name
+        calls = []
+        r = self.run_st(self.agtermctl(0, calls), "orchestrator", "--role", "planner")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(calls, [["agtermctl", "session", "rename", f"{name}#planner", "--target", "envS"]])
+        self.assertEqual(self.state()["orchestrator"], {"session": "envS", "pane": "envP"})
+
+        calls.clear()  # a failed rename does not fail the command
+        r = self.run_st(self.agtermctl(1, calls), "orchestrator", "--role", "orchestrator")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(calls), 1)
+        self.assertIn(f"{name}#orchestrator", calls[0])
+        self.assertEqual(self.state()["orchestrator"]["session"], "envS")
+
+        calls.clear()  # an explicit session id: no rename, the id is stored
+        r = self.run_st(self.agtermctl(0, calls), "orchestrator", "ID", "--role", "orchestrator")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(calls, [])
+        self.assertEqual(self.state()["orchestrator"]["session"], "ID")
+
+        r = self.run_st(self.agtermctl(0, calls), "orchestrator")  # no role: no rename
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(calls, [])
+        self.assertEqual(self.state()["orchestrator"]["session"], "envS")
+
+        before = self.state()
+        for bad in (("--role", "boss"), ("--role",)):
+            r = self.run_st(self.agtermctl(0, calls), "orchestrator", *bad)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertEqual(calls, [])
+            self.assertEqual(self.state(), before)
+
+        # a coordinator feature: one rename, the queued input has the env session and no `--role`
+        from tests import test_flowy_state_inputs as inputs
+        rig = inputs.Rig("setUp")
+        rig.setUp()
+        self.addCleanup(rig._tmp.cleanup)
+        rig.save()
+        calls.clear()
+        with mock.patch.object(flowy_names, "rename_current") as rename:
+            code, out, err, _ = rig.call(rig.fdir, "orchestrator", "--role", "orchestrator", env=self.ENV,
+                                         play=rig.answer(rig.fdir))
+        self.assertEqual(code, 0, err)
+        self.assertEqual([c.args[0] for c in rename.call_args_list], [f"{inputs.FEATURE}#orchestrator"])
+        self.assertEqual([e["data"] for e in rig.seen],
+                         [{"op": "orchestrator", "session": "envS", "pane": "envP"}])
 
 
 @unittest.skipUnless(shutil.which("yq"), "yq is required")
