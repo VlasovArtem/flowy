@@ -87,6 +87,16 @@ class SectionTest(unittest.TestCase):
         self.assertIn("tail", removed)
         self.assertEqual(rs.with_section("plain\n", ""), "plain\n")
 
+    def test_marker_mentioned_in_inline_code_is_not_a_section(self):
+        sec = rs.section(att(("r1", summary())))
+        body = f"Notes: the `{rs.OPEN}` marker.\n\nkeep me\n\n{sec}\n\ntail\n"
+        out = rs.with_section(body, rs.section(att(("r1", summary(fallback=None)))))
+        self.assertIn("keep me", out)
+        self.assertIn(f"`{rs.OPEN}` marker", out)
+        self.assertIn("no fallback ran", out)
+        self.assertTrue(out.endswith("tail\n"))
+        self.assertIn("keep me", rs.with_section(body, ""))
+
 
 class GateTest(unittest.TestCase):
     def test_gate_decision(self):

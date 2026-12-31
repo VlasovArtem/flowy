@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from tests.helpers import BIN, clone_fixture, copy_tree, write_exec
@@ -714,6 +715,27 @@ class TaskStepTest(GitFixtureMixin, unittest.TestCase):
         body = copy.read_text()
         self.assertEqual(body.count("<!-- flowy:review-gap -->"), 1)
         self.assertIn("adversarial (codex, gpt-6.2-sol) missing; filled by claude/sonnet:high.", body)
+
+    def test_ship_aborts_when_newer_attempt_blocks_while_waiting_for_input(self):
+        self._on_task_branch_with_commit()
+        self._write_summary(level="standard")
+        self.fake_gh("echo https://github.com/o/r/pull/77\n")
+        proc = subprocess.Popen([str(BIN / "flowy-task-step"), "ship", "--task-dir", str(self.task),
+                                 "--repo", str(self.repo), "--title", "My title", "--body-file", "-", "--no-cost"],
+                                cwd=self.repo, env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+        try:
+            time.sleep(2)  # ship is past its gate and waits for stdin
+            run = self.task / ".run"
+            newer = run / "revmux-r1-retry.json"
+            newer.write_text(json.dumps({**self.CONTRACT_SUMMARY, "outcome": "paused"}))
+            os.utime(newer, (4102444800, 4102444800))
+            out, err = proc.communicate("body\n", timeout=60)
+        finally:
+            proc.kill()
+        self.assertNotEqual(proc.returncode, 0, out + err)
+        self.assertIn("SHIP-BLOCKED", out)
+        self.assertEqual((self.calls(self.push_log), self.calls(self.gh_log)), ([], []))
 
     def test_ship_existing_pr_gets_review_section_once(self):
         self._on_task_branch_with_commit()

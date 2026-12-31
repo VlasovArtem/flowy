@@ -65,16 +65,33 @@ def section(attempts, note=False):
     return "\n".join([OPEN, *lines, CLOSE])
 
 
+def _marker_lines(body, marker):
+    """(start, end) offsets of the lines that consist of the marker alone (outside code fences)."""
+    out, pos, fenced = [], 0, False
+    for line in body.splitlines(keepends=True):
+        stripped = line.strip()
+        if stripped.startswith(("```", "~~~")):
+            fenced = not fenced
+        elif not fenced and stripped == marker:
+            out.append((pos, pos + len(line)))
+        pos += len(line)
+    return out
+
+
 def with_section(body, text):
+    """Replace the marked section, else append it. An ambiguous or nested pair is never edited: it is left alone
+    and the new section is appended (nothing is removed)."""
     body = body or ""
-    a = body.find(OPEN)
-    b = body.find(CLOSE, a) if a >= 0 else -1
-    if a >= 0 and b >= 0:
-        end = b + len(CLOSE)
+    opens, closes = _marker_lines(body, OPEN), _marker_lines(body, CLOSE)
+    if len(opens) == 1 and len(closes) == 1 and opens[0][0] < closes[0][0]:
+        a, end = opens[0][0], closes[0][1]
         if text:
-            return body[:a] + text + body[end:]
+            tail = body[end:]
+            return body[:a] + text + ("\n" if body[end - 1:end] == "\n" else "") + tail
         head, tail = body[:a].rstrip("\n"), body[end:].lstrip("\n")
         return head + ("\n\n" + tail if head and tail else tail) if (head or tail) else ""
+    if opens or closes:
+        return body  # ambiguous markers: do not guess
     if not text:
         return body
     return body.rstrip("\n") + "\n\n" + text + "\n" if body.strip() else text + "\n"

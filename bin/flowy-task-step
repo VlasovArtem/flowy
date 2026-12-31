@@ -1210,14 +1210,21 @@ def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
     if missing:
         detail = "validation: " + ", ".join(step for step, _ in missing)
         blocked(ctx, "SHIP", detail, detail, "", lines=lines)
-    run_dir, attempts = _review_state(ctx)
+    def review_snapshot():
+        run_dir, attempts = _review_state(ctx)
+        accepted = None
+        if attempts:
+            try:
+                accepted = json.loads((run_dir / "review-accepted.json").read_text(encoding="utf-8")).get("digest")
+            except (OSError, ValueError, AttributeError):
+                pass
+        away = flowy_review_ship.away_ok(pathlib.Path(ctx["feature_dir"]).parent.parent) if attempts else False
+        sig = [(r, p.name, p.read_bytes()) for r, (p, _) in sorted(attempts.items())] if attempts else []
+        return attempts, accepted, away, sig
+
+    attempts, accepted, away, sig = review_snapshot()
     section = ""
     if attempts:
-        try:
-            accepted = json.loads((run_dir / "review-accepted.json").read_text(encoding="utf-8")).get("digest")
-        except (OSError, ValueError, AttributeError):
-            accepted = None
-        away = flowy_review_ship.away_ok(pathlib.Path(ctx["feature_dir"]).parent.parent)
         decision, message = flowy_review_ship.gate(_plan_level(ctx), attempts, accepted, away)
         if decision == "blocked":
             blocked(ctx, "SHIP", message, message, "")
@@ -1231,6 +1238,9 @@ def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
         text = marked_body(linked_body(text, *link) if link else text, ctx["state"])
         if use_temp:
             text = flowy_review_ship.with_section(text, section)
+    if review_snapshot()[3] != sig or review_snapshot()[1:3] != (accepted, away):
+        # a newer attempt, acceptance or grant change appeared while ship waited on input: publish nothing
+        blocked(ctx, "SHIP", "review state changed", "review state changed during ship: run ship again", "")
     code, _, err = run(["git", "push", "--no-follow-tags", "-u", "origin", f"{ref}:{ref}"], repo)
     if code:
         blocked(ctx, "SHIP", "git push failed", "git push failed", err)
