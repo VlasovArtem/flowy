@@ -1668,5 +1668,106 @@ class ApprovalRouteTest(StateBase):
             self.ok("approve", "--by", "opus", "--token", "t1", env=self.APPR)
 
 
+class DecisionLogTest(StateBase):
+    """Every recorded plan approval appends one line to answers.jsonl (task 2 of #878; ADR 0074)."""
+
+    FIELDS = {"kind", "question", "fingerprint", "answer", "by", "confidence", "scope", "ts", "held", "route", "rules",
+              "cost_usd"}
+    PLANNER = ApprovalGuardTest.PLANNER
+    APPR = ApprovalGuardTest.APPR
+    LEADER = {"CLAUDE_CODE_SESSION_ID": "L"}
+    grant = ApprovalGuardTest.grant
+    open_round = ApprovalGuardTest.open_round
+    psha = ApprovalGuardTest.psha
+    edit = ApprovalGuardTest.edit
+    init = ApprovalGuardTest.init
+    eligible_fixture = ApprovalGuardTest.eligible_fixture
+    reset = ApprovalGuardTest.reset
+    ok = ApprovalRouteTest.ok
+
+    def setUp(self):
+        super().setUp()
+        self.ws = self.dir / "ws"
+        self.dir = self.ws / "features" / "f1"
+        self.dir.mkdir(parents=True)
+        self.eligible_fixture()
+        home = self.ws.parent / "home"
+        home.mkdir()
+        env = mock.patch.dict(os.environ, {"HOME": str(home)})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+        spent = mock.patch.object(flowy_away, "budget_spent", autospec=True, return_value=0.0)
+        spent.start()
+        self.addCleanup(spent.stop)
+        self.spent = flowy_away.budget_spent
+
+    def lines(self):
+        p = self.dir / "answers.jsonl"
+        return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+
+    def one(self):
+        recs = self.lines()
+        self.assertEqual(len(recs), 1, recs)
+        return recs[0]
+
+    def developer_done(self):
+        self.ok("need", "approve-plan", "approve 1_plan.md", env=self.PLANNER)
+        self.ok("answer", "approve-plan", "reviewed r.json")
+        return self.st("done", "approve-plan")
+
+    def test_decision_logged_per_approver(self):
+        with self.subTest("developer done"):
+            self.init()
+            self.assertEqual(self.developer_done().returncode, 0)
+            rec = self.one()
+            self.assertEqual(set(rec), self.FIELDS)
+            self.assertEqual((rec["kind"], rec["question"], rec["answer"], rec["by"], rec["scope"]),
+                             ("plan-approval", "approve 1_plan.md", "approved", "developer", "feature"))
+            self.assertEqual(rec["fingerprint"], self.psha())
+            self.assertEqual((rec["confidence"], rec["held"], rec["cost_usd"]), (None, None, None))
+            self.assertEqual((rec["route"], rec["rules"]), flowy_route.route(self.dir, None))
+            self.assertTrue(rec["ts"])
+            self.assertEqual(self.st("done", "approve-plan").returncode, 0)  # a second done adds no line
+            self.assertEqual(len(self.lines()), 1)
+        with self.subTest("leader approve"):
+            self.reset()
+            self.init()
+            self.grant(leader="L")
+            self.ok("need", "approve-plan", "approve 1_plan.md", env=self.PLANNER)
+            self.ok("approve", "--by", "leader", "--sha", self.psha(), env=self.LEADER)
+            rec = self.one()
+            self.assertEqual(set(rec), self.FIELDS)
+            self.assertEqual((rec["answer"], rec["by"], rec["route"], rec["rules"]), ("approved", "leader", "leader", []))
+            self.assertEqual(rec["fingerprint"], self.psha())
+            self.assertIsNone(rec["cost_usd"])
+        with self.subTest("model commit"):
+            self.reset()
+            self.init()
+            self.grant()
+            self.ok("need", "approve-plan", "approve 1_plan.md", env=self.PLANNER)
+            self.open_round()
+            (self.dir / "cost").mkdir()
+            (self.dir / "cost" / "appr.json").write_text(
+                json.dumps({"step": "plan-approval", "session_id": "appr", "models": {"m": {"usd": 0.5}, "n": {"usd": 0.25}}}))
+            self.ok("approve", "--by", "opus", "--token", "t1", env=self.APPR)
+            self.assertEqual(self.lines(), [])  # staged only: nothing is decided yet
+            self.ok("approval-round", "commit", "1", env=self.PLANNER)
+            rec = self.one()
+            self.assertEqual(set(rec), self.FIELDS)
+            self.assertEqual((rec["answer"], rec["by"], rec["route"], rec["rules"]), ("approved", "opus", "leader", []))
+            self.assertEqual(rec["cost_usd"], 0.75)
+            self.assertEqual(rec["fingerprint"], self.psha())
+
+    def test_approval_recorded_when_log_fails(self):
+        self.init()
+        (self.dir / "answers.jsonl").mkdir()
+        r = self.developer_done()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.state()["plan_approval"]["approver"], "developer")
+        self.assertIn("answers.jsonl", r.stderr)
+        self.assertTrue((self.dir / "answers.jsonl").is_dir())
+
+
 if __name__ == "__main__":
     unittest.main()

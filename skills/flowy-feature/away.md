@@ -18,4 +18,4 @@ the plan instead of the developer; the developer can still answer the need at an
 Never run `flowy away approve`, `reject`, `on` or `off`, and never pass an away command to `flowy-spawn --allow`.
 The approver is a separate session; you wrote the plan and cannot approve it.
 
-Before the final report run `flowy away status` and copy its approvals into the report (if it prints `off`, report the approver from `state.json` `plan_approval`).
+Before the final report run `flowy away status` and copy its approvals and decisions into the report (if it prints `off`, copy the plan-approval lines of the feature's `answers.jsonl`).

@@ -594,5 +594,38 @@ class PreflightRouteTest(unittest.TestCase):
             self.assertEqual(self.rounds(), [])
 
 
+class DecisionLogTest(unittest.TestCase):
+    """A rejected round is logged to answers.jsonl with the round's cost (task 2 of #878; ADR 0074)."""
+
+    for _name in ("setUp", "make_feature", "st", "state_call", "state", "rounds", "review", "last_line", "bind", "approver"):
+        locals()[_name] = AwayReviewTest.__dict__[_name]
+    del _name
+
+    def test_rejection_logged_with_cost(self):
+        inner = self.approver("reject")
+
+        def go(*a, **kw):
+            out = inner(*a, **kw)
+            sid = self.spawned[-1]["sid"]
+            (self.F / "cost").mkdir(exist_ok=True)
+            (self.F / "cost" / f"{sid}.json").write_text(json.dumps(
+                {"step": "plan-approval", "session_id": sid, "models": {"a": {"usd": 0.5}, "b": {"usd": 0.25}}}))
+            return out
+        self.spawn.side_effect = go
+        rc, out, err = self.review()
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(self.last_line(out).startswith("notes "), out)
+        log = self.F / "answers.jsonl"
+        lines = [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
+        self.assertEqual(len(lines), 1, lines)
+        rec = lines[0]
+        by = re.search(r"--by (\S+)", self.spawned[0]["brief"]).group(1)
+        self.assertEqual((rec["kind"], rec["answer"], rec["by"], rec["scope"]), ("plan-approval", "rejected", by, "feature"))
+        self.assertEqual(rec["cost_usd"], 0.75)
+        self.assertEqual(rec["fingerprint"], flowy_approval.plan_sha(self.F))
+        self.assertEqual((rec["route"], rec["rules"]), flowy_route.route(self.F, flowy_away.active_grant()))
+        self.assertIsNone(rec["confidence"])
+
+
 if __name__ == "__main__":
     unittest.main()
