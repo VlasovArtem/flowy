@@ -19,7 +19,7 @@ Per input, in this order. A crash between two lines continues from the line it s
 |---|---|---|
 | 1 | Take the first file in `inbox/` by name. Names start with the arrival time (section 2), so name order is arrival order. Ignore `*.tmp`. | nothing happened |
 | 2 | `step(state, input, now)`. Pure: no file, clock or network. | nothing happened |
-| 3 | Write `state.json.tmp`, `fsync` it, rename over `state.json`, `fsync` the folder. | before the rename: the old state and the input are still there, step 2 repeats. After: go to 4 |
+| 3 | Write `state.local.json` (only when it changes: `.tmp`, `fsync`, rename, `fsync` the folder), then `state.json` the same way. The local file holds the machine values (ADR 0076) and is complete before `state.json` changes. | before the rename: the old state and the input are still there, step 2 repeats. After: go to 4 |
 | 4 | Delete the input file (the state that handled it is on disk, and its commands are in `state.outbox`). | the input is read again, its id is in `seen`, and `step` returns the same state and no commands; the outbox is run on restart |
 | 5 | Run the commands in `state.outbox`, then save the state with them removed (`outbox_done`). | the outbox is run again on restart; commands are safe to repeat (section 4) |
 
@@ -38,7 +38,7 @@ Rules:
   enough: a producer that arrives between that look and the release finds the lock held and starts nothing, so the
   input would wait for the next start (AC-5).
 - The coordinator exits when no action is open, no timer is set and the inbox is empty.
-- Only the coordinator writes `state.json`. Everything else writes a file into `inbox/`: write `<ts>-<id>.json.tmp`,
+- Only the coordinator writes `state.json` and `state.local.json`. Everything else writes a file into `inbox/`: write `<ts>-<id>.json.tmp`,
   `fsync` it, rename to `<ts>-<id>.json`, `fsync` the folder.
 
 ## 2. Inputs

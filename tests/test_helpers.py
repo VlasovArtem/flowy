@@ -159,7 +159,7 @@ class StateHelperTest(unittest.TestCase):
         self.assertEqual((local["repo"], local["tasks"], local["needs"]),
                          ("/r", {"1": {"session": "s", "worktree": "/w"}}, {"n": {"to": "x"}}))
         for key in ("repo", "session", "worktree", "to"):
-            self.assertNotIn(key, text)
+            self.assertNotIn(f'"{key}"', text)  # the JSON key ('todo' contains 'to')
         self.assertFalse((self.tmp / "state.json.tmp").exists())
         other = dict(data, feature="g")
         write_state(str(self.tmp), other, home=self.tmp)

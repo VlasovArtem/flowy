@@ -145,7 +145,7 @@ class AnswerForm(Widget):
     def update_preview(self) -> None:
         for preview in self.query("#preview"):
             text = self.answer() or "…"
-            if self.need.get("poll"):
+            if self.need.get("poll") or not self.need.get("to"):
                 preview.update(Text(f'RECORDS {self.need["id"]}: "{text}" (the asker reads it, nothing is sent)'))
             else:
                 preview.update(Text(f'SENDS flowy-msg send {self.need["to"]} "ANSWER {self.need["id"]}: {text}"'))

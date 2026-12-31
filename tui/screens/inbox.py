@@ -294,7 +294,7 @@ class InboxScreen(BoardScreen):
             if stored is None:
                 self._say(f"answer not recorded: {error}", "error")
                 return
-            if need.get("poll"):
+            if need.get("poll") or not need.get("to"):
                 self._recorded(st, need, stored, before)
                 return
             self._send(st, need, f"ANSWER {need['id']}: {stored}", "answer", need["id"])
@@ -348,7 +348,7 @@ class InboxScreen(BoardScreen):
             if stored is None:
                 self._say(f"review not recorded: {error}", "error")
                 return
-            if need.get("poll"):
+            if need.get("poll") or not need.get("to"):
                 self._recorded(st, need, stored, before)
                 return
             self._send(st, need, f"REVIEW approve-plan reviews/plan-{k}.json", "review", str(k))

@@ -96,6 +96,11 @@ class ClaimTest(unittest.TestCase):
                     if k not in ("FLOWY_WS", "FLOWY_RESULT", "AGTERM_ENABLED", "AGTERM_SOCKET")}
         self.env.update(FLOWY_NOTIFY="off", FLOWY_STATE_LOCK_TIMEOUT="30", FLOWY_CONFIG_PROCESS="1")  # its `flowy` is a fake
         self.script = str(self.root / "bin" / "flowy-state")
+        (self.root / "home").mkdir()
+        self.env["HOME"] = str(self.root / "home")
+        patcher = mock.patch.dict(os.environ, {"HOME": self.env["HOME"]})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.config(runner="tick", cap=2)
         self.dir = self.feature(tasks={})
 

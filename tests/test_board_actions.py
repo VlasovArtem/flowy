@@ -1,6 +1,7 @@
 """The board's close dialog and release confirmation (tui/screens). Needs textual; skipped without it."""
 import contextlib
 import json
+import os
 import pathlib
 import subprocess
 import tempfile
@@ -1065,6 +1066,11 @@ class ActionsTest(BoardCase):
 
 class SendIfLiveTest(unittest.TestCase):
     """agterm.send_if_live: the orchestrator state.json records, only while it is live, and never a new one."""
+
+    def setUp(self):
+        home = mock.patch.dict(os.environ, {"HOME": tempfile.mkdtemp(prefix="flowy-home-")})  # one device for the fixture and the reader
+        home.start()
+        self.addCleanup(home.stop)
 
     def send(self, orchestrator, live, complete=True, delivered=True):
         with tempfile.TemporaryDirectory() as tmp:

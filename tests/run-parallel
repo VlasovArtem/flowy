@@ -195,6 +195,7 @@ INTEGRATION_FILES = frozenset((
     "test_flowy_unittest_json", "test_flowy_update_check", "test_flowy_version", "test_flowy_visual", "test_flowy_visual_capture", "test_flowy_visual_run", "test_flowy_wscmds",
     "test_helpers", "test_openai_run", "test_run_parallel", "test_tick_usage",
     "test_unit_guard", "test_untrusted_fixtures",
+    "test_flowy_store", "test_board_model",
 ))
 SUITES = {"unit": UNIT_FILES, "integration": INTEGRATION_FILES}
 # The expensive board UI files. The board is not the core of flowy, so `--suite integration` (every PR) leaves
@@ -215,6 +216,8 @@ MIXED_UNIT_TESTS = {
     "test_flowy_state": ("StateTest.*", "InitOriginTests.*"),
     "test_flowy_state_more": ("StateTest.*",),
     "test_flowy_state_close": ("CloseTest.*",),
+    "test_flowy_store": ("StoreTest.*", "StateFileTest.*"),
+    "test_board_model": ("ModelTest.*",),
     "test_flowy_state_inputs": ("StateInputTable.*", "CoordinatorFeatureTest.*", "ModelAndTickFeatureTest.*"),
     "test_flowy_state_sync": ("SyncTest.*",),
     "test_flowy_task_view": ("HeaderTest.*", "StageTest.*", "LogTest.*", "FindingsTest.*", "OpenNeedTest.*", "CliTest.test_open_from_snapshot", "CliTest.test_once_unknown_task_exit1", "CliTest.test_pin_unknown_stage_exit2"),
@@ -615,6 +618,8 @@ for _stem, _cases in _MOVED_UNIT_TESTS.items():
     MIXED_UNIT_TESTS[_stem] = (*MIXED_UNIT_TESTS.get(_stem, ()), *_cases)
 
 MIXED_INTEGRATION_TESTS = {
+    "test_flowy_store": ("StateFileTest.test_crash_between_writes_keeps_values",),  # runs real git
+    "test_board_model": ("ModelTest.test_foreign_feature_reads_without_sessions",),  # runs the board's yq
     "test_flowy_flow_state": ("FlowStateTest.test_concurrent_decide", "FlowStateTest.test_lock_busy"),
     "test_flowy_state": ("StateTest.test_concurrent_writers", "StateTest.test_existing_dir_takes_precedence_over_workspace", "StateTest.test_invalid_workspace_and_missing_feature_errors", "StateTest.test_lock_timeout_nan_and_negative_use_default", "StateTest.test_workspace_feature_target_resolution"),
     "test_flowy_state_more": ("StateTest.test_missing_command_prints_usage", "StateTest.test_release_refused_when_feature_pr_never_opened", "StateTest.test_release_requires_merged_feature_pr", "StateTest.test_release_with_merged_feature_pr", "StateTest.test_release_without_feature_pr_unchanged", "StateTest.test_request_add_task_with_planner"),

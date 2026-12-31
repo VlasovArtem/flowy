@@ -1,5 +1,6 @@
 """The start decisions of the board's task screen without an app: refusals, shared-folder conflicts, the dialog, the payload."""
 import json
+import os
 import pathlib
 import tempfile
 import unittest
@@ -8,6 +9,7 @@ from unittest import mock
 from tests.board_case import agterm, board, headless
 from tests import fakes
 from tests.fakes import feature_state
+from tests.state_helper import write_state
 
 if board is not None:
     from screens import task as task_screen
@@ -41,6 +43,9 @@ class StartUnitCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        home = mock.patch.dict(os.environ, {"HOME": tempfile.mkdtemp(prefix="flowy-home-")})  # one device for the fixture and the engine
+        home.start()
+        self.addCleanup(home.stop)
         self.dir = pathlib.Path(tmp.name)
         self.pids = {}  # task number -> pid of a "running coordinator"
         for target, kw in (
@@ -63,7 +68,7 @@ class StartUnitCase(unittest.TestCase):
         st = feature_state(tasks, requests=list(requests), needs=list(needs))
         st["_dir"], st["_ws"] = self.dir, "alpha"
         if write:
-            (self.dir / "state.json").write_text(json.dumps(st, default=str), encoding="utf-8")  # raw-state-ok
+            write_state(self.dir, json.loads(json.dumps({k: v for k, v in st.items() if not k.startswith("_")}, default=str)))
         return st
 
 

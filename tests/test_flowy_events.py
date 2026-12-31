@@ -75,12 +75,15 @@ class EventCase(unittest.TestCase):
         root = pathlib.Path(tmp.name)
         shutil.copytree(self._template, root, symlinks=True, dirs_exist_ok=True)
         self._event_paths(root)
+        patcher = mock.patch.dict(os.environ, {"HOME": self.env["HOME"]})  # in-process engines see the same device
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.patch_state(repo=self.repo)  # the only copied value that holds an absolute path
 
     def _event_paths(self, root):
         self.repo = str(root / "repo")
         self.dir = root / "feat"
-        self.env = dict(os.environ, FLOWY_NOTIFY="off", FLOWY_STATE_LOCK_TIMEOUT="30")
+        self.env = dict(os.environ, FLOWY_NOTIFY="off", FLOWY_STATE_LOCK_TIMEOUT="30", HOME=str(root / "home"))
         self.env.pop("FLOWY_RESULT", None)
 
     def _event_build(self):
@@ -111,7 +114,7 @@ class EventCase(unittest.TestCase):
         runs meanwhile never reads a truncated file."""
         with open(self.dir / ".state.lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            write_state(self.dir, st)
+            write_state(self.dir, st, home=self.env["HOME"])
 
     def patch_state(self, **fields):
         st = self.state()

@@ -59,6 +59,11 @@ class CommandsCase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
+        home = pathlib.Path(self._tmp.name) / "home"
+        home.mkdir()
+        patcher = mock.patch.dict(os.environ, {"HOME": str(home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.fdir = pathlib.Path(self._tmp.name) / "f"
         self.fdir.mkdir()
         self.runner, self.lines = FakeRunner(), []
@@ -546,8 +551,7 @@ class PollTest(CommandsCase):
     def test_a_task_or_repo_that_is_not_there_writes_nothing(self):
         with self.assertRaises(flowy_commands.PollError):
             flowy_commands.poll(self.fdir, "9", 7, FakeGh(), now=NOW)
-        self.state_path.write_text(json.dumps({"feature": "f", "repo": str(self.fdir / "gone"),
-                                               "tasks": {"3": {"attempt": 2}}}))
+        write_state(self.fdir, {"feature": "f", "repo": str(self.fdir / "gone"), "tasks": {"3": {"attempt": 2}}})
         with self.assertRaises(flowy_commands.PollError):
             flowy_commands.poll(self.fdir, "3", 7, FakeGh(), now=NOW)
         self.assertEqual(self.inbox(), [])

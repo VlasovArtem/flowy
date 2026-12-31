@@ -30,7 +30,7 @@ class ClearTest(Fixture, unittest.TestCase):
         f = self.feature / "state.json"
         data = read_state(self.feature)
         data["tasks"]["3"]["stage"] = stage
-        write_state(self.feature, data)
+        write_state(self.feature, data, home=self.t)  # the engine runs under it
 
     def clear(self, *extra):
         return subprocess.run([str(self.fh / "bin" / "flowy-task-step"), "clear-worktree", "--task-dir",

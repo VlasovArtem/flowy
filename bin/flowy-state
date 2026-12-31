@@ -4,7 +4,7 @@ flowy-state <workspace> <feature> <command> ... : the machine-readable state of 
 read by the flowy board TUI. Agents write it only through this script (locked, atomic).
 
   init --title T [--ticket K] [--budget USD|none] [--origin automation]
-                                               create state.json (keeps it if present); records repo
+                                               create state.json (keeps it if present); records repo in state.local.json
   orchestrator [session-id [pane-id]] [--role planner|orchestrator]
                                                record the feature's orchestrator/coordinator session
                                                (aliases: coordinator, session; default: this agterm session);
@@ -2002,9 +2002,11 @@ def sync_feature(fdir, task_id=None, pr_states=None):
             dirty = True
         if dirty:
             st["updated"] = now()
-            tmp = path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(st, indent=1) + "\n")
-            tmp.replace(path)
+            try:
+                flowy_statefile.save(fdir, st)
+            except flowy_statefile.StateFileError as e:
+                print(f"flowy-state: {e}", file=sys.stderr)
+                sys.exit(1)
         try:
             if md.exists():
                 new_md = render_md(st, old_md)  # from the final state
@@ -2575,9 +2577,11 @@ def write_state(fdir, st):
     except Exception as e:
         print(f"flowy-state: state.md not regenerated: {e}", file=sys.stderr)
         new_md = None
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(st, indent=1) + "\n")
-    tmp.replace(path)
+    try:
+        flowy_statefile.save(fdir, st)
+    except flowy_statefile.StateFileError as e:
+        print(f"flowy-state: {e}", file=sys.stderr)
+        sys.exit(1)
     if new_md is not None:
         try:
             mtmp = md.with_suffix(".md.tmp")
@@ -3002,6 +3006,11 @@ def dispatch(fdir, cmd, args):
         print(f"flowy-state: {cmd}: refused inside an action (FLOWY_RESULT is set): report the result instead",
               file=sys.stderr)
         sys.exit(1)
+    if (cmd not in READ_ONLY_COMMANDS and flowy_statefile.local_path(fdir).exists()
+            and flowy_statefile.status(fdir) == "corrupt"):
+        print(f"flowy-state: {flowy_statefile.local_path(fdir)} cannot be read: fix or delete it; nothing was written",
+              file=sys.stderr)
+        sys.exit(1)
     if cmd == "init" and "--origin" in args:  # before the coordinator dispatch: an existing feature is refused too
         oi = args.index("--origin")
         if oi + 1 < len(args) and args[oi + 1] == "automation":
@@ -3009,6 +3018,10 @@ def dispatch(fdir, cmd, args):
     if cmd in ("approve", "reject", "approval-round") and stored_engine(fdir) == COORDINATOR:
         print(f"flowy-state: {cmd}: not available for a feature with engine coordinator: the developer approves the plan",
               file=sys.stderr)
+        sys.exit(1)
+    if (not PREVIEW and cmd not in READ_ONLY_COMMANDS and stored_engine(fdir) == COORDINATOR
+            and flowy_statefile.is_foreign(fdir)):
+        print(flowy_statefile.adopt_line(fdir), file=sys.stderr)
         sys.exit(1)
     if not PREVIEW and cmd not in READ_ONLY_COMMANDS and stored_engine(fdir) == COORDINATOR and run_as_input(fdir, cmd, args):
         return

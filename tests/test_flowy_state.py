@@ -848,9 +848,11 @@ class SessionRoleNameTest(StateBase):
         rig.setUp()
         self.addCleanup(rig._tmp.cleanup)
         rig.save()
+        home = str(rig.tmp / "home")  # the engine runs under this HOME: its device id must match the fixture's
+        write_state(rig.fdir, inputs.make_state(), home=home)
         calls.clear()
         with mock.patch.object(flowy_names, "rename_current") as rename:
-            code, out, err, _ = rig.call(rig.fdir, "orchestrator", "--role", "orchestrator", env=self.ENV,
+            code, out, err, _ = rig.call(rig.fdir, "orchestrator", "--role", "orchestrator", env=dict(self.ENV, HOME=home),
                                          play=rig.answer(rig.fdir))
         self.assertEqual(code, 0, err)
         self.assertEqual([c.args[0] for c in rename.call_args_list], [f"{inputs.FEATURE}#orchestrator"])

@@ -3,10 +3,12 @@ import importlib.util
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import time
 import unittest
+from unittest import mock
 from importlib.machinery import SourceFileLoader
 
 from tests.helpers import BIN, write_exec
@@ -38,6 +40,11 @@ class HooksTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = pathlib.Path(self._tmp.name)
+        self.device_home = self.root / "device"  # one device for the fixture and the hook
+        self.device_home.mkdir()
+        home = mock.patch.dict(os.environ, {"HOME": str(self.device_home)})
+        home.start()
+        self.addCleanup(home.stop)
         self.fake = self.root / "fake"
         self.features = self.fake / "features"
         self.features.mkdir(parents=True)
@@ -162,6 +169,8 @@ class HooksTest(unittest.TestCase):
         # `git -C ~/...`: the target is expanded, not joined to cwd
         home = self.root / "home"
         home.mkdir()
+        (home / ".config" / "flowy").mkdir(parents=True)
+        shutil.copy(self.device_home / ".config" / "flowy" / "device-id", home / ".config" / "flowy" / "device-id")  # same device
         (home / "r").symlink_to(self.repo)
         (self.fake / "state.log").unlink(missing_ok=True)
         r = subprocess.run(["python3", "-I", str(HOOK)], input=json.dumps(self.post("git -C ~/r push", cwd=self.root)),

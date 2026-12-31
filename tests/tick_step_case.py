@@ -215,7 +215,7 @@ class StepHelpers:
     def set_task(self, **fields):
         state = self.state_file()
         state["tasks"]["3"].update(fields)
-        write_state(self.feature, state)
+        write_state(self.feature, state, home=self.t)
 
     def lines(self, name):
         path = self.t / name

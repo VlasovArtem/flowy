@@ -1,6 +1,7 @@
 """The board's Workspaces and Workspace screens (tui/screens). Needs textual; skipped without it."""
 import contextlib
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -67,7 +68,8 @@ def need(text="a question", task=None):
 @contextlib.contextmanager
 def workspaces(spec, agterm_fn=empty_agterm):
     """spec: {workspace: {feature: state fields}}, written to a temp dir the model reads."""
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, \
+            mock.patch.dict(os.environ, {"HOME": tempfile.mkdtemp(prefix="flowy-home-")}):  # one device for fixture and reader
         root = pathlib.Path(tmp)
         write_workspaces(root, spec)
         with mock.patch.object(board_model, "WORKSPACES", root), \

@@ -287,7 +287,7 @@ class CliTest(CleanupCase):
         self.save()
         outside = self.tmp / "elsewhere" / "F"
         outside.mkdir(parents=True)
-        shutil.copy(self.fdir / "state.json", outside / "state.json")
+        write_state(outside, read_state(self.fdir), home=self.home)  # the same feature, kept on this device
         r = self.cli("--dry-run", fdir=outside)
         self.assertEqual(2, r.returncode, r.stdout)
         self.assertIn("workspace", r.stderr)

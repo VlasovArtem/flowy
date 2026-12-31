@@ -1,14 +1,20 @@
-"""The one reader of state.json (ADR 0076): only this module parses state.json.
+"""The one reader and writer of state.json and state.local.json (ADR 0076): only this module parses them.
+
+`save` keeps the machine keys (repo, orchestrator, orchestrator_since, tasks.<n>.session/worktree, needs[].to) out of
+state.json and writes them to state.local.json (with `dir` and `device`) first, then state.json.
 
 `load` returns the stored dict and fills `repo` from the workspace of the feature folder (flowy_config.workspace_repo),
 so an old `repo` value in state.json no longer counts in a registered workspace. Standard library only;
 flowy_config is imported lazily (hooks must not pay for it).
 """
 import copy
+import glob
 import json
 import os
 import pathlib
+import secrets
 import subprocess
+import threading
 
 STATE = "state.json"
 LOCAL = "state.local.json"
@@ -51,9 +57,19 @@ def workspace_repo_of(fdir):
 def load(fdir, *, repo=True):
     """The parsed state.json of the feature folder; errors are the reader's own (FileNotFoundError, OSError,
     UnicodeDecodeError, ValueError). A value that is not a dict is returned unchanged."""
-    data = json.loads(state_path(fdir).read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        return data
+    shared = json.loads(state_path(fdir).read_text(encoding="utf-8"))
+    if not isinstance(shared, dict):
+        return shared
+    kind, local = _read_local(fdir)
+    st = _status(fdir, shared, kind, local)
+    if st == "local":
+        data = merge(shared, local)
+    elif st == "legacy":
+        data = shared
+    else:
+        data = strip(shared)
+        if st == "corrupt":
+            _warn_corrupt(fdir)
     if isinstance(repo, str):
         data["repo"] = repo
     elif repo:
@@ -63,7 +79,14 @@ def load(fdir, *, repo=True):
     return data
 
 
-# -- local file (task 4 of 869): stubs until the implementation lands
+MACHINE_TOP = ("repo", "orchestrator", "orchestrator_since")
+MACHINE_TASK = ("session", "worktree")
+MACHINE_NEED = ("to",)
+_DEVICE = {}
+_DEVICE_LOCK = threading.Lock()
+_LEGACY = set()
+_WARNED = set()
+
 
 class StateFileError(Exception):
     pass
@@ -73,37 +96,292 @@ def local_path(fdir):
     return pathlib.Path(fdir) / LOCAL
 
 
+def _set(v):
+    return v is not None and v != ""
+
+
 def device_id(*, create=False, home=None):
-    return None
-
-
-def merge(shared, local):
-    return copy.deepcopy(shared)
+    """The random id of this device (~/.config/flowy/device-id); created on first use when `create`."""
+    base = pathlib.Path(home) if home is not None else pathlib.Path.home()
+    path = base / ".config" / "flowy" / "device-id"
+    key = str(path)
+    with _DEVICE_LOCK:
+        if key in _DEVICE:
+            return _DEVICE[key]
+    def read():
+        try:
+            text = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+        return text or None
+    value = read()
+    if value is None and create:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"device-id.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(secrets.token_hex(16) + "\n")
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            pass
+        finally:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        value = read()
+    if value is not None:
+        with _DEVICE_LOCK:
+            _DEVICE[key] = value
+    return value
 
 
 def strip(shared):
-    return copy.deepcopy(shared)
+    """A deep copy of `shared` without the machine keys."""
+    out = copy.deepcopy(shared)
+    if not isinstance(out, dict):
+        return out
+    for k in MACHINE_TOP:
+        out.pop(k, None)
+    tasks = out.get("tasks")
+    if isinstance(tasks, dict):
+        for t in tasks.values():
+            if isinstance(t, dict):
+                for k in MACHINE_TASK:
+                    t.pop(k, None)
+    needs = out.get("needs")
+    if isinstance(needs, list):
+        for n in needs:
+            if isinstance(n, dict):
+                for k in MACHINE_NEED:
+                    n.pop(k, None)
+    return out
+
+
+def merge(shared, local):
+    """`shared` without machine keys plus those of `local` (only for tasks and needs that `shared` has)."""
+    out = strip(shared)
+    if not isinstance(out, dict) or not isinstance(local, dict):
+        return out
+    for k in MACHINE_TOP:
+        if _set(local.get(k)):
+            out[k] = copy.deepcopy(local[k])
+    ltasks = local.get("tasks")
+    tasks = out.get("tasks")
+    if isinstance(ltasks, dict) and isinstance(tasks, dict):
+        for n, t in tasks.items():
+            lt = ltasks.get(n)
+            if isinstance(t, dict) and isinstance(lt, dict):
+                for k in MACHINE_TASK:
+                    if _set(lt.get(k)):
+                        t[k] = copy.deepcopy(lt[k])
+    lneeds = local.get("needs")
+    needs = out.get("needs")
+    if isinstance(lneeds, dict) and isinstance(needs, list):
+        for n in needs:
+            ln = lneeds.get(n.get("id")) if isinstance(n, dict) else None
+            if isinstance(ln, dict):
+                for k in MACHINE_NEED:
+                    if _set(ln.get(k)):
+                        n[k] = copy.deepcopy(ln[k])
+    return out
 
 
 def split(data, *, fdir, device, adopted=None, keep_repo=True):
-    return copy.deepcopy(data), {"dir": os.path.realpath(fdir), "device": device}
+    """(the shared part, the local part) of `data`."""
+    local = {"dir": os.path.realpath(fdir), "device": device}
+    if adopted:
+        local["adopted"] = adopted
+    for k in MACHINE_TOP:
+        if (k != "repo" or keep_repo) and _set(data.get(k)):
+            local[k] = copy.deepcopy(data[k])
+    tasks = {}
+    stored = data.get("tasks")
+    for n, t in (stored.items() if isinstance(stored, dict) else ()):
+        if isinstance(t, dict):
+            e = {k: t[k] for k in MACHINE_TASK if _set(t.get(k))}
+            if e:
+                tasks[n] = e
+    if tasks:
+        local["tasks"] = tasks
+    needs = {}
+    stored = data.get("needs")
+    for n in (stored if isinstance(stored, list) else ()):
+        if isinstance(n, dict) and n.get("id") is not None:
+            e = {k: n[k] for k in MACHINE_NEED if _set(n.get(k))}
+            if e:
+                needs[n["id"]] = e
+    if needs:
+        local["needs"] = needs
+    return strip(data), local
+
+
+def _read_local(fdir):
+    try:
+        data = json.loads(local_path(fdir).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return "missing", None
+    except (OSError, ValueError):
+        return "corrupt", None
+    if not isinstance(data, dict) or not isinstance(data.get("dir"), str) or not isinstance(data.get("device"), str):
+        return "corrupt", None
+    return "ok", data
+
+
+def _status(fdir, shared, kind, local):
+    if kind == "corrupt":
+        return "corrupt"
+    if kind == "ok":
+        if local["dir"] == os.path.realpath(fdir) and local["device"] == device_id():
+            return "local"
+        return "foreign"
+    return "legacy" if _old_file_here(fdir, shared) else "foreign"
 
 
 def status(fdir):
-    return "local"
+    """local | legacy | foreign | corrupt: whose feature the folder is on this device."""
+    try:
+        shared = json.loads(state_path(fdir).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        shared = {}
+    kind, local = _read_local(fdir)
+    return _status(fdir, shared if isinstance(shared, dict) else {}, kind, local)
 
 
 def is_foreign(fdir):
+    return status(fdir) in ("foreign", "corrupt")
+
+
+def _has_machine_key(shared):
+    if any(_set(shared.get(k)) for k in MACHINE_TOP):
+        return True
+    tasks = shared.get("tasks")
+    if isinstance(tasks, dict):
+        for t in tasks.values():
+            if isinstance(t, dict) and any(_set(t.get(k)) for k in MACHINE_TASK):
+                return True
+    needs = shared.get("needs")
+    if isinstance(needs, list):
+        for n in needs:
+            if isinstance(n, dict) and any(_set(n.get(k)) for k in MACHINE_NEED):
+                return True
     return False
 
 
+def _session_files(fdir):
+    base = pathlib.Path(fdir)
+    out = []
+    for run in [base / ".run"] + [pathlib.Path(p) for p in sorted(glob.glob(glob.escape(str(base / "tasks")) + "/*/.run"))]:
+        f = run / "sessions.jsonl"
+        if not os.path.islink(run) and not os.path.islink(f) and os.path.isfile(f):
+            out.append(f)
+    return out
+
+
+def _common_dir(path):
+    r = _git(["rev-parse", "--path-format=absolute", "--git-common-dir"], path)
+    if r.returncode != 0 or not (r.stdout or "").strip():
+        return None
+    return os.path.realpath(r.stdout.strip())
+
+
+def _old_file_here(fdir, shared):
+    """AC-4: an old state.json (machine keys in it, no local file) that this device wrote."""
+    key = os.path.realpath(fdir)
+    if key in _LEGACY:
+        return True
+    if not isinstance(shared, dict) or not _has_machine_key(shared):
+        return False
+    untracked = False
+    for f in _session_files(fdir):
+        r = _git(["ls-files", "--error-unmatch", "--", os.path.relpath(f, fdir)], fdir)
+        if r.returncode != 0:
+            untracked = True
+            break
+    if not untracked:
+        return False
+    repo = shared.get("repo")
+    if _set(repo):
+        if not os.path.isdir(os.path.expanduser(str(repo))):
+            return False
+        ws = workspace_repo_of(fdir)
+        if ws is not None:
+            a = _common_dir(os.path.expanduser(str(repo)))
+            b = _common_dir(ws)
+            if a is None or b is None or a != b:
+                return False
+    _LEGACY.add(key)
+    return True
+
+
+def _warn_corrupt(fdir):
+    import sys
+    key = str(local_path(fdir))
+    if key in _WARNED:
+        return
+    _WARNED.add(key)
+    print(f"flowy: {key} cannot be read: machine values read as not set; "
+          "writes are refused until it is fixed or deleted", file=sys.stderr)
+
+
 def adopt_line(fdir):
-    return ""
-
-
-def save(fdir, data, *, durable=False, ops=None, adopting=False):
-    raise StateFileError("not implemented")
+    name = pathlib.Path(fdir).name
+    return f"{name}: not taken over on this device: run flowy-state {name} adopt"
 
 
 def _git(args, cwd):
-    return subprocess.CompletedProcess(args, 1, "", "")
+    try:
+        return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return subprocess.CompletedProcess(args, 1, "", "")
+
+
+def _bytes(part, durable):
+    if durable:
+        return (json.dumps(part, ensure_ascii=False, allow_nan=False, indent=2) + "\n").encode()
+    return (json.dumps(part, indent=1) + "\n").encode()
+
+
+def _write(path, data, durable, ops):
+    if durable:
+        import flowy_store
+        flowy_store.write_durable(path, data, ops)
+        return
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+
+
+def save(fdir, data, *, durable=False, ops=None, adopting=False):
+    """Write the feature: state.local.json first (only when its bytes change), then state.json. The caller holds
+    its lock. A foreign feature gets only its shared part written (a coordinator feature is refused)."""
+    fdir = pathlib.Path(fdir)
+    kind, local = _read_local(fdir)
+    if kind == "corrupt":
+        raise StateFileError(f"{local_path(fdir)} cannot be read: fix or delete it; nothing was written")
+    new = not state_path(fdir).exists()
+    s = "local" if new else status(fdir)
+    both = new or adopting or s in ("local", "legacy")
+    if not both and data.get("engine") == "coordinator":
+        raise StateFileError(adopt_line(fdir))
+    if both:
+        adopted = local.get("adopted") if (kind == "ok" and s == "local") else None
+        shared, lpart = split(data, fdir=fdir, device=device_id(create=True), adopted=adopted,
+                              keep_repo=workspace_repo_of(fdir) is None)
+        lbytes = _bytes(lpart, durable)
+    else:
+        shared, lbytes = strip(data), None
+    sbytes = _bytes(shared, durable)
+    if lbytes is not None:
+        try:
+            same = local_path(fdir).read_bytes() == lbytes
+        except OSError:
+            same = False
+        if not same:
+            _write(local_path(fdir), lbytes, durable, ops)
+    _write(state_path(fdir), sbytes, durable, ops)

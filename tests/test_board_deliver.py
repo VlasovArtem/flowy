@@ -95,6 +95,9 @@ class DeliverTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        home = mock.patch.dict(os.environ, {"HOME": tempfile.mkdtemp(prefix="flowy-home-")})  # one device for the fixture and the engine
+        home.start()
+        self.addCleanup(home.stop)
         base = pathlib.Path(tmp.name)
         self.repo = base / "repo"
         self.fdir = base / "features" / "feat"
