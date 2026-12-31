@@ -45,6 +45,15 @@ def _age(since: str) -> str:
     return f"{seconds}s"
 
 
+def _answerable(item) -> bool:
+    """A board need without `to` (a foreign feature's, or one whose machine values are not here) is only recorded."""
+    need = item.get("need")
+    if item["answerable"]:
+        return True
+    return bool(need) and need.get("reply") == "board" and not need.get("to") and not need.get("poll") \
+        and not need.get("answer")
+
+
 def _cut(text: str, width: int) -> str:
     """text on one line, shortened to width cells."""
     line = Text(" ".join(text.split()))
@@ -122,7 +131,7 @@ class InboxScreen(BoardScreen):
         where = item["feature"] + (f" #{item['task']}" if item["task"] else "")
         if need:
             name, text, marker = need["id"], need.get("text") or need["id"], item["marker"]
-            if item["kind"] == "plan-review" and item["answerable"] and not agterm.has_agterm(self.ws):
+            if item["kind"] == "plan-review" and _answerable(item) and not agterm.has_agterm(self.ws):
                 marker = "needs agterm"
         else:
             task = item["st"]["tasks"][item["task"]]
@@ -149,7 +158,7 @@ class InboxScreen(BoardScreen):
     def update_panel(self) -> None:
         item = self.current()
         need = item["need"] if item else None
-        asked = bool(need) and item["kind"] == "question" and item["answerable"]
+        asked = bool(need) and item["kind"] == "question" and _answerable(item)
         key = (item["feature"], need["id"], need.get("since")) if asked else None
         if key != self._form_key:
             self._drop_form()
@@ -190,7 +199,7 @@ class InboxScreen(BoardScreen):
                 lines += [esc(x) for x in tv.visual_lines(self._task_dir(item["st"], need))]
             if need.get("poll") and need.get("answer"):
                 lines += ["", f"answered: {esc(need['answer'])}"]
-            elif not item["answerable"]:
+            elif not _answerable(item):
                 lines += ["", "answer in session"]
             elif item["kind"] == "plan-review":
                 lines += ["", "⏎ opens the review"]
@@ -218,7 +227,7 @@ class InboxScreen(BoardScreen):
             self._show_images(st, need)
         if need is None:
             self.app.push_screen(FeatureScreen(st, item["task"]))
-        elif not item["answerable"]:
+        elif not _answerable(item):
             answered = need.get("poll") and need.get("answer")
             self.warn("already answered" if answered else "answer in session", "information")
         elif item["kind"] == "question":

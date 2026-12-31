@@ -62,6 +62,7 @@ def load(fdir, *, repo=True):
         return shared
     kind, local = _read_local(fdir)
     st = _status(fdir, shared, kind, local)
+    _LOADED[os.path.realpath(fdir)] = st
     if st == "local":
         data = merge(shared, local)
     elif st == "legacy":
@@ -84,8 +85,13 @@ MACHINE_TASK = ("session", "worktree")
 MACHINE_NEED = ("to",)
 _DEVICE = {}
 _DEVICE_LOCK = threading.Lock()
-_LEGACY = set()
+_LEGACY = {}
 _WARNED = set()
+_PROBE_FAILED = 255  # a git probe that could not run: neither tracked nor untracked
+_GIT_VARS = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX",
+             "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
+             "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM"}
+_LOADED = {}  # realpath -> status at the last load (a stripped load must not be saved as local)
 
 
 class StateFileError(Exception):
@@ -126,9 +132,11 @@ def device_id(*, create=False, home=None):
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(secrets.token_hex(16) + "\n")
         try:
-            os.link(tmp, path)
-        except FileExistsError:
-            pass
+            try:
+                os.link(tmp, path)
+            except FileExistsError:
+                if read() is None:  # an empty file is a missing one
+                    os.replace(tmp, path)
         finally:
             try:
                 tmp.unlink()
@@ -275,12 +283,32 @@ def _has_machine_key(shared):
 
 def _session_files(fdir):
     base = pathlib.Path(fdir)
+    runs = [base / ".run"]
+    tasks = base / "tasks"
+    if not os.path.islink(tasks) and os.path.isdir(tasks):
+        try:
+            names = sorted(os.listdir(tasks))
+        except OSError:
+            names = []
+        runs += [tasks / n / ".run" for n in names if not os.path.islink(tasks / n) and os.path.isdir(tasks / n)]
     out = []
-    for run in [base / ".run"] + [pathlib.Path(p) for p in sorted(glob.glob(glob.escape(str(base / "tasks")) + "/*/.run"))]:
+    for run in runs:
         f = run / "sessions.jsonl"
         if not os.path.islink(run) and not os.path.islink(f) and os.path.isfile(f):
             out.append(f)
     return out
+
+
+def _fingerprint(fdir, shared):
+    """What a positive old-file result stands on: the repo value and the identity of the session files."""
+    files = []
+    for f in _session_files(fdir):
+        try:
+            st = os.stat(f)
+        except OSError:
+            continue
+        files.append((str(f), st.st_dev, st.st_ino))
+    return (str(shared.get("repo") or ""), tuple(files))
 
 
 def _common_dir(path):
@@ -293,16 +321,23 @@ def _common_dir(path):
 def _old_file_here(fdir, shared):
     """AC-4: an old state.json (machine keys in it, no local file) that this device wrote."""
     key = os.path.realpath(fdir)
-    if key in _LEGACY:
-        return True
     if not isinstance(shared, dict) or not _has_machine_key(shared):
+        _LEGACY.pop(key, None)
         return False
+    finger = _fingerprint(fdir, shared)
+    if _LEGACY.get(key) == finger:
+        return True
+    _LEGACY.pop(key, None)
     untracked = False
     for f in _session_files(fdir):
         r = _git(["ls-files", "--error-unmatch", "--", os.path.relpath(f, fdir)], fdir)
-        if r.returncode != 0:
+        if r.returncode == 0 or r.returncode == _PROBE_FAILED:
+            continue
+        err = (r.stderr or "").lower()
+        if r.returncode == 1 or (r.returncode == 128 and (not err.strip() or "not a git repository" in err)):
             untracked = True
             break
+        # any other failure (an unreadable index): indeterminate, no migration
     if not untracked:
         return False
     repo = shared.get("repo")
@@ -315,7 +350,7 @@ def _old_file_here(fdir, shared):
             b = _common_dir(ws)
             if a is None or b is None or a != b:
                 return False
-    _LEGACY.add(key)
+    _LEGACY[key] = finger
     return True
 
 
@@ -336,9 +371,10 @@ def adopt_line(fdir):
 
 def _git(args, cwd):
     try:
-        return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=10)
+        env = {k: v for k, v in os.environ.items() if k not in _GIT_VARS}
+        return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=10, env=env)
     except (OSError, subprocess.SubprocessError):
-        return subprocess.CompletedProcess(args, 1, "", "")
+        return subprocess.CompletedProcess(args, _PROBE_FAILED, "", "")
 
 
 def _bytes(part, durable):
@@ -353,7 +389,13 @@ def _write(path, data, durable, ops):
         flowy_store.write_durable(path, data, ops)
         return
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(data)
+    try:
+        tmp.unlink()
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
     tmp.replace(path)
 
 
@@ -366,12 +408,20 @@ def save(fdir, data, *, durable=False, ops=None, adopting=False):
         raise StateFileError(f"{local_path(fdir)} cannot be read: fix or delete it; nothing was written")
     new = not state_path(fdir).exists()
     s = "local" if new else status(fdir)
+    key = os.path.realpath(fdir)
+    if not new and not adopting and s in ("local", "legacy") and _LOADED.get(key) in ("foreign", "corrupt"):
+        _LOADED.pop(key, None)  # `data` came from a load that stripped the machine values
+        raise StateFileError(f"{fdir.name}: the feature changed while it was read; nothing was written, try again")
     both = new or adopting or s in ("local", "legacy")
     if not both and data.get("engine") == "coordinator":
         raise StateFileError(adopt_line(fdir))
     if both:
         adopted = local.get("adopted") if (kind == "ok" and s == "local") else None
-        shared, lpart = split(data, fdir=fdir, device=device_id(create=True), adopted=adopted,
+        device = device_id(create=True)
+        if not device:
+            raise StateFileError(f"{pathlib.Path.home() / '.config' / 'flowy' / 'device-id'} has no usable id: "
+                                 "delete it; nothing was written")
+        shared, lpart = split(data, fdir=fdir, device=device, adopted=adopted,
                               keep_repo=workspace_repo_of(fdir) is None)
         lbytes = _bytes(lpart, durable)
     else:
@@ -385,3 +435,4 @@ def save(fdir, data, *, durable=False, ops=None, adopting=False):
         if not same:
             _write(local_path(fdir), lbytes, durable, ops)
     _write(state_path(fdir), sbytes, durable, ops)
+    _LOADED[key] = "local" if both else s

@@ -474,6 +474,35 @@ class StateFileTest(unittest.TestCase):
             self.assertEqual(len(set(got)), 1)
             self.assertEqual((fresh / ".config" / "flowy" / "device-id").read_text().strip(), got[0])
 
+    def test_tmp_symlink_is_not_followed_and_empty_device_id_is_replaced(self):
+        victim = self.tmp / "victim"
+        victim.write_text("keep")
+        for name in ("state.local.json.tmp", "state.json.tmp"):
+            (self.feature / name).symlink_to(victim)
+        flowy_statefile.save(self.feature, flowy_statefile.load(self.feature))
+        self.assertEqual(victim.read_text(), "keep")
+        fresh = self.tmp / "fresh"
+        (fresh / ".config" / "flowy").mkdir(parents=True)
+        (fresh / ".config" / "flowy" / "device-id").write_text("")
+        got = flowy_statefile.device_id(create=True, home=fresh)
+        self.assertTrue(got)
+        self.assertEqual((fresh / ".config" / "flowy" / "device-id").read_text().strip(), got)
+
+    def test_symlinked_tasks_folder_gives_no_session_file(self):
+        other = self.tmp / "other" / "1" / ".run"
+        other.mkdir(parents=True)
+        (other / "sessions.jsonl").write_text("{}\n")
+        (self.feature / "tasks").symlink_to(self.tmp / "other")
+        self.assertEqual(flowy_statefile._session_files(self.feature), [])
+
+    def test_a_stripped_load_is_not_saved_as_local(self):
+        raw = flowy_statefile.load(self.feature)
+        key = os.path.realpath(self.feature)
+        flowy_statefile._LOADED[key] = "foreign"
+        with self.assertRaises(flowy_statefile.StateFileError):
+            flowy_statefile.save(self.feature, raw)
+        self.assertEqual(read_local(self.feature)["dir"], key)
+
 
 if __name__ == "__main__":
     unittest.main()
