@@ -12,6 +12,7 @@ import time
 import unittest
 
 from tests import tick_case
+from tests.state_helper import read_state
 
 DROP, CLOSE = "drop dependency", "close task 2"
 KEEP, NOCHECK = "keep it stopped", "start tasks without the budget check"
@@ -22,7 +23,7 @@ class NeedsTest(tick_case.TickCase):
     # --- helpers
 
     def whole_state(self):
-        return json.loads((self.feature / "state.json").read_text())
+        return read_state(self.feature)
 
     def needs(self, prefix=""):
         return [n for n in self.whole_state()["needs"] if n["id"].startswith(prefix)]

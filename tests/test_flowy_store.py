@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from tests.helpers import BIN
+from tests.state_helper import read_state
 
 sys.path.insert(0, str(BIN))
 import flowy_store  # noqa: E402
@@ -84,10 +85,10 @@ class StoreTest(unittest.TestCase):
         self.assertIsNone(flowy_store.load(self.dir))
 
     def test_corrupt_state_raises(self):
-        (self.dir / "state.json").write_text("{not json")
+        (self.dir / "state.json").write_text("{not json")  # raw-state-ok
         with self.assertRaises(flowy_store.StoreError):
             flowy_store.load(self.dir)
-        (self.dir / "state.json").write_text("[1]")
+        (self.dir / "state.json").write_text("[1]")  # raw-state-ok
         with self.assertRaises(flowy_store.StoreError):
             flowy_store.load(self.dir)
 
@@ -105,7 +106,7 @@ class StoreTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             flowy_store.save(self.dir, {"v": float("nan")})
         self.assertEqual(flowy_store.load(self.dir), {"v": 1})
-        self.assertEqual(json.loads((self.dir / "state.json").read_text()), {"v": 1})
+        self.assertEqual(read_state(self.dir), {"v": 1})
 
 
 if __name__ == "__main__":

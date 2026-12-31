@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from tests.helpers import BIN, ROOT, write
+from tests.state_helper import write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_compare  # noqa: E402
@@ -31,8 +32,8 @@ class CompareCase(unittest.TestCase):
     def feature(self, name, tasks, events=(), findings=()):
         """state.json with `tasks` ({n: fields}); events and findings are written as jsonl."""
         fdir = self.ws / "features" / name
-        write(fdir, "state.json", json.dumps({"feature": name, "stage": "todo", "needs": [], "github_repo": "o/r",
-                                               "tasks": {n: {"stage": "merged", **t} for n, t in tasks.items()}}))
+        write_state(fdir, {"feature": name, "stage": "todo", "needs": [], "github_repo": "o/r",
+                                               "tasks": {n: {"stage": "merged", **t} for n, t in tasks.items()}})
         if events:
             write(fdir, "events.jsonl", "".join(json.dumps(e) + "\n" for e in events))
         if findings:

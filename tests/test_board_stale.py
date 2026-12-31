@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from tests.helpers import ROOT
+from tests.state_helper import write_state
 
 sys.path.insert(0, str(ROOT / "tui"))
 
@@ -143,7 +144,7 @@ class BoardStaleTest(unittest.TestCase):
                 f = root / name / "features" / "feat"
                 f.mkdir(parents=True)
                 (root / name / "flowy.yaml").write_text(body)
-                (f / "state.json").write_text(json.dumps({"feature": "feat", "stage": "in-progress", "tasks": {}}))
+                write_state(f, {"feature": "feat", "stage": "in-progress", "tasks": {}})
             with mock.patch.object(board, "WORKSPACES", root):
                 got = {st["_dir"].parent.parent.name: st["_stale_after"] for st in board.load_features()}
         self.assertEqual(got, {"w1": timedelta(minutes=10), "w2": timedelta(hours=2), "w3": timedelta(minutes=30)})

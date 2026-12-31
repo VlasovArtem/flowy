@@ -16,6 +16,7 @@ from importlib.machinery import SourceFileLoader
 from unittest.mock import patch
 
 from tests.helpers import BIN
+from tests.state_helper import write_state
 
 SCRIPT = BIN / "flowy-task-view"
 STAGE_NAMES = ("plan", "implementation", "validate", "review", "fix", "pr-review", "pr-fixes", "merged")
@@ -98,7 +99,7 @@ class Case(unittest.TestCase):
     def state(self, task=None, needs=None):
         base = {"stage": "implementation", "attempt": 1}
         base.update(task or {})
-        (self.fdir / "state.json").write_text(json.dumps({"feature": "f", "tasks": {"1": base}, "needs": needs or []}))
+        write_state(self.fdir, {"feature": "f", "tasks": {"1": base}, "needs": needs or []})
 
     def flow(self, step="check", open_ids=(), attempt=1, **extra):
         flow = {"attempt": attempt, "step": step, "open": [{"id": i} for i in open_ids]}
@@ -264,7 +265,7 @@ class HeaderTest(Case):
         for name, task, needs, label, colour in cases:
             with self.subTest(name):
                 if task is None:
-                    (self.fdir / "state.json").write_text("{not json")
+                    (self.fdir / "state.json").write_text("{not json")  # raw-state-ok
                 else:
                     self.state({"attempt": 1, **task}, needs=needs)
                 self.assertEqual(self.view.task_status(self.loaded()), (label, colour))
@@ -275,7 +276,7 @@ class HeaderTest(Case):
         state = {"feature": "f", "tasks": {"1": base}, "needs": needs or []}
         if engine:
             state["engine"] = engine
-        (self.fdir / "state.json").write_text(json.dumps(state))
+        write_state(self.fdir, state)
 
     def test_controls_per_status(self):
         step = lambda s, **extra: {"attempt": 1, "step": s, "open": [], **extra}
@@ -365,7 +366,7 @@ class HeaderTest(Case):
                        needs=[{"id": "q-1-1", "task": 1, "text": "x", "answer": "y"}])
             self.assertEqual(self.view.lifecycle(self.loaded()), "active")
         with self.subTest("unreadable state is active"):
-            (self.fdir / "state.json").write_text("{not json")
+            (self.fdir / "state.json").write_text("{not json")  # raw-state-ok
             self.assertEqual(self.view.lifecycle(self.loaded()), "active")
 
     def test_progress_includes_fix_and_pr_stages(self):
@@ -425,7 +426,7 @@ class HeaderTest(Case):
             self.state({"attempt": 1, "flow": {"attempt": 1, "step": "ship", "open": []}})
             self.assertEqual(self.view.elapsed(self.loaded()), "-")
         with self.subTest("no state gives placeholders, never raises"):
-            (self.fdir / "state.json").write_text("{not json")
+            (self.fdir / "state.json").write_text("{not json")  # raw-state-ok
             self.assertEqual(self.view.elapsed(self.loaded()), "-")
             self.assertIsInstance(self.view.strip(self.loaded()), list)
     def test_elapsed_stops_when_merged(self):
@@ -1103,7 +1104,7 @@ class CliTest(Case):
             self.assertEqual(code, 1)
             self.assertTrue(err.strip())
         with self.subTest("partial state"):
-            (self.fdir / "state.json").write_text('{"feature": "f", "tasks": ')
+            (self.fdir / "state.json").write_text('{"feature": "f", "tasks": ')  # raw-state-ok
             code, out, _ = self.call_cli(self.fdir, 1, "--once")
             self.assertEqual(code, 0)
             self.assertIn("stage: -", out)

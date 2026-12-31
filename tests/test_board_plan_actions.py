@@ -16,6 +16,7 @@ import plan_actions
 import plan_requests
 from screens import change_plan, request
 from tests.test_board_deliver import snapshot
+from tests.state_helper import write_state
 
 
 class RequestPayloadTest(unittest.TestCase):
@@ -66,7 +67,7 @@ class RequestActionsTest(unittest.TestCase):
             return {"feature": "feat", "stage": stage,
                     "requests": [{"id": "r1", "kind": "add-task", "status": state,
                                   "payload": {"title": "Show linked", "what": "…"}}]}
-        (self.fdir / "state.json").write_text(json.dumps(build(disk_status or status)))
+        write_state(self.fdir, build(disk_status or status))
         return {**build(status), "_dir": self.fdir, "_ws": "wsx", "repo": "/r"}
 
     def marker(self, text, age=0):

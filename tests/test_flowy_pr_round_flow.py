@@ -5,6 +5,7 @@ import unittest
 
 from tests.test_flowy_events import EventCase, REPO_NAME
 from tests import test_flowy_flow_state as flow_state
+from tests.state_helper import write_state
 
 import flowy_events  # noqa: E402  (tests.test_flowy_flow_state puts bin/ on the path)
 
@@ -95,7 +96,7 @@ class PrRoundFlowTest(EventCase):
         def drop_flow():
             st = self.state()
             del st["tasks"]["1"]["flow"]
-            (self.dir / "state.json").write_text(json.dumps(st))
+            write_state(self.dir, st)
 
         def replace(**over):
             return lambda: self.finished(self.done_flow(**over))

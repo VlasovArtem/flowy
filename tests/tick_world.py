@@ -20,6 +20,7 @@ from unittest import mock
 from tests.helpers import BIN, use_wsroot
 from tests.state_inproc import run_state
 from tests.test_flowy_task_worktree import PLAN
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_events  # noqa: E402
@@ -80,9 +81,8 @@ class World:
         (self.task / "0_plan.md").write_text(PLAN)
         self.worktree = self.t / "wt"
         self.worktree.mkdir()
-        (self.feature / "state.json").write_text(json.dumps(
-            {"feature": "demo", "stage": "in-progress", "repo": str(self.worktree), "needs": [], "requests": [],
-             "tasks": {"3": {"stage": "implementation", "worktree": str(self.worktree)}}}))
+        write_state(self.feature, {"feature": "demo", "stage": "in-progress", "repo": str(self.worktree), "needs": [], "requests": [],
+             "tasks": {"3": {"stage": "implementation", "worktree": str(self.worktree)}}})
         self.case = case
         self.env = {"PATH": os.environ["PATH"], "HOME": str(self.t), "FLOWY_TEST": "1", "FLOWY_WS": "ws",
                     "FLOWY_TICK_FAKE": "fake-agent", "FLOWY_RUNTIME": "harness", "FLOWY_NOTIFY": "off",
@@ -120,7 +120,7 @@ class World:
         for key in ("flow", "attempt", "handled", "runner", "plan_hash"):
             state["tasks"]["3"].pop(key, None)
         state["tasks"]["3"]["stage"] = "todo"
-        (self.feature / "state.json").write_text(json.dumps(state))
+        write_state(self.feature, state)
         (self.feature / "events.jsonl").unlink(missing_ok=True)
 
     def release(self, n=None):
@@ -365,7 +365,7 @@ class World:
     # -- observations
 
     def read(self):
-        return json.loads((self.feature / "state.json").read_text())
+        return read_state(self.feature)
 
     def task_state(self, n=3):
         return self.read()["tasks"][str(n)]
@@ -399,14 +399,14 @@ class World:
     def set_task(self, **fields):
         state = self.read()
         state["tasks"]["3"].update(fields)
-        (self.feature / "state.json").write_text(json.dumps(state))
+        write_state(self.feature, state)
 
     def events(self, kind=None):
         return [r for r in flowy_events.read_events(self.feature) if kind is None or r["type"] == kind]
 
     def snapshot(self):
         log = self.feature / "events.jsonl"
-        return (self.feature / "state.json").read_bytes(), log.read_bytes() if log.exists() else b""
+        return (self.feature / "state.json").read_bytes(), log.read_bytes() if log.exists() else b""  # raw-state-ok
 
     def claims(self):
         return sorted(str(p) for p in (self.task / ".run" / "actions").glob("*/claim.json"))

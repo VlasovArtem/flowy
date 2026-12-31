@@ -63,7 +63,7 @@ class StartUnitCase(unittest.TestCase):
         st = feature_state(tasks, requests=list(requests), needs=list(needs))
         st["_dir"], st["_ws"] = self.dir, "alpha"
         if write:
-            (self.dir / "state.json").write_text(json.dumps(st, default=str), encoding="utf-8")
+            (self.dir / "state.json").write_text(json.dumps(st, default=str), encoding="utf-8")  # raw-state-ok
         return st
 
 

@@ -14,6 +14,7 @@ from tests.fakes import FakeClock
 from tests.helpers import ROOT
 from tests.test_board_deliver import ago, session, snapshot
 from tests.test_board_screens import workspaces
+from tests.state_helper import write_state
 
 sys.path.insert(0, str(ROOT / "tui"))
 import agterm  # noqa: E402
@@ -153,7 +154,7 @@ class NudgeTest(Case):
         return EMPTY
 
     def run_once(self, live=None, now=None, complete=True):
-        (self.fdir / "state.json").write_text(json.dumps({"feature": "feat", "needs": self.needs, "tasks": {}}))
+        write_state(self.fdir, {"feature": "feat", "needs": self.needs, "tasks": {}})
         nudge.run([self.state()], live_of("ASK-1") if live is None else live, complete,
                   now=(lambda: time.time()) if now is None else now)
 
@@ -285,7 +286,7 @@ class ReviewFixTest(NudgeTest):
     def test_need_done_during_the_screen_read(self):
         def gone(sid, window, pane):
             self.needs[:] = []
-            (self.fdir / "state.json").write_text(json.dumps({"feature": "feat", "needs": [], "tasks": {}}))
+            write_state(self.fdir, {"feature": "feat", "needs": [], "tasks": {}})
             return EMPTY
         self.text_mock.side_effect = gone
         self.run_once()

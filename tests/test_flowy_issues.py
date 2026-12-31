@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 from tests.helpers import BIN, copy_tree, write_exec
+from tests.state_helper import read_state, write_state
 
 FAKE_FLOWY = """#!/usr/bin/env python3
 import os, sys
@@ -154,7 +155,7 @@ class FlowyIssuesTest(unittest.TestCase):
             state["issue"] = issue
         if github_repo is not None:
             state["github_repo"] = github_repo
-        (self.fdir / "state.json").write_text(json.dumps(state, indent=2) + "\n")
+        write_state(self.fdir, state)
         (self.fdir / "state.md").write_text(STATE_MD_TEMPLATE.format(title=title))
 
     def _write_plan(self, table_rows, task_plans=None):
@@ -205,7 +206,7 @@ class FlowyIssuesTest(unittest.TestCase):
         return [json.loads(line) for line in self.gh_log.read_text().splitlines() if line.strip()]
 
     def _state(self):
-        return json.loads((self.fdir / "state.json").read_text())
+        return read_state(self.fdir)
 
     def test_plan_dry_run_and_skip(self):
         self._init_feature(
@@ -364,7 +365,7 @@ class FlowyIssuesTest(unittest.TestCase):
         self._init_feature()
         st = self._state()
         st["tasks"] = {}
-        (self.fdir / "state.json").write_text(json.dumps(st, indent=2) + "\n")
+        write_state(self.fdir, st)
         self._write_plan([])
         r = self._run("create", str(self.fdir), "--ok")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -502,7 +503,7 @@ class FlowyIssuesTest(unittest.TestCase):
 
         # (d) unparseable gh issue create stdout -> orphan issue + raw output, state.json not corrupted
         self._init_feature()
-        before = (self.fdir / "state.json").read_text()
+        before = (self.fdir / "state.json").read_text()  # raw-state-ok
         r_orphan = self._run(
             "create", str(self.fdir), "--ok",
             extra_env={"FAKE_GH_BAD_OUT": "weird-non-url-output"},
@@ -510,7 +511,7 @@ class FlowyIssuesTest(unittest.TestCase):
         self.assertNotEqual(r_orphan.returncode, 0)
         self.assertIn("orphan issue", r_orphan.stderr.lower())
         self.assertIn("weird-non-url-output", r_orphan.stderr)
-        self.assertEqual((self.fdir / "state.json").read_text(), before)
+        self.assertEqual((self.fdir / "state.json").read_text(), before)  # raw-state-ok
 
         # (e) gh issue create fails on task 2 (3rd create call: counter 101=parent, 102=task1, 103=task2)
         self.gh_counter.write_text("100")
@@ -598,7 +599,7 @@ class FlowyIssuesWorkspaceTokenTest(unittest.TestCase):
             f"repo: {repo}\ngithub:\n  repo: Owner/Target\n  token_cmd: {self.root / 'tools' / 'token.sh'}\n")
         state = {"feature": "demo-feat", "title": "Demo feature", "phase": "running", "issue": 54,
                  "github_repo": "Owner/Target", "tasks": {"1": {"phase": "planned", "branch": "feature/demo-feat/1-a"}}}
-        (self.fdir / "state.json").write_text(json.dumps(state))
+        write_state(self.fdir, state)
         (self.fdir / "state.md").write_text(STATE_MD_TEMPLATE.format(title="Demo feature"))
         (self.fdir / "1_plan.md").write_text("## Tasks\n\n| # | Title |\n|---|---|\n| 1 | First task |\n")
 
@@ -614,7 +615,7 @@ class FlowyIssuesWorkspaceTokenTest(unittest.TestCase):
         return [json.loads(l) for l in p.read_text().splitlines()] if p.exists() else []
 
     def state(self):
-        return json.loads((self.fdir / "state.json").read_text())
+        return read_state(self.fdir)
 
     def test_issue_write_and_attach_use_workspace_token(self):
         r = self.create()
@@ -669,14 +670,14 @@ class FlowyIssuesLabelTest(unittest.TestCase):
                 fdir = pathlib.Path(tmp) / "ws" / "features" / "f"
                 fdir.mkdir(parents=True)
                 st = {"feature": "f", "title": "F", "plan_approval": approval, "tasks": {}}
-                (fdir / "state.json").write_text(json.dumps(st))
+                write_state(fdir, st)
                 mod = self.load()
                 seen = []
 
                 def link(fd, *args):
-                    cur = json.loads((fd / "state.json").read_text())
+                    cur = read_state(fd)
                     cur["issue"] = 77
-                    (fd / "state.json").write_text(json.dumps(cur))
+                    write_state(fd, cur)
                     seen.append("link")
 
                 def label(fd, state, lbl, **kw):

@@ -17,6 +17,7 @@ import unittest
 from unittest import mock
 
 from tests.helpers import BIN, ROOT, git_repo
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_events  # noqa: E402
@@ -103,16 +104,14 @@ class EventCase(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     def state(self):
-        return json.loads((self.dir / "state.json").read_text())
+        return read_state(self.dir)
 
     def write_state(self, st):
         """Replace state.json as flowy-state does (under its lock, with a rename), so a flowy-state process that
         runs meanwhile never reads a truncated file."""
         with open(self.dir / ".state.lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            tmp = self.dir / "state.json.test"
-            tmp.write_text(json.dumps(st))
-            os.replace(tmp, self.dir / "state.json")
+            write_state(self.dir, st)
 
     def patch_state(self, **fields):
         st = self.state()
@@ -151,7 +150,7 @@ class EventCase(unittest.TestCase):
 
     def snapshot(self):
         log = self.dir / "events.jsonl"
-        return (self.dir / "state.json").read_bytes(), log.read_bytes() if log.exists() else None
+        return (self.dir / "state.json").read_bytes(), log.read_bytes() if log.exists() else None  # raw-state-ok
 
     def log_lines(self):
         log = self.dir / "events.jsonl"

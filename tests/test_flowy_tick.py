@@ -29,6 +29,7 @@ from unittest import mock
 
 from tests.helpers import BIN, clone_fixture, write_exec
 from tests.test_flowy_task_worktree import HAS_YQ, Fixture
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_events  # noqa: E402
@@ -70,7 +71,7 @@ kind = sys.argv[2]
 note("ws.log", os.environ.get("FLOWY_WS", ""))
 log = T / "agents.log"
 calls = [l.split()[0] for l in log.read_text().splitlines()] if log.exists() else []
-task = json.loads((pathlib.Path(FEATURE) / "state.json").read_text())["tasks"]["3"]
+task = json.loads((pathlib.Path(FEATURE) / "state.json").read_text())["tasks"]["3"]  # raw-state-ok
 note("agents.log", kind + " " + str(task.get("stage")))
 steps = table.get(kind) or [None]
 step = steps[min(calls.count(kind), len(steps) - 1)]
@@ -314,9 +315,9 @@ class TickTest(Fixture, unittest.TestCase):
 
     def set_task(self, **fields):
         path = self.feature / "state.json"
-        state = json.loads(path.read_text())
+        state = read_state(self.feature)
         state["tasks"]["3"].update(fields)
-        path.write_text(json.dumps(state))
+        write_state(self.feature, state)
 
     def refused(self, *args, process=False):
         if process:
@@ -341,19 +342,19 @@ class TickTest(Fixture, unittest.TestCase):
         self.fresh()
         self.configure(runner, max_fixes, steps, legacy=legacy)
         path = self.feature / "state.json"
-        state = json.loads(path.read_text())
+        state = read_state(self.feature)
         for key in ("flow", "attempt", "handled", "runner", "plan_hash"):
             state["tasks"]["3"].pop(key, None)
         state["tasks"]["3"]["stage"] = "todo"
-        path.write_text(json.dumps(state))
+        write_state(self.feature, state)
         (self.feature / "events.jsonl").unlink(missing_ok=True)
 
     def snapshot(self):
         log = self.feature / "events.jsonl"
-        return (self.feature / "state.json").read_bytes(), log.read_bytes() if log.exists() else b""
+        return (self.feature / "state.json").read_bytes(), log.read_bytes() if log.exists() else b""  # raw-state-ok
 
     def needs(self):
-        return json.loads((self.feature / "state.json").read_text())["needs"]
+        return read_state(self.feature)["needs"]
 
     def asked(self, need_id):
         """Wait until the flow waits for the developer under `need_id` and every runner ended."""

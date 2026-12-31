@@ -14,6 +14,7 @@ from unittest import mock
 from tests.fakes import FakeClock
 from tests.helpers import BIN, register_workspace, write_exec
 from tests.state_inproc import run_state as run_inproc
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(BIN))
 from flowy_github import TokenError, token_env  # noqa: E402
@@ -162,10 +163,10 @@ class CloseTest(unittest.TestCase):
               "needs": [], "phase": "running", "updated": OLD,
               "tasks": {str(n): dict({"updated": OLD}, **t) for n, t in (tasks or self.tasks()).items()}}
         st.update(fields)
-        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        write_state(self.dir, st)
 
     def state(self):
-        return json.loads((self.dir / "state.json").read_text())
+        return read_state(self.dir)
 
     def env(self, agterm=True, **extra):
         e = dict(os.environ)
@@ -235,7 +236,7 @@ class CloseTest(unittest.TestCase):
                 target = arg("--target")
                 if target in load("fail-close.json", []):
                     return done(argv, 1, "", "no such session\n")
-                entry = {"target": target, "stage": json.loads((self.dir / "state.json").read_text())["stage"]}
+                entry = {"target": target, "stage": read_state(self.dir)["stage"]}
                 if arg("--window"):
                     entry["window"] = arg("--window")
                 with open(fake / "ctl.log", "a") as f:
@@ -316,7 +317,7 @@ class CloseTest(unittest.TestCase):
     # AC-4
     def test_close_dry_run_feature_lines(self):
         self.write_state()
-        before = (self.dir / "state.json").read_text()
+        before = (self.dir / "state.json").read_text()  # raw-state-ok
         lines, _ = self.dry_run()
         self.assertEqual(lines, [
             "gh pr close 6 -R o/r",
@@ -330,7 +331,7 @@ class CloseTest(unittest.TestCase):
         ])
         self.assertEqual(self.mutations(), [])
         self.assertEqual(self.closed_sessions(), [])
-        self.assertEqual((self.dir / "state.json").read_text(), before)
+        self.assertEqual((self.dir / "state.json").read_text(), before)  # raw-state-ok
 
     def test_feature_close_closes_open_feature_pr(self):
         self.write_state(pr=7)
@@ -431,12 +432,12 @@ class CloseTest(unittest.TestCase):
     def test_close_gh_failure_keeps_stages(self):
         self.write_state()
         self.gh(fail={"issue close 13": "boom 13\nmore detail"})
-        before = (self.dir / "state.json").read_text()
+        before = (self.dir / "state.json").read_text()  # raw-state-ok
         r = self.close()
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertRegex(r.stdout, r"\AFAILED gh issue close 13 .*: boom 13\n\Z")
         self.assertEqual(self.verbs(), ["pr close 6", "issue close 12", "issue close 13"])
-        self.assertEqual((self.dir / "state.json").read_text(), before)
+        self.assertEqual((self.dir / "state.json").read_text(), before)  # raw-state-ok
         self.assertEqual(self.closed_sessions(), [])
 
     def test_close_rerun_idempotent(self):
@@ -460,13 +461,13 @@ class CloseTest(unittest.TestCase):
         tasks[3]["pr"] = 7
         self.write_state(tasks)
         self.gh(pr={"7": "OPEN"})
-        before = (self.dir / "state.json").read_text()
+        before = (self.dir / "state.json").read_text()  # raw-state-ok
         r = self.run_state("close", "--expect", old)
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
         self.assertIn("actions changed since dry-run", r.stderr)
         self.assertEqual(self.mutations(), [])
         self.assertEqual(self.closed_sessions(), [])
-        self.assertEqual((self.dir / "state.json").read_text(), before)
+        self.assertEqual((self.dir / "state.json").read_text(), before)  # raw-state-ok
 
     def test_close_skips_own_session(self):
         self.write_state()
@@ -525,10 +526,10 @@ class CloseTest(unittest.TestCase):
     def test_close_without_github_repo_uses_workspace(self):
         self.workspace(github_repo="w/s")
         self.write_state(github_repo=None)
-        before = (self.dir / "state.json").read_text()
+        before = (self.dir / "state.json").read_text()  # raw-state-ok
         lines, _ = self.dry_run()
         self.assertEqual(lines[0], "gh pr close 6 -R w/s")
-        self.assertEqual((self.dir / "state.json").read_text(), before)
+        self.assertEqual((self.dir / "state.json").read_text(), before)  # raw-state-ok
         r = self.close()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn(["pr", "close", "6", "-R", "w/s"], self.mutations())
@@ -603,7 +604,7 @@ class CloseTest(unittest.TestCase):
     def test_close_refuses_unsynced_merged_pr(self):
         self.write_state()
         self.gh(pr={"6": "MERGED"})
-        before = (self.dir / "state.json").read_text()
+        before = (self.dir / "state.json").read_text()  # raw-state-ok
         for args in (["--dry-run"], ["--task", "2", "--dry-run"]):
             with self.subTest(args=args):
                 r = self.run_state("close", *args)
@@ -611,19 +612,19 @@ class CloseTest(unittest.TestCase):
                 self.assertIn("task 2: PR #6 is merged, run sync, or flowy-state "
                               f"{self.dir.resolve()} task 2 stage=merged", r.stderr)
                 self.assertEqual(self.mutations(), [])
-                self.assertEqual((self.dir / "state.json").read_text(), before)
+                self.assertEqual((self.dir / "state.json").read_text(), before)  # raw-state-ok
 
     def test_close_pr_merged_after_dry_run(self):
         self.write_state()
         _, h = self.dry_run()
         self.gh(pr={"6": "MERGED"})
-        before = (self.dir / "state.json").read_text()
+        before = (self.dir / "state.json").read_text()  # raw-state-ok
         r = self.run_state("close", "--expect", h)
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
         self.assertIn("actions changed since dry-run", r.stderr)
         self.assertEqual(self.mutations(), [])
         self.assertEqual(self.closed_sessions(), [])
-        self.assertEqual((self.dir / "state.json").read_text(), before)
+        self.assertEqual((self.dir / "state.json").read_text(), before)  # raw-state-ok
 
     def test_close_repo_change_after_dry_run(self):
         self.workspace(github_repo="w/s")
@@ -744,21 +745,21 @@ class CloseTest(unittest.TestCase):
     def test_close_failed_comment(self):
         self.write_state()
         self.gh(fail={"issue comment 10": "boom"})
-        before = (self.dir / "state.json").read_text()
+        before = (self.dir / "state.json").read_text()  # raw-state-ok
         r = self.close()
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("FAILED gh issue comment 10 -R o/r: boom", r.stdout)
-        self.assertEqual((self.dir / "state.json").read_text(), before)
+        self.assertEqual((self.dir / "state.json").read_text(), before)  # raw-state-ok
         self.assertEqual(self.closed_sessions(), [])
 
     def test_close_delete_branch_real_error(self):
         self.write_state()
         self.gh(fail={"api -X DELETE": "gh: Resource not accessible (HTTP 403)"})
-        before = (self.dir / "state.json").read_text()
+        before = (self.dir / "state.json").read_text()  # raw-state-ok
         r = self.close("--task", "2", "--delete-branch")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("FAILED delete branch feature/x/2 (remote o/r): gh: Resource not accessible", r.stdout)
-        self.assertEqual((self.dir / "state.json").read_text(), before)
+        self.assertEqual((self.dir / "state.json").read_text(), before)  # raw-state-ok
 
 
 @unittest.skipUnless(shutil.which("yq"), "yq not installed")

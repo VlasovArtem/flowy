@@ -13,6 +13,7 @@ import urllib.parse
 from unittest import mock
 
 from tests.cleanup_case import ALL_ON, REPO
+from tests.state_helper import write_state
 import flowy_cleanup  # noqa: E402  (bin/ is on sys.path after the import above)
 import flowy_config  # noqa: E402
 
@@ -204,7 +205,7 @@ class UnitCase(unittest.TestCase):
                 "branch": "epic/F", "tasks": self.tasks}
 
     def save(self):
-        (self.fdir / "state.json").write_text(json.dumps(self.state()))
+        write_state(self.fdir, self.state())
 
     def deps(self, repo=None):
         repo = repo or self.repo

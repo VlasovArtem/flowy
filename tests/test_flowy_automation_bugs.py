@@ -22,6 +22,7 @@ from importlib.machinery import SourceFileLoader
 from unittest import mock
 
 from tests import test_flowy_automation_poll as P
+from tests.state_helper import read_state, write_state
 
 FAKE_GH_STATE = r"""#!/usr/bin/env python3
 # Stateful fake gh. State: $FAKE_GH_STATE = {labels, issues[{number,title,body}], events, fail_create}.
@@ -171,9 +172,7 @@ class BugBase(P.Base):
         return entry
 
     def write_state(self, feature, tasks, phase="running"):
-        (self.ws_dir / "features" / feature / "state.json").write_text(
-            json.dumps({"stage": "implementation", "phase": phase, "tasks": tasks})
-        )
+        write_state(self.ws_dir / "features" / feature, {"stage": "implementation", "phase": phase, "tasks": tasks})
 
     # --- CLI
     def bug(self, *args, **env):
@@ -227,23 +226,23 @@ class FailureTests(BugBase):
     def test_blocked_not_failure(self):
         entry = self.make_run(pid=dead_pid(), tasks={"1": {"stage": "todo"}}, phase="running")
         path = self.ws_dir / "features" / "f1" / "state.json"
-        state = json.loads(path.read_text())
+        state = read_state(self.ws_dir / "features" / "f1")
         self.assertEqual(self.failure(entry)[0], "process")
         state["needs"] = [{"id": "q1", "text": "which db?"}]
-        path.write_text(json.dumps(state))
+        write_state(self.ws_dir / "features" / "f1", state)
         self.assertIsNone(self.m.run_failure(entry, self.cfg))
         state["needs"] = []
         state["tasks"] = {"1": {"stage": "blocked", "note": "needs input"}, "2": {"stage": "todo"}}
-        path.write_text(json.dumps(state))
+        write_state(self.ws_dir / "features" / "f1", state)
         self.assertIsNone(self.m.run_failure(entry, self.cfg))
 
     def test_closed_feature_not_failure(self):
         entry = self.make_run(pid=dead_pid(), phase="running")
         for stage in ("closed", "released"):
             path = self.ws_dir / "features" / "f1" / "state.json"
-            state = json.loads(path.read_text())
+            state = read_state(self.ws_dir / "features" / "f1")
             state["stage"] = stage
-            path.write_text(json.dumps(state))
+            write_state(self.ws_dir / "features" / "f1", state)
             self.assertIsNone(self.m.run_failure(entry, self.cfg), stage)
 
     def test_undecodable_log(self):

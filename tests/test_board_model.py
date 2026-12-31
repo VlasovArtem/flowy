@@ -9,6 +9,7 @@ import unittest
 from unittest import mock
 
 from tests.helpers import ROOT, write
+from tests.state_helper import write_state
 
 sys.path.insert(0, str(ROOT / "tui"))
 import agterm  # noqa: E402
@@ -75,10 +76,10 @@ class ModelTest(unittest.TestCase):
                 (state("gone", "released"), None),
                 (state("dropped", "closed"), None),
             ):
-                write(root, f"a/features/{st['feature']}/state.json", json.dumps(st))
+                write_state(root / f"a/features/{st['feature']}", st)
                 if usd is not None:
                     write(root, f"a/features/{st['feature']}/cost/x.json", json.dumps({"usd": usd}))
-            write(root, "b/features/asks/state.json", json.dumps(state("asks", "todo")))
+            write_state(root / "b/features/asks", state("asks", "todo"))
             calls = []
 
             def yq(path, expr):

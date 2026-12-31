@@ -7,6 +7,7 @@ from tests.board_case import BoardCase, board
 from tests.helpers import write
 from tests.test_board_screens import (STAGE, cell, highlight, keys, need, screen_name, settle, static_text,
                                       workspaces)
+from tests.state_helper import write_state
 
 # one instant, written naive (local time), with a foreign offset and as UTC "Z"
 INSTANT = datetime(2026, 3, 10, 12, 0)
@@ -90,16 +91,16 @@ class OrderTest(BoardCase):
                 await pilot.pause()
                 self.assertEqual(keys(app), ["g:todo", *rows(["second", "first"])])
                 await highlight(pilot, "f:first")
-                write(root, "alpha/features/third/state.json",
-                      '{"feature": "third", "stage": "todo", "created": "2026-03-01T00:00:00Z"}')
+                write_state(root / "alpha/features/third",
+                            {"feature": "third", "stage": "todo", "created": "2026-03-01T00:00:00Z"})
                 await pilot.press("g")
                 await settle(pilot)
                 self.assertEqual(keys(app), ["g:todo", *rows(["third", "second", "first"])])
                 self.assertEqual(app.screen.current_key(), "f:first")
                 self.assertNotIn("No features yet", static_text(app))
                 # the selected feature moves to another section and stays selected
-                write(root, "alpha/features/first/state.json",
-                      '{"feature": "first", "stage": "in-progress", "created": "2026-01-01T00:00:00Z"}')
+                write_state(root / "alpha/features/first",
+                            {"feature": "first", "stage": "in-progress", "created": "2026-01-01T00:00:00Z"})
                 await pilot.press("g")
                 await settle(pilot)
                 self.assertEqual(keys(app), ["g:todo", "f:third", "f:second", "g:in-progress", "f:first"])

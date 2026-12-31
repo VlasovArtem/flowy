@@ -12,6 +12,7 @@ from unittest import mock
 from pathlib import Path
 
 from tests.helpers import BIN, write
+from tests.state_helper import write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_cost_readers as fcr  # noqa: E402
@@ -1377,7 +1378,7 @@ class BackfillTest(_BindCase):
 
     def test_backfill_first_task_start_without_events(self):
         self.make()
-        write(self.a, "state.json", json.dumps({"tasks": {"1": {"run": {"started": self.CUT}}}}))
+        write_state(self.a, {"tasks": {"1": {"run": {"started": self.CUT}}}})
         self.assertEqual(fc.backfill(self.a, home=self.home), [("s1", "split")])
         self.assertEqual(self.inputs(self.load("s1.planning.json")), 30)
         self.assertEqual(self.inputs(self.load("s1.orchestrator.json")), 600)

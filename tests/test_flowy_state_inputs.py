@@ -24,6 +24,7 @@ from unittest import mock
 from tests.fakes import FakeClock
 from tests.helpers import BIN, use_wsroot
 from tests.state_inproc import load_script
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_actions  # noqa: E402
@@ -171,11 +172,11 @@ class Rig(unittest.TestCase):
 
     def save(self, state=None, fdir=None):
         path = (fdir or self.fdir) / "state.json"
-        path.write_text(json.dumps(state if state is not None else make_state(), indent=1) + "\n")
+        write_state(fdir or self.fdir, state if state is not None else make_state())
         return path
 
     def bytes(self, fdir=None):
-        return ((fdir or self.fdir) / "state.json").read_bytes()
+        return ((fdir or self.fdir) / "state.json").read_bytes()  # raw-state-ok
 
     def inbox(self, fdir=None):
         return flowy_inbox.list_inputs((fdir or self.fdir) / "inbox")
@@ -345,7 +346,7 @@ class CoordinatorFeatureTest(Rig):
         self.running(step="blocked", paused=True, open=[], reason="paused by the developer",
                      before={"feature": FEATURE, "task": "2", "attempt": 1, "step": "red", "count": 1,
                              "open": [{"id": ACTION, "kind": "red", "status": "pending"}]})
-        state = json.loads((self.fdir / "state.json").read_text())
+        state = read_state(self.fdir)
         state["tasks"]["2"].update(stage="blocked", note="paused by the developer")
         self.save(state)
         before = self.bytes()

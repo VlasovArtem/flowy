@@ -18,6 +18,7 @@ from unittest import mock
 from tests.helpers import BIN, ROOT
 from tests.state_inproc import run_state
 from tests.test_flowy_events import BRANCH, REPO_NAME, SCRIPT, EventCase, event as old_event
+from tests.state_helper import read_state
 
 sys.path.insert(0, str(BIN))
 import flowy_actions  # noqa: E402
@@ -439,7 +440,7 @@ class FlowStateTest(EventCase):
 
         self.in_process(module, "decide", "1", feature_dir=twin)
         self.decide()
-        undisturbed = json.loads((twin / "state.json").read_text())["tasks"]["1"]
+        undisturbed = read_state(twin)["tasks"]["1"]
         self.assertEqual(self.flow(), undisturbed["flow"])
         self.assertEqual(self.flow()["step"], "tests")
         done = (self.task()["handled"], self.flow())

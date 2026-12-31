@@ -15,6 +15,7 @@ from rich.cells import cell_len
 
 from tests.board_case import BoardCase, write_workspaces
 from tests.helpers import ROOT, write
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(ROOT / "tui"))
 import agterm  # noqa: E402
@@ -233,9 +234,9 @@ def input_value(app, selector):
 
 def edit_state(fdir, change):
     path = pathlib.Path(fdir) / "state.json"
-    state = json.loads(path.read_text(encoding="utf-8"))
+    state = read_state(pathlib.Path(fdir))
     change(state)
-    path.write_text(json.dumps(state), encoding="utf-8")
+    write_state(pathlib.Path(fdir), state)
 
 
 async def refresh(pilot):
@@ -1454,9 +1455,9 @@ class ScreensTest(BoardCase):
             state = root / "alpha/features/feat/state.json"
 
             def set_stage(stage):
-                st = json.loads(state.read_text())
+                st = read_state(root / "alpha/features/feat")
                 st["tasks"]["1"]["stage"] = stage
-                state.write_text(json.dumps(st))
+                write_state(root / "alpha/features/feat", st)
 
             async with board.Board().run_test(size=(160, 40)) as pilot:
                 await open_feature(pilot)

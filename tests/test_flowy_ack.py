@@ -186,7 +186,7 @@ class AckTest(unittest.TestCase):
 
     def test_bin_flowy_doctor_prints_note(self):
         cfg = pathlib.Path(self.tmp.name) / "cfg2"
-        write(cfg, "flowy/state.json", '{"acked": "0.1.0"}')
+        write(cfg, "flowy/state.json", '{"acked": "0.1.0"}')  # raw-state-ok
         env = {"PATH": os.environ["PATH"], "HOME": str(self.home), "XDG_CONFIG_HOME": str(cfg), "FLOWY_VERSION_ROOT": str(self.root)}
         r = subprocess.run(["bash", str(BIN / "flowy"), "doctor"], env=env, capture_output=True, text=True, timeout=120)
         self.assertIn("note upgraded 0.1.0 -> 0.3.0", r.stdout.splitlines(), (r.stdout, r.stderr))

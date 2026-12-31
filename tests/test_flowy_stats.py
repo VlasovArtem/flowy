@@ -13,6 +13,7 @@ from importlib.machinery import SourceFileLoader
 from unittest import mock
 
 from tests.helpers import BIN, run_env, write
+from tests.state_helper import write_state
 
 _loader = SourceFileLoader("flowy_stats", str(BIN / "flowy-stats"))
 stats = importlib.util.module_from_spec(importlib.util.spec_from_loader("flowy_stats", _loader))
@@ -53,7 +54,7 @@ class StatsCase(unittest.TestCase):
 
     def feature(self, name, kind=None, costs=(), tasks=None):
         fdir = self.ws / "features" / name
-        write(fdir, "state.json", json.dumps({"feature": name, "stage": "todo", "tasks": tasks or {}, "needs": []}))
+        write_state(fdir, {"feature": name, "stage": "todo", "tasks": tasks or {}, "needs": []})
         if kind is not None:
             write(fdir, "1_plan.md", f"---\nfeature: {name}\ntype: {kind}\n---\n\n# {name}\n")
         for i, usd in enumerate(costs):
@@ -159,7 +160,7 @@ class StatsTest(StatsCase):
 
     def test_stats_unreadable_state_leaves_worktrees_unknown(self):
         fdir = self.feature("a", "feature", tasks={"1": {"stage": "todo"}})
-        write(fdir, "state.json", "{")
+        write(fdir, "state.json", "{")  # raw-state-ok
         data = self.collect()
         self.assertEqual((data["tasks"], data["disk"]["worktrees_bytes"]), (None, None))
         self.assertEqual((data["ram"]["agents_bytes"], data["ram"]["agent_processes"]), (None, None))

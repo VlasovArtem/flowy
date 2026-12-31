@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 from tests.state_inproc import run_state
+from tests.state_helper import read_state
 
 
 class StartPayloadTest(unittest.TestCase):
@@ -22,7 +23,7 @@ class StartPayloadTest(unittest.TestCase):
         return self.st("request", "start-task", json.dumps(payload) if not isinstance(payload, str) else payload)
 
     def stored(self):
-        return json.loads((self.dir / "state.json").read_text()).get("requests", [])
+        return read_state(self.dir).get("requests", [])
 
     def test_valid_text_and_worktree(self):
         payload = {"task": 1, "force": False, "text": "hi", "worktree": False}
@@ -79,11 +80,11 @@ class StartPayloadTest(unittest.TestCase):
         for value in ("worktree", "checkout"):
             r = self.st("task", "1", f"run_in={value}")
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertEqual(json.loads((self.dir / "state.json").read_text())["tasks"]["1"]["run_in"], value)
+            self.assertEqual(read_state(self.dir)["tasks"]["1"]["run_in"], value)
         r = self.st("task", "1", "run_in=elsewhere")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("run_in", r.stderr)
-        self.assertEqual(json.loads((self.dir / "state.json").read_text())["tasks"]["1"]["run_in"], "checkout")
+        self.assertEqual(read_state(self.dir)["tasks"]["1"]["run_in"], "checkout")
 
 
 if __name__ == "__main__":

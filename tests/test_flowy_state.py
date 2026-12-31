@@ -24,6 +24,7 @@ from tests.helpers import BIN, copy_tree
 from tests.state_inproc import run_state
 from tests.test_flowy_route import ELIGIBLE_PLAN, with_fact
 from tests.test_flowy_state_close import FAKE_GH
+from tests.state_helper import read_state, write_state
 
 SCRIPT = str(BIN / "flowy-state")
 sys.path.insert(0, str(BIN))
@@ -101,7 +102,7 @@ class StateBase(unittest.TestCase):
             self.fail("flowy-state blocked on the lock")
 
     def state(self):
-        return json.loads((self.dir / "state.json").read_text())
+        return read_state(self.dir)
 
     def init(self, md=None):
         if md is not None:
@@ -172,7 +173,7 @@ class StateBase(unittest.TestCase):
         st = self.state()
         st["stage"] = stage
         st["tasks"] = {str(n): {"stage": s, "updated": "2026-01-01T00:00:00"} for n, s in enumerate(stages, 1)}
-        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        write_state(self.dir, st)
 
     def release_with_feature_pr(self, pr, state=None, branch=None):
         """`release` of a releasable feature with the recorded feature PR `pr`, against a fake gh; returns
@@ -185,14 +186,14 @@ class StateBase(unittest.TestCase):
             st["pr"] = pr
         if branch:
             st["branch"] = branch
-        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        write_state(self.dir, st)
         fake = self.dir / "fake"
         fake.mkdir()
         gh = fake / "gh"
         gh.write_text(FAKE_GH)
         gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
         (fake / "gh.json").write_text(json.dumps({"pr": {str(pr): state} if state else {}}))
-        self.before = (self.dir / "state.json").read_bytes()
+        self.before = (self.dir / "state.json").read_bytes()  # raw-state-ok
         r = self.st_real("release", env={"PATH": f"{fake}{os.pathsep}{os.environ['PATH']}", "FAKE_DIR": str(fake)})
         log = fake / "gh.log"
         return r, [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
@@ -205,7 +206,7 @@ class StateBase(unittest.TestCase):
         return r
 
     def raw_state(self):
-        return (self.dir / "state.json").read_bytes()
+        return (self.dir / "state.json").read_bytes()  # raw-state-ok
 
     def refused(self, code, *args, env=None):
         """Run a command that must exit with `code` and leave state.json untouched."""
@@ -338,11 +339,11 @@ class StateTest(StateBase):
             with self.subTest(stage=stage):
                 st = self.state()
                 st["stage"] = stage
-                (self.dir / "state.json").write_text(json.dumps(st))
-                before = (self.dir / "state.json").read_text()
+                write_state(self.dir, st)
+                before = (self.dir / "state.json").read_text()  # raw-state-ok
                 r = self.st("stall-branch", "b")
                 self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertEqual((self.dir / "state.json").read_text(), before)
+                self.assertEqual((self.dir / "state.json").read_text(), before)  # raw-state-ok
 
     def test_phase_command(self):
         self.init(MD)
@@ -398,12 +399,12 @@ class StateTest(StateBase):
 
     def test_invalid_inputs_exit_2(self):
         self.init()
-        before = (self.dir / "state.json").read_text()
+        before = (self.dir / "state.json").read_text()  # raw-state-ok
         for args in (("task", "1", "stage=bad"), ("task", "1", "colour=red"), ("phase", "bad"), ("bogus",)):
             r = self.st(*args)
             self.assertEqual(r.returncode, 2, args)
             self.assertIn("flowy-state:", r.stderr)
-            self.assertEqual((self.dir / "state.json").read_text(), before, args)
+            self.assertEqual((self.dir / "state.json").read_text(), before, args)  # raw-state-ok
         r = self.st("task", "1", "stage=todo", fdir=self.dir / "missing")
         self.assertEqual(r.returncode, 2)
         self.assertIn("flowy-state:", r.stderr)
@@ -627,7 +628,7 @@ class StateTest(StateBase):
         r_show = self._run_raw("myws", "feat", "show", env=env, cwd=str(self.dir))
         self.assertEqual(r_show.returncode, 0, r_show.stderr)
         st_ws = json.loads(r_show.stdout)
-        st_ref = json.loads((ref / "state.json").read_text())
+        st_ref = read_state(ref)
         self.assertEqual(st_ws["stage"], st_ref["stage"])
         self.assertEqual(st_ws["phase"], st_ref["phase"])
         self.assertEqual(st_ws["tasks"]["1"]["stage"], st_ref["tasks"]["1"]["stage"])
@@ -819,11 +820,11 @@ class FeaturePrStateTest(feature_pr.FeaturePrFixture, unittest.TestCase):
         self.assertEqual(self.state().get("pr_issues"), "10,11,12")
 
     def assert_release_refused(self, message):
-        before = (self.fdir / "state.json").read_bytes()
+        before = (self.fdir / "state.json").read_bytes()  # raw-state-ok
         r = self.run_state("release")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn(message, r.stdout + r.stderr)
-        self.assertEqual((self.fdir / "state.json").read_bytes(), before)
+        self.assertEqual((self.fdir / "state.json").read_bytes(), before)  # raw-state-ok
 
     def assert_released(self):
         r = self.run_state("release")
@@ -883,7 +884,7 @@ class ApprovalGuardTest(StateBase):
         self.assert_iso(rec["ts"])
         st = self.state()
         del st["plan_approval"]
-        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        write_state(self.dir, st)
         rec = self.record("approve-plan", "reviewed r.json")
         self.assertEqual((rec["need"], rec["answer"]), ("approve-plan", "reviewed r.json"))
         self.assert_iso(rec["ts"])
@@ -930,7 +931,7 @@ class ApprovalGuardTest(StateBase):
         st = self.state()
         st.pop("approval_required")
         st["origin"] = "automation"
-        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        write_state(self.dir, st)
         self.ok("stage", "in-progress")
         self.assertEqual(self.state()["stage"], "in-progress")
 
@@ -939,7 +940,7 @@ class ApprovalGuardTest(StateBase):
         st = self.state()
         self.assertIs(st.get("approval_required"), True)  # new features are guarded; old ones are not
         st.pop("approval_required")
-        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        write_state(self.dir, st)
         self.ok("stage", "in-progress")
         self.assertEqual(self.state()["stage"], "in-progress")
 
@@ -999,7 +1000,7 @@ class ApprovalGuardTest(StateBase):
     def edit(self, fn):
         st = self.state()
         fn(st)
-        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        write_state(self.dir, st)
 
     def open_round(self, token="t1", session="appr", expect=0):
         r = self.st("approval-round", "open", "--token-hash", hashlib.sha256(token.encode()).hexdigest(),
@@ -1472,7 +1473,7 @@ class ApprovalMarksTest(StateBase):
     def edit(self, fn):
         st = self.state()
         fn(st)
-        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        write_state(self.dir, st)
 
     def test_mark_helpers(self):
         line = "Plan approved by opus, not by a human"

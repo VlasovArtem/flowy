@@ -14,6 +14,7 @@ from unittest import mock
 
 from tests.helpers import BIN
 from tests.test_flowy_task_worktree import BRANCH, git
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_events  # noqa: E402
@@ -209,12 +210,12 @@ class StepHelpers:
                 stack += value
 
     def state_file(self):
-        return json.loads((self.feature / "state.json").read_text())
+        return read_state(self.feature)
 
     def set_task(self, **fields):
         state = self.state_file()
         state["tasks"]["3"].update(fields)
-        (self.feature / "state.json").write_text(json.dumps(state))
+        write_state(self.feature, state)
 
     def lines(self, name):
         path = self.t / name

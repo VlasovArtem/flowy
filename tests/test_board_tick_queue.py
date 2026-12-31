@@ -18,6 +18,7 @@ from tests.test_board_headless import spec
 from tests.test_board_screens import board, notes, open_task, screen_name, settle, workspaces
 from tests.test_board_sync import FakeRun, feature
 from tests.test_board_tick_start import Tick, TickScreenCase, running_flow
+from tests.state_helper import read_state
 
 sys.path.insert(0, str(ROOT / "tui"))
 import agterm  # noqa: E402
@@ -361,7 +362,7 @@ class QueueTest(TickScreenCase):
         self.assertEqual(f.tstate(2).get("attempt"), 1)
         f.until(lambda: f.agents(2), "the branch agent of task 2")
         self.assertEqual(f.agents(2).count("branch"), 1, f.agents(2))
-        state = json.loads((f.feature / "state.json").read_text())
+        state = read_state(f.feature)
         self.assertEqual([r["status"] for r in state["requests"] if r["id"] == rid], ["done"])
         f.release(2)
         f.until(lambda: not f.running(), "the runners to end")

@@ -10,6 +10,7 @@ import unittest
 from importlib.machinery import SourceFileLoader
 
 from tests.helpers import BIN, write_exec
+from tests.state_helper import read_state, write_state
 
 HOOK = BIN / "flowy-state-hook.py"
 OLD = "2026-01-01T00:00:00"
@@ -67,8 +68,7 @@ class HooksTest(unittest.TestCase):
     def feature(self, name, tasks):
         d = self.features / name
         d.mkdir(parents=True, exist_ok=True)
-        (d / "state.json").write_text(json.dumps(
-            {"feature": name, "stage": "in-progress", "tasks": tasks, "needs": [], "updated": OLD}))
+        write_state(d, {"feature": name, "stage": "in-progress", "tasks": tasks, "needs": [], "updated": OLD})
         return d
 
     def post(self, command, cwd=None, tool="Bash"):
@@ -129,9 +129,9 @@ class HooksTest(unittest.TestCase):
 
     def test_malformed_feature_state_does_not_hide_later_features(self):
         (self.features / "a-bad-list").mkdir()
-        (self.features / "a-bad-list" / "state.json").write_text(json.dumps({"tasks": ["x"]}))
+        write_state(self.features / "a-bad-list", {"tasks": ["x"]})
         (self.features / "a-bad-str").mkdir()
-        (self.features / "a-bad-str" / "state.json").write_text(json.dumps({"tasks": "oops"}))
+        write_state(self.features / "a-bad-str", {"tasks": "oops"})
         (self.features / "a-unreadable").mkdir()
         (self.features / "a-unreadable" / "state.json").mkdir()
         self.feature("x", {"1": {"stage": "implementation", "branch": "feature/x/1-a"}})
@@ -238,16 +238,16 @@ class HooksTest(unittest.TestCase):
         })
         end = {"hook_event_name": "SessionEnd", "cwd": str(self.repo), "reason": "other"}
         self.assertSilentOk(self.hook(end, real_state=True))
-        tasks = json.loads((d / "state.json").read_text())["tasks"]
+        tasks = read_state(d)["tasks"]
         self.assertEqual({n: t["stage"] for n, t in tasks.items()},
                          {"1": "stalled", "2": "stalled", "3": "todo", "4": "pr-review", "5": "implementation"})
         self.assertNotEqual(tasks["1"]["updated"], OLD)
         self.assertEqual(tasks["5"]["updated"], OLD)
         self.assertEqual(tasks["3"]["updated"], OLD)
         # idempotent: nothing active is left, the state file is untouched
-        before = (d / "state.json").read_text()
+        before = (d / "state.json").read_text()  # raw-state-ok
         self.assertSilentOk(self.hook(end, real_state=True))
-        self.assertEqual((d / "state.json").read_text(), before)
+        self.assertEqual((d / "state.json").read_text(), before)  # raw-state-ok
 
     def test_stall_branch_writer_guards(self):
         state = str(BIN / "flowy-state")
@@ -258,12 +258,12 @@ class HooksTest(unittest.TestCase):
                                     "| 2 | implementation | b | - | - | - | - | - |\n")
         r = subprocess.run([state, str(d), "stall-branch", "b", "--session", "bbb"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        stages = {n: t["stage"] for n, t in json.loads((d / "state.json").read_text())["tasks"].items()}
+        stages = {n: t["stage"] for n, t in read_state(d)["tasks"].items()}
         self.assertEqual(stages, {"1": "implementation", "2": "stalled"})  # other session's task kept
         self.assertIn("| 2 | stalled |", (d / "state.md").read_text())
         r = subprocess.run([state, str(d), "stall-branch", "b", "--session", "aaa"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        stages = {n: t["stage"] for n, t in json.loads((d / "state.json").read_text())["tasks"].items()}
+        stages = {n: t["stage"] for n, t in read_state(d)["tasks"].items()}
         self.assertEqual(stages["1"], "stalled")  # same session (case-insensitive)
 
     def test_env_off_and_clear_resume_are_noops(self):
@@ -274,16 +274,16 @@ class HooksTest(unittest.TestCase):
         self.assertEqual(self.state_log(), [])
         for reason in ("clear", "resume"):
             self.assertSilentOk(self.hook({**end, "reason": reason}, real_state=True))
-        stage = json.loads((d / "state.json").read_text())["tasks"]["1"]["stage"]
+        stage = read_state(d)["tasks"]["1"]["stage"]
         self.assertEqual(stage, "implementation")
         self.assertSilentOk(self.hook(end, real_state=True))
-        self.assertEqual(json.loads((d / "state.json").read_text())["tasks"]["1"]["stage"], "stalled")
+        self.assertEqual(read_state(d)["tasks"]["1"]["stage"], "stalled")
 
     def test_session_end_is_quick_when_state_lock_is_held(self):
         import fcntl
         d = self.feature("x", {"1": {"stage": "implementation", "branch": "feature/x/1-a", "updated": OLD}})
         end = {"hook_event_name": "SessionEnd", "cwd": str(self.repo), "reason": "other"}
-        before = (d / "state.json").read_text()
+        before = (d / "state.json").read_text()  # raw-state-ok
         with open(d / ".state.lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             t0 = time.monotonic()
@@ -291,16 +291,16 @@ class HooksTest(unittest.TestCase):
             elapsed = time.monotonic() - t0
         self.assertSilentOk(r)
         self.assertLess(elapsed, 5)
-        self.assertEqual((d / "state.json").read_text(), before)
+        self.assertEqual((d / "state.json").read_text(), before)  # raw-state-ok
 
     def test_session_end_forwards_session_id(self):
         d = self.feature("x", {"1": {"stage": "implementation", "branch": "feature/x/1-a", "session": "AAA",
                                      "updated": OLD}})
         end = {"hook_event_name": "SessionEnd", "cwd": str(self.repo), "reason": "other"}
         self.assertSilentOk(self.hook(end, real_state=True, AGTERM_SESSION_ID="bbb"))
-        self.assertEqual(json.loads((d / "state.json").read_text())["tasks"]["1"]["stage"], "implementation")
+        self.assertEqual(read_state(d)["tasks"]["1"]["stage"], "implementation")
         self.assertSilentOk(self.hook(end, real_state=True, AGTERM_SESSION_ID="aaa"))
-        self.assertEqual(json.loads((d / "state.json").read_text())["tasks"]["1"]["stage"], "stalled")
+        self.assertEqual(read_state(d)["tasks"]["1"]["stage"], "stalled")
 
     def test_session_end_skips_stall_on_headless_question_or_status(self):
         end = {"hook_event_name": "SessionEnd", "cwd": str(self.repo), "reason": "other"}
@@ -326,7 +326,7 @@ class HooksTest(unittest.TestCase):
                         (run_dir / fname).write_text(content)
                     d = self.feature("x", {"1": {"stage": "implementation", "branch": "feature/x/1-a", "updated": OLD}})
                     self.assertSilentOk(self.hook(end, real_state=True, FLOWY_TASK_DIR=env_task_dir))
-                    stage = json.loads((d / "state.json").read_text())["tasks"]["1"]["stage"]
+                    stage = read_state(d)["tasks"]["1"]["stage"]
                     self.assertEqual(stage, expected_stage)
 
     # 4
