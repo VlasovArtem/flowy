@@ -17,6 +17,21 @@ def run(payload, env=None, raw=None, cwd=None):
     return subprocess.run(["python3", "-I", str(SCRIPT)], input=stdin, capture_output=True, text=True,
                           env=e, cwd=cwd, timeout=10)
 
+RULE = "Bash(~/git/flowy/bin/flowy away approve:*)"
+
+
+def expired_grant_home(root):
+    """A temp HOME with an expired away grant and its rule (plus a user rule) in the Claude settings."""
+    home = Path(root) / "home"
+    (home / ".config" / "flowy").mkdir(parents=True)
+    (home / ".claude").mkdir()
+    g = {"id": "old", "created": "2020-01-01T00:00:00Z", "expires": "2020-01-02T00:00:00Z", "workspace": "/w",
+         "scopes": ["approve-plans"], "budget_usd": 5, "cost_baseline": 0, "leader": None, "rules_added": [RULE],
+         "approvals": []}
+    (home / ".config" / "flowy" / "away.json").write_text(json.dumps(g))
+    (home / ".claude" / "settings.json").write_text(json.dumps({"permissions": {"allow": ["Bash(ls:*)", RULE]}}))
+    return home
+
 
 class StopGuardTest(unittest.TestCase):
     def setUp(self):
@@ -45,6 +60,14 @@ class StopGuardTest(unittest.TestCase):
     def assertAllowed(self, r):
         self.assertEqual(r.returncode, 0)
         self.assertEqual(r.stdout, "")
+
+    def test_expired_grant_swept_first(self):
+        home = expired_grant_home(self.dir)
+        r = run(self.payload(active=True), env={"HOME": str(home), "FLOWY_STOP_PS": ""})
+        self.assertAllowed(r)
+        self.assertFalse((home / ".config" / "flowy" / "away.json").exists())
+        allow = json.loads((home / ".claude" / "settings.json").read_text())["permissions"]["allow"]
+        self.assertEqual(allow, ["Bash(ls:*)"])
 
     POLLED = [{"id": "approve-plan", "poll": True, "reply": "board"}]
 

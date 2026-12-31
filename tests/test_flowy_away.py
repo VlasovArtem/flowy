@@ -33,7 +33,9 @@ def snapshot(ws, rel, usd, text=None):
     p.write_text(text)
 
 
-class AwayGrantTest(unittest.TestCase):
+class AwayBase(unittest.TestCase):
+    """Temp HOME, workspace and the in-process runner; holds no test of its own."""
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -55,8 +57,10 @@ class AwayGrantTest(unittest.TestCase):
     def run_main(self, *argv, tty=True, answer="yes"):
         """flowy_away.main(argv) in process; returns (code, stdout, stderr, the input mock)."""
         out, err = io.StringIO(), io.StringIO()
+        self.out = out  # a callable `answer` can read what was printed before the prompt
+        side = answer if isinstance(answer, BaseException) or callable(answer) else [answer]
         with mock.patch("sys.stdin.isatty", return_value=tty), \
-                mock.patch("builtins.input", side_effect=answer if isinstance(answer, BaseException) else [answer]) as inp, \
+                mock.patch("builtins.input", side_effect=side) as inp, \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
                 code = flowy_away.main(list(argv))
@@ -70,6 +74,8 @@ class AwayGrantTest(unittest.TestCase):
     def grant(self):
         return json.loads(self.grant_file.read_text())
 
+
+class AwayGrantTest(AwayBase):
     def test_on_refuses_missing_or_invalid_limits(self):
         good = ["--for", "1h", "--budget", "1", "--approve-plans"]
         cases = [["on", "--budget", "1", "--approve-plans"], ["on", "--for", "1h", "--approve-plans"],
@@ -100,7 +106,8 @@ class AwayGrantTest(unittest.TestCase):
         self.assertEqual(g["scopes"], ["approve-plans"])
         self.assertEqual(g["budget_usd"], 5)
         self.assertEqual(g["workspace"], os.path.realpath(self.ws))
-        self.assertEqual(g["rules_added"], [])
+        self.assertTrue(g["rules_added"])  # the rules `on` added, listed in the grant
+        self.assertEqual(g["rules_added"], flowy_away.rules_for(g))
         self.assertEqual(g["approvals"], [])
         before = self.grant_file.read_bytes()
         code, _, err, _ = self.on()
@@ -269,6 +276,177 @@ class AwayGrantTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         inp.assert_called_once()
         self.assertTrue(self.grant_file.exists())
+
+
+def iso(t):
+    return t.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class RulesTest(AwayBase):
+    """Permission rules in ~/.claude/settings.json: added by `on`, removed by `off` and by the sweep (task 3 of 872)."""
+
+    def setUp(self):
+        super().setUp()
+        self.flowy = self.home / "git" / "flowy"
+        p = mock.patch.object(flowy_away, "flowy_home", return_value=self.flowy)
+        p.start()
+        self.addCleanup(p.stop)
+        self.settings = self.home / ".claude" / "settings.json"
+        self.rules = [f"Bash({form}/bin/flowy away {cmd}:*)" for form in ("~/git/flowy", f"{self.flowy}")
+                      for cmd in ("approve", "reject", "review")]
+
+    def write_settings(self, data):
+        self.settings.parent.mkdir(parents=True, exist_ok=True)
+        self.settings.write_text(json.dumps(data, indent=2) + "\n")
+
+    def read_settings(self):
+        return json.loads(self.settings.read_text())
+
+    def allow(self):
+        return self.read_settings().get("permissions", {}).get("allow", [])
+
+    def expired_grant(self, rules):
+        now = dt.datetime.now(dt.timezone.utc)
+        g = {"id": "old", "created": iso(now - dt.timedelta(hours=2)), "expires": iso(now - dt.timedelta(hours=1)),
+             "workspace": os.path.realpath(self.ws), "scopes": ["approve-plans"], "budget_usd": 5, "cost_baseline": 0,
+             "leader": None, "rules_added": list(rules), "approvals": []}
+        flowy_away.save_grant(g)
+        return g
+
+    def failing_settings_replace(self, seen=None):
+        real = os.replace
+
+        def replace(src, dst, *a, **kw):
+            if os.path.realpath(dst) == os.path.realpath(self.settings):
+                if seen is not None and self.grant_file.exists():
+                    seen.append(self.grant()["rules_added"])
+                raise OSError("disk full")
+            return real(src, dst, *a, **kw)
+
+        return mock.patch("os.replace", side_effect=replace)
+
+    def test_on_prints_rules_before_confirm(self):
+        self.write_settings({"permissions": {"allow": ["Bash(ls:*)"]}})
+        before = self.settings.read_bytes()
+        seen = []
+
+        def prompt(*a):
+            seen.append(self.out.getvalue())
+            return "no"
+
+        code, _, _, inp = self.on(answer=prompt)
+        self.assertNotEqual(code, 0)
+        inp.assert_called_once()
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(len(self.rules), 6)
+        for r in self.rules:
+            self.assertIn(r, seen[0])
+        self.assertEqual(self.settings.read_bytes(), before)
+        self.assertFalse(self.grant_file.exists())
+
+    def test_off_removes_only_added_rules(self):
+        original = {"model": "opus", "env": {"A": "1"}, "hooks": {"Stop": []},
+                    "permissions": {"allow": ["Bash(ls:*)", self.rules[0], "Read(~/x)"], "deny": ["Bash(rm:*)"],
+                                    "additionalDirectories": ["/d"]}}
+        self.write_settings(original)
+        code, _, err, _ = self.on()
+        self.assertEqual(code, 0, err)
+        allow = self.allow()
+        for r in self.rules:
+            self.assertEqual(allow.count(r), 1, r)
+        self.assertEqual(self.grant()["rules_added"], self.rules[1:])  # not the one that was already there
+        self.assertEqual(self.read_settings()["model"], "opus")
+        self.assertEqual(self.run_main("off")[0], 0)
+        self.assertEqual(self.read_settings(), original)
+        self.assertFalse(self.grant_file.exists())
+        # `--merge` alone adds no rule and leaves the file as it is
+        before = self.settings.read_bytes()
+        code, _, err, _ = self.run_main("on", "--for", "1h", "--budget", "5", "--merge")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.grant()["rules_added"], [])
+        self.assertEqual(self.settings.read_bytes(), before)
+        self.assertEqual(self.run_main("off")[0], 0)
+        self.assertEqual(self.settings.read_bytes(), before)
+
+    def test_failed_settings_write_keeps_user_rules(self):
+        self.write_settings({"permissions": {"allow": ["Bash(ls:*)"]}})
+        before = self.settings.read_bytes()
+        seen = []
+        with self.failing_settings_replace(seen):
+            code, _, _, _ = self.on()
+        self.assertNotEqual(code, 0)
+        self.assertEqual(seen, [self.rules])  # the grant listed every rule before the write was tried
+        self.assertEqual(self.settings.read_bytes(), before)
+        self.assertEqual(self.allow(), ["Bash(ls:*)"])
+        self.assertIsNone(flowy_away.active_grant())
+        self.assertFalse(flowy_away.check("approve-plans")[0])
+        self.assertEqual(list(self.settings.parent.glob("*tmp*")) + list(self.settings.parent.glob(".settings*")), [])
+
+    def test_status_sweeps_expired_grant(self):
+        self.write_settings({"permissions": {"allow": ["Bash(ls:*)", *self.rules[:2]]}})
+        self.expired_grant(self.rules[:2])
+        code, out, _, _ = self.run_main("status")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.allow(), ["Bash(ls:*)"])
+        self.assertFalse(self.grant_file.exists())
+        self.assertIn("off", out)
+
+    def test_on_sweeps_expired_grant_first(self):
+        self.write_settings({"permissions": {"allow": ["Bash(ls:*)", *self.rules]}})
+        self.expired_grant(self.rules)
+        code, _, err, _ = self.on()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.grant()["rules_added"], self.rules)
+        self.assertEqual(self.allow(), ["Bash(ls:*)", *self.rules])
+        self.assertEqual(self.run_main("off")[0], 0)
+        self.assertEqual(self.allow(), ["Bash(ls:*)"])
+        self.assertFalse(self.grant_file.exists())
+
+    def test_off_write_failure_expires_grant(self):
+        self.write_settings({"permissions": {"allow": ["Bash(ls:*)"]}})
+        self.assertEqual(self.on()[0], 0)
+        added = self.grant()["rules_added"]
+        self.assertEqual(added, self.rules)
+        with self.failing_settings_replace():
+            code, _, err, _ = self.run_main("off")
+        self.assertNotEqual(code, 0)
+        self.assertTrue(err.strip())
+        self.assertTrue(self.grant_file.exists())
+        g = self.grant()
+        self.assertEqual(g["rules_added"], added)
+        self.assertLessEqual(parse(g["expires"]), dt.datetime.now(dt.timezone.utc))
+        self.assertFalse(flowy_away.check("approve-plans")[0])
+        for r in self.rules:
+            self.assertIn(r, self.allow())
+        flowy_away.sweep()
+        self.assertEqual(self.allow(), ["Bash(ls:*)"])
+        self.assertFalse(self.grant_file.exists())
+
+    def test_settings_changed_before_replace_retries(self):
+        self.write_settings({"permissions": {"allow": ["Bash(ls:*)"]}})
+        real_save = flowy_away.save_grant
+        injected = []
+
+        def save(g):
+            if g.get("rules_added") and not injected:  # after the first read of the settings, before the replace
+                injected.append(1)
+                st = self.read_settings()
+                st["other"] = "kept"
+                st["permissions"]["allow"].append(self.rules[0])
+                self.write_settings(st)
+            return real_save(g)
+
+        with mock.patch.object(flowy_away, "save_grant", side_effect=save):
+            code, _, err, _ = self.on()
+        self.assertEqual(code, 0, err)
+        self.assertTrue(injected)
+        st = self.read_settings()
+        self.assertEqual(st["other"], "kept")
+        for r in self.rules:
+            self.assertEqual(st["permissions"]["allow"].count(r), 1, r)
+        self.assertEqual(self.grant()["rules_added"], self.rules[1:])
+        self.assertEqual(self.run_main("off")[0], 0)
+        self.assertEqual(self.read_settings(), {"other": "kept", "permissions": {"allow": ["Bash(ls:*)", self.rules[0]]}})
 
 
 class AwayCliTest(unittest.TestCase):

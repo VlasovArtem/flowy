@@ -215,6 +215,33 @@ class StateBase(unittest.TestCase):
 
 
 class StateTest(StateBase):
+    def test_expired_grant_swept_at_entry(self):
+        self.init()
+        home = self.dir / "home"
+        (home / ".config" / "flowy").mkdir(parents=True)
+        (home / ".claude").mkdir()
+        rule = "Bash(~/git/flowy/bin/flowy away approve:*)"
+        grant = home / ".config" / "flowy" / "away.json"
+        settings = home / ".claude" / "settings.json"
+        g = {"id": "old", "created": "2020-01-01T00:00:00Z", "expires": "2020-01-02T00:00:00Z", "workspace": "/w",
+             "scopes": ["approve-plans"], "budget_usd": 5, "cost_baseline": 0, "leader": None, "rules_added": [rule],
+             "approvals": []}
+        grant.write_text(json.dumps(g))
+        settings.write_text(json.dumps({"permissions": {"allow": ["Bash(ls:*)", rule]}}))
+        r = self.st("show", env={"HOME": str(home)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(grant.exists())
+        self.assertEqual(json.loads(settings.read_text())["permissions"]["allow"], ["Bash(ls:*)"])
+        # settings that are not JSON: the command still works, one warning, the grant stays for a later sweep
+        grant.write_text(json.dumps(g))
+        settings.write_text("{not json")
+        r = self.st("show", env={"HOME": str(home)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(r.stderr.strip())
+        self.assertEqual(len(r.stderr.strip().splitlines()), 1, r.stderr)
+        self.assertTrue(grant.exists())
+        self.assertEqual(settings.read_text(), "{not json")
+
     def test_task_sets_fields_and_md(self):
         self.init(MD)
         r = self.st("task", "1", "stage=pr-review", "pr=5", "note=x", "branch=b")
@@ -1018,7 +1045,8 @@ class ApprovalGuardTest(StateBase):
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                 self.assertRegex(r.stderr, reason)
                 self.assertEqual(self.raw_state(), before)
-                self.assertEqual(self.grant_bytes(), grant_before)
+                # flowy-state sweeps an expired grant at entry: the file is gone, the approval still refused
+                self.assertEqual(self.grant_bytes(), None if name == "expired" else grant_before)
         with self.subTest("the grant ends at the write"):
             self.reset()
             self.ready()

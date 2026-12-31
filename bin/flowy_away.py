@@ -194,6 +194,14 @@ def check(scope, workspace_dir=None, now=None):
     return True, "ok"
 
 
+def settings_path() -> pathlib.Path:
+    return pathlib.Path.home() / ".claude" / "settings.json"
+
+
+def flowy_home() -> pathlib.Path:
+    return pathlib.Path(os.path.dirname(os.path.abspath(__file__))).parent
+
+
 def rules_for(g) -> list:
     return []
 
