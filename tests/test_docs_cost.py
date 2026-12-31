@@ -1,7 +1,9 @@
 """Doc checks for cost tracking of Codex and agy sessions (feature 73, AC-14)."""
+import subprocess
+import sys
 import unittest
 
-from tests.helpers import ROOT
+from tests.helpers import BIN, ROOT
 
 README = ROOT / "README.md"
 DOCS = ROOT / "docs"
@@ -38,6 +40,14 @@ class CostDocsTest(unittest.TestCase):
                 self.assertIn(reader, done)
                 self.assertNotIn(f"{reader} session", still_open)
         self.assertIn("120 s", section(adr, "Decision"))
+
+    def test_docs_mention_explain(self):
+        readme = [l for l in README.read_text().splitlines() if "flowy-cost.py" in l and "explain" in l]
+        self.assertTrue(readme, "README: no flowy-cost.py line names explain")
+        config = section((DOCS / "config.md").read_text(), "Cost (`cost.md`)")
+        self.assertRegex(config, r"flowy-cost\.py explain")
+        usage = subprocess.run([sys.executable, str(BIN / "flowy-cost.py")], capture_output=True, text=True).stderr
+        self.assertRegex(usage, r"flowy-cost\.py.*explain <")
 
     def test_skill_prints_phase_binds(self):
         skill = (ROOT / "skills" / "flowy-feature" / "SKILL.md").read_text()
