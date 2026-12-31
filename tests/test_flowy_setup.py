@@ -398,7 +398,7 @@ class FlowySetupTest(unittest.TestCase):
         _, out = self._doctor_cookbooks({})
         self.assertFalse([l for l in out.splitlines() if l.startswith(("ok   cookbook", "FAIL cookbook"))])
 
-    def _doctor_workspace(self, commands_yaml, ws_extra="", global_yaml=None):
+    def _doctor_workspace(self, commands_yaml, ws_extra="", global_yaml=None, local_yaml=None, ws_repo=None):
         """Run doctor against one workspace whose repo is a git repo with a committed scripts/build.sh."""
         import contextlib, io, os, pathlib, subprocess, tempfile, types
         from unittest.mock import patch
@@ -415,7 +415,10 @@ class FlowySetupTest(unittest.TestCase):
                             "commit", "-q", "-m", "i"], check=True)
             ws = home / "workspaces" / "w"
             ws.mkdir(parents=True)
-            (ws / "flowy.yaml").write_text(f"repo: {repo}\ncommands:\n{commands_yaml}{ws_extra}")
+            yaml_repo = repo if ws_repo is None else ws_repo.format(tmp=home, repo=repo)
+            (ws / "flowy.yaml").write_text(f"repo: {yaml_repo}\ncommands:\n{commands_yaml}{ws_extra}")
+            if local_yaml is not None:
+                (ws / "flowy.local.yaml").write_text(local_yaml.format(tmp=home, repo=repo))
             xdg = home / "xdg"  # the developer's real global file never reaches the doctor
             if global_yaml is not None:
                 (xdg / "flowy").mkdir(parents=True)
@@ -436,6 +439,20 @@ class FlowySetupTest(unittest.TestCase):
             ):
                 rc = m.cmd_doctor(types.SimpleNamespace(yes=True))
             return rc, buf.getvalue().splitlines()
+
+    def test_bad_local_file_fails_doctor(self):
+        commands = "  build: scripts/build.sh\n"
+        rc, out = self._doctor_workspace(commands, local_yaml="repo: {repo}\nother: 1\n")
+        fails = [l for l in out if l.startswith("FAIL [w] ")]
+        self.assertEqual(1, len([l for l in fails if "flowy.local.yaml" in l]), out)
+        self.assertNotEqual(rc, 0)
+        rc, out = self._doctor_workspace(commands, local_yaml="repo: {tmp}/missing\n")
+        self.assertNotEqual(rc, 0)
+        self.assertTrue([l for l in out if l.startswith("FAIL [w] repo ") and l.split("repo ", 1)[1].startswith("/")
+                         and l.split("repo ", 1)[1].split()[0].endswith("/missing")], out)
+        rc, out = self._doctor_workspace(commands, local_yaml="repo: {repo}\n", ws_repo="{tmp}/missing")
+        self.assertTrue([l for l in out if l.startswith("ok   [w] repo ") and l.split("repo ", 1)[1].endswith("/svc")], out)
+        self.assertIn("ok   [w] workspace commands: 1 checked", out)
 
     # AC-5
     def test_doctor_workspace_commands(self):

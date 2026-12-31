@@ -160,6 +160,14 @@ def declared_repo(ypath):
     return ("repo" in data, data.get("repo"))
 
 
+LOCAL_FILE = "flowy.local.yaml"
+
+
+def workspace_repo(ws, root=None, home=None):
+    """The one lookup of a workspace repo (ADR 0071, 0076). Stub: not implemented yet."""
+    return None
+
+
 def _scan(root=None):
     """(good, problems, entries): name -> entry path; lookup key -> message; [(entry path, real dir, name|None, message|None)].
 
