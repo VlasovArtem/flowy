@@ -141,6 +141,7 @@ review:
     auto_exit: 3s                   # TUI auto-exit delay when running in a TTY
     no_tui: false                   # true to always pass --no-tui
     args: []                        # extra CLI flags passed to revmux (e.g. ["--stagger-delay=5s"])
+    fallback_model: auto            # auto | none | <executor>/<model>[:<effort>]; reruns the lenses of a missing non-Claude reviewer (never codex)
   trusted_authors: []               # optional; accounts whose PR comments the fixer may act on besides the PR owner:
                                     # [{login: alice, id: 12345}, {login: ci-bot, id: 678}] (see Trusted authors)
 trust:                              # optional; checked by `flowy doctor`

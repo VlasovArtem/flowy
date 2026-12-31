@@ -352,6 +352,7 @@ class FlowyReviewRunTest(unittest.TestCase):
                 self.assertTrue(pathlib.Path(summary["findings_json"]).is_file(), summary)
 
     def test_degraded_codex_round_is_not_ok(self):
+        self.use_workspace("review:\n  engine: revmux\n  revmux:\n    fallback_model: none\n")
         r, summary = self.run_real(
             "--notify", "sess:pane", STUB_RC="1", STUB_REPORT=REPORT, STUB_FINDINGS=ONE_FINDING,
             STUB_MANIFEST=json.dumps(DEGRADED_CODEX_MANIFEST), STUB_EVENTS=CODEX_EVENTS)
