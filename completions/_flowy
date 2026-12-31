@@ -40,6 +40,7 @@ _flowy_main() {
     'features:list active features in this workspace'
     'tick:advance the tasks of a feature that have an active flow'
     'coordinate:run the coordinator loop of a feature'
+    'away:start, show or end the time-limited away grant'
     'runtime:agterm or harness'
     'report:findings per stage and lens across features'
     'doc-review:how the developer reviews a plan or ADR'
@@ -98,6 +99,26 @@ _flowy_main() {
         '1:active feature:_flowy_features' ;;
     coordinate)
       _arguments '1:active feature:_flowy_features' ;;
+    away)
+      if (( CURRENT == 3 )); then
+        local -a away_subs=(
+          'on:start a grant (needs a terminal)'
+          'off:end the grant'
+          'status:show the grant'
+          'check:exit 0 when the scope is granted'
+        )
+        _describe 'away command' away_subs
+      elif [[ $words[3] == on ]]; then
+        words=("${(@)words[3,-1]}")
+        CURRENT=$((CURRENT - 2))
+        _arguments '--for[duration, at most 72h]:duration:(4h 8h 24h)' \
+          '--budget[USD the run may spend]:USD:' \
+          '--approve-plans[let a second model approve plans]' \
+          '--merge[no effect yet]' \
+          '--leader[session id of the leader session]:session id:'
+      elif [[ $words[3] == check && CURRENT == 4 ]]; then
+        _values 'scope' approve-plans merge
+      fi ;;
     upgrade-notes)
       _arguments '--from[start version (exclusive)]:version:' '--to[end version (inclusive)]:version:' ;;
     report)
