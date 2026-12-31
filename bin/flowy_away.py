@@ -20,6 +20,7 @@ import uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import flowy_config  # noqa: E402
 import flowy_cost_readers  # noqa: E402
+import flowy_statefile  # noqa: E402
 
 FIELDS = ("id", "created", "expires", "workspace", "scopes", "budget_usd", "cost_baseline", "leader",
           "rules_added", "approvals")
@@ -429,7 +430,7 @@ def _approval_lines(g):
             elif item.get("plan_sha"):
                 changed = flowy_approval.plan_sha(folder) != item["plan_sha"]
             else:
-                st = json.loads((folder / "state.json").read_text(encoding="utf-8"))
+                st = flowy_statefile.load(folder)
                 changed = flowy_approval.plan_changed(folder, st)
         except Exception:
             pass

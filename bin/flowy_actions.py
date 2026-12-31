@@ -6,6 +6,7 @@ import contextlib, fcntl, functools, json, math, os, pathlib, re, shlex, signal,
 
 import flowy_events
 import flowy_flow
+import flowy_statefile  # noqa: E402
 
 MAX_RESULT = 16384
 
@@ -53,7 +54,7 @@ def state_lock(fdir):
 
 def read_task(fdir, n):
     try:
-        return json.loads((fdir / "state.json").read_text())["tasks"].get(n)
+        return flowy_statefile.load(fdir)["tasks"].get(n)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ActionError(f"cannot read state.json of {fdir}: {exc}") from None
 

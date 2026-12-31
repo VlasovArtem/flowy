@@ -46,6 +46,7 @@ import flowy_config  # noqa: E402
 import flowy_route  # noqa: E402
 import flowy_wscmds  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
+import flowy_statefile  # noqa: E402
 
 AC = re.compile(r"\bAC-\d+\b")
 MAX_TESTS_PER_AC = 2
@@ -485,7 +486,7 @@ def backtest(features_dir, root):
     plans = 0
     for feat in sorted(p for p in features_dir.iterdir() if p.is_dir()):
         try:
-            state = json.loads((feat / "state.json").read_text())
+            state = flowy_statefile.load(feat)
         except (OSError, ValueError):
             state = {}
         tasks = state.get("tasks") if isinstance(state, dict) else None
@@ -577,7 +578,7 @@ def main():
         fail("1_plan.md: the 'Depends on' column has a cycle")
 
     state_p = feat / "state.json"
-    feat_state = json.loads(state_p.read_text()) if state_p.is_file() else {}
+    feat_state = flowy_statefile.load(feat) if state_p.is_file() else {}
     task_states = feat_state.get("tasks", {})
     feat_branch = feat_state.get("branch")
 

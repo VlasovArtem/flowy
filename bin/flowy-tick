@@ -51,6 +51,7 @@ from flowy_actions import ActionError, read_task_session, restart_view, tree_ses
 from flowy_events import one_line  # noqa: E402
 from flowy_config import ConfigError, feature_workspace  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
+import flowy_statefile  # noqa: E402
 
 CHILDREN = []  # the runners this process started
 MAX_LAUNCHES = 3  # runners started for an action that none of them claimed
@@ -122,7 +123,7 @@ def find_feature(name):
 
 
 def read_state(fdir):
-    return json.loads((fdir / "state.json").read_text(encoding="utf-8"))
+    return flowy_statefile.load(fdir)
 
 
 def state(fdir, *args, env=None):

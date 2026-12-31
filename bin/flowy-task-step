@@ -109,6 +109,7 @@ from flowy_github import GitHubError, run_gh  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
 from flowy_config import feature_workspace  # noqa: E402
 import flowy_config  # noqa: E402
+import flowy_statefile  # noqa: E402
 
 
 def die(msg, code=2):
@@ -135,7 +136,7 @@ def parse_frontmatter(plan_path):
 
 def read_state(feature_dir):
     try:
-        return json.loads((feature_dir / "state.json").read_text())
+        return flowy_statefile.load(feature_dir)
     except (OSError, ValueError):
         return {}
 

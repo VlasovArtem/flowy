@@ -45,6 +45,7 @@ if str(BIN) not in sys.path:  # `python -I flowy_commands.py ...` (the backgroun
 import flowy_events  # noqa: E402
 import flowy_inbox  # noqa: E402
 import flowy_store  # noqa: E402
+import flowy_statefile  # noqa: E402
 
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")  # the names flowy-exec accepts for a task and an action
 EXEC = BIN / "flowy-exec"
@@ -130,7 +131,7 @@ def prepare_agent(fdir, n, action_id):
     runs its own argv; an agent kind gets its brief written and its launch line built (headless; a terminal session is
     task 8). Raises when the action is not open or the spec cannot be built."""
     fdir = pathlib.Path(fdir)
-    state = json.loads((fdir / "state.json").read_text(encoding="utf-8"))
+    state = flowy_statefile.load(fdir)
     flow = state["tasks"][n]["flow"]
     entry = next(a for a in flow["open"] if a["id"] == action_id)
     import flowy_tick_spec  # heavy: only inside the wrapper
@@ -421,7 +422,7 @@ def poll(fdir, n, pr, gh, now=None):
     only read."""
     fdir = pathlib.Path(fdir)
     try:
-        state = json.loads((fdir / "state.json").read_text(encoding="utf-8"))
+        state = flowy_statefile.load(fdir)
         task = state["tasks"][str(n)]
         attempt = task.get("attempt", 0)
         repo = state.get("repo")
@@ -476,7 +477,7 @@ def feature_pr(fdir, run=None):
     import flowy_feature_pr_state
     fdir = pathlib.Path(fdir)
     try:
-        state = json.loads((fdir / "state.json").read_text(encoding="utf-8"))
+        state = flowy_statefile.load(fdir)
         wanted = flowy_feature_pr_state.needs_run(state)
     except (OSError, ValueError, AttributeError, TypeError):
         raise PollError("state.json cannot be read") from None

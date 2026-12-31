@@ -1770,5 +1770,31 @@ class DecisionLogTest(StateBase):
         self.assertTrue((self.dir / "answers.jsonl").is_dir())
 
 
+class WorkspaceRepoTest(StateBase):
+    """A reader of a feature in a registered workspace gets the repo of the workspace, not the one in state.json."""
+
+    def test_show_uses_workspace_repo(self):
+        fdir, env, _ = self._setup_workspace("myws", "feat")
+        ws = fdir.parent.parent
+        a, b = self.dir / "a", self.dir / "b"
+        a.mkdir()
+        b.mkdir()
+        (ws / "flowy.yaml").write_text(f"name: myws\nrepo: {a}\n")
+        (ws / "flowy.local.yaml").write_text(f"repo: {b}\n")
+        (fdir / "state.md").write_text(MD)
+        r = self._run_raw("myws", "feat", "init", "--title", "Demo", env=env, cwd=str(self.dir))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        st = read_state(fdir)
+        st["repo"] = "/old/x"
+        write_state(fdir, st)
+        r = self._run_raw("myws", "feat", "show", env=env, cwd=str(self.dir))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["repo"], str(b.resolve()))
+        (ws / "flowy.local.yaml").unlink()
+        r = self._run_raw("myws", "feat", "show", env=env, cwd=str(self.dir))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["repo"], str(a.resolve()))
+
+
 if __name__ == "__main__":
     unittest.main()

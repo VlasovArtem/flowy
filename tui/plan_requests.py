@@ -4,8 +4,14 @@ from __future__ import annotations
 import json
 import pathlib
 import re
+import sys
 
-import agterm
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+if str(ROOT / "bin") not in sys.path:
+    sys.path.insert(0, str(ROOT / "bin"))
+
+import flowy_statefile  # noqa: E402
+import agterm  # noqa: E402
 
 ENDED = ("released", "closed")
 
@@ -19,7 +25,7 @@ def ended(st: dict) -> str:
 def ended_now(st: dict) -> str:
     """The warning for the stage state.json has now; st's own stage when it cannot be read."""
     try:
-        stage = json.loads((pathlib.Path(st["_dir"]) / "state.json").read_text(encoding="utf-8")).get("stage")
+        stage = flowy_statefile.load(pathlib.Path(st["_dir"])).get("stage")
     except (OSError, ValueError, AttributeError):
         return ended(st)
     return f"feature is {stage}: its plan cannot change" if stage in ENDED else ""

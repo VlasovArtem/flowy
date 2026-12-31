@@ -20,6 +20,7 @@ import agterm
 import board_links
 import flowy_task_view as tv
 from flowy_launch import script_argv
+import flowy_statefile  # noqa: E402
 import headless
 from board_links import esc
 from board_model import DEFAULT_STALE_AFTER, LABEL, TIMELINE, format_time, task_cost, task_graph, task_is_stale, timeline
@@ -93,7 +94,7 @@ def shared_folder_conflict(st: dict, n: str, worktree: bool) -> str | None:
     request is recorded. Blocks: call from a thread worker."""
     unknown = "cannot verify running coordinators"
     try:
-        state = json.loads((st["_dir"] / "state.json").read_text(encoding="utf-8"))
+        state = flowy_statefile.load(st["_dir"])
     except (OSError, ValueError):
         return f"{unknown}: state.json unreadable"
     starting = {str(p.get("task")) for r in state.get("requests") or []

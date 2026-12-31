@@ -1,8 +1,10 @@
 """The durable state of a coordinator feature (<F>/state.json), docs/coordinator.md section 1.
 
 Only the coordinator saves. A save is: write state.json.tmp, fsync it, rename over state.json, fsync the folder.
-A reader sees the old state or the new one, never half of one. Standard library only."""
+Reads go through flowy_statefile. A reader sees the old state or the new one, never half of one. Standard library only."""
 import json, os, pathlib
+
+import flowy_statefile
 
 
 class StoreError(Exception):
@@ -55,15 +57,13 @@ def load(folder):
     """The committed state of the feature folder, or None when there is none yet.
 
     A leftover state.json.tmp is a save that stopped before its rename: it is ignored (the next save overwrites it)."""
-    path = pathlib.Path(folder) / "state.json"
+    path = flowy_statefile.state_path(folder)
     try:
-        text = path.read_text(encoding="utf-8")
+        state = flowy_statefile.load(folder)
     except FileNotFoundError:
         return None
     except (OSError, UnicodeDecodeError) as exc:
         raise StoreError(f"cannot read {path}: {exc}") from None
-    try:
-        state = json.loads(text)
     except ValueError as exc:
         raise StoreError(f"{path} is not valid JSON: {exc}") from None
     if not isinstance(state, dict):

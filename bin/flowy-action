@@ -29,6 +29,7 @@ from flowy_actions import (ActionError, action_dir, action_folders, boot_id, cla
                            session_name, session_new, SessionRefused, sessions, task_session, signal_group, start_time, state_lock,
                            write_atomic, write_session)
 from flowy_launch import script_argv  # noqa: E402
+import flowy_statefile  # noqa: E402
 
 ADAPTERS = BIN.parent / "adapters" / "agents"
 COMMON_KEYS = {"cwd", "grace", "role", "name", "agterm", "kind", "attempt", "source"}
@@ -958,7 +959,7 @@ def repair(fdir, n, folder):
 
 def recover(fdir, only=None):
     try:
-        tasks = json.loads((fdir / "state.json").read_text())["tasks"]
+        tasks = flowy_statefile.load(fdir)["tasks"]
         numbers = list(tasks) if only is None else [only]
         if only is not None and only not in tasks:
             raise ActionError(f"task {only} is not registered")

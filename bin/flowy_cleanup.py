@@ -25,6 +25,7 @@ from dataclasses import asdict, dataclass, field
 from flowy_github import GITHUB_COM, TokenError, _clean_git_env, _remote_host, token_env
 import flowy_config
 from flowy_config import ConfigError, feature_workspace
+import flowy_statefile  # noqa: E402
 
 DISPOSABLE = ("__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache", ".mypy_cache", "node_modules", ".venv",
               "build", "dist", "target")
@@ -1173,7 +1174,7 @@ def open_log(fdir, secrets=(), auto=False):
 
 def _task_record(fdir, n):
     try:
-        task = json.loads((fdir / "state.json").read_text())["tasks"][n]
+        task = flowy_statefile.load(fdir)["tasks"][n]
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise Failed(f"cannot read the task in state.json: {e}")
     return task

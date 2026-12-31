@@ -18,6 +18,7 @@ if str(ROOT / "bin") not in sys.path:
 import agterm  # noqa: E402
 import answers  # noqa: E402
 import flowy_config  # noqa: E402
+import flowy_statefile  # noqa: E402
 import flowy_waiters  # noqa: E402
 POLLED_ID_RE = re.compile(r"tq-[0-9]+-[0-9]+")  # as in bin/flowy-state
 
@@ -117,7 +118,7 @@ def load_features(ws_dir: pathlib.Path | None = None) -> list[dict]:
         sj, sm = d / "state.json", d / "state.md"
         if sj.exists():
             try:
-                st = json.loads(sj.read_text())
+                st = flowy_statefile.load(d)
             except ValueError:
                 st = {"feature": d.name, "stage": "?", "tasks": {}, "needs": [], "note": "state.json unreadable"}
         elif sm.exists():  # older feature without state.json: show its phase line only
