@@ -1,0 +1,256 @@
+"""flowy away: the grant file, its checks, the budget and the CLI (task 1 of 872; ADR 0073)."""
+import contextlib
+import datetime as dt
+import io
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from tests.helpers import BIN, register_workspace
+
+if str(BIN) not in sys.path:
+    sys.path.insert(0, str(BIN))
+import flowy_away  # noqa: E402
+
+FIELDS = ("id", "created", "expires", "workspace", "scopes", "budget_usd", "cost_baseline", "leader",
+          "rules_added", "approvals")
+
+
+def parse(s):
+    return dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def snapshot(ws, rel, usd, text=None):
+    p = pathlib.Path(ws) / "features" / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if text is None:
+        text = json.dumps({"step": "implement", "session_id": p.stem, "models": {"m": {"usd": usd}}})
+    p.write_text(text)
+
+
+class AwayGrantTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = pathlib.Path(tmp.name).resolve()
+        self.home = base / "home"
+        self.home.mkdir()
+        self.ws = base / "ws"
+        (self.ws / "features").mkdir(parents=True)
+        self.other = base / "other"
+        self.other.mkdir()
+        name = register_workspace(self, self.ws)
+        patcher = mock.patch.dict(os.environ, {"HOME": str(self.home), "PATH": os.environ["PATH"],
+                                               "FLOWY_CONFIG_WS": name}, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.grant_file = self.home / ".config" / "flowy" / "away.json"
+
+    def run_main(self, *argv, tty=True, answer="yes"):
+        """flowy_away.main(argv) in process; returns (code, stdout, stderr, the input mock)."""
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("sys.stdin.isatty", return_value=tty), \
+                mock.patch("builtins.input", side_effect=answer if isinstance(answer, BaseException) else [answer]) as inp, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = flowy_away.main(list(argv))
+            except SystemExit as e:  # argparse's own exit
+                code = e.code if isinstance(e.code, int) else 1
+        return code, out.getvalue(), err.getvalue(), inp
+
+    def on(self, *extra, **kw):
+        return self.run_main("on", "--for", "72h", "--budget", "5", "--approve-plans", *extra, **kw)
+
+    def grant(self):
+        return json.loads(self.grant_file.read_text())
+
+    def test_on_refuses_missing_or_invalid_limits(self):
+        good = ["--for", "1h", "--budget", "1", "--approve-plans"]
+        cases = [["on", "--budget", "1", "--approve-plans"], ["on", "--for", "1h", "--approve-plans"],
+                 ["on", "--for", "1h", "--budget", "1"]]
+        for bad in ("0h", "-1h", "abc", "73h", "4d"):
+            cases.append(["on", "--for", bad, "--budget", "1", "--approve-plans"])
+        for bad in ("0", "-5", "abc", "nan", "inf"):
+            cases.append(["on", "--for", "1h", "--budget", bad, "--approve-plans"])
+        for argv in cases:
+            with self.subTest(argv=argv):
+                code, _, _, inp = self.run_main(*argv)
+                self.assertNotEqual(code, 0)
+                self.assertFalse(self.grant_file.exists())
+                inp.assert_not_called()
+        # control: the same limits, valid, start a grant
+        code, _, err, _ = self.run_main("on", *good)
+        self.assertEqual(code, 0, err)
+        self.assertTrue(self.grant_file.exists())
+
+    def test_on_off_and_second_on(self):
+        code, _, err, _ = self.on("--leader", "s1")
+        self.assertEqual(code, 0, err)
+        g = self.grant()
+        for f in FIELDS:
+            self.assertIn(f, g)
+        self.assertEqual(parse(g["expires"]) - parse(g["created"]), dt.timedelta(hours=72))
+        self.assertEqual(g["leader"], "s1")
+        self.assertEqual(g["scopes"], ["approve-plans"])
+        self.assertEqual(g["budget_usd"], 5)
+        self.assertEqual(g["workspace"], os.path.realpath(self.ws))
+        self.assertEqual(g["rules_added"], [])
+        self.assertEqual(g["approvals"], [])
+        before = self.grant_file.read_bytes()
+        code, _, err, _ = self.on()
+        self.assertNotEqual(code, 0)
+        self.assertIn("off", err)
+        self.assertEqual(self.grant_file.read_bytes(), before)
+        self.assertEqual(self.run_main("off")[0], 0)
+        self.assertFalse(self.grant_file.exists())
+        self.assertEqual(self.run_main("off")[0], 0)
+        # an unreadable grant file: `on` keeps it, `off` removes it and warns
+        self.grant_file.write_text("{not json")
+        code, _, _, _ = self.on()
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.grant_file.read_text(), "{not json")
+        code, out, err, _ = self.run_main("off")
+        self.assertEqual(code, 0)
+        self.assertFalse(self.grant_file.exists())
+        self.assertIn("settings.json", out + err)
+
+    def test_status_and_merge_note(self):
+        code, out, _, _ = self.run_main("status")
+        self.assertEqual(code, 0)
+        self.assertIn("off", out)
+        code, out, err, _ = self.run_main("on", "--for", "2h", "--budget", "5", "--merge")
+        self.assertEqual(code, 0, err)
+        self.assertIn("#873", out)
+        snapshot(self.ws, "a/cost/s1.json", 1.5)
+        code, out, _, _ = self.run_main("status")
+        self.assertEqual(code, 0)
+        self.assertIn("merge", out)
+        self.assertIn("#873", out)
+        self.assertIn("1.5", out)
+        self.assertIn("3.5", out)
+        self.assertIn(self.grant()["expires"][:16], out)
+
+    def test_check_scope_time_and_workspace(self):
+        self.assertEqual(self.on()[0], 0)
+        g = self.grant()
+        exp = parse(g["expires"])
+        now = exp - dt.timedelta(hours=1)
+        ok, why = flowy_away.check("approve-plans", now=now)
+        self.assertTrue(ok, why)
+        link = self.other / "link"
+        link.symlink_to(self.ws)
+        for ws in (str(self.ws), str(link)):
+            self.assertTrue(flowy_away.check("approve-plans", workspace_dir=ws, now=now)[0], ws)
+        table = [("merge", None, now), ("approve-plans", None, exp), ("approve-plans", None, exp + dt.timedelta(seconds=1)),
+                 ("approve-plans", str(self.other), now)]
+        for scope, ws, at in table:
+            with self.subTest(scope=scope, ws=ws, at=at):
+                ok, why = flowy_away.check(scope, workspace_dir=ws, now=at)
+                self.assertFalse(ok)
+                self.assertTrue(why)
+        self.assertEqual(self.run_main("check", "approve-plans")[0], 0)
+        self.assertNotEqual(self.run_main("check", "merge")[0], 0)
+        self.run_main("off")
+        ok, why = flowy_away.check("approve-plans", now=now)
+        self.assertFalse(ok)
+        self.assertTrue(why)
+        self.assertNotEqual(self.run_main("check", "approve-plans")[0], 0)
+
+    def test_budget_counts_cost_since_on(self):
+        snapshot(self.ws, "a/cost/s1.json", 1.0)
+        snapshot(self.ws, "a/tasks/1/cost/s2.json", 0.5)
+        snapshot(self.ws, "a/cost/bad.json", 0, text="{broken")
+        code, _, err, _ = self.run_main("on", "--for", "1h", "--budget", "2", "--approve-plans")
+        self.assertEqual(code, 0, err)
+        g = self.grant()
+        self.assertEqual(g["cost_baseline"], 1.5)
+        self.assertEqual(flowy_away.budget_spent(g), 0)
+        self.assertTrue(flowy_away.check("approve-plans")[0])
+        snapshot(self.ws, "a/cost/s3.json", 0.4)
+        self.assertEqual(flowy_away.budget_spent(g), 0.4)
+        snapshot(self.ws, "a/tasks/1/cost/s4.json", 1.5)
+        self.assertEqual(flowy_away.budget_spent(g), 1.9)
+        self.assertTrue(flowy_away.check("approve-plans")[0])
+        snapshot(self.ws, "a/cost/s5.json", 0.1)
+        self.assertEqual(flowy_away.budget_spent(g), 2.0)
+        ok, why = flowy_away.check("approve-plans")
+        self.assertFalse(ok)
+        self.assertTrue(why)
+        snapshot(self.ws, "a/cost/s6.json", 3)
+        self.assertFalse(flowy_away.check("approve-plans")[0])
+
+    def test_sweep_removes_only_an_expired_grant(self):
+        self.assertEqual(self.on()[0], 0)
+        g = self.grant()
+        exp = parse(g["expires"])
+        with mock.patch.object(flowy_away, "remove_rules", autospec=True) as rm:
+            flowy_away.sweep(now=exp - dt.timedelta(minutes=1))
+            self.assertTrue(self.grant_file.exists())
+            rm.assert_not_called()
+            flowy_away.sweep(now=exp + dt.timedelta(seconds=1))
+            rm.assert_called_once_with(g)
+            self.assertFalse(self.grant_file.exists())
+
+    def test_update_grant_never_revives_a_removed_grant(self):
+        self.assertEqual(self.on()[0], 0)
+
+        def add(g):
+            g = dict(g)
+            g["approvals"] = [{"feature": "f"}]
+            return g
+
+        fn = mock.Mock(side_effect=add)
+        got = flowy_away.update_grant(fn)
+        self.assertEqual(got["approvals"], [{"feature": "f"}])
+        self.assertEqual(self.grant()["approvals"], [{"feature": "f"}])
+        # expired: nothing is called or written
+        g = self.grant()
+        g["expires"] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)).isoformat()
+        self.grant_file.write_text(json.dumps(g))
+        before = self.grant_file.read_bytes()
+        fn2 = mock.Mock()
+        self.assertIsNone(flowy_away.update_grant(fn2))
+        fn2.assert_not_called()
+        self.assertEqual(self.grant_file.read_bytes(), before)
+        # gone: nothing is written
+        self.grant_file.unlink()
+        self.assertIsNone(flowy_away.update_grant(fn2))
+        fn2.assert_not_called()
+        self.assertFalse(self.grant_file.exists())
+
+    def test_on_needs_developer_terminal_and_yes(self):
+        cases = [("no terminal", {}, False, "yes")]
+        for var in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_SANDBOX", "CODEX_THREAD_ID", "FLOWY_TASK_DIR"):
+            cases.append((var, {var: "1"}, True, "yes"))
+        for typed in ("y", "YES", "", EOFError()):
+            cases.append((f"typed {typed!r}", {}, True, typed))
+        for label, env, tty, typed in cases:
+            with self.subTest(case=label), mock.patch.dict(os.environ, env):
+                code, _, _, _ = self.on(tty=tty, answer=typed)
+                self.assertNotEqual(code, 0)
+                self.assertFalse(self.grant_file.exists())
+        # control: a terminal and `yes` start the grant
+        code, _, err, inp = self.on(tty=True, answer="yes")
+        self.assertEqual(code, 0, err)
+        inp.assert_called_once()
+        self.assertTrue(self.grant_file.exists())
+
+
+class AwayCliTest(unittest.TestCase):
+    def test_on_without_terminal_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"HOME": tmp, "PATH": os.environ["PATH"]}
+            r = subprocess.run([str(BIN / "flowy"), "away", "on", "--for", "1h", "--budget", "1", "--approve-plans"],
+                               cwd=tmp, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("terminal", r.stderr)
+            self.assertFalse((pathlib.Path(tmp) / ".config" / "flowy" / "away.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
