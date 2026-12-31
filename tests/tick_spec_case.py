@@ -8,6 +8,7 @@ import importlib.util
 from unittest.mock import patch
 
 from tests.helpers import use_wsroot, write
+from tests.state_helper import write_state
 
 SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "ci", "signoff", "final")
 AGENT_KINDS = ("tests", "implement", "fix", "review", "verify", "decider", "pr-fix")
@@ -127,7 +128,7 @@ class SpecFixture:
         write(self.task, "0_plan.md", PLAN.format(level=level))
 
     def state(self, task):
-        write(self.fdir, "state.json", json.dumps({"feature": "feat", "tasks": {"1": task}}))
+        write_state(self.fdir, {"feature": "feat", "tasks": {"1": task}})
 
     def event(self, key, kind, data, action="a.0"):
         row = {"v": "1.1", "id": key, "feature": "feat", "task": "1", "attempt": 1, "type": kind,

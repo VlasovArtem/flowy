@@ -20,6 +20,7 @@ from unittest import mock
 from tests.helpers import BIN, write_exec
 from tests.test_flowy_action_session import AGTERMCTL_STUB
 from tests.test_flowy_exec import ACTION, EXEC, WAIT, X, ExecCase, launch, wait_for
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_actions  # noqa: E402
@@ -75,7 +76,7 @@ class SessionCase(ExecCase):
         state = {"feature": "feat", "tasks": {"1": {"attempt": 1, "stage": "implementation", "flow": {
             "attempt": 1, "step": "check", "open": entries if open_ else []}}}}
         self.fdir.mkdir(parents=True, exist_ok=True)
-        (self.fdir / "state.json").write_text(json.dumps(state))
+        write_state(self.fdir, state)
 
     def agterm(self, **extra):
         """The environment of a wrapper inside agterm, with the stub first on PATH."""
@@ -199,7 +200,7 @@ class NoSessionTest(SessionCase):
     def outside_input(self):
         other = self.root / "plain" / "feat"
         other.mkdir(parents=True)
-        (other / "state.json").write_text((self.fdir / "state.json").read_text())
+        write_state(other, read_state(self.fdir))
         path = self.root / "launch-plain.json"
         path.write_text(json.dumps(launch(self.say_agent())))
         r = subprocess.run([sys.executable, EXEC, "run", str(other), str(path)], env=self.outside(), text=True,
@@ -247,7 +248,7 @@ class LoopTest(SessionCase):
         runner = FakeRunner()
         ctx = flowy_commands.Context(self.fdir, runner=runner, log=lambda line: None,
                                      build=lambda *a: {"argv": ["true"], "cwd": str(self.fdir)})
-        state = json.loads((self.fdir / "state.json").read_text())
+        state = read_state(self.fdir)
         cmd = {"id": "c1", "type": "launch", "task": "1", "attempt": 1, "action": ACTION, "kind": "check",
                "timeout": 5}
         with mock.patch.dict(os.environ, self.agterm(STUB_NEW="fail"), clear=True):
@@ -263,7 +264,7 @@ class LoopTest(SessionCase):
         runner = FakeRunner()
         ctx = flowy_commands.Context(self.fdir, runner=runner, log=lambda line: None,
                                      build=lambda *a: {"argv": ["true"], "cwd": str(self.fdir)})
-        state = json.loads((self.fdir / "state.json").read_text())
+        state = read_state(self.fdir)
         cmds = [{"id": "c1", "type": "launch", "task": "1", "attempt": 1, "action": ACTION, "kind": "check",
                  "timeout": 5},
                 {"id": "c2", "type": "cleanup", "task": "1", "what": "session"}]

@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from tests.helpers import BIN, copy_tree
+from tests.state_helper import write_state
 
 PKG = "example.com/m/p"
 UNIT_ROW = "| 1 | AC-1 | p.TestA | unit | s | e |\n"
@@ -63,7 +64,7 @@ class RedStepTest(unittest.TestCase):
         self.git("add", "a.txt")
         self.git("commit", "-q", "-m", "init")
         self.state = json.dumps({"repo": str(self.repo), "tasks": {"1": {"stage": "implementation"}}})
-        (self.feature / "state.json").write_text(self.state)
+        write_state(self.feature, json.loads(self.state))
         self.plan(UNIT_ROW)
         self.config({"unit": {"run": "true", "json": self.cat("out.json")}})
 
@@ -99,7 +100,7 @@ class RedStepTest(unittest.TestCase):
     def snapshot(self):
         files = {str(p.relative_to(self.task)): p.read_text() for p in sorted((self.task / "validate" / "results").rglob("*"))
                  if p.is_file()}
-        return (self.git("rev-parse", "HEAD"), (self.feature / "state.json").read_text(), files)
+        return (self.git("rev-parse", "HEAD"), (self.feature / "state.json").read_text(), files)  # raw-state-ok
 
     # AC-8
     def test_no_json_command(self):

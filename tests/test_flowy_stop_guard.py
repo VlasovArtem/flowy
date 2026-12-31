@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from tests.helpers import BIN
+from tests.state_helper import write_state
 
 SCRIPT = BIN / "flowy-stop-guard.py"
 
@@ -53,7 +54,7 @@ class StopGuardTest(unittest.TestCase):
         self.feature.mkdir()
 
     def state(self, needs):
-        (self.feature / "state.json").write_text(json.dumps({"needs": needs}))
+        write_state(self.feature, {"needs": needs})
 
     def transcript(self, bind=True):
         lines = [{"type": "user", "message": {"content": "hi"}}]

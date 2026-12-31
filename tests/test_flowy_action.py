@@ -26,6 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from tests import test_flowy_flow_state as flow_state
 from tests.helpers import BIN, ROOT, write, write_exec
 from tests.test_flowy_events import BRANCH, REPO_NAME, EventCase
+from tests.state_helper import write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_actions  # noqa: E402
@@ -207,9 +208,7 @@ class ActionTest(EventCase):
         with state_lock(self.dir):
             st = self.state()
             change(st["tasks"])
-            tmp = self.dir / "state.json.test"
-            tmp.write_text(json.dumps(st))
-            os.replace(tmp, self.dir / "state.json")
+            write_state(self.dir, st)
 
     def adir(self, n, aid, fdir=None):
         return (fdir or self.dir) / "tasks" / n / ".run" / "actions" / aid

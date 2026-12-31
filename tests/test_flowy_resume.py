@@ -11,6 +11,7 @@ from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 from tests.helpers import copy_tree, ROOT, write_exec
+from tests.state_helper import write_state
 
 
 FAKE_AGENT = r"""#!/usr/bin/env python3
@@ -50,7 +51,7 @@ elif os.environ.get("FLOWY_TEST_PLAN_STATUS"):
         (feature / "tasks/1/0_plan.md").write_text("# Task\n")
         (feature / "state.md").write_text("Phase: approved\n\n## Next\nrun task 1\n")
         if os.environ.get("FLOWY_TEST_TWO_TASKS"):
-            (feature / "state.json").write_text(json.dumps(
+            (feature / "state.json").write_text(json.dumps(  # raw-state-ok
                 {"stage": "decomposition", "tasks": {"1": {"stage": "todo"}, "2": {"stage": "todo"}}}))
 if not probe and os.environ.get("FLOWY_TEST_EXIT"):
     sys.exit(int(os.environ["FLOWY_TEST_EXIT"]))
@@ -114,10 +115,10 @@ class ResumeBase(unittest.TestCase):
         self.config = self.workspace / "flowy.yaml"
         self.config.write_text(json.dumps({"repo": str(self.repo)}))
         (self.feature / "state.md").write_text("Phase: approved\n\n## Next\nrun task 1\n")
-        (self.feature / "state.json").write_text(json.dumps({
+        write_state(self.feature, {
             "stage": "in-progress",
             "tasks": {"1": {"stage": "ai-review", "branch": "feature/APP-42", "session": "old-session"}},
-        }))
+        })
         self.handoff = self.feature / ".run" / "resume-handoff.json"
         self.events = self.root / "events.jsonl"
         self.env = {**os.environ, "HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / ".config"),
@@ -171,10 +172,10 @@ class FlowyResumeTest(ResumeBase):
         feature = outside / "features" / "APP-42_example"
         feature.mkdir()
         (feature / "state.md").write_text("Phase: approved\n\n## Next\nrun task 1\n")
-        (feature / "state.json").write_text(json.dumps({
+        write_state(feature, {
             "stage": "in-progress",
             "tasks": {"1": {"stage": "ai-review", "branch": "feature/APP-42", "session": "old-session"}},
-        }))
+        })
         (self.engine / "workspaces" / "service.path").write_text(f"{outside}\n")
         other_repo = self.root / "other-service"
         other_repo.mkdir()
@@ -282,7 +283,7 @@ class FlowyResumeTest(ResumeBase):
         self.config.write_text(json.dumps({"repo": str(self.repo), "agents": {
             "orchestrator": {"provider": "codex", "model": "configured-planner"},
         }}))
-        (self.feature / "state.json").write_text('{"stage":"decomposition","tasks":{"1":{"stage":"todo"}}}')
+        (self.feature / "state.json").write_text('{"stage":"decomposition","tasks":{"1":{"stage":"todo"}}}')  # raw-state-ok
         (self.feature / "state.md").write_text("Phase: approved\n\n## Next\nfinish decomposing tasks\n")
         self.env["FLOWY_TEST_PLAN_STATUS"] = "draft"
         result = self.flowy("resume", self.feature.name, "--agent=codex_1")

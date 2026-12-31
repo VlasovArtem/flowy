@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 from tests.tick_world import World
+from tests.state_helper import read_state, write_state
 
 DROP, CLOSE = "drop dependency", "close task 2"
 RAISE92 = "raise the budget to $92"
@@ -440,7 +441,7 @@ class RequestTest(PassCase):
         (action,) = state["tasks"]["3"]["flow"]["open"]
         state["tasks"]["3"]["flow"]["retries"] = {action["kind"]: 1}  # the one relaunch of the step is used
         state["tasks"]["3"]["runner"] = "tick"  # flow-start records no runner; a tick task has one
-        (self.w.feature / "state.json").write_text(json.dumps(state))
+        write_state(self.w.feature, state)
         folder = self.w.feature / "tasks" / "3" / ".run" / "actions" / action["id"]
         folder.mkdir(parents=True)
         (folder / "claim.json").write_text(json.dumps({"task": "3", "attempt": 1, "action": action["id"]}))
@@ -507,9 +508,9 @@ class RequestTest(PassCase):
         self.w.behave(branch=["wait"])
         self.w.add_task(8)
         path = self.w.feature / "state.json"
-        data = json.loads(path.read_text())
+        data = read_state(self.w.feature)
         data["tasks"]["8"]["run"] = {"attempt": 1, "request": None}  # a claim that survived a crashed tick
-        path.write_text(json.dumps(data))
+        write_state(self.w.feature, data)
         rid = self.request("start-task", task=8, text=TEXT)
         r = self.w.refused("--task", "8")
         self.assertIn(f"task 8: request {rid} was closed: another start of the task is under way", r.stderr)

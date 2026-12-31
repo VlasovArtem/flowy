@@ -17,6 +17,7 @@ import unittest
 
 from tests import tick_case
 from tests.helpers import BIN
+from tests.state_helper import read_state
 
 TEXT = "do X first"
 
@@ -26,7 +27,7 @@ class RequestTest(tick_case.TickCase):
         return self.state("request", kind, json.dumps(payload)).stdout.strip()
 
     def request_status(self, rid):
-        state = json.loads((self.feature / "state.json").read_text())
+        state = read_state(self.feature)
         return next(r for r in state["requests"] if r["id"] == rid)["status"]
 
     def plan(self, n):
@@ -59,7 +60,7 @@ class RequestTest(tick_case.TickCase):
     # --- the need
 
     def needs(self):
-        return [n["id"] for n in json.loads((self.feature / "state.json").read_text())["needs"]]
+        return [n["id"] for n in read_state(self.feature)["needs"]]
 
     def test_start_request_closes_task_need(self):
         self.waits_then_stops()

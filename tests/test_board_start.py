@@ -12,6 +12,7 @@ from tests.helpers import write
 from tests.test_flowy_task_worktree import HAS_YQ
 from tests.test_board_screens import (agterm, board, notes, open_task, screen_name, screen_text, settle,
                                       state_result, workspaces)
+from tests.state_helper import read_state, write_state
 
 if board is not None:
     import headless
@@ -50,10 +51,10 @@ class StartTests(BoardCase):
             calls.append(args)
             if args[:2] == ("request", "start-task") and root is not None:
                 path = pathlib.Path(fdir) / "state.json"
-                state = json.loads(path.read_text(encoding="utf-8"))
+                state = read_state(pathlib.Path(fdir))
                 state.setdefault("requests", []).append(
                     {"id": rid, "kind": "start-task", "status": "open", "payload": json.loads(args[2])})
-                path.write_text(json.dumps(state), encoding="utf-8")
+                write_state(pathlib.Path(fdir), state)
             return state_result(f"{rid}\n")
 
         stack = [mock.patch.object(agterm, "has_agterm", return_value=has),
@@ -210,9 +211,9 @@ class StartTests(BoardCase):
 
     def other_coordinator(self, root, run_in=None, pid=None):
         feature = root / "alpha/features/feat"
-        state = json.loads((feature / "state.json").read_text(encoding="utf-8"))
+        state = read_state(feature)
         state["tasks"]["3"] = {"stage": "implementation", "title": "third", **({"run_in": run_in} if run_in else {})}
-        (feature / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        write_state(feature, state)
         run = feature / "tasks/3/.run"
         run.mkdir(parents=True, exist_ok=True)
         (run / "coordinator.pid").write_text(str(pid or os.getpid()), encoding="utf-8")
@@ -225,9 +226,9 @@ class StartTests(BoardCase):
 
     def change_state(self, root, change):
         path = root / "alpha/features/feat/state.json"
-        state = json.loads(path.read_text(encoding="utf-8"))
+        state = read_state(root / "alpha/features/feat")
         change(state)
-        path.write_text(json.dumps(state), encoding="utf-8")
+        write_state(root / "alpha/features/feat", state)
 
     async def test_group_sessions(self):
         with workspaces({}) as root:
@@ -322,7 +323,7 @@ class StartTests(BoardCase):
                         self.assertNotIn("request not recorded", " ".join(notes(pilot.app)))
                         deliver.assert_not_called()
                         launch.assert_not_called()
-                        state = json.loads((root / "alpha/features/feat/state.json").read_text(encoding="utf-8"))
+                        state = read_state(root / "alpha/features/feat")
                         self.assertEqual([r["id"] for r in state["requests"]], ["r1"])
                 finally:
                     for p in reversed(stack):
@@ -344,9 +345,9 @@ class StartTests(BoardCase):
                     # a live agterm session counts as a running coordinator
                     await fresh(pilot, root, spec(tasks))
                     feature = root / "alpha/features/feat"
-                    state = json.loads((feature / "state.json").read_text(encoding="utf-8"))
+                    state = read_state(feature)
                     state["tasks"]["3"] = {"stage": "implementation", "title": "third", "session": "SID-3"}
-                    (feature / "state.json").write_text(json.dumps(state), encoding="utf-8")
+                    write_state(feature, state)
                     flowy = self.patched(root)
                     live = {"SID-3": {"id": "SID-3", "status": "running", "window": None, "foreground": ["claude"],
                                       "commandWait": False}}
@@ -381,7 +382,7 @@ class StartTests(BoardCase):
                     self.assertEqual(screen_name(pilot.app), "TaskScreen")
                     flowy.state.assert_not_called()
                     flowy.deliver.assert_not_called()
-                    state = json.loads((root / "alpha/features/feat/state.json").read_text(encoding="utf-8"))
+                    state = read_state(root / "alpha/features/feat")
                     self.assertFalse(state.get("requests"))
 
                 with self.case("test_one_dep_default_start_unchanged"):

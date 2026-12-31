@@ -6,6 +6,7 @@ import subprocess
 import unittest
 
 from tests.test_flowy_task_worktree import BRANCH, HAS_YQ, Fixture, git
+from tests.state_helper import read_state, write_state
 
 
 @unittest.skipUnless(HAS_YQ, "yq is required")
@@ -27,9 +28,9 @@ class ClearTest(Fixture, unittest.TestCase):
     def set_stage(self, stage):
         # flowy-state refuses `stage=closed` (only `close` sets it), so write the file
         f = self.feature / "state.json"
-        data = json.loads(f.read_text())
+        data = read_state(self.feature)
         data["tasks"]["3"]["stage"] = stage
-        f.write_text(json.dumps(data))
+        write_state(self.feature, data)
 
     def clear(self, *extra):
         return subprocess.run([str(self.fh / "bin" / "flowy-task-step"), "clear-worktree", "--task-dir",

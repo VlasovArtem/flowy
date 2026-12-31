@@ -13,6 +13,7 @@ from tests.test_board_headless import Launch, spec
 from tests.test_board_screens import (agterm, board, notes, open_feature, open_task, screen_name, settle,
                                       state_result, workspaces)
 from tests.test_board_screens import highlight
+from tests.state_helper import write_state
 
 import headless  # noqa: E402  (test_board_headless puts tui on sys.path)
 import flowy_schedule_inputs  # noqa: E402
@@ -71,7 +72,7 @@ class Tick(Launch):
     def save(self):
         state = {"feature": "feat", "stage": "in-progress", "tasks": self.st["tasks"], "needs": self.st["needs"],
                  "requests": self.requests}
-        (self.F / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        write_state(self.F, state)
 
     def run(self, argv, **kwargs):
         if argv[1:2] == ["runtime"]:

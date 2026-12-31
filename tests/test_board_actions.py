@@ -13,6 +13,7 @@ from tests.helpers import write
 from tests.test_board_screens import (EVIL, SPACED, agterm, board, board_need, choose, highlight, notes, open_feature,
                                       open_task, plan_need, rendered, screen_name, settle, state_result, until,
                                       workspaces)
+from tests.state_helper import read_state, write_state
 
 if board is not None:
     from rich.table import Table
@@ -429,9 +430,9 @@ class ActionsTest(BoardCase):
                 self.assertEqual(button(app, "Close").label.plain, "Close feature and 2 tasks ⌃s")
                 self.assertNotIn("task 2 · open thing", dialog_text(app))
                 path = root / "alpha/features/feat/state.json"
-                state = json.loads(path.read_text(encoding="utf-8"))
+                state = read_state(root / "alpha/features/feat")
                 state["tasks"]["2"]["stage"] = "merged"
-                path.write_text(json.dumps(state), encoding="utf-8")
+                write_state(root / "alpha/features/feat", state)
                 await click_close(pilot, "dup")
                 self.assertEqual(button(app, "Close").label.plain, "Close feature and 1 tasks ⌃s")
                 self.assertIn("task 2 · open thing (merged)", dialog_text(app))
@@ -822,9 +823,9 @@ class ActionsTest(BoardCase):
                 await choose_writer(pilot, ORCHESTRATOR)
                 await fill_add(pilot)
                 path = root / "alpha/features/feat/state.json"
-                data = json.loads(path.read_text())
+                data = read_state(root / "alpha/features/feat")
                 data["stage"] = "closed"
-                path.write_text(json.dumps(data))
+                write_state(root / "alpha/features/feat", data)
                 await press(pilot, "ctrl+s")
                 self.assertEqual(screen_name(app), "ChangePlanDialog")
                 self.assert_note(app, "feature is closed: its plan cannot change", "warning")
@@ -849,7 +850,7 @@ class ActionsTest(BoardCase):
                 await fill_revise(pilot)
                 await press(pilot, "ctrl+s")
             self.assertEqual(plan_files(fdir), before)
-            state = json.loads((fdir / "state.json").read_text(encoding="utf-8"))
+            state = read_state(fdir)
             self.assertEqual([(r["id"], r["kind"]) for r in state.get("requests", [])],
                              [("r1", "add-task"), ("r2", "revise-plan")])
             self.assertNotIn("Show linked", (fdir / ".run/request-r1.md").read_text(encoding="utf-8"))
@@ -1068,7 +1069,7 @@ class SendIfLiveTest(unittest.TestCase):
     def send(self, orchestrator, live, complete=True, delivered=True):
         with tempfile.TemporaryDirectory() as tmp:
             fdir = pathlib.Path(tmp)
-            write(fdir, "state.json", json.dumps({"feature": "feat", "orchestrator": orchestrator}))
+            write_state(fdir, {"feature": "feat", "orchestrator": orchestrator})
             st = {"feature": "feat", "_dir": fdir, "_ws": "alpha",
                   "orchestrator": {"session": "OLD-1", "pane": None}}
             found = {sid: {"id": sid, "status": "active", "window": None, "foreground": fg, "commandWait": wait}

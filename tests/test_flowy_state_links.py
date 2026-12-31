@@ -6,6 +6,7 @@ import unittest
 
 from tests.helpers import register_workspace
 from tests.state_inproc import run_state
+from tests.state_helper import read_state
 
 MD = """# State: demo
 
@@ -37,10 +38,10 @@ class StateLinksTest(unittest.TestCase):
         return run_state(fdir or self.dir, *args, flowy=flowy)
 
     def state(self, fdir=None):
-        return json.loads(((fdir or self.dir) / "state.json").read_text())
+        return read_state((fdir or self.dir))
 
     def raw(self, fdir=None):
-        return ((fdir or self.dir) / "state.json").read_text()
+        return ((fdir or self.dir) / "state.json").read_text()  # raw-state-ok
 
     def init(self, **kw):
         (self.dir / "state.md").write_text(MD)

@@ -12,6 +12,7 @@ import time
 import unittest
 
 from tests.test_flowy_task_worktree import BRANCH, HAS_YQ, PLAN, Fixture, git, write_exec
+from tests.state_helper import read_state
 
 HOLDER = """
 import fcntl, sys, time
@@ -99,7 +100,7 @@ class RepoLockTest(Fixture, unittest.TestCase):
         self.assertEqual({p.name for p in trees}, {"ws-demo-3", "ws-demo-2"})
         heads = git(self.origin, "for-each-ref", "--format=%(refname)", "refs/heads/epic").stdout.split()
         self.assertEqual(heads, ["refs/heads/epic/demo"])
-        self.assertEqual(json.loads((self.feature / "state.json").read_text()).get("branch"), "epic/demo")
+        self.assertEqual(read_state(self.feature).get("branch"), "epic/demo")
         for n, base in ((3, "epic/demo"), (2, "epic/demo")):
             path = self.t / "flowy" / "workspaces" / ".worktrees" / f"ws-demo-{n}"
             self.assertEqual(git(path, "rev-parse", "HEAD").stdout, git(self.origin, "rev-parse", base).stdout)

@@ -15,6 +15,7 @@ from tests import test_flowy_tick as tick_tests
 from tests.helpers import BIN, write_exec
 from tests.test_flowy_action_session import AGTERMCTL_STUB
 from tests.test_flowy_task_worktree import HAS_YQ, Fixture
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_events  # noqa: E402
@@ -154,9 +155,9 @@ class SessionBase(Fixture):
     def set_step(self, step):
         """Write the flow step of task 3 into state.json (no tick runs meanwhile)."""
         path = self.feature / "state.json"
-        data = json.loads(path.read_text())
+        data = read_state(self.feature)
         data["tasks"]["3"]["flow"]["step"] = step
-        path.write_text(json.dumps(data))
+        write_state(self.feature, data)
 
     def close_task(self):
         plan = self.state("close", "--task", "3", "--dry-run").stdout
@@ -237,9 +238,9 @@ class TickSessionTest(SessionBase, unittest.TestCase):
     def set_task(self, **fields):
         """Set fields of task 3 in state.json (no tick runs meanwhile)."""
         path = self.feature / "state.json"
-        data = json.loads(path.read_text())
+        data = read_state(self.feature)
         data["tasks"]["3"].update(fields)
-        path.write_text(json.dumps(data))
+        write_state(self.feature, data)
 
     def test_close_logs_stay(self):
         """Boundary: the real flowy-task-view snapshot and a session closed through the agtermctl process."""

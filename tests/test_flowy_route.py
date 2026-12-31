@@ -88,7 +88,7 @@ class RouteFixture:
         patch = mock.patch.object(flowy_route, "load_yaml_json", side_effect=fake_yq)
         patch.start()
         self.addCleanup(patch.stop)
-        (self.F / "state.json").write_text('{"repo": "%s"}\n' % self.repo)
+        (self.F / "state.json").write_text('{"repo": "%s"}\n' % self.repo)  # raw-state-ok
 
     def plan(self, text):
         (self.F / "1_plan.md").write_text(text)

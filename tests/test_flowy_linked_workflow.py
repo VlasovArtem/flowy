@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from tests.helpers import copy_tree, ROOT, write_exec
+from tests.state_helper import write_state
 
 FAKE_AGENT = r"""#!/usr/bin/env python3
 import json, os, subprocess, sys
@@ -117,7 +118,7 @@ class LinkedWorkflowTest(unittest.TestCase):
         self.feature = self.orders_ws / "features" / "ORD-12_limits"
         self.feature.mkdir(parents=True)
         (self.feature / "state.md").write_text("Phase: plan\n\n## Next\nfinish the plan\n")
-        (self.feature / "state.json").write_text(json.dumps({"stage": "planning", "tasks": {}}))
+        write_state(self.feature, {"stage": "planning", "tasks": {}})
 
         self.events = self.root / "events.jsonl"
         self.env = {

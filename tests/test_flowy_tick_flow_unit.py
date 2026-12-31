@@ -9,6 +9,7 @@ import sys
 import unittest
 
 from tests.tick_world import CONFIG, PLAN, World, flowy_events
+from tests.state_helper import write_state
 
 import flowy_scope  # noqa: E402 (tests.tick_world puts bin on sys.path)
 
@@ -366,7 +367,7 @@ class TickFlowTest(unittest.TestCase):
             with self.subTest(stage):
                 state = self.w.read()
                 state["stage"] = stage
-                path.write_text(json.dumps(state))
+                write_state(self.w.feature, state)
                 before = path.read_bytes()
                 self.assertIn(stage, self.w.refused().stderr)
                 self.assertEqual(path.read_bytes(), before)

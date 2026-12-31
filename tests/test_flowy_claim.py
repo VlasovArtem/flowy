@@ -22,6 +22,7 @@ import unittest
 from unittest import mock
 
 from tests.helpers import BIN, ROOT
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_actions  # noqa: E402
@@ -112,19 +113,19 @@ class ClaimTest(unittest.TestCase):
         (fdir.parent.parent / "flowy.yaml").write_text("repo: /nowhere\n")
         st = {"feature": "feat", "title": "Feat", "stage": stage, "needs": list(needs), "requests": list(requests),
               "tasks": tasks or {}}
-        (fdir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        write_state(fdir, st)
         return fdir
 
     def put(self, **fields):
         st = self.state()
         st.update(fields)
-        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        write_state(self.dir, st)
 
     def state(self, fdir=None):
-        return json.loads(((fdir or self.dir) / "state.json").read_text())
+        return read_state((fdir or self.dir))
 
     def raw(self, fdir=None):
-        return ((fdir or self.dir) / "state.json").read_bytes()
+        return ((fdir or self.dir) / "state.json").read_bytes()  # raw-state-ok
 
     def cs(self, *args, fdir=None, env=None, **extra):
         return subprocess.run([self.script, str(fdir or self.dir), *args], cwd=self.cwd,
@@ -537,7 +538,7 @@ class ClaimTest(unittest.TestCase):
         st["requests"] = [{"id": "r1", "kind": "retry", "payload": {"task": 1}, "status": "open"},
                           {"id": "r2", "kind": "start-task", "payload": {"task": 1}, "status": "open"},
                           {"id": "r3", "kind": "retry", "payload": {"task": 2}, "status": "open"}]
-        (self.dir / "state.json").write_text(json.dumps(st))
+        write_state(self.dir, st)
         code, out, err, writes = self.inproc("flow-continue", "1")
         self.assertEqual(code, 0, err)
         self.assertEqual(writes, 1)

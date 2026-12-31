@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 
 from tests.helpers import ROOT, write
+from tests.state_helper import write_state
 
 sys.path.insert(0, str(ROOT / "tui"))
 try:
@@ -107,7 +108,7 @@ def write_workspaces(root, spec, replace=False):
         write(root, f"{ws}/flowy.yaml", "repo: /src/repo\n")
         for name, fields in features.items():
             state = {"feature": name, "stage": "todo", "tasks": {}, "needs": [], **fields}
-            write(root, f"{ws}/features/{name}/state.json", json.dumps(state))
+            write_state(root / f"{ws}/features/{name}", state)
 
 
 class BoardCase(unittest.IsolatedAsyncioTestCase):

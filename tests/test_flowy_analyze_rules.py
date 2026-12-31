@@ -7,6 +7,7 @@ from importlib.machinery import SourceFileLoader
 
 from tests.helpers import BIN, git_repo, run, write
 from tests.test_flowy_analyze import PLAN, SPECS, TASK
+from tests.state_helper import write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_scope  # noqa: E402
@@ -75,7 +76,7 @@ class AnalyzeRulesTest(unittest.TestCase):
                             "| `src/a.py` | changed | x |\n| `cookbook/g/x.md` | new | x |\n| `docs/y.md` | new | x |")
         write(feat, "tasks/1/0_plan.md", task)
         if stage:
-            write(feat, "state.json", json.dumps({"tasks": {"1": {"stage": stage}}}))
+            write_state(feat, {"tasks": {"1": {"stage": stage}}})
         return repo, feat
 
     def test_rules_in_analyze_output(self):

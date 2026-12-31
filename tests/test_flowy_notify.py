@@ -11,6 +11,7 @@ from unittest import mock
 
 from tests.helpers import BIN, write_exec
 from tests.test_flowy_state_sync import FAKE_GH
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_notify  # noqa: E402
@@ -62,10 +63,10 @@ class CliTest(unittest.TestCase):
     def write_state(self, tasks):
         st = {"feature": FEATURE, "title": "A demo", "stage": "in-progress", "repo": str(self.dir), "needs": [],
               "tasks": {str(n): dict({"updated": OLD}, **t) for n, t in tasks.items()}, "updated": OLD}
-        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        write_state(self.dir, st)
 
     def state(self):
-        return json.loads((self.dir / "state.json").read_text())
+        return read_state(self.dir)
 
     def closed_prs(self, *numbers):
         cfg = {str(n): {"out": {"state": "CLOSED", "mergedAt": None}} for n in numbers}

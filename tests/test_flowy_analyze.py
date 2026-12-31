@@ -9,6 +9,7 @@ import unittest.mock
 from tests.analyze_inproc import run_analyze
 from tests.helpers import feature_skill_text, git_repo, run, run_env, write
 from tests.test_flowy_route import ELIGIBLE_PLAN, with_fact
+from tests.state_helper import write_state
 
 SPECS = "# Specs\n## Acceptance criteria\n- **AC-1** a\n- **AC-2** b\n## Scope\n"
 PLAN = """## Tasks
@@ -165,7 +166,7 @@ class FlowyAnalyzeTest(AnalyzeFixture, unittest.TestCase):
                 write(self.feat, "tasks/1/0_plan.md", TASK + extra)
                 state = self.feat / "state.json"
                 if merged:
-                    write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": "merged"}}}))
+                    write_state(self.feat, {"tasks": {"1": {"stage": "merged"}}})
                 elif state.exists():
                     state.unlink()
                 rc, out, err = self.analyze_isolated(self.feat, self.repo / "xdg")
@@ -228,7 +229,7 @@ RAISED: two paths
                 state = {"tasks": {"1": {"stage": "todo", "base": state_base}}}
                 if feature_branch:
                     state["branch"] = feature_branch
-                write(self.feat, "state.json", json.dumps(state))
+                write_state(self.feat, state)
                 rc, out = self.analyze()
                 self.assertEqual(rc, 0, out)
                 found = [x for x in out if x.startswith("WARN task 1:") and "base" in x]
@@ -238,12 +239,12 @@ RAISED: two paths
                     self.assertIn("main", found[0])
                 else:
                     self.assertEqual(found, [], out)
-        write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": "merged", "base": "epic/x"}}}))
+        write_state(self.feat, {"tasks": {"1": {"stage": "merged", "base": "epic/x"}}})
         rc, out = self.analyze()
         self.assertEqual([x for x in out if "base" in x], [], out)
 
     def test_plan_base_missing_prints_failure_not_crash(self):
-        write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": "todo", "base": "epic/x"}}}))
+        write_state(self.feat, {"tasks": {"1": {"stage": "todo", "base": "epic/x"}}})
         write(self.feat, "tasks/1/0_plan.md", TASK.replace("base: main\n", ""))
         rc, out = self.analyze()
         self.assertEqual(rc, 1, out)
@@ -251,12 +252,12 @@ RAISED: two paths
         self.assertTrue(any(x.startswith("FAIL analyze") or x.startswith("FAIL") for x in out), out)
 
     def test_plan_base_quoted_and_explicit_stack_mismatch(self):
-        write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": "todo", "base": "main"}}}))
+        write_state(self.feat, {"tasks": {"1": {"stage": "todo", "base": "main"}}})
         write(self.feat, "tasks/1/0_plan.md", TASK.replace("base: main", 'base: "main"'))
         rc, out = self.analyze()
         self.assertEqual([x for x in out if x.startswith("WARN") and "base" in x], [], out)
         state = {"branch": "epic/demo", "tasks": {"1": {"stage": "todo", "base": "epic/demo"}}}
-        write(self.feat, "state.json", json.dumps(state))
+        write_state(self.feat, state)
         write(self.feat, "tasks/1/0_plan.md", TASK.replace("base: main", "base: feature/dep"))
         rc, out = self.analyze()
         self.assertEqual(len([x for x in out if x.startswith("WARN task 1:") and "base" in x]), 1, out)
@@ -285,7 +286,7 @@ RAISED: two paths
                     state = self.feat / "state.json"
                     state.unlink(missing_ok=True)
                     if stage:
-                        write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": stage}}}))
+                        write_state(self.feat, {"tasks": {"1": {"stage": stage}}})
                     rc, out = self.analyze()
                     failed = [line for line in out if line.startswith("FAIL ")]
                     if stage in ("merged", "released", "closed"):
@@ -364,7 +365,7 @@ RAISED: two paths
             return TASK.replace("| `src/a.py` | changed | x |\n", "| `src/a.py` | changed | x |\n" + extra)
 
         def check(task, name, stage="todo"):
-            write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": stage}}}))
+            write_state(self.feat, {"tasks": {"1": {"stage": stage}}})
             task = task.replace("tests.test_a.T.test_two | unit", "T.test_two | unit")
             return self.rows_about_tests(task, name)
 
@@ -454,7 +455,7 @@ RAISED: two paths
                     write(self.repo, f, "")
                 (self.feat / "state.json").unlink(missing_ok=True)
                 if stage:
-                    write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": stage}}}))
+                    write_state(self.feat, {"tasks": {"1": {"stage": stage}}})
                 write(self.feat, "tasks/1/0_plan.md", self.adr_task(row, extra))
                 rc, out = self.analyze()
                 self.assertEqual(rc, 0, out)
@@ -464,7 +465,7 @@ RAISED: two paths
         task = self.module_row_repo()
         for stage in ("merged", "released", "closed", "todo"):
             with self.subTest(stage):
-                write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": stage}}}))
+                write_state(self.feat, {"tasks": {"1": {"stage": stage}}})
                 rc, out, failed = self.rows_about_tests(task, "tests.test_a")
                 if stage == "todo":
                     self.assert_one_row_refused(rc, out, failed, "tests.test_a")
@@ -586,7 +587,7 @@ RAISED: two paths
         states["missing"] = {"tasks": {}}
         for name, state in states.items():
             with self.subTest(name):
-                write(self.feat, "state.json", json.dumps(state))
+                write_state(self.feat, state)
                 rc, out = self.analyze()
                 if name in ("todo", "missing"):
                     self.assertEqual(rc, 1, out)
@@ -680,7 +681,7 @@ RAISED: two paths
                 check(out)
         with self.subTest("i"):
             write(self.feat, "tasks/1/0_plan.md", self.cost_task("slow"))
-            write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": "merged"}}}))
+            write_state(self.feat, {"tasks": {"1": {"stage": "merged"}}})
             rc, out, err = self.analyze_isolated(self.feat, xdg)
             self.assertFalse([x for x in out if "Cost" in x], out)
 
@@ -768,7 +769,7 @@ class FlowyAnalyzeBoundaryTest(AnalyzeFixture, unittest.TestCase):
         with self.subTest("h"):
             feat = self.make_ws_commands(yaml_text)
             write(feat, "tasks/1/0_plan.md", self.task_with_rows(3))
-            write(feat, "state.json", json.dumps({"tasks": {"1": {"stage": "merged"}}}))
+            write_state(feat, {"tasks": {"1": {"stage": "merged"}}})
             rc, out, err = self.analyze_isolated(feat, xdg)
             self.assertFalse([x for x in out if "limits.new_tests_per_task" in x], out)
 
@@ -857,7 +858,7 @@ class FlowyAnalyzeBoundaryTest(AnalyzeFixture, unittest.TestCase):
         rc, out = self.analyze()
         self.assertEqual(rc, 1, out)
         self.assertTrue(any(x.startswith("FAIL task 1: src/a.py") and "ignored" in x for x in out), out)
-        write(self.feat, "state.json", json.dumps({"tasks": {"1": {"stage": "merged"}}}))
+        write_state(self.feat, {"tasks": {"1": {"stage": "merged"}}})
         rc, out = self.analyze()
         self.assertEqual(rc, 0, out)
         (self.feat / "state.json").unlink()
@@ -898,7 +899,7 @@ class RoutePathsTest(unittest.TestCase):
               "plan_approval": {"approver": approver, "plan_sha": "x", "route": route, "rules": []}}
         if need:
             st["needs"] = [{"id": "approve-plan", "text": "approve"}]
-        write(self.feat, "state.json", json.dumps(st))
+        write_state(self.feat, st)
 
     def again(self):
         rc, out = run_analyze(self.feat, self.repo)
@@ -936,7 +937,7 @@ class RoutePathsTest(unittest.TestCase):
             self.record(approver="developer")
             self.assertEqual(self.again(), [])
         with self.subTest("no approval is not checked"):
-            write(self.feat, "state.json", json.dumps({"repo": str(self.repo), "needs": [], "tasks": {"1": {"stage": "todo"}}}))
+            write_state(self.feat, {"repo": str(self.repo), "needs": [], "tasks": {"1": {"stage": "todo"}}})
             self.assertEqual(self.again(), [])
 
     def test_approval_no_longer_fits(self):

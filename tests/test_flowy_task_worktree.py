@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from tests.helpers import BIN, copy_tree, ROOT, write_exec
+from tests.state_helper import read_state, write_state
 
 BRANCH = "feature/demo/3-step"
 HAS_YQ = shutil.which("yq") is not None
@@ -66,9 +67,9 @@ class Fixture:
         self.assertEqual(r.returncode, 0, r.stderr)
         self.state("task", "3", "stage=todo", "title=Step")
         sp = self.feature / "state.json"  # the plan approval the guard needs before a flow starts
-        st = json.loads(sp.read_text())
+        st = read_state(self.feature)
         st["plan_approval"] = {"need": "plan-ok", "answer": "Approve", "ts": "t"}
-        sp.write_text(json.dumps(st))
+        write_state(self.feature, st)
         self.worktree_path = self.t / "flowy" / "workspaces" / ".worktrees" / "ws-demo-3"
 
     def write_config(self, generate=None, extra_steps=()):
@@ -89,7 +90,7 @@ class Fixture:
         return r
 
     def task_state(self):
-        return json.loads((self.feature / "state.json").read_text())["tasks"]["3"]
+        return read_state(self.feature)["tasks"]["3"]
 
     def worktree_list(self, repo=None):
         out = git(repo or self.repo, "worktree", "list", "--porcelain").stdout
@@ -202,9 +203,9 @@ class WorktreeTest(Fixture, unittest.TestCase):
 
     def test_worktree_refuses_closed_task(self):
         path = self.feature / "state.json"
-        st = json.loads(path.read_text())
+        st = read_state(self.feature)
         st["tasks"]["3"]["stage"] = "closed"
-        path.write_text(json.dumps(st))
+        write_state(self.feature, st)
         r = self.worktree()
         self.assertEqual(r.returncode, 1)
         self.assertIn("task 3 is closed", r.stderr)

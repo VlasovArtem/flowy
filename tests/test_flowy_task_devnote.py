@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from tests.helpers import BIN, ROOT
+from tests.state_helper import write_state
 
 sys.path.insert(0, str(ROOT / "tui"))
 import headless  # noqa: E402
@@ -23,7 +24,7 @@ class DevNoteTest(unittest.TestCase):
     def request(self, text=None, status="open", kind="start-task"):
         payload = {"task": 2} if text is None else {"task": 2, "text": text}
         state = {"tasks": {"2": {}}, "requests": [{"id": "r1", "kind": kind, "payload": payload, "status": status}]}
-        (self.F / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        write_state(self.F, state)
 
     def dev_note(self, rid="r1"):
         return subprocess.run([str(BIN / "flowy-task-step"), "dev-note", "--task-dir", str(self.T), "--rid", rid],
@@ -80,7 +81,7 @@ class DevNoteTest(unittest.TestCase):
         self.assert_refused(self.dev_note(), "r1")
 
     def continue_note(self, **task):
-        (self.F / "state.json").write_text(json.dumps({"tasks": {"2": task}}), encoding="utf-8")
+        write_state(self.F, {"tasks": {"2": task}})
         done = subprocess.run([str(BIN / "flowy-task-step"), "continue-note", "--task-dir", str(self.T)],
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)

@@ -19,6 +19,7 @@ from tests import test_flowy_tick as tick_tests
 from tests.helpers import BIN, write_exec
 from tests.test_flowy_action_session import AGTERMCTL_STUB
 from tests.test_flowy_task_worktree import HAS_YQ, PLAN, Fixture
+from tests.state_helper import read_state
 
 sys.path.insert(0, str(BIN))
 import flowy_events  # noqa: E402
@@ -76,7 +77,7 @@ ok = {{"branch": ("branch-ready", {{}}), "tests": ("tests-written", {{}}), "red"
       "final": ("final-checked", {{"ok": True}}), "decider": ("decided", {{"decision": "fail"}}),
       "pr-fix": ("pr-fixed", {{"changed": False}})}}
 if kind == "pr-fix":  # the round file of the round, as the fixer writes it
-    rounds = json.loads((pathlib.Path(FEATURE) / "state.json").read_text())["tasks"][n]["flow"]["pr_round"]["round"]
+    rounds = json.loads((pathlib.Path(FEATURE) / "state.json").read_text())["tasks"][n]["flow"]["pr_round"]["round"]  # raw-state-ok
     (pathlib.Path(os.environ["FLOWY_TASK_DIR"]) / "pr").mkdir(exist_ok=True)
     (pathlib.Path(os.environ["FLOWY_TASK_DIR"]) / "pr" / f"round-{{rounds}}.md").write_text("round\n")
 type_, data = step or ok[kind]
@@ -211,7 +212,7 @@ class TickCase(Fixture, unittest.TestCase):
     # --- observations
 
     def tstate(self, n):
-        return json.loads((self.feature / "state.json").read_text())["tasks"][str(n)]
+        return read_state(self.feature)["tasks"][str(n)]
 
     def step(self, n):
         return (self.tstate(n).get("flow") or {}).get("step")
@@ -252,4 +253,4 @@ class TickCase(Fixture, unittest.TestCase):
         self.assertEqual(self.step(n), step, self.tstate(n))
 
     def tasks_state(self):
-        return json.loads((self.feature / "state.json").read_text())["tasks"]
+        return read_state(self.feature)["tasks"]

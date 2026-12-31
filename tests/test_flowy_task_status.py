@@ -9,6 +9,7 @@ import time
 import unittest
 
 from tests.helpers import BIN
+from tests.state_helper import write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_task_status as ts  # noqa: E402
@@ -59,9 +60,8 @@ class StatusCase(unittest.TestCase):
 
     def state(self, step="implement", needs=None, stage="implementation", **task):
         flow = {"attempt": 1, "step": step, "open": []}
-        (self.fdir / "state.json").write_text(json.dumps(
-            {"feature": "f", "tasks": {"1": {"stage": stage, "attempt": 1, "flow": flow, **task}},
-             "needs": needs or []}))
+        write_state(self.fdir, {"feature": "f", "tasks": {"1": {"stage": stage, "attempt": 1, "flow": flow, **task}},
+             "needs": needs or []})
         return tv.load(self.fdir, 1)
 
     def status(self, **kw):

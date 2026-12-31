@@ -8,6 +8,7 @@ import unittest
 
 from tests.helpers import BIN, write_exec
 from tests.test_flowy_evidence import BRANCH, ROWS, GateFixture
+from tests.state_helper import read_state
 
 REAL_GIT = shutil.which("git")
 ENGINE = BIN.parent
@@ -57,7 +58,7 @@ class ShipGateTest(GateFixture, unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def task_state(self):
-        return json.loads((self.feature / "state.json").read_text())["tasks"]["1"]
+        return read_state(self.feature)["tasks"]["1"]
 
     def fake_gh(self, script):
         write_executable(self.bindir / "gh", f'echo "$*" >> "${{0%/*}}/../gh-calls.log"\n' + script)

@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 from tests.helpers import git_repo, run, write
+from tests.state_helper import write_state
 
 
 def git(repo, *args):
@@ -50,7 +51,7 @@ class BacktestTest(unittest.TestCase):
             write(feat, f"tasks/{n}/0_plan.md", plan(n, rows))
         state = {"tasks": {"1": {"pr": 7, "stage": "merged"}, "2": {"pr": 8, "stage": "merged"},
                            "3": {"stage": "merged"}}}
-        write(feat, "state.json", json.dumps(state))
+        write_state(feat, state)
         want = ["f1 task 1 adr-index docs/adr/README.md catch",
                 "f1 task 2 adr-index docs/adr/README.md false-alarm",
                 "f1 task 3 rules[0] docs/x.md unknown",
@@ -61,7 +62,7 @@ class BacktestTest(unittest.TestCase):
             self.assertEqual(want, out)
         with self.subTest("pr as URL"):
             state["tasks"]["1"]["pr"] = "https://github.com/o/r/pull/7"
-            write(feat, "state.json", json.dumps(state))
+            write_state(feat, state)
             rc, out = run("flowy-analyze", "--backtest", str(ws / "features"), cwd=self.repo)
             self.assertEqual(0, rc)
             self.assertEqual(want, out)

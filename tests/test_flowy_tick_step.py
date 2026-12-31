@@ -16,6 +16,7 @@ import unittest
 from unittest import mock
 
 from tests.helpers import BIN, clone_fixture, copy_tree, ROOT
+from tests.state_helper import write_state
 from tests.test_flowy_task_worktree import BRANCH, HAS_YQ, Fixture, git, write_exec
 from tests.tick_step_case import (load_step,
                                   AGENT_KINDS,
@@ -324,7 +325,7 @@ class StepTest(StepHelpers, Fixture, unittest.TestCase):
         with self.subTest("the feature ticket, also in the PR title"):
             state = self.state_file()
             state["ticket"] = "#387"
-            (self.feature / "state.json").write_text(json.dumps(state))
+            write_state(self.feature, state)
             (self.wt / "src" / "app.py").write_text("X = 3\n")
             self.result("commit")
             self.assertEqual(self.commit_subject(), "fix(demo): #387 | Fix login bug")

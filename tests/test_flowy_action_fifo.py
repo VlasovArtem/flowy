@@ -15,6 +15,7 @@ import time
 
 from tests import test_flowy_action as run_tests
 from tests.helpers import BIN
+from tests.state_helper import write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_actions  # noqa: E402
@@ -71,9 +72,7 @@ class FifoTest(run_tests.ActionTest):
         """As the inherited one, but atomic: a wrapper or launcher may read state.json at any moment."""
         st = self.state()
         st["tasks"].setdefault(n, {"stage": "implementation"}).update(fields)
-        tmp = self.dir / "state.json.tmp"
-        tmp.write_text(json.dumps(st))
-        os.replace(tmp, self.dir / "state.json")
+        write_state(self.dir, st)
 
     # the test helpers
 

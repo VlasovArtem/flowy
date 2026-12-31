@@ -213,7 +213,7 @@ class ExplainTest(unittest.TestCase):
         self.assertTrue(has(out, 6.0), "the largest twin file is read")
         self.assertNotIn("differs", out)
         empty = Path(self.tmp.name) / "empty"
-        write(empty, "state.json", "{}")
+        write(empty, "state.json", "{}")  # raw-state-ok
         code, out, _ = self.explain(empty)
         self.assertEqual(code, 0)
         self.assertIn("no sessions", out)

@@ -38,6 +38,7 @@ from tests.tick_step_case import (load_step,
                                   ci_key,
                                   reported,
                                   rerun_record, StepHelpers)
+from tests.state_helper import write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_actions  # noqa: E402
@@ -61,8 +62,7 @@ class StepDecisionTest(StepHelpers, unittest.TestCase):
         self.result_file = self.t / "result.json"
         self.plan_file = self.task / "0_plan.md"
         self.plan_file.write_text(PLAN)
-        (self.feature / "state.json").write_text(json.dumps(
-            {"feature": "demo", "tasks": {"3": {"stage": "implementation", "attempt": 0, "worktree": str(self.wt)}}}))
+        write_state(self.feature, {"feature": "demo", "tasks": {"3": {"stage": "implementation", "attempt": 0, "worktree": str(self.wt)}}})
         clock = mock.patch.object(time, "sleep", lambda seconds: None)  # polls with a zero interval
         clock.start()
         self.addCleanup(clock.stop)

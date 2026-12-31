@@ -6,6 +6,7 @@ import os
 import stat
 
 from tests.test_flowy_state import MD, StateBase
+from tests.state_helper import write_state
 
 
 class StateTest(StateBase):
@@ -23,14 +24,14 @@ class StateTest(StateBase):
     def test_stage_refuses_released_closed(self):
         self.init()
         self.assertEqual(self.st("task", "1", "stage=todo").returncode, 0)
-        before = (self.dir / "state.json").read_bytes()
+        before = (self.dir / "state.json").read_bytes()  # raw-state-ok
         for args in (("stage", "released"), ("stage", "closed"), ("task", "1", "stage=released"),
                      ("task", "1", "stage=closed")):
             with self.subTest(args=args):
                 r = self.st(*args)
                 self.assertEqual(r.returncode, 2, r.stdout)
                 self.assertIn("use release / close", r.stderr)
-                self.assertEqual((self.dir / "state.json").read_bytes(), before)
+                self.assertEqual((self.dir / "state.json").read_bytes(), before)  # raw-state-ok
         r = self.st("task", "1", "stage=merged")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.state()["tasks"]["1"]["stage"], "merged")
@@ -59,22 +60,22 @@ class StateTest(StateBase):
     def test_release_refuses_open_task(self):
         self.init(MD)
         self.put_state(["merged", "pr-review"], "release-ready")
-        before = (self.dir / "state.json").read_bytes()
+        before = (self.dir / "state.json").read_bytes()  # raw-state-ok
         r = self.st("release")
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("not release-ready: task 2 is pr-review", r.stderr)
-        self.assertEqual((self.dir / "state.json").read_bytes(), before)
+        self.assertEqual((self.dir / "state.json").read_bytes(), before)  # raw-state-ok
 
     def test_release_nothing_to_release(self):
         self.init()
         for stages in ([], ["closed", "closed"]):
             with self.subTest(stages=stages):
                 self.put_state(stages, "in-progress")
-                before = (self.dir / "state.json").read_bytes()
+                before = (self.dir / "state.json").read_bytes()  # raw-state-ok
                 r = self.st("release")
                 self.assertEqual(r.returncode, 1, r.stdout)
                 self.assertIn("nothing to release", r.stderr)
-                self.assertEqual((self.dir / "state.json").read_bytes(), before)
+                self.assertEqual((self.dir / "state.json").read_bytes(), before)  # raw-state-ok
 
     def test_old_released_state_loads(self):
         self.init()
@@ -86,13 +87,13 @@ class StateTest(StateBase):
     def test_task_write_refused_on_closed(self):
         self.init()
         self.put_state(["todo", "closed"], "in-progress")
-        before = (self.dir / "state.json").read_bytes()
+        before = (self.dir / "state.json").read_bytes()  # raw-state-ok
         for kv in ("stage=pr-review", "pr=9", "branch=x"):
             with self.subTest(kv=kv):
                 r = self.st("task", "2", kv)
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                 self.assertIn("task 2 is closed", r.stderr)
-                self.assertEqual((self.dir / "state.json").read_bytes(), before)
+                self.assertEqual((self.dir / "state.json").read_bytes(), before)  # raw-state-ok
         r = self.st("task", "2", "note=x")
         self.assertEqual(r.returncode, 0, r.stderr)
         t = self.state()["tasks"]["2"]
@@ -101,11 +102,11 @@ class StateTest(StateBase):
     def test_stage_refused_on_closed_feature(self):
         self.init()
         self.put_state(["closed"], "closed")
-        before = (self.dir / "state.json").read_bytes()
+        before = (self.dir / "state.json").read_bytes()  # raw-state-ok
         r = self.st("stage", "in-progress")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("feature is closed", r.stderr)
-        self.assertEqual((self.dir / "state.json").read_bytes(), before)
+        self.assertEqual((self.dir / "state.json").read_bytes(), before)  # raw-state-ok
 
     def test_release_refused_on_closed_feature(self):
         self.init(MD)
@@ -120,7 +121,7 @@ class StateTest(StateBase):
         r, _ = self.release_with_feature_pr(7, "OPEN")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("feature PR #7 is OPEN", r.stderr)
-        self.assertEqual((self.dir / "state.json").read_bytes(), self.before)
+        self.assertEqual((self.dir / "state.json").read_bytes(), self.before)  # raw-state-ok
 
     def test_release_with_merged_feature_pr(self):
         r, calls = self.release_with_feature_pr(7, "MERGED")
@@ -141,7 +142,7 @@ class StateTest(StateBase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("feature branch epic/f has no feature PR: run flowy-feature-pr first", r.stderr)
         self.assertEqual(calls, [])
-        self.assertEqual((self.dir / "state.json").read_bytes(), self.before)
+        self.assertEqual((self.dir / "state.json").read_bytes(), self.before)  # raw-state-ok
 
     def test_need_options_reply_to_kind(self):
         self.init()
@@ -172,7 +173,7 @@ class StateTest(StateBase):
         st["needs"] = [{"id": "tq-1-1", "text": "sign off", "task": "1", "kind": "visual-ok", "since": "2026-01-01T00:00:00"},
                        {"id": "tq-1-2", "text": "sign off", "task": "1", "kind": "visual-ok", "answer": "Approve",
                         "since": "2026-01-01T00:00:00"}]
-        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        write_state(self.dir, st)
         event = {"v": "1.1", "id": "t1-a1-" + hashlib.sha256(json.dumps(["1", 1, "s", "answered"]).encode()).hexdigest()[:16], "feature": self.dir.name,
                  "task": "1", "attempt": 1, "type": "answered", "producer": {"role": "tick"},
                  "ts": "2026-01-01T00:00:00", "action": "s", "data": {"answer": "Approve"}}
@@ -393,7 +394,7 @@ class StateTest(StateBase):
                 st = self.state()
                 st["requests"][0]["since"] = (datetime.datetime.now()
                                               - datetime.timedelta(seconds=age)).isoformat(timespec="seconds")
-                (sub / "state.json").write_text(json.dumps(st))
+                write_state(sub, st)
                 before = self.raw_state()
                 r = ask("--planner", "S9:P1")
                 self.assertEqual(r.returncode, code, r.stderr)

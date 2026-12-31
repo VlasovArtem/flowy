@@ -19,6 +19,7 @@ from unittest import mock
 from tests.helpers import BIN, register_workspace
 from tests.state_inproc import run_state
 from tests.test_flowy_route import ELIGIBLE_PLAN, with_fact
+from tests.state_helper import read_state, write_state
 
 if str(BIN) not in sys.path:
     sys.path.insert(0, str(BIN))
@@ -82,7 +83,7 @@ class AwayReviewTest(unittest.TestCase):
         repo.mkdir(exist_ok=True)
         st = self.state()
         st["repo"] = str(repo)
-        (self.F / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        write_state(self.F, st)
         r = self.st("need", "approve-plan", "approve 1_plan.md")
         self.assertEqual(r.returncode, 0, r.stderr)
 
@@ -96,7 +97,7 @@ class AwayReviewTest(unittest.TestCase):
         return self.st(*args)
 
     def state(self):
-        return json.loads((self.F / "state.json").read_text())
+        return read_state(self.F)
 
     def rounds(self):
         return (self.state().get("away_review") or {}).get("rounds") or []
@@ -144,7 +145,7 @@ class AwayReviewTest(unittest.TestCase):
         self.spawn.side_effect = lambda *a, **kw: (inner(*a, **kw), ("exit", 1))[1]
         rc, out, err = self.review()
         self.assertEqual((rc, self.last_line(out)), (0, "failed"), err)
-        st = json.loads((self.F / "state.json").read_text())
+        st = read_state(self.F)
         self.assertNotIn("plan_approval", st)
         self.assertIn("approve-plan", [n["id"] for n in st["needs"]])
         self.assertEqual(st["away_review"]["rounds"][-1]["status"], "failed")
@@ -193,7 +194,7 @@ class AwayReviewTest(unittest.TestCase):
             def go():
                 st = self.state()
                 fn(st)
-                (self.F / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+                write_state(self.F, st)
             return go
 
         snap = json.dumps({"step": "implement", "session_id": "x", "models": {"m": {"usd": 5}}})
@@ -212,12 +213,12 @@ class AwayReviewTest(unittest.TestCase):
                 made = setup()
                 if hasattr(made, "__enter__"):
                     stack.enter_context(made)
-                before = (self.F / "state.json").read_bytes()
+                before = (self.F / "state.json").read_bytes()  # raw-state-ok
                 rc, out, err = self.review()
                 self.assertEqual(rc, 2, out + err)
                 self.assertTrue(self.last_line(out).startswith("refused: "), out)
                 self.spawn.assert_not_called()
-                self.assertEqual((self.F / "state.json").read_bytes(), before)
+                self.assertEqual((self.F / "state.json").read_bytes(), before)  # raw-state-ok
                 if (self.F / "cost").exists():
                     (self.F / "cost").chmod(0o755)
         with self.subTest("review lock held"):
@@ -226,12 +227,12 @@ class AwayReviewTest(unittest.TestCase):
             import fcntl
             with open(self.F / ".run" / "away-review.lock", "a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
-                before = (self.F / "state.json").read_bytes()
+                before = (self.F / "state.json").read_bytes()  # raw-state-ok
                 rc, out, err = self.review()
             self.assertEqual(rc, 2, out + err)
             self.assertTrue(self.last_line(out).startswith("refused: "), out)
             self.spawn.assert_not_called()
-            self.assertEqual((self.F / "state.json").read_bytes(), before)
+            self.assertEqual((self.F / "state.json").read_bytes(), before)  # raw-state-ok
 
     def test_crash_timeout_or_no_verdict_fails_round(self):
         cases = [("exit 1", ("exit", 1), "exit 1"), ("timeout", ("timeout", None), "timeout"),
@@ -299,7 +300,7 @@ class AwayReviewTest(unittest.TestCase):
             seen = []
 
             def broken(*a, **k):
-                seen.append((self.F / "state.json").read_bytes())
+                seen.append((self.F / "state.json").read_bytes())  # raw-state-ok
                 raise RuntimeError("gh down")
             self.label.side_effect = broken
             out, err = io.StringIO(), io.StringIO()
@@ -311,7 +312,7 @@ class AwayReviewTest(unittest.TestCase):
             self.assertEqual(self.last_line(out.getvalue()), "plan-failed")
             self.assertIn("gh down", err.getvalue())
             self.assertEqual(len(seen), 1)
-            self.assertEqual((self.F / "state.json").read_bytes(), seen[0])
+            self.assertEqual((self.F / "state.json").read_bytes(), seen[0])  # raw-state-ok
         with self.subTest("limit 1"):
             self.make_feature(limit=1)
             self.label.reset_mock()
@@ -409,7 +410,7 @@ class AwayReviewTest(unittest.TestCase):
             st["plan_approval"] = {"need": "approve-plan", "answer": "ok", "approver": "developer"}
             st["needs"] = []
             st["away_review"] = {"open": False, "rounds": []}
-            (self.F / "state.json").write_text(json.dumps(st))
+            write_state(self.F, st)
             return "exit", 0
         self.spawn.side_effect = developer_approves
         rc, out, err = self.review()

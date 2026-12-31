@@ -19,6 +19,7 @@ from tests.cleanup_case import AGENT_VARS, ALL_ON, CleanupCase, flowy_cleanup
 from tests.helpers import ROOT, write
 from tests.test_board_screens import (EVIL, cell, keys, highlight, notes, open_feature, screen_name, settle, statics_saying,
                                       until, workspaces)
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(ROOT / "tui"))
 import agterm  # noqa: E402
@@ -69,7 +70,7 @@ class PassTest(PassCase):
         busy = self.feature("B", 70)
         broken = self.feature("C", 71)
         st = self.read_state(broken)
-        (broken / "state.json").write_text(json.dumps(dict(st, repo=str(self.tmp / "missing"))))
+        write_state(broken, dict(st, repo=str(self.tmp / "missing")))
         blocked = self.feature("D", 72, pr_state="OPEN")
 
         def run(argv, **kwargs):
@@ -103,7 +104,7 @@ class PassTest(PassCase):
         for fdir, extra in ((done, {}), (waiting, {"pr": "90"})):  # I: its feature PR is not merged yet
             st = self.read_state(fdir)
             st["tasks"]["1"]["cleanup"] = records["1"]
-            (fdir / "state.json").write_text(json.dumps(dict(st, cleanup=feature, **extra)))
+            write_state(fdir, dict(st, cleanup=feature, **extra))
 
         run = Recorder()
         board_sync.run_cleanup_pass(self.loaded("F", "G", "H", "I"), run, 0)
@@ -277,10 +278,10 @@ def recorded_done():
 
 def write_status(fdir, status):
     path = pathlib.Path(fdir) / "state.json"
-    st = json.loads(path.read_text())
+    st = read_state(pathlib.Path(fdir))
     record = {"status": status, "reason": "", "items": {}}
     st["cleanup"] = st["tasks"]["7"]["cleanup"] = record
-    path.write_text(json.dumps(st))
+    write_state(pathlib.Path(fdir), st)
 
 
 def status_writer(*answers, gate=None):
@@ -563,11 +564,11 @@ class FeaturePageTest(BoardCase):
             threads.append(threading.current_thread())
             release.wait(10)
             path = pathlib.Path(fdir) / "state.json"
-            st = json.loads(path.read_text())
+            st = read_state(pathlib.Path(fdir))
             for n, (status, reason) in statuses.items():
                 st["tasks"][n]["cleanup"] = {"status": status, "reason": reason, "items": {}}
             st["cleanup"] = {"status": "blocked", "reason": f"task 2: {EVIL}", "items": {}}
-            path.write_text(json.dumps(st))
+            write_state(pathlib.Path(fdir), st)
             return finished()
 
         for task in tasks.values():

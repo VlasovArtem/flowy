@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 
 from tests.helpers import BIN, clone_fixture, copy_tree, write
+from tests.state_helper import write_state
 
 BRANCH = "feature/f/1-gate"
 BASE_FILES = {".gitignore": "ignored.log\n", "a.txt": "aaaa\n", "keep.txt": "keep\n", "gone.txt": "gone\n",
@@ -90,8 +91,7 @@ class GateFixture:
 
         for step in ("lint", "build", "unit", "integration"):
             self.script(step, "true\n")
-        (self.feature / "state.json").write_text(
-            json.dumps({"repo": str(self.repo), "tasks": {"1": {"stage": "implementation", "branch": BRANCH}}}))
+        write_state(self.feature, {"repo": str(self.repo), "tasks": {"1": {"stage": "implementation", "branch": BRANCH}}})
         self.plan(ROWS)
         self.write_config({"lint": self.cmd("lint"), "unit": self.unit_cmd()})
 
@@ -391,7 +391,7 @@ class GateTest(GateFixture, unittest.TestCase):
 
     def test_gate_reasons(self):
         config = {"unit": self.unit_cmd()}
-        state = (self.feature / "state.json").read_bytes()
+        state = (self.feature / "state.json").read_bytes()  # raw-state-ok
 
         def passed():
             self.assert_run_passes("unit")
@@ -437,7 +437,7 @@ class GateTest(GateFixture, unittest.TestCase):
                     self.assertEqual(code, 1, f"{lines} {err}")
                     self.assertEqual(lines[0], "GATE-BLOCKED unit")
                     self.assertRegex(lines[1], r"^unit: other code \([0-9a-f]{7}, now [0-9a-f]{7}\) \(run: ")
-                self.assertEqual((self.feature / "state.json").read_bytes(), state)
+                self.assertEqual((self.feature / "state.json").read_bytes(), state)  # raw-state-ok
 
     def test_only_configured_and_matching_steps_required(self):
         self.write_config({"lint": self.cmd("lint"),

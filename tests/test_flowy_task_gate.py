@@ -9,6 +9,7 @@ from unittest import mock
 
 from tests.helpers import copy_tree
 from tests.test_flowy_task_worktree import BRANCH, HAS_YQ, PLAN, ROOT, Fixture, git, write_exec
+from tests.state_helper import read_state, write_state
 
 REFUSAL = "multiple dependencies not supported yet"
 
@@ -135,9 +136,9 @@ class GateTest(Fixture, unittest.TestCase):
 
     def test_closed_task_refused_without_state_change(self):
         path = self.feature / "state.json"  # flowy-state only closes through `close`
-        state = json.loads(path.read_text())
+        state = read_state(self.feature)
         state["tasks"]["3"]["stage"] = "closed"
-        path.write_text(json.dumps(state))
+        write_state(self.feature, state)
         before = self.task_state()
         r = self.step("start-gate")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
@@ -197,7 +198,7 @@ class GateTest(Fixture, unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("START-GATE-REFUSED task 4 is not registered", r.stdout)
         self.assertIn("task 4 is not registered", r.stderr)
-        self.assertNotIn("4", json.loads((self.feature / "state.json").read_text())["tasks"])
+        self.assertNotIn("4", read_state(self.feature)["tasks"])
 
     def test_refusal_prints_result_line(self):
         self.state("task", "3", "depends=1,2")
