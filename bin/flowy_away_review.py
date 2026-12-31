@@ -25,6 +25,7 @@ import flowy_away  # noqa: E402
 import flowy_config  # noqa: E402
 import flowy_labels  # noqa: E402
 import flowy_route  # noqa: E402
+import flowy_statefile  # noqa: E402
 
 BIN = os.path.dirname(os.path.realpath(__file__))
 FL = os.path.dirname(BIN)
@@ -115,7 +116,7 @@ def _read_state(fdir, tries=3):
     """state.json as a dict, or None when it cannot be read (after `tries` reads)."""
     for i in range(tries):
         try:
-            st = json.loads((pathlib.Path(fdir) / "state.json").read_text(encoding="utf-8"))
+            st = flowy_statefile.load(pathlib.Path(fdir))
             if isinstance(st, dict):
                 return st
         except (OSError, ValueError):

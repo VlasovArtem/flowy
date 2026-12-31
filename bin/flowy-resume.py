@@ -21,6 +21,7 @@ import flowy_feature_pr_state  # noqa: E402
 import flowy_models  # noqa: E402
 import flowy_names  # noqa: E402
 import flowy_skills  # noqa: E402
+import flowy_statefile  # noqa: E402
 
 TERMINAL_STAGES = {"released", "done", "completed", "merged", "synced", "archived", "cancelled", "canceled", "closed"}
 READY = "FLOWY_READY"
@@ -41,7 +42,7 @@ def read_linked_context(feature):
 def read_state(feature):
     markdown, state = feature / "state.md", feature / "state.json"
     text = markdown.read_text() if markdown.is_file() else ""
-    data = json.loads(state.read_text()) if state.is_file() else {}
+    data = flowy_statefile.load(feature) if state.is_file() else {}
     if not isinstance(data, dict):
         raise ValueError(f"{state} must contain a JSON object")
     return text, data

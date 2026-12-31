@@ -22,6 +22,7 @@ sys.path[:0] = [str(BIN), str(BIN.parent / "tui")]
 import flowy_agents  # noqa: E402
 import flowy_config  # noqa: E402
 from flowy_cleanup import Blocked, _expected_path, _yq, process_cwds  # noqa: E402
+import flowy_statefile  # noqa: E402
 
 TYPES = ("feature", "fix", "bugfix", "unknown")
 CLEANUP = ("off", "pending", "done", "blocked")
@@ -80,7 +81,7 @@ def _cost(fdir):
 def _tasks(fdir):
     """{task: record} of a feature, None when state.json cannot be read; a feature without one has its folders."""
     try:
-        tasks = json.loads((fdir / "state.json").read_text(encoding="utf-8")).get("tasks") or {}
+        tasks = flowy_statefile.load(fdir).get("tasks") or {}
         return {str(n): t if isinstance(t, dict) else {} for n, t in tasks.items()}
     except FileNotFoundError:
         try:

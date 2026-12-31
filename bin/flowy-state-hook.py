@@ -16,6 +16,7 @@ import json, os, pathlib, shlex, subprocess, sys
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from flowy_launch import script_argv  # noqa: E402
+import flowy_statefile  # noqa: E402
 OPS = {"&&", "||", ";", "|", "&", "\n"}
 WRAPPERS = {"rtk", "command", "exec", "time", "nohup"}
 COORDINATOR_WAIT = "2"  # seconds flowy-state waits for the coordinator's outcome of a sync (it queues the input anyway)
@@ -113,7 +114,7 @@ def feature_dirs(cwd, branch):
     found = []
     for d in sorted(root.iterdir()):
         try:
-            tasks = json.loads((d / "state.json").read_text()).get("tasks") or {}
+            tasks = flowy_statefile.load(d, repo=False).get("tasks") or {}
             if any(isinstance(t, dict) and t.get("branch") == branch for t in tasks.values()):
                 found.append(d)
         except (OSError, ValueError, AttributeError):
@@ -124,7 +125,7 @@ def feature_dirs(cwd, branch):
 def coordinator_feature(fdir):
     """Whether the feature's state.json says `engine: coordinator`."""
     try:
-        return json.loads((fdir / "state.json").read_text()).get("engine") == "coordinator"
+        return flowy_statefile.load(fdir, repo=False).get("engine") == "coordinator"
     except (OSError, ValueError, AttributeError):
         return False
 

@@ -289,11 +289,12 @@ class StateFileTest(unittest.TestCase):
 
     def test_only_statefile_parses_state_json(self):
         self.assertEqual(direct_reads(_tree_files()), [])
+        sj = "state" + ".json"
         samples = {
-            "a.py": 'st = json.loads((d / "state.json").read_text())\n',
-            "b.py": 'p = d / "state.json"\nst = json.loads(p.read_text())\n',
+            "a.py": f'st = json.loads((d / "{sj}").read_text())\n',
+            "b.py": f'p = d / "{sj}"\nst = json.loads(p.read_text())\n',
             "c.py": 'a, b = p / "state.md", p / "state.json"\nwith open(b) as f:\n    pass\n',
-            "ok.py": 'st = json.loads((d / "state.json").read_text())  # statefile-ok: test\n',
+            "ok.py": f'st = json.loads((d / "{sj}").read_text())  # statefile-ok: test\n',
         }
         found = direct_reads(samples)
         self.assertEqual(sorted({f.split(":")[0] for f in found}), ["a.py", "b.py", "c.py"])

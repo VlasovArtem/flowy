@@ -15,6 +15,7 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import flowy_cost_readers  # noqa: E402
 import flowy_events  # noqa: E402
+import flowy_statefile  # noqa: E402
 
 TOKEN_FIELDS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
 BANDS = ("<100", "100-400", ">400", "unknown")
@@ -33,7 +34,7 @@ class TaskRef:
 
 def _state(ws_dir, feature):
     try:
-        state = json.loads((pathlib.Path(ws_dir) / "features" / feature / "state.json").read_text())
+        state = flowy_statefile.load(pathlib.Path(ws_dir) / "features" / feature)
     except (OSError, ValueError):
         return None
     return state if isinstance(state, dict) else None

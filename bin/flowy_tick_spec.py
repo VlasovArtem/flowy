@@ -20,6 +20,7 @@ import flowy_scope
 import flowy_tick_report
 import flowy_wscmds
 from flowy_launch import script_argv
+import flowy_statefile  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
 BRIEFS = HERE.parent / "skills" / "flowy-task" / "tick"
@@ -173,7 +174,7 @@ class _Task:
         self.dir = self.fdir / "tasks" / str(n)
         self.plan = (self.dir / "0_plan.md").read_text(encoding="utf-8")
         self.front = flowy_tick_report.frontmatter(self.plan)
-        state = json.loads((self.fdir / "state.json").read_text(encoding="utf-8"))
+        state = flowy_statefile.load(self.fdir)
         self.record = (state.get("tasks") or {}).get(str(n)) or {}
         self.env = _workspace_env(self.fdir)
 

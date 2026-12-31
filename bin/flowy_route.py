@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import flowy_away  # noqa: E402
 from flowy_links import YamlLoadError, load_yaml_json  # noqa: E402
 from flowy_scope import section, table, valid_path  # noqa: E402
+import flowy_statefile  # noqa: E402
 
 BIN = os.path.dirname(os.path.realpath(__file__))
 SENSITIVE = ["*state*", "*config*", "*schema*", "*flowy.yaml", "*auth*", "*settings*.json", "*migrat*"]
@@ -229,7 +230,7 @@ def route(fdir, grant=None, budget=True):
     entries, ok = plan_paths(plan)
     if ok:
         try:
-            repo = json.loads((pathlib.Path(fdir) / "state.json").read_text(encoding="utf-8")).get("repo")
+            repo = flowy_statefile.load(pathlib.Path(fdir)).get("repo")
             ok = isinstance(repo, str) and bool(repo) and pathlib.Path(repo).is_dir() \
                 and os.access(repo, os.R_OK | os.X_OK) and not any((pathlib.Path(repo) / e).is_dir() for e in entries)
         except (OSError, ValueError, AttributeError):

@@ -16,6 +16,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # python3 -I does not add it
 from flowy_launch import script_argv  # noqa: E402
+import flowy_statefile  # noqa: E402
 
 FLOWY_HOME = pathlib.Path(__file__).resolve().parent.parent
 DURATION_RE = re.compile(r"[1-9][0-9]*[mh]")
@@ -195,7 +196,7 @@ def run_failures(entry, cfg):
     state = {}
     state_path = pathlib.Path(cfg["ws_dir"]) / "features" / name / "state.json"
     try:
-        state = json.loads(state_path.read_text())
+        state = flowy_statefile.load(state_path.parent)
     except (OSError, ValueError):
         state = {}
     if not isinstance(state, dict) or state.get("stage") in ("closed", "released"):

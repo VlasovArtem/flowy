@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import sys
 import subprocess
 
 from rich import box
@@ -15,7 +16,13 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Static, Switch
 
-import agterm
+ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
+if str(ROOT / "bin") not in sys.path:
+    sys.path.insert(0, str(ROOT / "bin"))
+
+import flowy_statefile  # noqa: E402
+
+import agterm  # noqa: E402
 from board_model import task_order
 from theme import NARROW_COLS
 
@@ -57,7 +64,7 @@ def run_state(st: dict, cmd: str, *args: str, **kwargs) -> tuple[subprocess.Comp
 def fresh_tasks(st: dict) -> dict:
     """The tasks state.json has now; st's own when it cannot be read."""
     try:
-        return json.loads((pathlib.Path(st["_dir"]) / "state.json").read_text(encoding="utf-8")).get("tasks") or {}
+        return flowy_statefile.load(pathlib.Path(st["_dir"])).get("tasks") or {}
     except (OSError, ValueError, AttributeError):
         return st.get("tasks") or {}
 

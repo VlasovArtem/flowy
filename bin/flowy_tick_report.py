@@ -13,6 +13,7 @@ import sys
 
 import flowy_events
 import flowy_scope
+import flowy_statefile  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
 RANK = {"minor": 0, "major": 1, "critical": 2}
@@ -283,7 +284,7 @@ def write_reports(task_dir, flow, pr=None, done=False):
     plan = (task_dir / "0_plan.md").read_text(encoding="utf-8")
     front = frontmatter(plan)
     n = front.get("task") or task_dir.name
-    state = json.loads((feature_dir / "state.json").read_text(encoding="utf-8"))
+    state = flowy_statefile.load(feature_dir)
     task = (state.get("tasks") or {}).get(n) or {}
     events = [e for e in flowy_events.read_events(feature_dir) if str(e.get("task")) == n]
     by_id, verdicts, resolutions, fixed, validation = history(events, flow or {}, spawn_names(task_dir))

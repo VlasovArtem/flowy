@@ -27,6 +27,7 @@ from flowy_cleanup import AGENT_VARS  # noqa: E402
 import flowy_names  # noqa: E402
 import flowy_waiters  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
+import flowy_statefile  # noqa: E402
 AGTERM = "agtermctl"
 SOCKET = ["--socket", os.environ["AGTERM_SOCKET"]] if os.environ.get("AGTERM_SOCKET") else []
 ME = os.environ.get("AGTERM_SESSION_ID")
@@ -583,7 +584,7 @@ def _write_brief(st: dict, text: str, kind: str, ref: str) -> pathlib.Path:
 def _disk_record(fdir: pathlib.Path) -> tuple | None:
     """(orchestrator, orchestrator_since) as state.json has them now; None when it cannot be read."""
     try:
-        now = json.loads((fdir / "state.json").read_text(encoding="utf-8"))
+        now = flowy_statefile.load(fdir)
         return now.get("orchestrator"), now.get("orchestrator_since")
     except (OSError, ValueError, AttributeError):
         return None

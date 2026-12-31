@@ -16,6 +16,8 @@ Never raises in hook mode: a cost failure must not break a session.
 import json, os, re, sys, glob, datetime, pathlib, time, urllib.parse
 
 BASE = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BASE / "bin"))
+import flowy_statefile  # noqa: E402
 FIELDS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
 USD = chr(36)
 
@@ -689,7 +691,7 @@ def render(d, sessions=False, sm=None):
     orch = sum(r["usd"] for (st, _), r in rows.items() if st in ORCH_STEPS)
     budget = None
     try:
-        budget = json.loads((d / "state.json").read_text()).get("budget_usd")
+        budget = flowy_statefile.load(d).get("budget_usd")
     except (OSError, ValueError):
         pass
     notcounted = len(untracked) + len(sm["_unpriced"]) + len(sm["uncounted"])
@@ -761,7 +763,7 @@ def _split_point(fdir):
     times = [t for t in times if t is not None]
     if not times:
         try:
-            tasks = (json.loads((fdir / "state.json").read_text()) or {}).get("tasks") or {}
+            tasks = (flowy_statefile.load(fdir) or {}).get("tasks") or {}
         except (OSError, ValueError, AttributeError):
             tasks = {}
         for t in tasks.values() if isinstance(tasks, dict) else []:

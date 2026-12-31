@@ -1,7 +1,11 @@
 """The one reader of state.json (ADR 0076): only this module parses state.json.
 
-Stub of task 3 of feature 869: `load` is not implemented yet.
+`load` returns the stored dict and fills `repo` from the workspace of the feature folder (flowy_config.workspace_repo),
+so an old `repo` value in state.json no longer counts in a registered workspace. Standard library only;
+flowy_config is imported lazily (hooks must not pay for it).
 """
+import json
+import os
 import pathlib
 
 STATE = "state.json"
@@ -9,12 +13,43 @@ _REPO_CACHE = {}
 
 
 def state_path(fdir):
-    return pathlib.Path()
+    return pathlib.Path(fdir) / STATE
+
+
+def _mtime(path):
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return 0
 
 
 def workspace_repo_of(fdir):
-    return None
+    """The repo of the registered workspace that holds the feature folder, as a string; None when there is none."""
+    import flowy_config
+    try:
+        name, ws_dir = flowy_config.feature_workspace(fdir)
+        if name is None:
+            return None
+        key = (os.path.realpath(ws_dir), _mtime(pathlib.Path(ws_dir) / "flowy.yaml"),
+               _mtime(pathlib.Path(ws_dir) / "flowy.local.yaml"))
+        if key not in _REPO_CACHE:
+            found = flowy_config.workspace_repo(ws_dir)
+            _REPO_CACHE[key] = None if found is None else str(found)
+        return _REPO_CACHE[key]
+    except flowy_config.ConfigError:
+        return None
 
 
 def load(fdir, *, repo=True):
-    return {}
+    """The parsed state.json of the feature folder; errors are the reader's own (FileNotFoundError, OSError,
+    UnicodeDecodeError, ValueError). A value that is not a dict is returned unchanged."""
+    data = json.loads(state_path(fdir).read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        return data
+    if isinstance(repo, str):
+        data["repo"] = repo
+    elif repo:
+        ws = workspace_repo_of(fdir)
+        if ws is not None:
+            data["repo"] = ws
+    return data
