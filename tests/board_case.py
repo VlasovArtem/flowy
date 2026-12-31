@@ -24,9 +24,8 @@ try:
     import textual.app  # noqa: E402
     import textual.pilot  # noqa: E402
     from textual.css.stylesheet import Stylesheet  # noqa: E402
-    from textual.widgets import Button  # noqa: E402
 except ImportError:
-    agterm = board = flowy_cleanup = headless = FeatureScreen = textual = textual_idle = Stylesheet = Button = None
+    agterm = board = flowy_cleanup = headless = FeatureScreen = textual = textual_idle = Stylesheet = None
 else:
     from tests import textual_idle  # noqa: E402  (outside the guard: a renamed Textual name must raise)
 
@@ -71,21 +70,16 @@ def _cached_parse_rules(original):
     return _parse_rules
 
 
-def install_patches(stylesheet_cls, button_cls):
-    """Install the CSS parse cache and the no-op button press effect (ADR 0072); a missing name raises."""
-    original_parse = getattr(stylesheet_cls, "_parse_rules")
-    original_effect = getattr(button_cls, "_start_active_affect")
-    _installed.append((stylesheet_cls, "_parse_rules", original_parse))
-    stylesheet_cls._parse_rules = _cached_parse_rules(original_parse)
-    _installed.append((button_cls, "_start_active_affect", original_effect))
-    button_cls._start_active_affect = lambda self: None
+def install_patches(stylesheet_cls):
+    """Install the CSS parse cache (ADR 0072); a missing name raises before anything is recorded."""
+    original = getattr(stylesheet_cls, "_parse_rules")
+    stylesheet_cls._parse_rules = _cached_parse_rules(original)
+    _installed.append((stylesheet_cls, "_parse_rules", original))
 
 
 def uninstall_patches():
-    """Undo the latest `install_patches` (installs nest: each call undoes its own two patches)."""
-    for _ in range(2):
-        if not _installed:
-            return
+    """Undo the latest `install_patches` (installs nest)."""
+    if _installed:
         cls, name, original = _installed.pop()
         setattr(cls, name, original)
 
@@ -138,7 +132,7 @@ class BoardCase(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(restore_gc)  # first: runs also when a later set-up step fails
         gc.freeze()
         gc.set_threshold(50_000, *threshold[1:])
-        install_patches(Stylesheet, Button)
+        install_patches(Stylesheet)
         self.addCleanup(uninstall_patches)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

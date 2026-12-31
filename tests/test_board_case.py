@@ -1,13 +1,15 @@
 """BoardCase: what the faster board tests rely on (AC-10)."""
 import asyncio
+import collections
 import gc
 import subprocess
 import sys
-import threading
 import time
+import types
 import unittest
 from unittest import mock
 
+from tests import board_case
 from tests.board_case import BoardCase, install_patches
 from tests.helpers import ROOT
 from tests.test_board_screens import workspaces
@@ -21,7 +23,6 @@ else:
     import textual.app
     import textual.pilot
     from textual.css.stylesheet import Stylesheet
-    from textual.widgets import Button
     from textual.message import Message
     from textual.widget import Widget
 
@@ -77,14 +78,12 @@ class BoardCaseTest(BoardCase):
     def setUpClass(cls):
         cls.gc_threshold = gc.get_threshold()
         cls.parse_rules = Stylesheet._parse_rules
-        cls.start_active_affect = Button._start_active_affect
 
     @classmethod
     def tearDownClass(cls):
         # every test's cleanups have run: the class defaults are back
         assert gc.get_threshold() == cls.gc_threshold and gc.get_freeze_count() == 0
         assert Stylesheet._parse_rules is cls.parse_rules
-        assert Button._start_active_affect is cls.start_active_affect
         assert (board.Board.REFRESH_EVERY, board.Board.SYNC_EVERY) == (5, 10)
         assert (textual.pilot.wait_for_idle, textual.app.wait_for_idle) == ORIGINAL_WAITS
 
@@ -103,56 +102,60 @@ class BoardCaseTest(BoardCase):
         self.assertEqual(len(again), len(red))
         self.assertIsNot(again, red)  # a new list each call: entries are never shared mutably
 
-    async def test_pressed_button_has_no_active_class(self):
-        class ButtonApp(textual.app.App):
-            def compose(self):
-                yield Button("go", id="go")
+    async def test_errored_parse_is_not_cached(self):
+        calls = []
 
-        async with ButtonApp().run_test() as pilot:
-            button = pilot.app.query_one("#go", Button)
-            await pilot.click("#go")
-            await pilot.pause()
-            self.assertFalse(button.has_class("-active"))
+        def original(self, css, read_from):
+            calls.append(css)
+            if "raise" in css:
+                raise ValueError(css)
+            return [types.SimpleNamespace(errors=["bad"] if "bad" in css else [])]
+
+        wrapped = board_case._cached_parse_rules(original)
+        sheet = types.SimpleNamespace(_variables={})
+        with mock.patch.object(board_case, "_PARSE_CACHE", collections.OrderedDict()) as cache:
+            wrapped(sheet, "bad", ("a", ""))
+            wrapped(sheet, "bad", ("a", ""))
+            self.assertEqual(calls, ["bad", "bad"])  # parsed again: not cached
+            for _ in range(2):
+                with self.assertRaises(ValueError):
+                    wrapped(sheet, "raise", ("a", ""))
+            self.assertEqual(len(calls), 4)
+            self.assertEqual(len(cache), 0)
+            wrapped(sheet, "good", ("a", ""))
+            wrapped(sheet, "good", ("a", ""))
+            self.assertEqual(calls.count("good"), 1)  # a clean result is cached
+
+    async def test_good_parse_is_cached_and_lru_is_bounded(self):
+        sheet = Stylesheet()
+        sheet.set_variables({})
+        with mock.patch.object(board_case, "_PARSE_CACHE", collections.OrderedDict()) as cache, \
+                mock.patch.object(board_case, "_PARSE_CACHE_MAX", 3):
+            for i in range(5):
+                sheet._parse_rules("Foo { width: %d; }" % (i + 1), ("a", ""))
+            self.assertEqual(len(cache), 3)
+            self.assertNotIn((("Foo { width: 1; }", ("a", "")), (), ()), cache)
+            self.assertIn((("Foo { width: 5; }", ("a", "")), (), ()), cache)
+
+    async def test_unhashable_key_bypasses_the_cache(self):
+        original = mock.Mock(return_value=[types.SimpleNamespace(errors=[])])
+        wrapped = board_case._cached_parse_rules(original)
+        sheet = types.SimpleNamespace(_variables={})
+        with mock.patch.object(board_case, "_PARSE_CACHE", collections.OrderedDict()) as cache:
+            wrapped(sheet, ["a"])  # a list is unhashable
+            wrapped(sheet, ["a"])
+            self.assertEqual(original.call_count, 2)
+            self.assertEqual(len(cache), 0)
 
     async def test_patches_raise_on_missing_private_name(self):
         class NoParse:
             pass
 
-        class NoEffect:
-            pass
-
-        class Parse:
-            def _parse_rules(self):
-                pass
-
-        class Effect:
-            def _start_active_affect(self):
-                pass
-
+        stack = list(board_case._installed)
         with self.assertRaises(AttributeError):
-            install_patches(NoParse, Effect)
-        with self.assertRaises(AttributeError):
-            install_patches(Parse, NoEffect)
-
-    async def test_gc_restored_after_test(self):
-        before = gc.get_threshold()
-
-        class Failing(BoardCase):
-            async def asyncSetUp(self):
-                await super().asyncSetUp()
-                raise RuntimeError("set-up fails part-way")
-
-            async def test_never_runs(self):
-                raise AssertionError("ran")
-
-        result = unittest.TestResult()
-        thread = threading.Thread(target=Failing("test_never_runs").run, args=(result,))  # its own event loop
-        thread.start()
-        thread.join()
-        self.assertEqual(len(result.errors), 1)
-        self.assertIn("set-up fails part-way", result.errors[0][1])
-        self.assertEqual(gc.get_threshold(), before)
-        self.assertEqual(gc.get_freeze_count(), 0)
+            install_patches(NoParse)
+        self.assertEqual(board_case._installed, stack)  # nothing recorded after the raise
+        self.assertFalse(hasattr(NoParse, "_parse_rules"))
 
     async def test_loop_debug_off(self):
         self.assertFalse(asyncio.get_running_loop().get_debug())
@@ -213,3 +216,28 @@ class BoardCaseTest(BoardCase):
                 app.busy = False
             self.assertGreaterEqual(elapsed, 0.9)  # it did wait: the app was never idle
             self.assertGreater(app.ticks, 1)
+
+
+@unittest.skipIf(board is None, "textual is not installed")
+class BoardCaseGcTest(unittest.TestCase):
+    """Plain TestCase: the baseline is unfrozen and at the default threshold, no outer BoardCase patches."""
+
+    def test_gc_restored_after_failed_set_up(self):
+        class Failing(BoardCase):
+            async def asyncSetUp(self):
+                await super().asyncSetUp()
+                raise RuntimeError("set-up fails part-way")
+
+            async def test_never_runs(self):
+                raise AssertionError("ran")
+
+        threshold, frozen = gc.get_threshold(), gc.get_freeze_count()
+        stack = list(board_case._installed)
+        result = unittest.TestResult()
+        Failing("test_never_runs").run(result)
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("set-up fails part-way", result.errors[0][1])
+        self.assertEqual(gc.get_threshold(), threshold)
+        self.assertEqual(gc.get_freeze_count(), frozen)
+        self.assertEqual(board_case._installed, stack)
+        self.assertNotEqual(threshold[0], 50_000)
