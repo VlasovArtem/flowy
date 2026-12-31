@@ -6,7 +6,9 @@ command arguments, paths or tool results from a transcript.
 import glob
 import json
 import os
+import bisect
 import pathlib
+import re
 import sys
 
 FIELDS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
@@ -77,10 +79,27 @@ def _row_sums(rows):
     return tot
 
 
+PROGRAMS = ("flowy-state", "flowy-tick", "flowy-msg", "flowy-run", "flowy-task-step", "flowy-spawn", "flowy-analyze",
+            "flowy-cost.py", "flowy-findings", "flowy-issues")
+PROGRAM = re.compile(r"(?<![\w.-])(" + "|".join(re.escape(x) for x in PROGRAMS) + r"|flowy\s+(?:gh|tick|ws))(?![\w-])")
+WAKE_MIN_WRITE = 50_000
+
+
+def _kind(block):
+    """Name of a tool call; a Bash call names the flowy program it runs (fixed list only), never its arguments."""
+    name = block.get("name")
+    if name != "Bash":
+        return name
+    inp = block.get("input")
+    cmd = inp.get("command") if isinstance(inp, dict) else None
+    m = PROGRAM.search(cmd) if isinstance(cmd, str) else None
+    return "Bash:" + " ".join(m.group(1).split()) if m else "Bash"
+
+
 def _requests(paths, cost):
     """The deduplicated requests of the transcripts, streamed, as scan(rows=) counts them but with the recorder's
     effective stamp in `ts` (an unstamped request takes the previous one's, else ""). Malformed records are skipped."""
-    seen, last, rows = set(), None, []
+    seen, last, rows, tools_by_key = set(), None, [], {}
     for i, p in enumerate(paths):
         agent = None
         try:
@@ -89,7 +108,7 @@ def _requests(paths, cost):
             continue
         with fh:
             for line in fh:
-                if '"usage"' not in line:
+                if '"usage"' not in line and '"tool_use"' not in line:
                     continue
                 try:
                     rec = json.loads(line)
@@ -99,12 +118,14 @@ def _requests(paths, cost):
                 if not isinstance(msg, dict):
                     continue
                 u, mid, model = msg.get("usage"), msg.get("id"), msg.get("model")
+                key = (mid, rec.get("requestId"))
+                own = {}
+                cost._gather(tools_by_key if mid else own, key if mid else 0, msg, _kind)
                 if not isinstance(u, dict) or not u or not isinstance(model, str) or not model or model == "<synthetic>":
                     continue
                 own_ts = rec.get("timestamp")
                 ts = own_ts if isinstance(own_ts, str) else last
                 last = ts
-                key = (mid, rec.get("requestId"))
                 if mid and key in seen:
                     continue
                 seen.add(key)
@@ -117,7 +138,11 @@ def _requests(paths, cost):
                     agent = cost._agent(p, i == 0)
                 rows.append({"ts": ts or "", "model": model, "input": _num(u.get("input_tokens")),
                              "output": _num(u.get("output_tokens")), "cache_read": _num(u.get("cache_read_input_tokens")),
-                             "cache_write_5m": max(w5m, 0), "cache_write_1h": w1h, "agent": agent})
+                             "cache_write_5m": max(w5m, 0), "cache_write_1h": w1h, "agent": agent,
+                             "_key": key if mid else None, "_own": own.get(0, ([],))[0]})
+    for r in rows:
+        key, own = r.pop("_key"), r.pop("_own")
+        r["tools"] = list(tools_by_key[key][0]) if key in tools_by_key else own
     return rows
 
 
@@ -207,6 +232,123 @@ def _unpriced(un, cost):
     return ", ".join(f"{cost.fmt(n)} unpriced ({m})" for m, n in sorted(un.items()))
 
 
+REASONS = {"human": "user", "task-notification": "task", "peer": "agent"}
+
+
+def _is_result(rec):
+    content = (rec.get("message") or {}).get("content") if isinstance(rec.get("message"), dict) else None
+    return isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
+
+
+def _triggers(path, cost):
+    """([(ts, reason)] wake-ups, [ts] compactions) of the main transcript, in file order. Only stamps and kinds."""
+    trig, comp = [], []
+    try:
+        fh = open(path, encoding="utf-8", errors="replace")
+    except OSError:
+        return trig, comp
+    with fh:
+        for line in fh:
+            if '"user"' not in line and '"attachment"' not in line and "compact_boundary" not in line:
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(rec, dict) or rec.get("isSidechain"):
+                continue
+            ts = rec.get("timestamp")
+            ts = ts if isinstance(ts, str) else ""
+            if rec.get("type") == "system":
+                if rec.get("subtype") == "compact_boundary":
+                    comp.append(ts)
+                continue
+            origin = rec.get("origin")
+            if rec.get("type") == "attachment":
+                att = rec.get("attachment")
+                if not isinstance(att, dict) or att.get("type") != "queued_command":
+                    continue
+                origin = att.get("origin")
+            elif rec.get("type") != "user" or _is_result(rec):
+                continue
+            if isinstance(origin, dict) and origin.get("kind") is not None:
+                kind = origin.get("kind")
+                trig.append((ts, REASONS.get(kind, "other") if isinstance(kind, str) else "other"))
+            elif rec.get("isMeta") or rec.get("isCompactSummary") or cost._prompt(rec) is None:
+                continue
+            else:
+                trig.append((ts, "user" if trig else "start"))
+    return trig, comp
+
+
+def _rowusd(r, pricing, cost):
+    return _cost([r], pricing, cost)[0]
+
+
+def _ctx(r):
+    return r["input"] + r["cache_read"] + r["cache_write_5m"] + r["cache_write_1h"]
+
+
+def _clock(ts):
+    return ts[:19].replace("T", " ") if ts else "-"
+
+
+def _sections(tp, main, rows, pricing, cost):
+    out = []
+    trig, comp = _triggers(tp, cost)
+    if main:
+        stamps = [t for t, _ in trig]
+        groups = {}
+        for r in main:
+            i = bisect.bisect_right(stamps, r["ts"]) - 1
+            groups.setdefault(i, []).append(r)
+        out.append("  wake-ups (main transcript):")
+        per = {}
+        for i in sorted(groups):
+            g = groups[i]
+            reason = trig[i][1] if i >= 0 else "start"
+            usd = sum(_rowusd(r, pricing, cost) for r in g)
+            big = max(g, key=_ctx)
+            out.append(f"    {_clock(trig[i][0] if i >= 0 else g[0]['ts'])}  {reason:<6} requests {len(g)}  {_usd(usd)}"
+                       f"  context first {cost.fmt(_ctx(g[0]))}, largest {cost.fmt(_ctx(big))}")
+            n, u, w = per.get(reason, (0, 0.0, 0))
+            per[reason] = (n + len(g), u + usd, w + 1)
+        out.append("  wake-ups per reason:")
+        for reason, (n, u, w) in per.items():
+            out.append(f"    {reason:<6} wake-ups {w}  requests {n}  {_usd(u)}")
+        kinds, text = {}, [0, 0.0]
+        for r in main:
+            usd = _rowusd(r, pricing, cost)
+            if not r["tools"]:
+                text[0] += 1
+                text[1] += usd
+                continue
+            for k in r["tools"]:
+                n, u = kinds.get(k, (0, 0.0))
+                kinds[k] = (n + 1, u + usd / len(r["tools"]))
+        out.append("  tool calls by kind (a request with several splits its cost equally):")
+        for k in sorted(kinds):
+            out.append(f"    {k:<24} requests {kinds[k][0]}  {_usd(kinds[k][1])}")
+        out.append(f"    {'text-only replies':<24} requests {text[0]}  {_usd(text[1])}")
+        lo, hi = main[0]["ts"], main[-1]["ts"]
+        cs = [t for t in comp if lo <= t <= hi]
+        if cs:
+            out.append(f"  compactions {len(cs)}:")
+            for t in cs:
+                before = [r for r in main if r["ts"] <= t]
+                after = [r for r in main if r["ts"] > t]
+                b = cost.fmt(_ctx(before[-1])) if before else "-"
+                a = cost.fmt(_ctx(after[0])) if after else "-"
+                out.append(f"    {_clock(t)}  compaction context before {b}, after {a}")
+    big = [r for r in sorted(rows, key=lambda r: r["ts"]) if r["cache_write_5m"] + r["cache_write_1h"] >= WAKE_MIN_WRITE]
+    if big:
+        out.append(f"  large cache rewrites (>= {WAKE_MIN_WRITE:,} tokens written):")
+        for r in big:
+            out.append(f"    {_clock(r['ts'])}  {r['cache_write_5m'] + r['cache_write_1h']:,} tokens  "
+                       f"${_rowusd(r, pricing, cost):.4f}")
+    return out
+
+
 def _explain(folder, sid, snaps, cost, readers, pricing, ledger):
     """(lines, usd or None); usd None when the session was not explained."""
     snap_usd = sum(_num(s.get("usd")) for s in snaps)
@@ -241,6 +383,7 @@ def _explain(folder, sid, snaps, cost, readers, pricing, ledger):
             shown = _usd(usd) + (" + " + _unpriced(un, cost) if un else "")
         out.append(f"  {name:<12} {cost.fmt(tokens):>8}  {shown}")
     total, unpriced = main_usd, bool(main_un)
+    out += _sections(tp, main, rows, pricing, cost)
     if subs:
         out.append("  subagents (separate from the main transcript):")
         for agent in sorted(subs):

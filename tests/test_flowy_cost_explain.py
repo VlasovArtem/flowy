@@ -400,7 +400,7 @@ class WakeupTest(unittest.TestCase):
         self.assertEqual(len(rows), 6, "meta, compact summary and tool result start no wake-up:\n" + out)
         totals = {re.search(word, l).group(1): l for l in out.splitlines()
                   if re.match(r"\s*" + word, l) and not re.search(r"10:\d\d", l)}
-        self.assertTrue(has(totals.get("user", ""), 6, 0) and has(totals["user"], 12.0), totals.get("user"))
+        self.assertTrue(has(totals.get("user", ""), 5, 0) and has(totals["user"], 10.0), totals.get("user"))
         self.assertTrue(has(totals.get("start", ""), 1, 0) and has(totals["start"], 2.0), totals.get("start"))
 
     def test_tool_kinds_and_text_only_add_up(self):
@@ -447,14 +447,15 @@ class WakeupTest(unittest.TestCase):
 
     def test_wakeup_output_has_no_transcript_text(self):
         mark = "ZQMARKERZQ"
-        reqs = [req(1, input=M), req(21, input=M)]
+        reqs = [req(1, input=M), req(11, input=M), req(21, input=M)]
         cmd = f"flowy-state set {mark} /scripts/{mark}/run.sh"
         records = [user(0, f"prompt {mark}"),
                    with_tools(reqs[0], ("Bash", {"command": cmd, "file_path": f"/{mark}"})),
                    tool_result(2),
                    user(10, f"<task-notification>{mark}</task-notification>", origin="task-notification"),
+                   record(reqs[1]),
                    user(15, f"peer says {mark}", origin="peer", isMeta=True),
-                   with_tools(reqs[1], ("Write", {"content": mark}))]
+                   with_tools(reqs[2], ("Write", {"content": mark}))]
         records[2]["message"]["content"][0]["content"] = f"result {mark}"
         out = self.run_one("wm", records, reqs)
         self.assertIn("Bash:flowy-state", out)
