@@ -26,8 +26,8 @@ ALL_ON = {"delete_worktree": True, "delete_local_branch": True, "delete_remote_b
 
 # data-driven from gh.json: {"default_branch": b, "prs": {n: {...}}, "open": [{number, headRefName, baseRefName}],
 # "protected": [b], "reject": [b] (updateRefs of these is refused), "hang": "<substring>" (waits for the file `release`), "fail": {"<substring of the joined args>": stderr, "$TOKEN" is replaced by GH_TOKEN}}
-FAKE_GH = """#!/usr/bin/env python3
-import json, os, subprocess, sys, time, urllib.parse
+FAKE_GH = """#!@PY@ -IS
+import json, os, sys, time
 d = os.environ["FAKE_DIR"]
 args = sys.argv[1:]
 with open(os.path.join(d, "gh.log"), "a") as f:
@@ -66,6 +66,7 @@ elif args[:2] == ["pr", "list"]:
     print(json.dumps([p for p in cfg.get("open", [])
                       if (head is None or p["headRefName"] == head) and (base is None or p["baseRefName"] == base)]))
 elif args[:2] == ["api", "graphql"]:
+    import subprocess
     body = sys.stdin.read()
     with open(os.path.join(d, "graphql.log"), "a") as f:
         f.write(json.dumps(body) + "\\n")
@@ -87,6 +88,7 @@ elif args[0] == "api":
     elif path == "repos/o/r":
         print(json.dumps({"default_branch": cfg["default_branch"]}))
     elif path.startswith("repos/o/r/branches/"):
+        import subprocess, urllib.parse
         name = urllib.parse.unquote(path[len("repos/o/r/branches/"):])
         r = subprocess.run(["git", "-C", cfg["origin"], "rev-parse", "--verify", "-q", "--end-of-options",
                             "refs/heads/" + name], capture_output=True, text=True)
@@ -99,7 +101,7 @@ elif args[0] == "api":
         sys.exit(1)
 else:
     sys.exit(1)
-"""
+""".replace("@PY@", sys.executable)
 
 _gh_code = None
 

@@ -52,7 +52,18 @@ fi
 task=$(cd "$FLOWY_TASK_DIR" && pwd)
 ws() { bash "$FL/bin/flowy" ws "$@" 2>/dev/null || true; }
 if [[ -n $role ]]; then
-  provider=$(ws "agents.$role.provider"); model=$(ws "agents.$role.model"); effort=$(ws "agents.$role.effort")
+  # one lookup of the whole role; the three values come back NUL-delimited so a newline or ESC stays inside one value
+  rv=("${(@0)$(ws "agents.$role" | python3 -IS -c '
+import json, sys
+try:
+    d = json.loads(sys.stdin.read())
+except ValueError:
+    d = None
+if not isinstance(d, dict):
+    d = {}
+sys.stdout.write("\0".join("" if d.get(k) is None else str(d[k]) for k in ("provider", "model", "effort")))
+')}")
+  provider=${rv[1]-}; model=${rv[2]-}; effort=${rv[3]-}
   # ws() hides stderr: show why the lookup failed (e.g. an override with no model) before the generic error.
   [[ -n $provider ]] || bash "$FL/bin/flowy" ws "agents.$role.provider" >/dev/null || true
   [[ -n $provider ]] || { echo "flowy-spawn: agents.$role is not set in flowy.yaml" >&2; exit 2; }
