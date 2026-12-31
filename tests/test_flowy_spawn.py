@@ -141,6 +141,44 @@ class HeadlessSpawnTest(unittest.TestCase):
         self.assertNotIn("FLOWY_AGENT=", r.stdout)
         self.assertIn("FLOWY_AGENT_SESSION=1", r.stdout)
 
+    def set_agents(self, block):
+        path = self.ws_dir / "flowy.yaml"
+        head, rest = path.read_text().split("agents:\n", 1)
+        tail = rest.split("permissions:", 1)[1]
+        path.write_text(head + "agents:\n" + block + "permissions:" + tail)
+
+    def dry_role(self, role, **env):
+        return self.spawn("--dry-run", "--name", "feat#1", "--step", "s", "--role", role,
+                          "--brief", str(self.brief), extra_env=env)
+
+    def test_spawn_unset_role_message(self):
+        r = self.dry_role("no_such_role")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("agents.no_such_role.provider not set", r.stderr)
+        self.assertIn("agents.no_such_role is not set in flowy.yaml", r.stderr)
+
+    def test_spawn_role_without_model_and_effort(self):
+        self.set_agents("  bare:\n    provider: codex\n  noprov:\n    model: m1\n"
+                        "  nlmodel:\n    provider: claude\n    model: \"a\\nb\"\n"
+                        "  esceffort:\n    provider: claude\n    model: m1\n    effort: \"x\\e[0m\"\n")
+        with self.subTest("provider only"):
+            r = self.dry_role("bare")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertNotIn("null", r.stdout + r.stderr)
+        with self.subTest("no provider"):
+            r = self.dry_role("noprov")
+            self.assertEqual(r.returncode, 2, r.stderr)
+            self.assertIn("agents.noprov is not set in flowy.yaml", r.stderr)
+        with self.subTest("override without model"):
+            r = self.dry_role("coordinator", FLOWY_AGENT="claude")
+            self.assertEqual(r.returncode, 2, r.stderr)
+            self.assertIn("agents.coordinator is not set in flowy.yaml", r.stderr)
+        for role in ("nlmodel", "esceffort"):
+            with self.subTest("control characters " + role):
+                r = self.dry_role(role)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn("model or effort contains terminal control characters", r.stderr)
+
     SAFE_COMMANDS = ("commands:\n  test_one: \"mytest-runner {pkgs}.{name}\"\n"
                      "  unit: {run: \"mytest-all\", pkgs: \"mytest-runner {pkgs}\"}\n"
                      "  integration: {run: \"mytest-int\", pkgs: \"mytest-i {pkgs}\"}\n")
