@@ -468,7 +468,7 @@ the normal decision. The judge never unlocks an outward action.
 | Provider | Calls | Notes |
 |---|---|---|
 | `jev` | TypeSafe Jev, `POST https://api.typesafe.ai/v1/systemone` (Noul for yes/no, Choice for pick-one) | Needs `TYPESAFE_API_KEY`; sends the context to TypeSafe; 32k tokens per question (context is cut at ~100k characters). |
-| `claude` | `claude -p` on a small model, no tools | Default. |
+| `claude` | `claude -p` on a small model, no tools | Default. Runs with `--strict-mcp-config`: no MCP server is loaded, and there is no opt-in. |
 
 ## Spec lint (`bin/flowy-spec-lint`)
 
@@ -477,6 +477,7 @@ the normal decision. The judge never unlocks an outward action.
 at most 10 findings (ADR 0009). It prints one line per finding (`kind ref: text | fix: ...`) and writes
 `spec-lint.json` on success. Exit 0 no findings (or `SKIP`), 1 findings, 2 error. Config is
 `agents.spec_lint` in `<feature-dir>/../../flowy.yaml`, else in the current workspace; providers are `claude`, `codex`, `agy` and `none`.
+The claude provider runs with `--strict-mcp-config`, so no MCP server is loaded and there is no opt-in.
 When the model answered but every finding was invalid, the line is `PASS no valid findings (N dropped)`. `FLOWY_SPEC_LINT_TIMEOUT` (seconds, default 180) falls back to 180 when it is not a positive number.
 
 In a workspace with `design.reference`, a fixed rule adds findings of kind `visual` without the model: an AC that says the result matches, looks like or is identical to a mockup, reference, design, Figma export or screenshot, or makes a visual comparison a manual or PR step, and has no `screen <name>: diff ≤ <score>` check. It also runs with `provider: none`, and the model prompt gets one more line for the kind. Without `design.reference` the rule does not run and the prompt is unchanged.

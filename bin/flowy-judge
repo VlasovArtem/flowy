@@ -147,7 +147,7 @@ def run_cli(name, cmd, stdin):
 def claude(model, state, q, choices, crit, key_env):
     prompt, _ = build_prompt(state, q, choices, crit)
     out = run_cli("claude", [os.environ.get("FLOWY_CLAUDE_BIN", "claude"), "-p", "--model",
-                             model or "claude-haiku-5-5", "--tools", ""], prompt)
+                             model or "claude-haiku-5-5", "--tools", "", "--strict-mcp-config"], prompt)
     return parse_answer(out, choices)
 
 
