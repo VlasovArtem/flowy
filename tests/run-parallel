@@ -67,6 +67,7 @@ UNIT_FILES = frozenset((
     "test_flowy_read_guard",
     "test_flowy_red",
     "test_flowy_request_text",
+    "test_flowy_review_ship_unit",
     "test_flowy_schedule",
     "test_flowy_step",
     "test_flowy_step_feature",
