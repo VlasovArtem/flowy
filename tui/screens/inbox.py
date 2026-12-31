@@ -60,6 +60,12 @@ def _recorded_answer(need) -> bool:
         need.get("poll") or (need.get("reply") == "board" and not need.get("to")))
 
 
+def _needs_agterm(item) -> bool:
+    """Whether opening a plan review needs agterm: a board need without `to` is only recorded, so it does not."""
+    need = item.get("need") or {}
+    return item["kind"] == "plan-review" and bool(need.get("to") or need.get("poll"))
+
+
 def _cut(text: str, width: int) -> str:
     """text on one line, shortened to width cells."""
     line = Text(" ".join(text.split()))
@@ -137,7 +143,7 @@ class InboxScreen(BoardScreen):
         where = item["feature"] + (f" #{item['task']}" if item["task"] else "")
         if need:
             name, text, marker = need["id"], need.get("text") or need["id"], item["marker"]
-            if item["kind"] == "plan-review" and _answerable(item) and not agterm.has_agterm(self.ws):
+            if _needs_agterm(item) and _answerable(item) and not agterm.has_agterm(self.ws):
                 marker = "needs agterm"
         else:
             task = item["st"]["tasks"][item["task"]]
@@ -243,7 +249,7 @@ class InboxScreen(BoardScreen):
                 return  # Enter during a send stays put, so Send gets the focus back
             self.add_class("-answering")  # on a narrow terminal the form takes the screen
             self._form.focus_input()
-        elif not agterm.has_agterm(self.ws):
+        elif _needs_agterm(item) and not agterm.has_agterm(self.ws):
             self.warn("needs agterm")
         elif self._reviewing:
             self.warn("a plan review is already open")

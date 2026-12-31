@@ -72,6 +72,8 @@ def load(fdir, *, repo=True):
         data = strip(shared)
         if st == "corrupt":
             _warn_corrupt(fdir)
+        elif st == "unknown":
+            _warn_unknown(fdir)
     data = _State(data)
     data.flowy_status = st  # the ownership this dict was read with; save refuses it when that changed
     if isinstance(repo, str):
@@ -91,6 +93,9 @@ _DEVICE_LOCK = threading.Lock()
 _LEGACY = {}
 _WARNED = set()
 _PROBE_FAILED = 255  # a git probe that could not run: neither tracked nor untracked
+# _old_file_here: an old file of this device, confirmed not one, or a Git probe that could not tell (status "unknown":
+# read as foreign, but every write is refused so the machine keys still in state.json are not stripped)
+_YES, _NO, _UNKNOWN = "yes", "no", "unknown"
 _GIT_VARS = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX",
              "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
              "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM"}
@@ -102,7 +107,7 @@ class StateFileError(Exception):
 
 
 class _State(dict):
-    """A loaded state: a dict that remembers the status (local, legacy, foreign, corrupt) it was read with."""
+    """A loaded state: a dict that remembers the status (local, legacy, foreign, corrupt, unknown) it was read with."""
     flowy_status = None
 
 
@@ -283,11 +288,13 @@ def _status(fdir, shared, kind, local):
         if local["dir"] == os.path.realpath(fdir) and local["device"] == device_id():
             return "local"
         return "foreign"
-    return "legacy" if _old_file_here(fdir, shared) else "foreign"
+    found = _old_file_here(fdir, shared)
+    return {_YES: "legacy", _UNKNOWN: "unknown"}.get(found, "foreign")
 
 
 def status(fdir):
-    """local | legacy | foreign | corrupt: whose feature the folder is on this device."""
+    """local | legacy | foreign | corrupt | unknown: whose feature the folder is on this device. `unknown` is an old
+    state.json whose Git probe could not run: it reads as foreign and refuses every write until the probe works."""
     try:
         shared = json.loads(state_path(fdir).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -297,7 +304,7 @@ def status(fdir):
 
 
 def is_foreign(fdir):
-    return status(fdir) in ("foreign", "corrupt")
+    return status(fdir) in ("foreign", "corrupt", "unknown")
 
 
 def _has_machine_key(shared):
@@ -384,46 +391,69 @@ def _fingerprint(fdir, shared):
 
 
 def _common_dir(path):
+    """(_YES, realpath of the common dir) | (_NO, None) when git says it is no repo | (_UNKNOWN, None) when git
+    could not run."""
     r = _git(["rev-parse", "--path-format=absolute", "--git-common-dir"], path)
+    if r.returncode == _PROBE_FAILED:
+        return _UNKNOWN, None
     if r.returncode != 0 or not (r.stdout or "").strip():
-        return None
-    return os.path.realpath(r.stdout.strip())
+        return _NO, None
+    return _YES, os.path.realpath(r.stdout.strip())
 
 
-def _old_file_here(fdir, shared):
-    """AC-4: an old state.json (machine keys in it, no local file) that this device wrote."""
-    key = os.path.realpath(fdir)
-    if not isinstance(shared, dict) or not _has_machine_key(shared):
-        _LEGACY.pop(key, None)
-        return False
-    finger = _fingerprint(fdir, shared)
-    if _LEGACY.get(key) == finger:
-        return True
-    _LEGACY.pop(key, None)
-    untracked = False
+def _untracked(fdir):
+    """_YES when a session file is untracked, _NO when every one is tracked (or none exists), _UNKNOWN when a probe
+    could not tell and none was found untracked."""
     outside = _git_entry(fdir) is None
+    found = _NO
     for f in _session_files(fdir):
         r = _git(["ls-files", "--error-unmatch", "--", os.path.relpath(f, fdir)], fdir)
         # positive evidence only: exit 1 is an unmatched path; exit 128 counts only where no `.git` exists at or
         # above the folder (the diagnostic text is not read: it is translated, and a broken repository prints it too)
         if r.returncode == 1 or (r.returncode == 128 and outside):
-            untracked = True
-            break
-        # tracked, a probe that could not run, or any other failure (broken metadata, an unreadable index): no migration
-    if not untracked:
-        return False
+            return _YES
+        if r.returncode != 0:  # a probe that could not run, broken metadata, an unreadable or locked index
+            found = _UNKNOWN
+    return found
+
+
+def _repo_here(fdir, shared):
+    """_YES when the recorded repo is empty, or exists here and shares the workspace repo's common dir."""
     repo = shared.get("repo")
-    if _set(repo):
-        if not os.path.isdir(os.path.expanduser(str(repo))):
-            return False
-        ws = workspace_repo_of(fdir)
-        if ws is not None:
-            a = _common_dir(os.path.expanduser(str(repo)))
-            b = _common_dir(ws)
-            if a is None or b is None or a != b:
-                return False
+    if not _set(repo):
+        return _YES
+    path = os.path.expanduser(str(repo))
+    if not os.path.isdir(path):
+        return _NO
+    ws = workspace_repo_of(fdir)
+    if ws is None:
+        return _YES
+    (ka, a), (kb, b) = _common_dir(path), _common_dir(ws)
+    if _UNKNOWN in (ka, kb):
+        return _UNKNOWN
+    return _YES if ka == kb == _YES and a == b else _NO
+
+
+def _old_file_here(fdir, shared):
+    """AC-4: _YES for an old state.json (machine keys in it, no local file) that this device wrote, _NO when that is
+    confirmed false, _UNKNOWN when a Git probe could not tell. A cached positive result covers only the session file
+    evidence (its fingerprint); the repo evidence is checked again on every call (a symlink may be retargeted)."""
+    key = os.path.realpath(fdir)
+    if not isinstance(shared, dict) or not _has_machine_key(shared):
+        _LEGACY.pop(key, None)
+        return _NO
+    finger = _fingerprint(fdir, shared)
+    if _LEGACY.get(key) != finger:
+        _LEGACY.pop(key, None)
+        found = _untracked(fdir)
+        if found != _YES:
+            return found
+    found = _repo_here(fdir, shared)
+    if found != _YES:
+        _LEGACY.pop(key, None)
+        return found
     _LEGACY[key] = finger
-    return True
+    return _YES
 
 
 def _warn_corrupt(fdir):
@@ -434,6 +464,16 @@ def _warn_corrupt(fdir):
     _WARNED.add(key)
     print(f"flowy: {key} cannot be read: machine values read as not set; "
           "writes are refused until it is fixed or deleted", file=sys.stderr)
+
+
+def _warn_unknown(fdir):
+    import sys
+    key = "unknown:" + os.path.realpath(fdir)
+    if key in _WARNED:
+        return
+    _WARNED.add(key)
+    print(f"flowy: {fdir}: git could not tell whether this device wrote state.json: machine values read as not set; "
+          "writes are refused until git works here", file=sys.stderr)
 
 
 def adopt_line(fdir):
@@ -485,9 +525,15 @@ def save(fdir, data, *, durable=False, ops=None, adopting=False):
     s = "local" if new else status(fdir)
     key = os.path.realpath(fdir)
     origin = getattr(data, "flowy_status", None)  # the status `data` was loaded with (None: not from load)
+    if s == "unknown" and not adopting:
+        # an old state.json whose Git probe could not run: writing it as foreign would strip machine values of this
+        # device that no local file holds yet
+        _LOADED.pop(key, None)
+        raise StateFileError(f"{fdir.name}: git could not tell whether this device owns state.json; "
+                             "nothing was written, try again once git works")
     owned = s in ("local", "legacy")
     changed = origin is not None and (origin in ("local", "legacy")) != owned
-    if not new and not adopting and (changed or (owned and _LOADED.get(key) in ("foreign", "corrupt"))):
+    if not new and not adopting and (changed or (owned and _LOADED.get(key) in ("foreign", "corrupt", "unknown"))):
         # `data` was read with another ownership than the files have now (a Git or config read that failed once):
         # saving it would lose machine values (a stripped dict saved as local, or old keys stripped as foreign)
         _LOADED.pop(key, None)
