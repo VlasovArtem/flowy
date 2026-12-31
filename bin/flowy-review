@@ -10,8 +10,10 @@ Subcommands:
                                 context/accepted-findings.md for a follow-up round to check
                                 Exit 0 only when this invocation produced a usable report.md and
                                 findings.json (revmux itself exiting 0 or 1), else 1. The summary
-                                <task-dir>/.run/revmux-<round>.json has outcome (ok | failed),
-                                reason and revmux's raw rc. With FLOWY_AGENT set the summary also records
+                                <task-dir>/.run/revmux-<round>.json has outcome (ok | degraded |
+                                paused | failed), reason and revmux's raw rc. Exit codes: 0 (ok,
+                                degraded: a reviewer was missing, see `missing`), 1 (failed),
+                                3 (paused: Claude is out of usage; board need task-<n>). With FLOWY_AGENT set the summary also records
                                 `agent` (the selector's provider); an unknown Codex profile fails instead of starting a mixed review.
 
 Config in flowy.yaml (all optional):
@@ -44,6 +46,7 @@ import sys
 FL = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(FL / "bin"))
 from flowy_launch import script_argv  # noqa: E402
+import flowy_review_gap as gap  # noqa: E402
 
 DEFAULT_PROFILES = {
     "fast": "focused",
@@ -274,20 +277,32 @@ def check_findings(path, before):
     return None
 
 
-def finish_round(notify, summary_file, summary, error):
-    """Write the summary, notify, and return the exit code. `error` is (code, message) or None."""
+def finish_round(notify, summary_file, summary, error, outcome=None):
+    """Write the summary, notify, and return the exit code. `error` is (code, message) or None.
+
+    `outcome` is ok (default), degraded or paused; an error always means failed."""
     code, message = error or ("", "")
-    summary["outcome"] = "failed" if error else "ok"
+    outcome = "failed" if error else (outcome or "ok")
+    summary["outcome"] = outcome
     summary["reason"] = f"{code}: {message}; {FAILED_ADVICE}" if error else ""
-    summary_file.write_text(json.dumps(summary, indent=2) + "\n")
     head = f"round={summary['round']} level={summary['level']} profile={summary['profile']}"
+    names = ",".join(m["name"] for m in summary.get("missing") or [])
+    if outcome == "paused":
+        resets = next((m["resets"] for m in summary["missing"] if m.get("resets")), "") or "-"
+        summary["reason"] = "usage_limit: a reviewer is out of usage"
+        summary_file.write_text(json.dumps(summary, indent=2) + "\n")
+        notify_agterm(notify, f"REVMUX-PAUSED {head} missing={names} resets={resets}")
+        print(f"flowy-review: paused, out of usage: {names} (resets {resets})", file=sys.stderr)
+        return 3
+    summary_file.write_text(json.dumps(summary, indent=2) + "\n")
     if error:
         notify_agterm(notify, f"REVMUX-FAILED {head} rc={summary['rc']} reason={code}")
         print(f"flowy-review: {summary['reason']}", file=sys.stderr)
         return 1
+    extra = f" missing={names}" if outcome == "degraded" else ""
     notify_agterm(
         notify,
-        f"REVMUX-DONE {head} report={summary['report_md']} findings={summary['findings_json']}",
+        f"REVMUX-DONE {head} report={summary['report_md']} findings={summary['findings_json']}{extra}",
     )
     return 0
 
@@ -545,7 +560,24 @@ def cmd_run(args):
         report_md="" if report_error else str(report_md),
         findings_json="" if findings_error else str(findings_json),
     )
-    return finish_round(args.notify, summary_file, summary, exit_error or report_error or findings_error)
+    error = exit_error or report_error or findings_error
+    manifest, events, warnings = gap.read_round(round_dir)
+    missing = gap.missing_entries(manifest, events)
+    if not missing:
+        return finish_round(args.notify, summary_file, summary, error)
+    for w in warnings:
+        print(f"flowy-review: warning: {w}", file=sys.stderr)
+    summary["missing"] = missing
+    summary["fallback"] = None
+    outcome, code = gap.decide(missing, gap.finished(manifest, missing))
+    names = ", ".join(m["name"] for m in missing)
+    if outcome == "paused":
+        if not gap.raise_need(feature_dir, task_dir.name, gap.need_text(task_dir.name, missing)):
+            print("flowy-review: warning: the board need could not be written", file=sys.stderr)
+        return finish_round(args.notify, summary_file, summary, None, "paused")
+    if outcome == "failed" and not error:
+        error = (code, f"{names} missing")
+    return finish_round(args.notify, summary_file, summary, error, outcome)
 
 
 def main():
