@@ -57,7 +57,7 @@ def _agent(path, first):
         return "unknown"
 
 
-def _tool_names(msg):
+def _tool_names(msg, name_of=None):
     """(identity, name) of the tool_use blocks of a message. The identity is the block id when it is a string,
     else the block itself, so a repeated record without ids adds no name twice."""
     content = msg.get("content")
@@ -66,19 +66,19 @@ def _tool_names(msg):
         if isinstance(b, dict) and b.get("type") == "tool_use" and isinstance(b.get("name"), str):
             tid = b.get("id")
             ident = tid if isinstance(tid, str) and tid else ("anon", json.dumps(b, sort_keys=True, default=str))
-            out.append((ident, b["name"]))
+            out.append((ident, name_of(b) if name_of else b["name"]))
     return out
 
 
-def _gather(store, key, msg):
+def _gather(store, key, msg, name_of=None):
     names, ids = store.setdefault(key, ([], set()))
-    for ident, name in _tool_names(msg):
+    for ident, name in _tool_names(msg, name_of):
         if ident not in ids:
             ids.add(ident)
             names.append(name)
 
 
-def scan(paths, since=None, pricing=None, until=None, rows=None):
+def scan(paths, since=None, pricing=None, until=None, rows=None, name_of=None):
     """Per-model totals of the requests in `paths`. A list passed as `rows` gets one dict per counted request
     (ts, model, the FIELDS, agent, tools). A request without a timestamp is placed (since/until) by the previous one."""
     seen, per_model, tools_by_key, last = set(), {}, {}, None
@@ -103,7 +103,7 @@ def scan(paths, since=None, pricing=None, until=None, rows=None):
                 key = (mid, rec.get("requestId")) if isinstance(mid, str) else None
                 own = {}
                 if rows is not None:  # tool names of every record of the request, usage or not
-                    _gather(tools_by_key if mid and key else own, key or 0, msg)
+                    _gather(tools_by_key if mid and key else own, key or 0, msg, name_of)
                 if not u or not model or model == "<synthetic>":
                     continue
                 own_ts = rec.get("timestamp")

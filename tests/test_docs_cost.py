@@ -49,6 +49,12 @@ class CostDocsTest(unittest.TestCase):
         usage = subprocess.run([sys.executable, str(BIN / "flowy-cost.py")], capture_output=True, text=True).stderr
         self.assertRegex(usage, r"flowy-cost\.py.*explain <")
 
+    def test_docs_mention_explain_wakeups(self):
+        config = section((DOCS / "config.md").read_text(), "Cost (`cost.md`)")
+        for needle in ("wake-up", "task-notification", "peer", "50,000", "text-only"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, config)
+
     def test_skill_prints_phase_binds(self):
         skill = (ROOT / "skills" / "flowy-feature" / "SKILL.md").read_text()
         for step in ("specs", "plan", "decompose", "orchestrator"):

@@ -346,5 +346,123 @@ class ExplainFindingsTest(ExplainTest):
         self.assertNotIn("differs", out)
 
 
+def at(sec, minute=0):
+    return f"2026-12-01T10:{minute:02d}:{sec:02d}.000Z"
+
+
+def user(sec, content="hello", origin=None, **extra):
+    rec = {"type": "user", "timestamp": at(sec), "message": {"role": "user", "content": content}, **extra}
+    if origin:
+        rec["origin"] = {"kind": origin}
+    return rec
+
+
+def tool_result(sec):
+    return {"type": "user", "timestamp": at(sec), "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "x", "content": "ok"}]}}
+
+
+def with_tools(r, *blocks):
+    """The assistant record of `r` whose tool_use blocks are `blocks` = (name, input) pairs."""
+    rec = record(r)
+    rec["message"]["content"] = [{"type": "tool_use", "id": f"tw{_n[0]}-{i}", "name": n, "input": inp}
+                                 for i, (n, inp) in enumerate(blocks)]
+    return rec
+
+
+class WakeupTest(unittest.TestCase):
+    setUp, snap, explain = ExplainTest.setUp, ExplainTest.snap, ExplainTest.explain
+
+    def run_one(self, sid, records, reqs):
+        write(self.home, f".claude/projects/p/{sid}.jsonl", lines(*records))
+        self.snap(f"cost/{sid}.json", snapshot(sid, reqs))
+        code, out, err = self.explain()
+        self.assertEqual(code, 0, err)
+        return out
+
+    def test_wakeups_by_trigger_reason(self):
+        reqs = [req(s, input=M) for s in (1, 11, 21, 31, 41, 51, 53, 55, 57)]
+        queued = {"type": "attachment", "timestamp": at(50), "attachment": {
+            "type": "queued_command", "commandMode": "prompt", "prompt": "more", "origin": {"kind": "human"}}}
+        summary = user(54, "summary", isCompactSummary=True)
+        records = [user(0), record(reqs[0]), user(10, origin="human"), record(reqs[1]),
+                   user(20, "<task-notification>x</task-notification>", origin="task-notification"), record(reqs[2]),
+                   user(30, "from peer", origin="peer", isMeta=True), record(reqs[3]),
+                   user(40, "go on", origin="auto-continuation"), record(reqs[4]),
+                   queued, record(reqs[5]),
+                   user(52, "meta", isMeta=True), record(reqs[6]),
+                   summary, record(reqs[7]),
+                   tool_result(56), record(reqs[8])]
+        out = self.run_one("wk", records, reqs)
+        word = r"\b(start|user|task|agent|other)\b"
+        rows = [re.search(word, l).group(1) for l in out.splitlines() if re.search(r"10:\d\d", l) and re.search(word, l)]
+        self.assertEqual(rows[:6], ["start", "user", "task", "agent", "other", "user"], out)
+        self.assertEqual(len(rows), 6, "meta, compact summary and tool result start no wake-up:\n" + out)
+        totals = {re.search(word, l).group(1): l for l in out.splitlines()
+                  if re.match(r"\s*" + word, l) and not re.search(r"10:\d\d", l)}
+        self.assertTrue(has(totals.get("user", ""), 5, 0) and has(totals["user"], 10.0), totals.get("user"))
+        self.assertTrue(has(totals.get("start", ""), 1, 0) and has(totals["start"], 2.0), totals.get("start"))
+
+    def test_tool_kinds_and_text_only_add_up(self):
+        reqs = [req(1, input=M), req(2, input=2 * M), req(3, input=3 * M), req(4, input=4 * M), req(5, input=5 * M)]
+        records = [user(0),
+                   with_tools(reqs[0], ("Read", {"file_path": "/a"})),
+                   with_tools(reqs[1], ("Bash", {"command": "flowy-state get x"})),
+                   with_tools(reqs[2], ("Bash", {"command": "ls -la"})),
+                   with_tools(reqs[3], ("Read", {"file_path": "/b"}), ("Bash", {"command": "echo hi"})),
+                   with_tools(reqs[4])]
+        out = self.run_one("tk", records, reqs)
+        ls = out.splitlines()
+        read = next((l for l in ls if re.search(r"\bRead\b", l)), "")
+        state = next((l for l in ls if "Bash:flowy-state" in l), "")
+        bash = next((l for l in ls if re.search(r"\bBash\b(?!:)", l)), "")
+        text = next((l for l in ls if "text-only" in l), "")
+        self.assertTrue(has(read, 6.0), read)  # 2 + 8 / 2
+        self.assertTrue(has(state, 4.0), state)
+        self.assertTrue(has(bash, 10.0), bash)  # 6 + 8 / 2
+        self.assertTrue(has(text, 10.0) and has(text, 1, 0), text)
+        self.assertEqual(6.0 + 4.0 + 10.0 + 10.0, 30.0)
+        self.assertTrue(has(out, 30.0), "the main transcript cost")
+
+    def test_compactions_and_cache_rewrites(self):
+        a = req(1, input=100_000, cw5m=49_999)
+        b = req(7, input=200_000, cw5m=50_000)
+        boundary = {"type": "system", "subtype": "compact_boundary", "timestamp": at(5),
+                    "compactMetadata": {"trigger": "auto", "preTokens": 149_999}}
+        out = self.run_one("cp", [user(0), record(a), boundary, record(b)], [a, b])
+        ls = out.splitlines()
+        comp = next((l for l in ls if re.search(r"compaction", l, re.I) and shows_tokens(l, 149_999)), "")
+        self.assertTrue(comp and shows_tokens(comp, 250_000), f"compaction line with both contexts:\n{out}")
+        head = next((i for i, l in enumerate(ls) if re.search(r"cache rewrite", l, re.I)), None)
+        self.assertIsNotNone(head, out)
+        region = []
+        for l in ls[head + 1:]:
+            if not l.strip():
+                break
+            region.append(l)
+        region = "\n".join(region)
+        self.assertTrue(shows_tokens(region, 50_000), region)
+        self.assertTrue(has(region, 0.525, 0.0006), region)
+        self.assertFalse(has(region, 0.325, 0.0006), "49,999 tokens is below the threshold:\n" + region)
+
+    def test_wakeup_output_has_no_transcript_text(self):
+        mark = "ZQMARKERZQ"
+        reqs = [req(1, input=M), req(11, input=M), req(21, input=M)]
+        cmd = f"flowy-state set {mark} /scripts/{mark}/run.sh"
+        records = [user(0, f"prompt {mark}"),
+                   with_tools(reqs[0], ("Bash", {"command": cmd, "file_path": f"/{mark}"})),
+                   tool_result(2),
+                   user(10, f"<task-notification>{mark}</task-notification>", origin="task-notification"),
+                   record(reqs[1]),
+                   user(15, f"peer says {mark}", origin="peer", isMeta=True),
+                   with_tools(reqs[2], ("Write", {"content": mark}))]
+        records[2]["message"]["content"][0]["content"] = f"result {mark}"
+        out = self.run_one("wm", records, reqs)
+        self.assertIn("Bash:flowy-state", out)
+        self.assertRegex(out, r"\bstart\b")
+        self.assertRegex(out, r"\btask\b")
+        self.assertNotIn(mark, out)
+
+
 if __name__ == "__main__":
     unittest.main()
