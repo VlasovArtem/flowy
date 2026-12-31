@@ -253,3 +253,19 @@ class WscmdsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UnsafeSuiteTest(unittest.TestCase):
+    def test_redirect_background_and_template_tail_rejected(self):
+        import flowy_wscmds as w
+        for cmds in ({"unit": "runner > results.log"}, {"integration": "integration & wait"},
+                     {"unit": {"pkgs": "runner {pkgs} && other"}}):
+            for role in ("fixer", "coordinator"):
+                self.assertEqual(w.test_grants(cmds, role), [], cmds)
+            self.assertEqual(w.test_lines(cmds), [], cmds)
+
+    def test_ungrantable_test_one_not_advertised(self):
+        import flowy_wscmds as w
+        cmds = {"test_one": 'ENV=yes runner -k "{name}"'}
+        self.assertEqual(w.test_grants(cmds, "fixer"), [])
+        self.assertEqual(w.test_lines(cmds), [])

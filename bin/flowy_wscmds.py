@@ -205,12 +205,20 @@ BAN = ("Use single test files while working; never a full serial `unittest disco
        "validate step (its gate included) unless you edit a helper that many test files use.")
 
 
+UNSAFE_SUITE = (*BREAKING, ">", "<", "&", "||")
+
+
+def _safe_suite(command):
+    """A full-suite command: no shell operator, redirection or background anywhere (also after a template)."""
+    return bool(command.strip()) and not any(t in command for t in UNSAFE_SUITE)
+
+
 def _safe(command):
     head = command.partition("{")[0] if ("{pkgs}" in command or "{name}" in command) else command
     return bool(command.strip()) and not any(t in head for t in BREAKING)
 
 
-def grant(command):
+def grant(command, quiet=False):
     """The allow entry of a workspace command; a `{pkgs}` command is allowed by its prefix. None: no rule."""
     placeholders = "{pkgs}" in command or "{name}" in command
     head = command.partition("{")[0] if placeholders else command
@@ -219,7 +227,8 @@ def grant(command):
         word = words[0] if words else ""
         if word and not ENV_ASSIGN.match(word) and not any(t in word for t in BREAKING):
             return f"Bash({word} *)"
-        print(f"warning: no allow rule for workspace command {command!r}", file=sys.stderr)
+        if not quiet:
+            print(f"warning: no allow rule for workspace command {command!r}", file=sys.stderr)
         return None
     if not placeholders:
         return f"Bash({command})"
@@ -247,12 +256,12 @@ def test_lines(commands):
         return []
     lines = []
     one = _test_one(commands)
-    if one:
+    if one and grant(one, quiet=True):  # a command no rule can allow is not advertised
         lines.append(f"Run one test with: `{one}`")
     named = []
     for key in ("unit", "integration"):
         run, _ = _forms(commands.get(key))
-        if run and "{" not in run and _safe(run):
+        if run and "{" not in run and _safe_suite(run):
             named.append(f"`{run}`")
     if named:
         lines.append(f"Full suites: {', '.join(named)}.")
@@ -270,7 +279,7 @@ def test_grants(commands, role):
         rules.append(grant(one))
     for key in ("unit", "integration"):
         for text in _forms(commands.get(key)):
-            if text and _safe(text):
+            if text and _safe_suite(text.replace("{pkgs}", "x").replace("{name}", "x")):
                 rules.append(grant(text))
     out = []
     for r in rules:

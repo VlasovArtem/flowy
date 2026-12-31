@@ -195,7 +195,13 @@ class _Task:
         return path if path and os.path.isdir(path) else None
 
     def commands(self):
-        """(test_one, build, permissions, commands) of the workspace's flowy.yaml."""
+        """(test_one, build, permissions, commands) of the workspace's flowy.yaml; read once per task object,
+        so the allow list and the brief of one launch come from the same snapshot."""
+        if getattr(self, "_commands", None) is None:
+            self._commands = self._read_commands()
+        return self._commands
+
+    def _read_commands(self):
         r = _flowy(self.env, "dir")
         path = pathlib.Path(r.stdout.strip()) / "flowy.yaml"
         if r.returncode or not path.is_file():
@@ -520,7 +526,7 @@ def _inputs(task, action, flow):
                 label = " (full range: no reviewed commit recorded)"
         parts.append(f"Diff under review{label}: `git diff {rng}`")
     if kind in ("tests", "implement", "fix", "pr-fix"):
-        _, build, _, commands = task.commands()
+        build = task.commands()[1]
         if build and kind == "implement":
             parts.append(f"Build with: `{build}`")
     return parts, rng if kind == "review" else None
@@ -538,7 +544,9 @@ def _brief(task, action, flow):
         parts.append(f"## Acceptance criteria of the feature\n{criteria}")
     parts.append(f"## Task plan ({task.dir / '0_plan.md'})\n{task.plan.strip()}")
     if action["kind"] in ("tests", "implement", "fix", "pr-fix"):
-        parts += flowy_wscmds.test_lines(task.commands()[3])  # last, after the plan, where the agent reads it again
+        lines = flowy_wscmds.test_lines(task.commands()[3])  # last, after the plan, where the agent reads it again
+        if lines:
+            parts.append("\n".join(lines))
     text = "\n".join("\n\n".join(parts).replace("\0", "").splitlines())
     # the launcher refuses an OUTPUT: line; an adapter reads RANGE: and ACCEPTED: lines, so only ours may stand
     text = re.sub(r"(?m)^(OUTPUT|RANGE|ACCEPTED):", r"  \1:", text) + "\n"

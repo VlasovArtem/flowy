@@ -203,8 +203,7 @@ pathlib.Path({str(capture)!r}).write_text(json.dumps({{"argv": sys.argv[1:]}}))
         original = self.brief.read_text()
         argv = self.launch_fixer("--profile", "fixer", "--brief", str(self.brief))
         self.assertEqual(self.brief.read_text(), original, "the caller's brief must not change")
-        copy = self.task / ".run" / "brief-feat_1.md"
-        self.assertTrue(copy.is_file(), "no brief copy under .run/")
+        [copy] = list((self.task / ".run").glob("brief-feat_1.*.md"))  # unique per launch
         text = copy.read_text()
         self.assertTrue(text.startswith(original.rstrip("\n")), text)
         self.assertIn("\n\n", text[len(original.rstrip("\n")):][:3])
