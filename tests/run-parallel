@@ -224,7 +224,7 @@ MIXED_UNIT_TESTS = {
                                 "ExplainTest.test_total_matches_snapshot_in_bound_window",
                                 "ExplainTest.test_missing_transcript_other_provider_and_empty_folder",
                                 "ExplainTest.test_orchestrator_and_task_totals",
-                                "ExplainTest.test_output_has_no_transcript_text", "ExplainFindingsTest.*"),
+                                "ExplainTest.test_output_has_no_transcript_text", "ExplainFindingsTest.*", "WakeupTest.*"),
     "test_flowy_cost": ("BindTest.*", "FlowyCostTest.test_spawned_session_without_snapshot_is_untracked",
                         "FlowyCostTest.test_snapshot_missing_keys_does_not_crash_render",
                         "FlowyCostTest.test_by_stage_table_from_findings_ledger",
