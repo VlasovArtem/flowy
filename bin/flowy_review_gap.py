@@ -24,24 +24,51 @@ def resets(text):
     return m.group(1) if m else ""
 
 
-def read_round(round_dir):
-    """(manifest dict | None, events list, warnings list) of a round directory."""
+def _snap(path):
+    try:
+        st = pathlib.Path(path).stat()
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size
+
+
+def snapshot_round(round_dir):
+    """State of the metadata files before a run, to tell this run's content from an earlier attempt's."""
+    d = pathlib.Path(round_dir)
+    return {"manifest": _snap(d / "manifest.json"), "events": _snap(d / "events.jsonl")}
+
+
+def read_round(round_dir, before=None):
+    """(manifest dict | None, events list, warnings list) of a round directory.
+
+    With `before` (from snapshot_round) only what this run wrote counts: an untouched manifest is ignored and
+    of events.jsonl only the part appended since (the whole file when it was replaced)."""
     d = pathlib.Path(round_dir)
     warnings = []
     manifest = None
-    try:
-        data = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            manifest = data
-        else:
-            warnings.append("manifest.json is not an object")
-    except FileNotFoundError:
-        warnings.append("manifest.json not found")
-    except (OSError, ValueError) as exc:
-        warnings.append(f"manifest.json cannot be read: {exc}")
+    if before is not None and before.get("manifest") is not None and _snap(d / "manifest.json") == before["manifest"]:
+        warnings.append("manifest.json was not rewritten by this run")
+    else:
+        try:
+            data = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                manifest = data
+            else:
+                warnings.append("manifest.json is not an object")
+        except FileNotFoundError:
+            warnings.append("manifest.json not found")
+        except (OSError, ValueError) as exc:
+            warnings.append(f"manifest.json cannot be read: {exc}")
     events = []
     try:
-        for line in (d / "events.jsonl").read_text(encoding="utf-8", errors="replace").splitlines():
+        raw = (d / "events.jsonl").read_bytes()
+        old = (before or {}).get("events")
+        if old is not None:
+            if len(raw) > old[1]:
+                raw = raw[old[1]:]  # appended by this run
+            elif _snap(d / "events.jsonl") == old:
+                raw = b""
+        for line in raw.decode("utf-8", errors="replace").splitlines():
             try:
                 obj = json.loads(line)
             except ValueError:
@@ -58,12 +85,17 @@ def _is_verify(name):
 
 
 def _agents(manifest):
+    """name -> agent dict. revmux writes a list of objects with `name`; a plain mapping is accepted too."""
     agents = manifest.get("agents") if isinstance(manifest, dict) else None
-    return agents if isinstance(agents, dict) else {}
+    if isinstance(agents, dict):
+        return agents
+    if isinstance(agents, list):
+        return {a["name"]: a for a in agents if isinstance(a, dict) and a.get("name")}
+    return {}
 
 
 def missing_entries(manifest, events):
-    degraded_events = [e for e in events if e.get("type") == "agent_degraded" and e.get("agent")]
+    degraded_events = [e for e in events if (e.get("kind") or e.get("type")) == "agent_degraded" and e.get("agent")]
     if isinstance(manifest, dict):
         names = [n for n in (manifest.get("degraded") or []) if not _is_verify(n)]
     else:

@@ -526,6 +526,7 @@ def cmd_run(args):
         return 0
 
     before_report, before_findings = snapshot(report_md), snapshot(findings_json)
+    before_meta = gap.snapshot_round(round_dir)
     exit_error = None
     try:
         if agent and agent != "codex" and profile != fallback_profile:
@@ -561,9 +562,12 @@ def cmd_run(args):
         findings_json="" if findings_error else str(findings_json),
     )
     error = exit_error or report_error or findings_error
-    manifest, events, warnings = gap.read_round(round_dir)
+    manifest, events, warnings = gap.read_round(round_dir, before_meta)
     missing = gap.missing_entries(manifest, events)
     if not missing:
+        for w in warnings:
+            if "not found" not in w and "not rewritten" not in w:  # an absent manifest is the normal case
+                print(f"flowy-review: warning: {w}", file=sys.stderr)
         return finish_round(args.notify, summary_file, summary, error)
     for w in warnings:
         print(f"flowy-review: warning: {w}", file=sys.stderr)

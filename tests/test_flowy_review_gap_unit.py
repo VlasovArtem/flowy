@@ -148,5 +148,42 @@ class NeedTest(unittest.TestCase):
                 self.assertFalse(gap.raise_need(fdir, 1, text, run=run))
 
 
+class RealFormatTest(unittest.TestCase):
+    """Archived revmux files: agents is a list of objects with `name`, events carry `kind`."""
+
+    def test_list_agents_and_kind_events(self):
+        manifest = {"degraded": ["adversarial"], "agents": [
+            {"name": "opus-bugs", "executor": "claude", "requested_model": "claude-opus", "lenses": ["bugs"]},
+            {"name": "adversarial", "executor": "codex", "actual_model": "gpt-6.2-sol", "lenses": ["adversarial"]}]}
+        events = [{"kind": "agent_degraded", "agent": "adversarial", "text": CODEX_TEXT}]
+        missing = gap.missing_entries(manifest, events)
+        self.assertEqual([(m["name"], m["provider"], m["model"], m["lenses"], m["reason"]) for m in missing],
+                         [("adversarial", "codex", "gpt-6.2-sol", ["adversarial"], "usage-limit")])
+        fin = gap.finished(manifest, missing)
+        self.assertEqual(gap.decide(missing, fin), ("degraded", ""))
+
+    def test_last_kind_event_wins_and_names_without_manifest(self):
+        events = [{"kind": "agent_degraded", "agent": "x", "text": "boom"},
+                  {"kind": "agent_degraded", "agent": "x", "text": "quota exceeded"}]
+        self.assertEqual(gap.missing_entries(None, events)[0]["reason"], "usage-limit")
+
+
+class FreshnessTest(unittest.TestCase):
+    def test_only_this_runs_metadata(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            (d / "manifest.json").write_text(json.dumps({"degraded": ["a"]}))
+            old = json.dumps({"kind": "agent_degraded", "agent": "a", "text": "usage limit"}) + "\n"
+            (d / "events.jsonl").write_text(old)
+            before = gap.snapshot_round(d)
+            m, e, w = gap.read_round(d, before)
+            self.assertEqual((m, e), (None, []))
+            self.assertTrue(w)
+            new = json.dumps({"kind": "agent_degraded", "agent": "b", "text": "crash"}) + "\n"
+            (d / "events.jsonl").write_text(old + new)
+            m, e, w = gap.read_round(d, before)
+            self.assertEqual([x["agent"] for x in e], ["b"])
+
+
 if __name__ == "__main__":
     unittest.main()
