@@ -353,7 +353,7 @@ def read_events(fdir):
     return events
 
 
-def append(fdir, event):
+def append(fdir, event, roots=None):
     """Add one line with a single write; the caller holds the state lock."""
     line = (dumps(event) + "\n").encode()
     fd = os.open(fdir / "events.jsonl", os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)

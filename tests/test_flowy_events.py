@@ -233,6 +233,18 @@ class TestEnvelope(EventCase):
 
 
 class EventsTest(EventCase):
+    def test_append_stores_portable_paths(self):
+        import flowy_paths
+        repo = self.repo
+        e = event(data={"text": f"at {repo}/a.py", "extra": [f"{repo}/b"]}, reason=f"{repo}/c")
+        flowy_events.append(self.dir, e, roots=flowy_paths.make_roots(repo=repo, home=self.env["HOME"]))
+        stored = flowy_events.read_events(self.dir)[-1]
+        self.assertEqual(stored["data"], {"text": "at $REPO/a.py", "extra": ["$REPO/b"]})
+        self.assertEqual(stored["reason"], "$REPO/c")
+        for key in ("id", "feature", "task", "producer"):
+            self.assertEqual(stored[key], e[key])
+        self.assertEqual(e["reason"], f"{repo}/c", "the caller's event is not changed")
+
     def test_refused_start_is_a_final_row(self):
         def row(n, started, text):
             return {"id": f"start-{n}-1-{started}", "task": n, "attempt": 1, "type": "refused",

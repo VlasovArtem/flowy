@@ -226,6 +226,41 @@ class StateBase(unittest.TestCase):
 
 
 class StateTest(StateBase):
+    def test_records_store_portable_paths(self):
+        home = os.environ["HOME"]
+        wt = f"{home}/wt/f-1"
+        self.init()
+        self.assertEqual(self.st("task", "1", "stage=todo", f"worktree={wt}").returncode, 0)
+        st = read_state(self.dir)
+        st["tasks"]["1"]["attempt"] = 1
+        write_state(self.dir, st)
+        r = self.st("task", "1", "stage=blocked", f"note=cannot open {wt}/a.py")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.st("need", "n1", f"read {self.dir}/0_plan.md", "--task", "1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.st("request", "revise-plan", json.dumps({"text": f"see {home}/notes/x and /opt/y"}))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        e = {"v": "1.0", "id": "e-1", "feature": self.dir.name, "task": "1", "attempt": 1, "type": "blocked",
+             "producer": {"role": "coordinator", "session": "headless"}, "ts": "2026-12-18T10:00:00",
+             "data": {"text": f"fails in {wt}/b.py"}}
+        r = self.st("event", json.dumps(e))
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "ok e-1"), r.stderr)
+        r = self.st("event", json.dumps(e))
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "duplicate e-1"), r.stderr)
+
+        state = read_state(self.dir)
+        self.assertEqual(state["tasks"]["1"]["note"], "cannot open $WORKTREE/a.py")
+        self.assertEqual(state["tasks"]["1"]["worktree"], wt)
+        self.assertEqual([n["text"] for n in state["needs"]], [f"read $FEATURES/{self.dir.name}/0_plan.md"])
+        self.assertEqual([q["payload"]["text"] for q in state["requests"]], ["see ~/notes/x and /opt/y"])
+        _, rows = self.md_rows()
+        self.assertIn("cannot open $WORKTREE/a.py", rows[0])
+        event = json.loads((self.dir / "events.jsonl").read_text().splitlines()[0])
+        self.assertEqual(event["data"]["text"], "fails in $WORKTREE/b.py")
+        self.assertEqual(len((self.dir / "events.jsonl").read_text().splitlines()), 1)
+        for name in ("state.json", "state.md", "events.jsonl"):
+            self.assertNotIn(home, (self.dir / name).read_text(), name)
+
     def test_expired_grant_swept_at_entry(self):
         self.init()
         home = self.dir / "home"

@@ -484,6 +484,20 @@ class ExecuteCliTest(ExecuteCase):
 
 
 class ExecuteTest(ExecuteCase):
+    def test_log_stores_portable_paths(self):
+        self.merged_task(1)
+        wt = self.worktree(1)
+        self.save()
+        log = flowy_cleanup.open_log(self.fdir, auto=True)
+        item = flowy_cleanup.Item(task="1", kind="worktree", target=str(wt), sha=None, action="delete")
+        log(item, "failed", error=f"cannot remove {wt}/x")
+        log = flowy_cleanup.open_log(self.fdir, auto=True)  # the next run reads the block back
+        log(item, "failed", error=f"cannot remove {wt}/x")
+        log(flowy_cleanup.Item(task="1", kind="worktree", target="/opt/z", sha=None, action="delete"), "failed")
+        lines = self.log_lines()
+        self.assertEqual([(e["target"], e["error"]) for e in lines],
+                         [("$WORKTREE", "cannot remove $WORKTREE/x"), ("/opt/z", "")])
+
     def test_log_line_per_action_with_sha_redacted(self):
         deleted = self.merged_task(1)
         kept = self.merged_task(2)

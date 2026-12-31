@@ -269,7 +269,7 @@ class RunTest(GateFixture, unittest.TestCase):
         self.assertEqual(record["task"], "f/1")
         self.assertEqual(record["step"], "unit")
         self.assertEqual(record["scope"], "full")
-        self.assertEqual(record["command"], self.cmd("unit"))
+        self.assertEqual(record["command"], self.cmd("unit").replace(str(self.root), "~"))
         self.assertEqual(record["packages"], [])
         self.assertRegex(record["tree_before"], rf"^{SHA}$")
         self.assertEqual(record["tree_after"], record["tree_before"])
@@ -364,6 +364,20 @@ class RunTest(GateFixture, unittest.TestCase):
 
 
 class GateTest(GateFixture, unittest.TestCase):
+    def test_gate_compares_raw_or_normalized_command(self):
+        live = self.cmd("unit")
+        cases = {"raw": (live, None), "portable": (live.replace(str(self.root), "~"), None),
+                 "another home": (live.replace(str(self.root), str(self.root.parent / "other")), "command changed"),
+                 "another command": (". '~/ctl/lint.sh'", "command changed")}
+        for name, (stored, expected) in cases.items():
+            with self.subTest(name), mock.patch.dict(os.environ, {"HOME": str(self.root)}):
+                record = {"task": "f/1", "step": "unit", "scope": "full", "command": stored, "packages": [],
+                          "tree_before": "t", "tree_after": "t", "exit": 0, "time": "2026-12-18T10:00:00Z"}
+                self.result_path("unit").parent.mkdir(parents=True, exist_ok=True)
+                self.result_path("unit").write_text(json.dumps(record))
+                got = load_evidence().step_reason(self.task, "t", lambda: "t", "unit", live)
+                self.assertEqual(got, expected)
+
     def test_narrowed_pass_does_not_satisfy_gate(self):
         self.write_config({"unit": self.unit_cmd()})
         self.assert_run_passes("unit", "pkg")
