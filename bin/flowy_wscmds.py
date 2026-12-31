@@ -198,3 +198,111 @@ def check(workspace_yaml, repo, linked_repos, base):
                 findings.append(found)
                 break
     return findings
+
+
+BREAKING = (*OPERATORS, ")", "\n")
+BAN = ("Use single test files while working; never a full serial `unittest discover`. Leave full suites to the "
+       "validate step (its gate included) unless you edit a helper that many test files use.")
+
+
+UNSAFE_SUITE = (*BREAKING, ">", "<", "&", "||")
+
+
+def _safe_suite(command):
+    """A full-suite command: no shell operator, redirection or background anywhere (also after a template)."""
+    return bool(command.strip()) and not any(t in command for t in UNSAFE_SUITE)
+
+
+def _safe(command):
+    head = command.partition("{")[0] if ("{pkgs}" in command or "{name}" in command) else command
+    return bool(command.strip()) and not any(t in head for t in BREAKING)
+
+
+def grant(command, quiet=False):
+    """The allow entry of a workspace command; a `{pkgs}` command is allowed by its prefix. None: no rule."""
+    placeholders = "{pkgs}" in command or "{name}" in command
+    head = command.partition("{")[0] if placeholders else command
+    if not command.strip() or any(t in head for t in BREAKING):
+        words = head.split()
+        word = words[0] if words else ""
+        if word and not ENV_ASSIGN.match(word) and not any(t in word for t in BREAKING):
+            return f"Bash({word} *)"
+        if not quiet:
+            print(f"warning: no allow rule for workspace command {command!r}", file=sys.stderr)
+        return None
+    if not placeholders:
+        return f"Bash({command})"
+    return f"Bash({head}*)" if head.strip() else None
+
+
+def _forms(value):
+    """(run, pkgs) strings of one command value; blank or absent ones are ''."""
+    if isinstance(value, str):
+        value = {"run": value}
+    if not isinstance(value, dict):
+        return "", ""
+    return tuple(v if isinstance(v, str) and v.strip() and "\0" not in v else "" for v in
+                 (value.get("run"), value.get("pkgs")))
+
+
+def _test_one(commands):
+    run, pkgs = _forms(commands.get("test_one"))
+    return pkgs or run
+
+
+def test_lines(commands):
+    """Brief lines naming the test commands of the `commands` mapping."""
+    if not isinstance(commands, dict):
+        return []
+    lines = []
+    one = _test_one(commands)
+    if one and grant(one, quiet=True):  # a command no rule can allow is not advertised
+        lines.append(f"Run one test with: `{one}`")
+    named = []
+    for key in ("unit", "integration"):
+        run, _ = _forms(commands.get(key))
+        if run and "{" not in run and _safe_suite(run):
+            named.append(f"`{run}`")
+    if named:
+        lines.append(f"Full suites: {', '.join(named)}.")
+        lines.append(BAN)
+    return lines
+
+
+def test_grants(commands, role):
+    """Allow rules of the test commands for a role."""
+    if role not in ("implementer", "fixer", "coordinator") or not isinstance(commands, dict):
+        return []
+    rules = []
+    one = _test_one(commands)
+    if one and (role != "coordinator" or _safe(one)):
+        rules.append(grant(one))
+    for key in ("unit", "integration"):
+        for text in _forms(commands.get(key)):
+            if text and _safe_suite(text.replace("{pkgs}", "x").replace("{name}", "x")):
+                rules.append(grant(text))
+    out = []
+    for r in rules:
+        if r and r not in out:
+            out.append(r)
+    return out
+
+
+def main(argv):
+    if len(argv) < 3 or argv[1] not in ("lines", "grants"):
+        print("usage: flowy_wscmds.py lines <flowy.yaml> | grants <flowy.yaml> <role>", file=sys.stderr)
+        return 2
+    try:
+        commands = (load_yaml_json(pathlib.Path(argv[2])) or {}).get("commands")
+    except Exception:
+        return 0
+    if not isinstance(commands, dict):
+        return 0
+    out = test_lines(commands) if argv[1] == "lines" else test_grants(commands, argv[3] if len(argv) > 3 else "")
+    for line in out:
+        print(line)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

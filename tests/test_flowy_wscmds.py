@@ -191,6 +191,81 @@ class WscmdsTest(unittest.TestCase):
         with patch.dict(os.environ, {"PATH": f"{yq_dir}:/usr/bin:/bin"}):
             self.assertEqual(self.one("build", "ls", repo=plain), [])
 
+    def test_test_lines_wording_and_cap(self):
+        commands = {"test_one": "mytest {pkgs}.{name}", "unit": {"run": "mytest-all", "pkgs": "mytest {pkgs}"},
+                    "integration": "mytest-int"}
+        lines = flowy_wscmds.test_lines(commands)
+        self.assertEqual(len(lines), 3, lines)
+        self.assertEqual(lines[0], "Run one test with: `mytest {pkgs}.{name}`")
+        self.assertTrue(lines[1].startswith("Full suites:"), lines[1])
+        self.assertIn("`mytest-all`", lines[1])
+        self.assertIn("`mytest-int`", lines[1])
+        self.assertIn("unittest discover", lines[2])
+        self.assertIn("validate step", lines[2])
+        self.assertIn("helper that many test files use", lines[2])
+        # the {pkgs} form of unit is not named as the run form
+        self.assertNotIn("mytest {pkgs}`", lines[1])
+        # only the configured full suite is named
+        only = flowy_wscmds.test_lines({"integration": "mytest-int"})
+        self.assertEqual(len(only), 2, only)
+        self.assertIn("`mytest-int`", only[0])
+        self.assertNotIn("mytest-all", " ".join(only))
+        self.assertIn("unittest discover", only[1])
+
+    def test_test_lines_skip_missing_blank_unsafe(self):
+        for commands in ({}, {"test_one": None, "unit": None, "integration": None},
+                         {"test_one": "   ", "unit": "  ", "integration": {"run": " "}},
+                         {"unit": {"run": None}}):
+            with self.subTest(commands=commands):
+                self.assertEqual(flowy_wscmds.test_lines(commands), [])
+                for role in ("implementer", "fixer", "coordinator"):
+                    self.assertEqual(flowy_wscmds.test_grants(commands, role), [])
+        # unsafe unit/integration: no line, no rule
+        unsafe = {"unit": 'sh -c "x && y"', "integration": "a | b"}
+        self.assertEqual(flowy_wscmds.test_lines(unsafe), [])
+        for role in ("implementer", "fixer", "coordinator"):
+            self.assertEqual(flowy_wscmds.test_grants(unsafe, role), [])
+        # a safe unit next to an unsafe integration: only the unit is named, the ban sentence stays
+        mixed = {"unit": "mytest-all", "integration": "x; y"}
+        lines = flowy_wscmds.test_lines(mixed)
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn("`mytest-all`", lines[0])
+        self.assertNotIn("x; y", " ".join(lines))
+        self.assertIn("Bash(mytest-all)", flowy_wscmds.test_grants(mixed, "fixer"))
+        # unsafe test_one: first-word fallback for implementer and fixer, none for the coordinator
+        odd = {"test_one": 'python3 -c "x" {pkgs}'}
+        for role in ("implementer", "fixer"):
+            self.assertEqual(flowy_wscmds.test_grants(odd, role), ["Bash(python3 *)"])
+        self.assertEqual(flowy_wscmds.test_grants(odd, "coordinator"), [])
+        self.assertEqual(flowy_wscmds.test_grants(odd, "reviewer"), [])
+        # no full-suite lines: no ban sentence either
+        self.assertEqual(flowy_wscmds.test_lines(odd), ['Run one test with: `python3 -c "x" {pkgs}`'])
+        # safe forms: run and pkgs forms of unit/integration are granted; other roles get nothing
+        safe = {"test_one": "mytest {pkgs}.{name}", "unit": {"run": "mytest-all", "pkgs": "mytest {pkgs}"},
+                "integration": {"run": "mytest-int", "pkgs": "mytest-i {pkgs}"}}
+        for role in ("implementer", "fixer", "coordinator"):
+            got = flowy_wscmds.test_grants(safe, role)
+            for rule in ("Bash(mytest *)", "Bash(mytest-all)", "Bash(mytest-int)", "Bash(mytest-i *)"):
+                self.assertIn(rule, got, (role, got))
+        self.assertEqual(flowy_wscmds.test_grants(safe, "reviewer"), [])
+        self.assertEqual(flowy_wscmds.test_grants(safe, "custom"), [])
+
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UnsafeSuiteTest(unittest.TestCase):
+    def test_redirect_background_and_template_tail_rejected(self):
+        import flowy_wscmds as w
+        for cmds in ({"unit": "runner > results.log"}, {"integration": "integration & wait"},
+                     {"unit": {"pkgs": "runner {pkgs} && other"}}):
+            for role in ("fixer", "coordinator"):
+                self.assertEqual(w.test_grants(cmds, role), [], cmds)
+            self.assertEqual(w.test_lines(cmds), [], cmds)
+
+    def test_ungrantable_test_one_not_advertised(self):
+        import flowy_wscmds as w
+        cmds = {"test_one": 'ENV=yes runner -k "{name}"'}
+        self.assertEqual(w.test_grants(cmds, "fixer"), [])
+        self.assertEqual(w.test_lines(cmds), [])

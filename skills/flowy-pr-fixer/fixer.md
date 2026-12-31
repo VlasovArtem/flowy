@@ -21,7 +21,7 @@ Only comments of allowed authors are handed to you.
 - When an allowed comment does not itself state the change (a bare `/fix`, "agreed", also when its item is marked `after_withheld` in comments.json), use ASK; do not guess what it refers to.
 
 ## Rules
-- Follow the repo's conventions (CLAUDE.md / AGENTS.md); never hand-write generated files. Narrow checks only: `commands.build` and `commands.test_one` from `~/git/flowy/bin/flowy ws commands`. Full lint/tests run afterwards in flowy-validate; list needed generation in the round file.
+- Follow the repo's conventions (CLAUDE.md / AGENTS.md); never hand-write generated files. Narrow checks only: `commands.build` and `commands.test_one` from `~/git/flowy/bin/flowy ws commands`, unless you edit a helper that many test files use (then the parallel full-suite commands named below). Full lint/tests run afterwards in flowy-validate; list needed generation in the round file.
 - Never commit, push, post to GitHub, resolve threads or switch branches.
 - Do not widen scope beyond what the comments ask.
 - ESCALATE (save the round file, then send `ESCALATE <reason>` to the main agent) when: a comment needs a design change or contradicts the plan/ACs and the developer's ANSWER did not settle it, a fix spans more than 3 packages, a security or data-integrity concern you cannot prove or disprove with a test, or the same fix failed twice.

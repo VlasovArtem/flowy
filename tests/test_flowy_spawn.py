@@ -1,4 +1,5 @@
 """Unit tests for bin/flowy-spawn headless coordinator mode and adapters/agents/claude."""
+import hashlib
 import json
 import os
 import pathlib
@@ -139,6 +140,95 @@ class HeadlessSpawnTest(unittest.TestCase):
                        "--brief", str(self.brief))
         self.assertNotIn("FLOWY_AGENT=", r.stdout)
         self.assertIn("FLOWY_AGENT_SESSION=1", r.stdout)
+
+    SAFE_COMMANDS = ("commands:\n  test_one: \"mytest-runner {pkgs}.{name}\"\n"
+                     "  unit: {run: \"mytest-all\", pkgs: \"mytest-runner {pkgs}\"}\n"
+                     "  integration: {run: \"mytest-int\", pkgs: \"mytest-i {pkgs}\"}\n")
+
+    def add_commands(self, text=None):
+        path = self.ws_dir / "flowy.yaml"
+        path.write_text(path.read_text() + (text or self.SAFE_COMMANDS))
+
+    def allowed_of(self, *args):
+        r = self.spawn("--headless", "--dry-run", "--name", "feat#1", "--step", "pr-fix", "--model", "claude-sonnet-5-5",
+                       *args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        line = next(l for l in r.stdout.splitlines() if "allowedTools" in l)
+        return line.replace("\\", "")
+
+    def test_spawn_grants_test_commands(self):
+        self.add_commands()
+        rules = ("Bash(mytest-all)", "Bash(mytest-int)", "Bash(mytest-runner *)", "Bash(mytest-i *)")
+        for profile in ("implementer", "fixer", "coordinator"):
+            with self.subTest(profile):
+                allowed = self.allowed_of("--profile", profile, "--brief", str(self.brief))
+                for rule in rules:
+                    self.assertIn(rule, allowed)
+        with self.subTest("coordinator resume"):
+            allowed = self.allowed_of("--profile", "coordinator", "--resume", "sess-1", "--prompt", "go on")
+            for rule in rules:
+                self.assertIn(rule, allowed)
+        with self.subTest("reviewer"):
+            allowed = self.allowed_of("--profile", "reviewer", "--brief", str(self.brief))
+            for rule in rules:
+                self.assertNotIn(rule, allowed)
+        with self.subTest("unsafe test_one: fallback for implementer and fixer only"):
+            path = self.ws_dir / "flowy.yaml"
+            path.write_text(path.read_text().replace('test_one: "mytest-runner {pkgs}.{name}"',
+                                                     "test_one: 'oddrun -c \"x\" {pkgs}'"))
+            for profile in ("implementer", "fixer"):
+                self.assertIn("Bash(oddrun *)", self.allowed_of("--profile", profile, "--brief", str(self.brief)))
+            self.assertNotIn("Bash(oddrun *)", self.allowed_of("--profile", "coordinator", "--brief", str(self.brief)))
+        with self.subTest("absent commands: no error, no rule"):
+            path.write_text(path.read_text().split("commands:")[0])
+            allowed = self.allowed_of("--profile", "fixer", "--brief", str(self.brief))
+            self.assertNotIn("mytest", allowed)
+
+    def launch_fixer(self, *extra):
+        capture = self.base / "capture.json"
+        fake = self.make_fake_claude(
+            "claude-capture",
+            f"""#!/usr/bin/env python3
+import json, sys, pathlib
+pathlib.Path({str(capture)!r}).write_text(json.dumps({{"argv": sys.argv[1:]}}))
+""",
+        )
+        r = self.spawn("--headless", "--name", "feat#1", "--step", "pr-fix", "--model", "claude-sonnet-5-5",
+                       *extra, extra_env={"FLOWY_CLAUDE_BIN": str(fake)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(capture.read_text())["argv"]
+
+    def test_spawn_brief_copy_names_commands(self):
+        self.add_commands()
+        original = self.brief.read_text()
+        argv = self.launch_fixer("--profile", "fixer", "--brief", str(self.brief))
+        self.assertEqual(self.brief.read_text(), original, "the caller's brief must not change")
+        [copy] = list((self.task / ".run").glob("brief-feat_1.*.md"))  # unique per launch
+        text = copy.read_text()
+        self.assertTrue(text.startswith(original.rstrip("\n")), text)
+        self.assertIn("\n\n", text[len(original.rstrip("\n")):][:3])
+        for command in ("mytest-runner {pkgs}.{name}", "mytest-all", "mytest-int"):
+            self.assertIn(f"`{command}`", text)
+        self.assertIn("unittest discover", text)
+        self.assertEqual(argv[argv.index("-p") + 1], text.rstrip("\n"))
+        allowed = argv[argv.index("--allowedTools") + 1:]
+        for rule in ("Bash(mytest-all)", "Bash(mytest-int)", "Bash(mytest-runner *)"):
+            self.assertIn(rule, allowed)
+        # AC-8: the ledger hashes the copy the agent reads, added lines included
+        run_dir = self.task / ".run"
+        [row] = [json.loads(l) for l in (run_dir / "sessions.jsonl").read_text().splitlines() if l.strip()]
+        self.assertEqual(row["brief_sha256"], hashlib.sha256(text.encode().rstrip(b"\n")).hexdigest())
+        self.assertNotEqual(row["brief_sha256"], hashlib.sha256(original.encode().rstrip(b"\n")).hexdigest())
+
+    def test_spawn_other_profile_brief_unchanged(self):
+        self.add_commands()
+        run_dir = self.task / ".run"
+        argv = self.launch_fixer("--profile", "coordinator", "--brief", str(self.brief))
+        self.assertEqual(argv[argv.index("-p") + 1], "Coordinate task 1 carefully.")
+        self.assertFalse(list(run_dir.glob("brief-*.md")))
+        argv = self.launch_fixer("--profile", "fixer", "--resume", "sess-1", "--prompt", "go on")
+        self.assertEqual(argv[argv.index("-p") + 1], "go on")
+        self.assertFalse(list(run_dir.glob("brief-*.md")))
 
     def test_headless_launch_and_artifacts(self):
         capture_file = self.base / "capture.json"

@@ -103,7 +103,16 @@ case $profile in
 esac
 if [[ $profile != custom ]]; then
   y="$(ws dir)/flowy.yaml"
+  # one snapshot of flowy.yaml per launch: the allow rules and the brief lines must agree
+  snap=
+  if [[ -f $y ]]; then
+    snap=$(mktemp "${TMPDIR:-/tmp}/flowy-spawn-yaml.XXXXXX") && cp -- "$y" "$snap" || snap=
+  fi
+  [[ -z $snap ]] || y=$snap
   [[ -f $y ]] && allow+=("${(@f)$(yq -r ".permissions.$profile // [] | .[]" "$y")}")
+  if [[ $profile == (implementer|fixer|coordinator) && -f $y ]]; then
+    allow+=("${(@f)$(python3 -I "$FL/bin/flowy_wscmds.py" grants "$y" "$profile" 2>/dev/null || true)}")
+  fi
   allow=(${allow:#})
 fi
 dir=$task/.run; mkdir -p "$dir"
@@ -143,6 +152,17 @@ if (( headless )); then
 else
   spawn_id="$name-$(date +%s)"
 fi
+# the agent's brief gets the workspace test commands (a copy; the caller's file stays as it is)
+if [[ $profile == (implementer|fixer) && -z $resume && -n $brief && -f $brief && -f ${y:-/nonexistent} ]] && (( ! dry )); then
+  test_lines=$(python3 -I "$FL/bin/flowy_wscmds.py" lines "$y" 2>/dev/null || true)
+  if [[ -n $test_lines ]]; then
+    copy=$(mktemp "$dir/brief-${name//[^A-Za-z0-9._-]/_}.XXXXXX") && mv -- "$copy" "$copy.md" && copy=$copy.md \
+      || { echo "flowy-spawn: cannot create the brief copy" >&2; exit 2; }
+    { cat -- "$brief"; print -r -- ""; print -r -- "$test_lines"; } > "$copy"
+    brief=$copy
+  fi
+fi
+[[ -z ${snap:-} ]] || rm -f -- "$snap"
 # The launch path goes unquoted into the terminal's login command: keep it free of spaces and shell characters.
 launch=$dir/launch-${name//[^A-Za-z0-9._-]/_}.sh
 {

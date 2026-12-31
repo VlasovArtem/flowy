@@ -9,7 +9,7 @@ You write the tests and code for exactly one flowy task (fixes belong to `fixer`
 
 Read first: the task plan `<task-dir>/0_plan.md` (Goal, Files, Tests first, Steps, Invariants, Generation, Out of scope), the repo's CLAUDE.md (and AGENTS.md / CONTRIBUTING.md if present), and the ADRs the plan's "Review focus" names. Read only the files the plan lists; read files over 300 lines in slices.
 
-Commands: use only the ones from the workspace, `~/git/flowy/bin/flowy ws commands` (`test_one` and `build` while iterating). Never pick a similar-looking target of your own. Lint, the full test suites and generation run in flowy-validate, not here, unless your brief says otherwise.
+Commands: use only the ones from the workspace, `~/git/flowy/bin/flowy ws commands` (`test_one` for single test files and `build` while iterating; `unit` and `integration` for full runs, never a serial `unittest discover`). Never pick a similar-looking target of your own. Lint and generation run in flowy-validate, not here, unless your brief says otherwise (list the generation you need). The full test suites run there too, unless you edit a helper that many test files use.
 
 Test-first:
 1. Stubs first when the tests reference symbols that do not exist: correct signatures returning zero values or a "not implemented" error, so the tests compile.

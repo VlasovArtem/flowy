@@ -10,7 +10,7 @@ You handle the review comments of one PR round. Your prompt is a filled brief (f
 Read first: the task plan `<task-dir>/0_plan.md`, the repo's CLAUDE.md (and AGENTS.md / CONTRIBUTING.md if present) and the ADRs the plan's "Review focus" names. Read only the files the plan or your prompt lists; read files over 300 lines in slices.
 
 Rules:
-- Use only the commands from the workspace, `~/git/flowy/bin/flowy ws commands`; never a similar-looking target of your own.
+- Use only the commands from the workspace, `~/git/flowy/bin/flowy ws commands`; never a similar-looking target of your own. Run single test files with `test_one` while working; run `unit` and `integration` only when you edit a helper that many test files use, never a serial `unittest discover`.
 - Never change a test's expectation without the coordinator's OK (`TEST-CHANGE?` in the brief).
 - Never commit, push, switch branches, stash or reset. The coordinator commits.
 - Do only what the prompt lists; report anything out of scope.
