@@ -9,6 +9,7 @@ record  - hook entry (Stop / SessionEnd). Reads hook JSON on stdin. Does nothing
           <session_id>.<step>.json per step instead; every session also gets
           <session_id>.requests.jsonl, one row per request.
 render  - render cost.md for a task dir, or a feature dir (sums all tasks).
+explain - read-only: what each session of a feature folder cost and why (split, subagents, totals).
 backfill - split old feature-level orchestrator snapshots into planning and orchestrator at the first task event.
 Never raises in hook mode: a cost failure must not break a session.
 """
@@ -971,7 +972,7 @@ def _backfill_locked(fdir, path, sid, home, pricing, readers):
 
 
 USAGE = ("usage: flowy-cost.py record | render <task-or-feature-dir> [--sessions] [--json] | "
-         "backfill <feature-dir>")
+         "backfill <feature-dir> | explain <feature-dir>")
 
 
 def main():
@@ -1000,6 +1001,10 @@ def main():
         if not got:
             print("nothing to backfill")
         return
+    if cmd == "explain" and len(dirs) == 1 and not flags:
+        sys.path.insert(0, str(BASE / "bin"))
+        import flowy_cost_explain
+        sys.exit(flowy_cost_explain.run(pathlib.Path(dirs[0]), sys.modules[__name__]))
     print(USAGE, file=sys.stderr)
     sys.exit(2)
 

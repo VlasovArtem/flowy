@@ -160,7 +160,7 @@ INTEGRATION_FILES = frozenset((
     "test_board_cleanup", "test_board_config", "test_board_coordinator", "test_board_deliver", "test_board_deps",
     "test_board_footer", "test_board_headless", "test_board_links", "test_board_nudge", "test_board_phone", "test_board_poll", "test_board_screens", "test_board_shortcuts",
     "test_board_signal", "test_board_stale", "test_board_start", "test_board_stats", "test_board_task_deps", "test_board_task_worktree", "test_board_tick_queue", "test_board_tick_start",
-    "test_ci_workflow", "test_docs", "test_extension_points",
+    "test_ci_workflow", "test_docs", "test_docs_cost", "test_extension_points",
     "test_flowy_accounts", "test_flowy_ack", "test_flowy_action", "test_flowy_action_fifo",
     "test_flowy_action_recover", "test_flowy_action_session", "test_flowy_action_session_close",
     "test_flowy_adr", "test_flowy_agent_override", "test_flowy_agterm", "test_flowy_analyze",
@@ -195,6 +195,8 @@ ALL_ONLY = frozenset((
     "test_board_poll", "test_board_screens", "test_board_shortcuts", "test_board_start", "test_board_tick_queue",
 ))
 MIXED_UNIT_TESTS = {
+    "test_docs_cost": ("CostDocsTest.test_docs_mention_cost_flags", "CostDocsTest.test_skill_prints_phase_binds",
+                       "CostDocsTest.test_docs_state_bind_rule"),
     "test_board_nudge": ("DecideTest.*", "NudgeTest.*"),
     "test_flowy_coordinator": ("LoopOrderTest.*", "LoopStartTest.*", "LoopLockTest.*", "LoopExitTest.*",
                                "LoopRejectTest.*", "MainTest.*"),
