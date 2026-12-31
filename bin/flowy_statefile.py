@@ -481,6 +481,16 @@ def adopt_line(fdir):
     return f"{name}: not taken over on this device: run flowy-state {name} adopt"
 
 
+def adopted(feature_dir):
+    """The `adopted` time of a valid local file, else None (stub: task 5)."""
+    return None
+
+
+def adopt(feature_dir):
+    """Take a foreign feature over: write its local file (stub: task 5)."""
+    return None
+
+
 def _git(args, cwd):
     try:
         env = {k: v for k, v in os.environ.items() if k not in _GIT_VARS}

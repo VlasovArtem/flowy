@@ -3,8 +3,10 @@
 LoopTest and its siblings drive the loop in-process on a real feature folder, with a fake clock, a fake sleep and a fake
 wrapper (the runner): no process, no real sleep. RealCoordinatorTest starts the real script with scripted agents:
 few cases, each a few seconds at most (AC-8)."""
+import contextlib
 import fcntl
 import hashlib
+import io
 import importlib.machinery
 import importlib.util
 import json
@@ -28,6 +30,7 @@ import flowy_actions  # noqa: E402
 import flowy_commands  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_inbox  # noqa: E402
+import flowy_statefile  # noqa: E402
 import flowy_step  # noqa: E402
 import flowy_store  # noqa: E402
 
@@ -537,6 +540,31 @@ class MainTest(LoopCase):
         rig = self.rig()
         with mock.patch.object(C.Loop, "run", side_effect=flowy_inbox.InboxError("bad")):
             self.assertEqual(C.main([str(rig.fdir)]), 1)
+
+    def test_foreign_feature_does_not_start(self):
+        rig = self.rig()
+        kick(rig.fdir)
+        (rig.fdir / "state.local.json").unlink()
+        self.assertTrue(flowy_statefile.is_foreign(rig.fdir))
+        line = flowy_statefile.adopt_line(rig.fdir)
+        before = (rig.fdir / "state.json").read_bytes()
+        inputs = rig.inbox()
+        self.assertEqual(len(inputs), 1)
+        for label, call in (("Loop.run", lambda: rig.loop().run()), ("main", lambda: C.main([str(rig.fdir)]))):
+            with self.subTest(label):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    try:
+                        code = call()
+                    except (flowy_store.StoreError, OSError) as exc:  # a start that reached the store
+                        code = f"raised {exc}"
+                self.assertEqual(code, 1, err.getvalue())
+                self.assertEqual(err.getvalue().count(line), 1, err.getvalue())
+                self.assertEqual(rig.inbox(), inputs)
+                self.assertEqual((rig.fdir / "state.json").read_bytes(), before)
+                self.assertEqual(rig.world.started, [])
+                with open(rig.fdir / "coordinator.lock", "a+") as held:
+                    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)  # not held by a refused run
 
     def test_a_feature_folder_is_found_by_path_and_a_missing_one_is_an_error(self):
         rig = self.rig()

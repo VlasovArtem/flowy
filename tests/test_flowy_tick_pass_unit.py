@@ -13,6 +13,8 @@ from unittest import mock
 from tests.tick_world import World
 from tests.state_helper import read_state, write_state
 
+import flowy_statefile  # noqa: E402
+
 DROP, CLOSE = "drop dependency", "close task 2"
 RAISE92 = "raise the budget to $92"
 TEXT = "do X first"
@@ -353,6 +355,48 @@ class RequestTest(PassCase):
         held = open(folder / "claim.json")
         self.addCleanup(held.close)
         fcntl.flock(held, fcntl.LOCK_EX)
+
+    def foreign_world(self):
+        """Task 3 `todo` with an open start-task request, on a feature taken from another device."""
+        self.w.todo()
+        rid = self.request("start-task", task=3)
+        (self.w.feature / "state.local.json").unlink()
+        self.assertTrue(flowy_statefile.is_foreign(self.w.feature))
+        return rid
+
+    def test_foreign_feature_starts_nothing(self):
+        rid = self.foreign_world()
+        line = flowy_statefile.adopt_line(self.w.feature)
+        before = self.w.snapshot()
+        with self.subTest("plain tick"):
+            r = self.w.call()
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(r.stderr.strip().splitlines(), [f"flowy-tick: {line}"])
+        for args in (("--task", "3"), ("--pr-round", "3")):
+            with self.subTest(args=args):
+                r = self.w.call(*args)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn(line, r.stderr)
+        self.assertEqual(self.w.snapshot(), before)
+        self.assertEqual(self.w.claims(), [])
+        self.assertEqual(self.w.queue, [])
+        self.assertEqual(self.w.events("flow-start"), [])
+        self.assertTrue(self.w.untouched(3), self.w.task_state(3))
+        self.assertEqual(self.status(rid), "open")
+        with self.subTest("--wait still runs"):
+            r = self.w.call("--wait")
+            self.assertNotIn(line, r.stderr)
+
+    def test_adopted_todo_task_starts(self):
+        self.foreign_world()
+        flowy_statefile.adopt(self.w.feature)
+        self.assertFalse(flowy_statefile.is_foreign(self.w.feature))
+        self.w.behave(branch=["wait"])
+        self.w.tick()
+        task = self.w.task_state(3)
+        self.assertEqual((task.get("attempt"), task.get("runner")), (1, "tick"), task)
+        self.assertEqual(self.w.flow()["open"][0]["kind"], "branch", self.w.flow())
+
 
     def test_start_text_added_once(self):
         self.waits_then_stops()

@@ -11,6 +11,8 @@ from tests.helpers import copy_tree
 from tests.test_flowy_task_worktree import BRANCH, HAS_YQ, PLAN, ROOT, Fixture, git, write_exec
 from tests.state_helper import read_state, write_state
 
+import flowy_statefile  # noqa: E402
+
 REFUSAL = "multiple dependencies not supported yet"
 
 
@@ -199,6 +201,26 @@ class GateTest(Fixture, unittest.TestCase):
         self.assertIn("START-GATE-REFUSED task 4 is not registered", r.stdout)
         self.assertIn("task 4 is not registered", r.stderr)
         self.assertNotIn("4", read_state(self.feature)["tasks"])
+
+    def test_foreign_feature_refuses_start_steps(self):
+        (self.feature / "state.local.json").unlink()
+        self.assertTrue(flowy_statefile.is_foreign(self.feature))
+        line = flowy_statefile.adopt_line(self.feature)
+        before = self.task_state()
+        steps = (("start-gate",), ("branch",), ("worktree",),
+                 ("commit", "--type", "feat", "--summary", "x"), ("ship",))
+        for args in steps:
+            with self.subTest(args[0]):
+                r = self.step(*args)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn(line, r.stderr)
+                if args[0] == "start-gate":
+                    self.assertIn(f"START-GATE-REFUSED {line}", r.stdout)
+                self.assertFalse(self.worktree_path.exists())
+                self.assertEqual(self.task_state(), before)
+        r = self.step("state", "implementation")  # a read-side step still works
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn(line, r.stderr)
 
     def test_refusal_prints_result_line(self):
         self.state("task", "3", "depends=1,2")

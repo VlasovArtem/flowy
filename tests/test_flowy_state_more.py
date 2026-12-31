@@ -1,12 +1,23 @@
 """bin/flowy-state, second half of StateTest (split from test_flowy_state to stay under the run-parallel budget)."""
 import datetime
+import fcntl
 import hashlib
 import json
 import os
+import pathlib
 import stat
+import sys
+import tempfile
+import types
+from unittest import mock
 
 from tests.test_flowy_state import MD, StateBase
-from tests.state_helper import write_state
+from tests.state_helper import read_local, read_state, write_state
+
+import flowy_statefile  # noqa: E402
+import flowy_step  # noqa: E402
+
+AGENT_VARS = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "FLOWY_TASK_DIR")
 
 
 class StateTest(StateBase):
@@ -485,3 +496,191 @@ class StateTest(StateBase):
         self.assert_iso(st["orchestrator_since"])
         self.assertTrue(before <= st["orchestrator_since"] <= st["updated"], st["orchestrator_since"])
         self.assertEqual(st["orchestrator"], {"session": "S1", "pane": "p1"})
+
+    # -- adopt (ADR 0076): a feature folder that git brought from another device
+
+    def raw(self, fdir):
+        return (fdir / "state.json").read_bytes()  # raw-state-ok
+
+    def make_foreign(self, fdir):
+        (fdir / "state.local.json").unlink()
+        self.assertTrue(flowy_statefile.is_foreign(fdir))
+
+    def pulled(self, name, **fields):
+        """A feature folder written on this device whose local file is then deleted: it reads as foreign."""
+        fdir = self.dir / name
+        st = {"feature": name, "title": "T", "stage": "in-progress", "needs": [], "approval_required": True,
+              "created": "2026-12-20T00:00:00", "requests": [],
+              "tasks": {"2": {"stage": "todo", "updated": "2026-12-20T00:00:00"},
+                        "3": {"stage": "todo", "updated": "2026-12-20T00:00:00"}}}
+        st.update(fields)
+        write_state(fdir, st)
+        self.make_foreign(fdir)
+        return fdir
+
+    def adopt(self, fdir, typed="yes", tty=True, env=None):
+        """`flowy-state <fdir> adopt` as a developer at a terminal types `typed`; sets self.shown (stdout at the prompt)."""
+        clean = {k: None for k in os.environ if k in AGENT_VARS or k.startswith("CODEX_")}
+        self.shown = None
+
+        def fake_input(prompt=""):
+            self.shown = sys.stdout.getvalue() if hasattr(sys.stdout, "getvalue") else ""
+            if isinstance(typed, BaseException):
+                raise typed
+            return typed
+
+        stdin = types.SimpleNamespace(isatty=lambda: tty, readline=lambda: "")
+        with mock.patch.object(sys, "stdin", stdin), mock.patch("builtins.input", fake_input):
+            return self.st("adopt", env={**clean, **(env or {})}, fdir=fdir)
+
+    def coordinator_folder(self, name):
+        fdir = self.dir / name
+        fdir.mkdir()
+        raw = {"feature": name, "stage": "planning", "engine": "coordinator", "tasks": {}, "needs": [],
+               "coordinator": {"seen": [], "outbox": [], "timers": [], "seq": 0}}
+        (fdir / "state.json").write_text(json.dumps(raw, indent=1) + "\n")  # raw-state-ok
+        return fdir
+
+    def test_foreign_refuses_requests_and_flow_starts(self):
+        self.init()
+        self.reg(1, 2)
+        self.approve()
+        self.make_foreign(self.dir)
+        line = flowy_statefile.adopt_line(self.dir)
+        before = self.raw(self.dir)
+        refused = (("request", "start-task", '{"task":1}'), ("request", "retry", '{"task":2}'),
+                   ("request", "add-task", '{"title":"t","what":"w","depends_on":[1]}'),
+                   ("flow-start", "1", "--config", "{}"), ("flow-continue", "1"), ("flow-pr-round", "1", "--round", "1"),
+                   ("orchestrator", "S1", "P1"), ("task", "1", "session=T1"), ("task", "1", "worktree=/w/1"))
+        for args in refused:
+            with self.subTest(args=args):
+                r = self.st(*args)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn(line, r.stderr)
+                self.assertEqual(self.raw(self.dir), before)
+        r = self.st("claim-next")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "[]"), r.stderr)
+        self.assertEqual(self.raw(self.dir), before)
+        self.assertEqual(self.st("show").returncode, 0)
+        self.assertTrue(flowy_statefile.is_foreign(self.dir))
+        with self.subTest("coordinator feature"):
+            fdir = self.coordinator_folder("coord")
+            r = self.st("need", "x", "y", fdir=fdir)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn(flowy_statefile.adopt_line(fdir), r.stderr)
+            self.assertFalse((fdir / "inbox").exists() and list((fdir / "inbox").iterdir()))
+
+    def test_adopt_refused_in_agent_session(self):
+        cases = [("no terminal", {"tty": False}), ("typed no", {"typed": "no"}), ("EOF", {"typed": EOFError()})]
+        cases += [(var, {"env": {var: "1"}}) for var in AGENT_VARS]
+        cases += [("coordinator holds the feature", {"hold": True}), ("corrupt local file", {"corrupt": True})]
+        for n, (label, kw) in enumerate(cases):
+            with self.subTest(label):
+                fdir = self.pulled(f"f{n}")
+                local = fdir / "state.local.json"
+                if kw.get("corrupt"):
+                    local.write_text("{bad")
+                before = self.raw(fdir)
+                held = open(fdir / "coordinator.lock", "a+") if kw.get("hold") else None
+                try:
+                    if held:
+                        fcntl.flock(held, fcntl.LOCK_EX)
+                    r = self.adopt(fdir, **{k: v for k, v in kw.items() if k in ("typed", "tty", "env")})
+                finally:
+                    if held:
+                        held.close()
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertEqual(self.raw(fdir), before)
+                if kw.get("corrupt"):
+                    self.assertEqual(local.read_text(), "{bad")
+                    self.assertIn("state.local.json", r.stderr)
+                else:
+                    self.assertFalse(local.exists())
+        with self.subTest("control"):
+            fdir = self.pulled("control")
+            r = self.adopt(fdir)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(flowy_statefile.is_foreign(fdir))
+            self.assertTrue(read_local(fdir)["device"])
+            with self.subTest("already taken over"):
+                files = (self.raw(fdir), (fdir / "state.local.json").read_bytes())
+                r = self.adopt(fdir)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("already taken over", r.stdout)
+                self.assertEqual(files, (self.raw(fdir), (fdir / "state.local.json").read_bytes()))
+        with self.subTest("empty HOME creates the device id"), tempfile.TemporaryDirectory() as home:
+            fdir = self.pulled("emptyhome")
+            device = pathlib.Path(home) / ".config" / "flowy" / "device-id"
+            with mock.patch.dict(os.environ, {"HOME": home}):
+                self.assertFalse(device.exists())
+                r = self.adopt(fdir)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertTrue(device.exists())
+                self.assertFalse(flowy_statefile.is_foreign(fdir))
+        with self.subTest("coordinator feature"):
+            fdir = self.coordinator_folder("coord")
+            self.assertTrue(flowy_statefile.is_foreign(fdir))
+            r = self.adopt(fdir)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse((fdir / "inbox").exists() and list((fdir / "inbox").iterdir()))
+            self.assertFalse(flowy_statefile.is_foreign(fdir))
+
+    def adopt_world(self, name, approval=None, origin=None):
+        flow = {"attempt": 1, "step": "implement", "open": []}
+        requests = [{"id": "r1", "kind": "start-task", "payload": {"task": 3}, "status": "open", "since": "2026-12-20T00:00:00"},
+                    {"id": "r2", "kind": "retry", "payload": {"task": 2}, "status": "open", "since": "2026-12-20T00:00:00"}]
+        fields = {"requests": requests}
+        if approval:
+            fields["plan_approval"] = approval
+        if origin:
+            fields["origin"] = origin
+        fdir = self.pulled(name, **fields)
+        st = read_state(fdir)
+        st["tasks"]["2"].update(stage="implementation", attempt=1, flow=flow)
+        write_state(fdir, st)
+        self.make_foreign(fdir)
+        return fdir
+
+    def test_adopt_drops_ai_approval_and_requests(self):
+        ai = {"need": "approve-plan", "answer": "approved by leader", "ts": "2026-12-20T10:00:00", "approver": "leader"}
+        dev = dict(ai, answer="Approve", approver="developer")
+        with self.subTest("AI approval"):
+            fdir = self.adopt_world("ai", approval=ai)
+            r = self.adopt(fdir)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            for want in ("approval: leader at 2026-12-20T10:00:00", "request: r1 start-task task 3",
+                         "request: r2 retry task 2", "active flow: task 2 at implement", "ready: task 3"):
+                self.assertIn(want, self.shown or "")
+            self.assertIn("adopted: ai", r.stdout)
+            st = read_state(fdir)
+            self.assertNotIn("plan_approval", st)
+            self.assertEqual([n["id"] for n in st["needs"]], ["approve-plan"])
+            self.assertTrue(st["approval_required"])
+            for req in st["requests"]:
+                self.assertEqual(req["status"], "done")
+                self.assertIn("adopted", req.get("closed", ""))
+            self.assertTrue(all(read_local(fdir).get(k) for k in ("dir", "device", "adopted")))
+        with self.subTest("developer approval"):
+            fdir = self.adopt_world("dev", approval=dev)
+            r = self.adopt(fdir)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("approval: developer at 2026-12-20T10:00:00", self.shown or "")
+            st = read_state(fdir)
+            self.assertEqual(st["plan_approval"], dev)
+            self.assertEqual(st["needs"], [])
+        with self.subTest("automation with a developer approval"):
+            fdir = self.adopt_world("autodev", approval=dev, origin="automation")
+            self.assertEqual(self.adopt(fdir).returncode, 0)
+            st = read_state(fdir)
+            self.assertEqual(st["plan_approval"], dev)
+            self.assertEqual(st["needs"], [])
+        with self.subTest("automation without a developer approval"):
+            fdir = self.adopt_world("auto", approval=ai, origin="automation")
+            self.assertEqual(self.adopt(fdir).returncode, 0)
+            st = read_state(fdir)
+            self.assertEqual([n["id"] for n in st["needs"]], ["approve-plan"])
+            self.assertTrue(st["approval_required"])
+            r = self.st("flow-start", "3", "--config", "{}", fdir=fdir)
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("plan approval not recorded", r.stderr)
+            self.assertIn("plan approval not recorded", flowy_step._approval_refusal(st) or "")

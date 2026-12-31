@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
@@ -72,6 +73,25 @@ class FinishedTest(unittest.TestCase):
             with self.subTest(stage=stage, tasks=tasks):
                 data = {"stage": stage, "tasks": {str(n): {"stage": s} for n, s in enumerate(tasks, 1)}}
                 self.assertIs(module.is_finished("Phase: running\n", data), expected)
+
+    def test_foreign_feature_is_refused(self):
+        loader = SourceFileLoader("flowy_resume", str(ROOT / "bin" / "flowy-resume.py"))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader("flowy_resume", loader))
+        loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home, \
+                mock.patch.dict(os.environ, {"HOME": home}):
+            feature = Path(tmp) / "features" / "f1"
+            write_state(feature, {"feature": "f1", "stage": "in-progress", "needs": [],
+                                  "tasks": {"1": {"stage": "implementation"}}}, home=home)
+            (feature / "state.local.json").unlink()
+            self.assertTrue(module.flowy_statefile.is_foreign(feature))
+            line = module.flowy_statefile.adopt_line(feature)
+            with mock.patch.object(module, "run_phase", create=True) as run_phase:
+                with self.assertRaises(ValueError) as caught:
+                    module.resume(feature, Path(tmp), Path(tmp), {}, Path(home), {})
+            self.assertEqual(str(caught.exception), line)
+            run_phase.assert_not_called()
+            self.assertFalse((feature / ".run" / "resume-handoff.json").exists())
 
     def test_resume_feature_branch_without_pr_is_not_finished(self):
         loader = SourceFileLoader("flowy_resume", str(ROOT / "bin" / "flowy-resume.py"))

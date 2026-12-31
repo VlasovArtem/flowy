@@ -15,6 +15,7 @@ from tests.state_helper import write_state
 sys.path.insert(0, str(ROOT / "tui"))
 import agterm  # noqa: E402
 import board_model  # noqa: E402
+import flowy_statefile  # noqa: E402
 import flowy_waiters  # noqa: E402
 
 TAG = re.compile(r"\[[a-zA-Z@/#]")
@@ -142,6 +143,21 @@ class ModelTest(unittest.TestCase):
             self.assertIsNone(board_model.asker(item))
             self.assertIsNone(board_model.asker({"st": st, "need": None, "task": "2"}))
             self.assertEqual(board_model.workspace_counts([st]), board_model.workspace_counts([feats["plain"]]))
+
+    def test_foreign_feature_shows_not_taken_over(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
+            root = pathlib.Path(tmp)
+            write(root, "a/flowy.yaml", "repo: /src/a\n")
+            with mock.patch.dict(os.environ, {"HOME": home}), mock.patch.object(board_model, "WORKSPACES", root):
+                for name in ("mine", "theirs"):
+                    write_state(root / "a/features" / name, state(name, "in-progress", tasks=["todo"]), home=home)
+                (root / "a/features/theirs/state.local.json").unlink()
+                self.assertTrue(flowy_statefile.is_foreign(root / "a/features/theirs"))
+                self.assertFalse(flowy_statefile.is_foreign(root / "a/features/mine"))
+                feats = {st["feature"]: st for st in board_model.load_features(root / "a")}
+            self.assertEqual((feats["mine"].get("_foreign"), feats["theirs"].get("_foreign")), (False, True))
+            self.assertEqual((board_model.foreign_label(feats["mine"]), board_model.foreign_label(feats["theirs"])),
+                             ("", "not taken over"))
 
     def test_budget_line(self):
         def feature(stage, cost, budget=None):

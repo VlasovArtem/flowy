@@ -440,6 +440,11 @@ def _approval_lines(g):
     return out
 
 
+def operator_refusal():
+    """The text that refuses a command needing the developer at a terminal, or None (stub: task 5)."""
+    return None
+
+
 def cmd_on(a):
     delta = _duration(a.duration)
     if delta is None:
