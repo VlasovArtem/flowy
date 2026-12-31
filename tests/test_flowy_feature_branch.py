@@ -14,7 +14,7 @@ OWN_TASKS = {"test_three_tasks_create_feature_branch", "test_two_tasks_keep_base
              "test_recorded_branch_kept_below_threshold",
              "test_started_task_keeps_base_when_third_task_added",
              "test_dependent_task_keeps_base_below_threshold",
-             "test_named_feature_branch_ignores_count_and_started_tasks"}
+             "test_named_feature_branch_ignores_count_and_started_tasks", "test_named_feature_branch_with_main_only_fetch_refspec"}
 
 
 @unittest.skipUnless(HAS_YQ, "yq is required to read flowy.yaml")
@@ -106,6 +106,19 @@ class FeatureBranchTest(GitFixtureMixin, unittest.TestCase):
                 self.assertEqual(self.feature_state().get("branch"), EPIC)
                 self.assertEqual(git(path, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip(), BRANCH)
                 self.assertEqual(git(path, "rev-parse", "HEAD").stdout.strip(), self.origin_ref(EPIC))
+
+    def test_named_feature_branch_with_main_only_fetch_refspec(self):
+        self.fresh()
+        self.github(True)
+        self.write_plan(base=EPIC)
+        self.register("3")
+        git(self.repo, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+        code, out, err = self.run_worktree()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.origin_ref(EPIC), self.origin_ref("main"))
+        self.assertEqual(self.feature_state().get("branch"), EPIC)
+        code, out, err = self.run_worktree()  # a retry sees the existing epic through the explicit fetch
+        self.assertNotIn("BLOCKED", out + err)
 
     def test_named_feature_branch_ignores_count_and_started_tasks(self):
         for name, others, started in (("one task", (), None), ("task 2 started", ("1", "2"), "2")):

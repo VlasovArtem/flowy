@@ -397,6 +397,12 @@ def ensure_feature_branch(ctx, prefix, base):
     if ctx["branch"].casefold() == name.casefold():
         blocked(ctx, prefix, "protected branch", f"protected branch {name}: set a separate task branch", "")
 
+    def fetch_tracking_ref():
+        # a single-branch clone's refspec excludes the feature branch: fetch it into its tracking ref explicitly
+        code, _, err = run(["git", "fetch", "origin", f"+refs/heads/{name}:refs/remotes/origin/{name}"], repo)
+        if code:
+            blocked(ctx, prefix, "git fetch failed", f"git fetch of {name} failed", err)
+
     def remote_state():
         # ask origin itself: a plain fetch keeps the tracking ref of a deleted branch
         code, _, err = run(["git", "ls-remote", "--exit-code", "origin", f"refs/heads/{name}"], repo)
@@ -404,6 +410,7 @@ def ensure_feature_branch(ctx, prefix, base):
             return "missing"
         if code:
             blocked(ctx, prefix, "git ls-remote failed", "git ls-remote failed", err)
+        fetch_tracking_ref()
         code = run(["git", "merge-base", f"origin/{git_base}", f"origin/{name}"], repo)[0]
         return "not-based" if code else "ok"
 
@@ -423,6 +430,7 @@ def ensure_feature_branch(ctx, prefix, base):
             if found == "missing":
                 blocked(ctx, prefix, "feature branch push failed", "feature branch push failed", err)
         else:
+            fetch_tracking_ref()
             found = "ok"
     if found == "not-based":
         blocked(ctx, prefix, "feature branch not based",
