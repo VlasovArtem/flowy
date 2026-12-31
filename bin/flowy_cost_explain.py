@@ -81,8 +81,44 @@ def _row_sums(rows):
 
 PROGRAMS = ("flowy-state", "flowy-tick", "flowy-msg", "flowy-run", "flowy-task-step", "flowy-spawn", "flowy-analyze",
             "flowy-cost.py", "flowy-findings", "flowy-issues")
-PROGRAM = re.compile(r"(?<![\w.-])(" + "|".join(re.escape(x) for x in PROGRAMS) + r"|flowy\s+(?:gh|tick|ws))(?![\w-])")
+SUBS = ("gh", "tick", "ws")
+WRAPPERS = ("env", "sudo", "command", "exec", "time", "nohup", "nice")
+TOKEN = re.compile(r"\"[^\"]*\"|'[^']*'|[;&|\n]+|[^\s;&|\"']+")
 WAKE_MIN_WRITE = 50_000
+
+
+def _base(tok):
+    return tok.strip("\"'").rsplit("/", 1)[-1]
+
+
+def _program(cmd):
+    """The listed flowy program a command line runs as executable or interpreter script, else None. First match wins."""
+    segs, cur = [], []
+    for t in TOKEN.findall(cmd):
+        if t[0] in ";&|\n":
+            segs.append(cur)
+            cur = []
+        else:
+            cur.append(t)
+    segs.append(cur)
+    for seg in segs:
+        i = 0
+        while i < len(seg) and (re.match(r"[A-Za-z_]\w*=", seg[i]) or _base(seg[i]) in WRAPPERS or seg[i].startswith("-")):
+            i += 1
+        if i >= len(seg):
+            continue
+        if re.fullmatch(r"(ba|z|da)?sh|python[\d.]*", _base(seg[i])):
+            i += 1
+            while i < len(seg) and seg[i].startswith("-"):
+                i += 1
+            if i >= len(seg):
+                continue
+        name = _base(seg[i])
+        if name in PROGRAMS:
+            return name
+        if name == "flowy" and i + 1 < len(seg) and seg[i + 1].strip("\"'") in SUBS:
+            return "flowy " + seg[i + 1].strip("\"'")
+    return None
 
 
 def _kind(block):
@@ -92,8 +128,8 @@ def _kind(block):
         return name
     inp = block.get("input")
     cmd = inp.get("command") if isinstance(inp, dict) else None
-    m = PROGRAM.search(cmd) if isinstance(cmd, str) else None
-    return "Bash:" + " ".join(m.group(1).split()) if m else "Bash"
+    prog = _program(cmd) if isinstance(cmd, str) else None
+    return "Bash:" + prog if prog else "Bash"
 
 
 def _requests(paths, cost):
@@ -118,7 +154,10 @@ def _requests(paths, cost):
                 if not isinstance(msg, dict):
                     continue
                 u, mid, model = msg.get("usage"), msg.get("id"), msg.get("model")
-                key = (mid, rec.get("requestId"))
+                rid = rec.get("requestId")
+                if (mid is not None and not isinstance(mid, str)) or (rid is not None and not isinstance(rid, str)):
+                    continue  # a malformed id: skipped before it is hashed
+                key = (mid, rid)
                 own = {}
                 cost._gather(tools_by_key if mid else own, key if mid else 0, msg, _kind)
                 if not isinstance(u, dict) or not u or not isinstance(model, str) or not model or model == "<synthetic>":
@@ -241,12 +280,13 @@ def _is_result(rec):
 
 
 def _triggers(path, cost):
-    """([(ts, reason)] wake-ups, [ts] compactions) of the main transcript, in file order. Only stamps and kinds."""
-    trig, comp = [], []
+    """([(ts, reason)] wake-ups in time order, [ts] compactions in time order) of the main transcript.
+    Only stamps and kinds. A record without a stamp takes the previous one's."""
+    trig, comp, last = [], [], ""
     try:
         fh = open(path, encoding="utf-8", errors="replace")
     except OSError:
-        return trig, comp
+        return [], []
     with fh:
         for line in fh:
             if '"user"' not in line and '"attachment"' not in line and "compact_boundary" not in line:
@@ -258,7 +298,8 @@ def _triggers(path, cost):
             if not isinstance(rec, dict) or rec.get("isSidechain"):
                 continue
             ts = rec.get("timestamp")
-            ts = ts if isinstance(ts, str) else ""
+            ts = ts if isinstance(ts, str) else last
+            last = ts
             if rec.get("type") == "system":
                 if rec.get("subtype") == "compact_boundary":
                     comp.append(ts)
@@ -277,12 +318,28 @@ def _triggers(path, cost):
             elif rec.get("isMeta") or rec.get("isCompactSummary") or cost._prompt(rec) is None:
                 continue
             else:
-                trig.append((ts, "user" if trig else "start"))
-    return trig, comp
+                trig.append((ts, None))
+    trig.sort(key=lambda t: t[0])  # stable: equal stamps keep file order
+    trig = [(t, r or ("user" if i else "start")) for i, (t, r) in enumerate(trig)]
+    return trig, sorted(comp)
 
 
-def _rowusd(r, pricing, cost):
-    return _cost([r], pricing, cost)[0]
+def _show(usd, un, cost, cents=None):
+    """A $ figure, with its unpriced tokens beside it, or `unpriced` when nothing in it is priced."""
+    money = _usd(usd) if cents is None else f"${cents / 100:,.2f}"
+    if un and not usd:
+        return "unpriced"
+    return money + (" + " + _unpriced(un, cost) if un else "")
+
+
+def _cents(values):
+    """Whole cents of the values (largest remainder) adding up to the cents of their sum."""
+    total = round(sum(values) * 100)
+    base = [int(v * 100) for v in values]
+    order = sorted(range(len(values)), key=lambda i: values[i] * 100 - base[i], reverse=True)
+    for i in order[:max(total - sum(base), 0)]:
+        base[i] += 1
+    return base
 
 
 def _ctx(r):
@@ -307,30 +364,42 @@ def _sections(tp, main, rows, pricing, cost):
         for i in sorted(groups):
             g = groups[i]
             reason = trig[i][1] if i >= 0 else "start"
-            usd = sum(_rowusd(r, pricing, cost) for r in g)
+            usd, un = _cost(g, pricing, cost)
             big = max(g, key=_ctx)
-            out.append(f"    {_clock(trig[i][0] if i >= 0 else g[0]['ts'])}  {reason:<6} requests {len(g)}  {_usd(usd)}"
-                       f"  context first {cost.fmt(_ctx(g[0]))}, largest {cost.fmt(_ctx(big))}")
-            n, u, w = per.get(reason, (0, 0.0, 0))
-            per[reason] = (n + len(g), u + usd, w + 1)
+            out.append(f"    {_clock(trig[i][0] if i >= 0 else g[0]['ts'])}  {reason:<6} requests {len(g)}  "
+                       f"{_show(usd, un, cost)}  context first {cost.fmt(_ctx(g[0]))}, largest {cost.fmt(_ctx(big))}")
+            n, u, w, pun = per.get(reason, (0, 0.0, 0, {}))
+            for m, t in un.items():
+                pun[m] = pun.get(m, 0) + t
+            per[reason] = (n + len(g), u + usd, w + 1, pun)
         out.append("  wake-ups per reason:")
-        for reason, (n, u, w) in per.items():
-            out.append(f"    {reason:<6} wake-ups {w}  requests {n}  {_usd(u)}")
-        kinds, text = {}, [0, 0.0]
+        for reason, (n, u, w, pun) in per.items():
+            out.append(f"    {reason:<6} wake-ups {w}  requests {n}  {_show(u, pun, cost)}")
+        kinds, text = {}, [0, 0.0, {}]
         for r in main:
-            usd = _rowusd(r, pricing, cost)
+            usd, un = _cost([r], pricing, cost)
             if not r["tools"]:
                 text[0] += 1
                 text[1] += usd
+                for m, t in un.items():
+                    text[2][m] = text[2].get(m, 0) + t
                 continue
+            n = len(r["tools"])
             for k in r["tools"]:
-                n, u = kinds.get(k, (0, 0.0))
-                kinds[k] = (n + 1, u + usd / len(r["tools"]))
+                e = kinds.setdefault(k, [0, 0.0, {}])
+                e[1] += usd / n
+                for m, t in un.items():
+                    e[2][m] = e[2].get(m, 0) + t / n
+            for k in set(r["tools"]):
+                kinds[k][0] += 1
+        entries = [(k, kinds[k]) for k in sorted(kinds)] + [("text-only replies", text)]
+        cents = _cents([e[1] for _, e in entries])
         out.append("  tool calls by kind (a request with several splits its cost equally):")
-        for k in sorted(kinds):
-            out.append(f"    {k:<24} requests {kinds[k][0]}  {_usd(kinds[k][1])}")
-        out.append(f"    {'text-only replies':<24} requests {text[0]}  {_usd(text[1])}")
-        lo, hi = main[0]["ts"], main[-1]["ts"]
+        for (k, e), c in zip(entries, cents):
+            un = {m: round(t) for m, t in e[2].items() if round(t)}
+            out.append(f"    {k:<24} requests {e[0]}  {_show(e[1], un, cost, c)}")
+    if rows:
+        lo, hi = min(r["ts"] for r in rows), max(r["ts"] for r in rows)
         cs = [t for t in comp if lo <= t <= hi]
         if cs:
             out.append(f"  compactions {len(cs)}:")
@@ -344,8 +413,9 @@ def _sections(tp, main, rows, pricing, cost):
     if big:
         out.append(f"  large cache rewrites (>= {WAKE_MIN_WRITE:,} tokens written):")
         for r in big:
-            out.append(f"    {_clock(r['ts'])}  {r['cache_write_5m'] + r['cache_write_1h']:,} tokens  "
-                       f"${_rowusd(r, pricing, cost):.4f}")
+            usd, un = _cost([r], pricing, cost)
+            shown = "unpriced" if un else f"${usd:.4f}"
+            out.append(f"    {_clock(r['ts'])}  {r['cache_write_5m'] + r['cache_write_1h']:,} tokens  {shown}")
     return out
 
 
