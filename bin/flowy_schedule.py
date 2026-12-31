@@ -21,7 +21,8 @@ def canonical(key):
 
 
 def approval_open(state):
-    return any(n.get("id") in APPROVAL_NEEDS for n in state.get("needs") or [])
+    return (any(n.get("id") in APPROVAL_NEEDS for n in state.get("needs") or [])
+            or bool((state.get("away_review") or {}).get("open")))
 
 
 def auto_open(state):
@@ -126,7 +127,7 @@ def _saw_stop(request, task, n):
             and any(event == flowy_events.action_event_id(str(n), attempt, a) for a in dead))
 
 
-def plan(state, order, deps, runner, cap, live, auto=True):
+def plan(state, order, deps, runner, cap, live, auto=True, hold=False):
     """{picks: [{task, mode, request, attempt}], close: [{request, reason}], refuse: [...], waiting: {request: why}}.
 
     A request that is not picked is closed with the first reason that holds: another start of the task, a dead
@@ -147,7 +148,7 @@ def plan(state, order, deps, runner, cap, live, auto=True):
              if canonical(k) and is_tick_task(t, runner)}  # `01` is never picked
     if not ticks:
         return out
-    approval = approval_open(state)
+    approval = approval_open(state) or hold  # hold: an approval round without a recorded cost
     used = len(running(tasks, runner, live))
     picked = set()
 
@@ -232,7 +233,7 @@ def plan(state, order, deps, runner, cap, live, auto=True):
                 why = "not started: the task has no flow to continue"
             out["close"].append({"request": rid, "reason": why})
 
-    if auto and auto_open(state):
+    if auto and auto_open(state) and not hold:
         for n in order:
             task = ticks.get(n)
             if (task is None or used >= cap or n in picked or n in requested or task.get("stage") != "todo"

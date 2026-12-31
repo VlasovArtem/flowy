@@ -106,6 +106,16 @@ class ScheduleTest(unittest.TestCase):
                 self.assertEqual((result["close"], result["refuse"]), ([], []))
         with self.subTest("other needs do not block"):
             self.assertEqual(picks(go(state({1: task()}, needs=["tq-1-1"]), order=[1])), [(1, "start", None)])
+        with self.subTest("an open plan review blocks without a need"):
+            st = state({1: task(), 2: task(), 3: task(run={"attempt": 1, "request": "r2"}),
+                        4: task("blocked", 1, "tick", "blocked")},
+                       requests=[req("r1", "start-task", 2), req("r2", "start-task", 3),
+                                 req("r3", "retry", 4, {"attempt": 1, "stopped": True})])
+            st["away_review"] = {"open": True, "rounds": [{"n": 1, "status": "open"}]}
+            result = go(st, order=[1, 2, 3, 4])
+            self.assertEqual(picks(result), [(4, "continue", "r3")])
+            self.assertEqual(result["waiting"], {"r1": "waits for the plan approval"})
+            self.assertEqual((result["close"], result["refuse"]), ([], []))
 
     def test_request_outcomes(self):
         stopped = {"attempt": 1, "stopped": True}
