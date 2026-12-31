@@ -69,6 +69,13 @@ class RunLockTest(GateFixture, unittest.TestCase):
     def wait_waiting(self, p):
         self.wait_for(lambda: "waiting" in self.err_text(p), "the run to print waiting")
 
+    def assert_blocked(self, p, seconds=1):
+        """The second run is still waiting for the lock: it neither exits nor runs anyway nor starts its command."""
+        with self.assertRaises(subprocess.TimeoutExpired, msg="the second run did not stay blocked"):
+            p.wait(timeout=seconds)
+        self.assertNotIn("running anyway", self.err_text(p))
+        self.assertEqual(self.lines(), ["start"], "the second run started while the holder held the lock")
+
     def lines(self):
         return self.trace.read_text().split() if self.trace.exists() else []
 
@@ -86,8 +93,11 @@ class RunLockTest(GateFixture, unittest.TestCase):
 
     def test_two_full_runs_do_not_overlap(self):
         self.trace_script(LIMIT)
-        a, b = self.spawn("integration", errfile=True), self.spawn("integration", errfile=True)
-        self.wait_for(lambda: "waiting" in self.err_text(a) + self.err_text(b), "one run to wait for the other")
+        a = self.spawn("integration", errfile=True)
+        self.wait_for(lambda: self.lines() == ["start"], "the first run to start")
+        b = self.spawn("integration", errfile=True)
+        self.wait_waiting(b)
+        self.assert_blocked(b)
         self.release()
         for p in (a, b):
             code, out, err = self.finish(p)
@@ -97,8 +107,11 @@ class RunLockTest(GateFixture, unittest.TestCase):
 
     def test_two_full_unit_runs_do_not_overlap(self):
         self.script("unit", f"echo start >> {shlex.quote(str(self.trace))}\n{self.hold_until_release(LIMIT)}echo end >> {shlex.quote(str(self.trace))}\n")
-        a, b = self.spawn("unit", errfile=True), self.spawn("unit", errfile=True)
-        self.wait_for(lambda: "waiting" in self.err_text(a) + self.err_text(b), "one run to wait for the other")
+        a = self.spawn("unit", errfile=True)
+        self.wait_for(lambda: self.lines() == ["start"], "the first run to start")
+        b = self.spawn("unit", errfile=True)
+        self.wait_waiting(b)
+        self.assert_blocked(b)
         self.release()
         for p in (a, b):
             code, out, err = self.finish(p)
@@ -141,7 +154,11 @@ class RunLockTest(GateFixture, unittest.TestCase):
         begun = time.monotonic()
         second = self.spawn("integration", errfile=True)
         self.wait_waiting(second)
-        time.sleep(2)  # kept: the wait itself is under test, it must be longer than the 1 s the duration may show
+        # kept: the wait itself is under test, it must be longer than the 1 s the duration may show;
+        # the run must stay blocked for the whole interval, so a run that proceeds without the lock fails here
+        with self.assertRaises(subprocess.TimeoutExpired, msg="the second run did not stay blocked"):
+            second.wait(timeout=2)
+        self.assertNotIn("running anyway", self.err_text(second))
         self.release()
         code, out, err = self.finish(second)
         waited = time.monotonic() - begun
