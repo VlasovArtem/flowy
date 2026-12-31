@@ -51,6 +51,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 FL = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(FL / "bin"))
@@ -443,17 +444,25 @@ def prepare_fallback_config(rb, extras, repo, tasks_run_dir, profile, fb_profile
     src = flag_value(extras, "--config-dir")
     dest = pathlib.Path(tasks_run_dir)
     shutil.rmtree(dest, ignore_errors=True)
-    if src is None and (repo / ".revmux").is_dir():
+    if src is not None:
+        src = str((repo / src) if not os.path.isabs(src) else src)  # revmux ran with cwd=repo
+    elif (repo / ".revmux").is_dir():
         src = str(repo / ".revmux")
     if src is not None:
         shutil.copytree(src, dest)
     else:
         dest.mkdir(parents=True)
-        r = subprocess.run([rb, "--dump-defaults", str(dest)], capture_output=True, text=True)
-        if r.returncode != 0:
-            raise OSError(f"revmux --dump-defaults failed ({r.returncode}): {r.stderr.strip() or r.stdout.strip()}")
     prof_dir = dest / "prompts" / "profiles"
-    text = (prof_dir / f"{profile}.md").read_text(encoding="utf-8")
+    prof_file = prof_dir / f"{profile}.md"
+    if prof_file.is_file():
+        text = prof_file.read_text(encoding="utf-8")
+    else:
+        # a partial config folder: the profile comes from revmux's embedded defaults, overrides stay
+        with tempfile.TemporaryDirectory() as tmp:
+            r = subprocess.run([rb, "--dump-defaults", tmp], capture_output=True, text=True)
+            if r.returncode != 0:
+                raise OSError(f"revmux --dump-defaults failed ({r.returncode}): {r.stderr.strip() or r.stdout.strip()}")
+            text = (pathlib.Path(tmp) / "prompts" / "profiles" / f"{profile}.md").read_text(encoding="utf-8")
     prof_dir.mkdir(parents=True, exist_ok=True)
     (prof_dir / f"{fb_profile}.md").write_text(gap.fallback_profile(text, fb_profile, missing, model), encoding="utf-8")
     return dest
@@ -471,6 +480,7 @@ def run_fallback(rb, model, summary, missing, repo, tasks_dir, task_name, round_
         lenses.extend(l for l in m.get("lenses") or [] if l not in lenses)
     fb = summary["fallback"] = {"outcome": "failed", "model": model, "lenses": lenses, "round_dir": ""}
     fb_task = f"{task_name}-fallback"
+    profile = flag_value(extras, "--profile") or profile  # revmux takes the last --profile
     fb_profile = f"{profile}-fallback"
     try:
         cfg_copy = prepare_fallback_config(rb, extras, repo, pathlib.Path(run_dir) / f"revmux-fallback-{round_name}",
@@ -489,7 +499,7 @@ def run_fallback(rb, model, summary, missing, repo, tasks_dir, task_name, round_
         if no_verify:
             cmd.append("--no-verify")
         cmd.extend(["--no-tui"] if use_no_tui else ["--auto-exit", auto_exit])
-        cmd.extend(strip_flags(extras, ("--config-dir", "--profile")))
+        cmd.extend(strip_flags(extras, ("--config-dir", "--profile", "--lenses")))
         fb_report, fb_findings = round_dir / "report.md", round_dir / "findings.json"
         before = (snapshot(fb_report), snapshot(fb_findings), gap.snapshot_round(round_dir))
         rc = subprocess.run(cmd, cwd=repo).returncode

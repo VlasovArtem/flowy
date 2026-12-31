@@ -172,7 +172,7 @@ class FlowyReviewRunTest(unittest.TestCase):
             "--round", "r1",
             *args,
         ]
-        r = subprocess.run(cmd, cwd=self.repo, env=self.stub_environ(**stub_env),
+        r = subprocess.run(cmd, cwd=getattr(self, "run_cwd", self.repo), env=self.stub_environ(**stub_env),
                            capture_output=True, text=True, timeout=60)
         summary = json.loads(self.summary_path.read_text()) if self.summary_path.is_file() else None
         return r, summary
@@ -372,7 +372,7 @@ class FlowyReviewRunTest(unittest.TestCase):
             "  - {name: opus-bugs, lenses: [bugs], model: claude/opus:high}\n"
             "  - {name: adversarial, lenses: [adversarial], model: codex/gpt-6.2-sol}\n---\nBody\n")
         self.use_workspace(
-            "review:\n  engine: revmux\n  revmux:\n    fallback_model: %s\n    args: ['--config-dir=%s', '--profile', 'x', '--foo']\n"
+            "review:\n  engine: revmux\n  revmux:\n    fallback_model: %s\n    args: ['--config-dir=%s', '--profile', 'comprehensive', '--foo']\n"
             % (fallback_model, cfg_dir))
         return cfg_dir
 
@@ -425,6 +425,42 @@ class FlowyReviewRunTest(unittest.TestCase):
         self.assertTrue((fb_dir / "scope.md").is_file())
         self.assertTrue((fb_dir / "goal.md").is_file())
         self.assertNotIn("f1", (fb_dir / "goal.md").read_text())
+
+    def test_fallback_resolves_partial_relative_config_and_last_profile(self):
+        (self.repo / "partial").mkdir()
+        (self.repo / "partial" / "marker.txt").write_text("mine")
+        self.use_workspace("review:\n  engine: revmux\n  revmux:\n    fallback_model: claude/sonnet:high\n"
+                           "    args: ['--config-dir', './partial', '--profile', 'expert', '--lenses=bugs']\n")
+        self.run_cwd = self.base
+        run_log = self.base / "run.log"
+        r, summary = self.run_real(**self.first_run_env(run_log))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(summary["outcome"], "degraded", summary)
+        second = [json.loads(l) for l in run_log.read_text().splitlines()][1]
+        cdir = pathlib.Path(second[second.index("--config-dir") + 1])
+        self.assertEqual((cdir / "marker.txt").read_text(), "mine")
+        self.assertEqual(second[second.index("--profile") + 1], "expert-fallback")
+        self.assertEqual(second.count("--profile"), 1, second)
+        self.assertFalse([a for a in second if a.startswith("--lenses")], second)
+        self.assertTrue((cdir / "prompts" / "profiles" / "expert-fallback.md").is_file())
+
+    def test_invalid_fallback_model_stops_before_revmux(self):
+        self.use_workspace("review:\n  engine: revmux\n  revmux:\n    fallback_model: codex/gpt\n")
+        run_log = self.base / "run.log"
+        r, summary = self.run_real(STUB_RUN_LOG=str(run_log), **GOOD)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("fallback_model", r.stderr)
+        self.assertFalse(run_log.exists())
+        self.assertIsNone(summary)
+
+    def test_fallback_keeps_no_verify_of_fast_level(self):
+        self.fallback_setup()
+        run_log = self.base / "run.log"
+        r, summary = self.run_real("--level", "fast", **self.first_run_env(run_log))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        first, second = [json.loads(l) for l in run_log.read_text().splitlines()]
+        self.assertIn("--no-verify", first)
+        self.assertIn("--no-verify", second)
 
     def test_failed_fallback_is_fallback_failed(self):
         self.fallback_setup()
