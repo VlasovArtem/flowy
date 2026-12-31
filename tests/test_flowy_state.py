@@ -885,6 +885,34 @@ class ApprovalGuardTest(StateBase):
         self.assertEqual((rec["need"], rec["answer"]), ("approve-plan", "reviewed r.json"))
         self.assert_iso(rec["ts"])
 
+    def test_ai_approval_waits_for_round_cost(self):
+        self.init()
+        cost = self.dir / "cost"
+        cost.mkdir()
+        (cost / "s1.json").write_text('{"total": 0.5}')
+        rec = {"need": "approve-plan", "answer": "approved by claude-opus-5-5", "ts": "2026-01-01T00:00:00Z",
+               "approver": "claude-opus-5-5", "review_sessions": ["s1", "s2"]}
+        self.edit(lambda st: st.__setitem__("plan_approval", rec))
+        r = self.st("stage", "in-progress")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("s2", r.stderr)
+        self.assertNotEqual(self.state().get("stage"), "in-progress")
+        (cost / "s2.plan-approval.json").write_text('{"total": 0.7}')
+        r = self.st("stage", "in-progress")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.state()["stage"], "in-progress")
+        self.edit(lambda st: st.__setitem__("stage", "decomposition"))
+        (cost / "s2.plan-approval.json").unlink()
+        (cost / "s2.json").write_text("{not json")
+        r = self.st("stage", "in-progress")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("s2", r.stderr)
+        self.assertEqual(self.state()["stage"], "decomposition")
+        self.edit(lambda st: st.__setitem__("plan_approval", {"need": "approve-plan", "answer": "reviewed r.json",
+                                                              "ts": "2026-01-01T00:00:00Z", "approver": "developer"}))
+        r = self.st("stage", "in-progress")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_stage_in_progress_refused(self):
         self.init()
         r = self.refused(1, "stage", "in-progress")

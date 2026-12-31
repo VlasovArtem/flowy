@@ -193,6 +193,7 @@ Whitelisted settings can also be set once for every workspace in the global file
 | `cleanup.interval_minutes` | int | >= 1 | 10 |
 | `engine` | enum | model, tick, coordinator | model |
 | `planning.max_parallel_tasks` | int | >= 1 | 2 |
+| `planning.approval_rounds` | int | >= 1 | 2 |
 | `limits.new_tests_per_task` | int | >= 1 | 12 |
 | `limits.slow_tests_per_task` | int | >= 1 | 2 |
 | `runtime` | enum | auto, agterm, harness | auto |

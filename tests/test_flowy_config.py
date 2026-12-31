@@ -188,6 +188,21 @@ class MergeTest(Base):
             self.assertIn("limits.slow_tests_per_task", flowy_config.KEYS)
             self.assertEqual(flowy_config.get("limits.new_tests_per_task", self.ws), 12)
             self.assertEqual(flowy_config.get("limits.slow_tests_per_task", self.ws), 2)
+        with self.subTest("planning.approval_rounds"):
+            key = "planning.approval_rounds"
+            self.ws_yaml("repo: /x\n")
+            self.global_yaml("")
+            self.assertEqual(flowy_config.get(key, self.ws), 2)
+            self.global_yaml("planning:\n  approval_rounds: 3\n")
+            self.assertEqual(flowy_config.get(key, self.ws), 3)
+            self.ws_yaml("planning:\n  approval_rounds: 1\n")
+            self.assertEqual(flowy_config.get(key, self.ws), 1)
+            for raw in ("0", '"2"'):
+                self.ws_yaml(f"planning:\n  approval_rounds: {raw}\n")
+                with self.assertRaises(flowy_config.ConfigError) as cm:
+                    flowy_config.get(key, self.ws)
+                self.assertIn(key, str(cm.exception))
+            self.global_yaml('cleanup:\n  auto: "true"\n')
         with self.subTest("null is unset"):
             self.ws_yaml("tick:\n  max_fixes: null\n")
             self.assertEqual(flowy_config.get("tick.max_fixes", self.ws), 3)

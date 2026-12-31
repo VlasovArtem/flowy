@@ -369,6 +369,8 @@ def effective_roles(workspace_roles, global_roles=None, *, allowed_providers=Non
         if "verifier" not in merged:
             merged["verifier"] = dict(merged["code_reviewer"])
         merged["reviewer"] = dict(merged["code_reviewer"])
+    if "plan_approver" not in merged:
+        merged["plan_approver"] = {}  # stub: task 4 resolves claude/Opus here
     return merged
 
 
