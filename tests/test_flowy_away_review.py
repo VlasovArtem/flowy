@@ -89,7 +89,7 @@ class AwayReviewTest(unittest.TestCase):
     def st(self, *args, sid=None):
         env = dict(os.environ)
         env["CLAUDE_CODE_SESSION_ID"] = sid or self.sid
-        real_yq = {"yq": lambda argv, kw: REAL_RUN(argv, **kw)}  # the route reads flowy.yaml with yq
+        real_yq = {"yq": lambda argv, kw: subprocess.CompletedProcess(argv, 0, "{}", "")}  # the unit guard forbids the real yq: no routing key
         return run_state(self.F, *args, env=env, tools=real_yq)
 
     def state_call(self, fdir, *args):
@@ -480,7 +480,8 @@ class AwayReviewTest(unittest.TestCase):
                 cfg["agents"] = agents
             return cfg
         with mock.patch.dict(os.environ, {"FLOWY_WS": "some-other-workspace"}), \
-                mock.patch.object(flowy_away_review.flowy_config, "_parse_bytes", side_effect=parse):
+                mock.patch.object(flowy_away_review.flowy_config, "_parse_bytes", side_effect=parse), \
+                mock.patch.object(flowy_away_review.flowy_route, "load_yaml_json", return_value={"agents": agents}):
             rc, out, err = self.review()
         self.assertEqual((rc, self.last_line(out)), (0, "approved"), err)
         self.assertIn("--by claude-sonnet-5-5 ", self.spawned[0]["brief"])

@@ -77,6 +77,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0071](0071-workspace-name-and-registry.md) | Read the workspace name from flowy.yaml and register outside workspaces by a pointer file | Accepted | structure |
 | [0072](0072-test-harness-textual-and-gc-tuning.md) | Cache Textual stylesheet parsing and relax GC in the board test base class | Accepted | structure |
 | [0073](0073-away-mode-grant.md) | Accept AI plan approval only under a developer-started, expiring away grant | Accepted | structure |
+| [0074](0074-rule-based-routing-of-plan-approvals.md) | Route plan approvals by fixed rules and log every decision | Accepted | structure |
 
 ## Cost levers, by expected effect
 

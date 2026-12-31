@@ -25,6 +25,7 @@ Checks:
   - with design.reference: a visual AC (`screen <name>: diff ≤ <score>`) names a known screen that is in a task's screens, with max_score set and not above the AC's score; a task whose Files rows match design.paths has `screens` (`screens: none` opts out); a visual AC needs no "Tests first" row
   - with design.reference: a task with screens in a feature whose frozen coordinator flow config has no `visual` (run `flowy-state <feature dir> init`)
   - for open tasks: the analyze.rules of the workspace flowy.yaml (<ws>/features/<feature> -> <ws>/flowy.yaml): a matching row needs its companion row; WARN, or FAIL with level: fail
+  - routing (ADR 0074): a malformed `routing.*` value is a FAIL naming the key; with an AI approval recorded and no approve-plan/plan-ok need open, an open task's Files row that matches a routing list needs an equal literal `## Paths` entry, and the recorded approval must still fit the route (FAIL: approve the plan again)
   - for open tasks: `# flowy-guard: forbid=<literal> in=<globs> [except=<globs>] [level=fail]` markers in tests/**/*.py: a Files row matching in= and not except= whose plan line names the file and the literal; WARN, or FAIL with level=fail; a malformed marker is a FAIL
 """
 import fnmatch
@@ -40,7 +41,9 @@ from flowy_links import YamlLoadError, load_yaml_json, resolve_linked_workspaces
 from flowy_red import kept_tests, planned_tests  # noqa: E402
 from flowy_scope import ac_texts, parse_scope, section, table, visual_checks  # noqa: E402
 import flowy_design  # noqa: E402
+import flowy_approval  # noqa: E402
 import flowy_config  # noqa: E402
+import flowy_route  # noqa: E402
 import flowy_wscmds  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
 
@@ -588,6 +591,10 @@ def main():
         fail(f"flowy config: {e}")
     for e in rule_errors:
         fail(f"flowy.yaml {e}" if e.startswith("analyze") else e)
+    sens_list, dev_list, route_errors = flowy_route.load_lists(feat)
+    for key in route_errors:
+        fail(f"flowy.yaml {key}: must be a list of non-empty strings" if key != "routing"
+             else "flowy.yaml routing: unreadable or not a mapping")
     ws_yaml = workspace_yaml(feat)
     ws_commands = None  # None: the workspace yaml was not read
     if ws_yaml is not None:
@@ -616,6 +623,17 @@ def main():
     visual = {a for a, t in ac_texts(specs).items() if visual_checks(t)} if design else set()
     tasks_info = {}
 
+    route_checked = bool(flowy_approval.ai_approver(feat_state)) and not any(
+        n.get("id") in ("approve-plan", "plan-ok") for n in feat_state.get("needs") or [] if isinstance(n, dict))
+    route_entries = flowy_route.plan_paths(flowy_route.read(feat / "1_plan.md") or "")[0]
+    if route_checked and any(task_states.get(n, {}).get("stage") not in ("merged", "released", "closed")
+                             for n in tasks):
+        recorded = (feat_state.get("plan_approval") or {}).get("route")
+        now_route, now_rules = flowy_route.route(feat, budget=False)
+        if now_route == "developer" or (recorded == "leader" and now_route != "leader"):
+            fail(f"1_plan.md: the recorded {recorded or 'AI'} approval no longer fits the route {now_route} "
+                 f"({', '.join(now_rules)}): approve the plan again (step 3.5)")
+
     covered = set()
     for p in sorted(feat.glob("tasks/*/0_plan.md")):
         n, text = p.parent.name, p.read_text()
@@ -641,6 +659,11 @@ def main():
         is_open = task_states.get(n, {}).get("stage") not in ("merged", "released", "closed")
         rows, errors = parse_scope(text)
         tasks_info[n] = {"fm": fm, "paths": list(rows), "open": is_open}
+        if is_open and route_checked and not route_errors:
+            for path in rows:
+                if flowy_route.listed(path, sens_list + dev_list) and path not in route_entries:
+                    fail(f"task {n}: {path} matches a routing path list but `## Paths` of 1_plan.md has no such entry: "
+                         "add it and approve the plan again (step 3.5)")
         if is_open:
             msg = visual_config_finding(n, fm, feat_state, design)
             if msg:

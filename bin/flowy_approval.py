@@ -10,6 +10,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import flowy_away  # noqa: E402
 import flowy_config  # noqa: E402
+import flowy_route  # noqa: E402
 
 OPEN_REVIEW = "plan review is open: no todo task starts until an approval is recorded"
 
@@ -123,8 +124,8 @@ def _open_need(st):
     return next((n for n in st.get("needs") or [] if n.get("id") == "approve-plan"), None)
 
 
-def ai_approve_refusal(fdir, st, by, token=None, sha=None, session=None, current=None, token_hash=None, reject=False):
-    """Why an AI approval (or a model's rejection) is refused, or None."""
+def ai_approve_refusal(fdir, st, by, token=None, sha=None, session=None, current=None, token_hash=None, reject=False, out=None):
+    """Why an AI approval (or a model's rejection) is refused, or None. `out` (a dict) gets the route and rules of the passing check."""
     if not by or not by.strip():
         return "no approver name: --by is required"
     if by != by.strip():
@@ -160,7 +161,7 @@ def ai_approve_refusal(fdir, st, by, token=None, sha=None, session=None, current
             return "the plan changed since the revision read (sha mismatch)"
         if failed_rounds(st) >= round_limit(fdir):
             return "the review round limit failed: the developer approves"
-        return None
+        return _route_refusal(fdir, g, by, out)
     if failed_rounds(st) >= round_limit(fdir):
         return "the review round limit failed: the developer approves"
     if not token and not token_hash:
@@ -172,6 +173,21 @@ def ai_approve_refusal(fdir, st, by, token=None, sha=None, session=None, current
         return "the token is not the one of the open review round"
     if rnd.get("sha") != current:
         return "the plan files changed since the reviewed revision"
+    if session != rnd.get("session"):
+        return "the session is not the session of the open review round"
+    if reject:
+        return None
+    return _route_refusal(fdir, g, by, out)
+
+
+def _route_refusal(fdir, g, by, out):
+    """Why the route of the plan forbids this approval (the leader needs `leader`, a model not `developer`), or None."""
+    name, rules = flowy_route.route(fdir, g)
+    if name == "developer" or (by == "leader" and name != "leader"):
+        return f"the plan routes to {flowy_route.refusal_text(name, rules)}: " + (
+            "the developer approves" if name == "developer" else "the leader may not approve it")
+    if out is not None:
+        out.update(route=name, rules=rules)
     return None
 
 

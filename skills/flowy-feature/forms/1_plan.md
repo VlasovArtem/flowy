@@ -3,6 +3,7 @@ feature: <KEY or short-name>
 type: feature | fix | bugfix
 approach: template <name> | planned
 risk: low | medium | high
+developer_only: none | <what only the developer may decide or change>
 review: fast | standard | heavy
 budget_usd: <expected total; stop and ask when exceeded by 50%>
 status: draft | approved
@@ -41,6 +42,10 @@ The first line is `RAISED: <which triggers hold>` when any of these holds, else 
 - the secondary parts have more tasks or expected `Files` rows than the parts that serve the goal
 
 When raised, add one line each: the goal; what drives the size; the cheapest cut that keeps the goal; what that cut loses.
+
+## Paths
+Every file the tasks change, one `- <repo-relative file>` line each (no wildcard, no directory); the route script reads it.
+- <path>
 
 ## Risks
 - <risk> → <how a task or test closes it>

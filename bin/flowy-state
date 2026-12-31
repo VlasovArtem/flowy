@@ -1019,8 +1019,9 @@ def ai_approval(fdir, st, cmd, args):
         refuse_flow(cmd, "the leader approves with --sha; it does not reject")
     g0 = flowy_away.active_grant()  # the grant these checks are made on: the write must find the same one
     psha = flowy_approval.plan_sha(fdir)  # one digest: checked, recorded
+    checked = {}
     msg = flowy_approval.ai_approve_refusal(fdir, st, by, token, sha, os.environ.get("CLAUDE_CODE_SESSION_ID"),
-                                            current=psha)
+                                            current=psha, reject=(cmd == "reject"), out=checked)
     if msg:
         refuse_flow(cmd, msg)
     review = st.get("away_review") or {"open": True, "rounds": []}
@@ -1038,15 +1039,18 @@ def ai_approval(fdir, st, cmd, args):
         open_round["staged"] = {"by": by, "plan_sha": psha, "ts": ts}
         st["away_review"] = review
         return "staged"
-    return record_ai_approval(fdir, st, cmd, by, psha, g0, open_round, review, ts)
+    return record_ai_approval(fdir, st, cmd, by, psha, g0, open_round, review, ts, checked)
 
 
-def record_ai_approval(fdir, st, cmd, by, psha, g0, open_round, review, ts):
+def record_ai_approval(fdir, st, cmd, by, psha, g0, open_round, review, ts, checked=None):
     """Record an AI approval: the grant entry, `plan_approval`, the closed need, the reset rounds."""
     rounds = review.get("rounds") or []
     record = {"need": "approve-plan", "answer": f"approved by {by}", "ts": ts, "approver": by, "plan_sha": psha,
               "review_sessions": [r["session"] for r in rounds if r.get("session")]}
     entry = {"feature": fdir.name, "approver": by, "ts": ts, "plan_sha": psha}
+    if checked:  # the route and rules of the check that enforced this approval, stored once
+        record.update(route=checked["route"], rules=checked["rules"])
+        entry.update(route=checked["route"], rules=checked["rules"])
     if flowy_approval.plan_sha(fdir) != psha:
         refuse_flow(cmd, "the plan files changed while the approval was checked")
 
@@ -1146,11 +1150,12 @@ def approval_round(fdir, st, args):
         psha = flowy_approval.plan_sha(fdir)
         if staged.get("plan_sha") != psha:
             refuse_flow("approval-round", "the plan files changed since the approval was staged")
+        checked = {}
         msg = flowy_approval.ai_approve_refusal(fdir, st, staged.get("by"), session=rnd.get("session"), current=psha,
-                                                token_hash=rnd.get("token_hash"))
+                                                token_hash=rnd.get("token_hash"), out=checked)
         if msg:
             refuse_flow("approval-round", msg)
-        return record_ai_approval(fdir, st, "approval-round", staged["by"], psha, g0, rnd, review, now())
+        return record_ai_approval(fdir, st, "approval-round", staged["by"], psha, g0, rnd, review, now(), checked)
     if args[:1] == ["fail"] and len(args) >= 3:
         rnd = next((r for r in rounds if str(r.get("n")) == args[1]), None)
         if rnd is None or rnd.get("status") != "open":

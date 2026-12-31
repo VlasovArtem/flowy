@@ -5,12 +5,34 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from tests.helpers import BIN
 
 if str(BIN) not in sys.path:
     sys.path.insert(0, str(BIN))
 import flowy_route  # noqa: E402
+from flowy_links import YamlLoadError  # noqa: E402
+
+# the unit guard forbids the yq subprocess: what yq returns for each flowy.yaml text of these tests
+YQ = {
+    "routing:\n  sensitive_paths:\n    - '*notes*'\n": {"routing": {"sensitive_paths": ["*notes*"]}},
+    "routing:\n  sensitive_paths: []\n  developer_paths: []\n": {"routing": {"sensitive_paths": [], "developer_paths": []}},
+    "routing:\n  developer_paths:\n    - 'docs/*'\n": {"routing": {"developer_paths": ["docs/*"]}},
+    "routing:\n  sensitive_paths: nope\n": {"routing": {"sensitive_paths": "nope"}},
+    "routing:\n  developer_paths: 5\n": {"routing": {"developer_paths": 5}},
+    "routing:\n  sensitive_paths:\n    - ''\n": {"routing": {"sensitive_paths": [""]}},
+    "routing:\n  developer_paths:\n    - 1\n": {"routing": {"developer_paths": [1]}},
+    "routing:\n  sensitive_paths:\n    - [a]\n": {"routing": {"sensitive_paths": [["a"]]}},
+    "routing: nope\n": {"routing": "nope"},
+}
+
+
+def fake_yq(path):
+    text = pathlib.Path(path).read_text().removeprefix("name: ws\n")
+    if text not in YQ:
+        raise YamlLoadError("failed to parse " + str(path))
+    return YQ[text]
 
 ELIGIBLE_PLAN = """---
 feature: f
@@ -63,6 +85,9 @@ class RouteFixture:
         (self.ws / "flowy.yaml").write_text("name: ws\n")
         (self.F / "0_specs.md").write_text("# Specs\n\n## Open questions\n- none (answer: n/a)\n")
         self.plan(ELIGIBLE_PLAN)
+        patch = mock.patch.object(flowy_route, "load_yaml_json", side_effect=fake_yq)
+        patch.start()
+        self.addCleanup(patch.stop)
         (self.F / "state.json").write_text('{"repo": "%s"}\n' % self.repo)
 
     def plan(self, text):
