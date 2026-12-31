@@ -98,7 +98,7 @@ state fixtures and mock only external adapters. An integration test should name
 the real boundary interaction it verifies. The runner's unqualified command and
 `--all` run every test.
 
-permissions:                        # added to the allowlists of Claude companions (flowy-spawn --profile)
+permissions:                        # added to the allowlists of Claude companions (flowy-spawn --profile); the `test_one`, `unit` and `integration` commands are added automatically (tick: implementer, fixer; spawn: also coordinator, without the first-word fallback of an unsafe `test_one`)
   implementer: ["Bash(go build *)", "Bash(go test *)"]
   fixer: ["Bash(go build *)"]
   coordinator: []

@@ -20,7 +20,7 @@ Only comments of allowed authors are handed to you.
 - When an allowed comment does not itself state the change (a bare `/fix`, "agreed", also when its item is marked `after_withheld` in comments.json), use ASK; do not guess what it refers to.
 
 ## Rules
-- Follow the repo's conventions (CLAUDE.md / AGENTS.md); never hand-write generated files. Iterate with narrow checks only (the test_one command below). Full lint/tests run afterwards in the flow; list needed generation in the round file.
+- Follow the repo's conventions (CLAUDE.md / AGENTS.md); never hand-write generated files. Iterate with narrow checks only (the test_one command below), unless you edit a helper that many test files use (then the parallel full-suite commands named below). Full lint/tests run afterwards in the flow; list needed generation in the round file.
 - Change only the paths of the plan's Files table; a fix that needs another path is ASK.
 - Never commit, push, post to GitHub, resolve threads, switch branches, stash or reset.
 - Do not widen scope beyond what the comments ask.

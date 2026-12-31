@@ -152,21 +152,7 @@ def _cut(text):
     return text if len(text) <= HISTORY_CHARS else text[:HISTORY_CHARS - 3] + "..."
 
 
-def _grant(command):
-    """The allow entry of a workspace command; a `{pkgs}` command is allowed by its prefix."""
-    placeholders = "{pkgs}" in command or "{name}" in command
-    head = command.partition("{")[0] if placeholders else command
-    breaking = (*flowy_wscmds.OPERATORS, ")", "\n")
-    if not command.strip() or any(t in head for t in breaking):
-        words = head.split()
-        word = words[0] if words else ""
-        if word and not flowy_wscmds.ENV_ASSIGN.match(word) and not any(t in word for t in breaking):
-            return f"Bash({word} *)"
-        print(f"warning: no allow rule for workspace command {command!r}", file=sys.stderr)
-        return None
-    if not placeholders:
-        return f"Bash({command})"
-    return f"Bash({head}*)" if head.strip() else None
+_grant = flowy_wscmds.grant
 
 
 def _name(action):
@@ -209,7 +195,7 @@ class _Task:
         return path if path and os.path.isdir(path) else None
 
     def commands(self):
-        """(test_one, build, permissions) of the workspace's flowy.yaml."""
+        """(test_one, build, permissions, commands) of the workspace's flowy.yaml."""
         r = _flowy(self.env, "dir")
         path = pathlib.Path(r.stdout.strip()) / "flowy.yaml"
         if r.returncode or not path.is_file():
@@ -221,13 +207,15 @@ class _Task:
         commands = cfg.get("commands") or {}
         test_one, build = (flowy_evidence.entry(commands, step) for step in ("test_one", "build"))
         return (test_one.get("pkgs") or test_one.get("run") or "",
-                build.get("run") or build.get("pkgs") or "", cfg.get("permissions") or {})
+                build.get("run") or build.get("pkgs") or "", cfg.get("permissions") or {}, commands)
 
     def allow(self, profile):
-        test_one, build, permissions = self.commands()
+        _, build, permissions, commands = self.commands()
         allow = PROFILES[profile] + list(permissions.get(profile) or [])
-        commands = {"implementer": (test_one, build), "fixer": (test_one,)}.get(profile, ())
-        return allow + [grant for grant in (_grant(c) for c in commands if c) if grant]
+        extra = flowy_wscmds.test_grants(commands, profile)
+        if profile == "implementer" and build:
+            extra.append(_grant(build))
+        return allow + [g for i, g in enumerate(extra) if g and g not in allow and g not in extra[:i]]
 
     def range(self):
         base = self.record.get("base") or self.front.get("base") or "main"
@@ -532,9 +520,7 @@ def _inputs(task, action, flow):
                 label = " (full range: no reviewed commit recorded)"
         parts.append(f"Diff under review{label}: `git diff {rng}`")
     if kind in ("tests", "implement", "fix", "pr-fix"):
-        test_one, build, _ = task.commands()
-        if test_one:
-            parts.append(f"Run one test with: `{test_one}`")
+        _, build, _, commands = task.commands()
         if build and kind == "implement":
             parts.append(f"Build with: `{build}`")
     return parts, rng if kind == "review" else None
@@ -551,6 +537,8 @@ def _brief(task, action, flow):
     if criteria:
         parts.append(f"## Acceptance criteria of the feature\n{criteria}")
     parts.append(f"## Task plan ({task.dir / '0_plan.md'})\n{task.plan.strip()}")
+    if action["kind"] in ("tests", "implement", "fix", "pr-fix"):
+        parts += flowy_wscmds.test_lines(task.commands()[3])  # last, after the plan, where the agent reads it again
     text = "\n".join("\n\n".join(parts).replace("\0", "").splitlines())
     # the launcher refuses an OUTPUT: line; an adapter reads RANGE: and ACCEPTED: lines, so only ours may stand
     text = re.sub(r"(?m)^(OUTPUT|RANGE|ACCEPTED):", r"  \1:", text) + "\n"
