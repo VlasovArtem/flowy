@@ -369,6 +369,44 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual(picks(result), [(2, "start", None)])
         self.assertEqual((result["close"], result["refuse"], result["waiting"]), ([], [], {}))
 
+    def test_branch_step_stop_holds_automatic_picks(self):
+        def stopped_task(step, before="branch", paused=False):
+            t = task("implementation", 1, "tick", step)
+            if before:
+                t["flow"]["before"] = {"step": before}
+            if paused:
+                t["flow"]["paused"] = True
+            return t
+        rows = [("blocked in branch", stopped_task("blocked"), False),
+                ("failed in branch", stopped_task("failed"), False),
+                ("paused in branch", stopped_task("blocked", paused=True), True),
+                ("stopped in implement", stopped_task("blocked", "implement"), True),
+                ("stopped without before", stopped_task("failed", None), True)]
+        for name, stuck, picked in rows:
+            with self.subTest(name):
+                result = go(state({1: stuck, 2: task(), 3: task()}), order=[2, 3], cap=4)
+                self.assertEqual(picks(result), [(2, "start", None), (3, "start", None)] if picked else [])
+
+    def test_branch_step_stop_keeps_requests_and_claims(self):
+        def stuck(stage="implementation", step="blocked"):
+            t = task(stage, 1, "tick", step)
+            t["flow"]["before"] = {"step": "branch"}
+            return t
+        todo = {2: task(), 3: task(), 4: task()}
+        stopped = {"attempt": 1, "stopped": True}
+        rows = [("start-task request", {1: stuck(), **todo}, [req("r1", "start-task", 2)], [(2, "start", "r1")]),
+                ("open claim", {1: stuck(), 2: task(run={"attempt": 1, "started": "2026-12-21T10:00:00Z"}),
+                                3: task(), 4: task()}, [], [(2, "start", None)]),
+                ("retry request", {1: stuck(), **todo}, [req("r1", "retry", 1, stopped)], [(1, "continue", "r1")]),
+                ("flow step branch again", {1: stuck(step="branch"), **todo}, [],
+                 [(2, "start", None), (3, "start", None), (4, "start", None)]),
+                ("task closed", {1: stuck("closed"), **todo}, [],
+                 [(2, "start", None), (3, "start", None), (4, "start", None)])]
+        for name, tasks, requests, expected in rows:
+            with self.subTest(name):
+                result = go(state(tasks, requests=requests), order=[2, 3, 4], cap=4)
+                self.assertEqual(picks(result), expected)
+
     def test_without_requests_when_not_automatic(self):
         st = state({1: task(), 2: task()}, requests=[req("r1", "start-task", 2)])
         self.assertEqual(picks(go(st, order=[1, 2], auto=False)), [(2, "start", "r1")])
