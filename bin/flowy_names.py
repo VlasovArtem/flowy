@@ -15,7 +15,7 @@ def rename_current(name, env=None, run=None):
     env = os.environ if env is None else env
     run = subprocess.run if run is None else run
     sid = env.get("AGTERM_SESSION_ID")
-    if not sid or env.get("FLOWY_AUTOMATION_RUN"):
+    if not sid or "FLOWY_AUTOMATION_RUN" in env:
         return False
     argv = ["agtermctl", "session", "rename", name, "--target", sid]
     if env.get("AGTERM_WINDOW_ID"):
@@ -23,6 +23,6 @@ def rename_current(name, env=None, run=None):
     if env.get("AGTERM_SOCKET"):
         argv += ["--socket", env["AGTERM_SOCKET"]]
     try:
-        return run(argv, capture_output=True, text=True, timeout=10, env=dict(env)).returncode == 0
+        return run(argv, capture_output=True, text=True, errors="replace", timeout=10, env=dict(env)).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False

@@ -38,9 +38,15 @@ class SessionNameTest(unittest.TestCase):
         self.assertEqual(argv[:6], ["agtermctl", "session", "rename", "f#planner", "--target", "S1"])
         self.assertEqual(argv[6:], ["--window", "W2", "--socket", "/s/sock"])
         n = len(calls)
-        env = {"AGTERM_SESSION_ID": "S1", "FLOWY_AUTOMATION_RUN": "1"}
-        self.assertFalse(flowy_names.rename_current("f#planner", env=env, run=fake))
+        for marker in ("1", ""):
+            env = {"AGTERM_SESSION_ID": "S1", "FLOWY_AUTOMATION_RUN": marker}
+            self.assertFalse(flowy_names.rename_current("f#planner", env=env, run=fake))
         self.assertEqual(len(calls), n)
+
+        def badbytes(argv, **kw):
+            self.assertEqual(kw.get("errors"), "replace")
+            return fake(argv, **kw)
+        self.assertTrue(flowy_names.rename_current("f#planner", env={"AGTERM_SESSION_ID": "S1"}, run=badbytes))
 
         def boom(argv, **kw):
             raise OSError("no agtermctl")

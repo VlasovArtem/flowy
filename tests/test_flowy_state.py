@@ -669,13 +669,18 @@ class SessionRoleNameTest(StateBase):
         self.assertEqual(calls, [])
         self.assertEqual(self.state()["orchestrator"]["session"], "ID")
 
+        r = self.run_st(self.agtermctl(0, calls), "coordinator", "--role", "planner")  # alias parses --role
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(calls), 1)
+        calls.clear()
+
         r = self.run_st(self.agtermctl(0, calls), "orchestrator")  # no role: no rename
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(calls, [])
         self.assertEqual(self.state()["orchestrator"]["session"], "envS")
 
         before = self.state()
-        for bad in (("--role", "boss"), ("--role",)):
+        for bad in (("--role", "boss"), ("--role",), ("--role", "planner", "--role", "boss")):
             r = self.run_st(self.agtermctl(0, calls), "orchestrator", *bad)
             self.assertNotEqual(r.returncode, 0)
             self.assertEqual(calls, [])

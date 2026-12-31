@@ -2716,8 +2716,10 @@ def main():
         sys.exit(2)
     cmd, args = rest[0], rest[1:]
     role = None
-    if cmd == "orchestrator" and "--role" in args:
+    if cmd in ("orchestrator", "coordinator", "session") and "--role" in args:
         i = args.index("--role")
+        if args.count("--role") > 1:
+            die("--role given more than once")
         if i + 1 >= len(args) or args[i + 1] not in flowy_names.ROLES:
             die(f"--role must be one of {' '.join(flowy_names.ROLES)}")
         role, args = args[i + 1], args[:i] + args[i + 2:]

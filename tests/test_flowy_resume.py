@@ -235,8 +235,8 @@ class FlowyResumeTest(ResumeBase):
         write_exec(fake_bin / "agtermctl", f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\nexit 1\n")
         self.env["PATH"] = f"{fake_bin}{os.pathsep}{self.env['PATH']}"
         self.env["AGTERM_SESSION_ID"] = "S9"
-        self.env.pop("AGTERM_SOCKET", None)
-        self.env.pop("AGTERM_WINDOW_ID", None)
+        for key in ("AGTERM_SOCKET", "AGTERM_WINDOW_ID", "FLOWY_AUTOMATION_RUN"):
+            self.env.pop(key, None)
         planning = self.workspace / "features" / "APP-43_planning"
         planning.mkdir()
         (planning / "state.md").write_text("Phase: plan\n\n## Next\nfinish the plan\n")
