@@ -204,7 +204,7 @@ MIXED_UNIT_TESTS = {
     "test_flowy_coordinator": ("LoopOrderTest.*", "LoopStartTest.*", "LoopLockTest.*", "LoopExitTest.*",
                                "LoopRejectTest.*", "MainTest.*"),
     "test_flowy_analyze": ("FlowyAnalyzeTest.*",),
-    "test_flowy_away": ("AwayGrantTest.*",),
+    "test_flowy_away": ("AwayGrantTest.*", "RulesTest.*"),
     "test_flowy_flow_state": ("FlowStateTest.*",),
     "test_flowy_state": ("StateTest.*", "InitOriginTests.*"),
     "test_flowy_state_more": ("StateTest.*",),

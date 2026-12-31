@@ -421,6 +421,19 @@ def registry_lock(root=None):
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
+@contextlib.contextmanager
+def settings_lock(settings):
+    """Hold the writer lock of the Claude settings file `settings` (lock file next to it). Not re-entrant."""
+    base = Path(settings).parent
+    base.mkdir(parents=True, exist_ok=True)
+    with open(base / ".flowy-settings.lock", "a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def write_pointer(name: str, target, root=None) -> Path:
     """Write the `.path` entry of `name` atomically and never over an existing entry (the one writer:
     `flowy workspace add --path`; call it under registry_lock together with the checks)."""

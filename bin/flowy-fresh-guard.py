@@ -2,7 +2,15 @@
 """UserPromptSubmit hook: blocks `/flowy-feature` in a session that already has conversation
 (an assistant message or a compact summary in the transcript). Run /clear and submit again.
 On its own errors it prints one line to stderr and still exits 0 with empty stdout."""
-import json, re, sys
+import json, os, re, sys
+
+try:
+    if os.path.exists(os.path.expanduser("~/.config/flowy/away.json")):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import flowy_away
+        flowy_away.sweep()
+except Exception as e:
+    print(f"flowy-fresh-guard: away sweep failed: {e}", file=sys.stderr)
 
 try:
     h = json.load(sys.stdin)

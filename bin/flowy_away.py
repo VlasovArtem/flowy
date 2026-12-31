@@ -194,28 +194,146 @@ def check(scope, workspace_dir=None, now=None):
     return True, "ok"
 
 
+def settings_path() -> pathlib.Path:
+    return pathlib.Path.home() / ".claude" / "settings.json"
+
+
+def flowy_home() -> pathlib.Path:
+    return pathlib.Path(os.path.dirname(os.path.abspath(__file__))).parent
+
+
 def rules_for(g) -> list:
-    return []
+    """The narrow allow rules a grant adds: only `flowy away approve|reject|review` (ADR 0073)."""
+    if "approve-plans" not in (g.get("scopes") or []):
+        return []
+    home = flowy_home()
+    forms = []
+    try:
+        forms.append("~/" + str(home.relative_to(pathlib.Path.home())))
+    except ValueError:
+        pass
+    forms.append(str(home))
+    return [f"Bash({f}/bin/flowy away {cmd}:*)" for f in forms for cmd in ("approve", "reject", "review")]
+
+
+def _edit_settings(change, record=None):
+    """Read settings.json, apply change(data) to the parsed object, call record(data) and write it back with a re-read
+    just before the replace (another writer's change makes a retry). The caller holds the settings lock."""
+    path = pathlib.Path(os.path.realpath(settings_path()))
+    for _ in range(5):
+        try:
+            raw = path.read_bytes()
+        except FileNotFoundError:
+            raw = None
+        data = json.loads(raw) if raw is not None else {}
+        if not isinstance(data, dict):
+            raise ValueError(f"{path} must hold a JSON object")
+        perms = data.get("permissions")
+        if perms is not None and (not isinstance(perms, dict) or not isinstance(perms.get("allow", []), list)):
+            raise ValueError(f"{path}: permissions.allow must be a list")
+        before = json.loads(json.dumps(data))
+        change(data)
+        if record is not None:
+            record(data)
+        if data == before:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.flowy{os.getpid()}")
+        try:
+            tmp.write_text(json.dumps(data, indent=2) + "\n")
+            if raw is not None:
+                os.chmod(tmp, path.stat().st_mode & 0o7777)
+            try:
+                again = path.read_bytes()
+            except FileNotFoundError:
+                again = None
+            if again != raw:
+                continue
+            os.replace(tmp, path)
+            return
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+    raise OSError(f"{path} kept changing; gave up after 5 tries")
 
 
 def apply_rules(g):
-    return None
+    """Add the grant's rules to permissions.allow. The grant file lists them before they are written. The caller holds
+    the grant lock and the settings lock."""
+    rules = rules_for(g)
+    if not rules:
+        return
+
+    def change(data):
+        allow = data.setdefault("permissions", {}).setdefault("allow", [])
+        g["rules_added"] = [r for r in rules if r not in allow]
+        allow.extend(g["rules_added"])
+
+    def record(data):
+        # the grant keeps the list of this try before the settings are written
+        save_grant(g)
+
+    try:
+        _edit_settings(change, record)
+    except BaseException:
+        # settings were not replaced: the proposed rules are not ours, so the grant must not claim them
+        g["rules_added"] = []
+        try:
+            save_grant(g)
+        except Exception:
+            pass
+        raise
 
 
 def remove_rules(g):
-    return None
+    """Drop the rules the grant added from permissions.allow; everything else stays. Caller holds both locks."""
+    added = g.get("rules_added") or []
+    if not added:
+        return
+
+    def change(data):
+        allow = (data.get("permissions") or {}).get("allow")
+        if isinstance(allow, list):
+            allow[:] = [r for r in allow if r not in added]
+
+    _edit_settings(change)
 
 
-def _sweep_locked(now=None):
+def _drop_rules(g, have_settings_lock):
+    """Remove the grant's rules; the settings lock is taken only when there is something to remove."""
+    if not (g or {}).get("rules_added"):
+        return
+    if have_settings_lock:
+        remove_rules(g)
+    else:
+        with flowy_config.settings_lock(settings_path()):
+            remove_rules(g)
+
+
+def _sweep_locked(now=None, have_settings_lock=False):
     g = load_raw()
     if g is not None and _expired(g, now or _now()):
-        remove_rules(g)
+        _drop_rules(g, have_settings_lock)
         grant_path().unlink(missing_ok=True)
 
 
 def sweep(now=None):
+    """Remove the rules of an expired grant and its file. Cheap when there is nothing to do; errors propagate."""
+    p = grant_path()
+    if not p.exists():
+        return
+    g = load_raw()
+    if g is not None and not _expired(g, now or _now()):
+        return
     with grant_lock():
         _sweep_locked(now)
+
+
+def _safe_sweep():
+    try:
+        sweep()
+    except Exception as e:
+        print(f"flowy away: sweep failed: {e}", file=sys.stderr)
 
 
 def _err(msg):
@@ -268,7 +386,10 @@ def cmd_on(a):
     for var in sorted(os.environ):
         if var in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "FLOWY_TASK_DIR") or var.startswith("CODEX_"):
             return _err(f"refused inside an agent session ({var} is set)")
-    sweep()
+    try:
+        sweep()
+    except Exception as e:
+        return _err(f"cannot clean up the expired grant: {e}")
     if grant_path().exists():
         return _err("a grant is already there: run `flowy away off` first" if load_grant() is not None
                     else f"{grant_path()} exists but is unreadable: run `flowy away off` first")
@@ -298,14 +419,31 @@ def cmd_on(a):
         typed = None
     if typed != "yes":
         return _err("not confirmed; nothing changed")
-    with grant_lock():
-        _sweep_locked()
+    with grant_lock(), flowy_config.settings_lock(settings_path()):
+        try:
+            _sweep_locked(have_settings_lock=True)
+        except Exception as e:
+            return _err(f"cannot clean up the expired grant: {e}")
         if grant_path().exists():
             return _err("a grant appeared meanwhile: run `flowy away off` first")
         if _now() >= _parse(g["expires"]):
             return _err("the grant would already be expired; use a longer --for")
-        save_grant(g)
-        apply_rules(g)
+        real_expires = g["expires"]
+        try:
+            g["expires"] = _iso(_now())  # inactive (expired) while the settings are written
+            save_grant(g)
+            apply_rules(g)
+            g["expires"] = real_expires
+            save_grant(g)
+        except Exception as e:
+            g["expires"] = _iso(_now())
+            try:
+                save_grant(g)
+                remove_rules(g)
+                grant_path().unlink(missing_ok=True)
+            except Exception as e2:
+                print(f"flowy away: could not undo: {e2}; the expired grant stays for the sweep", file=sys.stderr)
+            return _err(f"cannot add the permission rules: {e}")
     print("away: on")
     return 0
 
@@ -321,7 +459,23 @@ def cmd_off(a):
             print("flowy away: the grant file was unreadable; rules it added may remain in ~/.claude/settings.json",
                   file=sys.stderr)
         else:
-            remove_rules(g)
+            try:
+                g["expires"] = _iso(_now())
+                save_grant(g)
+            except Exception as e:
+                if g.get("rules_added"):
+                    return _err(f"cannot revoke the grant: {e}; it is still active")
+                # nothing to clean up: deleting the file is the revocation
+                try:
+                    p.unlink()
+                except OSError as e2:
+                    return _err(f"cannot revoke the grant: {e}; {e2}; it is still active")
+            else:
+                try:
+                    _drop_rules(g, False)
+                except Exception as e:
+                    return _err(f"the grant is revoked, but the permission rules were not removed: {e}; "
+                                "the next sweep retries")
         p.unlink(missing_ok=True)
     print("away: off")
     return 0
@@ -375,8 +529,8 @@ def main(argv=None) -> int:
         p.add_argument("rest", nargs=argparse.REMAINDER)
         p.set_defaults(fn=cmd_state)
     a = ap.parse_args(argv)
-    if a.cmd != "on":
-        sweep()
+    if a.cmd not in ("on", "off"):
+        _safe_sweep()
     return a.fn(a)
 
 

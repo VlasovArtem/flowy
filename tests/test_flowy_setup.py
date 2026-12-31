@@ -1,12 +1,17 @@
+import contextlib
 import importlib.util
+import io
 import json
+import os
 import pathlib
 import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from importlib.machinery import SourceFileLoader
+from unittest.mock import patch
 
 from tests.helpers import BIN, copy_tree
 from tests.test_extension_points import make_env
@@ -49,6 +54,61 @@ class FlowySetupTest(unittest.TestCase):
         m = importlib.util.module_from_spec(importlib.util.spec_from_loader("flowy_setup2", loader))
         loader.exec_module(m)
         return m
+
+    def _lock_recorder(self, m, settings):
+        """Wrap flowy_config.settings_lock: records (path, settings text on entering, on leaving)."""
+        import contextlib
+        events = []
+        real = m.flowy_config.settings_lock
+
+        @contextlib.contextmanager
+        def wrapped(path):
+            before = pathlib.Path(path).read_text() if pathlib.Path(path).exists() else None
+            with real(path):
+                yield
+            after = pathlib.Path(path).read_text() if pathlib.Path(path).exists() else None
+            events.append((pathlib.Path(path), before, after))
+
+        return events, patch.object(m.flowy_config, "settings_lock", wrapped)
+
+    def test_init_writes_settings_under_lock(self):
+        m = self._load()
+        with tempfile.TemporaryDirectory() as d:
+            home = pathlib.Path(d)
+            settings = home / ".claude" / "settings.json"
+            events, rec = self._lock_recorder(m, settings)
+            with rec, patch.object(m, "HOME", home), patch.object(m, "SETTINGS", settings), \
+                    patch.dict(os.environ, {"ZDOTDIR": d}):
+                m.apply_init_plan(accounts={}, saved_accounts={}, skill_providers=(), install_hooks=True,
+                                  install_zsh_completion=False)
+            self.assertEqual(len(events), 1, events)  # taken once, never twice
+            path, before, after = events[0]
+            self.assertEqual(path, settings)
+            self.assertIsNone(before)
+            self.assertIn("hooks", json.loads(after))  # written while the lock was held
+
+    def test_workspace_add_writes_settings_under_lock(self):
+        m = self._load()
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d).resolve()
+            home = base / "home"
+            (home / "workspaces").mkdir(parents=True)
+            target = base / "outside" / "svc"
+            (target / "features").mkdir(parents=True)
+            (target / "flowy.yaml").write_text("name: svc\n")
+            settings = home / ".claude" / "settings.json"
+            events, rec = self._lock_recorder(m, settings)
+            o = types.SimpleNamespace(path=str(target), name=None, print_only=False, yes=True)
+            with rec, patch.object(m, "HOME", home), patch.object(m, "WSROOT", home / "workspaces"), \
+                    patch.object(m, "SETTINGS", settings), \
+                    patch.object(m.flowy_config, "declared_repo", return_value=(False, None)), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(m.cmd_workspace_add_path(o), 0)
+            self.assertEqual(len(events), 1, events)
+            path, before, after = events[0]
+            self.assertEqual(path, settings)
+            self.assertIsNone(before)
+            self.assertIn(str(target), json.loads(after)["permissions"]["additionalDirectories"])
 
     # AC-14
     def test_detect_go_json(self):
