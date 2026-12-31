@@ -273,13 +273,22 @@ def apply_rules(g):
         # the grant keeps the list of this try before the settings are written
         save_grant(g)
 
-    _edit_settings(change, record)
+    try:
+        _edit_settings(change, record)
+    except BaseException:
+        # settings were not replaced: the proposed rules are not ours, so the grant must not claim them
+        g["rules_added"] = []
+        try:
+            save_grant(g)
+        except Exception:
+            pass
+        raise
 
 
 def remove_rules(g):
     """Drop the rules the grant added from permissions.allow; everything else stays. Caller holds both locks."""
     added = g.get("rules_added") or []
-    if not added or not os.path.exists(settings_path()):
+    if not added:
         return
 
     def change(data):
@@ -290,10 +299,21 @@ def remove_rules(g):
     _edit_settings(change)
 
 
-def _sweep_locked(now=None):
+def _drop_rules(g, have_settings_lock):
+    """Remove the grant's rules; the settings lock is taken only when there is something to remove."""
+    if not (g or {}).get("rules_added"):
+        return
+    if have_settings_lock:
+        remove_rules(g)
+    else:
+        with flowy_config.settings_lock(settings_path()):
+            remove_rules(g)
+
+
+def _sweep_locked(now=None, have_settings_lock=False):
     g = load_raw()
     if g is not None and _expired(g, now or _now()):
-        remove_rules(g)
+        _drop_rules(g, have_settings_lock)
         grant_path().unlink(missing_ok=True)
 
 
@@ -305,7 +325,7 @@ def sweep(now=None):
     g = load_raw()
     if g is not None and not _expired(g, now or _now()):
         return
-    with grant_lock(), flowy_config.settings_lock(settings_path()):
+    with grant_lock():
         _sweep_locked(now)
 
 
@@ -401,16 +421,20 @@ def cmd_on(a):
         return _err("not confirmed; nothing changed")
     with grant_lock(), flowy_config.settings_lock(settings_path()):
         try:
-            _sweep_locked()
+            _sweep_locked(have_settings_lock=True)
         except Exception as e:
             return _err(f"cannot clean up the expired grant: {e}")
         if grant_path().exists():
             return _err("a grant appeared meanwhile: run `flowy away off` first")
         if _now() >= _parse(g["expires"]):
             return _err("the grant would already be expired; use a longer --for")
+        real_expires = g["expires"]
         try:
+            g["expires"] = _iso(_now())  # inactive (expired) while the settings are written
             save_grant(g)
             apply_rules(g)
+            g["expires"] = real_expires
+            save_grant(g)
         except Exception as e:
             g["expires"] = _iso(_now())
             try:
@@ -425,7 +449,7 @@ def cmd_on(a):
 
 
 def cmd_off(a):
-    with grant_lock(), flowy_config.settings_lock(settings_path()):
+    with grant_lock():
         p = grant_path()
         if not p.exists():
             print("away: off")
@@ -438,9 +462,20 @@ def cmd_off(a):
             try:
                 g["expires"] = _iso(_now())
                 save_grant(g)
-                remove_rules(g)
             except Exception as e:
-                return _err(f"cannot remove the permission rules: {e}; the grant is expired and the next sweep retries")
+                if g.get("rules_added"):
+                    return _err(f"cannot revoke the grant: {e}; it is still active")
+                # nothing to clean up: deleting the file is the revocation
+                try:
+                    p.unlink()
+                except OSError as e2:
+                    return _err(f"cannot revoke the grant: {e}; {e2}; it is still active")
+            else:
+                try:
+                    _drop_rules(g, False)
+                except Exception as e:
+                    return _err(f"the grant is revoked, but the permission rules were not removed: {e}; "
+                                "the next sweep retries")
         p.unlink(missing_ok=True)
     print("away: off")
     return 0

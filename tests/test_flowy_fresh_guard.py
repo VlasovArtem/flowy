@@ -10,9 +10,20 @@ from tests.helpers import BIN
 SCRIPT = BIN / "flowy-fresh-guard.py"
 
 
+_HOME = []
+
+
+def _default_home():
+    """An empty temp HOME for every hook run that names none: the hook sweeps the developer's away grant."""
+    if not _HOME:
+        d = tempfile.TemporaryDirectory()
+        _HOME.append(d)
+    return _HOME[0].name
+
+
 def run(prompt, transcript, cwd=None, raw=None, env=None):
     stdin = raw if raw is not None else json.dumps({"prompt": prompt, "transcript_path": str(transcript)})
-    e = {**os.environ, **env} if env else None
+    e = {**os.environ, "HOME": _default_home(), **(env or {})}
     return subprocess.run(["python3", "-I", str(SCRIPT)], input=stdin, capture_output=True, text=True, cwd=cwd,
                           env=e, timeout=10)
 

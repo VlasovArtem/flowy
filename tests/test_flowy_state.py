@@ -73,6 +73,11 @@ class StateBase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.dir = pathlib.Path(self._tmp.name)
+        self._home = tempfile.TemporaryDirectory()  # flowy-state sweeps the away grant under HOME
+        self.addCleanup(self._home.cleanup)
+        home_env = mock.patch.dict(os.environ, {"HOME": self._home.name})  # subclasses may patch their own over it
+        home_env.start()
+        self.addCleanup(home_env.stop)
 
     def st(self, *args, env=None, fdir=None):
         """flowy-state in this process (tests.state_inproc); `st_real` is the child process."""

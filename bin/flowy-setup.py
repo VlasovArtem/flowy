@@ -930,14 +930,16 @@ def stage_workspace_grants(extra=()):
 
 
 def write_settings_atomic(new):
-    """Replace the Claude settings file in one step (a failure leaves the old file)."""
-    SETTINGS.parent.mkdir(parents=True, exist_ok=True)
-    tmp = SETTINGS.with_name(f".{SETTINGS.name}.flowy{os.getpid()}")
+    """Replace the Claude settings file in one step (a failure leaves the old file). A symlinked settings file is
+    followed, so the target is written and the link stays."""
+    target = pathlib.Path(os.path.realpath(SETTINGS))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.flowy{os.getpid()}")
     try:
         tmp.write_text(json.dumps(new, indent=2) + "\n")
-        if SETTINGS.exists():
-            os.chmod(tmp, SETTINGS.stat().st_mode & 0o7777)
-        os.replace(tmp, SETTINGS)
+        if target.exists():
+            os.chmod(tmp, target.stat().st_mode & 0o7777)
+        os.replace(tmp, target)
     finally:
         if tmp.exists():
             tmp.unlink()
@@ -1009,14 +1011,18 @@ def cmd_workspace_add_path(o):
                     continue
                 if isinstance(r, str) and r.strip() and repo_identity(r) == repo:
                     sys.exit(f"flowy: {repo} already has the workspace {taken} ({taken_dir / 'flowy.yaml'})")
+        try:
+            staged, changed = stage_workspace_grants(extra=[d])
+        except ValueError as err:
+            sys.exit(f"flowy: {err}")
+        if o.print_only:
+            print(f"would write {pointer}: {d}")
+            return 0
         with flowy_config.settings_lock(SETTINGS):
             try:
                 staged, changed = stage_workspace_grants(extra=[d])
             except ValueError as err:
                 sys.exit(f"flowy: {err}")
-            if o.print_only:
-                print(f"would write {pointer}: {d}")
-                return 0
             try:
                 flowy_config.write_pointer(name, d, WSROOT)
             except (OSError, flowy_config.ConfigError) as err:

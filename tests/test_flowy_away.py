@@ -422,6 +422,74 @@ class RulesTest(AwayBase):
         self.assertEqual(self.allow(), ["Bash(ls:*)"])
         self.assertFalse(self.grant_file.exists())
 
+    def test_on_never_leaves_an_active_grant_when_settings_fail(self):
+        self.write_settings({"permissions": {"allow": ["Bash(ls:*)"]}})
+        real = flowy_away.save_grant
+        states = []
+
+        def save(g):
+            states.append(parse(g["expires"]) <= dt.datetime.now(dt.timezone.utc))
+            return real(g)
+
+        with mock.patch.object(flowy_away, "save_grant", side_effect=save), self.failing_settings_replace():
+            code, _, _, _ = self.on()
+        self.assertNotEqual(code, 0)
+        self.assertTrue(states and all(states), "the grant was active before the settings were written")
+        self.assertFalse(flowy_away.check("approve-plans")[0])
+
+    def test_off_revokes_without_settings_dir_when_no_rules(self):
+        self.assertEqual(self.run_main("on", "--for", "1h", "--budget", "5", "--merge")[0], 0)
+        self.assertEqual(self.run_main("off")[0], 0)
+        self.assertFalse(self.grant_file.exists())
+
+    def test_off_revokes_before_settings_lock(self):
+        self.assertEqual(self.on()[0], 0)
+        with mock.patch.object(flowy_away.flowy_config, "settings_lock", side_effect=OSError("read-only")):
+            code, _, err, _ = self.run_main("off")
+        self.assertNotEqual(code, 0)
+        self.assertIn("revoked", err)
+        self.assertFalse(flowy_away.check("approve-plans")[0])
+
+    def test_failed_write_does_not_claim_a_concurrent_writers_rule(self):
+        self.write_settings({"permissions": {"allow": []}})
+        theirs = self.rules[0]
+        n = []
+        real = flowy_away.save_grant
+
+        def other_writer(g):
+            real(g)
+            n.append(1)
+            if len(n) >= 2:  # after each proposal another writer changes the file; the last adds the same rule
+                data = self.read_settings()
+                data.setdefault("x", []).append(len(n))
+                if len(n) == 6:
+                    data["permissions"]["allow"].append(theirs)
+                self.write_settings(data)
+
+        with mock.patch.object(flowy_away, "save_grant", side_effect=other_writer):
+            code, _, _, _ = self.on()
+        self.assertNotEqual(code, 0)
+        self.assertIn(theirs, self.allow())
+
+    def test_unreadable_settings_target_keeps_expired_grant(self):
+        target = self.home / "elsewhere" / "s.json"
+        target.parent.mkdir()
+        target.write_text(json.dumps({"permissions": {"allow": list(self.rules)}}))
+        self.settings.parent.mkdir(parents=True)
+        self.settings.symlink_to(target)
+        self.expired_grant(self.rules)
+        target.parent.chmod(0)
+        try:
+            with self.assertRaises(OSError):
+                flowy_away.sweep()
+        finally:
+            target.parent.chmod(0o700)
+        self.assertTrue(self.grant_file.exists())
+        flowy_away.sweep()
+        self.assertFalse(self.grant_file.exists())
+        self.assertTrue(self.settings.is_symlink())
+        self.assertEqual(json.loads(target.read_text())["permissions"]["allow"], [])
+
     def test_settings_changed_before_replace_retries(self):
         self.write_settings({"permissions": {"allow": ["Bash(ls:*)"]}})
         real_save = flowy_away.save_grant

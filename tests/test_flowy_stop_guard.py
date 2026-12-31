@@ -10,9 +10,20 @@ from tests.helpers import BIN
 SCRIPT = BIN / "flowy-stop-guard.py"
 
 
+_HOME = []
+
+
+def _default_home():
+    """An empty temp HOME for every hook run that names none: the hook sweeps the developer's away grant."""
+    if not _HOME:
+        _HOME.append(tempfile.TemporaryDirectory())
+    return _HOME[0].name
+
+
 def run(payload, env=None, raw=None, cwd=None):
     stdin = raw if raw is not None else json.dumps(payload)
     e = {k: v for k, v in os.environ.items() if k not in ("AGTERM_SESSION_ID", "FLOWY_STOP_PS")}
+    e["HOME"] = _default_home()
     e.update(env or {})
     return subprocess.run(["python3", "-I", str(SCRIPT)], input=stdin, capture_output=True, text=True,
                           env=e, cwd=cwd, timeout=10)
