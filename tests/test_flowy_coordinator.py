@@ -189,7 +189,7 @@ class DecisionLogTest(LoopCase):
         flowy_store.save(rig.fdir, st)
         log = rig.fdir / "answers.jsonl"
         r = run_state(rig.fdir, "done", "approve-plan", env={**os.environ, "FLOWY_STATE_WAIT": "0"})
-        self.assertFalse(log.exists(), r.stderr)  # the flowy-state preview of a coordinator feature writes no line
+        self.assertEqual(r.returncode, 0, r.stderr)  # flowy-state only queues the event; the coordinator it starts may log the line
         flowy_inbox.write(rig.fdir / "inbox", {"v": "coord-1", "id": "sc-done", "type": "state-change", "feature": "f",
                                                "ts": "2026-12-27T14:00:00", "data": {"op": "done", "id": "approve-plan"}})
         self.assertEqual(rig.loop().run(), 0)

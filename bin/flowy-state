@@ -200,6 +200,7 @@ import flowy_cleanup  # noqa: E402
 import flowy_config  # noqa: E402
 import flowy_notify  # noqa: E402
 import flowy_actions  # noqa: E402
+import flowy_answers  # noqa: E402
 import flowy_approval  # noqa: E402
 import flowy_route  # noqa: E402
 import flowy_away  # noqa: E402
@@ -1090,6 +1091,22 @@ def record_ai_approval(fdir, st, cmd, by, psha, g0, open_round, review, ts, chec
     close_need(st, "approve-plan")
     st["away_review"] = {"open": False, "rounds": []}
     return "ok"
+
+
+def log_plan_approval(fdir, st):
+    """Append the decision line of the plan approval just saved; a failure only warns."""
+    try:
+        pa = st["plan_approval"]
+        if pa.get("approver") == "developer":
+            route, rules = flowy_route.route(fdir, flowy_away.active_grant())
+            by, cost, sha = "developer", None, flowy_approval.plan_sha(fdir)
+        else:
+            route, rules = pa.get("route") or "developer", pa.get("rules") or []
+            by, sha = pa.get("approver"), pa.get("plan_sha")
+            cost = flowy_answers.session_cost(fdir, pa.get("review_sessions"))
+        flowy_answers.append(fdir, flowy_answers.plan_record("approved", by, sha, route, rules, cost))
+    except Exception as e:
+        print(f"flowy-state: answers.jsonl not written: {e}", file=sys.stderr)
 
 
 def mark_ai_approval(fdir, st):
@@ -3050,6 +3067,7 @@ def dispatch(fdir, cmd, args):
         st = json.loads(path.read_text()) if path.exists() else None
         out = "ok"
         line = None  # a decision line, appended after the state write
+        before_approval = (st or {}).get("plan_approval")
         if cmd == "show":
             print(json.dumps(st, indent=1) if st else "{}")
             return
@@ -3428,6 +3446,8 @@ def dispatch(fdir, cmd, args):
                 flowy_events.append(fdir, line)
             except (OSError, flowy_events.EventError) as e:  # the state is saved; the next decide adds it
                 print(f"flowy-state: decision line not written: {e}", file=sys.stderr)
+        if cmd in ("done", "approve", "approval-round") and st and st.get("plan_approval") and st["plan_approval"] != before_approval:
+            log_plan_approval(fdir, st)  # after the save: a log failure never changes the approval
     if out == "ok" and (cmd == "approve" or cmd == "approval-round" and args[:1] == ["commit"]):
         mark_ai_approval(fdir, st)  # gh and the review file: never under the state lock
     print(out)

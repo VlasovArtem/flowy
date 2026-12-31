@@ -37,6 +37,10 @@ sys.dont_write_bytecode = True
 BIN = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))  # python3 -I does not add it
 import flowy_actions  # noqa: E402
+import flowy_answers  # noqa: E402
+import flowy_approval  # noqa: E402
+import flowy_away  # noqa: E402
+import flowy_route  # noqa: E402
 import flowy_commands  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_flow  # noqa: E402
@@ -195,11 +199,24 @@ class Loop:
         self.point("stepped")
         if new != state:
             self.save(new)
+            self.log_approval(state, new)
         self.point("saved")
         flowy_inbox.delete(path)
         self.point("deleted")
         self.run_outbox(new)
         return True
+
+    def log_approval(self, old, new):
+        """After the save: one decision line for a developer plan approval this step newly recorded; a failure only warns."""
+        pa = new.get("plan_approval")
+        if not pa or pa == old.get("plan_approval") or pa.get("approver") != "developer":
+            return
+        try:
+            route, rules = flowy_route.route(self.fdir, flowy_away.active_grant())
+            flowy_answers.append(self.fdir, flowy_answers.plan_record(
+                "approved", "developer", flowy_approval.plan_sha(self.fdir), route, rules, None))
+        except Exception as exc:
+            print(f"flowy-coordinator: answers.jsonl not written: {exc}", file=sys.stderr)
 
     def refuse(self, event, reason):
         """Tell a waiting `flowy-state` caller why its input was refused; a refused timer is not tried again."""

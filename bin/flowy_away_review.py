@@ -20,6 +20,7 @@ import uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import flowy_approval  # noqa: E402
 import flowy_agents  # noqa: E402
+import flowy_answers  # noqa: E402
 import flowy_away  # noqa: E402
 import flowy_config  # noqa: E402
 import flowy_labels  # noqa: E402
@@ -394,6 +395,14 @@ def _finish(fdir, k, sid, kind, rc) -> int:
     if status not in ("rejected", "failed"):
         return _refuse(f"round {k} could not be closed")
     result = "failed"
+    if status == "rejected":  # a model rejection is a decision no routing check enforces: route computed now
+        try:
+            name, rules = flowy_route.route(fdir, flowy_away.active_grant())
+            flowy_answers.append(fdir, flowy_answers.plan_record(
+                "rejected", _model(fdir) or "plan_approver", flowy_approval.plan_sha(fdir), name, rules,
+                flowy_answers.session_cost(fdir, [sid])))
+        except Exception as e:  # a log failure never changes the round
+            print(f"flowy: answers.jsonl not written: {e}", file=sys.stderr)
     if status == "rejected" and rnd.get("review") and _annotations(fdir, str(rnd["review"])) is not None:
         result = f"notes {rnd['review']}"
     if flowy_approval.failed_rounds(st) >= flowy_approval.round_limit(fdir):
