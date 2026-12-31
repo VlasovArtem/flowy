@@ -2,7 +2,7 @@
 import re
 import unittest
 
-from tests.helpers import ROOT
+from tests.helpers import ROOT, feature_skill_text
 
 SKILLS = ROOT / "skills"
 COORD = SKILLS / "flowy-task" / "coordinator.md"
@@ -13,6 +13,8 @@ ATTEMPT_LINE = 'A=$(~/git/flowy/bin/flowy-state $F attempt <n>) || { echo "$A"; 
 
 
 def read(path):
+    if path == FEATURE:
+        return feature_skill_text()
     return path.read_text(encoding="utf-8")
 
 

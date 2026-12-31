@@ -2,7 +2,7 @@
 import re
 import unittest
 
-from tests.helpers import ROOT
+from tests.helpers import ROOT, feature_skill_text
 
 SKILL = ROOT / "skills" / "flowy-task"
 PROTECTED = ("auth bypass", "cross-tenant", "privilege escalation", "data loss")
@@ -10,6 +10,8 @@ VERDICTS = ("CONFIRMED", "REFUTED", "UNSETTLED")
 
 
 def doc(rel):
+    if rel == "skills/flowy-feature/SKILL.md":
+        return feature_skill_text()
     path = ROOT / rel
     if not path.is_file():
         raise AssertionError(f"missing file {rel}")
@@ -145,7 +147,8 @@ class ReviewProtocolDocsTest(unittest.TestCase):
         self.assertIn("plan-reviewer", feature)
         self.assertIn("agents.plan_reviewer", feature)
         for rel in ("skills/flowy-task/review.md", "skills/flowy-task/coordinator.md", "skills/flowy-task/SKILL.md",
-                    "skills/flowy-feature/SKILL.md", "docs/runtime.md"):
+                    "skills/flowy-feature/SKILL.md", "skills/flowy-feature/planning.md",
+                    "skills/flowy-feature/running.md", "docs/runtime.md"):
             text = doc(rel)
             with self.subTest(file=rel):
                 self.assertNotIn("--role reviewer ", text)

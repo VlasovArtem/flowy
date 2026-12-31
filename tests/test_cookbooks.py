@@ -2,7 +2,7 @@
 import re
 import unittest
 
-from tests.helpers import ROOT
+from tests.helpers import ROOT, feature_skill_text
 
 COOKBOOKS = ("agterm", "revmux", "webrev")
 HEADINGS = ("What it adds", "Requirements", "Setup", "How it works", "Limits")
@@ -79,7 +79,7 @@ class SkillsSinglePathTest(unittest.TestCase):
         self.assertTrue(found, "no bin/ file mentions agterm")
 
     def test_msg_wait_text_unchanged(self):
-        text = (ROOT / "skills/flowy-feature/SKILL.md").read_text()
+        text = feature_skill_text()
         self.assertIn("Bash timeout 285000; it waits 270 s so the prompt cache stays warm", text)
 
 

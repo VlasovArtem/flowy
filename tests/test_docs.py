@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from tests.helpers import BIN, copy_tree, load_version_module, ROOT, run, write
+from tests.helpers import BIN, copy_tree, feature_skill_text, load_version_module, ROOT, run, write
 
 SKILL = ROOT / "skills" / "flowy-feature" / "SKILL.md"
 FORM = ROOT / "skills" / "flowy-feature" / "forms" / "0_specs.md"
@@ -27,9 +27,78 @@ def tracker_paragraph(step4):
     return step4[start:end if end != -1 else len(step4)]
 
 
+FEATURE_DIR = ROOT / "skills" / "flowy-feature"
+PLANNING_HEADS = ("## 1.", "## 2.", "## 3.", "## 4.", "## 4b.", "### Plan-only session")
+RUNNING_HEADS = ("## 5.", "## 6.")
+
+
+def feature_part(name):
+    p = FEATURE_DIR / name
+    return p.read_text() if p.is_file() else ""
+
+
+def has_head(text, head):
+    return any(l.startswith(head) for l in text.splitlines())
+
+
 class DocsTest(unittest.TestCase):
+    def test_feature_phase_files_hold_their_own_steps(self):
+        parts = {n: feature_part(n) for n in ("SKILL.md", "planning.md", "running.md")}
+        for n in ("planning.md", "running.md"):
+            self.assertTrue((FEATURE_DIR / n).is_file(), n)
+        for h in PLANNING_HEADS:
+            self.assertTrue(has_head(parts["planning.md"], h), f"planning.md lacks {h}")
+            self.assertFalse(has_head(parts["running.md"], h), f"running.md has {h}")
+            self.assertFalse(has_head(parts["SKILL.md"], h), f"SKILL.md has {h}")
+        for h in RUNNING_HEADS:
+            self.assertTrue(has_head(parts["running.md"], h), f"running.md lacks {h}")
+            self.assertFalse(has_head(parts["planning.md"], h), f"planning.md has {h}")
+            self.assertFalse(has_head(parts["SKILL.md"], h), f"SKILL.md has {h}")
+        for n, t in parts.items():
+            self.assertLessEqual(len(t.splitlines()), 300, n)
+        self.assertLessEqual(len(parts["SKILL.md"].encode()), 20000)
+
+    def test_feature_skill_routes_by_phase(self):
+        text = feature_part("SKILL.md")
+        self.assertIn("## Phase files", text)
+        sec = text[text.index("## Phase files"):]
+        rows = [l for l in sec.splitlines() if l.startswith("|") and ("planning.md" in l or "running.md" in l)]
+        want = [(("Plan-only session",), "planning.md"), (("fresh start", "0_specs.md", "status: approved"), "planning.md"),
+                (("write the task files", "analyze"), "planning.md"),
+                (("run a task", "verify", "report", "review the PRs", "in-progress"), "running.md"),
+                (("no `tasks/<n>/0_plan.md`", "before `in-progress`"), "planning.md"), (("anything else",), "running.md")]
+        self.assertEqual(len(rows), len(want), rows)
+        for row, (facts, f) in zip(rows, want):
+            for fact in facts:
+                self.assertIn(fact, row)
+            self.assertIn(f, row.split("|")[-2] if row.count("|") >= 3 else row)
+        for needle in ("approve-plan", "plan-ok", "REVIEW approve-plan", "ADD-TASK", "REVISE-PLAN", "ESCALATE",
+                       "compaction", "flowy-state $F orchestrator", "Plan-only"):
+            self.assertIn(needle, sec)
+        cmd = sec[sec.index("flowy-state $F orchestrator"):]
+        self.assertIn("Plan-only", sec[sec.index("On every start and resume"):sec.index("flowy-state $F orchestrator") + 40] + cmd[:80])
+        self.assertIn("Every orchestrator, also on start and resume:", text)
+        self.assertLess(text.index("Every orchestrator, also on start and resume:"), text.index("## Phase files"))
+
+    def test_feature_step_references_name_the_file(self):
+        fixer = (ROOT / "skills" / "flowy-pr-fixer" / "SKILL.md").read_text()
+        resume = RESUME.read_text()
+        task = (ROOT / "skills" / "flowy-task" / "SKILL.md").read_text()
+        agterm = (ROOT / "tui" / "agterm.py").read_text()
+        self.assertIn("planning.md", fixer)
+        self.assertIn("running.md", fixer)
+        withheld = next(l for l in fixer.splitlines() if "Any new withheld comment" in l)
+        self.assertIn("as in item 5 below", withheld)
+        self.assertNotIn("skills/flowy-feature/running.md", withheld)
+        self.assertIn("answered as in step 5 of `skills/flowy-feature/running.md`", fixer)
+        self.assertIn("step 3.5 of `skills/flowy-feature/planning.md`", fixer)
+        self.assertIn("running.md", resume)
+        self.assertIn("then `planning.md` or `running.md` by its Phase files table", resume)
+        self.assertIn("(its step 5, in `running.md`)", task)
+        self.assertIn("section of flowy-feature (`planning.md`)", agterm)
+
     def test_skill_runs_spec_lint_before_template(self):
-        text = SKILL.read_text()
+        text = feature_skill_text()
         start = text.index("## 1. Folder and specs")
         end = text.index("## 2. Template or plan")
         self.assertLess(start, end)
@@ -46,26 +115,26 @@ class DocsTest(unittest.TestCase):
         self.assertLess(i, lines.index("## Open questions"))
 
     def test_step6_runs_feature_pr_script(self):
-        text = SKILL.read_text()
+        text = feature_skill_text()
         report = text[text.index("## 6. Report"):]
         for s in ("flowy-feature-pr", "Closes #", "rerun"):
             self.assertIn(s, report)
 
     def test_step6_syncs_before_merged_check(self):
-        text = SKILL.read_text()
+        text = feature_skill_text()
         step6 = text[text.index("## 6. Report"):]
         self.assertLess(step6.index("flowy-state <features>/<feature> sync"), step6.index("flowy-feature-pr <features>"))
         self.assertIn("flowy-state $F sync", step6)
 
     def test_step5_and_coordinator_state_feature_base(self):
-        text = SKILL.read_text()
+        text = feature_skill_text()
         step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]
         for name, doc in (("SKILL.md step 5", step5), ("coordinator.md", COORD.read_text())):
             for s in ("epic/<feature>", "feature PR"):
                 self.assertIn(s, doc, name)
 
     def test_feature_branch_threshold_and_early_pr_documented(self):
-        text = SKILL.read_text()
+        text = feature_skill_text()
         step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]
         step6 = text[text.index("## 6. Report"):]
         for s in ("3 or more tasks", "first task", "sync"):
@@ -104,7 +173,7 @@ class DocsTest(unittest.TestCase):
             self.assertIn(needle, paragraphs[0])
 
     def test_tick_runner_documented(self):
-        text = SKILL.read_text()
+        text = feature_skill_text()
         step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]
         for needle in ("engine", "flowy ws engine", "runner: tick", "flowy tick <feature> --task <n>",
                        "flowy tick <feature> --wait <n>", "runner=model"):
@@ -136,7 +205,7 @@ class DocsTest(unittest.TestCase):
                         "docs/runtime.md: the continue paragraph names `fixes`, not `validation`")
 
     def test_docs_planning_waits(self):
-        text = SKILL.read_text()
+        text = feature_skill_text()
         asking = text[text.index("**Asking the developer.**"):text.index("Check `cost.md`")]
         for needle in ("--reply board --poll", "flowy-state $F wait <id>", "124", "check-msg"):
             self.assertIn(needle, asking)
@@ -153,7 +222,7 @@ class DocsTest(unittest.TestCase):
         self.assertRegex((ROOT / "README.md").read_text(), r"[Pp]olled")
 
     def test_docs_tick_answer_paths(self):
-        text = SKILL.read_text()
+        text = feature_skill_text()
         step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]
         bullet = next(l for l in step5.splitlines() if l.startswith("- A need `tq-<n>-<k>`"))
         # the tick closes the need once it has recorded the answer, so `wait` may find none
@@ -170,14 +239,14 @@ class DocsTest(unittest.TestCase):
             self.assertIn(needle, tick)
 
     def test_docs_polled_need_closed(self):
-        text = SKILL.read_text()
+        text = feature_skill_text()
         asking = text[text.index("**Asking the developer.**"):text.index("Check `cost.md`")]
         planning = asking[asking.index("While planning"):asking.index("While coordinators run")]
         for needle in ("as data", "`done <id>`"):
             self.assertIn(needle, planning)
 
     def test_docs_review_path_checked(self):
-        text = SKILL.read_text()
+        text = feature_skill_text()
         step3 = text[text.index("## 3. Plan"):text.index("## 4. Task files")]
         board = step3[step3.index("- Board review"):step3.index("- `claude`: show a summary")]
         for needle in ("--poll", "wait approve-plan", "reviewed <path>", "flowy-review-notes $F <path>",
@@ -185,7 +254,7 @@ class DocsTest(unittest.TestCase):
             self.assertIn(needle, board)
 
     def test_docs_skill_tick_wait(self):
-        text = SKILL.read_text()
+        text = feature_skill_text()
         step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]
         tick = step5[step5.index("Runner `tick`:"):step5.index("Every launch counts an attempt")]
         for needle in ("flowy tick <feature> --wait <n>", "no `flowy-msg`", "answered on the board",
@@ -208,7 +277,7 @@ class DocsTest(unittest.TestCase):
             self.assertRegex(rows, pattern)
 
     def test_tick_runner_commands_work(self):
-        text = SKILL.read_text()
+        text = feature_skill_text()
         step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]
         tick = step5[step5.index("Runner `tick`:"):step5.index("Every launch counts an attempt")]
         # flowy-state takes a feature folder, not a bare name
@@ -234,14 +303,14 @@ class DocsTest(unittest.TestCase):
         self.assertIn("flowy-templates list", text[text.index("## list"):])
 
     def test_report_runs_offer(self):
-        text = SKILL.read_text()
+        text = feature_skill_text()
         report = text[text.index("## 6. Report"):]
         for s in ("flowy-templates offer", "UPDATE-CANDIDATE", "save --update"):
             self.assertIn(s, report)
         self.assertNotIn("looks reusable", report)
 
     def test_github_issue_links_skills_and_tracker(self):
-        skill = SKILL.read_text()
+        skill = feature_skill_text()
         step4 = skill[skill.index("## 4. Task files"):skill.index("## 4b. Analyze")]
         for needle in ("flowy-issues plan", "flowy-issues create", "--ok", "github.repo"):
             self.assertIn(needle, step4)
@@ -250,7 +319,7 @@ class DocsTest(unittest.TestCase):
             self.assertIn(needle, tracker)
 
     def step4(self):
-        skill = SKILL.read_text()
+        skill = feature_skill_text()
         return skill[skill.index("## 4. Task files"):skill.index("## 4b. Analyze")]
 
     def test_github_issues_always_created_step4(self):
@@ -332,7 +401,7 @@ class DocsTest(unittest.TestCase):
         readme = (ROOT / "README.md").read_text()
         for needle in ("queued", "Start anyway", "--pr-round"):
             self.assertIn(needle, readme)
-        feature = SKILL.read_text()
+        feature = feature_skill_text()
         step5 = feature[feature.index("## 5. Run the tasks"):feature.index("## 6. Report")]
         for needle in ("flowy-state $F stage in-progress", "flowy tick <feature>", "--wait <n>", "claim-next"):
             self.assertIn(needle, step5)
@@ -341,7 +410,8 @@ class DocsTest(unittest.TestCase):
         self.assertIn("starts the tasks that are ready", resume)
         self.assertIn("claim-next", runtime)
         old = ("one runs at a time", "one tick task", "another tick task")
-        for path in (*docs.glob("*.md"), *(ROOT / "skills").glob("*/SKILL.md"), ROOT / "README.md",
+        for path in (*docs.glob("*.md"), *(ROOT / "skills").glob("*/SKILL.md"),
+                     FEATURE_DIR / "planning.md", FEATURE_DIR / "running.md", ROOT / "README.md",
                      ROOT / "cookbook" / "agterm" / "README.md"):
             text = path.read_text()
             for phrase in old:
@@ -391,7 +461,7 @@ class DocsTest(unittest.TestCase):
 
     def test_docs_tick_orchestrator_waits(self):
         flat = lambda text: " ".join(text.split())
-        text = SKILL.read_text()
+        text = feature_skill_text()
         asking = flat(text[text.index("**Asking the developer.**"):text.index("\n- **", text.index("**Asking the developer.**") + 5)])
         step5 = flat(text[text.index("## 5. Run the tasks"):text.index("## 6. Report")])
         for part, name in ((asking, "Asking the developer"), (step5, "step 5")):
@@ -401,7 +471,7 @@ class DocsTest(unittest.TestCase):
         self.assertNotIn("--timeout 3600", text)
         step3 = flat(text[text.index("## 3. Plan"):text.index("## 4. Task files")])
         self.assertIn("wait --any --timeout 0", step3[step3.index("3.5"):])
-        plan_only = flat(text[text.index("### Plan-only session"):text.index("## 6. Report")])
+        plan_only = flat(text[text.index("### Plan-only session"):text.index("## 5. Run the tasks")])
         self.assertIn("wait <id> --timeout 0", plan_only)
         self.assertIn("`--poll`", asking)
         self.assertIn("all tick tasks", asking)
@@ -434,7 +504,7 @@ class DocsTest(unittest.TestCase):
             self.assertRegex(line, r"\b(did not come back|came back)\b", name)
 
     def test_stop_guard_documented(self):
-        self.assertIn("flowy-stop-guard", SKILL.read_text())
+        self.assertIn("flowy-stop-guard", feature_skill_text())
         self.assertIn("flowy-stop-guard", (ROOT / "README.md").read_text())
 
     def test_scope_question_briefs_name_path(self):
@@ -454,13 +524,13 @@ class BoardSkillTest(unittest.TestCase):
         return text[text.index(start):text.index(end)]
 
     def ask_rule(self):
-        rules = self.section(SKILL.read_text(), "## Rules for this session", "## 1. Folder and specs")
+        rules = self.section(feature_skill_text(), "## Rules for this session", "## 1. Folder and specs")
         found = [l for l in rules.splitlines() if l.startswith("- **Asking the developer")]
         self.assertEqual(len(found), 1, "one 'Asking the developer' rule under Rules for this session")
         return found[0]
 
     def message_row(self, message):
-        run_section = self.section(SKILL.read_text(), "## 5. Run the tasks", "## 6. Report")
+        run_section = self.section(feature_skill_text(), "## 5. Run the tasks", "## 6. Report")
         rows = [l for l in run_section.splitlines() if l.startswith("|") and message in l.split("|")[1]]
         self.assertEqual(len(rows), 1, f"one message table row for {message}")
         return rows[0]
@@ -471,11 +541,11 @@ class BoardSkillTest(unittest.TestCase):
                        "flowy-msg read", "124", "ANSWER <id>", "done <id>"):
             self.assertIn(needle, rule)
         self.assertLess(rule.index("AskUserQuestion"), rule.index("--reply board"))
-        plan = self.section(SKILL.read_text(), "## 3. Plan", "## 4. Task files")
+        plan = self.section(feature_skill_text(), "## 3. Plan", "## 4. Task files")
         self.assertIn("AskUserQuestion", plan)
 
     def test_skill_leaves_notify_to_flowy_state(self):
-        skill = " ".join(SKILL.read_text().split())
+        skill = " ".join(feature_skill_text().split())
         for needle in ("agtermctl notify", "notify, and wait"):
             self.assertNotIn(needle, skill)
         runtime = " ".join((ROOT / "docs" / "runtime.md").read_text().split())
@@ -510,7 +580,7 @@ class BoardSkillTest(unittest.TestCase):
             self.assertIn(needle, found[0])
 
     def test_skill_plan_review_message(self):
-        plan = self.section(SKILL.read_text(), "## 3. Plan", "## 4. Task files")
+        plan = self.section(feature_skill_text(), "## 3. Plan", "## 4. Task files")
         for needle in ("need approve-plan", "--kind plan-review", "--reply board", "REVIEW approve-plan",
                        "check-msg", "flowy-review-notes", "done approve-plan", "`approved`", "`notes`",
                        "`unreadable`", "last review file unreadable", "annotate-document"):
@@ -534,7 +604,7 @@ class BoardSkillTest(unittest.TestCase):
                     self.assertIn(needle, row)
 
     def test_skill_plan_only_session(self):
-        lines = SKILL.read_text().splitlines()
+        lines = feature_skill_text().splitlines()
         heads = [i for i, l in enumerate(lines) if l.startswith("#") and "Plan-only session" in l]
         self.assertEqual(len(heads), 1, "one 'Plan-only session' section")
         start = heads[0]
@@ -568,13 +638,13 @@ class BoardSkillTest(unittest.TestCase):
                 self.assertIn(needle, outside)
 
     def run_line(self, start):
-        run_section = self.section(SKILL.read_text(), "## 5. Run the tasks", "## 6. Report")
+        run_section = self.section(feature_skill_text(), "## 5. Run the tasks", "## 6. Report")
         found = [l for l in run_section.splitlines() if l.startswith(start)]
         self.assertEqual(len(found), 1, f"one line starting {start!r} in step 5")
         return found[0]
 
     def test_skill_agterm_approval_without_webrev(self):
-        plan = self.section(SKILL.read_text(), "## 3. Plan", "## 4. Task files")
+        plan = self.section(feature_skill_text(), "## 3. Plan", "## 4. Task files")
         bullet = [l for l in plan.splitlines() if l.strip().startswith("- `claude`:")]
         self.assertEqual(len(bullet), 1)
         for needle in ("need plan-ok", "--reply board", "--kind question", '--option "Approve"',
@@ -615,7 +685,7 @@ class BoardSkillTest(unittest.TestCase):
     def test_skill_added_tasks_get_issues(self):
         command = "flowy-issues create <features>/<feature> --ok"
         row = self.message_row("ADD-TASK <rid>")
-        session = self.section(SKILL.read_text(), "### Plan-only session", "## 6. Report")
+        session = self.section(feature_skill_text(), "### Plan-only session", "## 5. Run the tasks")
         for name, text in (("ADD-TASK", row), ("Plan-only session", session)):
             with self.subTest(where=name):
                 self.assertIn(command, text)
@@ -632,7 +702,7 @@ class BoardSkillTest(unittest.TestCase):
         self.assertLess(row.index("Tasks table"), row.index("flowy-analyze"))
 
     def test_skill_registers_depends(self):
-        text = SKILL.read_text()
+        text = feature_skill_text()
         step4 = self.section(text, "## 4. Task files", "## 4b")
         self.assertIn("depends=", step4)
         self.assertIn("table order", step4)
@@ -648,7 +718,7 @@ class BoardSkillTest(unittest.TestCase):
         self.assertTrue("stays open" in row or "keep the request open" in row)
 
     def test_skill_step5_parallel_adopt_handover(self):
-        text = SKILL.read_text()
+        text = feature_skill_text()
         step5 = self.section(text, "## 5. Run the tasks", "## 6. Report")
         heading = step5.splitlines()[0]
         self.assertNotIn("one at a time", heading)
@@ -707,7 +777,7 @@ class VersionDocsTest(unittest.TestCase):
         self.assertIn("ADR 0014", adr12)
 
     def test_fresh_guard_documented(self):
-        self.assertIn("flowy-fresh-guard", SKILL.read_text())
+        self.assertIn("flowy-fresh-guard", feature_skill_text())
         self.assertIn("flowy-fresh-guard", (ROOT / "README.md").read_text())
 
 
@@ -751,7 +821,7 @@ class VersionDocsTest(unittest.TestCase):
         self.assertIn("flowy-spawn --headless", runtime)
         self.assertNotIn("runs inline", runtime)
 
-        feature_skill = SKILL.read_text()
+        feature_skill = feature_skill_text()
         step5 = feature_skill[feature_skill.index("## 5. Run the tasks"):feature_skill.index("## 6. Report")]
         for needle in ("flowy-spawn --headless", ".run/status", ".run/questions.md", "--resume"):
             self.assertIn(needle, step5)
@@ -767,7 +837,7 @@ class VersionDocsTest(unittest.TestCase):
 
 class AutomationDocsTests(unittest.TestCase):
     def automation_section(self):
-        text = SKILL.read_text()
+        text = feature_skill_text()
         self.assertIn("--automation", text)
         self.assertIn("Automation runs", text)
         start = text.index("## Automation runs")
@@ -804,7 +874,7 @@ class AutomationDocsTests(unittest.TestCase):
         self.assertIn("one session", sec)
 
     def test_skill_hands_over_after_plan_approval(self):
-        text = SKILL.read_text()
+        text = feature_skill_text()
         plan = text[text.index("## 3. Plan"):text.index("## 4. Task files")]
         rule = plan[plan.index("7. Hand over after approval"):]
         for needle in ("3 or more tasks", "planning model", "Once per feature", "templated", "automation", "flowy resume",

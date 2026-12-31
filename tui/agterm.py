@@ -514,7 +514,7 @@ def plan_request(st: dict, rid: str, run=subprocess.run) -> tuple[str | None, st
             return None, f"planner already running: {other}"
         try:
             write_private(f"{base}.md", f"Plan-only session for feature {st['feature']}. Follow the Plan-only session "
-                                        f"section of flowy-feature for request {rid}. If 1_plan.md or tasks/ already has the "
+                                        f"section of flowy-feature (`planning.md`) for request {rid}. If 1_plan.md or tasks/ already has the "
                                         f"task of this request (an earlier session stopped), continue it instead "
                                         f"of adding a second one.\n")
             write_private(str(marker), "pending\n")

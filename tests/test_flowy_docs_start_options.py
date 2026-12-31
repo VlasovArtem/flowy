@@ -2,14 +2,14 @@
 import re
 import unittest
 
-from tests.helpers import ROOT
+from tests.helpers import ROOT, feature_skill_text
 
 FEATURE_SKILL = ROOT / "skills" / "flowy-feature" / "SKILL.md"
 
 
 class DocsTest(unittest.TestCase):
     def test_skill_resume_honours_run_in(self):
-        text = FEATURE_SKILL.read_text(encoding="utf-8")
+        text = feature_skill_text()
         start = text.index("then resume in a background Bash call")
         resume = text[start:text.index("Extension point", start)]
         self.assertIn("run_in", resume)
@@ -18,14 +18,14 @@ class DocsTest(unittest.TestCase):
                                             re.IGNORECASE))
 
     def test_start_row_mentions_worktree_and_text(self):
-        text = FEATURE_SKILL.read_text(encoding="utf-8")
+        text = feature_skill_text()
         rows = [line for line in text.splitlines() if line.startswith("| `START <rid>`")]
         self.assertEqual(len(rows), 1)
         for phrase in ("payload.text", "payload.worktree", "DEV_NOTE"):
             self.assertIn(phrase, rows[0])
 
     def test_headless_snippets_record_coordinator_pid(self):
-        text = FEATURE_SKILL.read_text(encoding="utf-8")
+        text = feature_skill_text()
         spawns = [b for b in re.findall(r"```sh\n(.*?)```", text, re.DOTALL) if "flowy-spawn --headless" in b]
         self.assertEqual(len(spawns), 2)  # launch and resume
         for block in spawns:
@@ -33,14 +33,14 @@ class DocsTest(unittest.TestCase):
                 r"flowy-spawn --headless [^\n]* &\necho \$! > \$T/\.run/coordinator\.pid\nwait \$!\n"))
 
     def test_checkout_resume_waits_for_other_coordinators(self):
-        text = FEATURE_SKILL.read_text(encoding="utf-8")
+        text = feature_skill_text()
         adopt = next(line for line in text.splitlines() if line.startswith("Adopt board-started"))
         start = text.index("then resume in a background Bash call")
         for part in (adopt, text[start:text.index("```sh", start)]):
             self.assertIn("waits while any other coordinator runs", part)
 
     def test_verify_done_resume_names_the_repo_for_checkout(self):
-        text = FEATURE_SKILL.read_text(encoding="utf-8")
+        text = feature_skill_text()
         verify = next(line for line in text.splitlines() if line.startswith("Verify a DONE"))
         self.assertIn("in its worktree (the repo when `tasks.<n>.run_in` is `checkout`)", verify)
 

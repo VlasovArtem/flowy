@@ -3,7 +3,7 @@ import subprocess
 import sys
 import unittest
 
-from tests.helpers import BIN, ROOT
+from tests.helpers import BIN, ROOT, feature_skill_text
 
 README = ROOT / "README.md"
 DOCS = ROOT / "docs"
@@ -56,7 +56,7 @@ class CostDocsTest(unittest.TestCase):
                 self.assertIn(needle, config)
 
     def test_skill_prints_phase_binds(self):
-        skill = (ROOT / "skills" / "flowy-feature" / "SKILL.md").read_text()
+        skill = feature_skill_text()
         for step in ("specs", "plan", "decompose", "orchestrator"):
             with self.subTest(step=step):
                 self.assertRegex(skill, rf'echo "FLOWY-BIND=<features>/<feature> step={step}"')
@@ -69,7 +69,7 @@ class CostDocsTest(unittest.TestCase):
                 self.assertIn(needle, config)
         hook = next(line for line in README.read_text().splitlines() if "FLOWY-BIND=" in line)
         self.assertIn("first request", hook)
-        skill = (ROOT / "skills" / "flowy-feature" / "SKILL.md").read_text()
+        skill = feature_skill_text()
         self.assertIn("from its first request", skill)
         self.assertNotIn("counting only usage after that line", skill)
 

@@ -4,7 +4,7 @@ import re
 import unittest
 from importlib.machinery import SourceFileLoader
 
-from tests.helpers import ROOT
+from tests.helpers import ROOT, feature_skill_text
 
 STAGES_DOC = ROOT / "docs" / "stages.md"
 FEATURE_SKILL = ROOT / "skills" / "flowy-feature" / "SKILL.md"
@@ -58,7 +58,7 @@ class DocsTest(unittest.TestCase):
                 self.assertIn(needle, body)
 
     def test_feature_skill_fixes_session_and_step_6(self):
-        text = FEATURE_SKILL.read_text()
+        text = feature_skill_text()
         self.assertIsNone(re.search(r"flowy-state\s+\S+\s+session=", text), "invalid flowy-state session= call")
         short = section(text, "**Short context**", "Cost tracking for this session")
         self.assertIn("flowy-state $F orchestrator <printed id>", short)
@@ -135,7 +135,7 @@ class DocsTest(unittest.TestCase):
                 self.assertIn(phrase, coord)
 
     def test_orchestrator_needs_approval_for_new_paths(self):
-        rows = [ln for ln in FEATURE_SKILL.read_text().splitlines() if ln.startswith("| `ESCALATE <n>: <what>`")]
+        rows = [ln for ln in feature_skill_text().splitlines() if ln.startswith("| `ESCALATE <n>: <what>`")]
         self.assertEqual(len(rows), 1)
         self.assertIn("a path missing from the task's Files table: add the row only after the developer approves it "
                       "(`need`)", rows[0])
@@ -161,7 +161,7 @@ class DocsTest(unittest.TestCase):
 
     def test_linked_workspaces_documented_in_skills_forms_and_config(self):
         config_doc = (ROOT / "docs" / "config.md").read_text()
-        feature_skill = FEATURE_SKILL.read_text()
+        feature_skill = feature_skill_text()
         specs_form = (ROOT / "skills" / "flowy-feature" / "forms" / "0_specs.md").read_text()
         plan_form = (ROOT / "skills" / "flowy-feature" / "forms" / "1_plan.md").read_text()
         resume_skill = (ROOT / "skills" / "flowy-resume" / "SKILL.md").read_text()
@@ -211,7 +211,7 @@ class DocsTest(unittest.TestCase):
         self.assertRegex(" ".join(body.split()), r"(?i)stubs\b[^.\n]{0,40}\breturn[^.\n]{0,20}\berrors?\b")
 
     def test_skill_start_row_continues(self):
-        skill = FEATURE_SKILL.read_text()
+        skill = feature_skill_text()
         row = next(ln for ln in skill.splitlines() if ln.startswith("| `START <rid>`"))
         for needle in ("continue-note", "CONTINUE_NOTE", "`implementation`", "`ai-review`", "`blocked`", "`failed`",
                        "`stalled`", "done task-<n>", "questions.prev.md", "coordinator.pid", "q-<n>-<k>",
@@ -243,7 +243,7 @@ class DocsTest(unittest.TestCase):
         self.assertRegex(row, r"start refused[^|]*?closed unmerged[^|]*?pr=\\?\"\\?\"")
 
     def test_skill_retry_has_no_continue_note(self):
-        skill = FEATURE_SKILL.read_text()
+        skill = feature_skill_text()
         row = next(ln for ln in skill.splitlines() if ln.startswith("| `RETRY <rid>`"))
         self.assertIn('`CONTINUE_NOTE=""`', row)
         self.assertRegex(row, r"rm -f[^`]*questions\.prev\.md")
