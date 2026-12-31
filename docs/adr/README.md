@@ -75,6 +75,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0069](0069-reviewer-roles.md) | Split the reviewer role into plan reviewer, code reviewer and verifier | Accepted | structure |
 | [0070](0070-start-scripts-through-their-interpreter.md) | Start flowy's scripts through their interpreter, not by path | Accepted | structure |
 | [0071](0071-workspace-name-and-registry.md) | Read the workspace name from flowy.yaml and register outside workspaces by a pointer file | Accepted | structure |
+| [0072](0072-test-harness-textual-and-gc-tuning.md) | Cache Textual stylesheet parsing and relax GC in the board test base class | Accepted | structure |
 
 ## Cost levers, by expected effect
 
