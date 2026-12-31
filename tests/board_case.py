@@ -42,6 +42,16 @@ def fake_workspace_config(fdir):
     return {"cleanup": values}
 
 
+def install_patches(stylesheet_cls, button_cls):
+    """Install the CSS parse cache and the no-op button press effect (ADR 0072); not implemented yet."""
+    raise NotImplementedError("install_patches")
+
+
+def uninstall_patches():
+    """Undo `install_patches`; not implemented yet."""
+    raise NotImplementedError("uninstall_patches")
+
+
 async def reset_to_root(pilot):
     """Pop screens back to the base screen and let the app settle.
 

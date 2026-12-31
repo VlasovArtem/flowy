@@ -1,12 +1,14 @@
 """BoardCase: what the faster board tests rely on (AC-10)."""
 import asyncio
+import gc
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from unittest import mock
 
-from tests.board_case import BoardCase
+from tests.board_case import BoardCase, install_patches
 from tests.helpers import ROOT
 from tests.test_board_screens import workspaces
 
@@ -18,6 +20,8 @@ except ImportError:
 else:
     import textual.app
     import textual.pilot
+    from textual.css.stylesheet import Stylesheet
+    from textual.widgets import Button
     from textual.message import Message
     from textual.widget import Widget
 
@@ -70,10 +74,85 @@ else:
 @unittest.skipIf(board is None, "textual is not installed")
 class BoardCaseTest(BoardCase):
     @classmethod
+    def setUpClass(cls):
+        cls.gc_threshold = gc.get_threshold()
+        cls.parse_rules = Stylesheet._parse_rules
+        cls.start_active_affect = Button._start_active_affect
+
+    @classmethod
     def tearDownClass(cls):
         # every test's cleanups have run: the class defaults are back
+        assert gc.get_threshold() == cls.gc_threshold and gc.get_freeze_count() == 0
+        assert Stylesheet._parse_rules is cls.parse_rules
+        assert Button._start_active_affect is cls.start_active_affect
         assert (board.Board.REFRESH_EVERY, board.Board.SYNC_EVERY) == (5, 10)
         assert (textual.pilot.wait_for_idle, textual.app.wait_for_idle) == ORIGINAL_WAITS
+
+    async def test_css_cache_keys_theme_variables(self):
+        css = "Foo { color: $c; }"
+        sheet = Stylesheet()
+        sheet.set_variables({"c": "red"})
+        red = sheet._parse_rules(css, ("a", ""))
+        sheet.set_variables({"c": "blue"})
+        blue = sheet._parse_rules(css, ("a", ""))
+        self.assertEqual(red[0].styles.color.rgb, (255, 0, 0))
+        self.assertEqual(blue[0].styles.color.rgb, (0, 0, 255))
+        sheet.set_variables({"c": "red"})
+        again = sheet._parse_rules(css, ("a", ""))
+        self.assertEqual(again[0].styles.color.rgb, (255, 0, 0))
+        self.assertEqual(len(again), len(red))
+        self.assertIsNot(again, red)  # a new list each call: entries are never shared mutably
+
+    async def test_pressed_button_has_no_active_class(self):
+        class ButtonApp(textual.app.App):
+            def compose(self):
+                yield Button("go", id="go")
+
+        async with ButtonApp().run_test() as pilot:
+            button = pilot.app.query_one("#go", Button)
+            await pilot.click("#go")
+            await pilot.pause()
+            self.assertFalse(button.has_class("-active"))
+
+    async def test_patches_raise_on_missing_private_name(self):
+        class NoParse:
+            pass
+
+        class NoEffect:
+            pass
+
+        class Parse:
+            def _parse_rules(self):
+                pass
+
+        class Effect:
+            def _start_active_affect(self):
+                pass
+
+        with self.assertRaises(AttributeError):
+            install_patches(NoParse, Effect)
+        with self.assertRaises(AttributeError):
+            install_patches(Parse, NoEffect)
+
+    async def test_gc_restored_after_test(self):
+        before = gc.get_threshold()
+
+        class Failing(BoardCase):
+            async def asyncSetUp(self):
+                await super().asyncSetUp()
+                raise RuntimeError("set-up fails part-way")
+
+            async def test_never_runs(self):
+                raise AssertionError("ran")
+
+        result = unittest.TestResult()
+        thread = threading.Thread(target=Failing("test_never_runs").run, args=(result,))  # its own event loop
+        thread.start()
+        thread.join()
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("set-up fails part-way", result.errors[0][1])
+        self.assertEqual(gc.get_threshold(), before)
+        self.assertEqual(gc.get_freeze_count(), 0)
 
     async def test_loop_debug_off(self):
         self.assertFalse(asyncio.get_running_loop().get_debug())
