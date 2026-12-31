@@ -1,7 +1,12 @@
 """Docs and skills wiring for ADR 0013: one canonical stages table, scripts over prose state updates."""
 import importlib.util
+import contextlib
+import io
+import os
 import re
+import sys
 import unittest
+from unittest import mock
 from importlib.machinery import SourceFileLoader
 
 from tests.helpers import ROOT, feature_skill_text
@@ -290,6 +295,63 @@ class DocsTest(unittest.TestCase):
         for flag in ("--agent", "--orchestrator-agent"):
             with self.subTest(flag):
                 self.assertRegex(resume, rf"'{flag}=\[[^\]]+\]:[^:']+:_flowy_resume_agents'")
+
+    def test_completion_away(self):
+        text = (ROOT / "completions" / "_flowy").read_text()
+        sys.path.insert(0, str(ROOT / "bin"))
+        try:
+            spec = importlib.util.spec_from_file_location("flowy_away_docs", ROOT / "bin" / "flowy_away.py")
+            away = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(away)
+        finally:
+            sys.path.remove(str(ROOT / "bin"))
+        self.assertIn("'away:", text)
+        case = section(text, "\n    away)", ";;")
+        described = re.findall(r"'([a-z-]+):[^']+'", case)
+        subs = [d for d in described if d in ("on", "off", "status", "check")]
+        self.assertEqual(sorted(subs), ["check", "off", "on", "status"])
+        self.assertEqual(len(described), 4, described)
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"COLUMNS": "200"}), contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit) as cm:
+                away.main(["on", "--help"])
+        self.assertEqual(cm.exception.code, 0)
+        helped = set(re.findall(r"--[a-z][a-z-]*", out.getvalue())) - {"--help"}
+        offered = set(re.findall(r"'(--[a-z][a-z-]*)\[", case))
+        self.assertTrue(helped)
+        self.assertEqual(offered, helped)
+        for scope in away.SCOPES:
+            with self.subTest(scope):
+                self.assertRegex(case, rf"\b{re.escape(scope)}\b")
+
+    def test_readme_away_mode(self):
+        sys.path.insert(0, str(ROOT / "bin"))
+        try:
+            spec = importlib.util.spec_from_file_location("flowy_away_docs2", ROOT / "bin" / "flowy_away.py")
+            away = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(away)
+        finally:
+            sys.path.remove(str(ROOT / "bin"))
+        readme = (ROOT / "README.md").read_text()
+        self.assertIn("\n### Away mode", readme)
+        self.assertLess(readme.index("\n## Usage"), readme.index("\n### Away mode"))
+        body = section(readme, "### Away mode", "\n## ")
+        self.assertLess(readme.index("### Away mode"), readme.index("\n## Board"))
+        self.assertNotRegex(body, r"(?m)^#{1,3} (?!Away mode)")
+        for cmd in ("flowy away on --for 8h --budget 5 --approve-plans", "flowy away status", "flowy away off"):
+            with self.subTest(cmd):
+                self.assertIn(cmd, body)
+        for link in ("docs/trust-boundaries.md", "docs/adr/0073-away-mode-grant.md",
+                     "docs/adr/0074-rule-based-routing-of-plan-approvals.md"):
+            with self.subTest(link):
+                self.assertIn(link, body)
+                self.assertTrue((ROOT / link).is_file())
+        self.assertRegex((ROOT / "docs" / "trust-boundaries.md").read_text(), r"(?m)^## Away grants")
+        bullets = [ln for ln in body.splitlines() if ln.startswith("- ")]
+        self.assertTrue(any("https://github.com/VlasovArtem/flowy/issues/872" in b for b in bullets))
+        for token in ("--merge", f"{away.MAX_HOURS}h", "security boundary"):
+            with self.subTest(token):
+                self.assertTrue(any(token in b for b in bullets), token)
 
     # AC-9
     def test_design_guide_is_linked_from_config(self):
