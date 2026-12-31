@@ -64,7 +64,7 @@ KEYS: dict[str, Key] = {
     "cleanup.interval_minutes": Key("int", ">= 1", 10),
     "engine": Key("enum", ("model", "tick", "coordinator"), "model"),
     "planning.max_parallel_tasks": Key("int", ">= 1", 2),
-    "planning.approval_rounds": Key("int", ">= 1", 0),  # stub default: task 4 sets 2
+    "planning.approval_rounds": Key("int", ">= 1", 2),
     "limits.new_tests_per_task": Key("int", ">= 1", 12),
     "limits.slow_tests_per_task": Key("int", ">= 1", 2),
     "runtime": Key("enum", ("auto", "agterm", "harness"), "auto"),

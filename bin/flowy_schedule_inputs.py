@@ -31,7 +31,7 @@ IN_PROCESS = True  # False: every answer comes from a `flowy` process (the unit 
 # FLOWY_CONFIG_PROCESS=1 does the same for a process whose `flowy` is a fake (tests only)
 CONFIG_KEYS = frozenset((  # the keys `flowy ws` hands to flowy_config.py (bin/flowy); any other key needs the script
     "engine", "runtime", "cleanup.delete_worktree", "cleanup.delete_local_branch", "cleanup.delete_remote_branch",
-    "cleanup.auto", "cleanup.interval_minutes", "planning.max_parallel_tasks", "limits.new_tests_per_task",
+    "cleanup.auto", "cleanup.interval_minutes", "planning.max_parallel_tasks", "planning.approval_rounds", "limits.new_tests_per_task",
     "limits.slow_tests_per_task", "board.stale_after", "tick.max_fixes", "tick.companion_layout", "tick.ci"))
 
 

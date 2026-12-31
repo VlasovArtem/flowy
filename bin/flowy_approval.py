@@ -1,11 +1,15 @@
 """AI plan approval checks (ADR 0073): the approver, grant, author, plan hash and round checks of `flowy-state approve`."""
+import glob
 import hashlib
+import json
 import os
 import pathlib
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import flowy_away  # noqa: E402
+import flowy_config  # noqa: E402
 
 OPEN_REVIEW = "plan review is open: no todo task starts until an approval is recorded"
 
@@ -26,7 +30,17 @@ def plan_sha(fdir) -> str:
 
 
 def round_cost_recorded(fdir, session) -> bool:
-    return True  # task 4 reads the cost of the session
+    """True when a cost snapshot of the session (`cost/<session>.json` or `cost/<session>.<step>.json`) parses to a dict."""
+    if not isinstance(session, str) or not session or "/" in session or session.startswith("."):
+        return False
+    root = pathlib.Path(fdir) / "cost"
+    for p in [root / f"{session}.json", *sorted(root.glob(glob.escape(session) + ".*.json"))]:
+        try:
+            if isinstance(json.loads(p.read_text(encoding="utf-8")), dict):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
 
 
 def round_costs_missing(fdir, st) -> list:
@@ -35,8 +49,55 @@ def round_costs_missing(fdir, st) -> list:
     return [s for s in sessions if not round_cost_recorded(fdir, s)]
 
 
+def _scan_limit(ws_dir):
+    """`planning.approval_rounds` of the workspace flowy.yaml by a line scan (no yq); None when not found."""
+    try:
+        lines = (pathlib.Path(ws_dir) / "flowy.yaml").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    inside = False
+    for line in lines:
+        if re.match(r"planning:\s*(#.*)?$", line):
+            inside = True
+        elif line and not line[0].isspace() and not line.startswith("#"):
+            inside = False
+        elif inside:
+            m = re.match(r"\s+approval_rounds:\s*(\d+)\s*(#.*)?$", line)
+            if m and int(m.group(1)) >= 1:
+                return int(m.group(1))
+    return None
+
+
+def _text(path) -> str:
+    try:
+        return pathlib.Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
 def round_limit(fdir) -> int:
-    return 2  # task 4 reads planning.approval_rounds
+    """planning.approval_rounds of the workspace of the feature (default 2)."""
+    try:
+        ws_dir = flowy_config.feature_workspace(fdir)[1]
+    except flowy_config.ConfigError:
+        return 2
+    if ws_dir is None:
+        return 2
+    scanned = _scan_limit(ws_dir)
+    if scanned:  # the workspace value wins over the global one: no yq needed
+        return scanned
+    try:
+        texts = [pathlib.Path(ws_dir, "flowy.yaml"), flowy_config.global_path()]
+        if not any("approval_rounds" in _text(t) for t in texts):
+            return 2  # set nowhere
+    except Exception:
+        pass
+    try:
+        return flowy_config.get("planning.approval_rounds", ws_dir)
+    except flowy_config.ConfigError:
+        return 2
+    except Exception:  # yq cannot run here: read the one key from the file
+        return _scan_limit(ws_dir) or 2
 
 
 def failed_rounds(st) -> int:
