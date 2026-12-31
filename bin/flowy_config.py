@@ -64,6 +64,7 @@ KEYS: dict[str, Key] = {
     "cleanup.interval_minutes": Key("int", ">= 1", 10),
     "engine": Key("enum", ("model", "tick", "coordinator"), "model"),
     "planning.max_parallel_tasks": Key("int", ">= 1", 2),
+    "planning.approval_rounds": Key("int", ">= 1", 2),
     "limits.new_tests_per_task": Key("int", ">= 1", 12),
     "limits.slow_tests_per_task": Key("int", ">= 1", 2),
     "runtime": Key("enum", ("auto", "agterm", "harness"), "auto"),
@@ -414,6 +415,19 @@ def registry_lock(root=None):
     base = Path(root) if root is not None else WSROOT
     base.mkdir(parents=True, exist_ok=True)
     with open(base / ".registry.lock", "a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+@contextlib.contextmanager
+def settings_lock(settings):
+    """Hold the writer lock of the Claude settings file `settings` (lock file next to it). Not re-entrant."""
+    base = Path(settings).parent
+    base.mkdir(parents=True, exist_ok=True)
+    with open(base / ".flowy-settings.lock", "a+") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
             yield

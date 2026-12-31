@@ -113,6 +113,7 @@ agents:                             # role -> provider, model, effort (optional)
   escalation:      {provider: claude, model: claude-opus-5-5}   # fixer after ESCALATE / --model opus
   decider:         {provider: claude, model: claude-sonnet-5-5} # decides questions and blocks of a tick task
   plan_reviewer:   {provider: claude, model: claude-sonnet-5-5} # plan and task-plan review (subagents of the planner)
+  plan_approver:   {provider: claude, model: claude-opus-5-5} # approves plans under an away grant (claude only)
   code_reviewer:   {provider: claude, model: claude-sonnet-5-5} # fast and standard code review; `reviewer` is an alias
   verifier:        {provider: claude, model: claude-sonnet-5-5} # checks merged critical/major findings (falls back to code_reviewer when unset)
   reviewer_heavy:  {provider: claude, model: claude-opus-5-5}   # heavy review
@@ -178,6 +179,8 @@ board:
 
 **CI step.** `tick.ci: false` (bool, default `true`) makes a tick flow go from `ship` straight to `signoff` or `final`, with no `ci` step; use it for a repo without CI. It is read and stored in the flow config as `ci: false` when a flow starts; a continued flow keeps its stored value. An open `ci` step reads the setting when it starts and, with `false`, reports `ci-passed` without asking GitHub. A feature with `engine: coordinator` reads it at `flowy-state init`, like `tick.max_fixes`. An invalid value refuses a new flow; an open `ci` step then prints a warning and watches CI. Local checks and the gate still run before `ship`; nothing remote checks the PR.
 
+**Away review rounds.** `planning.approval_rounds` is the number of away review rounds (`flowy away review`) a feature may fail before it gets the label `plan-failed` and the developer approves.
+
 **Task runner.** `engine` chooses who runs a task: `model`, the default (a coordinator session), or `tick` (`flowy tick <feature> --task <n>` drives the stored flow, and the orchestrator handles only the final row; see [runtime.md](runtime.md)). `flowy ws engine` prints the effective value, `model` when no level sets it. `coordinator` runs the whole feature in one coordinator process ([ADR 0057](adr/0057-run-each-feature-in-one-coordinator.md), [coordinator.md](coordinator.md)); `flowy coordinate <feature>` starts it. `flowy-state init` stores the workspace's engine as `engine` in `state.json` when it creates the feature. Only `coordinator` is sticky: a later change of the setting does not move a started coordinator feature. For `model` and `tick` the stored value is a record; scheduling still follows the live workspace setting (`flowy_schedule_inputs.runner`), and a feature without a stored engine (made before the setting) behaves as model or tick. `flowy tick` refuses a feature whose stored engine is `coordinator` (exit 1), and `flowy coordinate` refuses any feature whose stored engine is not `coordinator`, or that has none (exit 2): a second writer would race `flowy-state`. `planning.runner` is the old name of `engine`: it is still read with a warning, and `flowy workspace update <name>` rewrites it. `flowy tick` reads `planning.max_parallel_tasks` as the cap of running tick tasks (2 when not set, 1 outside agterm; an invalid value stops `claim-next` with exit 1). The budget stop of a tick feature: above 1.5 x the feature's `budget_usd` (a fixed factor, not `default_usd` or `stop_factor`; no stop when it is not set), or when the cost cannot be read, only tasks the developer requested start, and a `budget` need is raised ([runtime.md](runtime.md#tick)). `tick.companion_layout` (default `standard`; `tui` shows the task page, see [runtime.md](runtime.md#tick)) chooses what the task's parent session in agterm runs; any other value fails `flowy ws` validation.
 
 ## Global settings and `flowy config`
@@ -193,6 +196,7 @@ Whitelisted settings can also be set once for every workspace in the global file
 | `cleanup.interval_minutes` | int | >= 1 | 10 |
 | `engine` | enum | model, tick, coordinator | model |
 | `planning.max_parallel_tasks` | int | >= 1 | 2 |
+| `planning.approval_rounds` | int | >= 1 | 2 |
 | `limits.new_tests_per_task` | int | >= 1 | 12 |
 | `limits.slow_tests_per_task` | int | >= 1 | 2 |
 | `runtime` | enum | auto, agterm, harness | auto |
@@ -382,7 +386,7 @@ The readiness check uses the same model as the session it would launch. This let
 
 | Workflow roles | Provider choices |
 |---|---|
-| `planner`, `orchestrator`, `coordinator`, `escalation`, `reviewer_heavy` | Claude |
+| `planner`, `orchestrator`, `coordinator`, `escalation`, `reviewer_heavy`, `plan_approver` | Claude |
 | `plan_reviewer`, `code_reviewer`, `verifier`, `reviewer` (alias) | Claude, Codex or Agy. The plan subagents of `plan_reviewer` always run on Claude: with another provider they use the role's `models.claude`, else Sonnet. |
 | `decider` | Claude, Codex or Agy |
 | `implementer`, `fixer` | Claude, or Codex when its companion can reach the agterm message socket |

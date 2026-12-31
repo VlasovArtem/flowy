@@ -522,7 +522,7 @@ def _op_done(run, data):
         if (need.get("id") == data["id"] and isinstance(answer, str)
                 and ((data["id"] == "approve-plan" and answer.startswith("reviewed "))
                      or (data["id"] == "plan-ok" and answer == "Approve"))):
-            run.state["plan_approval"] = {"need": data["id"], "answer": answer, "ts": run.now}
+            run.state["plan_approval"] = {"need": data["id"], "answer": answer, "ts": run.now, "approver": "developer"}
     run.drop_needs(lambda i: i != data["id"])
 
 

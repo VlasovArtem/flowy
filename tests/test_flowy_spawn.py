@@ -230,6 +230,41 @@ class HeadlessSpawnTest(unittest.TestCase):
             allowed = self.allowed_of("--profile", "fixer", "--brief", str(self.brief))
             self.assertNotIn("mytest", allowed)
 
+    def test_plan_approver_gets_reviewer_profile(self):
+        sid = "123e4567-e89b-42d3-a456-426614174000"
+        rule = f"Write({self.feature}/reviews/plan-1.json)"
+        r = self.spawn("--headless", "--dry-run", "--name", "feat#plan-approver-1", "--step", "plan-approval",
+                       "--role", "plan_approver", "--session-id", sid, "--brief", str(self.brief), "--allow", rule)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = r.stdout.replace("\\", "")
+        self.assertIn("--model claude-opus-5-5", out)
+        self.assertIn(sid, out)
+        self.assertIn(rule, out)
+        allowed = next(l for l in out.splitlines() if "allowedTools" in l)
+        self.assertNotIn("/bin/*", allowed)
+        self.assertNotIn("away", allowed)
+        for bad in ("x", sid.upper(), sid + "0"):
+            with self.subTest(bad=bad):
+                r = self.spawn("--headless", "--dry-run", "--name", "feat#1", "--step", "plan-approval",
+                               "--role", "plan_approver", "--session-id", bad, "--brief", str(self.brief))
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn("session-id", r.stderr)
+        r = self.spawn("--headless", "--dry-run", "--name", "feat#1", "--step", "plan-approval", "--role", "plan_approver",
+                       "--session-id", sid, "--resume", sid, "--prompt", "go")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("session-id", r.stderr)
+
+    def test_plan_approver_refuses_another_profile(self):
+        for profile in ("custom", "coordinator", "implementer"):
+            with self.subTest(profile=profile):
+                r = self.spawn("--headless", "--dry-run", "--name", "feat#1", "--step", "plan-approval",
+                               "--role", "plan_approver", "--profile", profile, "--brief", str(self.brief))
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn("reviewer profile", r.stderr)
+        r = self.spawn("--headless", "--dry-run", "--name", "feat#1", "--step", "plan-approval",
+                       "--role", "plan_approver", "--profile", "reviewer", "--brief", str(self.brief))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def launch_fixer(self, *extra):
         capture = self.base / "capture.json"
         fake = self.make_fake_claude(

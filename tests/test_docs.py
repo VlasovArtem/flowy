@@ -586,6 +586,22 @@ class BoardSkillTest(unittest.TestCase):
                        "`unreadable`", "last review file unreadable", "annotate-document"):
             self.assertIn(needle, plan)
 
+    def test_skill_away_gate_line(self):
+        base = ROOT / "skills" / "flowy-feature"
+        files = [p for p in base.glob("*.md") if p.name != "away.md"] + sorted((ROOT / "skills").glob("*/SKILL.md"))
+        hits = [(p, line) for p in set(files) for line in p.read_text().splitlines() if "away.md" in line]
+        self.assertEqual([p.name for p, _ in hits], ["planning.md"], hits)
+        line = hits[0][1]
+        self.assertIn("flowy away check approve-plans", line)
+        text = (base / "planning.md").read_text()
+        step = text[text.index("5. Approval (step 3.5"):]
+        self.assertIn(line, step.split("\n6. ")[0] if "\n6. " in step else step)
+        away = (base / "away.md").read_text()
+        self.assertLessEqual(len(away.splitlines()), 40)
+        self.assertIn("flowy away review $F", away)
+        for result in ("`approved`", "`notes <path>`", "`failed`", "`plan-failed`", "`refused:"):
+            self.assertIn(result, away)
+
     def test_skill_board_requests(self):
         expected = {
             "ADD-TASK <rid>": ("requests", "state.json", "tasks/<n>/0_plan.md", "stage=todo",
@@ -1017,6 +1033,14 @@ class TrustBoundariesDocsTest(unittest.TestCase):
         self.assertIn("not implemented", head.lower())
         self.assertIn("(adr/0026-agent-trust-boundaries-and-role-permissions.md)", head)
         self.assertTrue((TRUST.parent / "adr" / "0026-agent-trust-boundaries-and-role-permissions.md").exists())
+
+    def test_trust_page_away_grant(self):
+        text = self.page()
+        self.assertIn("## Away grants", text)
+        section = text.split("## Away grants", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("flowy away on", section)
+        self.assertIn("(adr/0073-away-mode-grant.md)", section)
+        self.assertTrue((TRUST.parent / "adr" / "0073-away-mode-grant.md").exists())
 
 
 if __name__ == "__main__":

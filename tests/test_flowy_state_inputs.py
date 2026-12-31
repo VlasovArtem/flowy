@@ -728,6 +728,7 @@ class InitEngineTest(Rig):
         state["needs"] = [{"id": "plan-ok", "text": "t", "answer": "Approve"}]
         approved, _ = flowy_step.step(state, done, TS)
         self.assertEqual(approved["plan_approval"]["need"], "plan-ok")
+        self.assertEqual(approved["plan_approval"].get("approver"), "developer")
         approved["tasks"]["1"] = {"stage": "todo", "attempt": 0}
         start["id"] = "req-2"
         started, _ = flowy_step.step(approved, start, TS)
@@ -853,6 +854,23 @@ class ClaimNextApprovalTest(Rig):
         code, out, err = self.claim()
         self.assertEqual(code, 0, err)
         self.assertEqual([p["task"] for p in json.loads(out)], [1])
+
+    def test_open_review_continues_started_tasks_only(self):
+        retry = {"id": "r1", "kind": "retry", "payload": {"task": 1, "attempt": 1, "stopped": True}, "status": "open"}
+        state = make_state(engine=None, approval_required=True, requests=[retry],
+                           needs=[{"id": "approve-plan", "text": "approve", "since": TS}],
+                           tasks={"1": {"stage": "blocked", "attempt": 1, "runner": "tick", "title": "one",
+                                        "flow": {"feature": FEATURE, "task": "1", "attempt": 1, "step": "failed",
+                                                 "open": [], "count": 1, "config": CONFIG}},
+                                  "2": {"stage": "todo", "title": "two"}})
+        state.pop("coordinator")
+        state["plan_approval"] = {"need": "approve-plan", "answer": "reviewed r.json", "ts": TS}
+        state["away_review"] = {"open": True, "rounds": [{"n": 1, "status": "open"}]}
+        self.save(state)
+        code, out, err = self.claim()
+        self.assertEqual(code, 0, err)
+        self.assertEqual([(p["task"], p["mode"]) for p in json.loads(out)], [(1, "continue")])
+        self.assertEqual(json.loads(self.bytes())["tasks"]["2"]["stage"], "todo")
 
 
 class RealScriptsTest(Rig):

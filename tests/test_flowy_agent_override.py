@@ -263,6 +263,19 @@ class RoleLayerTest(unittest.TestCase):
                     self.assertEqual(layer, before)
                     self.assertNotIn("plan_reviewer", merged)
 
+    def test_plan_approver_role(self):
+        self.assertEqual(flowy_agents.effective_roles({}, {})["plan_approver"], role(OPUS))
+        self.assertEqual(flowy_agents.effective_roles({}, {"plan_approver": role(HAIKU)})["plan_approver"], role(HAIKU))
+        merged = flowy_agents.effective_roles({"plan_approver": role(SONNET)}, {"plan_approver": role(HAIKU)})
+        self.assertEqual(merged["plan_approver"], role(SONNET))
+        issues = list(flowy_agents.role_issues({"plan_approver": role("gpt-6.2-sol", "codex")}))
+        self.assertTrue(any("agents.plan_approver.provider" in str(i) for i in issues), issues)
+        codex = flowy_agents.default_roles(primary_provider="codex", enabled_providers=["codex"])
+        self.assertEqual(codex.get("plan_approver"), role(OPUS))
+        out, kept = flowy_agents.override_roles(copy.deepcopy(codex), "codex", None, ACCOUNTS)
+        self.assertEqual(out["plan_approver"]["provider"], "claude")
+        self.assertIn("plan_approver", [k[0] for k in kept])
+
     def test_legacy_and_new_layers(self):
         cases = [
             ("legacy", {"orchestrator": role("X"), "runner": role("Y")}, ("X", "Y", "Y")),

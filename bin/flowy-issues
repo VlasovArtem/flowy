@@ -13,6 +13,9 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from flowy_config import feature_workspace  # noqa: E402
 from flowy_github import GitHubError, flowy_ws_get, run_gh as workspace_gh  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
+from flowy_approval import ai_approver  # noqa: E402,F401
+import flowy_labels  # noqa: E402
+from flowy_labels import apply_label  # noqa: E402,F401
 
 REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 ISSUE_URL_RE = re.compile(r"/issues/(\d+)\b")
@@ -268,6 +271,15 @@ def cmd_create(fdir, ok, parent_only):
         print(f"parent: created #{p_issue}")
     else:
         print(f"parent: reusing #{p_issue}")
+
+    marked = load_state(fdir)  # the link above is written by flowy-state: label the issue it holds
+    if ai_approver(marked) and flowy_labels.github_tracker(fdir):
+        try:
+            ok_l, msg = apply_label(fdir, marked, "plan-ai-approved")
+            if not ok_l:
+                print(f"flowy-issues: label plan-ai-approved not set: {msg}", file=sys.stderr)
+        except Exception as e:
+            print(f"flowy-issues: label plan-ai-approved not set: {e}", file=sys.stderr)
 
     if parent_only:
         return

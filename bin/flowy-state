@@ -56,6 +56,17 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                stays until done), or how its delivery went; after -- the
                                                argument is the text even if it is --sent or --failed
   done <id>                                    that thing is resolved
+  approve --by NAME (--token T | --sha SHA)    record an AI plan approval (ADR 0073): NAME is a model or `leader`;
+                                               needs a valid approve-plans away grant, a session that did not write
+                                               the plan, an open unanswered approve-plan need, the plan files as
+                                               reviewed and (model) the token of the open review round; closes the
+                                               need itself. A coordinator feature is refused
+  reject --by NAME --token T --review PATH     the open review round ends rejected with the review file PATH; the
+                                               need stays open
+  approval-round open --token-hash H --sha SHA --session ID | fail <k> <reason> | commit <k> | show
+                                               the review rounds (`away_review` in state.json): open a round, end an
+                                               open one as failed, record the approval staged by a model's `approve`
+                                               (after the approver ended cleanly), print the record
   request <kind> <json> [--planner ADDR]       record a change request, prints its id (r<k>). Kinds:
                                                add-task {"title","what","depends_on":[n,...]},
                                                revise-plan {"text"}, retry {"task":n} (failed, blocked or
@@ -189,7 +200,10 @@ import flowy_cleanup  # noqa: E402
 import flowy_config  # noqa: E402
 import flowy_notify  # noqa: E402
 import flowy_actions  # noqa: E402
+import flowy_approval  # noqa: E402
+import flowy_away  # noqa: E402
 import flowy_events  # noqa: E402
+import flowy_labels  # noqa: E402
 import flowy_names  # noqa: E402
 import flowy_trust  # noqa: E402
 import flowy_feature_pr_state  # noqa: E402
@@ -215,6 +229,7 @@ KNOWN_COMMANDS = {
     "task", "stall-branch", "phase", "need", "done", "release", "close", "cleanup", "sync", "show",
     "event", "events", "event-done", "attempt", "pause",
     "flow-start", "decide", "flow-continue", "flow-pr-round", "claim-next", "claim-refuse", "needs-plan", "wait",
+    "approve", "reject", "approval-round",
 }
 
 
@@ -965,6 +980,188 @@ def approval_refusal(st):
     return "plan approval not recorded: answer the approve-plan need first"
 
 
+def add_plan_author(st):
+    """Record the Claude session that raised the approve-plan need or runs as planner (None when unknown): entries stay."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID") or None
+    authors = st.setdefault("plan_authors", [])
+    if sid not in authors:
+        authors.append(sid)
+
+
+def parse_flags(cmd, args, allowed, usage):
+    """{flag: value} of `--flag value` pairs; a usage error (exit 2) for anything else."""
+    if len(args) % 2:
+        die(usage)
+    out = {}
+    for k, v in zip(args[::2], args[1::2]):
+        if k not in allowed or k in out:
+            die(usage)
+        out[k] = v
+    return out
+
+
+class GrantReplaced(Exception):
+    """The grant under the lock is not the one the approval was checked on."""
+
+
+def ai_approval(fdir, st, cmd, args):
+    """`approve` / `reject`: an AI approver's decision on the plan; every check is in flowy_approval."""
+    if cmd == "approve":
+        usage = "approve --by NAME (--token T | --sha SHA)"
+        f = parse_flags(cmd, args, ("--by", "--token", "--sha"), usage)
+    else:
+        usage = "reject --by NAME --token T --review PATH"
+        f = parse_flags(cmd, args, ("--by", "--token", "--review"), usage)
+        if not f.get("--review") or "\n" in f["--review"]:
+            die(usage)
+    by, token, sha = f.get("--by"), f.get("--token"), f.get("--sha")
+    if cmd == "reject" and by == "leader":
+        refuse_flow(cmd, "the leader approves with --sha; it does not reject")
+    g0 = flowy_away.active_grant()  # the grant these checks are made on: the write must find the same one
+    psha = flowy_approval.plan_sha(fdir)  # one digest: checked, recorded
+    msg = flowy_approval.ai_approve_refusal(fdir, st, by, token, sha, os.environ.get("CLAUDE_CODE_SESSION_ID"),
+                                            current=psha)
+    if msg:
+        refuse_flow(cmd, msg)
+    review = st.get("away_review") or {"open": True, "rounds": []}
+    rounds = review.get("rounds") or []
+    open_round = next((r for r in rounds if r.get("status") == "open"), None)
+    ts = now()
+    if cmd == "reject":
+        open_round.pop("staged", None)
+        open_round.update(status="rejected", review=f["--review"], ts=ts)
+        st["away_review"] = review
+        return "ok"
+    if by != "leader":  # a model's verdict is staged: `approval-round commit` records it once the approver ended cleanly
+        if flowy_approval.plan_sha(fdir) != psha:
+            refuse_flow(cmd, "the plan files changed while the approval was checked")
+        open_round["staged"] = {"by": by, "plan_sha": psha, "ts": ts}
+        st["away_review"] = review
+        return "staged"
+    return record_ai_approval(fdir, st, cmd, by, psha, g0, open_round, review, ts)
+
+
+def record_ai_approval(fdir, st, cmd, by, psha, g0, open_round, review, ts):
+    """Record an AI approval: the grant entry, `plan_approval`, the closed need, the reset rounds."""
+    rounds = review.get("rounds") or []
+    record = {"need": "approve-plan", "answer": f"approved by {by}", "ts": ts, "approver": by, "plan_sha": psha,
+              "review_sessions": [r["session"] for r in rounds if r.get("session")]}
+    entry = {"feature": fdir.name, "approver": by, "ts": ts, "plan_sha": psha}
+    if flowy_approval.plan_sha(fdir) != psha:
+        refuse_flow(cmd, "the plan files changed while the approval was checked")
+
+    def append_approval(g):
+        if g0 is None or any(g.get(k) != g0.get(k) for k in set(g) | set(g0) if k != "approvals"):
+            raise GrantReplaced()
+        if "approve-plans" not in g["scopes"] or os.path.realpath(fdir) != os.path.join(g["workspace"], "features", fdir.name):
+            raise GrantReplaced()
+        try:
+            if not flowy_away.budget_spent(g) < float(g["budget_usd"]):
+                raise GrantReplaced()
+        except (TypeError, ValueError, OSError, flowy_away.CostReadError):
+            raise GrantReplaced() from None
+        if by == "leader" and (not g.get("leader") or g["leader"] != os.environ.get("CLAUDE_CODE_SESSION_ID")):
+            raise GrantReplaced()
+        g["approvals"].append(entry)
+        return g
+
+    try:
+        granted = flowy_away.update_grant(append_approval)
+    except GrantReplaced:
+        refuse_flow(cmd, "away grant changed during the approval: approval not recorded")
+    if granted is None:
+        refuse_flow(cmd, "away grant ended: approval not recorded")
+    if open_round is not None:
+        open_round["status"] = "approved"
+    st["plan_approval"] = record
+    close_need(st, "approve-plan")
+    st["away_review"] = {"open": False, "rounds": []}
+    return "ok"
+
+
+def mark_ai_approval(fdir, st):
+    """After an AI approval is saved: the `plan-ai-approved` label and `reviews/plan-<n>.json` with the approver. Failures are reported only."""
+    who = flowy_approval.ai_approver(st)
+    if not who:
+        return
+    try:
+        if flowy_labels.github_tracker(fdir):
+            ok, msg = flowy_labels.apply_label(fdir, st, "plan-ai-approved")
+            if not ok:
+                print(f"flowy-state: label plan-ai-approved not set: {msg}", file=sys.stderr)
+    except Exception as e:
+        print(f"flowy-state: label plan-ai-approved not set: {e}", file=sys.stderr)
+    try:
+        rdir = fdir / "reviews"
+        rdir.mkdir(exist_ok=True)
+        n = 1
+        while True:
+            try:
+                with open(rdir / f"plan-{n}.json", "x", encoding="utf-8") as f:
+                    json.dump({"files": [], "submitted": now(), "approver": who}, f)
+                    f.write("\n")
+                break
+            except FileExistsError:
+                n += 1
+    except OSError as e:
+        print(f"flowy-state: review file not written: {e}", file=sys.stderr)
+
+
+def approval_round(fdir, st, args):
+    """`approval-round open|fail|show`: the review round record `away_review`; None for show (no write)."""
+    usage = "approval-round open --token-hash H --sha SHA --session ID | fail <k> <reason> | show"
+    review = st.get("away_review") or {"open": False, "rounds": []}
+    rounds = review.setdefault("rounds", [])
+    if args[:1] == ["show"] and len(args) == 1:
+        print(json.dumps(st.get("away_review") or {"open": False, "rounds": []}, indent=1))
+        return None
+    if args[:1] == ["open"]:
+        f = parse_flags("approval-round", args[1:], ("--token-hash", "--sha", "--session"), usage)
+        if len(f) != 3:
+            die(usage)
+        if any(not v.strip() or v != v.strip() for v in f.values()):
+            refuse_flow("approval-round", "token hash, sha and session must not be empty or padded with blanks")
+        ok, why = flowy_away.check("approve-plans", workspace_dir=pathlib.Path(os.path.realpath(fdir)).parent.parent)
+        if not ok:
+            refuse_flow("approval-round", why)
+        need = next((n for n in st.get("needs") or [] if n.get("id") == "approve-plan"), None)
+        if need is None or "answer" in need:
+            refuse_flow("approval-round", "no open unanswered approve-plan need")
+        if any(r.get("status") == "open" for r in rounds):
+            refuse_flow("approval-round", "a round is open already")
+        if flowy_approval.failed_rounds(st) >= flowy_approval.round_limit(fdir):
+            refuse_flow("approval-round", "the review round limit failed: the developer approves")
+        n = len(rounds) + 1
+        rounds.append({"n": n, "token_hash": f["--token-hash"], "sha": f["--sha"], "session": f["--session"],
+                       "status": "open", "review": None, "ts": now()})
+        review["open"] = True
+        st["away_review"] = review
+        return str(n)
+    if args[:1] == ["commit"] and len(args) == 2:
+        rnd = next((r for r in rounds if str(r.get("n")) == args[1]), None)
+        if rnd is None or rnd.get("status") != "open" or not rnd.get("staged"):
+            refuse_flow("approval-round", f"no open round {args[1]} with a staged approval")
+        staged = rnd["staged"]
+        g0 = flowy_away.active_grant()  # checked below with the round's session, token hash and revision
+        psha = flowy_approval.plan_sha(fdir)
+        if staged.get("plan_sha") != psha:
+            refuse_flow("approval-round", "the plan files changed since the approval was staged")
+        msg = flowy_approval.ai_approve_refusal(fdir, st, staged.get("by"), session=rnd.get("session"), current=psha,
+                                                token_hash=rnd.get("token_hash"))
+        if msg:
+            refuse_flow("approval-round", msg)
+        return record_ai_approval(fdir, st, "approval-round", staged["by"], psha, g0, rnd, review, now())
+    if args[:1] == ["fail"] and len(args) >= 3:
+        rnd = next((r for r in rounds if str(r.get("n")) == args[1]), None)
+        if rnd is None or rnd.get("status") != "open":
+            refuse_flow("approval-round", f"no open round {args[1]}")
+        rnd.pop("staged", None)
+        rnd.update(status="failed", reason=" ".join(" ".join(args[2:]).split()), ts=now())
+        st["away_review"] = review
+        return "ok"
+    die(usage)
+
+
 def decision_line(n, flow):
     """The log line of the flow's last decision."""
     last = flow["last"]
@@ -1019,6 +1216,10 @@ def flow_start(fdir, st, n, raw_config, done=None):
     msg = approval_refusal(st)
     if msg:
         refuse_flow("flow-start", msg)
+    if task.get("stage", "todo") == "todo":
+        msg = flowy_approval.away_refusal(fdir, st)
+        if msg:
+            refuse_flow("flow-start", msg)
     try:
         config = json.loads(raw_config)
     except (ValueError, RecursionError):
@@ -2710,6 +2911,11 @@ def send_input(fdir, cmd, event, out, st, args):
 
 
 def main():
+    try:
+        if flowy_away.grant_path().exists():
+            flowy_away.sweep()
+    except Exception as err:
+        print(f"flowy-state: away sweep failed: {err}", file=sys.stderr)
     fdir, rest = resolve_target(sys.argv[1:])
     if fdir is None or not rest:
         print(__doc__, file=sys.stderr)
@@ -2723,6 +2929,8 @@ def main():
         if i + 1 >= len(args) or args[i + 1] not in flowy_names.ROLES:
             die(f"--role must be one of {' '.join(flowy_names.ROLES)}")
         role, args = args[i + 1], args[:i] + args[i + 2:]
+    global ROLE
+    ROLE = role
     if role is None:
         return dispatch(fdir, cmd, args)
     try:
@@ -2737,6 +2945,9 @@ def main():
         flowy_names.rename_current(flowy_names.session_name(fdir.name, role))
 
 
+ROLE = None  # the --role of this run (orchestrator/coordinator/session)
+
+
 def dispatch(fdir, cmd, args):
     if os.environ.get("FLOWY_RESULT") and (cmd not in ALLOWED_IN_ACTIONS or (cmd == "event" and "--done" in args)):
         print(f"flowy-state: {cmd}: refused inside an action (FLOWY_RESULT is set): report the result instead",
@@ -2746,6 +2957,10 @@ def dispatch(fdir, cmd, args):
         oi = args.index("--origin")
         if oi + 1 < len(args) and args[oi + 1] == "automation":
             require_automation_marker(fdir)
+    if cmd in ("approve", "reject", "approval-round") and stored_engine(fdir) == COORDINATOR:
+        print(f"flowy-state: {cmd}: not available for a feature with engine coordinator: the developer approves the plan",
+              file=sys.stderr)
+        sys.exit(1)
     if not PREVIEW and cmd not in READ_ONLY_COMMANDS and stored_engine(fdir) == COORDINATOR and run_as_input(fdir, cmd, args):
         return
     if cmd == "sync":
@@ -2939,6 +3154,8 @@ def dispatch(fdir, cmd, args):
             st["orchestrator"] = {"session": args[0] if args else os.environ.get("AGTERM_SESSION_ID"),
                                   "pane": args[1] if len(args) > 1 else (None if args else os.environ.get("AGTERM_PANE_ID"))}
             st["orchestrator_since"] = now()
+            if ROLE == "planner":
+                add_plan_author(st)
         elif cmd == "stage":
             if not args or args[0] not in FEATURE_STAGES:
                 die(f"feature stage must be one of {' '.join(FEATURE_STAGES)}")
@@ -2948,7 +3165,7 @@ def dispatch(fdir, cmd, args):
                 print("feature is closed", file=sys.stderr)
                 sys.exit(1)
             if args[0] == "in-progress":
-                msg = approval_refusal(st)
+                msg = approval_refusal(st) or flowy_approval.away_refusal(fdir, st)
                 if msg:
                     print(msg, file=sys.stderr)
                     sys.exit(1)
@@ -3059,12 +3276,13 @@ def dispatch(fdir, cmd, args):
         elif cmd == "claim-next":
             order, deps = flowy_schedule_inputs.graph(fdir, st)  # from the state planned on
             stop = flowy_schedule.budget_stop(st.get("budget_usd"), claim[3])
-            result = flowy_schedule.plan(st, order, deps, *claim[:3], auto=stop is None)
+            hold = flowy_approval.away_refusal(fdir, st)  # todo starts wait: no claim, no refusal, dry run too
+            result = flowy_schedule.plan(st, order, deps, *claim[:3], auto=stop is None, hold=bool(hold))
             if args:  # --dry-run
                 print(dry_run_output(result, flowy_schedule.needs(st, deps, claim[0], claim[3])))
                 return
             msg = approval_refusal(st)
-            if msg and (result["picks"] or any(t.get("stage", "todo") == "todo" and flowy_schedule.tick_owned(t, claim[0])
+            if msg and not (st.get("away_review") or {}).get("open") and (result["picks"] or any(t.get("stage", "todo") == "todo" and flowy_schedule.tick_owned(t, claim[0])
                                                for t in st["tasks"].values())):
                 refuse_flow("claim-next", msg)  # a todo tick task is waiting: planning picks nothing before in-progress
             if not apply_claims(st, result, claim[0]):
@@ -3118,19 +3336,36 @@ def dispatch(fdir, cmd, args):
             need = parse_need(args)
             st["needs"] = [n for n in st["needs"] if n["id"] != need["id"]]
             st["needs"].append({**need, "since": now()})
+            if need["id"] == "approve-plan":
+                add_plan_author(st)
         elif cmd == "answer":
             out = answer_need(st, args)
         elif cmd == "done":
             if not args:
                 die("done <id>")
             check_id(args[0])
+            recorded = False
             for n in st["needs"]:
                 a = n.get("answer")
                 if (n["id"] == args[0] and isinstance(a, str)
                         and ((args[0] == "approve-plan" and a.startswith("reviewed "))
                              or (args[0] == "plan-ok" and a == "Approve"))):
-                    st["plan_approval"] = {"need": args[0], "answer": a, "ts": now()}
+                    st["plan_approval"] = {"need": args[0], "answer": a, "ts": now(), "approver": "developer"}
+                    recorded = True
+                    if args[0] == "approve-plan" and None in (st.get("plan_authors") or []):
+                        # the developer vouched for the need that had no author id; a plan-ok answer never clears it
+                        st["plan_authors"] = [x for x in st["plan_authors"] if x is not None]
+                    if "away_review" in st:
+                        st["away_review"] = {"open": False, "rounds": []}
+            if (st.get("away_review") or {}).get("open") and args[0] in ("approve-plan", "plan-ok") and not recorded:
+                refuse_flow("done", flowy_approval.OPEN_REVIEW.replace("until an approval", "until the developer answers or an approval"))
             st["needs"] = [n for n in st["needs"] if n["id"] != args[0]]
+        elif cmd in ("approve", "reject"):
+            out = ai_approval(fdir, st, cmd, args)
+        elif cmd == "approval-round":
+            out = approval_round(fdir, st, args)
+            if out is None:
+                return  # show: nothing to write
         elif cmd == "request":
             if len(args) != 2:
                 die("request <kind> <json> [--planner ADDR]")
@@ -3179,6 +3414,8 @@ def dispatch(fdir, cmd, args):
                 flowy_events.append(fdir, line)
             except (OSError, flowy_events.EventError) as e:  # the state is saved; the next decide adds it
                 print(f"flowy-state: decision line not written: {e}", file=sys.stderr)
+    if out == "ok" and (cmd == "approve" or cmd == "approval-round" and args[:1] == ["commit"]):
+        mark_ai_approval(fdir, st)  # gh and the review file: never under the state lock
     print(out)
     flowy_notify.send(fdir, items)  # never under the lock
 

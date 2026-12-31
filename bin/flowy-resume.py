@@ -186,6 +186,9 @@ def phase_config(config, agents, execution, planning):
                         if (s.get("provider"), s.get("model")) != (roles[role].get("provider"), roles[role].get("model")))
     notices = []
     for role, current in kept:
+        if role == "plan_approver" and (roles[role].get("provider"), roles[role].get("model")) == (
+                "claude", flowy_agents.DEFAULT_AGENTS["plan_approver"][1]):
+            continue  # the unset fallback, not a configured role: nothing to report
         selector = planning if role == "planner" and planning else execution
         notices.append((role, current, flowy_agents.provider_of(selector, accounts)))
     return {**config, "agents": {**(config.get("agents") or {}), **updated}}, overridden, sorted(notices)

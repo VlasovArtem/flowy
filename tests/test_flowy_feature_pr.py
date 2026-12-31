@@ -215,6 +215,14 @@ class FeaturePrTest(FeaturePrFixture, unittest.TestCase):
         self.assertEqual(self.body_lines(), ["Part of #10", "- [x] #11", "- [ ] #12"])
         self.assertNotIn("Closes", (self.fake / "body.md").read_text())
 
+    def test_body_names_ai_plan_approver(self):
+        self.push_branch()
+        self.write_state(plan_approval={"need": "approve-plan", "answer": "approved by claude-opus-5-5",
+                                        "ts": "2026-01-01T00:00:00Z", "approver": "claude-opus-5-5"})
+        self.assert_ok(self.run_pr())
+        self.assertEqual(self.body_lines(), ["Closes #10", "Closes #11", "Closes #12",
+                                             "Plan approved by claude-opus-5-5, not by a human"])
+
     def state_path_reset(self):
         (self.fdir / "state.json").unlink()
         (self.fake / "gh.log").unlink(missing_ok=True)
