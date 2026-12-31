@@ -13,7 +13,8 @@ EPIC = "epic/demo"
 OWN_TASKS = {"test_three_tasks_create_feature_branch", "test_two_tasks_keep_base",
              "test_recorded_branch_kept_below_threshold",
              "test_started_task_keeps_base_when_third_task_added",
-             "test_dependent_task_keeps_base_below_threshold"}
+             "test_dependent_task_keeps_base_below_threshold",
+             "test_named_feature_branch_ignores_count_and_started_tasks", "test_named_feature_branch_with_main_only_fetch_refspec"}
 
 
 @unittest.skipUnless(HAS_YQ, "yq is required to read flowy.yaml")
@@ -86,6 +87,65 @@ class FeatureBranchTest(GitFixtureMixin, unittest.TestCase):
         self.assertNotIn(f"refs/heads/{BRANCH}", self.local_branches())
         self.assertNotIn("branch", self.feature_state())
 
+    def test_worktree_creates_named_feature_branch(self):
+        for name in ("plan", "state"):
+            with self.subTest(name):
+                self.fresh()
+                self.github(True)
+                self.register("3")
+                if name == "plan":
+                    self.write_plan(base=EPIC)
+                else:
+                    self.state("task", "3", f"base={EPIC}")
+                self.assertIsNone(self.origin_ref(EPIC))
+                code, out, err = self.run_worktree()
+                self.assertEqual(code, 0, out + err)
+                path = out.strip().splitlines()[-1]
+                self.assertIsNotNone(self.origin_ref(EPIC))
+                self.assertEqual(self.origin_ref(EPIC), self.origin_ref("main"))
+                self.assertEqual(self.feature_state().get("branch"), EPIC)
+                self.assertEqual(git(path, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip(), BRANCH)
+                self.assertEqual(git(path, "rev-parse", "HEAD").stdout.strip(), self.origin_ref(EPIC))
+
+    def test_named_feature_branch_with_main_only_fetch_refspec(self):
+        self.fresh()
+        self.github(True)
+        self.write_plan(base=EPIC)
+        self.register("3")
+        git(self.repo, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+        code, out, err = self.run_worktree()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.origin_ref(EPIC), self.origin_ref("main"))
+        self.assertEqual(self.feature_state().get("branch"), EPIC)
+        code, out, err = self.run_worktree()  # a retry sees the existing epic through the explicit fetch
+        self.assertNotIn("BLOCKED", out + err)
+
+    def test_named_feature_branch_ignores_count_and_started_tasks(self):
+        for name, others, started in (("one task", (), None), ("task 2 started", ("1", "2"), "2")):
+            with self.subTest(name):
+                self.fresh()
+                self.github(True)
+                self.write_plan(base=EPIC)
+                self.register("3", *others)
+                if started:
+                    path = self.feature / "state.json"
+                    st = json.loads(path.read_text())
+                    st["tasks"][started]["stage"] = "implementation"
+                    path.write_text(json.dumps(st))
+                self.assert_branch_ok(self.run_branch(), EPIC)
+                self.assertIsNotNone(self.origin_ref(EPIC))
+                self.assertEqual(self.origin_ref(EPIC), self.origin_ref("main"))
+                self.assertEqual(self.feature_state().get("branch"), EPIC)
+        with self.subTest("explicit --base is literal"):
+            self.fresh()
+            self.github(True)
+            self.register("3")
+            code, out, err = self.run_branch("--base", EPIC)
+            self.assertEqual(code, 1, out + err)
+            self.assertTrue(out.startswith("BRANCH-BLOCKED"), out + err)
+            self.assertIsNone(self.origin_ref(EPIC))
+            self.assertNotIn("branch", self.feature_state())
+
     def test_three_tasks_create_feature_branch(self):
         self.register("1", "2", "3")
         self.assert_branch_ok(self.run_branch(), EPIC)
@@ -155,13 +215,18 @@ class FeatureBranchTest(GitFixtureMixin, unittest.TestCase):
         self.assertEqual(self.refs(self.origin), before)
 
     def test_branch_blocks_when_feature_branch_push_fails(self):
-        hook = self.origin / "hooks" / "pre-receive"
-        hook.parent.mkdir(exist_ok=True)
-        write_executable(hook, 'while read old new ref; do\n'
-                               '  case "$ref" in refs/heads/epic/*) echo "no epics" >&2; exit 1;; esac\n'
-                               'done\n')
-        self.assert_blocked_without_branch(self.run_branch(), r"(?i)feature branch.*push")
-        self.assertIsNone(self.origin_ref(EPIC))
+        for name, plan_base in (("base main", "main"), ("base named", EPIC)):
+            with self.subTest(name):
+                self.fresh()
+                self.github(True)
+                self.write_plan(base=plan_base)
+                hook = self.origin / "hooks" / "pre-receive"
+                hook.parent.mkdir(exist_ok=True)
+                write_executable(hook, 'while read old new ref; do\n'
+                                       '  case "$ref" in refs/heads/epic/*) echo "no epics" >&2; exit 1;; esac\n'
+                                       'done\n')
+                self.assert_blocked_without_branch(self.run_branch(), r"(?i)feature branch.*push")
+                self.assertIsNone(self.origin_ref(EPIC))
 
     def test_branch_tolerates_lost_push_race(self):
         marker = self.root / "raced"

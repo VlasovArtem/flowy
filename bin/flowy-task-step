@@ -62,7 +62,8 @@ else the task plan, else git.base (gate, ship and commit fall back to main).
 Feature branch (the feature-branch ADR): on a GitHub repo, every task (also with depends) whose base is git.base uses
 epic/<feature> instead; an explicit other base (a stacked dependency branch) stays. branch and worktree create it on origin from origin/<git.base>, or reuse it when it shares
 history with origin/<git.base>, and record it with `flowy-state feature`; a feature with fewer than 3 non-closed
-tasks, or with tasks already started, and no recorded feature branch keeps git.base. BRANCH-BLOCKED reasons: `feature branch not based`, `feature branch push
+tasks, or with tasks already started, and no recorded feature branch keeps git.base, unless the task base already names
+epic/<feature> (plan or state.json): then it is created whatever the count. BRANCH-BLOCKED reasons: `feature branch not based`, `feature branch push
 failed`, `feature branch not recorded`, `git ls-remote failed`. ship, gate and commit use the recorded branch and
 never create it. It is protected like git.base. --base is taken literally, for that call only.
 --task-dir defaults to $FLOWY_TASK_DIR; --feature-dir overrides <task-dir>/../.. (tasks/<n> layout).
@@ -377,18 +378,30 @@ FEATURE_BRANCH_TASKS = 3  # fewer tasks go straight into git.base
 def ensure_feature_branch(ctx, prefix, base):
     """For a task based on git.base: create or reuse the feature branch on origin, record it and return it.
 
-    The caller has just fetched origin. A feature already in flight without a feature branch keeps `base`.
+    A base that already names the feature branch (`epic/<feature>`, from the plan or state) creates it whatever the
+    task count. The caller has just fetched origin. Otherwise a feature already in flight without a feature branch
+    keeps `base`.
     """
-    if not uses_feature_branch(ctx) or base != workspace_git(ctx, prefix)["base"]:
+    if not uses_feature_branch(ctx):
         return base
-    repo = ctx["repo_dir"]
+    git_base = workspace_git(ctx, prefix)["base"]
     recorded = ctx["state"].get("branch")
-    tasks = (ctx["state"].get("tasks") or {}).values()
-    if not recorded and sum(t.get("stage") != "closed" for t in tasks) < FEATURE_BRANCH_TASKS:
-        return base
     name = recorded or feature_branch_name(ctx)
+    if base not in (git_base, name):
+        return base
+    named = base == name
+    repo = ctx["repo_dir"]
+    tasks = (ctx["state"].get("tasks") or {}).values()
+    if not recorded and not named and sum(t.get("stage") != "closed" for t in tasks) < FEATURE_BRANCH_TASKS:
+        return base
     if ctx["branch"].casefold() == name.casefold():
         blocked(ctx, prefix, "protected branch", f"protected branch {name}: set a separate task branch", "")
+
+    def fetch_tracking_ref():
+        # a single-branch clone's refspec excludes the feature branch: fetch it into its tracking ref explicitly
+        code, _, err = run(["git", "fetch", "origin", f"+refs/heads/{name}:refs/remotes/origin/{name}"], repo)
+        if code:
+            blocked(ctx, prefix, "git fetch failed", f"git fetch of {name} failed", err)
 
     def remote_state():
         # ask origin itself: a plain fetch keeps the tracking ref of a deleted branch
@@ -397,7 +410,8 @@ def ensure_feature_branch(ctx, prefix, base):
             return "missing"
         if code:
             blocked(ctx, prefix, "git ls-remote failed", "git ls-remote failed", err)
-        code = run(["git", "merge-base", f"origin/{base}", f"origin/{name}"], repo)[0]
+        fetch_tracking_ref()
+        code = run(["git", "merge-base", f"origin/{git_base}", f"origin/{name}"], repo)[0]
         return "not-based" if code else "ok"
 
     found = remote_state()
@@ -405,22 +419,23 @@ def ensure_feature_branch(ctx, prefix, base):
         # the current task counts by pr, worktree or task branch, not by stage: blocked after a failed creation
         own = ctx["task_state"]
         others = (t for n, t in (ctx["state"].get("tasks") or {}).items() if n != ctx["task_n"])
-        if not recorded and (own.get("pr") or own.get("worktree") or branch_exists(ctx["branch"], repo)
+        if not recorded and not named and (own.get("pr") or own.get("worktree") or branch_exists(ctx["branch"], repo)
                              or any(task_started(t, repo) for t in others)):
             return base
         code, _, err = run(["git", "push", "--no-follow-tags", "origin",
-                            f"refs/remotes/origin/{base}:refs/heads/{name}"], repo)
+                            f"refs/remotes/origin/{git_base}:refs/heads/{name}"], repo)
         if code:
             run(["git", "fetch", "origin"], repo)  # a parallel task may have pushed it first
             found = remote_state()
             if found == "missing":
                 blocked(ctx, prefix, "feature branch push failed", "feature branch push failed", err)
         else:
+            fetch_tracking_ref()
             found = "ok"
     if found == "not-based":
         blocked(ctx, prefix, "feature branch not based",
-                f"feature branch {name} is not based on {base} (no common history): delete it or recreate it "
-                f"from origin/{base}", "")
+                f"feature branch {name} is not based on {git_base} (no common history): delete it or recreate it "
+                f"from origin/{git_base}", "")
     if not recorded:
         code, _, err = call_flowy_state(ctx["feature_dir"], "feature", f"branch={name}")
         if code:
