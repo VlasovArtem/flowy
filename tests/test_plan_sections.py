@@ -2,6 +2,7 @@
 import re
 import unittest
 
+from tests.test_flowy_route import RouteFixture
 from tests.test_review_protocol import doc, heading_section
 
 PLAN_FORM = "skills/flowy-feature/forms/1_plan.md"
@@ -91,6 +92,38 @@ class PlanSectionsDocsTest(unittest.TestCase):
         words = ("consumers", "invariants", "complexity", "shown at approval")
         self.assertTrue(any(all(w in p for w in words) for p in paragraphs),
                         f"no paragraph has all of {words}")
+
+
+class RouteFactsTest(RouteFixture, unittest.TestCase):
+    """The plan form carries the two facts the route reads (task 1 of #878): `developer_only:` and `## Paths`."""
+
+    def setUp(self):
+        self.build()
+
+    def test_form_carries_route_facts(self):
+        import flowy_route
+        form = doc(PLAN_FORM)
+        facts = re.findall(r"^developer_only:.*$", form.split("\n---\n")[0], re.M)
+        self.assertEqual(len(facts), 1, "front matter needs one developer_only line")
+        self.assertIn("none", facts[0])
+        paths = heading_section(form, "Paths")
+        entries = [line for line in paths.splitlines() if re.match(r"- \S", line)]
+        self.assertTrue(entries, "## Paths needs an entry line")
+        self.assertLessEqual(1 + 1 + len(paths.strip().splitlines()), 6, "the form gains at most 6 lines")
+        self.assertLess(form.index("## Paths"), form.index("## Tasks"))
+        # the form, filled in the plainest way, is read by the route script
+        plan = re.sub(r"^developer_only:.*$", "developer_only: none", form, count=1, flags=re.M)
+        plan = re.sub(r"^risk:.*$", "risk: low", plan, count=1, flags=re.M)
+        plan = re.sub(r"^budget_usd:.*$", "budget_usd: 2", plan, count=1, flags=re.M)
+        plan = plan.replace(paths, "\n".join(re.sub(r"<[^>]*>", "docs/notes.md", e) for e in entries[:1]) + "\n\n")
+        plan = plan.replace(heading_section(plan, "Complexity"), "none: one task\n\n")
+        self.plan(plan)
+        route, rules = flowy_route.route(self.F)
+        self.assertEqual((route, rules), ("leader", []))
+        self.plan(re.sub(r"^developer_only:.*$", "developer_only: task", plan, count=1, flags=re.M))
+        self.assertEqual(flowy_route.route(self.F)[0], "developer")
+        self.plan(plan.replace("docs/notes.md", ".claude/settings.json", 1))
+        self.assertEqual(flowy_route.route(self.F)[0], "developer")
 
 
 if __name__ == "__main__":

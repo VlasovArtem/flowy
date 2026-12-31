@@ -123,7 +123,7 @@ def _open_need(st):
     return next((n for n in st.get("needs") or [] if n.get("id") == "approve-plan"), None)
 
 
-def ai_approve_refusal(fdir, st, by, token=None, sha=None, session=None, current=None, token_hash=None):
+def ai_approve_refusal(fdir, st, by, token=None, sha=None, session=None, current=None, token_hash=None, reject=False):
     """Why an AI approval (or a model's rejection) is refused, or None."""
     if not by or not by.strip():
         return "no approver name: --by is required"

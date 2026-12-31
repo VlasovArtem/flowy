@@ -22,6 +22,7 @@ from tests import test_flowy_feature_pr as feature_pr
 from tests.fakes import FakeClock
 from tests.helpers import BIN, copy_tree
 from tests.state_inproc import run_state
+from tests.test_flowy_route import ELIGIBLE_PLAN, with_fact
 from tests.test_flowy_state_close import FAKE_GH
 
 SCRIPT = str(BIN / "flowy-state")
@@ -30,6 +31,7 @@ import flowy_names  # noqa: E402
 import flowy_approval  # noqa: E402
 import flowy_away  # noqa: E402
 import flowy_labels  # noqa: E402
+import flowy_route  # noqa: E402
 import flowy_schedule_inputs  # noqa: E402
 
 MD = """# State: demo
@@ -943,6 +945,15 @@ class ApprovalGuardTest(StateBase):
 
     # --- AI approval (ADR 0073, task 2 of #872): `approve`, `reject`, `approval-round`, the open-review gate
 
+    def eligible_fixture(self):
+        """A plan the route rules send to `leader` (the workspace has no flowy.yaml: default lists) and a checkout for the state's repo."""
+        (self.dir / "1_plan.md").write_text(ELIGIBLE_PLAN)
+        (self.ws.parent / "repo").mkdir(exist_ok=True)
+
+    def init(self, md=None):
+        StateBase.init(self, md)
+        self.edit(lambda st: st.__setitem__("repo", str(self.ws.parent / "repo")))
+
     PLANNER = {"CLAUDE_CODE_SESSION_ID": "planner"}
     APPR = {"CLAUDE_CODE_SESSION_ID": "appr"}
     CFG = json.dumps({"timeout": 30, "max_actions": 60, "checks": ["unit"], "reviewers": ["a"]})
@@ -952,7 +963,7 @@ class ApprovalGuardTest(StateBase):
         self.ws = self.dir / "ws"
         self.dir = self.ws / "features" / "f1"
         self.dir.mkdir(parents=True)
-        (self.dir / "1_plan.md").write_text("plan v1\n")
+        self.eligible_fixture()
         home = self.ws.parent / "home"
         home.mkdir()
         env = mock.patch.dict(os.environ, {"HOME": str(home)})
@@ -1006,7 +1017,7 @@ class ApprovalGuardTest(StateBase):
     def reset(self):
         shutil.rmtree(self.dir)
         self.dir.mkdir(parents=True)
-        (self.dir / "1_plan.md").write_text("plan v1\n")
+        self.eligible_fixture()
         if flowy_away.grant_path().exists():
             flowy_away.grant_path().unlink()
         self.spent.return_value = 0.0
@@ -1433,6 +1444,8 @@ class ApprovalMarksTest(StateBase):
     open_round = ApprovalGuardTest.open_round
     ready = ApprovalGuardTest.ready
     psha = ApprovalGuardTest.psha
+    eligible_fixture = ApprovalGuardTest.eligible_fixture
+    init = ApprovalGuardTest.init
 
     def ok(self, *args, env=None):
         r = self.st(*args, env=env)
@@ -1444,7 +1457,7 @@ class ApprovalMarksTest(StateBase):
         self.ws = self.dir / "ws"
         self.dir = self.ws / "features" / "f1"
         self.dir.mkdir(parents=True)
-        (self.dir / "1_plan.md").write_text("plan v1\n")
+        self.eligible_fixture()
         home = self.ws.parent / "home"
         home.mkdir()
         env = mock.patch.dict(os.environ, {"HOME": str(home)})
@@ -1509,6 +1522,149 @@ class ApprovalMarksTest(StateBase):
         self.assertEqual(rec["files"], [])
         self.assertIn("submitted", rec)
         self.assertEqual(self.state()["plan_approval"]["approver"], "opus")
+
+
+class ApprovalRouteTest(StateBase):
+    """Routing of AI plan approvals (task 1 of #878; ADR 0074): refusals by route, the round's session."""
+
+    PLANNER = ApprovalGuardTest.PLANNER
+    APPR = ApprovalGuardTest.APPR
+    LEADER = {"CLAUDE_CODE_SESSION_ID": "L"}
+    grant = ApprovalGuardTest.grant
+    read_grant = ApprovalGuardTest.read_grant
+    grant_bytes = ApprovalGuardTest.grant_bytes
+    open_round = ApprovalGuardTest.open_round
+    ready = ApprovalGuardTest.ready
+    psha = ApprovalGuardTest.psha
+    edit = ApprovalGuardTest.edit
+    init = ApprovalGuardTest.init
+    eligible_fixture = ApprovalGuardTest.eligible_fixture
+    reset = ApprovalGuardTest.reset
+
+    def ok(self, *args, env=None):
+        r = self.st(*args, env=env)
+        self.assertEqual(r.returncode, 0, f"{args}: {r.stderr}")
+        return r
+
+    def setUp(self):
+        super().setUp()
+        self.ws = self.dir / "ws"
+        self.dir = self.ws / "features" / "f1"
+        self.dir.mkdir(parents=True)
+        self.eligible_fixture()
+        home = self.ws.parent / "home"
+        home.mkdir()
+        env = mock.patch.dict(os.environ, {"HOME": str(home)})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+        self.spent = mock.patch.object(flowy_away, "budget_spent", autospec=True, return_value=0.0)
+        self.spent.start()
+        self.addCleanup(self.spent.stop)
+        self.spent = flowy_away.budget_spent
+
+    def plan(self, plan):
+        (self.dir / "1_plan.md").write_text(plan)
+
+    def refusal(self, r, route):
+        """Exit 1, the route and every fired rule named in the message; returns the rules."""
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(route, r.stderr)
+        rules = flowy_route.route(self.dir, self.read_grant())[1]
+        self.assertTrue(rules, "the route fired no rule")
+        for rule in rules:
+            self.assertIn(rule, r.stderr)
+        return rules
+
+    def test_approve_refused_by_route(self):
+        medium = with_fact(ELIGIBLE_PLAN, "risk: low", "risk: medium")
+        developer = with_fact(ELIGIBLE_PLAN, "developer_only: none", "developer_only: task")
+        with self.subTest("leader approve on the plan_approver route"):
+            self.init()
+            self.grant(leader="L")
+            self.ok("need", "approve-plan", "approve the plan", env=self.PLANNER)
+            self.plan(medium)
+            before, grant_before = self.raw_state(), self.grant_bytes()
+            r = self.st("approve", "--by", "leader", "--sha", self.psha(), env=self.LEADER)
+            self.refusal(r, "plan_approver")
+            self.assertEqual(self.raw_state(), before)
+            self.assertEqual(self.grant_bytes(), grant_before)
+        with self.subTest("leader approve on the leader route"):
+            self.reset()
+            self.init()
+            self.grant(leader="L")
+            self.ok("need", "approve-plan", "approve the plan", env=self.PLANNER)
+            r = self.st("approve", "--by", "leader", "--sha", self.psha(), env=self.LEADER)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(self.state()["plan_approval"]["approver"], "leader")
+        with self.subTest("leader approve on the developer route"):
+            self.reset()
+            self.init()
+            self.grant(leader="L")
+            self.ok("need", "approve-plan", "approve the plan", env=self.PLANNER)
+            self.plan(developer)
+            self.refusal(self.st("approve", "--by", "leader", "--sha", self.psha(), env=self.LEADER), "developer")
+            self.assertNotIn("plan_approval", self.state())
+        with self.subTest("model approve on the plan_approver route"):
+            self.reset()
+            self.ready()
+            self.plan(medium)
+            self.edit(lambda st: st["away_review"]["rounds"][0].__setitem__("sha", self.psha()))
+            r = self.st("approve", "--by", "opus", "--token", "t1", env=self.APPR)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(self.state()["away_review"]["rounds"][0]["staged"]["by"], "opus")
+        with self.subTest("model approve on the developer route"):
+            self.reset()
+            self.ready()
+            self.plan(developer)
+            self.edit(lambda st: st["away_review"]["rounds"][0].__setitem__("sha", self.psha()))
+            before = self.raw_state()
+            self.refusal(self.st("approve", "--by", "opus", "--token", "t1", env=self.APPR), "developer")
+            self.assertEqual(self.raw_state(), before)
+        with self.subTest("model reject on the developer route"):
+            r = self.st("reject", "--by", "opus", "--token", "t1", "--review", "reviews/plan-1.json", env=self.APPR)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(self.state()["away_review"]["rounds"][0]["status"], "rejected")
+        with self.subTest("a route that changed after staging refuses the commit"):
+            self.reset()
+            self.ready()
+            self.ok("approve", "--by", "opus", "--token", "t1", env=self.APPR)
+            self.spent.return_value = 4.5  # the grant has 0.5 USD left, the plan budget is 2: the budget rule fires
+            r = self.st("approval-round", "commit", "1", env=self.PLANNER)
+            self.refusal(r, "developer")
+            self.assertNotIn("plan_approval", self.state())
+        with self.subTest("a developer approval is never refused by routing"):
+            self.reset()
+            self.init()
+            self.grant()
+            self.plan(developer)
+            self.approve()
+            self.assertEqual(self.state()["plan_approval"]["approver"], "developer")
+
+    def test_token_needs_round_session(self):
+        self.ready()
+        st = self.state()
+        for reject in (False, True):
+            with self.subTest(reject=reject, session="other"):
+                msg = flowy_approval.ai_approve_refusal(self.dir, st, "opus", token="t1", session="other", reject=reject)
+                self.assertIsNotNone(msg)
+                self.assertRegex(msg, "session")
+            with self.subTest(reject=reject, session="the round's"):
+                self.assertIsNone(flowy_approval.ai_approve_refusal(
+                    self.dir, st, "opus", token="t1", session="appr", reject=reject))
+        other = {"CLAUDE_CODE_SESSION_ID": "other"}
+        before = self.raw_state()
+        with self.subTest("approve from another session"):
+            r = self.st("approve", "--by", "opus", "--token", "t1", env=other)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertRegex(r.stderr, "session")
+            self.assertEqual(self.raw_state(), before)
+        with self.subTest("reject from another session"):
+            r = self.st("reject", "--by", "opus", "--token", "t1", "--review", "reviews/plan-1.json", env=other)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertEqual(self.raw_state(), before)
+        with self.subTest("the round's session approves"):
+            self.ok("approve", "--by", "opus", "--token", "t1", env=self.APPR)
 
 
 if __name__ == "__main__":
