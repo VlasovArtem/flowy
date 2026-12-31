@@ -30,12 +30,17 @@ def workspace_repo_of(fdir):
         name, ws_dir = flowy_config.feature_workspace(fdir)
         if name is None:
             return None
-        key = (os.path.realpath(ws_dir), _mtime(pathlib.Path(ws_dir) / "flowy.yaml"),
-               _mtime(pathlib.Path(ws_dir) / "flowy.local.yaml"))
-        if key not in _REPO_CACHE:
-            found = flowy_config.workspace_repo(ws_dir)
-            _REPO_CACHE[key] = None if found is None else str(found)
-        return _REPO_CACHE[key]
+        def signature():
+            return (os.path.realpath(ws_dir), _mtime(pathlib.Path(ws_dir) / "flowy.yaml"),
+                    _mtime(pathlib.Path(ws_dir) / "flowy.local.yaml"))
+        key = signature()
+        if key in _REPO_CACHE:
+            return _REPO_CACHE[key]
+        found = flowy_config.workspace_repo(ws_dir)
+        value = None if found is None else str(found)
+        if signature() == key:
+            _REPO_CACHE[key] = value
+        return value
     except flowy_config.ConfigError:
         return None
 

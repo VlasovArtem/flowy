@@ -1927,6 +1927,7 @@ def sync_feature(fdir, task_id=None, pr_states=None):
         die(f"unknown task {task_id}")
     snap = {n: dict(t) for n, t in tasks.items()}
     target_snap = {task_id: snap[task_id]} if task_id is not None else snap
+    lookup_repo = st.get("repo")  # the repo the lock-free gh lookups below use
     # lock-free facts
     if pr_states is None:
         pr_tasks = [(n, t["pr"]) for n, t in target_snap.items() if t.get("pr") not in (None, "")]
@@ -1967,6 +1968,8 @@ def sync_feature(fdir, task_id=None, pr_states=None):
         if not path.exists():
             die("no state.json: run init first")
         st = flowy_statefile.load(path.parent)
+        if pr_states is None and st.get("repo") != lookup_repo:
+            proposed = {}  # the repo changed since the gh lookup: its observations are for another repo
         before = copy.deepcopy(st)
         dirty = False
         md = fdir / "state.md"
